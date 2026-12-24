@@ -10,8 +10,8 @@ import { localHistoryReadable } from '../adapters/t3-history.js';
 import { checkThreadExclusionStatus, getThreadTimelineMessagesWithMeta, runT3Sql } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isOperatorRootThread, t3ProfileProblem, t3ProfileState, type ThreadOrigin } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
-import { failedRunOf, runMovedOn, stillOpenIn, type AskContent, type StoredAsk } from './asks.js';
 import { usableTargets } from './address.js';
+import { inOrder, markOf } from './asks.js';
 import { RouteManager } from './route-manager.js';
 import type { T3ProviderLimits } from './provider-limits.js';
 import { RpcClient, offline, type PeerLink } from './rpc-client.js';
@@ -128,15 +128,26 @@ export function replyEligible(config: RuntimeConfig, thread: ThreadOrigin): bool
   return isOperatorRootThread(config, { ...thread, createdBy: thread.createdBy === undefined ? 'user' : thread.createdBy });
 }
 
+/** T3 itself asks for a choice or an approval, which only its own app can give. */
+export const T3_ASKS = 'T3 waits for an answer to a question or an approval first. Answer it in T3.';
+
 /** A read of a thread holds its newest messages only, and names the message that started each run. */
 const holdsMessage = ({ messages, runs }: Projection, id: string) =>
   messages.some((m) => m.id === id) || runs.some((r) => r.userMessageId === id);
 
-/** The ask a confirmed reply answers, as the reply checks it against a fresh read. */
-export type ReplyAsk = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: Pick<AskContent, 'runId' | 'runStartedAt'> };
+/** The statuses of a run that is not over. */
+const UNDER_WAY = ['preparing', 'starting', 'running', 'waiting', 'queued'];
 
-/** Why a reply to a machine that an earlier version paired for reading alone does not go out. */
-const READ_ONLY = 'This machine can be read, but not answered. Open Settings, Connections to allow replies.';
+/** The newest message of a thread, when a person sent it in these very words and the agent has written nothing to it yet. */
+export function sentAlready({ messages, runs }: Projection, text: string): string | null {
+  const last = inOrder(messages).messages.at(-1);
+  if (last?.text !== text || !markOf(last).human) return null;
+  return runs.some((run) => run.userMessageId === last.id && UNDER_WAY.includes(run.status)) ? last.id : null;
+}
+
+/** Why an answer to a machine that was paired for reading alone does not go out. */
+export const cannotAnswer = (name: string) =>
+  new HostError(`${name} can be read, but not answered. Open Settings, Connections to allow replies.`, 403);
 
 /** Who gave an address of a machine: this device's T3 in its link, or the machine's own T3. */
 export type AddressSource = 'link' | 'machine' | 'connect';
@@ -171,7 +182,7 @@ export class T3HostAdapter {
   private learning?: Promise<void>;
   private learnAgain = false;
   private connectReadAt = -Infinity;
-  /** Whether the server advertises peer links. Asking one that does not closes the socket. */
+  /** Whether the server advertises peer links. One that does not refuses every question about them. */
   private peerLinks = false;
   private links: Linked[] = [];
   /** T3 gave addresses with its links, not names alone. */
@@ -628,7 +639,7 @@ export class T3HostAdapter {
       return (await getThreadTimelineMessagesWithMeta(this.config, id))?.messages ?? [];
     }
     if (!this.connected || !this.client) throw offline();
-    return (await this.client.timeline(id)).messages;
+    return [...inOrder((await this.client.timeline(id)).messages).messages];
   }
 
   /** Whether T3 has a message that this app gave an ID. Throws when the thread cannot be read now. */
@@ -638,34 +649,33 @@ export class T3HostAdapter {
   }
 
   /**
-   * Sends a confirmed reply. With `ask`, the thread is read from T3 first and the reply goes out only
-   * while that ask is still the one the thread waits on: an agent's progress message since then is
-   * fine, a person's answer, a newer closing block or a failed run that has moved on is not. A thread
-   * the read shows an agent started, forked or delegated never takes a reply.
+   * Sends a confirmed reply, and says what it is called in T3. The thread is read from T3 first, and `look`
+   * says what that read holds for the reply: what keeps it back, such as an ask that was answered since, or the
+   * message there that is this very one. A thread the read shows an agent started, forked or delegated never
+   * takes a reply.
    *
    * A reply that T3 already has under `messageId`, from an earlier try, is done, and nothing else
    * counts: the agent may have answered it since. It goes over the connection alone, so that the next
    * try finds it. With `settled` it also goes into a settled thread.
    */
-  async dispatch(input: Dispatch, messageId: string, ask?: ReplyAsk, settled = false) {
+  async dispatch(input: Dispatch, messageId: string, look?: (live: Projection) => HostError | string | null, settled = false) {
     const data = dispatchPayload.parse(input);
     if (!this.host.enabled || data.environmentId !== this.host.id) throw new HostError('Check the machine.', 409);
-    const changed = () => new HostError('The thread changed. Review the latest message in T3.', 409);
     const client = this.client;
     if (!client?.ready || !this.connected) throw offline();
-    if (!this.canReply) throw new HostError(READ_ONLY, 403);
+    if (!this.canReply) throw cannotAnswer(this.host.name);
     const live = await client.timeline(data.threadId);
     if (holdsMessage(live, messageId)) return { messageId };
     if (live.thread && (live.thread.id !== data.threadId || isExcludedThreadTitle(this.config, live.thread.title)
         || live.thread.archivedAt || (live.thread.settledAt && !settled) || live.thread.deletedAt)) throw new HostError('Thread unavailable.', 403);
-    if (live.thread && !replyEligible(this.config, live.thread)) throw changed();
-    // The read's own run list says which run a failed-run ask means, when the ask knows only half of it.
-    if (ask && !stillOpenIn(ask, live.messages, live.runs)) throw changed();
-    if (ask?.kind === 'failed' && runMovedOn(live.runs, failedRunOf(ask))) throw changed();
-    if (live.runtimeRequests.some((r) => r.status === 'pending')) {
-      throw new HostError('Answer the pending request in T3 first.', 409);
+    if (live.thread && !replyEligible(this.config, live.thread)) {
+      throw new HostError('The thread changed. Review the latest message in T3.', 409);
     }
-    const busy = live.runs.some((r) => ['preparing', 'starting', 'running', 'waiting', 'queued'].includes(r.status));
+    const found = look?.(live);
+    if (found instanceof HostError) throw found;
+    if (found) return { messageId: found };
+    if (live.runtimeRequests.some((r) => r.status === 'pending')) throw new HostError(T3_ASKS, 409);
+    const busy = live.runs.some((r) => UNDER_WAY.includes(r.status));
     return client.dispatch(data, busy, messageId);
   }
 

@@ -12,16 +12,14 @@ import { DraftConfirmBar } from '@/components/composer/DraftConfirmBar';
 import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { PromptComposer, type PromptComposerHandle } from '@/components/composer/PromptComposer';
 import { useCardReply } from '@/components/composer/useCardReply';
-import { useMessageQueue, type QueueDispatchPayload } from '@/components/composer/useMessageQueue';
+import { getCardOutboxItems, useMessageQueue, type QueueDispatchPayload } from '@/components/composer/useMessageQueue';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES } from '@/components/inbox/card-actions';
 import { HideCardForm, type HideCardFormProps } from '@/components/inbox/HideCardForm';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { placeKeeper } from '@/components/inbox/place-keeper';
 import {
-  draftStorageKey as decisionDraftStorageKey,
   hasMultipleDecisionAsksInPlay,
-  isDraftEmpty,
   reconcileDecisionDraftAfterConflict,
   type DecisionDraft,
 } from '@/components/decision/logic';
@@ -52,7 +50,6 @@ import {
   scopedDraftKey,
   sha256Hex,
   simpleTextHash,
-  writeCardDraft,
   writeScopedDraft,
 } from '@/lib/draft-store';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
@@ -212,21 +209,24 @@ export function buildCardStatusGuard(
   };
 }
 
+/**
+ * Undo takes back what this press did to the card, and nothing done to it since. It names no ask: the agent
+ * may have asked the same again while the card was away, and the card then comes back with the ask that
+ * waits now.
+ */
 export function buildUndoCardStatusGuard(
-  card: Pick<InboxCard, 'id' | 'askMessageId'>,
+  card: Pick<InboxCard, 'id'>,
   expectedStatusFallback: InboxCard['status'],
   snapshot: DashboardSnapshot
 ): {
   expectedStatus: InboxCard['status'];
-  expectedUpdatedAt: string | null;
-  expectedAskMessageId: string | null;
+  expectedResolutionNote?: string | null;
+  expectedSnoozedUntil?: string | null;
 } {
   const updated = snapshot.cards.find((c) => c.id === card.id);
-  return {
-    expectedStatus: updated?.status ?? expectedStatusFallback,
-    expectedUpdatedAt: updated?.updatedAt ?? null,
-    expectedAskMessageId: updated ? (updated.askMessageId ?? null) : (card.askMessageId ?? null),
-  };
+  return updated
+    ? { expectedStatus: updated.status, expectedResolutionNote: updated.resolutionNote ?? null, expectedSnoozedUntil: updated.snoozedUntil ?? null }
+    : { expectedStatus: expectedStatusFallback };
 }
 
 /**
@@ -306,13 +306,15 @@ export function CardDetail({
     };
   }, []);
 
-  const lastClearedDecisionDraftRef = useRef<{ cardId: string; draft: DecisionDraft } | null>(null);
+  const lastClearedDecisionDraftRef = useRef<{ cardId: string; draft: DecisionDraft; items: InboxCard['items'] } | null>(null);
   const handledDecisionConflictIdsRef = useRef<Set<string>>(new Set());
   const [decisionConflict, setDecisionConflict] = useState<{
     cardId: string;
     askMessageId: string | null;
     message: string;
     keptUnansweredCount: number;
+    /** Something typed is in the reply box now. */
+    keptNote: boolean;
     nonRetryable?: boolean;
   } | null>(null);
 
@@ -329,7 +331,7 @@ export function CardDetail({
     disableInternalPolling: true,
     online,
     onClearComposer: () => {
-      lastClearedDecisionDraftRef.current = { cardId: card.id, draft: decisionRef.current.draft };
+      lastClearedDecisionDraftRef.current = { cardId: card.id, draft: decisionRef.current.draft, items: card.items };
       decision.clear();
       clearAfterEnqueueRef.current();
     },
@@ -383,7 +385,9 @@ export function CardDetail({
   // Two-tab stale decision conflict recovery: when POST /api/cards/:id/decide rejects with 409,
   // refresh /api/snapshot immediately, surface a clear conflict alert/toast ("nothing was sent"),
   // render Tab B's confirmed answers without keeping them reopened, and preserve Tab A's staged
-  // choices for items that are STILL unanswered after the refresh.
+  // choices for items that are STILL unanswered after the refresh. The refused message leaves the
+  // queue once its words are back on the card. Until then a reload or another card loses nothing:
+  // the pane finds the message there when it opens again.
   useEffect(() => {
     const failedConflict = messageQueue.items.find(
       (item) =>
@@ -397,10 +401,7 @@ export function CardDetail({
     handledDecisionConflictIdsRef.current.add(failedConflict.id);
     const conflictCardId = card.id;
     const conflictAskId = card.askMessageId ?? null;
-    const previousDraft =
-      lastClearedDecisionDraftRef.current?.cardId === conflictCardId
-        ? lastClearedDecisionDraftRef.current.draft
-        : null;
+    const cleared = lastClearedDecisionDraftRef.current?.cardId === conflictCardId ? lastClearedDecisionDraftRef.current : null;
     const submittedDecisions = failedConflict.payload.decisions ?? [];
     const submittedNote = failedConflict.text;
     const submittedFiles = failedConflict.payload.files ?? [];
@@ -410,12 +411,12 @@ export function CardDetail({
         : 'Another tab or sync already answered or updated one or more items on this card.';
 
     const isNonRetryable = failedConflict.nonRetryable === true;
-    messageQueue.cancelQueued(failedConflict.id);
     setDecisionConflict({
       cardId: conflictCardId,
       askMessageId: conflictAskId,
       message: detailMessage,
       keptUnansweredCount: 0,
+      keptNote: false,
       nonRetryable: isNonRetryable,
     });
     cardToast.warning(
@@ -426,55 +427,37 @@ export function CardDetail({
       }
     );
 
-    void api
-      .getSnapshot()
-      .then((fresh) => {
-        onSnapshot(fresh);
-        const freshCard = fresh.cards.find((c) => c.id === conflictCardId) ?? card;
-        const reconciled = reconcileDecisionDraftAfterConflict({
-          currentDraft: decisionRef.current.draft,
-          previousDraft,
-          submittedDecisions,
-          submittedNote,
-          refreshedCard: freshCard,
-        });
-        const keptUnansweredCount = Object.values(reconciled.rows).filter(
-          (row) => row.choice !== null || row.text.trim().length > 0
-        ).length;
-        if (mountedDetailRef.current && cardRef.current.id === conflictCardId) {
-          decisionRef.current.replaceDraft(reconciled);
-          if (submittedFiles.length > 0 && freshCard.status === 'open') {
-            restoreFilesRef.current(submittedFiles);
-          }
-          setDecisionConflict((prev) =>
-            prev && prev.cardId === conflictCardId
-              ? { ...prev, askMessageId: freshCard.askMessageId ?? null, keptUnansweredCount }
-              : prev
-          );
-        } else {
-          writeCardDraft(
-            decisionDraftStorageKey(conflictCardId),
-            isDraftEmpty(reconciled) ? null : JSON.stringify(reconciled)
-          );
-        }
-      })
-      .catch(() => {
-        const fallback = reconcileDecisionDraftAfterConflict({
-          currentDraft: decisionRef.current.draft,
-          previousDraft,
-          submittedDecisions,
-          submittedNote,
-          refreshedCard: cardRef.current,
-        });
-        if (mountedDetailRef.current && cardRef.current.id === conflictCardId) {
-          decisionRef.current.replaceDraft(fallback);
-        } else {
-          writeCardDraft(
-            decisionDraftStorageKey(conflictCardId),
-            isDraftEmpty(fallback) ? null : JSON.stringify(fallback)
-          );
-        }
+    const look = api.getSnapshot().then((fresh) => {
+      onSnapshot(fresh);
+      return fresh.cards.find((c) => c.id === conflictCardId);
+    });
+    void look.catch(() => undefined).then((seen) => {
+      const refused = getCardOutboxItems(conflictCardId).some((item) => item.id === failedConflict.id && item.delivery === 'failed');
+      if (!refused || !mountedDetailRef.current || cardRef.current.id !== conflictCardId) return;
+      const freshCard = seen ?? cardRef.current;
+      const reconciled = reconcileDecisionDraftAfterConflict({
+        currentDraft: decisionRef.current.draft,
+        previousDraft: cleared?.draft,
+        submittedDecisions,
+        submittedNote,
+        submittedAskId: failedConflict.payload.expectedAskMessageId,
+        submittedItems: cleared?.items ?? card.items,
+        refreshedCard: freshCard,
       });
+      decisionRef.current.replaceDraft(reconciled);
+      if (submittedFiles.length > 0 && freshCard.status === 'open') {
+        restoreFilesRef.current(submittedFiles);
+      }
+      messageQueue.cancelQueued(failedConflict.id);
+      const keptUnansweredCount = Object.values(reconciled.rows).filter(
+        (row) => row.choice !== null || row.text.trim().length > 0
+      ).length;
+      setDecisionConflict((prev) =>
+        prev && prev.cardId === conflictCardId
+          ? { ...prev, askMessageId: freshCard.askMessageId ?? null, keptUnansweredCount, keptNote: reconciled.note.trim() !== '' }
+          : prev
+      );
+    });
   }, [messageQueue.items, messageQueue.cancelQueued, card, onSnapshot, toastLink]);
 
   useEffect(() => {
@@ -1893,6 +1876,7 @@ export function CardDetail({
                     {decisionConflict.keptUnansweredCount > 0
                       ? ` Your draft for ${decisionConflict.keptUnansweredCount} unanswered ${decisionConflict.keptUnansweredCount === 1 ? 'item was' : 'items were'} kept.`
                       : ''}
+                    {decisionConflict.keptNote ? ' What you wrote is in the reply box.' : ''}
                   </p>
                 </div>
                 <Button

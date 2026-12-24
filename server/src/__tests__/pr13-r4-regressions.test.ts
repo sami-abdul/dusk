@@ -9,7 +9,7 @@ import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
-import { EnvironmentAskStore, stillOpenIn } from '../t3-host/asks.js';
+import { EnvironmentAskStore, closedIn } from '../t3-host/asks.js';
 import type { Message, ShellThread } from '../t3-host/types.js';
 import type { RuntimeConfig } from '../types.js';
 
@@ -125,11 +125,11 @@ describe('Paired-machine asks after Codex R4', () => {
       messages: [report, answer], runtimeRequests: [], runs: failedRuns,
     } });
     // The reply check and the inbox agree: the run waits on nobody.
-    expect(stillOpenIn(asks.get(cardId('failed-report'))!, [report, answer])).toBe(false);
+    expect(closedIn(asks.get(cardId('failed-report'))!, [report, answer])).not.toBeNull();
     expect(open()).toEqual([]);
     expect(asks.get(cardId('failed-report'))).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
     expect(aggregate.feed().cards).toEqual([]);
-    expect(aggregate.replyTarget(ENV, THREAD, cardId('failed-report'))).toBeNull();
+    expect(aggregate.closedAsk({ environmentId: ENV, threadId: THREAD, askId: 'failed-report' })).not.toBeNull();
   });
 
   it('never opens again an answered FAILED report that an earlier inference closed', () => {
@@ -151,13 +151,13 @@ describe('Paired-machine asks after Codex R4', () => {
     const q = said('q', 'assistant', needs('Pick a colour'), 5);
     const reply = said('reply', 'user', 'Blue, please.', 5);
     const ask = { kind: 'closing' as const, askId: 'q', askAt: q.updatedAt };
-    expect(stillOpenIn(ask, [q, reply])).toBe(false);
+    expect(closedIn(ask, [q, reply])).not.toBeNull();
     // Listed before the ask, a message from the same moment answers an earlier ask, never this one.
-    expect(stillOpenIn(ask, [reply, q])).toBe(true);
+    expect(closedIn(ask, [reply, q])).toBeNull();
     // A FAILED report is answered the same way.
     const retry = said('retry', 'user', 'Retry.', 3);
-    expect(stillOpenIn({ kind: 'failed', askId: report.id, askAt: report.updatedAt }, [report, retry])).toBe(false);
-    expect(stillOpenIn({ kind: 'failed', askId: report.id, askAt: report.updatedAt }, [retry, report])).toBe(true);
+    expect(closedIn({ kind: 'failed', askId: report.id, askAt: report.updatedAt }, [report, retry])).not.toBeNull();
+    expect(closedIn({ kind: 'failed', askId: report.id, askAt: report.updatedAt }, [retry, report])).toBeNull();
 
     const { asks, start, open } = machine();
     const { aggregate } = start();
@@ -166,7 +166,7 @@ describe('Paired-machine asks after Codex R4', () => {
     aggregate.update(ENV, { type: 'message.updated', threadId: THREAD, message: reply });
     expect(open()).toEqual([]);
     expect(asks.get(cardId('q'))).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
-    expect(aggregate.replyTarget(ENV, THREAD, cardId('q'))).toBeNull();
+    expect(aggregate.closedAsk({ environmentId: ENV, threadId: THREAD, askId: 'q' })).not.toBeNull();
   });
 
   it('closes an ask T3 removed when a full read of 201 messages spans its time, as a read of 200 does', () => {
@@ -178,7 +178,7 @@ describe('Paired-machine asks after Codex R4', () => {
       expect(open()).toEqual(['q']);
       // T3 removed the ask. Its full read starts before the ask's time and ends after it.
       const messages = [said('before', 'assistant', 'Reading the layout', 1), ...progress(count - 1, 6)];
-      expect(stillOpenIn(asks.get(cardId('q'))!, messages)).toBe(false);
+      expect(closedIn(asks.get(cardId('q'))!, messages)).not.toBeNull();
       aggregate.update(ENV, { type: 'projection', threadId: THREAD, projection: { messages, runtimeRequests: [], runs: [] } });
       expect([count, open()]).toEqual([count, []]);
       expect(asks.get(cardId('q'))).toMatchObject({ status: 'done', resolutionNote: 'superseded_in_t3' });
