@@ -173,7 +173,9 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
       if (event.dataTransfer.types.includes('Files')) event.preventDefault();
     },
     onDrop: (event: DragEvent) => {
-      if (event.dataTransfer.files.length > 0) refuseFiles();
+      if (event.dataTransfer.files.length === 0) return;
+      event.preventDefault();
+      refuseFiles();
     },
   };
 

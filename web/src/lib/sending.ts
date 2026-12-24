@@ -118,7 +118,7 @@ async function inTurn(cardId: string, work: (alone: boolean) => Promise<void>): 
   try {
     // A window that the device put to sleep can hold its lock for good.
     const signal = AbortSignal.timeout(TURN_MS);
-    await (locks()?.request(`dusk-send-${cardId}`, { signal }, () => begin(true)) ?? begin(false));
+    await (locks()?.request(`ci.sending.${cardId}`, { signal }, () => begin(true)) ?? begin(false));
   } catch (err) {
     if (begun) throw err;
     await begin(false);

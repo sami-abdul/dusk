@@ -304,6 +304,18 @@ describe('a message from the Inbox', () => {
     expect(requests).toHaveLength(1);
   });
 
+  it('is not taken along with an earlier one in the middle of its own try', async () => {
+    answers = [away, () => 'silence'];
+    const page = await openWindow();
+    write(page, 'Red');
+    write(page, 'And bold');
+    await pass();
+    const [red] = page.take(page.outgoing()[0].id);
+    await pass();
+    page.putBack(red);
+    expect([words(), page.take(red.id, true), waiting(page)]).toEqual([['Red', 'And bold'], [], ['Red', 'And bold']]);
+  });
+
   it('goes on in the next page when this one went away in the middle of a try', async () => {
     answers = [() => 'silence'];
     write(await openWindow(), 'Red');

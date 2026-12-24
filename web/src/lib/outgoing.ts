@@ -177,13 +177,15 @@ export const underWay = ({ since }: Pick<Outgoing, 'since'>, now = Date.now()): 
 
 /**
  * Removes a message, unless a try is under way, because that may bring it to T3. `withLater` takes along what was
- * written after it for the same ask, which would go out before it otherwise. Returns what it took, oldest first.
+ * written after it for the same ask, which would go out before it otherwise, so none of those may be under way either.
+ * Returns what it took, oldest first.
  */
 export function take(id: string, withLater = false): Outgoing[] {
   const message = find(id);
-  if (!message || underWay(message)) return [];
+  if (!message) return [];
   const { cardId, ask, at } = message;
   const taken = withLater ? outgoing().filter((one) => one.cardId === cardId && one.ask === ask && one.at >= at) : [message];
+  if (taken.some((one) => underWay(one))) return [];
   for (const one of taken) drop(one.id);
   return taken;
 }
@@ -192,37 +194,41 @@ export function take(id: string, withLater = false): Outgoing[] {
 export const putBack = keep;
 
 /** What T3 has, until the conversation shows it. */
-export interface Arrived extends Pick<Outgoing, 'id' | 'cardId' | 'at' | 'text'> { messageId: string }
-/** Longer ago than this, the conversation no longer waits for it. */
+export interface Arrived extends Pick<Outgoing, 'id' | 'cardId' | 'at' | 'text'> { messageId: string; arrivedAt: number }
+/** When it arrived longer ago than this, the conversation no longer waits for it. */
 const SHOWN_MS = 10 * 60_000;
 let arrivals: readonly Arrived[] = [];
-export const arrived = (): readonly Arrived[] => arrivals;
+/** The same list as long as nothing changed. */
+export function arrived(): readonly Arrived[] {
+  const left = arrivals.filter(({ arrivedAt }) => Date.now() - arrivedAt < SHOWN_MS);
+  if (left.length < arrivals.length) arrivals = left;
+  return arrivals;
+}
 export const useArrived = (): readonly Arrived[] => useSyncExternalStore(subscribeOutgoing, arrived, arrived);
 
 /** T3 has it, so it leaves the browser. Without its ID there, nobody could tell when the conversation shows it. */
 export function noteArrival({ id, cardId, at, text }: Outgoing, messageId: string | null | undefined): void {
-  if (messageId) arrivals = [...arrivals.filter((one) => Date.now() - one.at < SHOWN_MS), { id, cardId, at, text, messageId }];
+  if (messageId) arrivals = [...arrived(), { id, cardId, at, text, messageId, arrivedAt: Date.now() }];
   drop(id);
 }
 
-/** The conversation shows these messages now, so nothing has to stand in for them. */
-export function noteShown(messageIds: ReadonlySet<string>): void {
-  const left = arrivals.filter(({ messageId }) => !messageIds.has(messageId));
+/** The conversation shows these messages now, by the ID of either side, so nothing has to stand in for them. */
+export function noteShown(ids: ReadonlySet<string>): void {
+  const left = arrivals.filter(({ id, messageId }) => !ids.has(id) && !ids.has(messageId));
   if (left.length === arrivals.length) return;
   arrivals = left;
   tell();
 }
 
 /**
- * The message of a card that goes out next. One that stopped holds back what was written after it for the same
- * ask, because that was written in the belief that this one is through.
+ * Whether a message of a card waits for the person: it stopped, or one before it for the same ask did. That one holds
+ * it back, because it was written in the belief that the other is through.
  */
+export const isHeld = ({ ask, at }: Outgoing, mine: readonly Outgoing[]): boolean =>
+  mine.some((one) => one.stopped && one.ask === ask && one.at <= at);
+
+/** The message of a card that goes out next. */
 export function nextOf(cardId: string): Outgoing | null {
-  const held = new Set<string>();
-  for (const message of outgoing()) {
-    if (message.cardId !== cardId || held.has(message.ask)) continue;
-    if (!message.stopped) return message;
-    held.add(message.ask);
-  }
-  return null;
+  const mine = outgoing().filter((one) => one.cardId === cardId);
+  return mine.find((one) => !isHeld(one, mine)) ?? null;
 }

@@ -624,9 +624,9 @@ describe('an answer to the card of a paired machine', () => {
     await call(paste, { clipboardData: { files, getData: () => '' }, preventDefault: stopped });
     const field = byAttr(composer.view(), 'data-prompt-composer');
     await call(field.onDragOver, { dataTransfer: { types: ['Files'] }, preventDefault: stopped });
-    await call(field.onDrop, { dataTransfer: { files } });
+    await call(field.onDrop, { dataTransfer: { files }, preventDefault: stopped });
     expect([told.mock.calls, stopped.mock.calls.length]).toEqual([Array(2).fill(
-      ['Files stay on this computer', expect.objectContaining({ description: 'Send your answer to Studio without them.' })]), 2]);
+      ['Files stay on this computer', expect.objectContaining({ description: 'Send your answer to Studio without them.' })]), 3]);
     expect(box(page).reply.files).toEqual([]);
   });
 });
