@@ -16,7 +16,7 @@ A reply to another computer waits in your browser while that computer is asleep 
 
 Tables, code, pictures and small web pages that an agent sends look as they should. Nothing in a message runs by itself. A web page opens in a closed frame that reaches no network, and a picture from the internet loads only when you ask for it.
 
-You can give a card another priority, or hide it. Dusk offers to remember that as a rule and lists your rules in Settings.
+You can hide a card. The notice that follows offers to hide every later card of its thread too, or of its sender when it has no thread. A new priority for a card holds for later ones by itself. **Settings** lists these rules in plain words, and there you can switch one off, delete it or add one.
 
 ## Comms
 
@@ -42,7 +42,11 @@ Whether your computers, your tools and your plans work, and how much is left of 
 
 Your browser or phone gets an alert when an agent waits for your answer, when a message is ready for you to send, and when you need to sign in again. It also gets one when an agent stopped with an error or Dusk can no longer read one of your tools. An agent that finished a step never sends one.
 
-**Settings** turns alerts on in each browser, lets you choose between these two kinds, and sets your quiet hours. In those only urgent cards alert you, and the others wait until the quiet hours end. An iPhone gets alerts only from a page that is on its Home Screen.
+They are off in a browser until you turn them on there, on the last screen of setup or in **Settings**. Your browser asks for permission, and a test alert comes by itself. A Mac also asks for itself the first time, in the top right corner of the screen. When your browser refuses, the page says what to do.
+
+In **Settings** you also choose between these two kinds and set your quiet hours. In those only urgent cards alert you, and the others wait until the quiet hours end.
+
+Alerts work in Chrome, Chromium, Edge, Firefox and Safari, and in Brave once you switch on its service for them. An iPhone gets them only from a page that is on its Home Screen. On Android, use Chrome, Firefox or Samsung Internet. Most private windows allow none, and Firefox forgets them when you close its private window.
 
 ## Dictation
 
@@ -53,6 +57,8 @@ uv run --project voice voice/transcribe.py --prepare
 ```
 
 It fetches a few packages and a speech model of 145 MB, and says when dictation is ready. The microphone then appears in the reply field without a restart.
+
+Browsers let a page record only on the computer Dusk runs on, or where the address starts with `https://`, as the one that Dusk sets up for your phone does. At another address there is no microphone, and Settings says so.
 
 ## Groups
 

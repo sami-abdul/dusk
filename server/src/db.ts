@@ -599,6 +599,18 @@ export class Store {
     if (!ruleCols.some((c) => c.name === 'workspace')) {
       this.db.exec('ALTER TABLE preference_rules ADD COLUMN workspace TEXT');
     }
+    if (!ruleCols.some((c) => c.name === 'match_name')) {
+      this.db.exec('ALTER TABLE preference_rules ADD COLUMN match_name TEXT');
+      this.db.exec(`
+        UPDATE preference_rules SET match_name = (
+          SELECT thread_title FROM cards WHERE LOWER(thread_id) = LOWER(match_value) AND thread_title IS NOT NULL
+          ORDER BY updated_at DESC LIMIT 1
+        ) WHERE match_field = 'thread_id';
+        UPDATE preference_rules SET workspace = (
+          SELECT cards.workspace FROM cards WHERE LOWER(thread_id) = LOWER(match_value) ORDER BY updated_at DESC LIMIT 1
+        ) WHERE match_field = 'thread_id' AND workspace IS NULL;
+      `);
+    }
     if (!commsCols.some((c) => c.name === 'messages_json')) {
       this.db.exec(`ALTER TABLE comms_items ADD COLUMN messages_json TEXT NOT NULL DEFAULT '[]'`);
     }
@@ -801,6 +813,12 @@ export class Store {
             .run(workspace, source, fingerprint, row.id);
         }
       }
+
+      // A rule about a thread follows the name of the thread like its cards, so it stays out with a hidden context.
+      const rules = this.db.prepare(`SELECT id, match_name FROM preference_rules
+        WHERE match_field = 'thread_id' AND match_name IS NOT NULL AND ${retired}`).all(...ids);
+      const moveRule = this.db.prepare('UPDATE preference_rules SET workspace = ? WHERE id = ?');
+      for (const row of rules) moveRule.run(classifyWorkspace(config, String(row.match_name)), row.id);
 
       const comms = this.db.prepare(`SELECT * FROM comms_items WHERE ${retired}`).all(...ids);
       const linked = this.db.prepare(`SELECT workspace FROM workstreams WHERE thread_id = ?
@@ -4163,13 +4181,14 @@ export class Store {
 
   // ---- Preference rules ----
 
-  addRule(input: Omit<PreferenceRule, 'id' | 'createdAt'>): PreferenceRule {
+  /** A rule that comes back brings the time it was made: of two rules for one card, the later one wins. Returns it as stored. */
+  addRule(input: Omit<PreferenceRule, 'id' | 'createdAt'> & { createdAt?: string }): PreferenceRule {
     const id = `rule_${crypto.randomUUID().slice(0, 10)}`;
-    const now = new Date().toISOString();
+    const createdAt = input.createdAt ?? new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO preference_rules (id, rule_type, match_field, match_value, priority_override, reason, active, created_at, workspace, group_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO preference_rules (id, rule_type, match_field, match_value, priority_override, reason, active, created_at, workspace, group_id, match_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -4179,11 +4198,12 @@ export class Store {
         input.priorityOverride,
         input.reason,
         input.active ? 1 : 0,
-        now,
+        createdAt,
         input.workspace ?? null,
-        input.groupId ?? null
+        input.groupId ?? null,
+        input.matchName ?? null
       );
-    return { ...input, id, createdAt: now };
+    return this.listRules().find((rule) => rule.id === id)!;
   }
 
   listRules(): PreferenceRule[] {
@@ -4197,6 +4217,7 @@ export class Store {
       ruleType: r.rule_type as PreferenceRule['ruleType'],
       matchField: r.match_field as PreferenceRule['matchField'],
       matchValue: String(r.match_value),
+      matchName: r.match_name == null ? null : String(r.match_name),
       priorityOverride: r.priority_override ? (r.priority_override as Priority) : null,
       reason: String(r.reason),
       active: Boolean(r.active),
@@ -4475,7 +4496,8 @@ export class Store {
 
   /**
    * Newest first, also of what happened in the same millisecond.
-   * Leaves out entries about a hidden group's rows. Once such a row is gone, its entries show.
+   * Leaves out entries about a hidden group's rows. Once such a row is gone, its entries show, but not those of a rule,
+   * which name what it went by. One about a thread stands where the thread does, or else where it stood last.
    * The hidden targets are one list of plain keys, which SQLite builds once and can look up fast.
    */
   listRecentAudit(limit = 30, hiddenGroups: readonly string[] = []): AuditEntry[] {
@@ -4494,7 +4516,14 @@ export class Store {
                UNION ALL SELECT 'thread:' || thread_id FROM cards
                  WHERE group_id IN hidden AND thread_id IS NOT NULL
                    AND thread_id NOT IN (SELECT thread_id FROM workstreams)
-             )
+             ) AND (target_type <> 'rule' OR target_id IN (
+               SELECT id FROM preference_rules AS rule WHERE COALESCE(
+                 (SELECT group_id FROM workstreams WHERE match_field = 'thread_id' AND thread_id = match_value),
+                 (SELECT group_id FROM cards WHERE match_field = 'thread_id' AND thread_id = match_value
+                   ORDER BY updated_at DESC LIMIT 1),
+                 rule.group_id, ''
+               ) NOT IN hidden
+             ))
              ORDER BY created_at DESC, rowid DESC LIMIT ?`
           : 'SELECT * FROM audit_log ORDER BY created_at DESC, rowid DESC LIMIT ?'
       )
