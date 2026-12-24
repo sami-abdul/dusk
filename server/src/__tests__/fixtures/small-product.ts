@@ -175,11 +175,12 @@ export class SmallProduct {
     return folder;
   }
 
-  /** The newest version as a file somebody sent, and the name it was sent under. Safari takes the .gz off when it saves it. */
+  /** The newest version, sent as small.tar.gz, where Safari saves it: without the .gz, and under another name while that one is taken. */
   receive(): string {
-    const file = path.join(this.home, 'Downloads', 'small.tar.gz');
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file.replace('.gz', ''), this.git('archive', '--format=tar', 'main'));
+    const [first, second] = ['small.tar', 'small-2.tar'].map((name) => path.join(this.home, 'Downloads', name));
+    fs.mkdirSync(path.dirname(first!), { recursive: true });
+    const file = fs.existsSync(first!) ? second! : first!;
+    fs.writeFileSync(file, this.git('archive', '--format=tar', 'main'));
     return file;
   }
 

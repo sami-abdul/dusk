@@ -53,6 +53,16 @@ function whatIsNamed(name) {
   return saved;
 }
 
+/** Tells of the file that a browser saved last while this name was taken, such as dusk-2.tar or dusk (1).tar.gz. */
+function savedLater(named) {
+  if (!named) return '';
+  const ending = /\.(?:tar\.gz|tgz|tar|zip)$/i;
+  const stem = path.basename(named).replace(ending, '');
+  const number = (name) => (ending.test(name) && name.startsWith(stem) ? Number(/^(?:-| ?\()(\d+)\)?$/.exec(name.replace(ending, '').slice(stem.length))?.[1] ?? 0) : 0);
+  const last = fs.readdirSync(path.dirname(named)).filter(number).toSorted((a, b) => number(b) - number(a))[0];
+  return last ? `\nA later file is there too: ${path.join(path.dirname(named), last)}` : '';
+}
+
 async function findNext(p, named, given, here) {
   if (isCheckout(p.root)) {
     if (named || given.folder) throw new Stop(`${p.root} is a git checkout and gets a new version through git. Run in that folder: git pull && sh scripts/update.sh`);
@@ -218,12 +228,14 @@ async function update(p, given) {
   const named = given.rest[0] && whatIsNamed(path.resolve(given.rest[0]));
   const looked = Date.now();
   const next = await step('Looking for the newest version', () => findNext(p, named, given, here && ran));
-  if (now && !build?.changed && now.commit === next.version.commit) return say(`${APP} is already the newest version, ${describe(now)}. Nothing was changed.`);
+  if (now && !build?.changed && now.commit === next.version.commit) {
+    return say(`${named ? `${named} holds the version in use` : `${APP} is already the newest version`}, ${describe(now)}. Nothing was changed.${savedLater(named)}`);
+  }
   // One with changes of its own that is brought in twice cannot take over from itself.
   if (here === next.name) return say(`${APP} is already at that version, ${next.words}. Nothing was changed.`);
   if (now && next.version.time < now.time) {
     throw new Stop(`That version, ${next.words}, is older than the one in use, ${describe(now)}. Nothing was changed. ` +
-      `To return to the version before the last update, run: ${command(p.root, 'update.sh --back')}`);
+      `To return to the version before the last update, run: ${command(p.root, 'update.sh --back')}${savedLater(named)}`);
   }
   const own = [...next.changed, ...next.inTheWay];
   if (own.length && !next.unknown && !given['set-aside']) {
