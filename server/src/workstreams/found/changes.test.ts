@@ -1,7 +1,7 @@
 import Fastify from 'fastify';
 import { workGroupDetailSchema, workstreamsAnswerSchema, workstreamsChangedSchema } from '@dusk/shared/schemas';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { away, busy, NOW, row, source, thread } from '../../__tests__/made-up-work.js';
+import { away, busy, neighbours, NOW, row, source, thread } from '../../__tests__/made-up-work.js';
 import { Store } from '../../db.js';
 import type { WorkThread } from '../../t3-host/work-list.js';
 import type { WorkspaceDefinition, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFoundEvent } from '../../types.js';
@@ -483,6 +483,32 @@ describe('one that is wrong', () => {
     expect(group(await look(), 'Northwind').loose).toEqual({ tasks: 2, pullRequests: 1 });
     const { tasks } = workGroupDetailSchema.strict().parse((await app.inject(`/api/workstreams/groups/${groupId}`)).json());
     expect(tasks.map(({ issueKey }) => issueKey).sort()).toEqual(['NW-37', 'NW-5']);
+  });
+});
+
+describe('the one beside it', () => {
+  it.each(['wrong', 'duplicate', 'out_of_date'] as const)('stays with all that it has when the other one is dismissed as %s', async (why) => {
+    news(neighbours());
+    const now = await look();
+    const [orders, rota, prices] = ['Order desk', 'Staff rota', 'Price list'].map((name) => called(now, name));
+    const autumn = { id: expect.stringMatching(/autumn#chosen/), part: { by: 'chosen', text: null } };
+    expect(orders.places).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'linear:linearProjects:order-desk', part: null }), expect.objectContaining(autumn), expect.objectContaining({ id: expect.stringMatching(/first-release#chosen/) }),
+      ...['platform', 'api', 'site'].map((name) => expect.objectContaining({ id: `repository:github.com/northwind/${name}`, shared: true })),
+    ]));
+    expect(rota.places).toEqual([expect.objectContaining({ id: PLATFORM, shared: true }), expect.objectContaining(autumn)]);
+
+    const gone = await send('POST', `/${orders.id}/dismiss`, why === 'duplicate' ? { why, of: prices.id } : { why });
+    const stays = (answer: WorkstreamsAnswer) => {
+      expect(ids(answer)).toEqual(ids(now).filter((id) => id !== orders.id));
+      const { places: _places, ...one } = rota;
+      expect(called(answer, 'Staff rota')).toMatchObject(one);
+      expect(found.filing().groupOf('Studio', 'rota')).toEqual({ groupId: rota.groupId, workstreamId: rota.id });
+    };
+    stays(gone);
+    for (let i = 0; i < 2; i++) stays(await look());
+    await restart();
+    for (const answer of [await list(), await look()]) stays(answer);
   });
 });
 

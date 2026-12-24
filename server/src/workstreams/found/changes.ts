@@ -1,4 +1,4 @@
-import { isTracker, keysOf, placeKey, type Given, type KeptWorkstream, type Things } from './kept.js';
+import { isTracker, keysOf, placeKey, without, type Given, type KeptWorkstream, type Things } from './kept.js';
 import type { Listed } from './look.js';
 import type { PlaceShare } from './shares.js';
 
@@ -19,15 +19,12 @@ export const sayOf = (kept: Kept, id: string, more: Parameters<typeof say>[1]): 
 
 /** What nobody else in the list has: its threads, all of a project or its part of one, and the repositories where only this one works. */
 function ownOf({ one }: Listed, rows: readonly Listed[], kept: Kept): Things {
-  // What came to it with another one stays that one's, so that it can go back there.
-  const others = new Set(kept.filter(({ id, given }) => id !== one.id && given?.dismissed?.why !== 'wrong').flatMap(({ given }) => [...(given?.own ? keysOf(given.own) : []), ...(given?.brought ?? []).map(placeKey)]));
-  const isShared = ({ id }: PlaceShare) => rows.some((other) => other.one !== one && other.one.places.some((place) => place.id === id));
   // "Reports & Exports" is a thread of both.
-  const inOthers = new Set(rows.flatMap((other) => (other.one === one ? [] : other.one.threads)));
-  return {
-    threads: one.threads.filter((ref) => !others.has(ref) && !inOthers.has(ref)),
-    places: one.places.filter((place) => place.part?.by !== 'chosen' && !others.has(placeKey(place)) && (isTracker(place) || (place.main && !isShared(place)))),
-  };
+  const others = rows.filter((other) => other.one !== one).map((other) => other.one);
+  // What came to it with another one stays that one's, so that it can go back there.
+  const theirs = kept.filter(({ id, given }) => id !== one.id && given?.dismissed?.why !== 'wrong').flatMap(({ given }) => [...(given?.own ? [given.own] : []), { threads: [], places: given?.brought ?? [] }]);
+  const { threads, places } = without(one, new Set([...others, ...theirs].flatMap(keysOf)));
+  return { threads, places: places.filter((place) => isTracker(place) || place.main) };
 }
 
 /** Takes one out of the list. `of` is what it is a duplicate of. */
@@ -38,8 +35,6 @@ export function dismissed(kept: Kept, rows: readonly Listed[], id: string, { why
   const until = (row.share?.threads ?? []).reduce((latest, { wroteAt, madeAt }) => Math.max(latest, wroteAt, madeAt), now);
   return sayOf(kept, id, { pinned: null, stays: null, backSince: null, own: ownOf(row, rows, kept), dismissed: { why, of, group, until, at: new Date(now).toISOString() } });
 }
-
-const without = ({ threads, places }: Things, gone: ReadonlySet<string>): Things => ({ threads: threads.filter((ref) => !gone.has(ref)), places: places.filter((place) => !gone.has(placeKey(place))) });
 
 /** Brings one back with what it had. Nobody who got some of it meanwhile keeps that. */
 export function restored(kept: Kept, id: string): Kept {

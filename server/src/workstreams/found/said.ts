@@ -146,9 +146,9 @@ export function placing(sight: Sight, known: Known): Placed {
   const inRows = new Set([...things.values()].flatMap(({ threads }) => threads));
   const heads = new Map(sorted.groups.flatMap(({ key, threads }) => threads.filter((ref) => !inRows.has(ref))
     .map((ref) => [ref, words.groups.get(work.threads.get(ref)!.place ?? '') ?? ids.of.get(key)!] as const)));
-  for (const { row, of } of overlay.apart) {
-    const group = of.given?.group && ids.isThere(of.given.group) ? of.given.group : ids.of.get(row.group)!;
-    for (const ref of row.threads) if (work.threads.get(ref)!.own && !inRows.has(ref)) heads.set(ref, group);
+  for (const { one, parts } of overlay.apart) {
+    const { group } = one!.given!;
+    for (const part of parts) for (const ref of part.threads) if (work.threads.get(ref)!.own && !inRows.has(ref)) heads.set(ref, group && ids.isThere(group) ? group : ids.of.get(part.group!)!);
   }
   return { ids, overlay, things, groups, homes, heads };
 }

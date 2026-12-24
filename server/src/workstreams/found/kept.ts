@@ -26,7 +26,7 @@ export interface Given {
   context?: string;
   /** The places that they moved here, with the IDs of those that had them. Nobody else has those places any more. */
   brought?: (PlaceShare & { from?: string[] })[];
-  /** What has been its own since they took it out of the list, also once it is back. A look gives none of it to another one. */
+  /** What nobody else had when they took it out of the list. A look gives none of it to another one since then, also once it is back, but the tasks that only its threads named. */
   own?: Things;
   /** They made it or brought it back, so it is in the list also when a look finds nothing of it. */
   stays?: true;
@@ -55,8 +55,18 @@ export interface KeptWorkstream extends Things {
 export const newId = () => `work_${randomUUID().slice(0, 12)}`;
 /** What tells a place, or a part of it, from others. */
 export const placeKey = ({ id, part }: Pick<PlaceShare, 'id' | 'part'>): string => (part ? `${id}#${part.by}${part.text === null ? '' : `:${nameKey(part.text)}`}` : id);
-export const keysOf = ({ threads, places }: Things): string[] => [...threads, ...places.map(placeKey)];
+/** The same for what two can have in common. Tasks that were picked one by one count by themselves, so two such parts of a project share only the tasks that both have. */
+const keysAt = (place: PlaceShare): readonly string[] => (place.part?.by === 'chosen' ? place.tasks ?? [] : [placeKey(place)]);
+export const keysOf = ({ threads, places }: Things): string[] => [...threads, ...places.flatMap(keysAt)];
 export const isTracker = ({ id }: Pick<PlaceShare, 'id'>) => !/^(?:repository|t3_project):/.test(id);
+/** All of these but what has one of the keys. */
+export const without = ({ threads, places }: Things, gone: ReadonlySet<string>): Things => ({
+  threads: threads.filter((ref) => !gone.has(ref)),
+  places: places.flatMap((place) => {
+    const left = keysAt(place).filter((key) => !gone.has(key));
+    return left.length ? [place.part?.by === 'chosen' ? { ...place, tasks: left } : place] : [];
+  }),
+});
 
 const union = <T>(...all: (readonly T[] | undefined)[]) => [...new Set(all.flatMap((one) => one ?? []))];
 /** Each place once. All of it wins over a part. */
@@ -94,7 +104,10 @@ export function signsOf(work: Work, { threads, places }: Things): Map<string, nu
     const thread = work.threads.get(ref);
     if (thread?.own) signs.set(ref, thread.settled ? CLOSED_THREAD : OWN_THREAD);
   }
-  for (const place of places) signs.set(placeKey(place), place.part ? PART : isTracker(place) || place.main ? WHOLE : SHARED);
+  for (const place of places) {
+    const keys = keysAt(place);
+    for (const key of keys) signs.set(key, (place.part ? PART : isTracker(place) || place.main ? WHOLE : SHARED) / keys.length);
+  }
   return signs;
 }
 export const sumOf = (signs: ReadonlyMap<string, number>, isCounted: (key: string) => boolean = () => true) => [...signs].reduce((sum, [key, weight]) => sum + (isCounted(key) ? weight : 0), 0);
@@ -121,7 +134,7 @@ export function match<R extends Row>(work: Work, rows: readonly R[], kept: reado
       scores.set(one, { sum: held.sum + sum, own: held.own + own });
     };
     // What a dismissed one shared with others says little: work of today there is not that one again.
-    for (const [key, weight] of signs) for (const { one, isOwn } of having.get(key) ?? []) add(one, isOwn || !one.given?.dismissed ? weight : SHARED, isOwn ? weight : 0);
+    for (const [key, weight] of signs) for (const { one, isOwn } of having.get(key) ?? []) add(one, isOwn || !one.given?.dismissed ? weight : Math.min(weight, SHARED), isOwn ? weight : 0);
     const group = groupOf(row);
     // A name alone finds one again whose thread is gone, but only in its own group.
     for (const { one } of named.get(nameKey(row.name)) ?? []) if (scores.has(one) || one.group === group || one.given?.group === group) add(one, SAME_NAME);
