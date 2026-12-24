@@ -43,3 +43,10 @@ An unpacked copy SHALL be installed, updated and removed as one, also when the p
 #### Scenario: Remove such a copy
 - **WHEN** they run `remove.sh`
 - **THEN** the files that came with Dusk are gone, and `.git` is still there and named
+
+### Requirement: A Build Makes Only What Runs
+A build SHALL leave the tests out, so that an install spends no time, memory or room on them.
+
+#### Scenario: Install on a small computer
+- **WHEN** a person installs or updates Dusk
+- **THEN** the folders that the build makes hold no tests, and `pnpm typecheck` still checks them

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import ts from 'typescript';
 import { afterAll, describe, expect, it } from 'vitest';
 
 /* What people get when they download this repository, which GitHub makes with `git archive`. */
@@ -59,6 +60,17 @@ describe('The file that people get', () => {
     expect(await changed()).toBe(false);
     fs.appendFileSync(path.join(folder, 'README.md'), 'mine');
     expect(await changed()).toBe(true);
+  });
+
+  it('builds no tests', () => {
+    for (const name of ['packages/shared', 'server', 'web']) {
+      const at = path.join(folder, name);
+      const read = (file: string) => ts.readConfigFile(path.join(at, file), ts.sys.readFile).config;
+      expect(read('package.json').scripts.build, name).toContain('tsc -p tsconfig.build.json');
+      const { fileNames } = ts.parseJsonConfigFileContent(read('tsconfig.build.json'), ts.sys, at);
+      expect(fileNames.length, name).toBeGreaterThan(5);
+      expect(fileNames.filter((file) => file.includes('__tests__') || file.includes('.test.')), name).toEqual([]);
+    }
   });
 
   it('knows what a build makes in every package', () => {

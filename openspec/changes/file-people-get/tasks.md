@@ -5,6 +5,7 @@
 - [x] 1.3 A test finds text in the file that leads to a part that is left out
 - [x] 1.4 The tests of the rig, which stays, are apart from those of the checks, which go
 - [x] 1.5 Promises in the specs that Dusk no longer keeps are corrected, and comments name no file that nobody has
+- [x] 1.6 A build leaves the tests out, and the page about the logos no longer repeats a licence
 
 ## 2. Which files a person changed
 
