@@ -171,6 +171,24 @@ describe('reading', () => {
     expect(calls.map((call) => call.tool)).toEqual(['ListIssues', 'ListIssues']);
   });
 
+  it.each([['linear', 'connector:linear', 503], ['gitlab', 'linked:gitlab', 429]] as const)(
+    '%s: is asked at once when the person checks again, also right after a read that failed', async (id, checkId, status) => {
+      await start();
+      await new Browser(dusk).signIn(id);
+      await sync();
+      const { calls } = dusk.companies[id];
+      dusk.companies[id].odd = { toolStatus: () => ({ status, headers: { 'retry-after': '600' } }) };
+      await sync();
+      expect(health(checkId)?.state).toBe('degraded');
+      dusk.companies[id].odd = {};
+      calls.length = 0;
+      await dusk.read();
+      expect([calls, health(checkId)?.state]).toEqual([[], 'degraded']);
+      await dusk.sync.checkAgain(checkId);
+      expect(calls.length).toBeGreaterThan(0);
+      expect(health(checkId)?.state).toBe('ok');
+    });
+
   describe('a slow service', () => {
     /** Signs in to a tool whose lists then stay out, and starts a read. Returns what lets it answer. */
     async function stall(id: SignInServiceId) {

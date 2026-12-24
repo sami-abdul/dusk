@@ -902,7 +902,7 @@ async function triageHealth({ store, config, settings, signal, permit }: TaskCon
   }
   for (const sub of signedOut) {
     const id = `sub-auth:${sub.name}`;
-    alerts.set(id, alertCard(config, {
+    if (!alerts.has(id)) alerts.set(id, alertCard(config, {
       id, category: 't3', name: sub.name, state: 'broken', summary: '', detail: null, repairHint: null,
       lastCheckedAt: sub.updatedAt, lastSuccessAt: null,
     }));

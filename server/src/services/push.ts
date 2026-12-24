@@ -105,6 +105,7 @@ export function isTier1PushWorthy(
     if (
       checkId &&
       !checkId.startsWith('connector:') &&
+      !checkId.startsWith('linked:') &&
       !checkId.startsWith('vault-connector:') &&
       !checkId.startsWith('sub-auth:') &&
       checkId !== 'wattson:updater' &&

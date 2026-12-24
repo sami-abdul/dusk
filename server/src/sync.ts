@@ -49,7 +49,7 @@ import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.
 import { classifyWorkspace, T3_PROFILE_MISMATCH, t3ProfileState } from './config.js';
 import type { Store } from './db.js';
 import { quietHoursToPkt } from './onboarding/quiet-hours.js';
-import { alertCard, closeAlertsWithoutCheck, immediateHealthCards, resolveRecoveredHealth } from './services/alert-cards.js';
+import { alertCard, closeAlertsWithoutCheck, immediateHealthCards, longUnread, resolveRecoveredHealth } from './services/alert-cards.js';
 import { reconcileCards } from './services/card-dedup.js';
 import { isDecisionItemSensitive } from './services/decisions.js';
 import { evaluateCardWithRules } from './services/preferences.js';
@@ -1475,7 +1475,7 @@ export class SyncEngine {
   async checkAgain(checkId: string): Promise<void> {
     if (!this.accountReads.ownsHealthRow(checkId)) await this.syncAll(false, { accounts: false, cached: true });
     else if (checkId === 'linked:collection') await this.accountReads.start({ notify: false });
-    else await this.accountReads.restart(checkId.slice(checkId.indexOf(':') + 1));
+    else await this.accountReads.lookAgain(checkId.slice(checkId.indexOf(':') + 1));
   }
 
   /** A sync that nobody waits for. Open pages hear of what it finds, so no state is returned. */
@@ -1689,6 +1689,12 @@ export class SyncEngine {
       else this.store.deleteMeta('t3_coverage');
     }
     const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h, this.adapters);
+    const gone = longUnread(this.store, healthRes.failedSourcePrefixes);
+    if (gone.size > 0) {
+      healthRes.failedSourcePrefixes = healthRes.failedSourcePrefixes.filter((source) => !gone.has(source));
+      healthRes.preserveHealthPrefixes = healthRes.preserveHealthPrefixes?.filter((checks) => !gone.has(`health:${checks}`));
+      if (gone.has('health:sub-auth:')) healthRes.preserveSubscriptions = false;
+    }
     const vaultCommsRes = this.adapters.vault.collectComms();
     const vaultComms = vaultCommsRes.items;
     const whatsappComms = (await this.whatsapp?.collect())?.items ?? [];
@@ -1780,8 +1786,8 @@ export class SyncEngine {
     const retainedRealSubIds = new Set<string>();
     const nextSyntheticSubIds = new Set<string>();
     // A reading that leaves out a signed-out account says nothing about it. After a day of readings
-    // without it the account is gone, and with it the alert that nobody could close.
-    const newestReadingMs = Math.max(...healthRes.subscriptions
+    // without it, or of none at all, the account is gone, and with it the alert that nobody could close.
+    const newestReadingMs = gone.has('health:sub-auth:') ? Infinity : Math.max(...healthRes.subscriptions
       .filter((sub) => !syntheticRunsOnlySubIds.has(sub.id)).map((sub) => Date.parse(sub.updatedAt)).filter(Number.isFinite));
     const mergedSubsRaw = healthRes.preserveSubscriptions
       ? [
@@ -1840,7 +1846,8 @@ export class SyncEngine {
               retainedRealSubIds.add(fresh.id);
               return [fresh];
             }
-            if (!fresh && newestReadingMs - prevMs > 24 * 3600_000) return [];
+            const named = fresh && !syntheticRunsOnlySubIds.has(fresh.id);
+            if (!named && newestReadingMs - prevMs > 24 * 3600_000) return [];
             // Both `can_serve` AND an explicit quota-limited reading (never unknown/error/empty
             // coerced to limited, and never a synthetic runs.jsonl fallback with null quota fields)
             // prove the account is signed in.
@@ -2001,7 +2008,7 @@ export class SyncEngine {
       this.retireDrafts(t3Res, initialDispatchIds);
     }
 
-    // An alert has no Done, so one whose cause is gone closes here, also while no new ones are raised.
+    // Most alerts have no Done, so one whose cause is gone closes here, also while no new ones are raised.
     resolveRecoveredHealth(this.store);
     const storedIds = new Set(storedHealth.map((check) => check.id));
     closeAlertsWithoutCheck(this.store, (id) => !clearedExcludedVaultCheckIds.has(id) && (

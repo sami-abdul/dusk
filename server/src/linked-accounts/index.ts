@@ -36,6 +36,8 @@ export interface LinkedAccountsProvider {
   reportRefused(connectorId: string, generation?: number): boolean;
   /** Records that an account answered a read, so a check that failed before says nothing any more. */
   reportRead(connectorId: string, generation: number): void;
+  /** Lets the next read of this account ask its service, also when the last one failed a moment ago. */
+  askAgain(connectorId: string): void;
   /** The connector's generation now. A read that started on another one belongs to a gone account. */
   generation(connectorId: string): number;
   /** Where every message of this account goes. Null for one whose items are filed one by one. */
@@ -145,6 +147,9 @@ export function createLinkedAccountsProvider(
     },
     reportRead(connectorId, generation) {
       runtime.healthMonitor.clearFailedCheck(connectorId, generation);
+    },
+    askAgain(connectorId) {
+      signIn?.askAgain(connectorId);
     },
     generation(connectorId) {
       return runtime.connectorStore.getGeneration(connectorId);

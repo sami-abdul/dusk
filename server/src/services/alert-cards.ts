@@ -2,6 +2,7 @@ import { alertWords, closesByItself, type AlertInfo } from '@dusk/shared/alerts'
 import { isTrackerAuthError } from '../collectors/health.js';
 import { fallbackWorkspaceId } from '../config.js';
 import type { Store } from '../db.js';
+import { wasNotRead } from '../linked-accounts/cards.js';
 import type { HealthCheck, InboxCard, RuntimeConfig } from '../types.js';
 
 /** Alerts: which checks need the person, the card each one gets, and when that card closes. */
@@ -32,7 +33,8 @@ export function alertKind(check: HealthCheck): AlertKind | null {
   if (isOwnTool(check.id)) {
     if (!broken) return null;
     // Its words can say "sign-in" while nothing was refused, as in "does not let this sign-in read".
-    return check.id.startsWith('linked:') || isTrackerAuthError(check.summary) ? 'auth_grant' : 'connector_alert';
+    const refused = check.id.startsWith('linked:') ? !wasNotRead(check) : isTrackerAuthError(check.summary);
+    return refused ? 'auth_grant' : 'connector_alert';
   }
   const evidence = [check.summary, check.detail].join(' ');
   if (asksForSignIn(evidence) && !check.id.startsWith('t3:')) return 'auth_grant';
@@ -59,7 +61,8 @@ export function alertCard(
     threadId: null, threadLink: null, threadTitle: null, askMessageId: null, dueAt: null,
     sender: who, channel: 'Health', buriedTurns: 0, recommendedDefault: null, defaultDeadlinePkt: null, reversibleDefault: false,
     items: [{ ask: title, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
-    appliedRuleIds: [], snoozedUntil: null, resolvedAt: null, resolutionNote: null, metadata: { checkId: check.id, alert },
+    appliedRuleIds: [], snoozedUntil: null, resolvedAt: null, resolutionNote: null,
+    metadata: { checkId: check.id, checkName: check.name, alert },
   };
 }
 
@@ -111,9 +114,33 @@ export function resolveRecoveredHealth(store: Store): number {
   return count;
 }
 
+/** Since when each source of checks could not be read, by the start of its cards' `sourceRef`. */
+const UNREAD_KEY = 'unread_sources_v1';
+const DAY_MS = 24 * 3600_000;
+
+/**
+ * Those of the sources that failed now which nobody could read for a day. What such a source said last
+ * counts no more: its program may be gone from this computer, and most alerts have no Done.
+ */
+export function longUnread(store: Store, failed: readonly string[], nowMs = Date.now()): ReadonlySet<string> {
+  const stored = store.getMeta(UNREAD_KEY) ?? '{}';
+  let before: Record<string, unknown> = {};
+  try {
+    before = JSON.parse(stored) ?? {};
+  } catch {
+    // Counted from now.
+  }
+  const since = Object.fromEntries(failed.map((source) => {
+    const ms = Number(before[source]);
+    return [source, ms > 0 && ms <= nowMs ? ms : nowMs];
+  }));
+  if (JSON.stringify(since) !== stored) store.setMeta(UNREAD_KEY, JSON.stringify(since));
+  return new Set(failed.filter((source) => nowMs - since[source] > DAY_MS));
+}
+
 /**
  * Closes the alerts whose check is gone: an account that was removed, or a program this computer no
- * longer has. Nobody could close them otherwise, since an alert has no Done. `keep` names the checks
+ * longer has. Nobody could close them otherwise, since most alerts have no Done. `keep` names the checks
  * that say nothing now, because their source could not be read or something else closes their card.
  */
 export function closeAlertsWithoutCheck(store: Store, keep: (checkId: string) => boolean): void {

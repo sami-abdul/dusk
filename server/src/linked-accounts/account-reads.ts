@@ -12,7 +12,7 @@ import type { Store } from '../db.js';
 import { alertCard, immediateHealthCards, resolveRecoveredHealth } from '../services/alert-cards.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import type { RuntimeConfig, TrackerItem } from '../types.js';
-import { connectorName, linkedCheckId, linkedHealthCheck, type NewCard } from './cards.js';
+import { connectorName, linkedCheckId, linkedHealthCheck, unreadHealthCheck, wasNotRead, type NewCard } from './cards.js';
 import { refusedSummary, type LinkedFeedResult, type ReadOutcome } from './feed.js';
 import type { LinkedAccountsProvider } from './index.js';
 import { timedRead } from './timed-read.js';
@@ -30,6 +30,8 @@ const TRACKER_LIMIT_MS = { linear: 3 * 60_000, plane: 10 * 60_000 } as const;
 
 /** How long reads may go on failing, or coming back incomplete, before that counts as lasting. */
 const PERSISTENT_MS = 15 * 60_000;
+/** What is said of a read that got no answer at all, as every read of a computer without a network does. */
+const NO_ANSWER = /\b(?:timed out|did not answer|fetch error|read failed)\b|(?<!that )could not be read/;
 /** A read that was given up but never ends frees its account for the next one after this. */
 const LINE_FREE_MS = 10 * 60_000;
 /** How long after a change to an item its tracker is read again, so several in a row are followed by one read. */
@@ -119,6 +121,8 @@ export class AccountReads {
   private readonly heardOn = new Map<Tracker, string>();
   /** Accounts whose saved sign-in could not be opened on their last visit. */
   private readonly unopened = new Set<string>();
+  /** Whether the service of each connected account answered at all on its last read. */
+  private readonly reached = new Map<string, boolean>();
   private clocks: Clocks;
   private closing = false;
 
@@ -139,6 +143,12 @@ export class AccountReads {
       visit.notify ||= notify;
       return visit.filed;
     }));
+  }
+
+  /** Asks one account now, because the person wants to know, also when its last read failed a moment ago. */
+  async lookAgain(id: string): Promise<void> {
+    this.deps.provider()?.askAgain(id);
+    await this.restart(id);
   }
 
   /** Reads one account again, as after a connect or a Disconnect. What an earlier read still brings is dropped. */
@@ -404,7 +414,7 @@ export class AccountReads {
         found.push(row);
         alerts.push(alertCard(this.deps.config, row));
         waiting.add(id);
-        delete clocks[id].failing;
+        this.doesNotFail(id, clocks[id], false);
       } else {
         const row = this.trackerHealth(id, tracker.res, kept, clocks[id], generation, nowIso);
         if (row) {
@@ -416,6 +426,14 @@ export class AccountReads {
       }
     } else if (isTracker(id)) {
       this.trackerItemsAre(id, 'kept', getTodayPkt(), nowIso);
+    } else if (linked) {
+      const { read, words } = linked.outcomes.get(id) ?? {};
+      const at = found.findIndex(wasNotRead);
+      if (at < 0) this.doesNotFail(id, clocks[id], read === true);
+      else if (this.failsForLong(id, clocks[id], found[at].summary, generation, nowIso)) {
+        found[at] = { ...found[at], state: 'broken', detail: words ?? null };
+        alerts.push(alertCard(this.deps.config, found[at]));
+      }
     }
     // A row that is not good keeps the time the account last answered, so its alert can say since when.
     const answered = new Map(store.listHealthChecks().map((check) => [check.id, check.lastSuccessAt]));
@@ -531,7 +549,7 @@ export class AccountReads {
       repairHint: state === 'ok' ? null : res.repair ?? repair, lastCheckedAt: nowIso, lastSuccessAt: res.error ? null : nowIso,
     });
     if (!res.error) {
-      delete clocks.failing;
+      this.doesNotFail(source, clocks, true);
       // Items that came incomplete keep their last good rows. Health says so, and turns ok on the next
       // complete read. That is not a failure, so it runs no clock toward a broken alert.
       if (kept > 0 || res.incomplete || res.note) {
@@ -541,13 +559,29 @@ export class AccountReads {
       return row('ok', `${res.items.length} ${items} synced`);
     }
     if (/not configured/i.test(res.error)) {
-      delete clocks.failing;
+      this.doesNotFail(source, clocks, false);
       return null;
     }
-    const nowMs = Date.parse(nowIso);
-    clocks.failing = tick(clocks.failing, generation === undefined ? null : String(generation), nowMs);
+    const lasting = this.failsForLong(source, clocks, res.error, generation, nowIso);
     const partial = /\bpartial\b/i.test(res.error);
-    return row(isTrackerAuthError(res.error) || (!partial && lasts(clocks.failing, nowMs)) ? 'broken' : 'degraded', res.error);
+    return row(isTrackerAuthError(res.error) || (!partial && lasting) ? 'broken' : 'degraded', res.error);
+  }
+
+  /** Moves on since when an account cannot be read, and says whether that is for long by now. */
+  private failsForLong(id: string, clocks: Clocks[string], error: string, generation: number | undefined, nowIso: string): boolean {
+    this.reached.set(id, !NO_ANSWER.test(error));
+    // When not one of several accounts gets an answer, this computer has no network, and no account is at fault.
+    const offline = this.reached.size > 1 && ![...this.reached.values()].includes(true);
+    const nowMs = Date.parse(nowIso);
+    clocks.failing = tick(offline ? undefined : clocks.failing, generation === undefined ? null : String(generation), nowMs);
+    return lasts(clocks.failing, nowMs);
+  }
+
+  /** Forgets since when an account cannot be read: it answered, or there is nothing to ask it. */
+  private doesNotFail(id: string, clocks: Clocks[string], answered: boolean): void {
+    delete clocks.failing;
+    if (answered) this.reached.set(id, true);
+    else this.reached.delete(id);
   }
 
   /** Raises what needs the person, and takes back what this read shows is over. */
@@ -564,8 +598,10 @@ export class AccountReads {
         this.closeAlert(`auto-health:connector:${id}`);
       }
     }
-    // A sign-in card closes once its account works again or is disconnected.
-    if (waiting && !waiting.has(id)) this.closeAlert(`auto-health:${linkedCheckId(id)}`);
+    // The alert of an account closes once it is read again or disconnected. One that only does not answer
+    // keeps an alert that says so, and closes one that asked for a sign-in, which was made since.
+    const card = store.getCardById(`auto-health:${linkedCheckId(id)}`);
+    if (card && waiting && !waiting.has(id) && (card.kind === 'auth_grant' || !rows.some(wasNotRead))) this.closeAlert(card.id);
   }
 
   private closeAlert(cardId: string): void {
@@ -590,9 +626,8 @@ export class AccountReads {
 
 /** The same account, as if it had not answered: an answer the store refused says nothing. */
 function unstorable(id: string, found: Found): Found {
-  const error = `${connectorName(id)} sent something that could not be stored`;
-  const nowIso = new Date().toISOString();
-  const nothing = { items: [], error };
+  const reason = 'sent something that could not be stored';
+  const nothing = { items: [], error: `${connectorName(id)} ${reason}` };
   if (found.tracker) return { ...found, tracker: { ...found.tracker, res: nothing, refused: false, changes: [] } };
   return {
     ...found,
@@ -600,7 +635,7 @@ function unstorable(id: string, found: Found): Found {
       ...found.linked,
       cards: [], comms: [], scanned: undefined, alertCards: [], settledConnectorIds: new Set(), seenFingerprints: new Set(),
       signInConnectorIds: new Set(), legacyFingerprints: new Map(), outcomes: new Map(), afterStored: undefined,
-      health: [linkedHealthCheck(id, 'degraded', `${error}. Its cards stay as they were.`, nowIso)],
+      health: [unreadHealthCheck(id, reason, new Date().toISOString())],
     },
   };
 }

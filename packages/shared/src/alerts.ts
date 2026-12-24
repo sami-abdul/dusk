@@ -77,6 +77,9 @@ export function alertWords(check: Pick<HealthCheck, 'id' | 'name' | 'summary' | 
       return words('No new WhatsApp messages for a while', 'Check the program that brings them in.', { who: 'WhatsApp' });
     case 'host:local-resources':
       return words(`The computer ${name} runs on is short of memory`, 'Close programs you do not need there.', { who: 'Your computer' });
+    case 'wattson:stale':
+      // Its own words count the minutes.
+      return words('The checks of your computer are out of date', `What Health says about it may be old. ${AGAIN}`, { who: 'Your computer' });
   }
 
   if (check.id.startsWith('sub-auth:')) {
@@ -120,13 +123,20 @@ export function isHostAlert(card: Pick<InboxCard, 'source' | 'metadata'>): boole
 
 /** Cards about the plan for tidying. Whoever wants no tidying may be done with them. */
 const TIDYING = new Set<unknown>(['pick-tidying-plan', 'maintenance-plan']);
+/** Alerts that say only that nothing new came. Nobody can tell a fault from something the person no longer uses. */
+const SILENT = new Set<unknown>(['connector:whatsapp-bridge', 'wattson:stale']);
 
-/**
- * Whether the card closes when its cause is gone, and only then. Done or Hide would say that it is
- * dealt with while the plan is still signed out, so such a card can only be put off.
- */
+/** Whether the card closes once its cause is gone. */
 export function closesByItself(card: Pick<InboxCard, 'source' | 'metadata'>): boolean {
   return isHostAlert(card) && !TIDYING.has(card.metadata.checkId);
+}
+
+/**
+ * Whether the card closes only then. Done or Hide would say that it is dealt with while the plan is
+ * still signed out, so such a card can only be put off.
+ */
+export function onlyClosesByItself(card: Pick<InboxCard, 'source' | 'metadata'>): boolean {
+  return closesByItself(card) && !SILENT.has(card.metadata.checkId);
 }
 
 /** Whether looking again now can find it works. A tool that refused is not asked again until it is connected again. */

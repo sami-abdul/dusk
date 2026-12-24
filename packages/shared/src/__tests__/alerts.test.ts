@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alertInfo, alertWords, BRAND, canCheckAgain, closesByItself, isHostAlert, PICK_PLAN } from '../index.js';
+import { alertInfo, alertWords, BRAND, canCheckAgain, closesByItself, isHostAlert, onlyClosesByItself, PICK_PLAN } from '../index.js';
 import type { HealthCheck, InboxCard } from '../types.js';
 
 const { name } = BRAND;
@@ -23,6 +23,9 @@ const ALERTS: [Asked, boolean, { who: string; title: string; button: string | nu
   [check('connector:whatsapp-bridge', 'WhatsApp Bridge'), false, { who: 'WhatsApp', title: 'No new WhatsApp messages for a while', button: null }],
   [check('vault-connector:missive', 'Missive'), true, { who: 'Missive', title: 'Sign in to Missive again', button: null }],
   [check('vault-connector:missive', 'Missive'), false, { who: 'Missive', title: 'Missive does not work', button: null }],
+  [check('wattson:stale', 'Host: fleet-health timer', { summary: 'Fleet health snapshot has not updated for 61 minutes.' }), false, {
+    who: 'Your computer', title: 'The checks of your computer are out of date', button: null,
+  }],
   [check('host:local-resources', 'Memory'), false, {
     who: 'Your computer', title: `The computer ${name} runs on is short of memory`, button: null,
   }],
@@ -70,6 +73,13 @@ describe('what an alert lets the person do', () => {
     expect([alert('linked:github', 'auth_grant'), alert('t3:history-reader'), machine].map(closesByItself)).toEqual([true, true, true]);
     expect([alert('pick-tidying-plan'), alert('maintenance-plan'), agentAsk].map(closesByItself)).toEqual([false, false, false]);
     expect([alert('pick-tidying-plan'), machine, agentAsk].map(isHostAlert)).toEqual([true, true, false]);
+  });
+
+  it('is done only when its cause is gone, except one that says no more than that nothing new came', () => {
+    const quiet = [alert('connector:whatsapp-bridge'), alert('wattson:stale')];
+    expect([alert('linked:github', 'auth_grant'), alert('connector:linear'), machine].map(onlyClosesByItself)).toEqual([true, true, true]);
+    expect([...quiet, alert('pick-tidying-plan'), agentAsk].map(onlyClosesByItself)).toEqual([false, false, false, false]);
+    expect(quiet.map(closesByItself)).toEqual([true, true]);
   });
 
   it('is looked at again only where a second look can find something else', () => {

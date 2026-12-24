@@ -877,7 +877,8 @@ export async function collectHealthAndUsage(
     detail: null,
     repairHint: memory.short ? 'Memory is short. Close programs you do not need.' : null,
     lastCheckedAt: now,
-    lastSuccessAt: now,
+    // An alert says since when from this, so while memory is short it is not now.
+    lastSuccessAt: memory.short ? null : now,
   });
 
   return {

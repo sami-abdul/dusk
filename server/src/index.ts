@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { canCheckAgain, closesByItself, isHostAlert } from '@dusk/shared/alerts';
+import { canCheckAgain, isHostAlert, onlyClosesByItself } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import { matchesDraftBodyHash, normalizeDraftReceiptBodyHash } from '@dusk/shared/decisions';
 import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
@@ -3491,7 +3491,7 @@ export async function createApp(opts?: {
         (body.expectedSnoozedUntil !== undefined && card.snoozedUntil !== body.expectedSnoozedUntil)) {
       return reply.code(409).send({ error: 'This card changed. Refresh before updating its status.' });
     }
-    if (isClosed(body.status) && closesByItself(card)) return reply.code(409).send(staysOpen);
+    if (isClosed(body.status) && onlyClosesByItself(card)) return reply.code(409).send(staysOpen);
 
     let createdRuleId: string | undefined;
     let resolutionNote = body.note ?? null;
@@ -3570,7 +3570,7 @@ export async function createApp(opts?: {
     // Among cards that are closed together, an alert stays.
     const ids = body.ids.filter((id) => {
       const card = isClosed(body.status) && store.getCardById(id);
-      return !card || !closesByItself(card);
+      return !card || !onlyClosesByItself(card);
     });
     if (ids.length === 0 && body.ids.length > 0) return reply.code(409).send(staysOpen);
 

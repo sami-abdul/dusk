@@ -111,7 +111,7 @@ When an agent gives a reason for having no default, the card SHALL show it.
 - **THEN** the question says that the agent waits, and why
 
 ### Requirement: Alerts Stay Until Their Cause Is Gone
-An alert about a plan, an account, a machine or a reader SHALL say what stopped, since when and what that means for the person. When the repair is made in Dusk, one button SHALL lead to it, and else the card SHALL say where it is made. When looking again can find that it works, the alert SHALL offer Check again, which SHALL say what it found. An alert SHALL close when its cause is gone or was taken away, and only then, and the page SHALL say so when that happens while the person looks at it. It SHALL offer Snooze and SHALL NOT offer Done, Hide, Priority or an answer, and Dusk SHALL refuse Done, Hide and an answer from a page that still offers them. Its words SHALL NOT change while its cause stays the same. A card that asks for a plan for tidying is about a choice and SHALL keep Done.
+An alert about a plan, an account, a machine or a reader SHALL say what stopped, since when and what that means for the person. When the repair is made in Dusk, one button SHALL lead to it, and else the card SHALL say where it is made. When looking again can find that it works, the alert SHALL offer Check again, which SHALL say what it found. An alert SHALL close when its cause is gone or was taken away, and only then, and the page SHALL say so when that happens while the person looks at it. It SHALL offer Snooze and SHALL NOT offer Done, Hide, Priority or an answer, and Dusk SHALL refuse Done, Hide and an answer from a page that still offers them. Its words SHALL NOT change while its cause stays the same. A card that asks for a plan for tidying is about a choice and SHALL keep Done. So SHALL an alert that says only that nothing new came, because the person may no longer use what it is about.
 
 #### Scenario: Plan signed out
 - **WHEN** the Gemini plan is signed out
@@ -125,6 +125,22 @@ An alert about a plan, an account, a machine or a reader SHALL say what stopped,
 #### Scenario: A tool that refused
 - **WHEN** GitHub no longer accepts the sign-in it was connected with
 - **THEN** the card reads "Connect GitHub again", its button opens GitHub in Settings, and it closes once GitHub is connected again or removed
+
+#### Scenario: A tool that does not answer
+- **WHEN** GitHub has not answered for 15 minutes while other tools answer
+- **THEN** the card reads "Nothing new from GitHub for a while", says since when, goes to the phone, and closes with the first answer
+
+#### Scenario: A computer without a network
+- **WHEN** not one of three connected tools answers for an hour
+- **THEN** no tool gets an alert
+
+#### Scenario: Something the person no longer uses
+- **WHEN** no WhatsApp message came for three days and the person presses Done
+- **THEN** the card is closed, and comes back only after messages came again and stopped
+
+#### Scenario: A program that was removed
+- **WHEN** the program that said that the Gemini plan is signed out was removed from the computer
+- **THEN** the card closes by itself a day later
 
 #### Scenario: Several cards ticked
 - **WHEN** the person selects cards to mark them done
