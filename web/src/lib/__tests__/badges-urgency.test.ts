@@ -389,6 +389,8 @@ describe('live workspace and queue rendering', () => {
     const cards = [closed('by hand', { resolutionNote: 'marked_done_in_inbox' }), closed('in t3', { items, resolutionNote: 'answered_in_t3' }),
       closed('words', { resolutionNote: 'Blue, please' }), closed('a word of the language', { resolutionNote: 'constructor' }),
       closed('by an agent', { resolutionNote: 'non_user_thread_filtered' }), closed('default', { resolutionNote: 'default: Keep the layout' }),
+      closed('lane and file', { resolutionNote: 'max lane\n\nBlue, please\n\nAttached files:\n- /data/uploads/blue.png' }),
+      closed('file alone', { resolutionNote: 'Attached files:\n- /data/uploads/blue.png' }), closed('draft', { resolutionNote: 'Confirmed sent.' }),
       closed('hidden', { status: 'hidden', resolutionNote: 'hidden_by_operator' }),
       closed('rule', { status: 'hidden', resolutionNote: 'suppressed_by_rule' }), closed('no time', { resolvedAt: null }),
       closed('hidden as it came', { status: 'hidden', resolutionNote: 'suppressed_by_rule', resolvedAt: null }),
@@ -400,6 +402,9 @@ describe('live workspace and queue rendering', () => {
     expect(row('a word of the language')).toBe('Checkout page 1h Summary “constructor”');
     expect(row('by an agent')).toBe('Checkout page 1h Summary An agent started its thread, not you');
     expect(row('default')).toBe('Checkout page 1h Summary Default: Keep the layout');
+    expect(row('lane and file')).toBe(row('words'));
+    expect(row('file alone')).toBe('Checkout page 1h Summary Answered here');
+    expect(row('draft')).toBe('Checkout page 1h Summary You said that it was sent');
     expect(row('hidden')).toBe('Checkout page 1h Summary Hidden');
     expect(row('rule')).toBe('Checkout page 1h Summary Hidden by a rule');
     expect(row('no time')).toBe('Checkout page 10m Summary');

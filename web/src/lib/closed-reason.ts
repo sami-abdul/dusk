@@ -59,12 +59,19 @@ export function closedReason(note: string | null): string | null {
   return said ?? (isCode(note) ? note.replaceAll('_', ' ') : note);
 }
 
+/** What a person wrote, without what the app sends the agent around it: the lane before it, and the paths of the files after it. */
+const ownWords = (note: string) => note.replace(/^(?:min|max) lane\n\n/, '').replace(/(?:^|\n\n)Attached files:\n[\s\S]*$/, '');
+
 /** How a card came to be in Closed, in a few words for its row. Null after a plain Done, as most of them are. */
 export function howClosed({ status, resolutionNote: note }: Pick<InboxCard, 'status' | 'resolutionNote'>): string | null {
   if (status === 'hidden') return note === 'suppressed_by_rule' ? 'Hidden by a rule' : 'Hidden';
   const reason = closedReason(note);
   if (!note || !reason) return null;
-  return isCode(note) || note.startsWith('default: ') ? capital(reason) : `“${reason}”`;
+  if (isCode(note) || note.startsWith('default: ')) return capital(reason);
+  // The app's own words, after a person slid to say that they sent a draft.
+  if (note === 'Confirmed sent.') return capital(REASONS.confirmed_sent_in_comms);
+  const words = ownWords(note);
+  return words ? `“${words}”` : capital(REASONS.answered_in_dusk);
 }
 
 /** When a card was closed. One that a rule hid as it came in has no such time, and any change of a rule writes to it again. */

@@ -686,7 +686,8 @@ export function CardDetail({
 
   // ── Bring the ask on screen when the card opens and when its history arrives ──
   const askRef = useRef<HTMLDivElement | null>(null);
-  const prepend = useRef<{ height: number; top: number } | null>(null);
+  /** How high the conversation was when older messages were asked for. */
+  const prepend = useRef<number | null>(null);
   // While the thread is still settling (history, images and tables arrive after the first
   // paint), the view is put back on the ask. The reader's first touch ends that.
   const settleUntil = useRef(0);
@@ -714,12 +715,11 @@ export function CardDetail({
     const row = askRef.current;
     const viewport = row?.closest<HTMLElement>('[role="region"]');
     if (!row || !viewport) return;
-    if (prepend.current) {
-      // Older messages were added above: stay on the message the reader was on.
-      const { height, top } = prepend.current;
+    if (prepend.current !== null) {
+      // Older messages were added above: stay on the message the reader is on, also when they have read on since.
+      viewport.scrollTop += viewport.scrollHeight - prepend.current;
       prepend.current = null;
       settleUntil.current = 0;
-      viewport.scrollTop = top + (viewport.scrollHeight - height);
       return;
     }
     alignAsk();
@@ -767,7 +767,7 @@ export function CardDetail({
 
   const loadEarlier = () => {
     const viewport = askRef.current?.closest<HTMLElement>('[role="region"]');
-    if (viewport) prepend.current = { height: viewport.scrollHeight, top: viewport.scrollTop };
+    if (viewport) prepend.current = viewport.scrollHeight;
     void timeline.loadEarlier();
   };
 
