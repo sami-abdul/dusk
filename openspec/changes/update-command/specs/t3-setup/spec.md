@@ -15,6 +15,10 @@ The repository SHALL ship a script that installs, removes and reports a per-user
 - **WHEN** the user runs the script's stop, logs in again and later runs its start
 - **THEN** Dusk stays off until that start and then runs with the same inbox, and the stop printed the line to type
 
+#### Scenario: The system does not stop it
+- **WHEN** the user runs the script's stop, and systemd or launchd does not stop the service, as after `su` without a session of its own
+- **THEN** the service file stays, and the script says that Dusk was not stopped and what to do
+
 #### Scenario: Remove
 - **WHEN** the user runs the script's uninstall
 - **THEN** the service is stopped and its file removed, and the checkout is left as it was

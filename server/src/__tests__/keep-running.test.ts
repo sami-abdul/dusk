@@ -38,7 +38,18 @@ function scratch(built = true, waitSeconds = 30) {
   mkdirSync(bin);
   const log = path.join(dir, 'calls.log');
   const systemctl = path.join(bin, 'systemctl');
-  writeFileSync(systemctl, `#!/bin/sh\necho "systemctl $*" >> '${log}'\nexit 0\n`);
+  // With this file systemd stops nothing, and says of the service what stands in the file.
+  const stays = path.join(dir, 'stays');
+  writeFileSync(systemctl, [
+    '#!/bin/sh',
+    `echo "systemctl $*" >> '${log}'`,
+    `[ -e '${stays}' ] || exit 0`,
+    'case "$2" in',
+    "  disable) echo 'Failed to connect to bus' >&2; exit 1 ;;",
+    `  is-active) cat '${stays}' ;;`,
+    'esac',
+    '',
+  ].join('\n'));
   chmodSync(systemctl, 0o755);
   // A fake launchd with one label. The file \`loaded\` holds the plist the label was loaded from, and
   // \`print\` reports it as the real one does; with no such file it answers that no job is loaded.
@@ -97,7 +108,7 @@ function scratch(built = true, waitSeconds = 30) {
     }
   };
   const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
-  return { checkout, home, tools, run, runIn, calls, loaded, more, bootoutFails, printFails, bootoutCode, lingers, notReady, state };
+  return { checkout, home, tools, run, runIn, calls, loaded, more, bootoutFails, printFails, bootoutCode, lingers, notReady, state, stays };
 }
 
 describe('Keeping Dusk running', () => {
@@ -315,6 +326,34 @@ describe('Keeping Dusk running', () => {
       expect(install(process.pid, null).out).toContain(runs);
       const gone = spawnSync('true').pid;
       expect(install(gone, gone).out).toContain(runs);
+    },
+  );
+
+  it.each(['Darwin', 'Linux'] as const)('does not say on %s that it is stopped while a copy in a terminal goes on', (system) => {
+    const s = scratch();
+    expect(s.run(system, 'start').code).toBe(0);
+    const data = path.join(s.checkout, 'data');
+    mkdirSync(data);
+    writeFileSync(path.join(data, 'running.json'), JSON.stringify({ pid: process.pid, url: 'http://127.0.0.1:8470', build: null, parent: process.ppid }));
+    const stopped = s.run(system, 'stop');
+    expect(stopped.code).toBe(0);
+    expect(stopped.out).toContain(`${BRAND.name} no longer starts when you log in, but it still runs in a terminal now. Press Ctrl+C there to stop it.`);
+    expect(stopped.out).not.toContain('is stopped');
+  });
+
+  // Without a session of its own, as after su, systemctl reaches nothing and says no word on the service.
+  it.each([['', true], ['active', true], ['activating', true], ['inactive', false], ['failed', false]])(
+    'takes the service away on Linux only when systemd stopped it or says that it is off: "%s"',
+    (word, goesOn) => {
+      const s = scratch();
+      s.run('Linux', 'start');
+      writeFileSync(s.stays, word);
+      const stopped = s.run('Linux', 'stop');
+      expect(existsSync(path.join(s.home, '.config/systemd/user/command-inbox.service'))).toBe(goesOn);
+      expect(stopped.code).toBe(goesOn ? 1 : 0);
+      expect(stopped.out).toContain(goesOn
+        ? `Failed to connect to bus\nsystemd did not stop ${BRAND.name}, for the reason above. If you came to this account with su or sudo, log in to it directly. Then run: sh `
+        : `${BRAND.name} is stopped, and stays off when you log in.`);
     },
   );
 

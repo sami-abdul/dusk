@@ -238,7 +238,12 @@ say_installed() {
 }
 
 say_removed() {
-  if [ "$ACTION" = stop ]; then
+  local node
+  node="$(command -v node || true)"
+  # The service may have waited for a copy in a terminal, which goes on without it.
+  if [ "$ACTION" = stop ] && [ -n "$node" ] && runs_in_terminal "$node"; then
+    echo "$APP no longer starts when you log in, but it still runs in a terminal now. Press Ctrl+C there to stop it. To have it start by itself again, run: $START"
+  elif [ "$ACTION" = stop ]; then
     echo "$APP is stopped, and stays off when you log in. Your inbox stays as it is. To start it again, run: $START"
   else
     echo "Removed the $NAME service. $APP no longer starts on its own."
@@ -305,7 +310,16 @@ uninstall_linux() {
     return 0
   fi
   check_ours "$unit"
-  "$SYSTEMCTL" --user disable --now "$NAME.service" || true
+  # Nothing here can stop a service whose file is gone, so the file stays until systemd says it is off.
+  if ! "$SYSTEMCTL" --user disable --now "$NAME.service"; then
+    case "$("$SYSTEMCTL" --user is-active "$NAME.service" 2>/dev/null)" in
+      inactive | failed | unknown) ;;
+      *)
+        echo "systemd did not stop $APP, for the reason above. If you came to this account with su or sudo, log in to it directly. Then run: $AGAIN" >&2
+        exit 1
+        ;;
+    esac
+  fi
   rm -f "$unit"
   "$SYSTEMCTL" --user daemon-reload
   say_removed
