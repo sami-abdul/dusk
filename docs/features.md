@@ -40,9 +40,11 @@ Slack can miss a mention in a reply when the first message of that thread is not
 
 ## Workstreams
 
-What you are working on, as Dusk finds it in your T3 threads, your repositories and your projects in Linear and Plane. One line for each piece of work says where it stands, what comes next, who it waits on and when it last moved. In each group the work that needs you stands first, and what has been quiet for a while is folded into one line.
+What you are working on, as Dusk finds it in your T3 threads, your repositories and your projects in Linear and Plane. One line for each piece of work says where it stands, what comes next, who it waits on and when it last moved. In each group the work that needs you stands first, then what is done, and what has been quiet for a while is folded into one line.
 
 Press a line, and the panel at the side shows what needs you there. You answer its questions right in the panel. Each is the same card as in **Needs you**, and after an answer the next one opens. Below the list of questions stand the reviews that wait on you and the tasks that are late or due. Press the name of a group for the questions of all its work.
+
+When an agent has finished something for you to look at or try, the line says **Done** in bright green, what is finished and how to look at it. A green dot at **Workstreams** in the sidebar tells you from any screen, without an alert. The panel has the link and what the agent wrote, and two ways on. **Looks good** takes it off the list and sends nothing to anybody. What you write under **Say what to change** goes to the agent. It also leaves the list when you write in that thread, when the agent asks you something, and after 14 days.
 
 The button at the end of a line has the number of its open pull requests and lists all of them in the panel, those that wait on you first, each with who reviews it and when it last moved. The arrow at the start of a line unfolds its tasks. **About** in the panel says what the work waits on, what comes next, and in which repositories and projects it lives. Pull the edge of the panel to make it wider.
 

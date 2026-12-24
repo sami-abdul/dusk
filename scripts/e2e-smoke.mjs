@@ -1005,14 +1005,14 @@ async function main() {
       check(await js(ONE_LINE_WORK_NAMES), 'each name sits on one line');
       equal(
         await js(`Array.from(document.querySelectorAll('[data-work-title] [data-tab]')).map((tab) => tab.dataset.tab + ' ' + tab.dataset.count)`),
-        ['all 2', 'needs_you 1', 'moving 1', 'waiting 0'],
+        ['all 2', 'needs_you 1', 'done 0', 'moving 1', 'waiting 0'],
         'the tabs count them by how they stand'
       );
       const row = (await text(PAYMENTS)).replace(/\s+/g, ' ');
       for (const words of ['Needs you', 'One review waits for you.']) check(row.includes(words), `a row says "${words}"`);
       check(!row.includes('Waits on'), 'a row whose work goes on names nobody that it waits on');
       check(!row.includes('PAY-44'), 'its tasks stay folded until a press');
-      equal(await navBadge('workstreams'), 0, 'no count on Workstreams');
+      equal([await navBadge('workstreams'), await count('[data-nav-dot]')], [0, 0], 'no count on Workstreams, and no dot while nothing is done');
 
       // A press shows what needs the person there, beside a list that stays as it is
       const places = `[...document.querySelectorAll('[data-work-row]')].map((one) => Math.round(one.getBoundingClientRect().top))`;
@@ -1133,6 +1133,72 @@ async function main() {
       await until(`${PAYMENTS_GROUP} === 'ws-beta'`, 'a drag takes it to another group');
       await cdp.press('z', { ctrl: true });
       await until(`${PAYMENTS_GROUP} === 'ws-alpha'`, 'Undo puts it back');
+    });
+
+    // No agent has finished anything in this run, so the page is told of something. The way of the server has tests of its own, with two machines.
+    await section('workstreams: what an agent finished', async () => {
+      await goTo('inbox');
+      await js(`(() => {
+        const real = window.fetch;
+        const piece = {
+          id: 'piece-e2e', threadId: 'thread-e2e', thread: 'Readable buttons', link: null, machine: 'Studio', what: 'Every button can be read', look: 'Open the page with all buttons.',
+          url: 'https://example.com/studio/site/pull/91', at: new Date(Date.now() - 480000).toISOString(), by: 'plan',
+        };
+        const calls = window.finishedCalls = [];
+        let over = false;
+        const isIt = ({ name }) => name === 'Accessibility' && !over;
+        const row = (one) => (isIt(one) ? { ...one, standing: 'done', finished: [piece] } : one);
+        const all = (list, more) => ({ ...list, workstreams: list.workstreams.map(row), ...more });
+        const inside = (one) => (isIt(one) ? { ...row(one), finished: [{ ...piece, report: 'All 24 buttons are dark on light now.' }] } : one);
+        const read = (path) => real(path).then((answer) => answer.json());
+        const json = (body) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+        window.fetch = async (to, init = {}) => {
+          const { pathname } = new URL(to?.url ?? to, location.href);
+          const own = pathname.split('/api/workstreams')[1];
+          const call = { '/finished/piece-e2e/seen': 'seen', '/finished/piece-e2e/reply': 'reply', '/undo': 'undo' }[own];
+          if (call) {
+            calls.push(call === 'reply' ? JSON.parse(init.body).message : call);
+            over = call !== 'undo';
+            if (call === 'reply') return json({ ok: true, keptOpen: false, askSuperseded: false, dispatchedMessage: 'sent', messageId: 'message-e2e', snapshot: await read('/api/snapshot') });
+            return json(all(await read('/api/workstreams'), call === 'seen' && { undo: 'undo-e2e' }));
+          }
+          if (own === '' && (init.method ?? 'GET') === 'GET') return json(all(await read(to)));
+          return /^\\/[^/]+$/.test(own ?? '') && (init.method ?? 'GET') === 'GET' ? json(inside(await read(to))) : real(to, init);
+        };
+        return true;
+      })()`);
+      const DONE_ROW = '[data-work-row][aria-label="Accessibility"]';
+      const standing = `document.querySelector('${DONE_ROW}')?.dataset.standing`;
+      const calls = () => js('window.finishedCalls');
+      const place = () => js(`Math.round(document.querySelector('${DONE_ROW}').getBoundingClientRect().top)`);
+      await goTo('workstreams');
+      await until(`${standing} === 'done'`, 'the row is done');
+      equal(await js(`[...document.querySelectorAll('[data-work-title] [data-tab]')].map((tab) => tab.getAttribute('aria-label') ?? tab.innerText.trim())[2]`), 'Done 1', 'the tab after "Needs you" counts it');
+      const row = (await text(DONE_ROW)).replace(/\s+/g, ' ');
+      for (const words of ['Done', 'Every button can be read', 'Next Open the page with all buttons.']) check(row.includes(words), `its row says "${words}"`);
+      await cdp.pointerClick(`${DONE_ROW} .work-name`, 'Accessibility');
+      await until(`${CHOSEN_WORK} === 'Accessibility' && ${WORK_PART} === 'done'`, 'the panel opens on what is finished');
+      await until(`document.querySelector('[data-work-report]')?.innerText.includes('All 24 buttons')`, 'with what the agent wrote');
+      equal(await js(`document.querySelector('[data-work-look]')?.innerText.trim()`), 'Open pull request #91', 'and the way to look at it');
+
+      const stood = await place();
+      await cdp.pointerClick('[data-work-good]', 'Looks good');
+      await until(`${standing} === 'moving'`, 'it is off the list of what is done at once');
+      equal(await place(), stood, 'and its line keeps its place');
+      await waitText('Undo', 'the way back');
+      await cdp.clickText('Undo');
+      await until(`${standing} === 'done'`, 'Undo brings it back');
+      equal(await calls(), ['seen', 'undo'], 'nothing went to the agent');
+
+      await cdp.pointerClick(`${DONE_ROW} .work-name`, 'its line again');
+      await cdp.press('a');
+      await until(`document.activeElement?.closest('[data-work-done-foot]') && document.activeElement.matches('textarea')`, 'A goes into the field for what to change');
+      await cdp.type('The one in the footer, too.');
+      await cdp.press('Enter');
+      await until(`document.querySelector('${DONE_ROW} .work-status')?.innerText === 'The agent has it.'`, 'one press sends it, and the row says that the agent has it');
+      equal((await calls()).slice(2), ['The one in the footer, too.'], 'it went out once');
+      await browser.navigate(`${synthetic.baseUrl}/?view=workstreams`);
+      await untilWork('Payments,Accessibility', 'the list as the server has it');
     });
 
     // ── 12. Health ──

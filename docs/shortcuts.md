@@ -24,14 +24,14 @@ Press `?` in the app for the same list. There it leaves out what does nothing on
 
 ## Workstreams
 
-A, C and R work on a group too, once a press on its name has chosen it. While you are in a question in the panel, the keys of the queue, the decisions and the reply count, as in Needs you, and `J` and `K` go through the questions.
+A, C and R work on a group too, once a press on its name has chosen it. While you are in a question in the panel, the keys of the queue, the decisions and the reply count, as in Needs you, and `J` and `K` go through the questions. Where something is done, `A` goes into the field for what to change.
 
 | Key | What it does |
 |---|---|
 | `J` `↓` | Next workstream |
 | `K` `↑` | Previous workstream |
 | `↵` | Show what needs you there |
-| `A` | Answer it, with the keys of a card |
+| `A` | Answer it, or say what to change |
 | `Esc` | Go back from a question to its row |
 | `→` `←` | Show its tasks, or fold them |
 | `C` | Write what it is about |
