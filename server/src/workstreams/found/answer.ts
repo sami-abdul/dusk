@@ -1,9 +1,8 @@
 import { WORK_NAME_MAX } from '@dusk/shared/types';
 import { z } from 'zod';
-import { claimedGroups } from '../../collectors/tracker-ownership.js';
-import type { TrackerWorkspace } from '../sources.js';
 import { ownerOf, type Place, type Work, type WorkFacts } from './facts.js';
 import { Groups } from './groups.js';
+import { namedInSettings } from './named.js';
 import { after, inside, isFolder, isPeriod, nameKey, partsOf, shown, tidy } from './names.js';
 import { isChanged, type AskedRow, type AskedThing, type Numbered } from './question.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
@@ -226,12 +225,9 @@ export class Answering {
   }
 
   /** Whether the settings file names this very repository or project, or the person picked its group. */
-  private isNamedThere({ id, kind, name, scope, picked, setting }: Place): boolean {
-    if (picked) return true;
-    if (!setting || !this.facts.ownWorkspaces) return false;
-    const workspaces: readonly TrackerWorkspace[] = this.facts.workspaces;
-    if (kind === 'repository') return workspaces.some(({ githubRepos }) => githubRepos?.some((one) => one.trim().toLowerCase() === name.toLowerCase()));
-    return scope !== null && workspaces.some((ws) => claimedGroups(ws, [{ scope, entity: { id: id.split(':').slice(2).join(':'), name } }]).length > 0);
+  private isNamedThere({ id, name, scope, picked, setting }: Place): boolean {
+    if (picked || !setting) return picked !== null;
+    return namedInSettings(this.facts.workspaces, scope ? { scope, entity: { id: id.split(':').slice(2).join(':'), name } } : { repository: name }) !== undefined;
   }
 
   private readTie(one: Asked): Tie | null {
