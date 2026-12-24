@@ -112,7 +112,7 @@ export const PersonRow = memo(function PersonRow({
             <span
               className={cn(
                 'flex shrink-0 items-baseline gap-1.5 text-[11px] leading-[16px]',
-                canDismiss && (dismissing ? 'opacity-0' : 'transition-opacity duration-100 group-hover:opacity-0 group-focus-within:opacity-0')
+                canDismiss && (dismissing ? 'opacity-0' : 'transition-opacity duration-100 group-[:hover]:opacity-0 group-focus-within:opacity-0')
               )}
               title={moment || undefined}
             >
@@ -155,7 +155,7 @@ export const PersonRow = memo(function PersonRow({
             'hover:border-[var(--ink-tertiary)] hover:bg-[var(--surface)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-60',
             dismissing
               ? 'opacity-100'
-              : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100'
+              : 'pointer-events-none opacity-0 group-[:hover]:pointer-events-auto group-[:hover]:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100'
           )}
         >
           {dismissing && <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />}
