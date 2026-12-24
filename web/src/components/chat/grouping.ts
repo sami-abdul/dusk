@@ -13,6 +13,8 @@ export interface ChatMessage {
   sender: string;
   sentAt: string | null;
   text: string;
+  /** The text was never Markdown, such as an error, and shows as it was written. */
+  asWritten?: boolean;
   /** The server cut the text short; the whole message can be fetched. */
   truncated?: boolean;
   delivery?: ChatDelivery;

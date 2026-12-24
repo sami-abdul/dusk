@@ -52,7 +52,7 @@ Rejected: a copy of the conversation in Dusk's database, because it would put th
 
 T3 says it twice: the thread itself has an entry right before its run ends, and T3's list has it in the row of the thread a moment later. Dusk takes both, so the card and its alert have the reason from the first moment.
 
-- The words are the ones of `card-words-and-actions`: "The run stopped" with the reason. The list shows the first line of it, and the card all of it, up to 4,000 characters, after what was said last. T3 says these words and not the agent, so they stand under its name.
+- The words are the ones of `card-words-and-actions`: "The run stopped" with the reason. The list shows the first line of it, and the card all of it, up to 4,000 characters, after what was said last. T3 says these words and not the agent, so they stand under its name. An error is no Markdown, so it shows with each of its signs and lines.
 - Nothing else that was said in the thread takes the place of the reason. For a run that stopped at once that was the task, which then stood there twice. When T3 gives no reason, the card says so. An older T3 that never gives one is not blamed for it.
 - An entry counts when it is about the run itself. A single step, such as a question whose answer got lost, can go wrong without being why the run failed.
 - A reason belongs to one run. A row that T3 sent before the run ended does not bring back the earlier one.

@@ -158,10 +158,12 @@ describe('the card of a paired machine', () => {
   });
 
   it('says once, as T3\'s own words, why a run without a word of its agent stopped', () => {
+    const why = (link: string) => `The run stopped: ${REASON}\n    at upload (src/__tests__/upload.ts:12)\n# See ${link}.`;
     const html = markup(linkedCard({ kind: 'failed_run', askMessageId: null, items: [], summary: `The run stopped: ${REASON}`,
-      body: `The run stopped: ${REASON}\nat upload (build.ts:12)\nat main (build.ts:3)` }, {}, { failure: { reason: REASON } }));
-    expect(askOf(html)[0]).toContain(`T3 The run stopped: ${REASON} at upload (build.ts:12) at main (build.ts:3)`);
-    expect(html.split('at upload')[1].match(/<br\/>/g)).toHaveLength(1);
+      body: why('https://store.example/why_not_now') }, {}, { failure: { reason: REASON } }));
+    expect(askOf(html)[0]).toContain(`T3 The run stopped: ${REASON}`);
+    // An error is no Markdown: it has each sign and each line, and its link opens.
+    expect(html).toContain(why('<a href="https://store.example/why_not_now" target="_blank" rel="noopener noreferrer">https://store.example/why_not_now</a>'));
     expect(html).not.toContain('data-run-failed');
   });
 

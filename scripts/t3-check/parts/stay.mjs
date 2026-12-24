@@ -96,11 +96,15 @@ export async function run({ report, rig, scene, minutes, out }) {
 
     for (const machine of BOTH) {
       const name = machine === 'laptop' ? 'Pack the boxes' : 'Load the van';
-      await report.point(`A run that fails on ${WHERE[machine]} has a card and alerts once`, async () => {
-        await scene.add(machine, name, [{ say: 'I have begun.' }, { fail: 'The tool stopped with code 137.' }], { alerts: 1 });
+      await report.point(`A run that fails on ${WHERE[machine]} has a card and one alert, and both say why`, async () => {
+        const why = 'The tool stopped with code 137.';
+        await scene.add(machine, name, [{ say: 'I have begun.' }, { fail: why }], { alerts: 1 });
         const took = await scene.shows(name, 'card');
+        const { summary } = await scene.cardOf(name);
         await scene.alerted([name]);
-        return `the card came after ${took.toFixed(1)} s, with the alert "${scene.alertsOf(name)[0].title}"`;
+        const [{ title, body }] = scene.alertsOf(name);
+        check(summary.includes(why) && body.includes(why), `The card says "${summary}", and the alert "${title}: ${body}".`);
+        return `the card came after ${took.toFixed(1)} s, with the alert "${title}: ${body}"`;
       });
     }
 

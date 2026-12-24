@@ -152,15 +152,15 @@ export function buildCardChat(
       truncated: opts.askFullText ? false : source.truncated,
     };
   } else {
-    const text = askText(card.body?.trim() ? card.body : card.summary);
-    // Why a run failed is T3's own word, with each of its lines on a line.
+    // Why a run failed is T3's own word.
     const fromT3 = opts.linked && card.kind === 'failed_run' && !card.askMessageId;
     const ask: ChatMessage = {
       id: `ask:${card.id}`,
       side: 'in',
       sender: fromT3 ? 'T3' : 'Agent',
       sentAt: card.askCreatedAt,
-      text: fromT3 ? text.replace(/\n/g, '  \n') : text,
+      text: askText(card.body?.trim() ? card.body : card.summary),
+      asWritten: fromT3,
       variant: 'ask',
     };
     const askAt = Date.parse(card.askCreatedAt);
