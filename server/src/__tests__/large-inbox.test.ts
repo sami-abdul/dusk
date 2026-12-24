@@ -99,7 +99,11 @@ async function during(work: () => unknown): Promise<Cost> {
   }
   return cost;
 }
-const quietPass = () => during(() => server.sync.syncNow(true, { cached: true }));
+const quietPass = () => {
+  // A moment after the last one, or a pass that writes something anew only for the time in it would not count.
+  vi.setSystemTime(Date.now() + 5);
+  return during(() => server.sync.syncNow(true, { cached: true }));
+};
 const fullState = () => during(() => server.sync.buildSnapshot());
 
 function expectWithin(what: string, spent: Cost, limits: Cost) {
