@@ -671,39 +671,58 @@ describe('A question or an approval on another machine', () => {
 });
 
 describe('A machine that ended its pairing', () => {
-  it('alerts once for each time, when T3 still refuses it after some minutes', async () => {
+  /** Dusk with Studio linked, on a clock that `wait` and `sleep` put forward. */
+  async function linked() {
     const t3 = await anotherMachine();
     t3.hold(listed('colour', 'Header colour'));
     let inbox = await dusk(t3);
     await inbox.shows('Header colour');
     let ahead = 0;
     vi.spyOn(Date, 'now').mockImplementation(() => performance.timeOrigin + performance.now() + ahead);
-    const status = async (wanted: string) => vi.waitFor(async () => {
-      await inbox.app.inject({ method: 'POST', url: '/api/environments/probe-all' });
+    const ask = () => inbox.call('POST', '/environments/probe-all');
+    const status = (wanted: string) => vi.waitFor(async () => {
+      await ask();
       expect((await inbox.feed()).environments).toMatchObject([{ status: wanted }]);
     }, { timeout: 5000 });
-    const end = async () => { t3.state.signedOut = true; t3.drop(); await status('sign_in'); };
-    const connect = async () => { t3.state.signedOut = false; await status('online'); };
-    /** What alerts in a sync so many minutes later. */
-    const alerts = async (minutes: number) => {
-      ahead += minutes * 60_000;
-      await inbox.sync.syncNow(true);
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      return inbox.alerts.splice(0);
+    return {
+      t3, status, call: (...args: Parameters<typeof inbox.call>) => inbox.call(...args),
+      card: async () => (await inbox.feed()).cards.find((card) => card.id === '@signin/studio')!,
+      end: async () => { t3.state.signedOut = true; t3.drop(); await status('sign_in'); },
+      connect: async () => { t3.state.signedOut = false; await status('online'); },
+      restart: async (meanwhile = () => {}) => {
+        await inbox.close();
+        meanwhile();
+        inbox = await dusk(null, inbox.dbPath);
+      },
+      signUp: (name: string) => inbox.store.savePushSubscription({ endpoint: 'https://fcm.googleapis.com/fcm/send/' + name, p256dh: 'key', auth: 'auth', letInAs: THIS_COMPUTER }),
+      /** The computer sleeps, so nothing is asked. */
+      sleep: (hours: number) => { ahead += hours * 3_600_000; },
+      /** What alerts in a sync so many minutes later. The machine is asked all the time, as Dusk does. */
+      alerts: async (minutes: number) => {
+        for (let i = 0; i < minutes; i++) {
+          ahead += 60_000;
+          await ask();
+        }
+        await inbox.sync.syncNow(true);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return inbox.alerts.splice(0);
+      },
     };
+  }
 
+  it('alerts once for each time, when T3 still refuses it after some minutes', async () => {
+    const { t3, status, card, end, connect, restart, signUp, sleep, alerts } = await linked();
     // It refuses for a moment only, and once more much later.
     await end();
     expect(await alerts(1)).toEqual([]);
     await connect();
     expect(await alerts(7)).toEqual([]);
-    const ended = new Date();
+    const ended = Date.now();
     await end();
     expect(await alerts(0)).toEqual([]);
     // The card is as old as the end of the pairing, not as the machine.
-    const [card] = (await inbox.feed()).cards;
-    expect(card.id).toBe('@signin/studio');
-    expect(Math.abs(new Date(card.askCreatedAt).getTime() - ended.getTime())).toBeLessThan(60_000);
+    const { askCreatedAt } = await card();
+    expect(Math.abs(Date.parse(askCreatedAt) - ended)).toBeLessThan(60_000);
     // A check that gets no answer says nothing about the pairing, so the wait goes on.
     expect(await alerts(4)).toEqual([]);
     t3.state.away = true;
@@ -712,22 +731,37 @@ describe('A machine that ended its pairing', () => {
     await status('sign_in');
     expect(await alerts(3)).toEqual(['@signin/studio']);
     expect(await alerts(7)).toEqual([]);
-    await inbox.close();
-    inbox = await dusk(null, inbox.dbPath);
+    await restart();
     await status('sign_in');
     expect(await alerts(7)).toEqual([]);
+    expect((await card()).askCreatedAt).toBe(askCreatedAt);
 
     // The person connected it again. That pairing ends too, while Dusk is not running.
     await connect();
-    await inbox.close();
-    t3.state.signedOut = true;
-    ahead += 10 * 60_000;
-    inbox = await dusk(null, inbox.dbPath);
-    // One more browser gets alerts by now. The pairing it hears of ended before, and the refusal comes after.
-    inbox.store.savePushSubscription({ endpoint: 'https://fcm.googleapis.com/fcm/send/device-2', p256dh: 'key', auth: 'auth', letInAs: THIS_COMPUTER });
+    await restart(() => { t3.state.signedOut = true; sleep(1); });
+    // One more browser gets alerts by now, after T3 last took the pairing and before it refuses it.
+    signUp('phone');
     await status('sign_in');
     expect(await alerts(0)).toEqual([]);
-    expect(await alerts(7)).toEqual(['@signin/studio', '@signin/studio']);
+    // A night is no refusal, so the wait starts over.
+    expect(await alerts(4)).toEqual([]);
+    sleep(8);
+    expect(await alerts(0)).toEqual([]);
+    expect(await alerts(5)).toEqual([]);
+    expect(await alerts(3)).toEqual(['@signin/studio', '@signin/studio']);
+    expect(await alerts(7)).toEqual([]);
+  }, 20_000);
+
+  it('does not alert when that was while alerts were off, also after a restart', async () => {
+    const { call, end, status, restart, alerts } = await linked();
+    const turn = (humanBlockingAsks: boolean) => call('PATCH', '/alerts', { alerts: { humanBlockingAsks } });
+    expect((await turn(false)).status).toBe(200);
+    await end();
+    expect(await alerts(7)).toEqual([]);
+    await turn(true);
+    expect(await alerts(7)).toEqual([]);
+    await restart();
+    await status('sign_in');
     expect(await alerts(7)).toEqual([]);
   }, 20_000);
 

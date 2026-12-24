@@ -311,10 +311,10 @@ const REFUSED_MS = 6 * 60_000;
 function signInCard(config: RuntimeConfig, adapter: T3HostAdapter): InboxCard {
   const summary = 'Pair ' + adapter.host.name + ' again';
   const id = '@signin/' + adapter.host.id;
-  // T3 last took the pairing then. So each pairing that ends is news of its own, also after a restart.
-  const since = adapter.host.routes.map((r) => r.lastSuccessAt ?? '').sort().at(-1) || adapter.host.addedAt;
+  // Stored with the machine, so each pairing that ends alerts once, also over a restart.
+  const since = adapter.host.refusedAt ?? adapter.host.addedAt;
   return {
-    ...tags(adapter), id, fingerprint: id + ':' + since, threadId: null, threadTitle: null, threadLink: null,
+    ...tags(adapter), id, fingerprint: id, threadId: null, threadTitle: null, threadLink: null,
     source: 't3', sourceRef: id, sender: adapter.host.name, channel: 'T3 Thread', kind: 'auth_grant',
     title: summary, summary, body: summary, workspace: classifyWorkspace(config, ''), priority: 'urgent',
     basePriority: 'urgent', score: 116, status: 'open', recommendedDefault: null, defaultDeadlinePkt: null,
@@ -634,17 +634,9 @@ export class EnvironmentAggregator {
     this.file();
   }
 
-  /**
-   * The machines that have refused their pairing for a while, as cards that alert: nothing they ask arrives until they
-   * are connected again. Such an alert is as old as the refusal, so it also reaches a browser that signed up for alerts
-   * after T3 last took the pairing.
-   */
+  /** The machines that have refused their pairing for a while, as cards that alert: nothing they ask arrives until they are connected again. */
   refused(): InboxCard[] {
-    return [...this.hosts.values()].flatMap(({ adapter }) => {
-      const since = adapter.status === 'sign_in' ? adapter.refusedSince : null;
-      return since !== null && Date.now() - since > REFUSED_MS
-        ? [{ ...signInCard(this.config, adapter), askCreatedAt: new Date(since).toISOString() }] : [];
-    });
+    return [...this.hosts.values()].filter(({ adapter }) => adapter.refusedFor(REFUSED_MS)).map(({ adapter }) => signInCard(this.config, adapter));
   }
 
   /**

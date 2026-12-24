@@ -24,6 +24,11 @@ import { BASE_SCOPES, HostError, dispatchPayload, environmentId, pairingCredenti
 
 /** How long a reply waits for a connection that went away before it may go another way. */
 const RECONNECT_MS = 60_000;
+/**
+ * So long without a refusal, and T3's earlier ones count no more. The computer slept, or the machine was away or turned off,
+ * and Dusk may be about to renew the pairing of this device by itself.
+ */
+const PAUSE_MS = 3 * 60_000;
 
 export async function discoverLocal(config: RuntimeConfig, signal: AbortSignal) {
   const directory = config.t3DataDir;
@@ -118,11 +123,8 @@ export type ReplyAsk = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?:
 
 export class T3HostAdapter {
   readonly manager: RouteManager;
-  /**
-   * When this run of the server first saw the machine refuse its pairing. Null once it takes it. A check
-   * without an answer changes nothing.
-   */
-  refusedSince: number | null = null;
+  /** Since when T3 has refused the pairing without a pause, as far as this run of the server saw, and when it last did. */
+  private refusing: { since: number; last: number } | null = null;
   private client?: RpcClient;
   private selected?: Route;
   private stopped = false;
@@ -281,9 +283,30 @@ export class T3HostAdapter {
         catch { this.manager.drop(next, true); return; }
       }
     }
-    if (this.status === 'sign_in') this.refusedSince ??= Date.now();
-    else if (this.host.activeRoute || !this.host.enabled) this.refusedSince = null;
+    this.noteRefusal();
     this.event();
+  }
+
+  /**
+   * Keeps with the machine when T3 first refused the pairing, until T3 takes one again. The next check stores it. A check
+   * without an answer says neither.
+   */
+  private noteRefusal() {
+    const now = Date.now();
+    if (this.status === 'sign_in') {
+      this.refusing = { since: this.refusing && now - this.refusing.last < PAUSE_MS ? this.refusing.since : now, last: now };
+      this.host.refusedAt ??= new Date(now).toISOString();
+    } else if (this.host.activeRoute) {
+      this.refusing = null;
+      this.host.refusedAt = undefined;
+    }
+  }
+
+  /** Whether T3 has refused the pairing for this long, up to now and without a pause. */
+  refusedFor(ms: number): boolean {
+    const now = Date.now();
+    return this.status === 'sign_in' && this.refusing !== null &&
+      now - this.refusing.since > ms && now - this.refusing.last < PAUSE_MS;
   }
 
   private attach(route: Route) {

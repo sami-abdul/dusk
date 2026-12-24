@@ -65,6 +65,8 @@ export interface T3Environment {
   /** The route in use, or null while none works. */
   activeRoute: RouteKind | null;
   addedAt: string;
+  /** When T3 first refused this machine's pairing. Missing while T3 takes it, or was never heard to refuse it. */
+  refusedAt?: string;
   t3Version: string | null;
   /** When the active route last changed, in milliseconds since the epoch. */
   switchedAt: number;
