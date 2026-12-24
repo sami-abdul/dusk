@@ -15,6 +15,7 @@ import { PromptComposer, type PromptComposerHandle } from '@/components/composer
 import { useCardReply } from '@/components/composer/useCardReply';
 import { getCardOutboxItems, useMessageQueue, type QueueDispatchPayload } from '@/components/composer/useMessageQueue';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
+import { LinkedReply } from '@/components/environments/EnvironmentCard';
 import { PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES } from '@/components/inbox/card-actions';
 import { HideCardForm, type HideCardFormProps } from '@/components/inbox/HideCardForm';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
@@ -30,6 +31,7 @@ import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { TimelineSkeleton } from '@/components/LoadingSkeleton';
 import { PhoneSheet } from '@/components/PhoneSheet';
+import { FilesOn } from '@/components/rich/RichContent';
 import { stripClosingBlock, stripDraftBlocks } from '@/components/rich/text';
 import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
@@ -47,6 +49,7 @@ import { useFinger } from '@/hooks/useMediaQuery';
 import { ApiError, api, formatLocalTime, safeHttpUrl, tomorrowLocalDate } from '@/lib/api';
 import { cardHeadline, cardSource, KIND_META, URGENCY_TONE } from '@/lib/card-kinds';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
+import { closedReason } from '@/lib/closed-reason';
 import {
   clearScopedDraft,
   readScopedDraft,
@@ -62,6 +65,7 @@ import {
   isShortcutSuppressedAfterInvoluntaryBlur,
   notifyEditableContainerUnmounting,
 } from '@/lib/shortcut-guard';
+import { openThread, type Source } from '@/lib/environments-api';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
@@ -101,27 +105,35 @@ function toChatMessage(item: ThreadMessageItem): ChatMessage {
  * marked, or the ask alone from the card when the thread cannot be read. The ask is found by
  * its message id, then by the nearest agent message in time, and its closing status block is
  * dropped because the decision list below already carries it. The drafts that a draft card shows
- * by themselves are dropped too. When it is one, that is a bubble after the ask.
+ * by themselves (`shownDrafts`) are dropped too. `draftText` is one with a bubble after the ask.
+ *
+ * The card of a paired machine (`linked`) has no decision list yet, so its closing block stays. It
+ * names no message for what T3 asks by itself or a run that failed, and is then found by its words.
+ * An answer to it is for the words of the card, so its ask says those, whatever the thread says by now.
  */
 export function buildCardChat(
   card: Pick<InboxCard, 'id' | 'askMessageId' | 'askCreatedAt' | 'body' | 'summary' | 'kind'>,
   items: ThreadMessageItem[],
-  opts: { askFullText?: string | null; draftText?: string | null; shownDrafts?: readonly string[] } = {}
+  opts: { askFullText?: string | null; draftText?: string | null; shownDrafts?: readonly string[]; linked?: boolean } = {}
 ): ChatMessage[] {
   const out = items.map(toChatMessage);
   const showsDraft = card.kind === 'outbound_draft' && typeof opts.draftText === 'string';
   const askText = (raw: string) => {
     const shown = opts.shownDrafts ?? [];
-    const rest = stripDraftBlocks(stripClosingBlock(raw), shown);
+    const rest = stripDraftBlocks(opts.linked ? raw : stripClosingBlock(raw), shown);
     // A closing-block-only message has no prose above NEEDS YOU; keep the raw/summary text so
     // the ask bubble never renders empty.
     return rest.trim() ? rest : stripDraftBlocks(raw.trim() || card.summary.trim(), shown);
   };
-  let askIndex = card.askMessageId ? items.findIndex((m) => m.id === card.askMessageId) : -1;
+  let askIndex = card.askMessageId
+    ? items.findIndex((m) => m.id === card.askMessageId)
+    : opts.linked
+      ? items.findLastIndex((m) => m.role === 'assistant' && m.text === card.body?.trim())
+      : -1;
   // Only fall back to timestamp proximity when the card has no known askMessageId. When an
   // askMessageId is known but pushed off the first history page by newer progress notes, never
   // hijack an unrelated progress note as the ask — fall through to the stored ask body instead.
-  if (askIndex === -1 && !card.askMessageId && items.length > 0) {
+  if (askIndex === -1 && !card.askMessageId && !opts.linked && items.length > 0) {
     const askAt = Date.parse(card.askCreatedAt);
     let gap = 90_000;
     items.forEach((m, i) => {
@@ -139,7 +151,7 @@ export function buildCardChat(
     out[askIndex] = {
       ...source,
       variant: 'ask',
-      text: askText(opts.askFullText ?? source.text),
+      text: askText(opts.askFullText ?? ((opts.linked && card.body?.trim()) || source.text)),
       truncated: opts.askFullText ? false : source.truncated,
     };
   } else {
@@ -255,6 +267,9 @@ export function CardDetail({
   onOpenConnectors,
 }: CardDetailProps) {
   const open = card.status === 'open';
+  /** The paired machine that brings the card. Null for a card that this computer reads by itself. */
+  const source = (card.metadata.environment as Source | undefined) ?? null;
+  const { environmentName, stale = false } = card as Partial<Source>;
   const phone = usePhoneLayout();
   const touch = useFinger();
   const nudge = useMemo(
@@ -268,7 +283,10 @@ export function CardDetail({
   const actions = useActionFeedback();
   const online = useCanReach();
   const toastLink = useMemo(() => cardToastRef(card), [card]);
-  const runtimeRequest = useMemo(() => parseT3RuntimeRequest(card.metadata), [card.metadata]);
+  const runtimeRequest = useMemo(
+    () => (card.metadata.environment ? null : parseT3RuntimeRequest(card.metadata)),
+    [card.metadata]
+  );
   const snapshotActiveRun = useMemo(() => {
     if (!card.threadId) return null;
     return (
@@ -282,6 +300,14 @@ export function CardDetail({
     snapshotActiveRun,
     awaitingReply: awaitingReplySince !== null,
   });
+  const { refresh: refreshTimeline } = timeline;
+  const wasStale = useRef(stale);
+  useEffect(() => {
+    if (wasStale.current === stale) return;
+    wasStale.current = stale;
+    // While the machine is away the reads fail, and the page says why. As soon as it is back they work again.
+    void refreshTimeline();
+  }, [stale, refreshTimeline]);
   const decision = useDecisionDraft(card);
   const cardRef = useRef(card);
   cardRef.current = card;
@@ -577,10 +603,13 @@ export function CardDetail({
   );
 
   const isDraftCard = card.kind === 'outbound_draft';
-  /** The drafts of a message with several. Each is copied and confirmed by itself then, as in Comms. Null with one, which has a bar of its own. */
-  const manyDrafts = useMemo(
-    () => (isDraftCard && draftIdsOf(card.metadata).length > 1 ? (open ? draftsOfCard(card, snapshot.comms) : []) : null),
-    [isDraftCard, open, card, snapshot.comms]
+  /**
+   * The drafts that stand one by one below the ask, each copied and confirmed by itself, as in Comms: those of a paired
+   * machine's card and of a message with several. Null for the one draft of any other card, which has a bubble and a bar.
+   */
+  const listed = useMemo(
+    () => (isDraftCard && (source !== null || draftIdsOf(card.metadata).length > 1) ? (open ? draftsOfCard(card, snapshot.comms) : []) : null),
+    [isDraftCard, source, open, card, snapshot.comms]
   );
   const [draftState, setDraftState] = useState<{ text: string; sourceChanged: boolean }>(() => {
     const saved = readScopedDraft(draftStorageKey, originalDraftHash);
@@ -620,21 +649,28 @@ export function CardDetail({
   }, [draftStorageKey, originalDraftHash, originalDraft]);
 
   // ── The ask, in full. The list endpoint cuts very long messages, the ask is never cut. ──
-  const [askFull, setAskFull] = useState<{ id: string; text: string } | null>(null);
+  const [askFull, setAskFull] = useState<{ id: string; words: string; text: string } | null>(null);
   const [askFullFailedId, setAskFullFailedId] = useState<string | null>(null);
   const [askFullRetryNonce, setAskFullRetryNonce] = useState(0);
   const askItem = card.askMessageId ? timeline.messages.find((m) => m.id === card.askMessageId) : undefined;
-  const { loadFull } = timeline;
+  const { loadMessage } = timeline;
+  // An answer to a linked card is for all the words its card stands for. The agent can change them in place, also in the
+  // middle, which such a card leaves out of a very long ask and names by a hash.
+  const linked = source !== null;
+  const askWords = source?.textHash ?? card.body;
+  const askCut = Boolean(askItem && (linked ? source.textHash : askItem.truncated));
+  const askFullText = askFull && askFull.id === card.askMessageId && askFull.words === askWords ? askFull.text : null;
   useEffect(() => {
-    if (!askItem?.truncated || askFull?.id === askItem.id) return;
+    if (!askItem || !askCut || askFullText !== null) return;
     let live = true;
     setAskFullFailedId((prev) => (prev === askItem.id ? null : prev));
-    loadFull(askItem.id)
-      .then((text) => {
-        if (live) {
-          setAskFull({ id: askItem.id, text });
-          setAskFullFailedId(null);
-        }
+    loadMessage(askItem.id)
+      .then(({ text, textHash }) => {
+        if (!live) return;
+        // For a moment the thread can have other words than the card, and an answer would not be for those.
+        const fits = !linked || textHash === askWords;
+        if (fits) setAskFull({ id: askItem.id, words: askWords, text });
+        setAskFullFailedId(fits ? null : askItem.id);
       })
       .catch(() => {
         if (live) setAskFullFailedId(askItem.id);
@@ -642,16 +678,17 @@ export function CardDetail({
     return () => {
       live = false;
     };
-  }, [askItem?.id, askItem?.truncated, askFull?.id, askFullRetryNonce, loadFull]);
+  }, [askItem?.id, askCut, linked, askWords, askFullText, askFullRetryNonce, loadMessage]);
 
   const chat = useMemo(
     () =>
       buildCardChat(card, timeline.messages, {
-        askFullText: askFull && askFull.id === card.askMessageId ? askFull.text : null,
-        draftText: isDraftCard && !manyDrafts ? draftText : null,
-        shownDrafts: manyDrafts ? manyDrafts.map((item) => item.fullText) : isDraftCard ? [originalDraft] : [],
+        askFullText,
+        draftText: isDraftCard && !listed ? draftText : null,
+        shownDrafts: listed ? listed.map((item) => item.fullText) : isDraftCard ? [originalDraft] : [],
+        linked,
       }),
-    [card, timeline.messages, askFull, isDraftCard, manyDrafts, draftText, originalDraft]
+    [card, timeline.messages, askFullText, isDraftCard, listed, draftText, originalDraft, linked]
   );
 
   // ── Bring the ask on screen when the card opens and when its history arrives ──
@@ -843,8 +880,20 @@ export function CardDetail({
           snoozedUntil: until,
           ...buildCardStatusGuard(card),
         });
+        const undoGuard = buildUndoCardStatusGuard(card, 'snoozed', res.snapshot);
         onSnapshot(res.snapshot);
-        cardToast('Card snoozed', { ...toastLink, description: `Returns ${formatLocalTime(until)}` });
+        cardToast('Card snoozed', {
+          ...toastLink,
+          description: `Returns ${formatLocalTime(until)}`,
+          action: {
+            label: 'Undo',
+            onAction: () =>
+              api.setCardStatus(card.id, 'open', undoGuard).then(
+                (back) => onSnapshot(back.snapshot),
+                (err) => handleCardMutationError('Undo failed', err)
+              ),
+          },
+        });
       },
       {
         onError: (err) => handleCardMutationError('Snooze failed', err),
@@ -1095,17 +1144,18 @@ export function CardDetail({
   }, [keysEnabled, open, hideOpen, markDone, openHide, phone]);
 
   // Work that would be lost by leaving the view: files, a staged lane, an edited draft.
-  const busy = reply.files.length > 0 || reply.lane !== null || (isDraftCard && !manyDrafts && draftText !== originalDraft) || hideOpen;
+  const busy = reply.files.length > 0 || reply.lane !== null || (isDraftCard && !listed && draftText !== originalDraft) || hideOpen;
   useEffect(() => {
     onBusyChange?.(busy);
   }, [busy, onBusyChange]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
-  const threadUrl = safeT3Link(card.threadLink);
+  const threadUrl = safeT3Link(source && card.threadLink ? openThread(card.threadLink, source) : card.threadLink);
   const isRedundantTrackerDecisions = card.kind === 'tracker_triage' && linkedTrackers.length > 0;
-  // A linked account's item is answered at its service, so it offers no decision here.
+  // A linked account's item is answered at its service, so it offers no decision here. A paired machine's
+  // card has one box for its whole answer.
   const showDecisions =
-    open && !isDraftCard && !isRedundantTrackerDecisions && !runtimeRequest && card.kind !== 'linked_item' && decision.rows.length > 0;
+    open && !source && !isDraftCard && !isRedundantTrackerDecisions && !runtimeRequest && card.kind !== 'linked_item' && decision.rows.length > 0;
 
   // Decisions that still need the person: no complete answer is chosen yet, or the chosen one has to be reviewed.
   const unchosen = decision.pending.filter(
@@ -1145,7 +1195,11 @@ export function CardDetail({
       (runtimeRequest.requestId || runtimeRequest.id) &&
       runtimeRequest.questionsHash
   );
-  const meta = [KIND_META[card.kind].label, workspaceLabel, formatLocalTime(card.askCreatedAt)].filter(Boolean).join(' · ');
+  const about = [KIND_META[card.kind].label, workspaceLabel, environmentName];
+  const meta = [...about, formatLocalTime(card.askCreatedAt)].filter(Boolean).join(' · ');
+  const closed = closedReason(card.resolutionNote);
+  // The agent no longer waits for this one, so an opened card would close again at once.
+  const over = card.status === 'done' && (card.metadata.closedByThread as { note?: string } | undefined)?.note === card.resolutionNote;
   const headerDoneBusy = actions.isBusy('header:done');
   const headerSnoozeBusy = actions.isBusy('header:snooze');
   const headerPriorityBusy = actions.isBusy('header:priority');
@@ -1174,7 +1228,7 @@ export function CardDetail({
       className="self-start"
     />
   );
-  const draftBar = open && isDraftCard && (manyDrafts ? (
+  const draftBar = open && isDraftCard && (listed ? listed.length > 0 && (
     <div className="flex flex-col gap-3">
       <CardDrafts card={card} comms={snapshot.comms} people={snapshot.people} offline={!online} stamp={snapshot.syncedAt} onSnapshot={onSnapshot} />
     </div>
@@ -1202,8 +1256,8 @@ export function CardDetail({
       />
     </div>
   ));
-  // Several drafts take more room than the dock has.
-  const answersInTalk = phone || manyDrafts !== null;
+  // Drafts in a list take more room than the dock has.
+  const answersInTalk = phone || listed !== null;
   const decisionPanel = showDecisions && (
     <DecisionPanel
       state={decision}
@@ -1230,7 +1284,8 @@ export function CardDetail({
         {phone ? (
           <PhoneCardHead
             title={cardSource(card)}
-            meta={[KIND_META[card.kind].label, workspaceLabel].filter(Boolean).join(' · ')}
+            meta={about.filter(Boolean).join(' · ')}
+            stale={stale}
             headline={cardHeadline(card)}
             level={level}
             open={open}
@@ -1284,6 +1339,7 @@ export function CardDetail({
                   className="flex min-w-0 items-center gap-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]"
                 >
                   <span className="truncate">{meta}</span>
+                  {stale && <strong className="shrink-0 text-[var(--u-high-ink)]">Out of date</strong>}
                   {threadCount > 1 && (
                     <button
                       type="button"
@@ -1413,21 +1469,29 @@ export function CardDetail({
           className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-4 py-2 text-xs text-[var(--u-high-ink)]"
         >
           <span>
-            {timeline.error === 'earlier'
-              ? 'Could not load earlier messages.'
-              : timeline.error === 'refresh'
-                ? 'Could not refresh this thread. Showing saved messages.'
-                : 'Could not load thread history. The current ask is still here.'}
+            {stale
+              ? `${environmentName} cannot be reached right now.`
+              : timeline.error === 'tooLong'
+                ? 'This conversation is too long to show from its beginning. Open the thread in T3 to read all of it.'
+                : timeline.error === 'earlier'
+                  ? 'Could not load earlier messages.'
+                  : timeline.error === 'refresh'
+                    ? 'Could not refresh this thread.'
+                    : 'Could not load thread history.'}
+            {timeline.error === 'refresh' && ' Showing saved messages.'}
+            {timeline.error === 'initial' && ' The current ask is still here.'}
           </span>
-          <Button
-            type="button"
-            size="compact"
-            variant="secondary"
-            loading={timeline.retrying}
-            onClick={timeline.error === 'earlier' ? loadEarlier : () => void timeline.retry()}
-          >
-            Retry
-          </Button>
+          {timeline.error !== 'tooLong' && (
+            <Button
+              type="button"
+              size="compact"
+              variant="secondary"
+              loading={timeline.retrying}
+              onClick={timeline.error === 'earlier' ? loadEarlier : () => void timeline.retry()}
+            >
+              Retry
+            </Button>
+          )}
         </div>
       )}
 
@@ -1470,6 +1534,7 @@ export function CardDetail({
               </Button>
             </div>
           )}
+          <FilesOn value={source && !source.thisDevice ? source.environmentName : null}>
           <ChatThread
             key={timeline.epoch}
             messages={chat}
@@ -1506,6 +1571,15 @@ export function CardDetail({
             renderFooter={(message) => {
               if (message.variant !== 'ask') return undefined;
               const blocks: ReactNode[] = [];
+              // A failed run without a report has the agent's last words, and those do not tell of it.
+              const lastWords = source && card.kind === 'failed_run' && !card.askMessageId && card.body !== card.summary;
+              if (card.metadata.runFailed || lastWords) {
+                blocks.push(
+                  <p key="run-failed" data-run-failed className="mt-2 text-[12.5px] leading-[18px] text-[var(--u-urgent-ink)]">
+                    The run failed after this message.
+                  </p>
+                );
+              }
               if (runtimeRequest) {
                 blocks.push(
                   <div key="runtime-req" className="mt-3">
@@ -1606,6 +1680,7 @@ export function CardDetail({
               return blocks.length > 0 ? <>{blocks}</> : undefined;
             }}
           />
+          </FilesOn>
           <OptimisticChatRows
             items={messageQueue.items}
             paused={messageQueue.paused}
@@ -1619,7 +1694,8 @@ export function CardDetail({
                 : null)
             }
             onRetry={messageQueue.retryItem}
-            onEdit={messageQueue.editItem}
+            // The box of a linked card sends for itself and leaves these as they are, so their words would go out twice.
+            onEdit={source ? undefined : messageQueue.editItem}
             onCancelEdit={messageQueue.cancelEdit}
             onCancelQueued={messageQueue.cancelQueued}
           />
@@ -1664,7 +1740,7 @@ export function CardDetail({
         </MessageScrollerContent>
         {phone ? (
           <WaitsBelow
-            label={waitsBelow({ decisions: showDecisions ? unchosen : 0, draft: open && isDraftCard })}
+            label={waitsBelow({ decisions: showDecisions ? unchosen : 0, draft: Boolean(draftBar) })}
             target={answersRef}
           />
         ) : (
@@ -1707,20 +1783,22 @@ export function CardDetail({
             >
               <span>
                 Status: {STATUS_LABELS[card.status]}
-                {card.resolutionNote ? ` · ${card.resolutionNote.replace(/_/g, ' ')}` : ''}
+                {closed ? ` · ${closed}` : ''}
                 {card.snoozedUntil ? ` · until ${formatLocalTime(card.snoozedUntil)}` : ''}
               </span>
-              <Button
-                type="button"
-                size="compact"
-                variant="secondary"
-                leadingIcon={RotateCcw}
-                loading={headerReopenBusy}
-                disabled={headerReopenBusy}
-                onClick={() => void reopen()}
-              >
-                Reopen
-              </Button>
+              {!over && (
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="secondary"
+                  leadingIcon={RotateCcw}
+                  loading={headerReopenBusy}
+                  disabled={headerReopenBusy}
+                  onClick={() => void reopen()}
+                >
+                  Reopen
+                </Button>
+              )}
             </div>
           )}
           {open && isDraftCard && uncertainConfirmKey === `ci.cardConfirm.${card.id}.${simpleTextHash(cardDraftConfirmKey)}` && (
@@ -1832,7 +1910,7 @@ export function CardDetail({
             </div>
           )}
           {!answersInTalk && draftBar}
-          {askItem?.truncated && askFull?.id !== askItem.id && askFullFailedId === askItem.id && (
+          {askCut && askFullText === null && askFullFailedId === askItem?.id && (
             <div
               role="alert"
               data-ask-full-error
@@ -1887,7 +1965,8 @@ export function CardDetail({
               </div>
             )}
           {phone ? <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
-          <div data-composer-dock className="shrink-0">
+          {source && open && <LinkedReply card={card} decision={decision} threadUrl={threadUrl} onSnapshot={onSnapshot} />}
+          {!source && <div data-composer-dock className="shrink-0">
             {activeSendingItem && (
               <div
                 role="status"
@@ -1917,13 +1996,13 @@ export function CardDetail({
                 !open
                   ? undefined
                   : isDraftCard
-                    ? `Ask the agent to revise ${manyDrafts ? 'a' : 'the'} draft`
+                    ? `Ask the agent to revise ${listed && listed.length > 1 ? 'a' : 'the'} draft`
                     : showDecisions
                       ? 'Add a note, or answer in your own words'
                       : undefined
               }
             />
-          </div>
+          </div>}
         </div>
       </div>
       </div>

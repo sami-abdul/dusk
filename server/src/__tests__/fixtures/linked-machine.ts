@@ -41,6 +41,11 @@ export const said = (id: string, role: Said['role'], text: string, minute: numbe
   id, role, text, createdBy: role === 'user' ? 'user' : 'agent', createdAt: at(minute), updatedAt: at(minute), streaming: false,
 });
 
+/** A run of a thread as T3 lists it. */
+type Run = Record<string, unknown> & { id: string; status?: unknown; startedAt?: string | null; userMessageId?: string };
+/** The states of a run that is not over. T3 gives all messages of these with the newest ones. */
+const LIVE = new Set<unknown>(['queued', 'preparing', 'starting', 'running', 'waiting']);
+
 /** Long enough for all that T3 has sent, and what Dusk makes of it, to be through. */
 export const later = () => new Promise((resolve) => setTimeout(resolve, 150));
 
@@ -84,7 +89,15 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     /** T3 is slow to say what it holds of a thread that Dusk asks to follow. */
     slowToTell: false,
     /** A thread's own list of its runs, when it says more than the thread's row. */
-    runs: new Map<string, object[]>(),
+    runs: new Map<string, Run[]>(),
+    /** How many commands an agent ran after a message, by the message's ID. */
+    work: new Map<string, number>(),
+    /** How many entries of a thread, commands and all, T3 has in its newest part and looks through for one before. */
+    window: Infinity, part: 40,
+    /** The reads of a conversation, in order, and how many of the next ones for a part fail. */
+    talk: [] as ('newest' | 'bounded' | 'history')[], failParts: 0,
+    /** What a part waits for, as on a slow line. It does not come when this fails. */
+    parts: (async () => {}) as (kind: 'bounded' | 'history') => Promise<void>,
     /** What Dusk asked for with the thread list, on each connection. */
     listOptions: [] as object[],
     /** What T3 says of itself on each connection, where a test wants it other than usual. */
@@ -104,7 +117,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     /** T3 says that it took an answer once this is over. `null`: the connection breaks before it says so. */
     says: Promise.resolve() as Promise<void> | null,
   };
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
     if (state.away) return void req.socket.destroy();
     const respond = (data: unknown, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -119,7 +132,24 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     if (state.signedOut || req.headers.authorization !== 'Bearer ' + token) return respond({}, 401);
     if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: ['orchestration:read', 'orchestration:operate'] });
     if (req.url === '/api/auth/websocket-ticket/rpc') return respond({ ticket: 'ticket-1', expiresAt: new Date(Date.now() - state.behindMs + 60_000).toISOString() });
-    respond({}, 404);
+    const url = new URL(req.url!, 'http://t3');
+    const [, threadId = '', kind] = /^\/api\/orchestration\/threads\/([^/]+)\/(bounded|history)$/.exec(url.pathname) ?? [];
+    if (!messages.has(decodeURIComponent(threadId))) return respond({ code: 'not_found', reason: 'thread_not_found' }, 404);
+    state.talk.push(kind as 'bounded' | 'history');
+    const comes = await state.parts(kind as 'bounded' | 'history').then(() => true, () => false);
+    if (!comes || state.failParts > 0) { state.failParts -= Number(comes); return respond({ code: 'internal_error' }, 500); }
+    const all = entries(decodeURIComponent(threadId));
+    // T3 names a place by a text of its own, which nobody but T3 can read.
+    const place = (from: number) => (from > 0 ? '+/ &?=' + Buffer.from(all[from].item.id).toString('base64') : null);
+    if (kind === 'bounded') {
+      const from = Math.max(0, all.length - state.window);
+      return respond({ snapshotSequence: state.sequence, historyCursor: place(from), hasMoreHistory: from > 0,
+        projection: { messages: [], turnItems: [], visibleTurnItems: all.slice(from) } });
+    }
+    const to = all.findIndex((_, index) => index > 0 && place(index) === url.searchParams.get('cursor'));
+    if (to < 0 || url.searchParams.get('view') !== 'conversation') return respond({ code: 'invalid_request', reason: 'invalid_history_cursor' }, 400);
+    const from = Math.max(0, to - state.part);
+    respond({ items: all.slice(from, to).filter(({ item }) => 'text' in item), nextCursor: place(from), hasMoreHistory: from > 0 });
   });
   const sockets = new WebSocketServer({ server, path: '/ws' });
   let socket: WebSocket | undefined;
@@ -127,10 +157,10 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
   let streams = new Map<string, string>();
   /** A message that fills a slow line: its pieces still to come, and what T3 sent after it. */
   let slow: { left: string[]; behind: string[] } | null = null;
-  const put = (frame: object) => {
+  const put = (frame: object, to = socket!) => {
     const text = JSON.stringify(frame);
-    if (slow) slow.behind.push(text);
-    else socket!.send(text);
+    if (slow && to === socket) slow.behind.push(text);
+    else to.send(text);
   };
   const putSlowly = (frame: object, pieces: number) => {
     const text = JSON.stringify(frame);
@@ -147,12 +177,38 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     archivedThreads: [], projects: [project('project-1', 'website', false)] } });
   const details = () => ({ kind: 'snapshot', snapshot: { schemaVersion: 2, snapshotSequence: state.sequence, threads: [],
     archivedThreads: [], projects: [project('project-1', 'website', true)] }, resolvedRepositoryIdentityRoots: ['/work/website'] });
-  const projection = (threadId: string) => ({
-    // Only the list says when a person last wrote.
-    thread: { ...rows.get(threadId), latestUserMessageAt: undefined, latestUserAuthoredMessageAt: undefined },
-    messages: messages.get(threadId) ?? [], runtimeRequests: requests.get(threadId) ?? [],
-    runs: state.runs.get(threadId) ?? [{ id: `run:${threadId}:1`, status: rows.get(threadId)?.status, startedAt: rows.get(threadId)?.latestRunStartedAt }],
-  });
+  const runs = (threadId: string): Run[] => state.runs.get(threadId)
+    ?? [{ id: `run:${threadId}:1`, status: rows.get(threadId)?.status, startedAt: rows.get(threadId)?.latestRunStartedAt as string }];
+  /** A thread entry by entry. A person's message is one from when the agent began with it, a moment before its run. */
+  const entries = (threadId: string) => (messages.get(threadId) ?? []).flatMap((m) => {
+    const run = runs(threadId).find((r) => r.userMessageId === m.id && r.id === (m.runId ?? r.id));
+    // The message is an entry as soon as its run starts, while the run gets its time only once the agent works.
+    const began = run?.startedAt ?? (run?.status === 'starting' ? new Date().toISOString() : null);
+    if (run && !began) return [];
+    const time = began && began > m.createdAt ? new Date(Date.parse(began) - 24).toISOString() : m.createdAt;
+    const item = { threadId, status: 'completed', startedAt: time, completedAt: time, updatedAt: time };
+    return [
+      { ...item, id: 'turn-item:message:' + m.id, type: m.role + '_message', messageId: m.id, text: m.text, ...(m.role === 'user' ? { createdBy: m.createdBy } : {}) },
+      ...Array.from({ length: state.work.get(m.id) ?? 0 }, (_, i) => ({ ...item, id: `turn-item:command:${m.id}:${i}`, type: 'command_execution', output: 'ok' })),
+    ];
+  }).sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))
+    .map((item, position) => ({ position, visibility: 'local', item: { ...item, ordinal: position + 1 } }));
+  const projection = (threadId: string, whole = true) => {
+    const all = entries(threadId);
+    const live = new Set(runs(threadId).filter((r) => LIVE.has(r.status)).map((r) => r.id));
+    // A message that waits for its run, or was taken back before it, is no entry yet, but one of the messages.
+    const older = whole ? [] : all.slice(0, -state.window).map(({ item }) => item.id);
+    // T3 goes by the entries of its newest part. What has none there stands after all others.
+    const places = new Map(all.slice(older.length).map(({ item }, place) => [item.id, place]));
+    const place = (m: { id: string }) => places.get('turn-item:message:' + m.id) ?? all.length;
+    return {
+      // Only the list says when a person last wrote.
+      thread: { ...rows.get(threadId), latestUserMessageAt: undefined, latestUserAuthoredMessageAt: undefined },
+      messages: (messages.get(threadId) ?? []).filter((m) => live.has(String(m.runId)) || !older.includes('turn-item:message:' + m.id))
+        .sort((a, b) => (whole ? 0 : place(a) - place(b) || Date.parse(a.createdAt) - Date.parse(b.createdAt))),
+      runtimeRequests: requests.get(threadId) ?? [], runs: runs(threadId),
+    };
+  };
   sockets.on('connection', (client) => {
     socket = client;
     streams = new Map();
@@ -161,14 +217,15 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     client.on('message', (data) => {
       const frame = JSON.parse(data.toString());
       if (frame._tag === 'Ack') { state.acks++; return; }
-      if (frame._tag === 'Ping') return put({ _tag: 'Pong' });
+      if (frame._tag === 'Ping') return put({ _tag: 'Pong' }, client);
       if (frame._tag === 'Interrupt') {
         const stream = [...streams].find(([, requestId]) => requestId === frame.requestId)?.[0];
         if (stream) { streams.delete(stream); state.interrupted.push(stream); }
         return;
       }
       const { tag, payload } = frame;
-      const exit = (exit: object) => put({ _tag: 'Exit', requestId: frame.id, exit });
+      // Two Dusks can be connected at once, and each gets its own answers.
+      const exit = (exit: object) => put({ _tag: 'Exit', requestId: frame.id, exit }, client);
       if (tag === 'orchestration.subscribeShell') {
         streams.set('list', frame.id);
         state.listOptions.push(payload);
@@ -189,10 +246,13 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       }
       if (tag === 'orchestration.getThreadProjection') {
         state.reads.push(payload.threadId);
+        // Only with this does T3 add messages from before its newest part. It leaves out others then.
+        const whole = payload.acceptPrunedOffWindowMessages === true;
+        if (!whole) state.talk.push('newest');
         const fails = state.failReads > 0;
         if (fails) state.failReads--;
         const answer = fails ? { _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'OrchestrationV2ReadError' } } }
-          : { _tag: 'Success', value: projection(payload.threadId) };
+          : { _tag: 'Success', value: projection(payload.threadId, whole) };
         if (state.readPieces && !slow) putSlowly({ _tag: 'Exit', requestId: frame.id, exit: answer }, state.readPieces);
         else exit(answer);
         return state.afterRead(payload.threadId);

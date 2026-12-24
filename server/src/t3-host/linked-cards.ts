@@ -1,6 +1,7 @@
+import { asCollectedText } from '@dusk/shared/long-text';
 import { READER_BOUNDS, localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
 import { closingCard, readClosingAsk, type ClosingAsk } from '../collectors/closing-card.js';
-import { asCollectedText, parseClosingBlock } from '../collectors/t3.js';
+import { parseClosingBlock } from '../collectors/t3.js';
 import { draftFacts, draftNames } from '../collectors/thread-drafts.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
@@ -11,7 +12,7 @@ import type { InboxCard, RuntimeConfig } from '../types.js';
 import { isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, LEFT_LIST, MAYBE_ASKED_SINCE, NOT_PENDING, OUT_OF_SIGHT, RECOVERED,
   REWORDED, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
-import type { Environment } from './types.js';
+import { textHash, type Environment } from './types.js';
 
 /** Why the open cards of a machine closed when a person took the machine out of Connections. */
 export const MACHINE_REMOVED = 'machine_removed';
@@ -82,7 +83,9 @@ export class LinkedCards {
   constructor(private readonly config: RuntimeConfig, private readonly store: Store, private readonly asks: EnvironmentAskStore,
     private readonly machine: (id: string) => Pick<Environment, 'name' | 'kind' | 'addedAt'> | undefined,
     /** T3's run list of the ask's thread, which says when a run known by its ID alone started. */
-    private readonly runs: (ask: StoredAsk) => Iterable<RunStart> = () => []) {}
+    private readonly runs: (ask: StoredAsk) => Iterable<RunStart> = () => [],
+    /** A person opened the card of an ask again, so the ask opens too, where its thread can take an answer. */
+    private readonly reopen: (ask: StoredAsk) => void = () => {}) {}
 
   /** Brings the card of every ask that changed up to date. */
   file(): Filed {
@@ -107,8 +110,10 @@ export class LinkedCards {
   }
 
   /**
-   * Looks at the cards themselves. One that a person opened again though its ask is closed closes again,
-   * since the agent no longer waits for it. After a start, and once the contexts or the person's zone
+   * Looks at the cards themselves. When a person opened one again, its ask opens too, and stays open until
+   * they answer it. While T3 does not list its thread only the card is open, and an answer says why it cannot
+   * go. A question or an approval of T3's own closes again: once T3 no longer waits for it, nothing takes an
+   * answer. After a start, and once the contexts or the person's zone
    * changed, `file` words every open ask again. Once the history reader has failed for a while, `file`
    * does so for this computer: the cards that reader filed become the link's, over which a person can
    * still answer them. Returns whether a card changed.
@@ -122,14 +127,20 @@ export class LinkedCards {
     else if (takesOver && !this.tookOver) this.asks.refile(this.config.t3EnvironmentId);
     this.places = places;
     this.tookOver = takesOver;
-    const over = this.asks.cardsWithoutAsk(this.asks.machines().filter((id) => this.machine(id)));
-    for (const id of over) {
+    let closed = false;
+    for (const id of this.asks.cardsWithoutAsk(this.asks.machines().filter((machine) => this.machine(machine)))) {
       const card = this.store.getCardById(id)!;
       const source = linkedSource(card)!;
-      this.finish(card, this.machine(source.environmentId) ? this.asks.get(shownAsk(source))?.resolutionNote ?? 'superseded_in_t3' : MACHINE_REMOVED);
+      const ask = this.asks.get(shownAsk(source));
+      if (card.reopenedAt && !source.request) {
+        if (ask) this.reopen(ask);
+        continue;
+      }
+      this.finish(card, this.machine(source.environmentId) ? ask?.resolutionNote ?? 'superseded_in_t3' : MACHINE_REMOVED);
+      closed = true;
     }
-    if (over.length) this.store.reconcileWorkstreamsFromOpenCards();
-    return over.length > 0;
+    if (closed) this.store.reconcileWorkstreamsFromOpenCards();
+    return closed;
   }
 
   /** Whether the link brings what this machine's threads say. The history reader does for this computer, until the link took over. */
@@ -201,7 +212,7 @@ export class LinkedCards {
     // A person finished it, and it still says the same. One that shows an earlier ask, or that the reader
     // filed, takes this ask without coming back, so that it can be answered once a person opens it again.
     else if (card && !askedAgain && (card.status === 'done' || card.status === 'hidden') && card.body === words.body &&
-      linkedSource(card)?.askId === ask.askId) return this.done(ask, card.id);
+      linkedSource(card)?.textHash === linkedSource(words)?.textHash && linkedSource(card)?.askId === ask.askId) return this.done(ask, card.id);
 
     const { priority, score, status, appliedRuleIds } = evaluateCardWithRules(words, this.store.listRules());
     const alerted = card && !askedAgain && this.store.hasPushBeenSent(pushKey(card));
@@ -211,6 +222,9 @@ export class LinkedCards {
       metadata: { ...(card && !askedAgain && card.askMessageId === words.askMessageId ? otherFacts(card) : {}), ...words.metadata },
     }, { card, askedAgain });
     this.asks.filed(ask.id, filed.card.id);
+    // The agent asked again, in the same words, what a person had opened again: this card shows the new ask alone.
+    const before = card && linkedSource(card);
+    if (before && before.askId !== ask.askId) this.asks.resolve(shownAsk(before), 'superseded_in_t3');
     // An earlier version named the card by its ask. An ask that alerted then, or before this inbox kept
     // every ask, is no news, nor is a card that was worded anew.
     const until = ask.kind === 'closing' && tellsOfFailure(ask) ? this.oldUntil.reports : this.oldUntil.asks;
@@ -364,7 +378,9 @@ export class LinkedCards {
     }
     const report = this.untiedReport(ask);
     // Words that turned out to be another run's report are not this run's, which only failed.
-    const text = content.untiedReport && !report ? FAILED_RUN : asCollectedText(content.body);
+    const all = content.untiedReport && !report ? FAILED_RUN : content.body;
+    const text = asCollectedText(all);
+    if (text !== all) environment.textHash = textHash(all);
     const messageId = ask.kind === 'request' ? null : isPlaceholder(ask) ? report : ask.askId;
     const writtenAt = content.writtenAt ?? ask.askAt;
     const block = messageId ? parseClosingBlock(text, writtenAt) : null;

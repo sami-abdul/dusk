@@ -6,7 +6,7 @@
  * answers look stale, so treat each input format as a storage format.
  */
 
-import type { NeedsOperatorItem } from './types.js';
+import type { EnvironmentSource, InboxCard, NeedsOperatorItem } from './types.js';
 
 // Available in Node and in every browser. Declared here because shared code loads neither set of types.
 declare const TextEncoder: new () => { encode(input: string): Uint8Array };
@@ -304,6 +304,16 @@ export function computeQuestionsHash(questions: readonly RuntimeQuestion[]): str
 export function computeNativeQuestionsHash(raw: unknown): string | null {
   const questions = normalizeRuntimeQuestions(raw);
   return questions.length > 0 ? computeQuestionsHash(questions) : null;
+}
+
+// ---- Words ----
+
+/**
+ * Hash of the words a card asks with, which an answer names. The card of a very long question has only the start and
+ * the end of it, and the agent can change what is between them, so such a card brings a hash of all of it.
+ */
+export function askTextHash({ body, metadata }: Pick<InboxCard, 'body' | 'metadata'>): string {
+  return (metadata.environment as Partial<EnvironmentSource> | undefined)?.textHash ?? sha256Hex(body);
 }
 
 // ---- Drafts ----

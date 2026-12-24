@@ -1,11 +1,12 @@
 import crypto from 'node:crypto';
 import type { DraftLaterActivity } from '@dusk/shared';
+import { asCollectedText } from '@dusk/shared/long-text';
 import { normalizeCommsChannel } from '../db.js';
 import type { CommsItem } from '../types.js';
 import { maskCount, sameWords } from './masked-words.js';
 import {
-  asCollectedText, extractDraftBlocks, parseClosingBlock,
-  type DispatchedReplyRecord, type DraftBlock, type ThreadAskEvalResult, type ThreadEvalMessage,
+  extractDraftBlocks, parseClosingBlock,
+  type DispatchedReplyRecord, type DraftBlock, type ThreadAskEvalResult, type ThreadEvalMessage, type ThreadReadingRules,
 } from './t3.js';
 
 /**
@@ -138,19 +139,26 @@ export const MAX_AT_ONCE = 500;
 /** A message as every way of reading brings it. */
 export type DraftMessage = ThreadEvalMessage & { is_streaming?: number | boolean; msg_updated_at?: string | null };
 
+/** What this inbox has from messages of a thread that were not read, since the thread went on far past them. */
+export interface FarBack {
+  /** The drafts that wait there. They are asked for only when there is a draft that could take the place of one. */
+  drafts: () => readonly CommsItem[];
+  /** Whether a card still waits for the answer to what a message asks. */
+  isAsked: (messageId: string) => boolean;
+}
+
 /**
  * The drafts of a thread that still wait, as rows for Comms. `messages` are the thread's, oldest first,
- * `notes` which of them this inbox sent, and `said` is what the evaluator found in them. `farBack` gives
- * the drafts that wait already in messages which were not read, since the thread went on far past them.
- * It is asked only when there is a draft that could take the place of one.
+ * `notes` which of them this inbox sent, and `said` is what the evaluator found in them. The draft of an
+ * open question waits as long as the question does.
  */
 export function waitingDrafts(
   thread: DraftThread,
   messages: readonly DraftMessage[],
   notes: ReadonlyMap<number, Pick<DispatchedReplyRecord, 'draftId'>>,
-  said: Pick<ThreadAskEvalResult, 'lastHumanIdx' | 'latestDoneAt' | 'finishedDraftIds'>,
-  name: NameDraft,
-  farBack: () => readonly CommsItem[]
+  said: Pick<ThreadAskEvalResult, 'lastHumanIdx' | 'latestDoneAt' | 'finishedDraftIds' | 'unresolvedAsks'>,
+  { nameDraft: name = draftNames(thread.threadId), doneRuleFrom = Infinity }: Pick<ThreadReadingRules, 'nameDraft' | 'doneRuleFrom'>,
+  farBack: FarBack
 ): CommsItem[] {
   const { lastHumanIdx } = said;
   const latestDoneMs = said.latestDoneAt ? Date.parse(said.latestDoneAt) : NaN;
@@ -187,16 +195,18 @@ export function waitingDrafts(
     if (about) noted.add(about);
     // Drafts come from finished messages only: half a draft would keep its first half for good.
     if (msg.role !== 'assistant' || !msg.text || msg.is_streaming) continue;
+    const at = Date.parse(msg.created_at);
     // The operator's message answers what was there to read, not what the agent was still writing.
-    if (i < lastHumanIdx && !(Date.parse(msg.msg_updated_at ?? '') > lastHumanMs)) continue;
-    if (latestDoneMs > Date.parse(msg.created_at)) continue;
+    const isOver = latestDoneMs > at || (i < lastHumanIdx && !(Date.parse(msg.msg_updated_at ?? '') > lastHumanMs));
+    if (isOver && !(at >= doneRuleFrom && said.unresolvedAsks.some((ask) => ask.msgIdx === i))) continue;
     const drafts = extractDraftBlocks(msg.text);
     if (!drafts.length) continue;
 
-    unread ??= farBack()
-      .filter(({ createdAt }) => !(latestDoneMs > Date.parse(createdAt) || lastHumanMs > Date.parse(createdAt)))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    putUnread(Date.parse(msg.created_at));
+    unread ??= farBack.drafts().filter((draft) => {
+      const madeAt = Date.parse(draft.createdAt);
+      return !(latestDoneMs > madeAt || lastHumanMs > madeAt) || (madeAt >= doneRuleFrom && farBack.isAsked(draft.sourceMessageId!));
+    }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    putUnread(at);
     const newer = newerDrafts(msg.text, drafts);
     for (const [id, older] of latest) if (takesBack(newer, older, noted)) latest.delete(id);
     const askKey = askKeyOf(msg.text, msg.created_at);

@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
+import { asCollectedText } from '@dusk/shared/long-text';
 import { localHistoryState } from '../adapters/t3-history.js';
 import { draftNames, waitingDrafts, type DraftMessage, type DraftThread, type StoredDraft } from '../collectors/thread-drafts.js';
-import { asCollectedText, evaluateT3ThreadAsks, matchDispatchedReplies } from '../collectors/t3.js';
+import { evaluateT3ThreadAsks, matchDispatchedReplies } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
-import type { CommsItem, RuntimeConfig } from '../types.js';
+import type { CommsItem, InboxCard, RuntimeConfig } from '../types.js';
 import { asBegun, isTakenBack, time, type MessageMark, type ThreadEvidence } from './asks.js';
 import { scoped } from './linked-cards.js';
 import type { ShellThread } from './types.js';
@@ -162,25 +163,32 @@ export class LinkedDrafts {
     const { threadId } = thread;
     const messages = asBegun(marks).map((m): DraftMessage => ({
       message_id: m.id, role: m.agent ? 'assistant' : 'user', created_by: m.human ? 'user' : 'agent',
-      created_at: m.writtenAt, msg_updated_at: m.updatedAt, text: asCollectedText(m.text!),
+      created_at: m.writtenAt, msg_updated_at: m.updatedAt, text: asCollectedText(m.text!), run_id: m.runId,
     }));
     const sent = this.store.getRecentDispatchedReplies(14, threadId).get(threadId)?.filter((one) => !takenBack.has(one.messageId ?? ''));
     const notes = matchDispatchedReplies(messages, sent, true);
-    const nameDraft = draftNames(threadId, () => stored);
-    const cardOf = (messageId: string) => {
-      const card = this.store.getCardByAsk(threadId, messageId);
-      return card && (card.status === 'open' || card.status === 'snoozed') ? [card] : [];
+    const reading = {
+      doneRuleFrom: this.store.doneRuleFrom(),
+      cardMarks: this.store.cardMarks(this.store.listClosedT3Asks(threadId)).get(threadId),
+      nameDraft: draftNames(threadId, () => stored),
     };
-    const said = evaluateT3ThreadAsks({ threadId, threadTitle: row.title, messages, dispatches: notes, nameDraft,
-      storedCards: [...new Set(farBack.map((d) => d.sourceMessageId!))].flatMap(cardOf) });
-    const drafts = waitingDrafts(thread, messages, notes, said, nameDraft, () => farBack);
+    const cardsOf = (messageId: string | null | undefined): readonly InboxCard[] => {
+      const card = messageId ? this.store.getWaitingCard(threadId, messageId) : null;
+      return card ? [card] : [];
+    };
+    const isAsked = (messageId: string | null) => cardsOf(messageId).length > 0;
+    const said = evaluateT3ThreadAsks({ threadId, threadTitle: row.title, messages, dispatches: notes, ...reading,
+      storedCards: [...new Set(farBack.map((d) => d.sourceMessageId))].flatMap(cardsOf) });
+    // To the link a question is open until a later one or a person's message, and its card says so.
+    const unresolvedAsks = said.unresolvedAsks.filter((ask) => isAsked(ask.messageId));
+    const drafts = waitingDrafts(thread, messages, notes, { ...said, unresolvedAsks }, reading, { drafts: () => farBack, isAsked });
     this.store.transaction(() => {
       for (const draft of drafts) this.store.upsertCommsItem(draft);
       this.store.retireSupersededThreadDrafts(drafts, new Map(said.latestDoneAt ? [[threadId, said.latestDoneAt]] : []),
         said.finishedDraftIds, threadId);
-      // To the link a question is open until a later one or a person's message. One about a draft ends with it.
-      const ended = said.resolvedAsks.flatMap((ask) => (ask.endedWithDraft && ask.messageId ? cardOf(ask.messageId) : []))
-        .filter((card) => !this.store.holdsDraftOf(card));
+      // One about a draft ends with it, unless a person opened its card again.
+      const ended = said.resolvedAsks.flatMap((ask) => (ask.endedWithDraft ? cardsOf(ask.messageId) : []))
+        .filter((card) => !card.reopenedAt && !this.store.holdsDraftOf(card));
       for (const card of ended) this.store.updateCardStatus(card.id, 'done', { resolutionNote: 'superseded_in_t3' });
       if (ended.length) this.store.reconcileWorkstreamsFromOpenCards();
     });

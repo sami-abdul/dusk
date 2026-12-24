@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CommsItem } from '../types.js';
-import { cleanUp, command, fakeT3, folder, later, pair, startInbox } from './fixtures/one-thread.js';
+import { at, cleanUp, command, fakeT3, folder, later, pair, startInbox } from './fixtures/one-thread.js';
 
 afterEach(cleanUp);
 
@@ -23,7 +23,7 @@ type Options = NonNullable<Parameters<typeof startInbox>[1]>;
 async function written(options: Options = {}, text = asks(HELLO)) {
   const t3 = await fakeT3('studio', 'Send it', text);
   const { cli, sent: commands } = command(`echo '{"messageId":"by-the-command"}'`);
-  const inbox = await startInbox(t3, { cli, ...options });
+  const inbox = await startInbox(t3, { cli, rule: at(0), ...options });
   return { t3, commands, ...(await page(inbox)) };
 }
 
@@ -171,20 +171,17 @@ for (const [where, options, threadId] of [
         const [sent, left] = oneMessage ? ['Omar Lindt', HELLO] : ['Dana Reyes', OMAR];
         expect(await confirm({}, waiting().find((item) => item.contact === sent)!)).toMatchObject({ status: 200 });
         for (const state of ['RUNNING', 'DONE']) t3.agent(`Noted.\n\n${state}\nNeeds operator: none\nDefault: none`);
+        // Nor when the agent is done with what another agent sent.
+        t3.otherAgent('The deploy went through.');
+        t3.agent(DONE);
         await later();
         expect([oneMessage, words(), await inbox.linked()]).toEqual([oneMessage, [left], [question]]);
-        if (oneMessage) {
-          // A DONE that answers something else is about the whole thread.
-          t3.otherAgent('The deploy went through.');
-          t3.agent(DONE);
-          await shows();
-        } else {
-          const [card] = inbox.store.listCards('open');
-          const said = await inbox.post(`/api/cards/${encodeURIComponent(card.id)}/reply`, { message: 'Not this week.', clientRequestId: randomUUID() });
-          expect(said).toMatchObject({ status: 200, ok: true, keptOpen: false });
-          expect(t3.answers()).toEqual([SENT, expect.stringContaining('Not this week.')]);
-        }
+        const [card] = inbox.store.listCards('open');
+        const said = await inbox.post(`/api/cards/${encodeURIComponent(card.id)}/reply`, { message: 'Not this week.', clientRequestId: randomUUID() });
+        expect(said).toMatchObject({ status: 200, ok: true, keptOpen: false });
+        expect(t3.answers()).toEqual([expect.stringContaining(`Sent message to ${sent}.`), 'The deploy went through.', expect.stringContaining('Not this week.')]);
         await inbox.shows();
+        await shows();
         await cleanUp();
       }
     });

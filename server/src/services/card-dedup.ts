@@ -572,10 +572,10 @@ export function cardResolutions<T extends Candidate>(
 }
 
 export function reconcileCards(store: Store, snapshots?: ReadonlyMap<string, PullRequestState[]>): number {
-  const decisions = cardResolutions(store.listCards('open'), snapshots);
+  const decisions = [...cardResolutions(store.listCards('open'), snapshots)].filter(([card]) => !card.reopenedAt);
   for (const [card, reason] of decisions) {
     store.updateCardStatus(card.id, 'done', { resolutionNote: reason });
   }
-  if (decisions.size) store.reconcileWorkstreamsFromOpenCards();
-  return decisions.size;
+  if (decisions.length) store.reconcileWorkstreamsFromOpenCards();
+  return decisions.length;
 }
