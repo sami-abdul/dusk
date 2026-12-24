@@ -83,6 +83,7 @@ import {
   markOperatorMessages,
   parseClosingBlock,
   runT3Sql,
+  tellUnread,
 } from './collectors/t3.js';
 import {
   computeQuestionsHash,
@@ -129,10 +130,10 @@ import { registerAccessRoutes } from './access/routes.js';
 import { SignIns } from './access/sign-ins.js';
 import { isHere } from './access/where-from.js';
 import { WrongTries } from './access/wrong-tries.js';
-import { cardCount, dayWords, planWords, pressed, sentFrom } from './activity.js';
+import { alwaysHides, cardCount, dayWords, planWords, pressed, sentFrom } from './activity.js';
 import { OwnDevices, type LetInAs } from './own-devices.js';
 import { draftNote, namesItsAsk, needsReplyContext, withReplyContext } from './services/reply-context.js';
-import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
+import { ruleTargets } from './services/preferences.js';
 import {
   machineCatalog,
   ProviderCatalogService,
@@ -180,7 +181,7 @@ import { CommsSummaries } from './comms/summaries.js';
 import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
 import type { GroupSources } from './contexts/grouping.js';
-import { ContextService } from './contexts/service.js';
+import { cardsForView, ContextService } from './contexts/service.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -1021,10 +1022,22 @@ export async function createApp(opts?: {
     historySeen ||= hasHistorySource();
     if (!historySeen) return false;
     const storedDispatches = store.getRecentDispatchedReplies(14).get(card.threadId);
-    const live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches, {
+    const rules = {
       doneRuleFrom: store.doneRuleFrom(),
       cardMarks: store.cardMarks(store.listClosedT3Asks(card.threadId)).get(card.threadId),
-    });
+    };
+    let live: Awaited<ReturnType<typeof checkLiveT3ThreadAskState>>;
+    try {
+      live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches, rules);
+    } catch (error) {
+      tellUnread(`thread ${card.threadId}`, error);
+      reply.code(409).send({
+        error: `${BRAND.name} cannot read this thread any more, so it cannot tell whether the question still waits. Nothing was sent. Answer it in T3.`,
+        dispatchFailedBeforeDelivery: true,
+        retryable: false,
+      });
+      return true;
+    }
     if (live.status === 'unavailable') {
       reply.code(503).send({
         error:
@@ -2240,6 +2253,7 @@ export async function createApp(opts?: {
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
   sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);
+  sync.tidies = () => automation.busy;
   const planSaved = watchSorter({ config, onboarding, automation }, () => foundWorkstreams.sorterChanged());
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
@@ -2322,7 +2336,14 @@ export async function createApp(opts?: {
       taskId: z.string().refine(isAutomationTask, 'Unknown automation task').optional(),
     }).strict().parse(req.body ?? {});
     const result = await automation.run(taskId);
-    return { ...result, snapshot: sync.buildSnapshot() };
+    // Cards of hidden groups are tidied too, but the page has none of them, so it could neither show nor undo that.
+    // Asked before a card is read, because that brings the group of each up to date.
+    const hidden = contexts.hiddenGroups();
+    const closed = result.closed.filter(({ id }) => {
+      const card = store.getCardById(id);
+      return card !== null && cardsForView([card], hidden).length > 0;
+    });
+    return { ...result, closed, snapshot: sync.buildSnapshot() };
   });
 
   registerOnboardingRoutes(app, {
@@ -3482,32 +3503,10 @@ export async function createApp(opts?: {
     }
     if (isClosed(body.status) && onlyClosesByItself(card)) return reply.code(409).send(staysOpen);
 
-    let createdRuleId: string | undefined;
-    let resolutionNote = body.note ?? null;
-
-    if (body.status === 'hidden' && body.rememberRule) {
-      const rule = store.addRule({
-        ruleType: 'suppress',
-        workspace: card.workspace,
-        groupId: contexts.groupSeen(card),
-        matchField: body.rememberRule.matchField,
-        matchValue: body.rememberRule.matchValue,
-        priorityOverride: null,
-        reason: body.rememberRule.reason,
-        active: true,
-      });
-      createdRuleId = rule.id;
-      // Only mark suppressed_by_rule when the new rule actually matches this card;
-      // otherwise keep an explicit hidden note so reapplyRules never snaps it back to open.
-      resolutionNote = ruleMatchesCard(rule, card)
-        ? 'suppressed_by_rule'
-        : (body.note ?? 'hidden_by_operator');
-    }
-
     const { title } = body.status === 'done' ? contexts.dropHiddenTasks(card) : card;
     store.updateCardStatus(card.id, body.status, {
       snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
-      resolutionNote,
+      resolutionNote: body.note ?? null,
     });
     if (isClosed(card.status) !== isClosed(body.status)) {
       store.movedByHand([card.id]);
@@ -3515,21 +3514,15 @@ export async function createApp(opts?: {
     }
     store.reconcileWorkstreamsFromOpenCards();
 
-    if (createdRuleId) {
-      sync.reapplyRules();
-    }
-
     store.recordAudit({
       action: `card_${body.status}`,
       targetType: 'card',
       targetId: card.id,
       summary: pressed(body.status, title),
-      detail: createdRuleId
-        ? 'Cards like it are hidden from now on. The rule is in Settings.'
-        : body.snoozedUntil ?? body.note ?? null,
+      detail: body.snoozedUntil ?? body.note ?? null,
     });
 
-    return { ok: true, createdRuleId, snapshot: sync.emitSnapshot() };
+    return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
   /** Looks again at what an alert is about, for a person who has just put it right. */
@@ -3691,8 +3684,11 @@ export async function createApp(opts?: {
         ruleType: isBoost ? 'boost' : 'demote',
         matchField,
         matchValue,
+        matchName: card.threadId ? card.threadTitle : card.sender,
+        workspace: card.threadId && card.workspace,
+        groupId: contexts.groupSeen(card),
         priorityOverride: body.priority,
-        reason: `Prioritized ${card.sender ?? card.threadTitle ?? 'source'} as ${body.priority}`,
+        reason: '',
         active: true,
       });
       sync.reapplyRules();
@@ -5178,19 +5174,37 @@ export async function createApp(opts?: {
     const body = z
       .object({
         ruleType: z.enum(['boost', 'demote', 'suppress']),
+        workspace: z.string().max(200).nullable().default(null),
+        /** The group that the person saw the card in, or the one a deleted rule stood in. */
+        groupId: z.string().max(200).nullable().default(null),
         matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
-        matchValue: z.string().min(1).max(200),
-        priorityOverride: z.enum(['urgent', 'high', 'normal', 'low']).nullable().optional(),
-        reason: z.string().min(1).max(300),
+        matchValue: z.string().trim().min(1).max(1000),
+        matchName: z.string().max(1000).nullable().default(null),
+        priorityOverride: z.enum(['urgent', 'high', 'normal', 'low']).nullable().default(null),
+        /** Earlier versions wrote the name of the thread or the sender into it, and such a rule has to come back too. */
+        reason: z.string().max(1100).default(''),
+        active: z.boolean().default(true),
+        /** Sent for a deleted rule that comes back, which keeps its place among the others. */
+        createdAt: z.string().datetime().optional(),
       })
       .parse(req.body);
-    store.addRule({
-      ...body,
-      priorityOverride: body.priorityOverride ?? null,
-      active: true,
-    });
+    // The same request sent again, because the first answer got lost, makes no second rule. One by a part of a
+    // sender's name, from an earlier version, hides more than one by the whole name, so it is another rule.
+    const same = store.listRules().find((rule) =>
+      rule.ruleType === body.ruleType && rule.matchField === body.matchField &&
+      rule.matchValue.toLowerCase() === body.matchValue.toLowerCase() &&
+      (body.matchField !== 'sender' || Boolean(rule.matchName) === Boolean(body.matchName)) &&
+      (body.matchField === 'thread_id' || (rule.workspace ?? null) === body.workspace) && rule.priorityOverride === body.priorityOverride);
+    // It may turn that rule on, and never off.
+    const rule = !same ? store.addRule(body) : body.active ? store.toggleRule(same.id, true) : same;
     sync.reapplyRules();
-    return { ok: true, snapshot: sync.emitSnapshot() };
+    if (rule?.active && rule.ruleType === 'suppress' && !same?.active) {
+      store.recordAudit({
+        action: 'rule_hidden', targetType: 'rule', targetId: rule.id, summary: alwaysHides(rule),
+        detail: 'Cards like it are hidden from now on. The rule is in Settings.',
+      });
+    }
+    return { ok: true, rule, snapshot: sync.emitSnapshot() };
   });
 
   app.patch('/api/rules/:id', async (req) => {
