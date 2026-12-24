@@ -38,7 +38,7 @@ The shared package SHALL provide runtime schemas for the environment, onboarding
 - **THEN** no emitted file contains the validation library
 
 ### Requirement: Identical Rules on Both Sides
-Queue ordering, badge counts, the hashes that guard decisions, questions and drafts, the merging of setup drafts, and workspace renames and merges SHALL come from the same pure functions in the server and the browser. The hashes SHALL equal those stored by earlier versions.
+Queue ordering, badge counts, the hashes that guard decisions, questions and drafts, and the merging of setup drafts SHALL come from the same pure functions in the server and the browser. The hashes SHALL equal those stored by earlier versions.
 
 #### Scenario: Answer stored before the upgrade
 - **WHEN** a decision answered by an earlier version is read after the upgrade
@@ -47,7 +47,3 @@ Queue ordering, badge counts, the hashes that guard decisions, questions and dra
 #### Scenario: Question changed while the operator was reading
 - **WHEN** the browser sends the hash of a question set that has since changed on the server
 - **THEN** the two hashes differ and the stale answer is refused
-
-#### Scenario: Workspace merges previewed in setup
-- **WHEN** the operator renames and merges workspaces on the import screen
-- **THEN** the browser shows the same workspaces the server saves

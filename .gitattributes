@@ -1,2 +1,23 @@
 # `git archive` writes the version into this file, on the pages of the repository too.
 scripts/lib/version.txt export-subst
+
+# What only the work on this repository needs stays out of the file that people get: how each change was
+# planned, and what runs the checks of each push. No text that stays may lead there, which a test checks.
+/.agents export-ignore
+/.claude export-ignore
+/.gitattributes export-ignore
+/.github export-ignore
+/openspec/changes export-ignore
+/openspec/config.yaml export-ignore
+/openspec/specs/real-mac-check export-ignore
+/openspec/specs/real-t3-rig export-ignore
+/openspec/specs/tests-on-github export-ignore
+/scripts/ci export-ignore
+/scripts/lib/github.mjs export-ignore
+/scripts/mac-check export-ignore
+/scripts/t3-check export-ignore
+/server/src/__tests__/checks-on-github.test.ts export-ignore
+/server/src/__tests__/handed-out-files.test.ts export-ignore
+/server/src/__tests__/mac-check.test.ts export-ignore
+/server/src/__tests__/t3-check.test.ts export-ignore
+/server/src/__tests__/tests-left-out.test.ts export-ignore

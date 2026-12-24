@@ -1,9 +1,9 @@
 /*
  * What this app relies on in T3's own interface, as checks that run against any T3 server.
  *
- * `stand-in-t3.test.ts` runs them against the stand-in that the other tests talk to, and the part
- * `contract` of `scripts/t3-check` runs the same ones against real T3 servers. So the stand-in cannot
- * be kinder than T3 is, and a new T3 that behaves differently is found there first.
+ * `stand-in-t3.test.ts` runs them against the stand-in that the other tests talk to. Every night the
+ * same ones run against real T3 servers. So the stand-in cannot be kinder than T3 is, and a new T3 that
+ * behaves differently is found there first.
  *
  * Node runs this file as it is, so it imports no other file of the repository.
  */

@@ -5,8 +5,8 @@
 # status of its own, such as `dusk/mac (tests)`. GitHub mails the owner whenever a run fails, so a run
 # ends as successful unless the repository variable FAILED_TESTS_FAIL_THE_RUN is `true`, as in tests.yml.
 #
-# It starts by hand, with `pnpm check:mac` on any branch, and when a change to what sets Dusk up on a
-# Mac reaches main.
+# It starts by hand, with `node scripts/mac-check/run.mjs` on any branch, and when a change to what sets
+# Dusk up on a Mac reaches main.
 name: Mac check
 
 on:
@@ -25,6 +25,8 @@ on:
     paths:
       - .github/workflows/mac.yml
       - README.md
+      - docs/features.md
+      - docs/running.md
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
@@ -32,9 +34,13 @@ on:
       - scripts/ci/try-commands.mjs
       - scripts/lib/**
       - scripts/mac-check/**
+      - scripts/t3-rig/**
+      - server/src/adapters/**
       - server/src/build-info.ts
+      - server/src/config.ts
       - server/src/restart.ts
       - server/src/start*.ts
+      - voice/**
 
 permissions: {}
 
@@ -93,7 +99,7 @@ jobs:
       matrix:
         machine: ${{ fromJSON(needs.plan.outputs.machines) }}
     runs-on: ${{ matrix.machine.mac }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     continue-on-error: ${{ vars.FAILED_TESTS_FAIL_THE_RUN != 'true' }}
     permissions:
       contents: read

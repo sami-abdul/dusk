@@ -193,7 +193,7 @@ try {
     ['a double-click on Import', () => mouse('[data-onb-continue]', 2)],
   ]) {
     await open(2, WIDE, '[data-onb-import]');
-    await cdp.waitFor(`Boolean(document.querySelector('[data-onb-cluster]'))`, 'the scan arrived', 20000);
+    await cdp.waitFor(`Boolean(document.querySelector('[data-onb-import][aria-busy="false"]'))`, 'the scan arrived', 20000);
     await sleep(700);
     await act();
     await sleep(900);
