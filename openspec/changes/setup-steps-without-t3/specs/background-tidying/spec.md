@@ -10,6 +10,7 @@ Tidying runs on a plan of T3 on the computer that Dusk runs on. While no T3 was 
 #### Scenario: The page Workstreams without T3
 - **WHEN** the fixed rules sorted the work because there is no T3
 - **THEN** the page says nothing of a plan
+- **AND** while it is empty, it asks for no thread in T3
 
 #### Scenario: "Tidy now" without T3
 - **WHEN** somebody without T3 presses "Tidy now"

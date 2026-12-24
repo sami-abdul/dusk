@@ -22,7 +22,7 @@ export function NoPlans({ offer, checks, children }: {
       <strong>{unread ? 'Your plans could not be read' : listed.length ? 'None of your plans can tidy yet' : 'No plan to pick yet'}</strong>
       <p>
         {offer.kind === 'no_t3'
-          ? `${BRAND.name} runs this on a plan that T3 on this computer has, and there is no T3 here yet. A plan on another computer cannot do it.`
+          ? `${BRAND.name} runs this on a plan that T3 on this computer has. A plan on another computer cannot do it.`
           : offer.kind === 'none' ? `${BRAND.name} runs this on a Claude, Codex or Antigravity plan that is signed in on this computer. ${
             listed.some((plan) => plan.advice) ? 'See below what helps, then' : 'Set one up in T3, under Settings, Providers. Then'} press Check again.`
           : offer.why ?? 'The list did not arrive. Press Check again in a moment.'}
@@ -30,7 +30,7 @@ export function NoPlans({ offer, checks, children }: {
       <LeftOutPlans plans={listed} title={unread ? LEFT_OUT_TITLE : undefined} />
       <div className="plan-check">
         {/* First, since on a phone the bar at the bottom covers what is below the button that was pressed. */}
-        <CheckLine checking={checks.checking} at={checks.at} found={unread ? undefined : offer.kind === 'no_t3' ? 'There is no T3 here yet.' : 'No plan can tidy yet.'} />
+        <CheckLine checking={checks.checking} at={checks.at} found={unread ? undefined : offer.kind === 'no_t3' ? 'T3 is not set up here yet.' : 'No plan can tidy yet.'} />
         {children}
       </div>
     </div>
