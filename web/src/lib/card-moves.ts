@@ -2,6 +2,7 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { api, ApiError, type CardStateSnapshot, failureText } from './api';
 import { cardToastRef, type ToastOffer } from './cardToast';
 import { capital, plannedWords } from './comms-words';
+import { nextOf } from './outgoing';
 import { fromWhom, hideTarget, isOneOf, ruleThatHides, type HideTarget } from './rules';
 import type { CardStatus, DashboardSnapshot, InboxCard, PreferenceRule, Priority } from './types';
 
@@ -29,6 +30,8 @@ interface Step {
   card?: InboxCard;
   /** Where the cards came from. */
   from: CardStatus;
+  /** How many stay because a reply is on its way to them. */
+  staying: number;
   /** What still has to go back: every card as it was, and how the move left it. */
   left: CardStateSnapshot[];
   total: number;
@@ -212,11 +215,20 @@ async function send(cards: InboxCard[], to: CardStatus, { snoozedUntil }: Move) 
   return { snapshot, left: previousStates };
 }
 
-/** Moves cards to Closed, to Later or back to Open, and says how it went. */
-export function moveCards(cards: InboxCard[], to: CardStatus, move: Move, id = newId()): Promise<void> {
-  if (cards.length === 0) return Promise.resolve();
+/**
+ * Moves cards to Closed, to Later or back to Open, and says how it went. Only an open card takes a reply, so one
+ * that a reply is on its way to stays open until that is through.
+ */
+export function moveCards(chosen: InboxCard[], to: CardStatus, move: Move, id = newId()): Promise<void> {
+  const cards = to === 'open' ? chosen : chosen.filter((card) => !nextOf(card.id));
+  if (cards.length === 0) {
+    if (chosen.length === 1) say(id, 'Your reply is still on its way', { card: chosen[0], line: 'This card stays open until it is through. Remove the reply to put the card away now.' });
+    else if (chosen.length > 1) say(id, 'Your replies are still on their way', { line: 'These cards stay open until they are through.' });
+    return Promise.resolve();
+  }
   const step: Step = {
-    id, card: cards.length === 1 ? cards[0] : undefined, from: cards[0].status, left: [], total: 0, back: 0, show: move.show,
+    id, card: cards.length === 1 ? cards[0] : undefined, from: cards[0].status, staying: chosen.length - cards.length, left: [], total: 0, back: 0,
+    show: move.show,
   };
   // It counts from now on: Z right after Done means this one, also while the answer is still on its way.
   steps = [...steps, step].slice(-KEPT);
@@ -226,7 +238,7 @@ export function moveCards(cards: InboxCard[], to: CardStatus, move: Move, id = n
 
 async function carryOut(step: Step, cards: InboxCard[], to: CardStatus, move: Move): Promise<void> {
   if (cards.some((one) => ranked.has(one.id))) cards = await Promise.all(cards.map((one) => ranked.get(one.id) ?? one));
-  const { id, card, show } = step;
+  const { id, card, staying, show } = step;
   const { snoozedUntil, onMoved } = move;
   let failed: unknown;
   let now: DashboardSnapshot | undefined;
@@ -253,13 +265,14 @@ async function carryOut(step: Step, cards: InboxCard[], to: CardStatus, move: Mo
     return;
   }
   const until = snoozedUntil ? ` until ${plannedWords(snoozedUntil, Date.now()).replace('today at ', '')}` : '';
-  say(id, said(MOVED[to] + until, cards.length, step.total), {
+  say(id, said(MOVED[to] + until, cards.length + staying, step.total), {
     card,
     type: failed ? 'warning' : undefined,
     line: isConflict(failed) ? 'Some of the others have just changed. You see them as they are now.'
-      : failed ? failureText(failed) : undefined,
+      : failed ? failureText(failed)
+        : staying > 0 ? 'The rest stays open until your replies are through.' : undefined,
     action: undo(step),
-    offer: card && now && to === 'hidden' ? hideLater(step, card, now) : undefined,
+    offer: card && now && to === 'hidden' && staying === 0 ? hideLater(step, card, now) : undefined,
   });
   onMoved?.(step.left.map((state) => state.id));
 }
