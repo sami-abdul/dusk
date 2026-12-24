@@ -32,6 +32,7 @@ import { TidyingPlanSection, type PlanChange } from '@/components/settings/Tidyi
 import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
+import { useMediaQuery } from '@/hooks/useMediaQuery';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { api, ApiError, formatLocalTime, formatRelativeTime } from '@/lib/api';
 import { useAgainWhenBack } from '@/lib/away';
@@ -561,6 +562,7 @@ export function AutomationSettingsView({
 
   const runAllBusy = busyKeys.has('run-all');
   const intervalConfirm = actions.getConfirmation('interval');
+  const narrow = useMediaQuery('(max-width: 480px)');
 
   return (
     <div
@@ -617,13 +619,13 @@ export function AutomationSettingsView({
             size="compact"
             idPrefix="settings"
             aria-label="Settings sections"
-            // On a phone they take two lines, so that none is out of sight.
+            // Where even the names alone are too long for one line they take two, so that none is out of sight.
             className="flex-wrap"
           >
-            <TabsItem index={0} label={SETTINGS_AUTOMATION_TAB} icon={SlidersHorizontal} data-settings-tab="general" />
-            <TabsItem index={1} label="Connections" icon={Network} data-settings-tab="connections" />
-            <TabsItem index={2} label="Connectors" icon={Plug} data-settings-tab="connectors" />
-            <TabsItem index={3} label="About" icon={Info} data-settings-tab="about" />
+            <TabsItem index={0} label={SETTINGS_AUTOMATION_TAB} icon={narrow ? undefined : SlidersHorizontal} data-settings-tab="general" />
+            <TabsItem index={1} label="Connections" icon={narrow ? undefined : Network} data-settings-tab="connections" />
+            <TabsItem index={2} label="Connectors" icon={narrow ? undefined : Plug} data-settings-tab="connectors" />
+            <TabsItem index={3} label="About" icon={narrow ? undefined : Info} data-settings-tab="about" />
           </Tabs>
         </div>
 

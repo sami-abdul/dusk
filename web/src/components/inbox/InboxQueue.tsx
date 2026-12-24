@@ -494,8 +494,9 @@ export function InboxQueue({
         'min-h-0 w-full flex-1 flex-col border-[var(--hairline)] lg:w-[360px] lg:flex-none lg:border-r'
       )}
     >
-      <div className="px-3.5 pt-3.5 pb-2.5">
-        <div className="flex min-h-7 items-center justify-between gap-2">
+      {/* On a phone that lies on its side all of this is one line, or it leaves room for a single card. */}
+      <div className="px-3.5 pt-3.5 pb-2.5 turned:flex turned:flex-wrap turned:items-center turned:gap-x-3 turned:gap-y-2 turned:pt-2 turned:pb-1.5">
+        <div className="flex min-h-7 items-center justify-between gap-2 turned:contents">
           <h1 className="text-[17px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
             Needs you
           </h1>
@@ -504,7 +505,7 @@ export function InboxQueue({
               type="button"
               size={touch ? 'default' : 'compact'}
               variant={selectMode ? 'primary' : 'tertiary'}
-              className={REACH}
+              className={cn(REACH, 'turned:order-3')}
               data-select-toggle
               onClick={onToggleSelectMode}
             >
@@ -515,7 +516,7 @@ export function InboxQueue({
 
         <Tabs
           size={touch ? 'default' : 'compact'}
-          className="mt-2.5"
+          className="mt-2.5 turned:order-1 turned:mt-0"
           aria-label="Queue status"
           idPrefix="queue-status"
           selectedIndex={TAB_ORDER.indexOf(statusTab)}
@@ -526,8 +527,8 @@ export function InboxQueue({
           ))}
         </Tabs>
 
-        <div className="mt-2.5 space-y-2">
-          <div className="relative">
+        <div className="mt-2.5 space-y-2 turned:contents turned:space-y-0">
+          <div className="relative turned:order-2 turned:min-w-32 turned:flex-1">
             <Search
               className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--ink-tertiary)]"
               aria-hidden
@@ -560,7 +561,7 @@ export function InboxQueue({
           </div>
 
           {threadFilter && (
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--brand)]/30 bg-[var(--brand-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--brand-ink)]">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--brand)]/30 bg-[var(--brand-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--brand-ink)] turned:order-4 turned:w-full">
               <span className="truncate" style={{ fontVariationSettings: '"wght" 560' }}>
                 Thread: {threadFilter.title} ({cards.length})
               </span>
@@ -576,7 +577,7 @@ export function InboxQueue({
           )}
 
           {selectMode && (
-            <div data-batch-bar className="space-y-2 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] p-2.5">
+            <div data-batch-bar className="space-y-2 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] p-2.5 turned:order-4 turned:w-full turned:space-y-1 turned:pt-0">
               <div className="flex items-center justify-between gap-2 text-[11.5px]">
                 <span className="font-mono tabular-nums text-[var(--ink)]" data-selected-count>
                   {selectedCount} selected
@@ -589,8 +590,8 @@ export function InboxQueue({
                   {selectedCount === cards.length ? 'Clear all' : `Select all (${cards.length})`}
                 </button>
               </div>
-              {/* Four actions do not fit one line in this column: two even rows read better than an orphan. */}
-              <div className="grid grid-cols-2 gap-1.5">
+              {/* Four actions do not fit one line in this column, except on a turned phone: two even rows read better than an orphan. */}
+              <div className="grid grid-cols-2 gap-1.5 turned:grid-cols-4">
                 {statusTab === 'open' ? (
                   <>
                     <Button

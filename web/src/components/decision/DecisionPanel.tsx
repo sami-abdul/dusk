@@ -303,7 +303,7 @@ export function DecisionPanel({
             aria-expanded={!folded}
             aria-controls={listId}
             onClick={() => setFolded((value) => !value)}
-            className="-ml-1 flex min-h-8 min-w-0 items-center gap-2 rounded-lg px-1 outline-none transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)]"
+            className="-ml-1 flex min-h-8 min-w-0 items-center gap-2 rounded-lg px-1 pointer-coarse:min-h-11 outline-none transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)]"
           >
             {name}
             <ChevronDown
@@ -339,7 +339,7 @@ export function DecisionPanel({
               data-safe-defaults
               className={cn(
                 'ml-auto h-auto max-w-full shrink-0 py-1 whitespace-normal',
-                phone ? 'min-h-11 px-3.5 text-[13px]' : 'min-h-7 sm:h-7 sm:py-0 sm:whitespace-nowrap'
+                phone ? 'min-h-11 px-3.5 text-[13px]' : 'min-h-7 pointer-coarse:min-h-11 sm:h-7 sm:py-0 sm:whitespace-nowrap'
               )}
               onClick={selectSafe}
             >
