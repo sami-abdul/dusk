@@ -340,8 +340,8 @@ describe('trackers', () => {
 
   it('find the project of an issue when a workspace claims its whole team', () => {
     const board = row('linear:linearTeams', 'Northwind', null, [['NW-1', 'Push notices'], ['NW-2', 'Renew the certificate']]);
-    const groups = [{ scope: 'linearTeams' as const, entity: { id: 'n', name: 'Northwind' } }, { scope: 'linearProjects' as const, entity: { id: 'm', name: 'Mobile app' } }];
-    const given = facts({ board: [{ ...board, issues: board.issues.map((issue, i) => ({ ...issue, groups: i ? groups.slice(0, 1) : groups })) }], mine: new Set(['NW-2']) });
+    const within = { scope: 'linearProjects' as const, entity: { id: 'm', name: 'Mobile app' }, parent: 'Northwind' };
+    const given = facts({ board: [{ ...board, issues: board.issues.map((issue, i) => (i ? issue : { ...issue, within })) }], mine: new Set(['NW-2']) });
     expect(list(given)).toEqual({ Work: ['Mobile app'] });
     expect(inside(given, 'Mobile app').tasks).toEqual(['NW-1']);
     expect(inside(given, 'Work').tasks).toEqual(['NW-2']);

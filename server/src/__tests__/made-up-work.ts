@@ -68,9 +68,9 @@ export const pull = (repository: string, number: number, title: string, forMe = 
 export const row = (at: `${'linear' | 'plane'}:${string}`, title: string, over: string | null, issues: IssueLine[], workspace = 'work'): BoardRow => ({
   id: `${workspace}:${at}:${title.toLowerCase().replace(/\W+/g, '-')}`, workspaceId: workspace, workspaceLabel: workspace, contextId: workspace,
   tracker: at.split(':')[0] as 'linear' | 'plane', title, parent: over, unmatchedPrs: [],
-  issues: issues.map(([issueKey, name, { state = 'started', by = null, moved = 2, due, pulls = [] } = {}]) => ({
-    id: issueKey, issueKey, title: name, url: `https://example.com/${issueKey}`, stateName: state, stateGroup: state, stateColor: null, priority: 'normal',
-    assigneeName: by, labels: [], updatedAt: ago(moved), dueDate: due ?? null, pullRequests: pulls,
+  issues: issues.map(([issueKey, name, more]) => ({
+    id: issueKey, issueKey, title: name, url: `https://example.com/${issueKey}`, stateName: more?.state ?? 'started', stateGroup: more?.state ?? 'started', stateColor: null,
+    priority: 'normal', assigneeName: more?.by ?? null, labels: [], updatedAt: ago(more?.moved ?? 2), dueDate: more?.due ?? null, pullRequests: more?.pulls ?? [],
   })),
 });
 

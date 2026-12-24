@@ -3,7 +3,8 @@ import { DAY, gather, GONE_MS, type Place, type Pull, type Task, type Thread, ty
 import { Groups, type SortedGroup, type Speaker, type Votes } from './groups.js';
 import { inside, isFolder, isHead, isKind, isName, isPeriod, keyWords, nameKey, partsOf, says, shown, slugWords, spell, withoutVerb } from './names.js';
 import { NAMED_BY, oneWork, PARTS, Piece, PLAIN, withoutPart, type About } from './piece.js';
-import { shareOut, type PlaceShare } from './shares.js';
+import { holdTasks, sharing, type PlaceShare } from './shares.js';
+import { atOnce, each, type Slices } from './slices.js';
 
 /*
  * Sorts what the machines and tools say into what the person is working on, without a model. The person's
@@ -92,6 +93,11 @@ class Sorter {
   private readonly unsure: Saying[] = [];
   private readonly heads = new Map<string, string[]>();
   private readonly groupOf = new Map<Piece, string>();
+  private readonly naming = new Map<Piece, Map<string, string[]>>();
+  private byTask = new Map<string, Piece[]>();
+  /** What is read of a place stays the same once the groups are known. */
+  private readonly aboutPlace = new Map<string, About>();
+  private readonly groupAt = new Map<string, [string, Speaker] | null>();
 
   constructor(private readonly facts: WorkFacts, private readonly work: Work) {
     this.groups = new Groups(facts);
@@ -115,14 +121,16 @@ class Sorter {
     }
   }
 
-  sort(): Sorted {
+  *sort(): Slices<Sorted> {
     this.knowGroups();
+    yield;
     this.takeThreads();
-    this.takeProjects();
-    this.takeRepositories();
+    yield* this.takeProjects();
+    yield* this.takeRepositories();
     this.takeFolders();
-    this.placeThreads();
-    this.chooseGroups();
+    yield* this.placeThreads();
+    yield* this.chooseGroups();
+    yield;
     return this.result();
   }
 
@@ -157,6 +165,8 @@ class Sorter {
       if (area && !isKind(area) && isName(area) && !this.known.has(nameKey(area))) shared.set(area, (shared.get(area) ?? new Set()).add(nameKey(name)));
     }
     for (const [area, names] of shared) if (names.size > 1) for (const name of names) hold(this.groups.add(area, true), name);
+    this.aboutPlace.clear();
+    this.groupAt.clear();
     for (const { area } of this.work.tasks.values()) if (area) this.known.add(area);
   }
 
@@ -201,10 +211,14 @@ class Sorter {
 
   /** "acme-web-app" is about "web app" at Acme. */
   private aboutRepository(place: Place): About {
+    const known = this.aboutPlace.get(place.id);
+    if (known) return known;
     const slug = slugWords(place.name.split('/').at(-1) ?? place.name);
     const group = this.groups.before(slug.map(nameKey));
     const words = slug.slice(group?.words.length ?? 0);
-    return { group: group?.key ?? null, text: spell(words), full: spell(slug), words: words.map(nameKey) };
+    const about = { group: group?.key ?? null, text: spell(words), full: spell(slug), words: words.map(nameKey) };
+    this.aboutPlace.set(place.id, about);
+    return about;
   }
 
   /** "Acme: Patient app" and "Acme patient app" are about "Patient app", when Acme is known to be a group. */
@@ -235,8 +249,13 @@ class Sorter {
     return [key, by];
   }
 
-  /** The group that says most of a project or a repository. */
+  /** The group of a project or a repository, and what says so. */
   private groupOfPlace(place: Place): [string, Speaker] | null {
+    if (!this.groupAt.has(place.id)) this.groupAt.set(place.id, this.readGroup(place));
+    return this.groupAt.get(place.id)!;
+  }
+
+  private readGroup(place: Place): [string, Speaker] | null {
     const setting = this.groups.setting(place);
     if (setting) return [setting, place.picked ? 'picked' : 'settings'];
     if (place.kind === 'repository') {
@@ -327,7 +346,7 @@ class Sorter {
 
   private put(saying: Saying, held: Piece | undefined) {
     const piece = held ?? this.make(saying.words);
-    piece.threads.add(saying.thread.ref);
+    piece.join(saying.thread);
     piece.votes.add(saying.group, saying.by);
     if (isName(saying.text)) piece.call(saying, saying.coded ? NAMED_BY.tracker : NAMED_BY.thread);
     if (saying.coded) piece.call({ text: shown(partsOf(saying.thread.title).name), full: saying.full }, NAMED_BY.slug);
@@ -339,34 +358,36 @@ class Sorter {
     return piece;
   }
 
-  private worksAt(piece: Piece, place: string | null): boolean {
-    return [...piece.threads].some((ref) => this.work.threads.get(ref)!.place === place);
-  }
-
   /** The piece of work that a thread is about already. The same word in two groups means two things. */
   private heldBy({ thread, group, words }: Saying): Piece | undefined {
     const key = words.join(' ');
     const same = this.pieces.filter((piece) => piece.key === key);
-    const [only] = same.filter((piece) => piece.fits(group) && (words.length > 1 || this.worksAt(piece, thread.place)));
+    const [only] = same.filter((piece) => piece.fits(group) && (words.length > 1 || piece.worksAt.has(thread.place)));
     const exact = same.find((piece) => piece.group === group) ?? (same.length === 1 ? only : undefined);
     if (exact || this.projects.some(({ name }) => nameKey(name) === key)) return exact;
     const like = this.pieces.filter((piece) => {
       const short = piece.words.length < words.length ? piece.words : words;
-      return piece.group === group && oneWork(words, piece.words) && (short.length > 1 || this.worksAt(piece, thread.place) || this.isTelling(short));
+      return piece.group === group && oneWork(words, piece.words) && (short.length > 1 || piece.worksAt.has(thread.place) || this.isTelling(short));
     });
-    return like.find((piece) => this.worksAt(piece, thread.place)) ?? like[0];
+    return like.find((piece) => piece.worksAt.has(thread.place)) ?? like[0];
   }
 
   /** Threads that work for one of the person's are in the same piece of work. Of two, in the one that they name. */
   private takeFollowers() {
+    const led = this.byThread();
     for (const thread of this.work.threads.values()) {
-      if (!thread.leader) continue;
-      const pieces = this.pieces.filter(({ threads }) => threads.has(thread.leader!));
-      const about = [thread.title, ...[...thread.tasks].map((id) => this.work.places.get(this.work.tasks.get(id)!.place)!.name),
-        ...(this.isRepository(thread.place) ? [spell(this.aboutRepository(this.work.places.get(thread.place!)!).words)] : [])].map((text) => keyWords(text));
-      const named = pieces.length > 1 ? pieces.filter((piece) => about.some((words) => says(words, piece.words))) : [];
-      for (const piece of named.length ? named : pieces) piece.threads.add(thread.ref);
+      const pieces = led.get(thread.leader ?? '') ?? [];
+      const named = pieces.length > 1 ? this.namedBy(thread, pieces) : [];
+      for (const piece of named.length ? named : pieces) piece.join(thread);
     }
+  }
+
+  /** Of these, the ones that a thread names in its title, or by the project or repository that it works in. */
+  private namedBy(thread: Thread, pieces: readonly Piece[]): Piece[] {
+    const at = this.work.places.get(thread.place ?? '');
+    const projects = [...thread.tasks].map((id) => keyWords(this.work.places.get(this.work.tasks.get(id)!.place)!.name));
+    const about = [keyWords(thread.title), ...projects, ...(at?.kind === 'repository' ? [this.aboutRepository(at).words] : [])];
+    return pieces.filter((piece) => about.some((words) => says(words, piece.words)));
   }
 
   /** Tracker projects that are one piece of work: the same name, or the same start, as in "Shop - Checkout" and "Shop - Returns". */
@@ -395,11 +416,14 @@ class Sorter {
    * A project goes to the piece of work of its name, or to the one that alone works on it. The others share its tasks
    * by what these say. When nobody has it, it is a piece of work of its own.
    */
-  private takeProjects() {
+  private *takeProjects(): Slices<void> {
+    for (const piece of this.pieces) this.naming.set(piece, this.tasksOf(piece));
+    yield;
     const families = this.families();
     for (const family of families) family.piece = this.isNoWork(family) ? undefined : this.ofName(family);
     const shared: Family[] = [];
     for (const family of families) {
+      yield;
       const open = family.tasks.filter((task) => task.open);
       const ties = this.ties(family, open.length ? open : family.tasks);
       const [first] = ties;
@@ -468,13 +492,18 @@ class Sorter {
     return found;
   }
 
+  /** The tasks that the threads of a piece of work name, and which threads do. */
+  private tasksOf(piece: Piece): Map<string, string[]> {
+    const named = new Map<string, string[]>();
+    for (const ref of piece.threads) for (const id of this.work.threads.get(ref)!.tasks) named.set(id, [...(named.get(id) ?? []), ref]);
+    return named;
+  }
+
   /** Who works on some of these tasks: by the start of a title, by its name in one, or by a thread that names the task. */
   private ties({ piece: whole, group, tasks }: Family, open: readonly Task[]): Tie[] {
     return this.pieces.filter((piece) => piece !== whole).flatMap((piece) => {
       // A thread that works on two things names tasks of both.
-      const threads = [...piece.threads].filter((ref) => !whole?.threads.has(ref));
-      const byThread = new Set(threads.flatMap((ref) => [...this.work.threads.get(ref)!.tasks]));
-      const linked = tasks.filter(({ id }) => byThread.has(id));
+      const linked = tasks.filter(({ id }) => this.naming.get(piece)?.get(id)?.some((ref) => !whole?.threads.has(ref)));
       const starting = piece.fits(group) ? tasks.filter(({ area }) => area === piece.key) : [];
       const saying = piece.group === group && this.isTelling(piece.words) ? tasks.filter(({ words }) => says(words, piece.words)) : [];
       if (!linked.length && !starting.length && saying.length < 2) return [];
@@ -512,11 +541,12 @@ class Sorter {
   }
 
   /** Several workstreams can live in one repository, and one in several. */
-  private takeRepositories() {
-    const { byTask } = shareOut(this.work, this.pieces, new Map());
+  private *takeRepositories(): Slices<void> {
+    this.byTask = yield* holdTasks(this.work, this.pieces);
     const byThread = this.byThread();
     const alone: { place: Place; about: About }[] = [];
     for (const place of this.repositories) {
+      yield;
       const about = this.aboutRepository(place);
       const group = this.groupOfPlace(place)?.[0] ?? null;
       const { threads, pulls } = this.here.get(place.id)!;
@@ -531,7 +561,7 @@ class Sorter {
       for (const { ref, own } of threads) count(byThread.get(ref) ?? [], own ? 'own' : 'agents');
       for (const pull of pulls) {
         count([...pull.threads].flatMap((ref) => byThread.get(ref) ?? []), 'opened');
-        count([...pull.tasks].flatMap((id) => byTask.get(id) ?? []), 'named');
+        count([...pull.tasks].flatMap((id) => this.byTask.get(id) ?? []), 'named');
       }
       const like = this.ofRepository(about.words, group);
       if (like) count([like], 'named');
@@ -620,33 +650,33 @@ class Sorter {
   }
 
   /** Threads that name nothing go where their tasks and pull requests are, or into the only work of their repository. */
-  private placeThreads() {
-    const { byTask } = shareOut(this.work, this.pieces, new Map());
+  private *placeThreads(): Slices<void> {
     const placed = this.byThread();
     const heads = new Set([...this.heads.values()].flat());
     const at = new Map<string, Piece[]>();
     for (const piece of this.pieces) for (const { id } of piece.places) at.set(id, [...(at.get(id) ?? []), piece]);
-    for (const thread of this.work.threads.values()) {
-      if (placed.has(thread.ref) || heads.has(thread.ref)) continue;
+    yield* each(this.work.threads.values(), (thread) => {
+      if (placed.has(thread.ref) || heads.has(thread.ref)) return;
       const tasks = [...thread.tasks, ...[...thread.pulls].flatMap((id) => [...this.work.pulls.get(id)!.tasks])];
       const here = at.get(thread.place ?? '') ?? [];
       const words = keyWords(thread.title);
       const found = [
-        [...new Set(tasks.flatMap((id) => byTask.get(id) ?? []))],
+        [...new Set(tasks.flatMap((id) => this.byTask.get(id) ?? []))],
         here.filter((piece) => thread.start && piece.at(thread.place)!.starts?.includes(thread.start)),
         here.filter((piece) => says(words, piece.words)),
         here.filter((piece) => piece.at(thread.place)!.main),
         // That two threads lie in one folder says nothing.
         this.isRepository(thread.place) ? here.filter((piece) => !piece.at(thread.place)!.starts) : [],
       ].find(({ length }) => length);
-      if (found?.length === 1) found[0].threads.add(thread.ref);
-    }
+      if (found?.length === 1) found[0].join(thread);
+    });
   }
 
-  private chooseGroups() {
+  private *chooseGroups(): Slices<void> {
     for (const piece of this.pieces) for (const { id } of piece.places) this.speak(this.work.places.get(id)!, piece.votes);
     this.join((piece) => piece.group ?? '');
-    this.leaveOutOld();
+    yield;
+    yield* this.leaveOutOld();
     // A group that Dusk found holds several pieces of work. One alone, or one that nothing files, is with the rest.
     const sizes = new Map<string, number>();
     for (const { group } of this.pieces) if (group) sizes.set(group, (sizes.get(group) ?? 0) + 1);
@@ -677,8 +707,8 @@ class Sorter {
   }
 
   /** Leaves out what is finished, and what nobody touched for long. */
-  private leaveOutOld() {
-    const { of } = shareOut(this.work, this.pieces, new Map());
+  private *leaveOutOld(): Slices<void> {
+    const { of } = yield* sharing(this.work, this.pieces, new Map<string, string>());
     this.pieces = this.pieces.filter((piece) => {
       const { threads, tasks, pulls } = of.get(piece)!;
       const pulled = piece.places.filter(({ main }) => main).map(({ id }) => this.work.places.get(id)!.pulledAt);
@@ -736,4 +766,9 @@ class Sorter {
   }
 }
 
-export const sortByRules = (facts: WorkFacts, work = gather(facts)): Sorted => new Sorter(facts, work).sort();
+export function* sorting(facts: WorkFacts, work: Work): Slices<Sorted> {
+  const sorter = new Sorter(facts, work);
+  yield;
+  return yield* sorter.sort();
+}
+export const sortByRules = (facts: WorkFacts, work = gather(facts)): Sorted => atOnce(sorting(facts, work));

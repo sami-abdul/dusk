@@ -1,3 +1,4 @@
+import type { Thread } from './facts.js';
 import { Votes } from './groups.js';
 import { says } from './names.js';
 import type { PlaceShare } from './shares.js';
@@ -42,13 +43,14 @@ type NamedBy = (typeof NAMED_BY)[keyof typeof NAMED_BY];
 export class Piece {
   readonly names: (Pick<About, 'text' | 'full'> & { by: NamedBy })[] = [];
   readonly threads = new Set<string>();
+  /** The repositories and folders that its threads are in. */
+  readonly worksAt = new Set<string | null>();
   readonly votes = new Votes();
+  readonly key: string;
   private readonly held = new Map<string, PlaceShare>();
 
-  constructor(readonly words: readonly string[]) {}
-
-  get key(): string {
-    return this.words.join(' ');
+  constructor(readonly words: readonly string[]) {
+    this.key = words.join(' ');
   }
 
   get group(): string | null {
@@ -68,6 +70,11 @@ export class Piece {
     this.names.sort((a, b) => a.by - b.by);
   }
 
+  join({ ref, place }: Pick<Thread, 'ref' | 'place'>) {
+    this.threads.add(ref);
+    this.worksAt.add(place);
+  }
+
   /** Adds a place, or a part of it. All of it wins over a part. */
   live({ id, part, tasks = [], main, starts = [] }: PlaceShare) {
     const known = this.held.get(id);
@@ -82,6 +89,7 @@ export class Piece {
   take(other: Piece) {
     for (const name of other.names) this.call(name, name.by);
     for (const thread of other.threads) this.threads.add(thread);
+    for (const place of other.worksAt) this.worksAt.add(place);
     for (const place of other.places) this.live(place);
   }
 

@@ -65,6 +65,14 @@ describe('what a machine says of the work on it', () => {
     });
   });
 
+  it('says when the person wrote, and never counts what an agent wrote', () => {
+    const [own, other] = ['2026-12-23T09:00:00Z', '2026-12-24T08:00:00Z'];
+    expect(readWorkThread(thread('t1', { latestUserAuthoredMessageAt: own, latestUserMessageAt: other }))?.saidAt).toBe(own);
+    // An older T3 names only the last message, whoever wrote it.
+    expect(readWorkThread(thread('t1', { latestUserMessageAt: other }))?.saidAt).toBe(other);
+    expect(readWorkThread(thread('t1', { createdBy: 'agent', latestUserMessageAt: other }))?.saidAt).toBeNull();
+  });
+
   it('takes a pull request once, and none that the person took off the thread', () => {
     const merged = pull({ number: 8, url: 'https://github.com/northwind/shop/pull/8', snapshot: { state: 'merged' } });
     const read = readWorkThread(thread('t1', {

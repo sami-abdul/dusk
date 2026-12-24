@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isFolder, isName, nameKey, partsOf, saysTime, shown, slugWords, spell, withoutMoment, withoutVerb } from './names.js';
+import { branchStart, isFolder, isHead, isName, isPeriod, nameKey, partsOf, saysTime, shown, slugWords, spell, withoutMoment, withoutVerb } from './names.js';
 
 describe('names of work', () => {
   it.each([
@@ -56,6 +56,19 @@ describe('names of work', () => {
   it('knows a folder that holds everything', () => {
     expect(['projects', 'My stuff', 'No project', 'scratch 2', 'agent', ''].map(isFolder)).toEqual([true, true, true, true, true, true]);
     expect(['Northwind site', 'Tax 2026', 'Home network'].map(isFolder)).toEqual([false, false, false]);
+  });
+
+  it('knows a thread that steers the work', () => {
+    expect(['Orbit HQ', 'HQ: Orbit', 'Shop command centre', 'Orbit', 'HQL reports'].map(isHead)).toEqual([true, true, true, false, false]);
+  });
+
+  it('knows a name that only says when', () => {
+    expect(['18 Nov 2026', 'Sprint 12', 'Q4 2026', 'Week 7'].map(isPeriod)).toEqual([true, true, true, true]);
+    expect(['Tax 2026', 'Release party', 'Phase one of the move'].map(isPeriod)).toEqual([false, false, false]);
+  });
+
+  it('takes the start of a branch for a name, unless every kind of work has it', () => {
+    expect(['boiler-shop/fix-the-cart', 'feat/nw-7-card', 'main', '2026/12', null].map(branchStart)).toEqual(['boiler-shop', null, null, null, null]);
   });
 
   it('sees that only the time differs', () => {
