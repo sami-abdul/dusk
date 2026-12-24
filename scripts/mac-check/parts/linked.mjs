@@ -1,14 +1,14 @@
 /** Two machines: this Mac's T3 is linked to a second one, and Dusk shows the threads of both. */
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
 import { ADDRESS, api, BASE, buildApp, waitFor } from '../lib/app.mjs';
 import { answerCard, goToStep, installBrowsers, openPage, realFaults, walkScreens, walkSetup } from '../lib/browsers.mjs';
-import { cardOf, holds, machine, machineIs, thisMac } from '../lib/inbox.mjs';
+import { cardOf, cards, holds, machine, machineIs, thisMac } from '../lib/inbox.mjs';
+import { everyProcess, holdStill } from '../lib/processes.mjs';
 import { check } from '../lib/report.mjs';
-import { SecondT3, STUDIO } from '../lib/second-t3.mjs';
-import { installT3App, T3OnMac } from '../lib/t3-mac.mjs';
+import { closeBothT3, linkT3, openBothT3 } from '../lib/second-t3.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
 
 export const title = `${APP} with a second T3 that this Mac is linked to`;
@@ -28,32 +28,14 @@ export default async function run(report, { repo, out, home, temp }) {
   const words = async () => (await page.locator('body').innerText()).replace(/\n{2,}/g, '\n').trim();
 
   await report.point('T3 for Mac and a second T3 on a name of its own', async () => {
-    const there = fs.readdirSync('/Applications').find((name) => /^T3 Code.*\.app$/.test(name));
-    const app = there ? path.join('/Applications', there) : (await installT3App(temp)).app;
-    laptop = new T3OnMac({ app, home, temp });
-    laptop.command = path.join(home, '.t3', 'bin', 't3');
-    studio = new SecondT3({ home, temp, command: laptop.command });
-    studio.prepare();
-    // T3's app and Dusk read this when they start. A real second machine has a certificate everyone knows.
-    spawnSync('launchctl', ['setenv', 'NODE_EXTRA_CA_CERTS', studio.authority]);
-    const first = await laptop.start();
-    check(first !== null, "T3's server does not answer after two minutes.");
-    const second = await studio.start();
-    await laptop.run(['environment', 'name', 'Laptop']);
-    await studio.run(['environment', 'name', 'Studio']);
-    studioId = (await studio.identity()).environmentId;
-    check(studioId !== (await laptop.identity()).environmentId, 'Both are the same T3.');
-    return `This Mac's T3 answered after ${first.toFixed(1)} s, the second one after ${second.toFixed(1)} s, at ${STUDIO}.`;
+    let opened;
+    ({ laptop, studio, words: opened } = await openBothT3({ home, temp, fresh: true }));
+    studioId = studio.id;
+    return opened;
   });
   const both = 'T3 for Mac and a second T3 on a name of its own';
 
-  await report.point("This Mac's T3 is linked to the second one", async () => {
-    const { credential } = JSON.parse(await studio.run(['auth', 'pairing', 'create', '--ttl', '5m', '--label', 'Laptop', '--base-url', STUDIO, '--json']));
-    const said = await laptop.run(['environment', 'link', STUDIO, '--pairing-code', credential, '--access', 'full-access']);
-    const links = JSON.parse(await laptop.run(['environment', 'list', '--json']));
-    check(JSON.stringify(links).includes(studioId), `T3 lists ${JSON.stringify(links)}`);
-    return said.replaceAll(credential, '…');
-  }, { needs: both });
+  await report.point("This Mac's T3 is linked to the second one", () => linkT3(laptop, studio), { needs: both });
   const linked = "This Mac's T3 is linked to the second one";
 
   let threads = {};
@@ -173,11 +155,15 @@ export default async function run(report, { repo, out, home, temp }) {
     return `T3 there got "${got.split('\n')[0]}", and the agent answered "${now.messages.at(-1).text.split('\n')[0]}"`;
   }, { needs: there });
 
+  /** Starts a thread that asks for something. */
+  const ask = async (server, name) => {
+    threads[name] = await server.thread({ title: name, project: 'Docs', text: `${name}, please.`, steps: [{ say: `That is ready.\n\nNEEDS YOU\nNeeds operator: Say yes to ${name}\nDefault: it waits` }] });
+    WAITING.push(name);
+  };
   /** A new thread that asks for something shows that the live connection works. */
   const newAsk = async (server, name) => {
     const from = Date.now();
-    threads[name] = await server.thread({ title: name, project: 'Docs', text: `${name}, please.`, steps: [{ say: `That is ready.\n\nNEEDS YOU\nNeeds operator: Say yes to ${name}\nDefault: it waits` }] });
-    WAITING.push(name);
+    await ask(server, name);
     check(await cardOf(threads[name], 45), `The ask "${name}" did not reach the inbox.`);
     return `a new ask reached the inbox ${((Date.now() - from) / 1000).toFixed(1)} s after it was started`;
   };
@@ -219,6 +205,55 @@ export default async function run(report, { repo, out, home, temp }) {
     return `This Mac after ${first.toFixed(1)} s, the second one ${second.toFixed(1)} s later, all threads and cards ${seconds.toFixed(1)} s after that. ${await newAsk(studio, 'Fix the date on the receipt')}`;
   }, { needs: there });
 
+  await report.point('This Mac sleeps for three minutes and wakes', async () => {
+    await page.goto(`${BASE}/?view=inbox`, { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(2500);
+    // What the page says on top of everything while it gets no answer, and when.
+    await page.evaluate(() => {
+      const said = () => document.querySelector('[data-away-strip]')?.innerText.split('\n')[0] ?? '';
+      let last = said();
+      window.saidOnTop = [];
+      setInterval(() => {
+        if (said() !== last) window.saidOnTop.push([Date.now(), (last = said())]);
+      }, 100);
+    });
+    const known = new Set((await cards()).map((card) => card.id));
+    const chrome = [...everyProcess()].filter(([, one]) => one.parent === process.pid && one.command.includes('/Google Chrome')).map(([id]) => id);
+    check(chrome.length > 0, 'Chrome is not among the programs this check started.');
+    const from = Date.now();
+    const wake = holdStill([terminal.child.pid, ...laptop.processes().map(([id]) => id), ...chrome]);
+    try {
+      await sleep(5000);
+      await studio.hangUp();
+      await ask(studio, 'Choose the new sign for the door');
+      await sleep(from + 180_000 - Date.now());
+    } finally {
+      wake();
+    }
+    const woke = Date.now();
+    const since = () => `${((Date.now() - woke) / 1000).toFixed(1)} s`;
+    await machineIs(thisMac, 'online', 60);
+    const first = since();
+    await machineIs(isStudio, 'online', 60);
+    const second = since();
+    const card = await cardOf(threads['Choose the new sign for the door'], 45);
+    check(card, 'What the second machine asked meanwhile did not reach the inbox.');
+    const arrived = since();
+    await page.locator(`[data-card-id="${card.id}"]`).first().waitFor({ timeout: 15_000 }).catch(async () => {
+      await shot('9-page-lacks-it');
+      throw new Error(`The page does not show what the second machine asked meanwhile. On the screen:\n${await words()}`);
+    });
+    const shown = since();
+    await staysFor(20);
+    await shot('9-after-sleep');
+    const said = (await page.evaluate(() => window.saidOnTop)).map(([at, text]) => `${((at - woke) / 1000).toFixed(1)} s: ${text || 'nothing more'}`);
+    const more = (await cards()).filter((one) => !known.has(one.id) && one.id !== card.id);
+    const story = `This Mac's T3 was back ${first} after waking, the second machine after ${second}. What it asked meanwhile was in ${APP} after ${arrived} and on the open page after ${shown}. The line on top of the page said: ${said.join(', ') || 'nothing'}.`;
+    check(more.length === 0, `${story}\nCards that came with waking: ${more.map((one) => `"${one.title}" (${one.kind})`).join(', ')}`);
+    check((await page.locator('[data-away-strip]').count()) === 0, `${story}\nThat line is still there.`);
+    return story;
+  }, { needs: there });
+
   await report.point('Every main screen, with both machines', async () => {
     await walkScreens(page, BASE, { shot: (name) => shot(`8-${name}`) });
     await page.goto(`${BASE}/?view=settings&tab=connections`, { waitUntil: 'domcontentloaded' });
@@ -235,9 +270,6 @@ export default async function run(report, { repo, out, home, temp }) {
 
   await browser?.close();
   await terminal?.close();
-  if (studio?.server) fs.writeFileSync(path.join(out, 'second-t3.log'), studio.log());
-  await laptop?.stop();
-  studio?.end();
-  spawnSync('launchctl', ['unsetenv', 'NODE_EXTRA_CA_CERTS']);
+  await closeBothT3({ laptop, studio, out });
   await waitFor(false, { seconds: 10 });
 }

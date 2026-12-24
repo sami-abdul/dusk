@@ -6,6 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { everyProcess } from './processes.mjs';
 import { check } from './report.mjs';
 import { T3Server } from './t3-server.mjs';
 import { sleep } from './terminal.mjs';
@@ -60,8 +61,7 @@ export class T3OnMac extends T3Server {
    * this check started those itself, so its own children are left out.
    */
   processes() {
-    const { stdout } = spawnSync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,command='], { encoding: 'utf8', maxBuffer: 32 << 20 });
-    const all = new Map([...stdout.matchAll(/^\s*(\d+)\s+(\d+)\s+(.*)$/gm)].map(([, id, parent, command]) => [Number(id), { parent: Number(parent), command }]));
+    const all = everyProcess();
     const mine = (id) => id === process.pid || (id > 1 && all.has(id) && mine(all.get(id).parent));
     return [...all].filter(([id, one]) => one.command.startsWith(`${this.app}/Contents/`) && !mine(id)).map(([id, one]) => [id, one.command]);
   }

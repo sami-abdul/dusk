@@ -47,6 +47,17 @@ With T3 for Mac open, the check SHALL install Dusk from an archive in a folder w
 - **WHEN** the README changes the command for one of these steps
 - **THEN** the check runs the new one, and names the step as failed when the README has no command for it
 
+### Requirement: Two Machines
+With T3 for Mac linked to a second T3, the check SHALL connect that second machine, read its threads, answer one of them, and restart each of the programs. It SHALL hold every program of the Mac still for three minutes while the second machine goes on.
+
+#### Scenario: An old copy, and a machine it never connected
+- **WHEN** a git checkout from before the update command is updated as the guide says, and its T3 links to a second machine
+- **THEN** Settings, Connections shows that machine with a Connect button, and one press brings its threads and cards
+
+#### Scenario: The Mac sleeps
+- **WHEN** an agent on the second machine asks for something while every program of the Mac stands still
+- **THEN** both machines are back within a minute of waking, the ask is on the page that was open, and no other card came with waking
+
 ### Requirement: Real Programs, Made-Up Accounts
 The check SHALL use the programs a person has: T3 for Mac, WhatsApp, Tailscale, the GitHub CLI, Claude Code and Codex, each from its maker. It SHALL sign in to none of them. Where an account is needed it SHALL use a made-up entry, and a stand-in on the same Mac that records what was asked and with which sign-in. A code to scan SHALL be covered in every picture.
 

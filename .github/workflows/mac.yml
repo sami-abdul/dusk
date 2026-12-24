@@ -31,7 +31,6 @@ on:
       - scripts/*
       - scripts/ci/try-commands.mjs
       - scripts/lib/**
-      - scripts/ci/try-commands.mjs
       - scripts/mac-check/**
       - scripts/t3-rig/**
       - server/src/adapters/**
