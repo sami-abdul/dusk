@@ -5,7 +5,7 @@ import { useAutoHeight } from '@/hooks/useAutoHeight';
 import { markReplyOpened, readReply, replyOpenedWith, writeReply } from '@/lib/comms-typed';
 import type { CommsItem } from '@/lib/types';
 import { openWhatsAppReply } from '@/lib/whatsapp-reply';
-import { COMPOSER_FIELD, ComposerFrame } from './ComposerFrame';
+import { ComposerField, ComposerFrame } from './ComposerFrame';
 import { Button } from './controls';
 import { useFieldMax } from './useFieldMax';
 
@@ -101,7 +101,7 @@ export function WhatsAppComposer({ item, to, menu, onUnsaved, navigate = default
         </Button>
       }
     >
-      <textarea
+      <ComposerField
         ref={fieldRef}
         value={text}
         onChange={(event) => setText(event.target.value)}
@@ -113,9 +113,7 @@ export function WhatsAppComposer({ item, to, menu, onUnsaved, navigate = default
         enterKeyHint="go"
         aria-label={`Reply to ${to} in WhatsApp`}
         placeholder={`Write to ${to}`}
-        data-composer-field
         rows={2}
-        className={`mt-2 ${COMPOSER_FIELD}`}
       />
     </ComposerFrame>
   );

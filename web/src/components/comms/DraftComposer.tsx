@@ -10,7 +10,7 @@ import { useAutoHeight } from '@/hooks/useAutoHeight';
 import { onChannel } from '@/lib/comms-words';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { COMPOSER_FIELD, ComposerFrame, SLIDER_BOX } from './ComposerFrame';
+import { ComposerField, ComposerFrame, SLIDER_BOX } from './ComposerFrame';
 import { Button, useFingers } from './controls';
 import { draftConfirmKey, useDraftActions, type LaterAsk } from './useDraftActions';
 import { useFieldMax } from './useFieldMax';
@@ -201,15 +201,13 @@ export function DraftComposer({
             </span>
           </div>
         )}
-        <textarea
+        <ComposerField
           ref={fieldRef}
           value={draft.text}
           onChange={(event) => draft.setText(event.target.value)}
           aria-label={`Draft for ${to}`}
           data-draft-editor
-          data-composer-field
           rows={3}
-          className={`mt-2 ${COMPOSER_FIELD}`}
         />
         {draft.edited && (
           <button

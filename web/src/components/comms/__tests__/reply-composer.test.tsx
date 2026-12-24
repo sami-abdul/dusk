@@ -1,5 +1,6 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { ComposerField } from '@/components/comms/ComposerFrame';
 import { ReplyComposer, type ReplyComposerProps } from '@/components/comms/ReplyComposer';
 import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
 import { toast } from '@/components/liquid-glass/glass-toast';
@@ -48,7 +49,8 @@ describe('a reply in a linked account', () => {
     const hook = await mount(() => ReplyComposer(props));
     return { ...props, ...hook };
   };
-  const type = (tree: unknown, text: string) => press(find(tree, (_, kind) => kind === 'textarea'), 'onChange', { target: { value: text } });
+  const field = (tree: unknown) => find(tree, (_, kind) => kind === ComposerField);
+  const type = (tree: unknown, text: string) => press(field(tree), 'onChange', { target: { value: text } });
   const slider = (tree: unknown) => find(tree, (_, kind) => kind === GlassSlideToConfirm);
   /** Writes a reply, reads it over and slides. Answers whether the slider got an error. */
   const send = async (view: Awaited<ReturnType<typeof open>>, text = 'Looks good to me.') => {
@@ -83,7 +85,7 @@ describe('a reply in a linked account', () => {
       const again = await open(view.item);
       expect(withData(again.now(), 'data-reply-locked')).not.toBeNull();
       expect(slider(again.now())).toBeNull();
-      expect(find(again.now(), (_, kind) => kind === 'textarea')).toBeNull();
+      expect(field(again.now())).toBeNull();
       expect(wordsOf(withData(again.now(), 'data-locked-text')!.children)).toBe('Looks good to me.');
     }
   });
@@ -100,14 +102,14 @@ describe('a reply in a linked account', () => {
     expect(slider(view.now())).not.toBeNull();
     const other = await open(view.item);
     expect(withData(other.now(), 'data-reply-locked')).not.toBeNull();
-    expect(find(other.now(), (_, kind) => kind === 'textarea')).toBeNull();
+    expect(field(other.now())).toBeNull();
     await act(async () => {
       arrive(json({ sent: true, draftSaved: false }));
       await sent;
     });
     expect(readReplyLock(view.item.id)).toBeNull();
     expect(wordsOf(withData(view.now(), 'data-reply-text')!.children)).toBe('Looks good to me.');
-    expect(find(other.now(), (_, kind) => kind === 'textarea')!.value).toBe('');
+    expect(field(other.now())!.value).toBe('');
     expect(sends()).toHaveLength(1);
   });
 
@@ -118,7 +120,7 @@ describe('a reply in a linked account', () => {
     expect(readReplyLock(view.item.id)).not.toBeNull();
     await press(withData(view.now(), 'data-reply-not-arrived'));
     expect(readReplyLock(view.item.id)).toBeNull();
-    expect(find(view.now(), (_, kind) => kind === 'textarea')!.value).toBe('Looks good to me.');
+    expect(field(view.now())!.value).toBe('Looks good to me.');
   });
 
   it('closes the conversation when the operator found the reply there', async () => {
@@ -150,7 +152,7 @@ describe('a reply in a linked account', () => {
     const arrived = { id: 'own', isOperator: true, sender: 'You', sentAt: new Date().toISOString(), text: 'Looks good to me.' };
     await act(async () => settleReplies([{ ...view.item, messages: [...view.item.messages!, arrived] }]));
     expect(withData(view.now(), 'data-reply-locked')).toBeNull();
-    expect(find(view.now(), (_, kind) => kind === 'textarea')!.value).toBe('');
+    expect(field(view.now())!.value).toBe('');
     expect(withData(view.now(), 'data-review-reply')!.disabled).toBe(true);
     expect(sends()).toHaveLength(1);
   });
@@ -161,7 +163,7 @@ describe('a reply in a linked account', () => {
       const view = await open();
       expect(await send(view)).toBe(true);
       expect(readReplyLock(view.item.id), String(status)).toBeNull();
-      expect(find(view.now(), (_, kind) => kind === 'textarea')!.value).toBe('Looks good to me.');
+      expect(field(view.now())!.value).toBe('Looks good to me.');
     }
     expect(toast.error).toHaveBeenLastCalledWith('Nothing was sent', { description: 'Someone wrote since' });
   });

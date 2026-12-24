@@ -53,7 +53,9 @@ export function LeftTextNotice({ left, status, onUse, onDrop }: LeftTextNoticePr
       )}
     >
       <p>{why}</p>
-      <p className="max-h-24 overflow-auto text-[13px] leading-[19px] break-words whitespace-pre-wrap text-[var(--ink)] sm:col-span-2">{text}</p>
+      <div className="scroll-divider [--scroll-divider-size:20px]! sm:col-span-2">
+        <p className="scroll-fade max-h-24 overflow-auto text-[13px] leading-[19px] break-words whitespace-pre-wrap text-[var(--ink)] [--scroll-fade-size:20px]!">{text}</p>
+      </div>
       <div className="-ml-1 flex items-center gap-1 sm:col-start-2 sm:row-start-1 sm:-mt-1 sm:-mr-1.5 sm:ml-0">
         {onUse && <Button type="button" variant="secondary" data-use-left onClick={onUse}>Use it below</Button>}
         <Button type="button" variant={onUse ? 'ghost' : 'secondary'} data-copy-left onClick={() => void copyWords(text)}>Copy it</Button>

@@ -12,7 +12,7 @@ import { errorWords, whenWords } from '@/lib/comms-words';
 import { connectorsApi } from '@/lib/connectors-api';
 import { sha256Hex } from '@/lib/draft-store';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
-import { COMPOSER_FIELD, ComposerFrame, SLIDER_BOX } from './ComposerFrame';
+import { ComposerField, ComposerFrame, ComposerWords, SLIDER_BOX } from './ComposerFrame';
 import { Button, useFingers } from './controls';
 import { useFieldMax } from './useFieldMax';
 
@@ -196,7 +196,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
           </Button>
         }
       >
-        {body && <p data-locked-text className="mt-2 max-h-36 low:max-h-16 overflow-auto px-0.5 text-[14px] leading-[21px] break-words whitespace-pre-wrap text-[var(--ink-secondary)]">{body}</p>}
+        {body && <ComposerWords data-locked-text>{body}</ComposerWords>}
       </ComposerFrame>
     );
   }
@@ -232,7 +232,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
           </div>
         }
       >
-        <p data-reply-text className="mt-2 max-h-52 low:max-h-16 overflow-auto px-0.5 text-[14px] leading-[21px] break-words whitespace-pre-wrap text-[var(--ink)]">{body}</p>
+        <ComposerWords data-reply-text className="text-[var(--ink)]">{body}</ComposerWords>
       </ComposerFrame>
     );
   }
@@ -272,7 +272,7 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
       {answering && (
         <p data-answering className="mt-2 truncate px-0.5 text-[12px] leading-[17px] text-[var(--ink-tertiary)]">Answers “{answering}”</p>
       )}
-      <textarea
+      <ComposerField
         ref={fieldRef}
         value={body}
         onChange={(event) => setBody(event.target.value)}
@@ -283,10 +283,8 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
         }}
         aria-label="Reply"
         placeholder={`Write to ${target.recipient}`}
-        data-composer-field
         rows={2}
         disabled={busy}
-        className={`mt-2 ${COMPOSER_FIELD}`}
       />
     </ComposerFrame>
   );

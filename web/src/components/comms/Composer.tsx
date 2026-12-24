@@ -7,7 +7,7 @@ import { composerChoices, waitingDrafts, type CommsPerson, type CommsThread, typ
 import { readDraftText, readReply, replyOpenedWith, writeReply } from '@/lib/comms-typed';
 import { onChannel, plainLine, shortName, whenWords } from '@/lib/comms-words';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
-import { ComposerFrame } from './ComposerFrame';
+import { ComposerFrame, ComposerWords } from './ComposerFrame';
 import { Button, Menu, MenuItem, useFingers } from './controls';
 import { DraftComposer } from './DraftComposer';
 import { copyWords, LeftTextNotice } from './LeftTextNotice';
@@ -226,11 +226,7 @@ export function Composer({
         className="border-[var(--hairline)] bg-[var(--surface-subtle)] shadow-none"
         left={closedWords && <Button type="button" variant="secondary" data-copy-closed onClick={() => void copyWords(closedWords)}>Copy the text</Button>}
       >
-        {closedWords && (
-          <p data-closed-draft className="mt-2 max-h-52 overflow-auto px-0.5 text-[14px] leading-[21px] break-words whitespace-pre-wrap text-[var(--ink-secondary)] low:max-h-16">
-            {closedWords}
-          </p>
-        )}
+        {closedWords && <ComposerWords data-closed-draft>{closedWords}</ComposerWords>}
       </ComposerFrame>
     );
   }
