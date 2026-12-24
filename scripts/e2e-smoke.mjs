@@ -422,8 +422,9 @@ async function main() {
       await until(`(document.querySelector('[data-revision-composer] textarea')?.value ?? '') === ''`, 'the note is gone once it was sent');
       equal(
         synthetic.sentMessages().map((m) => [m.threadId, m.text]),
-        [[FIXTURE.looseDraftThreadId, 'Revise the draft for Contact C: Make it one line shorter.']],
-        'the revision went to the agent thread'
+        [[FIXTURE.looseDraftThreadId, 'Revise the draft for Contact C: Make it one line shorter.\n\n'
+          + 'This is about your Email draft that reads "Hi Contact C, the invoice export is fixed. You can download last month again from the billing page.".']],
+        'the revision went to the agent thread, and names its draft'
       );
       equal(sentToPeople().length, 0, 'no draft was marked sent on the operator\'s behalf');
 

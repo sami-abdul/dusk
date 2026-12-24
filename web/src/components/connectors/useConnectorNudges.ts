@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ConnectorPublicItem, ConnectorsOverviewResponse } from '@dusk/shared';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { useAgainWhenBack } from '@/lib/away';
 import { connectorsApi } from '@/lib/connectors-api';
 import type { HealthCheck } from '@/lib/types';
 import { detectConnectorNudge, type ConnectorNudgeDefinition, type ConnectorNudgeMatch } from './ConnectorNudgeChip';
@@ -63,6 +64,8 @@ export function useConnectorNudges(enabled: boolean, health: readonly HealthChec
   const [overview, setOverview] = useState<ConnectorsOverviewResponse | null>(null);
   const [dismissed, setDismissed] = useState<string[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [unread, setUnread] = useState(false);
+  const [reads, setReads] = useState(1);
 
   useEffect(() => {
     if (!enabled) return;
@@ -70,15 +73,17 @@ export function useConnectorNudges(enabled: boolean, health: readonly HealthChec
     connectorsApi.getOverview().then(
       (next) => {
         if (cancelled) return;
+        setUnread(false);
         setOverview(next);
         setDismissed(next.dismissedNudges);
       },
-      () => undefined
+      () => !cancelled && setUnread(true)
     );
     return () => {
       cancelled = true;
     };
-  }, [enabled]);
+  }, [enabled, reads]);
+  useAgainWhenBack(unread, () => setReads((n) => n + 1));
 
   const rules = useMemo(() => (overview ? nudgeRules(overview.connectors) : []), [overview]);
   const settled = useMemo(() => (overview ? settledConnectorIds(overview, health) : new Set<string>()), [overview, health]);
