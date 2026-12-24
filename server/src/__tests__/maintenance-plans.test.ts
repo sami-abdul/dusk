@@ -458,6 +458,26 @@ describe('the plan picked for tidying, on Health', () => {
       expect(fault([full], { settings }), JSON.stringify(settings)).toBeNull();
     }
   });
+
+  it('is worked out again only once T3 or the person changed something, because every state for a page asks', () => {
+    let t3 = [full, codex()];
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => ({ live: true, providers: [] }), t3Sent: () => t3, listSubscriptions: () => [], canRun: () => true,
+    });
+    const automation = new AutomationService(new Store(':memory:'), config(), () => {}, planner);
+    automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(config()) });
+    const settings = vi.spyOn(automation, 'settings', 'get');
+    const now = () => planner.fault(automation, []);
+    expect(now()).toMatchObject({ plan: { displayName: 'Work' }, covered: true });
+    expect(now()).toEqual(now());
+    expect(settings).toHaveBeenCalledTimes(1);
+    t3 = [limits('claude-main', 10), codex()];
+    expect(now()).toBeNull();
+    t3 = [full];
+    expect(now()).toMatchObject({ covered: false });
+    automation.update({ enabled: false });
+    expect(now()).toBeNull();
+  });
 });
 
 describe('a rules-only record from an earlier build', () => {

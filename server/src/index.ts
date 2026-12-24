@@ -89,7 +89,7 @@ import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
-import { listTidyingPlans, MaintenancePlanner, tidyingFault } from './services/maintenance-plans.js';
+import { listTidyingPlans, MaintenancePlanner } from './services/maintenance-plans.js';
 import {
   extractDecisionProgress,
   extractValidAnsweredDecisions,
@@ -2054,7 +2054,6 @@ export async function createApp(opts?: {
   };
   registerCommsPeopleRoutes(app, comms);
 
-  const canTidy = (id: string) => Boolean(resolveProviderHomePath(config, id)?.binaryPath);
   // One planner for setup's list and the runs, so the plan setup recommends is the one a run would try first.
   const maintenancePlanner = new MaintenancePlanner({
     profile: () => t3ProfileOnDisk(config),
@@ -2070,13 +2069,11 @@ export async function createApp(opts?: {
     t3Connected: () => environments.localConnected(),
     settingsUnread: () => t3SettingsUnread(config),
     listSubscriptions: () => store.listSubscriptions(),
-    canRun: canTidy,
+    canRun: (id) => Boolean(resolveProviderHomePath(config, id)?.binaryPath),
     profileProblem: () => t3ProfileProblem(config),
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
-  sync.tidyingFault = (subscriptions) => tidyingFault({
-    settings: automation.settings, t3: environments.localLimitsSent(), subscriptions, canRun: canTidy,
-  });
+  sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
   // and nothing goes to a model until the person picks. A new install waits for setup.

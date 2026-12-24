@@ -120,13 +120,15 @@ export function buildT3Plans(inputs: Pick<PlanInputs, 'providers' | 't3' | 'conn
   });
 }
 
+interface FaultInputs extends Pick<PlanInputs, 't3' | 'subscriptions' | 'canRun'> {
+  settings: Pick<AutomationSettingsState, 'enabled' | 'intervalMinutes' | 'provider' | 'model' | 'tasks'>;
+}
+
 /**
  * The plan picked for tidying while T3 says that it cannot run, and whether another one can. Null
  * while it can, while nothing runs on a schedule, and while T3 is not there to say.
  */
-export function tidyingFault({ settings, t3, subscriptions, canRun }: Pick<PlanInputs, 't3' | 'subscriptions' | 'canRun'> & {
-  settings: Pick<AutomationSettingsState, 'enabled' | 'intervalMinutes' | 'provider' | 'model' | 'tasks'>;
-}): TidyingFault | null {
+export function tidyingFault({ settings, t3, subscriptions, canRun }: FaultInputs): TidyingFault | null {
   const { enabled, intervalMinutes, provider, model, tasks } = settings;
   if (!t3?.length || !enabled || !intervalMinutes || !provider || !model || !tasks.some((task) => task.enabled)) return null;
   const quotaOf = (plan: T3ProviderLimits) => quotaFor(
@@ -301,10 +303,27 @@ function stillTrue(answer: readonly T3ProviderLimits[], now: number): T3Provider
 
 export class MaintenancePlanner {
   private t3Cache: { at: number; profile: string | null; value: readonly T3ProviderLimits[] } | null = null;
+  /** The last answer of `fault`, and what it went by. */
+  private judged: { by: readonly unknown[]; fault: TidyingFault | null } = { by: [], fault: null };
   /** The plans of T3's settings that its answer did not name when it was last asked about them. */
   private askedAbout = '';
 
   constructor(private readonly deps: PlannerDeps) {}
+
+  /**
+   * The plan picked for tidying while it cannot run, by the list T3 sent last. Every state for a page asks
+   * for it and it reads T3's files, so it is worked out again only once T3, the kit or the person changed
+   * something. `changes` counts what the person changed.
+   */
+  fault(automation: { settings: FaultInputs['settings']; changes: number }, subscriptions: readonly SubscriptionStatus[]): TidyingFault | null {
+    const t3 = this.deps.t3Sent?.();
+    if (!t3?.length) return null;
+    const by = [t3, automation.changes, JSON.stringify(subscriptions)];
+    if (by.some((one, i) => one !== this.judged.by[i])) {
+      this.judged = { by, fault: tidyingFault({ settings: automation.settings, t3, subscriptions, canRun: this.deps.canRun }) };
+    }
+    return this.judged.fault;
+  }
 
   /**
    * This device's T3 as it answers now, or did within the last minute. While it does not, `answer` is
