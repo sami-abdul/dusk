@@ -1,4 +1,4 @@
-import { serverTimeZone, timeZoneOffsetMinutes } from './onboarding/quiet-hours.js';
+import { offsetMinutesIn } from './onboarding/quiet-hours.js';
 
 // One server serves one person, so their zone is kept once here. It is the zone their browser named
 // when they saved their quiet hours. Until then it is this server's own.
@@ -9,17 +9,7 @@ export function setPersonTimeZone(zone: string | null): void {
   savedZone = zone;
 }
 
-function offsetMs(at: Date): number {
-  for (const zone of [savedZone, serverTimeZone()]) {
-    if (!zone) continue;
-    try {
-      return timeZoneOffsetMinutes(zone, at) * 60_000;
-    } catch {
-      // A zone this runtime does not know: read the next one.
-    }
-  }
-  return -at.getTimezoneOffset() * 60_000;
-}
+const offsetMs = (at: Date) => offsetMinutesIn(savedZone, at) * 60_000;
 
 /** The date where the person is, such as `2026-12-23`. */
 export function personToday(at = new Date()): string {

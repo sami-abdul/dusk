@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { consentFor, mergePreferences as mergeDraft, onboardingStepNumber } from '@dusk/shared/types';
 import type { Store } from '../db.js';
 import type { CardKind } from '../types.js';
+import { EARLIER_QUIET_ZONE, quietHoursChosen } from './quiet-hours.js';
 import {
   ONBOARDING_STEP_COUNT,
   alertPreferencesSchema,
@@ -15,7 +16,8 @@ import {
   onboardingStatusSchema,
   quietHoursConfigSchema,
   workspaceOverridesSchema,
-  type AlertPreferences,
+  type AlertSettings,
+  type AlertSettingsPatch,
   type InstallKind,
   type OnboardingCompleteInput,
   type OnboardingPreferences,
@@ -156,19 +158,14 @@ export function mergePreferences(
   return onboardingPreferencesSchema.parse(mergeDraft(base, patch));
 }
 
-/** Which committed alert toggle governs a card kind. Kinds without a toggle are always allowed. */
-export function alertAllows(alerts: AlertPreferences, kind: CardKind): boolean {
-  switch (kind) {
-    case 'decision':
-    case 'auth_grant':
-    case 'outbound_draft':
-      return alerts.humanBlockingAsks;
-    case 'failed_run':
-    case 'connector_alert':
-      return alerts.urgentFailures;
-    default:
-      return true;
-  }
+/** The switch for a card of this kind: one for failures, one for whatever waits for the person. */
+export function alertSwitch(kind: CardKind): keyof AlertSettings['alerts'] {
+  return kind === 'failed_run' || kind === 'connector_alert' ? 'urgentFailures' : 'humanBlockingAsks';
+}
+
+/** Whether the switch for a card of this kind is on. */
+export function alertAllows(alerts: AlertSettings['alerts'], kind: CardKind): boolean {
+  return alerts[alertSwitch(kind)];
 }
 
 // No 0/O, 1/I/L: the code is read off a screen and typed on a phone.
@@ -206,8 +203,6 @@ export interface OnboardingStoreOptions {
 
 /** Set once committed quiet hours without a zone have been pinned to the zone earlier builds read. */
 const QUIET_ZONE_PINNED_KEY = 'onboarding_quiet_zone_pinned';
-/** The zone earlier builds read quiet hours in when none was saved. */
-const EARLIER_QUIET_ZONE = 'Asia/Karachi';
 
 /** Set once saved progress has been counted in six screens. Earlier builds had five, without tidying. */
 const TIDYING_STEP_KEY = 'onboarding_tidying_step';
@@ -471,6 +466,27 @@ export class OnboardingStore {
         completedAt: null,
       });
       return this.read();
+    });
+  }
+
+  /**
+   * Saves what Settings changed about alerts, which counts at once. The draft takes it too, so setup
+   * opened later shows what is in force. Quiet hours nobody chose stay open until a change names
+   * them, and that change builds on the ones the person was `shown`.
+   */
+  saveAlerts(patch: AlertSettingsPatch, shown: AlertSettings): OnboardingPreferences {
+    return this.store.transaction(() => {
+      const current = this.read();
+      const before = current.committedPreferences ?? defaultOnboardingPreferences();
+      const open = !quietHoursChosen(before.quietHours);
+      const committed = mergePreferences(patch.quietHours && open ? { ...before, quietHours: shown.quietHours } : before, patch);
+      const { quietHours, alerts } = committed;
+      this.write({
+        ...current,
+        preferences: { ...current.preferences, alerts, ...(patch.quietHours ? { quietHours } : {}) },
+        committedPreferences: committed,
+      });
+      return committed;
     });
   }
 

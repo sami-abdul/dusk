@@ -25,6 +25,7 @@ import type { DashboardSnapshot, Workstream } from '@/lib/types';
 import { getUrgencyLevel, getUrgencyStyle, type UrgencyLevel } from '@/lib/urgency';
 
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 
 interface PaletteResult {
   id: string;
@@ -153,27 +154,39 @@ export function CommandPalette({
     const q = query.trim().toLowerCase();
     const out: PaletteResult[] = [];
 
-    // Actions
-    if (!q || 'sync refresh now'.includes(q)) {
-      out.push({
-        id: 'act_sync',
-        group: 'Action',
-        label: 'Sync all connectors & threads now',
-        sublabel: 'Refresh T3, wattson-t3, Plane, Linear, and vault logs',
-        icon: RefreshCw,
-        onSelect: () => {
-          onSyncNow();
-          onClose();
-        },
-      });
-    }
+    const typed = wordsOf(q);
+    const mentioned: PaletteResult[] = [];
+    /**
+     * A command is found by its keys and by the words of its name. Enter takes the first line, so a command
+     * that only mentions a typed word, as the sync does "threads", stands below the cards and threads.
+     */
+    const command = (keys: string, item: PaletteResult) => {
+      const allBegin = (text: string) =>
+        typed.every((word) => wordsOf(text).some((one) => one.startsWith(word)));
+      if (q && !typed.length) return;
+      if (allBegin(keys) || item.label.toLowerCase().startsWith(q)) out.push(item);
+      else if (allBegin(`${item.label} ${keys}`)) mentioned.push(item);
+    };
 
-    if (q && 'workstreams plane linear issues reviews'.includes(q)) {
-      out.push({
+    // Actions
+    command('sync refresh now', {
+      id: 'act_sync',
+      group: 'Action',
+      label: 'Sync all connectors & threads now',
+      sublabel: 'Read T3, your trackers and your messages again',
+      icon: RefreshCw,
+      onSelect: () => {
+        onSyncNow();
+        onClose();
+      },
+    });
+
+    if (q) {
+      command('workstreams plane linear issues reviews', {
         id: 'nav_workstreams',
         group: 'Navigation',
         label: 'Workstreams',
-        sublabel: 'Browse Plane and Linear issues and pull request reviews',
+        sublabel: 'Browse issues from your trackers and pull request reviews',
         icon: Activity,
         onSelect: () => {
           onNavigate('workstreams');
@@ -182,12 +195,14 @@ export function CommandPalette({
       });
     }
 
-    if (onNewWorkstream && (!q || 'new start launch thread'.includes(q))) {
-      out.push({
+    // A new thread needs a project, and only T3's history reader names them. Most computers have none.
+    const projects = snapshot.projects?.length ?? 0;
+    if (onNewWorkstream && projects > 0) {
+      command('new start create launch threads workstream', {
         id: 'act_new_workstream',
         group: 'Action',
         label: 'Start a new thread',
-        sublabel: `Launch a new T3 thread across ${snapshot.projects?.length ?? 0} active projects`,
+        sublabel: projects === 1 ? 'In your T3 project' : `In one of your ${projects} T3 projects`,
         icon: Plus,
         onSelect: () => {
           onNewWorkstream();
@@ -196,8 +211,8 @@ export function CommandPalette({
       });
     }
 
-    if (onOpenActivity && (!q || 'activity history audit log'.includes(q))) {
-      out.push({
+    if (onOpenActivity) {
+      command('activity history audit log', {
         id: 'act_history',
         group: 'Action',
         label: 'Open recent activity log',
@@ -210,19 +225,17 @@ export function CommandPalette({
       });
     }
 
-    if (!q || 'settings automation cleanup reconcile schedule'.includes(q)) {
-      out.push({
-        id: 'act_settings',
-        group: 'Navigation',
-        label: 'Automation & cleanup settings',
-        sublabel: 'Configure subscription, model, effort, schedule, and background maintenance tasks',
-        icon: Settings,
-        onSelect: () => {
-          onNavigate('settings');
-          onClose();
-        },
-      });
-    }
+    command('settings automation cleanup reconcile schedule', {
+      id: 'act_settings',
+      group: 'Navigation',
+      label: 'Automation & cleanup settings',
+      sublabel: 'Configure subscription, model, effort, schedule, and background maintenance tasks',
+      icon: Settings,
+      onSelect: () => {
+        onNavigate('settings');
+        onClose();
+      },
+    });
 
     const wsLabels = new Map(snapshot.workspaces.map((ws) => [ws.id, ws.label]));
     const trackerById = new Map(snapshot.trackers.map((t) => [t.id, t]));
@@ -349,7 +362,7 @@ export function CommandPalette({
       }
     }
 
-    return out.slice(0, 14);
+    return [...out.slice(0, 14 - mentioned.length), ...mentioned];
   }, [query, snapshot, workspaceFilter, onNavigate, onSelectCard, onSelectWorkstream, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onClose]);
 
   const resolvedIndex = useMemo(() => {
