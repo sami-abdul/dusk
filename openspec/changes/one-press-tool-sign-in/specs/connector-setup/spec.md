@@ -1,11 +1,19 @@
 ## MODIFIED Requirements
 
 ### Requirement: Connect Methods in Order
-Each service SHALL offer, in this order, the ways it can be connected on this host: a sign-in through the browser for Linear, Jira, Plane and GitLab, the GitHub CLI's sign-in for GitHub, a key already in Dusk's own settings file for Linear and Plane, an API key the user pastes for GitHub, GitLab, Linear, Plane, Jira, Missive and Slack, and the service's OAuth sign-in only when this install has its client ID. An install that has a client ID for one of the four tools SHALL use it for that tool's one sign-in button. Where a service has a sign-in, it SHALL be the main button of the panel, and the key form SHALL be behind "Use a key instead". A pasted key SHALL be checked with one read request to the service before it is stored, SHALL be stored encrypted like an OAuth token, and SHALL never be returned, logged or included in an error. A service with no way to connect on this install SHALL NOT be listed, unless a connection to it is already stored. A key in Dusk's own settings file SHALL count as a connection while Dusk reads with it. Addresses the user types SHALL use `https`, or `http` on a loopback address.
+Each service SHALL offer, in this order, the ways it can be connected on this host: a sign-in through the browser for Linear, Jira, Plane and GitLab, the GitHub CLI's sign-in for GitHub, a key already in Dusk's own settings file for Linear and Plane, an API key the user pastes for GitHub, GitLab, Linear, Plane, Jira, Missive and Slack, and the service's OAuth sign-in only when this install has its client ID. An install that has a client ID for one of the four tools SHALL use it for that tool's one sign-in button. Where a service has a sign-in, it SHALL be the main button of the panel, and the key form SHALL be behind "Use a key instead". A sign-in SHALL NOT be offered, and SHALL be refused, while a workspace picks the tool's issues by something a sign-in does not show: Linear's initiatives and Plane's modules. The panel SHALL then show the key form and say why in one line. No local stand-in SHALL be made for a tool that has a sign-in. A pasted key SHALL be checked with one read request to the service before it is stored, SHALL be stored encrypted like an OAuth token, and SHALL never be returned, logged or included in an error. A service with no way to connect on this install SHALL NOT be listed, unless a connection to it is already stored. A key in Dusk's own settings file SHALL count as a connection while Dusk reads with it. Addresses the user types SHALL use `https`, or `http` on a loopback address.
 
 #### Scenario: Sign-in first
 - **WHEN** the person opens the panel of Linear, Jira, Plane or GitLab
 - **THEN** the sign-in is the first and main button, and the key form is behind "Use a key instead"
+
+#### Scenario: Sign-in that could bring in nothing
+- **WHEN** a workspace picks Linear issues by initiative and the person opens Linear's panel
+- **THEN** there is no sign-in, the panel says that Dusk can read initiatives only with a key and shows the key form, and a key that Dusk reads with already stays in use
+
+#### Scenario: Older way in
+- **WHEN** a page asks for the older sign-in of Linear, Jira, Plane or GitLab on an install that has no client ID for it
+- **THEN** the server refuses it and says where the tool is connected, and the account, its alert and its cards stay as they are
 
 #### Scenario: Reuse the GitHub CLI
 - **WHEN** the user connects GitHub with the GitHub CLI's sign-in
@@ -22,6 +30,7 @@ Each service SHALL offer, in this order, the ways it can be connected on this ho
 #### Scenario: A key after a sign-in
 - **WHEN** the person connects a tool with a key while a sign-in is stored
 - **THEN** the key replaces the sign-in, and the old session is ended at the service
+- **AND** when the service did not say that it ended it, the tool's row says so for a day and says what to do
 
 #### Scenario: No method on this host
 - **WHEN** a service has no sign-in and no key path, this install has no OAuth client ID for it, and no connection to it is stored

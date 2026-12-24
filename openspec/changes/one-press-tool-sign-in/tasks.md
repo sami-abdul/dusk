@@ -31,3 +31,22 @@
 ## 6. Guide
 
 - [x] 6.1 How to try each service with a real account in two minutes, and what to expect
+
+## 7. After the two reviews
+
+- [x] 7.1 A session that the company did not say it ended is told, also after a key or another person took its place. Dusk waits a few seconds for such endings when it stops
+- [x] 7.2 A new sign-in of the same person outlives the end of an older session, and a renewed session outlives a store that cannot be written
+- [x] 7.3 The pages that ask for an address say that it is for Dusk alone, and a Disconnect from Plane says where a copy may be left
+- [x] 7.4 Odd values from a company count as unknown, and none of its texts takes long to read
+- [x] 7.5 "Reconnect" opens the tool's own row, and no stand-in can take the place of a real account
+- [x] 7.6 No sign-in where a workspace picks issues by something a sign-in does not show: the row gives the reason and offers the key
+- [x] 7.7 Items that came and could not be read are counted in the row and in Health, and none readable is a failed read
+- [x] 7.8 Several Jira sites share the places an account has, and an item that is only read says where to change it
+
+## Left for later
+
+None of these loses anything for good:
+
+- When a tool goes from a key to a sign-in or back, and the first read after that lacks an issue, the row of that issue drops out until the next full read.
+- When the panel was closed and the sign-in is finished in another browser, the row turns to connected only when the list is loaded again.
+- A sign-in that comes back after a key was pasted in between takes the place of that key.

@@ -19,6 +19,10 @@ Linear, Jira, Plane and GitLab SHALL each offer a sign-in that needs no key and 
 - **WHEN** the person agrees and the service then refuses to list their items, such as GitLab when no group of theirs allows it
 - **THEN** the session is ended at the service, nothing is stored, and the panel says why and offers the key
 
+#### Scenario: Nothing in the first answer can be read
+- **WHEN** the person agrees and the company then sends issues of which none has the parts Dusk needs
+- **THEN** nothing is connected, and the tab and the panel say that Dusk does not understand the answer and offer the key
+
 #### Scenario: The company does not answer
 - **WHEN** the company's page or metadata does not answer in time
 - **THEN** the tab and the panel say so and offer to try again and to use a key
@@ -39,7 +43,7 @@ Dusk SHALL register itself with a service on the first press and SHALL use that 
 - **THEN** no request goes to the company
 
 ### Requirement: Least Access, Reading Only
-Dusk SHALL ask each service for the least access with which the person's items can be read, SHALL call only a fixed list of reading tools with fixed read actions, and SHALL never change anything with a sign-in. A card in Needs You SHALL show a link to such an item in place of the buttons that change it. A change that is asked for all the same SHALL be refused in words that name the tool and say what to do.
+Dusk SHALL ask each service for the least access with which the person's items can be read, SHALL call only a fixed list of reading tools with fixed read actions, and SHALL never change anything with a sign-in. A card in Needs You SHALL show a link to such an item in place of the buttons that change it, and SHALL name the tool to change it in, also when the item came without a link. A change that is asked for all the same SHALL be refused in words that name the tool and say what to do.
 
 #### Scenario: Due issue that was read with a sign-in
 - **WHEN** a Linear issue read with a sign-in is due and the person opens its card
@@ -54,7 +58,7 @@ Dusk SHALL ask each service for the least access with which the person's items c
 - **THEN** the session is refused and ended
 
 ### Requirement: The Person Comes Back From Any Device
-The return address SHALL be Dusk's own address as the person has it open when that is `127.0.0.1` or `localhost`, or when it is `https` and the service accepts it. In every other case it SHALL be the address on the computer Dusk runs on, the panel SHALL say before the press that the last page will not open on this device, and Dusk SHALL take the address of that page as text, with the same checks as a normal return. The return page SHALL always be a page in plain words, never raw data.
+The return address SHALL be Dusk's own address as the person has it open when that is `127.0.0.1` or `localhost`, or when it is `https` and the service accepts it. In every other case it SHALL be the address on the computer Dusk runs on, the panel SHALL say before the press that the last page will not open on this device, and Dusk SHALL take the address of that page as text, with the same checks as a normal return. Wherever Dusk asks for that address, it SHALL say that the address is for Dusk alone. The return page SHALL always be a page in plain words, never raw data.
 
 #### Scenario: On the computer Dusk runs on
 - **WHEN** Dusk is open as `http://127.0.0.1` or `http://localhost`
@@ -108,7 +112,7 @@ Dusk SHALL accept a return only with a state it issued for that service in the l
 - **THEN** Dusk stops at its limit and says so, and other accounts are read as usual
 
 ### Requirement: Quiet Renewal
-Dusk SHALL renew a session before it ends, one renewal at a time, and SHALL store the new session before it uses it. A renewal that fails because the service cannot be reached SHALL change nothing and be tried again. When the service refuses to renew, the row SHALL say that the person must sign in again and offer it with one press, and one sign-in alert SHALL appear in Needs You.
+Dusk SHALL renew a session before it ends, one renewal at a time, and SHALL store the new session before it uses it. When the store cannot be written, Dusk SHALL go on with the new session from memory and write it later, at the latest when it stops. A renewal that fails because the service cannot be reached SHALL change nothing and be tried again. When the service refuses to renew, the row SHALL say that the person must sign in again and offer it with one press, and one sign-in alert SHALL appear in Needs You.
 
 #### Scenario: Session about to end
 - **WHEN** a session ends in a few minutes and the service offers renewal
@@ -122,6 +126,14 @@ Dusk SHALL renew a session before it ends, one renewal at a time, and SHALL stor
 - **WHEN** Dusk is closed or started again while a session is being renewed
 - **THEN** the new session is stored first, and the person is not asked to sign in again
 
+#### Scenario: Full disk during a renewal
+- **WHEN** a session was renewed and cannot be written to the store
+- **THEN** reading goes on, the session is not renewed a second time, and it is written once the store can be written again
+
+#### Scenario: Signed in again while the old session renews
+- **WHEN** the same person signs in again while the session before is being renewed, or a second sign-in of theirs fails
+- **THEN** the session that is stored goes on working, also at a service that ends every session of a person with one of them
+
 #### Scenario: Renewal refused
 - **WHEN** the service refuses to renew
 - **THEN** the row says to sign in again and shows the sign-in at once, one alert appears in Needs You, and what was read stays on screen
@@ -132,7 +144,7 @@ Dusk SHALL renew a session before it ends, one renewal at a time, and SHALL stor
 - **THEN** the alert closes and the same cards go on
 
 ### Requirement: Disconnect Ends the Session at the Service
-Disconnect SHALL stop reading at once, SHALL delete the session from Dusk, and SHALL end it at the service when the service offers a way. When the service does not answer, Dusk SHALL say that it deleted its copy and where the person can remove the app there. When the service offers no way, Dusk SHALL say that it deleted the only copy.
+Disconnect SHALL stop reading at once, SHALL delete the session from Dusk, and SHALL end it at the service when the service offers a way. A session that a renewal under way still brings SHALL be ended too. When the service does not say that it ended the session, Dusk SHALL say that it deleted its copy and where the person can remove the app there. When the service offers no way, Dusk SHALL say so, and that a copy may be left in its own `backups` folder. The same SHALL be said in the tool's row for a day when a key or another person's sign-in took the place of the session. Dusk SHALL wait for such endings when it stops, and nobody SHALL wait for one longer than ten seconds.
 
 #### Scenario: Service with a way to end it
 - **WHEN** the person disconnects Linear
@@ -140,18 +152,26 @@ Disconnect SHALL stop reading at once, SHALL delete the session from Dusk, and S
 
 #### Scenario: Service without one
 - **WHEN** the person disconnects Plane
-- **THEN** Dusk's copy is gone, and the person reads that it was the only one
+- **THEN** Dusk's copy is gone, and the person reads that Plane offers no way to end the session, and that an update may have left a copy in the `backups` folder that they can delete
 
 #### Scenario: Service that does not answer
 - **WHEN** the person disconnects Linear and Linear does not answer
 - **THEN** Dusk's copy is gone, and the person reads where to remove the app at Linear
+
+#### Scenario: Another person takes the place
+- **WHEN** another person signs in to Jira and Atlassian does not say that it ended the session before
+- **THEN** Jira's row shows the new person as connected, and says for a day that the earlier session may live on and where to remove it
+
+#### Scenario: Disconnect during a renewal
+- **WHEN** the person disconnects while the session is being renewed
+- **THEN** the session that the renewal brings is ended, and the answer to the Disconnect says whether that worked
 
 #### Scenario: Disconnect during a sign-in
 - **WHEN** the person disconnects while a sign-in for the same tool is being finished
 - **THEN** the tool stays disconnected and the new session is ended
 
 ### Requirement: Items Read by Sign-In Are the Same Items
-Items read with a sign-in SHALL appear in the same places as those read with a key: Needs You and Workstreams. They SHALL have the same IDs, titles, states, due rules and links, and SHALL be filed in a workspace by the same rule. One account per service SHALL be read at a time. A workspace that claims items by something the sign-in cannot read SHALL never see them filed elsewhere without a word in Health.
+Items read with a sign-in SHALL appear in the same places as those read with a key: Needs You and Workstreams. They SHALL have the same IDs, titles, states, due rules and links, and SHALL be filed in a workspace by the same rule. One account per service SHALL be read at a time. Items that came without what Dusk needs SHALL be counted in the tool's row and SHALL keep Health from calling that read a good one. When items came and none can be read, the read SHALL count as failed. Several Jira sites SHALL share the cards an account may have. When the workspaces change after a sign-in so that a workspace needs something a sign-in does not show, the row and Health SHALL say so and what to do, and nothing SHALL be filed in the wrong workspace.
 
 #### Scenario: From key to sign-in
 - **WHEN** the person used a key and then signs in as the same person
@@ -168,6 +188,22 @@ Items read with a sign-in SHALL appear in the same places as those read with a k
 #### Scenario: An answer that makes no sense
 - **WHEN** a service answers in a form Dusk does not know
 - **THEN** no card closes, and Health says that the tool could not be read
+
+#### Scenario: Some issues cannot be read
+- **WHEN** Linear lists five open issues and two of them lack a title or an ID
+- **THEN** three show, the row says "3 open issues are assigned to you. 2 open issues could not be read.", and Health says that the read was partial
+
+#### Scenario: A Jira site without a name
+- **WHEN** Atlassian names one of two sites without its ID and address
+- **THEN** the cards of a site that is not named stay, a finished ticket of the other site closes, and the row says that one site could not be read
+
+#### Scenario: A full Jira site beside a small one
+- **WHEN** one site has 40 tickets and another has 5
+- **THEN** 30 cards show, and all 5 of the small site are among them
+
+#### Scenario: The workspaces change
+- **WHEN** the person is signed in to Plane and a workspace starts to pick Plane issues by module
+- **THEN** Plane's row says that this needs a key and how to connect one, and what was read before stays on screen
 
 #### Scenario: Strange text in a title
 - **WHEN** an issue title holds markup, control characters or instructions
