@@ -166,7 +166,7 @@ When a person takes a machine out of Connections or turns it off there, its wait
 
 #### Scenario: A machine is turned off and on
 - **WHEN** a person turns a machine off in Connections and later on again
-- **THEN** its waiting drafts are gone in between and are back afterwards, each once
+- **THEN** its waiting drafts are gone in between and are back afterwards, each once and in the group it stood in
 
 #### Scenario: A machine is turned off while a note goes out
 - **WHEN** a person marks a draft as sent, turns its machine off meanwhile, and Dusk still hears that T3 has the note

@@ -236,8 +236,9 @@ const COMMS_COLUMNS = [
   'last_activity_at', 'key_at', 'event_key', 'linked_reply_json', 'ask_key',
 ];
 // Every pass lists all recent conversations, and nearly all are as they were. Those are not written again.
-const UPSERT_COMMS = `INSERT INTO comms_items (id, created_at, ${COMMS_COLUMNS.join(', ')})
-  VALUES (?, ?, ${COMMS_COLUMNS.map(() => '?').join(', ')})
+// A draft that comes back with its machine begins in the group it stood in.
+const UPSERT_COMMS = `INSERT INTO comms_items (id, created_at, group_id, ${COMMS_COLUMNS.join(', ')})
+  VALUES (?, ?, ?, ${COMMS_COLUMNS.map(() => '?').join(', ')})
   ON CONFLICT(id) DO UPDATE SET ${COMMS_COLUMNS.map((column) => `${column} = excluded.${column}`).join(', ')}
   WHERE (${COMMS_COLUMNS.map((column) => `comms_items.${column}`).join(', ')})
     IS NOT (${COMMS_COLUMNS.map((column) => `excluded.${column}`).join(', ')})`;
@@ -3662,6 +3663,7 @@ export class Store {
       .run(
         item.id,
         item.createdAt,
+        item.groupId ?? null,
         item.workspace,
         normalizedChannel,
         item.direction,
