@@ -54,7 +54,8 @@ export interface RuntimeCollection {
   error: string | null;
 }
 
-const PAGE_SIZE = 200;
+/** With this many rows of its own it fits in one start of the reader with the other reads of a pass. */
+const PAGE_SIZE = 150;
 const REQUEST_TYPES = "('secret_request', 'user_input_request', 'approval_request')";
 const ACTIVE_STATES = "('waiting', 'pending', 'in_progress')";
 

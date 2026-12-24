@@ -510,6 +510,11 @@ export class T3HostAdapter {
     return this.client?.follows(threadId) ?? false;
   }
 
+  /** Whether T3 is still asked for messages of threads that no agent works in any more. */
+  get catchingUp(): boolean {
+    return this.client?.catchingUp ?? false;
+  }
+
   /** Whether this machine has a connection that is there, or that comes back without the person. */
   get paired() {
     return this.host.enabled && this.host.routes.some((r) => r.mode === 'rpc' && r.health !== 'unauthorized');

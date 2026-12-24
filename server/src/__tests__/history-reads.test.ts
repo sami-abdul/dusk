@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { collectHealthAndUsage } from '../collectors/health.js';
 import { T3_CHANGE_MARK_TAG } from '../collectors/t3.js';
-import { loadConfig } from '../config.js';
+import { loadConfig, NON_ROOT_THREAD_PREFIXES } from '../config.js';
 import { createApp } from '../index.js';
 import { msSinceLastRead, readsInFlight } from './fixtures/in-process-reader.js';
 import { shaped } from './t3-id-shapes.js';
@@ -378,6 +378,31 @@ describe('reads of T3 history while threads run', () => {
       expect(reads).toHaveLength(1);
       expect(isMark(reads[0])).toBe(true);
       expect(result).toMatchObject({ ran: false, dbChanged: true });
+    }
+  });
+
+  // Agents hand work on to threads of T3's own, hundreds in a day, and those show nothing in the inbox.
+  it.each(NON_ROOT_THREAD_PREFIXES)('reads only the fingerprint while a helper works in %s', async (prefix) => {
+    seedOpenAsks();
+    await startServer();
+    const helper = `${prefix}th-run:1`;
+    const now = new Date().toISOString();
+    const works: (() => void)[] = [
+      () => seedThread(helper, 'Alpha Helper', now),
+      () => seedRun('run-helper', helper, 'running', now, null),
+      () => seedMessage('m-helper', helper, 'user', 'Read the pages', now, 'run-helper'),
+      () => seedTurnItem('req-helper', helper, 'approval_request', 'waiting', now, { requestId: 'req-helper', title: 'Read them' }),
+      () => seedMessage('m-helper-asks', helper, 'assistant', ASK, now, 'run-helper'),
+      () => seedTurnItem('ti-helper', helper, 'assistant_message', 'running', now, { messageId: 'm-helper-asks', runId: 'run-helper' }),
+      () => setStatus('runs', 'run-helper', 'completed'),
+      () => seedMessage('m-helper-last', helper, 'assistant', 'I read them.', now),
+      () => seedThread(helper, 'Alpha Helper, done', now, { settledAt: now }),
+    ];
+    for (const [at, work] of works.entries()) {
+      work();
+      bumpDbMtime();
+      const reads = await readsDuring(() => server!.sync.syncT3Fast());
+      expect([at, reads.map(isMark)]).toEqual([at, [true]]);
     }
   });
 

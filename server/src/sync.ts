@@ -29,6 +29,7 @@ import {
   resolveStoredCardsFromThreadEval,
   T3KeptReads,
   T3_KEPT_READ_MAX_AGE_MS,
+  T3_MARK_TO_COME,
   T3_WATCHED_ROWS_MAX,
   type T3WatchedRows,
   withT3KeptReads,
@@ -121,6 +122,10 @@ const ACCOUNTS_GRACE_MS = 2000;
 const T3_LIST_PROVES_MS = 2000;
 /** How often T3 is read while accounts are still being read, as with a window open. */
 const T3_DURING_ACCOUNTS_MS = 2000;
+/** While T3 itself says what changes, the history reader looks this often for what it may have left out. */
+const T3_LOOK_MS = 10_000;
+/** What T3 says within this time of an ask, such as that its run has ended, goes into the same look. */
+const T3_JOIN_MS = 250;
 
 export class SyncEngine {
   /** Adds paired machines' threads to a snapshot. It leaves out the same workspaces the snapshot did. */
@@ -141,6 +146,13 @@ export class SyncEngine {
    * or it is silent, so T3 may have changed without a word.
    */
   environmentNews?: () => ((threadId: string) => string | null) | null;
+  /**
+   * For how many milliseconds this computer's T3 still counts as saying whatever a card may rest on. None while
+   * something it said waits for the history reader.
+   */
+  environmentTells?: () => number;
+  /** How often T3's history is looked at while a page is open. Null while none is. */
+  lookEveryMs: number | null = null;
   /** The conversations of this computer's threads that pages have open. */
   readonly conversations = new KeptConversations<ThreadTimelineResult, 'excluded' | 'unavailable' | 'failed'>((threadId) => ({
     files: t3FilesAtRest(this.config), news: this.environmentNews?.()?.(threadId) ?? null,
@@ -195,10 +207,20 @@ export class SyncEngine {
   private liveRequests = new Map<string, RuntimeCard>();
   private activeRunsByThread = new Map<string, ActiveRunInfo>();
   private lastT3DbSignature: string | null = null;
+  /** The last one that pages with an open conversation were told of. */
+  private toldT3DbSignature: string | null = null;
   /** When T3's thread list was last asked for. */
   private t3ListedAt = -Infinity;
   /** When the last read of T3 began. */
   private t3ReadFrom = '';
+  /** When the history reader last began to look for changes. */
+  private t3LookedAt = -Infinity;
+  /** When T3 last said that a card may rest on another thing now, and when it last did so in words that can be read here. */
+  private t3ChangedAt = -Infinity;
+  private t3CertainAt = -Infinity;
+  /** The look that T3 asked for by saying so, and the one in case it says nothing more. */
+  private t3Look: NodeJS.Timeout | undefined;
+  private t3Doubt: NodeJS.Timeout | undefined;
   private lastThreadVersions = new Map<string, string>();
   private listeners = new Set<() => void>();
   private timelineListeners = new Set<(event: TimelineUpdatedEvent) => void>();
@@ -1193,6 +1215,8 @@ export class SyncEngine {
     this.queuedNotifyPush = false;
     if (this.t3Watch) clearInterval(this.t3Watch);
     this.t3Watch = null;
+    clearTimeout(this.t3Look);
+    clearTimeout(this.t3Doubt);
     this.accountReads.halt();
   }
 
@@ -1205,9 +1229,36 @@ export class SyncEngine {
   }
 
   /**
+   * T3 said over the link that a card may rest on another thing now, such as a message that asks for something. While
+   * a page is open the history reader looks at once, and yet no more often than without the link. When it is `certain`
+   * it reads everything, for the fingerprint does not show all that T3 has a word for.
+   */
+  environmentChanged(certain: boolean): void {
+    this.t3ChangedAt = performance.now();
+    if (certain) this.t3CertainAt = this.t3ChangedAt;
+    if (this.lookEveryMs === null || this.closing) return;
+    this.t3Look ??= setTimeout(() => {
+      this.t3Look = undefined;
+      this.lookAtT3();
+    }, Math.max(T3_JOIN_MS, this.t3LookedAt + this.lookEveryMs - this.t3ChangedAt)).unref();
+  }
+
+  private lookAtT3(): void {
+    if (this.lookEveryMs === null) return;
+    void this.syncT3Fast().catch((err) => console.warn('[sync] T3 read between two ticks failed:', err));
+  }
+
+  /** How long nothing has to be read, because T3 says by itself what changes, or is about to be looked at for that. */
+  private canWaitMs(): number {
+    if (performance.now() - this.t3LookedAt >= T3_LOOK_MS) return 0;
+    return this.t3Look || this.t3LookedAt > this.t3ChangedAt ? this.environmentTells?.() ?? 0 : 0;
+  }
+
+  /**
    * Reads T3 again when its database changed. A tick whose fingerprint shows nothing an ask depends
    * on changed reads nothing more, while the answers kept from the last read are under five minutes
-   * old. `force` reads even when the database did not change; `fresh` reads everything again.
+   * old. While T3 says over the link what changes, a tick reads only from time to time. `force` reads
+   * even when the database did not change; `fresh` reads everything again.
    */
   async syncT3Fast(opts?: { force?: boolean; fresh?: boolean; pushAfter?: boolean }): Promise<T3FastWatchResult> {
     if (this.closing || this.inFlight || this.fastInFlight) {
@@ -1238,12 +1289,25 @@ export class SyncEngine {
     if (retryOwed) this.owedRetrySig = currentSig;
 
     const fresh = Boolean(opts?.force || opts?.fresh);
+    const waitMs = fresh || readerChanged || this.t3Kept.owed ? 0 : this.canWaitMs();
+    if (waitMs > 0) {
+      // The link says nothing of a thread it does not hold, so its open conversation is read again as T3 writes.
+      if (dbChanged && currentSig !== this.toldT3DbSignature) this.tellConversations([], true);
+      this.toldT3DbSignature = currentSig;
+      clearTimeout(this.t3Doubt);
+      const lookAt = Math.min(waitMs, this.t3LookedAt + T3_LOOK_MS - performance.now());
+      this.t3Doubt = setTimeout(() => this.lookAtT3(), lookAt).unref();
+      return { ran: false, changed: false, dbChanged, changedThreadIds: [] };
+    }
+    /** T3 said that something changed. So the fingerprint saves no read, and goes along with the first of them. */
+    const known = !fresh && this.t3CertainAt > this.t3LookedAt;
     const pushAfter = Boolean(opts?.pushAfter);
     const alertsChanges = this.alertsDuringAccounts();
     const pass = (async (): Promise<T3FastWatchResult> => {
-      const mark = await this.readT3Mark();
+      const asked = this.readT3Mark(known);
+      const mark = known ? T3_MARK_TO_COME : await asked;
       if (this.closing) return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
-      if (!fresh && this.t3Kept.holds(mark, files)) {
+      if (!fresh && !known && this.t3Kept.holds(mark, files)) {
         // T3 wrote only what asks do not depend on, such as a step of a running thread. An open
         // thread view still hears that T3 changed, so its timeline refreshes.
         if (currentSig !== null) this.lastT3DbSignature = currentSig;
@@ -1252,9 +1316,11 @@ export class SyncEngine {
       }
       this.t3Kept.start(mark, files);
       try {
-        return await withT3KeptReads(this.t3Kept, () =>
+        const result = await withT3KeptReads(this.t3Kept, () =>
           this.runFastT3Pass(currentSig, dbChanged, pushAfter, alertsChanges)
         );
+        if (known) this.t3Kept.named(await asked);
+        return result;
       } catch (err) {
         // A pass that threw filed nothing, so the next tick must not skip on what it kept.
         this.t3Kept.reset();
@@ -1645,13 +1711,17 @@ export class SyncEngine {
     // While T3 wrote nothing it is the one from last time, and no reader starts. What a reader said
     // before it began to fail files no card: the paired link keeps the cards until it reads again.
     const files = t3FilesAtRest(this.config);
+    const signature = getT3DbChangeSignature(this.config);
     const sameReader = readerProfileKey(this.config) === this.lastReaderKey && localHistoryState(this.config) !== 'unreadable';
-    const mark = (cached && sameReader ? this.t3Kept.markWhile(files) : null) ?? await this.readT3Mark();
+    const lastMark = cached && sameReader ? this.t3Kept.markWhile(files) : null;
+    // The fingerprint does not show all that T3 has a word for, such as an ask taken back in the middle of a run.
+    const told = lastMark === null && this.t3CertainAt > this.t3LookedAt;
+    const mark = lastMark ?? await this.readT3Mark();
     if (this.closing) return;
-    const reusing = cached && this.t3Kept.holds(mark, files);
+    const reusing = cached && !told && this.t3Kept.holds(mark, files);
     if (!reusing) this.t3Kept.start(mark, files);
     try {
-      await withT3KeptReads(this.t3Kept, () => this.runSyncPassReads(notifyPush, reusing));
+      await withT3KeptReads(this.t3Kept, () => this.runSyncPassReads(notifyPush, signature, reusing));
     } catch (err) {
       // A pass that threw filed nothing, so the fast watch must not skip on what it kept.
       this.t3Kept.reset();
@@ -1668,9 +1738,13 @@ export class SyncEngine {
   }
 
   /** The fingerprint, with the rows open cards and pending drafts rest on, and the reader it was read with. */
-  private readT3Mark(): Promise<string | null> {
+  private readT3Mark(along = false): Promise<string | null> {
     this.lastReaderKey = readerProfileKey(this.config);
-    return readT3ChangeMark(this.config, this.t3WatchedRows());
+    this.t3LookedAt = performance.now();
+    // What T3 said before now is seen by this look.
+    clearTimeout(this.t3Look);
+    this.t3Look = undefined;
+    return readT3ChangeMark(this.config, this.t3WatchedRows(), along);
   }
 
   /** The request items and messages pending drafts and open, snoozed and hidden cards rest on. */
@@ -1713,10 +1787,14 @@ export class SyncEngine {
     this.t3Kept.reset();
   }
 
-  /** The rest of a full pass, with its T3 reads answered from what is kept where that holds. */
+  /**
+   * The rest of a full pass, with its T3 reads answered from what is kept where that holds. `preReadDbSig` names
+   * T3's files as they were before the fingerprint, so what T3 stores after it is read next time.
+   */
   private async runSyncPassReads(
     notifyPush: boolean,
-    reusedKeptReads = false
+    preReadDbSig: string | null,
+    reusedKeptReads: boolean
   ): Promise<void> {
     const todayPkt = getTodayPkt();
     // One transaction, so no read in between sees an item under its new workspace while a card, in any
@@ -1729,7 +1807,6 @@ export class SyncEngine {
     const prevActiveRuns = new Map(this.activeRunsByThread);
     const beforeT3 = this.captureT3StateFingerprints();
     const prevDbSig = this.lastT3DbSignature;
-    const preReadDbSig = getT3DbChangeSignature(this.config);
     const dispatchedReplies = this.store.getRecentDispatchedReplies(14);
     const initialDispatchIds = new Set<string>();
     for (const list of dispatchedReplies.values()) {
