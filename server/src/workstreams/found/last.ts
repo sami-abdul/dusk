@@ -189,9 +189,9 @@ function underOneName(sorted: Sorted, last: LastList, { hidden, called }: { hidd
  * The rules' list, with what came since then to a part of a row over two owners in a row of its own when it is not the
  * other owner's. A tie let in only what was there, and nothing else that the rules have together with that by now.
  */
-function besideTies(facts: OwnerFacts, work: Work, sorted: Sorted, last: LastList, matching: Matching): Sorted {
+function besideTies(work: Work, sorted: Sorted, last: LastList, matching: Matching, owners: Owners): Sorted {
   if (!last.workstreams.some(({ isOver }) => isOver)) return sorted;
-  const [owners, isOwn, wasOwn] = [new Owners(facts, work), owning(sorted.workstreams), owning(last.workstreams)];
+  const [isOwn, wasOwn] = [owning(sorted.workstreams), owning(last.workstreams)];
   return {
     ...sorted, workstreams: sorted.workstreams.flatMap((row) => {
       const old = matching.best(row, isOwn)?.row;
@@ -211,14 +211,20 @@ function besideTies(facts: OwnerFacts, work: Work, sorted: Sorted, last: LastLis
  * Where the last list has the work that the rules put into a group now that it did not have. Old work stays there, so what
  * is new in such a group goes along, or one client would stand in two. The group for the rest is nobody's, so none goes there.
  */
-function groupsThen(facts: WorkFacts, { groups }: Sorted, last: LastList, was: ReadonlyMap<AskedRow, LastRow>, { hidden, called }: { hidden: ReadonlySet<string>; called: ReadonlyMap<string, string> }): Map<string, string> {
+function groupsThen(
+  facts: WorkFacts, { groups }: Sorted, last: LastList, was: ReadonlyMap<AskedRow, LastRow>,
+  { hidden, called }: { hidden: ReadonlySet<string>; called: ReadonlyMap<string, string> },
+): Map<string, { to: string; was: AskedRow[] }> {
   const not = new Set([...last.groups.map(({ key }) => key), ...called.keys()]);
   const all = new Groups(facts);
   const rests = [true, false].map((hasOthers) => all.rest(hasOthers));
   return new Map(groups.filter(({ key, configured }) => !configured && !not.has(key)).flatMap(({ key }) => {
-    const then = [...was].flatMap(([{ stream }, { group }]) => (stream.group === key ? group : []));
-    const [most] = [...Map.groupBy(then, (group) => group)].find(([, { length }]) => length * 2 > then.length) ?? [];
-    return most !== undefined && most !== key && !rests.includes(most) && hidden.has(most) === hidden.has(key) ? [[key, most] as const] : [];
+    const entries = [...was].filter(([{ stream }]) => stream.group === key);
+    const [most, its] = [...Map.groupBy(entries, ([, { group }]) => group)].find(([, { length }]) => length * 2 > entries.length) ?? [];
+    if (most === undefined || most === key || rests.includes(most)) return [];
+    // Never pull a row out of a hidden group into a visible one.
+    if (hidden.has(key) && !hidden.has(most)) return [];
+    return [[key, { to: most, was: its!.map(([row]) => row) }] as const];
   }));
 }
 
@@ -239,7 +245,8 @@ export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, 
   const here = underOneName(found, last, { hidden, called });
   const given = [...called].map(([key, name]) => ({ key, name }));
   const matching = new Matching(work, last, (group) => [...here.groups, ...given].flatMap(({ key, name }) => (key === group ? name : [])));
-  const sorted = besideTies(facts, work, here, last, matching);
+  const owners = new Owners(facts, work);
+  const sorted = besideTies(work, here, last, matching, owners);
   const asked = yield* numbering(work, { sorted, settled: () => undefined, hidden: new Set() });
   const has = new Map<LastRow, string[]>();
   const give = (row: LastRow, id: string) => has.set(row, [...(has.get(row) ?? []), id]);
@@ -277,7 +284,19 @@ export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, 
   const idOf = (key: string) => ids.get(key) ?? `new ${key}`;
   // What the person filed under a group since then makes that the right one for the rest of it too.
   const goesTo = groupsThen(facts, sorted, last, was, { hidden, called: new Map([...called, ...[...refiled].map(({ stream: { group } }) => [group, group] as const)]) });
-  const came = [...asked.rows.values()].filter((row) => !was.has(row) && !refiled.has(row) && goesTo.has(row.stream.group));
+  const came = [...asked.rows.values()].filter((row) => {
+    if (was.has(row) || refiled.has(row)) return false;
+    const plan = goesTo.get(row.stream.group);
+    if (!plan) return false;
+    // Never pull another client's new row along with a shared tracker group's majority.
+    if (plan.was.some((old) => owners.areTwo(row.stream, old.stream))) return false;
+    // Into a hidden group, move only what surely belongs to that hidden client.
+    if (hidden.has(plan.to) && !hidden.has(row.stream.group)) {
+      const owner = owners.ownerOf(row.stream);
+      if (owner === null || !plan.was.some((old) => owners.ownerOf(old.stream) === owner || owners.areOne(row.stream, old.stream))) return false;
+    }
+    return true;
+  });
   const now = Map.groupBy(was, ([, row]) => row);
   /** One that has its name from the rules follows them, unless several rows are one now, or none of them is in it. */
   const nameOf = (row: LastRow) => {
@@ -289,7 +308,7 @@ export function* layOver(facts: WorkFacts, work: Work, { sorted: found, hidden, 
     // Of two that have one name the first keeps it, and what the person took out of the list stands last.
     workstreams: [
       ...last.workstreams.flatMap((row) => { const its = has.get(row); return its ? [{ name: nameOf(row), group: idOf(row.group), has: its, ...(row.isOver ? { letIn: new Set(keysOf(row)) } : {}) }] : []; }),
-      ...came.map(({ id, stream }) => ({ name: '', group: idOf(goesTo.get(stream.group)!), has: [id] })),
+      ...came.map(({ id, stream }) => ({ name: '', group: idOf(goesTo.get(stream.group)!.to), has: [id] })),
     ],
   };
   const stood = new Map(last.groups.map(({ key }) => [idOf(key), key]));

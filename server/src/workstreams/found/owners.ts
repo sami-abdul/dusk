@@ -1,7 +1,8 @@
 import { listContexts } from '../../contexts/service.js';
 import { isMe, type Place, type Thread, type Work, type WorkFacts } from './facts.js';
 import { likeness, SUFFIX } from './groups.js';
-import { isKind, isName, isPeriod, keyWords, nameKey, partsOf, shown, slugWords, spell } from './names.js';
+import { isKind, isName, isPeriod, keyWords, nameKey, partsOf, saysWhen, shown, slugWords, spell } from './names.js';
+export { saysWhen };
 import type { PlaceShare } from './shares.js';
 
 /*
@@ -59,9 +60,6 @@ const NEARLY_ALL = 0.75;
 /** The person's own account. The projects that only its repositories name can be anybody's. */
 const OWN = '';
 const NOBODY = '?';
-/** Groups of T3 that say when, and not whose. */
-const WHEN = new Set(`urgent important priority high medium low now next soon later someday this today tomorrow week weekly month daily to do todo doing done progress wip hold ready not start started
-  finished open old new active waiting wait blocked paused parked parking follow up review backlog icebox inbox archive archived misc other`.split(/\s+/).flatMap((word) => keyWords(word)));
 /** How much a thread, a place and a part of one say of whose a row is. */
 const WEIGHS = { thread: 3, place: 2, part: 1 } as const;
 
@@ -93,9 +91,6 @@ function isCalledAfter(name: Words, owner: Words): boolean {
   const words = owner.slice(0, end);
   return words.join('').length > 2 && (name.join('') === words.join('') || (name.length >= end && words.every((word, i) => word === name[i])));
 }
-
-/** Whether a group only says when, and not whose. */
-export const saysWhen = (group: string) => isPeriod(group) || keyWords(group).every((word) => WHEN.has(word));
 
 /** What the person says of whose a thread is: what stands before its name, and the group of T3 that they filed it in. */
 const labelsOf = ({ title, group }: Pick<Thread, 'title' | 'group'>): string[] => {
@@ -206,8 +201,8 @@ export class Owners {
 
   /** The same for all things of which the same is known, so that none of them is another owner's than the others. */
   signOf(things: Things): string {
-    const { accounts, labels, trackers, homes, settings } = this.whose(things);
-    return JSON.stringify([accounts, labels, [...trackers], [...homes], [...settings]]);
+    const { accounts, labels, trackers, homes, settings, under, called } = this.whose(things);
+    return JSON.stringify([accounts, labels, [...trackers], [...homes], [...settings], under, called]);
   }
 
   /** The account that a repository is in, or that works on the tasks of a project. Null when it is the person's own, or when nobody knows. */

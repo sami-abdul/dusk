@@ -4,7 +4,7 @@ import { listContexts } from '../../contexts/service.js';
 import type { WorkspaceDefinition } from '../../types.js';
 import { repoOwner } from '../github.js';
 import type { Place, WorkFacts } from './facts.js';
-import { isFolder, keyWords, nameKey, numberIn, partsOf, says, shown, tidy, withoutStart } from './names.js';
+import { isFolder, keyWords, nameKey, numberIn, partsOf, says, saysWhen, shown, tidy, withoutStart } from './names.js';
 
 export interface SortedGroup {
   key: string;
@@ -46,20 +46,25 @@ export function likeness(a: readonly string[], b: readonly string[]): number {
   return starts || (text.length > 4 && long.length === 1 && long[0].startsWith(text)) ? 1 : 0;
 }
 
+/** Company words that are no workstream name on their own. */
+const ENTITY = new Set('lab hq inc co ltd llc gmbh ag company'.split(' '));
 /**
  * A name in a group without that of the group in front of it, whatever divides the two: "Acme website" and "Acme: Website"
  * are the website under "Acme". Before a mark a part of the group's name is enough, as in "Launch: Website" under
- * "Acme: Launch" and "Northwind: Website" under "Northwind Labs". "Personal" and "Work" are nobody's name.
+ * "Acme: Launch" and "Northwind: Website" under "Northwind Labs". "Personal", "Work" and status groups are nobody's name.
  */
 export function withoutGroup(name: string, group: string): string {
   const [its, { area, name: last }] = [keyWords(group), partsOf(group)];
-  if (!its.length || isFolder(group)) return name;
+  if (!its.length || isFolder(group) || saysWhen(group) || nameKey(name) === its.join(' ')) return name;
+  const hasSuffix = (words: readonly string[]) => words.length > its.length && says(words.slice(0, its.length), its) && words.slice(its.length).every((word) => SUFFIX.has(word));
   const isPart = (words: readonly string[]) => [area, last].some((part) => part && nameKey(part) === words.join(' '))
-    || (words.length > its.length ? says(words.slice(0, its.length), its) && words.slice(its.length).every((word) => SUFFIX.has(word)) : likeness(words, its) > 0 || says(its.slice(0, words.length), words));
-  return withoutStart(name, (start, isMarked) => {
+    || (words.length > its.length ? hasSuffix(words) : likeness(words, its) > 0 || says(its.slice(0, words.length), words));
+  const cut = withoutStart(name, (start, isMarked) => {
     const words = keyWords(start);
-    return numberIn(start) === numberIn(group) && (words.join('') === its.join('') || (isMarked && isPart(words)));
+    return numberIn(start) === numberIn(group) && (words.join('') === its.join('') || (isMarked ? isPart(words) : !/[:|/：｜／–—›»>·•]/u.test(start) && hasSuffix(words)));
   });
+  const left = keyWords(cut);
+  return left.length > 0 && left.every((word) => ENTITY.has(word)) ? name : cut;
 }
 
 /**
@@ -141,7 +146,7 @@ export class Groups {
 
   private like(text: string) {
     const [words, key] = [keyWords(text), nameKey(text)];
-    return [...this.all.values()].map((group) => ({ group, sure: Math.max(likeness(group.words, words), group.last === key ? 2 : group.first === key ? 1 : 0) }))
+    return [...this.all.values()].map((group) => ({ group, sure: Math.max(likeness(group.words, words), nameKey(group.name) === key || group.last === key ? 2 : group.first === key ? 1 : 0) }))
       .filter(({ sure }) => sure).sort((a, b) => b.sure - a.sure);
   }
 

@@ -4,7 +4,7 @@ import { DAY, gathering, type Work, type WorkFacts } from './facts.js';
 import { Groups, withoutGroup } from './groups.js';
 import { newId, type KeptWorkstream, type Things } from './kept.js';
 import { endsOf, type Laid, type Overlay } from './lay.js';
-import { nameKey, plainKey } from './names.js';
+import { alikeKey, nameKey, plainKey, unnumbered } from './names.js';
 import { People } from './people.js';
 import { sorting, type Sorted } from './rules.js';
 import { placing, type Known } from './said.js';
@@ -103,8 +103,8 @@ interface Naming {
 
 /** Keeps the names that the person knows, and gives no name twice in a group. In another one it can be another thing. */
 function namesFor(all: readonly Naming[]): Map<Naming, string> {
-  const keyIn = ({ group }: Naming, name: string) => `${group} ${nameKey(name)}`;
-  // "Website 2" is another name than "Website" only where the person knows it, or where nothing else is left.
+  // "Website 2" is another name than "Website" so it stays "Website 2" beside "Website" and never becomes "Website 2 2".
+  const keyIn = ({ group }: Naming, name: string) => `${group} ${alikeKey(name)}`;
   const plainIn = ({ group }: Naming, name: string) => `${group} ${plainKey(name)}`;
   const isGiven = new Set(all.flatMap((one) => (one.given ? [keyIn(one, one.given)] : [])));
   const [taken, called] = [new Set<string>(), new Set(all.flatMap((one) => (one.given ? [plainIn(one, one.given)] : [])))];
@@ -119,8 +119,12 @@ function namesFor(all: readonly Naming[]): Map<Naming, string> {
   for (const one of [...all].sort((a, b) => Number(b.isFirst) - Number(a.isFirst))) if (!one.given && one.known && !isGiven.has(keyIn(one, one.known)) && !called.has(plainIn(one, one.known))) give(one, one.known);
   for (const one of all) {
     if (names.has(one)) continue;
-    let name = one.names.find((other) => !taken.has(keyIn(one, other)) && !isGiven.has(keyIn(one, other)));
-    for (let count = 2; !name; count++) if (!called.has(plainIn(one, `${one.names[0]} ${count}`))) name = `${one.names[0]} ${count}`;
+    let name = one.names.find((other) => !taken.has(keyIn(one, other)) && !isGiven.has(keyIn(one, other)) && !called.has(plainIn(one, other)));
+    const base = unnumbered(one.names[0]);
+    for (let count = 2; !name; count++) {
+      const next = `${base} ${count}`;
+      if (!taken.has(keyIn(one, next)) && !isGiven.has(keyIn(one, next)) && !called.has(plainIn(one, next))) name = next;
+    }
     give(one, name);
   }
   return names;

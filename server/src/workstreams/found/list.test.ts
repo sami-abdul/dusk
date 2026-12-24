@@ -324,6 +324,16 @@ describe('the list', () => {
     await pass(60_000);
     expect(names(again)['Acme: Launch']).toEqual(['Check', 'Security', 'Website', 'Website 2']);
     vi.useRealTimers();
+    // Giving the first row the explicit name "Website" keeps the second row as "Website 2" (never "Website 2 2"), and moving a third Website in makes "Website 3".
+    const firstSite = again.answer().workstreams.find(({ groupId, name }) => groupId === 'launch' && name === 'Website')!;
+    again.change(firstSite.id, { name: 'Website' });
+    await look(again);
+    expect(names(again)['Acme: Launch']).toEqual(['Check', 'Security', 'Website', 'Website 2']);
+    const contosoSite = again.answer().workstreams.find(({ groupId, name }) => groupId !== 'launch' && name === 'Website')!;
+    again.change(contosoSite.id, { groupId: 'launch', name: 'Temp site' });
+    again.change(contosoSite.id, { name: null });
+    await look(again);
+    expect(names(again)['Acme: Launch']).toEqual(['Check', 'Security', 'Website', 'Website 2', 'Website 3']);
     // A name that the person gave themself stays as they wrote it.
     again.change(called(again, 'Security').id, { name: 'Acme: Launch security' });
     await look(again);

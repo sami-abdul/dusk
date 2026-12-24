@@ -4,7 +4,7 @@ import { mayHold, ownerOf, type Place, type Thread, type Work, type WorkFacts } 
 import { foundKey, Groups, withoutGroup, type SortedGroup } from './groups.js';
 import { joinPlaces, keysOf } from './kept.js';
 import { namedInSettings } from './named.js';
-import { areAlike, isPeriod, nameKey, partsOf, plainKey, shown, tidy } from './names.js';
+import { alikeKey, areAlike, isPeriod, nameKey, partsOf, plainKey, shown, tidy, unnumbered } from './names.js';
 import { Owners, type Things } from './owners.js';
 import { areShared, isChanged, isOpen, LATELY, owning, singly, type AskedRow, type AskedThing, type Numbered, type Side } from './question.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
@@ -658,14 +658,18 @@ export class Answering {
 
   /** Gives every row a name of its own in its group, and none that says the group again but one of the person's. */
   private name(all: readonly Unnamed[]) {
-    const taken = new Set<string>();
+    const [taken, plain] = [new Set<string>(), new Set<string>()];
     for (const { stream, names: called, turn, rows, isPlans } of [...all].sort((a, b) => a.turn - b.turn)) {
       const { group } = stream;
       const names = turn === 0 ? called : called.map((name) => withoutGroup(name, this.groupNames.get(group)!));
-      const isIn = (name: string) => all.some(({ stream: one }) => one.group === group && plainKey(one.name) === plainKey(name));
-      let name = turn === 0 ? names[0] : names.find((one) => !taken.has(`${group} ${nameKey(one)}`));
-      for (let i = 2; name === undefined; i++) { const next = `${names[0].slice(0, WORK_NAME_MAX - 4)} ${i}`; if (!isIn(next)) name = next; }
-      taken.add(`${group} ${nameKey(name)}`);
+      const keyOf = (name: string) => `${group} ${alikeKey(name)}`;
+      const plainOf = (name: string) => `${group} ${plainKey(name)}`;
+      const isIn = (name: string) => taken.has(keyOf(name)) || plain.has(plainOf(name));
+      let name = turn === 0 ? names[0] : names.find((one) => !isIn(one));
+      const base = unnumbered(names[0]).slice(0, WORK_NAME_MAX - 4);
+      for (let i = 2; name === undefined; i++) { const next = `${base} ${i}`; if (!isIn(next)) name = next; }
+      taken.add(keyOf(name));
+      plain.add(plainOf(name));
       stream.name = name;
       stream.others = names.filter((one) => nameKey(one) !== nameKey(name));
       stream.namedBy = isPlans && name === names[0] ? 'plan' : rows.find((row) => row.name === name)?.namedBy ?? 'rule';

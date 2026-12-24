@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { askPlan, busy, but, BY_RULES, dataOf, dice, FILED, studio, type Ids } from '../../__tests__/made-up-plan.js';
-import { facts, machine, project, thread } from '../../__tests__/made-up-work.js';
+import { facts, machine, project, row, thread, workspace } from '../../__tests__/made-up-work.js';
 import { layOver, type LastList } from './last.js';
 import type { Sorted } from './rules.js';
 import { atOnce } from './slices.js';
@@ -235,6 +235,100 @@ describe('a second look', () => {
     const inRest = await askPlan(base, (ids) => but(ids, ['Booking', 'Wiki'].map((name) => ({ name, group: ids.group('Personal'), has: [ids.row(name)] }))));
     const afterRest = await askPlan(grown, () => null, { last: inRest.result.last, ask: silent });
     expect(afterRest.list).toEqual({ Fabrikam: ['Alerts'], Personal: ['Booking', 'Lamps', 'Wiki'] });
+  });
+
+  it('moves new work of a hidden client into its hidden plan group, and leaves unowned rows out', async () => {
+    const base = facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('b', 'wiki', 'fl-care/wiki'), project('c', 'billing', 'fl-care/billing'), project('s', 'shop', 'contoso/shop'),
+      ], [
+        thread('a', 'Booking', { made: 20 }), thread('b', 'Wiki', { made: 20 }), thread('c', 'Billing', { made: 20 }), thread('s', 'Lamps', { made: 20, pinned: true }),
+      ])],
+    });
+    // Plan puts all fl-care rows in "Clinics", then the person hides "Clinics".
+    const { result } = await askPlan(base, (ids) => but(ids, ['Booking', 'Wiki', 'Billing'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })), [{ id: 'N1', name: 'Clinics' }]));
+    const [studioMac] = base.machines;
+    const grown = {
+      ...base,
+      machines: [{
+        ...studioMac,
+        projects: [...studioMac.projects, project('d', 'alerts', 'fl-care/alerts')],
+        threads: [...studioMac.threads, thread('d', 'Alerts', { made: 2 })],
+      }],
+    };
+    const hidden = new Set(['found:clinics']);
+    const { list, question } = await askPlan(grown, () => null, { last: result.last, hidden, ask: silent });
+    // New fl-care repo goes into hidden "Clinics", never into a visible "Fl care" group, and nothing of it goes to the plan.
+    expect(list).toEqual({ Clinics: ['Alerts', 'Billing', 'Booking', 'Wiki'], Personal: ['Lamps'] });
+    expect(question).toBe('');
+    // An unowned project sharing a tracker initiative with the hidden client must NOT be swallowed into the hidden group.
+    const withUnowned = {
+      ...base,
+      board: [
+        row('plane:planeProjects', 'Clinic Notes', 'Fl care', [['CN-1', 'Write notes']]),
+      ],
+    };
+    const afterUnowned = await askPlan(withUnowned, () => null, { last: result.last, hidden, ask: silent });
+    expect(afterUnowned.list.Clinics).not.toContain('Clinic Notes');
+  });
+
+  it('never pulls a new row of one client into another client\'s group through a shared tracker group', async () => {
+    const base = facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('b', 'core', 'boiler-shop/core'), project('s', 'shop', 'contoso/shop'),
+      ], [
+        thread('a', 'Fix A', { by: 'agent', moved: 1, pulls: [['fl-care/app', 1, 'FL-1 one'], ['fl-care/app', 2, 'FL-2 two'], ['fl-care/app', 3, 'FL-3 three']] }),
+        thread('b', 'Fix B', { by: 'agent', moved: 1, pulls: [['boiler-shop/core', 1, 'BS-1 one'], ['boiler-shop/core', 2, 'BS-2 two'], ['boiler-shop/core', 3, 'BS-3 three']] }),
+        thread('s', 'Lamps', { made: 20, pinned: true }),
+      ])],
+      board: [
+        row('linear:linearProjects', 'Alpha', 'Migration', [['FL-1', 'One'], ['FL-2', 'Two'], ['FL-3', 'Three']]),
+        row('linear:linearProjects', 'Beta', 'Migration', [['FL-4', 'Four']]),
+        row('linear:linearProjects', 'Gamma', 'Migration', [['BS-1', 'One'], ['BS-2', 'Two'], ['BS-3', 'Three']]),
+      ],
+    });
+    const { result } = await askPlan(base, (ids) => but(ids, [
+      { name: 'Alpha', group: 'N1', has: [ids.row('Alpha')] },
+      { name: 'Beta', group: 'N1', has: [ids.row('Beta')] },
+      { name: 'Gamma', group: 'N2', has: [ids.row('Gamma')] },
+    ], [{ id: 'N1', name: 'Clinics' }, { id: 'N2', name: 'Retail' }]));
+    // A new boiler-shop project arrives in the shared "Migration" initiative beside a new fl-care project.
+    const grown = {
+      ...base,
+      board: [
+        ...base.board,
+        row('linear:linearProjects', 'Delta', 'Migration', [['BS-4', 'Four']]),
+        row('linear:linearProjects', 'Epsilon', 'Migration', [['FL-5', 'Five']]),
+      ],
+    };
+    const { list } = await askPlan(grown, () => null, { last: result.last, ask: silent });
+    expect(list.Clinics).toEqual(['Alpha', 'Beta', 'Epsilon']);
+    expect(list.Clinics).not.toContain('Delta');
+  });
+
+  it('keeps Website 2 as Website 2 on plan layOver and numbers a fourth Website as Website 3', async () => {
+    const linearAt = (ws: string, title: string, key: string) => {
+      const one = row('linear:linearProjects', title, null, [[key, 'Do it']], 'acme');
+      return { ...one, id: `acme:linear:linearProjects:${ws}`, issues: one.issues.map((issue) => ({ ...issue, url: `https://linear.app/${ws}/issue/${key}` })) };
+    };
+    const given = facts({
+      ownWorkspaces: true,
+      workspaces: [workspace('acme', 'Acme', { trackerSources: ['linear'], fallback: true })],
+      board: [
+        linearAt('ws-a', 'Website', 'AA-1'),
+        linearAt('ws-b', 'Website', 'BB-1'),
+        linearAt('ws-c', 'Website', 'CC-1'),
+      ],
+    });
+    const first = await askPlan(given, (ids) => ids.same());
+    expect(first.list.Acme).toEqual(['Website', 'Website 2', 'Website in Linear']);
+    // Laying that answer over again must keep "Website 2" (never "Website 2 2").
+    const second = await askPlan(given, () => null, { last: first.result.last, ask: silent });
+    expect(second.list.Acme).toEqual(['Website', 'Website 2', 'Website in Linear']);
+    // A fourth Website arriving becomes "Website 3" (never "Website 2 2").
+    const grown = { ...given, board: [...given.board, linearAt('ws-d', 'Website', 'DD-1')] };
+    const third = await askPlan(grown, () => null, { last: first.result.last, ask: silent });
+    expect(third.list.Acme).toEqual(['Website', 'Website 2', 'Website 3', 'Website in Linear']);
   });
 
   it.each([['with two clients', busy], ['with a settings file', studio]] as const)('gives the same list again when nobody answers, %s', async (_whose, make) => {

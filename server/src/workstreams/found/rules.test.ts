@@ -765,6 +765,102 @@ describe('groups', () => {
     });
     expect(list(given)).toEqual({ 'Acme: Launch': ['Security', 'Website'], Fabrikam: ['Website'], Home: ['Contoso website'] });
   });
+
+  it('keep a hidden client group listed when it shrinks below its size threshold', () => {
+    const given = facts({
+      hidden: new Set(['found:fabrikam-lab']),
+      machines: [machine('Studio', [
+        project('a', 'app', 'fabrikam-labs/app'), project('misc', 'projects'), project('s', 'shop', 'contoso/shop'),
+      ], [
+        thread('a', 'Booking', { made: 20 }),
+        thread('a', 'Fix it', { by: 'agent', moved: 1, pulls: steps('fabrikam-labs/app') }),
+        thread('misc', 'Why is this slow?', { id: 'loose', made: 1, issues: ['OLD-1'] }),
+        thread('s', 'Lamps', { made: 20, pinned: true }),
+      ])],
+      board: [doors, row('plane:planeProjects', 'Old doors', null, [['OLD-1', 'Oil it', { state: 'completed', moved: 40 }]])],
+    });
+    const sorted = sortByRules(given);
+    // Only 2 rows in Fabrikam labs (< 3 threshold for !said), yet hidden keeps it listed and keeps its loose thread out of Personal.
+    expect(list(given)).toEqual({ 'Fabrikam labs': ['Booking', 'Doors'], Personal: ['Lamps'] });
+    const fab = sorted.groups.find(({ key }) => key === 'found:fabrikam-lab')!;
+    expect(fab.threads).toEqual(['Studio:loose']);
+  });
+
+  it('keep a loose thread of one client out of another client\'s row in a shared folder or personal repo', () => {
+    for (const [hidden, place] of [[new Set<string>(), project('misc', 'projects')], [new Set(['found:fabrikam-lab']), project('home', 'home', 'danareyes/home')]] as const) {
+      const given = facts({
+        hidden,
+        machines: [machine('Studio', [
+          project('a', 'app', 'fabrikam-labs/app'), project('b', 'wiki', 'fabrikam-labs/wiki'),
+          project('c', 'shop', 'contoso/shop'), place,
+        ], [
+          ...titled('a', 'Fabrikam: Booking'), ...titled('b', 'Fabrikam: Wiki'),
+          ...titled('c', 'Contoso: Shop'), thread(place.id, 'Contoso: Menu', { made: 20 }),
+          thread('a', 'Fix the menu', { by: 'agent', moved: 1, pulls: steps('fabrikam-labs/app') }),
+          thread(place.id, 'Why is this slow?', { id: 'fab-loose', made: 1, issues: ['OLD-1'] }),
+        ])],
+        board: [doors, row('plane:planeProjects', 'Old doors', null, [['OLD-1', 'Oil it', { state: 'completed', moved: 40 }]])],
+      });
+      const sorted = sortByRules(given);
+      expect(sorted.groups.find(({ name }) => name === 'Fabrikam')!.threads).toEqual(['Studio:fab-loose']);
+      expect(sorted.groups.find(({ name }) => name === 'Contoso')!.threads).toEqual([]);
+    }
+  });
+
+  it('never duplicate Website 2 or produce Website 2 2 when a numbered row ranks first', () => {
+    const linearAt = (ws: string, title: string, key: string) => {
+      const one = row('linear:linearProjects', title, null, [[key, 'Do it']], 'acme');
+      return { ...one, id: `acme:linear:linearProjects:${ws}`, issues: one.issues.map((issue) => ({ ...issue, url: `https://linear.app/${ws}/issue/${key}` })) };
+    };
+    const given = facts({
+      ownWorkspaces: true,
+      workspaces: [workspace('acme', 'Acme', { trackerSources: ['linear'], fallback: true })],
+      board: [
+        linearAt('ws-a', 'Website 2', 'AA-1'),
+        linearAt('ws-b', 'Website 2', 'BB-1'),
+        linearAt('ws-c', 'Website', 'CC-1'),
+        linearAt('ws-d', 'Website', 'DD-1'),
+      ],
+    });
+    const out = list(given).Acme;
+    expect(out).toHaveLength(4);
+    expect(new Set(out.map((n) => n.toLowerCase())).size).toBe(4);
+    expect(out.every((n) => !/\d\s+\d$/.test(n))).toBe(true);
+  });
+
+  it('keep a single client\'s folder group whole beside a personal thread or single-row T3 group', () => {
+    const { machines: [studio], ...rest } = products();
+    const singleClient = (extraThreads: typeof studio.threads) => ({
+      ...rest,
+      machines: [{
+        ...studio,
+        projects: [...studio.projects.filter(({ id }) => id !== 'shop'), project('misc', 'projects')],
+        threads: [...studio.threads.filter(({ projectId }) => projectId !== 'shop'), ...extraThreads],
+      }],
+    });
+    expect(list(singleClient([thread('misc', 'Personal: Taxes', { made: 20 })]))).toEqual({ Doorman: ['Bells', 'Hinges', 'Locks'], Fabrikam: ['Booking', 'Wiki'], Personal: ['Taxes'] });
+    expect(list(singleClient([thread('misc', 'Guitar', { made: 20, group: 'Hobby' })]))).toEqual({ Doorman: ['Bells', 'Hinges', 'Locks'], Fabrikam: ['Booking', 'Wiki'], Hobby: ['Guitar'] });
+  });
+
+  it('keep two same-named projects from two client initiatives apart, and still rename the group to the client\'s word', () => {
+    const given = facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fabrikam-labs/app'), project('s', 'shop', 'contoso/shop'),
+      ], [
+        ...titled('a', 'Fabrikam: Booking', 'Fabrikam: Wiki'),
+        thread('a', 'Fix it', { by: 'agent', moved: 1, pulls: steps('fabrikam-labs/app') }),
+        thread('s', 'Lamps', { made: 20, pinned: true }),
+      ])],
+      board: [
+        doors,
+        { ...row('plane:planeProjects', 'Dashboard', 'Fabrikam Web', [['FW-1', 'Web charts']]), id: 'work:plane:planeProjects:dashboard-web' },
+        { ...row('plane:planeProjects', 'Dashboard', 'Fabrikam Mobile', [['FM-1', 'Mobile charts']]), id: 'work:plane:planeProjects:dashboard-mobile' },
+      ],
+    });
+    const out = list(given);
+    expect(Object.keys(out).sort()).toEqual(['Fabrikam', 'Personal']);
+    expect(out.Fabrikam.filter((name) => /dashboard/i.test(name))).toHaveLength(2);
+  });
 });
 
 describe('repositories', () => {
