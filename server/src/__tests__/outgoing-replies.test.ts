@@ -5,7 +5,7 @@ import { findCommsPerson } from '@dusk/shared/comms-people';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '../db.js';
 import { createOutgoingReplies } from '../linked-accounts/outgoing.js';
-import { unknown, type Refusal } from '../linked-accounts/reply.js';
+import { createReplyDelivery, unknown, type Answerable, type Refusal } from '../linked-accounts/reply.js';
 import type { CommsItem } from '../types.js';
 import { at, fakeRead, fixture, ids, reply } from './linked-fixture.js';
 
@@ -88,6 +88,26 @@ describe('a reply that goes out with one press', () => {
     }));
     expect(listed()[0]).toBe('you');
     expect(card()).toBe('open');
+  });
+
+  it('opens the conversation again when it was put away meanwhile and the reply did not go out', async () => {
+    const { press, outgoing, listed, post, store, commsId } = await asked(A_MOMENT * 5);
+    post.mockResolvedValueOnce({ status: 200, body: { ok: false, error: 'missing_scope' } });
+    await press('reply-0001');
+    store.updateCommsState(commsId, 'archived');
+    await vi.waitFor(() => expect(outgoing()).toMatchObject({ state: 'back', text: reply }));
+    expect(store.getCommsById(commsId)?.state).toBe('needs_reply');
+    expect(listed()[0]).toBe('you');
+  });
+
+  it('comes back when the saved sign-ins cannot be opened by then', async () => {
+    const http = vi.fn();
+    const { hand } = createReplyDelivery({} as Store, {
+      connectorStore: { getGeneration: () => 1 }, tokenStore: { getToken: () => { throw new Error('locked'); } },
+    } as unknown as Parameters<typeof createReplyDelivery>[1], http);
+    const item = { id: 'one', linkedReply: { connectorId: 'slack', generation: 1, recipient: 'D1', subject: '' } } as Answerable;
+    expect(await hand(item, 'Thursday.', () => {})).toMatchObject({ status: 409, error: expect.stringContaining('cannot open your saved keys') });
+    expect(http).not.toHaveBeenCalled();
   });
 
   it('is sent once also when nobody knows whether it arrived, until the person has looked', async () => {

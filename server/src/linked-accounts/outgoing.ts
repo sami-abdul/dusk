@@ -47,6 +47,8 @@ export function createOutgoingReplies({ store, delivery, changed, now = Date.now
     const stored = replyIn(item.id);
     if (stored?.id !== reply.id || stored.state !== 'waiting') return;
     const becomes = (state: OutgoingReply['state'], why?: string) => {
+      // Put away while the reply was on its way: it is open again, or nobody finds the words
+      if (state !== 'going' && store.getCommsById(item.id)?.state === 'archived') store.updateCommsState(item.id, 'needs_reply');
       store.setOutgoingReply(item.id, { ...reply, state, ...(why && { why }) });
       tell();
     };

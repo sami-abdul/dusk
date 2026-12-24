@@ -1,4 +1,5 @@
 import { isOnItsWay } from '@dusk/shared/sorting';
+import { asClosed } from '../connectors/closed.js';
 import type { ConnectorRouteDeps } from '../connectors/routes.js';
 import type { OutboundSendPayload } from '../connectors/send-guard.js';
 import type { Store } from '../db.js';
@@ -58,7 +59,14 @@ export function createReplyDelivery(
   const hand = async (item: Answerable, text: string, arrived: () => void): Promise<Refusal | null> => {
     const target = item.linkedReply;
     const id = target.connectorId;
-    const key = keyOf(target);
+    let key: string | Refusal;
+    try {
+      key = keyOf(target);
+    } catch (err) {
+      // The saved sign-ins can close after the press. Nothing has left yet
+      const { statusCode: status, message: error } = asClosed(err);
+      return { status, error };
+    }
     if (typeof key !== 'string') return key;
     const path = id === 'slack' ? 'chat.postMessage' : id === 'missive' ? 'drafts'
       : `messages/${encodeURIComponent(item.sourceMessageId)}/createReply`;

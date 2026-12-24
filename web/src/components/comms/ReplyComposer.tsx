@@ -172,7 +172,8 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
     const isGoing = outgoing?.state === 'going';
     // Until the server has it, its words stand nowhere else
     const isHeld = !isOnItsWay(outgoing) && lock?.step !== 'taken';
-    const reply: SentWords = isOnItsWay(outgoing) ? outgoing : { id: lock!.replyId!, text: body };
+    // Before that the box can also hold what this window has typed itself, so Undo leaves it as it is
+    const reply: SentWords = isOnItsWay(outgoing) ? outgoing : { id: lock!.replyId!, text: isHeld ? '' : body };
     return (
       <ComposerFrame
         data-linked-reply
@@ -335,7 +336,8 @@ export function ReplyComposer({ item, answering, menu, then, offline, nowMs, onS
         value={body}
         onChange={(event) => setBody(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+          // Safari ends the composition before the Enter that chose the word, and marks that key with 229
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return;
           // A phone's keyboard has no Shift and Return, so there Return starts a new line. So it does in an agent's
           // words, which nobody has read over yet.
           if (!event.metaKey && !event.ctrlKey && (event.shiftKey || touch || byAgent)) return;

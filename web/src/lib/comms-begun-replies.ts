@@ -25,12 +25,15 @@ const wasSaid = (item: Pick<CommsItem, 'messages'>, text: string, at: string) =>
  * Goes through the replies whose delivery is not known, with new data. A reply that stands in its
  * conversation by now did go out: its text and its lock go. A lock whose text still exists stays,
  * also when the conversation was answered: it can wait again, and the text would be ready to send.
+ * A lock with a `replyId` is left to `followReplies`, because the server says what became of that reply.
  */
 export function settleReplies(items: readonly CommsItem[]): void {
   const stays = new Map<string, boolean>();
   for (const item of items) {
+    const found = readReplyLock(item.id);
+    if (found?.replyId) continue;
     const text = readReply(item);
-    const lock = text.trim() ? readReplyLock(item.id) : null;
+    const lock = text.trim() ? found : null;
     const settled = lock !== null && wasSaid(item, text, lock.at);
     if (settled) {
       writeReply(item, '');

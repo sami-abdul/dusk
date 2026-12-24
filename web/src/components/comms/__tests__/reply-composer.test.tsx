@@ -152,6 +152,7 @@ describe('a reply in a linked account', () => {
     await type(view);
     expect(await key(view, { shiftKey: true })).toBe(false);
     expect(await key(view, { nativeEvent: { isComposing: true } })).toBe(false);
+    expect(await key(view, { keyCode: 229 })).toBe(false);
     isTouch = true;
     const phone = await open();
     await type(phone);
@@ -218,6 +219,49 @@ describe('a reply in a linked account', () => {
     fate = async () => json({ fate: 'undone' });
     await press(button(view, 'data-undo-reply'));
     expect(readReply(view.item)).toBe(`${WORDS}\n\nAnd one more thing.`);
+  });
+
+  it('keeps what was typed beside a reply that came back, when that goes out as it is', async () => {
+    const view = await open();
+    writeReply(view.item, 'And one more thing.');
+    await view.follow(withReply(view.item, { id: `kept-${view.item.id}`, state: 'back', why: 'x' }));
+    await press(button(view, 'data-send-again'));
+    expect(sends()).toEqual([expect.objectContaining({ body: WORDS })]);
+    await view.follow(withReply(view.item, { id: sends()[0].replyId as string, state: 'waiting' }));
+    expect(readReply(view.item)).toBe('And one more thing.');
+  });
+
+  it('takes nothing out of the box of a window that did not send it', async () => {
+    fate = async () => json({ fate: 'sent' });
+    const view = await open();
+    await type(view, 'Words of this window.');
+    await act(async () => void lockReply(view.item.id, undefined, { replyId: 'from-another-window' }));
+    await press(button(view, 'data-undo-reply'));
+    expect([lastToast(), readReply(view.item)]).toEqual(['It went out already', 'Words of this window.']);
+    // An Undo there had no answer, and the reply is out
+    await act(async () => void lockReply(view.item.id, undefined, { replyId: 'reply-from-before', step: 'back' }));
+    const sent = withReply(view.item, { text: '', state: 'sent' });
+    await view.follow({ ...sent, linkedReply: { ...sent.linkedReply!, answer: { text: WORDS, at: ago(0) } } });
+    expect([readReply(view.item), readReplyLock(view.item.id)]).toEqual(['Words of this window.', null]);
+  });
+
+  it('leaves an Undo in another window to that window, and a lock to the server', async () => {
+    const view = await open();
+    await act(async () => void lockReply(view.item.id, undefined, { replyId: 'from-another-window', step: 'back' }));
+    await view.follow(view.item);
+    await act(async () => settleReplies([withReply(view.item, { state: 'waiting' })]));
+    expect(undos()).toEqual([]);
+    expect(readReplyLock(view.item.id)).not.toBeNull();
+  });
+
+  it('claims no failure when the person found the reply there in another browser', async () => {
+    const item = asked();
+    writeReply(item, WORDS);
+    lockReply(item.id, new Date(Date.now() - 60_000).toISOString(), { replyId: 'reply-of-a-closed-page' });
+    const view = await open(item);
+    await view.follow({ ...item, state: 'archived', linkedReply: { ...item.linkedReply!, answer: { text: WORDS, at: ago(0) } } });
+    expect([undos(), readReply(item), readReplyLock(item.id)]).toEqual([[], '', null]);
+    expect(toast.warning).not.toHaveBeenCalled();
   });
 
   it('asks what became of it when no answer comes', async () => {

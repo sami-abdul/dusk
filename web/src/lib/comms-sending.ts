@@ -61,11 +61,12 @@ export function wordsBeside(item: CommsItem, text: string): string {
   return own.startsWith(`${of}\n\n`) ? own.slice(of.length + 2) : own;
 }
 
+/** `text` is empty when nobody knows whether the words in this window's box are those of the reply. */
 export type SentWords = Pick<OutgoingReply, 'id' | 'text' | 'byAgent'>;
 
-/** Puts the words of a reply into the box. An agent's are read over again there. */
-function putBack(item: CommsItem, text: string, byAgent?: boolean): void {
-  writeReply(item, text);
+/** Puts the words of a reply into the box, before what stands there beside them. An agent's are read over again there. */
+function putBack(item: CommsItem, text: string, others: string, byAgent?: boolean): void {
+  writeReply(item, others.trim() ? `${text.trim()}\n\n${others}` : text);
   if (byAgent) markReplyByAgent(item);
 }
 
@@ -77,10 +78,10 @@ function settle(item: CommsItem, left?: string): void {
 }
 
 /**
- * Has the server drop a reply. When it is out already, only `left` stays in the box. Without an answer the lock stays,
- * and the next state asks again.
+ * Has the server drop a reply. When it is out already, only `left` stays in the box, or all of it when nobody knows
+ * whose words those are. Without an answer the lock stays, and the next state asks again.
  */
-async function drop(item: CommsItem, replyId: string, left: string, didNotArrive = false): Promise<ReplyFate | null> {
+async function drop(item: CommsItem, replyId: string, left: string | undefined, didNotArrive = false): Promise<ReplyFate | null> {
   busy.add(item.id);
   try {
     const request = { commsId: item.id, replyId, ...(didNotArrive && { didNotArrive }) };
@@ -100,7 +101,9 @@ export async function sendReply(item: CommsItem, text: string): Promise<boolean>
   const replyId = newTryId();
   // One that came back can be sent again as it is, and then the box is empty
   const byAgent = isReplyByAgent(item) || outgoing?.byAgent;
-  putBack(item, text, byAgent);
+  // What was typed here meanwhile stays, also when one that came back goes out as it is
+  const others = wordsBeside(item, text);
+  putBack(item, text, others, byAgent);
   const { at } = lockReply(item.id, undefined, { replyId });
   busy.add(item.id);
   let left = false;
@@ -111,7 +114,7 @@ export async function sendReply(item: CommsItem, text: string): Promise<boolean>
     await connectorsApi.confirmReply(connectorId, payload, confirmationToken, { replyId, byAgent, signal });
   } catch (error) {
     let fate: ReplyFate | null = 'undone';
-    if (left && mayHaveArrived(error)) fate = await drop(item, replyId, '');
+    if (left && mayHaveArrived(error)) fate = await drop(item, replyId, others);
     else settle(item);
     if (fate === 'undone') toast.error('Nothing was sent', { ...noteOf(replyId), description: errorWords(error), duration: LONG_MS });
     else pressed.add(replyId);
@@ -170,9 +173,9 @@ const TOO_LATE: Record<Exclude<ReplyFate, 'undone'>, string> = {
  */
 export async function takeBack(item: CommsItem, { id, text, byAgent }: SentWords, didNotArrive = false): Promise<void> {
   if (busy.has(item.id)) return;
-  const others = wordsBeside(item, text);
+  const others = text ? wordsBeside(item, text) : undefined;
   // Now and not with the answer, which a page that closes never hears
-  putBack(item, others.trim() ? `${text.trim()}\n\n${others}` : text, byAgent);
+  if (others !== undefined) putBack(item, text, others, byAgent);
   lockReply(item.id, undefined, { replyId: id, step: 'back' });
   const fate = await drop(item, id, others, didNotArrive);
   // From here on the person knows. Without an answer they hear it later
@@ -191,11 +194,13 @@ export async function takeBack(item: CommsItem, { id, text, byAgent }: SentWords
 
 /** Asks again what became of a reply, because no answer came, or its page was closed. */
 async function askAgain(item: CommsItem, replyId: string): Promise<void> {
-  const { outgoing } = item.linkedReply!;
+  const { outgoing, answer } = item.linkedReply!;
   const there = outgoing?.id === replyId ? outgoing.text : '';
+  // Once it is out, the answer has the words
+  const words = there || (outgoing?.id === replyId && answer?.text) || '';
   // The window with the words can be closed by now
-  if (there && !readReply(item).trim()) putBack(item, there, outgoing?.byAgent);
-  const fate = await drop(item, replyId, there && wordsBeside(item, there));
+  if (there && !readReply(item).trim()) putBack(item, there, '', outgoing?.byAgent);
+  const fate = await drop(item, replyId, words ? wordsBeside(item, words) : undefined);
   if (fate !== 'undone') return;
   pressed.delete(replyId);
   toast.warning(`Nothing was sent to ${recipientOf(item)}`, {
@@ -249,9 +254,13 @@ export function followReplies(comms: readonly CommsItem[]): void {
       const words = outgoing?.text || answer?.text || '';
       // Another window may have settled the lock, and a loaded page then still has the words
       const isOut = outgoing?.state === 'sent' && words !== '' && readReply(item).trim() === words.trim();
-      if (outgoing && lock?.step !== 'back' && (lock?.replyId === outgoing.id || isOut)) settle(item, words && wordsBeside(item, words));
+      // A person found it there, from another browser. The server then keeps the answer and forgets the reply
+      const isFound = Boolean(lock?.replyId && !outgoing && answer && !wordsBeside(item, answer.text));
+      // An Undo that this window or the server still knows of. One in another window can have its answer any moment
+      const isAskedBack = lock?.step === 'back' && (outgoing?.id === lock.replyId || pressed.has(lock.replyId!));
+      if (isFound || (outgoing && lock?.step !== 'back' && (lock?.replyId === outgoing.id || isOut))) settle(item, words && wordsBeside(item, words));
       // Until then it can still be coming from another window
-      else if (lock?.replyId && (lock.step === 'back' || Date.now() - Date.parse(lock.at) > OLD_MS)) void askAgain(item, lock.replyId);
+      else if (lock?.replyId && (isAskedBack || Date.now() - Date.parse(lock.at) > OLD_MS)) void askAgain(item, lock.replyId);
     }
     if (outgoing) say(item, outgoing);
   }
