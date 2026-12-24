@@ -22,7 +22,7 @@ function scratch(built = true, waitSeconds = 30) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'keep-running-'));
   cleanup.push(dir);
   const checkout = path.join(dir, 'check out');
-  for (const file of ['scripts/keep-running.sh', 'packages/shared/src/brand.ts']) {
+  for (const file of ['package.json', 'scripts/keep-running.sh', 'scripts/lib/run.sh', 'packages/shared/src/brand.ts']) {
     mkdirSync(path.dirname(path.join(checkout, file)), { recursive: true });
     copyFileSync(path.join(REPO, file), path.join(checkout, file));
   }
@@ -32,6 +32,8 @@ function scratch(built = true, waitSeconds = 30) {
   }
   const home = path.join(dir, 'home');
   mkdirSync(home);
+  // First on PATH once a test makes it, and with every character that a service file writes in its own way.
+  const tools = path.join(dir, 'R&D "100%" \\ $x');
   const bin = path.join(dir, 'bin');
   mkdirSync(bin);
   const log = path.join(dir, 'calls.log');
@@ -81,7 +83,7 @@ function scratch(built = true, waitSeconds = 30) {
         stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           HOME: homeDir,
-          PATH: [path.dirname(process.execPath), bin, '/usr/bin', '/bin'].join(':'),
+          PATH: [...(existsSync(tools) ? [tools] : []), path.dirname(process.execPath), bin, '/usr/bin', '/bin'].join(':'),
           KEEP_RUNNING_OS: os,
           KEEP_RUNNING_SYSTEMCTL: path.join(bin, 'systemctl'),
           KEEP_RUNNING_LAUNCHCTL: path.join(bin, 'launchctl'),
@@ -95,7 +97,7 @@ function scratch(built = true, waitSeconds = 30) {
     }
   };
   const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
-  return { checkout, home, run, runIn, calls, loaded, more, bootoutFails, printFails, bootoutCode, lingers, notReady, state };
+  return { checkout, home, tools, run, runIn, calls, loaded, more, bootoutFails, printFails, bootoutCode, lingers, notReady, state };
 }
 
 describe('Keeping Dusk running', () => {
@@ -151,15 +153,14 @@ describe('Keeping Dusk running', () => {
     writeFileSync(plist, body);
     const again = `the Node.js of the second-copy service is gone from /gone/R&D/node. Run: sh "${realpathSync(s.checkout)}/scripts/keep-running.sh" install --name second-copy`;
     // The process goes on without the file it was started from.
-    expect(status()).toMatch(/ still runs, but it cannot start again: /);
-    expect(status()).toContain(again);
+    expect(status()).toContain(` still runs, but it cannot start again: ${again}`);
     writeFileSync(s.state, 'spawn scheduled');
-    expect(status()).toMatch(/ cannot start: /);
-    expect(status()).toContain(again);
+    expect(status()).toContain(` cannot start: ${again}`);
     // Without an answer from launchd nobody knows whether it runs.
     writeFileSync(s.printFails, '');
-    expect(status()).toMatch(/could not say whether .* still runs \(exit 5\), and it cannot start again: /);
-    expect(status()).toContain(again);
+    const unknown = status();
+    expect(unknown).toMatch(/could not say whether .* still runs \(exit 5\)/);
+    expect(unknown).toContain(`, and it cannot start again: ${again}`);
     rmSync(s.printFails);
     // Only launchd knows the folder that a path without its start is in.
     writeFileSync(plist, body.replace('/gone/R&amp;D/node', 'tools/node'));
@@ -167,6 +168,44 @@ describe('Keeping Dusk running', () => {
     // In a file someone else wrote the program can be anything, and install would refuse it.
     writeFileSync(plist, body.replace('Written by scripts/keep-running.sh', 'Written by hand'));
     expect(status()).toContain('The second-copy service is loaded');
+  });
+
+  /** A scratch checkout whose service has a Node.js of its own, which does what `is` says. */
+  function withNode(os: 'Linux' | 'Darwin') {
+    const s = scratch();
+    mkdirSync(s.tools);
+    const node = path.join(s.tools, 'node');
+    const is = (script: string) => writeFileSync(node, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    is(`exec '${process.execPath}' "$@"`);
+    expect(s.run(os, 'install').code).toBe(0);
+    return { ...s, node, is, again: `Run: sh "${realpathSync(s.checkout)}/scripts/keep-running.sh" install\n` };
+  }
+
+  it.each(['Linux', 'Darwin'] as const)('says on %s when the Node.js of the service does not start', (os) => {
+    const s = withNode(os);
+    // The service starts it in the folder of the app and with the PATH in its file, whatever this terminal has.
+    const file = path.join(s.home, os === 'Linux' ? '.config/systemd/user/command-inbox.service' : 'Library/LaunchAgents/command-inbox.plist');
+    writeFileSync(file, readFileSync(file, 'utf8').replace(':/usr/bin:/bin', ':/usr/bin:/bin:/only-there'));
+    s.is('case ${PWD##*/}$PATH in "check out"*:/only-there) echo v24.0.0 ;; esac');
+    expect(s.run(os, 'status').out).not.toContain('Node.js');
+    // Words that are no version do not count as one.
+    s.is('echo Starting; exit 127');
+    expect(s.run(os, 'status').out).toContain(` cannot start again: the Node.js of the command-inbox service at ${s.node} does not start. ${s.again}`);
+    rmSync(s.node);
+    expect(s.run(os, 'status').out).toContain(` cannot start again: the Node.js of the command-inbox service is gone from ${s.node}. ${s.again}`);
+    expect(s.run(os, 'install').code).toBe(0);
+    expect(s.run(os, 'status').out).not.toContain('Node.js');
+  });
+
+  it.each(['Linux', 'Darwin'] as const)('leaves the service on %s alone when the Node.js of the terminal does not start', (os) => {
+    const s = withNode(os);
+    s.is('echo it lacks something >&2; exit 127');
+    const before = s.calls().length;
+    expect(s.run(os, 'install')).toEqual({
+      code: 1,
+      out: expect.stringMatching(/^The Node\.js at .* does not start\. It says:\n {2}it lacks something\n[^]* run this again:\n {2}sh "[^"]*\/scripts\/keep-running\.sh" install\n$/),
+    });
+    expect(s.calls().slice(before).filter((call) => !call.startsWith('launchctl print'))).toEqual([]);
   });
 
   it('never stops a launchd job it did not load, even when its own plist does not exist', () => {
@@ -347,23 +386,28 @@ describe('Keeping Dusk running', () => {
     expect(s.calls()).toEqual([]);
   });
 
-  it('names a command the way it works in the folder somebody is in', () => {
+  it('names a command the way it works in every folder', () => {
     const s = scratch();
     const home = realpathSync(s.home);
     const next = (folder: string, cwd: string) => /Run: (.+)\n/.exec(execFileSync('sh', [path.join(folder, 'scripts', 'keep-running.sh'), 'status'], {
       cwd, encoding: 'utf8', env: { HOME: home, PATH: '/usr/bin:/bin', KEEP_RUNNING_OS: 'Linux' },
     }))![1];
     const checkout = realpathSync(s.checkout);
-    expect(next(checkout, checkout)).toBe('sh scripts/keep-running.sh install');
-    expect(next(checkout, home)).toBe(`sh "${checkout}/scripts/keep-running.sh" install`);
+    expect(next(checkout, checkout)).toBe(`sh "${checkout}/scripts/keep-running.sh" install`);
     renameSync(checkout, path.join(home, 'dusk'));
     expect(next(path.join(home, 'dusk'), '/')).toBe('sh ~/dusk/scripts/keep-running.sh install');
     // A shell reads the same folder in it, whatever its name, and the other scripts print it the same.
-    const odd = path.join(home, 'my $apps & "x"');
-    renameSync(path.join(home, 'dusk'), odd);
-    expect(next(odd, '/')).toBe(command(odd, 'keep-running.sh install'));
-    const typed = next(odd, '/')!.replace(/^sh (.+) install$/, 'printf %s $1');
-    expect(execFileSync('sh', ['-c', typed], { encoding: 'utf8' })).toBe(path.join(odd, 'scripts', 'keep-running.sh'));
+    let folder = path.join(home, 'dusk');
+    for (const name of ['my $apps & "x"', `it's $mine, "x" \\ and new!`]) {
+      const odd = path.join(home, name);
+      renameSync(folder, odd);
+      folder = odd;
+      expect(next(odd, '/')).toBe(command(odd, 'keep-running.sh install'));
+      const typed = next(odd, '/')!.replace(/^sh (.+) install$/, 'printf %s $1');
+      expect(execFileSync('sh', ['-c', typed], { encoding: 'utf8' })).toBe(path.join(odd, 'scripts', 'keep-running.sh'));
+    }
+    // A terminal takes ! for an earlier command, also in double quotes.
+    expect(next(folder, '/')).toMatch(/^sh '/);
   });
 
   it('asks for a build first, and refuses a name that is not plain', () => {

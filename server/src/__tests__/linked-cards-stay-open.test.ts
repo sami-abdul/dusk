@@ -113,14 +113,21 @@ describe('a DONE closes only the card it answers, on a linked machine too', { ti
     await waits(inbox, t3.askId, 2);
   });
 
-  it('keeps it in a thread that goes on so far that a read holds the question no more', async () => {
+  it('keeps it in a thread that goes on so far that a read holds the question no more, also when it starts anew', async () => {
     const { t3, inbox } = await studio();
     await inbox.shows(COLOUR);
-    t3.state.window = 3;
-    for (let i = 0; i < 4; i++) { t3.otherAgent(`Note ${i}.`); t3.agent(DONE); }
+    for (let i = 0; i < 4; i++) { t3.otherAgent(`Note ${i}.`); t3.goesOn(30); t3.agent(DONE); }
     await looks(t3, inbox);
-    expect(cardOf(inbox, t3.askId)).toMatchObject({ status: 'open', buriedTurns: expect.any(Number) });
+    expect(cardOf(inbox, t3.askId).status).toBe('open');
     expect(cardOf(inbox, t3.askId).buriedTurns).toBeGreaterThan(0);
+    await inbox.close();
+    const again = await startInbox(t3, { dbPath: inbox.dbPath });
+    t3.otherAgent('One more note.');
+    t3.agent(DONE);
+    await looks(t3, again);
+    expect(cardOf(again, t3.askId).status).toBe('open');
+    await answer(again, t3.askId, 'Blue');
+    expect(t3.answers().at(-1)).toBe(`[Re: ${COLOUR}]\n\nBlue`);
   });
 
   it.each<[string, string, (t3: FakeT3) => void]>([
@@ -260,6 +267,23 @@ describe('a card of a linked machine that is opened again by hand', { timeout: 6
     expect(cardOf(inbox, t3.askId).status).toBe('open');
     t3.person('Green after all.');
     await closes(inbox, t3.askId, 'answered_in_t3');
+  });
+
+  it('closes when a person goes back in T3 to before the question, and stays when they open it after that', async () => {
+    const { t3, inbox } = await studio();
+    await inbox.shows(COLOUR);
+    t3.otherAgent('Go on.');
+    const size = t3.agent(NEEDS('Pick a size'));
+    await inbox.shows('Pick a size');
+    await status(inbox, size, 'done');
+    await reopen(inbox, size);
+    await looks(t3, inbox);
+    expect(cardOf(inbox, size).status).toBe('open');
+    t3.goesBack(1);
+    await closes(inbox, size, 'superseded_in_t3');
+    await reopen(inbox, size);
+    await looks(t3, inbox);
+    expect(cardOf(inbox, size).status).toBe('open');
   });
 
   it('shows the newer question when the agent asks the same again, as one card', async () => {

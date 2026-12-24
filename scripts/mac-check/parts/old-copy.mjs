@@ -248,7 +248,7 @@ export default async function run(report, { repo, out, home, temp }) {
     check(refused.status !== 0 && /Stop it first, with Ctrl\+C in its terminal/.test(refused.output.replace(/\s+/g, ' ')), `$ ${command()}\n${said(refused)}`);
     await window.interrupt();
     const answer = await agree(other, command());
-    const start = /Start it with: (sh scripts\/start\.sh)/.exec(answer.output)?.[1];
+    const start = /Start it with: (sh \S+\/start\.sh)/.exec(answer.output)?.[1];
     check(answer.status === 0 && start, `$ ${command()}\n${said(answer)}`);
     const again = await window.start(start, ADDRESS);
     check(again.ready, `$ ${start}\n${said(again)}`);

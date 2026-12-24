@@ -24,7 +24,7 @@ A closing block that asks for nothing SHALL leave the open question of a linked 
 - **THEN** the card is still open and takes an answer
 
 ### Requirement: A Linked Card Opened Again Stays Open
-A card of a linked machine that the operator opened again SHALL stay open until it is answered, on the card or by a message a person writes in T3 after that, or until its thread leaves T3's list after that. A DONE and another question of the agent SHALL NOT close it, and neither SHALL a restart or anything T3 showed until then. When the agent asks the same again, the card SHALL show the newer question. It SHALL take an answer like any other card. While its machine is not linked any more, or its thread is not in T3's list, the card SHALL stay open, and an answer SHALL say why it cannot go out. The card of a question or an approval of T3's own SHALL close again once T3 does not wait for it.
+A card of a linked machine that the operator opened again SHALL stay open until it is answered, on the card or by a message a person writes in T3 after that, or until its thread leaves T3's list or a person goes back in T3 to before its turn, both after that. A DONE and another question of the agent SHALL NOT close it, and neither SHALL a restart or anything T3 showed until then. When the agent asks the same again, the card SHALL show the newer question. It SHALL take an answer like any other card. While its machine is not linked any more, or its thread is not in T3's list, the card SHALL stay open, and an answer SHALL say why it cannot go out. The card of a question or an approval of T3's own SHALL close again once T3 does not wait for it.
 
 #### Scenario: Opened again after a DONE
 - **WHEN** a card of a linked machine closed, the operator opens it again, and T3 sends the thread again
@@ -40,4 +40,8 @@ A card of a linked machine that the operator opened again SHALL stay open until 
 
 #### Scenario: Answered in T3 later
 - **WHEN** the operator opens such a card again and a person then writes in the thread in T3
+- **THEN** the card closes
+
+#### Scenario: A person goes back
+- **WHEN** the operator opens such a card again and a person then goes back in T3 to before the question
 - **THEN** the card closes

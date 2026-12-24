@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { APP, command, nodeProblem, packagesProblem, ROOT, stop, systemProblem } from './lib/product.mjs';
+import { APP, command, nodeProblem, packagesProblem, ROOT, stop, systemProblem, typed } from './lib/product.mjs';
 import { buildOf, currentVersion, folderOf, isAlive, isLauncher, places, readJson, writeWhole } from './lib/versions.mjs';
 
 const p = places(ROOT);
@@ -19,7 +19,7 @@ function buildProblem() {
   if (isLauncher(ROOT)) {
     return buildOf(folderOf(p, currentVersion(p) ?? '')) ? null : `The version of ${APP} that should run is not whole. Run: ${command(ROOT, 'install.sh')}`;
   }
-  return packagesProblem() ?? (buildOf(ROOT) ? null : `The last build of ${APP} did not finish. Run pnpm build, then start it again.`);
+  return packagesProblem() ?? (buildOf(ROOT) ? null : `The last build of ${APP} did not finish. Run:\n  cd ${typed(ROOT)} && pnpm build && sh scripts/start.sh`);
 }
 
 const problem = systemProblem() ?? nodeProblem('it') ?? buildProblem();
