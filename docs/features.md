@@ -4,13 +4,15 @@ Dusk has four screens, **Needs you**, **Workstreams**, **Comms** and **Health**,
 
 ## Needs you
 
-This is the inbox. Every question an agent asks you is a card here, and so is a run that failed, a tool that lost its sign-in and a task that is due. A card stays open until it is dealt with, also when the agent goes on writing in its thread. Two cards that ask the same become one.
+This is the inbox. Every question an agent asks you is a card here, and so is a run that failed, a tool that lost its sign-in and a task that is due. A card stays open until it is dealt with, also when the agent goes on writing in its thread. Two cards that ask the same become one. Your agents need no setup for this. [What your agents write](agents.md) says what becomes a card, and has a few lines for their instructions that make the cards exact.
 
 Open a card and you see the whole question with the conversation it comes from. When a card asks several things, you answer each on its own: take the answer the agent proposes, approve, write your own, or leave it open. One key takes every safe proposal at once, and your answers go back to the agent as one message.
 
-The reply field is always there. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread. A thread on another computer gets these in its own T3, and your files stay on the computer they are on.
+Some agents ask with a form of T3. The card then has that form, with the agent's choices and what it says about each, and one press sends all answers. It closes once T3 is done with the question and says how that ended.
 
-An answer to another computer waits in your browser while that computer is asleep or switched off. Once it is back, the answer goes out by itself. It does not when the question changed or was answered in the meantime. Dusk then says so and keeps your words.
+Every other card has a field for a reply. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread. A thread on another computer gets these in its own T3, and your files stay on the computer they are on.
+
+A reply to another computer waits in your browser while that computer is asleep or switched off. Once it is back, the reply goes out by itself. It does not when the question changed or was answered in the meantime. Dusk then says so and keeps your words.
 
 Tables, code, pictures and small web pages that an agent sends look as they should. Nothing in a message runs by itself. A web page opens in a closed frame that reaches no network, and a picture from the internet loads only when you ask for it.
 
@@ -40,7 +42,11 @@ Whether your computers, your tools and your plans work, and how much is left of 
 
 Your browser or phone gets an alert when an agent waits for your answer, when a message is ready for you to send, and when you need to sign in again. It also gets one when an agent stopped with an error or Dusk can no longer read one of your tools. An agent that finished a step never sends one.
 
-**Settings** turns alerts on in each browser, lets you choose between these two kinds, and sets your quiet hours. In those only urgent cards alert you, and the others wait until the quiet hours end. An iPhone gets alerts only from a page that is on its Home Screen.
+They are off in a browser until you turn them on there, on the last screen of setup or in **Settings**. Your browser asks for permission, and a test alert comes by itself. A Mac also asks for itself the first time, in the top right corner of the screen. When your browser refuses, the page says what to do.
+
+In **Settings** you also choose between these two kinds and set your quiet hours. In those only urgent cards alert you, and the others wait until the quiet hours end.
+
+Alerts work in Chrome, Chromium, Edge, Firefox and Safari, and in Brave once you switch on its service for them. An iPhone gets them only from a page that is on its Home Screen. On Android, use Chrome, Firefox or Samsung Internet. Most private windows allow none, and Firefox forgets them when you close its private window.
 
 ## Dictation
 
@@ -52,6 +58,8 @@ uv run --project voice voice/transcribe.py --prepare
 
 It fetches a few packages and a speech model of 145 MB, and says when dictation is ready. The microphone then appears in the reply field without a restart.
 
-## Workspaces
+## Groups
 
-A workspace is an area of work, such as one client or one product. You choose in Settings which ones you see. A hidden one sends no alerts, and is up to date when you show it again. [Settings](settings.md#workspaces) says how to make your own.
+A group is an area of work, such as one client or one product. **Workstreams** lists your work in its groups, and your cards and drafts stand in the group of their thread. Choose a group on the left, and every screen keeps to it.
+
+You choose in Settings which groups you see. A hidden one sends no alerts, and is up to date when you show it again. [Settings](settings.md#groups) says how to make your own.

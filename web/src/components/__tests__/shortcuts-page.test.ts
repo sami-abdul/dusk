@@ -29,9 +29,13 @@ it('the list leaves out the keys that do nothing on the open card', () => {
   const reply = 'Reply: R /, ↵, ⇧↵, ↑, Esc, Hold Space';
   expect(shortcutsFor(null)).toBe(SHORTCUT_GROUPS);
   expect(keysOn({})).toEqual([queue, decisions, reply]);
-  // Below these there is no question to decide: a draft, what T3 itself asks in a form, and items that have their own rows.
+  // Below these there is no question to decide: a draft, and items that have their own rows.
   expect(keysOn({ kind: 'outbound_draft' })).toEqual([queue, reply]);
-  expect(keysOn({ metadata: { t3RuntimeRequest: { kind: 'user_input_request', question: 'Which one?' } } })).toEqual([queue, reply]);
+  // A question of T3 itself is answered in its form, with and without a link. An approval still has the reply box.
+  const asked = (kind: string) => keysOn({ metadata: { t3RuntimeRequest: { kind } } });
+  expect(asked('user_input_request')).toEqual([queue]);
+  expect(asked('approval_request')).toEqual([queue, reply]);
+  expect(keysOn({ metadata: { environment: { request: true } } })).toEqual([queue]);
   const triage = { kind: 'tracker_triage', metadata: { trackerItemIds: ['item-1'] } };
   expect(keysOn(triage, [{ id: 'item-1' } as TrackerItem])).toEqual([queue, reply]);
   expect(keysOn(triage, [{ id: 'item-2' } as TrackerItem])).toEqual([queue, decisions, reply]);
@@ -49,8 +53,8 @@ it('the list leaves out the keys that do nothing on the open card', () => {
 
 it('the list fills both sides, whatever it leaves out', () => {
   const sides = (groups: typeof SHORTCUT_GROUPS) => inTwoStacks(groups).map((side) => side.map(({ title }) => title).join(', '));
-  expect(sides(SHORTCUT_GROUPS)).toEqual(['Anywhere, Queue, Comms', 'Decisions, Reply, Image viewer']);
-  expect(sides(listOn({ kind: 'outbound_draft' }))).toEqual(['Anywhere, Queue', 'Comms, Reply, Image viewer']);
-  expect(sides(listOn({ source: 'health', metadata: { checkId: 'pick-tidying-plan' } }))).toEqual(['Anywhere, Queue', 'Comms, Image viewer']);
-  expect(sides(listOn({ status: 'done' }))).toEqual(['Anywhere, Queue', 'Comms, Image viewer']);
+  expect(sides(SHORTCUT_GROUPS)).toEqual(['Anywhere, Queue, Workstreams', 'Comms, Decisions, Reply, Image viewer']);
+  expect(sides(listOn({ kind: 'outbound_draft' }))).toEqual(['Anywhere, Queue, Workstreams', 'Comms, Reply, Image viewer']);
+  expect(sides(listOn({ source: 'health', metadata: { checkId: 'pick-tidying-plan' } }))).toEqual(['Anywhere, Queue', 'Workstreams, Comms, Image viewer']);
+  expect(sides(listOn({ status: 'done' }))).toEqual(['Anywhere, Queue', 'Workstreams, Comms, Image viewer']);
 });

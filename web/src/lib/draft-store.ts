@@ -1,6 +1,8 @@
 import { computeNativeQuestionsHash } from '@dusk/shared';
+import type { CardQuestion } from '@dusk/shared/t3-asks';
+import { groupByNow, readGroups, resolveFilter } from './groups';
 import { holdsUnstored } from './outgoing';
-import type { CommsItem, DashboardSnapshot } from './types';
+import type { CommsItem, DashboardSnapshot, InboxCard } from './types';
 
 // The hashes have to equal the server's, so both sides use the shared ones.
 export { computeNativeQuestionsHash, sha256Hex, simpleTextHash } from '@dusk/shared';
@@ -177,6 +179,28 @@ export function collectScopedDraftKeys(prefix = DRAFT_PREFIX): string[] {
   return [...keys];
 }
 
+/** Where the page keeps what a person chose for a question of T3 and has not sent. */
+export const answerDraftKey = ({ workspace, id }: Pick<InboxCard, 'workspace' | 'id'>, requestId: string): string =>
+  scopedDraftKey(`${workspace}::${id}`, 't3-user-input', requestId);
+
+/** Notes of a question of T3 that takes no answer any more. */
+const QUESTION_OVER = /^(?:answered_in_(?:t3|dusk)|t3_request_(?:cancell?ed|interrupted|expired|failed))$/;
+
+/**
+ * Forgets what was chosen here for a question that was answered elsewhere or ended without an answer. Nobody sees its
+ * form again, and what is left of one would keep the page from taking a new version.
+ */
+export function forgetEndedAnswers({ cards }: Pick<DashboardSnapshot, 'cards'>): void {
+  const kept = new Set(collectScopedDraftKeys().filter((key) => key.includes('::t3-user-input::')));
+  if (!kept.size) return;
+  for (const card of cards) {
+    const question = card.metadata.t3Question as CardQuestion | undefined;
+    if (card.status !== 'done' || !question || !(question.told?.length || QUESTION_OVER.test(card.resolutionNote ?? ''))) continue;
+    const key = answerDraftKey(card, question.requestId);
+    if (kept.has(key)) clearScopedDraft(key);
+  }
+}
+
 /** A changed draft gets a new ID. This one stays the same over all drafts for one person on one channel. */
 export const typedSlotOf = (item: Pick<CommsItem, 'threadId' | 'contact' | 'channel'>): string =>
   [item.threadId ?? '', item.contact, item.channel].map((part) => part.trim().toLowerCase().replace(/\s+/g, ' ')).join('|');
@@ -215,6 +239,38 @@ export function preserveRetiredWorkspaceDrafts(previous: DashboardSnapshot, next
       scopedDraftKey(old.workspace, 'comms-typed', typedSlotOf(old)),
       scopedDraftKey(item.workspace, 'comms-typed', typedSlotOf(item))
     );
+  }
+}
+
+const NEW_THREAD = ['new-workstream', 'modal'] as const;
+/** The text of a new thread is kept for the filter it was typed under, a group or `all`. */
+export const newThreadKey = (filter = 'all'): string => scopedDraftKey(filter === 'all' ? 'global' : filter, ...NEW_THREAD);
+/** The start of a thread that T3 has not confirmed yet. */
+export const PENDING_START_KEY = scopedDraftKey('global', 'new-workstream', 'pending-launch');
+
+/** Where the text of that start is kept. The start deletes it there once T3 has the thread. */
+function startingTextKey(): string | null {
+  try {
+    const { scope, payload } = JSON.parse(readDraftRecord(PENDING_START_KEY)?.value ?? '');
+    // The window before this one kept it in `payload`.
+    return newThreadKey(scope ?? payload?.workspace);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Takes the texts of new threads along when the filter they were typed under is another one by now. Where a text waits
+ * already, the other stays put until that one is gone. So does one of a hidden group, which is there again with its group,
+ * and one that is on its way to T3.
+ */
+export function followGroups(snapshot: DashboardSnapshot): void {
+  const [start, end] = scopedDraftKey('|', ...NEW_THREAD).split('|') as [string, string];
+  const starting = startingTextKey();
+  for (const key of collectScopedDraftKeys(start)) {
+    if (!key.endsWith(end) || key === starting) continue;
+    const filter = key.slice(start.length, -end.length);
+    if (!groupByNow(readGroups(snapshot), filter)?.hidden) moveScopedDraft(key, newThreadKey(resolveFilter(filter, snapshot)));
   }
 }
 

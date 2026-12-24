@@ -1,10 +1,9 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { resolveWorkspaceFilter } from '@/App';
 import { InboxQueue } from '@/components/inbox/InboxQueue';
 import { WorkstreamsView } from '@/components/WorkstreamsView';
 import {
-  clearAllScopedDrafts, preserveRetiredWorkspaceDrafts, readScopedDraft, scopedDraftKey, writeScopedDraft,
+  answerDraftKey, clearAllScopedDrafts, forgetEndedAnswers, preserveRetiredWorkspaceDrafts, readScopedDraft, scopedDraftKey, writeScopedDraft,
 } from '../draft-store';
 import { describe, expect, it } from 'vitest';
 import {
@@ -15,6 +14,7 @@ import {
 } from '../badges';
 import { groupCommsPeople, isPendingDraft, isWaitingOnOperator, normalizeChannelGroup } from '../comms';
 import { countTabs, listPeople, readDirectory } from '../comms-people';
+import { resolveFilter } from '../groups';
 import type {
   CommsItem,
   DashboardSnapshot,
@@ -367,11 +367,9 @@ describe('live workspace and queue rendering', () => {
     const previous = makeSnapshot({ workspaces: [{ id: 'old', label: 'Previous' }, { id: 'ws-beta', label: 'Beta' }],
       cards: [card], comms: [comm] });
     const next = makeSnapshot({ cards: [{ ...card, workspace: 'ws-alpha' }], comms: [{ ...comm, workspace: 'ws-beta' }] });
-    expect(resolveWorkspaceFilter('old', next.workspaces)).toBe('all');
-    expect(resolveWorkspaceFilter('ws-beta', next.workspaces)).toBe('ws-beta');
-    expect(resolveWorkspaceFilter('all', next.workspaces)).toBe('all');
-    expect(resolveWorkspaceFilter('old', undefined)).toBe('old');
-    expect(resolveWorkspaceFilter('old', [])).toBe('all');
+    expect(['old', 'ws-beta', 'all'].map((chosen) => resolveFilter(chosen, next))).toEqual(['all', 'ws-beta', 'all']);
+    // Until the server has answered, what was chosen stays.
+    expect(resolveFilter('old', null)).toBe('old');
     writeScopedDraft(scopedDraftKey('old', 'card-draft', card.id), 'Unsent reply', 'v1');
     writeScopedDraft(scopedDraftKey('old::draft', 't3-user-input', 'question'), 'Choice', 'v1');
     writeScopedDraft(scopedDraftKey('old', 'comms-revision', comm.id), 'Revise this', 'v1');
@@ -384,6 +382,22 @@ describe('live workspace and queue rendering', () => {
     expect(readScopedDraft(scopedDraftKey('ws-beta', 'comms-revision', comm.id), 'v1')?.value).toBe('Revise this');
     expect(readScopedDraft(scopedDraftKey('ws-beta', 'comms-draft', comm.id), 'v2')?.value).toBe('Newer draft');
     expect(readScopedDraft(scopedDraftKey('ws-beta', 'card-draft', card.id), 'v1')).toBeNull();
+    clearAllScopedDrafts();
+  });
+
+  it('forgets what was chosen for a question of T3 once that is over, and keeps it while an answer can still go out', () => {
+    const asked = (id: string, change: Partial<InboxCard>, told?: object[]) =>
+      makeCard({ id, ...change, metadata: { t3Question: { requestId: 'request-1', mark: 'mark-1', questions: [], told } } });
+    const cards = [
+      asked('cancelled', { status: 'done', resolutionNote: 't3_request_cancelled' }, []),
+      asked('expired', { status: 'done', resolutionNote: 't3_request_expired' }, []),
+      asked('answered', { status: 'done', resolutionNote: 'Dark' }, [{ question: 'Which blue?', answer: ['Dark'] }]),
+      asked('waits', { status: 'open', resolutionNote: null }),
+      asked('closed by hand', { status: 'done', resolutionNote: 'marked_done_in_inbox' }),
+    ];
+    for (const card of cards) writeScopedDraft(answerDraftKey(card, 'request-1'), '{}', 'mark-1');
+    forgetEndedAnswers({ cards });
+    expect(cards.filter((card) => readScopedDraft(answerDraftKey(card, 'request-1'), 'mark-1')).map(({ id }) => id)).toEqual(['waits', 'closed by hand']);
     clearAllScopedDrafts();
   });
 });
