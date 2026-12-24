@@ -9,6 +9,8 @@ import { step, Stop } from './talk.mjs';
 import { buildOf, folderOf, linkShared, removeFolder } from './versions.mjs';
 
 const MIN_PNPM = 10;
+/** What npm is asked for when there is no pnpm to build with. npm notes these words next to what it fetched. */
+export const PNPM = `pnpm@${MIN_PNPM}`;
 /** Where the installers of pnpm and Homebrew put programs, for a shell that does not name them in PATH. */
 const FOLDERS = ['.local/share/pnpm', 'Library/pnpm', '.local/bin'].map((at) => path.join(os.homedir(), at)).concat('/opt/homebrew/bin', '/usr/local/bin');
 
@@ -23,18 +25,18 @@ function buildEnv(...folders) {
 }
 
 /** The pnpm to build with. A missing or old one is no reason to stop: npm, which comes with Node.js, fetches one for this build. */
-async function findPnpm() {
+export async function findPnpm() {
   const pnpm = find('pnpm', FOLDERS);
   // Asked outside the project, where pnpm would fetch the version a project names.
   const version = pnpm && await run(pnpm, ['--version'], { cwd: os.tmpdir(), env: buildEnv() }).catch(() => '');
   if (parseInt(version, 10) >= MIN_PNPM) return [pnpm];
   const npm = find('npm', [path.dirname(process.execPath)]);
-  if (npm) return [npm, 'exec', '--yes', `--package=pnpm@${MIN_PNPM}`, '--', 'pnpm'];
+  if (npm) return [npm, 'exec', '--yes', `--package=${PNPM}`, '--', 'pnpm'];
   throw new Stop(`${APP} is built with pnpm ${MIN_PNPM} or newer, and there is none on this computer. ` +
     `Install it as https://pnpm.io/installation says, then run this again:${again()}`);
 }
 
-const megabytes = (bytes) => `${Math.ceil(bytes / 1e6)} MB`;
+export const megabytes = (bytes) => `${Math.ceil(bytes / 1e6)} MB`;
 
 /** The line for a folder that another user owns, or null. */
 export function rightsProblem(folder) {

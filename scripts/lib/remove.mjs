@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { changedInArchive, copyFiles, followedFiles, isCheckout, MADE, onlyHere, PARTS, removeAllEmpty, removeEmpty, removeFiles } from './code.mjs';
 import { holdsInbox, isCopy, keepCopy, sizeOf, stamp } from './copies.mjs';
-import { rightsProblem, roomProblem } from './make.mjs';
+import { megabytes, rightsProblem, roomProblem } from './make.mjs';
+import { packagesLeft } from './packages.mjs';
 import { again, APP, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
 import { howItRuns, keepRunning, LOG, logOf, MAC, otherCopy, quit, refuseServiceByHand, servicesOf } from './running.mjs';
 import { SETTINGS, settingsFolders } from './settings.mjs';
@@ -81,23 +82,15 @@ function theirsIn(root) {
 
 // ---- The command ----
 
-/** Where pnpm keeps what it fetched. A setting can put that anywhere, and pnpm notes the folder in what it installs. */
-function packageStores(p) {
-  const notes = [p.root, ...namesIn(p.versions).map((name) => path.join(p.versions, name))].map((folder) => path.join(folder, 'node_modules', '.modules.yaml'));
-  const noted = notes.filter((file) => fs.existsSync(file)).map((file) => /"?storeDir"?: *"?([^"\n]+)/.exec(fs.readFileSync(file, 'utf8'))?.[1]);
-  const usual = ['.local/share/pnpm/store', 'Library/pnpm/store'].map((name) => path.join(HOME, name));
-  // Where a person put it, their own files can lie next to it, so only the folder that pnpm made is named.
-  return new Set([...usual, ...noted.filter((store) => store && !usual.includes(path.dirname(store)))]);
-}
-
-/** What other programs fetched for this one and may use elsewhere too. */
-function sharedFolders(p, dictation) {
+/** What dictation fetched. Other programs may use it too. */
+function voiceFolders(p) {
   const models = path.join(HOME, '.cache/huggingface/hub');
+  const packages = path.join(HOME, '.cache/uv');
   return [
-    ...[...packageStores(p)].map((folder) => ['The packages it fetched, which your own projects share if you use pnpm', folder]),
-    ...(dictation ? [['The packages that uv keeps for every project', path.join(HOME, '.cache/uv')]] : []),
-    ...namesIn(models).filter((name) => /faster-whisper/.test(name)).map((name) => ['The speech model of dictation', path.join(models, name)]),
-  ].filter(([, folder]) => fs.existsSync(folder)).map(([what, folder]) => `  ${what}: ${folder}`);
+    ...(fs.existsSync(path.join(p.root, 'voice', '.venv')) && fs.existsSync(packages) ? [`  The packages that uv keeps for every project: ${packages}`] : []),
+    ...namesIn(models).filter((name) => /faster-whisper/.test(name)).map((name) => path.join(models, name))
+      .map((folder) => `  The speech model of dictation, ${megabytes(sizeOf(folder))}: ${folder}`),
+  ];
 }
 
 const list = (names) => [...names.slice(0, 12).map((name) => `  ${name}`), ...(names.length > 12 ? [`  and ${names.length - 12} more`] : [])];
@@ -108,12 +101,11 @@ async function remove(p, given) {
   const runner = await howItRuns(p);
   // Going back to an older version was cut off, and its inbox waits under this name.
   if (!fs.existsSync(p.data) && fs.existsSync(`${p.data}.restoring`)) fs.renameSync(`${p.data}.restoring`, p.data);
-  const code = await step('Looking at what is here', () => codeOf(p));
+  const [code, packages] = await step('Looking at what is here', async () => [await codeOf(p), await packagesLeft(p)]);
   const shared = otherCopy(p.root);
   const settings = shared ? [] : settingsFiles();
   const logs = [...new Set([...services.map(logOf), ...(shared ? [] : [LOG])])].filter((file) => file && fs.existsSync(file));
-  const dictation = fs.existsSync(path.join(p.root, 'voice', '.venv'));
-  const fetched = sharedFolders(p, dictation);
+  const voice = voiceFolders(p);
   const older = namesIn(p.backups).filter(isCopy).sort();
   const inbox = fs.existsSync(p.inbox) && 'your inbox';
   const mine = [inbox, settingsFiles().length && 'your settings', code.changed.length && 'the files you changed',
@@ -180,8 +172,9 @@ async function remove(p, given) {
     '  At accounts such as Slack or Google: the access you gave',
     '  In your browser and on your phone: the icon, and the permission to notify you',
     ...(MAC ? ['  In System Settings, under Privacy & Security: Full Disk Access for Node.js'] : []),
-    ...fetched,
-    ...(fs.existsSync(p.root) ? [] : ['', 'If this terminal is still in the folder that is gone, run: cd']));
+    ...voice);
+  if (packages.length) say('', ...packages);
+  if (!fs.existsSync(p.root)) say('', 'If this terminal is still in the folder that is gone, run: cd');
 }
 
 await main(async () => {

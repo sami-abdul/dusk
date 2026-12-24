@@ -24,6 +24,37 @@ const SERVICE = '.config/systemd/user/command-inbox.service';
 const files = (folder: string) => fs.readdirSync(folder, { recursive: true, withFileTypes: true })
   .filter((entry) => !entry.isDirectory()).map((entry) => path.relative(folder, path.join(entry.parentPath, entry.name))).sort();
 
+/** Notes where pnpm keeps the packages of the version that runs, and in that folder the projects that were installed from it. */
+function noteStore(folder: string, store: string, projects?: string[]): void {
+  fs.writeFileSync(path.join(folder, '.versions/current/node_modules/.modules.yaml'), JSON.stringify({ storeDir: store }, null, 2));
+  if (!projects) return;
+  const links = path.join(store, 'projects');
+  fs.rmSync(links, { recursive: true, force: true });
+  fs.mkdirSync(links, { recursive: true });
+  projects.forEach((project, i) => fs.symlinkSync(path.relative(links, project), path.join(links, String(i))));
+}
+
+/** What npm keeps after it fetched a pnpm for a build, and nothing else before. */
+function fetchPnpm(home: string): void {
+  const npm = path.join(home, '.npm');
+  const program = path.join(npm, '_npx/a1a38f5f0f780954');
+  fs.mkdirSync(program, { recursive: true });
+  fs.writeFileSync(path.join(program, 'package.json'), JSON.stringify({ dependencies: { pnpm: '^10.34.10' }, _npx: { packages: ['pnpm@10'] } }));
+  fs.writeFileSync(path.join(program, 'pnpm.cjs'), Buffer.alloc(1_200_000));
+  fs.mkdirSync(path.join(npm, '_cacache/index-v5'), { recursive: true });
+  for (const name of ['pnpm', 'pnpm/-/pnpm-10.34.10.tgz']) {
+    fs.appendFileSync(path.join(npm, '_cacache/index-v5/of-pnpm'), `\nabc\t{"key":"make-fetch-happen:request-cache:https://registry.npmjs.org/${name}","size":1}`);
+  }
+  fs.mkdirSync(path.join(npm, '_logs'));
+}
+
+/** What a removal of the copy in a folder would say about its packages. */
+const packagesLeft = (folder: string, env: NodeJS.ProcessEnv) => JSON.parse(execFileSync('node', ['--input-type=module', '-e', `
+  const { packagesLeft } = await import(process.argv[1] + '/scripts/lib/packages.mjs');
+  const { places } = await import(process.argv[1] + '/scripts/lib/versions.mjs');
+  console.log(JSON.stringify(await packagesLeft(places(process.argv[1]))));
+`, folder], { env, encoding: 'utf8' })) as string[];
+
 describe('Starting over', () => {
   it('gives an empty inbox, keeps the old one, and takes it back', async (t) => {
     const product = await begin(t, 'Linux');
@@ -251,7 +282,8 @@ describe('Removing', () => {
     expect(await product.run(folder, 'remove')).toMatchObject({ code: 2, out: expect.stringContaining(`Nothing was changed. To go on without this question, run:\n  ${line(folder, 'remove.sh --yes')}\n`) });
     const said = await product.works(folder, 'remove', '--yes');
     expect(said).toContain(`These files did not come with Small and are still in ${folder}:\n  dist\n  ${own.slice(1).join('\n  ')}\n`);
-    expect(said).toContain(`\n  The packages it fetched, which your own projects share if you use pnpm: ${store}\n`);
+    expect(said).toContain(`\nThe packages it fetched are in ${store}. Small cannot tell whether other projects here use them too.\n` +
+      'To delete only what no project uses, run:\n  pnpm store prune\n');
     const copy = fs.readdirSync(product.home).find((name) => name.startsWith('small-copy-'))!;
     expect(files(product.home).filter((name) => !name.startsWith(`${copy}/`))).toEqual(own.map((name) => `my copy/${name}`));
     expect(await product.answers()).toBe(false);
@@ -272,6 +304,48 @@ describe('Removing', () => {
     expect(read(product.home, SETTINGS)).toBe(settings);
     await product.open(again, 'start').says('version 1 is up');
     expect(product.used(again)).toEqual([1, 1, 1]);
+  });
+
+  it('gives the size of the packages and one command that deletes them, when nothing else uses them', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('archive');
+    await product.works(folder, 'install', '--yes');
+    // This person has no pnpm that is new enough, so npm fetched one for the build.
+    fs.writeFileSync(path.join(product.dir, 'bin/pnpm'), '#!/bin/sh\necho 9.0.0\n');
+    const store = path.join(product.home, '.local/share/pnpm/store/v10');
+    noteStore(folder, store, [fs.realpathSync(path.join(folder, '.versions/current')), path.join(product.home, 'a project that is gone')]);
+    fs.writeFileSync(path.join(store, 'files'), Buffer.alloc(1_500_000));
+    fetchPnpm(product.home);
+    const said = await product.works(folder, 'remove', '--yes', '--keep-nothing');
+    const [, command] = /\nThe packages it fetched are still here, 3 MB, and nothing else on this computer uses them\. To delete them, run:\n {2}(.*)\n/.exec(said) ?? [];
+    expect(command).toBe('rm -rf ~/.local/share/pnpm ~/.npm');
+    execFileSync('sh', ['-c', command!], { env: product.env });
+    expect(files(product.home)).toEqual([]);
+    expect(fs.readdirSync(path.join(product.home, '.local/share'))).toEqual([]);
+  });
+
+  it('names only its own part of a folder that was used for other things, and a project that uses the packages too', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('archive');
+    await product.works(folder, 'install', '--yes');
+    fs.writeFileSync(path.join(product.dir, 'bin/pnpm'), '#!/bin/sh\necho 9.0.0\n');
+    const store = path.join(product.home, 'my store/v10');
+    fs.mkdirSync(store, { recursive: true });
+    fs.writeFileSync(path.join(product.home, 'my store/notes.txt'), 'mine');
+    fetchPnpm(product.home);
+    fs.writeFileSync(path.join(product.home, '.npm/_cacache/index-v5/of-mine'), '\nabc\t{"key":"make-fetch-happen:request-cache:https://registry.npmjs.org/left-pad"}');
+    const packages = () => packagesLeft(folder, product.env);
+    const [mine, npm] = [`"${store}"`, '~/.npm/_npx/a1a38f5f0f780954'];
+
+    // An old pnpm did not note who used the store.
+    noteStore(folder, store);
+    expect(packages()).toEqual([`The packages it fetched are in ${mine} and ${npm}. Small cannot tell whether other projects here use them too.`]);
+    noteStore(folder, store, [fs.realpathSync(folder)]);
+    expect(packages()).toEqual(['The packages it fetched are still here, 2 MB, and nothing else on this computer uses them. To delete them, run:', `  rm -rf ${mine} ${npm}`]);
+    const second = path.join(product.home, 'second/.versions/2026-12-24-abcdef1');
+    fs.mkdirSync(second, { recursive: true });
+    noteStore(folder, store, [fs.realpathSync(folder), second]);
+    expect(packages()).toEqual([`The packages it fetched are in ${mine} and ${npm}, and other projects here use them too, such as ~/second.`]);
   });
 
   it('takes a checkout away whole, unless something in it is nowhere else', async (t) => {
