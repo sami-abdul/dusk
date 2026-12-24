@@ -37,9 +37,7 @@ import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSetti
 import { phoneAddress } from '@/components/onboarding/phone-address';
 import { PhoneReminder } from '@/components/onboarding/PhoneReminder';
 import { useOnboardingController } from '@/components/onboarding/useOnboardingController';
-import { useOnboardingSources } from '@/components/onboarding/live-sources';
 import { useConnectorNudges } from '@/components/connectors/useConnectorNudges';
-import type { OnboardingFinish } from '@/components/onboarding/onboarding-types';
 import { AllContextsHidden } from '@/components/settings/AllContextsHidden';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { GlassCounter } from '@/components/liquid-glass/glass-counter';
@@ -277,10 +275,13 @@ export function App() {
   }, []);
   // Set when a card asks Settings to open on the tidying plan picker; cleared on leaving Settings.
   const [settingsFocus, setSettingsFocus] = useState<'tidying-plan' | null>(null);
+  // The tool a suggestion in the inbox named, for Settings to open at its row.
+  const [toolToConnect, setToolToConnect] = useState<string | null>(null);
   useEffect(() => {
     if (view !== 'settings') {
       setSettingsSection('general');
       setSettingsFocus(null);
+      setToolToConnect(null);
     }
   }, [view]);
   const openTidyingPlan = useCallback(() => {
@@ -288,8 +289,9 @@ export function App() {
     setSettingsFocus('tidying-plan');
     setView('settings');
   }, []);
-  const openConnectors = useCallback(() => {
+  const openConnectors = useCallback((toolId: string | null) => {
     setSettingsSection('connectors');
+    setToolToConnect(toolId);
     setView('settings');
   }, []);
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
@@ -363,20 +365,6 @@ export function App() {
   const connectorNudges = useConnectorNudges(
     letIn && view === 'inbox',
     snapshot?.health ?? NO_HEALTH
-  );
-  // Live machines from Connections and T3 servers from Connectors for setup's screens 2 and 4.
-  const onboardingSources = useOnboardingSources(onboarding.mode);
-  const finishOnboarding = onboarding.finish;
-  const applyOnboardingChoices = onboardingSources.applyChoices;
-  const handleOnboardingDone = useCallback(
-    (result: OnboardingFinish) => {
-      finishOnboarding(result);
-      if (result.outcome !== 'completed') return;
-      void applyOnboardingChoices().then((problem) => {
-        if (problem) toast.error('Some machine choices were not applied', { description: problem });
-      });
-    },
-    [finishOnboarding, applyOnboardingChoices]
   );
 
   const anyOverlayOpen = Boolean(
@@ -1304,6 +1292,7 @@ export function App() {
                   <WorkstreamsView
                     workspaceFilter={workspaceFilter}
                     contexts={snapshot.contextVisibility?.contexts}
+                    onOpenConnectors={() => openConnectors(null)}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1324,7 +1313,7 @@ export function App() {
                     syncing={syncing}
                     onSync={() => void handleSync()}
                     onWorkspaceFilter={setWorkspaceFilter}
-                    onOpenConnectors={openConnectors}
+                    onOpenConnectors={() => openConnectors(null)}
                     onLeave={() => setView('inbox')}
                     onCover={setBarsCovered}
                   />
@@ -1351,6 +1340,7 @@ export function App() {
                     key={settingsSection}
                     initialSection={settingsSection}
                     focusTidyingPlan={settingsFocus === 'tidying-plan'}
+                    openTool={toolToConnect}
                     snapshot={snapshot}
                     providerCatalogProfile={providerCatalogProfile}
                     onRefreshCatalog={refreshProviderCatalog}
@@ -1536,16 +1526,7 @@ export function App() {
                     state={onboarding.state}
                     dark={dark}
                     onToggleTheme={toggleTheme}
-                    onDone={handleOnboardingDone}
-                    environments={onboardingSources.environments}
-                    environmentSelection={onboardingSources.selection}
-                    onEnvironmentsChange={onboardingSources.onEnvironmentsChange}
-                    onSignInT3Connect={onboardingSources.onSignInT3Connect}
-                    onDirectPair={onboardingSources.onDirectPair}
-                    connectAvailable={onboardingSources.connectAvailable}
-                    thisDevice={onboardingSources.thisDevice}
-                    profileMessage={onboardingSources.profileMessage}
-                    onConnectLocal={onboardingSources.onConnectLocal}
+                    onDone={onboarding.finish}
                     phoneAddress={phoneAddress(snapshot?.tailscaleUrl)}
                   />
                 </Suspense>

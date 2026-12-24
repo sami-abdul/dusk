@@ -5,7 +5,7 @@ import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import { personTimeZone } from '../person-time.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
-import { pushKey, runKey } from '../services/push.js';
+import { askPushAlias, pushKey, runKey } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 import { isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, LEFT_LIST, NOT_PENDING, OUT_OF_SIGHT, RECOVERED,
   type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
@@ -76,7 +76,7 @@ export class LinkedCards {
   private tookOver = false;
 
   constructor(private readonly config: RuntimeConfig, private readonly store: Store, private readonly asks: EnvironmentAskStore,
-    private readonly machine: (id: string) => Pick<Environment, 'name' | 'kind'> | undefined,
+    private readonly machine: (id: string) => Pick<Environment, 'name' | 'kind' | 'addedAt'> | undefined,
     /** T3's run list of the ask's thread, which says when a run known by its ID alone started. */
     private readonly runs: (ask: StoredAsk) => Iterable<RunStart> = () => []) {}
 
@@ -155,8 +155,9 @@ export class LinkedCards {
 
   /** Files an open ask. Returns how long it still waits for the history reader, in milliseconds. */
   private show(ask: StoredAsk, reader: LocalHistoryState, result: Filed): number {
+    const machine = this.machine(ask.environmentId);
     // An ask of a machine that is not in Connections waits until the machine is back.
-    if (!this.machine(ask.environmentId)) return 0;
+    if (!machine) return 0;
     const threadId = this.threadOf(ask);
     let card = ask.cardId ? this.store.getCardById(ask.cardId) : null;
     // Its card was finished and is past the time Closed keeps. It never comes back.
@@ -206,8 +207,12 @@ export class LinkedCards {
     const until = ask.kind === 'closing' && tellsOfFailure(ask) ? this.oldUntil.reports : this.oldUntil.asks;
     const old = time(ask.askAt) <= until || this.store.hasPushBeenSent(ask.id + ':' + ask.askAt);
     if (old || alerted) this.store.markPushSent(pushKey(filed.card), filed.card.id);
+    // Nor is what waited on another machine before the person connected that, where dozens can wait at
+    // once. This holds for the ask alone: when the agent asks the same again later, the card alerts.
+    const waited = ask.environmentId !== this.config.t3EnvironmentId && time(ask.askAt) < time(machine.addedAt);
+    if (waited) this.store.markPushSent(askPushAlias(filed.card, this.config.t3EnvironmentId)!, filed.card.id);
     result.changed ||= filed.changed || Boolean(back);
-    if (filed.isNew && filed.card.status === 'open' && !old) result.opened.push(filed.card);
+    if (filed.isNew && filed.card.status === 'open' && !old && !waited) result.opened.push(filed.card);
     return 0;
   }
 

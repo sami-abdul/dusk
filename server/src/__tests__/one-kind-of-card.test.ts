@@ -811,7 +811,7 @@ describe('Cards of a machine that goes and comes back', () => {
   it('close and say so when the machine is taken out, and are the same cards when it is paired again', async () => {
     const t3 = await anotherMachine();
     const { d, back } = await three(t3);
-    expect((await d.call('DELETE', '/environments/studio')).body).toEqual({ disconnected: true });
+    expect((await d.call('DELETE', '/environments/studio')).body).toMatchObject({ disconnected: true });
     expect(await d.board()).toMatchObject({
       Open: { id: back.Open.id, status: 'done', resolutionNote: 'machine_removed', environmentName: 'Studio' },
       Snoozed: { id: back.Snoozed.id, status: 'done', resolutionNote: 'machine_removed' },

@@ -33,17 +33,17 @@ export const descriptor = z.object({
   // socket, so a method is called only when the server advertises it.
   capabilities: z.object({ peerLinks: z.boolean().optional() }).optional().catch(undefined),
 });
-/** The scopes every pairing asks for. */
+/** Reading threads and sending replies, which every pairing asks for. */
 export const BASE_SCOPES = ['orchestration:read', 'orchestration:operate'] as const;
+/** Another machine also says its own T3 Connect address, which `relay:read` shows. */
+export const MACHINE_SCOPES = [...BASE_SCOPES, 'relay:read'] as const;
 /** This device's own pairing also reads the addresses of the machines its T3 links to. */
 export const LOCAL_SCOPES = [...BASE_SCOPES, 'access:read'] as const;
 export type Descriptor = z.infer<typeof descriptor>;
 const token = z.string().min(1).max(16384).regex(/^[!-~]+$/);
-export const authSession = z.object({
-  token, expiresAt: z.number(), scopes: z.array(z.string()), proofKey: z.string().optional(),
-});
+export const authSession = z.object({ token, expiresAt: z.number(), scopes: z.array(z.string()) });
 export type AuthSession = z.infer<typeof authSession>;
-export const ticket = z.object({ ticket: token, expiresAt: z.string().datetime() });
+export const ticket = z.object({ ticket: token });
 export const dispatchPayload = z.object({
   environmentId, threadId, text: z.string().trim().min(1).max(64000),
   requestId: z.string().uuid(), confirmed: z.literal(true),
@@ -128,5 +128,5 @@ export class HostError extends Error {
 /** The reply went out and T3 did not say what became of it. After any other error nothing was sent. */
 export class UnknownOutcome extends HostError {}
 export class AuthError extends HostError {
-  constructor() { super('T3 rejected the session. Pair this machine again.', 403); }
+  constructor(message = 'T3 ended this connection. Connect this machine again.') { super(message, 403); }
 }

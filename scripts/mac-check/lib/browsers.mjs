@@ -56,6 +56,8 @@ export async function openPage(browser, { width = 1440, height = 900, dark = fal
 }
 
 const MAIN_BUTTON = '[data-onb-step] :is([data-onb-continue], [data-onb-finish])';
+/** Step 2's way on without a machine. These Macs have no T3, so its main button only tries again. */
+const WITHOUT_BUTTON = '[data-onb-step] [data-onb-without]';
 
 /** The tidying step picks no plan for the person, so the walk takes the first that can run. */
 async function pickPlan(page) {
@@ -66,9 +68,10 @@ async function pickPlan(page) {
 }
 
 /**
- * Goes through setup by its main button, as someone does who takes every step as offered. It makes a
- * picture of each screen, and stops with the words on the screen when the button cannot be pressed
- * or leads nowhere. `at` runs on a step before its button is pressed, by the step's title.
+ * Goes through setup by its main button, as someone does who takes every step as offered, and goes on
+ * without a machine where step 2 offers that. It makes a picture of each screen, and stops with the
+ * words on the screen when the button cannot be pressed or leads nowhere. `at` runs on a step before
+ * its button is pressed, by the step's title.
  */
 export async function walkSetup(page, { shot, at = {}, steps = 12 }) {
   const seen = [];
@@ -81,7 +84,8 @@ export async function walkSetup(page, { shot, at = {}, steps = 12 }) {
     if (at[title]) await at[title](page);
     await pickPlan(page);
     await shot(`setup-${step}`);
-    const button = page.locator(MAIN_BUTTON);
+    const without = page.locator(WITHOUT_BUTTON);
+    const button = (await without.count()) > 0 ? without : page.locator(MAIN_BUTTON);
     const label = (await button.innerText()).replace(/\s+/g, ' ').replace(/↵/g, '').trim();
     seen.push({ step, title, button: label, words: await words() });
     try {

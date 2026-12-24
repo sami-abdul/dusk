@@ -86,7 +86,7 @@ import {
 } from './collectors/t3-runtime-requests.js';
 import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
-import { applyStartingWorkspaces, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
+import { applyStartingWorkspaces, fallbackWorkspaceId, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
@@ -136,14 +136,14 @@ import {
   type CreateConnectorRuntimeOptions,
 } from './connectors/index.js';
 import {
-  createLinkedAccountsProvider, ToolReads, type LinkedAccountsOptions, type LinkedAccountsProvider,
+  createLinkedAccountsProvider, linkedItemWorkspace, ToolReads, type LinkedAccountsOptions, type LinkedAccountsProvider,
 } from './linked-accounts/index.js';
 import { createReplyDelivery } from './linked-accounts/reply.js';
 import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProblem } from './start-checks.js';
 import { SyncEngine } from './sync.js';
 import type { AboutResponse } from '@dusk/shared';
 import type {
-  CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem,
+  CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, WorkstreamSource,
 } from './types.js';
 import { registerAlertRoutes } from './alert-routes.js';
 import { folderOf, quote, readBuildId, readVersion } from './build-info.js';
@@ -533,6 +533,10 @@ function matchesDraftRecipient(
     (expectedChannel === undefined || draftChannelKey(draft.channel) === draftChannelKey(expectedChannel));
 }
 
+/** When a reply went out by the browser's clock: not before the message it answers, and not in the future. */
+const replySentAt = (at: string, item: CommsItem) =>
+  new Date(Math.min(Date.now(), Math.max(Date.parse(at), Date.parse(item.lastInboundAt ?? '') || 0))).toISOString();
+
 const uncertainConfirm = {
   error:
     'Previous T3 confirmation for this draft had an uncertain outcome. Check the thread, then use Retry T3 confirmation if the agent was not notified.',
@@ -632,7 +636,7 @@ export async function createApp(opts?: {
   connectors?: Partial<
     Pick<
       CreateConnectorRuntimeOptions,
-      'vaultDir' | 'masterKey' | 't3McpProvider' | 't3ApiBaseUrl' | 'oauthTransport' | 'probeTransport' | 'env' | 'now'
+      'vaultDir' | 'masterKey' | 'oauthTransport' | 'probeTransport' | 'env' | 'now'
     >
   > & {
     /** Stand-ins for the scan's GitHub CLI and agent app files, and for this computer's name, for tests. */
@@ -2137,6 +2141,7 @@ export async function createApp(opts?: {
 
   const trackerWorkstreams = registerTrackerWorkstreamsRoutes(app, {
     config, contexts, workspaceForRepo: repo => matchWorkspace(config, repo),
+    workspaceForAccount: (repo, route) => linkedItemWorkspace(config, route, { title: repo, where: null }),
     // Set once the connector store is up, further down. Settings files still win.
     linkedAccess: () => sync.linkedAccounts?.trackerAccess() ?? null,
     broadcast: (event) => pages.send('workstreams_updated', event),
@@ -4786,9 +4791,13 @@ export async function createApp(opts?: {
       store.releaseDraft(item.id);
 
       const nextState = body.action === 'approved_sent' ? 'approved' : 'archived';
+      const arrived = body.action === 'archive' && item.linkedReply ? body.arrivedReply : undefined;
       try {
         store.transaction(() => {
-          store.updateCommsState(item.id, nextState);
+          if (arrived) {
+            // Closed meanwhile, by the account or from another tab: nobody asked to put it away
+            if (item.state === 'needs_reply') store.markReplySent(item.id, arrived.text, replySentAt(arrived.at, item));
+          } else store.updateCommsState(item.id, nextState);
           if (body.action === 'approved_sent') store.closeDraftCards(item, 'confirmed_sent_in_comms', { resolvedAt: sentAt });
           else store.closeDraftCards(item, 'draft_archived_in_comms', { onlyAsk: true });
           if (confirmReceiptKeys.length > 0) {
@@ -4817,7 +4826,7 @@ export async function createApp(opts?: {
           action: `comms_${body.action}`,
           targetType: 'comms',
           targetId: item.id,
-          summary: `${body.action === 'approved_sent' ? 'Confirmed sent' : 'Archived'}: ${item.contact}`,
+          summary: `${body.action === 'approved_sent' ? 'Confirmed sent' : arrived ? 'Answered' : 'Archived'}: ${item.contact}`,
           detail: item.channel,
         });
       } catch (err) {
@@ -5099,9 +5108,12 @@ export async function createApp(opts?: {
   } catch {
     // fallback to loopback host/port origin
   }
-  const refreshWorkstreams = (disconnected?: 'linear' | 'plane') => {
-    trackerWorkstreams.refreshNow(disconnected).catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker change failed'));
+  const inWorkstreams = (id: string): id is WorkstreamSource => ['linear', 'plane', 'github'].includes(id);
+  const refreshWorkstreams = (disconnected?: WorkstreamSource) => {
+    trackerWorkstreams.refreshNow(disconnected).catch((err) => app.log.warn({ err }, 'Workstreams read after an account change failed'));
   };
+  // What the person does with an account is followed by a read of it at once, not at the next timed one.
+  const readsAtOnce = opts?.connectors?.syncOnConnect ?? !opts?.disableTimer;
   const toolReads = new ToolReads({
     generation: (id) => connectorRuntime.connectorStore.getGeneration(id),
     openFingerprints: (prefix) => store.listOpenFingerprints(prefix),
@@ -5118,23 +5130,35 @@ export async function createApp(opts?: {
     allowedOrigins,
     defaultOrigin: connectorDefaultOrigin,
     masterKey: opts?.connectors?.masterKey,
-    t3McpProvider: opts?.connectors?.t3McpProvider,
-    t3ApiBaseUrl: opts?.connectors?.t3ApiBaseUrl,
     oauthTransport: opts?.connectors?.oauthTransport,
     probeTransport: opts?.connectors?.probeTransport,
     env: opts?.connectors?.env,
     now: opts?.connectors?.now,
+    defaultWorkspaceId: () => fallbackWorkspaceId(config),
     // What a disconnected account brought in leaves the inbox and Workstreams now, not at the next read.
     onDisconnected: (connectorId) => {
       void sync.accountChanged(connectorId);
-      if (connectorId === 'linear' || connectorId === 'plane') refreshWorkstreams(connectorId);
+      if (inWorkstreams(connectorId)) refreshWorkstreams(connectorId);
     },
-    // What waits in a tool comes in when it is connected, not at the next timed read.
     onConnected: (connectorId) => {
-      if (!(opts?.connectors?.syncOnConnect ?? !opts?.disableTimer)) return;
+      if (!readsAtOnce) return;
       void sync.accountChanged(connectorId);
       // The account may take over from another one, whose rows must not stay in open windows.
-      if (connectorId === 'linear' || connectorId === 'plane') refreshWorkstreams();
+      if (inWorkstreams(connectorId)) refreshWorkstreams();
+    },
+    // Messages move by themselves. Its other items move with the read, which files each where it fits.
+    onRouted: (connectorId) => {
+      try {
+        sync.accountRouted(connectorId);
+      } catch (err) {
+        app.log.warn({ err }, 'The messages of an account could not move to the workspace chosen for it. Its next read moves them');
+      }
+      if (readsAtOnce) void sync.accountChanged(connectorId);
+    },
+    onChecked: (connectorId) => {
+      if (!readsAtOnce) return;
+      toolReads.again(connectorId);
+      void sync.accountChanged(connectorId);
     },
     setup: {
       read: (id) => toolReads.of(id),

@@ -6,13 +6,13 @@
  */
 
 /** Ways to reach a T3 server, in the default order of preference. */
-export const ROUTE_KINDS = ['local', 'lan', 'tailscale', 't3_connect'] as const;
+export const ROUTE_KINDS = ['local', 'tailscale', 'lan', 't3_connect'] as const;
 export type RouteKind = (typeof ROUTE_KINDS)[number];
 
 export const ROUTE_LABELS: Readonly<Record<RouteKind, string>> = {
   local: 'This device',
-  lan: 'LAN',
   tailscale: 'Tailscale',
+  lan: 'LAN',
   t3_connect: 'T3 Connect',
 };
 
@@ -65,6 +65,8 @@ export interface T3Environment {
   /** The route in use, or null while none works. */
   activeRoute: RouteKind | null;
   addedAt: string;
+  /** When T3 first refused this machine's pairing. Missing while T3 takes it, or was never heard to refuse it. */
+  refusedAt?: string;
   t3Version: string | null;
   /** When the active route last changed, in milliseconds since the epoch. */
   switchedAt: number;
@@ -101,22 +103,41 @@ export interface PairDirectRequest {
   code?: string;
 }
 
-/** Pair a machine chosen after a T3 Connect sign-in. */
-export interface PairConnectRequest {
-  mode: 'connect';
-  name?: string;
-  kind?: MachineKind;
-  flowId: string;
-  environmentId: string;
-}
-
-export type PairRequest = PairLocalRequest | PairDirectRequest | PairConnectRequest;
+export type PairRequest = PairLocalRequest | PairDirectRequest;
 
 export const HOST_STATUSES = ['online', 'connecting', 'degraded', 'disabled', 'sign_in', 'compatibility'] as const;
 export type HostStatus = (typeof HOST_STATUSES)[number];
 
-/** An address a paired machine reported for itself. It earns its own session before use. */
-export interface RouteSuggestion {
+/**
+ * Where a machine stands, as setup and Connections show it:
+ * - `ready`: it can be connected, and is not yet;
+ * - `connecting`: a press, or a connection that dropped, is being worked on;
+ * - `connected`: its threads are read and can be answered;
+ * - `read_only`: its threads are read, and its T3 does not let this app answer them;
+ * - `history`: this device alone, while this app has no connection to its T3: its threads are read
+ *   from T3's own history, and none can be answered;
+ * - `asleep`: nothing answers at any of its addresses;
+ * - `refused`: T3, here or there, said no;
+ * - `off`: the person turned it off in Connections.
+ */
+export const MACHINE_STATES = ['ready', 'connecting', 'connected', 'read_only', 'history', 'asleep', 'refused', 'off'] as const;
+export type MachineState = (typeof MACHINE_STATES)[number];
+
+/** A machine's state, with what the person needs to know and can do about it. */
+export interface MachineConnection {
+  state: MachineState;
+  /** The route in use, or null while none is. */
+  route: RouteKind | null;
+  /** Why it is not connected, or what is missing, in words the person can act on. Null when nothing is. */
+  reason: string | null;
+  /**
+   * What puts it right: one `press`, a pairing `link` from that machine's own T3, or nothing here.
+   */
+  fix: 'press' | 'link' | null;
+}
+
+/** An address a machine's T3 gave, with the route it is. */
+export interface RouteHint {
   kind: RouteKind;
   origin: string;
 }
@@ -126,20 +147,22 @@ export const LINKED_ENVIRONMENT_STATUSES = ['reachable', 'unreachable', 'expired
 export type LinkedEnvironmentStatus = (typeof LINKED_ENVIRONMENT_STATUSES)[number];
 
 /**
- * An environment that a paired machine links to in T3 and that is not paired here yet. Its
- * addresses come from that machine, so they are hints: pairing still needs the target's own code.
+ * An environment that a paired machine links to in T3 and that is not paired here yet. One this
+ * device's T3 links to connects with one press. Any other takes a pairing link from its own T3.
  */
 export interface LinkedEnvironment {
   environmentId: string;
   label: string;
   status: LinkedEnvironmentStatus;
-  routeHints: RouteSuggestion[];
+  /** The addresses this app can use. */
+  routeHints: RouteHint[];
+  connection: MachineConnection;
 }
 
 /** An environment as `GET /api/environments` shows it. */
 export interface EnvironmentView extends T3Environment {
   status: HostStatus;
-  suggestedRoutes: RouteSuggestion[];
+  connection: MachineConnection;
   lastSyncedAt: string | null;
   /** Environments this machine links to in T3 that are not paired here. */
   linkedEnvironments: LinkedEnvironment[];
@@ -178,12 +201,24 @@ export interface T3Profile {
 export interface EnvironmentList {
   environments: EnvironmentView[];
   links: EnvironmentLink[];
-  /** False when this server has no T3 Connect client ID, so only direct pairing works. */
-  connectAvailable: boolean;
   /** How the T3 on this computer stands against the profile this inbox is bound to. */
   profile: T3Profile;
   /** `discovered` counts distinct linked environments that are not paired here. */
   summary: { total: number; links: number; online: number; degraded: number; disabled: number; discovered: number };
+}
+
+/** `POST /api/environments/pair`. */
+export interface EnvironmentPaired {
+  environment: EnvironmentView;
+  /** False when its T3 lets this app read it, and not answer its threads. */
+  canReply: boolean;
+}
+
+/** `DELETE /api/environments/:id`. */
+export interface EnvironmentDisconnected {
+  disconnected: true;
+  /** Where the person ends this app's access in T3 itself, or null when T3 has nothing left to end. */
+  note: string | null;
 }
 
 /** `POST /api/environments/discover-local`. */
@@ -192,25 +227,6 @@ export interface LocalDiscovery {
   environmentId: string;
   name: string;
   mode: RouteMode;
-}
-
-/** The device-code prompt for a T3 Connect sign-in. The browser never receives a token. */
-export interface ConnectSignIn {
-  flowId: string;
-  userCode: string;
-  verificationUrl: string;
-  retryMs: number;
-}
-
-export interface ConnectedMachine {
-  environmentId: string;
-  label: string;
-}
-
-/** `POST /api/environments/connect/poll`: the account's machines once sign-in finishes. */
-export interface ConnectPoll {
-  machines?: ConnectedMachine[];
-  retryMs?: number;
 }
 
 /** Where a card came from. The server puts it in `metadata.environment`. */
@@ -234,6 +250,8 @@ export interface EnvironmentSource {
   request?: boolean;
   /** The environment rejected its session and needs pairing again. */
   signIn?: boolean;
+  /** Its session may read and not reply, until the person allows replies in Connections. */
+  readOnly?: boolean;
 }
 
 /** How a machine on setup's map was found. */
@@ -252,13 +270,10 @@ export interface SetupMapMachine {
   label: string;
   source: SetupMapSource;
   paired: boolean;
-  /** Null when nothing says whether it answers, such as a machine T3 only names. */
-  online: boolean | null;
+  connection: MachineConnection;
   routes: SetupMapRoute[];
-  /** The paired machine whose T3 links to this one, for a linked machine. */
+  /** The paired machine whose T3 links to this one, when this device's own T3 does not. */
   via?: string;
-  /** True when this device's T3 links to it, so Dusk can pair it through T3 with no code. */
-  pairThroughT3?: boolean;
 }
 
 /** `GET /api/environments/setup-map`. */
@@ -266,4 +281,6 @@ export interface SetupMap {
   machines: SetupMapMachine[];
   /** When the last tailnet scan ran, or null when none has. */
   scannedAt: string | null;
+  /** T3 is still being asked which machines it links to, so more may come. */
+  looking: boolean;
 }

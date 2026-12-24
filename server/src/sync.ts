@@ -46,7 +46,7 @@ import { getTodayPkt } from './collectors/trackers.js';
 import { CommsPeople } from './comms/people.js';
 import { AccountReads, type FiledAccount } from './linked-accounts/account-reads.js';
 import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.js';
-import { classifyWorkspace, fallbackWorkspaceId, t3ProfileMismatch, t3ProfileState } from './config.js';
+import { classifyWorkspace, fallbackWorkspaceId, T3_PROFILE_MISMATCH, t3ProfileState } from './config.js';
 import type { Store } from './db.js';
 import { quietHoursToPkt } from './onboarding/quiet-hours.js';
 import { immediateHealthCards, resolveRecoveredHealth } from './services/automation.js';
@@ -120,6 +120,8 @@ export class SyncEngine {
   environmentFeed?: (base: DashboardSnapshot, hiddenWorkspaceIds: ReadonlySet<string>) => DashboardSnapshot;
   /** Whether a card is on the list now. One of a paired machine that is turned off is not, and does not alert. */
   environmentShows?: (card: InboxCard) => boolean;
+  /** Paired machines that must be connected again, as cards that alert. They are not stored. */
+  environmentAlerts?: () => InboxCard[];
   /** The workspace of a paired machine's thread key, such as `@machine/thread`, when it is known. */
   environmentThreadWorkspace?: (key: string) => string | null;
   /** WhatsApp on the Mac: the chats the user chose, as Comms conversations. */
@@ -195,6 +197,11 @@ export class SyncEngine {
   /** Reads one account now, as it was connected or disconnected. */
   accountChanged(connectorId: string): Promise<void> {
     return this.accountReads.restart(connectorId);
+  }
+
+  /** Moves an account's messages to the workspace the person chose for it, and shows them there. */
+  accountRouted(connectorId: string): void {
+    if (this.accountReads.reroute(connectorId)) this.announce();
   }
 
   /** Shows a change a tracker accepted at once. The answer to the person never waits for the tracker's next read. */
@@ -293,7 +300,8 @@ export class SyncEngine {
    */
   private pushOpenCards(only: (card: InboxCard) => boolean = () => true, decidedOnKeptReads = false): void {
     const filter = this.contexts.pushFilter();
-    let stored = this.store.listCards('open').filter((card) => this.environmentShows?.(card) ?? true).filter(filter).filter(only);
+    const shown = this.store.listCards('open').filter((card) => this.environmentShows?.(card) ?? true);
+    let stored = [...shown, ...(this.environmentAlerts?.() ?? [])].filter(filter).filter(only);
     // A card read from answers kept against the fingerprint may be stale: its thread renamed to an
     // excluded title, or its ask answered, in a way the fingerprint does not see. Such a card alerts
     // only after T3 is read again. A paired link keeps its cards itself, from what T3 sends it.
@@ -1738,8 +1746,8 @@ export class SyncEngine {
     if (t3ProfileState(this.config) === 'mismatch') {
       extraHealth.push({
         id: 't3:profile', category: 't3', name: 'T3 profile', state: 'broken',
-        summary: t3ProfileMismatch(this.config.t3BoundEnvironmentId!), detail: null,
-        repairHint: 'Start T3 on the profile this data folder belongs to, or start with a fresh data folder.',
+        summary: T3_PROFILE_MISMATCH, detail: null,
+        repairHint: 'Open the T3 you used before.',
         lastCheckedAt: nowIso, lastSuccessAt: null,
       });
     } else reportRecovery('t3:profile', 'T3 profile', 't3');

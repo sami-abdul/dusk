@@ -157,7 +157,7 @@ function moveScopedDraft(from: string, to: string): boolean {
   return true;
 }
 
-function collectScopedDraftKeys(prefix: string): string[] {
+export function collectScopedDraftKeys(prefix = DRAFT_PREFIX): string[] {
   const keys = new Set<string>();
   for (const key of memoryDrafts.keys()) {
     if (key.startsWith(prefix)) keys.add(key);
@@ -207,7 +207,7 @@ export function preserveRetiredWorkspaceDrafts(previous: DashboardSnapshot, next
   for (const old of previous.comms) {
     const item = comms.get(old.id);
     if (!item || active.has(old.workspace) || !active.has(item.workspace) || old.threadId !== item.threadId) continue;
-    for (const kind of ['comms-draft', 'comms-revision', 'comms-reply', 'comms-reply-opened']) {
+    for (const kind of ['comms-draft', 'comms-revision']) {
       moveScopedDraft(scopedDraftKey(old.workspace, kind, old.id), scopedDraftKey(item.workspace, kind, item.id));
     }
     moveScopedDraft(

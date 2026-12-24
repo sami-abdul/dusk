@@ -670,7 +670,7 @@ export function ViewSkeleton({
         className={cn('flex h-full min-h-0 w-full flex-col overflow-hidden bg-[var(--surface)]', className)}
       >
         <span className="sr-only">{srText}</span>
-        <div className="flex h-[84px] shrink-0 flex-col justify-center gap-2.5 px-4 md:h-[52px] md:flex-row md:items-center md:justify-start md:gap-5 md:border-b md:border-[var(--hairline)] md:px-5">
+        <div className="flex h-[84px] shrink-0 flex-col justify-center gap-2.5 px-4 lg:h-[52px] lg:flex-row lg:items-center lg:justify-start lg:gap-5 lg:border-b lg:border-[var(--hairline)] lg:px-5">
           <SkeletonBone className="h-4 w-16" />
           <div className="flex items-center gap-1.5">
             <SkeletonBone className="h-7 w-28 rounded-lg" />
@@ -680,9 +680,9 @@ export function ViewSkeleton({
         </div>
         <div className="flex min-h-0 flex-1">
           <div className="flex min-h-0 w-full shrink-0 flex-col lg:w-[clamp(276px,25%,340px)] lg:border-r lg:border-[var(--hairline)]">
-            <div className="space-y-2.5 px-3 pt-3 pb-3">
-              <SkeletonBone className="h-8 w-full rounded-lg pointer-coarse:h-10" />
-              <div className="flex items-center justify-between px-1">
+            <div className="px-3 pt-3">
+              <SkeletonBone className="h-8 w-full rounded-lg max-md:h-11 pointer-coarse:h-11" />
+              <div className="flex h-10 items-center justify-between px-1 max-md:h-11 pointer-coarse:h-11">
                 <SkeletonBone className="h-3.5 w-14" />
                 <SkeletonBone className="h-3.5 w-16" />
               </div>

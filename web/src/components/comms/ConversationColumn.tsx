@@ -1,7 +1,6 @@
 import { useMemo } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { SteadyBox } from '@/components/SteadyBox';
-import { Button } from '@/components/ui/button';
 import {
   answeredFromHereAt,
   ownMessageIds,
@@ -14,8 +13,10 @@ import {
 } from '@/lib/comms-people';
 import { onChannel, shortName, standingOf } from '@/lib/comms-words';
 import type { CommsMessage, DashboardSnapshot } from '@/lib/types';
+import { cn } from '@/lib/utils';
 import { channelIcon } from './channels';
 import { Composer } from './Composer';
+import { Button, useFingers } from './controls';
 import { ChannelTabs, ConversationHeader, StatusLine, type ArchiveAction } from './ConversationHeader';
 import { ConversationHistory, type MessageTarget } from './ConversationHistory';
 import type { CommsLayout } from './useCommsLayout';
@@ -84,12 +85,14 @@ export function ConversationColumn({
   const answeredAt = useMemo(() => answeredFromHereAt(thread, replies), [thread, replies]);
   const standing = standingOf(person, thread, nowMs, { status, answeredAt });
   const elsewhere = standing.turn === 'you' ? undefined : threads.find((other) => other.key !== thread.key && other.next === 'you');
+  // The button is taller than the line it stands beside
+  const aside = useFingers() ? '-my-2.5 -mr-2' : undefined;
   const action = elsewhere ? (
-    <Button type="button" size="compact" variant="ghost" trailingIcon={ArrowRight} data-waits-elsewhere onClick={() => onOpenThread(elsewhere)}>
+    <Button type="button" variant="ghost" trailingIcon={ArrowRight} data-waits-elsewhere className={aside} onClick={() => onOpenThread(elsewhere)}>
       {`${name} waits ${onChannel(elsewhere.channel)}`}
     </Button>
-  ) : next && (place < 0 || status !== 'open') ? (
-    <Button type="button" size="compact" variant="ghost" trailingIcon={ArrowRight} data-open-next onClick={() => onOpenPerson(next)}>
+  ) : next && (place < 0 || status !== 'open' || (answeredAt !== null && thread.drafts.length === 0)) ? (
+    <Button type="button" variant="ghost" trailingIcon={ArrowRight} data-open-next className={aside} onClick={() => onOpenPerson(next)}>
       {`Next: ${shortName(next)}`}
     </Button>
   ) : null;
@@ -113,8 +116,11 @@ export function ConversationColumn({
         threadLink={threadLink}
         archive={archive}
       />
-      <ChannelTabs threads={threads} open={thread} nowMs={nowMs} onOpen={onOpenThread} compact={compact} />
-      <StatusLine standing={standing} action={action} compact={compact} />
+      {/* Side by side where the phone lies on its side, away while its keyboard is up as well */}
+      <div className={compact ? 'shrink-0 border-[var(--hairline)] low:sm:flex low:sm:items-center low:sm:border-b flat:hidden' : 'contents'}>
+        <ChannelTabs threads={threads} open={thread} nowMs={nowMs} onOpen={onOpenThread} compact={compact} />
+        <StatusLine standing={standing} action={action} compact={compact} />
+      </div>
       <ConversationHistory
         key={thread.key}
         messages={messages}
@@ -134,7 +140,14 @@ export function ConversationColumn({
             : 'No messages are stored for this conversation.'
         }
       />
-      <div data-comms-dock className={compact ? 'shrink-0 px-2.5 pt-1 pb-2.5' : 'shrink-0 px-5 pt-1 pb-4'}>
+      <div
+        data-comms-dock
+        // It may take all the room there is, and scrolls when that is not enough
+        className={cn(
+          'min-h-0 overflow-y-auto overscroll-contain pt-1',
+          compact ? 'px-2.5 pb-[max(10px,env(safe-area-inset-bottom))] low:pb-[max(6px,env(safe-area-inset-bottom))]' : 'px-5 pb-4'
+        )}
+      >
         <div className="mx-auto w-full max-w-[760px]">
           <SteadyBox key={`${person.workspace}:${thread.key}`}>
             <Composer
