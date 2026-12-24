@@ -93,6 +93,8 @@ export const run = z.object({
   id: threadId, status: z.string(), startedAt: z.string().nullish(), completedAt: z.string().nullish(),
   /** The message that started the run. T3 lists it after it stopped sending the message itself. */
   userMessageId: z.string().nullish(),
+  /** T3 holds it back, as it does with all that waits when a run fails, until a person writes again. */
+  queueHeld: z.boolean().nullish(),
 });
 export type Run = z.infer<typeof run>;
 export const projection = z.object({

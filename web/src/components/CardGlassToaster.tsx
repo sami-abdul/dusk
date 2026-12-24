@@ -33,7 +33,7 @@ export function CardGlassToaster({ onJumpToCard, frontRef, ...props }: CardGlass
       {(item, { index, leaving }) => {
         const cardLink = extractCardToastData(item.data);
         return (
-          <GlassToast>
+          <GlassToast className="pointer-coarse:[&>button]:after:absolute pointer-coarse:[&>button]:after:-inset-[11px]">
             {/* The buttons stand beside the words, and under them where that leaves too little room. */}
             <div ref={index === 0 && !leaving ? frontRef : undefined} className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5">
               <div className="flex min-w-0 grow basis-40 flex-col gap-0.5 py-0.5 wrap-anywhere">
@@ -49,7 +49,7 @@ export function CardGlassToaster({ onJumpToCard, frontRef, ...props }: CardGlass
                       onJumpToCard(cardLink.cardId);
                       toast.dismiss(item.id);
                     }}
-                    className="mt-1 inline-flex w-fit cursor-pointer items-center gap-1 rounded-md text-[12px] leading-4 font-semibold opacity-85 underline-offset-2 transition-opacity hover:opacity-100 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)]"
+                    className="relative mt-1 inline-flex w-fit cursor-pointer items-center gap-1 rounded-md text-[12px] leading-4 font-semibold opacity-85 underline-offset-2 transition-opacity hover:opacity-100 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-3.5"
                   >
                     <span>Open card</span>
                     <ArrowRight className="size-3 shrink-0" aria-hidden />
@@ -57,9 +57,9 @@ export function CardGlassToaster({ onJumpToCard, frontRef, ...props }: CardGlass
                 )}
               </div>
               {item.cancel && (
-                <GlassToastClose action={item.cancel.onCancel}>{item.cancel.label}</GlassToastClose>
+                <GlassToastClose action={item.cancel.onCancel} className="pointer-coarse:h-11">{item.cancel.label}</GlassToastClose>
               )}
-              <GlassToastAction />
+              <GlassToastAction className="pointer-coarse:h-11" />
             </div>
           </GlassToast>
         );

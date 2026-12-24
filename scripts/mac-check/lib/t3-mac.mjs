@@ -6,17 +6,14 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { download } from './outside.mjs';
 import { everyProcess, signal } from './processes.mjs';
 import { check } from './report.mjs';
 import { T3Server } from './t3-server.mjs';
 import { sleep } from './terminal.mjs';
 
 const RELEASES = 'https://github.com/pingdotgg/t3code/releases';
-const get = async (url) => {
-  const response = await fetch(url, { headers: { 'user-agent': 'generic-client' } });
-  if (!response.ok) throw new Error(`${url} answered ${response.status}`);
-  return response;
-};
+const get = (url) => download(url, { headers: { 'user-agent': 'generic-client' } });
 
 /**
  * Downloads a release's app for this kind of Mac, checks it and puts it into Applications, as a
@@ -25,7 +22,7 @@ const get = async (url) => {
 export async function installT3App(temp, release = 'latest') {
   const from = release === 'latest' ? `${RELEASES}/latest/download` : `${RELEASES}/download/${release}`;
   // The file T3 reads before it updates itself: each download with its checksum.
-  const list = await (await get(`${from}/${release.includes('nightly') ? 'nightly' : 'latest'}-mac.yml`)).text();
+  const list = String(await get(`${from}/${release.includes('nightly') ? 'nightly' : 'latest'}-mac.yml`));
   const version = /^version: '?([^'\s]+)/m.exec(list)?.[1];
   const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
   const [, name, sum] = new RegExp(`url: (\\S+-${arch}\\.dmg)\\s+sha512: (\\S+)`).exec(list) ?? [];
@@ -34,7 +31,7 @@ export async function installT3App(temp, release = 'latest') {
   const mount = path.join(folder, 'mounted');
   fs.mkdirSync(folder, { recursive: true });
   const file = path.join(folder, name);
-  const bytes = Buffer.from(await (await get(`${from}/${name}`)).arrayBuffer());
+  const bytes = await get(`${from}/${name}`);
   check(createHash('sha512').update(bytes).digest('base64') === sum, `${name} does not have the checksum its maker published.`);
   fs.writeFileSync(file, bytes);
   execFileSync('hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', mount, file], { stdio: 'pipe' });
