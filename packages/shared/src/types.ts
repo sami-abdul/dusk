@@ -355,14 +355,25 @@ export interface ThreadMessageItem {
   deliveryState?: UserMessageDeliveryState;
 }
 
+/** A project a thread can start in. */
 export interface T3Project {
   id: string;
   title: string;
   workspace: string;
   /** The group it stands in, as on `InboxCard`. */
   groupId?: string | null;
+  /** The plan and the model T3 would pick for a new thread, or null when that is not known. */
   defaultProvider: string | null;
   defaultModel: string | null;
+  /** The choices that go with them, such as the effort. */
+  defaultOptions?: Record<string, string>;
+  /**
+   * The machine whose T3 has it, when a thread starts there over the connection. Left out for a project of
+   * the history reader, where one starts through this computer's `t3` command.
+   */
+  environmentId?: string;
+  /** T3 is set to give a new thread here a worktree of its own. */
+  worktree?: boolean;
 }
 
 export type AutomationRunStatus = 'ok' | 'running' | 'error' | 'skipped' | 'idle';

@@ -11,8 +11,8 @@ export interface GroupSources {
   routeOf: (connectorId: string) => WorkspaceRoute;
 }
 
-/** The group of a thread, or of what has only a workspace. */
-export type GroupOf = (workspace: string, thread?: { machine: string; id: string }) => string | null;
+/** The group of a thread or of a T3 project, or of what has only a workspace. */
+export type GroupOf = (workspace: string, what?: { machine: string } & ({ id: string } | { project: string })) => string | null;
 
 /** The stored rows that stand in a group, and what each says besides its workspace of where that is. */
 const FILED = {
@@ -112,13 +112,17 @@ export class Grouping {
     return this.list;
   }
 
-  /** For what is not stored, such as the threads a machine has at the moment. */
+  /** For what is not stored, such as the threads and the projects a machine has at the moment. */
   now(): GroupOf {
     const list = this.current();
-    return (workspace, thread) => {
-      if (!thread) return this.settle(null, null, workspace);
-      const filed = list?.groupOf(thread.machine, thread.id);
-      const stood = filed === undefined ? this.besides(keyOf(thread, this.config.t3EnvironmentId)) : null;
+    return (workspace, what) => {
+      if (!what) return this.settle(null, null, workspace);
+      const { machine } = what;
+      if ('project' in what) {
+        return this.settle(list?.groupOfPlace({ kind: 't3_project', environmentId: machine, projectId: what.project }), null, workspace);
+      }
+      const filed = list?.groupOf(machine, what.id);
+      const stood = filed === undefined ? this.besides(keyOf(what, this.config.t3EnvironmentId)) : null;
       return this.settle(filed && filed.groupId, stood, workspace);
     };
   }

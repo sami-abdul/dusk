@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { insist } from './outside.mjs';
+import { pointNow } from './report.mjs';
 
 const PLAYWRIGHT = '1.66.1';
 
@@ -25,7 +26,8 @@ export function installBrowsers(temp) {
 }
 
 /**
- * A page that notes what a person would only see as "it does not work": errors, and requests that fail.
+ * A page that notes what a person would only see as "it does not work": errors, and requests that fail, each with
+ * the point it came in.
  * `notes` holds what is this machine's fault and not the page's: its graphics card is a virtual one, and WebKit
  * loses it now and then.
  */
@@ -39,25 +41,26 @@ export async function openPage(browser, { width = 1440, height = 900, dark = fal
   const page = await context.newPage();
   const faults = [];
   const notes = [];
+  const met = (fault) => faults.push(`${fault}, in "${pointNow()}"`);
   const where = () => new URL(page.url()).search || new URL(page.url()).pathname;
-  page.on('pageerror', (err) => faults.push(`error on the page: ${err.message}`));
+  page.on('pageerror', (err) => met(`error on the page: ${err.message}`));
   page.on('console', (message) => {
     if (message.type() !== 'error') return;
     if (/^WebGL: context lost/.test(message.text())) notes.push(`${message.text()} on ${where()}`);
-    else faults.push(`console: ${message.text()}`);
+    else met(`console: ${message.text()}`);
   });
   page.on('response', (response) => {
-    if (response.status() >= 400) faults.push(`${response.status()} ${response.request().method()} ${new URL(response.url()).pathname}`);
+    if (response.status() >= 400) met(`${response.status()} ${response.request().method()} ${new URL(response.url()).pathname}`);
   });
   page.on('requestfailed', (request) => {
     const reason = request.failure()?.errorText ?? '';
     // The live stream is cut when the page moves on, which is no fault.
-    if (!/abort|cancel/i.test(reason)) faults.push(`no answer: ${request.method()} ${new URL(request.url()).pathname} ${reason}`);
+    if (!/abort|cancel/i.test(reason)) met(`no answer: ${request.method()} ${new URL(request.url()).pathname} ${reason}`);
   });
   return { page, faults, notes, close: () => context.close() };
 }
 
-/** What an open page met, without what a restart cuts off: it asks for that again. Each once. */
+/** What an open page met, without what a restart cuts off: it asks for that again. Each once for a point. */
 export const realFaults = (faults) => [...new Set(faults)].filter((one) => !/ERR_CONNECTION_REFUSED|ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE|ERR_INCOMPLETE_CHUNKED_ENCODING/.test(one));
 
 const MAIN_BUTTON = '[data-onb-step] :is([data-onb-continue], [data-onb-finish])';

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { STARTING_WORKSPACES } from '../config.js';
 import { ContextService } from '../contexts/service.js';
 import { Store } from '../db.js';
-import type { ContextVisibilityState, InboxCard, RuntimeConfig, WorkspaceDefinition, WorkstreamsAnswer } from '../types.js';
+import type { ContextVisibilityState, InboxCard, RuntimeConfig, T3Project, WorkspaceDefinition, WorkstreamsAnswer } from '../types.js';
 import type { WorkFacts } from '../workstreams/found/facts.js';
 import { FoundWorkstreams } from '../workstreams/found/service.js';
 import { anotherMachine, at, cleanUp, cleanup, dusk, listed, NEEDS, said } from './fixtures/linked-machine.js';
@@ -162,6 +162,8 @@ it('puts every ask of a linked machine under its group of the Workstreams page, 
     return { menu: [...names.values()], cards: Object.fromEntries((await cards(of)).map(({ threadTitle, groupId }) => [threadTitle, names.get(groupId ?? '')])) };
   };
   const plain = async () => (await cards()).map(({ groupId: _group, ...rest }) => rest);
+  /** The group of each project that a new thread can start in. */
+  const projects = async () => (await first.call('GET', '/snapshot')).body.projects.map(({ title, groupId }: T3Project) => [title, groupId]);
   const find = async () => {
     await first.call('POST', '/workstreams/find');
     await vi.waitFor(async () => expect((await first.call('GET', '/workstreams')).body.finding.state).toBe('done'), { timeout: 5000 });
@@ -180,12 +182,18 @@ it('puts every ask of a linked machine under its group of the Workstreams page, 
 
   // With another title in T3 nothing is left of a group, and whoever has it chosen is told where its work went.
   const [northwind, harbor] = (await groups()).contexts.map(({ contextId }) => contextId);
+  expect(await projects()).toEqual([['website', null]]);
   ask('t-2', 'Northwind: Stock', 3);
   t3.send(t3.updated(t3.rows.get('t-2')!));
   await first.shows('Northwind: Stock');
   await find();
   const moved = { menu: ['Northwind'], cards: { 'Northwind: Checkout': 'Northwind', 'Northwind: Returns': 'Northwind', 'Northwind: Stock': 'Northwind', 'Harbor: Rota': 'Northwind' } };
   expect([await shows(), (await groups()).movedGroups]).toEqual([moved, { [harbor]: northwind }]);
+  // All the work in the project is of one group now, so it is too, and leaves the form for a new thread with it.
+  expect(await projects()).toEqual([['website', northwind]]);
+  await first.call('PATCH', '/settings/contexts', { contextId: northwind, hidden: true });
+  expect(await projects()).toEqual([]);
+  await first.call('PATCH', '/settings/contexts', { contextId: northwind, hidden: false });
 
   await first.close();
   t3.state.away = true;
