@@ -160,12 +160,12 @@ export default async function run(report, { repo, out, home, temp }) {
     const now = await holding();
     check(now === wanted, `It held:\n${wanted}\nNow it holds:\n${now}\n${said(answer)}`);
   };
-  /** Opens the page anew: it has to be the inbox, with cards in it, and not setup. */
   /**
-   * For the moments in which an empty inbox, or a version from before the machines, takes the place of what the page
-   * shows. That one cannot know the threads the open page asks about, and its answer is no fault.
+   * For the moments in which a new install, or a version from before the machines, takes the place of what the page
+   * shows. It cannot know the threads the open page asks about, and nobody looks at that page meanwhile.
    */
   const leavePage = () => page.goto('about:blank');
+  /** Opens the page anew: it has to be the inbox, with cards in it, and not setup. */
   const opens = async (name) => {
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(2500);
@@ -308,9 +308,9 @@ export default async function run(report, { repo, out, home, temp }) {
     return `$ ${command}\n${said(answer)}\n${runsHere(place)}`;
   }, { needs: ready });
 
-  await report.point('Start over with an empty inbox, and take the old one back', async () => {
+  const startOver = 'Start over with an empty inbox, and take the old one back';
+  await report.point(startOver, async () => {
     const command = leaving('start-over.sh');
-    await leavePage();
     const answer = await agree(terminal, command);
     check(answer.status === 0, `$ ${command}\n${said(answer)}`);
     await page.goto(BASE, { waitUntil: 'domcontentloaded' });
@@ -366,6 +366,7 @@ export default async function run(report, { repo, out, home, temp }) {
     let was;
     let held;
     await report.point(old, async () => {
+      await leavePage();
       await takeAway(home);
       fs.rmSync(folder, { recursive: true, force: true });
       threads = { ...threads, 'one-ask': await t3.thread({ title: 'Pick the picture for the home page', project: 'Website', text: 'Two pictures, please.', steps: [{ say: 'Both are ready.\n\nNEEDS YOU\nNeeds operator: Pick picture 1 or picture 2\nDefault: picture 1' }] }) };
@@ -445,7 +446,9 @@ export default async function run(report, { repo, out, home, temp }) {
 
   await report.point('The page met no fault', () => {
     fs.writeFileSync(path.join(out, 'page-faults.txt'), faults.join('\n'));
-    const real = realFaults(faults);
+    // The page is open as someone starts over, and an empty inbox does not know the thread it asks about.
+    const unknown = (one) => /^404 GET \/api\/threads\/|status of 404 /.test(one) && one.endsWith(`in "${startOver}"`);
+    const real = realFaults(faults).filter((one) => !unknown(one));
     check(real.length === 0, real.join('\n'));
   }, { needs: ready });
 

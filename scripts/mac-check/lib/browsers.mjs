@@ -60,7 +60,7 @@ export async function openPage(browser, { width = 1440, height = 900, dark = fal
   return { page, faults, notes, close: () => context.close() };
 }
 
-/** What an open page met, without what a restart cuts off: it asks for that again. Each once. */
+/** What an open page met, without what a restart cuts off: it asks for that again. Each once for a point. */
 export const realFaults = (faults) => [...new Set(faults)].filter((one) => !/ERR_CONNECTION_REFUSED|ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE|ERR_INCOMPLETE_CHUNKED_ENCODING/.test(one));
 
 const MAIN_BUTTON = '[data-onb-step] :is([data-onb-continue], [data-onb-finish])';
