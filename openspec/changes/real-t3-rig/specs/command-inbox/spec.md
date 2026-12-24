@@ -9,7 +9,7 @@ The system SHALL include every unsettled thread that is the person's, subject to
 
 #### Scenario: T3 waits in a thread that an agent opened
 - **WHEN** T3 waits for an approval or an answer in a thread without a parent, whoever opened it
-- **THEN** it has a card until T3 has the answer, and an answer from there reaches T3
+- **THEN** until T3 has the answer, Needs you has a card for it and the command palette lists the thread
 
 #### Scenario: The person writes in a thread that an agent opened
 - **WHEN** a person writes there, or answers a question of T3 there with words

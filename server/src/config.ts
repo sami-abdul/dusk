@@ -507,7 +507,7 @@ export function isMetaThreadTitle(config: RuntimeConfig, title: string): boolean
 }
 
 /** Prefixes of the IDs T3 gives to threads in which an agent works for another thread. */
-const WORKER_THREAD_PREFIXES = ['thread:delegated-task:', 'thread:subagent:'] as const;
+export const NON_ROOT_THREAD_PREFIXES = ['thread:delegated-task:', 'thread:subagent:'] as const;
 
 /** The origin fields of a T3 thread, as the local projection and a paired machine's stream both carry them. */
 export interface ThreadOrigin {
@@ -542,7 +542,7 @@ export function threadOwner(config: RuntimeConfig, thread: ThreadOrigin): 'perso
   if (relation === 'subagent' || relation === 'fork') return null;
   if (thread.delegatedFrom !== undefined && thread.delegatedFrom !== null) return null;
   if (thread.handoff?.state === 'departed') return null;
-  if (WORKER_THREAD_PREFIXES.some((prefix) => thread.id.startsWith(prefix))) return null;
+  if (NON_ROOT_THREAD_PREFIXES.some((prefix) => thread.id.startsWith(prefix))) return null;
   if (isExcludedThreadTitle(config, thread.title) || isMetaThreadTitle(config, thread.title)) return null;
   // A person's scheduled task opens a thread in their name each time. Nobody was there.
   const opened = thread.createdBy === 'user' && !thread.id.startsWith('thread:project:');

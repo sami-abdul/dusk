@@ -3,7 +3,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
-import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, threadOwner, type ThreadOrigin } from '../config.js';
+import {
+  classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, NON_ROOT_THREAD_PREFIXES, threadOwner, type ThreadOrigin,
+} from '../config.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
 import { isImplicitReferenceApproval, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
@@ -3302,14 +3304,16 @@ export const SETTLED_THREAD_SQL = `(
   )
 )`;
 
+/** Leaves out T3's own threads for what agents hand on, by their IDs. They can be most of all threads, and nothing in them is an ask. */
+export const listedThreadSql = (id: string) => NON_ROOT_THREAD_PREFIXES.map((prefix) => `${id} NOT LIKE '${prefix}%'`).join(' AND ');
+
 /** `threadOwner` in the reader's words, but for the titles: a thread that no other one opened a part of its work in, and that is still here. */
 export const TOP_THREAD_SQL = `(
   json_extract(t.payload_json, '$.parentThreadId') IS NULL
   AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
   AND json_extract(t.payload_json, '$.delegatedFrom') IS NULL
   AND COALESCE(json_extract(t.payload_json, '$.handoff.state'), '') != 'departed'
-  AND t.thread_id NOT LIKE 'thread:delegated-task:%'
-  AND t.thread_id NOT LIKE 'thread:subagent:%'
+  AND ${listedThreadSql('t.thread_id')}
 )`;
 
 /** The person opened it in T3. A scheduled task of theirs opens a thread in their name each time, and nobody was there. */

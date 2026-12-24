@@ -666,6 +666,23 @@ describe('asks closed in T3 close here on the next watch tick', () => {
     expect((await server!.sync.syncT3Fast()).ran).toBe(true);
     expect(openCardThreads().has('th-run')).toBe(true);
   });
+
+  it("a question of T3's in the thread of a scheduled task, from when it is asked until it is answered", async () => {
+    seedOpenAsks();
+    const nightly = 'thread:project:nightly:1';
+    seedThread(nightly, 'Alpha Nightly');
+    await startServer();
+    seedTurnItem('req-nightly', nightly, 'user_input_request', 'waiting', new Date().toISOString(), {
+      requestId: 'req-nightly', questions: [{ id: 'q1', header: 'Day', question: 'Which day?', options: [{ label: 'Monday' }] }],
+    });
+    bumpDbMtime(9000);
+    expect((await server!.sync.syncT3Fast()).ran).toBe(true);
+    expect(openCardThreads().has(nightly)).toBe(true);
+    setStatus('turn_items', 'req-nightly', 'completed');
+    bumpDbMtime(12000);
+    expect((await server!.sync.syncT3Fast()).ran).toBe(true);
+    expect(openCardThreads().has(nightly)).toBe(false);
+  });
 });
 
 describe('sends and pushes decide on a fresh read', () => {
