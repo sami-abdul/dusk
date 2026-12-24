@@ -968,6 +968,11 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   return {
     /** Paired machines' live thread lists, for setup and the search for workstreams. */
     threadLists: () => aggregate.threadLists(),
+    /** What each machine's T3 says of its projects and threads, for the finding of workstreams, and a text that changes with it. */
+    workLists: () => aggregate.workLists(),
+    workStamp: () => aggregate.workStamp(),
+    projectOf: (environmentId: string, thread: string) => aggregate.projectOf(environmentId, thread),
+    openAsks: () => aggregate.openAsks(),
     /** Those of their threads that pass, as they are now, for the panel about a person in Comms. */
     liveThreads: (passes: (thread: { id: string; title: string }) => boolean) => aggregate.liveThreads(passes),
     /** Waits up to `ms` while a machine is still connecting or sending its list, such as one paired a moment ago. */
