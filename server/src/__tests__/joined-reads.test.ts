@@ -341,6 +341,22 @@ describe('a pass over a large inbox', () => {
     expect(sizes).toEqual([6, 3, 3, 3, 1, 2]);
   });
 
+  it('notes at once that a start failed, so a check of the reader meanwhile looks for itself', async () => {
+    const first = server();
+    await pass(first);
+    const config = { ...first };
+    await history.recordLocalHistoryCheck(config, async () => true);
+    vi.spyOn(console, 'warn').mockReturnValue();
+    const read = vi.mocked(history.runReader).getMockImplementation()!;
+    const worked: boolean[] = [];
+    vi.mocked(history.runReader).mockImplementation(async (...asked) => {
+      worked.push(history.historyReadWithin(config, 60_000));
+      return worked.length === 1 ? { code: null, stdout: '', stderr: '', failure: 'timeout' } : read(...asked);
+    });
+    await pass(config);
+    expect(worked.slice(0, 2)).toEqual([true, false]);
+  });
+
   it('shows an open thread the same in one start as in four', async () => {
     const { id } = inbox.threads.find(({ state }) => state === 'running')!;
     const config = server();
