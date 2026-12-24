@@ -5464,6 +5464,8 @@ export async function createApp(opts?: {
     foundWorkstreams.stop();
     stopReaders(config);
     pages.close();
+    // A press that waits for Tailscale holds its connection open.
+    ownAddress.close();
     if (syncInterval) clearInterval(syncInterval);
     if (fastWatchInterval) {
       clearInterval(fastWatchInterval);
