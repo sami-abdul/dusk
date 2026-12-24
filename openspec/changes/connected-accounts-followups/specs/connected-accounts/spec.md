@@ -115,7 +115,7 @@ A read that stopped early or could not name one of its items SHALL show everythi
 - **THEN** its alert comes five minutes later, not fifteen
 
 ### Requirement: Workstreams Shows What A Tracker Could Give
-Workstreams SHALL show every item that Linear or Plane could give, whatever else of that read failed. An open item that cannot be used SHALL be left out, and the page SHALL say how many there are. What only gives names to what is shown, such as labels and the people of a task, SHALL cost no item when it is missing. An item SHALL NOT show in another workspace because the server could not learn where it belongs. When a part of a list did not come, the last whole list SHALL stand in for it for 15 minutes. After that, or when there is none, what came SHALL show. The page SHALL say in both cases that the tracker could not be read. When the key is refused, the tracker asks for a pause or none of the person's projects can be read, the last list SHALL stay.
+Workstreams SHALL show every item that Linear or Plane could give, whatever else of that read failed. An open item that cannot be used SHALL be left out, and the page SHALL say how many there are. What only gives names to what is shown, such as labels, the people of a task and modules that no workspace goes by, SHALL cost no item when it is missing. An item SHALL NOT show in another workspace because the server could not learn where it belongs, and one that may be missing in a workspace for that reason SHALL be counted. When a part of a list did not come, the last whole list SHALL stand in for it for 15 minutes. For as long after a restart, the found list SHALL keep what it knew before beside what came. After that, or when there is none, what came SHALL show. The page SHALL say in both cases that the tracker could not be read. When the key is refused, the tracker asks for a pause or none of the person's projects can be read, the last list SHALL stay.
 
 #### Scenario: A Plane project of others in Workstreams
 - **WHEN** Plane lists a public project the person is not in
@@ -133,9 +133,25 @@ Workstreams SHALL show every item that Linear or Plane could give, whatever else
 - **WHEN** Plane does not show the members to the person
 - **THEN** every item shows, and one that somebody has is not shown as nobody's
 
-#### Scenario: Plane stops answering
-- **WHEN** Plane stops answering in the middle of a read
-- **THEN** the read gives up after three requests without an answer, and what came before shows
+#### Scenario: A long list stops in its middle
+- **WHEN** the third page of the issues in Linear fails, and there is no list from before
+- **THEN** the issues of the first two pages show, and the page says that Linear could not be read just now
+
+#### Scenario: Half a list after a restart
+- **WHEN** the server starts again and Linear sends the first page of the issues and not the next one
+- **THEN** the found list has what came, and all else in it stays as it was before the restart until Linear sends the rest, for 15 minutes at most
+
+#### Scenario: A key of an older Plane ends
+- **WHEN** Plane refuses every project after the first one, does not say who is in them, and then refuses the list of projects too
+- **THEN** the last whole list stays, and the page says that Plane could not be read just now
+
+#### Scenario: An archived module in Plane
+- **WHEN** a work item is in a module that Plane does not list any more
+- **THEN** it shows under its project, as it does in the Inbox
+
+#### Scenario: A tracker stops answering
+- **WHEN** Linear or Plane stops answering in the middle of a read
+- **THEN** the read asks for nothing more after three requests without an answer, and what came before shows
 
 ### Requirement: Each Tool Of Workstreams Is Read On Its Own
 Workstreams SHALL read Linear, Plane and GitHub each on its own, and never one of them twice at once. A page that opens SHALL get what is there within five seconds. A tool whose first read takes longer SHALL be named on the page until its work is there, and the work SHALL then show without a press. A tool that fails SHALL cost the others neither a row nor a request, and when it has nothing to show it SHALL be asked again within a minute. When one account is connected, changed or taken away, what the other tools brought SHALL stay.

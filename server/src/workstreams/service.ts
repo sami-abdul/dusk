@@ -81,7 +81,8 @@ interface SourceRead extends Partial<Omit<TrackerRead, 'rows'>> { rows: SourceWo
 
 /**
  * The account that each source was asked with, by a name that holds no secret, and whether there is an answer of it, if
- * an old one. One that nobody asked yet is not there. GitHub is there without an account too, for its CLI.
+ * an old one. A part of a list is none for a while, as something else may know the whole one from before the start. One
+ * that nobody asked yet is not there. GitHub is there without an account too, for its CLI.
  */
 export type AskedSources = ReadonlyMap<WorkstreamSource, { account: string; hasAnswered: boolean }>;
 
@@ -108,8 +109,8 @@ interface Source extends Line {
   account: string;
   /** It waits for a new sign-in or key. What was read with the account before stays. */
   waits: boolean;
-  /** The last good read. */
-  kept?: SourceRead & { at: number };
+  /** The last good read. Before `partUntil` it is a part, and there was no whole list before it. */
+  kept?: SourceRead & { at: number; partUntil: number };
 }
 
 export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
@@ -227,7 +228,9 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       const { fault, restMs = 0, ...brought } = await read(one.kept);
       const { kept } = one;
       // An issue that a list cut short leaves out may still be open, so the last whole list stands a while.
-      if (!brought.partial || !kept || kept.partial || now() - kept.at >= WHOLE_LIST_MS) one.kept = { ...brought, at: now() };
+      if (!brought.partial || !kept || kept.partial || now() - kept.at >= WHOLE_LIST_MS) {
+        one.kept = { ...brought, at: now(), partUntil: !brought.partial ? 0 : kept ? kept.partUntil : now() + WHOLE_LIST_MS };
+      }
       const restsUntil = Math.min(began + restMs, now() + LONGEST_REST_MS);
       Object.assign(one, { isWhole: !brought.partial, isCold: false, freshUntil: now() + CACHE_MS, restsUntil });
       if (fault) warn('Tracker source read in part', { tracker: name, reason: reasonOf(fault) });
@@ -357,7 +360,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       // One repository that the GitHub CLI may not read is no silence of GitHub.
       if (sources.size && cli.isWhole !== null) asked.set('github', { account: 'cli', hasAnswered: cli.whole.size > 0 || cli.isWhole });
       for (const [name, { account, isWhole, kept }] of sources) {
-        if (isWhole !== null || kept) asked.set(name, { account: nameOf(account), hasAnswered: Boolean(kept) });
+        if (isWhole !== null || kept) asked.set(name, { account: nameOf(account), hasAnswered: (kept?.partUntil ?? Infinity) <= now() });
       }
       return asked;
     },

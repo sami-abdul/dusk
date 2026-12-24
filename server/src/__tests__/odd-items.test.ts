@@ -265,11 +265,16 @@ describe('the issues of Linear', () => {
     await bench.tick();
     expect(stored()).toEqual([2, 3]);
     expect(await line('linear')).toBe('2 open issues are assigned to you, 2 are due. 1 open issue could not be read.');
+    // Without a name it is still known whose it is.
+    put([issue(5, { assignee: { id: 'linear-me', name: null } })]);
+    gap(['myIssues', 'nodes', 0, 'assignee', 'name']);
+    await bench.tick();
+    expect(bench.store.listTrackerItems().map(({ issueKey, assigneeName, ownerBucket }) => [issueKey, assigneeName, ownerBucket])).toEqual([['NOR-5', 'Member', 'me']]);
     // An error about the whole answer leaves nothing to count on.
     put([issue(4)]);
     gap(['myIssues']);
     await bench.tick();
-    expect(stored()).toEqual([2, 3]);
+    expect(stored()).toEqual([5]);
     expect(await line('linear')).toBe('Dusk could not read Linear just now. It tries again by itself.');
   });
 

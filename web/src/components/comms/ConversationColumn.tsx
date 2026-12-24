@@ -27,7 +27,8 @@ import type { ReadState } from './useStoredItems';
 export interface ConversationColumnProps {
   view: OpenView;
   layout: CommsLayout;
-  workspaceLabel: string | null;
+  /** The group it stands in, while the list mixes groups. */
+  groupLabel: string | null;
   facts: string | null;
   place: number;
   total: number;
@@ -65,7 +66,7 @@ const EMPTY: ReadonlySet<string> = new Set();
 
 /** The middle column: who, where things stand, what was said, and the way to answer. */
 export function ConversationColumn({
-  view, layout, workspaceLabel, facts, place, total, canStep, onStep, onBack, onAbout, aboutOpen, onOpenThread, archive,
+  view, layout, groupLabel, facts, place, total, canStep, onStep, onBack, onAbout, aboutOpen, onOpenThread, archive,
   nowMs, offline, stamp, read, onReadAgain, onReadEarlier, replies, target, onTargetDone, wanted,
   next, thenNext, onThenNext, onOpenPerson, onSnapshot, onConfirmed, onSentReply, onUnsaved,
 }: ConversationColumnProps) {
@@ -104,7 +105,7 @@ export function ConversationColumn({
     <>
       <ConversationHeader
         person={person}
-        workspaceLabel={workspaceLabel}
+        groupLabel={groupLabel}
         facts={facts}
         layout={layout}
         place={place}

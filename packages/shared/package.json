@@ -29,6 +29,10 @@
       "types": "./dist/schemas.d.ts",
       "default": "./dist/schemas.js"
     },
+    "./groups": {
+      "types": "./dist/groups.d.ts",
+      "default": "./dist/groups.js"
+    },
     "./comms-people": {
       "types": "./dist/comms-people.d.ts",
       "default": "./dist/comms-people.js"
@@ -56,6 +60,10 @@
     "./restart": {
       "types": "./dist/restart.d.ts",
       "default": "./dist/restart.js"
+    },
+    "./t3-asks": {
+      "types": "./dist/t3-asks.d.ts",
+      "default": "./dist/t3-asks.js"
     },
     "./whatsapp": {
       "types": "./dist/whatsapp.d.ts",

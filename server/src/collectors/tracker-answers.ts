@@ -9,8 +9,10 @@ import type { TrackerEntity } from './tracker-ownership.js';
 export const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
 
 /** A team, a project or the like, as the workspace rule reads it. */
-export const isEntity = (value: unknown): value is TrackerEntity =>
-  typeof value === 'object' && value !== null && isText((value as TrackerEntity).id) && typeof (value as TrackerEntity).name === 'string';
+export const isEntity = (value: unknown): value is TrackerEntity => {
+  const { id, name, key, identifier } = rec(value);
+  return isText(id) && typeof name === 'string' && [key, identifier].every((one) => one == null || typeof one === 'string');
+};
 
 /** Somebody who has a task and whose name the tracker does not say. */
 export const UNNAMED_MEMBER = 'Member';
@@ -22,14 +24,23 @@ export const LINEAR_FINISHED = ['completed', 'canceled', 'duplicate'];
 export const PLANE_REQUEST_MS = 3_000;
 
 /**
- * Linear can send its lists and an error beside them, whose path says what it is about. When that is
- * one issue, all but its ID goes, so it counts as odd and never as an issue without a project. False
- * for an error about anything else.
+ * Linear can send its lists and an error beside them, whose path says what it is about. When that is a part
+ * of one issue, an empty object takes the place of what is missing, because Linear has something there: an
+ * issue without a project is another thing than one whose project it could not say. False for an error about
+ * anything but one issue.
  */
-export function dropOddIssue(data: unknown, path: unknown): boolean {
-  const [name, key, index] = list(path);
+export function markUnsaid(data: unknown, path: unknown): boolean {
+  const [name, key, index, ...parts] = list(path);
   const nodes = rec(rec(data)[String(name)]).nodes;
   if (key !== 'nodes' || typeof index !== 'number' || !Array.isArray(nodes) || !(index in nodes)) return false;
-  nodes[index] = { id: rec(nodes[index]).id };
+  let whole = nodes as unknown as Record<string, unknown>;
+  for (const part of [index, ...parts].map(String)) {
+    const sent = Object.hasOwn(whole, part) ? whole[part] : null;
+    if (sent === null) {
+      whole[part] = {};
+      break;
+    }
+    whole = rec(sent);
+  }
   return true;
 }

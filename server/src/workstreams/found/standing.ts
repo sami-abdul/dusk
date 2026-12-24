@@ -106,8 +106,17 @@ function statusOf({ tasks, pullRequests }: FoundWorkstream['counts'], waits: rea
   return parts.length ? sentence([`${listed(parts)} ${tasks + pullRequests === 1 ? 'is' : 'are'} open`]) : null;
 }
 
+/** What a line of Markdown says: a link by its label, and none of the marks around the words. In code, as in `*.log`, nothing is a mark. */
+function wordsOf(line: string): string {
+  const code: string[] = [];
+  return line.replace(/`([^`]+)`/gu, (_all, its: string) => `\0${code.push(its) - 1}\0`)
+    .replace(/\[([^[\]]+)\]\((?:[^)\s\]]|\](?!\())+\)/gu, '$1')
+    .replace(/^(?:#+|[-*>])\s+|\*\*|`/gu, '')
+    .replace(/(?<![\p{L}\p{N}*])\*(\S(?:[^*]*\S)?)\*(?![\p{L}\p{N}*])/gu, '$1')
+    .replace(/\0(\d+)\0/gu, (_all, at: string) => code[Number(at)] ?? '');
+}
 const cut = (text: string) => {
-  const [line] = text.trim().split('\n');
+  const line = wordsOf(text.trim().split('\n')[0]);
   return line.length > STEP_CHARS ? `${line.slice(0, STEP_CHARS).replace(/\s+\S*$/u, '')}…` : line;
 };
 

@@ -9,7 +9,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BRAND } from '@dusk/shared/brand';
-import { folderOf, quote } from './build-info.js';
+import { commandOf, folderOf } from './build-info.js';
 import type { RuntimeConfig } from './types.js';
 
 /**
@@ -103,8 +103,8 @@ function isAlive(pid: number): boolean {
 
 // ---- What stands in the way of a start ----
 
-/** One of this copy's commands with its whole path, because these lines are read in a log too, from any folder. */
-const command = (name: string) => `sh ${quote(path.join(folderOf(fileURLToPath(new URL('../..', import.meta.url))), 'scripts', name))}`;
+/** One of this copy's commands with its folder, because these lines are read in a log too. */
+const command = (name: string) => commandOf(folderOf(fileURLToPath(new URL('../..', import.meta.url))), name);
 
 /** Why the server cannot start here, as one line, or null when nothing known stands in the way. */
 export async function startProblem(config: Address, dataDir = DATA_DIR): Promise<string | null> {

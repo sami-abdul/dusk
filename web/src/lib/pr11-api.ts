@@ -128,7 +128,8 @@ function isTask(value: unknown): value is AutomationTaskConfig {
     isNullableString(value.lastRunAt) &&
     isNullableString(value.lastSummary) &&
     isNullableString(value.lastError) &&
-    isDuration(value.lastDurationMs)
+    isDuration(value.lastDurationMs) &&
+    (value.waitsFor === undefined || typeof value.waitsFor === 'string')
   );
 }
 
@@ -270,6 +271,7 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
         lastSummary: typeof t.lastSummary === 'string' ? t.lastSummary : null,
         lastError: typeof t.lastError === 'string' ? t.lastError : null,
         lastDurationMs: typeof t.lastDurationMs === 'number' ? t.lastDurationMs : null,
+        ...(isNonemptyString(t.waitsFor) && { waitsFor: t.waitsFor }),
       });
     }
   } else if (src.tasks && typeof src.tasks === 'object') {
@@ -468,7 +470,7 @@ export function normalizeProviderCatalogPayload(res: unknown): ProviderCatalogEn
 
 const ofMachine = (environmentId?: string) => (environmentId ? `?environment=${encodeURIComponent(environmentId)}` : '');
 
-/** What the app asks the server about plans, T3's own questions and background tidying. */
+/** What the app asks the server about plans and background tidying. */
 export const pr11Api = {
   /** The plans of a machine, with their models and efforts. Without one, those of this computer's own T3. */
   getProviderCatalog: async (environmentId?: string): Promise<ProviderCatalogEntry[]> => {
@@ -483,29 +485,6 @@ export const pr11Api = {
     const res = await pr11Fetch<unknown>('/api/providers/catalog');
     return { providers: normalizeProviderCatalogPayload(res), profile: catalogProfileOf(res) };
   },
-
-  /** Submits structured answers to a pending T3 native user-input request via documented MCP. */
-  respondPendingRequest: (
-    threadId: string,
-    requestId: string,
-    payload: {
-      answers: Record<string, string>;
-      expectedQuestionsHash: string;
-      clientRequestId?: string;
-    }
-  ) =>
-    pr11Fetch<{
-      ok: boolean;
-      resolved: boolean;
-      stillPending: boolean;
-      snapshot: DashboardSnapshot;
-    }>(
-      `/api/threads/${encodeURIComponent(threadId)}/requests/${encodeURIComponent(requestId)}/respond`,
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }
-    ).then(assertMutationResult),
 
   /** Configures a thread's provider, model, and optional thinking level / effort. */
   configureThreadWithEffort: (

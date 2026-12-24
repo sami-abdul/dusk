@@ -16,6 +16,7 @@
 import assert from 'node:assert/strict';
 import { BRAND, brandPageTitle } from '../packages/shared/dist/brand.js';
 import { dashboardSnapshotSchema, healthResponseSchema } from '../packages/shared/dist/schemas.js';
+import { answersFor, questionsMark, readQuestions, toldAnswers } from '../packages/shared/dist/t3-asks.js';
 import { bootSyntheticApp, FIXTURE, openBrowser, sleep } from './lib/synthetic-app.mjs';
 
 /** The fixture cards by fingerprint. The store issues the ids, so the run reads them once. */
@@ -291,18 +292,19 @@ async function main() {
       check(!(await text('[data-comms-list]')).includes('Contact E'), 'someone whose conversation is archived stays out of All');
       equal(await navBadge('comms'), 3, 'the badge is unchanged on the All tab');
 
-      // Workspace filter: the badge and the default tab move together.
+      // The filter by group: the badge and the default tab move together.
       await showPeople('waiting_on_you');
-      await cdp.click('[data-workspace="ws-alpha"]', 'Alpha workspace');
+      equal(await js(`document.querySelector('[data-sidebar] [role="radiogroup"]').getAttribute('aria-label')`), 'Groups', 'the menu calls them groups');
+      await cdp.click('[data-workspace="ws-alpha"]', 'the group Alpha');
       await waitBadge('comms', 2);
       await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length === 2`, 'two Alpha rows');
       equal(await navBadge('inbox'), 4, 'Alpha has four open cards');
-      await cdp.click('[data-workspace="ws-beta"]', 'Beta workspace');
+      await cdp.click('[data-workspace="ws-beta"]', 'the group Beta');
       await waitBadge('comms', 1);
       await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length === 1`, 'one Beta row');
       check((await text('[data-comms-row]')).includes('Client Tech'), 'the teammate thread sits in Beta');
       equal(await navBadge('inbox'), 1, 'Beta has one open card');
-      await cdp.click('[data-workspace="all"]', 'All workspaces');
+      await cdp.click('[data-workspace="all"]', 'all groups');
       await waitBadge('comms', 3);
     });
 
@@ -473,6 +475,19 @@ async function main() {
       await cdp.selectTab('Closed', '[data-inbox-queue]');
       await waitText('Completed staging verification', 'done card');
       check(!(await js(tabRing)), 'a tab clicked with the mouse keeps no focus ring');
+      // A row with a plate in it draws its ring on a layer of its own, because the plate would cover the row's.
+      const ringOf = (layer) => `(() => {
+        const { outlineStyle, outlineWidth } = getComputedStyle(document.activeElement, ${q(layer)});
+        return outlineStyle !== 'none' && parseFloat(outlineWidth) >= 2;
+      })()`;
+      await js(`(document.querySelector('[data-nav="workstreams"]').focus(), true)`);
+      await cdp.press('Tab', { shift: true });
+      equal(await js(`[document.activeElement.dataset.nav, ${ringOf('::after')}]`), ['inbox', true], 'the open entry of the side bar shows its ring when Tab comes to it');
+      for (const [sel, layer] of [['[data-queue-row]', '::after'], ['[data-workspace]', '']]) {
+        await js(`(document.querySelector('${sel}').focus(), true)`);
+        check(await js(ringOf(layer)), `${sel} shows its ring`);
+      }
+      await blurActive();
       await cdp.selectTab('Open', '[data-inbox-queue]');
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'open queue again');
 
@@ -882,9 +897,18 @@ async function main() {
 
       await cdp.click('[aria-label="Recent activity"]', 'Recent activity');
       await waitText('Synthetic E2E audit entry', 'activity entry');
-      for (const entry of ['Requested revision on draft for Contact C', 'Put 5 cards back where they were']) {
-        check(await bodyHas(entry), `the activity list records "${entry}"`);
+      const activity = await text('[role="dialog"][aria-label="Recent activity"]');
+      for (const entry of ['Asked for changes to the draft for Contact C', 'Put 5 cards back where they were', 'Done: 5 cards']) {
+        check(activity.includes(entry), `the activity list records "${entry}"`);
       }
+      check(!/\b[a-z]+(_[a-z]+)+\b/.test(activity), `the activity list has no name of the code in it: ${activity}`);
+      await cdp.clickText('Answered: ', '[role="dialog"][aria-label="Recent activity"]');
+      await cdp.waitFor(`document.querySelector('[data-card-detail]')?.getAttribute('data-card-id') === ${q(CARD.waiting)}`, 'an entry opens its card');
+      await cdp.waitFor(`!document.querySelector('[role="dialog"][aria-label="Recent activity"]')`, 'and the list closes');
+      await cdp.selectTab('Open', '[data-inbox-queue]');
+
+      await cdp.click('[aria-label="Recent activity"]', 'Recent activity');
+      await waitText('Synthetic E2E audit entry', 'activity entry');
       await closeWindow();
       await cdp.waitFor(`!document.body.innerText.includes('Synthetic E2E audit entry')`, 'activity closed');
 
@@ -951,7 +975,7 @@ async function main() {
       await cdp.clickText('Refresh', '[data-workspace-surface]');
       await waitRequest('/api/workstreams/tracker/refresh');
       await cdp.click('[data-workspace="ws-beta"]');
-      await until(`!document.body.innerText.includes('Payments')`, 'workspace filter excludes hidden tracker');
+      await until(`!document.body.innerText.includes('Payments')`, 'the filter by group leaves out the others');
       check(await bodyHas('Accessibility'), 'visible tracker remains');
       await cdp.click('[data-workspace="all"]');
 
@@ -992,7 +1016,7 @@ async function main() {
 
       await cdp.pointerClick('[data-settings-tab="about"]', 'About tab');
       await cdp.waitFor(`(document.querySelector('[data-about-version]')?.innerText ?? '').startsWith('Version ')`, 'the version that runs');
-      check((await text('[data-update-command]')).includes('sh scripts/update.sh'), 'About names the command for an update');
+      check(/\bsh \S*\/scripts\/update\.sh/.test(await text('[data-update-command]')), 'About names the command for an update, with its folder');
       check((await js(`document.querySelectorAll('[data-notice]').length`)) > 15, 'About lists the work of others');
     });
 
@@ -1154,51 +1178,45 @@ async function main() {
       check(sent[0].text.includes('Save it to the shared folder at 17:00 PKT'), 'the message carries the accepted default');
     });
 
-    // ── 14. A hidden workspace leaves the app while its work keeps arriving, and takes its workstreams along ──
-    await section('workspaces: hide, keep collecting, move a workstream, show again', async () => {
+    // ── 14. A hidden group leaves the app while its work keeps arriving, and takes its workstreams along ──
+    await section('groups: hide, keep collecting, move a workstream, show again', async () => {
       const openCards = synthetic.store.listCards('open');
       const alpha = openCards.filter((c) => c.workspace === 'ws-alpha').length;
       const beta = openCards.filter((c) => c.workspace === 'ws-beta').length;
       check(beta > 0, 'Beta has an open card to hide');
       const waiting = await navBadge('comms');
       const toggle = (id) => cdp.click(`[data-context-toggle="${id}"]`, `${id} switch`);
-      const allLabel = `document.querySelector('[data-workspace="all"]')?.innerText.trim()`;
       const contextOf = (row) => `document.querySelector(${q(`${row} [data-context-picker]`)})?.innerText.trim()`;
       const movePayments = async (choice) => {
-        await cdp.pointerClick(`${PAYMENTS} [data-context-picker]`, 'workspace picker');
-        await cdp.waitFor(`document.querySelectorAll('[role="menu"] [role="menuitemradio"]').length === 2`, 'workspace menu');
-        equal(await js(`document.querySelector(${q(`${PAYMENTS} h2 button`)}).getAttribute('aria-expanded')`), 'false', 'the workspace picker leaves the row closed');
+        await cdp.pointerClick(`${PAYMENTS} [data-context-picker]`, 'group picker');
+        await cdp.waitFor(`document.querySelectorAll('[role="menu"] [role="menuitemradio"]').length === 2`, 'group menu');
+        equal(await js(`document.querySelector(${q(`${PAYMENTS} h2 button`)}).getAttribute('aria-expanded')`), 'false', 'the group picker leaves the row closed');
         await cdp.clickText(choice, '[role="menu"]');
       };
 
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
       await goTo('settings');
-      await until(`document.querySelectorAll('[data-context]').length === 2`, 'Settings lists both workspaces');
+      await until(`document.querySelectorAll('[data-context]').length === 2`, 'Settings lists both groups');
       check(
-        (await text('[data-context-visibility]')).replace(/\s+/g, ' ').startsWith('Workspaces Choose which ones you see. A hidden one sends no alerts, and is up to date when you show it again.'),
-        'the section is called Workspaces and says what hiding does'
+        (await text('[data-context-visibility]')).replace(/\s+/g, ' ').startsWith('Groups Choose which ones you see. A hidden one sends no alerts, and is up to date when you show it again.'),
+        'the section is called Groups and says what hiding does'
       );
-      equal(await js(allLabel), 'All', 'nothing is hidden yet');
-      await cdp.click('[data-workspace="ws-beta"]', 'Beta workspace');
+      equal(await js(`document.querySelector('[data-workspace="all"]').innerText.trim()`), 'All', 'nothing is hidden yet');
+      await cdp.click('[data-workspace="ws-beta"]', 'the group Beta');
       await toggle('ws-beta');
-      await until(`document.querySelector('[data-context="ws-beta"]').innerText.includes('Hidden')`, 'the hidden workspace says so');
-      await until(`!document.querySelector('[data-workspace="ws-beta"]')`, 'Beta leaves the sidebar');
-      equal(
-        await js(`[${allLabel}, document.querySelector('[data-workspace="all"]').getAttribute('aria-checked')]`),
-        ['All visible', 'true'],
-        'the filter falls back from the hidden workspace to All visible'
-      );
+      await until(`document.querySelector('[data-context="ws-beta"]').innerText.includes('Hidden')`, 'the hidden group says so');
+      await until(`!document.querySelector('[data-workspace]')`, 'with one group left there is nothing to choose, and the filter leaves the sidebar');
       await waitBadge('inbox', alpha);
       await waitBadge('comms', waiting - 1);
       await goTo('workstreams');
       await waitText('Payments', 'the visible workstreams');
-      check(!(await bodyHas('Accessibility')), 'Workstreams leaves out the hidden workspace');
-      equal(await js(contextOf(PAYMENTS)), 'Alpha', 'a workstream starts in the workspace its tracker belongs to');
+      check(!(await bodyHas('Accessibility')), 'Workstreams leaves out the hidden group');
+      equal(await js(contextOf(PAYMENTS)), 'Alpha', 'a workstream starts in the group its tracker belongs to');
       await movePayments('Beta (hidden)');
-      await until(`!document.querySelector(${q(PAYMENTS)})`, 'a workstream moved to a hidden workspace leaves with it');
+      await until(`!document.querySelector(${q(PAYMENTS)})`, 'a workstream moved to a hidden group leaves with it');
       await waitText('Payments moved to Beta', 'where the workstream went');
 
-      // What a collector stores when the hidden workspace gets a new ask
+      // What a collector stores when the hidden group gets a new ask
       synthetic.store.upsertCard({
         ...openCards[0], id: undefined, fingerprint: 'e2e_while_hidden', kind: 'decision', workspace: 'ws-beta',
         title: 'Region', summary: 'Asked while Beta was hidden', body: 'Asked while Beta was hidden',
@@ -1209,7 +1227,8 @@ async function main() {
       await toggle('ws-beta');
       await waitBadge('inbox', alpha + beta + 1);
       await waitBadge('comms', waiting);
-      await until(`Boolean(document.querySelector('[data-workspace="ws-beta"]'))`, 'Beta is back in the sidebar');
+      await until(`document.querySelectorAll('[data-workspace]').length === 3`, 'the filter is back in the sidebar, with Beta');
+      equal(await js(`document.querySelector('[data-workspace="all"]').getAttribute('aria-checked')`), 'true', 'it fell back to All while Beta was hidden');
       await goTo('inbox');
       await waitText('Asked while Beta was hidden', 'the ask that came in while it was hidden');
       await browser.navigate(synthetic.baseUrl);
@@ -1223,20 +1242,19 @@ async function main() {
       await toggle('ws-alpha');
       await toggle('ws-beta');
       await waitBadge('inbox', 0);
-      equal(await js(allLabel), 'None visible', 'the sidebar does not call hidden workspaces visible');
       for (const view of ['inbox', 'workstreams', 'comms']) {
         await goTo(view);
-        await until(`Boolean(document.querySelector('[data-all-contexts-hidden]'))`, `${view} says every workspace is hidden`);
+        await until(`Boolean(document.querySelector('[data-all-contexts-hidden]'))`, `${view} says that all groups are hidden`);
       }
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
       await sleep(300);
-      await noOverflow('phone with every workspace hidden');
+      await noOverflow('phone with every group hidden');
       await cdp.click('[data-all-contexts-hidden] button', 'Choose what to show');
-      await until(`document.querySelectorAll('[data-context-hidden]').length === 2`, 'one tap opens the workspace list');
-      await noOverflow('phone workspace list');
-      equal((await text('[data-show-all-contexts]')).split('\n')[0], 'Show all workspaces', 'the button names what it shows');
-      await cdp.click('[data-show-all-contexts]', 'Show all workspaces');
-      await until(`document.querySelectorAll('[data-context-hidden], [data-show-all-contexts]').length === 0`, 'Show all workspaces brings every one back');
+      await until(`document.querySelectorAll('[data-context-hidden]').length === 2`, 'one tap opens the list of groups');
+      await noOverflow('phone list of groups');
+      equal((await text('[data-show-all-contexts]')).split('\n')[0], 'Show all groups', 'the button names what it shows');
+      await cdp.click('[data-show-all-contexts]', 'Show all groups');
+      await until(`document.querySelectorAll('[data-context-hidden], [data-show-all-contexts]').length === 0`, 'Show all groups brings every one back');
       await waitBadge('inbox', alpha + beta + 1);
       // A wide window shows the list next to the card. A phone would show the card that the reload above brought back.
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
@@ -1308,6 +1326,69 @@ async function main() {
       await js(`document.querySelector(${q(menu)}).dispatchEvent(new Event('input', { bubbles: true }))`);
       await update();
       await comes(`Boolean(document.querySelector(${q(menu)}))`, 'what a person picked in a menu does not hold the new page back');
+    });
+
+    // ── 16. What an agent asks with T3's own form stands in the card, and one press sends all of it ──
+    await section('a question of T3: its form in the card, by mouse and on a phone', async () => {
+      const questions = readQuestions([
+        { id: 'size', header: 'Size', question: 'Which size should the banner have?',
+          options: [{ label: 'Small', description: 'Fits above the menu' }, { label: 'Large', description: 'Fills the first screen' }] },
+        { id: 'pages', header: 'Pages', question: 'On which pages should it show?', multiSelect: true, minSelections: 2, required: true,
+          options: ['Home', 'Prices', 'Help'].map((label) => ({ label, description: label })) },
+        { id: 'words', header: 'Question 3', question: 'What should it say?', options: [] },
+      ]);
+      const question = { requestId: 'request-e2e', mark: questionsMark('request-e2e', questions), questions };
+      // As once this computer is connected to its T3, which takes the answers.
+      synthetic.environments.namesReplies = () => true;
+      synthetic.environments.answerQuestion = async (_card, _question, drafts) => toldAnswers(questions, answersFor(questions, drafts));
+      const { card } = synthetic.store.upsertCard({
+        ...synthetic.store.listCards('open')[0], id: undefined, fingerprint: 'e2e_question', kind: 'decision', workspace: 'ws-alpha', priority: 'urgent',
+        title: 'Banner for the shop: Which size should the banner have?', summary: 'Which size should the banner have?', body: 'Which size should the banner have?',
+        items: [], recommendedDefault: null, threadId: 'thread-e2e-banner', threadTitle: 'Banner for the shop', sourceRef: null, askMessageId: null,
+        threadLink: 't3-thread://v2/env-e2e/thread-e2e-banner', askCreatedAt: new Date().toISOString(),
+        metadata: { t3Question: question, t3RuntimeRequest: { type: 'user_input_request', requestId: 'request-e2e', turnItemId: 'item-e2e', questions: [], status: 'waiting' } },
+      });
+      await browser.navigate(synthetic.baseUrl);
+      await goTo('inbox');
+      await openCard(card.id);
+      const FORM = '[data-chat-variant="ask"] [data-question-form]';
+      const button = `document.querySelector(${q(`${FORM} [data-send-answers]`)})`;
+      const pick = (label) => js(`(Array.from(document.querySelectorAll(${q(`${FORM} label`)})).find((row) => row.innerText.startsWith(${q(label)})).click(), true)`);
+      const read = (await text(FORM)).replace(/\s+/g, ' ');
+      for (const words of ['Size Which size should the banner have?', 'Large Fills the first screen', 'Pick at least 2.', 'What should it say?']) check(read.includes(words), `the form says "${words}"`);
+      check(!/Question 3|Home Home/.test(read), 'and leaves out a heading that only counts and an explanation that only repeats');
+      equal(await count('[data-prompt-composer], [data-decision-panel]'), 0, 'there is no other way to answer');
+      await pick('Large');
+      await pick('Home');
+      equal(await js(`${button}.disabled`), true, 'the button waits until every question has its answer');
+      await noOverflow('a question on a wide window');
+
+      // On a phone the same choices are there, and a finger reaches the button at the end.
+      await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+      await browser.navigate(synthetic.baseUrl);
+      if (!(await count(FORM))) await openCard(card.id);
+      await until(`Boolean(${button})`, 'the form on a phone');
+      equal(await js(`Array.from(document.querySelectorAll(${q(`${FORM} input:checked`)})).length`), 2, 'what was picked is still picked');
+      await pick('Help');
+      await focusOn(`${FORM} textarea[aria-label^="Your answer"]`);
+      await cdp.type('Closed on Friday');
+      await until(`!${button}.disabled`, 'the button is on once all is answered');
+      await blurActive();
+      const place = await js(`(() => {
+        ${button}.scrollIntoView({ block: 'nearest' });
+        const box = ${button}.getBoundingClientRect();
+        return { height: box.height, free: ${button}.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)) };
+      })()`);
+      check(place.free && place.height >= 44, `a finger reaches the button (${q(place)})`);
+      await noOverflow('a question on a phone');
+      await cdp.pointerClick(`${FORM} [data-send-answers]`, 'Send answers');
+      const path = `/api/cards/${card.id}/answer`;
+      await waitRequest(path);
+      equal(requestsTo(path).map(({ body }) => body), [{ requestId: 'request-e2e', mark: question.mark, answers: {
+        size: { picks: [1], own: null }, pages: { picks: [0, 2], own: null }, words: { picks: [], own: 'Closed on Friday' },
+      } }], 'one press sends the places of the picks and the own words, for the question that was shown');
+      await until(`!document.querySelector('[data-queue-row][data-card-id="${card.id}"]')`, 'the card is answered');
+      equal(synthetic.store.getCardById(card.id).metadata.t3Question.told.map(({ answer }) => answer), [['Large'], ['Home', 'Help'], ['Closed on Friday']], 'and keeps what the agent got');
     });
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');
