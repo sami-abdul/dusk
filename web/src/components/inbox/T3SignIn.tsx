@@ -1,13 +1,16 @@
 import { ExternalLink } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
-import { signInLine, type CardSignIn, type SignInField } from '@dusk/shared/t3-sign-ins';
+import { signInLine, type CardSignIn, type SignInAnswer, type SignInField } from '@dusk/shared/t3-sign-ins';
+import { SignInForm } from '@/components/inbox/SignInForm';
 import { MarkdownText } from '@/components/MarkdownText';
 import { CopyAction } from '@/components/rich/CopyAction';
 import { LinksSayWhere } from '@/components/rich/RichContent';
 import { Button } from '@/components/ui/button';
-import { safeHttpUrl } from '@/lib/api';
+import { answerT3 } from '@/lib/answer-t3';
+import { api, safeHttpUrl } from '@/lib/api';
+import { cardToast, cardToastRef } from '@/lib/cardToast';
 import type { Source } from '@/lib/environments-api';
-import type { InboxCard } from '@/lib/types';
+import type { DashboardSnapshot, InboxCard, ReplyFailure } from '@/lib/types';
 
 /** What T3 wants to have typed. The one value of a request that names none is what the title says already. */
 const namedFields = (fields: SignInField[], label: string) =>
@@ -15,14 +18,22 @@ const namedFields = (fields: SignInField[], label: string) =>
 
 /**
  * What an agent asks for on T3's own card: a sign-in, a key or a password, or a yes to connect a machine. It shows
- * all that T3 shows of it, and the answer is given there.
+ * all that T3 shows of it. While T3 takes an answer from here, it has the fields too.
  */
-export function T3SignIn({ card, signIn, online }: { card: InboxCard; signIn: CardSignIn; online: boolean }) {
+export function T3SignIn({ card, signIn, online, onSnapshot }: {
+  card: InboxCard; signIn: CardSignIn; online: boolean; onSnapshot(snapshot: DashboardSnapshot): void;
+}) {
   const { kind, label, words } = signIn;
   const source = card.metadata.environment as Source | undefined;
   const away = !online ? BRAND.name : (card as Partial<Source>).stale && source ? source.environmentName : null;
   const page = safeHttpUrl(words?.url);
-  const fields = words ? namedFields(words.fields, label) : [];
+  const way = card.status === 'open' ? signIn.form : undefined;
+  const fields = words && !way ? namedFields(words.fields, label) : [];
+  const place = source ? `T3 on ${source.environmentName}` : 'T3';
+  const answer = (given: SignInAnswer) => answerT3(card, api.answerSignIn(card.id, { id: signIn.id, mark: way!.mark }, given),
+    `${given.type === 'save' ? 'Saved' : 'Declined'} in ${place}`, onSnapshot);
+  const missed = ({ error, mayHaveArrived }: ReplyFailure) => cardToast.error(
+    mayHaveArrived ? 'Not known yet whether your answer arrived' : 'Not sent', { ...cardToastRef(card), description: error });
   return <div data-sign-in={kind} className="space-y-3 text-[13px] leading-[19px] text-[var(--ink)]">
     <p dir="auto" className="text-[14px] leading-[20px] [overflow-wrap:anywhere]" style={{ fontVariationSettings: '"wght" 600' }}>
       {signInLine(signIn)}
@@ -55,6 +66,8 @@ export function T3SignIn({ card, signIn, online }: { card: InboxCard; signIn: Ca
         </li>)}
       </ul>
     </div>}
+    {words && way && <SignInForm key={signIn.id} title={label} fields={words.fields} way={way} place={place} onAnswer={answer} onMissed={missed}
+      blocked={away ? `${away} cannot be reached right now. You can answer this once it is back.` : null} />}
     {words && !words.isWhole && <p data-sign-in-more className="text-[var(--ink-secondary)]">Not all of it can be shown here. T3 shows the rest.</p>}
   </div>;
 }

@@ -1,6 +1,6 @@
 import { pr11Api } from './pr11-api';
 import { NoAnswerError, reach } from './reach';
-import type { CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, ReplyFailure, T3Drafts } from '@dusk/shared';
+import type { CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, ReplyFailure, SignInAnswer, T3Drafts } from '@dusk/shared';
 import { BRAND, KEEP_NOTHING_HEADER, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import { namesState, newestState, noteState, withWholeState } from './known-state';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, PreferenceRule, Priority, ThreadMessageItem } from './types';
@@ -445,6 +445,13 @@ export const api = {
     apiFetch<{ ok: true; snapshot: DashboardSnapshot }>(`/api/cards/${encodeURIComponent(id)}/answer`, {
       method: 'POST',
       body: JSON.stringify({ requestId, mark, answers }),
+    }).then(assertMutationResult),
+
+  /** What a person gives for a sign-in that T3 asks for. The server hands it to that T3 alone, and nobody here keeps it. */
+  answerSignIn: (id: string, { id: signInId, mark }: { id: string; mark: string }, answer: SignInAnswer) =>
+    apiFetch<{ ok: true; snapshot: DashboardSnapshot }>(`/api/cards/${encodeURIComponent(id)}/sign-in`, {
+      method: 'POST',
+      body: JSON.stringify({ signInId, mark, answer }),
     }).then(assertMutationResult),
 
   /**
