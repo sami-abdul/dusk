@@ -21,6 +21,7 @@ import { DecisionRow } from './DecisionRow';
 import { PhoneSendRow } from './PhoneSendRow';
 import {
   canTakeAllDefaults,
+  choicesFor,
   EMPTY_ROW,
   isPending,
   remainingAfter,
@@ -177,9 +178,10 @@ export function DecisionPanel({
       }
       // A folded list takes no blind choices: its letter keys wait until it is open again.
       if (event.shiftKey || !activeRow || folded) return;
-      if (letter === 'd' && !activeRow.requiresAnswer) {
+      const takes = activeRow.accept ?? 'approve';
+      if (letter === 'd' && choicesFor(activeRow).includes(takes)) {
         event.preventDefault();
-        choose(activeRow, activeRow.accept ?? 'approve');
+        choose(activeRow, takes);
       } else if (letter === 'o') {
         event.preventDefault();
         choose(activeRow, 'override');

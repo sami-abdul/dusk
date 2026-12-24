@@ -61,22 +61,8 @@ export interface ModelEffortSelection {
 }
 
 // ---------------------------------------------------------------------------
-// 2. T3 Runtime Requests (card.metadata.t3RuntimeRequest)
+// 2. An approval that T3 waits for (card.metadata.t3RuntimeRequest)
 // ---------------------------------------------------------------------------
-
-export interface T3SecretRequest {
-  kind: 'secret_request';
-  id?: string;
-  requestId?: string;
-  title: string;
-  reason?: string | null;
-  url?: string | null;
-  urlLabel?: string | null;
-  deviceCode?: string | null;
-  expiresAt?: string | null;
-  t3Url?: string | null;
-  secretName?: string | null;
-}
 
 export interface T3ApprovalRequest {
   kind: 'approval_request';
@@ -88,8 +74,6 @@ export interface T3ApprovalRequest {
   detail?: string | null;
   t3Url?: string | null;
 }
-
-export type T3RuntimeRequest = T3SecretRequest | T3ApprovalRequest;
 
 // ---------------------------------------------------------------------------
 // 3. Unified Automation & Cleanup Settings

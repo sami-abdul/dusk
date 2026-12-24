@@ -6,9 +6,13 @@ import { CommandPalette } from '@/components/CommandPalette';
 import { healthEntries } from '@/components/health/health-words';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { clearDraft, EMPTY_FORM, forgetPendingStart, send, writeDraft } from '@/components/new-thread/starts';
+import { answer, group, place, row } from '@/lib/__tests__/work-builders';
 import { cardOfThread, cardText } from '@/lib/card-search';
+import { readFoundWorkstreams } from '@/lib/found-workstreams-api';
 import { pr11Api } from '@/lib/pr11-api';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
+
+vi.mock('@/lib/found-workstreams-api');
 
 const site = { id: 'p-site', title: 'Northwind site', workspace: 'work', defaultProvider: null, defaultModel: null };
 const nothing = () => {};
@@ -30,6 +34,7 @@ const typeWords = (value: string) => act(async () => {
 
 const onSelectCard = vi.fn();
 const onOpenSettings = vi.fn();
+const onSelectWork = vi.fn();
 const card = (id: string, status: InboxCard['status'], more: Partial<InboxCard> = {}) => ({
   id, status, workspace: 'work', kind: 'decision', title: id, summary: id, body: '', items: [], metadata: {}, priority: 'normal', dueAt: null,
   sender: null, threadId: null, threadTitle: null, askMessageId: null, updatedAt: '2026-12-24T09:00:00.000Z', ...more,
@@ -45,7 +50,7 @@ async function open(projects: DashboardSnapshot['projects'], threads: string[] =
     const [open, change] = useState(true);
     setOpen = change;
     tree = CommandPalette({
-      open, snapshot, onClose: nothing, onNavigate: nothing, onSelectCard, onSelectComms: nothing,
+      open, snapshot, onClose: nothing, onNavigate: nothing, onSelectCard, onSelectWork, onSelectComms: nothing,
       onSyncNow: nothing, onOpenActivity: nothing, onNewWorkstream: nothing, onOpenSettings, onShowShortcuts: nothing, dark, onToggleTheme: nothing,
     });
     return null;
@@ -53,7 +58,10 @@ async function open(projects: DashboardSnapshot['projects'], threads: string[] =
   await act(async () => root.render(<Harness />));
 }
 
+const foundWork = vi.mocked(readFoundWorkstreams);
+
 beforeEach(() => {
+  foundWork.mockReset().mockResolvedValue(answer([], []));
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('window', {
     HTMLIFrameElement: class {}, removeEventListener: nothing, addEventListener: (_: string, run: typeof press) => { press = run; },
@@ -183,7 +191,34 @@ describe('the command palette', () => {
   it('describes Workstreams without a tool that only some computers have', async () => {
     await open([]);
     await typeWords('issues');
-    expect(shown()['screen:workstreams'].sublabel).toBe('What you work on, and where it stands');
+    expect(shown()['screen:workstreams'].sublabel).toBe('What you work on, where it stands and what comes next');
+  });
+
+  it('finds a workstream by its name, its context or its repository, with its group beside it, and opens it', async () => {
+    foundWork.mockResolvedValue(answer([group('north', 'Northwind'), group('lumen', 'Lumen'), group('old', 'Old', { hidden: true })], [
+      row('own', 'north', { name: 'Security', status: 'One review waits for you.' }), row('other', 'lumen', { name: 'Security', status: null }),
+      row('shop', 'north', { name: 'Online shop', context: 'Theo knows the tax rules.', places: [place('p1', 'northwind/security-headers')] }),
+      row('hidden', 'old', { name: 'Security of old' }),
+    ]));
+    await open([], ['Repair the shop']);
+    // All of them would leave no room for the threads
+    expect(Object.values(shown()).map(({ group: kind }) => kind)).toEqual(['Action', 'Action', 'Screen', 'Thread']);
+    await typeWords('security');
+    const lines = () => Object.values(shown()).map(({ id, group: kind, sublabel }) => [id, kind, sublabel]);
+    expect(lines()).toEqual([
+      ['own', 'Workstream', 'Northwind · One review waits for you.'], ['other', 'Workstream', 'Lumen · Nothing is open.'], ['shop', 'Workstream', 'Northwind · northwind/security-headers'],
+    ]);
+    await typeWords('tax rules');
+    expect(lines()).toEqual([['shop', 'Workstream', 'Northwind · Theo knows the tax rules.']]);
+    shown().shop.onSelect();
+    expect(onSelectWork).toHaveBeenLastCalledWith('shop');
+  });
+
+  it('finds everything else also when the workstreams cannot be read', async () => {
+    foundWork.mockRejectedValue(new TypeError('Failed to fetch'));
+    await open([], ['Repair the shop']);
+    await typeWords('shop');
+    expect(Object.keys(shown())).toEqual(['Repair the shop']);
   });
 
   it('finds snoozed and closed cards once words are typed, says where they are, and opens them', async () => {
