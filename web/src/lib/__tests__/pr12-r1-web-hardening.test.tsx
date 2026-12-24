@@ -1343,7 +1343,7 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
     expect(SSE_HEARTBEAT_WATCHDOG_MS).toBeGreaterThanOrEqual(30_000);
     expect(SSE_HEARTBEAT_WATCHDOG_MS).toBeLessThanOrEqual(40_000);
 
-    const stop = startManagedSseStream({
+    const { stop } = startManagedSseStream({
       url: '/api/events',
       watchdogMs: SSE_HEARTBEAT_WATCHDOG_MS,
       closedReadyState: 2,
@@ -4631,7 +4631,7 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
     // Options expose their visible label, sublabel, urgency badge, and group directly without a mismatched aria-label
     expect(html).not.toContain('aria-label="Task 1,');
     expect(html).toContain('Automation &amp; cleanup settings');
-    expect(html).toContain('Configure subscription');
+    expect(html).toContain('Pick the plan that tidies your inbox');
     expect(html).toContain('>Source 1<');
     expect(html).toContain('>Normal<');
     expect(html).toContain('>Needs you<');

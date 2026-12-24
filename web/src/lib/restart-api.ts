@@ -1,5 +1,6 @@
 import type { RestartStatusResponse } from '@dusk/shared';
 import { ApiError, apiFetch } from './api';
+import { foundDusk } from './away';
 
 /** How long a restart may take before the page also says how to start the program by hand. */
 export const RESTART_AWAY_MS = 30_000;
@@ -50,7 +51,11 @@ export async function restartServer(onStep: (step: RestartStep) => void, signal?
     if (signal?.aborted) return;
     const now = await readStatus().catch(() => null);
     if (signal?.aborted) return;
-    if (now && now.bootId !== before.bootId) return onStep({ phase: 'back', status: now });
+    if (now && now.bootId !== before.bootId) {
+      // The line on top must not say that it is stopped once this message is over.
+      foundDusk();
+      return onStep({ phase: 'back', status: now });
+    }
     if (Date.now() - pressedAt < RESTART_AWAY_MS) continue;
     // A restart closes the old start within seconds, so when that one still answers, the press got lost.
     if (now) return onStep({ phase: 'failed', problem: 'It is still running, and nothing was closed.' });

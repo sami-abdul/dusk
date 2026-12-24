@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { EnvironmentView, ReplyFailure } from '@dusk/shared/types';
 import { dispatchToT3Thread, type T3Dispatch } from '../actions/t3-dispatch.js';
-import { localHistoryReadable } from '../adapters/t3-history.js';
+import { historyReadWithin, localHistoryReadable } from '../adapters/t3-history.js';
 import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { checkLocalHistory } from '../collectors/t3.js';
 import { readEnvironmentId, t3ProfileMismatch, t3ProfileProblem, t3ProfileState } from '../config.js';
@@ -46,6 +46,9 @@ const RENEW_BEFORE_MS = 10 * 60_000;
 /** The least time between two codes the `t3` command mints on its own: each adds a client to T3's Sharing & access list. */
 const PAIR_EVERY_MS = 5 * 60_000;
 
+/** A read through the history reader that worked stands for a check of it this long. */
+const READER_TRUSTED_MS = 5 * 60_000;
+
 /** The server's own check of this device. It renews a pairing and changes no setting the operator chose. */
 type Automatic = {
   /** Startup and a completed setup check at once, and may mint a code inside the five-minute wait. */
@@ -85,7 +88,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const profile = sessions.profile();
   if (profile) config.t3BoundEnvironmentId = config.t3EnvironmentId = profile;
   const hosts = new Map<string, T3HostAdapter>();
-  const oldUntil = oldAsksUntil(deps.store);
+  const oldUntil = { asks: oldAsksUntil(deps.store), reports: oldAsksUntil(deps.store, 'reports') };
   const asks = new EnvironmentAskStore(deps.store.db);
   const aggregate = new EnvironmentAggregator(config, asks, deps.store);
   aggregate.oldUntil = oldUntil;
@@ -521,9 +524,11 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    */
   async function checkPass(force: boolean) {
     const readerMatters = localAdapter() !== undefined || (Boolean(deps.autoRegister?.()) && !disconnected());
-    await Promise.all([refresh(), readerMatters && checkReader()]);
+    // The syncs read through the same reader. While that works, a check of its own says nothing new.
+    const readLately = !force && !aggregate.isWaitingForReader && historyReadWithin(config, READER_TRUSTED_MS);
+    await Promise.all([refresh(), readerMatters && !readLately && checkReader()]);
     if (closing.signal.aborted) return;
-    if (!readerMatters) aggregate.check();
+    if (!readerMatters || readLately) aggregate.check();
     if (!force) void refreshLinks();
     await registerLocal(force);
   }

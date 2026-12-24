@@ -26,3 +26,7 @@
 - [x] 4.1 Browser scripts for the Enter rules and the screenshots follow the new step
 - [x] 4.2 Every way through setup in a browser at three sizes, light and dark, with the keyboard only, and with slow and failing answers
 - [x] 4.3 Plans, sign-in state and room against a real T3
+
+## 5. After the steps landed
+
+- [x] 5.1 Text for screen readers scrolls with the setup card it stands in, so no card can be scrolled into empty space
