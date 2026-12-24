@@ -255,8 +255,8 @@ export interface AttachmentReminder {
 }
 
 export interface StagedCardAttachments {
-  /** The ask they were chosen for. They stay when the agent asks again, and the box says so. */
-  askMessageId: string | null;
+  /** The ask they were chosen for, as `askOf` names it. They stay when the agent asks again, and the box says so. */
+  ask: string | null;
   files: File[];
   uploads: Record<string, UploadState>;
   lane: 'min' | 'max' | null;
@@ -282,7 +282,7 @@ export function getStagedCardAttachments(cardId: string): StagedCardAttachments 
     const saved = JSON.parse(raw);
     if (!Array.isArray(saved.attachments)) return null;
     const staged: StagedCardAttachments = {
-      askMessageId: saved.askMessageId ?? null,
+      ask: saved.ask ?? null,
       files: [],
       uploads: {},
       lane: saved.lane === 'min' || saved.lane === 'max' ? saved.lane : null,
@@ -311,7 +311,7 @@ export function setStagedCardAttachments(cardId: string, state: StagedCardAttach
     try {
       // File contents, upload paths and error details stay in memory only.
       window.sessionStorage.setItem(key, JSON.stringify({
-        askMessageId: state.askMessageId, lane: state.lane, attachments,
+        ask: state.ask, lane: state.lane, attachments,
       }));
     } catch {
       // The in-memory record still prevents an automatic reload.

@@ -740,7 +740,10 @@ describe('how often a plan is asked', () => {
     expect(asked.map(({ conversations }) => conversations[0].messages[0].name)).toEqual(all.slice(0, 5).map(({ contact }) => contact));
     for (let run = 0; run < 7; run++) await summarize();
     expect(asked).toHaveLength(40);
-    expect((await summarize()).run).toMatchObject({ status: 'ok', summary: 'No new summary. No more for now: 40 a day is the limit.' });
+    const full = await summarize();
+    expect(full.run).toMatchObject({ status: 'ok', summary: 'No new summary. No more for now: 40 a day is the limit.' });
+    // So "Tidy now" does not say that there was nothing to tidy.
+    expect(full).toMatchObject({ did: '', unfinished: 'No more for now: 40 a day is the limit.' });
     // The limit is no news to someone who hid everybody who waits.
     hidden = ['studio'];
     expect((await summarize()).run.summary).toBe('No new summary.');
@@ -797,6 +800,17 @@ describe('how often a plan is asked', () => {
     await summarize();
     expect(asked).toHaveLength(1);
     expect(about(item)).toMatchObject({ summary: null, waitingOnYou: [{ text: 'Can you send it by Friday?' }] });
+  });
+
+  it('goes on with the others when messages are too long for the plan, and asks a plan that takes them later', async () => {
+    agree();
+    crowd(7);
+    const asked = plan();
+    // More of them than a run asks about.
+    for (let i = 0; i < 6; i++) vi.mocked(llm.runStructuredLlm).mockResolvedValueOnce({ ok: false, error: 'This question is too long.', tooLong: true });
+    expect((await summarize()).run).toMatchObject({ status: 'ok', summary: 'Wrote 1 summary of who waits.', error: null });
+    expect((await summarize()).run.summary).toBe('Wrote 5 summaries of who waits.');
+    expect(asked.map(({ conversations }) => conversations[0].messages[0].name!.slice(0, 7)).slice(0, 2)).toEqual(['Guest G', 'Guest A']);
   });
 
   it.each([

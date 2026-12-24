@@ -56,7 +56,7 @@ describe('PR #11 QA hardening helpers', () => {
   it('keeps files and a lane with their card', () => {
     const fakeFile = { name: 'report.csv', size: 120, lastModified: 100 } as File;
     setStagedCardAttachments('card-1', {
-      askMessageId: 'ask-A',
+      ask: 'ask-A/words',
       files: [fakeFile],
       uploads: { 'report.csv-120-100': { status: 'ready', path: '/tmp/report.csv' } },
       lane: 'max',

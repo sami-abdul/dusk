@@ -1,7 +1,7 @@
 import type { AskChangedMark } from '@/components/decision/logic';
 import { Banner, BannerTitle } from '@/components/ui/banner';
 
-/** `files`: nothing is typed, and the files were attached for an earlier ask. */
+/** `files`: the files were attached for an earlier ask, and no text beside them says so. */
 export type AskChange = AskChangedMark | 'files';
 
 const WORDS: Record<AskChange, string> = {

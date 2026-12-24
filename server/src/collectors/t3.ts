@@ -15,7 +15,7 @@ import { normalizeCommsChannel } from '../db.js';
 import { closingCard, draftLines, readClosingAsk } from './closing-card.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
-import { readTogether, type Row } from './t3-joined-reads.js';
+import { outOfTime, readTogether, type Row, type T3Answer } from './t3-joined-reads.js';
 import { KeptThreads, T3_READ_ALL_MS } from './t3-kept-threads.js';
 import { asCollectedText } from '@dusk/shared/long-text';
 import type {
@@ -447,7 +447,7 @@ const DEFERRAL_HOLD_CORE_PATTERN =
   String.raw`(?:(?:put(?:ting)?|placing)\s+(?:(?![\s.!?;])[^.!?;]{1,35}\s+)?on\s+hold\b|on\s+hold(?=[.!?,;:\s]*$|\s+(?:for\s+now|until\b|till\b|please\b))|hold\s+off|hold(?:ing)?\s+on(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|actually|please|just|let['’]?s|let\s+us|we\s+should|i['’]?ll|we['’]?ll|will)\s+))hold(?:ing)?(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?![\s.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now|pending|open)\b)`;
 
 const DEFERRAL_BASE_CORE_PATTERN =
-  String.raw`(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|no\s+(?:decision|choice|answer|call)(?=[.!?,;:\s]*$|\s+(?:yet|for\s+now|right\s+now|so\s+far|from\s+me|at\s+the\s+moment|on\b|for\b|about\b|regarding\b))|(?:more|additional|extra|some)\s+(?:context|info(?:rmation)?|details?|background|clarity)(?=[.!?,;:\s]*$|\s+(?:please|first|before\b))|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity|explanation)\b|(?:give|send|share|provide)\s+(?:me|us)\s+(?:more\s+|some\s+|additional\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity)\b|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind)\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+a\s+(?:choice|decision)|make\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind|make\s+up\s+(?:my|our)\s+mind)\b|(?:do\s+not|don['’]?t)\s+[a-z]+\b[^.!?;]{0,45}\byet\b|(?:is|are|stays?|remains?)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|(?:leave|keep)\s+(?:(?![\s.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?paus(?:e|ing)(?=[.!,\s]*$|\s+\S)|(?:please\s+)?wait(?:ing)?(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\b|on\b|until\b|till\b))|on\s+my\s+way\b|away\s+from\s+(?:my\s+|the\s+)?(?:laptop|computer|desk|keyboard)\b|be\s+(?:right\s+)?back\s+in\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|gonna|going\s+to))|\bwill)\s+(?:do|handle|check|look\s+at|take\s+care\s+of|answer|reply(?:\s+to)?|review|decide(?:\s+on)?|pick|choose|select|send|merge|deploy|ship|approve|confirm)\s+(?:it|this|that|them)\s+(?:in\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment|few\s+(?:secs?|seconds?|mins?|minutes?|hours?))|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+(?:secs?|seconds?|mins?|minutes?|hours?|days?))|later|soon|shortly|tomorrow|tonight|next\s+week|after\b|once\b|when\b)|(?:i|we)(?:['’]?ll|\s+(?:will|can|need\s+to|want\s+to|should|have\s+to|gonna|going\s+to|am\s+going\s+to|are\s+going\s+to|'m\s+going\s+to|'re\s+going\s+to))\s+(?:(?:decide|pick|choose|select|answer|reply|approve|confirm|proceed|go\s+ahead)(?=[.!,\s]*$|\s+(?:(?:on|about|between|for)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|shortly|next\s+week|after\b|once\b|when\b|in\s+(?:a\s+|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+)|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|consider\b|weigh\b|mull\b|think\s+(?:about|over|through)\b|check\s+(?:in\s+)?with\b|come\s+back\s+to\b|let\s+you\s+know\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:(?:it|this|that)\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|select|approve|answer|commit)\b|(?:(?:please|just)\s+)?(?:explain|summarize|compare|describe|outline|list|walk\s+(?:me|us)\s+through|show(?:\s+(?:me|us))?)\s+(?:(?:the|both|all|these|those|each)\s+)?(?:options?|choices?|trade-?offs?|pros\s+and\s+cons|risks?|differences?|implications?|impact|details?|alternatives?|option\s+[a-z0-9])\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check(?:\s+first|\s+with\b)?|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:(?:this|it|that)\s+)?(?:later|tomorrow|tonight|next\s+week|after\b)|(?:decide|pick|choose|select)\s+(?:later|tomorrow|tonight|next\s+week)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?:ring)?(?=[.!,\s]*$|\s+(?!to\s+(?:you|your)\b)\S))`;
+  String.raw`(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|no\s+(?:decision|choice|answer|call|verdict)(?=[.!?,;:\s]*$|\s+(?:yet|for\s+now|right\s+now|so\s+far|from\s+me|at\s+the\s+moment|on\b|for\b|about\b|regarding\b))|no\s+preference\s+(?:yet|so\s+far)\b|(?:more|additional|extra|some)\s+(?:context|info(?:rmation)?|details?|background|clarity)(?=[.!?,;:\s]*$|[,\s]+please\b|\s+(?:first|before\b))|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity|explanation)\b|(?:give|send|share|provide)\s+(?:me|us)\s+(?:more\s+|some\s+|additional\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity)\b|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind)\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+a\s+(?:choice|decision)|make\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind|make\s+up\s+(?:my|our)\s+mind)\b|(?:do\s+not|don['’]?t)\s+[a-z]+\b[^.!?;]{0,45}\byet\b|(?:is|are|stays?|remains?)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|(?:leave|keep)\s+(?:(?![\s.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?paus(?:e|ing)(?=[.!,\s]*$|\s+\S)|(?:please\s+)?wait(?:ing)?(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\b|on\b|until\b|till\b))|on\s+my\s+way\b|away\s+from\s+(?:my\s+|the\s+)?(?:laptop|computer|desk|keyboard)\b|be\s+(?:right\s+)?back\s+in\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|gonna|going\s+to))|\bwill)\s+(?:do|handle|check|look\s+at|take\s+care\s+of|answer|reply(?:\s+to)?|review|decide(?:\s+on)?|pick|choose|select|send|merge|deploy|ship|approve|confirm)\s+(?:it|this|that|them)\s+(?:in\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment|few\s+(?:secs?|seconds?|mins?|minutes?|hours?))|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+(?:secs?|seconds?|mins?|minutes?|hours?|days?))|later|soon|shortly|tomorrow|tonight|next\s+week|after\b|once\b|when\b)|(?:i|we)(?:['’]?ll|\s+(?:will|can|need\s+to|want\s+to|should|have\s+to|gonna|going\s+to|am\s+going\s+to|are\s+going\s+to|'m\s+going\s+to|'re\s+going\s+to))\s+(?:(?:decide|pick|choose|select|answer|reply|approve|confirm|proceed|go\s+ahead)(?=[.!,\s]*$|\s+(?:(?:on|about|between|for)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|shortly|next\s+week|after\b|once\b|when\b|in\s+(?:a\s+|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+)|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|consider\b|weigh\b|mull\b|think\s+(?:about|over|through)\b|check\s+(?:in\s+)?with\b|come\s+back\s+to\b|let\s+you\s+know\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:(?:it|this|that)\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|select|approve|answer|commit)\b|(?:(?:please|just)\s+)?(?:explain|summarize|compare|describe|outline|list|walk\s+(?:me|us)\s+through|show(?:\s+(?:me|us))?)\s+(?:(?:the|both|all|these|those|each)\s+)?(?:options?|choices?|trade-?offs?|pros\s+and\s+cons|risks?|differences?|implications?|impact|details?|alternatives?|option\s+[a-z0-9])\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check(?:\s+first|\s+with\b)?|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:(?:this|it|that)\s+)?(?:later|tomorrow|tonight|next\s+week|after\b)|(?:decide|pick|choose|select)\s+(?:later|tomorrow|tonight|next\s+week)|park\s+(?:this|that|it)\s+for\s+now|need\s+(?:a\s+(?:bit|little)\s+)?more\s+time(?:\s+to\s+decide)?|need\s+(?:some\s+)?time\s+to\s+(?:decide|think|check|review|read|look|consider|discuss|compare|choose|pick)\b|need\s+to\s+(?:think|discuss)(?=[.!?,;\s]*$|\s+(?:it|this|that|first)\b)|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?:ring)?(?=[.!,\s]*$|\s+(?!to\s+(?:you|your)\b)\S))`;
 
 const DEFERRAL_BASE_RE = new RegExp(String.raw`\b${DEFERRAL_BASE_CORE_PATTERN}\b`, 'i');
 const DEFERRAL_HOLD_RE = new RegExp(String.raw`\b${DEFERRAL_HOLD_CORE_PATTERN}\b`, 'i');
@@ -478,21 +478,39 @@ function stripDeferralPhraseClauses(text: string): string {
 const TRAILING_HARD_BLOCK_OR_REVERSAL_RE =
   /\b(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that|hold\b|on\s+hold\b|wait(?:ing)?\b|paus(?:e|ing)\b|defer(?:ring)?\b|park(?:ing)?\b|not\s+(?:yet|now|sure|ready|decided|chosen)\b|haven['’]?t\s+(?:decided|chosen|picked)\b|have\s+not\s+(?:decided|chosen|picked)\b|no\s+(?:decision|choice|answer)\b|(?:do\s+not|don['’]?t)\s+(?:act|proceed|send|merge|deploy|ship|do|start|run)\b|(?:keep|leave)\b[^.!?;]{0,30}\b(?:open|pending|on\s+hold|paused)\b|let\s+me\s+(?:check|review|think|see|verify|confirm|decide)\b|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should|going\s+to))\s+(?:decide|choose|pick|select|approve)\b)/i;
 
-const SECOND_THOUGHT_RE = /^(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that)\b/i;
+/** A second thought that starts a sentence or a clause. */
+const SECOND_THOUGHT_RE =
+  /(?:[.!?;,:—–]["'”’)\]]*\s*|\s-+\s+|\n\s*|\b(?:and|but|no|oh|hmm+|sorry|wait)\s+)(?:actually|never\s*mind|on\s+second\s+thoughts?|scratch\s+that)\b[\s,.!;:—–-]*/gi;
+/** Speaks of waiting and asks for none: "no need to wait for me", "never mind waiting for the tests". */
+const NO_WAIT_RE =
+  /\b(?:(?:no\s+(?:need|reason|point)|nothing|(?:do|does|should|will|would|need|must|can)(?:\s+not|n['’]?t)|won['’]?t|not|never)\s+(?:(?:need|have)\s+)?(?:(?:to|in)\s+)?(?:wait(?:ing)?|hold(?:ing)?|paus(?:e|ing)|defer(?:ring)?)|(?:without|instead\s+of|stop|never\s*mind(?:\s+about)?)\s+(?:waiting|holding|pausing|deferring))\b[^,.;!?]*/gi;
+/** "pause the old job" is a step of its own, and "pause it" stops what was said. */
+const PAUSES_ANOTHER_RE = /\bpaus(?:e|ing)\s+(?!(?:it|this|that|for|until|till|please|now)\b)\w+[^,.;!?]*/gi;
+/** A step that something is said of, such as "the deploy is broken", which decides nothing. */
+const STEP_IS_RE =
+  /\b(?:the|this|that|our|last)\s+(?:[\w-]+\s+)?(?:merge|deploy|release|rollback|restart|rebase)\s+(?:is|was|has|had|isn['’]?t|hasn['’]?t|did|didn['’]?t|failed|broke|looks|seems|still|keeps|went)\b/gi;
 
-/**
- * Whether the rest of a message takes back what stands before it. "Blue for now, actually hold." does, while "Not sure,
- * actually go with B." gives the answer.
- */
-const takesItBack = (rest: string): boolean =>
-  SECOND_THOUGHT_RE.test(rest) && (hasDecisionDeferralCue(rest) || !CONCRETE_DECISION_ACTION_RE.test(rest));
+/** Whether a message starts with a decision that nothing after it takes back. */
+function opensWithDecision(text: string): boolean {
+  const end = text.search(/(?:(?<=[.!?;,]["'”’)\]]?)|\s[—–-]+)\s/);
+  const [first, rest] = end < 0 ? [text, ''] : [text.slice(0, end), text.slice(end)];
+  return isExplicitConcreteDecisionSentence(first.replace(STEP_IS_RE, ' '), true) && !TRAILING_HARD_BLOCK_OR_REVERSAL_RE.test(rest);
+}
 
-function evaluateDecisionDeferralUnquoted(unquoted: string): {
+function evaluateDecisionDeferralUnquoted(message: string): {
   deferred: boolean;
   hasDeferralCue: boolean;
 } {
-  if (!hasDecisionDeferralCue(unquoted)) {
+  if (!hasDecisionDeferralCue(message)) {
     return { deferred: false, hasDeferralCue: false };
+  }
+  let unquoted = message.replace(NO_WAIT_RE, ' ');
+  if (!hasDecisionDeferralCue(unquoted)) return { deferred: false, hasDeferralCue: false };
+  // What follows a second thought counts. When that neither decides nor asks to wait, what stands before it does.
+  for (const { 0: thought, index } of [...unquoted.matchAll(SECOND_THOUGHT_RE)].slice(-4).reverse()) {
+    if (opensWithDecision(unquoted.slice(index + thought.length))) return { deferred: false, hasDeferralCue: true };
+    if (hasDecisionDeferralCue(unquoted.slice(index).replace(PAUSES_ANOTHER_RE, ' '))) return { deferred: true, hasDeferralCue: true };
+    unquoted = unquoted.slice(0, index);
   }
   const firstBreak = unquoted.match(/(?<=[.!?;]["'”’)\]]{0,20})\s+|\r?\n+/);
   if (firstBreak && firstBreak.index !== undefined) {
@@ -505,7 +523,6 @@ function evaluateDecisionDeferralUnquoted(unquoted: string): {
       ) {
         return { deferred: false, hasDeferralCue: true };
       }
-      if (takesItBack(restJoined)) return { deferred: true, hasDeferralCue: true };
     }
   }
   const sepMatch = unquoted.match(/(?<!\s)(?:\s*[,;—–]\s*|\s+-\s+)/);
@@ -520,7 +537,6 @@ function evaluateDecisionDeferralUnquoted(unquoted: string): {
     ) {
       return { deferred: false, hasDeferralCue: true };
     }
-    if (firstClause && takesItBack(restClause)) return { deferred: true, hasDeferralCue: true };
   }
   if (!CONCRETE_DECISION_ACTION_RE.test(unquoted)) {
     return { deferred: true, hasDeferralCue: true };
@@ -661,7 +677,26 @@ function hasDeclarativeConcreteDecision(
 }
 
 const STATUS_OR_PROGRESS_PROMPT_RE =
-  /\b(?:any\s+updates?|status\s+update|progress\s+update|progress\s+report|(?:give|send|share|provide)\s+(?:me|us)\s+(?:a\s+|an\s+|the\s+|your\s+)?(?:quick\s+|brief\s+|short\s+|current\s+|latest\s+)?(?:(?:status|progress)\s+)?(?:updates?|eta|estimate|summary|recap|status)|(?:share|provide)\s+(?:an?\s+|the\s+|your\s+)?eta|(?:tell|let)\s+(?:me|us)\s+(?:know\s+)?(?:how\s+(?:long|much\s+longer)\b|where\s+(?:things|we)\s+stand\b|(?:if|whether)\s+we(?:['’]re|\s+are)\s+(?:still\s+)?on\s+track\b|(?:the\s+|your\s+)?(?:current\s+)?(?:status|progress|eta)\b|what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?\b)|(?:want|need|would\s+like)\s+to\s+know\s+(?:if|whether|how\s+(?:long|much\s+longer|far)|when|where\s+(?:things|we)\s+stand)\b|(?:are\s+we|if\s+we(?:['’]re|\s+are)|whether\s+we(?:['’]re|\s+are))\s+(?:still\s+)?on\s+track\b|(?:summarize|summarise|recap)\s+(?:what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?|(?:the\s+|your\s+)?(?:current\s+)?(?:progress|status)(?:\s+so\s+far)?)|update\s+(?:me|us)(?:\s+on\s+(?:the\s+|your\s+)?(?:status|progress|eta|this|that|it))?(?=[.!?,;\s]*$|\s+(?:when|on|about|please|now|asap)\b)|where\s+(?:things|we)\s+stand)\b/i;
+  /\b(?:any\s+updates?|(?:status|progress)\s+(?:update|report)|(?:give|send|share|provide|drop)\s+(?:me|us)\s+(?:a\s+|an\s+|the\s+|your\s+)?(?:quick\s+|brief\s+|short\s+|current\s+|latest\s+)?(?:(?:status|progress)\s+)?(?:updates?|eta|estimate|summary|recap|status)|(?:share|provide)\s+(?:an?\s+|the\s+|your\s+)?eta|(?:tell|let)\s+(?:me|us)\s+(?:know\s+)?(?:how\s+(?:long|much\s+longer|far)\b|what(?:['’]?s|\s+is)\s+(?:left|remaining|done|happening|going\s+on)\b|where\s+(?:things|we|it|this)\s+stands?\b|(?:if|whether)\s+we(?:['’]re|\s+are)\s+(?:still\s+)?on\s+track\b|(?:the\s+|your\s+)?(?:current\s+)?(?:status|progress|eta)\b|what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?\b)|(?:want|need|would\s+like)\s+to\s+know\s+(?:if|whether|how\s+(?:long|much\s+longer|far)|when|where\s+(?:things|we)\s+stand)\b|(?:are\s+we|if\s+we(?:['’]re|\s+are)|whether\s+we(?:['’]re|\s+are))\s+(?:still\s+)?on\s+track\b|(?:summarize|summarise|recap)\s+(?:what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?|(?:the\s+|your\s+)?(?:current\s+)?(?:progress|status)(?:\s+so\s+far)?)|(?:report|outline)\s+(?:(?:on\s+)?(?:the|your)\s+)?(?:current\s+)?(?:progress|status|work\s+so\s+far)|brief\s+(?:me|us)|update\s+(?:me|us)(?:\s+on\s+(?:the\s+|your\s+)?(?:status|progress|eta|this|that|it))?(?=[.!?,;\s]*$|\s+(?:when|on|about|please|now|asap)\b)|where\s+(?:things|we)\s+stand)\b/i;
+
+/** Asks for something before there is an answer: "Explain why we need it.", "Details, please.", "I have a question." */
+const ASKS_FIRST_RE = new RegExp(
+  String.raw`(?:^|[.!;,:—–]\s+)(?:(?:please|just|first|so|ok(?:ay)?|sure|thanks|hi|hey|hello|well|but|and)[,.!\s]+){0,4}(?:` +
+    [
+      String.raw`explain\b(?![^.!?;]*\bin\s+(?:the|a|an|our|your|its)\s)`,
+      String.raw`compare\b`,
+      String.raw`walk\s+(?:me|us)\s+through\b`,
+      String.raw`(?:show|send)\s+(?:me|us)\b`,
+      String.raw`tell\s+(?:me|us)\s+(?:more|why|what|which|about)\b`,
+      String.raw`(?:i|we)(?:['’]?d|\s+would)?\s+(?:want|need|like)\s+to\s+(?:understand|know|see|hear)\b`,
+      String.raw`(?:info(?:rmation)?|details?|context|background)[,\s]+please\b`,
+      String.raw`(?:(?:i|we)\s+(?:(?:still|also|just)\s+)?(?:have|had|got)\s+)?(?:(?:an?|one|two|three|some|another|few|more|other|quick|small|short|last)\s+){0,4}questions?\b(?!\s*#?\d)`,
+      String.raw`(?:quick\s+)?status\s+check\b(?=[.!?,;\s]*$|\s+please\b)`,
+      String.raw`before\s+(?:approving|deciding|merging|deploying|shipping|sending)\b`,
+    ].join('|') +
+    String.raw`)|\bplease\s+(?:check|send\s+(?:me|us))\b|\b(?:i|we)\s+(?:still\s+|also\s+)?(?:need|want)\b[^.!?;]{0,30}\blinks?\b`,
+  'i'
+);
 
 /**
  * Questions, clarifications, status pings, or explicit keep-open directives that apply to any
@@ -684,7 +719,7 @@ export function isGeneralFollowUp(message: string): boolean {
   const deferral = evaluateDecisionDeferralUnquoted(unquoted);
   if (deferral.deferred) return true;
   const hasQuestionOrStatusPrompt =
-    /[?？]/.test(text) || LEADING_QUESTION_RE.test(text) || STATUS_OR_PROGRESS_PROMPT_RE.test(text);
+    /[?？]/.test(text) || LEADING_QUESTION_RE.test(text) || STATUS_OR_PROGRESS_PROMPT_RE.test(text) || ASKS_FIRST_RE.test(text);
   if (hasQuestionOrStatusPrompt) {
     return !hasDeclarativeConcreteDecision(text, {
       unquoted,
@@ -3169,6 +3204,8 @@ export class T3KeptReads {
 }
 
 const keptReadScope = new AsyncLocalStorage<T3KeptReads | null>();
+/** For a pass over T3's history: whether the reader ran out of time for a part of it, and whether it goes on all the same. */
+const passScope = new AsyncLocalStorage<{ late: boolean; insists: boolean }>();
 
 /** Runs `fn` with its T3 history reads answered from `kept` where it holds them, and kept there. */
 export function withT3KeptReads<T>(kept: T3KeptReads | null, fn: () => Promise<T>): Promise<T> {
@@ -3186,10 +3223,11 @@ export async function readT3ChangeMark(config: RuntimeConfig, watched?: T3Watche
   const profile = readerProfileKey(config);
   if (!profile) return null;
   const query = t3ChangeMarkSql(watched);
-  const { rows, error } = along
-    ? { rows: await readWithOthers(config, { query, columns: T3_CHANGE_MARK_COLUMNS, maxRows: 1, ofAll: true }), error: null }
+  const answer = along
+    ? await readWithOthers(config, { query, columns: T3_CHANGE_MARK_COLUMNS, maxRows: 1, ofAll: true })
     : await withT3KeptReads(null, () => runT3SqlDetailed<Row>(config, query, 1));
-  if (!rows) return null;
+  if (!answer) return null;
+  const { rows, error } = answer;
   const parts = error || rows.length !== 1 ? [] : T3_CHANGE_MARK_COLUMNS.map((column) => rows[0][column])
     .filter((value) => typeof value === 'string' || typeof value === 'number');
   const worked = parts.length === T3_CHANGE_MARK_COLUMNS.length;
@@ -3197,20 +3235,13 @@ export async function readT3ChangeMark(config: RuntimeConfig, watched?: T3Watche
   return worked ? `${profile}\0${JSON.stringify(parts)}` : null;
 }
 
-interface T3Answer<T> {
-  rows: T[];
-  error: string | null;
-  stderr: string;
-}
-
 /** Reads in one start with the others of the same moment. Null when this one has to go alone. */
 const readWithOthers = (config: RuntimeConfig, read: Parameters<typeof readTogether>[1], ms = READER_BOUNDS.runMs) =>
-  readTogether(config, read, async (all, maxRows) => {
-    const { rows, error } = await startReader(config, all, maxRows, ms);
-    if (error === null) return rows;
+  readTogether(config, read, async (query, maxRows) => {
+    const answer = await startReader(config, query, maxRows, ms);
     // A reader that hangs also keeps each of them waiting now, so the next check of it does not wait for that.
-    noteHistoryRead(config, false);
-    return null;
+    if (answer.error !== null) noteHistoryRead(config, false);
+    return answer;
   });
 
 /**
@@ -3227,14 +3258,18 @@ async function runT3SqlDetailed<T>(
   // A host without the reader reads T3 through its own interface. Starting a missing program on
   // every sync only fails, and an error, never an empty answer, keeps every stored card as it is.
   if (!t3HistoryAvailable(config)) return { rows: [], error: 't3-history is not installed', stderr: '' };
+  const pass = passScope.getStore();
+  // A pass that lacks a part changes nothing, so it asks a busy computer for nothing more.
+  if (pass?.late && !pass.insists) return outOfTime();
   // Inside a watch tick or the 30-second sync, an answer read under the same fingerprint is reused.
   // The check of the reader always runs: it tests the reader, not T3.
   const kept = query === LOCAL_HISTORY_CHECK ? null : keptReadScope.getStore() ?? null;
   const keptKey = `${clampedMaxRows}\0${query}`;
   const keptRows = kept?.get(keptKey);
   if (keptRows) return { rows: keptRows as T[], error: null, stderr: '' };
-  const together = columns && await readWithOthers(config, { query, columns, maxRows: clampedMaxRows }, ms);
-  const answer = together ? { rows: together, error: null, stderr: '' } : await startReader(config, query, clampedMaxRows, ms);
+  const together = columns && await readWithOthers(config, { query, columns, maxRows: clampedMaxRows, insists: pass?.insists }, ms);
+  const answer = together || await startReader(config, query, clampedMaxRows, ms);
+  if (pass && answer.late) pass.late = true;
   if (answer.error === null) {
     kept?.set(keptKey, answer.rows);
   } else {
@@ -3248,13 +3283,14 @@ async function runT3SqlDetailed<T>(
 async function startReader(config: RuntimeConfig, query: string, maxRows: number, ms: number): Promise<T3Answer<Row>> {
   const failed = (error: string, stderr = '') => ({ rows: [], error, stderr });
   // The reader's own limit ends a slow query a few seconds inside the bound that kills it.
-  const seconds = String(Math.max(1, Math.floor(ms / 1000) - 3));
+  const seconds = Math.max(1, Math.floor(ms / 1000) - 3);
+  const started = performance.now();
   const run = await runReader(
     config,
-    ['sql', '--json', ...t3HistoryDbArgs(config), '--max-rows', String(maxRows), '--timeout', seconds, query],
+    ['sql', '--json', ...t3HistoryDbArgs(config), '--max-rows', String(maxRows), '--timeout', String(seconds), query],
     ms
   );
-  if (run.failure) return failed(run.failure === 'timeout' ? 't3-history sql timed out' : 't3-history sql failed');
+  if (run.failure) return run.failure === 'timeout' ? outOfTime() : failed('t3-history sql failed');
   const stderr = run.stderr.trim();
   if (run.code === 0) {
     try {
@@ -3267,6 +3303,8 @@ async function startReader(config: RuntimeConfig, query: string, maxRows: number
   // t3-history sql --json exits with code 1, empty stderr, and explicit '[]' JSON stdout when a valid SELECT returns 0 rows.
   // A silent exit 1 with empty stdout ("") is an execution error, never zero rows.
   if (run.code === 1 && !stderr && run.stdout.trim() === '[]') return { rows: [], error: null, stderr: '' };
+  // At its own limit the reader ends with an error in its own words, so the clock tells.
+  if (performance.now() - started >= seconds * 1000) return { ...outOfTime(), stderr };
   // Errors can include a CLI command or a fragment of the response.
   return failed('t3-history sql failed', stderr);
 }
@@ -3309,9 +3347,9 @@ export async function runT3Sql<T>(
   query: string,
   maxRows = 400,
   columns?: readonly (keyof T & string)[]
-): Promise<{ rows: T[]; error: string | null }> {
-  const res = await runT3SqlDetailed<T>(config, query, maxRows, { columns });
-  return { rows: res.rows, error: res.error };
+): Promise<Omit<T3Answer<T>, 'stderr'>> {
+  const { rows, error, late } = await runT3SqlDetailed<T>(config, query, maxRows, { columns });
+  return { rows, error, late };
 }
 
 function isLegacyRunsSchemaError(stderr: string): boolean {
@@ -3806,6 +3844,9 @@ export async function getThreadTimelineMessagesWithMeta(
   return { messages: messages.reverse(), activeRun: activeRun ?? null, partial };
 }
 
+/** The threads whose runs the reader had no time for when they were read last. */
+const withoutRuns = new Set<string>();
+
 async function readTimelineBatch(
   config: RuntimeConfig, threadId: string, safeLimit: number, beforeIso?: string, beforeId?: string
 ) {
@@ -3907,7 +3948,14 @@ async function readTimelineBatch(
       1, ['present']
     ),
   ]);
-  if (res.error) return null;
+  // Without its steps a message that was taken back would show again.
+  if (res.error || turnItemsRes.late || presenceRes.late) return null;
+  // Without its runs an agent at work would show at rest, so the thread is read again first.
+  if (!runsRes.late) withoutRuns.delete(threadId);
+  else if (!withoutRuns.has(threadId)) {
+    withoutRuns.add(threadId);
+    return null;
+  }
 
   const runsByRunId = new Map<string, RawRunMetaRow>();
   const runsByUserMsgId = new Map<string, RawRunMetaRow[]>();
@@ -4186,6 +4234,8 @@ export async function findInactiveThreadIds(
       FROM orchestration_v2_projection_threads t
       WHERE thread_id IN (${idList})`
     );
+    // A computer that has no time for one of them has none for the next.
+    if (res.late) break;
     if (res.error) continue;
     for (const r of res.rows) {
       const title = r.title ?? '';
@@ -4338,6 +4388,8 @@ export interface T3CollectionResult {
   readWhole?: ReadonlySet<string>;
   metadataUnavailable?: boolean;
   t3Error: string | null;
+  /** The reader ran out of time. Nothing is here then, except from a pass that insists. */
+  late?: boolean;
 }
 
 export interface LocallyClosedCardMeta {
@@ -4370,6 +4422,8 @@ export interface CollectFromT3Options {
   cardMarksByThread?: ReadonlyMap<string, readonly CardMark[]>;
   /** Up to when a long thread needs no second look, for each of them: it was read whole then, and no question from before that waits. */
   readUntil?: ReadonlyMap<string, number>;
+  /** Brings what can be read when the reader runs out of time for a part. Without this such a pass brings nothing. */
+  insists?: boolean;
 }
 
 export interface DispatchedReplyRecord {
@@ -7263,8 +7317,12 @@ async function filterInactiveAndQueuedT3Messages(
  * reader as broken and keeps every stored card, and never throws.
  */
 export async function collectFromT3(...args: Parameters<typeof readT3History>): Promise<T3CollectionResult> {
+  const pass = { late: false, insists: args[4]?.insists ?? false };
   try {
-    return await readT3History(...args);
+    const result = await passScope.run(pass, () => readT3History(...args));
+    if (!pass.late) return result;
+    // Without a part of it agents would show at rest and helpers gone, so such a pass changes nothing. The next one gets further.
+    return { ...pass.insists ? result : failedRead(result.coverage, result.pullRequestsByThread, outOfTime().error!), late: true };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return failedRead({ incomplete: true, threadsScanned: 0, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 0 },
@@ -7413,7 +7471,7 @@ async function readT3History(
     threads.clear();
     for (let offset = 0; ; offset += pageSize) {
       const page = await runT3SqlDetailed<RawThreadRow>(config, `${threadQuery(numbers)} OFFSET ${offset}`, pageSize, { columns: THREAD_COLUMNS });
-      if (page.error) return { error: page.error, stderr: page.stderr };
+      if (page.error) return page;
       for (const row of page.rows) threads.set(row.thread_id, { ...row, title: shortTitle(row.title ?? '') });
       if (page.rows.length < pageSize || offset + pageSize >= page.rows[0].total_threads) return null;
     }
@@ -7471,11 +7529,12 @@ async function readT3History(
   ]);
   let failure = unread;
   if (failure) {
-    withEventLog.clear();
+    // A computer that was only busy still has the same T3. One that never gets to the end may have a T3 that lost its index.
+    if (!failure.late || options?.insists) withEventLog.clear();
     // T3 updated itself and has other tables now. The threads can still be read without the numbers.
     if (numbered && /no such (?:table|column)/i.test(failure.stderr)) failure = await readThreads(NO_T3_NUMBERS);
   }
-  if (failure) return failedRead(coverage, pullRequestsByThread, failure.error);
+  if (failure) return failedRead(coverage, pullRequestsByThread, failure.error!);
   // What is read from here on is as new as the numbers in the list, unless a kept answer stands for it.
   const keptReads = keptReadScope.getStore();
   const reusedBefore = keptReads?.reused;
@@ -7877,6 +7936,8 @@ async function readT3History(
     initialBatchResults.map(({ stepsRes }) => stepsRes),
     liveRuns.runsMetadataError
   );
+  // What follows only works through what was read.
+  if (passScope.getStore()?.late && !options?.insists) return failedRead(coverage, pullRequestsByThread, outOfTime().error!);
   if (filterMeta.metadataUnavailable) {
     console.warn(
       '[t3] turn_items/projection_runs metadata unavailable; withholding unverified user replies:',

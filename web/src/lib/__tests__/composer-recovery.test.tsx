@@ -139,7 +139,7 @@ describe('unsent composer work', () => {
     } else {
       const file = new File(['example'], 'review.txt');
       setStagedCardAttachments('other', {
-        askMessageId: 'ask', lane: kind === 'lane' ? 'max' : null, files: kind === 'lane' ? [] : [file],
+        ask: 'ask/words', lane: kind === 'lane' ? 'max' : null, files: kind === 'lane' ? [] : [file],
         uploads: kind === 'upload' ? { [fileKey(file)]: { status: 'uploading' } } : {},
       });
     }
@@ -164,7 +164,7 @@ describe('unsent composer work', () => {
     const storage = installStorage();
     const files = ['ready.txt', 'pending.csv', 'failed.md'].map((name) => new File(['sample'], name));
     setStagedCardAttachments('draft', {
-      askMessageId: 'ask', lane: 'max', files, uploads: {
+      ask: 'ask/words', lane: 'max', files, uploads: {
         [fileKey(files[0])]: { status: 'ready', path: 'private-path' },
         [fileKey(files[1])]: { status: 'uploading' },
         [fileKey(files[2])]: { status: 'error', message: 'private-detail' },
@@ -212,10 +212,10 @@ describe('unsent composer work', () => {
     installStorage();
     const file = new File(['report'], 'report.txt');
     const upload = () => getStagedCardAttachments('one')?.uploads[fileKey(file)];
-    setStagedCardAttachments('one', { askMessageId: 'old', files: [file], uploads: { [fileKey(file)]: { status: 'uploading' } }, lane: 'max' });
+    setStagedCardAttachments('one', { ask: 'old', files: [file], uploads: { [fileKey(file)]: { status: 'uploading' } }, lane: 'max' });
     updateStagedUpload('one', file, { status: 'ready', path: 'example' });
     expect(upload()?.status).toBe('ready');
-    setStagedCardAttachments('one', { askMessageId: 'new', files: [], uploads: {}, lane: 'min' });
+    setStagedCardAttachments('one', { ask: 'new', files: [], uploads: {}, lane: 'min' });
     updateStagedUpload('one', file, { status: 'error', message: 'Lost connection' });
     expect(getStagedCardAttachments('one')).toMatchObject({ lane: 'min', uploads: {}, files: [] });
   });

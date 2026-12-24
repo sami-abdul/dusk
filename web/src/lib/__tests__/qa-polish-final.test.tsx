@@ -135,7 +135,7 @@ describe('Final QA polish: launch safety, snapshot validation, and boot recovery
       ask: `Approve step ${i + 1}`, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null,
     }));
     setStagedCardAttachments(card.id, {
-      askMessageId: card.askMessageId ?? null, lane: null, files: [], uploads: {},
+      ask: null, lane: null, files: [], uploads: {},
       missing: [{ name: 'diagram.csv', status: 'ready' }],
     });
     try {

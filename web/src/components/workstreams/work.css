@@ -1,5 +1,8 @@
 /* The rows of the Workstreams page. They follow the room of the list, not that of the window. */
 .work-list { container: work-list / inline-size; overflow-anchor: none; }
+/* It scrolls, so nothing in it gives up its height to the rest */
+.work-list > * { flex-shrink: 0; }
+.work-list > [data-work-empty] { flex-basis: auto; }
 
 .work-row {
   position: relative;
