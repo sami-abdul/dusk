@@ -4226,8 +4226,8 @@ export interface EvaluatedThreadAsk {
   items?: NeedsOperatorItem[];
   cardId?: string;
   resolvedAt: string | null;
-  /** The person typed words in T3 when this was the newest question, and they name none of the open ones. */
-  typedUnder?: boolean;
+  /** The first words that the person typed in T3 while this was the newest question and that name no other, by index. */
+  typedUnder?: number;
   /** When the person opened it again on its card. */
   openedAtMs?: number;
 }
@@ -4281,6 +4281,8 @@ export interface T3CollectionResult {
   threadEvalInputsByThread?: Map<string, ThreadEvalInput>;
   recoveredReplyIds?: string[];
   omittedAskFingerprintsByThread?: Map<string, string[]>;
+  /** The threads longer than one read whose every open ask this read saw, in this pass or one before it. */
+  readWhole?: ReadonlySet<string>;
   metadataUnavailable?: boolean;
   t3Error: string | null;
 }
@@ -4313,8 +4315,8 @@ export interface CollectFromT3Options {
   doneRuleFrom?: number;
   /** What was done on the cards of each thread. */
   cardMarksByThread?: ReadonlyMap<string, readonly CardMark[]>;
-  /** When the last sync that read every ask of T3 began. */
-  readUntil?: number;
+  /** When the last sync that read a long thread whole began, for each of them. */
+  readUntil?: ReadonlyMap<string, number>;
 }
 
 export interface DispatchedReplyRecord {
@@ -5331,23 +5333,29 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     if (cycleAsks.length >= 2) hadMultiAskCycle = true;
   };
 
+  /** Whether these are the very words that the question asks for, such as in: Reply "ship it" to release. */
+  const isQuotedIn = (ask: EvaluatedThreadAsk, words: string): boolean => {
+    const command = stripReplyEnvelope(words).replace(/[.!]+$/, '').trim();
+    return command.length >= 2 && command.length <= 40 &&
+      new RegExp(`["“]${escapeRegExp(command)}["”]`, 'i').test(ask.askText);
+  };
+
   /** Whether words typed for this question answer it. `scopedBody` is what stands under a `[Re: …]` header. */
   const isAnswerTo = (ask: EvaluatedThreadAsk, i: number, scopedBody?: string): boolean => {
     const words = scopedBody ?? messages[i].text ?? '';
     const scoped = scopedBody !== undefined;
     if (ask.isAuthAsk) return scoped ? isExplicitAuthCompletion(words) : isMsgAuthCompletion(i);
-    const cleanCmd = stripReplyEnvelope(words).replace(/[.!]+$/, '').trim();
-    const exactQuotedCmd =
-      cleanCmd.length >= 2 &&
-      cleanCmd.length <= 40 &&
-      new RegExp(`["“]${escapeRegExp(cleanCmd)}["”]`, 'i').test(ask.askText);
     return (
-      exactQuotedCmd ||
+      isQuotedIn(ask, words) ||
       (!(scoped ? isHousekeepingText(words) : isMsgHousekeeping(i)) &&
         !(scoped ? isGeneralFollowUp(words) : isMsgGeneralFollowUp(i)) &&
         !isUnrelatedCompletionForChoiceAsk(ask.askText, words))
     );
   };
+
+  /** Whether the agent asked nothing since this question that the message could answer as well. */
+  const isLastAsked = (ask: EvaluatedThreadAsk, i: number): boolean =>
+    !messages.slice(ask.msgIdx + 1, i).some((m) => m.role === 'assistant' && m.text?.includes('?'));
 
   /** Whether each topic word of the message is one of the question's own. */
   const isAllAbout = (ask: EvaluatedThreadAsk, i: number): boolean => {
@@ -5381,7 +5389,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       const ask = [...openAsks, ...leftOpen, ...resolvedAsks].filter(isMarked).at(-1);
       if (!ask) continue;
       takeOut(ask);
-      Object.assign(ask, { resolvedAt: null, typedUnder: false, openedAtMs: mark.atMs });
+      Object.assign(ask, { resolvedAt: null, typedUnder: undefined, openedAtMs: mark.atMs });
       addToTalk(ask);
     }
   };
@@ -5389,6 +5397,9 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   const userTurns: number[] = [];
   const inOneRun = (a: number, b: number): boolean =>
     !messages[a].run_id || !messages[b].run_id || messages[a].run_id === messages[b].run_id;
+  /** Whether the agent had this message when it said DONE: in the run of it, or in one that began later. */
+  const hadRead = (message: number, done: number): boolean =>
+    inOneRun(message, done) || !messages.slice(0, message).some((m) => m.run_id === messages[done].run_id);
 
   /** Closes what a DONE settles beside the questions that closed with their answer. The talk is over then. */
   const settle = (i: number, doneMs: number): void => {
@@ -5402,7 +5413,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       if (!canResolveDone(ask, i, doneMs)) continue;
       const inOneGo = ask.msgIdx >= 0 && inOneRun(ask.msgIdx, i) &&
         !userTurns.some((j) => j > ask.msgIdx && inOneRun(j, i));
-      if (askedForAll || ask.typedUnder || (!ask.openedAtMs && (inOneGo || (onItsOwn && isOver(ask, doneMs))))) {
+      const dealtWith = ask.typedUnder !== undefined && hadRead(ask.typedUnder, i);
+      if (askedForAll || dealtWith || (!ask.openedAtMs && (inOneGo || (onItsOwn && isOver(ask, doneMs))))) {
         resolveAsk(ask, messages[i].created_at);
       }
     }
@@ -5459,7 +5471,9 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       if (leftOpen.length > 0) {
         const named = [...leftOpen, ...openAsks].filter((ask) =>
           canResolve(ask, i, msgMs) &&
-          (scopedHeaderMatch ? doesScopedHeaderMatchAsk(scopedHeaderMatch[1], ask) : isAllAbout(ask, i)));
+          (scopedHeaderMatch
+            ? doesScopedHeaderMatchAsk(scopedHeaderMatch[1], ask)
+            : isAllAbout(ask, i) || (isQuotedIn(ask, msgText) && isLastAsked(ask, i))));
         if (named.length === 1 && leftOpen.includes(named[0])) {
           if (isAnswerTo(named[0], i, scopedHeaderMatch ? strippedReplyBody : undefined)) {
             resolveAsk(named[0], msg.created_at);
@@ -5659,7 +5673,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
             }
             // Words that name none of them count for the newest question, where the talk is, once the agent
             // is done with them. A plain thanks says nothing.
-            const newest = cycleAsks.reduce((a, b) => (b.msgIdx > a.msgIdx ? b : a));
+            const newest = cycleAsks.reduce((a, b) => ((b.msgIdx - a.msgIdx || b.createdAtMs - a.createdAtMs) > 0 ? b : a));
             const command = stripReplyEnvelope(evalUserText);
             if (
               eligible.every((ask) => openAsks.includes(ask)) &&
@@ -5668,7 +5682,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
               (!BARE_ACK_OR_RESUME_RE.test(command) || /^(?:resume|continue|proceed|go\s+ahead)\b/i.test(command)) &&
               isAnswerTo(newest, i)
             ) {
-              newest.typedUnder = true;
+              newest.typedUnder ??= i;
             }
           }
         }
@@ -5908,7 +5922,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       if (askedAgain && takeOut(askedAgain)) addToTalk(askedAgain);
       const existingOpen = openAsks.find((a) => a.dedupKey === newAsk.dedupKey);
       if (existingOpen) {
-        existingOpen.typedUnder = false;
+        existingOpen.typedUnder = undefined;
         existingOpen.openedAtMs = undefined;
         existingOpen.msgIdx = newAsk.msgIdx;
         existingOpen.messageId = newAsk.messageId;
@@ -7538,7 +7552,8 @@ async function readT3History(
   // asks/activity requiring backfill. Reuse cached older messages when unchanged; otherwise fetch
   // the remaining messages up to THREAD_DEEP_MSG_CEILING in batched single queries (never per-page loops).
   // A DONE that closes only what it answers is no such boundary, unless an earlier sync read what is older.
-  const { doneRuleFrom = Infinity, readUntil = -Infinity } = options ?? {};
+  const { doneRuleFrom = Infinity, readUntil } = options ?? {};
+  const readWhole = new Set<string>();
   const deepCandidates = withMessages.filter((th) => {
     const initialCount = rawScannedCountByThread.get(th.thread_id) ?? 0;
     if (initialCount < THREAD_MSG_WINDOW_SIZE || th.msg_count <= initialCount) return false;
@@ -7546,11 +7561,12 @@ async function readT3History(
     const mayHavePreWindowScopedReply =
       th.has_scoped_reply === 1 ||
       Boolean(dispatchedRepliesByThread.get(th.thread_id)?.some((r) => Boolean(r.cardId)));
-    const bounding = Date.parse(existing[0].created_at) <= readUntil
+    const bounding = Date.parse(existing[0].created_at) <= (readUntil?.get(th.thread_id) ?? -Infinity)
       ? existing
       : existing.filter((m) => !(Date.parse(m.created_at) >= doneRuleFrom));
     if (hasUnscopedDoneBoundary(bounding, mayHavePreWindowScopedReply, dispatchedRepliesByThread.get(th.thread_id))) {
       deepThreadScanCache.delete(getDeepScanCacheKey(config, th.thread_id));
+      readWhole.add(th.thread_id);
       return false;
     }
     return (
@@ -7585,6 +7601,7 @@ async function readT3History(
       const combined = sortCollectedMsgsAsc([...freshOlder, ...existing]);
       msgsByThread.set(th.thread_id, combined);
       rawScannedCountByThread.set(th.thread_id, combined.length);
+      readWhole.add(th.thread_id);
       continue;
     }
     uncachedDeepCandidates.push({
@@ -7683,6 +7700,7 @@ async function readT3History(
       const combined = sortCollectedMsgsAsc([...freshOlder, ...existing]);
       msgsByThread.set(cand.th.thread_id, combined);
       rawScannedCountByThread.set(cand.th.thread_id, combined.length);
+      readWhole.add(cand.th.thread_id);
       if (readAfterList()) setCachedDeepScan(cand.cacheKey, cand.sig, freshOlder);
     }
   }
@@ -8142,6 +8160,7 @@ async function readT3History(
     threadEvalInputsByThread,
     recoveredReplyIds,
     omittedAskFingerprintsByThread,
+    readWhole,
     metadataUnavailable: filterMeta.metadataUnavailable,
     coverage, pullRequestsByThread, t3Error: null,
   };

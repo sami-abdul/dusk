@@ -1662,6 +1662,12 @@ export async function createApp(opts?: {
       (fresh.askMessageId ?? null) === ask && cardItemsMatch(fresh, items));
   }
 
+  /** The agent knows about the draft of this card now, also when a sync closed the card meanwhile or gave it another draft. */
+  const draftAnswered = (card: InboxCard, sentAt: string | undefined) => {
+    const { id } = cardDraft(card);
+    if (card.kind === 'outbound_draft' && id && sentAt) store.answerDraft(id, card.id, sentAt);
+  };
+
   /** Why the card of a paired link takes no answer from here, whatever its machine is doing, or null. */
   function refuseLinked(card: InboxCard, source: LinkedSource, { attachments, expectedTextHash }: {
     attachments?: readonly unknown[]; expectedTextHash?: string;
@@ -2970,10 +2976,8 @@ export async function createApp(opts?: {
                 resolutionNote: card.kind === 'auth_grant' ? 'operator_confirmed' : unquotedMessage.slice(0, 140),
                 resolvedAt: sentAt,
               });
-            } else if (draft?.id && sentAt) {
-              // The agent knows about the draft now, also when a sync closed the card in the meantime or
-              // gave it another draft.
-              store.answerDraft(draft.id, card.id, sentAt);
+            } else {
+              draftAnswered(card, sentAt);
             }
             // Only approve the exact matching draft when explicitly confirmed via slide-to-confirm
             if (body.confirmSent && card.kind === 'outbound_draft' && card.threadId) {
@@ -3241,6 +3245,8 @@ export async function createApp(opts?: {
           resolvedNow = true;
         }
         store.reconcileWorkstreamsFromOpenCards();
+      } else if (composed.allResolved) {
+        draftAnswered(card, sentAt);
       }
       if (source && composed.allResolved) environments.answered(source);
 

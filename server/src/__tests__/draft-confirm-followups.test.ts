@@ -1175,7 +1175,12 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
     expect([state(first.id), state(second)]).toEqual(['archived', 'approved']);
   });
 
-  it('finishes it too when a newer version closed its card while the answer went out', async () => {
+  it.each<[string, (card: { id: string; askMessageId?: string | null }) => ReturnType<typeof post>]>([
+    ['in other words', (card) => post(`/api/cards/${encodeURIComponent(card.id)}/reply`, { message: 'Make it shorter.' })],
+    ['with a choice of its own', (card) => post(`/api/cards/${encodeURIComponent(card.id)}/decide`, {
+      decisions: [{ index: 0, choice: 'override', overrideText: 'Make it shorter.' }], expectedAskMessageId: card.askMessageId,
+    })],
+  ])('finishes one answered %s too when a newer version closed its card while the answer went out', async (_how, answerCard) => {
     say('m-1', 'assistant', DANA);
     const [first] = await start();
     const { localReply } = server.environments;
@@ -1184,7 +1189,7 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
       await sync();
       return localReply(...answer);
     });
-    const answer = await onCard(first.id, { message: 'Make it shorter.' });
+    const answer = await answerCard(cardOf(first.id));
     expect(answer.json()).toMatchObject({ ok: true, askSuperseded: true });
     const second = drafts().find((d) => d.id !== first.id)!.id;
     expect((await confirm(second)).statusCode).toBe(200);

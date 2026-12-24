@@ -6,6 +6,7 @@ const VENUE = 'Which venue for Friday, the mill or the barn?';
 const MENU = 'Which menu for the dinner, fish or pasta?';
 const LABEL = 'Which label colour, red or blue?';
 const SIGN_IN = 'Sign in to the Copper account';
+const RELEASE = 'Reply "go" or "ship it" to release the new version.';
 const THREE = [VENUE, MENU, LABEL];
 
 const block = (state: string, ask = 'none', byDefault = 'none') => `${state}\nNeeds operator: ${ask}\nDefault: ${byDefault}`;
@@ -172,6 +173,38 @@ describe('words typed in T3', () => {
     expect(t.open()).toEqual([VENUE, MENU]);
   });
 
+  it('wait for the DONE to them, and not for one to an answer on a card', () => {
+    const t = three();
+    const answered = t.card(VENUE, 'The mill.');
+    const typed = t.types('Make it short, please.');
+    t.done(answered);
+    expect(t.open()).toEqual([MENU, LABEL]);
+    t.done(typed);
+    expect(t.open()).toEqual([MENU]);
+  });
+
+  it('are dealt with too when the agent says DONE only in a later turn', () => {
+    const t = three();
+    t.types('Go with the second one.'); t.says('Ordering it.'); t.otherAgent(); t.done();
+    expect(t.open()).toEqual([VENUE, MENU]);
+  });
+
+  it('count for the newest question also when the messages of all of them are read no more', () => {
+    const t = thread();
+    for (const ask of [VENUE, MENU]) { t.asks(ask); t.closesCard(ask); }
+    const cards = t.read().resolvedAsks.map((ask) => ({
+      id: ask.askText, fingerprint: ask.dedupKey, kind: ask.kind, priority: ask.priority, summary: ask.askText, body: ask.bodyText,
+      askMessageId: ask.messageId, askCreatedAt: ask.createdAt, items: ask.block!.items,
+    }));
+    for (const ask of [VENUE, MENU]) t.opensCard(ask);
+    const from = t.messages.length;
+    t.types('Go with the second one.'); t.done();
+    const { resolvedCardIds } = evaluateT3ThreadAsks({
+      threadId: 'th', messages: t.messages.slice(from), dispatches: new Map(), doneRuleFrom: 0, cardMarks: t.cardMarks, storedCards: cards,
+    });
+    expect([...resolvedCardIds.keys()]).toEqual([MENU]);
+  });
+
   it('count for none when they speak of an older question without answering it', () => {
     const t = three();
     t.types('Not the barn.'); t.done();
@@ -190,6 +223,18 @@ describe('words typed in T3', () => {
     expect(t.open()).toEqual([VENUE]);
     t.types('The barn, please.');
     expect(t.open()).toEqual([]);
+  });
+
+  it.each([
+    ['answer a question in the very words it asks for', 'All set.', ['ship it', 'Go.'], []],
+    ['do not when the agent asked something else since', 'All set. Shall I tidy up too?', ['ship it', 'Go.'], [RELEASE]],
+    ['do not when they say more than that', 'All set.', ['go through the logs'], [RELEASE]],
+  ])('%s after a DONE that left it open', (_what, words, answers, open) => {
+    for (const answer of answers) {
+      const t = thread();
+      t.asks(RELEASE); t.otherAgent(); t.done(undefined, words); t.types(answer);
+      expect(t.open(), answer).toEqual(open);
+    }
   });
 
   it('answer a new question, whatever a DONE left open before', () => {

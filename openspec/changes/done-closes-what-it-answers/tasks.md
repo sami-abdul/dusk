@@ -21,6 +21,6 @@
 
 ## 4. Checks
 
-- [ ] 4.1 Both on a real T3, on this computer and on a linked one
-- [ ] 4.2 The two fixes of the last change that nobody had read are part of the first review round
+- [x] 4.1 Both on a real T3, on this computer and on a linked one
+- [x] 4.2 The two fixes of the last change that nobody had read are part of the first review round
 - [x] 4.3 The texts of the last change say what holds now

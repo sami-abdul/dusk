@@ -186,6 +186,72 @@ describe('a DONE closes only the card it answers', { timeout: 60_000 }, () => {
     expect(open()).toEqual([MENU, LABEL]);
   });
 
+  /** Lets the next reads of messages older than a sync reads at first fail, or none. Returns the threads that such reads were for. */
+  const olderReads = (failing = 0) => {
+    const threads: string[] = [];
+    const read = vi.mocked(history.runReader).getMockImplementation()!;
+    vi.mocked(history.runReader).mockImplementation(async (config, args, ms) => {
+      const query = String(args.at(-1));
+      if (!/rn > \d+ AND rn <=/.test(query)) return read(config, args, ms);
+      threads.push(...query.match(/th-\d+/g)!);
+      return failing-- > 0 ? { code: null, stdout: '', stderr: '', failure: 'timeout' } : read(config, args, ms);
+    });
+    return threads;
+  };
+
+  it.each([[''], [', also when the older messages cannot be read at first']])(
+    'finds a question from while the server was off, after which more came than a sync reads at once%s', async (fails) => {
+      await agent.asks(VENUE);
+      await start();
+      await restart(async () => {
+        await agent.asks(MENU);
+        for (let i = 0; i < 40; i += 1) {
+          await say('user', `Export ${i} is ready.`, { by: 'agent' });
+          await agent.done();
+        }
+        if (fails) olderReads(1);
+      });
+      expect(open()).toEqual([VENUE, MENU]);
+    });
+
+  it('reads the older messages of a long thread once, however many questions wait in another', async () => {
+    for (let i = 0; i < 12; i += 1) await agent.asks(`Which colour for sign ${i + 1}, red or blue?`);
+    t3.seedThread('th-2');
+    const long = async (words: string, count = 1) => {
+      for (let i = 0; i < count; i += 1) {
+        const runId = `run-long-${i}-${last}`;
+        for (const [role, text] of [['user', words], ['assistant', `${words}\n\n${block('DONE')}`]] as const) {
+          t3.seedMessage(`long-${last + 1}`, 'th-2', role, text, await now(), { createdBy: 'agent', runId });
+        }
+      }
+      t3.seedMessage('long-ask', 'th-2', 'assistant', `Ready.\n\n${block('NEEDS YOU', VENUE)}`, new Date(last - 50).toISOString(), { createdBy: 'agent' });
+      changed();
+    };
+    await long('The export is ready.', 40);
+    const threads = olderReads();
+    await start();
+    expect(threads).toContain('th-2');
+    threads.length = 0;
+    await long('The logo is ready.');
+    await sync();
+    expect(threads).not.toContain('th-2');
+  });
+
+  it('shows a question that is asked again after its answer in T3, also when the limit had put its card aside', async () => {
+    const many = Array.from({ length: 9 }, (_, i) => `Which colour for sign ${i + 1}, red or blue?`);
+    for (const ask of [...many, VENUE]) await agent.asks(ask);
+    await start();
+    await agent.asks(MENU, { byDefault: 'take the fish at 18:00 PKT' });
+    await sync();
+    expect(cardOf(VENUE)).toMatchObject({ status: 'done', resolutionNote: 'capped_by_per_thread_limit' });
+    await say('user', 'Take the mill as the venue.');
+    await agent.asks(VENUE);
+    await sync();
+    await answer(MENU, 'Fish.');
+    await sync();
+    expect(open()).toEqual([...many, VENUE]);
+  });
+
   it('shows the questions beyond ten once there is room, and none is lost', async () => {
     const many = Array.from({ length: 12 }, (_, i) => `Which colour for sign ${i + 1}, red or blue?`);
     for (const ask of many) await agent.asks(ask);
@@ -259,6 +325,14 @@ describe('a card opened again by hand', { timeout: 60_000 }, () => {
     await sync();
     await restart();
     expect(open()).not.toContain(ask);
+  });
+
+  it('stays open also when the agent asks the same again, as the rule that hid it still holds', async () => {
+    await reopened(VENUE, () => setStatus(VENUE, 'hidden', { rememberRule: { matchField: 'keyword', matchValue: 'venue', reason: 'Not now' } }));
+    await agent.asks(VENUE);
+    await sync();
+    await restart();
+    expect(open()).toEqual([VENUE]);
   });
 
   it('stays open though its questions were all answered one by one, and takes other answers', async () => {

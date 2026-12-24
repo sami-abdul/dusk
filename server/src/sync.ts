@@ -844,7 +844,9 @@ export class SyncEngine {
     if (t3Res.t3Error) return;
     const omittedByThread = t3Res.omittedAskFingerprintsByThread;
     let actualAsksOmitted = t3Res.coverage.asksOmitted;
+    const onNoCard = new Set<string>();
     if (omittedByThread || cappedByThread.size > 0) {
+      const parked = new Set(this.store.listParkedCards().map((card) => card.fingerprint));
       const storedActiveFingerprints = new Set<string>();
       for (const c of [...this.store.listCards('open'), ...this.store.listCards('snoozed')]) {
         storedActiveFingerprints.add(c.fingerprint);
@@ -863,6 +865,7 @@ export class SyncEngine {
         for (const fp of threadOmitted) {
           if (!storedActiveFingerprints.has(fp)) {
             totalStillOmitted++;
+            if (!parked.has(fp)) onNoCard.add(tid);
           }
         }
       }
@@ -878,8 +881,16 @@ export class SyncEngine {
         actualAsksOmitted > 0,
     };
     this.store.setMeta('t3_coverage', JSON.stringify(reconciledCoverage));
+    const readUntil = this.t3ReadUntil();
+    for (const id of t3Res.readWhole ?? []) readUntil.set(id, Date.parse(this.t3ReadFrom));
     // What the limit left out is on no card, so the next pass has to find it again.
-    this.store.setMeta('t3_read_until', actualAsksOmitted > 0 ? '' : this.t3ReadFrom);
+    for (const id of readUntil.keys()) if (onNoCard.has(id) || !t3Res.threadVersions.has(id)) readUntil.delete(id);
+    this.store.setMeta('t3_read_until', JSON.stringify(Object.fromEntries(readUntil)));
+  }
+
+  /** When the last pass that read a long thread whole began, for each of them. A restart keeps it. */
+  private t3ReadUntil(): Map<string, number> {
+    return new Map(Object.entries(JSON.parse(this.store.getMeta('t3_read_until') || '{}') as Record<string, number>));
   }
 
   private async reconcileT3AnsweredAndDrafts(
@@ -1006,7 +1017,9 @@ export class SyncEngine {
       { resolvedCardIds, managedThreadIds }
     );
     for (const card of parked) {
-      if (resolvedCardIds.has(card.id)) this.store.updateCardStatus(card.id, 'done', { resolutionNote: 'answered_in_t3' });
+      const resolvedAt = resolvedCardIds.get(card.id);
+      if (!resolvedAt || this.store.isDraftHeld(card.metadata.draftId)) continue;
+      this.store.updateCardStatus(card.id, 'done', { resolutionNote: 'answered_in_t3', resolvedAt });
     }
     return refreshedEvalByThread;
   }
@@ -1268,7 +1281,7 @@ export class SyncEngine {
         manualPriorityByFingerprint: this.collectManualPriorityOverrides(),
         storedOpenCardsByFingerprint: this.collectStoredOpenCardsForCap(),
         doneRuleFrom: this.store.doneRuleFrom(),
-        readUntil: Date.parse(this.store.getMeta('t3_read_until') ?? ''),
+        readUntil: this.t3ReadUntil(),
       }
     );
     return { runtime: await requests, t3Res, autoReconcileEnabled };
