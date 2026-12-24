@@ -498,8 +498,8 @@ async function main() {
       equal(await navBadge('inbox'), FIXTURE.openCardCount, 'Needs you badge');
       equal(
         await js(`Array.from(document.querySelectorAll('[data-queue-section]')).map((s) => s.getAttribute('data-queue-section'))`),
-        ['due', 'waiting'],
-        'the queue groups dated cards first by fulfillment deadline'
+        ['overdue', 'today'],
+        'the queue groups open cards by when the person is needed'
       );
       equal(await js(`document.querySelector('[data-queue-row]').getAttribute('data-card-id')`), CARD.urgent, 'the urgent card leads');
       equal(await js(`document.querySelector('[data-queue-row]').getAttribute('data-urgency')`), 'urgent', 'its urgency is marked');
