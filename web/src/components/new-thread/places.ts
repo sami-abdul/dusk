@@ -1,4 +1,4 @@
-import { BRAND, type DashboardSnapshot, type MachineHealth, type T3Project } from '@dusk/shared';
+import { BRAND, inGroup, type DashboardSnapshot, type MachineHealth, type T3Project } from '@dusk/shared';
 import { onDuskComputer } from '@/lib/dusk-computer';
 import type { ModelEffortSelection, ProviderCatalogEntry } from '@/lib/pr11-types';
 import { resolveWorkstreamEffort } from '../composer/ModelEffortPicker';
@@ -33,8 +33,8 @@ function closedWords(machine: MachineHealth, projects: readonly T3Project[], oth
   if (thisDevice && projects.some(({ environmentId }) => !environmentId)) return null;
   if (state === 'connected') {
     if (projects.length) return null;
-    // The page never hears of projects in a hidden workspace, so it cannot say that there are none.
-    if (hides) return { state: 'No project to show', line: `T3 on ${name} has no project in the workspaces you show. Show a hidden one in Settings, or add a project there.` };
+    // The page never hears of projects in a hidden group, so it cannot say that there are none.
+    if (hides) return { state: 'No project to show', line: `T3 on ${name} has no project in the groups you show. Show a hidden one in Settings, or add a project there.` };
     return { state: 'No project yet', line: `T3 on ${name} has no project yet. Add one there, and it shows here.` };
   }
   const line = () => {
@@ -57,17 +57,19 @@ export function startPlaces(
   { projects = [], t3, contextVisibility }: Pick<DashboardSnapshot, 'projects' | 't3' | 'contextVisibility'>,
   before: readonly StartPlace[] = [],
 ): StartPlace[] {
-  const hides = Boolean(contextVisibility?.hiddenWorkspaceIds.length);
+  const hidden = contextVisibility?.hiddenContextIds ?? [];
   const machines = t3?.machines ?? [];
   const here = machines.find(({ thisDevice }) => thisDevice)?.id ?? HERE;
   const on = (id: string) => {
     const listed = projects.filter((project) => (project.environmentId ?? here) === id);
     const answers = machines.find((machine) => machine.id === id)?.state === 'connected';
-    return listed.length || answers ? listed : before.find((place) => place.id === id)?.projects ?? [];
+    if (listed.length || answers) return listed;
+    // The group of one from before can be hidden since.
+    return before.find((place) => place.id === id)?.projects.filter(({ groupId }) => !groupId || !hidden.includes(groupId)) ?? [];
   };
   const places = machines.map((machine): StartPlace => {
     const own = on(machine.id);
-    return { id: machine.id, name: machine.name, projects: own, closed: closedWords(machine, own, t3?.otherProfile ?? false, hides) };
+    return { id: machine.id, name: machine.name, projects: own, closed: closedWords(machine, own, t3?.otherProfile ?? false, hidden.length > 0) };
   });
   const own = here === HERE ? on(HERE) : [];
   const name = onDuskComputer() ? 'This computer' : `The computer ${BRAND.name} runs on`;
@@ -89,10 +91,10 @@ export function findTarget(places: readonly StartPlace[], { machineId, projectId
  * What an empty window begins with: where the last thread started, or the only project there is. With several
  * it picks none, because an agent in the wrong project is worse than one more press.
  */
-export function firstTarget(places: readonly StartPlace[], workspace: string, last: Target | null): Target {
+export function firstTarget(places: readonly StartPlace[], filter: string, last: Target | null): Target {
   const open = places.filter(({ closed }) => !closed);
   const fitting = open.flatMap((place) => place.projects
-    .filter((project) => workspace === 'all' || project.workspace === workspace)
+    .filter((project) => inGroup(project, filter))
     .map(({ id, title }) => ({ machineId: place.id, projectId: id, title })));
   // T3 has a project of this name for threads that belong to none.
   const named = fitting.filter(({ title }) => title.toLowerCase() !== 'no project');
@@ -107,12 +109,12 @@ export function firstTarget(places: readonly StartPlace[], workspace: string, la
  * What the window shows for what was picked. A picked project stays, with `keep` also when it is not listed any
  * more, because an agent may not start in another project than the words were typed for.
  */
-export function shownTarget(places: readonly StartPlace[], picked: Target, workspace: string, keep: boolean): Target {
+export function shownTarget(places: readonly StartPlace[], picked: Target, filter: string, keep: boolean): Target {
   const { place, project } = findTarget(places, picked);
   const onlyMachine = place !== null && !picked.projectId;
   return keep || project || onlyMachine
     ? { machineId: place?.id ?? picked.machineId, projectId: picked.projectId }
-    : firstTarget(places, workspace, lastStart());
+    : firstTarget(places, filter, lastStart());
 }
 
 /** The project to show once another machine is picked: the one of the same title there, or its only one. */

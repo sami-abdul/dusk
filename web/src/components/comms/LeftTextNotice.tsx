@@ -1,5 +1,6 @@
 import { toast } from '@/components/liquid-glass/glass-toast';
 import type { LeftText } from '@/lib/comms-begun-replies';
+import { copyText } from '@/lib/copy-text';
 import { cn } from '@/lib/utils';
 import type { OpenView } from './useOpenConversation';
 import { Button } from './controls';
@@ -14,12 +15,8 @@ const LABEL: Record<LeftText['kind'], string> = { reply: 'A reply you began', dr
 
 /** Puts words on the clipboard, and says so. */
 export async function copyWords(text: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(text);
-    toast.success('Copied');
-  } catch {
-    toast.error('Could not copy it', { description: 'Select the text and copy it yourself.' });
-  }
+  if (await copyText(text)) toast.success('Copied');
+  else toast.error('Could not copy it', { description: 'Select the text and copy it yourself.' });
 }
 
 export interface LeftTextNoticeProps {

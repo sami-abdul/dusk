@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { BRAND } from '@dusk/shared/brand';
 import { defaultOnboardingPreferences, type AlertSettings } from '@dusk/shared/types';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import webpush from 'web-push';
@@ -18,6 +19,8 @@ type Server = Awaited<ReturnType<typeof createApp>>;
 
 const LAPTOP = 'https://fcm.googleapis.com/fcm/send/laptop';
 const PHONE = 'https://web.push.apple.com/phone';
+/** What Debian's Chromium names, with a made-up end. */
+const CHROMIUM = 'https://jmt17.google.com/fcm/send/chromium';
 /** What Apple answers when it does not like who signed the alert. */
 const APPLE_SAYS_NO = Object.assign(new Error('Received unexpected response code'), {
   statusCode: 403, body: '{"reason":"BadJwtToken"}',
@@ -27,6 +30,12 @@ const card = (over: Partial<InboxCard> = {}): InboxCard => ({
   summary: 'Pick a date', threadId: 'thread-1', askMessageId: 'ask-1', askCreatedAt: '2026-01-15T12:00:00.000Z',
   metadata: {}, ...over,
 }) as InboxCard;
+
+/** A card of an agent on a linked computer, by the ID of that computer. Every one of them is called Studio. */
+const from = (environmentId: string, id: string, over: Partial<InboxCard> = {}) => card({
+  id, fingerprint: id, askMessageId: id, askCreatedAt: new Date().toISOString(),
+  metadata: { environment: { environmentId, environmentName: 'Studio', threadId: id, askId: id } }, ...over,
+});
 
 const NEVER_QUIET: QuietHoursConfig = { enabled: false, start: '22:00', end: '08:00', timezone: null };
 /** The rule in front of the API, where everybody would still be let in. */
@@ -68,10 +77,14 @@ const send = (method: 'GET' | 'POST' | 'PATCH', url: string, payload?: unknown) 
 const pushStatus = async () => (await send('GET', '/api/snapshot')).json().pushStatus;
 const signUp = (endpoint: string) => send('POST', '/api/push/subscribe', { endpoint, keys: { p256dh: 'key', auth: 'auth' } });
 const took = { statusCode: 201, body: '', headers: {} };
+/** A push service that does not know the browser, or not any more. */
+const GONE = Object.assign(new Error('gone'), { statusCode: 410, body: 'push subscription has unsubscribed or expired.' });
 /** A card in the inbox of the running copy, asked for now unless it says when. */
-const add = (id: string, kind: CardKind, askCreatedAt = new Date().toISOString()) => server!.store.upsertCard({
-  ...card({ id, kind, fingerprint: id, threadId: null, askMessageId: null, askCreatedAt }),
-  workspace: 'work', basePriority: 'normal', score: 50, body: id, recommendedDefault: null, defaultDeadlinePkt: null,
+const add = (id: string, kind: CardKind, askCreatedAt = new Date().toISOString()) =>
+  file(server!.store, card({ id, kind, fingerprint: id, threadId: null, askMessageId: null, askCreatedAt }));
+const file = (store: Store, one: InboxCard) => store.upsertCard({
+  ...one,
+  workspace: 'work', basePriority: 'normal', score: 50, body: one.id, recommendedDefault: null, defaultDeadlinePkt: null,
   reversibleDefault: false, items: [], threadTitle: null, threadLink: null, sourceRef: null, sender: null, channel: null,
   buriedTurns: 0, snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [],
 });
@@ -185,6 +198,68 @@ describe('which cards alert', () => {
     expect(sizes()[0]).toBeLessThan(3_900);
   });
 
+  it('those that a computer brings at once make one alert, for the most urgent or the newest of them', async () => {
+    const { push, alerted } = copy();
+    const words = () => vi.mocked(webpush.sendNotification).mock.calls.map(([, body]) => JSON.parse(String(body)).title);
+    const ask = (n: number, over: Partial<InboxCard> = {}) =>
+      from('studio', `ask-${n}`, { title: `Ask ${n}`, askCreatedAt: new Date(Date.now() + n * 1000).toISOString(), ...over });
+    const quiet = ask(9, { priority: 'low' });
+    expect(await push.notifyTogether([ask(1), ask(3), quiet, ask(2)])).toBe(true);
+    await push.notifyTogether([ask(4), ask(5, { priority: 'urgent' }), ask(6)]);
+    expect(words()).toEqual(['Studio: 3 cards need you', '[Urgent] Studio: 3 cards need you']);
+    expect(alerted()).toEqual(['ask-3', 'ask-5']);
+    // Each of them counts as told. A quiet card among them is none, and one that is left alerts with its own words.
+    for (const n of [1, 2, 3, 4, 5, 6]) await push.notifyForCard(ask(n));
+    expect(await push.notifyTogether([ask(1), quiet])).toBe(false);
+    await push.notifyTogether([ask(7), ask(1), quiet]);
+    expect(words().slice(2)).toEqual(['Ask 7']);
+    // Nothing reached the browser, so all of them are told of by the next try.
+    vi.mocked(webpush.sendNotification).mockRejectedValueOnce({ statusCode: 503, body: '' });
+    expect([await push.notifyTogether([ask(8), ask(10)]), await push.notifyTogether([ask(8), ask(10)])]).toEqual([false, true]);
+    expect(words().slice(3)).toEqual(['Studio: 2 cards need you', 'Studio: 2 cards need you']);
+  });
+
+  it('also when two of them have one name, and in a browser that was signed up for only some of these cards', async () => {
+    const store = new Store(':memory:');
+    const { push, browsers } = copy(store);
+    const urgent = from('studio', 'ask-1', { priority: 'urgent' });
+    const tablet = 'https://fcm.googleapis.com/fcm/send/tablet';
+    signUpIn(store, tablet, '2026-01-15T14:00:00Z');
+    vi.setSystemTime(Date.now() + HOUR);
+    const cards = [urgent, from('studio', 'ask-2'), from('studio-2', 'ask-3'), from('studio-2', 'ask-4')];
+    const alone = from('studio', 'ask-5');
+    push.bringTogether(cards);
+    expect(push.sortOut([...cards, alone])).toEqual({ alone: [alone], together: [cards.slice(0, 2), cards.slice(2)] });
+    await push.notifyTogether(cards.slice(0, 2));
+    expect(browsers()).toEqual([LAPTOP, tablet]);
+    // What was there before it signed up is no news to it.
+    await push.notifyTogether([from('studio', 'ask-6', { askCreatedAt: urgent.askCreatedAt }), from('studio', 'ask-7', { askCreatedAt: urgent.askCreatedAt })]);
+    expect(browsers().slice(2)).toEqual([LAPTOP]);
+  });
+
+  it('also when one of them is put away for a while, but not once somebody dealt with it', async () => {
+    const store = new Store(':memory:');
+    const { push } = copy(store);
+    const cards = [1, 2, 3, 4, 5].map((n) => from('studio', `ask-${n}`, { threadId: `@studio/thread-${n}` }));
+    for (const one of cards) file(store, one);
+    push.bringTogether(cards.slice(0, 4));
+    // T3 asks for an approval in the thread of the second, the third is snoozed and the fourth is done.
+    store.updateCardStatus('ask-2', 'done', { resolutionNote: 'behind_another_ask' });
+    store.updateCardStatus('ask-3', 'snoozed', { snoozedUntil: new Date(Date.now() + HOUR).toISOString() });
+    store.updateCardStatus('ask-4', 'done');
+    push.bringTogether(cards.slice(4));
+    for (const { id } of cards.slice(1, 4)) store.updateCardStatus(id, 'open');
+    const ids = (some: InboxCard[]) => some.map(({ id }) => id);
+    expect(ids(push.untold('studio'))).toEqual(['ask-1', 'ask-2', 'ask-3', 'ask-5']);
+    expect(push.untold('studio-2')).toEqual([]);
+    const { alone, together } = push.sortOut(cards);
+    expect([ids(alone), together.map(ids)]).toEqual([['ask-4'], [['ask-1', 'ask-2', 'ask-3', 'ask-5']]]);
+    // One that is left alerts with its own words.
+    expect(push.sortOut(cards.slice(0, 1))).toEqual({ alone: cards.slice(0, 1), together: [] });
+    await push.notifyTogether(cards.slice(0, 2));
+    expect(ids(push.untold('studio'))).toEqual(['ask-3', 'ask-5']);
+  });
+
   it('the ones that never alerted in an earlier version stay quiet after the update', async () => {
     const waiting = card({ kind: 'pr_review', askCreatedAt: '2026-01-10T12:00:00.000Z' });
     const store = new Store(':memory:');
@@ -242,6 +317,21 @@ describe('changing alerts in Settings', () => {
     expect([await alertsAt('2026-07-16T10:29:59Z'), await alertsAt('2026-07-16T10:30:00Z')]).toEqual([false, true]);
     // An hour later in UTC once summer time is over.
     expect([await alertsAt('2026-12-16T03:59:59Z'), await alertsAt('2026-12-16T04:00:00Z')]).toEqual([true, false]);
+  });
+
+  it('counts for cards that a computer brings at once, of which one alerts when the quiet hours end', async () => {
+    await start();
+    vi.setSystemTime(new Date('2026-07-15T00:00:00Z'));
+    await signUp(LAPTOP);
+    const sent = vi.spyOn(webpush, 'sendNotification').mockResolvedValue(took);
+    await send('PATCH', '/api/alerts', { quietHours: { start: '23:00', end: '06:30', timezone: 'UTC' }, alerts: { urgentFailures: false } });
+    vi.setSystemTime(new Date('2026-07-16T03:00:00Z'));
+    const cards = [from('studio', 'ask-1'), from('studio', 'ask-2'), from('studio', 'failed', { kind: 'failed_run' })];
+    expect(await server!.push.notifyTogether(cards)).toBe(false);
+    expect(sent).not.toHaveBeenCalled();
+    vi.setSystemTime(new Date('2026-07-16T06:31:00Z'));
+    expect(await server!.push.notifyTogether(cards)).toBe(true);
+    expect(sent.mock.calls.map(([, body]) => JSON.parse(String(body)).title)).toEqual(['Studio: 2 cards need you']);
   });
 
   it('works for someone who skipped setup, and changes nothing else', async () => {
@@ -429,12 +519,79 @@ describe('alerts of one browser', () => {
     store.close();
   });
 
-  it('forgets a browser whose sign-up is gone', async () => {
+  it.each([
+    ['forty seconds ago', -40_000],
+    ['before the clock was set back an hour', 3_600_000],
+  ])('forgets a browser that signed up %s and is gone', async (_when, ms) => {
     await start();
+    vi.setSystemTime(Date.now() + ms);
     await signUp(LAPTOP);
-    vi.spyOn(webpush, 'sendNotification').mockRejectedValue(Object.assign(new Error('gone'), { statusCode: 410, body: 'expired' }));
+    vi.useRealTimers();
+    const sent = vi.spyOn(webpush, 'sendNotification').mockRejectedValue(GONE);
     expect((await send('POST', '/api/push/test', { endpoint: LAPTOP })).json()).toEqual({ sent: 0, failed: 1, refusal: null });
+    expect(sent).toHaveBeenCalledTimes(1);
     expect(await pushStatus()).toMatchObject({ subscriptionCount: 0, refusal: null });
+  });
+
+  describe('that signed up moments ago', () => {
+    let store: Store;
+    let push: PushService;
+    beforeEach(() => {
+      vi.useFakeTimers();
+      store = new Store(':memory:');
+      push = new PushService(store, { quietHours: NEVER_QUIET, t3EnvironmentId: 'here' } as RuntimeConfig, null, ANYBODY);
+      signUpIn(store, LAPTOP);
+    });
+    afterEach(() => store.close());
+
+    it('gets its test as soon as the push service knows it', async () => {
+      // As Google answered a new Chrome: twice "unsubscribed or expired", and two seconds later it took the test.
+      const sent = vi.spyOn(webpush, 'sendNotification').mockRejectedValueOnce(GONE).mockRejectedValueOnce(GONE).mockResolvedValue(took);
+      const test = push.sendTest(LAPTOP);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await test).toEqual({ sent: 1, failed: 0, refusal: null });
+      expect(sent).toHaveBeenCalledTimes(3);
+      expect(push.browserStatus(LAPTOP)).toEqual({ known: true, refusal: null });
+    });
+
+    it('gets a card and a test at once, also while it saves power', async () => {
+      const sent = vi.spyOn(webpush, 'sendNotification').mockResolvedValue(took);
+      await push.notifyForCard(card({ askCreatedAt: new Date().toISOString() }));
+      await push.sendTest();
+      expect(sent.mock.calls.map(([, , options]) => options?.urgency)).toEqual(['high', 'high']);
+    });
+
+    it('is forgotten when the push service still says after half a minute that it is gone', async () => {
+      const sent = vi.spyOn(webpush, 'sendNotification').mockRejectedValue(GONE);
+      const test = push.sendTest(LAPTOP);
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(push.browserStatus(LAPTOP).known).toBe(true);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await test).toEqual({ sent: 0, failed: 1, refusal: null });
+      expect(push.browserStatus(LAPTOP).known).toBe(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(sent).toHaveBeenCalledTimes(31);
+    });
+
+    it('stays when a card comes too early for it, and the card alerts it with a later sync', async () => {
+      const sent = vi.spyOn(webpush, 'sendNotification').mockRejectedValueOnce(GONE).mockResolvedValue(took);
+      const ask = card({ askCreatedAt: new Date().toISOString() });
+      expect(await push.notifyForCard(ask)).toBe(false);
+      expect([push.browserStatus(LAPTOP).known, push.wouldNotify(ask)]).toEqual([true, true]);
+      expect(await push.notifyForCard(ask)).toBe(true);
+      expect(sent).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('takes Chromium, and says in plain words that it does not know another service', async () => {
+    await start();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    expect((await signUp(CHROMIUM)).statusCode).toBe(200);
+    const refused = await signUp('https://push.example.org/secret-of-this-browser');
+    expect([refused.statusCode, refused.json()]).toEqual([400, { error: `${BRAND.name} does not know the service that brings alerts to this browser.` }]);
+    // The name helps whoever looks into it. The rest of the address is enough to alert that browser.
+    expect(warned.mock.calls.flat().join()).toMatch(/push\.example\.org(?!.*secret)/);
+    expect((await pushStatus()).subscriptionCount).toBe(1);
   });
 
   it('keeps a refused alert for a later try, and opens the card at the address of the browser', async () => {

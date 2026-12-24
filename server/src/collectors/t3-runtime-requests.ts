@@ -55,6 +55,8 @@ export interface RuntimeCollection {
   cards: RuntimeCard[];
   activeRuntimeRequestIds: Set<string>;
   error: string | null;
+  /** The reader ran out of time. */
+  late?: boolean;
 }
 
 /** With this many rows of its own it fits in one start of the reader with the other reads of a pass. */
@@ -265,7 +267,7 @@ export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<R
     const lastId = result.rows.at(-1)?.turn_item_id;
     if (result.error || result.rows.length > PAGE_SIZE ||
         (result.rows.length === PAGE_SIZE && (!lastId || lastId === previousLastId))) {
-      return { cards: [], activeRuntimeRequestIds: new Set(), error: 'Could not read pending T3 requests' };
+      return { cards: [], activeRuntimeRequestIds: new Set(), error: 'Could not read pending T3 requests', late: result.late };
     }
     previousLastId = lastId;
     for (const row of result.rows) {
