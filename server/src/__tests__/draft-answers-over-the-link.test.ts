@@ -8,7 +8,8 @@ afterEach(cleanUp);
 const HELLO = 'Hi Dana, the new header is live. Shall we talk on Monday?';
 const TUESDAY = 'Hi Dana, the new header is live. Shall we talk on Tuesday?';
 const draft = (words: string, who = 'Dana Reyes') => `**Draft for ${who}, WhatsApp**\n\n${words}`;
-const asks = (words: string, ask = 'Send it') => `${draft(words)}\n\nNEEDS YOU\nNeeds operator: ${ask}\nDefault: wait`;
+const ASKS = (ask: string) => `NEEDS YOU\nNeeds operator: ${ask}\nDefault: wait`;
+const asks = (words: string, ask = 'Send it') => `${draft(words)}\n\n${ASKS(ask)}`;
 const ABOUT = `This is about your WhatsApp draft that reads "${HELLO}".`;
 const SENT = `Sent message to Dana Reyes. ${ABOUT}`;
 const CHANGE = `Revise the draft for Dana Reyes: Say Tuesday\n\n${ABOUT}`;
@@ -30,7 +31,7 @@ async function page(inbox: Awaited<ReturnType<typeof startInbox>>) {
   const waiting = () => store.listComms().filter((item) => item.direction === 'outbound_draft' && item.state === 'pending_review');
   const words = () => waiting().map((item) => item.fullText);
   const shows = (...drafts: string[]) => vi.waitFor(() => expect(words()).toEqual(drafts), { timeout: 5000 });
-  await vi.waitFor(() => expect(waiting()).toHaveLength(1), { timeout: 5000 });
+  await vi.waitFor(() => expect(waiting()).not.toHaveLength(0), { timeout: 5000 });
   const [item] = waiting();
   const post = async (url: string, payload: object) => {
     const res = await app.inject({ method: 'POST', url, payload: { clientRequestId: randomUUID(), ...payload } });
@@ -41,7 +42,7 @@ async function page(inbox: Awaited<ReturnType<typeof startInbox>>) {
   return {
     inbox, store, item, waiting, words, shows,
     /** Presses "Mark sent" in Comms. */
-    confirm: (body: object = {}) => act({ action: 'approved_sent', ...body }),
+    confirm: (body: object = {}, one = item) => act({ action: 'approved_sent', ...body }, one),
     /** Asks for a change in Comms. */
     change: (body: object = {}) => act({ action: 'request_revision', revisionNote: 'Say Tuesday', ...body }),
     /** Presses "Mark sent" on the draft's card in the Inbox. */
@@ -103,6 +104,37 @@ for (const [where, options, threadId] of [
       const cards = inbox.store.listCards('open');
       expect(cards.map((one) => one.metadata.draftId)).toEqual([waiting()[0].id]);
       expect(waiting()[0].id).not.toBe(item.id);
+    });
+
+    it('leaves the question about another draft open when the agent is done with this one', async () => {
+      const OMAR = 'Hi Omar, the footer is ready.';
+      const forOmar = draft(OMAR, 'Omar Lindt');
+      for (const oneMessage of [false, true]) {
+        const { t3, inbox, confirm, words, waiting, shows } = await written(options, oneMessage ? `${draft(HELLO)}\n\n${forOmar}\n\n${ASKS('Send both')}` : asks(HELLO));
+        if (!oneMessage) t3.agent(`${forOmar}\n\n${ASKS('Send the other one')}`);
+        await vi.waitFor(() => expect(words().sort()).toEqual([HELLO, OMAR]), { timeout: 5000 });
+        const question = oneMessage ? 'Send both' : 'Send the other one';
+        await inbox.shows(question);
+        // Nothing but its own card closes with a draft that is confirmed. In one message, that is the first one's.
+        const [sent, left] = oneMessage ? ['Omar Lindt', HELLO] : ['Dana Reyes', OMAR];
+        expect(await confirm({}, waiting().find((item) => item.contact === sent)!)).toMatchObject({ status: 200 });
+        for (const state of ['RUNNING', 'DONE']) t3.agent(`Noted.\n\n${state}\nNeeds operator: none\nDefault: none`);
+        await later();
+        expect([oneMessage, words(), await inbox.linked()]).toEqual([oneMessage, [left], [question]]);
+        if (oneMessage) {
+          // A DONE that answers something else is about the whole thread.
+          t3.otherAgent('The deploy went through.');
+          t3.agent(DONE);
+          await shows();
+        } else {
+          const [card] = inbox.store.listCards('open');
+          const said = await inbox.post(`/api/cards/${encodeURIComponent(card.id)}/reply`, { message: 'Not this week.', clientRequestId: randomUUID() });
+          expect(said).toMatchObject({ status: 200, ok: true, keptOpen: false });
+          expect(t3.answers()).toEqual([SENT, expect.stringContaining('Not this week.')]);
+        }
+        await inbox.shows();
+        await cleanUp();
+      }
     });
 
     it('gets its note once when the connection breaks before T3 says that it has it', async () => {
@@ -213,7 +245,7 @@ for (const [where, options, threadId] of [
       expect(t3.answers()).toEqual([SENT]);
     });
 
-    it('is confirmed once a person looked in the thread, after T3 gave no answer and the note is not there', async () => {
+    it('takes the note at the next press after T3 refused it', async () => {
       const { t3, inbox, confirm } = await written(options);
       t3.state.next = 'refused';
       expect(await confirm()).toMatchObject({ status: 502, dispatchFailedBeforeDelivery: true });
@@ -253,13 +285,12 @@ describe('A draft of a machine that is no longer there', () => {
   });
 
   it('is there again, once, when it is paired again', async () => {
-    const { t3, inbox, words, item, waiting } = await written();
+    const { t3, inbox, item } = await written();
     await inbox.app.inject({ method: 'DELETE', url: '/api/environments/studio' });
     await inbox.close();
     pair(t3, inbox.dbPath);
     const again = await page(await startInbox(t3, { dbPath: inbox.dbPath }));
     expect(again.words()).toEqual([HELLO]);
     expect(again.item.id).toBe(item.id);
-    void words; void waiting;
   });
 });

@@ -972,12 +972,17 @@ export class Store {
     this.db.prepare('UPDATE dispatched_replies SET open_ask = ? WHERE id = ?').run(askId, id);
   }
 
-  /** The replies on a thread that left their ask open, newest first. */
-  repliesLeavingAskOpen(threadId: string): { id: string; askId: string }[] {
-    return this.db.prepare(
-      `SELECT message_id AS id, open_ask AS askId FROM dispatched_replies
+  /** The replies on a thread that left their ask open, newest first, as `Aside` in `t3-host/asks.ts` describes them. */
+  repliesLeavingAskOpen(threadId: string): { id: string; askId: string; hasOtherDraft: boolean }[] {
+    const replies = this.db.prepare(
+      `SELECT message_id AS id, open_ask AS askId, draft_id IS NOT NULL AND EXISTS (
+         SELECT 1 FROM comms_items draft WHERE draft.thread_id = reply.thread_id AND draft.source_message_id = reply.open_ask
+           AND draft.direction = 'outbound_draft' AND draft.state = 'pending_review'
+           AND draft.id NOT IN (SELECT draft_id FROM dispatched_replies WHERE thread_id = reply.thread_id AND draft_id IS NOT NULL)
+       ) AS hasOtherDraft FROM dispatched_replies reply
        WHERE thread_id = ? AND open_ask IS NOT NULL AND message_id IS NOT NULL ORDER BY created_at DESC, rowid DESC`
-    ).all(threadId) as { id: string; askId: string }[];
+    ).all(threadId) as { id: string; askId: string; hasOtherDraft: number }[];
+    return replies.map((reply) => ({ ...reply, hasOtherDraft: reply.hasOtherDraft === 1 }));
   }
 
   /** How many answers in a person's own words or choices an ask had. A default and a confirmed draft name their own request. */

@@ -596,6 +596,8 @@ export interface ThreadEvidence {
 export interface Aside {
   id: string;
   askId: string;
+  /** It is about one draft, and its ask waits for another one, which no note was about. */
+  hasOtherDraft?: boolean;
 }
 
 export const MAX_MARKS = 200;
@@ -747,10 +749,22 @@ function wroteAt({ marks, humanAt, asides = [] }: ThreadEvidence, askId: string)
   return asides.some((aside) => aside.askId === askId) ? null : humanAt;
 }
 
-/** Messages with our own `asides` counted as no answer. */
+/**
+ * Messages with our own `asides` counted as no answer. What the agent says to a note about one draft ends
+ * nothing while the ask waits for another draft, as with the history reader.
+ */
 export function notAnswers(marks: readonly MessageMark[], asides: readonly Aside[]): MessageMark[] {
-  const ours = new Set(asides.map((aside) => aside.id));
-  return marks.map((m) => (ours.has(m.id) ? { ...m, human: false } : m));
+  const ours = new Map(asides.map((aside) => [aside.id, aside]));
+  let answers: Aside | undefined;
+  return marks.map((m) => {
+    if (!m.agent) {
+      answers = ours.get(m.id);
+      return answers ? { ...m, human: false } : m;
+    }
+    if (m.streaming || !m.closing) return m;
+    if (asksForSomething(m.closing)) answers = undefined;
+    return answers?.hasOtherDraft ? { ...m, closing: null } : m;
+  });
 }
 
 /** What a thread shows with our own `asides` told from answers. */

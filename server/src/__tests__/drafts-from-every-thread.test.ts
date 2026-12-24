@@ -154,6 +154,44 @@ describe('A draft in a thread', () => {
   });
 });
 
+describe('The thread of a draft', () => {
+  it('is listed once in the panel about the person, whichever way it was read', async () => {
+    const history = ownHistory();
+    const studio = await anotherMachine();
+    for (const one of [thread('header', 'Header', ['assistant', HELLO]),
+      thread('photo', 'The photo for Dana Reyes', ['assistant', draft('Dana Reyes', 'Hi Dana, here is the photo.')])]) {
+      studio.hold(...one);
+      history.hold(...one);
+    }
+    for (const start of [() => dusk(studio), () => here(studio), () => here(studio, history.config)]) {
+      const d = await start();
+      await vi.waitFor(async () => expect(await words(d)).toHaveLength(2), { timeout: 5000 });
+      await vi.waitFor(async () => {
+        const { body } = await d.call('GET', `/comms/people/${encodeURIComponent((await waiting(d))[0].id)}/about`);
+        expect(body.work.map(({ kind, title }: { kind: string; title: string }) => [kind, title]).sort())
+          .toEqual([['thread', 'Header'], ['thread', 'The photo for Dana Reyes']]);
+      }, { timeout: 5000 });
+      await d.close();
+    }
+  });
+
+  it('takes no note once its title is one that the settings leave out', async () => {
+    const studio = await anotherMachine();
+    const [row, messages] = thread('header', 'Header', ['assistant', HELLO]);
+    studio.hold(row, messages);
+    const d = await dusk(studio, database(), { excludeThreadTitlePatterns: ['^private'] });
+    await shows(d, 'Dana Reyes: Hi Dana, the new header is live.');
+    const [{ id }] = await waiting(d);
+    studio.hold({ ...row, title: 'Private: header' }, messages);
+    studio.send(studio.updated(studio.rows.get('header')!));
+    await vi.waitFor(async () => expect(await d.threads()).toEqual([]), { timeout: 5000 });
+    for (const press of [{ action: 'approved_sent' }, { action: 'request_revision', revisionNote: 'Say Tuesday' }]) {
+      expect(await d.call('POST', `/comms/${id}/action`, press)).toMatchObject({ status: 403, body: { error: 'Thread is excluded by policy' } });
+    }
+    expect(studio.state.answers).toEqual([]);
+  });
+});
+
 describe('One draft', () => {
   const usual = { ...READER_BOUNDS };
   // The threads change hands at every check that finds the reader another way than before.
