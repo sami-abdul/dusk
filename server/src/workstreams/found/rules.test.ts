@@ -861,6 +861,64 @@ describe('groups', () => {
     expect(Object.keys(out).sort()).toEqual(['Fabrikam', 'Personal']);
     expect(out.Fabrikam.filter((name) => /dashboard/i.test(name))).toHaveLength(2);
   });
+
+  it('drop the old group name when a whole group joins a client, unless two rows would then share a name', () => {
+    // Whole tracker group "Fabrikam OS" moves into "Fabrikam" (from fabrikam-labs): rows drop "Fabrikam OS", and "Fabrikam labs website" drops "Fabrikam labs".
+    const joined = facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fabrikam-labs/app'), project('w', 'fabrikam-labs-website', 'fabrikam-labs/fabrikam-labs-website'), project('s', 'shop', 'contoso/shop'),
+      ], [
+        ...titled('a', 'Fabrikam: Booking', 'Fabrikam: Wiki'),
+        thread('a', 'Fix it', { by: 'agent', moved: 1, pulls: steps('fabrikam-labs/app') }),
+        thread('w', 'Update the footer', { made: 20 }),
+        thread('s', 'Lamps', { made: 20, pinned: true }),
+      ])],
+      board: [
+        doors,
+        row('plane:planeProjects', 'Fabrikam OS - Home dashboard', 'Fabrikam OS', [['HD-1', 'Cards']]),
+        row('plane:planeProjects', 'Fabrikam OS Patient portal', 'Fabrikam OS', [['PP-1', 'Sign in']]),
+        row('plane:planeProjects', 'Fabrikam OS - API and sign-in', 'Fabrikam OS', [['AS-1', 'Tokens']]),
+      ],
+    });
+    expect(list(joined)).toEqual({
+      Fabrikam: ['API and sign-in', 'Booking', 'Doors', 'Home dashboard', 'Patient portal', 'Website', 'Wiki'],
+      Personal: ['Lamps'],
+    });
+
+    // Short client name ("Fab") + "Fab OS": non-colliding rows drop "Fab OS", while a colliding row keeps its disambiguator.
+    expect(short(
+      row('plane:planeProjects', 'Fab OS - Home dashboard', 'Fab OS', [['HD-1', 'Cards']]),
+      row('plane:planeProjects', 'Fab OS - Patient portal', 'Fab OS', [['PP-1', 'Sign in']]),
+      row('plane:planeProjects', 'Fab OS - API and sign-in', 'Fab OS', [['AS-1', 'Tokens']]),
+      row('plane:planeProjects', 'Fab OS - Booking', 'Fab OS', [['BO-1', 'Calendar']]),
+    )).toEqual({
+      Fab: ['API and sign-in', 'Booking', 'Doors', 'Home dashboard', 'OS booking', 'Patient portal', 'Wiki'],
+      Personal: ['Lamps'],
+    });
+
+    // Two merged tracker groups colliding on "Dashboard" keep their old group disambiguator without repeating the client.
+    expect(short(
+      row('plane:planeProjects', 'Fab Web - Dashboard', 'Fab Web', [['FW-1', 'Web charts']]),
+      row('plane:planeProjects', 'Fab Web - Billing', 'Fab Web', [['FW-2', 'Invoices']]),
+      row('plane:planeProjects', 'Fab Mobile - Dashboard', 'Fab Mobile', [['FM-1', 'Mobile charts']]),
+      row('plane:planeProjects', 'Fab Mobile - Push', 'Fab Mobile', [['FM-2', 'Alerts']]),
+    )).toEqual({
+      Fab: ['Billing', 'Booking', 'Doors', 'Mobile dashboard', 'Push', 'Web dashboard', 'Wiki'],
+      Personal: ['Lamps'],
+    });
+
+    // Sub-area titles absorbed into the client group and "Fabrikam labs website" threads/repos drop the full prefix cleanly.
+    expect(groupsOf({ app: 'fabrikam/app' }, titled('app', 'Fabrikam: Booking', 'Fabrikam: Wiki', 'Fabrikam mobile: Login', 'Fabrikam mobile: Sounds', 'Fabrikam labs website'), ['fabrikam/fabrikam-labs-portal']))
+      .toEqual({ Fabrikam: ['Booking', 'Login', 'Portal', 'Sounds', 'Website', 'Wiki'], Personal: ['Lamps'] });
+
+    // A small group falling into the catch-all group keeps its prefix so its rows stay identifiable.
+    expect(list(facts({ board: [
+      row('plane:planeProjects', 'Doorman - Website', null, [['DW-1', 'Header']]),
+      row('plane:planeProjects', 'Doorman - Bells', null, [['DB-1', 'Chime']]),
+      row('plane:planeProjects', 'Till - Website', null, [['TW-1', 'Prices']]),
+      row('plane:planeProjects', 'Till - Receipts', null, [['TR-1', 'PDF']]),
+    ] }))).toEqual({ Work: ['Doorman bells', 'Doorman website', 'Till receipts', 'Till website'] });
+  });
 });
 
 describe('repositories', () => {

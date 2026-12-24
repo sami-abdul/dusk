@@ -2,7 +2,7 @@ import type { WorkPlacePart } from '../../types.js';
 import { DAY, gather, GONE_MS, mayHold, ownerOf, type Place, type Pull, type Task, type Thread, type Work, type WorkFacts } from './facts.js';
 import { Groups, likeness, withoutGroup, type SortedGroup, type Speaker, type Votes } from './groups.js';
 import { groupNamed } from './named.js';
-import { after, alikeKey, headOf, inside, isFolder, isHead, isKind, isName, isPeriod, keyWords, nameKey, partsOf, plainKey, says, shown, slugWords, spell, telling, unnumbered, withoutVerb } from './names.js';
+import { alikeKey, headOf, inside, isFolder, isHead, isKind, isName, isPeriod, keyWords, nameKey, partsOf, plainKey, says, shown, slugWords, spell, telling, unnumbered, withoutVerb } from './names.js';
 import { isOneOwner, Owners, saysWhen, type Things } from './owners.js';
 import { NAMED_BY, oneWork, PARTS, Piece, PLAIN, withoutPart, type About } from './piece.js';
 import { holdTasks, sharing, type PlaceShare } from './shares.js';
@@ -259,8 +259,9 @@ class Sorter {
     if (known) return known;
     const slug = slugWords(place.name.split('/').at(-1) ?? place.name);
     const group = this.groups.before(slug.map(nameKey));
-    const words = after(slug, group?.words.length ?? 0);
-    const about = { group: group?.key ?? null, text: spell(words), full: spell(slug), words: telling(words).map(nameKey) };
+    const full = spell(slug);
+    const text = group ? withoutGroup(full, group.name) : full;
+    const about = { group: group?.key ?? null, text, full, words: group ? keyWords(text) : telling(slug).map(nameKey) };
     this.aboutPlace.set(place.id, about);
     return about;
   }
@@ -283,9 +284,9 @@ class Sorter {
     // "Acme: Launch security" under "Acme: Launch" is about "Security", not "Launch security".
     const joined = owner ? `${shown(area!)}: ${said}` : '';
     const cut = owner ? withoutGroup(joined, owner.name) : said;
-    const stripped = cut !== joined ? cut : said;
+    const stripped = cut.length < said.length ? cut : said;
     const before = this.groups.before(stripped.split(' ').map(nameKey));
-    const text = before ? after(stripped.split(' '), before.words.length).join(' ').replace(/^[^\p{L}\p{N}]+/u, '') : stripped;
+    const text = before ? withoutGroup(stripped, before.name) : stripped;
     const group = owner?.key ?? before?.key ?? null;
     return { group, text, full: isGroup ? `${shown(area)} ${inside(text)}` : stripped, words: keyWords(text) };
   }
@@ -1108,23 +1109,45 @@ class Sorter {
     const isTracked = !piece.threads.size && places.every(({ scope }) => scope !== null);
     const areas = places.flatMap(({ over }) => [...over]).filter((one) => this.isArea(one, name)).map(shown);
     // "Fabrikam website" under "Fabrikam" would say it twice.
-    return [whose, ...(isTracked ? areas : [])].flatMap((one) => (one && !this.groups.isName(keyWords(one), group.key) ? [`${one} ${inside(name)}`] : [])).concat(isTracked ? places.map(({ kind }) => `${name} in ${shown(kind)}`) : []);
+    return [whose, ...(isTracked ? areas : [])].flatMap((one) => (one && !this.groups.isName(keyWords(one), group.key) ? [withoutGroup(`${one} ${inside(name)}`, group.name)] : [])).concat(isTracked ? places.map(({ kind }) => `${name} in ${shown(kind)}`) : []);
   }
 
   private result(): Sorted {
+    const rest = this.groups.rest(this.pieces.some((piece) => this.groups.all.get(this.groupOf.get(piece)!)!.configured === null));
+    // The group of a client or a product says whose something is. That for the rest does not, so a name in it differs from those of the others too, where anything tells it from them.
+    const isAnybodys = ({ key, name }: SortedGroup) => key === rest || saysWhen(name);
+    // When a whole group joins another real one, the old group's name leaves its rows unless two rows of the new group would then share a name.
+    const mergedInto = new Map<string, string>();
+    for (const [old, its] of Map.groupBy(this.pieces.filter(({ group }) => group !== null), ({ group }) => group!)) {
+      const to = this.groupOf.get(its[0])!;
+      if (to !== old && !this.groups.all.get(old)!.configured && !isAnybodys(this.groups.all.get(to)!) && its.every((piece) => this.groupOf.get(piece) === to)) mergedInto.set(old, to);
+    }
+    const unique = (names: readonly string[]) => names.filter((name, i, all) => all.findIndex((one) => nameKey(one) === nameKey(name)) === i);
     const workstreams = this.pieces.map((piece) => {
       const group = this.groups.all.get(this.groupOf.get(piece)!)!;
       // Without its group in the list, the name has to say it. The one that is in the list says it for all of its names.
       const isAway = piece.group !== null && piece.group !== group.key;
-      const names = piece.names.map(({ text, full }) => withoutGroup(shown(isAway ? full : text), group.name)).filter((name, i, all) => all.findIndex((one) => nameKey(one) === nameKey(name)) === i);
-      return { piece, group, names: names.length ? names : [spell(piece.words)], name: '', whose: isAway ? this.groups.all.get(piece.group!)!.short : this.owners.nameOf(piece) };
+      const old = isAway ? this.groups.all.get(piece.group!)! : null;
+      const isMerged = isAway && mergedInto.get(piece.group!) === group.key;
+      const fallback = [spell(piece.words)];
+      const away = unique(piece.names.map(({ text, full }) => withoutGroup(shown(isAway ? full : text), group.name)));
+      const short = isMerged ? unique(piece.names.map(({ text }) => withoutGroup(withoutGroup(shown(text), old!.name), group.name))) : away;
+      return {
+        piece, group, isMerged, away: away.length ? away : fallback, short: short.length ? short : fallback,
+        names: [] as string[], name: '', whose: isAway ? old!.short : this.owners.nameOf(piece),
+      };
     });
-    const rest = this.groups.rest(workstreams.some(({ group }) => group.configured === null));
+    for (const [, its] of Map.groupBy(workstreams, ({ group }) => group.key)) {
+      const seen = new Map<string, number>();
+      for (const one of its) {
+        const key = alikeKey(one.short[0]);
+        seen.set(key, (seen.get(key) ?? 0) + 1);
+      }
+      for (const one of its) one.names = one.isMerged && (seen.get(alikeKey(one.short[0])) ?? 0) === 1 ? one.short : one.away;
+    }
     // Where two in a group share a name, the one keeps it that the person calls so, then one under its own group, and then one that nobody can be named for. The other says whose it is, or has another name.
     const rank = ({ piece, group, whose }: (typeof workstreams)[number]) => (piece.names[0]?.by ?? 9) * 3 + (piece.group === group.key ? 0 : whose === null ? 1 : 2);
     const signOf = ({ piece, whose }: (typeof workstreams)[number]) => `${whose ?? ''}\n${[...piece.threads, ...piece.places.map(({ id }) => id)].sort()[0] ?? ''}`;
-    // The group of a client or a product says whose something is. That for the rest does not, so a name in it differs from those of the others too, where anything tells it from them.
-    const isAnybodys = ({ key, name }: SortedGroup) => key === rest || saysWhen(name);
     const everywhere = new Set<string>();
     for (const [group, its] of [...Map.groupBy(workstreams, (one) => one.group)].sort(([a], [b]) => Number(isAnybodys(a)) - Number(isAnybodys(b)))) {
       const here = new Set<string>();
