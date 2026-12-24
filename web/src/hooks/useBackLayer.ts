@@ -6,6 +6,9 @@ import { useEffect, useRef } from 'react';
  * The number survives a reload, so entries left over from before one are found and taken away.
  */
 
+/** What lies on what, from below. The back gesture closes the highest first. */
+export const BACK = { view: 0, detail: 1, about: 2, setup: 3, window: 4, menu: 5, picture: 6 } as const;
+
 /** What the layers need of the browser's history. */
 export interface HistoryPort {
   /** The number on the current entry, 0 when it has none. */
@@ -18,7 +21,8 @@ export interface HistoryPort {
 interface Layer {
   /** A higher layer lies on a lower one, whichever opened first. */
   level: number;
-  onBack: (instant: boolean) => void;
+  /** `false` says that the layer stays open for now, so it keeps its place. */
+  onBack: (instant: boolean) => unknown;
 }
 
 /** A browser that does not report a move back would keep every later layer without an entry. */
@@ -67,7 +71,10 @@ export function createBackLayers(port: HistoryPort) {
         clearTimeout(travelling);
         travelling = null;
       } else {
-        for (const layer of layers.splice(port.depth()).reverse()) layer.onBack(instant);
+        const left = layers.splice(port.depth());
+        while (left.length > 0 && left[left.length - 1].onBack(instant) !== false) left.pop();
+        // One that stays open keeps what lies under it too. The next pass gives them their entries again.
+        layers.push(...left);
       }
       plan();
     },
@@ -92,9 +99,10 @@ function sharedLayers() {
 
 /**
  * While `open`, the back gesture calls `onBack` in place of leaving the page. `instant` says that
- * the browser already moved the page, so closing needs no motion of its own.
+ * the browser already moved the page, so closing needs no motion of its own. `onBack` returns `false`
+ * when it cannot close now, as while something is being saved.
  */
-export function useBackLayer(level: number, open: boolean, onBack: (instant: boolean) => void): void {
+export function useBackLayer(level: number, open: boolean, onBack: (instant: boolean) => unknown): void {
   const latest = useRef(onBack);
   latest.current = onBack;
   useEffect(() => {
