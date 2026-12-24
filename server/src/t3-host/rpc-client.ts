@@ -8,9 +8,9 @@ import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js
 import { socketOptions } from './address.js';
 import { authorization, requestJson, socketUrl, type Target } from './transport.js';
 import {
-  AuthError, HostError, UnknownOutcome, dispatchPayload, failure, followed, message, messageStep, newThreadSettings, notGiven, project, projection,
+  AuthError, HostError, UnknownOutcome, dispatchPayload, ending, failure, followed, message, messageStep, newThreadSettings, notGiven, project, projection,
   provider, questionItem, run, runtimeRequest, sequence, shellThread, signInItem, threadId, threadPart, type AuthSession, type Dispatch,
-  type NewThreadSettings, type ShellThread, type SignIn, type StreamEvent,
+  type Ending, type NewThreadSettings, type ShellThread, type SignIn, type StreamEvent,
 } from './types.js';
 
 interface Options {
@@ -797,6 +797,13 @@ export class RpcClient {
       threadId: threadId.parse(id), fields: ['messages', 'runtimeRequests', 'runs'],
       acceptPrunedOffWindowMessages: true, omitCheckpointFiles: true,
     }, { waits }));
+  }
+
+  /** How a thread came to its newest message, with what its runs changed. T3 has to look for that, so it is asked only for a thread whose agent is done. */
+  async ending(id: string): Promise<Ending> {
+    return ending.parse(await this.call('orchestration.getThreadProjection', {
+      threadId: threadId.parse(id), fields: ['messages', 'runs', 'checkpoints'], acceptPrunedOffWindowMessages: true,
+    }, { waits: IDLE_READ_WAITS }));
   }
 
   /** The newest messages of a thread, with no gap between them. `timeline` has older ones too, but not all of them. */

@@ -15,9 +15,9 @@ import { questionsText } from '@dusk/shared/t3-asks';
 import { signInLine, signInOf } from '@dusk/shared/t3-sign-ins';
 import type { EnvironmentSource, HostStatus, RunFailure, ScanMachineState } from '@dusk/shared/types';
 import {
-  anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, isHeld, isPlaceholder, latestClosing, laterHuman, newestOf,
+  anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, isHeld, isPlaceholder, lastSaid, latestClosing, laterHuman, newestOf,
   notAnswers, noteHuman, noteMessage, noteRead, onRun, openClosingAsk, openPlainAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
-  sameMomentBefore, stands, stopped, takenBackBy, tellsOfFailure, time, withAsides, BEHIND, LEFT_LIST, NOT_PENDING, RECOVERED,
+  sameMomentBefore, saysDone, stands, stopped, takenBackBy, tellsOfFailure, time, withAsides, BEHIND, LEFT_LIST, NOT_PENDING, RECOVERED,
   type AskContent, type AskInput, type Aside, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
 } from './asks.js';
@@ -182,6 +182,22 @@ export interface MachineThreadList {
   /** How many of its threads have yet to be read. Until then more can wait than `waiting` says. */
   unread?: number;
 }
+/** What the agent of a thread wrote last, and when the person last wrote there. */
+export interface LastWords {
+  id: string;
+  title: string;
+  /** The newest message that the agent finished, when that was, and whether it says that all is done and nothing is needed. */
+  said: { id: string; at: string; isDone: boolean } | null;
+  /** In milliseconds, also when only T3's list says it. */
+  wroteAt: number;
+  /** A person went back in the thread. What its agent wrote after the first of these times, up to the second, no longer counts. */
+  undone: { after: number; until: number };
+  /** The person put the thread away in T3 for a while. */
+  isSnoozed: boolean;
+  isRunning: boolean;
+}
+/** The same for all of the person's own threads on one machine. */
+export type MachineWords = Pick<MachineThreadList, 'environmentId' | 'label' | 'state' | 'arrived'> & { threads: LastWords[] };
 const LIST_STATE: Record<HostStatus, ScanMachineState> = {
   online: 'read', connecting: 'sending', degraded: 'offline', compatibility: 'offline', sign_in: 'signed_out', disabled: 'off',
 };
@@ -1543,6 +1559,21 @@ export class EnvironmentAggregator {
   /** What a thread is called and the project that it is in, as its machine says now. */
   threadNow(environmentId: string, thread: string): ReturnType<WorkList['threadNow']> {
     return this.hosts.get(environmentId)?.adapter.work.threadNow(thread) ?? null;
+  }
+
+  /** How far each of the person's own threads is, by machine. What an agent's thread says is for that agent. */
+  lastWords(): MachineWords[] {
+    return [...this.hosts.values()].filter(({ adapter }) => adapter.host.enabled).map(({ adapter, threads, listed }) => ({
+      environmentId: adapter.host.id, label: adapter.host.name, state: listState(adapter), arrived: listed,
+      threads: [...threads.values()].filter(({ row }) => !row.isAgents).map(({ row, evidence: { marks, humanAt, undone } }) => {
+        const said = lastSaid(marks);
+        return {
+          id: row.id, title: row.title, isSnoozed: lasts(row.snoozedUntil), isRunning: Boolean(row.activeRunId), undone,
+          said: said && { id: said.id, at: said.finishedAt, isDone: saysDone(said) },
+          wroteAt: marks.reduce((at, mark) => (mark.human ? Math.max(at, mark.at) : at), humanAt),
+        };
+      }),
+    }));
   }
 
   /** The asks that the Inbox shows now, the most urgent first, each with the machine and the thread it came from. */

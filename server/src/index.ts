@@ -33,6 +33,7 @@ import {
   cardStatusRequestSchema,
   commsActionRequestSchema,
   environmentIdSchema,
+  finishedReplyRequestSchema,
   LATER_ACTIVITY_CODE,
   takeDefaultRequestSchema,
   type CardExpectations,
@@ -101,6 +102,7 @@ import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
 import { applyStartingWorkspaces, fallbackWorkspaceId, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { pickedSorter } from './workstreams/found/ask-plan.js';
+import { Finished } from './workstreams/finished/finished.js';
 import { registerFoundWorkstreamsRoutes } from './workstreams/found/routes.js';
 import { FoundWorkstreams } from './workstreams/found/service.js';
 import { workSource } from './workstreams/found/source.js';
@@ -173,7 +175,7 @@ import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProbl
 import { SyncEngine } from './sync.js';
 import { askedWords, isGitName, type AboutResponse } from '@dusk/shared';
 import type {
-  CommsItem, HealthResponse, InboxCard, NeedsOperatorItem, RuntimeConfig, ThreadMessageItem, WorkstreamSource,
+  AuditEntry, CommsItem, HealthResponse, InboxCard, NeedsOperatorItem, RuntimeConfig, ThreadMessageItem, WorkstreamSource,
 } from './types.js';
 import { registerAlertRoutes } from './alert-routes.js';
 import { commandOf, folderOf, isBeingUpdated, readBuildId, readVersion } from './build-info.js';
@@ -1469,7 +1471,7 @@ export async function createApp(opts?: {
   sync.subscribeTimeline((event) => pages.send('timeline_updated', event));
   const environments = registerEnvironmentRoutes(app, {
     config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => pages.size > 0,
-    autoRegister: t3Consented, setupOver,
+    autoRegister: t3Consented, setupOver, disconnected: (id) => finished.forget(id),
   });
   // Each list names the T3 profile it was read under, so a page knows when its plans are out of date.
   const broadcastCatalog = (providers: ProviderCatalogEntry[]) => {
@@ -1599,7 +1601,10 @@ export async function createApp(opts?: {
 
   type SentReply = NonNullable<ReturnType<Store['getDispatchedReply']>>;
   type Attempt = {
-    kind: 'reply' | 'decide' | 'default'; cardId: string; clientRequestId?: string; messageId: string;
+    kind: 'reply' | 'decide' | 'default';
+    /** What it answers: a card, or finished work. */
+    cardId: string;
+    clientRequestId?: string; messageId: string;
     /** The person did not find an earlier try in the thread, and sends it again. */
     looked: boolean;
   };
@@ -1647,7 +1652,11 @@ export async function createApp(opts?: {
   /** The answer for a reply or a decision that T3 has from an earlier try, which may close its card or not. */
   function alreadySent(
     { kind, cardId, clientRequestId, messageId }: Attempt, sent: SentReply | null, message: string,
-    { closes = false, itemsChanged = false, note = message } = {}
+    { closes = false, itemsChanged = false, note = message, about }: {
+      closes?: boolean; itemsChanged?: boolean; note?: string;
+      /** How the history names what it answered, when that is no card. */
+      about?: Pick<AuditEntry, 'targetType' | 'targetId' | 'summary'>;
+    } = {}
   ) {
     const key = clientRequestKey(clientRequestId, kind, cardId);
     const before = store.getCardById(cardId);
@@ -1663,6 +1672,7 @@ export async function createApp(opts?: {
         action: { reply: 't3_reply', decide: 'card_decide', default: 'take_default' }[kind], targetType: 'card', targetId: cardId,
         // A card that is open or shows another ask by now has the title of that one, which nobody answered.
         summary: sentFrom[askSuperseded || keptOpen ? 'reply' : kind](card),
+        ...about,
         detail: card?.kind === 'auth_grant' ? null : message.slice(0, 240),
       });
       if (sent) sync.emitTimelineUpdated({ threadIds: [sent.threadId], dbChanged: true, updatedAt: new Date().toISOString() });
@@ -1713,18 +1723,17 @@ export async function createApp(opts?: {
     if (source.request) return refused(T3_ASKS, { requiresT3Action: true, threadLink: card.threadLink });
     // The agent can change its question in place, and a page may not have heard of it.
     if (expectedTextHash !== undefined && askTextHash(card) !== expectedTextHash) return refused(whyClosed(REWORDED, source.environmentName));
-    if (attachments?.length && source.environmentId !== config.t3EnvironmentId) {
-      return refused(`Files stay on this computer. Send your answer to ${source.environmentName} without them.`);
-    }
+    if (attachments?.length && source.environmentId !== config.t3EnvironmentId) return refused(filesStayHere(source.environmentName));
     return null;
   }
+  const filesStayHere = (machine: string) => `Files stay on this computer. Send your answer to ${machine} without them.`;
 
   /**
    * Claims a try and writes down what its message is, in one step and before T3 can have it. So Dusk can stop at
    * any moment, and the next try either finds the message or sends it. Null: an earlier one may have arrived, and
    * only the person can look for it. `again`: it was looked for. `named`: T3 gets the message under our ID.
    */
-  function noteTry({ kind, cardId, clientRequestId, looked }: Attempt, ids: ReplyIds, card: InboxCard, words: string,
+  function noteTry({ kind, cardId, clientRequestId, looked }: Attempt, ids: ReplyIds, to: Pick<InboxCard, 'threadId' | 'askMessageId'>, words: string,
     { again, named = true, openAsk = null }: { again: boolean; named?: boolean; openAsk?: string | null }
   ): { id: string; sentAt: string } | null {
     const name = named ? ids.messageId : null;
@@ -1735,8 +1744,8 @@ export async function createApp(opts?: {
         const same = prior?.replyId === ids.messageId ? prior : null;
         if (same) store.repeatDispatchedReply(same.id, ids.messageId, name, hashReplyText(words));
         const sentAt = same?.sentAt ?? new Date().toISOString();
-        const id = same?.id ?? store.recordDispatchedReply(card.threadId!, cardId, hashReplyText(words), sentAt,
-          name, card.askMessageId ?? null, clientRequestId, ids.messageId);
+        const id = same?.id ?? store.recordDispatchedReply(to.threadId!, cardId, hashReplyText(words), sentAt,
+          name, to.askMessageId ?? null, clientRequestId, ids.messageId);
         store.leavesAskOpen(id, openAsk);
         return { id, sentAt };
       });
@@ -1745,32 +1754,49 @@ export async function createApp(opts?: {
     }
   }
 
+  /** What sets out over a link: the try, its IDs and words, and an earlier try of the same. */
+  interface OnItsWay {
+    attempt: Attempt;
+    ids: ReplyIds;
+    earlier: { sent: SentReply | null } | null;
+    words: string;
+  }
+
   /**
-   * Sends an answer to a card of a paired link, over that link alone and under our own ID, so T3 has it once
-   * however often it goes out. `leavesOpen`: its ask still waits after it. `bare`: it approves or takes a default,
-   * or its words do not say what they answer. `alike`: how another window may have worded it, which has an ID of its own.
-   * Returns when it first went out and what T3 calls it, or null once `reply` says why it did not.
+   * Sends an answer to a card of a paired link, over that link alone. `leavesOpen`: its ask still waits after it.
+   * `bare`: it approves or takes a default, or its words do not say what they answer. `alike`: how another window may
+   * have worded it, which has an ID of its own.
    */
-  async function sendOverLink(req: FastifyRequest, reply: FastifyReply, { card, source, attempt, ids, earlier, words, leavesOpen, bare, alike = [] }: {
-    card: InboxCard; source: LinkedSource; attempt: Attempt; ids: ReplyIds;
-    earlier: { sent: SentReply | null } | null; words: string; leavesOpen: boolean; bare: boolean; alike?: string[];
+  const sendOverLink = (req: FastifyRequest, reply: FastifyReply, { card, source, leavesOpen, bare, alike = [], ...sent }: OnItsWay & {
+    card: InboxCard; source: LinkedSource; leavesOpen: boolean; bare: boolean; alike?: string[];
+  }) => sendByName(req, reply, {
+    ...sent, to: card, openAsk: leavesOpen ? source.askId : null, refused: environments.keepsBack(source),
+    send: () => environments.answer(source, sent.words, sent.ids, { bare, alike }),
+  });
+
+  /**
+   * Sends words to a thread over its link and under our own ID, so T3 has them once however often they go out. `refused`
+   * says why they cannot now, and `openAsk` which ask of the thread still waits after them. Returns when they first went
+   * out and what T3 calls them, or null once `reply` says why they did not.
+   */
+  async function sendByName(req: FastifyRequest, reply: FastifyReply, { to, attempt, ids, earlier, words, openAsk, refused, send }: OnItsWay & {
+    to: Pick<InboxCard, 'threadId' | 'askMessageId'>; openAsk: string | null; refused: HostError | null; send: () => Promise<string>;
   }): Promise<{ sentAt: string; messageId: string } | null> {
     const fail = (error: HostError) => {
       const dispatchFailedBeforeDelivery = !(error instanceof UnknownOutcome);
       reply.code(error.status).send({ error: error.message, dispatchFailedBeforeDelivery });
       return null;
     };
-    const refused = environments.keepsBack(source);
     if (refused) return fail(refused);
     const { kind, cardId, clientRequestId } = attempt;
     const key = clientRequestKey(clientRequestId, kind, cardId);
-    const record = noteTry(attempt, ids, card, words, { again: earlier !== null, openAsk: leavesOpen ? source.askId : null });
+    const record = noteTry(attempt, ids, to, words, { again: earlier !== null, openAsk });
     if (!record) return fail(new HostError(MAY_BE_THERE, 409));
     // Only the person's own look at the thread settles that the earlier try did not arrive.
     if (!earlier) unclearTries.delete(req);
     let messageId: string;
     try {
-      messageId = await environments.answer(source, words, ids, { bare, alike });
+      messageId = await send();
       // Another window sent the same words, and the record of that message says all there is to say, unless T3
       // may still write an earlier try of this one.
       if (messageId !== ids.messageId && !earlier) store.deleteDispatchedReply(record.id);
@@ -2285,8 +2311,12 @@ export async function createApp(opts?: {
     onRead: () => foundWorkstreams.noticed(),
     ...opts?.trackerDeps,
   });
+  const finished = new Finished({
+    store, here: () => config.t3EnvironmentId, threads: environments, changed: () => foundWorkstreams.noticed(),
+    warn: (err) => app.log.warn({ err }, 'The finished work could not be read'),
+  });
   const foundWorkstreams = new FoundWorkstreams({
-    store, config,
+    store, config, finished,
     machines: () => environments.threadLists(),
     tools: trackerWorkstreams,
     source: workSource({ config, store, contexts, tools: trackerWorkstreams, machines: environments }),
@@ -2298,11 +2328,13 @@ export async function createApp(opts?: {
     }),
     announce: (event) => pages.send('workstreams_found', event),
     refiled: () => sync.announce(),
+    counted: () => sync.announce(),
     visibilityChanged: () => sync.emitSnapshot(),
     warn: (err) => app.log.warn({ err }, 'The workstreams could not be sorted'),
   });
   registerFoundWorkstreamsRoutes(app, foundWorkstreams);
   sync.subscribe(() => foundWorkstreams.noticed());
+  sync.workDone = () => foundWorkstreams.done;
 
   // Full live snapshot. `?includeHidden=1` returns the rows of hidden groups too.
   app.get('/api/snapshot', async (req, reply) => {
@@ -2500,6 +2532,8 @@ export async function createApp(opts?: {
     // A browser that connects or reconnects gets T3 read again, not answers kept from earlier.
     // A pass already running refuses the forced read, so what is kept is dropped first and the next
     // tick reads everything.
+    // While no page was open, nobody heard what the machines sent.
+    foundWorkstreams.noticed();
     if (fastWatchEnabled) {
       sync.forgetKeptT3Reads();
       void sync.syncT3Fast({ force: true }).catch((err) => console.warn('[sync] T3 read on connect failed:', err));
@@ -2517,6 +2551,16 @@ export async function createApp(opts?: {
    */
   const withKnownLane = <T extends { lane?: 'min' | 'max' | null }>(body: T): T =>
     hostAdapters.lanes.isAvailable() ? body : { ...body, lane: null };
+
+  const NOT_UPLOADED = { error: 'Attachment path must be a valid uploaded file' };
+  /** Puts the lane before a message and names its files after it. Null when one of them was not uploaded here. */
+  function partsAround({ lane, attachments }: Pick<CardReply, 'lane' | 'attachments'>): ((text: string) => string) | null {
+    const files = attachments.map(({ path }) => resolveUploadedAttachmentPath(path, uploadsDir));
+    if (files.includes(null)) return null;
+    return (text) => [
+      ...(lane ? [`${lane} lane`] : []), text, ...(files.length > 0 ? [`Attached files:\n${files.map((path) => `- ${path}`).join('\n')}`] : []),
+    ].join('\n\n');
+  }
 
   app.post('/api/cards/:id/reply', { preSerialization: sayOutcome }, async (req, reply) => {
     const { id } = req.params as { id: string };
@@ -2652,21 +2696,8 @@ export async function createApp(opts?: {
       const expectedAskMsgId = card.askMessageId ?? null;
       const expectedItemHashes = card.items.map((it) => hashDecisionItem(it));
 
-      const canonicalAttachments: string[] = [];
-      for (const att of body.attachments) {
-        const canonical = resolveUploadedAttachmentPath(att.path, uploadsDir);
-        if (!canonical) {
-          return reply.code(400).send({ error: 'Attachment path must be a valid uploaded file' });
-        }
-        canonicalAttachments.push(canonical);
-      }
-
-      const withParts = (text: string) => [
-        ...(body.lane ? [`${body.lane} lane`] : []),
-        text,
-        ...(canonicalAttachments.length > 0
-          ? [`Attached files:\n${canonicalAttachments.map((p) => `- ${p}`).join('\n')}`] : []),
-      ].join('\n\n');
+      const withParts = partsAround(body);
+      if (!withParts) return reply.code(400).send(NOT_UPLOADED);
       const unquotedMessage = withParts(body.message.trim());
       let finalMessage = unquotedMessage;
       const draft: ThreadDraft | null = card.kind === 'outbound_draft' && cardDraftContact && cardDraftChannel && cardDraftBody
@@ -3073,6 +3104,67 @@ export async function createApp(opts?: {
       };
     } finally {
       for (const k of heldDraftConfirmKeys) inFlightDraftConfirmKeys.delete(k);
+      inFlightCardMutations.delete(id);
+    }
+  });
+
+  /** What to change about finished work. It goes to the agent of that work, into the same thread and over its link alone. */
+  app.post('/api/workstreams/finished/:id/reply', { preSerialization: sayOutcome }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const sentByPage = finishedReplyRequestSchema.parse(req.body);
+    const body = withKnownLane(sentByPage);
+    if (inFlightCardMutations.has(id)) return reply.code(409).send({ error: 'Another answer to this is on its way already.', repeat: true });
+    inFlightCardMutations.add(id);
+    try {
+      const { clientRequestId, message, attachments } = body;
+      const ids = replyIds('finished', id, clientRequestId ?? crypto.randomUUID(), message, sentByPage.lane ?? '', ...attachments.map((att) => att.path));
+      const attempt: Attempt = { kind: 'reply', cardId: id, clientRequestId, messageId: ids.messageId, looked: body.confirmNotDelivered };
+      const earlier = await earlierTry(req, reply, attempt);
+      if (earlier === 'answered') return reply;
+      const found = finished.find(id);
+      const about = {
+        targetType: 'thread', targetId: found?.thread ?? earlier?.sent?.threadId ?? id, summary: sentFrom.reply(found && { threadTitle: found.piece.thread, title: found.piece.what }),
+      } as const;
+      const end = () => {
+        finished.end(id);
+        foundWorkstreams.announce();
+      };
+      // The agent has it, also when its machine was disconnected since and took the finished work along.
+      if (earlier && earlier.state !== 'absent') {
+        end();
+        return alreadySent(attempt, earlier.sent, message, { about });
+      }
+      if (!found) return reply.code(404).send({ error: unclearTries.has(req) ? MAY_BE_THERE : 'This finished work is no longer here, so nothing was sent. Reload to see what is.' });
+      const { piece, thread } = found;
+      if (attachments.length && piece.environmentId !== config.t3EnvironmentId) {
+        return reply.code(409).send({ error: filesStayHere(piece.machine), dispatchFailedBeforeDelivery: true });
+      }
+      const withParts = partsAround(body);
+      if (!withParts) return reply.code(400).send(NOT_UPLOADED);
+      // This answers no question of the same thread, so one still waits after it. Whatever the person writes sends a failed run on.
+      const waiting = environments.openAsks().find(({ environmentId, threadId, card }) =>
+        environmentId === piece.environmentId && threadId === piece.threadId && card.kind !== 'failed_run')?.card;
+      const source = waiting ? linkedSource(waiting) : null;
+      const openAsk = source?.askId ?? waiting?.askMessageId ?? null;
+      // One that T3 itself waits for is answered as a question alone, and no message takes the place of that.
+      const comesFirst = source?.request || waiting?.metadata.t3RuntimeRequest
+        ? new HostError('The agent waits for your answer to something else there first. Answer that, then send this again.', 409) : null;
+      const words = withReplyContext({ title: piece.thread, summary: piece.what, askCreatedAt: piece.at, buriedTurns: 0 }, withParts(message), openAsk !== null);
+      const sent = await sendByName(req, reply, {
+        attempt, ids, earlier, words, openAsk, to: { threadId: thread, askMessageId: null },
+        refused: environments.machineKeepsBack(piece.environmentId, piece.machine) ?? comesFirst,
+        send: () => environments.write(piece, words, ids, (said) => {
+          finished.look();
+          return finished.hasNewer(piece, said) ? new HostError('The agent has finished something newer there. Nothing was sent. Look at that first.', 409) : null;
+        }),
+      });
+      if (!sent) return reply;
+      end();
+      store.recordAudit({ action: 't3_reply', ...about, detail: words.slice(0, 240) });
+      const snapshot = sync.emitSnapshot();
+      sync.emitTimelineUpdated({ threadIds: [thread], dbChanged: true, updatedAt: new Date().toISOString() });
+      return { ok: true, keptOpen: false, askSuperseded: false, dispatchedMessage: words, messageId: sent.messageId, snapshot };
+    } finally {
       inFlightCardMutations.delete(id);
     }
   });

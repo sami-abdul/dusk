@@ -1073,6 +1073,18 @@ export function latestClosing(evidence: ThreadEvidence): MessageMark | null {
   return null;
 }
 
+/** Whether one time is after another. T3 writes them all in one form, and then the texts say it without being read as times, which is slow. */
+const isAfter = (one: string, other: string) => (one.length === other.length && one.endsWith('Z') && other.endsWith('Z') ? one > other : time(one) > time(other));
+
+/** What the agent wrote last, by when it began each message: T3 can touch an old one again. Every news of a machine asks it of every thread. */
+export function lastSaid(marks: readonly MessageMark[]): MessageMark | null {
+  let last: MessageMark | null = null;
+  for (const mark of marks) if (mark.agent && !mark.streaming && mark.length && !(last && isAfter(last.writtenAt, mark.writtenAt))) last = mark;
+  return last;
+}
+/** Whether a message ends with DONE, asks the person for nothing, and leaves nothing that the agent goes on with by itself. */
+export const saysDone = ({ closing }: MessageMark): boolean => closing?.state === 'DONE' && !closing.items.length && !closing.goesOn;
+
 /**
  * The people's messages that T3's order lists before an ask and that were written the same moment as
  * it. Each answered something earlier, never this ask, even when it reached this inbox after the ask.

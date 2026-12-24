@@ -10,7 +10,7 @@ import { isLate, pillsInOrder, reviewersOf } from './workstreams-list';
 /** The sentences of the Workstreams page. One place, so the row, the panel and the phone agree. */
 
 export const STANDING_WORDS: Record<WorkstreamStanding, string> = {
-  needs_you: 'Needs you', moving: 'Moving', waiting: 'Waiting', quiet: 'Quiet',
+  needs_you: 'Needs you', done: 'Done', moving: 'Moving', waiting: 'Waiting', quiet: 'Quiet',
 };
 export const TOOL_NAMES: Record<WorkstreamSource, string> = { github: 'GitHub', linear: 'Linear', plane: 'Plane' };
 export const PLACE_TOOLS: Record<WorkPlace['kind'], string> = { repository: 'GitHub', linear: 'Linear', plane: 'Plane', t3_project: 'T3' };
