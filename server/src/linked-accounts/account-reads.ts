@@ -9,7 +9,7 @@ import {
 } from '../collectors/trackers.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
-import { alertCard, immediateHealthCards, resolveRecoveredHealth } from '../services/alert-cards.js';
+import { alertCard, immediateHealthCards, isLimit, resolveRecoveredHealth } from '../services/alert-cards.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import type { RuntimeConfig, TrackerItem } from '../types.js';
 import { connectorName, linkedCheckId, linkedHealthCheck, unreadHealthCheck, wasNotRead, type NewCard } from './cards.js';
@@ -30,6 +30,8 @@ const TRACKER_LIMIT_MS = { linear: 3 * 60_000, plane: 10 * 60_000 } as const;
 
 /** How long reads may go on failing, or coming back incomplete, before that counts as lasting. */
 const PERSISTENT_MS = 15 * 60_000;
+/** The same for a limit that was reached, which ends by itself. GitHub counts by the hour. */
+const LIMIT_MS = 2 * 60 * 60_000;
 /** What is said of a read that got no answer at all, as every read of a computer without a network does. */
 const NO_ANSWER = /\b(?:timed out|did not answer|fetch error|read failed)\b|(?<!that )could not be read/;
 /** A read that was given up but never ends frees its account for the next one after this. */
@@ -53,7 +55,7 @@ function tick(prior: Clock | undefined, account: string | null, nowMs: number): 
   const goesOn = prior && prior.account === account && nowMs >= prior.lastSeen && nowMs - prior.lastSeen < PERSISTENT_MS;
   return { since: goesOn ? prior.since : nowMs, lastSeen: nowMs, account };
 }
-const lasts = (clock: Clock, nowMs: number) => nowMs - clock.since >= PERSISTENT_MS;
+const lasts = (clock: Clock, nowMs: number, ms = PERSISTENT_MS) => nowMs - clock.since >= ms;
 
 /** What the person changed at one tracker item, as the tracker accepted it. */
 interface ItemChange {
@@ -580,7 +582,7 @@ export class AccountReads {
     const offline = this.reached.size > 1 && ![...this.reached.values()].includes(true);
     const nowMs = Date.parse(nowIso);
     clocks.failing = tick(offline ? undefined : clocks.failing, generation === undefined ? null : String(generation), nowMs);
-    return lasts(clocks.failing, nowMs);
+    return lasts(clocks.failing, nowMs, isLimit(error) ? LIMIT_MS : PERSISTENT_MS);
   }
 
   /** Forgets since when an account cannot be read: it answered, or there is nothing to ask it. */

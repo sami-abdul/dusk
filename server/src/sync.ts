@@ -1710,6 +1710,11 @@ export class SyncEngine {
         repairHint: null, lastCheckedAt: nowIso, lastSuccessAt: nowIso,
       });
     };
+    // Checks that are up to date again have no row that says so, and a card the person was done with waits for it too.
+    if (!gone.has('health:wattson:') && !healthRes.failedSourcePrefixes.includes('health:wattson:') &&
+        !healthRes.health.some((check) => check.id === 'wattson:stale')) {
+      reportRecovery('wattson:stale', 'Host: fleet-health timer', 'host');
+    }
     // Absence from a bounded message scan is never proof of settlement.
     const inactive = await this.findInactive(t3Res, [
       ...this.store.listOpenT3ThreadIds(), ...runtime.cards.map((card) => card.threadId),

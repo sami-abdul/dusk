@@ -436,6 +436,9 @@ export function buildVaultConnectorHealthAndAlerts(
   return { health, alertCards };
 }
 
+/** The programs that read the plans and this computer write every few minutes. What one wrote longer ago says nothing of now. */
+const OLD_READING_MS = 24 * 3600_000;
+
 export async function collectHealthAndUsage(
   config: RuntimeConfig,
   providerRuns24h: Map<string, { runs: number; failed: number }>,
@@ -467,7 +470,7 @@ export async function collectHealthAndUsage(
 
   try {
     const reading = adapters.quota.readUsage();
-    if (reading === null) {
+    if (reading === null || Date.now() - Date.parse(reading.at ?? '') > OLD_READING_MS) {
       // Without a readable usage reading, preserve existing re-auth alerts and subscriptions until recovery is confirmed
       failedSourcePrefixes.push('health:sub-auth:');
       preserveHealthPrefixes.push('sub-auth:');
@@ -617,11 +620,12 @@ export async function collectHealthAndUsage(
           lastSuccessAt: checkedAt,
         });
       }
-      if (!Array.isArray(data.checks) || data.checks.length === 0) {
+      const checks = Array.isArray(data.checks) && Date.now() - checkedMs <= OLD_READING_MS ? data.checks : [];
+      if (checks.length === 0) {
         failedSourcePrefixes.push('health:wattson:');
         preserveHealthPrefixes.push('wattson:');
       }
-      for (const chk of data.checks ?? []) {
+      for (const chk of checks) {
         if (!chk || typeof chk !== 'object') continue;
         const chkName = typeof chk.name === 'string' && chk.name.trim() ? chk.name.trim() : 'unknown';
         const chkState = typeof chk.state === 'string' ? chk.state : 'unknown';

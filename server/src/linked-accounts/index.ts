@@ -63,9 +63,10 @@ export function createLinkedAccountsProvider(
   const { signIn } = runtime;
   const credentials =
     opts.credentials ?? connectorCredentialSource({ connectorStore: runtime.connectorStore, tokenStore: runtime.tokenStore, now: opts.now });
+  const messages = messageReaders(id => runtime.connectorStore.getGeneration(id), opts.openMessages);
   const readers: Record<string, LinkedReader> = {
     ...(signIn ? withSignIns(CODE_HOST_READERS, signIn) : CODE_HOST_READERS),
-    ...messageReaders(id => runtime.connectorStore.getGeneration(id), opts.openMessages),
+    ...messages.readers,
     ...opts.readers,
   };
   /** A tracker with no key to send: a browser sign-in, or an account that waits for a new one. */
@@ -150,6 +151,7 @@ export function createLinkedAccountsProvider(
     },
     askAgain(connectorId) {
       signIn?.askAgain(connectorId);
+      messages.askAgain(connectorId);
     },
     generation(connectorId) {
       return runtime.connectorStore.getGeneration(connectorId);

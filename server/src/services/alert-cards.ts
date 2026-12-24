@@ -11,16 +11,19 @@ import type { HealthCheck, InboxCard, RuntimeConfig } from '../types.js';
 export type AlertKind = 'auth_grant' | 'connector_alert';
 export type AlertCard = Omit<InboxCard, 'updatedAt'>;
 
-const transient = /\b(?:429|rate[- ]?limit(?:ed|ing)?|too many requests|quota (?:exhausted|exceeded))\b/i;
+const transient = /\b(?:429|rate[- ]?limit(?:ed|ing)?|too many requests|quota (?:exhausted|exceeded)|read less often)\b/i;
 const login =
   /\b(?:sign[ -]?in|signed[ _-]?out|401|403|unauthori[sz]ed|invalid_grant|re-?auth(?:entication|enticate)?|log[ -]?in\s+(?:expired|required|failed|needed)|session\s+(?:expired|invalid|revoked)|auth(?:entication)?\s+(?:expired|failed|invalid|required)|(?:access|refresh|oauth|api|auth)\s+token\s+(?:expired|invalid|revoked|missing)|cookie\s+(?:expired|invalid|missing))\b/i;
 
 /** Whether a text says that a sign-in ran out or was refused. */
 export const asksForSignIn = (text: string) => login.test(text);
 
+/** Whether a text says that a limit was reached. Such a limit ends by itself. */
+export const isLimit = (text: string) => transient.test(text);
+
 /** Whether a check is a limit that passes by itself, which is no alert. */
 export const passesByItself = (check: HealthCheck) =>
-  check.state !== 'broken' && transient.test([check.summary, check.detail].join(' '));
+  check.state !== 'broken' && isLimit([check.summary, check.detail].join(' '));
 
 /** A tool the person connected. Its own reads decide when it is broken: at once when it refused, else only after a while. */
 export const isOwnTool = (checkId: string) => /^(?:linked:(?!collection$)|connector:(?:linear|plane)$)/.test(checkId);
@@ -114,9 +117,13 @@ export function resolveRecoveredHealth(store: Store): number {
   return count;
 }
 
-/** Since when each source of checks could not be read, by the start of its cards' `sourceRef`. */
+/** For how long each source of checks could not be read, by the start of its cards' `sourceRef`, and up to when that was counted. */
 const UNREAD_KEY = 'unread_sources_v1';
 const DAY_MS = 24 * 3600_000;
+/** Passes come twice a minute. A longer time without one is a computer that was off, and says nothing about a source. */
+const OFF_MS = 3600_000;
+/** How often the count is written down. */
+const COUNT_MS = 5 * 60_000;
 
 /**
  * Those of the sources that failed now which nobody could read for a day. What such a source said last
@@ -124,18 +131,20 @@ const DAY_MS = 24 * 3600_000;
  */
 export function longUnread(store: Store, failed: readonly string[], nowMs = Date.now()): ReadonlySet<string> {
   const stored = store.getMeta(UNREAD_KEY) ?? '{}';
-  let before: Record<string, unknown> = {};
+  let before: Record<string, { ms: number; upTo: number } | undefined> = {};
   try {
     before = JSON.parse(stored) ?? {};
   } catch {
     // Counted from now.
   }
-  const since = Object.fromEntries(failed.map((source) => {
-    const ms = Number(before[source]);
-    return [source, ms > 0 && ms <= nowMs ? ms : nowMs];
+  const unread = Object.fromEntries(failed.map((source) => {
+    const known = before[source] ?? { ms: 0, upTo: nowMs };
+    const passed = nowMs - known.upTo;
+    if (known.ms > DAY_MS || (passed >= 0 && passed < COUNT_MS)) return [source, known];
+    return [source, { ms: known.ms + (passed > 0 && passed <= OFF_MS ? passed : 0), upTo: nowMs }];
   }));
-  if (JSON.stringify(since) !== stored) store.setMeta(UNREAD_KEY, JSON.stringify(since));
-  return new Set(failed.filter((source) => nowMs - since[source] > DAY_MS));
+  if (JSON.stringify(unread) !== stored) store.setMeta(UNREAD_KEY, JSON.stringify(unread));
+  return new Set(failed.filter((source) => unread[source].ms > DAY_MS));
 }
 
 /**

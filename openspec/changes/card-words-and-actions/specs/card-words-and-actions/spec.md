@@ -130,6 +130,10 @@ An alert about a plan, an account, a machine or a reader SHALL say what stopped,
 - **WHEN** GitHub has not answered for 15 minutes while other tools answer
 - **THEN** the card reads "Nothing new from GitHub for a while", says since when, goes to the phone, and closes with the first answer
 
+#### Scenario: A limit that was reached
+- **WHEN** GitHub asks to wait because the limit for this hour is used up
+- **THEN** there is an alert only if that lasts for two hours
+
 #### Scenario: A computer without a network
 - **WHEN** not one of three connected tools answers for an hour
 - **THEN** no tool gets an alert
@@ -140,7 +144,7 @@ An alert about a plan, an account, a machine or a reader SHALL say what stopped,
 
 #### Scenario: A program that was removed
 - **WHEN** the program that said that the Gemini plan is signed out was removed from the computer
-- **THEN** the card closes by itself a day later
+- **THEN** the card closes by itself once the computer was on for a day
 
 #### Scenario: Several cards ticked
 - **WHEN** the person selects cards to mark them done

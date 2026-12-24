@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
-import { alertCard, alertKind } from '../services/alert-cards.js';
+import { alertCard, alertKind, longUnread } from '../services/alert-cards.js';
 import { isTier1PushWorthy } from '../services/push.js';
 import type { HealthCheck, InboxCard } from '../types.js';
 import { accountsBench, type AccountsBench } from './fakes/bench.js';
@@ -121,7 +121,7 @@ describe('the card of an alert', () => {
     expect(bench.openCards()).toEqual(['Sign in to acct-a again']);
   });
 
-  it('says since when nothing came in, and when Dusk noticed', async () => {
+  it('says since when nothing came in, and when that was noticed', async () => {
     const lastRead = await refusedGitHub();
     expect(card('linked:github')).toMatchObject({ title: 'Connect GitHub again', kind: 'auth_grant' });
     expect(told('linked:github')).toEqual({ since: lastRead, fix: { text: 'Connect again', to: 'connectors', tool: 'github' } });
@@ -216,6 +216,25 @@ describe('a connected tool that does not answer', () => {
     await readsFor(24);
     expect(bench.openCards()).toEqual(['Nothing new from GitHub for a while']);
   });
+
+  it('is an alert only after two hours while a limit was reached, which ends by itself', async () => {
+    await workingGitHub();
+    answers(['github'], { status: 429, body: null });
+    await readsFor(112);
+    expect([bench.openCards(), bench.health('linked:github')?.state]).toEqual([[], 'degraded']);
+    await readsFor(8);
+    expect(bench.openCards()).toEqual(['Nothing new from GitHub for a while']);
+  });
+
+  it('is an alert also when every tool is a mailbox or chat that answers with a fault', async () => {
+    bench = await accountsBench();
+    const tools = ['slack', 'missive'] as const;
+    for (const id of tools) await bench.connect(id);
+    await readsFor(0);
+    answers(tools, { status: 500, body: null });
+    await readsFor(16);
+    expect(tools.map((id) => card(`linked:${id}`)?.status)).toEqual(['open', 'open']);
+  });
 });
 
 describe('an alert closes when its cause is gone', () => {
@@ -237,29 +256,55 @@ describe('an alert closes when its cause is gone', () => {
     expect(bench.store.listSubscriptions().map((sub) => sub.name)).toEqual(['acct-b']);
   });
 
-  it('closes a day after its source could last be read, as when the program behind it was removed', async () => {
+  it.each<[string, () => void, number]>([
+    ['was removed', () => { for (const folder of ['usage', 'health']) fs.rmSync(path.join(files, folder), { recursive: true }); }, 24],
+    // Its last reading counts for a day.
+    ['stopped and left its files behind', () => undefined, 48],
+  ])('closes when the program that raised it %s, once the computer was on for a day since', async (_how, stop, hours) => {
+    const on = async (count: number) => {
+      for (let hour = 0; hour < count; hour++) {
+        pass(HOUR);
+        await bench.tick();
+      }
+    };
     bench = await withPlans();
     readings({ 'acct-a': 'signed_out' });
+    write(path.join(files, 'health', 'latest.json'), JSON.stringify({
+      at: new Date().toISOString(), checks: [{ name: 'updater', state: 'broken', line: 'The updater has not run since Monday.' }],
+    }));
     await bench.tick();
-    const kit = path.join(files, 'usage');
-    fs.renameSync(kit, `${kit}-away`);
-    for (const hours of [0, 23]) {
-      pass(hours * HOUR);
-      for (let round = 0; round < 3; round++) await bench.tick();
-      expect(bench.openCards(), `${hours} hours later`).toEqual(['Sign in to acct-a again']);
-    }
-    // One that comes back in time counts on.
-    fs.renameSync(`${kit}-away`, kit);
-    await bench.tick();
-    fs.rmSync(kit, { recursive: true });
-    pass(2 * HOUR);
+    const both = ['Sign in to acct-a again', 'Vault Updater does not work'];
+    expect(bench.openCards().sort()).toEqual(both);
+    stop();
+    await on(hours);
+    expect(bench.openCards().sort()).toEqual(both);
+    // Off for a weekend, which says nothing.
+    pass(60 * HOUR);
     for (let round = 0; round < 3; round++) await bench.tick();
-    expect(bench.openCards()).toEqual(['Sign in to acct-a again']);
-    pass(25 * HOUR);
-    for (let round = 0; round < 3; round++) await bench.tick();
-    expect(card('sub-auth:acct-a')).toMatchObject({ status: 'done', resolutionNote: 'recovered_automatically' });
+    expect(bench.openCards().sort()).toEqual(both);
+
+    await on(3);
     await post('/api/automation/run', { taskId: 'triage_degraded_health' });
     expect([bench.openCards(), bench.store.listSubscriptions()]).toEqual([[], []]);
+    expect(card('sub-auth:acct-a')).toMatchObject({ status: 'done', resolutionNote: 'recovered_automatically' });
+  });
+
+  it('counts the time a source could not be read anew once it was read, and writes that down every few minutes', () => {
+    const kept = new Map<string, string>();
+    const setMeta = vi.fn((key: string, value: string) => void kept.set(key, value));
+    const store = { getMeta: (key: string) => kept.get(key) ?? null, setMeta } as unknown as AccountsBench['store'];
+    let now = Date.now();
+    /** Passes twice a minute for so many hours. Says which sources are gone at the end. */
+    const passes = (hours: number, failed: string[]) => {
+      let gone: ReadonlySet<string> = new Set();
+      for (const end = now + hours * HOUR; now < end; now += MINUTE / 2) gone = longUnread(store, failed, now);
+      return [...gone];
+    };
+    expect(passes(23, ['health:sub-auth:', 'health:wattson:'])).toEqual([]);
+    expect(setMeta.mock.calls.length).toBeLessThan(23 * 13);
+    expect(passes(0.5, ['health:sub-auth:'])).toEqual([]);
+    expect(passes(1, ['health:sub-auth:', 'health:wattson:'])).toEqual(['health:sub-auth:']);
+    expect(passes(24, ['health:wattson:'])).toEqual(['health:wattson:']);
   });
 
   it('closes when what it was about is gone from this computer, once two passes in a row say so', async () => {
@@ -387,6 +432,54 @@ describe('Check again', () => {
     readings({ 'acct-a': 'ok' });
     expect(await check('sub-auth:acct-a')).toMatchObject({ code: 200, state: 'works' });
     expect(card('sub-auth:acct-a').status).toBe('done');
+  });
+
+  it('finds the checks of the computer up to date again, and alerts anew when they stop once more', async () => {
+    const checksFrom = (minutes: number) => write(path.join(files, 'health', 'latest.json'), JSON.stringify({
+      at: new Date(Date.now() - minutes * MINUTE).toISOString(), checks: [{ name: 'units', state: 'ok', line: 'All run.' }],
+    }));
+    // Only the plan for tidying raises this one, so the test files it.
+    const raise = () => bench.store.upsertCard(alertCard({ workspaces: [] }, bench.health('wattson:stale')!));
+    bench = await withPlans();
+    checksFrom(60);
+    await bench.tick();
+    raise();
+    expect(await check('wattson:stale')).toMatchObject({ code: 200, state: 'same' });
+    checksFrom(0);
+    expect(await check('wattson:stale')).toMatchObject({ code: 200, state: 'works' });
+
+    pass(HOUR);
+    await bench.tick();
+    raise();
+    expect((await post('/api/cards/auto-health:wattson:stale/status', { status: 'done', note: 'marked_done_in_inbox' })).statusCode).toBe(200);
+    raise();
+    expect(card('wattson:stale').status).toBe('done');
+    checksFrom(0);
+    await bench.tick();
+    pass(HOUR);
+    await bench.tick();
+    raise();
+    expect(card('wattson:stale').status).toBe('open');
+  });
+
+  it('asks a chat again, though it had asked for a pause', async () => {
+    bench = await accountsBench();
+    await bench.connect('slack');
+    await readsFor(0);
+    expect(bench.health('linked:slack')?.state).toBe('ok');
+    const { requests } = bench.services.services.slack;
+    answers(['slack'], { status: 429, headers: { 'retry-after': '600' }, body: null });
+    pass(5 * MINUTE);
+    await readsFor(0);
+    expect(bench.health('linked:slack')).toMatchObject({ state: 'degraded', summary: expect.stringContaining('is rate limited for now') });
+    bench.services.services.slack.instead = undefined;
+    requests.length = 0;
+    pass(MINUTE);
+    await readsFor(0);
+    expect(requests).toEqual([]);
+    await bench.sync.checkAgain('linked:slack');
+    expect(requests.length).toBeGreaterThan(0);
+    expect(bench.health('linked:slack')?.state).toBe('ok');
   });
 
   /** Lets Linear fail for long enough that it is an alert. */
