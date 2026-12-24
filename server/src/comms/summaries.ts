@@ -255,7 +255,7 @@ export class CommsSummaries {
     return row?.summary_json ? JSON.parse(row.summary_json) as KeptSummary : null;
   }
 
-  /** Null says that a plan gave no usable answer about these messages, so none is asked again. */
+  /** Null says that a plan gave no usable answer about these messages, or cannot take them all, so none is asked again. */
   keep({ state, chats }: Covered, summary: KeptSummary | null): void {
     this.store.db.prepare('INSERT OR REPLACE INTO comms_summaries (state, item_ids, summary_json) VALUES (?, ?, ?)')
       .run(state, JSON.stringify(chats.map(({ item }) => item.id)), summary && JSON.stringify(summary));
@@ -353,7 +353,7 @@ export async function summarizeWhoWaits(comms: CommsAccess, { name, ask, permit,
     const result = await ask(question, schema, validator, () => permit() ?? (asBefore() ? null : 'These messages changed.'));
     if (result.ok || result.sent) summaries.countCall(Date.now());
     if (signal.aborted) return { summary: report(), error: INTERRUPTED };
-    if (!result.ok && !result.unusable && !result.refused) {
+    if (!result.ok && !result.unusable && !result.refused && !result.tooLong) {
       // Most likely it is the plan and not these messages. The next run tells: it starts with somebody else.
       if (result.sent) summaries.failed(covered, Date.now());
       return { summary: report(), error: result.error };

@@ -12,7 +12,10 @@ import path from 'node:path';
  */
 
 const AGENT = 'answer-only';
-/** Its one tool, `finish`, hands over the answer in the form asked for and does nothing else. */
+/**
+ * `finish` hands over the answer in the form asked for. The program adds a tool that looks after its own commands
+ * in the background, and there never are any, since nothing can start one.
+ */
 const AGENT_FILE = `---
 name: ${AGENT}
 description: Answers from the question alone.

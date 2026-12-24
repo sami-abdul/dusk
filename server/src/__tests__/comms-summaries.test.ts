@@ -796,6 +796,16 @@ describe('how often a plan is asked', () => {
     expect(about(item)).toMatchObject({ summary: null, waitingOnYou: [{ text: 'Can you send it by Friday?' }] });
   });
 
+  it('goes on with somebody else when the messages are too long for the plan', async () => {
+    agree();
+    crowd(2);
+    const asked = plan();
+    vi.mocked(llm.runStructuredLlm).mockResolvedValueOnce({ ok: false, error: 'This question is too long.', tooLong: true });
+    expect((await summarize()).run).toMatchObject({ status: 'ok', summary: 'Wrote 1 summary of who waits.', error: null });
+    await summarize();
+    expect(asked.map(({ conversations }) => conversations[0].messages[0].name!.slice(0, 7))).toEqual(['Guest B']);
+  });
+
   it.each([
     ['tidying', { enabled: false }], ['this task', { tasks: { summarize_comms: false } }], ['the plan', { provider: '', model: '' }],
   ])('leaves no summary when the person takes %s away', async (_what, patch) => {
