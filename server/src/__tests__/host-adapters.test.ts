@@ -273,8 +273,8 @@ describe('the watch bridge', () => {
     expect(await watch.readStatus()).toMatchObject({ line: 'running, 3 checks, 0 failing' });
   });
 
-  it('is asked at once when a person syncs, and not for what is new in T3', async () => {
-    const { store, sync, config } = await start();
+  it('is asked at once when a person presses Sync, and by no other sync', async () => {
+    const { app, store, sync, config } = await start();
     const says = () => store.listHealthChecks().find(({ id }) => id === 'watch:t3-watch');
     installWatch(config);
     await sync.syncNow(false, { cached: true });
@@ -282,9 +282,9 @@ describe('the watch bridge', () => {
     expect(first).toMatchObject({ state: 'ok', summary: 'running, 3 checks, 0 failing' });
     installWatch(config, ONE_FAILING);
     await sync.syncNow(false, { cached: true });
-    await sync.syncNow(false, { accounts: false });
-    expect(says()).toEqual(first);
     await sync.syncNow();
+    expect(says()).toEqual(first);
+    await app.inject({ method: 'POST', url: '/api/sync', payload: { everything: true } });
     expect(says()).toMatchObject({ state: 'degraded', summary: 'running, 3 checks, 1 failing' });
   });
 
@@ -303,22 +303,35 @@ describe('the watch bridge', () => {
     expect(await state()).toBe('ok');
   });
 
-  it('gives a person who syncs a new line, also while an older sync still waits for one', async () => {
-    const config = t3OnlyConfig();
-    const { watch } = createSourceAdapters(config);
-    const [asked, answers] = [inHome('asked'), inHome('answers')];
-    installWatch(config, `const fs = require('node:fs');
-      fs.writeFileSync(${JSON.stringify(asked)}, '');
-      setInterval(() => { if (fs.existsSync(${JSON.stringify(answers)})) { console.log('running, 3 checks, 1 failing'); process.exit(); } }, 5);`);
-    const older = watch.readStatus();
-    await vi.waitUntil(() => fs.existsSync(asked), { timeout: 20_000 });
-    installWatch(config);
-    watch.forgetStatus();
-    const line = 'running, 3 checks, 0 failing';
-    expect((await watch.readStatus())?.line).toBe(line);
-    fs.writeFileSync(answers, '');
-    expect((await older)?.line).toBe('running, 3 checks, 1 failing');
-    expect((await watch.readStatus())?.line).toBe(line);
+  describe('while a question is still out', () => {
+    /** Asks a bridge that says what its start is told, however long that start takes. */
+    function bridge() {
+      const config = t3OnlyConfig();
+      const { watch } = createSourceAdapters(config);
+      installWatch(config, 'console.log(process.env.BRIDGE_SAYS);');
+      const ask = (line: string) => {
+        vi.stubEnv('BRIDGE_SAYS', line);
+        return watch.readStatus();
+      };
+      return { watch, ask };
+    }
+
+    it('gives a person who presses Sync a line of their own', async () => {
+      const { watch, ask } = bridge();
+      const older = ask('running, 3 checks, 1 failing');
+      watch.forgetStatus();
+      await older;
+      expect(await ask('running, 3 checks, 0 failing')).toMatchObject({ line: 'running, 3 checks, 0 failing' });
+    });
+
+    it('keeps the newer line, whatever comes of the older question', async () => {
+      const { watch, ask } = bridge();
+      const older = ask('stopped');
+      watch.forgetStatus();
+      const newer = ask('running, 3 checks, 0 failing');
+      expect([(await older)?.line, (await newer)?.line]).toEqual(['stopped', 'running, 3 checks, 0 failing']);
+      expect(await ask('running, 3 checks, 1 failing')).toEqual(await newer);
+    });
   });
 });
 

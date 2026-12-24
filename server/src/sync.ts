@@ -24,6 +24,7 @@ import {
   matchDispatchedReplies,
   PER_THREAD_OPEN_ASK_CAP,
   readT3ChangeMark,
+  forgetKeptThreads,
   t3AlertStillDue,
   t3FilesAtRest,
   resolveStoredCardsFromThreadEval,
@@ -1615,11 +1616,11 @@ export class SyncEngine {
    * Only the 30-second timer passes `cached`: its T3 reads reuse the answers kept against an unchanged
    * fingerprint, and it has no use for the state. A sync a person or an event asks for reads T3 again
    * and returns the state after it. `accounts: false` is for what happened in T3 and says nothing about
-   * an account.
+   * an account. `everything` is for the person who presses Sync: nothing that is kept counts for them.
    */
   syncNow(notifyPush: boolean, opts: { cached: true }): Promise<void>;
-  syncNow(notifyPush?: boolean, opts?: { cached?: false; accounts?: boolean }): Promise<DashboardSnapshot>;
-  async syncNow(notifyPush = true, opts?: { cached?: boolean; accounts?: boolean }): Promise<DashboardSnapshot | void> {
+  syncNow(notifyPush?: boolean, opts?: { cached?: false; accounts?: boolean; everything?: boolean }): Promise<DashboardSnapshot>;
+  async syncNow(notifyPush = true, opts?: { cached?: boolean; accounts?: boolean; everything?: boolean }): Promise<DashboardSnapshot | void> {
     await this.syncAll(notifyPush, opts);
     if (!opts?.cached) return this.buildSnapshot();
   }
@@ -1646,10 +1647,12 @@ export class SyncEngine {
     void this.syncAll(false).catch((err) => console.warn(`[sync] sync ${when} failed:`, err));
   }
 
-  private async syncAll(notifyPush: boolean, { cached = false, accounts = true } = {}): Promise<void> {
+  private async syncAll(notifyPush: boolean, { cached = false, accounts = true, everything = false } = {}): Promise<void> {
     const startedAt = performance.now();
-    // A sync after something in T3 says nothing of the watch bridge either.
-    if (!cached && accounts) this.adapters.watch.forgetStatus();
+    if (everything) {
+      forgetKeptThreads(this.config);
+      this.adapters.watch.forgetStatus();
+    }
     const reads = accounts ? this.accountReads.start({ notify: notifyPush, timed: cached }) : null;
     await this.runOrJoinPass(notifyPush, cached);
     if (!reads || this.closing) return;
