@@ -1946,6 +1946,8 @@ async function main() {
         ...card, ...own, id: undefined, fingerprint: 'e2e_due_ask', title: 'Move the first one', summary: 'Which one is the first?', body: 'Two things before I move it.',
         items: [item(1, 'Which one is the first?', 'The older one'), item(2, 'Does Dana know about it?')], askMessageId: 'msg-due-2',
       });
+      const threads = store.listWorkstreams();
+      store.replaceWorkstreams([...threads, { ...threads[0], id: own.threadId, threadId: own.threadId, title: own.threadTitle, threadLink: own.threadLink }]);
       const isDue = `document.querySelector('[data-card-detail]')?.getAttribute('data-card-id') === ${q(due.id)}`;
       const openInDue = (number, label) => until(`${isDue} && document.querySelector('[data-decision-panel]')?.getAttribute('data-open-count') === '${number}'`, label);
       await browser.navigate(synthetic.baseUrl);
@@ -1964,6 +1966,7 @@ async function main() {
       await openInDue(2, 'Undo puts it back into the card');
       equal([store.getCardById(ask.id).status, store.getCardById(due.id).status], ['open', 'open'], 'and both are open');
       environments.startedThread = startedThread;
+      store.replaceWorkstreams(threads);
     });
 
     // ── 20. A sign-in that an agent asks for in T3 is shown whole, however long its words are, and given right there ──
