@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import {
-  HOST_STATUSES, LINKED_ENVIRONMENT_STATUSES, LINK_OUT_TARGETS, MACHINE_KINDS, ROUTE_HEALTHS, ROUTE_KINDS, ROUTE_MODES,
+  LINKED_ENVIRONMENT_STATUSES, LINK_OUT_TARGETS, MACHINE_KINDS, MACHINE_STATES, ROUTE_HEALTHS, ROUTE_KINDS, ROUTE_MODES,
   T3_LINK_STATES,
-  type EnvironmentPatch, type EnvironmentRoute, type LinkedEnvironment, type PairRequest, type RouteSuggestion,
-  type T3Environment, type T3Health,
+  type EnvironmentPatch, type EnvironmentRoute, type LinkedEnvironment, type MachineConnection, type PairRequest,
+  type RouteHint, type T3Environment, type T3Health,
 } from './environments.js';
 
 export const routeKindSchema = z.enum(ROUTE_KINDS);
@@ -22,18 +22,26 @@ const routeOrigin = z.string().url().regex(
   'Use an http or https origin without a user name, password, path, query or fragment'
 );
 
-/** An address a machine reported. Only an origin: no user name, path, query or fragment. */
-export const routeSuggestionSchema = z.object({
+/** An address a machine's T3 gave. Only an origin: no user name, path, query or fragment. */
+export const routeHintSchema = z.object({
   kind: routeKindSchema,
   origin: routeOrigin,
-}) satisfies z.ZodType<RouteSuggestion>;
+}) satisfies z.ZodType<RouteHint>;
+
+export const machineConnectionSchema = z.object({
+  state: z.enum(MACHINE_STATES),
+  route: routeKindSchema.nullable(),
+  reason: z.string().max(400).nullable(),
+  fix: z.enum(['press', 'link']).nullable(),
+}) satisfies z.ZodType<MachineConnection>;
 
 /** A machine another paired machine links to in T3. Unknown fields, such as its access, are dropped. */
 export const linkedEnvironmentSchema = z.object({
   environmentId: environmentIdSchema,
   label: environmentNameSchema,
   status: z.enum(LINKED_ENVIRONMENT_STATUSES),
-  routeHints: z.array(routeSuggestionSchema).max(8),
+  routeHints: z.array(routeHintSchema).max(8),
+  connection: machineConnectionSchema,
 }) satisfies z.ZodType<LinkedEnvironment>;
 
 export const environmentRouteSchema = z.object({
@@ -71,8 +79,7 @@ export const t3HealthSchema = z.object({
     name: environmentNameSchema,
     kind: machineKindSchema,
     thisDevice: z.boolean(),
-    status: z.enum(HOST_STATUSES),
-    route: routeKindSchema.nullable(),
+    ...machineConnectionSchema.pick({ state: true, route: true, reason: true }).shape,
     silent: z.boolean(),
     lastSuccessAt: z.string().nullable(),
   })),
@@ -102,12 +109,5 @@ export const pairRequestSchema = z.discriminatedUnion('mode', [
     link: z.string().trim().max(8192).optional(),
     url: z.string().trim().max(2048).optional(),
     code: pairingCredentialSchema.optional(),
-  }).strict(),
-  z.object({
-    mode: z.literal('connect'),
-    name: pairingFields.name,
-    kind: pairingFields.kind,
-    flowId: z.string().uuid(),
-    environmentId: environmentIdSchema,
   }).strict(),
 ]) satisfies z.ZodType<PairRequest>;

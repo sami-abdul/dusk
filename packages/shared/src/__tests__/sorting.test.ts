@@ -147,7 +147,7 @@ describe('navigation badges', () => {
 
   describe('what is wrong with T3', () => {
     const machine = (name: string, patch: Partial<MachineHealth> = {}): MachineHealth => ({
-      id: name.toLowerCase(), name, kind: 'desktop', thisDevice: false, status: 'online', route: 'local', silent: false, lastSuccessAt: null, ...patch,
+      id: name.toLowerCase(), name, kind: 'desktop', thisDevice: false, state: 'connected', route: 'local', reason: null, silent: false, lastSuccessAt: null, ...patch,
     });
     const t3 = (machines: MachineHealth[], patch: Partial<T3Health> = {}): T3Health =>
       ({ state: 'connected', otherProfile: false, machines, ...patch });
@@ -157,31 +157,33 @@ describe('navigation badges', () => {
       expect(t3Faults(t3([], { state: 'missing' }))).toEqual([{ kind: 'missing' }]);
       expect(t3Faults(t3([], { state: 'missing', otherProfile: true }))).toEqual([{ kind: 'other_profile' }]);
       // The machine of this computer cannot answer then, so it is not named a second time.
-      expect(t3Faults(t3([here({ status: 'degraded' })], { state: 'offline', otherProfile: true }))).toEqual([{ kind: 'other_profile' }]);
+      expect(t3Faults(t3([here({ state: 'asleep' })], { state: 'offline', otherProfile: true }))).toEqual([{ kind: 'other_profile' }]);
       expect(t3Faults(undefined)).toEqual([]);
     });
 
     it('is a T3 on this computer that has not answered for a minute, not a short break', () => {
-      expect(t3Faults(t3([here({ status: 'degraded' })]))).toMatchObject([{ kind: 'silent', machine: { name: 'Studio' } }]);
-      for (const patch of [{ status: 'degraded', silent: false }, { status: 'sign_in', silent: false }, { status: 'connecting', silent: false }] as const) {
-        expect(t3Faults(t3([here(patch)])), patch.status).toEqual([]);
+      expect(t3Faults(t3([here({ state: 'asleep' })]))).toMatchObject([{ kind: 'silent', machine: { name: 'Studio' } }]);
+      // Its threads still show from its history, and none of them can be answered.
+      expect(t3Faults(t3([here({ state: 'history' })]))).toMatchObject([{ kind: 'silent', machine: { state: 'history' } }]);
+      for (const patch of [{ state: 'asleep', silent: false }, { state: 'refused', silent: false }, { state: 'connecting', silent: false }] as const) {
+        expect(t3Faults(t3([here(patch)])), patch.state).toEqual([]);
       }
     });
 
-    it('is a machine that must be paired again, wherever it is, and never one that is asleep or turned off', () => {
+    it('is a machine that must be connected again, wherever it is, and never one that is asleep or turned off', () => {
       const machines = [
-        here({ status: 'sign_in' }), machine('Laptop', { status: 'sign_in' }), machine('Attic', { status: 'degraded', silent: true }),
-        machine('Garage', { status: 'disabled' }), machine('Porch'),
+        here({ state: 'refused' }), machine('Laptop', { state: 'refused' }), machine('Attic', { state: 'asleep', silent: true }),
+        machine('Garage', { state: 'off' }), machine('Porch'),
       ];
       expect(t3Faults(t3(machines))).toMatchObject([
-        { kind: 'sign_in', machine: { name: 'Studio' } }, { kind: 'sign_in', machine: { name: 'Laptop' } },
+        { kind: 'refused', machine: { name: 'Studio' } }, { kind: 'refused', machine: { name: 'Laptop' } },
       ]);
-      expect(t3Faults(t3([machine('Attic', { status: 'degraded', silent: true })], { state: 'offline' }))).toEqual([]);
+      expect(t3Faults(t3([machine('Attic', { state: 'asleep', silent: true })], { state: 'offline' }))).toEqual([]);
     });
 
     it('counts on the badge of Health, in red and named first', () => {
       const health = [check({ id: 'connector:linear', name: 'Linear', state: 'broken' })];
-      const faulty = snapshot({ health, t3: t3([machine('Laptop', { status: 'sign_in' })]) });
+      const faulty = snapshot({ health, t3: t3([machine('Laptop', { state: 'refused' })]) });
       expect(getActionableHealthSummary(faulty)).toMatchObject({
         criticalCount: 2, count: 2, severity: 'urgent', criticalLabels: ['Laptop', 'Linear'],
       });

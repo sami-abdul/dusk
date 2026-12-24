@@ -6,19 +6,19 @@ Health is drawn from the stored health rows, the plans of the kit and the covera
 
 ### T3 has a field of its own in the state
 
-`snapshot.t3` says how T3 stands: `connected`, `connecting`, `offline` or `missing`, whether the T3 on this computer runs another profile, and every machine with its name, kind and status. `server/src/t3-host/machine-health.ts` makes it from the machines in Connections. It is not stored and not a health row: rows are made at each sync, which can be half a minute old, and the tidying and the alert cards read them.
+`snapshot.t3` says how T3 stands: `connected`, `connecting`, `offline` or `missing`, whether the T3 on this computer runs another profile, and every machine with its name, kind and state. `server/src/t3-host/machine-health.ts` makes it from the machines in Connections, with the state and the reason that `connector.ts` gives them there, so the two pages never disagree. It is not stored and not a health row: rows are made at each sync, which can be half a minute old, and the tidying and the alert cards read them.
 
 - `connecting` lasts until the first check after a start is done. A missing T3 is said only after that.
 - A machine is `silent` once it has had no connection for a minute. T3 that starts again, or a computer that wakes up, is quicker than that, so neither shows a fault for a few seconds.
 - An offline machine carries the time it last answered, from its routes, which are checked every 15 seconds. The time of its last event would be wrong: a quiet machine sends none for hours.
 - A machine that is online carries no time, so the state stays the same while nothing happens.
-- T3 read through its history counts as connected, so nobody who reads it that way is told that it is missing.
+- T3 read through its history counts as connected, so nobody who reads it that way is told that it is missing. When it is a machine in Connections, that is a T3 that does not answer: its threads show, and none can be answered.
 
 Rejected: health rows with ids such as `machine:<id>`. They have no place for the kind of the machine or for its status, and their time of the last check would change every 15 seconds for every open page.
 
 ### What counts
 
-`t3Faults` in `packages/shared/src/sorting.ts` names what is wrong with T3: it is missing, it runs another profile, it does not answer on this computer, or a machine must be paired again. `getActionableHealthSummary` counts these beside the rows it counted before. It is the one source of the badge, the strip and the list. Another machine that is only offline is no fault: a laptop that sleeps is normal.
+`t3Faults` in `packages/shared/src/sorting.ts` names what is wrong with T3: it is missing, it runs another profile, it does not answer on this computer, or a machine must be connected again. `getActionableHealthSummary` counts these beside the rows it counted before. It is the one source of the badge, the strip and the list. Another machine that is only offline is no fault: a laptop that sleeps is normal. Nor is one that can only be read, because a person can choose that when they pair it. The sentence on top names both.
 
 The stored row about another profile stays for the alert cards, and Health does not list it a second time.
 
@@ -32,7 +32,7 @@ The rows keep their stored texts. `linked-accounts/intake.ts` and the tidying re
 
 Only when T3 is connected, the list is empty, the page is in touch with the server and the last check is recent. While T3 connects, the page says so. When there are machines and none answers, it says that no machine is connected.
 
-When the live connection is lost, the page says from when its facts are, and shows nothing in green. For the first five seconds it says "Reconnecting", like the top bar, because a stream that a proxy closes or a computer that wakes up is back within that. After that it says that Dusk does not answer. A short break puts nothing above a list that stands, so the page does not jump.
+When the live connection is lost, the page says from when its facts are, and shows nothing in green. Why Dusk does not answer is said by the line on top of every screen, so the page does not say it a second time. A short break puts nothing above a list that stands, so the page does not jump.
 
 ### Plans come from T3 itself
 

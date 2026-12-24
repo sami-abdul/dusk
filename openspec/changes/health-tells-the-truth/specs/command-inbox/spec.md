@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Health Lists What Needs A Look
-Health SHALL start with one list of everything that does not work: a tool, an account or a plan that needs a new sign-in or cannot be read, a machine that must be paired again, the plan picked for tidying when T3 says that it cannot run, and T3 when it is missing, stopped on this computer or on another profile than this inbox's. Each entry SHALL say in plain words what is wrong and what it means, SHALL NOT show an error code, a program's error text or an address, and SHALL have one button to where it is fixed when there is such a place. One fault SHALL be listed once. The number of entries SHALL be the number on Health's badge.
+Health SHALL start with one list of everything that does not work: a tool, an account or a plan that needs a new sign-in or cannot be read, a machine that must be connected again, the plan picked for tidying when T3 says that it cannot run, and T3 when it is missing, stopped on this computer or on another profile than this inbox's. Each entry SHALL say in plain words what is wrong and what it means, SHALL NOT show an error code, a program's error text or an address, and SHALL have one button to where it is fixed when there is such a place. One fault SHALL be listed once. The number of entries SHALL be the number on Health's badge.
 
 #### Scenario: A key that is refused
 - **WHEN** Linear answers a read with 401
@@ -22,7 +22,7 @@ Health SHALL start with one list of everything that does not work: a tool, an ac
 - **THEN** the list has two entries and the badge says 2
 
 ### Requirement: Health Is Green Only When It Is True
-Health SHALL say that everything works only while T3 is connected on every machine that is turned on, the list is empty and the page is in touch with Dusk. While a machine is away it SHALL name that machine and say that nothing new comes in from it. While the page does not hear from Dusk, Health SHALL show nothing as good and say from when its facts are. That Dusk does not answer is said by the line on top of every screen, and not a second time by Health. While T3 connects after a start, Health SHALL say that it is connecting.
+Health SHALL say that everything works only while T3 is connected on every machine that is turned on, the list is empty and the page is in touch with Dusk. While a machine is away it SHALL name that machine and say that nothing new comes in from it, or the cause when that is on this computer. While a machine can be read and not answered it SHALL say so. While the page does not hear from Dusk, Health SHALL show nothing as good and say from when its facts are. That Dusk does not answer is said by the line on top of every screen, and not a second time by Health. While T3 connects after a start, Health SHALL say that it is connecting.
 
 #### Scenario: Dusk is stopped
 - **WHEN** the server stops while Health is open
@@ -34,7 +34,7 @@ Health SHALL say that everything works only while T3 is connected on every machi
 - **THEN** Health says that T3 is not connected, with a button that opens the connections, and the badge counts it
 
 ### Requirement: Health Names Every Machine
-Health SHALL list each paired machine by its name and state: connected and through what, connecting, offline and since when, to be paired again, or turned off. It SHALL mark this computer. A machine other than this computer that is only offline SHALL NOT count as something that needs a look.
+Health SHALL list each paired machine by its name and state, which is the state Connections shows: connected and through what, connecting, read only, offline and since when, to be connected again, or turned off. It SHALL give the reason Connections gives when that says more than the state. It SHALL mark this computer. A machine other than this computer that is only offline SHALL NOT count as something that needs a look, and neither SHALL one that can only be read.
 
 #### Scenario: A laptop that sleeps
 - **WHEN** another machine goes offline at 14:05
@@ -45,14 +45,22 @@ Health SHALL list each paired machine by its name and state: connected and throu
 - **WHEN** a machine is reached through T3 Connect because Tailscale is off
 - **THEN** its row says that it is connected through T3 Connect
 
-#### Scenario: A machine that lets nobody in any more
-- **WHEN** a machine ends Dusk's sign-in
-- **THEN** Health says that it must be paired again, with a button
-- **AND** the page behind that button has one for this machine that says "Pair again"
+#### Scenario: A machine that ended the connection
+- **WHEN** a machine's T3 ends the connection
+- **THEN** Health says that it must be connected again and why, with a button that opens the machines in Settings
+
+#### Scenario: A machine that can only be read
+- **WHEN** T3 on a machine lets Dusk read its threads and not answer them
+- **THEN** its row says so, and the page does not say that everything works
+
+#### Scenario: Tailscale is off on this computer
+- **WHEN** a machine is reached through Tailscale alone and Tailscale is off on this computer
+- **THEN** Health names that as the reason, and not only that the machine is offline
 
 #### Scenario: T3 stops on this computer
 - **WHEN** T3 on this computer has not answered for a minute
 - **THEN** Health says that T3 on this computer does not answer and that Dusk connects by itself once it runs
+- **AND** while its threads show from its history, that they cannot be answered
 
 #### Scenario: No machine answers
 - **WHEN** every machine is another computer and all of them are asleep
@@ -77,6 +85,6 @@ Health SHALL show for each connected tool what came in from it, or that it could
 When something needs the person, the strip at the top of every page except Health SHALL name the first entry in the words Health uses, say how many more there are, and open Health.
 
 #### Scenario: Two faults
-- **WHEN** Linear refuses the key and a machine must be paired again
+- **WHEN** Linear refuses the key and a machine must be connected again
 - **THEN** the strip names one of them, says that there is one more, and its button opens Health
 - **AND** no strip shows on Health

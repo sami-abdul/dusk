@@ -20,7 +20,7 @@ const check = (patch: Partial<HealthCheck>): HealthCheck => ({
   lastCheckedAt: at(1), lastSuccessAt: null, ...patch,
 });
 const machine = (name: string, patch: Partial<MachineHealth> = {}): MachineHealth => ({
-  id: name.toLowerCase(), name, kind: 'desktop', thisDevice: false, status: 'online', route: 'local', silent: false, lastSuccessAt: null, ...patch,
+  id: name.toLowerCase(), name, kind: 'desktop', thisDevice: false, state: 'connected', route: 'local', reason: null, silent: false, lastSuccessAt: null, ...patch,
 });
 const STUDIO = machine('Studio', { thisDevice: true });
 const t3 = (machines: MachineHealth[], patch: Partial<T3Health> = {}): T3Health => ({ state: 'connected', otherProfile: false, machines, ...patch });
@@ -129,8 +129,8 @@ describe('the strip over the other pages', () => {
 
   it('names the first fault in the words of the page and counts the others', () => {
     expect(strip({ health: [refused] })).toMatch(/>Linear does not accept the key</);
-    const two = strip({ health: [refused], t3: t3([STUDIO, machine('Laptop', { status: 'sign_in' })]) });
-    expect(two).toMatch(/>Pair Laptop again, and 1 more</);
+    const two = strip({ health: [refused], t3: t3([STUDIO, machine('Laptop', { state: 'refused' })]) });
+    expect(two).toMatch(/>Connect Laptop again, and 1 more</);
     expect(two).toContain('Open Health');
   });
 
@@ -247,15 +247,15 @@ describe('what the page reads on its own', () => {
       if (String(url).includes('/api/plans')) plansAsked.push(String(url));
       return new Response(JSON.stringify({ services: [], plans: [], live: true }), { headers: { 'content-type': 'application/json' } });
     });
-    let set!: (status: MachineHealth['status']) => void;
+    let set!: (state: MachineHealth['state']) => void;
     await mount(() => {
-      const [status, setStatus] = useState<MachineHealth['status']>('degraded');
-      set = setStatus;
-      const machines = [{ ...STUDIO, status }, machine('Laptop')];
+      const [state, setState] = useState<MachineHealth['state']>('asleep');
+      set = setState;
+      const machines = [{ ...STUDIO, state }, machine('Laptop')];
       return HealthView({ snapshot: snapshot({ t3: t3(machines) }), lost: false, onCheckNow: () => {}, onOpenSettings: () => {} });
     });
     expect(plansAsked).toHaveLength(1);
-    await call(set, 'online');
+    await call(set, 'connected');
     expect(plansAsked).toHaveLength(2);
   });
 

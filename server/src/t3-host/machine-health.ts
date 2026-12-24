@@ -1,11 +1,12 @@
 import type { EnvironmentView, MachineHealth, T3Health, T3LinkState } from '@dusk/shared/types';
+import { SAY } from './connector.js';
 
 /** A machine without a connection for this long is silent. A T3 that starts again is back sooner. */
 export const SILENT_MS = 60_000;
 
 /** A machine in Connections, and how long it has had no connection. */
 export interface MachineInput {
-  view: Pick<EnvironmentView, 'id' | 'name' | 'kind' | 'thisDevice' | 'status' | 'activeRoute' | 'routes'>;
+  view: Pick<EnvironmentView, 'id' | 'name' | 'kind' | 'thisDevice' | 'status' | 'connection' | 'routes'>;
   downMs: number;
 }
 
@@ -20,20 +21,31 @@ export interface T3HealthInput {
 }
 
 function machineHealth({ view, downMs }: MachineInput): MachineHealth {
-  const { id, name, kind, thisDevice, status, activeRoute, routes } = view;
+  const { id, name, kind, thisDevice, status, routes, connection: { state, route, reason } } = view;
   const down = status === 'degraded' || status === 'sign_in';
   // The routes are checked every few seconds. The time of the last event would call a quiet machine old.
   const answered = down ? routes.map((r) => r.lastSuccessAt ?? '').sort().at(-1) : '';
   return {
-    id, name, kind, thisDevice, status, route: status === 'online' ? activeRoute : null,
-    silent: down && downMs >= SILENT_MS, lastSuccessAt: answered || null,
+    id, name, kind, thisDevice, route,
+    // While T3 on this computer is closed, Connections says why it could not be paired anew. It is let in as before.
+    state: thisDevice && status === 'degraded' && state === 'refused' ? 'asleep' : state,
+    // That it is asleep is what its state says.
+    reason: reason === SAY.asleep ? null : reason,
+    silent: (down || status === 'compatibility') && downMs >= SILENT_MS, lastSuccessAt: answered || null,
   };
 }
 
+/** Its threads are read, answered or not. */
+const isRead = ({ state }: MachineHealth) => state === 'connected' || state === 'read_only' || state === 'history';
+
+/** It is being connected, or was there a moment ago and comes back without the person. */
+const isComing = ({ state, silent, thisDevice }: MachineHealth) =>
+  state === 'connecting' || (!silent && (state === 'asleep' || (state === 'refused' && thisDevice)));
+
 function linkState(machines: readonly MachineHealth[], input: T3HealthInput): T3LinkState {
-  if (machines.some((m) => m.status === 'online' || m.status === 'compatibility')) return 'connected';
+  if (machines.some(isRead)) return 'connected';
   if (machines.length === 0) return input.readsHistory ? 'connected' : input.looking ? 'connecting' : 'missing';
-  return machines.some((m) => m.status === 'connecting' || (m.status === 'degraded' && !m.silent)) ? 'connecting' : 'offline';
+  return machines.some(isComing) ? 'connecting' : 'offline';
 }
 
 /** How T3 stands now, for Health and its badge: every machine in Connections, and T3 as a whole. */

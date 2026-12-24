@@ -309,12 +309,12 @@ export type HealthSeverity = 'urgent' | 'high' | 'ok';
 
 /**
  * What is wrong with T3, one entry for each thing the person can do something about: it is not
- * connected, it runs another profile, it does not answer on this computer, or a machine must be paired
- * again. Another machine that is only offline is no fault: a laptop that sleeps is normal.
+ * connected, it runs another profile, it does not answer on this computer, or a machine must be
+ * connected again. Another machine that is only offline is no fault: a laptop that sleeps is normal.
  */
 export type T3Fault =
   | { kind: 'missing' | 'other_profile' }
-  | { kind: 'silent' | 'sign_in'; machine: MachineHealth };
+  | { kind: 'silent' | 'refused'; machine: MachineHealth };
 
 export function t3Faults(t3: T3Health | undefined): T3Fault[] {
   if (!t3) return [];
@@ -324,8 +324,9 @@ export function t3Faults(t3: T3Health | undefined): T3Fault[] {
   else if (t3.state === 'missing') faults.push({ kind: 'missing' });
   for (const machine of t3.machines) {
     if (machine.thisDevice && (t3.otherProfile || !machine.silent)) continue;
-    if (machine.status === 'sign_in') faults.push({ kind: 'sign_in', machine });
-    else if (machine.thisDevice && machine.status === 'degraded') faults.push({ kind: 'silent', machine });
+    if (machine.state === 'refused') faults.push({ kind: 'refused', machine });
+    // With its history read, its threads still show. None can be answered until it is back.
+    else if (machine.thisDevice && (machine.state === 'asleep' || machine.state === 'history')) faults.push({ kind: 'silent', machine });
   }
   return faults;
 }

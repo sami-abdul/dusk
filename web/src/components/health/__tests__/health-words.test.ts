@@ -17,7 +17,7 @@ const check = (patch: Partial<HealthCheck>): HealthCheck => ({
   lastCheckedAt: at(1), lastSuccessAt: null, ...patch,
 });
 const machine = (name: string, patch: Partial<MachineHealth> = {}): MachineHealth => ({
-  id: name.toLowerCase(), name, kind: 'desktop', thisDevice: false, status: 'online', route: 'local', silent: false, lastSuccessAt: null, ...patch,
+  id: name.toLowerCase(), name, kind: 'desktop', thisDevice: false, state: 'connected', route: 'local', reason: null, silent: false, lastSuccessAt: null, ...patch,
 });
 const studio = (patch: Partial<MachineHealth> = {}) => machine('Studio', { thisDevice: true, ...patch });
 const t3 = (machines: MachineHealth[], patch: Partial<T3Health> = {}): T3Health => ({ state: 'connected', otherProfile: false, machines, ...patch });
@@ -39,17 +39,26 @@ describe('what needs a look', () => {
     expect(entriesOf({ t3: t3([], { state: 'missing' }) })).toMatchObject([{
       tone: 'urgent', title: 'T3 is not connected', fix: { text: 'Connect T3', to: 'connections' },
     }]);
-    expect(entriesOf({ t3: t3([studio({ status: 'degraded', silent: true })], { state: 'offline', otherProfile: true }) })).toMatchObject([{
+    expect(entriesOf({ t3: t3([studio({ state: 'asleep', silent: true })], { state: 'offline', otherProfile: true }) })).toMatchObject([{
       title: `${BRAND.name} was set up with another T3`, fix: null,
     }]);
-    expect(entriesOf({ t3: t3([studio({ status: 'degraded', silent: true })], { state: 'offline' }) })).toMatchObject([{
+    expect(entriesOf({ t3: t3([studio({ state: 'asleep', silent: true })], { state: 'offline' }) })).toMatchObject([{
       title: 'T3 on Studio does not answer', line: `If T3 is closed there, open it. ${BRAND.name} connects by itself.`, fix: null,
+    }]);
+    // While its history is read, its threads are on the page all the same.
+    expect(entriesOf({ t3: t3([studio({ state: 'history', silent: true })]) })).toMatchObject([{
+      title: 'T3 on Studio does not answer',
+      line: `Its threads show, but you cannot answer them. If T3 is closed there, open it. ${BRAND.name} connects by itself.`, fix: null,
     }]);
   });
 
-  it('names each machine that must be paired again, with the button to it', () => {
-    const entries = entriesOf({ t3: t3([studio(), machine('Laptop', { status: 'sign_in' }), machine('Attic', { status: 'degraded', silent: true })]) });
-    expect(entries).toMatchObject([{ title: 'Pair Laptop again', fix: { text: 'Pair it again', to: 'connections' } }]);
+  it('names each machine that must be connected again, with the reason and the button to it', () => {
+    const reason = 'Its T3 ended this connection.';
+    const entries = entriesOf({ t3: t3([studio(), machine('Laptop', { state: 'refused', reason }), machine('Attic', { state: 'asleep', silent: true })]) });
+    expect(entries).toMatchObject([{
+      title: 'Connect Laptop again', line: 'Its T3 ended this connection. Nothing new comes in from it until then.',
+      fix: { text: 'Connect it again', to: 'connections' },
+    }]);
   });
 
   it('says in plain words what is wrong with a tool, never the code or the text of the error', () => {
@@ -122,7 +131,7 @@ describe('what needs a look', () => {
 
   it('counts neither another machine that sleeps nor a plan without room', () => {
     expect(entriesOf({
-      t3: t3([studio(), machine('Laptop', { status: 'degraded', silent: true })]),
+      t3: t3([studio(), machine('Laptop', { state: 'asleep', silent: true })]),
       subscriptions: [subscription({ state: 'limited' })],
     })).toEqual([]);
   });
@@ -137,7 +146,7 @@ describe('the headline', () => {
     expect(say({})).toMatchObject({ kind: 'ok', title: 'Everything works', line: 'T3 on Studio is connected.' });
     expect(say({ entries: 1 })).toBeNull();
     const others = [
-      say({ t3: undefined }), say({ t3: t3([], { state: 'connecting' }) }), say({ t3: t3([machine('Laptop', { status: 'degraded' })], { state: 'offline' }) }),
+      say({ t3: undefined }), say({ t3: t3([], { state: 'connecting' }) }), say({ t3: t3([machine('Laptop', { state: 'asleep' })], { state: 'offline' }) }),
       say({ stale: true, syncedAt: at(7) }), say({ lostSince: heard }),
     ];
     expect(others.map((headline) => headline?.kind)).toEqual(['connecting', 'connecting', 'offline', 'stale', 'lost']);
@@ -149,14 +158,14 @@ describe('the headline', () => {
   it('says from when the page is while it does not hear the server, whatever was known before', () => {
     const then = { kind: 'lost', title: 'This is how it was at 14:05', line: `The page looks again as soon as ${BRAND.name} answers.` };
     expect(say({ lostSince: heard })).toEqual(then);
-    expect(say({ lostSince: heard, t3: t3([machine('Laptop', { status: 'degraded' })], { state: 'offline' }) })).toEqual(then);
+    expect(say({ lostSince: heard, t3: t3([machine('Laptop', { state: 'asleep' })], { state: 'offline' }) })).toEqual(then);
     // A list that stands needs no second box above it.
     expect(say({ entries: 2, lostSince: heard })).toBeNull();
   });
 
   it('tells machines that are asleep from machines that were turned off', () => {
-    expect(say({ t3: t3([machine('Laptop', { status: 'degraded' })], { state: 'offline' }) })).toMatchObject({ title: 'No machine is connected' });
-    expect(say({ t3: t3([machine('Laptop', { status: 'disabled' })], { state: 'offline' }) })).toMatchObject({ title: 'Every machine is turned off' });
+    expect(say({ t3: t3([machine('Laptop', { state: 'asleep' })], { state: 'offline' }) })).toMatchObject({ title: 'No machine is connected' });
+    expect(say({ t3: t3([machine('Laptop', { state: 'off' })], { state: 'offline' }) })).toMatchObject({ title: 'Every machine is turned off' });
   });
 
   it('counts the machines while all of them are there', () => {
@@ -164,13 +173,13 @@ describe('the headline', () => {
     expect(line([studio(), machine('Laptop')])).toMatchObject({ kind: 'ok', line: 'T3 is connected on both machines.' });
     expect(line([studio(), machine('Laptop'), machine('Attic')])).toMatchObject({ kind: 'ok', line: 'T3 is connected on all 3 machines.' });
     // A machine that the person turned off is no machine that is missing.
-    expect(line([studio(), machine('Laptop', { status: 'disabled' })])).toMatchObject({ kind: 'ok', line: 'T3 on Studio is connected.' });
+    expect(line([studio(), machine('Laptop', { state: 'off' })])).toMatchObject({ kind: 'ok', line: 'T3 on Studio is connected.' });
     expect(line([])).toMatchObject({ kind: 'ok', line: `${BRAND.name} reads T3 through its history.` });
   });
 
   it('names a machine that is away and what that means, and says that everything works of none', () => {
     const names = (count: number) => ['Attic', 'Garage', 'Laptop', 'Office'].slice(0, count);
-    const gone = (count: number) => say({ t3: t3([studio(), ...names(count).map((name) => machine(name, { status: 'degraded', silent: true }))]) });
+    const gone = (count: number) => say({ t3: t3([studio(), ...names(count).map((name) => machine(name, { state: 'asleep', silent: true }))]) });
     expect(gone(1)).toEqual({
       kind: 'offline', title: 'Attic is offline', line: 'Nothing new comes in from it until it is back. Everything else works.',
     });
@@ -179,10 +188,33 @@ describe('the headline', () => {
     });
     expect(gone(4)).toMatchObject({ kind: 'offline', title: '4 machines are offline' });
     // One that only just left, or T3 that starts again here, is on its way back.
-    const back = (count: number) => say({ t3: t3([studio({ status: 'degraded' }), ...names(count).map((name) => machine(name, { status: 'connecting' })), machine('Shed')]) });
+    const back = (count: number) => say({ t3: t3([studio({ state: 'asleep' }), ...names(count).map((name) => machine(name, { state: 'connecting' })), machine('Shed')]) });
     expect(back(0)).toEqual({ kind: 'connecting', title: 'Connecting to Studio', line: 'Everything else works.' });
     expect(back(2)).toMatchObject({ kind: 'connecting', title: 'Connecting to Studio, Attic and Garage' });
     expect(back(4)).toMatchObject({ kind: 'connecting', title: 'Connecting to 5 machines' });
+  });
+
+  it('says so when a machine can be read and not answered, also beside one that is away', () => {
+    const readOnly = machine('Laptop', { state: 'read_only', reason: 'It can be read, but not answered.' });
+    expect(say({ t3: t3([studio(), readOnly]) })).toEqual({
+      kind: 'read_only', title: 'Laptop can be read, but not answered', line: 'Press Manage machines to allow replies. Everything else works.',
+    });
+    expect(say({ t3: t3([studio(), readOnly, machine('Attic', { state: 'asleep', silent: true })]) })).toMatchObject({
+      title: 'Attic is offline', line: 'Nothing new comes in from it until it is back. Laptop can be read, but not answered.',
+    });
+    expect(say({ t3: t3([studio(), readOnly, machine('Attic', { state: 'connecting' })]) })).toMatchObject({
+      title: 'Connecting to Attic', line: 'Laptop can be read, but not answered.',
+    });
+  });
+
+  it('names the cause when it is on this computer and not on the machines that are away', () => {
+    const reason = 'Tailscale is off on this device.';
+    const gone = (name: string, why: string | null) => machine(name, { state: 'asleep', silent: true, reason: why });
+    expect(say({ t3: t3([studio(), gone('Attic', reason), gone('Garage', reason)]) })).toMatchObject({
+      title: 'Attic and Garage are offline', line: 'Tailscale is off on this device. Everything else works.',
+    });
+    expect(say({ t3: t3([studio(), gone('Attic', reason), gone('Garage', null)]) })?.line).toBe(
+      'Nothing new comes in from them until they are back. Everything else works.');
   });
 });
 
@@ -191,14 +223,20 @@ describe('machines, tools and plans', () => {
     const words = (item: MachineHealth, otherProfile = false) => machineWords(item, { otherProfile, nowMs: NOW });
     const since = new Date(2026, 11, 23, 14, 5).toISOString();
     expect(words(studio())).toEqual({ state: 'Connected', tone: 'ok', line: null });
-    expect(words(machine('Laptop', { status: 'degraded', silent: true, lastSuccessAt: since }))).toMatchObject({ state: 'Offline since 14:05', tone: 'neutral' });
-    expect(words(machine('Laptop', { status: 'degraded', silent: true }))).toMatchObject({ state: 'Offline' });
-    expect(words(machine('Laptop', { status: 'degraded' }))).toMatchObject({ state: 'Connecting', tone: 'neutral' });
-    expect(words(machine('Laptop', { status: 'sign_in' }))).toMatchObject({ state: 'Pair again', tone: 'high' });
-    expect(words(studio({ status: 'sign_in' }))).toMatchObject({ state: 'Connecting' });
-    expect(words(studio({ status: 'degraded', silent: true }))).toMatchObject({ state: 'Does not answer', tone: 'high' });
-    expect(words(studio({ status: 'degraded', silent: true }), true)).toMatchObject({ state: 'Another T3 runs here' });
-    expect(words(machine('Laptop', { status: 'disabled' }))).toMatchObject({ state: 'Turned off', tone: 'neutral' });
+    expect(words(machine('Laptop', { state: 'asleep', silent: true, lastSuccessAt: since }))).toMatchObject({ state: 'Offline since 14:05', tone: 'neutral' });
+    expect(words(machine('Laptop', { state: 'asleep', silent: true }))).toMatchObject({ state: 'Offline' });
+    expect(words(machine('Laptop', { state: 'asleep' }))).toMatchObject({ state: 'Connecting', tone: 'neutral' });
+    expect(words(machine('Laptop', { state: 'asleep', silent: true, reason: 'Tailscale is off on this device.' })).line).toBe('Tailscale is off on this device.');
+    const ended = 'Its T3 ended this connection.';
+    expect(words(machine('Laptop', { state: 'refused', reason: ended }))).toEqual({ state: 'Connect again', tone: 'high', line: ended });
+    expect(words(machine('Laptop', { state: 'read_only', reason: 'It can be read, but not answered.' }))).toMatchObject({ state: 'Read only', tone: 'high' });
+    expect(words(studio({ state: 'refused' }))).toMatchObject({ state: 'Connecting' });
+    expect(words(studio({ state: 'refused', silent: true, reason: ended }))).toEqual({ state: 'Connect again', tone: 'high', line: ended });
+    expect(words(studio({ state: 'asleep', silent: true }))).toEqual({ state: 'Does not answer', tone: 'high', line: null });
+    expect(words(studio({ state: 'history', silent: true }))).toMatchObject({ state: 'Does not answer', tone: 'high', line: 'Its threads show, but cannot be answered.' });
+    expect(words(studio({ state: 'history' }))).toMatchObject({ state: 'Connecting', tone: 'neutral' });
+    expect(words(studio({ state: 'asleep', silent: true }), true)).toMatchObject({ state: 'Another T3 runs here' });
+    expect(words(machine('Laptop', { state: 'off' }))).toMatchObject({ state: 'Turned off', tone: 'neutral' });
   });
 
   it('says how a machine is reached', () => {

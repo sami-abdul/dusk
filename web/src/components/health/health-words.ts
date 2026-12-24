@@ -49,15 +49,18 @@ function t3Words(fault: T3Fault): Words {
         title: `${name} was set up with another T3`,
         line: `It reads nothing from the T3 on this computer. Open the other T3 again, or start ${name} with an empty inbox to use this one.`,
       };
-    case 'silent':
+    case 'silent': {
+      const shown = fault.machine.state === 'history' ? 'Its threads show, but you cannot answer them. ' : '';
       return {
         title: `T3 on ${fault.machine.name} does not answer`,
-        line: `If T3 is closed there, open it. ${name} connects by itself.`,
+        line: `${shown}If T3 is closed there, open it. ${name} connects by itself.`,
       };
-    case 'sign_in':
+    }
+    case 'refused':
       return {
-        title: `Pair ${fault.machine.name} again`, line: `T3 on it no longer lets ${name} in, so nothing new comes in from it.`,
-        fix: { text: 'Pair it again', to: 'connections' },
+        title: `Connect ${fault.machine.name} again`,
+        line: `${fault.machine.reason ?? 'Its T3 refused.'} Nothing new comes in from it until then.`,
+        fix: { text: 'Connect it again', to: 'connections' },
       };
   }
 }
@@ -143,7 +146,7 @@ export function healthEntries(summary: ActionableHealthSummary): HealthEntry[] {
   return [
     ...summary.t3Faults.map((fault): HealthEntry => ({
       id: 'machine' in fault ? `machine:${fault.machine.id}` : `t3:${fault.kind}`, tone: 'urgent',
-      picture: fault.kind === 'sign_in' ? { machine: fault.machine.kind } : { icon: 't3' }, fix: null, ...t3Words(fault),
+      picture: fault.kind === 'refused' ? { machine: fault.machine.kind } : { icon: 't3' }, fix: null, ...t3Words(fault),
     })),
     ...summary.reauthChecks.map((row) => check(row, 'urgent')),
     ...summary.signedOutSubscriptions.map((sub): HealthEntry => ({
@@ -177,30 +180,34 @@ export function agoWords(iso: string, nowMs = Date.now()): string | null {
 
 /** `Laptop`, `Laptop and Attic`, `Laptop, Attic and Garage`. */
 const list = (names: readonly string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
-const connected = (machine: MachineHealth) => machine.status === 'online' || machine.status === 'compatibility';
+/** The machines by name, or how many they are. */
+const some = (machines: readonly MachineHealth[]) => (machines.length > 3 ? `${machines.length} machines` : list(machines.map((machine) => machine.name)));
 
 export interface HealthHeadline {
-  kind: 'lost' | 'connecting' | 'offline' | 'stale' | 'ok';
+  kind: 'lost' | 'connecting' | 'offline' | 'read_only' | 'stale' | 'ok';
   title: string;
   line: string;
 }
 
 /** The headline while T3 is connected and nothing needs a look. Machines that were turned off are not missed. */
 function machinesHeadline({ machines }: T3Health): HealthHeadline {
-  const on = machines.filter((machine) => machine.status !== 'disabled');
-  const away = on.filter((machine) => !connected(machine));
-  const gone = away.filter((machine) => machine.silent).map((machine) => machine.name);
+  const on = machines.filter((machine) => machine.state !== 'off');
+  const readOnly = on.filter((machine) => machine.state === 'read_only');
+  const away = on.filter((machine) => machine.state !== 'connected' && machine.state !== 'read_only');
+  const gone = away.filter((machine) => machine.silent);
+  const cannot = readOnly.length > 0 && `${some(readOnly)} can be read, but not answered`;
+  const rest = cannot ? `${cannot}.` : 'Everything else works.';
   if (gone.length > 0) {
     const [it, is] = gone.length === 1 ? ['it', 'it is'] : ['them', 'they are'];
+    // One cause for all of them is here and not there, such as Tailscale that is off.
+    const cause = gone.every((machine) => machine.reason === gone[0].reason) ? gone[0].reason : null;
     return {
-      kind: 'offline', title: `${gone.length > 3 ? `${gone.length} machines` : list(gone)} ${gone.length === 1 ? 'is' : 'are'} offline`,
-      line: `Nothing new comes in from ${it} until ${is} back. Everything else works.`,
+      kind: 'offline', title: `${some(gone)} ${gone.length === 1 ? 'is' : 'are'} offline`,
+      line: `${cause ?? `Nothing new comes in from ${it} until ${is} back.`} ${rest}`,
     };
   }
-  if (away.length > 0) {
-    const who = away.length > 3 ? `${away.length} machines` : list(away.map((machine) => machine.name));
-    return { kind: 'connecting', title: `Connecting to ${who}`, line: 'Everything else works.' };
-  }
+  if (away.length > 0) return { kind: 'connecting', title: `Connecting to ${some(away)}`, line: rest };
+  if (cannot) return { kind: 'read_only', title: cannot, line: 'Press Manage machines to allow replies. Everything else works.' };
   const where = on.length === 1 ? `T3 on ${on[0].name} is connected.` : `T3 is connected on ${on.length === 2 ? 'both' : `all ${on.length}`} machines.`;
   return { kind: 'ok', title: 'Everything works', line: on.length === 0 ? `${name} reads T3 through its history.` : where };
 }
@@ -226,7 +233,7 @@ export function healthHeadline({ t3, entries, lostSince, syncedAt, stale, nowMs 
   }
   if (!t3 || t3.state === 'connecting') return { kind: 'connecting', title: 'Connecting to T3', line: 'This can take up to a minute.' };
   if (t3.state !== 'connected') {
-    return t3.machines.every((machine) => machine.status === 'disabled')
+    return t3.machines.every((machine) => machine.state === 'off')
       ? { kind: 'offline', title: 'Every machine is turned off', line: 'Nothing comes in from T3 until you turn one on.' }
       : { kind: 'offline', title: 'No machine is connected', line: 'Nothing new comes in from T3 until one of them is back.' };
   }
@@ -252,17 +259,17 @@ const REACHED: Record<RouteKind, string> = {
 };
 
 export function machineWords(machine: MachineHealth, { otherProfile = false, nowMs = Date.now() } = {}): StateWords {
-  const { status, route, silent, thisDevice, lastSuccessAt } = machine;
-  const words = (state: string, tone: HealthTone = 'neutral', line: string | null = null): StateWords => ({ state, tone, line });
-  if (status === 'online') return words('Connected', 'ok', !route || (thisDevice && route === 'local') ? null : REACHED[route]);
-  if (status === 'compatibility') return words('Connected', 'ok', "Read through T3's history");
-  if (status === 'disabled') return words('Turned off');
+  const { state, route, reason, silent, thisDevice, lastSuccessAt } = machine;
+  const words = (said: string, tone: HealthTone = 'neutral', line: string | null = null): StateWords => ({ state: said, tone, line });
+  if (state === 'connected') return words('Connected', 'ok', !route || (thisDevice && route === 'local') ? null : REACHED[route]);
+  if (state === 'read_only') return words('Read only', 'high', reason);
+  if (state === 'off') return words('Turned off');
   if (thisDevice && otherProfile) return words('Another T3 runs here', 'high');
   // T3 on this computer lets the server in again by itself, so only one that stays out needs the person.
-  if (status === 'sign_in' && (silent || !thisDevice)) return words('Pair again', 'high');
-  if (status !== 'degraded' || !silent) return words('Connecting');
-  if (thisDevice) return words('Does not answer', 'high');
-  return words(lastSuccessAt ? `Offline since ${clockWords(lastSuccessAt, nowMs)}` : 'Offline');
+  if (state === 'refused' && (silent || !thisDevice)) return words('Connect again', 'high', reason);
+  if (state === 'connecting' || !silent) return words('Connecting');
+  if (thisDevice) return words('Does not answer', 'high', state === 'history' ? 'Its threads show, but cannot be answered.' : null);
+  return words(lastSuccessAt ? `Offline since ${clockWords(lastSuccessAt, nowMs)}` : 'Offline', 'neutral', reason);
 }
 
 export interface HealthTool extends StateWords {

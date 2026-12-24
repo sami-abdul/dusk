@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  Check, ChevronRight, CircleCheck, Clock, Cloud, KeyRound, Laptop, LoaderCircle, MonitorOff, RefreshCw, Server, Waypoints,
+  Check, ChevronRight, CircleCheck, Clock, Cloud, Eye, KeyRound, Laptop, LoaderCircle, MonitorOff, RefreshCw, Server, Waypoints,
   type LucideIcon,
 } from 'lucide-react';
 import { BRAND, type HealthCheck, type MachineHealth, type T3Health } from '@dusk/shared';
@@ -39,13 +39,14 @@ export function HealthView({ lost, ...props }: HealthViewProps) {
   const { snapshot } = props;
   // The plans are those of the T3 on this computer. So they are read again when it comes or goes, when
   // the one for tidying stops or starts to work, and with the tools after every check of the server.
-  const here = snapshot.t3?.machines.find((machine) => machine.thisDevice)?.status;
+  const here = snapshot.t3?.machines.find((machine) => machine.thisDevice)?.state;
   const reads = useHealthReads({ at: `${snapshot.syncedAt} ${here} ${JSON.stringify(snapshot.tidyingFault)}`, lost });
   return <HealthPage {...props} lostSince={lost ? lastAlive() : null} reads={reads} />;
 }
 
 const HEADLINES: Record<HealthHeadline['kind'], { icon: LucideIcon; spin?: boolean }> = {
-  ok: { icon: CircleCheck }, connecting: { icon: LoaderCircle, spin: true }, offline: { icon: MonitorOff }, lost: { icon: Clock }, stale: { icon: Clock },
+  ok: { icon: CircleCheck }, connecting: { icon: LoaderCircle, spin: true }, offline: { icon: MonitorOff }, read_only: { icon: Eye },
+  lost: { icon: Clock }, stale: { icon: Clock },
 };
 const ENTRY_ICONS: Record<'t3' | 'account', LucideIcon> = { t3: Waypoints, account: KeyRound };
 const MACHINE_ICONS: Record<MachineHealth['kind'], LucideIcon> = { desktop: Laptop, server: Server, cloud: Cloud };
