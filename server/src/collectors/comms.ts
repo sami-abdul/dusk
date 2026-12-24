@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { labelTellsApart, mailSender } from '@dusk/shared/comms-people';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
+import { firstLookClassify, type FirstLookHelpers, type FirstLookMessage, type FirstLookResult } from '../comms/first-look.js';
 import { markOwnMessages, namesOf, type Who } from '../comms/own-messages.js';
 import { classifyWorkspace } from '../config.js';
 import { cutText, keeping, readableText, withoutLongBlanks } from '../long-texts.js';
@@ -2536,6 +2537,58 @@ function lastActivityIso(messages: CommsMessage[], fallbackMs: number): string {
   }
   return new Date(fallbackMs).toISOString();
 }
+
+export function firstLookOfStoredItem(
+  item: CommsItem, operatorNames: string[] = [], teamMemberNames: string[] = []
+): FirstLookResult {
+  if (item.linkedReply?.connectorId === 'outlook-zoho') item = { ...item, channel: 'Email' };
+  const messages: FirstLookMessage[] = (item.messages ?? []) as FirstLookMessage[];
+  const last = messages[messages.length - 1];
+  const previewSplit = item.preview.match(/^([^:\n]{1,64}):\s+([\s\S]*)$/);
+  const lastSender = last?.sender ?? previewSplit?.[1]?.trim() ?? item.contact;
+  const lastText = last?.text ?? previewSplit?.[2] ?? item.preview;
+  const scansBody = item.channel === 'Email' || (item.channel === 'Missive' && last?.external === true);
+  return firstLookClassify({
+    channel: item.channel,
+    conversationKey: item.conversationKey,
+    sourceFile: item.sourceFile,
+    tailBlock: item.fullText,
+    lastSender,
+    lastLine: lastText.slice(0, 260),
+    isOperatorLast: last ? last.isOperator : item.direction === 'waiting_external',
+    subjectOverride: item.channel === 'Email' ? item.subject.replace(/\s+·\s+\d{4}-\d{2}-\d{2}$/, '') : undefined,
+    messages: messages.length > 0 ? messages : [],
+    attentionText: lastText,
+    bodyLooksAutomated:
+      scansBody &&
+      (Boolean(last?.automatedEvidence) ||
+        (item.channel === 'Email'
+          ? isAutomatedEmailBody(lastText || item.fullText, lastSender)
+          : isAutomatedEmailBody(lastText, lastSender))),
+    operatorNames,
+    teamMemberNames,
+  }, FIRST_LOOK_HELPERS);
+}
+
+const FIRST_LOOK_HELPERS: FirstLookHelpers = {
+  archiveBackfill,
+  isAutomatedSender,
+  isAutomatedContent,
+  isBridgeStubText,
+  isUnparsedSender: (sender) => {
+    const clean = sender.trim();
+    return !clean || GENERIC_UNPARSED_SENDER_RE.test(clean);
+  },
+  isForOthers,
+  mentionsOperatorDirectly,
+  isClosingAcknowledgment,
+  isWithdrawal: (text) => withdrawalScope(text) !== null,
+  isTeammate,
+  senderIdentity,
+  stripForwardedAndQuoted,
+  stripLeadingEmailHeaders,
+  stripEmailSignOff,
+};
 
 /**
  * Re-evaluates a stored inbound row with the same rules, from the fields the store keeps.
