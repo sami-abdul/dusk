@@ -29,7 +29,7 @@ interface Group extends SortedGroup {
 type Signs = Partial<Pick<Group, 'firm' | 'made' | 'said'>>;
 
 /** What companies put behind their name. */
-const SUFFIX = new Set('lab hq inc co ltd llc gmbh ag io app dev team org group studio tech software company'.split(' '));
+export const SUFFIX = new Set('lab hq inc co ltd llc gmbh ag io app dev team org group studio tech software company'.split(' '));
 /** Where people keep what is no work of a client's or a product's. */
 const PRIVATE = new Set('personal private privat home life me family'.split(' '));
 

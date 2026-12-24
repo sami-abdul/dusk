@@ -2275,19 +2275,37 @@ export class Store {
     return rows.filter((r) => r.id !== draft.id && to(r) === to(draft)).map((r) => r.full_text);
   }
 
+  /** What nobody answered on a card: all of it, what says it is about a draft, and how the drafts of its message stand. */
+  private unanswered(card: InboxCard): { left: number; aboutDrafts: number; drafts: number; waiting: number } {
+    const { items: answered } = extractDecisionProgress(card);
+    const left = card.items.filter((_, i) => !answered[i]);
+    const aboutDrafts = left.filter(({ ask }) =>
+      /\bdrafts?\b/i.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask, false).kind === 'outbound_draft');
+    const { drafts, waiting } = this.db.prepare(
+      `SELECT count(*) AS drafts, count(CASE WHEN state = 'pending_review' THEN 1 END) AS waiting FROM comms_items
+       WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`
+    ).get(card.threadId ?? null, card.askMessageId ?? null) as { drafts: number; waiting: number };
+    return { left: left.length, aboutDrafts: aboutDrafts.length, drafts, waiting };
+  }
+
   /**
    * Whether a card asks for more than the drafts of its message: something that nobody answered and that does
    * not say it is about a draft, or more that do than there are drafts.
    */
   private asksBesideDrafts(card: InboxCard): boolean {
-    const { items: answered } = extractDecisionProgress(card);
-    const left = card.items.filter((_, i) => !answered[i]);
-    const aboutDrafts = left.filter(({ ask }) =>
-      /\bdrafts?\b/i.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask, false).kind === 'outbound_draft');
-    const { drafts } = this.db.prepare(
-      `SELECT count(*) AS drafts FROM comms_items WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`
-    ).get(card.threadId ?? null, card.askMessageId ?? null) as { drafts: number };
-    return aboutDrafts.length < left.length || aboutDrafts.length > drafts;
+    const { left, aboutDrafts, drafts } = this.unanswered(card);
+    return aboutDrafts < left || aboutDrafts > drafts;
+  }
+
+  /**
+   * Whether more than one question of a card still waits. The one about a draft does not once that draft was
+   * confirmed, sent back or put away in Comms.
+   */
+  asksSeveral(card: InboxCard): boolean {
+    const { left, aboutDrafts, drafts, waiting } = this.unanswered(card);
+    // A card that shows a draft asks about it, also when no question says so.
+    const asked = aboutDrafts || (card.kind === 'outbound_draft' && left === card.items.length ? 1 : 0);
+    return left - Math.max(0, Math.min(asked, drafts) - waiting) > 1;
   }
 
   /**
