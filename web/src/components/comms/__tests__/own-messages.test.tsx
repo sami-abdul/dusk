@@ -19,7 +19,7 @@ import { find, installBrowser, mount, press } from './harness';
 vi.mock('@/components/liquid-glass/glass-toast', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), warning: vi.fn() }) }));
 
 /** Robin Hale is the person, Dana Reyes a client, Lee Park a colleague. */
-const byName = { isOperator: true, byName: true } as const;
+const byName = { isOperator: true, knownBy: 'name' } as const;
 const crew = chat({ id: 'crew', contact: 'Launch crew (group)', lines: [
   [9, 'Dana Reyes', 'Who sends the plan?'],
   [8, 'Robin Hale Moreno', 'I do.', byName],

@@ -214,8 +214,8 @@ export interface CommsMessage {
   syntheticId?: boolean;
   /** The address a mail in a shared inbox came from. Elsewhere it stands in `sender`. */
   address?: string;
-  /** With `isOperator`: only the name says that the person wrote it, so they can say that it is somebody else's. */
-  byName?: true;
+  /** With `isOperator`: not the tool says that the person wrote it, only this does. It is looked at again when more becomes known. */
+  knownBy?: 'name' | 'address';
 }
 
 /**

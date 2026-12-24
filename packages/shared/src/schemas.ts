@@ -230,7 +230,7 @@ export const commsMessageSchema = z.object({
   truncated: z.boolean().optional(),
   syntheticId: z.boolean().optional(),
   address: z.string().optional(),
-  byName: z.literal(true).optional(),
+  knownBy: z.enum(['name', 'address']).optional(),
 }) satisfies z.ZodType<CommsMessage>;
 
 export const commsItemSchema = z.object({

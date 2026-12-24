@@ -11,7 +11,6 @@ import {
   deriveStoredConversationKey,
   extractSnapshotClock,
   extractVaultFileDate,
-  judgedWith,
   senderIdentity,
 } from './collectors/comms.js';
 import { shownEntry } from './activity.js';
@@ -3821,34 +3820,30 @@ export class Store {
   }
 
   /**
-   * Goes through every stored conversation after it became known better who the person is. `repaired` gets those that
-   * are looked at together, and returns the same object for one that stays as it is.
+   * Goes through every stored conversation after it became known better who the person is. `repaired` returns the
+   * same object for one that stays as it is. What was put away or settled stays so.
    */
-  repairOwnMessages(repaired: (items: CommsItem[]) => CommsItem[]): void {
-    const rows = this.db.prepare(`SELECT id, channel, source_file AS sourceFile, conversation_key AS conversationKey FROM comms_items
-      WHERE direction <> 'outbound_draft' AND messages_json LIKE '%"isOperator":%'`).all() as unknown as Parameters<typeof judgedWith>[0][];
-    for (const together of Map.groupBy(rows, judgedWith).values()) {
-      const stored = together.map(({ id }) => this.getCommsById(id)!);
-      for (const [index, item] of repaired(stored).entries()) if (item !== stored[index]) this.storeMarks(item, stored[index]);
+  repairOwnMessages(repaired: (item: CommsItem) => CommsItem): void {
+    const rows = this.db.prepare(`SELECT id FROM comms_items WHERE direction <> 'outbound_draft' AND messages_json LIKE '%"isOperator":%'`).all();
+    const write = this.db.prepare(`UPDATE comms_items SET messages_json = ?, direction = ?, state = ?, wait_reason = ?,
+      source_message_id = ?, last_inbound_at = ?, key_at = ?, event_key = ? WHERE id = ?`);
+    for (const id of idsOf(rows)) {
+      const before = this.getCommsById(id)!;
+      const item = repaired(before);
+      if (item === before) continue;
+      const settled = before.state === 'archived' || before.state === 'approved' || before.waitReason === 'resolved_by_reconciler';
+      const { direction, state, waitReason } = settled ? before : item;
+      // Without this the next read would take it for a new message, and bring back what was put away.
+      const key = commsEventKey(item);
+      const suppression = suppressionKey(before);
+      if (this.getMeta(suppression) === commsEventKey(before)) this.setMeta(suppression, key);
+      write.run(JSON.stringify(item.messages), direction, state, waitReason ?? null, item.sourceMessageId ?? null, item.lastInboundAt ?? null,
+        item.keyAt ?? null, key, id);
+      if (!item.linkedReply || state === before.state) continue;
+      const card = this.getCardByFingerprint(id);
+      if (state !== 'needs_reply') this.closeLinkedCommsCard(id);
+      else if (card?.resolutionNote === 'comms_closed') this.updateCardStatus(card.id, 'open');
     }
-  }
-
-  /** Stores a conversation whose messages were marked again. What was put away or settled stays so. */
-  private storeMarks(item: CommsItem, before: CommsItem): void {
-    const settled = before.state === 'archived' || before.state === 'approved' || before.waitReason === 'resolved_by_reconciler';
-    const { direction, state, waitReason } = settled ? before : item;
-    // Without this the next read would take it for a new message, and bring back what was put away.
-    const key = commsEventKey(item);
-    const suppression = suppressionKey(before);
-    if (this.getMeta(suppression) === commsEventKey(before)) this.setMeta(suppression, key);
-    this.db.prepare(`UPDATE comms_items SET messages_json = ?, direction = ?, state = ?, wait_reason = ?,
-      source_message_id = ?, last_inbound_at = ?, key_at = ?, event_key = ? WHERE id = ?`)
-      .run(JSON.stringify(item.messages), direction, state, waitReason ?? null, item.sourceMessageId ?? null, item.lastInboundAt ?? null,
-        item.keyAt ?? null, key, item.id);
-    if (!item.linkedReply || state === before.state) return;
-    const card = this.getCardByFingerprint(item.id);
-    if (state !== 'needs_reply') this.closeLinkedCommsCard(item.id);
-    else if (card?.resolutionNote === 'comms_closed') this.updateCardStatus(card.id, 'open');
   }
 
   /**

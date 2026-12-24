@@ -3,9 +3,9 @@
 ### Requirement: The Person's Own Messages Are Known as Theirs
 Comms SHALL show every message that the person sent on the right, whatever way it went, and the list SHALL say "You:" before it. A message of theirs SHALL never make a conversation wait for them.
 
-A message is the person's own when the tool says so, when it came from an address of an account they are signed in with, or when it is signed with a full name of theirs. Their names are those in the settings and those of the accounts they are signed in with. A full name SHALL also fit a longer one that begins with it. It SHALL fit nobody where two people in that conversation could be the person, and one word alone SHALL never fit a longer name. The comments and the mails of a shared inbox are looked at separately, because a tool can take their names from two places. The mails with one subject in one mailbox SHALL be looked at together, also when Dusk keeps them in several conversations. A mail that the person sent SHALL stand in the conversation with the one it went to.
+A message is the person's own when the tool says so, when it came from an address of an account they are signed in with, or when it is signed with a full name of theirs. Their names are those in the settings and those of the accounts they are signed in with. A full name SHALL also fit a longer one that begins with it. It SHALL fit nobody where two people in that conversation could be the person, and one word alone SHALL never fit a longer name. On a mail outside a shared inbox a longer name SHALL say nothing, because such a mail comes by itself: nobody knows who else could be the person, and it has an address. The comments and the mails of a shared inbox are looked at separately, because a tool can take their names from two places. A mail that the person sent SHALL stand in the conversation with the one it went to.
 
-Where the settings hold an address of the person, that address SHALL decide about mail, and a name alone SHALL not. What a machine sends in the person's name SHALL not count as theirs. Where Dusk reads a tool through the person's own sign-in, or their WhatsApp on this Mac, the tool says itself what they sent. Somebody else who has their name there SHALL stay somebody else. A new sign-in SHALL count nothing that the sign-in before it said about the account.
+Where the settings hold an address of the person, that address SHALL decide about mail, and a name alone SHALL not. What a machine sends in the person's name SHALL not count as theirs. Where Dusk reads a tool through the person's own sign-in, or their WhatsApp on this Mac, the tool says itself what they sent. Somebody else who has their name there SHALL stay somebody else.
 
 #### Scenario: A tool adds a family name
 - **WHEN** the settings say "Robin Hale" and a teammate's inbox shows comments by "Robin Hale Moreno"
@@ -28,9 +28,9 @@ Where the settings hold an address of the person, that address SHALL decide abou
 - **WHEN** Dana Reyes asks something by mail and the person answers from the address of an account they connected
 - **THEN** both mails are one conversation with Dana Reyes, and it no longer waits
 
-#### Scenario: Two could be the person, by mail
-- **WHEN** the settings hold no address, and "Robin Hale Moreno" and "Robin Hale Lopez" each wrote a mail with the same subject to the same mailbox
-- **THEN** both mails stand on the left, whether Dusk just read them or had them stored
+#### Scenario: A longer name on a mail
+- **WHEN** the settings say "Robin Hale" and a mail by "Robin Hale Moreno" came from an address that Dusk does not know
+- **THEN** that mail stands on the left, and a press on the name offers "This is me"
 
 #### Scenario: Another address
 - **WHEN** the settings hold the address robin@studio.example and a mail by "Robin Hale" came from another address

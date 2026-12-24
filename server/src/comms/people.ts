@@ -90,6 +90,8 @@ export class CommsPeople {
   private readonly seen = new Map<string, Seen>();
   /** False until a read went through to the end, so a failed one is made again in full. */
   private complete = false;
+  /** The person's names that the rows were read with. What waits on them rests on these. */
+  private readWith = '';
 
   constructor(
     private readonly store: Store,
@@ -98,7 +100,9 @@ export class CommsPeople {
 
   private current(hiddenGroups: ReadonlySet<string>): Seen {
     const noted = this.store.takeChangedComms();
-    const changed = this.complete ? noted : 'all';
+    const names = JSON.stringify(namesOf(this.config));
+    const changed = this.complete && names === this.readWith ? noted : 'all';
+    this.readWith = names;
     if (changed === 'all' || changed.size > 0) {
       this.complete = false;
       this.seen.clear();

@@ -523,7 +523,7 @@ export function buildCommsChat(item: CommsItem): ChatMessage[] {
       id: m.id,
       side: m.isOperator ? 'out' : 'in',
       sender: m.isOperator ? 'You' : commsDisplayName(m.sender),
-      ...(m.byName ? { signed: commsDisplayName(m.sender) } : {}),
+      ...(m.knownBy === 'name' ? { signed: commsDisplayName(m.sender) } : {}),
       sentAt: m.sentAt,
       text: m.text,
       variant: comment ? 'note' : undefined,

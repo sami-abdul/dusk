@@ -41,7 +41,14 @@ export class WhoIsMe {
     private readonly store: Store,
     private readonly config: RuntimeConfig,
     private readonly accounts: () => readonly Account[]
-  ) {}
+  ) {
+    // The accounts are read before the first sync gets as far as `refresh`.
+    config.me = this.read();
+  }
+
+  private read(): Me {
+    return { ...signedInAs(this.accounts()), said: this.said() };
+  }
 
   private said(): Record<string, { name: string; mine: boolean }> {
     return JSON.parse(this.store.getMeta(SAID) ?? '{}');
@@ -50,12 +57,12 @@ export class WhoIsMe {
   /** Reads again who the person is. When that changed, every stored message is marked by it. */
   refresh(): void {
     const { operatorNames, operatorEmail } = this.config;
-    const me: Me = { ...signedInAs(this.accounts()), said: this.said() };
+    const me = this.read();
     this.config.me = me;
     const known = JSON.stringify([RULES, operatorNames, operatorEmail, me]);
     if (this.store.getMeta(MARKED) === known) return;
     this.store.transaction(() => {
-      this.store.repairOwnMessages((items) => withOwnMessages(items, this.config));
+      this.store.repairOwnMessages((item) => withOwnMessages(item, this.config));
       this.store.setMeta(MARKED, known);
     });
   }

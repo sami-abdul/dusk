@@ -31,6 +31,7 @@ const RELAYED_RE = /\svia\s/i;
  *
  * A full name from the settings also fits a longer one that begins with it, because tools add a middle or a second
  * family name. It fits nobody where someone else who could be the person takes part. One word alone fits only itself.
+ * A mail comes by itself, so there nobody knows who else takes part. It has an address, and a longer name says nothing.
  * A nickname that the person said is theirs is no such other, or their word on it would take a mark from another name.
  * With `toolKnows` the tool is signed in as the person and says itself what they sent. Whoever else has their name
  * there is somebody else, so only an address of theirs counts, and what they said.
@@ -40,29 +41,30 @@ export function markOwnMessages<M extends CommsMessage>(messages: readonly M[], 
   const inSettings = who.operatorEmail?.trim().toLowerCase();
   const group = normalizeChannelGroup(channel);
   const fullNames = (names: readonly string[]) => names.map((name) => commsFullName(name)).filter((name) => name !== null);
+  const isMail = group === 'Email';
   const signedIn = fullNames(who.me?.names ?? []);
   const known = [...fullNames(who.operatorNames), ...signedIn];
   const nameOf = (sender: string) => commsFullName(commsDisplayName(sender), group) ?? nameKey(sender);
   const fits = (name: string) => known.some((own) => name === own || name.startsWith(`${own} `));
 
-  /** By their word, by an address or by the full name of an account: surely theirs. `fits`: unless someone else could be the person too. */
-  const judge = ({ sender, address: from, external, automatedEvidence }: M): 'said' | 'address' | 'account' | 'fits' | null => {
+  /** By their word, by an address or by exactly a name of theirs: surely theirs. `fits`: unless someone else could be the person too. */
+  const judge = ({ sender, address: from, external, automatedEvidence }: M): 'said' | 'address' | 'exact' | 'fits' | null => {
     const key = nameKey(sender);
     if (Object.hasOwn(said, key)) return said[key].mine ? 'said' : null;
     const address = (from ?? emailAddressIn(sender))?.toLowerCase();
     if (address && (address === inSettings || who.me?.addresses.includes(address))) return 'address';
     // The settings promise that their address decides about mail. An older row of a shared inbox did not keep it.
-    if (inSettings && (address || external)) return null;
+    if (inSettings && (address || external || isMail)) return null;
     if (toolKnows || automatedEvidence || (address && isRelayAddress(address)) || RELAYED_RE.test(sender)) return null;
     const name = nameOf(sender);
-    if (signedIn.includes(name)) return 'account';
-    return fits(name) ? 'fits' : null;
+    if ((isMail ? known : signedIn).includes(name)) return 'exact';
+    return !isMail && fits(name) ? 'fits' : null;
   };
 
   const writers = new Map<string, { is: ReturnType<typeof judge>; name: string }>();
   const read = messages.map((message) => {
-    const { byName, ...rest } = message;
-    const plain = (byName ? { ...rest, isOperator: false } : message) as M;
+    const { knownBy, ...rest } = message;
+    const plain = (knownBy ? { ...rest, isOperator: false } : message) as M;
     const key = [plain.isOperator, plain.external, plain.automatedEvidence, plain.address, plain.sender].join('\n');
     if (!writers.has(key)) writers.set(key, { is: plain.isOperator ? null : judge(plain), name: nameOf(plain.sender) });
     return { plain, ...writers.get(key)! };
@@ -76,6 +78,6 @@ export function markOwnMessages<M extends CommsMessage>(messages: readonly M[], 
   }
   return read.map(({ plain, is }) => {
     if (!is || (is === 'fits' && mayBeThem[kindOf(plain)].size > 1)) return plain;
-    return { ...plain, isOperator: true, ...(is === 'address' ? {} : { byName: true }) };
+    return { ...plain, isOperator: true, knownBy: is === 'address' ? 'address' : 'name' };
   });
 }

@@ -5,7 +5,7 @@ In Comms the person's own messages belong on the right. Dusk knew them only by t
 ## What Changes
 
 - Dusk learns the person's name and address from the accounts they are signed in with, in the checks it makes of these accounts anyway.
-- A full name that Dusk knows also counts when a tool adds further names after it, unless two people in that conversation could be the person. One word alone never does.
+- A full name that Dusk knows also counts when a tool adds further names after it, unless two people in that conversation could be the person. One word alone never does, and on a single mail a longer name says nothing, because that has an address.
 - A press on a name in Comms offers "This is me". It counts in every conversation, and the message that confirms it has Undo.
 - A message that Dusk took for the person's own because of its name shows that name, and a press on it offers "This is not me".
 - What is stored is marked again when one of these changes: the messages change sides, the list says "You:", and nothing waits because of the person's own words. What was put away stays away.
