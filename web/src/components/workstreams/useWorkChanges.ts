@@ -30,6 +30,7 @@ function showNote(note: WorkNote | null): void {
 
 /** A change that can still be taken back. */
 interface Done extends Pick<WorkChange, 'undoing' | 'undone' | 'instead'> {
+  at: number;
   token: string;
 }
 const isGone = (error: unknown) => error instanceof ApiError && error.status === 404;
@@ -41,6 +42,7 @@ const taking = ({ token, instead }: Done) => () => undoWorkstreams(token).catch(
 
 /** The newest change, while the server has yet to answer it. */
 interface Going extends Pick<WorkChange, 'undoing'> {
+  at: number;
   /** Null when it was refused, or cannot be taken back. */
   done: Promise<Done | null>;
   /** The person has taken it back already. */
@@ -70,8 +72,6 @@ export function useWorkChanges(
   const line = useRef<Promise<unknown>>(Promise.resolve());
   const last = useRef<Done | null>(null);
   const newest = useRef<Going | null>(null);
-  /** When the person made the last one. */
-  const madeAt = useRef(0);
   const say = useRef(onNote);
   say.current = onNote;
   /** The note on screen is of a change that can be taken back after a newer one too. */
@@ -108,7 +108,7 @@ export function useWorkChanges(
 
   const make = useCallback(async ({ send, edit, also, said, refused, arrived, undoing, undone, instead }: WorkChange) => {
     const key = ++serial.current;
-    madeAt.current = Date.now();
+    const at = Date.now();
     const draw = (change: () => void) => (commit.current ? commit.current(change) : change());
     const settle = () => setPending((now) => now.filter((one) => one.key !== key));
     if (edit || also) {
@@ -121,7 +121,7 @@ export function useWorkChanges(
       settle();
       arrived?.(changed);
     }));
-    const going: Going = { done: turn.then(({ undo }) => (undo ? { token: undo, undoing, undone, instead } : null), () => null), taken: false, undoing };
+    const going: Going = { at, done: turn.then(({ undo }) => (undo ? { at, token: undo, undoing, undone, instead } : null), () => null), taken: false, undoing };
     line.current = going.done;
     newest.current = going;
     try {
@@ -148,8 +148,9 @@ export function useWorkChanges(
   }, [again, commit, post, takeBack, tell]);
 
   const undo = useCallback((since = 0) => {
-    if (madeAt.current < since) return false;
     const going = newest.current;
+    const at = going?.at ?? last.current?.at ?? 0;
+    if (at < since) return false;
     going?.undoing?.();
     if (going?.taken) return true;
     // One that is still on its way is taken back once it is done, and one that is refused goes away by itself

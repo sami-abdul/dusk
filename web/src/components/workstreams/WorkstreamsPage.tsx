@@ -443,27 +443,55 @@ export function WorkstreamsPage({
     line.scrollIntoView({ block: 'nearest' });
   });
 
-  // Undo has brought a question back, so the panel goes to where it waits
+  // Undo has brought a question back, so the panel goes to where it waits.
+  // If the page cannot show it (filtered out, hidden, or not listed), drop it so it never jumps later.
   const wanted = asks?.wanted ?? null;
+  const onWanted = asks?.onWanted;
   /** The one that the page went to already. While the panel is closed nothing opens it, and the person can go on to other work. */
   const wentTo = useRef<string | null>(null);
+  const wantedScope = useRef<{ id: string; scope: string } | null>(null);
+  const scope = `${groupId ?? ''} ${tab} ${query}`;
   useEffect(() => {
-    if (!wanted) wentTo.current = null;
-    if (!wanted || wentTo.current === wanted) return;
+    if (!wanted) return;
+    const drop = setTimeout(() => onWanted?.(), 4_000);
+    return () => clearTimeout(drop);
+  }, [wanted, onWanted]);
+  useEffect(() => {
+    if (!wanted) {
+      wentTo.current = null;
+      wantedScope.current = null;
+      return;
+    }
+    if (wantedScope.current?.id !== wanted) wantedScope.current = { id: wanted, scope };
+    else if (wantedScope.current.scope !== scope) {
+      onWanted?.();
+      return;
+    }
+    if (wentTo.current === wanted) return;
     const there = waiting.some(({ id }) => id === wanted) ? current : null;
     const holder = there ? undefined : shown.rows.find(({ askCards }) => askCards.includes(wanted));
-    if (!there && !holder) return;
-    wentTo.current = wanted;
-    choose(holder ? { kind: 'work', id: holder.id } : there, null);
-  }, [choose, wanted, waiting, current, shown]);
+    if (there || holder) {
+      wentTo.current = wanted;
+      choose(holder ? { kind: 'work', id: holder.id } : there, null);
+      if (!wide && !side) onWanted?.();
+      return;
+    }
+    // Already known to live in a hidden or filtered-out workstream: drop it instead of jumping when the filter clears.
+    if (answer.workstreams.some(({ askCards }) => askCards.includes(wanted))) onWanted?.();
+  }, [choose, wanted, onWanted, waiting, current, shown, answer.workstreams, scope, wide, side]);
 
   // ---- By keyboard ----
   /** Leaves a question for the line that it belongs to. */
   const backToLine = useCallback(() => {
     claimCardKeys(false);
+    if (!listRef.current?.isConnected) return;
     const { current: one } = latest.current;
     const line = one && lineOf(listRef.current, one);
-    if (!one || !line) return (document.activeElement as HTMLElement | null)?.blur();
+    if (!one || !line) {
+      const at = document.activeElement as HTMLElement | null;
+      if (at?.closest?.('[data-work-side]')) at.blur();
+      return;
+    }
     focusLine(listRef.current, one);
     (line.querySelector('.work-row') ?? line).scrollIntoView({ block: 'nearest' });
   }, []);
@@ -694,7 +722,7 @@ export function WorkstreamsPage({
       return true;
     },
     change: letter,
-    undo: () => changes.undo(lastMoveAt()),
+    undo: () => changes.undo(lastMoveAt(cardKeysClaimed())),
   });
   const drags = !useFingers();
   const placeOf = (id: string) => panelRow?.places.find((place) => place.id === id);

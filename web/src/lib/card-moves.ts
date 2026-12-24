@@ -441,7 +441,10 @@ async function restore(step: Step): Promise<void> {
 export const takesBackNext = (noticeId: string): boolean => next()?.id === noticeId;
 
 /** When the move was made that Z takes back next, or 0. A page with changes of its own takes back whichever was last. */
-export const lastMoveAt = (): number => next()?.at ?? 0;
+export const lastMoveAt = (withCards = true): number => {
+  const step = next();
+  return step && (withCards || toast.toasts().some((shown) => shown.id === step.id)) ? step.at : 0;
+};
 
 /** Takes back the last move that still can be. Where no cards are answered, only while its notice shows. */
 export function takeBackLast(withCards: boolean): boolean {

@@ -361,6 +361,9 @@ export function App() {
   /** The card that Undo brought back while Workstreams showed. */
   const [wantedAsk, setWantedAsk] = useState<string | null>(null);
   const handleAskOpened = useCallback(() => setWantedAsk(null), []);
+  useEffect(() => {
+    if (view !== 'workstreams') setWantedAsk(null);
+  }, [view]);
   /** What Comms shows, for a page that is loaded anew. At first it is what the link names. */
   const commsPlace = useRef(linkedComms);
   const noteCommsPlace = useCallback((place: CommsPlace) => { commsPlace.current = place; }, []);
@@ -752,8 +755,8 @@ export function App() {
       if (undo) {
         // The Workstreams page took its own last change back with this press
         if (e.defaultPrevented) return;
-        // Workstreams has cards too. There Z alone is a key of the open one
-        const withCards = view === 'inbox' || (view === 'workstreams' && (cardKeysClaimed() || e.metaKey || e.ctrlKey));
+        // Workstreams has cards too. Outside an open card, Z and Cmd+Z take a card back only while its notice shows.
+        const withCards = view === 'inbox' || (view === 'workstreams' && cardKeysClaimed());
         if (e.repeat || takeBackLast(withCards)) e.preventDefault();
         return;
       }
@@ -1278,6 +1281,7 @@ export function App() {
                       connectorNudges,
                       onOpenComms: handleJumpToComms,
                       onOpenConnectors: openConnectors,
+                      onOpenCard: openFromNotice,
                       wanted: wantedAsk,
                       onWanted: handleAskOpened,
                     }}
