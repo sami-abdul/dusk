@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { command, ROOT } from './product.mjs';
 import { find, run, tail } from './shell.mjs';
 import { inWords, stopped, Stop } from './talk.mjs';
 
@@ -11,7 +12,7 @@ import { inWords, stopped, Stop } from './talk.mjs';
  * too, and those are never read, copied or deleted.
  */
 export const PARTS = [
-  '.agents', '.claude', '.gitattributes', '.github', '.gitignore', 'CLAUDE.md', 'DESIGN.md', 'NOTICES.md', 'PRODUCT.md', 'README.md', 'openspec',
+  '.agents', '.claude', '.gitattributes', '.github', '.gitignore', 'CLAUDE.md', 'DESIGN.md', 'NOTICES.md', 'PRODUCT.md', 'README.md', 'docs', 'openspec',
   'package.json', 'packages', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'scripts', 'server', 'voice', 'web',
 ];
 
@@ -249,7 +250,7 @@ export async function download(address) {
   stopped.throwIfAborted();
   if (!answer?.ok) {
     throw new Stop(answer
-      ? `${address} answered ${answer.status}. Nothing was changed. If you have a newer archive, name it: sh scripts/update.sh <archive>`
+      ? `${address} answered ${answer.status}. Nothing was changed. If you have a newer archive, name it: ${command(ROOT, 'update.sh <archive>')}`
       : `The new version could not be fetched from ${new URL(address).host}. Nothing was changed. Check the internet connection, then run this again.`);
   }
   const file = path.join(scratch(), 'new.tar.gz');

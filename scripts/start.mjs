@@ -8,16 +8,16 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { APP, nodeProblem, packagesProblem, ROOT, stop, systemProblem } from './lib/product.mjs';
+import { APP, command, nodeProblem, packagesProblem, ROOT, stop, systemProblem } from './lib/product.mjs';
 import { buildOf, currentVersion, folderOf, isAlive, isLauncher, places, readJson, writeWhole } from './lib/versions.mjs';
 
 const p = places(ROOT);
 const ENTRY = path.join(ROOT, 'server', 'dist', 'start.js');
 
 function buildProblem() {
-  if (!fs.existsSync(ENTRY)) return `${APP} is not built yet. Run: sh scripts/install.sh`;
+  if (!fs.existsSync(ENTRY)) return `${APP} is not built yet. Run: ${command(ROOT, 'install.sh')}`;
   if (isLauncher(ROOT)) {
-    return buildOf(folderOf(p, currentVersion(p) ?? '')) ? null : `The version of ${APP} that should run is not whole. Run: sh scripts/install.sh`;
+    return buildOf(folderOf(p, currentVersion(p) ?? '')) ? null : `The version of ${APP} that should run is not whole. Run: ${command(ROOT, 'install.sh')}`;
   }
   return packagesProblem() ?? (buildOf(ROOT) ? null : `The last build of ${APP} did not finish. Run pnpm build, then start it again.`);
 }

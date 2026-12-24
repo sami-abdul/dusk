@@ -4,6 +4,7 @@
 - [x] 1.2 Read a time without a zone in the person's own zone, and keep the zone of a time that names one
 - [x] 1.3 Show an item's deadline in the viewer's own time, like the list does
 - [x] 1.4 Keep and show the agent's reason for having no default
+- [x] 1.5 Read the time of a chat or a mail without a zone on the person's clock, and keep it the same message when its time moves
 
 ## 2. One table in code
 

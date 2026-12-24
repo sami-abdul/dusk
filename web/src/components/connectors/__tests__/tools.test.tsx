@@ -1,8 +1,8 @@
-import type { ConnectorSetupResponse, ConnectorSetupService, ToolIntake } from '@dusk/shared';
+import { OAUTH_COMPLETE_CHANNEL, type ConnectorProbeResponse, type ConnectorSetupResponse, type ConnectorSetupService, type ToolIntake } from '@dusk/shared';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  byAttr, byType, call, click, comeBack, findAll, hasAttr, key, mount, settle, stubWindow, unmountAll, type Mounted,
+  byAttr, byType, call, click, comeBack, findAll, hasAttr, json, key, mount, settle, stubWindow, unmountAll, type Mounted,
 } from '../../onboarding/__tests__/harness';
 import { NoAnswerError, unreachable } from '@/lib/reach';
 import { ConnectPanel } from '../ConnectPanel';
@@ -54,7 +54,7 @@ const later = (ms: number) => act(async () => void (await vi.advanceTimersByTime
 async function open(patch: Partial<ToolsApi>, preview: string | null = null) {
   const api: ToolsApi = {
     getSetup: vi.fn(async () => setupOf([service()])), runMachineCheck: vi.fn(async () => setupOf([service()])),
-    connect: vi.fn(), revoke: vi.fn(), startOAuth: vi.fn(), ...patch,
+    connect: vi.fn(), revoke: vi.fn(), probe: vi.fn(), startOAuth: vi.fn(), ...patch,
   };
   let tools!: Tools;
   const screen: Mounted = await mount(() => {
@@ -87,9 +87,12 @@ describe('the words of a tool in each state', () => {
     expect(words({ status: 'connected', authMode: 'settings_file', accountLabel: 'linear.env' }).line).toBe('With the key in linear.env');
     // No account in the answer, and nothing counted: what the tool is for.
     expect(words({ status: 'connected', authMode: 'oauth_pkce' })).toMatchObject({ line: null, note: 'Issues assigned to you and due' });
-    expect(words({ status: 'error', authMode: 'api_key', accountLabel: 'dana@northwind.example' })).toMatchObject({
+    const unchecked = { status: 'error', authMode: 'api_key', accountLabel: 'dana@northwind.example' } as const;
+    expect(words(unchecked)).toMatchObject({
       state: 'connected', line: 'As dana@northwind.example', note: 'The last check of this account did not work.',
     });
+    // Its line already says that it could not be read.
+    expect(words({ ...unchecked, intake: { state: 'failed', line: 'Dusk could not read Linear just now.' } }).note).toBeNull();
   });
 
   it('connects what it found with one press, and names a second way', () => {
@@ -154,10 +157,17 @@ describe('the words of a tool in each state', () => {
   });
 
   it('says before a disconnect what stops and what stays', () => {
-    const asked = (authMode: ConnectorSetupService['authMode']) => disconnectWords({ id: 'linear', name: 'Linear', authMode });
+    const asked = (authMode: ConnectorSetupService['authMode'], patch: Partial<ConnectorSetupService> = {}) =>
+      disconnectWords(service({ status: 'connected', authMode, ...patch }));
     expect([asked('gh_cli'), asked('settings_file'), asked('api_key'), asked('oauth_pkce')]).toEqual([
       'Dusk stops reading Linear. The GitHub CLI stays signed in.', 'Dusk stops reading Linear. The key stays in linear.env.',
       'Dusk stops reading Linear and deletes its key.', 'Dusk stops reading Linear and signs out.',
+    ]);
+    // Nothing is read any more with a sign-in that stopped working.
+    const over = { status: 'expired' } as const;
+    expect([asked('gh_cli', over), asked('settings_file', over), asked('settings_file', { ...over, methods: ['settings_file'] }), asked('api_key', over), asked('oauth_pkce', over)]).toEqual([
+      'Dusk forgets this Linear account. Nothing changes in the GitHub CLI.', 'Dusk forgets this Linear account.',
+      'Dusk forgets this Linear account. The key stays in linear.env.', 'Dusk forgets this Linear account and deletes its key.', 'Dusk forgets this Linear account.',
     ]);
   });
 });
@@ -274,10 +284,14 @@ describe('the list and its scan', () => {
   it('says that the list could not be loaded, and loads it on Try again', async () => {
     let up = false;
     const list = await open({ getSetup: vi.fn(async () => (up ? setupOf([github()]) : Promise.reject(new NoAnswerError(null)))) });
-    expect(list.tools().loadError).toBe(`Could not load your tools. ${unreachable()}`);
+    expect(list.screen.markup()).toContain(`Could not load your tools. ${unreachable()}`);
+    // Nothing is being loaded, so nothing looks as if it were.
+    expect(hasAttr(list.screen.view(), 'data-onb-tools-loading')).toBe(false);
     up = true;
-    await call(list.tools().start);
+    await click(byType(list.screen.view(), 'button'));
+    await settle();
     expect([list.tools().loadError, list.ids()]).toEqual([null, ['github']]);
+    expect(list.screen.markup()).not.toContain('Try again');
   });
 });
 
@@ -333,7 +347,8 @@ describe('connecting from a row', () => {
       getSetup, runMachineCheck: () => scan.promise,
       connect: vi.fn(async (id: string) => ({ ok: true as const, service: id === 'github' ? isOn : service({ status: 'connected', authMode: 'api_key' }) })),
     });
-    const scanning = list.tools().scan();
+    let scanning!: Promise<void>;
+    await act(async () => void (scanning = list.tools().scan()));
     await call(list.tools().connect, service(), { method: 'api_key', values: { apiKey: 'k' } });
     scan.give(setupOf([foundGitHub(), service()]));
     await settle();
@@ -362,6 +377,21 @@ describe('connecting from a row', () => {
     expect(html).toContain('data-state="not_connected"');
   });
 
+  it('says no more that a press got no answer once the tool is connected all the same', async () => {
+    let connected = false;
+    const list = await open({
+      getSetup: vi.fn(async () => setupOf([connected ? connectedGitHub({ state: 'read', line: 'Nothing waits on you now' }) : foundGitHub()])),
+      connect: vi.fn(async () => {
+        connected = true;
+        throw new TypeError('Failed to fetch');
+      }),
+    });
+    await list.press('github', 'data-onb-connect');
+    const html = await list.html('github');
+    expect(html).toContain('data-status="connected"');
+    expect(html).not.toContain('did not answer');
+  });
+
   it('opens the key form under the row without the one-press ways, one row at a time', async () => {
     const connect = vi.fn(async () => ({ ok: true as const, service: service({ status: 'connected', authMode: 'api_key', accountLabel: 'dana@northwind.example' }) }));
     const list = await open({ getSetup: vi.fn(async () => setupOf([foundGitHub(), service()])), connect });
@@ -386,7 +416,7 @@ describe('connecting from a row', () => {
   it('names the account on that button only when the GitHub CLI gives one', async () => {
     const button = async (ghLogin: string | null) => {
       const panel = await mount(() => ConnectPanel({
-        id: 'panel', service: foundGitHub({ ghLogin }), values: {}, onValues: vi.fn(), busy: false, error: null, onConnect: vi.fn(), onSignIn: vi.fn(),
+        id: 'panel', service: foundGitHub({ ghLogin }), values: {}, onValues: vi.fn(), busy: false, error: null, onConnect: vi.fn(), onSignIn: vi.fn(), onSignedIn: vi.fn(),
       }));
       return panel.markup();
     };
@@ -417,6 +447,40 @@ describe('connecting from a row', () => {
     const html = await list.html('linear');
     expect(html).toContain('data-status="connected"');
     expect(html).not.toContain('This row changes by itself.');
+  });
+
+  it('asks the company to send the browser back to the address this page is open on', async () => {
+    vi.useRealTimers();
+    const fetched = vi.fn<typeof fetch>(async (url) =>
+      json(String(url).endsWith('/oauth/start') ? { authorizationUrl: 'https://linear.app/oauth/authorize?state=s' } : setupOf([service({ status: 'expired', authMode: 'oauth_pkce', methods: ['oauth'] })]))
+    );
+    vi.stubGlobal('fetch', fetched);
+    let tools!: Tools;
+    await mount(() => ((tools = useTools()), null));
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
+    await call(tools.signIn, tools.services![0]);
+    const [url, init] = fetched.mock.calls.at(-1)!;
+    expect([url, JSON.parse(String(init?.body))]).toEqual([
+      '/api/connectors/linear/oauth/start', { redirectUri: 'http://localhost/api/connectors/linear/oauth/callback' },
+    ]);
+  });
+
+  it('asks for the list at once when a sign-in finished in its own window', async () => {
+    const channels: { name: string; onmessage?: () => void }[] = [];
+    vi.stubGlobal('BroadcastChannel', class {
+      onmessage?: () => void;
+      constructor(readonly name: string) {
+        channels.push(this);
+      }
+      close() {}
+    });
+    let done = false;
+    const list = await open({ getSetup: vi.fn(async () => setupOf([done ? service({ status: 'connected', authMode: 'oauth_pkce' }) : service()])) });
+    done = true;
+    expect(channels.map((channel) => channel.name)).toEqual([OAUTH_COMPLETE_CHANNEL]);
+    await act(async () => channels[0].onmessage!());
+    await settle();
+    expect(await list.html('linear')).toContain('data-status="connected"');
   });
 
   it('says that Dusk does not answer after a few missed answers, and takes it back', async () => {
@@ -487,6 +551,21 @@ describe('disconnecting from a row', () => {
     expect(html).toContain('HTTP 500');
   });
 
+  it('drops an account whose sign-in stopped working', async () => {
+    let there = true;
+    const list = await open({
+      getSetup: vi.fn(async () => setupOf([there ? foundGitHub({ status: 'expired', authMode: 'gh_cli', accountLabel: 'dana-reyes' }) : github()])),
+      revoke: vi.fn(async () => void (there = false)),
+    });
+    await list.press('github', 'data-onb-disconnect');
+    const asking = await list.html('github');
+    expect(asking).toContain('Dusk forgets this GitHub account. Nothing changes in the GitHub CLI.');
+    expect(asking).not.toContain('Connect again');
+    await list.press('github', 'data-onb-disconnect-now');
+    expect(list.api.revoke).toHaveBeenCalledWith('github');
+    expect(await list.html('github')).toContain('data-state="not_connected"');
+  });
+
   it('connects and disconnects nothing in a replay of setup', async () => {
     const list = await open({ getSetup: vi.fn(async () => setupOf([foundGitHub(), service(), service({ id: 'slack', name: 'Slack', status: 'connected', authMode: 'api_key' })])) }, 'Nothing changes here.');
     await list.press('github', 'data-onb-connect');
@@ -496,6 +575,61 @@ describe('disconnecting from a row', () => {
     expect(list.api.connect).not.toHaveBeenCalled();
     expect(list.api.revoke).not.toHaveBeenCalled();
     expect([list.tools().row('linear').open, list.tools().row('slack').asking]).toEqual([false, false]);
+  });
+});
+
+describe('an account that could not be checked or read', () => {
+  const slack = (status: ConnectorSetupService['status'], intake: ToolIntake | null = null) =>
+    service({ id: 'slack', name: 'Slack', status, authMode: 'api_key', accountLabel: 'Northwind', intake });
+  const probed = (status: ConnectorSetupService['status']) => ({ ok: true, probe: { status } }) as ConnectorProbeResponse;
+
+  it('is asked again on a press, and the row says so when that works', async () => {
+    let status: ConnectorSetupService['status'] = 'error';
+    const probe = vi.fn(async () => probed((status = 'connected')));
+    const list = await open({ getSetup: vi.fn(async () => setupOf([slack(status)])), probe });
+    expect(await list.html('slack')).toContain('The last check of this account did not work.');
+    await list.press('slack', 'data-onb-check-tool');
+    expect(probe).toHaveBeenCalledWith('slack');
+    const html = await list.html('slack');
+    expect(html).not.toContain('The last check of this account did not work.');
+    // Nothing to check when all is well. The button is gone, so the row takes the keyboard.
+    expect(html).not.toContain('data-onb-check-tool');
+    expect(list.tools().row('slack').landed).toBeGreaterThan(0);
+  });
+
+  it('is checked and read again on a press when it could not be read', async () => {
+    let intake: ToolIntake = { state: 'failed', line: 'Dusk could not read Slack just now. It tries again by itself.' };
+    const older = held<ConnectorSetupResponse>();
+    const getSetup = vi.fn(async () => setupOf([slack('connected', intake)]));
+    const probe = vi.fn(async () => {
+      intake = { state: 'reading', line: 'Reading what waits on you…' };
+      return probed('connected');
+    });
+    const list = await open({ getSetup, probe });
+    // The list is asked for by itself before the press, and that answer comes last.
+    getSetup.mockImplementationOnce(() => older.promise);
+    await later(10_000);
+    await list.press('slack', 'data-onb-check-tool');
+    older.give(setupOf([slack('connected', { state: 'failed', line: 'Dusk could not read Slack just now. It tries again by itself.' })]));
+    await settle();
+    expect(probe).toHaveBeenCalledTimes(1);
+    const html = await list.html('slack');
+    expect(html).toContain('Reading what waits on you…');
+    expect(html).not.toContain('data-onb-check-tool');
+  });
+
+  it('says that the tool still does not answer, until a later read of it works', async () => {
+    let now = slack('error', { state: 'read', line: '2 messages wait on your reply' });
+    const list = await open({ getSetup: vi.fn(async () => setupOf([now])), probe: vi.fn(async () => probed('error')) });
+    await list.press('slack', 'data-onb-check-tool');
+    await later(10_000);
+    expect(await list.html('slack')).toContain('Slack did not answer the check. Try again in a few minutes.');
+    now = slack('connected', { state: 'read', line: 'Nothing waits on you now' });
+    // The page asks by itself, as Dusk goes on reading.
+    await later(10_000);
+    const html = await list.html('slack');
+    expect(html).toContain('Nothing waits on you now');
+    expect(html).not.toMatch(/did not answer|did not work/);
   });
 });
 

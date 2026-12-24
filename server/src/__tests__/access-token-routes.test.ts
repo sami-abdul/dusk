@@ -58,6 +58,9 @@ describe('The token check follows the matched route', () => {
       ['POST', '/api/health'], ['DELETE', '/api/health'],
       ['GET', '/api/auth/session'], ['DELETE', '/api/auth/session'],
       ['GET', '/api/onboarding/mobile-pair-redeem'],
+      ['POST', '/api/connectors/linear/sign-in/open'], ['HEAD', '/api/connectors/linear/sign-in/return'],
+      // The token of an attempt that is called `open` or `return` is no way in.
+      ['POST', '/api/connectors/linear/sign-in/open/return'], ['POST', '/api/connectors/linear/sign-in/return'],
     ] as const) {
       expect((await app.inject({ method, url })).statusCode, `${method} ${url}`).toBe(401);
     }

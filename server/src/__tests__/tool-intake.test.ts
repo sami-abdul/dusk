@@ -233,12 +233,12 @@ describe('a connected tool in a running app', () => {
   it('does not call Plane connected when the key has no address or workspace to read', async () => {
     const app = await start({ planeKey: true });
     try {
-      expect(await app.tool('plane')).toMatchObject({ status: 'disconnected', methods: ['api_key'] });
+      expect(await app.tool('plane')).toMatchObject({ status: 'disconnected', methods: ['sign_in', 'api_key'] });
       const res = await app.app.inject({ method: 'POST', url: '/api/connectors/plane/connect', payload: { method: 'settings_file' } });
       expect([res.statusCode, res.json().error]).toEqual([409, expect.stringContaining('needs an address and a workspace')]);
       // Also when an earlier version stored that connection.
       new ConnectorStore(app.store.db).upsertConnector({ id: 'plane', tier: 'tier_b', status: 'connected', authMode: 'settings_file' });
-      expect(await app.tool('plane')).toMatchObject({ status: 'disconnected', authMode: null, methods: ['api_key'] });
+      expect(await app.tool('plane')).toMatchObject({ status: 'disconnected', authMode: null, methods: ['sign_in', 'api_key'] });
     } finally {
       await app.app.close();
     }

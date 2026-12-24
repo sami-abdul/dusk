@@ -8,12 +8,13 @@ import { BRAND } from '@dusk/shared/brand';
 import { readAgentMcpFiles, type AgentMcpFile } from '../adapters/agent-mcp-files.js';
 import { ghAccount, ghSignIn, ghTrouble, type GhSignIn } from '../adapters/gh-cli.js';
 import {
-  apiKeyService, apiKeyVerdict, ApiKeyInputError, matchService, readApiKeyValues,
+  apiKeyService, apiKeyVerdict, ApiKeyInputError, isSetupService, matchService, readApiKeyValues,
   SETUP_BLURBS, SETUP_SERVICE_ORDER, type ApiKeyValues,
 } from './api-keys.js';
 import { getConnectorCatalogEntry } from './catalog.js';
 import type { HealthProbeTransport } from './health-monitor.js';
 import type { OAuthPkceManager } from './oauth-pkce.js';
+import { isSignInServiceId } from './sign-in/services.js';
 import type { ConnectorStore } from './store.js';
 import type { EncryptedTokenStore } from './token-store.js';
 
@@ -40,6 +41,10 @@ export interface ConnectorSetupDeps {
   readAgentFiles?: () => AgentMcpFile[];
   /** What came in from a connected tool, or `refused` when it turned down the key Dusk reads with. */
   read?: (connectorId: string) => ToolIntake | 'refused' | null;
+  /** Why a sign-in in the browser could not bring in this tool's items here, as a sentence without its dot, or null when it can. */
+  noSignIn?: (connectorId: string) => string | null;
+  /** What the person should know of an earlier sign-in that its service did not say it ended. */
+  leftover?: (connectorId: string) => string | null;
   computer?: () => DuskComputer;
   now?: () => number;
 }
@@ -58,7 +63,7 @@ export const TOKENLESS_AUTH_MODES: ReadonlySet<ConnectorAuthMode> = new Set(['gh
  * tool's name of that day with "OAuth" behind it, which says nothing about the account.
  */
 export function accountName(label: string | null, authMode: ConnectorAuthMode | null): string | null {
-  return authMode === 'local_demo' || (authMode === 'oauth_pkce' && label?.endsWith(' OAuth')) ? null : label;
+  return authMode === 'oauth_pkce' && label?.endsWith(' OAuth') ? null : label;
 }
 
 const SETTINGS_FILE_SERVICES = ['linear', 'plane'] as const;
@@ -187,13 +192,17 @@ export class ConnectorSetup {
     return this.settingsFileHasKey(id) && (this.deps.settingsFileUsable?.(id) ?? true);
   }
 
-  /** The ways a tool can be connected on this computer now, best first. */
+  /** The ways a tool can be connected on this computer now, best first. None for a tool Dusk does not read yet. */
   methods(id: string): ConnectMethod[] {
     const methods: ConnectMethod[] = [];
+    if (!isSetupService(id)) return methods;
+    const oauth = this.deps.oauthManager.isOAuthConfigured(id);
+    // An install with its own client ID keeps using it for the one sign-in button.
+    if (isSignInServiceId(id) && !oauth && !this.deps.noSignIn?.(id)) methods.push('sign_in');
     if (id === 'github' && (this.last?.gh.login || this.last?.gh.unnamed)) methods.push('gh_cli');
     if (isSettingsFileService(id) && this.settingsFileReady(id)) methods.push('settings_file');
     if (apiKeyService(id)) methods.push('api_key');
-    if (this.deps.oauthManager.isOAuthConfigured(id)) methods.push('oauth');
+    if (oauth) methods.push('oauth');
     return methods;
   }
 
@@ -215,8 +224,6 @@ export class ConnectorSetup {
     const tokenless = authMode !== null && TOKENLESS_AUTH_MODES.has(authMode);
     if (meta.hasToken && meta.isExpired) status = 'expired';
     else if (!meta.hasToken && !tokenless && (status === 'connected' || status === 'error')) status = 'expired';
-    // A local demo stand-in is not an account.
-    if (authMode === 'local_demo') [status, authMode, accountLabel] = ['disconnected', null, null];
     // A key that lacks what it needs to be read with, such as Plane's address, connects nothing.
     if (authMode === 'settings_file' && isSettingsFileService(id) && this.settingsFileHasKey(id) && !this.settingsFileReady(id)) {
       [status, authMode, accountLabel] = ['disconnected', null, null];
@@ -233,6 +240,9 @@ export class ConnectorSetup {
       if (read === 'refused') status = 'expired';
       else intake = read;
     }
+    const methods = this.methods(id);
+    const noSignIn = isSignInServiceId(id) && !methods.includes('oauth') ? this.deps.noSignIn?.(id) : null;
+    const leftover = this.deps.leftover?.(id);
     return {
       id,
       name: entry.name,
@@ -241,11 +251,13 @@ export class ConnectorSetup {
       status,
       authMode,
       accountLabel,
-      methods: this.methods(id),
+      methods,
+      ...(noSignIn ? { noSignIn: `${noSignIn}.` } : {}),
       apiKey: apiKeyService(id)?.form ?? null,
       ghLogin: id === 'github' ? (this.last?.gh.login ?? null) : null,
       usedBy: [...(this.last?.usedBy.get(id) ?? [])],
       intake,
+      ...(leftover ? { leftover } : {}),
     };
   }
 
@@ -281,7 +293,7 @@ export class ConnectorSetup {
 
   async connect(id: string, request: ConnectRequest): Promise<ConnectorSetupService> {
     const entry = getConnectorCatalogEntry(id);
-    if (!entry || !(SETUP_SERVICE_ORDER as readonly string[]).includes(id)) throw new ConnectorSetupError(404, 'Unknown service.');
+    if (!entry || !isSetupService(id)) throw new ConnectorSetupError(404, 'Unknown service.');
     // Taken before anything is awaited. A Disconnect or another account connected while the check
     // runs moves it on, and then this check's account is not saved over the one there now.
     const generation = this.deps.connectorStore.getGeneration(id);

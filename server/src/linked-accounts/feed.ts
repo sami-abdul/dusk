@@ -1,3 +1,4 @@
+import { BRAND } from '@dusk/shared/brand';
 import type { HealthCheck } from '@dusk/shared/types';
 import { classifyStoredCommsItem } from '../collectors/comms.js';
 import { fallbackWorkspaceId } from '../config.js';
@@ -8,7 +9,7 @@ import {
   linkedItemFingerprint,
   linkedItemCard,
   linkedItemWorkspace,
-  routedWorkspaces,
+  messageWorkspace,
   signInAlertCard,
   type NewCard,
 } from './cards.js';
@@ -18,6 +19,7 @@ import type {
   LinkedCredentialSource,
   LinkedHttp,
   LinkedReader,
+  LinkedSites,
 } from './types.js';
 import type { WorkspaceRoute } from '../connectors/types.js';
 import { runGhApi } from '../adapters/gh-api.js';
@@ -41,8 +43,8 @@ export interface LinkedFeedResult {
   seenFingerprints: Set<string>;
   /** Connectors whose stale cards may close: read whole this pass, or no longer linked. */
   settledConnectorIds: Set<string>;
-  /** For a settled connector read on one site, the start of that site's item ids. */
-  settledScopes: Map<string, string>;
+  /** For a settled connector with sites, the start of the item ids of those that were read. */
+  settledScopes: Map<string, string | LinkedSites>;
   /** Connectors waiting for a new sign-in now. Any other sign-in card from this feed may close. */
   signInConnectorIds: Set<string>;
   /** The generation each connector read, or raised as waiting, was on when this pass took it. */
@@ -54,6 +56,16 @@ export interface LinkedFeedResult {
   changedConnectorIds: Set<string>;
   /** Fingerprints an earlier version gave items read this pass, by the fingerprint they have now. */
   legacyFingerprints: Map<string, { fingerprint: string; fingerprints?: string[]; url: string }>;
+  /** How the read of each account asked this pass ended. */
+  outcomes: Map<string, ReadOutcome>;
+}
+
+/** How a read ended, for the tool's own row. */
+export interface ReadOutcome {
+  /** Whether it brought what waits there. One that had to leave something out did. */
+  read: boolean;
+  /** What the row says beside the count, or in place of it: what is missing, or why nothing came. */
+  words?: string;
 }
 
 export interface LinkedFeedDeps {
@@ -151,13 +163,14 @@ export async function collectLinkedAccounts(
   const health: HealthCheck[] = [];
   const alertCards: NewCard[] = [];
   const settled = new Set<string>();
-  const settledScopes = new Map<string, string>();
+  const settledScopes = new Map<string, string | LinkedSites>();
   const scanned = new Map<string, string[]>();
   const seen = new Set<string>();
   const generations = new Map<string, number>();
   const changed = new Set<string>();
   const acknowledgements = new Map<string, () => void>();
   const legacy = new Map<string, { fingerprint: string; fingerprints?: string[]; url: string }>();
+  const outcomes = new Map<string, ReadOutcome>();
   const alertWorkspace = fallbackWorkspaceId(config);
   const ctx = { http: deps.http ?? fetchLinkedHttp, ghApi: deps.ghApi ?? runGhApi };
 
@@ -206,6 +219,7 @@ export async function collectLinkedAccounts(
       raiseSignIn(id, summary);
       continue;
     }
+    outcomes.set(id, { read: !res.error, words: res.error ? res.why : res.note });
     if (res.error) {
       health.push(linkedHealthCheck(id, 'degraded', `${connectorName(id)} ${res.error}. Its cards stay as they were.`, nowIso));
       continue;
@@ -216,10 +230,7 @@ export async function collectLinkedAccounts(
     const items = id === 'slack' ? res.items : res.items.slice(0, MAX_ITEMS_PER_ACCOUNT);
     let count = 0;
     for (const item of items) {
-      // Only the account route may place mail in an isolated workspace. Ignore sender-controlled text.
-      const workspace = item.comms
-        ? routedWorkspaces(config, route)[0] ?? alertWorkspace
-        : linkedItemWorkspace(config, route, item);
+      const workspace = item.comms ? messageWorkspace(config, route) : linkedItemWorkspace(config, route, item);
       const card = linkedItemCard(item, workspace, nowIso);
       if (item.comms) {
         const team = config.workspaces.find(ws => ws.id === workspace)?.teamMemberNames;
@@ -255,9 +266,11 @@ export async function collectLinkedAccounts(
       settled.add(id);
       if (res.scope) settledScopes.set(id, res.scope);
     }
-    health.push(
-      linkedHealthCheck(id, 'ok', count === 1 ? '1 item needs you.' : `${count} items need you.`, nowIso)
-    );
+    const summary = count === 1 ? '1 item needs you.' : `${count} items need you.`;
+    health.push(linkedHealthCheck(
+      id, res.partial ? 'degraded' : 'ok', res.note ? `${summary} ${res.note}` : summary, nowIso,
+      `${BRAND.name} tries again by itself. If this stays, connect ${connectorName(id)} with a key.`
+    ));
   }
 
   // Every account waiting for a new sign-in reaches Needs You, read here or by a tracker collector.
@@ -275,7 +288,7 @@ export async function collectLinkedAccounts(
 
   return {
     cards, comms, scanned, health, alertCards, settledConnectorIds: settled, settledScopes, seenFingerprints: seen, signInConnectorIds: signIn,
-    generations, changedConnectorIds: changed, legacyFingerprints: legacy,
+    generations, changedConnectorIds: changed, legacyFingerprints: legacy, outcomes,
     afterStored() {
       for (const [id, acknowledge] of acknowledgements) if (!changed.has(id)) acknowledge();
     },
