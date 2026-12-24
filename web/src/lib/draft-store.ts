@@ -1,4 +1,5 @@
 import { computeNativeQuestionsHash } from '@dusk/shared';
+import { holdsUnstored } from './outgoing';
 import type { CommsItem, DashboardSnapshot } from './types';
 
 // The hashes have to equal the server's, so both sides use the shared ones.
@@ -344,7 +345,7 @@ function isDraftKey(key: string): boolean {
 
 /** Include cards that are no longer mounted, even after an explicit page reload. */
 export function hasUnsentComposerInput(): boolean {
-  if (memoryDrafts.size || stagedAttachmentsByCard.size || unsavedDrafts.size) return true;
+  if (memoryDrafts.size || stagedAttachmentsByCard.size || unsavedDrafts.size || holdsUnstored()) return true;
   if (typeof window === 'undefined') return false;
   try {
     const storage = window.sessionStorage;
