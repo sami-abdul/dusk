@@ -115,6 +115,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   }, [work.answer, work.round, live]);
 
   const { shown, away } = arrangeWork(answer ?? NO_WORK);
+  const total = counted(shown.reduce((sum, { rows }) => sum + rows.length, 0), 'workstream');
   const awayWords = awayText(away);
   const state = answer?.finding.state;
   const looking = starting || state === 'reading' || state === 'asking';
@@ -124,7 +125,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
         : looking ? 'finding'
           : state === 'failed' ? 'unfound' : 'empty';
   const sorting = state === 'asking' ? answer?.finding.plan ?? 'Your plan' : null;
-  const sorted = state === 'done' && answer?.finding.by === 'plan' ? answer.finding.plan : null;
+  const sorted = view === 'list' && state === 'done' && answer?.finding.by === 'plan' ? answer.finding.plan : null;
   const { title, copy } = wordsFor(view, live, sorting);
   const reason = answer ? reasonText(answer.finding, planName) : null;
   const toPlan = answer?.finding.reason === 'no_plan' || answer?.finding.reason === 'not_agreed';
@@ -365,7 +366,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
     >
       <div ref={float} className="onb-float" data-fit data-onb-work={view} aria-busy={view === 'loading' || looking}>
         <div className="onb-float-head">
-          <span className="onb-float-title">Your workstreams</span>
+          <span className="onb-float-title">{view === 'list' ? total : 'Your workstreams'}</span>
           {(looking || sorted) && answer && (
             <span className="onb-pill" data-tone={looking ? 'brand' : 'ok'} data-work-state={state}>
               <span className="onb-work-pill">{sorting ? `${sorting} is sorting` : looking ? 'Looking' : `Sorted by ${sorted}`}</span>
@@ -374,7 +375,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
         </div>
         <p className="sr-only" role="status">
           {sorting ? `${sorting} is sorting your work.` : looking || view === 'loading' ? `${BRAND.name} looks for your work.`
-            : view === 'list' ? `${sorted ? `Sorted by ${sorted}. ` : ''}${counted(shown.reduce((sum, { rows }) => sum + rows.length, 0), 'workstream')} in ${counted(shown.length, 'group')}.` : ''}
+            : view === 'list' ? `${sorted ? `Sorted by ${sorted}. ` : ''}${total} in ${counted(shown.length, 'group')}.` : ''}
         </p>
 
         <div className="onb-float-body">

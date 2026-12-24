@@ -77,6 +77,8 @@ const words = (screen: Mounted) => {
   return [part(html, /data-onb-title="true">(.*?)<\/h1>/), part(html, /class="onb-copy">(.*?)<\/p>/)];
 };
 const view = (screen: Mounted) => byAttr(screen.view(), 'data-onb-work')['data-onb-work'];
+/** What stands over the list. */
+const head = (screen: Mounted) => part(screen.markup(), /class="onb-float-head">(.*?)<\/div>/);
 const why = (screen: Mounted) => part(screen.markup(), /data-work-why="[^"]*"><p>(.*?)<\/p>/);
 const notes = (screen: Mounted) => [...screen.markup().matchAll(/data-work-note="true">(.*?)<\/p>/g)].map((m) => plain(m[1]));
 const said = (screen: Mounted) => part(screen.markup(), /data-work-said="true">(.*?)<\/p>/);
@@ -124,7 +126,7 @@ describe('what the workstreams step shows', () => {
       ['Northwind', 'Online store 12 threads · 4 pull requests · 6 tasks', 'Billing 1 thread · 1 pull request', '1 task without a workstream'],
       ['Studio', 'Website relaunch 3 threads · 2 tasks', 'Hiring Nothing open'],
     ]);
-    expect(screen.markup()).toContain('Sorted by Studio Max');
+    expect(head(screen)).toBe('4 workstreams Sorted by Studio Max');
     expect(why(screen)).toBe('');
     expect(notes(screen)).toEqual([COUNTED]);
     expect(screen.markup()).not.toMatch(/workspace|machine|import/i);
@@ -210,7 +212,7 @@ describe('what the workstreams step shows', () => {
   it('says that there is nothing yet, or that the look did not work, and never one for the other', async () => {
     const nothing = { groups: [group('g1', 'Northwind')], workstreams: [] };
     const none = await openStep(foundWork(nothing));
-    expect(view(none)).toBe('empty');
+    expect([view(none), head(none)]).toEqual(['empty', 'Your workstreams']);
     expect(words(none)).toEqual(['No workstreams yet', 'You can go on. Workstreams appear by themselves as soon as there is work.']);
     expect(rows(none)).toEqual([]);
     await none.unmount();

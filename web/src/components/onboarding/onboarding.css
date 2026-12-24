@@ -331,8 +331,8 @@
   padding: 0 9px 12px;
   scrollbar-width: thin;
   scrollbar-color: var(--hairline-strong) transparent;
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 12px), transparent);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 12px), transparent);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top, 0px), #000 calc(100% - 12px), transparent);
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top, 0px), #000 calc(100% - 12px), transparent);
 }
 .onb-float[data-fit] > .onb-float-foot {
   margin-top: 0;
@@ -825,9 +825,10 @@
    `work-row`, and both can be open in one visit, so these have names of their own. */
 .onb-float[data-onb-work] { max-width: 452px; }
 .onb-float[data-onb-work] .onb-float-title { flex: none; }
+/* What scrolls fades out below the title, in the room that the first group has above it */
+.onb-float[data-onb-work] > .onb-float-body { --fade-top: 12px; padding-top: 12px; }
 .onb-float[data-onb-work] .onb-pill { min-width: 0; }
 .onb-work-pill { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.onb-work-group { margin-top: 12px; }
 .onb-work-group ~ .onb-work-group { margin-top: 14px; }
 .onb-work-head { position: relative; display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 5px 0 11px; }
 .onb-work-head > h2 { flex: 1; min-width: 0; margin: 0; font-size: 12px; font-weight: 600; line-height: 18px; color: var(--ink-secondary); }
@@ -875,16 +876,16 @@ input.onb-work-field { display: block; width: calc(100% + 6px); height: 20px; ma
 :is(.onb-work-row, .onb-work-head)[data-changed] { isolation: isolate; }
 :is(.onb-work-row, .onb-work-head)[data-changed]::before { content: ""; position: absolute; z-index: -1; inset: 1px; border-radius: 10px; background: var(--selected); opacity: 0; }
 /* What the person took out, folded at the end */
-.onb-work-away { margin-top: 14px; }
+.onb-work-away:not(:first-child) { margin-top: 14px; }
 .onb-work-away > .onb-link { padding-left: 8px; }
 .onb-work-away > .onb-link svg { transition: transform 140ms ease; }
 .onb-work-away > .onb-link[aria-expanded="true"] svg { transform: rotate(90deg); }
 .onb-work-away > ul { margin-top: 6px; }
 .onb-work-away .onb-work-row { padding-right: 8px; }
 .onb-work-away .onb-work-name { color: var(--ink-secondary); }
-.onb-work-waits { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.onb-work-waits { display: flex; flex-direction: column; gap: 8px; }
 .onb-work-waits > div { display: flex; flex-direction: column; gap: 7px; padding: 11px; border: 1px solid var(--hairline); border-radius: 12px; }
-.onb-work-none { padding: 14px 0 4px; font-size: 12.5px; line-height: 18px; color: var(--ink-secondary); }
+.onb-work-none { padding: 2px 0 4px; font-size: 12.5px; line-height: 18px; color: var(--ink-secondary); }
 .onb-status.onb-work-none { display: flex; align-items: flex-start; }
 .onb-status.onb-work-none svg { margin-top: 2px; }
 /* What came of a change, by the main button */
