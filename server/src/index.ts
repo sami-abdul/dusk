@@ -383,7 +383,8 @@ function buildAllowedHostnames(tailscaleUrl: string): Set<string> {
   const hosts = new Set<string>(['127.0.0.1', 'localhost', '::1']);
   if (tailscaleUrl) {
     try {
-      hosts.add(new URL(tailscaleUrl).hostname.toLowerCase());
+      // Without the brackets of an IPv6 address, as `extractHostnameFromHostHeader` gives it.
+      hosts.add(new URL(tailscaleUrl).hostname.toLowerCase().replace(/^\[|\]$/g, ''));
     } catch {
       // ignore
     }

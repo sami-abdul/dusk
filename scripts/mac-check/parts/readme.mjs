@@ -98,7 +98,7 @@ export default async function run(report, { repo, out, home, temp }) {
 
   const again = 'A new Terminal window opens for the other commands';
   await report.point(again, openWindow, { needs: goesOn });
-  const others = 'Start over, move or remove Dusk';
+  const others = `Start over, move or remove ${APP}`;
   const fresh = 'Start over, and setup begins again';
   await report.point(fresh, async () => {
     const said = await typeBlock(others, 0);
