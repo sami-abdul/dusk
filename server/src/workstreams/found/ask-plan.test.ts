@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { PlanProblem } from '@dusk/shared/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NO_ANSWER, NOT_STARTED, UNREADABLE, type LlmResult, type runStructuredLlm } from '../../services/automation-llm.js';
+import { NO_ANSWER, NOT_STARTED, STILL_UNREADABLE, UNREADABLE, type LlmResult, type runStructuredLlm } from '../../services/automation-llm.js';
 import { MaintenancePlanner } from '../../services/maintenance-plans.js';
 import type { SortingPlan } from '../../services/sorting-plan.js';
 import type { T3ProviderLimits } from '../../t3-host/provider-limits.js';
@@ -61,7 +61,7 @@ describe('asking the plan that the person picked', () => {
     ['it is off in T3', { planner: planner([plan('studio', 0, { enabled: false }), plan('dana', 0)]) }, { reason: 'no_answer', note: 'Studio Max is turned off in T3, so it did not sort your work.' }],
     ['T3 no longer has it', { planner: planner([plan('dana', 0)]) }, { reason: 'no_plan', note: 'The plan you picked is no longer in T3. Pick another one.' }],
     ['its program cannot run here', { planner: planner([plan('studio', 0)], undefined, { reason: 'Its program is missing.', advice: 'Install it.' }) }, { reason: 'no_plan', note: 'Studio Max cannot sort your work. Its program is missing. Install it.' }],
-    ['no plan like it can tidy', { planner: planner([plan('studio', 0, { driver: 'cursor' }), plan('dana', 0)]) }, { reason: 'no_plan', note: 'Studio Max cannot sort your work. Tidying runs on Claude and Codex plans only.' }],
+    ['no plan like it can tidy', { planner: planner([plan('studio', 0, { driver: 'cursor' }), plan('dana', 0)]) }, { reason: 'no_plan', note: 'Studio Max cannot sort your work. Tidying runs on Claude, Codex and Antigravity plans only.' }],
     ['it lost its model', { planner: planner([plan('studio', 0), plan('dana', 0)], ['haiku']) }, { reason: 'no_plan', note: 'Studio Max no longer offers the model you picked. Pick another one.' }],
   ])('sends nothing when %s, also not to another plan', async (_what, more, why) => {
     const { ask, sent, told } = asker(undefined, more);
@@ -83,6 +83,7 @@ describe('asking the plan that the person picked', () => {
 
   it.each([
     [NO_ANSWER, 'Studio Max gave no answer in time, or its program stopped with an error.'], [NOT_STARTED, NOT_STARTED],
+    [STILL_UNREADABLE, 'Studio Max tried a few times, and its answer could not be read.'],
   ])('does not ask again after "%s"', async (error, note) => {
     const { ask, sent } = asker([failed(error)]);
     expect(await ask()).toEqual({ ok: false, reason: 'no_answer', note });
