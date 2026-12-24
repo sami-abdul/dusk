@@ -1310,7 +1310,8 @@ export function CardDetail({
           !tight &&
             '[@media(max-height:500px)]:min-h-[120px] [@media(max-height:500px)]:max-h-[55dvh] [@media(max-height:500px)]:shrink-0 max-sm:[@media(max-height:680px)]:min-h-[120px] max-sm:[@media(max-height:680px)]:max-h-[38dvh] max-sm:[@media(max-height:680px)]:shrink-0'
         )}
-        viewportClassName={cn('px-3 pt-3 pb-4', edge, waits && question && 'pb-[max(16px,env(safe-area-inset-bottom))]')}
+        // The light around the slider of a draft reaches past its track, and nothing here is to be moved sideways
+        viewportClassName={cn('px-3 pt-3 pb-4', tight && 'overflow-x-hidden', edge, waits && question && 'pb-[max(16px,env(safe-area-inset-bottom))]')}
       >
         <MessageScrollerContent
           className={cn('mx-auto w-full max-w-[820px]', tight && '[&_:is(button,[data-decision-row])]:scroll-mb-20')}

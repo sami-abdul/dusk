@@ -15,6 +15,6 @@
 
 ## 3. Before it is done
 
-- [ ] 3.1 Tests of the list, the order, the keys, and where a question opens
+- [x] 3.1 Tests of the list, the order, the keys, and where a question opens
 - [ ] 3.2 A run by mouse, by key and by touch, at the sizes from 390 to 1720 pixels, and one with real linked T3 servers
-- [ ] 3.3 The guide for people, the shortcuts and `DESIGN.md`
+- [x] 3.3 The guide for people, the shortcuts and `DESIGN.md`

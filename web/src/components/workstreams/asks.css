@@ -13,6 +13,15 @@
 @container work-asks (max-height: 620px) {
   .work-ask-list { max-height: calc(3 * var(--one) + 16px); }
 }
+@media (pointer: coarse), (max-width: 767px) {
+  @container work-asks (max-height: 500px) {
+    .work-ask-list { max-height: calc(1.5 * var(--one) + 8px); }
+  }
+}
+/* On a phone that lies on its side there is room for the card alone. Its head still says which of them it is */
+@container work-asks (max-height: 340px) {
+  .work-ask-list { display: none; }
+}
 /* Whose keys count now. A ring around all of the conversation would be too much */
 .work-ask-card:focus-visible [data-card-header] { outline: 2px solid var(--brand); outline-offset: -3px; border-radius: 10px; }
 
