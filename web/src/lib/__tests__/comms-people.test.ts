@@ -304,9 +304,10 @@ describe('a draft that closed while the operator was in the middle of it', () =>
       closedMeanwhile(mine, others).people.map(({ id, conversations }) => [id, conversations.map(({ itemId }) => itemId)]);
     // They stay who they were while it asks, so what is open stays open
     expect(drafts(next, other)).toEqual([['person_mine', ['next', 'mine']], ['person_other', ['other']]]);
-    // One that was sent took nobody's place, and neither did one of another context
-    expect(drafts({ ...next, state: 'approved' }).map(([id]) => id).sort()).toEqual(['person_mine', 'person_next']);
-    expect(drafts({ ...next, workspace: 'northwind' }).map(([id]) => id).sort()).toEqual(['person_mine', 'person_next']);
+    // One that was sent took nobody's place, and neither did one of another context or for somebody else
+    for (const stranger of [{ ...next, state: 'approved' as const }, { ...next, workspace: 'northwind' }, { ...next, contact: 'Tom' }]) {
+      expect(drafts(stranger).map(([id]) => id).sort()).toEqual(['person_mine', 'person_next']);
+    }
   });
 
   it('is no closed one while it waits with somebody else', () => {

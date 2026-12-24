@@ -114,8 +114,8 @@ describe('the Comms screen', () => {
     const copied = draft({ id: 'copied', contact: 'Jonas Weber', minutesAgo: 20 });
     const after = [{ ...copied, state: 'archived' as const }, tom, dana];
     /** What the composer does when the draft opens and the operator copies it. */
-    const copy = () => {
-      rememberDraft({ item: copied, person: directoryOf([copied]).people[0]!, place: 'here' });
+    const copy = (...others: CommsItem[]) => {
+      rememberDraft({ item: copied, person: directoryOf([copied, ...others]).people[0]!, place: 'here' });
       holdDraft(copied.id, { mayBeOut: true });
     };
     afterEach(() => endDraft(copied.id));
@@ -130,6 +130,15 @@ describe('the Comms screen', () => {
       expect(['waiting_on_you', 'drafts', 'all'].map(count)).toEqual([1, 2, 3]);
       expect(rows).toHaveLength(2);
       expect(markup).toContain('data-comms-tab="drafts"');
+    });
+
+    it('marks the channel it asks in, also from another conversation with them', () => {
+      const mail = chat({ id: 'jonas-mail', contact: 'Jonas Weber', channel: 'Outlook', lines: [[HOUR, 'me', 'The plan is attached.']] });
+      const marked = (items: CommsItem[]) => (drawn(items, { initialTab: 'all', selectedId: mail.id }).markup.match(/<button[^>]*data-channel="[\s\S]*?<\/button>/g) ?? [])
+        .map((tab) => [tab.match(/data-channel="([^"]+)"/)![1], tab.includes('data-waits')]);
+      expect(marked([copied, mail])).toEqual([[copied.channel, false], ['Outlook', false]]);
+      copy(mail);
+      expect(marked([...after, mail])).toEqual([[copied.channel, true], ['Outlook', false]]);
     });
 
     it('says nothing of it while its context is hidden', () => {
