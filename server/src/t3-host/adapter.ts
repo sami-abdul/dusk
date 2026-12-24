@@ -790,13 +790,13 @@ export class T3HostAdapter {
       throw error;
     });
     const machine = now && setupOf(now.settings, now.providers, [...this.held().values()].map(({ row }) => row));
-    const picked = now?.providers.find(({ instanceId }) => instanceId === asked.plan?.provider);
-    if (picked?.auth === 'unauthenticated') {
-      throw new HostError(`${picked.displayName ?? picked.instanceId} is signed out on ${name}. Sign in there, or pick another plan.`, 409);
-    }
-    if (now && asked.plan && !offers(now.providers)) throw new HostError(`${name} no longer has the plan or the model you picked. Pick another one.`, 400);
     const plan = asked.plan ? pickedPlan(asked.plan) : machine && planFor(machine, project, Date.now());
     if (machine && !plan) throw new HostError(`T3 on ${name} has no plan that can run now. Sign in to one there first.`, 409);
+    const listed = plan && machine?.plans.get(plan.instanceId);
+    if (listed?.auth === 'unauthenticated') {
+      throw new HostError(`${listed.displayName ?? listed.instanceId} is signed out on ${name}. Sign in there, or pick another plan.`, 409);
+    }
+    if (now && asked.plan && !offers(now.providers)) throw new HostError(`${name} no longer has the plan or the model you picked. Pick another one.`, 400);
     // T3's own window names the branch too: a start from `HEAD` would leave out what is new at the remote.
     const start = asked.worktree === 'HEAD' && project.workspaceRoot
       ? { ...asked, worktree: await client.branch(project.workspaceRoot) ?? 'HEAD' } : asked;

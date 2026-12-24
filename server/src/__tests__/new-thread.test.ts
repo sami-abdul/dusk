@@ -363,7 +363,11 @@ describe('A start on another machine', () => {
     expect((await start()).status).toBe(200);
     expect(laptop.state.started[0].modelSelection).toMatchObject({ instanceId: 'claudeAgent', model });
     laptop.update(SETTINGS, { type: 'providerStatuses', payload: { providers: plans('unauthenticated') } });
-    expect(await start()).toEqual({ status: 409, error: 'Claude is signed out on Laptop. Sign in there, or pick another plan.', dispatchFailedBeforeDelivery: true });
+    const signedOut = { status: 409, error: 'Claude is signed out on Laptop. Sign in there, or pick another plan.', dispatchFailedBeforeDelivery: true };
+    expect(await start()).toEqual(signedOut);
+    // The same when the person left the plan to T3, and T3 is set to that one.
+    laptop.set({ defaultModelSelection: { instanceId: 'claudeAgent', model } });
+    expect(await inbox.start({ environmentId: 'laptop' })).toEqual(signedOut);
     expect(launches(laptop)).toBe(1);
   });
 

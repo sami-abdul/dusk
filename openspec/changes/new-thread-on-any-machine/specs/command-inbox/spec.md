@@ -39,6 +39,7 @@ The plan SHALL be the one T3 would pick for that project until the person picks 
 #### Scenario: The picked plan is signed out
 - **WHEN** the person starts a thread with a plan that is signed out on that machine
 - **THEN** the window names the plan and the machine and says that it is signed out, the text stays, and nothing is sent to T3
+- **AND** the same happens when they left the plan to T3 and T3 is set to that one
 
 #### Scenario: Excluded project or invalid git ref is rejected
 - **WHEN** a request names an excluded project, a project the machine does not have, a git name that starts like a flag, or a model without its plan
