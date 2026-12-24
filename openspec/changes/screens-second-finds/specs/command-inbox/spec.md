@@ -31,4 +31,4 @@ Wherever the app names a key, it SHALL show `⌘` on a Mac, an iPhone and an iPa
 
 #### Scenario: On Windows
 - **WHEN** the person presses `?` in a browser on Windows
-- **THEN** the list shows `Ctrl` and `K` for Search
+- **THEN** the list shows `Ctrl+K` for Search
