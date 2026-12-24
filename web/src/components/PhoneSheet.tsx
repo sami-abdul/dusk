@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { AnimatePresence, motion, useDragControls, useReducedMotion, type PanInfo } from 'motion/react';
 import { Button } from '@/components/ui/button';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { spring } from '@/lib/springs';
@@ -28,6 +29,7 @@ export function PhoneSheet({ open, title, from, onClose, children }: PhoneSheetP
   const still = useReducedMotion() ?? false;
   const area = useVisualViewport(open);
   useFocusTrap(open, panelRef);
+  useBackLayer(BACK.menu, open, onClose);
   useEffect(() => {
     const active = document.activeElement;
     if (!open && wasOpen.current && (active === document.body || panelRef.current?.contains(active))) from.current?.focus({ preventScroll: true });
