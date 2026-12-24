@@ -129,6 +129,8 @@ export interface InboxCard {
   updatedAt: string;
   /** When the person opened this card again by hand. Only what came later closes it. */
   reopenedAt?: string;
+  /** The picked plan reads right now which of the items the person's own words settle, for about ten seconds at most. */
+  reading?: { since: string };
   /** What the picked plan read in the message behind this card. Without it, the card is as the rules made it. */
   askReading?: AskReading;
   /** Since when the picked plan reads that message. The buttons wait for it for `ASK_READ_WAIT_MS` at most. */

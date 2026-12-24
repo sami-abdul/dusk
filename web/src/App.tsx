@@ -101,6 +101,7 @@ import { NoAnswerError } from '@/lib/reach';
 import { noteMachines, startSending } from '@/lib/sending';
 import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
+import { useStillOpen } from '@/lib/still-open';
 import { THEME_KEY, themeWords } from '@/lib/theme';
 import { tidyNow, useTidying } from '@/lib/tidy-now';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
@@ -404,6 +405,8 @@ export function App() {
   // An answered card closes in the same moment as its message leaves the browser, so it never looks open again.
   useEffect(() => (letIn ? startSending((next) => flushSync(() => setSnapshot(next))) : undefined), [letIn, setSnapshot]);
   useEffect(() => noteMachines(snapshot?.cards ?? []), [snapshot?.cards]);
+  // The Inbox and the panel of a workstream keep a card that the person's own words closed for as long as they are at it.
+  const inboxSnapshot = useStillOpen(snapshot, setSnapshot);
   // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
   const alerts = useRenewedAlerts(letIn && !sseDisconnected ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
@@ -899,8 +902,8 @@ export function App() {
   const clockMs = useDayClock();
 
   const railBadges = useMemo(
-    () => computeRailBadges(snapshot, workspaceFilter, clockMs),
-    [snapshot, workspaceFilter, clockMs]
+    () => computeRailBadges(inboxSnapshot, workspaceFilter, clockMs),
+    [inboxSnapshot, workspaceFilter, clockMs]
   );
 
   const badgesStale = useMemo(
@@ -1239,7 +1242,7 @@ export function App() {
             ) : view === 'inbox' ? (
               <ChunkErrorBoundary key="inbox" label="Inbox" resetKey={`${selectedCardId} ${jumpRequest?.nonce}`}>
                 <InboxView
-                  snapshot={snapshot}
+                  snapshot={inboxSnapshot ?? snapshot}
                   workspaceFilter={workspaceFilter}
                   selectedCardId={selectedCardId}
                   jumpRequest={jumpRequest}
@@ -1270,7 +1273,7 @@ export function App() {
                     nowMs={clockMs}
                     offline={away !== null}
                     asks={{
-                      snapshot,
+                      snapshot: inboxSnapshot ?? snapshot,
                       onSnapshot: setSnapshot,
                       onOpenHealth: () => setView('health'),
                       onBusyChange: setInboxBusy,
