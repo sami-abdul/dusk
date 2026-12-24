@@ -5,7 +5,7 @@ A card opens at once, and its conversation comes a moment later, over a slow net
 ## What Changes
 
 - The conversation joins above the question without putting up again what already stands there. A field that a person is in keeps the caret and all that is typed.
-- That field also stays on the screen, at the same height as long as the conversation is long enough. Without anyone in a field the card goes to its question, as before.
+- That field also stays on the screen, at the same height as long as the conversation is long enough, whatever joins or grows above it: earlier messages, the full text of a long question, a picture. Without anyone in a field the card goes to its question, as before.
 - "Load earlier messages" leaves the bubbles below it as they are too, so a long message that was opened stays open.
 
 ## Capabilities
@@ -17,5 +17,5 @@ A card opens at once, and its conversation comes a moment later, over a slow net
 
 ## Impact
 
-- `web/src/components/chat/ChatThread.tsx`, `web/src/components/chat/grouping.ts`, `web/src/components/inbox/CardDetail.tsx`, `web/src/components/inbox/place-keeper.ts`, and a test.
-- `scripts/e2e-smoke.mjs`: the conversation comes late there, while a person types into a question, a draft and the reply box, which stands in the card below the conversation. So the test meets the case every time and no longer by chance.
+- `web/src/components/chat/ChatThread.tsx`, `web/src/components/chat/grouping.ts`, `web/src/components/inbox/CardDetail.tsx`, `web/src/components/inbox/place-keeper.ts`, and their tests.
+- `scripts/e2e-smoke.mjs` and `scripts/lib/synthetic-app.mjs`: the conversation comes late there, while a person types into a question, a draft and the reply box, which stands in the card below the conversation. So the test meets the case every time and no longer by chance.

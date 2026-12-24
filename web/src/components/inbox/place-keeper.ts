@@ -8,6 +8,33 @@ export function fieldIn(view: Element): Element | null {
 }
 
 /**
+ * Keeps the field that a person types in where it stands in the view, whatever joins or grows above it:
+ * the rest of the conversation, the full text of a long question, a picture.
+ */
+export function fieldKeeper(view: HTMLElement) {
+  let held: { field: Element; top: number } | null = null;
+  const topOf = (field: Element) => field.getBoundingClientRect().top - view.getBoundingClientRect().top;
+  return {
+    /** Remembers where it stands. Call it after everything else that may move it. One that is out of sight is let go. */
+    note() {
+      const field = fieldIn(view);
+      const top = field ? topOf(field) : 0;
+      held = field && top < view.clientHeight && top + field.clientHeight > 0 ? { field, top } : null;
+    },
+    /** A press beside the field may open something above it, and then that stays in sight. */
+    pressed(target: EventTarget | null) {
+      if (target !== held?.field) held = null;
+    },
+    /** Puts it back. False when nobody types in a field that is in sight. */
+    keep(): boolean {
+      if (!held || fieldIn(view) !== held.field) return false;
+      view.scrollTop += topOf(held.field) - held.top;
+      return true;
+    },
+  };
+}
+
+/**
  * Keeps a person's place in the conversation when the room for it changes on a phone.
  *
  * A keyboard takes the lower half of the card, so the line above the reply field stays above it.

@@ -19,7 +19,11 @@ function toSections(rows: ChatRow[]): DaySection[] {
       continue;
     }
     if (sections.length === 0) sections.push({ key: 'undated', label: null, rows: [] });
-    sections[sections.length - 1].rows.push(row);
+    const section = sections[sections.length - 1];
+    section.rows.push(row);
+    // A card that waits since yesterday can ask with a message of today. Its question then goes to another day,
+    // and takes the section along, for a person may be typing in it.
+    if (row.message.variant === 'ask') section.key = 'ask';
   }
   return sections;
 }

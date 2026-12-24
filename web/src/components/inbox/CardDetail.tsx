@@ -21,7 +21,7 @@ import { AnswerElsewhere } from '@/components/environments/EnvironmentCard';
 import { answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
 import { HideCardForm, type HideCardFormProps } from '@/components/inbox/HideCardForm';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
-import { fieldIn, placeKeeper } from '@/components/inbox/place-keeper';
+import { fieldKeeper, placeKeeper } from '@/components/inbox/place-keeper';
 import {
   hasMultipleDecisionAsksInPlay,
   reconcileDecisionDraftAfterConflict,
@@ -689,15 +689,10 @@ export function CardDetail({
   // While the thread is still settling (history, images and tables arrive after the first
   // paint), the view is put back on the ask. The reader's first touch ends that.
   const settleUntil = useRef(0);
-  // Where the field of a person who answers already stands on the screen, right before history joins above it.
-  const joined = useRef(timeline.epoch);
-  const inUse = useRef<{ field: Element; top: number } | null>(null);
-  if (joined.current !== timeline.epoch) {
-    joined.current = timeline.epoch;
-    const viewport = askRef.current?.closest('[role="region"]');
-    const field = viewport ? fieldIn(viewport) : null;
-    inUse.current = field && { field, top: field.getBoundingClientRect().top };
-  }
+  // A card laid out behind the list has no size to align in, so it finds its ask when it is first shown
+  const noSize = useRef(false);
+  /** Holds the field that a person types in, so that nothing takes it away from under their finger. */
+  const typing = useRef<ReturnType<typeof fieldKeeper> | null>(null);
 
   /** Show the end of the conversation, unless that would push the top of the ask out of view. */
   const alignAsk = useCallback(() => {
@@ -719,23 +714,20 @@ export function CardDetail({
   }, []);
 
   useLayoutEffect(() => {
-    const writing = inUse.current;
-    inUse.current = null;
     const row = askRef.current;
     const viewport = row?.closest<HTMLElement>('[role="region"]');
     if (!row || !viewport) return;
-    if (prepend.current) {
-      // Older messages were added above: stay on the message the reader was on.
-      const { height, top } = prepend.current;
-      prepend.current = null;
+    noSize.current = viewport.clientHeight === 0;
+    const reader = prepend.current;
+    prepend.current = null;
+    if (typing.current?.keep()) {
       settleUntil.current = 0;
-      viewport.scrollTop = top + (viewport.scrollHeight - height);
       return;
     }
-    if (writing && fieldIn(viewport) === writing.field) {
-      // The field stays under the finger, and the keyboard with it.
+    if (reader) {
+      // Older messages were added above: stay on the message the reader was on.
       settleUntil.current = 0;
-      viewport.scrollTop += writing.field.getBoundingClientRect().top - writing.top;
+      viewport.scrollTop = reader.top + (viewport.scrollHeight - reader.height);
       return;
     }
     alignAsk();
@@ -747,37 +739,50 @@ export function CardDetail({
     const content = viewport?.querySelector<HTMLElement>('[role="log"]');
     if (!viewport || !content || typeof ResizeObserver === 'undefined') return;
     const place = phone ? placeKeeper(viewport, () => detailRef.current?.clientHeight ?? 0) : null;
-    // A card laid out behind the list has no size to align in, so it finds its ask when it is first shown
-    let unseen = viewport.clientHeight === 0;
+    const field = fieldKeeper(viewport);
+    field.note();
+    typing.current = field;
     const observer = new ResizeObserver(() => {
-      if (unseen && viewport.clientHeight > 0) {
-        unseen = false;
+      if (noSize.current && viewport.clientHeight > 0) {
+        noSize.current = false;
         settleUntil.current = performance.now() + 1500;
       }
       const settling = performance.now() < settleUntil.current;
       if (settling) alignAsk();
+      else field.keep();
       place?.resized(!settling);
+      field.note();
     });
     observer.observe(content);
     observer.observe(viewport);
     const release = (event: Event) => {
       settleUntil.current = 0;
-      if (event.type === 'pointerdown') place?.pressed(event.target);
+      if (event.type !== 'pointerdown') return;
+      place?.pressed(event.target);
+      field.pressed(event.target);
     };
-    const onScroll = () => place?.note();
+    const onScroll = () => {
+      place?.note();
+      field.note();
+    };
     const options = { passive: true } as const;
     viewport.addEventListener('scroll', onScroll, options);
     viewport.addEventListener('wheel', release, options);
     viewport.addEventListener('touchstart', release, options);
     viewport.addEventListener('pointerdown', release, options);
     viewport.addEventListener('keydown', release);
+    viewport.addEventListener('focusin', field.note);
+    viewport.addEventListener('input', field.note);
     return () => {
+      typing.current = null;
       observer.disconnect();
       viewport.removeEventListener('scroll', onScroll);
       viewport.removeEventListener('wheel', release);
       viewport.removeEventListener('touchstart', release);
       viewport.removeEventListener('pointerdown', release);
       viewport.removeEventListener('keydown', release);
+      viewport.removeEventListener('focusin', field.note);
+      viewport.removeEventListener('input', field.note);
     };
   }, [card.id, alignAsk, phone]);
 

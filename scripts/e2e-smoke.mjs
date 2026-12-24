@@ -137,6 +137,8 @@ async function main() {
   /** A person types on a phone, with the keyboard open, and the conversation of the card comes in the middle of it. */
   const typeWhileItComes = async (field, before, after) => {
     const loading = `Boolean(document.querySelector('[data-card-body] [aria-busy="true"]'))`;
+    const place = () => js(`new Promise((rest) => requestAnimationFrame(() => requestAnimationFrame(() =>
+      rest(Math.round(document.querySelector(${q(field)}).getBoundingClientRect().top)))))`);
     await cdp.pointerClick(field);
     await cdp.setViewport({ width: 390, height: 480, scale: 2, mobile: true });
     await until(`document.querySelector('[data-card-detail]').clientHeight <= 480`, 'the card above the keyboard');
@@ -149,6 +151,11 @@ async function main() {
       const box = field.getBoundingClientRect();
       return [document.activeElement === field, document.elementFromPoint(box.left + box.width / 2, box.top + 12) === field, window.askBefore.isConnected];
     })()`), [true, true, true], `the caret stays in the field, the field on the screen, and the question is still the same one: ${field}`);
+    // Neither does a picture above it that takes its room only later push it away.
+    const stands = await place();
+    await js(`(window.askBefore.style.paddingTop = '300px', true)`);
+    equal(await place(), stands, `the field stays where it is when something above it grows: ${field}`);
+    await js(`(window.askBefore.style.paddingTop = '', true)`);
     await cdp.type(after);
     await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
   };
@@ -1393,9 +1400,20 @@ async function main() {
       // On a phone the same choices are there, and a finger reaches the button at the end.
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
       await holdConversations();
-      await browser.navigate(synthetic.baseUrl);
-      if (!(await count(FORM))) await openCard(card.id);
-      await until(`Boolean(${button})`, 'the form on a phone');
+      const openAgain = async () => {
+        await browser.navigate(synthetic.baseUrl);
+        if (!(await count(FORM))) await openCard(card.id);
+        await until(`Boolean(${button})`, 'the form on a phone');
+      };
+      await openAgain();
+      // The conversation comes while the person is back in the list. Its question is in sight once the card is open again.
+      await cdp.click('[aria-label="Back to Needs you"]', 'back');
+      await js(`(window.letConversationIn(), true)`);
+      await until(`document.querySelectorAll('[data-card-detail] [data-chat-row]').length > 20`, 'the conversation behind the list');
+      await openCard(card.id);
+      await until(`document.querySelector(${q(FORM)}).getBoundingClientRect().top < 400`, 'the question in sight');
+
+      await openAgain();
       equal(await js(`Array.from(document.querySelectorAll(${q(`${FORM} input:checked`)})).length`), 2, 'what was picked is still picked');
       await pick('Help');
       await typeWhileItComes(`${FORM} textarea[aria-label^="Your answer"]`, 'Closed', ' on Friday');

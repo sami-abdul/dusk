@@ -44,6 +44,20 @@ it('takes in the history that joins without a move, and lets only what is new sp
   expect(bubbles().every(([, springs]) => !springs)).toBe(true);
 });
 
+it('keeps the day of the question on the page when its message turns out to be of another day', async () => {
+  let show!: (next: ChatMessage[]) => void;
+  const { view } = await mount(() => {
+    const [messages, set] = useState([said('ask', 30, 'ask')]);
+    show = set;
+    return ChatThread({ messages });
+  });
+  const days = () => findAll(view(), (el) => el.type === 'section').map(({ key }) => key);
+  const [alone] = days();
+  await act(async () => show([said('first', 20), { ...said('ask', 30, 'ask'), sentAt: '2026-12-03T09:30:00.000Z' }]));
+  expect(days()).toHaveLength(2);
+  expect(days()[1]).toBe(alone);
+});
+
 it.each([
   ['the id that the card names', 'message-ask', false],
   ['the time of the card', null, false],
