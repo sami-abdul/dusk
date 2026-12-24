@@ -7,10 +7,10 @@ import type { FoundWorkstream, WorkGroup, WorkstreamsAnswer } from '@/lib/types'
 import {
   describeWork, dismissWork, hideGroup, isNewGroup, mergeWork, moveWork, moveWorkToNewGroup, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
-import { forgetTypedContext, typedContext } from '@/lib/work-context-typed';
-import { counted, looseLine } from '@/lib/workstreams-words';
+import { typedContext } from '@/lib/work-context-typed';
+import { counted, looseLine, namesInShort } from '@/lib/workstreams-words';
 import type { Saver } from '../whatsapp/WhatsAppSetupRow';
-import { ContextField } from '../workstreams/ContextField';
+import { ContextField, saveContexts } from '../workstreams/ContextField';
 import { NameField } from '../workstreams/NameField';
 import { useFoundWork, type Commit } from '../workstreams/useFoundWork';
 import { useWorkChanges, type WorkNote } from '../workstreams/useWorkChanges';
@@ -27,15 +27,9 @@ type One = FoundWorkstream | WorkGroup;
 const isWork = (one: One): one is FoundWorkstream => 'groupId' in one;
 const kindOf = (one: One) => (isWork(one) ? 'work' : 'group');
 const keyOf = (one: One): Key => `${kindOf(one)}:${one.id}`;
-
-/** A context that the server does not have. The person goes on without it once they were `told`. */
-interface Unsaved {
-  one: One;
-  text: string | null;
-  was: string | null;
-  error: unknown;
-  told: boolean;
-}
+/** The text of a context that was typed here and that the server does not have. It can be empty. */
+const unsavedIn = (one: One) => typedContext(kindOf(one), one.id)?.text ?? null;
+const isUnsaved = (one: One) => unsavedIn(one) !== null;
 
 const NO_WORK: WorkstreamsAnswer = {
   groups: [], workstreams: [], dismissed: [], unsorted: 0,
@@ -74,7 +68,8 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   const [writing, setWriting] = useState<{ key: Key; asked: boolean } | null>(null);
   /** The keyboard is in that field. */
   const [typing, setTyping] = useState(false);
-  const [note, setNote] = useState<WorkNote | null>(null);
+  /** What came of the last change, after all that was refused since the person last pressed something. */
+  const [news, setNews] = useState<readonly WorkNote[]>([]);
   /** The row that was just changed. It lights up for a moment. */
   const [lit, setLit] = useState<Key | null>(null);
   const [unfolded, setUnfolded] = useState(false);
@@ -105,8 +100,10 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
 
   // ---- The list ----
   const work = useFoundWork(commit);
+  // One that works does not push a refusal off the screen, such as that of an Undo pressed while a name was typed
+  const tell = (next: WorkNote | null) => setNews((now) => [...now.filter(({ refused }) => refused), ...(next ? [next] : [])]);
   const say = (next: WorkNote | null) => {
-    setNote(next);
+    tell(next);
     // The button that was pressed can be gone, as Undo is
     if (next?.refused && goesTo.current.length === 0) goesTo.current = ['look'];
   };
@@ -116,7 +113,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   const look = async () => {
     asked.current = true;
     setStarting(true);
-    setNote(null);
+    setNews([]);
     try {
       await work.change(findWorkstreams);
     } catch (error) {
@@ -140,6 +137,9 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   }, [work.answer, work.round, live]);
 
   const { shown, away } = arrangeWork(answer ?? NO_WORK);
+  const ones = shown.flatMap(({ group, rows }): One[] => [group, ...rows]);
+  const onesNow = useRef(ones);
+  onesNow.current = ones;
   const total = counted(shown.reduce((sum, { rows }) => sum + rows.length, 0), 'workstream');
   const awayWords = awayText(away);
   const finding = answer?.finding;
@@ -191,13 +191,13 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   useEffect(() => goOn());
   /** The same button of the rows that are there once this one is gone: those after it, then those before it. */
   const beside = (key: Key, button: 'menu' | 'dismiss'): string[] => {
-    const all = shown.flatMap(({ group, rows }) => (key.startsWith('work') ? rows.map(keyOf) : [keyOf(group)]));
+    const all = ones.map(keyOf).filter((one) => one.startsWith('work') === key.startsWith('work'));
     const at = all.indexOf(key);
     return [...all.slice(at + 1), ...all.slice(0, Math.max(at, 0)).reverse()].map((one) => `${button} ${one}`).concat('away');
   };
 
   // ---- What the person changes ----
-  /** The changes on their way, for whoever leaves the step meanwhile. */
+  /** The changes on their way that say themselves when they are refused, for whoever leaves the step meanwhile. */
   const going = useRef(new Set<Promise<unknown>>());
   const follow = (change: Promise<unknown>) => {
     going.current.add(change);
@@ -209,9 +209,9 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
    * Once the change is taken back, it goes to the button of `about` that is called `back`.
    */
   const make = (about: Key, change: WorkChange, { ends = about, goes = [], back = 'menu' }: { ends?: Key | null; goes?: string[]; back?: string } = {}): Promise<unknown> => {
-    setNote(null);
+    setNews([]);
     setLit(null);
-    return follow(changes.make({
+    const turn = changes.make({
       ...change,
       also: () => {
         setLit(ends);
@@ -223,7 +223,9 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
         setLit(about);
         goesTo.current = [`${back} ${about}`, `menu ${about}`, 'look'];
       },
-    }));
+    });
+    // The field of a context says it, and is asked in its own way
+    return change.refused === null ? turn : follow(turn);
   };
   // A press on a button leaves the field as the press ends, not as it begins. So a refusal cannot come and go before the
   // button asks for it, and the rows do not move away under the finger or the mouse. Undo leaves the field by itself.
@@ -287,48 +289,52 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
     const change = typed === null ? null : renameWork(one, typed);
     if (change) void make(key, change, { goes, back: 'name' });
   };
-  const unsaved = useRef<Unsaved | null>(null);
-  const describe = async (one: One, text: string | null, was: string | null, told = false) => {
+  const describe = async (one: One, text: string | null, was: string | null) => {
     const error = await make(keyOf(one), {
       ...describeWork(kindOf(one), one.id, text, was),
       said: { title: `The context of “${one.name}” is ${text === null ? 'gone' : 'saved'}` },
     });
-    unsaved.current = error ? { one, text, was, error, told } : null;
     // The field closes now, or says what is wrong. Both move the rows, so that waits for an open menu too. Somebody who
     // went back into the field keeps it as it is.
     if (!fieldInUse(CONTEXT_FIELD)) await new Promise<void>((free) => { commit.current?.(free); });
     return error;
   };
-  // One that was typed and not saved stands open again, as when somebody went on without it and comes back
+  // One that was typed and not saved stands open, as when somebody went on without it and comes back. The field of a
+  // workstream that left the list makes room for it.
   useLayoutEffect(() => {
-    if (!live || writing) return;
-    const one = shown.flatMap(({ group, rows }): One[] => [group, ...rows]).find((one) => typedContext(kindOf(one), one.id));
-    const typed = one && typedContext(kindOf(one), one.id);
-    if (!typed) return;
-    unsaved.current = { one, text: typed.text.trim() || null, was: typed.was, error: null, told: false };
-    setWriting({ key: keyOf(one), asked: false });
+    if (!live || (writing && ones.some((one) => keyOf(one) === writing.key))) return;
+    const one = ones.find(isUnsaved);
+    setWriting(one ? { key: keyOf(one), asked: false } : null);
   }, [live, writing, answer]);
-  const sendAgain = async ({ one, text, was, told }: Unsaved) => {
-    if (await describe(one, text, was, told)) return;
-    forgetTypedContext(kindOf(one), one.id);
-    setWriting(null);
-  };
+  /** The texts that the person knows are not saved. They go on without those. */
+  const told = useRef(new Map<Key, string>());
+  /** Whether the step can be left, while that is not clear yet. A second press meanwhile gets the same answer. */
+  const leaving = useRef<Promise<boolean> | null>(null);
   useEffect(() => {
     if (!saver) return;
-    saver.current = async () => {
-      const before = going.current.size;
+    const canLeave = async () => {
+      // What is saved waits for an open menu
+      setMenu(null);
       // Going out of a field saves what is typed in it. A key, a gesture or a finger does not always do that by itself.
       fieldInUse()?.blur();
-      // One that was refused before may be taken now
-      if (unsaved.current && going.current.size === before) void sendAgain(unsaved.current);
-      const errors = await Promise.race([Promise.all(going.current), new Promise<null>((late) => setTimeout(late, LEAVE_AFTER_MS, null))]);
-      if (!errors) return true;
-      const left = unsaved.current;
-      if (!left || left.told) return errors.every((error) => !error || error === left?.error);
-      left.told = true;
-      setNote({ title: `The context of “${left.one.name}” is not saved`, description: left.error ? errorWords(left.error) : undefined, refused: true });
+      const late = new Promise<null>((done) => setTimeout(done, LEAVE_AFTER_MS, null));
+      const ended = await Promise.race([Promise.all([saveContexts(), ...going.current]), late]);
+      // Whoever went back into a field meanwhile is not done here
+      if (fieldInUse()) return false;
+      if (!ended) return true;
+      const [whyNot, ...errors] = ended;
+      const unsaved = live ? onesNow.current.filter(isUnsaved) : [];
+      if (unsaved.every((one) => told.current.get(keyOf(one)) === unsavedIn(one))) return errors.every((error) => !error);
+      for (const one of unsaved) told.current.set(keyOf(one), unsavedIn(one)!);
+      const error = unsaved.map((one) => whyNot.get(keyOf(one))).find(Boolean);
+      tell({
+        title: `The context of ${namesInShort(unsaved.map(({ name }) => `“${name}”`))} is not saved`,
+        description: error ? errorWords(error) : undefined,
+        refused: true,
+      });
       return false;
     };
+    saver.current = () => (leaving.current ??= canLeave().finally(() => { leaving.current = null; }));
     return () => { saver.current = null; };
   });
   /** Brings back what stands folded at the end. The next line there takes the keyboard. */
@@ -393,7 +399,6 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
           onAsked={() => setWriting({ key, asked: false })}
           onSave={(text, was) => describe(one, text, was)}
           onDone={() => {
-            unsaved.current = null;
             setWriting((now) => (now?.key === key ? null : now));
             setTyping(false);
             // A menu that was opened from here knows its own way back
@@ -404,6 +409,9 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
     );
   };
   const { float, foot } = useFootHeight();
+  /** What the button beside the words takes back or tries again. */
+  const last = news.findLast(({ undo }) => undo);
+  const newsText = (refused: boolean) => news.filter((note) => note.refused === refused).map(noteText).join(' ');
   const again = !answer ? { busy: work.reading, press: work.again, words: 'Try again' } : { busy: looking, press: () => void look(), words: 'Look again' };
   const awayLine = (key: Key, name: string, what: string, words: string, press: () => void) => (
     <li key={key} className="onb-work-row">
@@ -533,9 +541,11 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
         <div ref={foot} className="onb-float-foot">
           {/* Both places are there from the start, so a screen reader hears what comes into them. */}
           <div className="onb-work-said">
-            <p role="status" data-work-said>{note && !note.refused ? noteText(note) : ''}</p>
-            <p role="alert" data-work-refused>{note?.refused ? noteText(note) : ''}</p>
-            {note?.undo && (
+            <div>
+              <p role="alert" data-work-refused>{newsText(true)}</p>
+              <p role="status" data-work-said>{newsText(false)}</p>
+            </div>
+            {last && (
               <button
                 type="button"
                 className="onb-btn"
@@ -543,12 +553,12 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
                 data-work-undo
                 onClick={() => {
                   // Before a name that is still typed, since that is a newer change and only the newest can be taken back
-                  if (note.undo) void follow(note.undo());
-                  setNote(null);
+                  void follow(last.undo!());
+                  setNews([]);
                   fieldInUse()?.blur();
                 }}
               >
-                {note.refused ? 'Try again' : 'Undo'}
+                {last.refused ? 'Try again' : 'Undo'}
               </button>
             )}
           </div>

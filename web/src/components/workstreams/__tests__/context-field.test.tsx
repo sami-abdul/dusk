@@ -2,8 +2,8 @@ import { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { find, installBrowser, mount, press, withData, wordsOf } from '@/components/comms/__tests__/harness';
 import { ApiError } from '@/lib/api';
-import { typedContext } from '@/lib/work-context-typed';
-import { ContextField, type ContextFieldProps } from '../ContextField';
+import { forgetTypedContext, typedContext } from '@/lib/work-context-typed';
+import { ContextField, saveContexts, type ContextFieldProps } from '../ContextField';
 
 const onSave = vi.fn<ContextFieldProps['onSave']>();
 const [onAsked, onDone] = [vi.fn(), vi.fn()];
@@ -229,4 +229,45 @@ it('shows the last words of the field before it when these could not be saved', 
   onSave.mockResolvedValue(null);
   await press(button('Save it'));
   expect(onSave.mock.calls.at(-1)).toEqual(['Half a sentence', null]);
+});
+
+it('saves what stands unsaved in it for somebody who leaves the page, and says what was refused', async () => {
+  const answers: ((error: unknown) => void)[] = [];
+  onSave.mockImplementation(() => new Promise((done) => { answers.push(done); }));
+  /** Asks for it, answers with the next error and tells what came out. */
+  const leaving = async (...errors: unknown[]) => {
+    let refused: [string, unknown][] | 'still waits' = 'still waits';
+    await act(async () => void saveContexts().then((all) => { refused = [...all]; }));
+    for (const error of errors) {
+      expect(refused).toBe('still waits');
+      await act(async () => answers.at(-1)!(error));
+    }
+    return refused;
+  };
+  // Nothing is typed, so there is nothing to wait for
+  expect([await leaving(), onSave.mock.calls.length]).toEqual([[], 0]);
+  await press(button('Add context'));
+  await type('Mine');
+  await leave();
+  // One that is on its way is not sent twice
+  const [lost, changed] = [new ApiError('The server does not answer.', 502), new ApiError('Another window changed this text while you wrote.', 409)];
+  expect([await leaving(lost), onSave.mock.calls.length]).toEqual([[['work:shop', lost]], 1]);
+  // One that was refused goes out again
+  expect([await leaving(lost), onSave.mock.calls.length, textarea()?.value]).toEqual([[['work:shop', lost]], 2, 'Mine']);
+  expect([await leaving(changed), onSave.mock.calls.length]).toEqual([[['work:shop', changed]], 3]);
+  // Which of two texts stays is for the person to say
+  expect([await leaving(), onSave.mock.calls.length, typedContext('work', 'shop')?.text]).toEqual([[], 3, 'Mine']);
+  await act(async () => void (button('Keep mine')!.onClick as () => void)());
+  await act(async () => answers.at(-1)!(null));
+  expect([await leaving(), onSave.mock.calls.length, typedContext('work', 'shop'), shown()]).toEqual([[], 4, null, 'empty']);
+
+  // Also a text whose field is closed by now
+  await press(button('Add context'));
+  await type('More');
+  await act(async () => void (textarea()!.onBlur as () => void)());
+  await view.unmount();
+  expect([await leaving(lost), onSave.mock.calls.length]).toEqual([[['work:shop', lost]], 5]);
+  expect([await leaving(), onSave.mock.calls.length]).toEqual([[], 5]);
+  forgetTypedContext('work', 'shop');
+  view = await mount(field());
 });

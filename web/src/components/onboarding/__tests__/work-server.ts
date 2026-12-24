@@ -23,8 +23,8 @@ export function workServer(start: WorkstreamsAnswer = foundWork()) {
     list: start,
     /** What came in, such as `PATCH w1 {"name":"Shipping"}`. */
     asked: [] as string[],
-    /** Given in place of the next answers: a refusal with its words. */
-    refusals: [] as { status: number; error: string }[],
+    /** Given in place of the next answers: a refusal with its words. One `ofChange` lets a read pass. */
+    refusals: [] as { status: number; error: string; ofChange?: true }[],
     before: null as WorkstreamsAnswer | null,
     /** What a look does. Nothing, unless told otherwise. */
     look: (list: WorkstreamsAnswer) => list,
@@ -39,15 +39,19 @@ export function workServer(start: WorkstreamsAnswer = foundWork()) {
   const reply = (method: string, path: string, body: Record<string, unknown>): { status: number; body: unknown } => {
     const { list } = server;
     server.asked.push([method, path, Object.keys(body).length ? JSON.stringify(body) : ''].filter(Boolean).join(' '));
-    const refused = server.refusals.shift();
+    const [refused] = method === 'GET' && server.refusals[0]?.ofChange ? [] : server.refusals.splice(0, 1);
     if (refused) return { status: refused.status, body: { ok: false, error: refused.error } };
     const say = (next: WorkstreamsChanged | WorkstreamsAnswer) => ({ status: 200, body: next });
+    /** Another text is stored than the one that the person saw, and theirs is not that one either. */
+    const isOther = (stored: string | null = null) => 'contextWas' in body && ![body.contextWas, body.context].includes(stored);
+    const OTHER = { status: 409, body: { ok: false, error: 'Another window changed this text while you wrote. Yours was not saved.' } };
     if (method === 'GET') return say(list);
     if (path === 'find') return say(changed(server.look(list), false));
     if (path === 'undo') return say(changed(server.before ?? list, false));
     const id = path.split('/').find((part) => part !== 'groups')!;
     const without = list.workstreams.filter((one) => one.id !== id);
     if (path.startsWith('groups/')) {
+      if (isOther(list.groups.find((one) => one.id === id)?.context)) return OTHER;
       const { contextWas: _, ...change } = body as Partial<WorkGroup> & { contextWas?: string };
       return say(changed({ ...list, groups: list.groups.map((one) => (one.id === id ? { ...one, ...change } : one)) }));
     }
@@ -62,6 +66,7 @@ export function workServer(start: WorkstreamsAnswer = foundWork()) {
       const gone = list.dismissed.find((one) => one.id === id)!;
       return say(changed({ ...list, workstreams: [...list.workstreams, away.get(id) ?? row(id, gone.groupId, { name: gone.name })], dismissed: list.dismissed.filter((one) => one !== gone) }));
     }
+    if (isOther(list.workstreams.find((one) => one.id === id)?.context)) return OTHER;
     const { newGroup, contextWas: _, name, ...rest } = body as WorkstreamChange;
     const made = newGroup ? [group('g-new', newGroup)] : [];
     const change = { ...rest, ...(name === undefined ? {} : { name: name ?? 'Found name' }), ...(newGroup ? { groupId: 'g-new' } : {}) } as Partial<FoundWorkstream>;

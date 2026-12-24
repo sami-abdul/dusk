@@ -19,11 +19,12 @@ export interface Mounted {
 
 const roots: Root[] = [];
 
-export async function mount(render: () => ReactNode): Promise<Mounted> {
+/** `inside` picks what of it lives as well, with a state of its own. */
+export async function mount(render: () => ReactNode, inside: (view: ReactNode) => ReactNode = () => null): Promise<Mounted> {
   let latest: ReactNode = null;
   function Capture() {
     latest = render();
-    return null;
+    return inside(latest);
   }
   const root = createRoot({
     nodeType: 1,

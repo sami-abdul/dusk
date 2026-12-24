@@ -72,7 +72,7 @@ When Dusk has not looked for workstreams yet, or the step opens while new thread
 - **THEN** the step says that the list could not be read, offers to try again, tries again by itself once Dusk answers, and Continue leads on
 
 ### Requirement: The Person Puts The List Right In Setup
-On the step itself the person SHALL be able to rename a workstream or a group, move a workstream to another group or to a new one, merge it into another one, and write a context for a workstream or a group. They SHALL be able to dismiss a workstream as out of date, as a duplicate of another one, or as wrong, and to hide a group. Each change SHALL be saved at once and count on every screen. After a move, a merge, a dismissal or hiding a group the step SHALL say what happened and offer to undo it. A change that is refused SHALL say why, and the list SHALL then show what is saved. A newer list SHALL NOT replace a name or a context while it is typed, nor the list under an open menu: it shows once that is done. What is typed SHALL be saved before setup goes to another step, also by the back gesture, and a change or an Undo that is on its way SHALL be waited for. When one of them does not work, setup SHALL stay and say why. A context that could not be saved SHALL be sent again as the person goes on. When that fails too, setup SHALL stay once, the next press SHALL lead on, and the text SHALL stand in its field when the person comes back.
+On the step itself the person SHALL be able to rename a workstream or a group, move a workstream to another group or to a new one, merge it into another one, and write a context for a workstream or a group. They SHALL be able to dismiss a workstream as out of date, as a duplicate of another one, or as wrong, and to hide a group. Each change SHALL be saved at once and count on every screen. After a move, a merge, a dismissal or hiding a group the step SHALL say what happened and offer to undo it. A change that is refused SHALL say why, and the list SHALL then show what is saved. A refusal SHALL stay in sight beside what works after it, until the person does something else. A newer list SHALL NOT replace a name or a context while it is typed, nor the list under an open menu: it shows once that is done. What is typed SHALL be saved before setup goes to another step, also by the back gesture, and a change or an Undo that is on its way SHALL be waited for. When one of them does not work, setup SHALL stay and say why. A context that could not be saved and stands open SHALL be sent again as the person goes on, as it stands there by then. As long as one is not saved, setup SHALL stay once and name it, the next press SHALL lead on, and the text SHALL stand in its field when the person comes back. A context of a workstream that is no longer in the list SHALL hold nobody up.
 
 Every change SHALL work by keyboard alone and by touch. A tap beside an open menu SHALL close it and do nothing else. The keyboard SHALL stay with the workstream that was changed. When that one left the list it SHALL stand on the next one, so that a person can go through a long list without looking for their place. A replay of setup SHALL show the list and SHALL NOT change it.
 
@@ -120,6 +120,18 @@ Every change SHALL work by keyboard alone and by touch. A tap beside an open men
 - **WHEN** the context of "Online shop" could not be saved, and the person presses Continue
 - **THEN** Dusk sends it again and goes on once it is saved, or else stays, says why and goes on at the next press
 
+#### Scenario: A context that was corrected
+- **WHEN** the context of "Online shop" could not be saved, and the person changes its words and presses Continue
+- **THEN** only the changed words are sent, and setup goes on once they are saved
+
+#### Scenario: Another context after one that was not saved
+- **WHEN** the context of "Billing" could not be saved, and the person writes one for "Online shop" and goes on
+- **THEN** the one of "Online shop" is saved, setup stays once and says that the one of "Billing" is not, and its field stands open again
+
+#### Scenario: A context of something that was dismissed
+- **WHEN** the context of "Old website" could not be saved, and the person dismisses "Old website" and presses Continue
+- **THEN** setup goes on
+
 #### Scenario: Undo and Continue at once
 - **WHEN** the person presses Undo and Continue right after it, and the change cannot be taken back any more
 - **THEN** setup stays on the step and says so
@@ -127,6 +139,10 @@ Every change SHALL work by keyboard alone and by touch. A tap beside an open men
 #### Scenario: Undo while a name is typed
 - **WHEN** the person moved "Online shop", types a new name for "Billing" and presses Undo
 - **THEN** "Online shop" is back in its group, and the new name of "Billing" is saved
+
+#### Scenario: Undo that does not work while a name is typed
+- **WHEN** the person moved "Online shop", types a new name for "Billing" and presses Undo, and only the name can be saved
+- **THEN** the step says both: that the move could not be taken back and why, and the new name of "Billing"
 
 #### Scenario: A tap beside the menu
 - **WHEN** the menu of "Online shop" is open on a phone, and the person taps its dots again, or Continue

@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, useEffect, type ReactNode } from 'react';
 import { BRAND } from '@dusk/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { group, row } from '@/lib/__tests__/work-builders';
@@ -23,7 +23,7 @@ let saver: { current: (() => Promise<boolean>) | null };
 let places: string[];
 let went: string[];
 /** What has the focus. Nothing, unless a test sets it. */
-let focused: { closest: (selector: string) => unknown } | null;
+let focused: { closest: (selector: string) => unknown; dataset?: { workContextField?: string } } | null;
 /** What waits for the next frame. */
 let frames: (() => void)[];
 let win: ReturnType<typeof stubWindow>;
@@ -67,13 +67,13 @@ async function come() {
   await act(async () => { for (const frame of frames.splice(0)) frame(); });
 }
 /** The step as somebody opens it, with a list on the server. */
-async function openStep(list?: WorkstreamsAnswer, more: Partial<Parameters<typeof WorkstreamsStep>[0]> = {}) {
+async function openStep(list?: WorkstreamsAnswer, more: Partial<Parameters<typeof WorkstreamsStep>[0]> = {}, inside?: (view: ReactNode) => ReactNode) {
   if (list) server.list = list;
   const screen = await mount(() => {
     const drawn = WorkstreamsStep({ live: true, planName: 'Studio Max', touch: false, saver, onPickPlan, onContinue, onBack: vi.fn(), ...more });
     views.push(byAttr(drawn, 'data-onb-work')['data-onb-work']);
     return drawn;
-  });
+  }, inside);
   await come();
   return screen;
 }
@@ -122,6 +122,8 @@ async function pick(screen: Mounted, button: string, what: WorkAct) {
 }
 const undo = async (screen: Mounted) => { await click(byAttr(screen.view(), 'data-work-undo')); await come(); };
 const NO_ANSWER = { status: 500, error: 'It did not answer.' };
+/** The same for a change, however often the list is read meanwhile. */
+const NOT_SAVED = { ...NO_ANSWER, ofChange: true as const };
 
 describe('what the workstreams step shows', () => {
   it('lists the groups with their workstreams and what each has, under a name a person would use', async () => {
@@ -706,8 +708,10 @@ describe('putting the list right in setup', () => {
 });
 
 describe('leaving the workstreams step', () => {
-  /** The field that is open gives up the keyboard, as a press on another button does it. */
-  const leaving = (selector: string, blur: () => void) => { focused = { closest: (asked) => (asked.includes(selector) ? { blur } : null) }; };
+  /** The field that is open has the keyboard, and gives it up as a press on another button does it. */
+  const leaving = (selector: string, blur: () => void) => {
+    focused = { closest: (asked) => (asked.includes(selector) ? { blur: () => { focused = null; blur(); } } : null) };
+  };
   const leave = async () => {
     let free: boolean | 'still waits' = 'still waits';
     await act(async () => { void saver.current!().then((answer) => { free = answer; }); });
@@ -732,24 +736,19 @@ describe('leaving the workstreams step', () => {
     expect((await leave())()).toBe(true);
     expect(changes()).toEqual(['PATCH w2 {"name":"Invoices"}']);
 
-    focused = null;
     await click(at(screen, 'name work:w2'));
     leaving('data-work-rename', () => nameField(screen).onDone('Online store', false));
     server.refusals.push({ status: 409, error: 'There is one with this name.' });
     expect((await leave())()).toBe(false);
     expect(refused(screen)).toBe('“Invoices” could not be renamed. There is one with this name.');
     // Whoever has read that can go.
-    focused = null;
     expect((await leave())()).toBe(true);
   });
 
   it('leaves the field as a press on a button ends, so that no refusal comes and goes unseen', async () => {
     const screen = await openStep();
     await click(at(screen, 'name work:w2'));
-    leaving('data-work-rename', () => {
-      focused = null;
-      void nameField(screen).onDone('Online store', false);
-    });
+    leaving('data-work-rename', () => void nameField(screen).onDone('Online store', false));
     server.refusals.push({ status: 409, error: 'There is one with this name.' });
     /** What the window hears of a press, before anything on the page. */
     const hears = (type: 'mousedown' | 'click', on: 'button' | 'words', button = 0) => {
@@ -772,10 +771,7 @@ describe('leaving the workstreams step', () => {
     expect([free, refused(screen)]).toEqual([false, '“Billing” could not be renamed. There is one with this name.']);
     // Any other button takes along what is typed as well.
     await click(at(screen, 'name work:w3'));
-    leaving('data-work-rename', () => {
-      focused = null;
-      void nameField(screen).onDone('Relaunch', false);
-    });
+    leaving('data-work-rename', () => void nameField(screen).onDone('Relaunch', false));
     await act(async () => void hears('click', 'button'));
     await settle();
     expect(changes().at(-1)).toBe('PATCH w3 {"name":"Relaunch"}');
@@ -793,36 +789,189 @@ describe('leaving the workstreams step', () => {
     expect(changes()).toEqual(['PATCH w2 {"context":"Invoices of the shop","contextWas":null}']);
   });
 
-  it('sends a context once more that was refused, stays when that does not work either, and then lets the person go', async () => {
-    const PATCH = 'PATCH w2 {"context":"Invoices of the shop","contextWas":null}';
-    const screen = await openStep();
-    await pick(screen, 'menu work:w2', { do: 'context' });
-    keepTypedContext('work', 'w2', { text: 'Invoices of the shop ', was: null });
-    server.refusals.push(NO_ANSWER);
-    // The person leaves the field for something else, and it says there that this did not work.
-    await act(async () => void contextField(screen).onSave('Invoices of the shop', null));
-    await settle();
-    expect([changes(), refused(screen)]).toEqual([[PATCH], '']);
-    server.refusals.push({ status: 409, error: 'Another window changed this.' });
-    expect((await leave())()).toBe(false);
-    expect([changes(), refused(screen)]).toEqual([[PATCH, PATCH], 'The context of “Billing” is not saved. Another window changed this.']);
-    // Whoever has read that can go. It is sent once more, and the text is still there.
-    server.refusals.push(NO_ANSWER);
-    expect((await leave())()).toBe(true);
-    expect([changes(), typedContext('work', 'w2')?.text]).toEqual([[PATCH, PATCH, PATCH], 'Invoices of the shop ']);
-    await screen.unmount();
+  describe('with a context that the server did not take', () => {
+    /** What the field of a context draws. Null while none is open. */
+    let drawn: ReactNode;
+    const Field = (props: ContextFieldProps) => {
+      drawn = ContextField(props);
+      useEffect(() => () => { drawn = null; }, []);
+      return null;
+    };
+    const elsewhere = { closest: () => null };
+    /** The step with the field itself in it, so that what is typed goes all the way. */
+    const openAll = (list?: WorkstreamsAnswer, more?: Partial<Parameters<typeof WorkstreamsStep>[0]>) =>
+      openStep(list, more, (shown) => findAll(shown, (el) => el.type === ContextField).map(({ props }) => <Field key={`${props.kind}:${props.id}`} {...(props as unknown as ContextFieldProps)} />));
+    const box = () => byAttr(drawn, 'data-work-context-field') as { value: string; 'data-work-context-field': string; onChange: (event: unknown) => void; onBlur: () => void };
+    /** The one that stands open, with its text. */
+    const open = () => (hasAttr(drawn, 'data-work-context-field') ? [box()['data-work-context-field'], box().value] : null);
+    /** The keyboard goes into the field that is open. */
+    const into = () => {
+      const own = box()['data-work-context-field'];
+      focused = { dataset: { workContextField: own }, closest: (asked) => (asked.includes('data-work-context-field') ? { blur: () => { focused = elsewhere; box().onBlur(); } } : null) };
+    };
+    const typeIn = async (text: string) => {
+      into();
+      await act(async () => box().onChange({ target: { value: text } }));
+    };
+    const leaveField = async () => {
+      await act(async () => (focused!.closest('data-work-context-field') as { blur: () => void }).blur());
+      await settle();
+    };
+    /** Opens the field of one, types in it and presses somewhere else. */
+    const write = async (screen: Mounted, one: string, text: string) => {
+      focused = null;
+      await pick(screen, `menu ${one}`, { do: 'context' });
+      await typeIn(text);
+      await leaveField();
+    };
+    /** Continue as a press with the mouse: the window hears of it first. Tells what each of `times` presses came to. */
+    const pressContinue = async (times = 1) => {
+      const free: unknown[] = Array.from({ length: times }, () => 'still waits');
+      focused ??= elsewhere;
+      await act(async () => {
+        for (let i = 0; i < times; i++) {
+          for (const heard of [...(win.listeners.get('click') ?? [])]) heard({ target: { closest: (selector: string) => (selector === 'button' ? {} : null) } });
+          void saver.current!().then((answer) => { free[i] = answer; });
+        }
+      });
+      await settle();
+      return () => (times === 1 ? free[0] : free);
+    };
+    const sent = (text: string | null, was: string | null = null, id = 'w2') => `PATCH ${id} ${JSON.stringify({ context: text, contextWas: was })}`;
+    const [ONE, MORE] = ['Invoices of the shop', 'Invoices of the shop and the cafés'];
+    beforeEach(() => { drawn = null; });
+    afterEach(() => {
+      for (const id of ['w1', 'w2', 'w3']) forgetTypedContext('work', id);
+      forgetTypedContext('group', 'g1');
+    });
 
-    // It stands open for whoever comes back, and is sent as they go on.
-    const again = await openStep();
-    expect(contextField(again)).toMatchObject({ kind: 'work', id: 'w2', asked: false });
-    expect((await leave())()).toBe(true);
-    expect([changes().length, server.list.workstreams[1].context, typedContext('work', 'w2'), isOpen(again, ContextField)]).toEqual([4, 'Invoices of the shop', null, false]);
-    await again.unmount();
-    // A replay changes nothing.
-    keepTypedContext('group', 'g1', { text: 'The shop', was: null });
-    const replay = await openStep(undefined, { live: false });
-    expect([isOpen(replay, ContextField), (await leave())()]).toEqual([false, true]);
-    forgetTypedContext('group', 'g1');
+    it('sends it once more, stays when that does not work either, and then lets the person go', async () => {
+      const screen = await openAll();
+      server.refusals.push(NOT_SAVED);
+      await write(screen, 'work:w2', `${ONE} `);
+      // The field says so itself, next to what was typed.
+      expect([changes(), refused(screen), open()]).toEqual([[sent(ONE)], '', ['work:w2', `${ONE} `]]);
+      server.refusals.push({ ...NOT_SAVED, error: 'T3 is starting.' });
+      // Also for somebody who presses twice at once
+      expect((await pressContinue(2))()).toEqual([false, false]);
+      expect([changes(), refused(screen)]).toEqual([[sent(ONE), sent(ONE)], 'The context of “Billing” is not saved. T3 is starting.']);
+      // Whoever has read that can go. It is sent once more, and the text is still there.
+      server.refusals.push(NOT_SAVED);
+      expect((await pressContinue())()).toBe(true);
+      expect([changes().length, typedContext('work', 'w2')?.text]).toEqual([3, `${ONE} `]);
+      await screen.unmount();
+
+      // It stands open for whoever comes back, and is saved as they go on.
+      focused = null;
+      const again = await openAll();
+      expect(open()).toEqual(['work:w2', `${ONE} `]);
+      expect((await pressContinue())()).toBe(true);
+      expect([changes().length, server.list.workstreams[1].context, typedContext('work', 'w2'), open()]).toEqual([4, ONE, null, null]);
+      await again.unmount();
+      // A replay changes nothing.
+      keepTypedContext('group', 'g1', { text: 'The shop', was: null });
+      const replay = await openAll(undefined, { live: false });
+      expect([open(), (await pressContinue())(), changes().length]).toEqual([null, true, 4]);
+    });
+
+    it('sends only the newest text, once, when the person corrected it before they went on', async () => {
+      const screen = await openAll();
+      server.refusals.push(NOT_SAVED);
+      await write(screen, 'work:w2', ONE);
+      await typeIn(MORE);
+      expect((await pressContinue())()).toBe(true);
+      expect([changes(), server.list.workstreams[1].context, typedContext('work', 'w2'), refused(screen)]).toEqual([[sent(ONE), sent(MORE)], MORE, null, '']);
+      // An empty one is a text as well
+      server.refusals.push(NOT_SAVED, NOT_SAVED);
+      await write(screen, 'work:w2', '');
+      expect((await pressContinue())()).toBe(false);
+      expect([changes().slice(2), open()]).toEqual([[sent(null, MORE), sent(null, MORE)], ['work:w2', '']]);
+      expect((await pressContinue())()).toBe(true);
+      expect([server.list.workstreams[1].context, typedContext('work', 'w2')]).toEqual([null, null]);
+    });
+
+    it('keeps what is typed while it is sent once more, and stays with whoever types', async () => {
+      const screen = await openAll();
+      server.refusals.push(NOT_SAVED);
+      await write(screen, 'work:w2', ONE);
+      let answer = () => {};
+      http.mockImplementationOnce((url, init) => new Promise((done) => {
+        answer = () => {
+          const { body, status } = server.handle(String(url), init?.method, init?.body as string)!;
+          done(reply(body, status));
+        };
+      }));
+      const free = await pressContinue();
+      await typeIn(MORE);
+      await act(async () => answer());
+      await settle();
+      expect([free(), open(), typedContext('work', 'w2'), refused(screen)]).toEqual([false, ['work:w2', MORE], { text: MORE, was: ONE }, '']);
+      expect((await pressContinue())()).toBe(true);
+      expect([changes(), server.list.workstreams[1].context, typedContext('work', 'w2')]).toEqual([[sent(ONE), sent(ONE), sent(MORE, ONE)], MORE, null]);
+    });
+
+    it('forgets none of them when another one is saved after it', async () => {
+      const screen = await openAll();
+      server.refusals.push(NOT_SAVED);
+      await write(screen, 'work:w2', ONE);
+      focused = null;
+      await pick(screen, 'menu work:w1', { do: 'context' });
+      await typeIn('The shop');
+      expect((await pressContinue())()).toBe(false);
+      await come();
+      expect([changes(), refused(screen), open()]).toEqual([[sent(ONE), sent('The shop', null, 'w1')], 'The context of “Billing” is not saved.', ['work:w2', ONE]]);
+      expect((await pressContinue())()).toBe(true);
+      expect([changes().at(-1), server.list.workstreams[1].context]).toEqual([sent(ONE), ONE]);
+      // Two at a time are named together
+      server.refusals.push(NOT_SAVED, NOT_SAVED, NOT_SAVED);
+      await write(screen, 'work:w3', 'The website');
+      await write(screen, 'group:g1', 'All of the shop');
+      expect((await pressContinue())()).toBe(false);
+      expect(refused(screen)).toBe('The context of “Northwind” and “Website relaunch” is not saved. It did not answer.');
+      // The next press sends the one that is open once more, and leads on. The other is still kept.
+      expect((await pressContinue())()).toBe(true);
+      expect([server.list.groups[0].context, typedContext('group', 'g1'), typedContext('work', 'w3')?.text]).toEqual(['All of the shop', null, 'The website']);
+    });
+
+    it('holds nobody up over a workstream that they took out of the list', async () => {
+      const screen = await openAll();
+      server.refusals.push(NOT_SAVED);
+      await write(screen, 'work:w2', ONE);
+      keepTypedContext('work', 'w3', { text: 'The website', was: null });
+      focused = null;
+      await pick(screen, 'dismiss work:w2', { do: 'dismiss', how: { why: 'out_of_date' } });
+      // Its field makes room for another one that is not saved
+      expect(open()).toEqual(['work:w3', 'The website']);
+      expect((await pressContinue())()).toBe(true);
+      expect(changes()).toEqual([sent(ONE), 'POST w2/dismiss {"why":"out_of_date"}', sent('The website', null, 'w3')]);
+      // Once it is back, so is what was typed
+      await click(at(screen, 'away'));
+      await click(at(screen, 'back work:w2'));
+      await come();
+      expect(open()).toEqual(['work:w2', ONE]);
+    });
+
+    it('closes an open menu, which the field of a saved one waits for', async () => {
+      const screen = await openAll();
+      await pick(screen, 'menu work:w2', { do: 'context' });
+      await typeIn(ONE);
+      await openMenu(screen, 'menu work:w3');
+      await leaveField();
+      expect([changes(), open()]).toEqual([[sent(ONE)], ['work:w2', ONE]]);
+      expect((await pressContinue())()).toBe(true);
+      expect([menu(screen).menu, open(), typedContext('work', 'w2')]).toEqual([null, null, null]);
+    });
+
+    it('leaves the question which of two texts stays to the person', async () => {
+      const screen = await openAll();
+      server.list = foundWork({ workstreams: foundWork().workstreams.map((one) => (one.id === 'w2' ? { ...one, context: 'Theirs' } : one)) });
+      await write(screen, 'work:w2', ONE);
+      expect([changes(), hasAttr(drawn, 'data-work-context-changed')]).toEqual([[sent(ONE)], true]);
+      expect((await pressContinue())()).toBe(false);
+      expect([changes().length, refused(screen)]).toEqual([1, 'The context of “Billing” is not saved.']);
+      expect((await pressContinue())()).toBe(true);
+      expect([changes().length, server.list.workstreams[1].context, typedContext('work', 'w2')?.text]).toEqual([1, 'Theirs', ONE]);
+    });
   });
 
   it('waits for every change on its way, and for one that is taken back', async () => {
@@ -851,10 +1000,7 @@ describe('leaving the workstreams step', () => {
     const screen = await openStep();
     await pick(screen, 'menu work:w1', { do: 'move', groupId: 'g2' });
     await click(at(screen, 'name work:w2'));
-    leaving('data-work-rename', () => {
-      focused = null;
-      void nameField(screen).onDone('Invoices', false);
-    });
+    leaving('data-work-rename', () => void nameField(screen).onDone('Invoices', false));
     // The window hears of the press first and leaves the field to the button.
     const on = ['button', '[data-work-undo]'];
     await act(async () => {
@@ -864,6 +1010,31 @@ describe('leaving the workstreams step', () => {
     await undo(screen);
     expect(changes()).toEqual(['PATCH w1 {"groupId":"g2"}', 'POST undo {"undo":"back"}', 'PATCH w2 {"name":"Invoices"}']);
     expect(said(screen)).toBe('Renamed “Billing” to “Invoices”.');
+  });
+
+  it('keeps a refusal in sight beside what worked after it', async () => {
+    const screen = await openStep();
+    const button = () => byAttr(screen.view(), 'data-work-undo').children;
+    /** Moves one, types a name for another and presses Undo. */
+    const both = async (id: string, name: string, ...refusals: typeof server.refusals) => {
+      await pick(screen, `menu work:${id}`, { do: 'move', groupId: server.list.workstreams.find((one) => one.id === id)!.groupId === 'g1' ? 'g2' : 'g1' });
+      await click(at(screen, 'name work:w2'));
+      leaving('data-work-rename', () => void nameField(screen).onDone(name, false));
+      server.refusals.push(...refusals);
+      await undo(screen);
+    };
+    await both('w1', 'Invoices', NOT_SAVED);
+    // Only the newest change can be taken back.
+    expect([refused(screen), said(screen), button()]).toEqual(['This could not be taken back. It did not answer.', 'Renamed “Billing” to “Invoices”.', 'Undo']);
+    await undo(screen);
+    expect([refused(screen), said(screen), changes().at(-1)]).toEqual(['', '', 'POST undo {"undo":"back"}']);
+    // When neither works, both are said, and the first can still be tried again.
+    await both('w3', 'Online store', NOT_SAVED, { ...NOT_SAVED, status: 409, error: 'There is one with this name.' });
+    expect([refused(screen), said(screen), button()]).toEqual([
+      'This could not be taken back. It did not answer. “Billing” could not be renamed. There is one with this name.', '', 'Try again',
+    ]);
+    await undo(screen);
+    expect([refused(screen), hasAttr(screen.view(), 'data-work-undo')]).toEqual(['', false]);
   });
 
   it('holds nobody up for longer than a moment when no answer comes', async () => {
