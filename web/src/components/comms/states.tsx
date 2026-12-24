@@ -1,6 +1,7 @@
-import { BRAND, toolState } from '@dusk/shared';
+import { BRAND, toolState, type ToolState } from '@dusk/shared';
 import { useEffect, useState, type ReactNode } from 'react';
 import { AlertCircle, Archive, CheckCheck, MessagesSquare, PencilLine, Plug, RefreshCw, type LucideIcon } from 'lucide-react';
+import { listWords } from '@/components/connectors/tool-words';
 import { Button } from '@/components/ui/button';
 import { rowWords } from '@/components/whatsapp/whatsapp-words';
 import { useAgainWhenBack } from '@/lib/away';
@@ -41,14 +42,14 @@ const BRINGS_MESSAGES: ReadonlySet<string> = new Set(['slack', 'missive', 'outlo
 const anyOf = new Intl.ListFormat('en-GB', { type: 'disjunction' });
 
 interface Accounts {
-  /** Whether an account that brings messages is connected. */
-  connected: 'asking' | 'yes' | 'no' | 'unknown';
-  /** The tools that can be connected, as setup and Settings list them. */
-  offered: string[];
+  /** Whether an account that brings messages is connected. `stuck`: one is, and cannot be read right now. */
+  connected: 'asking' | 'yes' | 'stuck' | 'no' | 'unknown';
+  /** The tools that are stuck, or else those that setup and Settings offer here. */
+  tools: string[];
 }
 
 function useAccounts(ask: boolean): Accounts {
-  const [accounts, setAccounts] = useState<Accounts>({ connected: 'asking', offered: [] });
+  const [accounts, setAccounts] = useState<Accounts>({ connected: 'asking', tools: [] });
   const [round, setRound] = useState(0);
   useAgainWhenBack(accounts.connected === 'unknown', () => setRound((n) => n + 1));
   useEffect(() => {
@@ -58,14 +59,18 @@ function useAccounts(ask: boolean): Accounts {
     void Promise.allSettled([connectorsApi.getSetup(), whatsappApi.status()]).then(([list, mac]) => {
       if (!alive) return;
       const [setup, whatsapp] = [answered(list), answered(mac)];
-      const tools = setup?.services.filter(({ id }) => BRINGS_MESSAGES.has(id)) ?? [];
-      const onMac = whatsapp ? whatsapp.state !== 'not_mac' : Boolean(setup?.computer.mac);
-      const linked = tools.some((tool) => toolState(tool) === 'connected') || rowWords(whatsapp, false, null).state === 'connected';
+      const tools: { name: string; state: ToolState | null }[] = (setup?.services ?? [])
+        .filter(({ id }) => BRINGS_MESSAGES.has(id))
+        .map((tool) => ({ name: tool.name, state: toolState(tool) }));
+      if (whatsapp ? whatsapp.state !== 'not_mac' : setup?.computer.mac) {
+        // Without an answer from a Mac, its WhatsApp may be connected.
+        tools.push({ name: 'WhatsApp', state: whatsapp && rowWords(whatsapp, false, null).state });
+      }
+      const stuck = tools.filter(({ state }) => state === 'sign_in_again');
+      const known = setup !== null && tools.every(({ state }) => state !== null);
       setAccounts({
-        // WhatsApp on a Mac that gave no answer may be connected.
-        connected: linked ? 'yes' : setup && (whatsapp || !onMac) ? 'no' : 'unknown',
-        // The list also holds an account whose sign-in ran out and that has no way back in here.
-        offered: [...tools.filter(({ methods }) => methods.length > 0).map(({ name }) => name), ...(onMac ? ['WhatsApp'] : [])],
+        connected: stuck.length > 0 ? 'stuck' : tools.some(({ state }) => state === 'connected') ? 'yes' : known ? 'no' : 'unknown',
+        tools: (stuck.length > 0 ? stuck : tools).map(({ name }) => name),
       });
     });
     return () => {
@@ -96,10 +101,11 @@ export interface NobodyProps {
 export function Nobody({
   tab, counts, anyone, workspaceLabel, inNeedsYou, syncing, onSync, onTab, onEveryWorkspace, onOpenConnectors, onOpenNeedsYou,
 }: NobodyProps) {
-  const { connected: hasAccount, offered } = useAccounts(!anyone);
+  const { connected: hasAccount, tools } = useAccounts(!anyone);
+  const their = tools.length > 1 ? 'their' : 'its';
   const connect = onOpenConnectors && (
     <Button type="button" variant="primary" leadingIcon={Plug} data-connect-account onClick={onOpenConnectors}>
-      Connect an account
+      {hasAccount === 'stuck' ? 'See what to do' : 'Connect an account'}
     </Button>
   );
 
@@ -112,7 +118,20 @@ export function Nobody({
           icon={MessagesSquare}
           tone="quiet"
           title="See everyone who writes to you in one place"
-          line={`Connect ${anyOf.format(offered) || 'an account'}, and ${offered.length > 1 ? 'their' : 'its'} messages show up here. Nothing is sent without you.`}
+          line={`Connect ${anyOf.format(tools) || 'an account'}, and ${their} messages show up here. Nothing is sent without you.`}
+        >
+          {connect}
+        </State>
+      );
+    }
+    if (hasAccount === 'stuck') {
+      return (
+        <State
+          data-comms-empty="stuck"
+          icon={AlertCircle}
+          tone="care"
+          title="No conversations yet"
+          line={`${BRAND.name} cannot read ${listWords(tools)} right now, so ${their} messages do not show up here.`}
         >
           {connect}
         </State>

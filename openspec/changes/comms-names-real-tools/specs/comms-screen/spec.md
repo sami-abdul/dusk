@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Comms Names Only Tools That Can Be Connected
-While no account that brings messages is connected, Comms SHALL name the tools that can be connected on the computer Dusk runs on, and no others. It SHALL take them, and whether one is connected, from the list that setup and Settings show. When a Mac does not say how WhatsApp stands, Comms SHALL claim neither.
+While no account that brings messages is connected, Comms SHALL name the tools that can be connected on the computer Dusk runs on, and no others. It SHALL take them, and whether one is connected, from the list that setup and Settings show. When a Mac does not say how WhatsApp stands, Comms SHALL claim neither. When Dusk cannot read an account that was connected, Comms SHALL name it, say that its messages do not show up, and lead to what to do.
 
 #### Scenario: A Linux computer without a Microsoft app
 - **WHEN** nobody wrote yet, no account is connected, and Dusk runs on Linux without a Microsoft app
@@ -14,6 +14,11 @@ While no account that brings messages is connected, Comms SHALL name the tools t
 #### Scenario: WhatsApp is not finished
 - **WHEN** a person pressed Connect for WhatsApp and left before macOS gave the permission
 - **THEN** Comms still offers to connect an account, and does not say that one is connected
+
+#### Scenario: The sign-in to Slack ran out
+- **WHEN** nobody wrote yet and Slack was connected until its sign-in ran out
+- **THEN** Comms says "Dusk cannot read Slack right now, so its messages do not show up here."
+- **AND** its button "See what to do" opens the list of tools
 
 #### Scenario: The last check of Slack failed
 - **WHEN** Slack is connected and its last check ran into a timeout
