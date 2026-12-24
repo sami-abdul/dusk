@@ -85,6 +85,7 @@ describe('the words of a text in one line', () => {
     for (const text of [
       'The key is ****, or sk-****1234', 'a***@northwind.example and b***@northwind.example', 'postgres://app:***@db.example/shop is down', 'app:***@one.example, app:***@two.example', 'key=***&token=***',
       'Password: ***', 'KEY="***"', 'sk-***1234', 'Visa **4242 was declined, and Dana asks for…', '***-**-1234', '+1 *** ***1234',
+      'The key ghp_ab12*** leaked, revoke it?', 'sk-ab12*** and sk-cd34***',
     ]) expect(plainWords(text), text).toBe(text);
   });
 
@@ -99,9 +100,9 @@ describe('the words of a text in one line', () => {
       '(a+b)**2', 'x[i]**2 + y[i]**2', '(a+b)**2, x**2', '(1+r)**years', 'price*qty*(1+tax)', '2 * 3 * 4 and 2 ** 3 ** 4', '2*30 and 4*15 make 120', 'Is 2*3*4 = 24 right?', 'Record at 1920*1080*60?', 'x**2 + y**2', 'Set x**2', '(a+b)*c*d', '3~5 days or 10~15',
       // Code
       'pass **kwargs and **args on', 'def f(*args, **kwargs)', 'f(*args, …)', 'Merge them with {**defaults, **overrides} first', 'Then call create_user(**data)', 'foo(bar(1), **opts)', 'f(x, **opts, y=1)', 'main(int argc, char **argv)',
-      'SELECT count(*), sum(*)', 'SELECT a.*, b.*', 'The char **argv parameter is unused', 'Pass **opts to the client', 'Allow "*" and "*", or \'**\'', 'Include "**/*.ts", "**/*.tsx"',
+      'SELECT count(*), sum(*)', 'SELECT a.*, b.*', 'The char **argv parameter is unused', 'Pass **opts to the client', 'pass **opts and **more on', 'Allow "*" and "*", or \'**\'', 'Include "**/*.ts", "**/*.tsx"',
       // The backslashes of a path and of a pattern
-      String.raw`C:\Users\dana\.cache`, String.raw`\\server\files`, String.raw`Delete src\pages\*.tsx`, String.raw`Match \d+\.\d+ only`,
+      String.raw`C:\Users\dana\.cache`, String.raw`\\server\files`, String.raw`Delete src\pages\*.tsx`, String.raw`src\__tests__\a.ts`, String.raw`Match \d+\.\d+ only`,
     ]) expect(plainWords(text), text).toBe(text);
     // Also inside of a mark and in the label of a link, and where the writer escaped them.
     expect(plainWords('**Fix src/__tests__/a.ts** and [src/**/*.ts](https://host.example), **src/**/*.ts**')).toBe('Fix src/__tests__/a.ts and src/**/*.ts, src/**/*.ts');
@@ -116,6 +117,19 @@ describe('the words of a text in one line', () => {
       ['(**Note:**yes) and (**Default: **yes)', '(<Note:>yes) and (<Default: >yes)'],
       ['**Colour (optional)**yes, ***Home:***no', '<Colour (optional)>yes, <Home:>no'],
       ['Pass **Note: **yes, and **3 things need your…', 'Pass <Note: >yes, and <3 things need your…>'],
+      // Beside code, a path, a number, a bracket, a colon and quotes
+      ['**Use `x` (optional)**yes', '<Use ><x>< (optional)>yes'],
+      [String.raw`**C:\Users\dana: **yes, delete **D:\old and…`, String.raw`<C:\Users\dana: >yes, delete <D:\old and…>`],
+      ['Send it to **1500 people on the new pri…', 'Send it to <1500 people on the new pri…>'],
+      ['***3 things need your…', '<3 things need your…>'],
+      ['[Urgent]**Approve the new pri…', '[Urgent]<Approve the new pri…>'],
+      ['[Urgent]**Approve**the list', '[Urgent]<Approve>the list'],
+      [':warning:**Breaking:** the API changed', ':warning:<Breaking:> the API changed'],
+      ['Run "**`pnpm build`**" first', 'Run "<pnpm build>" first'],
+      ['Expand **the scope: **yes', 'Expand <the scope: >yes'],
+      ['The invoice is __missing__', 'The invoice is <missing>'],
+      ['The **`price`**s, and `a`**Approve the new pri…', 'The <price>s, and a<Approve the new pri…>'],
+      ['***.env*** is missing, **~5 days and the new pri…', '<.env> is missing, <~5 days and the new pri…>'],
       ['**Note ** and more', '<Note >and more'],
       ['[**Note:**yes](https://host.example)', '<Note:>yes'],
       ['请**批准新的价格：**好', '请<批准新的价格：>好'],
