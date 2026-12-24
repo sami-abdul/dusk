@@ -385,17 +385,14 @@ export function whenHeadingOf(point: WhenPoint | null | undefined, nowMs = Date.
   return resolveWhenPoint(point, nowMs, timeZone).heading;
 }
 
-/**
- * Orders two plain `{ day, at, is?, now? }` schedule points: by heading, then earliest day,
- * timed before date-only before undated, then clock time ascending.
- */
+/** Orders two plain `{ day, at, is?, now? }` schedule points for a place that can name only the first, see `compareNextWhen`. */
 export function compareWhenPoints(
   a: WhenPoint | null | undefined,
   b: WhenPoint | null | undefined,
   nowMs = Date.now(),
   timeZone?: string
 ): number {
-  return compareCardWhen(resolveWhenPoint(a, nowMs, timeZone), resolveWhenPoint(b, nowMs, timeZone));
+  return compareNextWhen(resolveWhenPoint(a, nowMs, timeZone), resolveWhenPoint(b, nowMs, timeZone));
 }
 
 /**
@@ -591,6 +588,14 @@ export function isNonBlockingUndatedCard(card: ScheduleCard, nowMs = Date.now())
   return false;
 }
 
+/** Older cards may store a clock only at card level, not on individual items. */
+const questionsHaveDays = (card: ScheduleCard): boolean =>
+  (Array.isArray(card.items) ? card.items : []).some(
+    (item) =>
+      Boolean(item && typeof item === 'object') &&
+      (Boolean(item.needed) || Boolean(item.deadlineAt) || item.deadlinePkt?.trim() === 'Now')
+  );
+
 /**
  * Resolves when an open card is needed, returning its heading (`Overdue`, `Today`, `Tomorrow`,
  * `Tue 29 Dec`, `January`, or `No date`), earliest open item schedule (if any), and whether
@@ -600,12 +605,7 @@ export function whenCardNeeded(card: ScheduleCard, nowMs = Date.now(), timeZone?
   const all = Array.isArray(card.items) ? card.items : [];
   const open = remainingItemsOf(card);
   const days = open.map((item) => whenItemNeeded(item, nowMs, timeZone));
-  // Older cards may store a clock only at card level, not on individual items.
-  const itemsHaveDays = all.some(
-    (item) =>
-      Boolean(item && typeof item === 'object') &&
-      (Boolean(item.needed) || Boolean(item.deadlineAt) || item.deadlinePkt?.trim() === 'Now')
-  );
+  const itemsHaveDays = questionsHaveDays(card);
   // An open item without a day waits now, also beside one that is for a later day.
   const holdsNobodyUp = isNonBlockingUndatedCard(card, nowMs);
   const undated = open.find((item, index) => !days[index] && item.reading?.kind !== 'offer');
@@ -627,6 +627,21 @@ export function whenCardNeeded(card: ScheduleCard, nowMs = Date.now(), timeZone?
   };
 }
 
+/**
+ * The same for each open question of a card that has a day of its own, or that an agent waits for now, in the order of the
+ * card. Where the card as a whole has the date there is only that one.
+ */
+export function whenQuestionsNeeded(card: ScheduleCard, nowMs = Date.now(), timeZone?: string): CardWhen[] {
+  if (!questionsHaveDays(card)) return [whenCardNeeded(card, nowMs, timeZone)];
+  const holdsNobodyUp = isNonBlockingUndatedCard(card, nowMs);
+  return remainingItemsOf(card).flatMap((ask) => {
+    const item = whenItemNeeded(ask, nowMs, timeZone);
+    if (!item && (holdsNobodyUp || ask.reading?.kind === 'offer')) return [];
+    const heading = item?.heading ?? TODAY_HEADING;
+    return [{ bucket: heading.kind, heading, item, ask, countsToday: heading.kind === 'overdue' || heading.kind === 'today' }];
+  });
+}
+
 /** True when a card falls under `Overdue` or `Today` and counts in the Needs you badge. */
 export function isNeededTodayOrOverdue(card: ScheduleCard, nowMs = Date.now(), timeZone?: string): boolean {
   return whenCardNeeded(card, nowMs, timeZone).countsToday;
@@ -645,6 +660,15 @@ export function compareCardWhen(a: CardWhen, b: CardWhen): number {
   if (a.item !== b.item) return a.item ? -1 : 1;
   return 0;
 }
+
+/** Overdue, then what waits now and has no time, then the rest. */
+const nextRank = ({ bucket, item }: CardWhen): number => (bucket === 'overdue' ? 0 : bucket === 'today' && (item?.isNow ?? true) ? 1 : 2);
+
+/**
+ * Compares two of them for a place that can name only the first, such as a row of Workstreams: whoever stands still now goes
+ * before an hour that is still to come. A list that shows all of them keeps to `compareCardWhen`.
+ */
+export const compareNextWhen = (a: CardWhen, b: CardWhen): number => nextRank(a) - nextRank(b) || compareCardWhen(a, b);
 
 function formatDurationCompact(absMs: number): string {
   const mins = Math.max(1, Math.round(absMs / 60_000));

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { ask, facts, NOW, pull, row } from '../../__tests__/made-up-work.js';
 import type { InboxCard, Needed, NeedsOperatorItem, WorkstreamNeed } from '../../types.js';
 import { gather } from './facts.js';
-import { needOfCard, needsIn, notBefore } from './needs.js';
+import { moreOfCard, needOfCard, needsIn, notBefore } from './needs.js';
 import { People } from './people.js';
 import type { Now } from './standing.js';
 
@@ -31,6 +31,14 @@ describe('when a card needs the person', () => {
     ['its words are only marks', [question('**')], { summary: '', title: '' }, { what: 'Reply requested', now: true }],
   ])('says so when %s', (_when, items, more, says) => {
     expect(need(items, more)).toEqual({ ...NOTHING, card: 'card-1', ...says });
+  });
+
+  it('says of its other questions what has a time of its own', () => {
+    const more = (items: NeedsOperatorItem[]) => moreOfCard(card(items), NOW, 'Asia/Karachi').map((one) => workstreamNeedSchema.parse(one)).map(({ what, now, day, card: of }) => [what, now ? 'now' : day, of]);
+    const lease = question('Sign the lease', { needed: needed('2026-11-24') });
+    expect(more([lease, tuesday, question('Pick a colour')])).toEqual([['File the grant', '2026-12-29', 'card-1'], ['Pick a colour', 'now', 'card-1']]);
+    expect(more([tuesday, question('Pick a colour')])).toEqual([['File the grant', '2026-12-29', 'card-1']]);
+    expect([more([lease]), more([])]).toEqual([[], []]);
   });
 
   it('names the day of the person and not that of the server', () => {
@@ -67,6 +75,14 @@ describe('what needs the person in one place', () => {
       ['NW-1', 'Order the signs', { ...own, due: '2026-12-29' }], ['NW-2', 'Pay the printer', { ...own, due: '2026-12-22' }], ['NW-3', 'Call the bank', { ...own, due: '2026-12-25' }],
       ['NW-4', 'Carries a review', { pulls: [pull('northwind/app', 3, 'Correct the footer', true)] }],
     ], asked)).toEqual(['Pay the printer', 'Pick a colour', 'Call the bank', 'Sign the lease', 'Order the signs', 'Have a look some time', 'Review “Correct the footer”']);
+  });
+
+  it('has what waits now before an hour that is still to come, and behind what is overdue', () => {
+    const later = { ...ask('c1', 'Studio:app', 'Look at the numbers', { day: '2026-12-24', at: '2026-12-24T23:00:00.000Z' }) };
+    const asked = [later, ask('c2', 'Studio:app', 'Pick a colour')];
+    expect(whats([['NW-1', 'Pay the printer', { ...own, due: '2026-12-22' }], ['NW-2', 'Call the bank', { ...own, due: '2026-12-24' }]], asked)).toEqual(['Pay the printer', 'Pick a colour', 'Look at the numbers', 'Call the bank']);
+    // The other questions of a card stand each at their own time
+    expect(whats([], [{ ...later, more: [ask('c1', 'Studio:app', 'Sign the lease', { day: '2026-12-22' }).need] }, asked[1]])).toEqual(['Sign the lease', 'Pick a colour', 'Look at the numbers']);
   });
 
   it('counts the own open tasks that have a day, the more urgent one first', () => {

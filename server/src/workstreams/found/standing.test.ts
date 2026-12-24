@@ -52,6 +52,8 @@ describe('how a workstream stands', () => {
     // The late task is before the question of today, and the review has no day.
     expect(said).toMatchObject({ apart: 'moving', nextNeeded: { what: 'Pay the printer', day: '2026-12-20' }, next: { text: 'Pay the printer', url: 'https://example.com/NW-2' } });
     expect(said.waits.map(({ kind, on, text }) => [kind, on, text])).toEqual([['late', 'you', 'Pay the printer'], ['review', 'you', 'Correct the footer'], ['due', 'you', 'Send the contract']]);
+    // What is overdue hides nothing that is still ahead.
+    expect(said.thenNeeded).toMatchObject({ what: 'Which of the two colours do you want?', now: true, card: 'card-1' });
   });
 
   it('names what an agent asks as the next step, and a task by its words', () => {
@@ -119,6 +121,16 @@ describe('how a workstream stands', () => {
     expect(stand([], { asks: [colour, tuesday], pulls: [startPage] })).toMatchObject({
       standing: 'needs_you', apart: 'waiting', status: 'One question waits for you.', next: { text: 'Answer: Which of the two colours do you want?' }, waitsOn: [], asks: 2, askCards: ['card-1', 'card-2'],
     });
+  });
+
+  it('names behind the first one what is not overdue, and nothing when all of it is', () => {
+    const [printer, sign, bank]: Issues = [['NW-1', 'Pay the printer', { ...own, due: '2026-11-24' }], ['NW-2', 'Order the signs', { ...own, due: '2026-12-22' }], ['NW-3', 'Call the bank', { ...own, due: '2026-12-29' }]];
+    const says = (issues: Issues, asks: OpenAsk[] = []) => { const { nextNeeded, thenNeeded } = stand(issues, { asks }); return [nextNeeded?.what, thenNeeded?.what ?? null]; };
+    expect(says([printer, sign, bank])).toEqual(['Pay the printer', 'Call the bank']);
+    expect(says([printer, sign])).toEqual(['Pay the printer', null]);
+    expect(says([bank], [tuesday])).toEqual(['File the grant', 'Call the bank']);
+    // "Now" is said once. Where the page lives by another clock, the day behind it can come first.
+    expect(says([bank], [colour, { ...colour, card: 'card-3' }])).toEqual(['Which of the two colours do you want?', 'Call the bank']);
   });
 
   it('does not need the person for a review that has no day, and still names it', () => {

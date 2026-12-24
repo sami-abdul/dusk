@@ -1,11 +1,11 @@
 import { NO_BUILDS, WORK_PLACE_KINDS, WORKSTREAM_STANDINGS } from '@dusk/shared/types';
-import type { FoundTask, FoundWorkstream, FoundWorkstreamDetail, WorkPlace } from '../../types.js';
+import type { FoundTask, FoundWorkstream, FoundWorkstreamDetail, WorkPlace, WorkstreamNeed } from '../../types.js';
 import type { StandingPiece } from '../finished/finished.js';
 import { placeKey } from './kept.js';
 import type { FoundList, Listed, ListedWorkstream } from './look.js';
 import { inOrder, needsIn, type ThreadNeed } from './needs.js';
 import { picks, type PlaceShare, type Share } from './shares.js';
-import { isForToday, isoOf, standingOf, waitsIn, type Now, type OpenAsk } from './standing.js';
+import { isForToday, isoOf, nextOf, standingOf, waitsIn, type Now, type OpenAsk } from './standing.js';
 
 /** What the page shows of the list: how each row stands now, where it lives and what is in it. */
 
@@ -60,12 +60,13 @@ function unread(before: FoundWorkstream | null, { open, later }: Asked, now: Now
   const needs = needsIn(NOTHING, [...open, ...later], now);
   const asked = standingOf(NOTHING, open, needs, now);
   if (!before) return { about: null, places: [], ...UNTOLD, ...asked, ...(open.length ? {} : { status: null }) };
-  const { apart = before.standing === 'needs_you' ? 'moving' : before.standing, nextNeeded: neededThen } = before;
+  const { apart = before.standing === 'needs_you' ? 'moving' : before.standing } = before;
   // A task or a review of then is known again with the look. An ask of then can be answered by now.
-  const [nextNeeded = null] = neededThen && !neededThen.card ? inOrder([...needs, neededThen], (need) => need, now) : needs;
+  const neededThen = [before.nextNeeded, before.thenNeeded].filter((need) => need && !need.card) as WorkstreamNeed[];
+  const { nextNeeded, thenNeeded } = nextOf(inOrder([...needs, ...neededThen], (need) => need, now), now);
   const standing = isForToday(nextNeeded, now) ? 'needs_you' : apart;
   const { status, next } = isForToday(needs[0] ?? null, now) ? asked : { status: standing === before.standing ? before.status : null, next: before.next };
-  return { ...UNTOLD, ...before, apart, nextNeeded, standing, status, next, waitsOn: standing === 'waiting' ? before.waitsOn : [], asks: asked.asks, askCards: asked.askCards };
+  return { ...UNTOLD, ...before, apart, nextNeeded, thenNeeded, standing, status, next, waitsOn: standing === 'waiting' ? before.waitsOn : [], asks: asked.asks, askCards: asked.askCards };
 }
 
 /** Every news of a machine asks for the whole list, and a row only changes with a look, with its asks or with the hour. */

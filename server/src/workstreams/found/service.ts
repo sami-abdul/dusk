@@ -20,7 +20,7 @@ import { People } from './people.js';
 import type { Sorter } from './planning.js';
 import { detailOf, looseOf, placeIdOf, refsOf, showRows, type Asked } from './shown.js';
 import { hasOwnWorkspaces, type WorkSource } from './source.js';
-import type { Now } from './standing.js';
+import { nextOf, type Now } from './standing.js';
 import { FoundStore, type StoredGroup } from './store.js';
 
 export interface FoundDependencies {
@@ -474,7 +474,7 @@ export class FoundWorkstreams {
    * The groups of the settings file first, in its order, then those that were found or made. What the person named, hid or wrote
    * about stays, and a found one that nothing is in goes. "Work" and "Personal" of a fresh copy give way to the first found ones.
    */
-  private groups(): Omit<WorkGroup, 'nextNeeded'>[] {
+  private groups(): Omit<WorkGroup, 'nextNeeded' | 'thenNeeded'>[] {
     const { loose } = this.finder.now;
     const stored = this.saved.groups();
     const hidden = this.saved.hiddenGroups();
@@ -490,7 +490,7 @@ export class FoundWorkstreams {
   }
 
   /** Says of each group when the person is needed next for what is in it and in none of its workstreams. */
-  private withNeeds(groups: Omit<WorkGroup, 'nextNeeded'>[], { open, later }: Asked, now: Now): WorkGroup[] {
+  private withNeeds(groups: Omit<WorkGroup, 'nextNeeded' | 'thenNeeded'>[], { open, later }: Asked, now: Now): WorkGroup[] {
     const { rows, list } = this.finder.now;
     const held = new Set(rows.flatMap(refsOf));
     const groupOf = (ref: string) => {
@@ -498,7 +498,7 @@ export class FoundWorkstreams {
       return this.filing().groupOf(ref.slice(0, at), ref.slice(at + 1))?.groupId;
     };
     const asks = Map.groupBy([...open, ...later].filter(({ ref }) => !held.has(ref)), ({ ref }) => groupOf(ref));
-    return groups.map((group) => ({ ...group, nextNeeded: needsIn(looseOf(list, group.id), asks.get(group.id) ?? [], now)[0] ?? null }));
+    return groups.map((group) => ({ ...group, ...nextOf(needsIn(looseOf(list, group.id), asks.get(group.id) ?? [], now), now) }));
   }
 
   private tools(): TrackerReading {
@@ -533,7 +533,7 @@ export class FoundWorkstreams {
     // One that went away after it sent its threads still says how they are.
     const missing = this.deps.machines()
       .filter(({ state, arrived }) => state !== 'read' && state !== 'off' && !arrived).map(({ label }) => label);
-    return { ...this.finder.finding, missing };
+    return { ...this.finder.finding, unread: false, missing };
   }
 
   private require(id: string): FoundWorkstream {

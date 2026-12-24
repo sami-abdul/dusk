@@ -70,7 +70,7 @@ describe('what the server knows of the work', () => {
     expect(board({ rows: [], asked: { github: true } })).not.toBe(board({ rows: [], asked: { github: false } }));
     expect(board({ rows: [reviews([pull('northwind/app', 1, 'Photos')])] })).not.toBe(board());
     expect(from({ items: [{ ownerBucket: 'me', assigneeName: null, issueKey: 'NW-1' }] }).stamp()).not.toBe(from().stamp());
-    expect(from().asks()).toEqual([ask('card-1', 'Studio:app', 'Which colour?')]);
+    expect(from().asks()).toEqual([{ ...ask('card-1', 'Studio:app', 'Which colour?'), more: [] }]);
     expect(['app', 'notes', 'gone'].map((id) => from().threadNow('Studio', id))).toEqual([
       { title: 'App', place: 'repository:github.com/northwind/app' }, { title: 'Notes', place: 't3_project:Studio:b' }, null,
     ]);

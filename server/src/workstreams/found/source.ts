@@ -7,7 +7,7 @@ import type { EnvironmentAggregator } from '../../t3-host/aggregator.js';
 import type { RuntimeConfig } from '../../types.js';
 import type { AskedSources, SourceSnapshot } from '../service.js';
 import { projectPlace, type WorkFacts } from './facts.js';
-import { needOfCard, notBefore, type ThreadNeed } from './needs.js';
+import { moreOfCard, needOfCard, notBefore, type ThreadNeed } from './needs.js';
 import { unasked } from './seen.js';
 import type { OpenAsk } from './standing.js';
 
@@ -111,7 +111,7 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
       return machines.threadLists().every(({ state, arrived }) => arrived || state !== 'sending') && tools.held().configured.every((tool) => asked.has(tool));
     },
     isThere: () => machines.threadLists().some(({ state }) => state !== 'off') || tools.held().configured.length > 0,
-    asks: () => machines.openAsks().map(({ environmentId, threadId, card }) => ({ card: card.id, ref: `${environmentId}:${threadId}`, need: needOfCard(card, Date.now(), zone()) })),
+    asks: () => machines.openAsks().map(({ environmentId, threadId, card }) => ({ card: card.id, ref: `${environmentId}:${threadId}`, need: needOfCard(card, Date.now(), zone()), more: moreOfCard(card, Date.now(), zone()) })),
     asksPutOff: () => machines.putOffAsks().flatMap(({ environmentId, threadId, card }) => {
       const until = Date.parse(card.snoozedUntil ?? '');
       return until ? [{ ref: `${environmentId}:${threadId}`, need: notBefore(needOfCard(card, Date.now(), zone()), until, zone()) }] : [];

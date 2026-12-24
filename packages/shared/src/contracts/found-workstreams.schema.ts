@@ -42,6 +42,7 @@ export const workGroupSchema = z.object({
   context: z.string().nullable(),
   loose: z.object({ tasks: count, pullRequests: count }),
   nextNeeded: workstreamNeedSchema.nullable(),
+  thenNeeded: workstreamNeedSchema.nullable(),
 }) satisfies z.ZodType<WorkGroup>;
 
 export const workPlaceSchema = z.object({
@@ -90,6 +91,7 @@ export const foundWorkstreamSchema = z.object({
   standing: z.enum(WORKSTREAM_STANDINGS),
   apart: z.enum(WORKSTREAM_STANDINGS).exclude(['needs_you']),
   nextNeeded: workstreamNeedSchema.nullable(),
+  thenNeeded: workstreamNeedSchema.nullable(),
   status: z.string().nullable(),
   next: z.object({ text: z.string(), url: z.string().nullable() }).nullable(),
   waitsOn: z.array(z.string()),
@@ -244,6 +246,7 @@ export const workstreamsAnswerSchema = z.object({
     reason: z.enum(WORKSTREAMS_WITHOUT_PLAN).nullable(),
     note: z.string().nullable(),
     foundAt: z.string().nullable(),
+    unread: z.boolean(),
     missing: z.array(z.string()),
   }),
   tools: trackerReadingSchema,

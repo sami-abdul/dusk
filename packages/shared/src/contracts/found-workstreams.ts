@@ -21,6 +21,8 @@ export interface WorkGroup {
   loose: { tasks: number; pullRequests: number };
   /** When the person is needed next for what is in the group and in none of its workstreams, an ask of a thread too. */
   nextNeeded: WorkstreamNeed | null;
+  /** As in `FoundWorkstream`. */
+  thenNeeded: WorkstreamNeed | null;
 }
 
 /**
@@ -184,8 +186,13 @@ export interface FoundWorkstream {
   standing: WorkstreamStanding;
   /** How it stands apart from what needs the person. A page that shows a need for a later day calmly says this beside it. */
   apart: Exclude<WorkstreamStanding, 'needs_you'>;
-  /** The first of all that needs the person there, whenever that is. Null when nothing does. */
+  /** The first of all that needs the person there, whenever that is: overdue, then what waits now, then by its time. Null when nothing does. */
   nextNeeded: WorkstreamNeed | null;
+  /**
+   * The first after that one that is not overdue, so that what is long overdue does not hide what is still ahead. After one
+   * that waits now it is the first with another time. Null when there is none.
+   */
+  thenNeeded: WorkstreamNeed | null;
   /** Where it stands, in one line. What needs the person on a later day is in `nextNeeded` alone. Null when there is nothing to say. */
   status: string | null;
   /** Null when no task, pull request or ask names a next step. An ask or a review that holds nobody up today is none. */
@@ -247,6 +254,8 @@ export interface WorkstreamsFinding {
   /** The same in words for the person, with what they can do about it. */
   note: string | null;
   foundAt: string | null;
+  /** No look has ended since the start. What the list then says of tasks and reviews is from before, or is not there yet. */
+  unread: boolean;
   /** Machines whose threads have not arrived since the start, by name. Their work stands as it was last seen. */
   missing: string[];
 }

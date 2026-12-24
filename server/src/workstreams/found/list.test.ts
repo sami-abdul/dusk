@@ -108,9 +108,10 @@ describe('the list', () => {
     const found = start(source(life, { asks: () => [day('card-1', 'Studio:billing', '2027-01-20'), day('card-2', 'Studio:shop', '2026-12-26'), day('card-3', `Studio:${portal.id}`, '2026-12-24'), ask('card-4', 'Studio:patient', 'And now?')] }));
     await look(found);
     const order = () => found.answer().workstreams.map(({ name }) => name).slice(0, 5);
-    expect(order()).toEqual(['Staff portal', 'Patient app', 'Shop', 'Billing', 'Birthday party']);
+    // An agent that stands still now goes before a day that is not over.
+    expect(order()).toEqual(['Patient app', 'Staff portal', 'Shop', 'Billing', 'Birthday party']);
     found.change(ids(found).get('Billing')!, { pinned: true });
-    expect(order()).toEqual(['Billing', 'Staff portal', 'Patient app', 'Shop', 'Birthday party']);
+    expect(order()).toEqual(['Billing', 'Patient app', 'Staff portal', 'Shop', 'Birthday party']);
   });
 
   it('says of a group when it needs the person for what is in none of its workstreams', async () => {
@@ -121,7 +122,7 @@ describe('the list', () => {
     const { groups } = await look(found);
     // The question of Billing is in its row, and nobody knows the thread of the last one.
     expect(groups.map(({ name, nextNeeded }) => [name, nextNeeded?.what ?? null])).toEqual([['Northwind', 'Which size?'], ['Contoso', null], ['Personal', null]]);
-    expect(workGroupDetailSchema.strict().parse(found.groupDetail(groups[0].id))).toMatchObject({ nextNeeded: { card: 'card-1', day: '2027-01-05' }, tasks: expect.any(Array) });
+    expect(workGroupDetailSchema.strict().parse(found.groupDetail(groups[0].id))).toMatchObject({ nextNeeded: { card: 'card-1', day: '2027-01-05' }, thenNeeded: null, tasks: expect.any(Array) });
   });
 
   it('keeps every ID, and the name that the person knows until it is said nowhere any more or they look again', async () => {
@@ -255,7 +256,7 @@ describe('the list', () => {
     today.stop();
     const { list } = store.db.prepare('SELECT list FROM work_list').get() as { list: string };
     const stored = JSON.parse(list) as { workstreams: { shown: Record<string, unknown> | null }[] };
-    for (const { shown } of stored.workstreams) if (shown) for (const key of ['apart', 'nextNeeded']) delete shown[key];
+    for (const { shown } of stored.workstreams) if (shown) for (const key of ['apart', 'nextNeeded', 'thenNeeded']) delete shown[key];
     store.db.prepare('UPDATE work_list SET list = ?').run(JSON.stringify(stored));
     const rows = workstreamsAnswerSchema.strict().parse(next([friday]).answer()).workstreams;
     expect(rows.find(({ name }) => name === 'Billing')).toMatchObject({ standing: 'needs_you', apart: 'moving', nextNeeded: { what: 'Which tax rate?' } });

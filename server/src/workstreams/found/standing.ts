@@ -30,7 +30,7 @@ export interface Now {
   putOff: ReadonlyMap<string, number>;
 }
 
-export type Standing = Pick<FoundWorkstream, 'standing' | 'apart' | 'nextNeeded' | 'status' | 'next' | 'waitsOn' | 'asks' | 'askCards' | 'counts' | 'movedAt'>;
+export type Standing = Pick<FoundWorkstream, 'standing' | 'apart' | 'nextNeeded' | 'thenNeeded' | 'status' | 'next' | 'waitsOn' | 'asks' | 'askCards' | 'counts' | 'movedAt'>;
 
 /** Something moves there while its last change is no older than this. */
 const MOVING_MS = 7 * DAY;
@@ -67,6 +67,15 @@ export function* namesIn({ tasks, pulls }: Pick<Share, 'tasks' | 'pulls'>): Gene
 
 /** Whether something needs the person by today. */
 export const isForToday = (need: WorkstreamNeed | null, { now, zone }: Pick<Now, 'now' | 'zone'>): boolean => resolveWhenPoint(need, now, zone).countsToday;
+
+/**
+ * What a row or a group says of these, which have in front what needs the person first: that one, and the first after it that
+ * is not overdue. After one that waits now, that is the first with another time: by the clock of the page it can be the first.
+ */
+export function nextOf(needs: readonly WorkstreamNeed[], { now, zone }: Pick<Now, 'now' | 'zone'>): Pick<FoundWorkstream, 'nextNeeded' | 'thenNeeded'> {
+  const [nextNeeded = null, ...rest] = needs;
+  return { nextNeeded, thenNeeded: rest.find((need) => !(need.now && nextNeeded?.now) && resolveWhenPoint(need, now, zone).heading.standing !== 'overdue') ?? null };
+}
 
 /**
  * What waits there and on whom, the person's own first and then what is late. A task of theirs that others review waits for
@@ -186,7 +195,7 @@ export function standingOf(share: Share, asks: readonly OpenAsk[], needs: readon
   const { threads, tasks, pulls } = share;
   const [waits, waiting] = [waitsIn(share, at), inReview(share, at.me)];
   const running = threads.filter((thread) => thread.running).length;
-  const [nextNeeded = null] = needs;
+  const { nextNeeded, thenNeeded } = nextOf(needs, at);
   const isNeeded = isForToday(nextNeeded, at);
   const step = stepOf(share, waiting);
   // Whoever has a task that others review holds nothing up. The reviewer does.
@@ -203,7 +212,7 @@ export function standingOf(share: Share, asks: readonly OpenAsk[], needs: readon
   const yours = isNeeded ? yoursIn(waits, asks.filter(({ need }) => isForToday(need, at)).length) : [];
   const rest = isHalted ? sentence([`${isAll ? 'everything' : 'it'} waits for ${heldUpBy(holders)}`]) : statusOf(counts, waits, running);
   return {
-    standing: isNeeded ? 'needs_you' : apart, apart, nextNeeded,
+    standing: isNeeded ? 'needs_you' : apart, apart, nextNeeded, thenNeeded,
     status: yours.length ? sentence(yours) : rest ?? (counts.threads || needs.length ? null : 'Nothing is open.'),
     next: nextNeeded && isNeeded ? { text: `${nextNeeded.card ? 'Answer: ' : ''}${nextNeeded.what}`, url: nextNeeded.url } : step,
     waitsOn: isHalted && !isNeeded ? [...new Set(holders.map(({ on }) => on))] : [],
