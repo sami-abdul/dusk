@@ -47,20 +47,23 @@ export function planRooms(quotas: Readonly<Record<string, PlanQuota>>): PlanRoom
 }
 
 /**
- * The room left in the plans of this computer. It is read each time the list opens, because agents use
- * it up as they work. Null until the answer is here, not the words from before, and empty when it
- * cannot be read.
+ * The room left in the plans of this computer. It is read each time the list opens and each minute it
+ * stays open, because agents use it up as they work, and a full plan gets room again. Null until the
+ * answer is here, not the words from before, and empty when it cannot be read.
  */
 export function usePlanRooms(open: boolean): PlanRooms | null {
   const [rooms, setRooms] = useState<PlanRooms | null>(null);
   useEffect(() => {
     if (!open) return;
     let here = true;
-    void pr11Api.getPlanRooms().then(planRooms).catch(() => NOTHING_KNOWN).then((read) => {
-      if (here) setRooms(read);
+    const read = () => void pr11Api.getPlanRooms().then(planRooms).catch(() => NOTHING_KNOWN).then((said) => {
+      if (here) setRooms(said);
     });
+    read();
+    const again = setInterval(read, 60_000);
     return () => {
       here = false;
+      clearInterval(again);
       setRooms(null);
     };
   }, [open]);

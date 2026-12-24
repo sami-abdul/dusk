@@ -375,10 +375,15 @@ describe('the room in every plan', () => {
     ['goes by the whole where Cursor counts one kind', 'cursor', { totalPercentUsed: [60], autoPercentUsed: [60] }, [40, false, null]],
     ['has the room of the family of models with more of it', 'antigravity', { 'gemini-5h': [10], 'gemini-weekly': [40], '3p-5h': [100, '14:00'] }, [60, true, null]],
     ['is full once both families are, until the first has room', 'antigravity', { 'gemini-5h': [100, '12:00'], 'gemini-weekly': [100, '16:00'], '3p-5h': [100, '14:00'] }, [0, false, '14:00']],
+    ['is full until a family has room, though the first does not say when', 'antigravity', { 'gemini-weekly': [100], '3p-5h': [100, '14:00'] }, [0, false, '14:00']],
+    ['is full until a family has room, though the second does not say when', 'antigravity', { 'gemini-weekly': [100, '16:00'], '3p-5h': [100] }, [0, false, '16:00']],
     ['leaves out a budget for chosen models', 'opencode', { go_weekly: [20], budget_a: [100, undefined, models], budget_b: [90, undefined, { providerIds: ['one'] }] }, [80, true, null]],
+    ['leaves out a budget whose list of models is empty, as T3 does', 'opencode', { go_weekly: [20], budget_a: [100, undefined, { modelIds: [] }] }, [80, true, null]],
     ['is not known where only such budgets are', 'opencode', { budget_a: [100, undefined, models] }, [null, false, null]],
-    ['leaves out a window that has reset since T3 read it', 'codex', { primary: [100, '09:59'], secondary: [35, '18:00'] }, [65, false, null]],
-    ['is not known once every window has', 'claudeAgent', { five_hour: [100, '09:00'], seven_day: [80, '10:00'], monthly_spend: [100] }, [null, false, null]],
+    ['counts a window whose name or list T3 sends in another shape', 'opencode', { go_5h: [20], go_weekly: [90, undefined, { id: 7, modelIds: null, providerIds: 'one' }] }, [10, false, null]],
+    ['counts a window that has reset since T3 read it as unused', 'codex', { primary: [100, '09:59'], secondary: [35, '18:00'] }, [65, false, null]],
+    ['is all there once every window has', 'claudeAgent', { five_hour: [100, '09:00'], seven_day: [80, '10:00'], monthly_spend: [100] }, [100, false, null]],
+    ['is all there for one family once its windows have, though the other is full', 'antigravity', { 'gemini-weekly': [100, '16:00'], '3p-5h': [100, '09:00'] }, [100, true, null]],
   ])('%s, on %s', async (_, driver, windows, room) => {
     expect(await plan(driver, windows)).toEqual(room);
   });

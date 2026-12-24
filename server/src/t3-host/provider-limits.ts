@@ -54,9 +54,9 @@ const WINDOW_KINDS = ['session', 'weekly', 'monthly', 'other'] as const;
 const FOR_SOME_MODELS = /^(seven_day_|autoPercentUsed$|apiPercentUsed$|gemini-|3p-)/;
 
 const usageWindow = z.object({
-  id: z.string().max(200).optional(),
-  modelIds: z.array(z.unknown()).optional(),
-  providerIds: z.array(z.unknown()).optional(),
+  id: z.string().max(200).optional().catch(undefined),
+  modelIds: z.array(z.unknown()).optional().catch(undefined),
+  providerIds: z.array(z.unknown()).optional().catch(undefined),
   kind: z.string().max(40).optional(),
   label: z.string().max(200).optional(),
   usedPercent: z.number().finite(),
@@ -172,18 +172,16 @@ function planGroups(driver: string, windows: readonly T3UsageWindow[]): T3UsageW
 /**
  * The windows that say how much of a plan is left at `now`, and whether some of its models have less.
  * With two kinds of models these are the windows of the kind with more room, or of the one that has
- * room again first. A window that has reset since T3 read it says nothing.
+ * room again first. A window that has reset since T3 read it counts as unused.
  */
 export function planWindows({ driver, limits }: Pick<T3ProviderLimits, 'driver' | 'limits'>, now: number): { windows: T3UsageWindow[]; someLess: boolean } {
-  const holds = (w: T3UsageWindow) => !(Date.parse(w.resetsAt ?? '') <= now);
+  const all = (limits?.windows ?? []).map((w) => (Date.parse(w.resetsAt ?? '') <= now ? { ...w, usedPercent: 0 } : w));
   const used = (group: readonly T3UsageWindow[]) => Math.max(0, ...group.map((w) => w.usedPercent));
-  const again = (group: readonly T3UsageWindow[]) => Math.max(...group.filter((w) => w.usedPercent >= 100).map((w) => Date.parse(w.resetsAt ?? '')));
-  const all = limits?.windows ?? [];
-  const [windows] = planGroups(driver, all)
-    .map((group) => group.filter(holds))
-    .sort((a, b) => used(a) - used(b) || again(a) - again(b) || 0);
+  // A full window that does not say when it resets comes last.
+  const again = (group: readonly T3UsageWindow[]) => Math.max(...group.filter((w) => w.usedPercent >= 100).map((w) => Date.parse(w.resetsAt ?? '') || Infinity));
+  const [windows] = planGroups(driver, all).sort((a, b) => used(a) - used(b) || again(a) - again(b) || 0);
   return {
     windows,
-    someLess: windows.length > 0 && all.some((w) => w.someModels && holds(w) && Math.round(w.usedPercent) > Math.round(used(windows))),
+    someLess: windows.length > 0 && all.some((w) => w.someModels && Math.round(w.usedPercent) > Math.round(used(windows))),
   };
 }

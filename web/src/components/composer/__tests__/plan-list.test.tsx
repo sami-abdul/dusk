@@ -65,6 +65,7 @@ describe('the room left in each plan', () => {
   });
   afterEach(async () => {
     await unmountAll();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -158,6 +159,29 @@ describe('the room left in each plan', () => {
     http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     await call(open, true);
     expect(view()).toBeNull();
+    expect(http).toHaveBeenCalledTimes(3);
+  });
+
+  it('is read again each minute while the list stays open, so a full plan does not stay full', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const pass = (seconds: number) => call(() => vi.advanceTimersByTimeAsync(seconds * 1000));
+    let open!: (yes: boolean) => void;
+    say({ codex: full(1) });
+    const { view } = await mount(() => {
+      const [isOpen, setOpen] = useState(true);
+      open = setOpen;
+      return usePlanRooms(isOpen)?.codex?.text ?? null;
+    });
+    await pass(59);
+    expect([view(), http.mock.calls.length]).toEqual(['Out of room', 1]);
+    say({ codex: { headroomPct: 100 } });
+    await pass(1);
+    expect(view()).toBe('100% left');
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await pass(60);
+    expect(view()).toBeNull();
+    await call(open, false);
+    await pass(300);
     expect(http).toHaveBeenCalledTimes(3);
   });
 });
