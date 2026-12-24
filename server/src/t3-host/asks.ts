@@ -589,11 +589,12 @@ export interface MessageMark {
   /** The agent addressed a draft to somebody in it. */
   draft: boolean;
   /**
-   * The words of a message that the cards and the drafts of its thread are read from: the agent's with a
-   * closing block or a draft, and every one that was sent to the agent.
+   * The words of a message that the cards and the drafts of its thread are read from: all of one with a closing
+   * block, since an answer to its card is for those, and what the rules read of any other with a draft and of
+   * every one that was sent to the agent.
    */
   text: string | null;
-  /** The drafts in it, when the rules read only a part of its words. */
+  /** The drafts in all of its words, when the rules read only a part of them. */
   drafts?: readonly DraftBlock[];
   /** The run that wrote it, when T3 says. */
   runId: string | null;
@@ -666,7 +667,7 @@ export function markOf(message: Message): MessageMark {
     id: message.id, updatedAt: message.updatedAt, writtenAt, finishedAt: message.updatedAt,
     at: time(human ? writtenAt : message.updatedAt),
     human, agent: message.role === 'assistant', streaming: Boolean(message.streaming), closing, draft,
-    text: closing || draft ? message.text : message.role === 'user' ? read.text : null,
+    text: closing ? message.text : draft || message.role === 'user' ? read.text : null,
     ...(draft && read.drafts ? { drafts: read.drafts } : {}),
     runId: message.runId ?? null,
   };

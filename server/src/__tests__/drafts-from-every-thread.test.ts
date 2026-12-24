@@ -7,7 +7,7 @@ import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { extractDraftBlocks } from '../collectors/t3.js';
 import { asksAbout, draftNames, holdsDraft } from '../collectors/thread-drafts.js';
 import { Store } from '../db.js';
-import { emptyEvidence, noteMessage } from '../t3-host/asks.js';
+import { emptyEvidence, markOf, noteMessage } from '../t3-host/asks.js';
 import { LinkedDrafts } from '../t3-host/linked-drafts.js';
 import { EnvironmentStore } from '../t3-host/store.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
@@ -304,6 +304,18 @@ describe('The drafts of a very long message', () => {
       expect([await words(d), cards(d)]).toEqual([[], []]);
     });
   }
+
+  it('are all that is kept of its middle when it asks nothing, and each can be confirmed or changed', async () => {
+    const quiet = LONG.slice(0, LONG.indexOf('NEEDS YOU'));
+    const { text, drafts } = markOf(said('plan-1', 'assistant', quiet, 1));
+    expect([text, drafts!.map((d) => d.body)]).toEqual([asCollectedText(quiet), [DANAS, OMARS, MIRAS]]);
+    const { d, studio } = await start('link', ['assistant', quiet]);
+    await vi.waitFor(async () => expect((await words(d)).sort()).toEqual(ALL), { timeout: 5000 });
+    const idOf = (who: string) => d.store.threadDrafts('plan').find((one) => one.contact === who)!.id;
+    expect(await d.call('POST', `/comms/${idOf('Omar Lindt')}/action`, { action: 'approved_sent' })).toMatchObject({ status: 200 });
+    expect(await d.call('POST', `/comms/${idOf('Mira Vale')}/action`, { action: 'request_revision', revisionNote: 'Say Tuesday' })).toMatchObject({ status: 200 });
+    expect(studio.state.answers).toHaveLength(2);
+  });
 
   it('show how far they are known, and are neither confirmed nor changed, until the reader reads the message whole', async () => {
     const { d, studio, works } = await start('reader', ['assistant', LONG]);
@@ -866,7 +878,7 @@ describe('A thread that is hard to read', () => {
     });
     const before = process.cpuUsage();
     for (let i = 0; i < texts.length; i += 12) link().says(...texts.slice(i, i + 12).map((text): Says => ['assistant', text]), ['user', texts[i]]);
-    for (const text of texts) holdsDraft(text, { contact: 'Dana Reyes', channel: 'WhatsApp', fullText: 'Hi Dana' });
+    for (const text of texts) holdsDraft({ text }, { contact: 'Dana Reyes', channel: 'WhatsApp', fullText: 'Hi Dana' });
     const { user, system } = process.cpuUsage(before);
     expect((user + system) / 1000).toBeLessThan(1_500);
   });

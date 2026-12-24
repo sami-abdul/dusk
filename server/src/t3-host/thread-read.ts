@@ -11,6 +11,8 @@ export interface SentNote {
   createdAt: string;
 }
 
+const wordsOf = ({ text, drafts }: MessageMark) => ({ text: text ?? '', drafts });
+
 /** What is known of a thread: its messages, and those that went when a person went back in it. */
 interface KnownThread {
   evidence: ThreadEvidence;
@@ -62,18 +64,18 @@ export class ThreadRead {
     const { sourceMessageId, createdAt } = draft;
     const stands = (m: Parameters<typeof isTakenBack>[1]) => !isTakenBack(this.thread, m);
     const at = sourceMessageId ? this.marks.findIndex((m) => m.id === sourceMessageId)
-      : this.marks.findLastIndex((m) => m.draft && stands(m) && holdsDraft(m.text!, draft));
+      : this.marks.findLastIndex((m) => m.draft && stands(m) && holdsDraft(wordsOf(m), draft));
     const source = this.marks[at];
     const later = source ? this.marks.slice(at + 1) : this.marks.filter((m) => time(m.writtenAt) > time(createdAt));
     const rows = later.flatMap((m, row): LaterMessage[] => {
       if (m.text === null || !stands(m)) return [];
-      const as = (kind: LaterMessage['kind']) => ({ kind, id: m.id, text: m.text!, at: m.writtenAt, row });
+      const as = (kind: LaterMessage['kind']) => ({ kind, id: m.id, ...wordsOf(m), at: m.writtenAt, row });
       if (!m.agent) return own.includes(m.id) ? [] : [as('user')];
       return [...(m.draft ? [as('draft')] : []), ...(m.closing?.state === 'DONE' ? [as('done')] : [])];
     });
     const { archivedAt, deletedAt } = this.live.thread ?? {};
     const live = stands(source ?? { id: sourceMessageId ?? '', runId: null, writtenAt: createdAt });
     // Out of sight, nobody knows its words. A message that is there and has none of the agent's drafts lost this one.
-    return judgeDraft(draft, { text: source ? source.text ?? '' : null, live: live && !archivedAt && !deletedAt }, rows.reverse());
+    return judgeDraft(draft, { words: source ? wordsOf(source) : null, live: live && !archivedAt && !deletedAt }, rows.reverse());
   }
 }

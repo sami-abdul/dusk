@@ -305,9 +305,16 @@ export type DraftCheck =
   | { verdict: 'unreadable' }
   | { verdict: 'ask'; later: DraftLaterActivity };
 
-/** Whether a message holds this draft. `text` is all of it. */
-export const holdsDraft = (text: string, draft: Omit<CheckedDraft, 'threadId' | 'sourceMessageId'>): boolean =>
-  draftsIn(text).some((d) => forSame(d, draft) && hasWords(d, String(draft.fullText ?? '')));
+/** A message that is there: all of its words, or a part of them and all of its drafts. */
+interface MessageWords {
+  text: string;
+  drafts?: readonly DraftBlock[];
+}
+const draftsOf = ({ text, drafts }: MessageWords): readonly DraftBlock[] => drafts ?? draftsIn(text);
+
+/** Whether a message holds this draft. */
+export const holdsDraft = (message: MessageWords, draft: Omit<CheckedDraft, 'threadId' | 'sourceMessageId'>): boolean =>
+  draftsOf(message).some((d) => forSame(d, draft) && hasWords(d, String(draft.fullText ?? '')));
 
 /**
  * Candidate rows read per kind, newest first. One more is read to tell a full list from a short one:
@@ -324,10 +331,9 @@ function excerptOf(text: string): string {
 }
 
 /** A message that came after a draft, and may matter to it. `row` orders the messages of one moment. */
-export interface LaterMessage {
+export interface LaterMessage extends MessageWords {
   kind: 'user' | 'draft' | 'done';
   id: string;
-  text: string;
   at: string | null;
   row: number;
 }
@@ -337,12 +343,12 @@ export interface LaterMessage {
  * message is not part of the thread any more, or no longer holds this draft. It asks when something came
  * later that might matter: a message from the user that this server did not write, a newer draft for the
  * same person and channel, or a DONE from the agent. It names the newest such message. Otherwise it sends.
- * `source` has no text when its message could not be read. `later` has each kind newest first.
+ * `source` has no words when its message could not be read. `later` has each kind newest first.
  */
-export function judgeDraft(draft: CheckedDraft, source: { text: string | null; live: boolean }, later: readonly LaterMessage[]): DraftCheck {
+export function judgeDraft(draft: CheckedDraft, source: { words: MessageWords | null; live: boolean }, later: readonly LaterMessage[]): DraftCheck {
   if (!source.live) return { verdict: 'refuse' };
   // The source must still hold this draft: T3 can edit a message in place.
-  if (source.text !== null && !holdsDraft(source.text, draft)) return { verdict: 'refuse' };
+  if (source.words && !holdsDraft(source.words, draft)) return { verdict: 'refuse' };
   const forThem = (d: { contact: string; channel: string }) => forSame(d, draft);
 
   const found: (DraftLaterActivity & { row: number })[] = [];
@@ -353,9 +359,9 @@ export function judgeDraft(draft: CheckedDraft, source: { text: string | null; l
   // them, since SQLite's lower() and a plain search miss names outside ASCII.
   const draftRows = pick('draft');
   const firstLine = (body: string) => excerptOf(body.split('\n').find((l) => l.trim()) ?? '');
-  const newerDraft = draftRows.slice(0, LATER_CANDIDATES).find((r) => draftsIn(r.text).some(forThem));
+  const newerDraft = draftRows.slice(0, LATER_CANDIDATES).find((r) => draftsOf(r).some(forThem));
   if (newerDraft) {
-    const newer = draftsIn(newerDraft.text).find(forThem)!;
+    const newer = draftsOf(newerDraft).find(forThem)!;
     found.push({
       reason: 'draft', messageId: newerDraft.id, excerpt: firstLine(newer.body),
       at: newerDraft.at, row: newerDraft.row, contact: newer.contact, channel: normalizeCommsChannel(newer.channel),
@@ -364,7 +370,7 @@ export function judgeDraft(draft: CheckedDraft, source: { text: string | null; l
     // More later drafts than one read holds, none of them for this person and channel: an older one
     // might be. Ask about the newest rather than send.
     const r = draftRows[0];
-    const shown = draftsIn(r.text)[0];
+    const [shown] = draftsOf(r);
     found.push({
       reason: 'draft', messageId: r.id, excerpt: shown ? firstLine(shown.body) : null, at: r.at, row: r.row,
       ...(shown ? { contact: shown.contact, channel: normalizeCommsChannel(shown.channel) } : {}),

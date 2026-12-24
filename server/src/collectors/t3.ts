@@ -2833,7 +2833,7 @@ async function findDraftSource(config: RuntimeConfig, draft: CheckedDraft): Prom
      ORDER BY m.created_at DESC, m.rowid DESC LIMIT ${LATER_CANDIDATES}`,
     LATER_CANDIDATES
   ));
-  return error ? undefined : rows.find((r) => holdsDraft(String(r.text ?? ''), draft))?.id ?? null;
+  return error ? undefined : rows.find((r) => holdsDraft({ text: String(r.text ?? '') }, draft))?.id ?? null;
 }
 
 /**
@@ -2924,7 +2924,7 @@ export async function t3DraftCheck(
   ));
   const source = rows.find((r) => r.kind === 'source');
   if (error || !source) return { verdict: 'unreadable' };
-  return judgeDraft(draft, { text: String(source.text ?? ''), live: Number(source.live) === 1 },
+  return judgeDraft(draft, { words: { text: String(source.text ?? '') }, live: Number(source.live) === 1 },
     rows.flatMap((r): LaterMessage[] => (r === source || !r.id ? [] : [{
       kind: r.kind as LaterMessage['kind'], id: r.id, text: String(r.text ?? ''), at: r.at, row: Number(r.row),
     }])));
