@@ -1,13 +1,14 @@
 import { ANSWER_EFFECTS, ASK_ITEM_KINDS, BROUGHT_NAMES, NEEDED_IS, type BroughtKind } from '@dusk/shared/types';
 import { z } from 'zod';
-import { asksForPassword, withoutSecrets } from '../answers/question.js';
+import { asksForPassword, itemsOf, withoutSecrets } from '../answers/question.js';
 import { personOffsetMs, personTimeZone } from '../person-time.js';
 import { arrayOf, MARKS_AS_NUMBERS, objectSchema, stringSchema, withoutLinksAndKeys } from '../services/automation-llm.js';
+import type { InboxCard } from '../types.js';
 import { namedDay } from './needed.js';
-import { SentText, short, type Span } from './words.js';
+import { loose, SentText, short, type Span } from './words.js';
 
 /** Goes up with every change of the words or the shape below, so that an old reading is not taken for a new one. */
-export const QUESTION_VERSION = 3;
+export const QUESTION_VERSION = 4;
 
 /** A message of the thread, as T3 has it. `other`: another agent or a program wrote it, not the person. */
 export interface ThreadMessage { id: string; by: 'agent' | 'person' | 'other'; text: string; at: string | null }
@@ -146,24 +147,35 @@ export function numberedMessages(messages: readonly SentMessage[]) {
   return { sentences, shown };
 }
 
+const wordsOf = (text: string): string[] => loose(text).text.match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/** Whether the person's answer to a card can be an access, such as a password. */
+export const givesAccess = (card: Pick<InboxCard, 'kind' | 'items' | 'summary' | 'recommendedDefault'>): boolean =>
+  card.kind === 'auth_grant' || asksForPassword(itemsOf(card));
+
 /**
  * What a conversation wants from the person now, and what it has finished for them. `thread` holds its messages in the
  * order they were written. `askedId` names the newest one in which the agent asks for something, else its newest one, and
- * `guesses` are the asks that the rules found there.
+ * `guesses` are the asks that the rules found there. `isAccess`: the person's answer to them can be an access.
  */
 export function askQuestion(
-  thread: readonly ThreadMessage[], askedId: string, guesses: readonly { ask: string }[] = [], now = Date.now()
+  thread: readonly ThreadMessage[], askedId: string, guesses: readonly { ask: string }[] = [], { now = Date.now(), isAccess = false }: { now?: number; isAccess?: boolean } = {}
 ): AskQuestion | null {
   const place = thread.findIndex(({ id }) => id === askedId);
   if (place < 0 || guesses.length > MOST.guesses) return null;
-  // A password that the person gave the agent stays between the two. The card quotes these words too.
-  const isPasswordAsked = asksForPassword(guesses);
+  // A password that the person gave the agent stays between the two, also when an older ask was about it, and when it stands in
+  // what they wrote for a schedule. The card quotes these words too.
+  let isAsked = isAccess || asksForPassword(guesses);
+  // A word that this ask itself offers, such as "green", is none.
+  const offered = new Set(isAsked ? [] : guesses.flatMap(({ ask }) => wordsOf(ask)));
+  const isOffered = (text: string) => wordsOf(text).length === 1 && offered.has(wordsOf(text)[0]);
+  const isPasswordAsked = thread.map(({ by, text }, index) => (isAsked ||= by === 'agent' && asksForPassword([{ ask: text }])) && !(index > place && isOffered(text)));
   const links: string[] = [];
   const kept = new Map<number, SentMessage>();
   let left = MOST.characters;
   const keep = (index: number, limit: number) => {
     const { [index]: message } = thread;
-    const text = message.by === 'person' ? withoutSecrets(message.text, isPasswordAsked) : message.text;
+    const text = message.by === 'agent' ? message.text : withoutSecrets(message.text, isPasswordAsked[index]);
     const sent = new SentText(text, links, limit);
     left -= sent.text.length;
     kept.set(index, { ...message, text, sent });

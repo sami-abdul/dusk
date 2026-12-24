@@ -198,7 +198,7 @@ A reading SHALL also say whether a piece of work that the person ordered is fini
 - **THEN** the reading names nothing as finished
 
 ### Requirement: What a Reading May See
-Only the message with the ask and what was written before and after it in the same thread SHALL go to the plan, bounded in size, without keys, without the passwords and codes that the person wrote, and with a number in place of each link. A message that the agent is still writing SHALL NOT go, and what a schedule or another agent wrote in the person's name SHALL NOT count as theirs. What is kept of a reading SHALL hold none of those passwords, codes, keys and links, and none of the person's words where an access is asked for. It SHALL go only while the person agrees that the plan reads for them, never from a group that they hid, and this SHALL be checked again right before it goes out. One question SHALL hold one thread. The number of questions SHALL be bounded for each thread and for each hour. What was read SHALL go when its card goes, when the person takes the agreement back, and with a fresh start.
+Only the message with the ask and what was written before and after it in the same thread SHALL go to the plan, bounded in size, without keys, without the passwords and codes that the person wrote, and with a number in place of each link. A message that the agent is still writing SHALL NOT go, and what a schedule or another agent wrote in the person's name SHALL NOT count as theirs. What a reading quotes of the person SHALL hold none of those passwords, codes and keys, nor a link. Where an access is asked for, only what the agent wrote SHALL be kept of it. A link that an ask brings along SHALL stay whole. It SHALL go only while the person agrees that the plan reads for them, never from a group that they hid, and this SHALL be checked again right before it goes out. One question SHALL hold one thread. The number of questions SHALL be bounded for each thread and for each hour. What was read SHALL go when its card goes, when the person takes the agreement back, and with a fresh start.
 
 #### Scenario: A group is hidden
 - **WHEN** the person hides a group while one of its messages waits to be read
@@ -207,6 +207,10 @@ Only the message with the ask and what was written before and after it in the sa
 #### Scenario: A password in the thread
 - **WHEN** the person wrote "the password is" and a word to the agent
 - **THEN** that word goes neither to the plan nor onto a card or into the log
+
+#### Scenario: A password that an older ask was about
+- **WHEN** the agent asked for a password, the person answered with one word, and the agent then asks about something else
+- **THEN** the reading of the later ask does not send that word
 
 #### Scenario: A thread that asks without end
 - **WHEN** a thread brings a new ask every few seconds

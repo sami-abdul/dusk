@@ -44,9 +44,9 @@ const size = (lines: ThreadMessageItem[]) => JSON.stringify(lines).length;
 const gone = (status: string | null | undefined) => ['rolled_back', 'cancelled', 'canceled', 'deleted'].includes(status ?? '');
 
 /** What T3 marks a message with that it files under the person, though they did not write it. */
-type Sender = { createdBy?: string | null; scheduledTaskId?: string | null; senderThreadId?: string | null; linkedSender?: unknown };
-const writer = (id: string, { createdBy = null, scheduledTaskId, senderThreadId, linkedSender }: Sender) => ({
-  createdBy, ...(createdBy === 'user' && (scheduledTaskId || senderThreadId || linkedSender || isScheduledPrompt(id)) ? { byProgram: true as const } : {}),
+type Sender = { createdBy?: string | null; scheduledTaskId?: string | null; senderThreadId?: string | null; linkedSender?: unknown; idleCompaction?: unknown };
+const writer = (id: string, { createdBy = null, scheduledTaskId, senderThreadId, linkedSender, idleCompaction }: Sender) => ({
+  createdBy, ...(createdBy === 'user' && (scheduledTaskId || senderThreadId || linkedSender || idleCompaction || isScheduledPrompt(id)) ? { byProgram: true as const } : {}),
 });
 
 /**

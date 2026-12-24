@@ -384,7 +384,7 @@ export interface ThreadMessageItem {
   runId?: string | null;
   role: 'user' | 'assistant' | 'system';
   createdBy: string | null;
-  /** T3 names the person, and a scheduled task or another agent wrote it in their name. */
+  /** T3 names the person, and a scheduled task, another agent or T3 itself wrote it in their name. */
   byProgram?: true;
   /** Only present for a user turn matched to a reply sent from the inbox. */
   sentByOperator?: boolean;

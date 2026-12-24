@@ -582,8 +582,8 @@ describe('The conversation of a thread on this computer', () => {
     const { messages } = hold(t3, 'launch', 7);
     const long = 'All of it. '.repeat(3000).trim();
     messages.find((m) => m.id === part(7, 2))!.text = long;
-    // T3 names the person for these too, and a program wrote them.
-    const marks = { u2: { scheduledTaskId: 'daily' }, u3: { senderThreadId: 'lead' }, u6: { linkedSender: { environmentId: 'laptop', threadId: 'lead' } } };
+    // T3 names the person for these too, and a program, another agent or T3 itself wrote them.
+    const marks = { u2: { scheduledTaskId: 'daily' }, u3: { senderThreadId: 'lead' }, u5: { idleCompaction: 'onReturn' }, u6: { linkedSender: { environmentId: 'laptop', threadId: 'lead' } } };
     for (const [id, mark] of Object.entries(marks)) Object.assign(messages.find((m) => m.id === id)!, mark);
     const own = ownHistory();
     own.hold(t3.rows.get('launch')!, messages);

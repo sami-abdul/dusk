@@ -3942,7 +3942,7 @@ async function readTimelineBatch(
         json_extract(payload_json, '$.inputIntent') AS msg_input_intent,
         COALESCE(json_extract(payload_json, '$.streaming'), 0) AS is_streaming,
         COALESCE(json_extract(payload_json, '$.scheduledTaskId'), json_extract(payload_json, '$.senderThreadId'),
-          json_extract(payload_json, '$.linkedSender')) IS NOT NULL AS is_by_program,
+          json_extract(payload_json, '$.linkedSender'), json_extract(payload_json, '$.idleCompaction')) IS NOT NULL AS is_by_program,
         CASE
           WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000 THEN 1
           ELSE 0

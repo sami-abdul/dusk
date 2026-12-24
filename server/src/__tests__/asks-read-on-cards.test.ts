@@ -157,6 +157,15 @@ describe.each(['a paired machine', 'this computer'] as const)('an ask of %s that
     expect([d.asked.length, read()]).toEqual([2, [...before, ['merged', 'agent', MERGED.text]]]);
   });
 
+  it('reads the newest message too when T3 holds on to a run that is long over', async () => {
+    const d = await shop(where, false);
+    await d.writes(TOLD, { ...MERGED, streaming: true });
+    const { now } = Date;
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + 11 * 60_000);
+    await d.restarts(true);
+    expect(d.asked.at(-1)?.question.messages.at(-1)).toMatchObject({ id: 'merged', text: MERGED.text });
+  });
+
   it('leaves the cards as the rules made them while no plan may read, and rings at once', async () => {
     const d = await shop(where, false);
     const { id } = await d.card();
@@ -171,11 +180,15 @@ it('sends what somebody typed while a plan closed the card, and lets nobody pres
   await vi.waitFor(async () => expect((await d.card()).status).toBe('done'));
   const { id, askMessageId: expectedAskMessageId } = await d.card();
   const post = (what: string, body: object) => d.inbox.call('POST', `/cards/${encodeURIComponent(id)}/${what}`, { clientRequestId: randomUUID(), expectedAskMessageId, ...body });
-  expect(await post('take-default', {})).toMatchObject({ status: 409, body: { error: expect.stringContaining('closed because nothing on it waits for you any more') } });
+  const decide = (...decisions: object[]) => post('decide', { decisions: decisions.map((one, index) => ({ index, expectedPriorAnsweredAt: null, ...one })) });
+  for (const press of [() => post('take-default', {}), () => decide({ choice: 'default' }), () => decide({ choice: 'approve' })]) {
+    expect(await press()).toMatchObject({ status: 409, body: { error: expect.stringContaining('closed because nothing on it waits for you any more') } });
+  }
   expect(d.t3!.state.answers).toEqual([]);
   expect(await post('reply', { message: 'Merge it after lunch.' })).toMatchObject({ status: 200, body: { ok: true, keptOpen: false, askSuperseded: false } });
+  expect(await decide({ choice: 'override', overrideText: 'Not before three.' })).toMatchObject({ status: 200, body: { ok: true } });
   // The agent does not wait for it any more, so the words say what they are about.
-  expect(d.t3!.state.answers).toEqual([`shop: [Re: ${ASK}]\n\nMerge it after lunch.`]);
+  expect(d.t3!.state.answers).toEqual([`shop: [Re: ${ASK}]\n\nMerge it after lunch.`, expect.stringMatching(/^shop: \[Re: Merge the branch\?\][^]*Not before three\./)]);
   expect((await d.card()).status).toBe('done');
 });
 

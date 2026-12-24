@@ -539,8 +539,10 @@ function cardDraft({ metadata }: InboxCard) {
 }
 
 const isClosed = (status: InboxCard['status']) => status === 'done' || status === 'hidden';
+/** Whether a plan closed the card because nothing on it waits any more, after all that was written since. */
+const isClosedByReading = (card: InboxCard) => card.status === 'done' && card.metadata.closedByReading !== undefined;
 /** Whether a plan closed the card, by the person's own words or by all that was written since. Who is at it can go on all the same. */
-const isClosedByPlan = (card: InboxCard) => isClosedByWords(card) || (card.status === 'done' && card.metadata.closedByReading !== undefined);
+const isClosedByPlan = (card: InboxCard) => isClosedByWords(card) || isClosedByReading(card);
 /** The tab that lists a card, as the page names it. */
 const CARD_TAB: Record<InboxCard['status'], string> = { open: 'Open', snoozed: 'Later', done: 'Closed', hidden: 'Closed' };
 
@@ -660,6 +662,8 @@ function buildCommsConfirmReceiptKeys(
 const MACHINE_SETTLE_MS = 4_000;
 /** How many messages of a thread are looked at for what its agent asks. */
 const MOST_TO_READ = 24;
+/** T3 can hold on to a run that is long over. An agent that has written nothing for so long is done with its newest message. */
+const STANDS_STILL_MS = 10 * 60_000;
 /** How long after startup an install with no tidying plan waits before picking one. */
 const UPGRADE_PICK_DELAY_MS = 30_000;
 
@@ -3254,6 +3258,10 @@ export async function createApp(opts?: {
       if (!takesAnswer(card)) {
         return reply.code(409).send({ error: `Card is already ${card.status}` });
       }
+      // What somebody typed there goes out. A button is for what the card showed before.
+      if (!arrived && isClosedByReading(card) && pressed.decisions.some(({ choice }) => choice !== 'override')) {
+        return reply.code(409).send(closedMeanwhile(card));
+      }
       const decideRequestKey = clientRequestKey(body.clientRequestId, 'decide', id);
       const expectedItemHashes = card.items.map((it) => hashDecisionItem(it));
       const defaultsTaken = body.decisions
@@ -4339,14 +4347,16 @@ export async function createApp(opts?: {
     const asked = named.some(({ id }) => id === askMessageId) ? null
       : linked ? await linked.message(askMessageId) : await getThreadSingleMessage(config, threadId, askMessageId);
     const messages = [...(asked ? [asked] : []), ...named].filter(({ role, text, deliveryState }) => role !== 'system' && text.trim() && deliveryState !== 'queued');
-    const isRunning = Boolean(page.activeRun);
+    const newest = messages.at(-1);
+    const isRunning = Boolean(page.activeRun) && Date.now() - Date.parse(newest?.createdAt ?? '') < STANDS_STILL_MS;
     // The agent may still be writing its newest one, and a message that was read is not read again.
-    if (isRunning && messages.at(-1)?.role === 'assistant' && messages.at(-1)!.id !== askMessageId) messages.pop();
+    const isCut = isRunning && newest?.role === 'assistant' && newest.id !== askMessageId;
+    if (isCut) messages.pop();
     return {
       messages: messages.map(({ id, role, createdBy, byProgram, sentByOperator, text, createdAt }): ThreadMessage => ({
         id, by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other', text, at: createdAt,
       })),
-      isRunning,
+      isRunning, isCut,
     };
   };
 

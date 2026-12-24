@@ -124,6 +124,20 @@ it('looks less and less often at a thread of which T3 says that its agent works,
   expect([messages.length, box.asked.length]).toEqual([2, 1]);
 });
 
+it('reads a thread again whose newest message was not whole, also when its list names no later time', async () => {
+  const box = inbox();
+  const at = '2026-12-24T20:30:00.000Z';
+  box.thread('shop', [ASK], false, at);
+  Object.assign(box.threads.get('shop')!, { isRunning: true, isCut: true });
+  const card = box.file();
+  await box.look();
+  await box.says((say) => [item(say('Which colour')), item(say('Can you look'))]);
+  box.thread('shop', [ASK, 'Both are done.'], false, at);
+  await box.look();
+  await box.says(BOTH);
+  expect(box.now(card).status).toBe('done');
+});
+
 it('keeps what was read over a restart', async () => {
   const box = inbox();
   await shop(box);
@@ -304,8 +318,13 @@ it.each<[what: string, card: Partial<InboxCard>, said: string]>([
   ['an ask wants a password', { items: [rule('What is the password of the till?'), TWO[1]] }, 'Sure, take harbour-7-lamp for both.'],
 ])('keeps no word of the person when %s', async (_what, given, said) => {
   const box = inbox();
-  const card = await shop(box, [['person', said], ['person', 'I need until Tuesday, take harbour-7-lamp meanwhile.']], given);
-  await box.says((at) => ({ guesses: [settled(1, at('harbour-7-lamp'))], items: [item(at('Can you look'), { guesses: [2], needed: when(at('I need until'), 'Tue') })] }));
+  const card = await shop(box, [['person', `${said} See https://harbour.example/enter`], ['person', 'I need until Tuesday, take harbour-7-lamp meanwhile.']], given);
+  // A plan can say it once more in its own words.
+  await box.says((at) => ({
+    guesses: [settled(1, at('harbour-7-lamp'))], title: 'The till with harbour lamp', next: [{ what: 'Try harbour lamp', ...when(at('I need until'), 'Tue')[0] }],
+    items: [item(at('Can you look'), { guesses: [2], ask: 'Is the page fine with harbour lamp?', about: 'It is harbour lamp.', needed: when(at('I need until'), 'Tue'), brings: [{ what: 'link', lines: [], link: 1, to: '', via: '' }] })],
+    finished: [{ what: 'The page of the harbour', look: 'Enter harbour lamp.', line: at('Can you look')[0], link: 1 }],
+  }));
   expect(box.now(card).items[1]).toMatchObject({ needed: { day: '2026-12-29', saidBy: 'person', quote: '' } });
   expect(progress(box.now(card))!.items).toMatchObject({ 0: { by: 'words', text: '' } });
   box.thread('shop', [ASK, ['person', said], ['person', 'I need until Tuesday, take harbour-7-lamp meanwhile.'], ['person', 'Now both, with harbour-7-lamp.']]);
@@ -327,11 +346,30 @@ it('sends no password, code or key that the person wrote to the plan, and keeps 
   for (const secret of ['harbour', '4711', key, 'shop.example']) expect(prompt + allKept(box)).not.toContain(secret);
 });
 
-it('says only that the person answered when they wrote nothing but a code', async () => {
+it('sends no password that the person gave to an older ask, or that they wrote for a schedule', async () => {
   const box = inbox();
-  const card = await shop(box, [['person', '482913']], { items: [rule('Send me the number that the bank sent to your phone.')] });
-  await box.says((at) => ({ guesses: [settled(1, at('[redacted]'))] }));
+  box.thread('shop', [
+    ['other', 'Each day: log in to the till, the password is harbour-7-lamp, and list the orders.'], 'And what is the password of the shop?', ['person', 'bluebird'], ASK, ['person', 'Green.'], ['person', 'nightjar'],
+  ]);
+  box.file({ askMessageId: 'message-3' });
+  await box.look();
+  const { prompt } = box.asked[0].question;
+  expect(prompt).toContain('log in to the till, the password is [redacted]');
+  // One of the words that this ask offers is none.
+  expect(prompt).toContain('Green.');
+  for (const secret of ['harbour', 'bluebird', 'nightjar']) expect(prompt).not.toContain(secret);
+});
+
+it.each([['a code', '482913', '[redacted]'], ['a link', 'https://shop.example/menu?key=1', 'https']])('says only that the person answered when they wrote nothing but %s', async (_what, said, kept) => {
+  const box = inbox();
+  const card = await shop(box, [['person', said]]);
+  await box.says((at) => ({ guesses: [settled(1, at(kept))], items: [item(at('Can you look'))] }));
+  expect(progress(box.now(card))!.items).toMatchObject({ 0: { by: 'words', text: '' } });
+  box.thread('shop', [ASK, ['person', said], ['person', `${said}.`]]);
+  await box.look();
+  await box.says((at) => ({ guesses: [settled(1, at('Which colour')), { guess: 2, is: 'settled', line: box.asked.at(-1)!.question.sentences.length }] }));
   expect(box.now(card)).toMatchObject({ status: 'done', resolutionNote: 'operator_confirmed' });
+  expect(audits(box.store).map(([, detail]) => detail)).toEqual([null, null]);
 });
 
 it.each<[why: string, change: (box: Inbox, card: InboxCard) => void]>([
