@@ -28,7 +28,7 @@ export interface Machines {
   tailscale: boolean;
   /** The server is there, and did not say how the machines stand when it was last asked. */
   lost: boolean;
-  /** What went wrong with a press or a look through Tailscale, or that the look found nothing. */
+  /** What went wrong with a press, until the server says how its machines stand, or with a look through Tailscale, or that the look found nothing. */
   note: string | null;
   /** A look through Tailscale is running. */
   scanning: boolean;
@@ -60,6 +60,8 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
   const alive = useRef(true);
   const asked = useRef(0);
   const shown = useRef(0);
+  /** The last press that did not get through, and what had been asked by then. */
+  const failed = useRef<{ ids: readonly string[]; turn: number } | null>(null);
 
   /** Shows an answer, unless a newer one is already on screen. `turn` is when it was asked for. */
   const show = useCallback((next: SetupMap, turn: number) => {
@@ -67,6 +69,10 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
     shown.current = turn;
     setMap(next);
     setLost(false);
+    const press = failed.current;
+    if (!press || turn <= press.turn || !press.ids.every((id) => next.machines.some((m) => m.environmentId === id))) return;
+    failed.current = null;
+    setNote(null);
   }, []);
   const ask = useCallback(async (request: () => Promise<SetupMap>) => {
     const turn = ++asked.current;
@@ -101,10 +107,15 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
   }, [answers, moving, open, reload, waiting]);
 
   const connect = useCallback((ids: readonly string[]) => {
+    failed.current = null;
     setNote(null);
     setPressed((now) => [...now, ...ids]);
     void ask(() => apiRef.current.connect(ids))
-      .catch((err) => { if (alive.current) setNote(saidByServer(err)); })
+      .catch((err) => {
+        if (!alive.current) return;
+        failed.current = { ids, turn: asked.current };
+        setNote(saidByServer(err));
+      })
       .finally(() => {
         if (!alive.current) return;
         setPressed((now) => now.filter((id) => !ids.includes(id)));
@@ -113,6 +124,7 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
   }, [ask]);
 
   const scan = useCallback(() => {
+    failed.current = null;
     setNote(null);
     setLooked(true);
     setScanning(true);

@@ -349,12 +349,15 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const offers = new ConnectOffers(deps.store, config);
   /** Says once in the inbox that a machine T3 links to can be connected with a press, and ends that once there is no need. */
   function offerMachines() {
+    const here = localAdapter();
     const linked = links();
-    const known = localAdapter()?.host.enabled && listsLinks();
+    // While this device connects again, the list is an older one of T3's command.
+    const known = here?.host.enabled && here.connectedSince !== null && listsLinks();
     const closed = offers.close((id) => {
       const machine = hosts.get(id);
       // One that can only be read, or that slept before it was there, keeps its card with what helps.
       if (machine) return connector.paired(machine).state === 'connected' ? 'machine_connected' : null;
+      if (sessions.removed(id)) return 'machine_removed';
       return known && !linked.some((link) => link.environmentId === id) ? 'no_longer_linked' : null;
     });
     // While setup runs, its own list says so.
@@ -599,8 +602,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const { state, reason, fix } = adapter ? connector.paired(adapter) : await connector.here();
       if (state === 'ready') throw refuse(', press Connect instead.');
       if (state === 'asleep' || !fix) throw refuse(reason ? `: ${reason}` : '');
-      // Without its command, T3 here takes a link alone.
-      if (fix === 'press' && !localCredentialProblem(config)) throw refuse(', press the button in its row instead.');
+      // Without its command, or once a press was refused, T3 here takes a link alone.
+      if (fix === 'press' && !connector.hereRefused && !localCredentialProblem(config)) throw refuse(', press the button in its row instead.');
     }
     const local = await discover(signal(3500)).catch((error: unknown) => {
       if (wanted) throw error;
@@ -991,6 +994,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       adapter.stop();
       hosts.delete(id);
       aggregate.remove(id);
+      offerMachines();
       publish(id);
       if (!here) return { disconnected: true, note: alive.length || cutOff ? whereToRevoke(name) : null };
       const waited = new Promise<boolean[]>((resolve) => { setTimeout(resolve, LEAVING_MS, [false]).unref(); });

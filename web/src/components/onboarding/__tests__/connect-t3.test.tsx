@@ -299,6 +299,14 @@ describe('the machines a screen shows', () => {
     await act(async () => answers.at(-1)!(setupMap([here, withState(studio, joined)])));
     await act(async () => answers[0](setupMap([here, studio])));
     expect(state('env-studio')).toBe('connected');
+
+    // Nor does an answer from before a press take away what went wrong with it.
+    api.connect = async () => { throw new TypeError('fetch failed'); };
+    await act(async () => shown.reload());
+    await act(async () => shown.connect(['env-studio']));
+    await settle();
+    await act(async () => answers.at(-1)!(setupMap([here, studio])));
+    expect([state('env-studio'), shown.note]).toEqual(['ready', 'Dusk did not answer. Try again.']);
   });
 
   it('says when the server does not answer, keeps the list, and gives its own words when it has some', async () => {
@@ -322,9 +330,11 @@ describe('the machines a screen shows', () => {
     kept.refuse = new TypeError('fetch failed');
     await later(MACHINES_RECHECK_MS);
     expect(shown.lost).toBe(true);
+    // The press is old news once the server says again how its machine stands.
+    expect(shown.note).toBe('Dusk did not answer. Try again.');
     kept.refuse = null;
     await later(MACHINES_RECHECK_MS);
-    expect(shown.lost).toBe(false);
+    expect([shown.lost, shown.note]).toEqual([false, null]);
 
     const refusal = async (error: Error) => {
       api.pair = async () => { throw error; };

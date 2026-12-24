@@ -11,7 +11,7 @@ const CHECK = 'connect-machine';
 const cardId = (machine: string) => `auto-health:${CHECK}:${machine}`;
 
 /** Why the card of a machine closes by itself. */
-export type OfferEnd = 'machine_connected' | 'no_longer_linked';
+export type OfferEnd = 'machine_connected' | 'no_longer_linked' | 'machine_removed';
 
 /**
  * One quiet card for each machine that T3 links to and that could be connected, but is not. The person went on in setup while

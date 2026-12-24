@@ -20,7 +20,7 @@ const OWN_DOING = ['marked_done_in_inbox', 'batch_done_in_inbox', 'hidden_by_ope
 
 /** Whether what an alert was about is over, so that nothing is left to press on it. */
 export const isOver = ({ resolutionNote }: Pick<InboxCard, 'resolutionNote'>) =>
-  ['recovered_automatically', 'machine_connected', 'no_longer_linked'].includes(resolutionNote ?? '');
+  ['recovered_automatically', 'machine_connected', 'no_longer_linked', 'machine_removed'].includes(resolutionNote ?? '');
 
 /** What to say after "Done" or "Hidden", or null when there is nothing to add. What a person answered stays as they wrote it. */
 export function closedReason(note: string | null): string | null {

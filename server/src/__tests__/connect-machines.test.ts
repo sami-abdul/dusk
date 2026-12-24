@@ -674,6 +674,19 @@ describe('Where a code goes', () => {
       await dusk.until('laptop', 'connected');
     });
 
+    it('goes to T3 on this device once a press there was refused, because nothing else is left then', async () => {
+      const d = await desk();
+      writeFileSync(d.cli, readFileSync(d.cli, 'utf8').replace("'auth pairing create')", '$& exit 1;'), { mode: 0o755 });
+      const dusk = await d.open();
+      await dusk.until('laptop', 'ready');
+      const link = `${d.laptop.origin}/pair#token=${d.laptop.code}`;
+      expect(await answer(dusk, link)).toEqual([400, `${says} If it is this device's own, press Connect instead.`]);
+      await dusk.press('laptop');
+      await dusk.until('laptop', 'refused');
+      expect(await answer(dusk, link)).toEqual([200, undefined]);
+      await dusk.until('laptop', 'connected');
+    });
+
     it('goes nowhere either while T3 on this device is closed, or when there is none', async () => {
       const d = await desk();
       d.runs(CLOSED);
@@ -1985,6 +1998,42 @@ describe('A machine that T3 links to and that was left out', () => {
     await dusk.until('attic', 'connected');
     await dusk.environments.checkLocal();
     expect(offers(dusk)).toEqual([['done', 'marked_done_in_inbox']]);
+  });
+
+  it('is named no more once the person takes it out, although T3 still links to it', async () => {
+    const { d, studio, dusk, finish } = await settled('reachable');
+    await finish();
+    await look(d, dusk);
+    studio.state.codesAllow = ['orchestration:read'];
+    await dusk.press('studio');
+    await dusk.until('studio', 'read_only');
+    await dusk.environments.pressesEnded();
+    expect(offers(dusk)).toEqual([['open', null]]);
+    expect((await dusk.call('DELETE', '/studio')).status).toBe(200);
+    expect(offers(dusk)).toEqual([['done', 'machine_removed']]);
+    await look(d, dusk);
+    expect((await dusk.stands('studio'))?.state).toBe('ready');
+    expect(offers(dusk)).toEqual([['done', 'machine_removed']]);
+  });
+
+  it('keeps its card while this device is connected anew, when only a list from before it was linked is there', async () => {
+    const { d, dusk, finish } = await settled('reachable', ['laptop', 'studio']);
+    await finish();
+    await d.link('attic', ['https://attic.example.ts.net']);
+    await look(d, dusk);
+    expect(offers(dusk)).toEqual([['open', null]]);
+    // T3 ended this device's session, so the server pairs it once more, and T3's interface takes its time to list the machines.
+    const listed = held();
+    d.laptop.state.linksGate = listed.until;
+    d.laptop.endSessions();
+    await dusk.until('laptop', 'refused');
+    await dusk.environments.registerLocal();
+    await dusk.until('laptop', 'connected');
+    await dusk.environments.checkLocal();
+    expect(offers(dusk)).toEqual([['open', null]]);
+    listed.settle();
+    await look(d, dusk);
+    expect(offers(dusk)).toEqual([['open', null]]);
   });
 
   it('is named no more once T3 links to it no longer, and not before T3 said so', async () => {

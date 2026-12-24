@@ -221,6 +221,11 @@ export class Connector {
     return here ? here.status === 'degraded' || here.status === 'compatibility' : this.hereSilent;
   }
 
+  /** Whether the last press on this device was refused, so that another one may not connect it either. */
+  get hereRefused(): boolean {
+    return this.attempt(this.deps.config.t3EnvironmentId)?.failure?.state === 'refused';
+  }
+
   /** The press on a machine that runs or failed, unless what it said is old by now. */
   private attempt(id: string): Attempt | undefined {
     const key = this.key(id);

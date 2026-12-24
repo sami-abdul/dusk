@@ -111,7 +111,7 @@ export function getUrgencyLevel(
   if (
     card.priority === 'high' ||
     // A fault stays high, also when a rule lowers everything from its tool.
-    (card.kind === 'connector_alert' && !(card.priority === 'low' && isOffer(card))) ||
+    (card.kind === 'connector_alert' && !isOffer(card)) ||
     card.kind === 'failed_run' ||
     (dueMs !== null && dueMs - nowMs <= 6 * 3600 * 1000)
   ) {

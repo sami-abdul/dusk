@@ -257,10 +257,15 @@ describe('the card of a machine that can be connected', () => {
       await settle();
       expect([button(asleep).children, said(asleep)]).toEqual(now);
     }
-    answers = [reply({ error: 'T3 has not listed its machines yet.' }, 404)];
+    // What the server said to a press holds until the server says how the machine stands.
+    answers = [reply({ error: 'T3 has not listed its machines yet.' }, 404), reply(setupMap([])), studio()];
     await click(button(asleep));
     await settle();
-    expect(said(asleep)).toBe('T3 has not listed its machines yet.');
+    for (const now of ['T3 has not listed its machines yet.', 'T3 has not listed its machines yet.', '']) {
+      expect(said(asleep)).toBe(now);
+      await call(() => vi.advanceTimersByTimeAsync(MACHINES_RECHECK_MS));
+      await settle();
+    }
 
     answers = [studio({ state: 'refused', fix: 'link', reason: 'Only a link connects it.' })];
     const html = (await connecting()).markup();
@@ -269,7 +274,8 @@ describe('the card of a machine that can be connected', () => {
   });
 
   it('says why it closed, and has nothing left to press', async () => {
-    for (const [resolutionNote, why] of [['machine_connected', 'it is connected now'], ['no_longer_linked', 'T3 no longer links to it']]) {
+    for (const [resolutionNote, why] of [['machine_connected', 'it is connected now'], ['no_longer_linked', 'T3 no longer links to it'],
+      ['machine_removed', 'its machine was taken out of Connections']]) {
       const html = (await show(canConnect({ status: 'done', resolutionNote }))).markup();
       expect(html).toContain(`>Done · ${why}</span>`);
       expect(html).not.toMatch(/data-action|data-alert-fix|Reopen/);
