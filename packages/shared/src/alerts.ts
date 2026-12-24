@@ -118,9 +118,12 @@ export function alertWords(check: Pick<HealthCheck, 'id' | 'name' | 'summary' | 
         { who: 'T3' }
       );
     case 'linked:collection':
-      return words('Your tools could not be read', `${name} could not open their saved sign-ins. The cards you have stay.`, {
-        who: 'Your tools', fix: { text: 'Open your tools', to: 'connectors' },
-      });
+      // Its detail names the tools that wait. The reason and the way back are in Settings, above them.
+      return words(
+        `${name} cannot open your saved keys and sign-ins`,
+        `${check.detail ?? 'The tools that need them are not read until that is put right.'} The cards you have stay.`,
+        { who: 'Your tools', fix: { text: 'Open your tools', to: 'connectors' } }
+      );
     case 'connector:whatsapp-bridge':
       return words('No new WhatsApp messages for a while', 'Check the program that brings them in.', { who: 'WhatsApp' });
     case 'host:local-resources':

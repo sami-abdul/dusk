@@ -17,7 +17,9 @@ const ALERTS: [Asked, boolean, { who: string; title: string; button: string | nu
   [check('t3:history-reader', 'T3 History Connector'), false, { who: 'T3', title: "T3's history could not be read", button: null }],
   [check('t3:runtime-requests', 'T3 requests'), false, { who: 'T3', title: "T3's open questions could not be read", button: null }],
   [check('t3:profile', 'T3 profile'), false, { who: 'T3', title: `${name} was set up with another T3`, button: null }],
-  [check('linked:collection', 'Linked accounts'), false, { who: 'Your tools', title: 'Your tools could not be read', button: 'Open your tools' }],
+  [check('linked:collection', 'Saved keys and sign-ins'), false, {
+    who: 'Your tools', title: `${name} cannot open your saved keys and sign-ins`, button: 'Open your tools',
+  }],
   [check('linked:github', 'GitHub account'), true, { who: 'GitHub account', title: 'Connect GitHub again', button: 'Connect again' }],
   [check('linked:github', 'GitHub account'), false, { who: 'GitHub account', title: 'Nothing new from GitHub for a while', button: null }],
   [check('connector:linear', 'Linear Tracker'), true, { who: 'Linear', title: 'Linear does not accept the key', button: 'Connect again' }],

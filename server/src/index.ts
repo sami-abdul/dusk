@@ -129,7 +129,7 @@ import {
   t3SettingsUnread,
   type ProviderCatalogEntry,
 } from './services/provider-catalog.js';
-import { readEnvValue } from './collectors/tracker-credentials.js';
+import { readEnvValue, readTrackerFileKey } from './collectors/tracker-credentials.js';
 import {
   applyPersonZone,
   maintenanceToAutomationPatch,
@@ -5073,6 +5073,8 @@ export async function createApp(opts?: {
 
     const item = store.getTrackerItemById(id);
     if (!item) return reply.code(404).send({ error: 'Tracker item not found' });
+    const closed = sync.linkedAccounts?.closed();
+    if (closed?.ids.includes(item.source) && !readTrackerFileKey(config, item.source)) throw closed.error;
 
     // An item read with a linked account's key is changed with that key too.
     let linkedTrackers: ReturnType<LinkedAccountsProvider['trackerAccess']> | null = null;
@@ -5344,6 +5346,10 @@ export async function createApp(opts?: {
       toolReads.again(connectorId);
       void sync.accountChanged(connectorId);
     },
+    // Every tool in the old file now asks to be connected again, so all are looked at together.
+    onNewFile: () => {
+      if (readsAtOnce) sync.syncInBackground('after a new file for keys and sign-ins');
+    },
     setup: {
       read: (id) => toolReads.of(id),
       noSignIn: (id) => unsortable(config, id),
@@ -5459,6 +5465,8 @@ export async function createApp(opts?: {
     foundWorkstreams.stop();
     stopReaders(config);
     pages.close();
+    // A press that waits for Tailscale holds its connection open.
+    ownAddress.close();
     if (syncInterval) clearInterval(syncInterval);
     if (fastWatchInterval) {
       clearInterval(fastWatchInterval);
