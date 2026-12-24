@@ -43,7 +43,7 @@ it.each<[string, string, () => unknown]>([
   ['older messages', '/api/comms/items/older', screen()],
   ['what is known about the person', about, screen()],
   ['a conversation that a card named', '/api/comms/items/elsewhere', screen({ jumpRequest: { commsId: 'elsewhere', nonce: 1 } })],
-  ['whether an account is connected', '/api/connectors', empty],
+  ['whether an account is connected', '/api/connectors/setup', empty],
 ])('reads %s again without a press', async (_, path, view) => {
   const page = await mount(view);
   await act(async () => vi.advanceTimersByTime(100));

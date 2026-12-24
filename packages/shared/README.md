@@ -14,6 +14,7 @@ Types and rules that the server and the web app have to agree on.
 | `@dusk/shared/decisions` | Hashes that tie an answer to the exact question or draft it was given for |
 | `@dusk/shared/decision-policy` | Which asks need a person |
 | `@dusk/shared/reply-context` | The context added to a reply |
+| `@dusk/shared/state-changes` | What changed between two states of the app, and how a page applies it |
 | `@dusk/shared/later-activity` | The question asked before a draft is sent when something came after it |
 | `@dusk/shared/restart` | What the server says about starting itself again |
 | `@dusk/shared/whatsapp` | The states of the WhatsApp connection on a Mac, and its chat list |
@@ -24,7 +25,7 @@ Types and rules that the server and the web app have to agree on.
 - **No Node or browser APIs.** The build has neither set of types, so using one fails to compile.
 - **Zod stays behind `/schemas`.** The web app does not import that path, so its bundle holds no validation library.
 - **A type and its schema change together.** `pnpm typecheck` fails when they differ.
-- **Each feature edits its own contract files** in `src/contracts/`: `environments`, `onboarding`, `connectors`, `contexts`, `workstreams` or `comms`. All but `connectors` have a `.schema.ts` beside them.
+- **Each feature edits its own contract files** in `src/contracts/`: `environments`, `onboarding`, `connectors`, `sign-in`, `contexts`, `workstreams` or `comms`. All but `connectors` and `sign-in` have a `.schema.ts` beside them.
 - **Never give a contract a credential field.** Schemas drop fields they do not know, which keeps a token that was attached by mistake out of a response.
 
 `dist/` is built by `pnpm install` and by the root scripts. After an edit, run `pnpm build:shared` or keep `pnpm dev` running.

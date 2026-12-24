@@ -291,7 +291,7 @@ export function t3ProfileState(config: ProfileConfig): T3ProfileState {
   return found === 'local' ? 'unreadable' : found === bound ? 'bound' : 'mismatch';
 }
 
-/** What every screen says when the T3 on this computer is another profile than the inbox's. The README has the section it names. */
+/** What every screen says when the T3 on this computer is another profile than the inbox's. The README leads to the section it names. */
 export const T3_PROFILE_MISMATCH = `T3 on this computer is not the one ${BRAND.name} was set up with, so its threads are not shown. ` +
   `Open the T3 you used before, or see "Use another T3" in ${BRAND.name}'s README.`;
 

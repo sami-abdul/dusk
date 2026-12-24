@@ -13,7 +13,7 @@ interface ShortcutGroup {
   items: { keys: string[]; label: string }[];
 }
 
-/** Every key the app binds, grouped by where it works. Keep in step with the README table. */
+/** Every key the app binds, grouped by where it works. `docs/shortcuts.md` lists the same. */
 export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'Anywhere',

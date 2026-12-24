@@ -57,6 +57,8 @@ export interface TrackerSnapshot {
   configured: WorkstreamSource[];
   syncedAt: string | null;
   unavailable: WorkstreamSource[];
+  /** Those of `unavailable` that stay so until the person connects them again. Left out when there are none. */
+  signedOut?: Tracker[];
   /** Those of hidden contexts too. The tab leaves them out, so they are ready when shown again. */
   workstreams: TrackerWorkstream[];
 }
@@ -78,8 +80,8 @@ export interface WorkstreamsUpdatedEvent {
   /** When the trackers were last read, as `GET /api/workstreams/tracker` reports it. */
   syncedAt: string | null;
   /**
-   * True after a tracker was disconnected: open windows read again even when `syncedAt` is the same,
-   * as it is when the tracker left and the one still shown could not be read.
+   * True after a tracker was disconnected, or began to wait for a new sign-in or key: open windows read
+   * again even when `syncedAt` is the same, as it is when nothing newer could be read.
    */
   reload?: boolean;
   /** What the person disconnected. Open windows take its rows off at once. */

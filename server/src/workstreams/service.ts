@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import { readEnvValue, readTrackerFileKey, trackerAccessGuard } from '../collectors/tracker-credentials.js';
+import type { SignedInTracker } from '../collectors/signed-in-trackers.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import type { LinkedGitHub } from '../linked-accounts/types.js';
 import type { Tracker, TrackerSnapshot, WorkstreamSource } from '../types.js';
 import { attachReviews, readGitHub, readWaiting, type Gh, type GitHubPr } from './github.js';
 import {
-  readLinear, readPlane, TrackerReadError, type PlaneReadOptions, type SourceWorkstream, type TrackerConfig,
+  readLinear, readPlane, readSignedIn, TrackerReadError, type PlaneReadOptions, type SourceWorkstream, type TrackerConfig,
 } from './sources.js';
 
 export interface TrackerDependencies {
@@ -129,12 +130,29 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     const pins = new Map<Tracker, { fromFile: boolean; key: string | null; generation?: number }>();
     if (plane) pins.set('plane', planeFileKey ? { fromFile: true, key: planeFileKey } : { fromFile: false, key: null, generation: linked?.plane?.generation });
     if (linear) pins.set('linear', linearFileKey ? { fromFile: true, key: linearFileKey } : { fromFile: false, key: null, generation: linked?.linear?.generation });
-    return { plane, linear, github, accounts, pins };
+    // A browser sign-in has no key to choose. It reads by itself, and only for its own account.
+    const signedIn = new Map<Tracker, SignedInTracker>();
+    // An account that waits for a new sign-in or key keeps the rows read with it, as in Needs You.
+    const signedOut = new Set<Tracker>();
+    for (const tracker of ['plane', 'linear'] as const) {
+      const access = linked?.[tracker];
+      if (!access || !enabled(tracker) || (tracker === 'plane' ? planeFileKey : linearFileKey)) continue;
+      const account = linkedId(access.generation, null);
+      const readWith = previous.get(tracker)?.account;
+      if (access.signedIn) {
+        signedIn.set(tracker, access.signedIn);
+        accounts.set(tracker, account);
+      } else if (access.waiting) {
+        signedOut.add(tracker);
+        accounts.set(tracker, readWith?.startsWith(account + ':') ? readWith : account);
+      }
+    }
+    return { plane, linear, github, accounts, pins, signedIn, signedOut };
   }
 
   async function refresh(): Promise<{ result: SourceSnapshot; cold: boolean; retryMs: number; stale: boolean }> {
     const sources = new Map<WorkstreamSource, () => Promise<SourceRead>>();
-    const { plane, linear, github: account, accounts, pins } = chooseKeys();
+    const { plane, linear, github: account, accounts, pins, signedIn, signedOut } = chooseKeys();
     // Every request of a read, retries included, goes out only while the account it started with is
     // still the one connected; a Disconnect or a new account stops the read at its next request.
     const pinned = (tracker: Tracker) => trackerAccessGuard(config, tracker as 'linear' | 'plane', pins.get(tracker)!, readKey, request).fetch;
@@ -145,6 +163,10 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     if (linear) sources.set('linear', async () => ({ rows: await readLinear(config, linear, pinned('linear')) }));
     if (account) {
       sources.set('github', async () => ({ rows: [], prs: await readWaiting(account.ask, config, previous.get('github')?.prs) }));
+    }
+    for (const [tracker, read] of signedIn) sources.set(tracker, async () => ({ rows: await readSignedIn(config, tracker, read) }));
+    for (const tracker of signedOut) {
+      sources.set(tracker, () => Promise.reject(new TrackerReadError('The tracker waits for a new sign-in', 'signed_out')));
     }
     const configured = [...sources.keys()];
     // Rows read with another account, or a source no longer read, are never shown again.
@@ -178,10 +200,13 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       if (result.status === 'fulfilled') previous.set(tracker, { ...result.value, at: now(), account: accounts.get(tracker)! });
       else {
         unavailable.push(tracker);
-        // The other sources still show. One with nothing cached shows nothing, so it is asked again soon.
-        if (!previous.has(tracker)) cold = true;
-        asked = Math.max(asked, retryAfterOf(result.reason));
-        warn('Tracker source unavailable', { tracker, cachedRows: previous.has(tracker), reason: reasonOf(result.reason) });
+        // Asking again changes nothing for one that waits for the person, and its own row says so.
+        if (tracker === 'github' || !signedOut.has(tracker)) {
+          // The other sources still show. One with nothing cached shows nothing, so it is asked again soon.
+          if (!previous.has(tracker)) cold = true;
+          asked = Math.max(asked, retryAfterOf(result.reason));
+          warn('Tracker source unavailable', { tracker, cachedRows: previous.has(tracker), reason: reasonOf(result.reason) });
+        }
       }
       const cached = previous.get(tracker);
       if (cached) {
@@ -203,7 +228,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     workstreams.sort((a, b) => a.workspaceLabel.localeCompare(b.workspaceLabel) || a.title.localeCompare(b.title));
     return {
       result: {
-        configured, unavailable, workstreams,
+        configured, unavailable, workstreams, ...(signedOut.size ? { signedOut: [...signedOut] } : {}),
         syncedAt: times.length ? new Date(Math.min(...times)).toISOString() : null,
       },
       cold,

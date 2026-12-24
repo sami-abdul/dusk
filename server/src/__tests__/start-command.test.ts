@@ -59,6 +59,16 @@ describe('pnpm start', () => {
     expect(await start()).toEqual({ code: 1, out: `${BRAND.name} is not built yet. Run: sh scripts/install.sh\n` });
   });
 
+  it('names the command with its folder to somebody who is in another one', async () => {
+    const home = fs.realpathSync(path.dirname(root));
+    const said = (folder: string) => new Promise<string>((resolve) => {
+      execFile(process.execPath, [path.join(home, folder, 'scripts', 'start.mjs')], { cwd: home, env: { ...process.env, HOME: home } }, (_err, _out, stderr) => resolve(stderr));
+    });
+    expect(await said('my apps')).toBe(`${BRAND.name} is not built yet. Run: sh "${home}/my apps/scripts/install.sh"\n`);
+    fs.renameSync(root, path.join(home, 'apps'));
+    expect(await said('apps')).toBe(`${BRAND.name} is not built yet. Run: sh ~/apps/scripts/install.sh\n`);
+  });
+
   it('says so when the last build did not finish', async () => {
     built('');
     await run('scripts/build-stamp.mjs', 'begin');

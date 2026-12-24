@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sizeOf } from './copies.mjs';
 import { rightsProblem, roomProblem } from './make.mjs';
-import { APP, ROOT, systemProblem, userProblem } from './product.mjs';
+import { APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
 import { canStart, closedFolder, howItRuns, keepRunning, lastWords, quit, refuseServiceByHand, servicesOf, waitUntilItAnswers } from './running.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
@@ -92,7 +92,7 @@ async function move(p, named, given) {
   const [service, second] = services;
   if (second) {
     throw new Stop(`Two login services start ${APP} from this folder, ${service.name} and ${second.name}. Nothing was changed. ` +
-      `Remove one first: sh scripts/keep-running.sh uninstall --name ${second.name}`);
+      `Remove one first: ${command(p.root, `keep-running.sh uninstall --name ${second.name}`)}`);
   }
   const to = target(p.root, named);
   const runner = await howItRuns(p);

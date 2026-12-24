@@ -62,7 +62,7 @@ export { SETTINGS_SECTIONS, type SettingsSectionId } from '@/lib/location-links'
 const SECTION_DESCRIPTIONS: Record<SettingsSectionId, string> = {
   general: 'Alerts, what your inbox shows, and the tidying that runs by itself.',
   connections: 'Manage the machines that feed your inbox.',
-  connectors: 'Bring trackers, mail and chat into the inbox, each only after you agree to its access.',
+  connectors: 'What needs you in these tools shows up in your inbox.',
   about: 'Which version runs, how to update it, and the work of others in it.',
 };
 
@@ -441,13 +441,15 @@ export interface AutomationSettingsViewProps {
   initialSection?: SettingsSectionId;
   /** Bring the tidying plans into view once they are read, as the pick card asks. */
   focusTidyingPlan?: boolean;
+  /** The tool whose row Connectors opens at, as a suggestion in the inbox asks. */
+  openTool?: string | null;
 }
 
 /**
  * Unified Settings view:
  * - Automation & Cleanup: master toggle, the tidying plan with setup's cards, schedule interval
  *   pills, "Run all now", extensible task list, collapsible recent runs
- * - Connectors: consent-first Tier A (T3 MCP reuse), Tier B (OAuth PKCE), Tier C (Remote & Imported MCP)
+ * - Connectors: the tools, the same list as in setup
  * - Alerts: this browser, the kinds of alert and quiet hours
  * - Priority & Noise Rules management, and whether answers can be spoken
  */
@@ -461,6 +463,7 @@ export function AutomationSettingsView({
   intro,
   initialSection,
   focusTidyingPlan = false,
+  openTool,
 }: AutomationSettingsViewProps) {
   // An explicit section wins, so a stale `?tab=` in the address never overrides an in-app choice.
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
@@ -471,8 +474,8 @@ export function AutomationSettingsView({
   const [slowLoad, setSlowLoad] = useState(false);
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => snapshotBusyKeys());
   useAgainWhenBack(Boolean(notice?.unread), () => notice?.retry?.());
-  // The plans are brought into view once: another tab and back mounts them again, and must not scroll.
-  const [leftPlans, setLeftPlans] = useState(false);
+  // What this page was opened for comes into view once: another tab and back mounts it again, and must not scroll.
+  const [movedOn, setMovedOn] = useState(false);
   const loading = !settings && !notice;
   const settingsRef = useRef<AutomationSettingsState | null>(settings);
   settingsRef.current = settings;
@@ -606,7 +609,7 @@ export function AutomationSettingsView({
           <Tabs
             selectedIndex={SETTINGS_SECTIONS.indexOf(activeSection)}
             onSelect={(index) => {
-              setLeftPlans(true);
+              setMovedOn(true);
               setActiveSection(SETTINGS_SECTIONS[index] ?? 'general');
             }}
             size="compact"
@@ -630,7 +633,7 @@ export function AutomationSettingsView({
             <ConnectorsView
               workspaces={snapshot.workspaces}
               hiddenWorkspaceIds={snapshot.contextVisibility?.hiddenWorkspaceIds}
-              onOpenHealth={onOpenHealth}
+              openTool={movedOn ? null : openTool}
             />
           </Suspense>
         </TabsPanel>
@@ -752,7 +755,7 @@ export function AutomationSettingsView({
                 settings={settings}
                 saving={busyKeys.has('model-effort')}
                 saved={actions.getConfirmation('model-effort')?.label}
-                focus={focusTidyingPlan && !leftPlans}
+                focus={focusTidyingPlan && !movedOn}
                 onSave={savePlan}
                 onReload={reloadAutomationSettings}
               />
