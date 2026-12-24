@@ -391,7 +391,10 @@ async function runAutomationAction(task?: AutomationTaskConfig): Promise<void> {
     activeView?.setNotice(null);
     activeView?.applySettings(runResult.settings);
     activeView?.onSnapshot(runResult.snapshot);
-    if (runResult.runs.length && runResult.runs.every((run) => run.status === 'skipped')) {
+    if (!runResult.runs.length || (task && runResult.settings.tasks.some(({ id, waitsFor }) => id === task.id && waitsFor))) {
+      // Nothing could run. An older window offers a press on a part that has to wait.
+      toast.info(task?.label ?? 'Tidying', { description: runResult.summary });
+    } else if (runResult.runs.every((run) => run.status === 'skipped')) {
       activeView?.setConfirmation(key, 'Skipped', 'high');
       toast.info('Tidying is running already', { description: runResult.summary });
     } else if (runResult.runs.some((run) => run.status === 'skipped')) {
@@ -832,6 +835,9 @@ export function AutomationSettingsView({
 
               <div className="space-y-2.5" data-automation-task-list>
                 {settings.tasks.map((task) => {
+                  // While it can do nothing, the row says what it waits for and nothing of runs.
+                  const waits = Boolean(task.waitsFor);
+                  const failed = !waits && task.lastStatus === 'error';
                   const statusMeta = RUN_STATUS_META[task.lastStatus] ?? RUN_STATUS_META.idle;
                   const taskRunBusy = busyKeys.has(`run-task:${task.id}`) || task.lastStatus === 'running';
                   const taskToggleBusy = busyKeys.has(`toggle-task:${task.id}`);
@@ -843,7 +849,7 @@ export function AutomationSettingsView({
                       data-automation-task={task.id}
                       className={cn(
                         'rounded-2xl border bg-[var(--surface)] p-4 transition-colors',
-                        task.lastStatus === 'error'
+                        failed
                           ? 'border-[var(--u-urgent-edge)]'
                           : 'border-[var(--hairline)] hover:border-[var(--hairline-strong)]'
                       )}
@@ -857,8 +863,8 @@ export function AutomationSettingsView({
                             >
                               {task.label}
                             </h3>
-                            <ToneBadge tone={statusMeta.tone}>{statusMeta.label}</ToneBadge>
-                            {taskConfirm && (
+                            {!waits && <ToneBadge tone={statusMeta.tone}>{statusMeta.label}</ToneBadge>}
+                            {!waits && taskConfirm && (
                               <ToneBadge
                                 tone="ok"
                                 icon={<Check className="size-2.5" strokeWidth={2.5} aria-hidden />}
@@ -872,7 +878,13 @@ export function AutomationSettingsView({
                             {task.description}
                           </p>
 
-                          {task.lastRunAt && (
+                          {waits && task.enabled && (
+                            <p data-task-waits className="mt-2 text-[12.5px] leading-[18px] text-[var(--ink)]">
+                              {task.waitsFor}
+                            </p>
+                          )}
+
+                          {!waits && task.lastRunAt && (
                             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] leading-[17px] text-[var(--ink-tertiary)]">
                               <span className="tabular-nums">Last run {formatRelativeTime(task.lastRunAt)}</span>
                               {task.lastSummary && (
@@ -883,26 +895,28 @@ export function AutomationSettingsView({
                             </div>
                           )}
 
-                          {task.lastError && (
+                          {!waits && task.lastError && (
                             <p className="mt-2 rounded-lg bg-[var(--u-urgent-soft)] px-2.5 py-1.5 text-[12px] leading-[17px] text-[var(--u-urgent-ink)]">
                               {task.lastError}
                             </p>
                           )}
                         </div>
 
-                        <div className="flex w-full shrink-0 items-center justify-between gap-2.5 sm:w-auto">
-                          <Button
-                            type="button"
-                            size="compact"
-                            variant="secondary"
-                            leadingIcon={Play}
-                            loading={taskRunBusy}
-                            disabled={runAllBusy}
-                            data-run-task={task.id}
-                            onClick={() => void handleRun(task)}
-                          >
-                            Run now
-                          </Button>
+                        <div className={cn('flex w-full shrink-0 items-center gap-2.5 sm:w-auto', waits ? 'justify-end' : 'justify-between')}>
+                          {!waits && (
+                            <Button
+                              type="button"
+                              size="compact"
+                              variant="secondary"
+                              leadingIcon={Play}
+                              loading={taskRunBusy}
+                              disabled={runAllBusy}
+                              data-run-task={task.id}
+                              onClick={() => void handleRun(task)}
+                            >
+                              Run now
+                            </Button>
+                          )}
                           <ToggleSwitch
                             checked={task.enabled}
                             disabled={taskToggleBusy}

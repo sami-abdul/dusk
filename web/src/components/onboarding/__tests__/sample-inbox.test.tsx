@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, type CSSProperties } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DuskDemoCard, SampleProgress } from '../DuskDemoCard';
 import {
@@ -6,7 +6,7 @@ import {
   demoKeyActions,
   initialSampleInbox,
   nextTask,
-  SAMPLE_QUESTION,
+  SAMPLE_ASKS,
   SAMPLE_TRANSCRIPT,
   sampleInboxReducer,
   type SampleInboxState,
@@ -49,21 +49,20 @@ describe('sample inbox reducer', () => {
     expect(sampleInboxReducer(state, { type: 'voice-start', source: 'tap' })).toBe(state);
     expect(sampleInboxReducer(state, { type: 'back' })).toBe(state);
     state = reduce(state, { type: 'voice-stop' }, { type: 'voice-transcribed' });
-    expect(state).toMatchObject({ voicePhase: 'queued', transcript: SAMPLE_TRANSCRIPT, done: { voice: true } });
+    expect(state).toMatchObject({ voicePhase: 'queued', done: { voice: true } });
     expect(sampleInboxReducer(initialSampleInbox, { type: 'voice-transcribed' })).toBe(initialSampleInbox);
   });
 
   it('hides the noise first, and offers the rule for later ones after it', () => {
     const open = reduce(initialSampleInbox, { type: 'open', view: 'teach' });
-    expect(sampleInboxReducer(open, { type: 'teach' })).toBe(open);
+    expect(sampleInboxReducer(open, { type: 'always' })).toBe(open);
     const hidden = reduce(open, { type: 'hide' });
-    expect(hidden).toMatchObject({ hidden: true, done: { teach: false } });
-    expect(completedCount(hidden)).toBe(0);
+    expect(hidden).toMatchObject({ always: false, done: { teach: true } });
+    expect(completedCount(hidden)).toBe(1);
     expect(sampleInboxReducer(hidden, { type: 'hide' })).toBe(hidden);
-    const taught = reduce(hidden, { type: 'teach' });
-    expect(taught.done.teach).toBe(true);
-    expect(completedCount(taught)).toBe(1);
-    expect(sampleInboxReducer(taught, { type: 'reset' })).toBe(initialSampleInbox);
+    const always = reduce(hidden, { type: 'always' });
+    expect(always).toEqual({ ...hidden, always: true });
+    expect(sampleInboxReducer(always, { type: 'reset' })).toBe(initialSampleInbox);
   });
 });
 
@@ -97,8 +96,8 @@ describe('sample inbox keys', () => {
     expect(k(voice, 'Enter')).toEqual([{ type: 'voice-start', source: 'tap' }]);
     const teach = reduce(initialSampleInbox, { type: 'open', view: 'teach' });
     expect([k(teach, 'x'), k(teach, 'Enter')]).toEqual([[{ type: 'hide' }], [{ type: 'hide' }]]);
-    expect(k(reduce(teach, { type: 'hide' }), 'Enter')).toEqual([{ type: 'teach' }]);
-    expect(k(reduce(teach, { type: 'hide' }, { type: 'teach' }), 'Enter')).toBeNull();
+    expect(k(reduce(teach, { type: 'hide' }), 'Enter')).toEqual([{ type: 'always' }]);
+    expect(k(reduce(teach, { type: 'hide' }, { type: 'always' }), 'Enter')).toBeNull();
     expect(['x', 'Enter'].map((key) => k(teach, key, { repeat: true }))).toEqual([[], []]);
     expect(k(teach, 'Enter', { onControl: true })).toBeNull();
     expect(k(teach, 'x', { typing: true })).toBeNull();
@@ -126,13 +125,14 @@ describe('the sample inbox card', () => {
     vi.useFakeTimers();
     const card = await mountDemo();
     await click(byAttr(card.view(), 'data-demo-card', 'approve'));
-    expect(card.markup()).toContain(SAMPLE_QUESTION);
+    // It is clear what the press approves: each question stands with its safe default.
+    for (const { ask, safe } of SAMPLE_ASKS) expect(card.markup()).toContain(`<strong>${ask}</strong><span class="onb-ask-safe">Safe default: ${safe}</span>`);
     await click(byAttr(card.view(), 'data-demo-approve', true));
     expect(demo.state).toMatchObject({ celebrate: 1, done: { approve: true } });
     const html = card.markup();
     expect(html).toContain('Approved');
     expect(html).toContain('onb-confetti');
-    expect(html).toContain('3/3</div>');
+    expect(html.match(/onb-ask-number" data-done="true"/g)).toHaveLength(SAMPLE_ASKS.length);
     await act(async () => vi.advanceTimersByTime(APPROVE_ADVANCE_MS));
     expect(demo.state.view).toBe('voice');
     expect(http).not.toHaveBeenCalled();
@@ -146,16 +146,18 @@ describe('the sample inbox card', () => {
     expect(down.preventDefault).toHaveBeenCalled();
     expect(demo.state).toMatchObject({ view: 'voice', voicePhase: 'listening' });
     expect(card.markup()).toContain('onb-wave');
+    const reply = () => (byAttr(card.view(), 'data-demo-reply', true).style as CSSProperties).visibility;
+    expect(reply()).toBe('hidden');
     // Holding longer than a tap does not stop on its own.
     await act(async () => vi.advanceTimersByTime(TAP_LISTEN_MS * 2));
     expect(demo.state.voicePhase).toBe('listening');
     await act(async () => void demo.handleKey(spaceEvent(), 'up'));
     expect(demo.state.voicePhase).toBe('transcribing');
     await act(async () => vi.advanceTimersByTime(TRANSCRIBE_MS));
-    expect(demo.state).toMatchObject({ voicePhase: 'queued', transcript: SAMPLE_TRANSCRIPT });
-    const html = card.markup();
-    expect(html).toContain(SAMPLE_TRANSCRIPT);
-    expect(html).toContain('Nothing was sent.');
+    expect(demo.state.voicePhase).toBe('queued');
+    expect(reply()).toBe('visible');
+    expect(card.markup()).toContain(SAMPLE_TRANSCRIPT);
+    expect(card.markup()).toContain('This is a sample, so nothing was sent.');
     expect(http).not.toHaveBeenCalled();
   });
 
@@ -170,20 +172,20 @@ describe('the sample inbox card', () => {
     expect(demo.state.voicePhase).toBe('queued');
   });
 
-  it('hides the noise with X, and then its thread', async () => {
+  it('hides the noise with X, then its thread, and says that a sample saves no rule', async () => {
     const card = await mountDemo();
     const x = () => act(async () => void demo.handleKey({ ...spaceEvent(), key: 'x', code: 'KeyX' }, 'down'));
     await x();
     expect(demo.state.view).toBe('teach');
     await x();
-    expect(card.markup()).toContain('Hidden. The card is in Closed.');
+    expect(card.markup()).toContain('this card is in Closed now.');
     expect(card.markup()).toContain('Always hide this thread');
     await click(byAttr(card.view(), 'data-demo-teach', true));
-    expect(demo.state.done.teach).toBe(true);
-    expect(card.markup()).toContain('Later cards of this thread go to Closed.');
-    await click(byAttr(card.view(), 'data-demo-dock-back', true));
-    expect(card.markup()).toContain('1 noisy thread hidden');
-    expect(card.markup()).toContain('2 open');
+    expect(demo.state).toMatchObject({ always: true, done: { teach: true } });
+    expect(card.markup()).toContain('This is a sample, so no rule was saved.');
+    expect(card.markup()).not.toContain('Rule saved');
+    await act(async () => void demo.handleKey({ ...spaceEvent(), key: 'Escape', code: 'Escape' }, 'down'));
+    expect(card.markup()).toContain('2 of 12 threads need you');
   });
 
   it('listens on the window when standalone, and stops talking when the window loses focus', async () => {
@@ -206,7 +208,6 @@ describe('the sample inbox card', () => {
         { type: 'voice-stop' },
         { type: 'voice-transcribed' },
         { type: 'hide' },
-        { type: 'teach' },
         { type: 'back' },
       ] as const) {
         demo.dispatch(action);
@@ -228,8 +229,7 @@ describe('the sample inbox card', () => {
       { type: 'voice-start', source: 'tap' },
       { type: 'voice-stop' },
       { type: 'voice-transcribed' },
-      { type: 'hide' },
-      { type: 'teach' }
+      { type: 'hide' }
     );
     const html = renderToStaticMarkup(<SampleProgress state={all} />);
     expect(html).toContain('data-demo-progress="3"');

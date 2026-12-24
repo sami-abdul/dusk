@@ -128,7 +128,8 @@ function isTask(value: unknown): value is AutomationTaskConfig {
     isNullableString(value.lastRunAt) &&
     isNullableString(value.lastSummary) &&
     isNullableString(value.lastError) &&
-    isDuration(value.lastDurationMs)
+    isDuration(value.lastDurationMs) &&
+    (value.waitsFor === undefined || typeof value.waitsFor === 'string')
   );
 }
 
@@ -270,6 +271,7 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
         lastSummary: typeof t.lastSummary === 'string' ? t.lastSummary : null,
         lastError: typeof t.lastError === 'string' ? t.lastError : null,
         lastDurationMs: typeof t.lastDurationMs === 'number' ? t.lastDurationMs : null,
+        ...(isNonemptyString(t.waitsFor) && { waitsFor: t.waitsFor }),
       });
     }
   } else if (src.tasks && typeof src.tasks === 'object') {

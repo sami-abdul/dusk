@@ -80,7 +80,7 @@ export const PersonRow = memo(function PersonRow({
       data-comms-id={found?.itemId ?? person.conversations[0]?.itemId}
       data-next={person.next}
       data-attention={person.next === 'you' ? 'waiting_on_you' : person.next === 'draft' ? 'draft' : 'quiet'}
-      className="relative flex h-[54px] w-full shrink-0 items-center gap-2.5 rounded-xl pr-2.5 pl-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)]"
+      className="relative flex h-[54px] w-full shrink-0 items-center gap-2.5 rounded-xl pr-2.5 pl-2 text-left focus-ring-on-top"
     >
       {selected && (
         <motion.span

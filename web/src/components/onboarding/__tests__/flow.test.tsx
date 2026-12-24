@@ -1260,7 +1260,6 @@ describe('the setup flow', () => {
       demo.dispatch({ type: 'voice-stop' });
       demo.dispatch({ type: 'voice-transcribed' });
       demo.dispatch({ type: 'hide' });
-      demo.dispatch({ type: 'teach' });
       demo.dispatch({ type: 'back' });
     });
     await press(win, 'keydown', { key: 'Enter', target: target('none') });

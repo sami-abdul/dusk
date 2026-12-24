@@ -11,6 +11,7 @@ import {
   extractSnapshotClock,
   extractVaultFileDate,
 } from './collectors/comms.js';
+import { shownEntry } from './activity.js';
 import {
   classifyDefaultAction, fingerprintAsk, inferCardKindAndPriority, withoutClosingLines, type CardMark, type DispatchedReplyRecord,
 } from './collectors/t3.js';
@@ -4439,7 +4440,8 @@ export class Store {
 
   /**
    * Newest first, also of what happened in the same millisecond.
-   * Leaves out entries about a hidden workspace's rows. Once such a row is gone, its entries show.
+   * Leaves out entries about a hidden workspace's rows. Once such a row is gone, its entries show, but not those of
+   * a rule, which name what it went by.
    * The hidden targets are one list of plain keys, which SQLite builds once and can look up fast.
    */
   listRecentAudit(limit = 30, hiddenWorkspaces: readonly string[] = []): AuditEntry[] {
@@ -4458,12 +4460,14 @@ export class Store {
                UNION ALL SELECT 'thread:' || thread_id FROM cards
                  WHERE workspace IN hidden AND thread_id IS NOT NULL
                    AND thread_id NOT IN (SELECT thread_id FROM workstreams)
-             )
+             ) AND (target_type <> 'rule' OR target_id IN (
+               SELECT id FROM preference_rules WHERE workspace IS NULL OR workspace NOT IN hidden
+             ))
              ORDER BY created_at DESC, rowid DESC LIMIT ?`
           : 'SELECT * FROM audit_log ORDER BY created_at DESC, rowid DESC LIMIT ?'
       )
       .all(...hiddenWorkspaces, limit) as Record<string, unknown>[];
-    return rows.map((r) => ({
+    return rows.map((r) => shownEntry({
       id: String(r.id),
       action: String(r.action),
       targetType: String(r.target_type),
