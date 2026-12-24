@@ -157,7 +157,7 @@ Each workstream SHALL say in one sentence how it stands, name one next step, and
 - **THEN** it says "One question and one review wait for you." and its next step is the question
 
 #### Scenario: It waits on others
-- **WHEN** a pull request waits for a review by the login `tlindqvist`, and a tracker names Theo Lindqvist
+- **WHEN** the only pull request waits for a review by the login `tlindqvist`, and a tracker names Theo Lindqvist
 - **THEN** the workstream waits on "Theo"
 
 ### Requirement: When Dusk Looks

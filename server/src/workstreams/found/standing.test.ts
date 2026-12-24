@@ -24,7 +24,9 @@ describe('how people are called', () => {
 
 describe('how a workstream stands', () => {
   const today = '2026-12-24';
-  const blockedOn = (...who: string[]): TrackerPullRequest => ({ ...pull('northwind/app', 4, 'New start page'), reviewers: who, pills: [{ kind: 'blocked_on_reviewer', label: `PR open · Code review blocked on ${who.join(', ')}` }] });
+  const inReview = (number: number, title: string, ...who: string[]): TrackerPullRequest =>
+    ({ ...pull('northwind/app', number, title), reviewers: who, pills: [{ kind: 'blocked_on_reviewer', label: `PR open · Code review blocked on ${who.join(', ')}` }] });
+  const startPage = inReview(4, 'New start page', 'tlindqvist', 'danareyes');
   type Issues = Parameters<typeof row>[3];
   /** One workstream with this thread, these tasks and these pull requests in it. */
   function stand(issues: Issues, { line = {}, pulls = [], asks = [] }: { line?: Parameters<typeof thread>[2]; pulls?: TrackerPullRequest[]; asks?: OpenAsk[] } = {}) {
@@ -55,10 +57,38 @@ describe('how a workstream stands', () => {
     expect(next('Delete `*.log`, `tmp/*` and **`**/old`**?')).toBe('Answer: Delete *.log, tmp/* and **/old?');
   });
 
-  it('waits on the others by their first names', () => {
-    const said = stand([['NW-1', 'Design the icons', { by: 'Omar Haddad', due: '2026-12-22' }], ['NW-2', 'Nobody has this one', { due: '2026-12-01' }]], { pulls: [blockedOn('tlindqvist', 'danareyes')] });
-    expect(said).toMatchObject({ standing: 'waiting', status: "Theo still has one review to do, and one task of Omar's is late.", waitsOn: ['Omar', 'Theo'], next: null });
-    expect(stand([['NW-1', 'Icons', { by: 'Omar Haddad', state: 'unstarted' }]])).toMatchObject({ waitsOn: [], status: 'One task is open.' });
+  const omars = (title: string, more: Issues[number][2] = {}): Issues[number] => ['NW-1', title, { by: 'Omar Haddad', moved: 4, ...more }];
+  const own = { by: 'Dana Reyes' };
+  const late = { due: '2026-12-20' };
+  const blocked = { called: 'Blocked' };
+  it.each<[string, Issues, TrackerPullRequest[], string, string[]]>([
+    ['the only pull request', [], [startPage], 'Everything waits for Theo\'s review of “New start page”.', ['Theo']],
+    ['the pull request of a task, the person\'s own too', [['NW-1', 'Start page', { ...own, moved: 0, pulls: [startPage] }], ['NW-2', 'Some day', { ...own, state: 'backlog' }]], [], 'Everything waits for Theo\'s review of “New start page”.', ['Theo']],
+    ['the reviewer of a late task, and not whoever has it', [omars('Start page', { ...late, pulls: [startPage] })], [], 'Everything waits for Theo\'s review of “New start page”.', ['Theo']],
+    ['a late task that nobody moved lately, beside one that is not begun', [omars('Draw the icons', late), ['NW-2', 'Order the signs', { state: 'unstarted', moved: 0 }]], [], 'Everything waits for Omar\'s late task “Draw the icons”.', ['Omar']],
+    ['a task that was blocked today', [omars('Draw the icons', { ...blocked, moved: 0 })], [], 'Everything waits for Omar\'s blocked task “Draw the icons”.', ['Omar']],
+    ['two people, beside a task that somebody has put down', [omars('Draw the icons', late), ['NW-2', 'Order the signs', { by: 'Mia Chen', moved: 3 }]], [startPage], 'It waits for Theo\'s review of “New start page” and Omar\'s late task “Draw the icons”.', ['Omar', 'Theo']],
+    ['two of the same kind', [], [startPage, inReview(5, 'New footer', 'ohaddad')], 'Everything waits for Theo and Omar\'s two reviews.', ['Theo', 'Omar']],
+    ['one with a long name', [omars(`**Icons** for ${'all the pages and '.repeat(5)}more`, late)], [], 'Everything waits for Omar\'s late task “Icons for all the pages and all the pages and all the pages…”.', ['Omar']],
+  ])('waits when all of it stands still for somebody else: %s', (_which, issues, pulls, status, waitsOn) => {
+    expect(stand(issues, { pulls })).toMatchObject({ standing: 'waiting', status, waitsOn, next: null });
+  });
+
+  it.each<[string, Issues, Parameters<typeof stand>[1], string, string]>([
+    ['something waits for the person too', [['NW-1', 'Send the contract', { ...own, due: today }]], {}, 'needs_you', 'One task is due today.'],
+    ['an agent is at work', [], { line: { running: true } }, 'moving', 'An agent is at work, and Theo still has one review to do.'],
+    ['the person has a task to go on with', [['NW-1', 'Send the contract', { ...own, state: 'unstarted', moved: 9 }]], {}, 'quiet', 'Theo still has one review to do.'],
+    ['another pull request waits for no review', [], { pulls: [startPage, pull('northwind/app', 5, 'New footer')] }, 'quiet', 'Theo still has one review to do.'],
+    ['somebody moved another task since yesterday', [['NW-1', 'Draw the icons', { by: 'Omar Haddad', moved: 1 }]], {}, 'moving', 'Theo still has one review to do.'],
+    ['somebody moved the late one since yesterday', [omars('Draw the icons', { ...late, moved: 1 })], {}, 'moving', "Theo still has one review to do, and one task of Omar's is late."],
+  ])('does not wait while %s, and the panel still says who has something to do', (_why, issues, more, standing, status) => {
+    const said = stand(issues, { pulls: [startPage], ...more });
+    expect(said).toMatchObject({ standing, status, waitsOn: [] });
+    expect(said.waits.map(({ on }) => on)).toContain('Theo');
+  });
+
+  it('waits on nobody who only has a task to do', () => {
+    expect(stand([omars('Icons', { state: 'unstarted' })])).toMatchObject({ standing: 'moving', waitsOn: [], status: 'One task is open.' });
   });
 
   it('moves while an agent works or something changed this week, and is quiet otherwise', () => {
@@ -69,8 +99,9 @@ describe('how a workstream stands', () => {
   });
 
   it('names the own task that was begun as the next step, and not one of the backlog', () => {
-    const own = { by: 'Dana Reyes' };
     expect(stand([['NW-1', 'Some day', { ...own, state: 'backlog' }], ['NW-2', 'Not begun', { ...own, state: 'unstarted' }], ['NW-3', 'Begun', { ...own, moved: 9 }]]).next).toEqual({ text: 'Begun', url: 'https://example.com/NW-3' });
     expect(stand([['NW-1', 'Some day', { ...own, state: 'backlog' }]]).next).toBeNull();
+    // Theo has the pull request of the one that was begun.
+    expect(stand([['NW-2', 'Not begun', { ...own, state: 'unstarted' }], ['NW-3', 'Begun', { ...own, pulls: [startPage] }]]).next).toEqual({ text: 'Not begun', url: 'https://example.com/NW-2' });
   });
 });

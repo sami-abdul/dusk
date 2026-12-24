@@ -1,5 +1,5 @@
 import type { FoundWorkstream, TrackerPullRequest, WorkstreamStep, WorkstreamWait } from '../../types.js';
-import { DAY, isMe, type WorkFacts } from './facts.js';
+import { DAY, isMe, type Pull, type Task, type WorkFacts } from './facts.js';
 import type { People } from './people.js';
 import type { Share } from './shares.js';
 
@@ -29,10 +29,13 @@ export type Standing = Pick<FoundWorkstream, 'standing' | 'status' | 'next' | 'w
 
 /** Something moves there while its last change is no older than this. */
 const MOVING_MS = 7 * DAY;
+/** Somebody is on a task in progress while its last change is no older than this. */
+const ON_IT_MS = 2 * DAY;
 /** The states in which a task waits for somebody, whatever a team calls them. */
 const HELD_UP = /block|wait|hold|pending|feedback|clarif|question|stuck/iu;
 const URGENT = ['urgent', 'high', 'normal', 'medium', 'low'];
 const STEP_CHARS = 120;
+const TITLE_CHARS = 60;
 
 const NUMBERS = 'no one two three four five six seven eight nine ten eleven twelve'.split(' ');
 const spelled = (count: number) => NUMBERS[count] ?? String(count);
@@ -46,9 +49,9 @@ const sentence = (parts: readonly string[]) => {
 const isoOf = (at: number) => (at > 0 ? new Date(at).toISOString() : null);
 const timeOf = (at: string | null) => (at ? Date.parse(at) || 0 : 0);
 
-/** Those whose review a pull request waits for, by the name that GitHub or the settings file has. */
-const reviewersOf = ({ pills }: TrackerPullRequest) =>
-  pills.filter(({ kind }) => kind === 'blocked_on_reviewer').flatMap(({ label }) => label.split(' blocked on ').at(-1)!.split(', ')).filter(Boolean);
+/** The others whose review a pull request waits for, by the name that GitHub or the settings file has. */
+const reviewersOf = ({ pills }: TrackerPullRequest, me: Now['me']) =>
+  pills.filter(({ kind }) => kind === 'blocked_on_reviewer').flatMap(({ label }) => label.split(' blocked on ').at(-1)!.split(', ')).filter((name) => name && !isMe(name, me));
 const has = ({ pills }: TrackerPullRequest, ...kinds: TrackerPullRequest['pills'][number]['kind'][]) => pills.some(({ kind }) => kinds.includes(kind));
 
 /** Everybody that the tasks and the pull requests name. */
@@ -63,7 +66,7 @@ export function waitsIn({ tasks, pulls }: Pick<Share, 'tasks' | 'pulls'>, { me, 
   for (const { shown, review, movedAt } of pulls) {
     const about = { kind: 'review' as const, text: shown.title, ref: `#${shown.number}`, since: isoOf(movedAt), url: shown.url };
     if (review) waits.push({ on: 'you', ...about });
-    for (const on of new Set(reviewersOf(shown).filter((name) => !isMe(name, me)).map((name) => people.call(name)))) waits.push({ on, ...about });
+    for (const on of new Set(reviewersOf(shown, me).map((name) => people.call(name)))) waits.push({ on, ...about });
   }
   for (const { issue, open, mine } of tasks) {
     // Nobody has it, so it waits on nobody.
@@ -75,6 +78,26 @@ export function waitsIn({ tasks, pulls }: Pick<Share, 'tasks' | 'pulls'>, { me, 
   }
   const order = ({ on, kind }: WorkstreamWait) => (on === 'you' ? 0 : 10) + ['late', 'review', 'due', 'answer'].indexOf(kind);
   return waits.sort((a, b) => order(a) - order(b) || (a.since ?? '9').localeCompare(b.since ?? '9'));
+}
+
+/** The pull requests that others have to review, and the tasks that wait with all of theirs. */
+function inReview({ tasks, pulls }: Share, me: Now['me']): ReadonlySet<Pull | Task> {
+  const those = new Map(pulls.filter(({ shown }) => reviewersOf(shown, me).length).map((pull) => [pull.id, pull]));
+  return new Set([...those.values(), ...tasks.filter((task) => task.pulls.size && [...task.pulls].every((id) => those.has(id)))]);
+}
+
+const isBegun = ({ open, issue }: Task) => open && issue.stateGroup === 'started';
+/** Whether something there goes on: a pull request that nobody else has to review, or a task in progress that somebody moved lately. One that is held up goes on in no case. */
+const goesOn = ({ tasks, pulls }: Share, waiting: ReadonlySet<Pull | Task>, now: number) => pulls.some((pull) => !waiting.has(pull))
+  || tasks.some((task) => isBegun(task) && !waiting.has(task) && !HELD_UP.test(task.issue.stateName) && timeOf(task.issue.updatedAt) > now - ON_IT_MS);
+
+/** What a workstream that stands still waits for: "Theo's review of “Gift cards”", or "Theo's two reviews and Omar's late task “Holidays”". */
+function heldUpBy(waits: readonly WorkstreamWait[]): string {
+  return listed(([['review', 'review of', 'reviews'], ['late', 'late task', 'late tasks'], ['answer', 'blocked task', 'blocked tasks']] as const).flatMap(([kind, one, many]) => {
+    const those = waits.filter((wait) => wait.kind === kind);
+    const [things, people] = [new Set(those.map(({ url }) => url)).size, [...new Set(those.map(({ on }) => on))]];
+    return things ? [`${listed(people.slice(0, 3))}'s ${things === 1 ? `${one} “${cut(those[0].text, TITLE_CHARS)}”` : `${spelled(things)} ${many}`}`] : [];
+  }));
 }
 
 /** What the others still have to do: "Theo still has one review to do", or "one task of Omar's is late". */
@@ -115,13 +138,13 @@ function wordsOf(line: string): string {
     .replace(/(?<![\p{L}\p{N}*])\*(\S(?:[^*]*\S)?)\*(?![\p{L}\p{N}*])/gu, '$1')
     .replace(/\0(\d+)\0/gu, (_all, at: string) => code[Number(at)] ?? '');
 }
-const cut = (text: string) => {
+const cut = (text: string, most = STEP_CHARS) => {
   const line = wordsOf(text.trim().split('\n')[0]);
-  return line.length > STEP_CHARS ? `${line.slice(0, STEP_CHARS).replace(/\s+\S*$/u, '')}…` : line;
+  return line.length > most ? `${line.slice(0, most).replace(/\s+\S*$/u, '')}…` : line;
 };
 
-/** What the person does next there: what waits for them first, then what they have begun. */
-function nextOf({ tasks, pulls }: Share, waits: readonly WorkstreamWait[], [ask]: readonly OpenAsk[]): WorkstreamStep | null {
+/** What the person does next there: what waits for them first, then what they have begun. A task of theirs that others review is no step. */
+function nextOf({ tasks, pulls }: Share, waits: readonly WorkstreamWait[], [ask]: readonly OpenAsk[], waiting: ReadonlySet<Pull | Task>): WorkstreamStep | null {
   if (ask) return { text: `Answer: ${cut(ask.text)}`, url: null };
   const wait = waits.find(({ on }) => on === 'you');
   if (wait) return { text: wait.kind === 'review' ? `Review: ${cut(wait.text)}` : cut(wait.text), url: wait.url };
@@ -133,7 +156,7 @@ function nextOf({ tasks, pulls }: Share, waits: readonly WorkstreamWait[], [ask]
     ?? step('Solve the merge conflict', 'conflicts');
   if (pull) return pull;
   const rank = (one: string) => (URGENT.includes(one) ? URGENT.indexOf(one) : URGENT.length);
-  const [task] = tasks.filter(({ open, mine, issue }) => open && mine && issue.stateGroup !== 'backlog').sort((a, b) =>
+  const [task] = tasks.filter((one) => one.open && one.mine && one.issue.stateGroup !== 'backlog' && !waiting.has(one)).sort((a, b) =>
     Number(b.issue.stateGroup === 'started') - Number(a.issue.stateGroup === 'started') || rank(a.issue.priority) - rank(b.issue.priority)
       || (a.issue.dueDate ?? '9').localeCompare(b.issue.dueDate ?? '9') || timeOf(b.issue.updatedAt) - timeOf(a.issue.updatedAt));
   return task ? { text: cut(task.issue.title), url: task.issue.url } : null;
@@ -142,17 +165,23 @@ function nextOf({ tasks, pulls }: Share, waits: readonly WorkstreamWait[], [ask]
 /** All that can be said of what is in a workstream. `asks` has the most urgent first. */
 export function standingOf(share: Share, asks: readonly OpenAsk[], at: Now): Standing {
   const { threads, tasks, pulls } = share;
-  const waits = waitsIn(share, at);
+  const [waits, waiting] = [waitsIn(share, at), inReview(share, at.me)];
   const running = threads.filter((thread) => thread.running).length;
+  const next = nextOf(share, waits, asks, waiting);
+  // Whoever has a task that others review holds nothing up. The reviewer does.
+  const holders = waitsIn({ tasks: tasks.filter((task) => !waiting.has(task)), pulls }, at).filter(({ on }) => on !== 'you');
+  // One thing that waits for somebody is not enough: nothing else there may go on, with the person or without them. What waits for them is their next step.
+  const isHalted = holders.length > 0 && !running && !next && !goesOn(share, waiting, at.now);
+  const isAll = tasks.every((task) => !isBegun(task) || waiting.has(task) || holders.some(({ url }) => url === task.issue.url));
   const moved = [...threads.map(({ movedAt }) => movedAt), ...pulls.map(({ movedAt }) => movedAt), ...tasks.map(({ issue }) => timeOf(issue.updatedAt))].reduce((a, b) => Math.max(a, b), 0);
   const counts = {
     // The person's own. What agents do for them is in the pull requests and in what they ask.
     threads: threads.filter((thread) => thread.own && !thread.settled).length, tasks: tasks.filter((task) => task.open).length, pullRequests: pulls.length,
   };
   return {
-    standing: asks.length || waits.some(({ on }) => on === 'you') ? 'needs_you' : running ? 'moving' : waits.length ? 'waiting' : moved > at.now - MOVING_MS ? 'moving' : 'quiet',
-    status: statusOf(counts, waits, asks.length, running) ?? (counts.threads ? null : 'Nothing is open.'),
-    next: nextOf(share, waits, asks), waitsOn: [...new Set(waits.filter(({ on }) => on !== 'you').map(({ on }) => on))],
+    standing: asks.length || waits.some(({ on }) => on === 'you') ? 'needs_you' : isHalted ? 'waiting' : running || moved > at.now - MOVING_MS ? 'moving' : 'quiet',
+    status: isHalted ? sentence([`${isAll ? 'everything' : 'it'} waits for ${heldUpBy(holders)}`]) : statusOf(counts, waits, asks.length, running) ?? (counts.threads ? null : 'Nothing is open.'),
+    next, waitsOn: isHalted ? [...new Set(holders.map(({ on }) => on))] : [],
     asks: asks.length, askCards: asks.map(({ card }) => card), counts, movedAt: isoOf(moved),
   };
 }
