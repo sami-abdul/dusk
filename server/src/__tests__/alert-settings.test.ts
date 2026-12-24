@@ -28,6 +28,12 @@ const card = (over: Partial<InboxCard> = {}): InboxCard => ({
   metadata: {}, ...over,
 }) as InboxCard;
 
+/** A card of an agent on a linked computer, by the ID of that computer. Every one of them is called Studio. */
+const from = (environmentId: string, id: string, over: Partial<InboxCard> = {}) => card({
+  id, fingerprint: id, askMessageId: id, askCreatedAt: new Date().toISOString(),
+  metadata: { environment: { environmentId, environmentName: 'Studio', threadId: id, askId: id } }, ...over,
+});
+
 const NEVER_QUIET: QuietHoursConfig = { enabled: false, start: '22:00', end: '08:00', timezone: null };
 /** The rule in front of the API, where everybody would still be let in. */
 const ANYBODY = { still: () => true, recheck: async () => {} };
@@ -178,22 +184,40 @@ describe('which cards alert', () => {
   it('those that a computer brings at once make one alert, for the most urgent or the newest of them', async () => {
     const { push, alerted } = copy();
     const words = () => vi.mocked(webpush.sendNotification).mock.calls.map(([, body]) => JSON.parse(String(body)).title);
-    const ask = (n: number, over: Partial<InboxCard> = {}) => card({ id: `ask-${n}`, fingerprint: `ask-${n}`, title: `Ask ${n}`, askMessageId: `ask-${n}`,
-      askCreatedAt: new Date(Date.now() + n * 1000).toISOString(), ...over });
+    const ask = (n: number, over: Partial<InboxCard> = {}) =>
+      from('studio', `ask-${n}`, { title: `Ask ${n}`, askCreatedAt: new Date(Date.now() + n * 1000).toISOString(), ...over });
     const quiet = ask(9, { priority: 'low' });
-    expect(await push.notifyTogether([ask(1), ask(3), quiet, ask(2)], 'Studio')).toBe(true);
-    await push.notifyTogether([ask(4), ask(5, { priority: 'urgent' }), ask(6)], 'Studio');
+    expect(await push.notifyTogether([ask(1), ask(3), quiet, ask(2)])).toBe(true);
+    await push.notifyTogether([ask(4), ask(5, { priority: 'urgent' }), ask(6)]);
     expect(words()).toEqual(['Studio: 3 cards need you', '[Urgent] Studio: 3 cards need you']);
     expect(alerted()).toEqual(['ask-3', 'ask-5']);
     // Each of them counts as told. A quiet card among them is none, and one that is left alerts with its own words.
     for (const n of [1, 2, 3, 4, 5, 6]) await push.notifyForCard(ask(n));
-    expect(await push.notifyTogether([ask(1), quiet], 'Studio')).toBe(false);
-    await push.notifyTogether([ask(7), ask(1), quiet], 'Studio');
+    expect(await push.notifyTogether([ask(1), quiet])).toBe(false);
+    await push.notifyTogether([ask(7), ask(1), quiet]);
     expect(words().slice(2)).toEqual(['Ask 7']);
     // Nothing reached the browser, so all of them are told of by the next try.
     vi.mocked(webpush.sendNotification).mockRejectedValueOnce({ statusCode: 503, body: '' });
-    expect([await push.notifyTogether([ask(8), ask(10)], 'Studio'), await push.notifyTogether([ask(8), ask(10)], 'Studio')]).toEqual([false, true]);
+    expect([await push.notifyTogether([ask(8), ask(10)]), await push.notifyTogether([ask(8), ask(10)])]).toEqual([false, true]);
     expect(words().slice(3)).toEqual(['Studio: 2 cards need you', 'Studio: 2 cards need you']);
+  });
+
+  it('also when two of them have one name, and in a browser that was signed up for only some of these cards', async () => {
+    const store = new Store(':memory:');
+    const { push, browsers } = copy(store);
+    const urgent = from('studio', 'ask-1', { priority: 'urgent' });
+    const tablet = 'https://fcm.googleapis.com/fcm/send/tablet';
+    signUpIn(store, tablet, '2026-01-15T14:00:00Z');
+    vi.setSystemTime(Date.now() + HOUR);
+    const cards = [urgent, from('studio', 'ask-2'), from('studio-2', 'ask-3'), from('studio-2', 'ask-4')];
+    const alone = from('studio', 'ask-5');
+    push.bringTogether(cards);
+    expect(push.sortOut([...cards, alone])).toEqual({ alone: [alone], together: [cards.slice(0, 2), cards.slice(2)] });
+    await push.notifyTogether(cards.slice(0, 2));
+    expect(browsers()).toEqual([LAPTOP, tablet]);
+    // What was there before it signed up is no news to it.
+    await push.notifyTogether([from('studio', 'ask-6', { askCreatedAt: urgent.askCreatedAt }), from('studio', 'ask-7', { askCreatedAt: urgent.askCreatedAt })]);
+    expect(browsers().slice(2)).toEqual([LAPTOP]);
   });
 
   it('the ones that never alerted in an earlier version stay quiet after the update', async () => {
@@ -262,12 +286,11 @@ describe('changing alerts in Settings', () => {
     const sent = vi.spyOn(webpush, 'sendNotification').mockResolvedValue(took);
     await send('PATCH', '/api/alerts', { quietHours: { start: '23:00', end: '06:30', timezone: 'UTC' }, alerts: { urgentFailures: false } });
     vi.setSystemTime(new Date('2026-07-16T03:00:00Z'));
-    const ask = (id: string, kind: CardKind = 'decision') => card({ id, kind, fingerprint: id, askMessageId: id, askCreatedAt: new Date().toISOString() });
-    const cards = [ask('ask-1'), ask('ask-2'), ask('failed', 'failed_run')];
-    expect(await server!.push.notifyTogether(cards, 'Studio')).toBe(false);
+    const cards = [from('studio', 'ask-1'), from('studio', 'ask-2'), from('studio', 'failed', { kind: 'failed_run' })];
+    expect(await server!.push.notifyTogether(cards)).toBe(false);
     expect(sent).not.toHaveBeenCalled();
     vi.setSystemTime(new Date('2026-07-16T06:31:00Z'));
-    expect(await server!.push.notifyTogether(cards, 'Studio')).toBe(true);
+    expect(await server!.push.notifyTogether(cards)).toBe(true);
     expect(sent.mock.calls.map(([, body]) => JSON.parse(String(body)).title)).toEqual(['Studio: 2 cards need you']);
   });
 

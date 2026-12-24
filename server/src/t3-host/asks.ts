@@ -609,6 +609,8 @@ export interface ThreadEvidence {
   asides?: readonly Aside[];
   /** What T3 says of how the run of a message goes, or how it ended. A run it says nothing of counts as over. */
   runStatus?: (mark: MessageMark) => string | undefined;
+  /** Since when a question in plain words is an ask there, in milliseconds. One from before is none, so it takes no other one's place. */
+  plainSince?: number;
 }
 
 /** A message from this inbox that left its ask open, such as a question back. To T3 it is a person's message like any other. */
@@ -854,7 +856,7 @@ function isForAgent(mark: MessageMark, earlier: readonly MessageMark[]): boolean
  * or was cut short, only a question that is surely for the person counts.
  */
 function searchPlain(evidence: ThreadEvidence): { ask: MessageMark | null; end: MessageMark | null } {
-  const { runStatus = () => undefined } = evidence;
+  const { runStatus = () => undefined, plainSince = -Infinity } = evidence;
   const wrote = Math.max(wroteAt(evidence) ?? -Infinity, evidence.formAt);
   const newestFirst = evidence.marks.map((mark, index) => ({ mark, index })).filter(({ mark }) => !mark.streaming)
     .sort((a, b) => time(b.mark.writtenAt) - time(a.mark.writtenAt) || b.index - a.index).map(({ mark }) => mark);
@@ -874,7 +876,7 @@ function searchPlain(evidence: ThreadEvidence): { ask: MessageMark | null; end: 
     const status = runStatus(mark);
     if (GOES_ON.has(status) || status === UNDONE) continue;
     const whole = ends && !CUT_SHORT.has(status);
-    if (!mark.plain || !(whole || mark.plain.sure) || isForAgent(mark, newestFirst.slice(at + 1))) continue;
+    if (!mark.plain || time(mark.writtenAt) < plainSince || !(whole || mark.plain.sure) || isForAgent(mark, newestFirst.slice(at + 1))) continue;
     if (!mark.plain.offer) return { ask: mark, end: null };
     offer ??= mark;
   }
@@ -1166,6 +1168,7 @@ export function closedIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { co
   const evidence = emptyEvidence(known.threadId);
   const { marks } = noteRead(evidence, { messages, runs }, Infinity);
   evidence.runStatus = ({ runId }) => runs.find((run) => run.id === runId)?.status;
+  evidence.plainSince = known.plainSince;
   const closed = closureOf({ ...ask, kind: ask.kind }, withAsides(evidence, asides), true, runs);
   if (closed) return closed.note;
   const own = evidence.marks.find((m) => m.id === ask.askId);

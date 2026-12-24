@@ -3,7 +3,7 @@
 ### Requirement: A Question in Plain Words Is a Card
 When an agent has ended its run with a message that has no closing lines and asks the person for something, the Inbox SHALL show a card for it. A message asks when it puts a question to the person, asks for an answer without a question mark, names what the agent needs from the person before it can go on, or says that it goes on once the person has said or done something. It SHALL count wherever it stands in the message, also above a list of choices or above reasons. The question marks "?", "？" and "؟" count.
 
-Words in code, quotes, links and tables SHALL NOT count. Neither SHALL what somebody else asked, such as the paragraph or the list right below "The customer wrote:", a question that the message answers itself, a sentence about what an app asks or needs, nor a closing courtesy such as "Let me know if you want pictures too" or "Feel free to ask".
+Words in code, quotes, links and tables SHALL NOT count. Neither SHALL what somebody else asked, such as the paragraph or the list right below "The customer wrote:", a question that the message answers itself, a sentence about what an app asks or needs, one that says that nothing is needed, nor a closing courtesy such as "Let me know if you want pictures too" or "Feel free to ask".
 
 The card SHALL show what is asked as its title and the whole message below it, and take an answer like every other card. A message that has closing lines SHALL be judged by them alone.
 
@@ -22,6 +22,14 @@ The card SHALL show what is asked as its title and the whole message below it, a
 #### Scenario: A report about a form
 - **WHEN** a message says "The form needs your name. Nothing is sent until you press the button." and asks nothing itself
 - **THEN** there is no card
+
+#### Scenario: Nothing is needed
+- **WHEN** a message ends with "No action needed from you." or "This does not need your approval."
+- **THEN** there is no card
+
+#### Scenario: A word about the question
+- **WHEN** a message ends with "Should I delete the old table? It is still used by the nightly job."
+- **THEN** there is a card, because only the person can say whether they want that
 
 #### Scenario: An answer
 - **WHEN** the person answers that card in the Inbox
@@ -106,12 +114,18 @@ A message SHALL count whole only when it ended a run that got through. When the 
 - **WHEN** a run is stopped right after "Should I publish it now, or wait until Monday?"
 - **THEN** the question has a card
 
-### Requirement: One Card for One Thread
-A question in plain words SHALL have no card while T3 itself asks something in that thread, or while closing lines or a failed run have one. When nothing else waits there any more, its card SHALL come back as it was, without a second alert. A question from an earlier run SHALL go before a failed run. An answer to one of T3's own forms SHALL close what the agent asked in its text before that form.
+### Requirement: One Card for One Stop
+A question in plain words SHALL have no card while T3 itself asks something in that thread, while closing lines have one, or when the run that asked it failed, whose card says both. When nothing else waits there any more, its card SHALL come back as it was, without a second alert. An answer to one of T3's own forms SHALL close what the agent asked in its text before that form.
+
+A run that fails after the question is a stop of its own. Its card SHALL stand next to that of the question and alert as always. An offer SHALL wait until that is over. Which cards a thread has SHALL NOT depend on whether Dusk was running at the time, started since, or has just been connected.
 
 #### Scenario: T3 asks for an approval
 - **WHEN** T3 waits for an approval in a thread with such a question
 - **THEN** only the approval has a card, and the question has one again once that is decided
+
+#### Scenario: A run fails later
+- **WHEN** an agent asks and stops, and a run that a schedule began in its thread fails
+- **THEN** the question and the failed run both have a card, also after Dusk started again, and both close when the person writes in that thread
 
 #### Scenario: T3 asks the same with its form
 - **WHEN** an agent writes a question, asks it with T3's form in the same run, and goes on once the person has answered the form
@@ -129,7 +143,7 @@ A question in plain words SHALL make a card only when it was written less than t
 - **THEN** what its agents asked in that week is on the list
 
 ### Requirement: One Alert for a Machine That Is Back
-All cards that a machine brings as it connects SHALL make one alert, which says how many there are. It SHALL go out once every thread of the machine is read, and at the latest half a minute after the first of these cards. None of them SHALL alert by itself later. While the alert cannot go out, such as in the quiet hours or while no browser can be reached, it SHALL wait as one alert, also over a restart, and then count the cards that are still open. What an agent asks after the machine sent its list SHALL alert by itself.
+All cards that a machine brings as it connects SHALL make one alert, which says how many there are. It SHALL go out once every thread of the machine is read, and at the latest half a minute after the first of these cards. None of them SHALL alert by itself later, also when Dusk starts again before all of them are here. The alert SHALL reach every browser that was signed up when one of these cards was asked. While it cannot go out, such as in the quiet hours or while no browser can be reached, it SHALL wait as one alert, also over a restart, and then count the cards that are still open. Two machines with one name SHALL make two. What an agent asks after the machine sent its list SHALL alert by itself.
 
 #### Scenario: A week away
 - **WHEN** a machine comes back whose agents asked sixty questions meanwhile
@@ -140,7 +154,7 @@ All cards that a machine brings as it connects SHALL make one alert, which says 
 - **THEN** one alert goes out at the end of the quiet hours, and says "2 cards need you"
 
 ### Requirement: Agents That Follow the Kit
-On a computer where the kit is installed whose agents write closing lines, a question in plain words SHALL NOT make a card. When the kit has been gone for ten minutes, only what is asked after it was last seen SHALL count. A question that is on the list when the kit appears SHALL stay there.
+On a computer where the kit is installed whose agents write closing lines, a question in plain words SHALL NOT make a card. When the kit has been gone for ten minutes, only what is asked after it was last seen SHALL count. A question that is on the list when the kit appears SHALL stay there, also when its agent asks something else later.
 
 #### Scenario: The kit is installed
 - **WHEN** the kit's folder exists on the computer Dusk runs on

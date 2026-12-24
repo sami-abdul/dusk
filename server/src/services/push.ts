@@ -6,6 +6,7 @@ import type { AlertRefusal, AlertSettings, QuietHoursConfig, TestAlertResult } f
 import type { Store } from '../db.js';
 import { isQuietAt } from '../onboarding/quiet-hours.js';
 import type { LetInAs } from '../own-devices.js';
+import { linkedSource } from '../t3-host/linked-source.js';
 import type { EnvironmentSource, InboxCard, RuntimeConfig } from '../types.js';
 
 /**
@@ -166,7 +167,7 @@ export interface AlertAccess {
  * a pull request, a merge or a deploy, and Apple refused every one of theirs.
  */
 const NOBODY_LEFT_OUT_SINCE_KEY = 'alerts_leave_nobody_out_since';
-/** The cards that alert together, by their ID, each with the name of the machine that brought them. */
+/** The cards that alert together with the others of their machine, by their ID. */
 const TOGETHER_KEY = 'alerts_together';
 
 export class PushService {
@@ -299,14 +300,14 @@ export class PushService {
     }
   }
 
-  /** The browsers a card alerts: the ones signed up when it came, so a new one gets no old cards. */
-  private browsersFor(card: InboxCard) {
-    const cameBefore = (time: string) => Date.parse(card.askCreatedAt) < Date.parse(time);
-    // What was left out until the update stays so while it waits, or all of it rings at once.
-    const beforeUpdate = cameBefore(this.nobodyLeftOutSince);
-    if (beforeUpdate && card.kind === 'pr_review') return [];
-    return this.devices().filter((sub) =>
-      !cameBefore(sub.createdAt) && !(beforeUpdate && pushServiceOf(sub.endpoint) === 'Apple'));
+  /** The browsers these cards alert: the ones signed up when one of them came, so a new one gets no old cards. */
+  private browsersFor(...cards: readonly InboxCard[]) {
+    return this.devices().filter((sub) => cards.some((card) => {
+      const cameBefore = (time: string) => Date.parse(card.askCreatedAt) < Date.parse(time);
+      // What was left out until the update stays so while it waits, or all of it rings at once.
+      const leftOut = cameBefore(this.nobodyLeftOutSince) && (card.kind === 'pr_review' || pushServiceOf(sub.endpoint) === 'Apple');
+      return !leftOut && !cameBefore(sub.createdAt);
+    }));
   }
 
   /** Whether the person wants alerts for a card like this. */
@@ -320,48 +321,49 @@ export class PushService {
     return this.browsersFor(card).length > 0;
   }
 
-  private machines(): Map<string, string> {
-    return new Map(JSON.parse(this.store.getMeta(TOGETHER_KEY) ?? '[]') as [string, string][]);
+  private grouped(): string[] {
+    return JSON.parse(this.store.getMeta(TOGETHER_KEY) ?? '[]') as string[];
   }
 
   /**
-   * Notes that these cards came at once, such as all that the agents of a machine asked while it was away, so that
-   * they make one alert. That is kept as long as they are open, because the alert can wait for the end of the quiet
-   * hours or for a browser that can be reached, also over a restart.
+   * Notes that these cards belong to what the agents of a machine asked while it was away, so that all of that
+   * makes one alert. It is kept as long as they are open, because the alert can wait for the last of them, for the
+   * end of the quiet hours or for a browser that can be reached, also over a restart.
    */
-  bringTogether(cards: readonly InboxCard[], machine: string): void {
-    const waiting = [...this.machines()].filter(([id]) => this.store.getCardById(id)?.status === 'open');
-    this.store.setMeta(TOGETHER_KEY, JSON.stringify([...waiting, ...cards.map(({ id }) => [id, machine])]));
+  bringTogether(cards: readonly InboxCard[]): void {
+    const waiting = this.grouped().filter((id) => this.store.getCardById(id)?.status === 'open');
+    this.store.setMeta(TOGETHER_KEY, JSON.stringify([...new Set([...waiting, ...cards.map(({ id }) => id)])]));
   }
 
   /** Splits cards into those that alert by themselves and those of each machine that alert together. */
-  sortOut(cards: readonly InboxCard[]): { alone: InboxCard[]; together: Map<string, InboxCard[]> } {
-    const machines = this.machines();
+  sortOut(cards: readonly InboxCard[]): { alone: InboxCard[]; together: InboxCard[][] } {
+    const grouped = new Set(this.grouped());
     const alone: InboxCard[] = [];
-    const together = new Map<string, InboxCard[]>();
+    // By its ID, since two machines can have one name.
+    const machines = new Map<string, InboxCard[]>();
     for (const card of cards) {
-      const machine = machines.get(card.id);
-      if (machine === undefined) alone.push(card);
-      else together.set(machine, [...(together.get(machine) ?? []), card]);
+      const machine = grouped.has(card.id) && linkedSource(card)?.environmentId;
+      if (!machine) alone.push(card);
+      else machines.set(machine, [...(machines.get(machine) ?? []), card]);
     }
-    return { alone, together };
+    return { alone, together: [...machines.values()] };
   }
 
   /** One alert for cards that a machine brought at once. The most urgent of them alerts, or else the newest, and says how many there are. */
-  async notifyTogether(cards: readonly InboxCard[], machine: string, nowDate = new Date()): Promise<boolean> {
+  async notifyTogether(cards: readonly InboxCard[], nowDate = new Date()): Promise<boolean> {
     // In the quiet hours they wait as one alert too.
     const atAnyHour = { ...this.quietHours(), enabled: false };
     const due = cards.filter((card) => this.wouldNotify(card, nowDate, atAnyHour)).sort((a, b) =>
       Number(b.priority === 'urgent') - Number(a.priority === 'urgent') || Date.parse(b.askCreatedAt) - Date.parse(a.askCreatedAt));
-    return due.length > 0 && this.send(due, nowDate, machine);
+    return due.length > 0 && this.send(due, nowDate);
   }
 
   async notifyForCard(card: InboxCard, nowDate = new Date()): Promise<boolean> {
     return this.send([card], nowDate);
   }
 
-  /** Sends one alert that opens the first of these cards. When there are more, it says how many `machine` brought. */
-  private async send(cards: readonly InboxCard[], nowDate: Date, machine?: string): Promise<boolean> {
+  /** Sends one alert that opens the first of these cards. When there are more, it says how many their machine brought. */
+  private async send(cards: readonly InboxCard[], nowDate: Date): Promise<boolean> {
     const [card] = cards;
     if (!this.keys || !this.allows(card)) return false;
     const verdict = isTier1PushWorthy(card, nowDate, this.quietHours());
@@ -371,13 +373,13 @@ export class PushService {
     // with a later sync, also if that changes while this one waits.
     const keysOf = (one: InboxCard) => alertKeys(one, this.config.t3EnvironmentId);
     if (keysOf(card).some((key) => this.store.hasPushBeenSent(key))) return false;
-    const reachedNobody = this.browsersFor(card).length === 0;
+    const reachedNobody = this.browsersFor(...cards).length === 0;
     await this.recheck();
     if (reachedNobody) return false;
 
     // The same ask can reach the inbox from this device's store and from its paired stream, at the
     // same moment. Only one of them gets the claim.
-    const subs = this.browsersFor(card);
+    const subs = this.browsersFor(...cards);
     if (subs.length === 0) return false;
     const claimed = cards.filter((one) => this.store.claimPush(keysOf(one), one.id));
     // Nothing reached a device, so the claims are given back for a later pass.
@@ -387,7 +389,7 @@ export class PushService {
       return false;
     }
 
-    const [title, body] = claimed.length > 1 ? [`${machine}: ${claimed.length} cards need you`, card.title] : [card.title, card.summary];
+    const [title, body] = claimed.length > 1 ? [`${linkedSource(card)?.environmentName}: ${claimed.length} cards need you`, card.title] : [card.title, card.summary];
     const payload = JSON.stringify({
       title: `${card.priority === 'urgent' ? '[Urgent] ' : ''}${title}`,
       body: body.slice(0, 180),

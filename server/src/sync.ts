@@ -332,9 +332,13 @@ export class SyncEngine {
     this.alert(cards.filter(this.contexts.pushFilter()).map((card) => this.push.notifyForCard(card)));
   }
 
+  /** Notes at once which cards make one alert, so that a restart before it is out makes no more of them. */
+  bringTogether(cards: readonly InboxCard[]): void {
+    this.push.bringTogether(cards);
+  }
+
   /** Sends one alert for all the cards that a machine brought as it came back. */
-  notifyTogether(cards: readonly InboxCard[], machine: string): void {
-    this.push.bringTogether(cards, machine);
+  notifyTogether(cards: readonly InboxCard[]): void {
     const ids = new Set(cards.map((card) => card.id));
     this.pushOpenCards((card) => ids.has(card.id));
   }
@@ -377,8 +381,8 @@ export class SyncEngine {
         }
       }
     }
-    const { alone, together } = this.push.sortOut?.(stored) ?? { alone: stored, together: new Map<string, InboxCard[]>() };
-    this.alert([...alone.map((card) => this.checkThenNotify(card)), ...[...together].map(([machine, cards]) => this.push.notifyTogether(cards, machine))]);
+    const { alone, together } = this.push.sortOut?.(stored) ?? { alone: stored, together: [] };
+    this.alert([...alone.map((card) => this.checkThenNotify(card)), ...together.map((cards) => this.push.notifyTogether(cards))]);
   }
 
   /**

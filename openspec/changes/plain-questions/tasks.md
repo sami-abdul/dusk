@@ -15,6 +15,7 @@
 - [x] 2.7 One alert for all that a machine brings as it connects, kept as one until it is out
 - [x] 2.8 A question that the person asks back leaves the card on the list, also once the agent has replied
 - [x] 2.9 A run that T3 no longer names counts as over
+- [x] 2.10 A run that fails later has its card next to the question, the same after a restart and at the first connection
 
 ## 3. Around it
 
