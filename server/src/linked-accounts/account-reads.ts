@@ -516,7 +516,7 @@ export class AccountReads {
     // An archived message, or a reply sent during this read, stays closed on the next one.
     this.fileCards(linked.cards.filter((card) => typeof card.metadata.commsId !== 'string' ||
       store.getCommsById(card.metadata.commsId)?.state === 'needs_reply'));
-    store.resolveStaleLinkedItems(linked.seenFingerprints, linked.settledConnectorIds, linked.settledScopes);
+    store.resolveStaleLinkedItems(linked.seenFingerprints, linked.settledConnectorIds, linked.readFrom);
   }
 
   /**

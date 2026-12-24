@@ -1,10 +1,11 @@
+import { createHash } from 'node:crypto';
 import { CARDS_STAY } from '@dusk/shared/alerts';
 import type { HealthCheck, InboxCard } from '@dusk/shared/types';
 import { getConnectorCatalogEntry } from '../connectors/catalog.js';
 import type { WorkspaceRoute } from '../connectors/types.js';
 import { classifyWorkspace, fallbackWorkspaceId } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
-import type { LinkedItem } from './types.js';
+import type { LinkedCredential, LinkedItem } from './types.js';
 
 export type NewCard = Omit<InboxCard, 'id' | 'updatedAt'>;
 
@@ -49,11 +50,17 @@ export function messageWorkspace(config: Pick<RuntimeConfig, 'workspaces'>, rout
   return routedWorkspaces(config, route)[0] ?? fallbackWorkspaceId(config);
 }
 
-/** One Needs You card for one linked-account item. */
-export function linkedItemCard(item: LinkedItem, workspace: string, nowIso: string): NewCard {
+/** Names an account on its cards without saying whose it is. Null when the service did not say. */
+export const linkedAccountMark = ({ connectorId, account }: Pick<LinkedCredential, 'connectorId' | 'account'>): string | null =>
+  account && createHash('sha256').update(JSON.stringify([connectorId, account])).digest('hex').slice(0, 16);
+
+export const linkedItemTitle = ({ reason, title }: Pick<LinkedItem, 'reason' | 'title'>) => `${reason}: ${title}`;
+
+/** One Needs You card for one linked-account item. `account` is the mark of the account that listed it. */
+export function linkedItemCard(item: LinkedItem, workspace: string, nowIso: string, account: string | null = null): NewCard {
   const name = connectorName(item.connectorId);
   const fingerprint = linkedItemFingerprint(item);
-  const headline = `${item.reason}: ${item.title}`;
+  const headline = linkedItemTitle(item);
   const lines = [
     headline,
     item.where ? `${name}, ${item.where}` : name,
@@ -94,7 +101,7 @@ export function linkedItemCard(item: LinkedItem, workspace: string, nowIso: stri
     resolvedAt: null,
     resolutionNote: null,
     appliedRuleIds: [],
-    metadata: { linkedConnectorId: item.connectorId, linkedExternalId: item.externalId },
+    metadata: { linkedConnectorId: item.connectorId, linkedExternalId: item.externalId, ...(account ? { linkedAccount: account } : {}) },
   };
 }
 

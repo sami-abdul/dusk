@@ -24,7 +24,7 @@ import {
 import { evaluateCardWithRules } from './services/preferences.js';
 import { proposedDefaultAction } from './services/decision-policy.js';
 import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary } from './services/decisions.js';
-import type { LinkedSites } from './linked-accounts/types.js';
+import type { LinkedReadFrom, OldLinkedCard } from './linked-accounts/types.js';
 import type {
   AuditEntry,
   CardStatus,
@@ -2675,19 +2675,21 @@ export class Store {
   /**
    * Moves cards kept under an id an earlier version gave a linked item to the id it has now, so a
    * card the user closed stays closed after the upgrade. A card moves only when its link is the
-   * item's link, so a card from another site with the same key never does, and never when the
-   * current id already has a card. `legacy` maps each current fingerprint to its old one.
+   * item's link, or when neither has one and the title is the same, so a card from another site with
+   * the same key never does, and never when the current id already has a card. `legacy` maps each
+   * current fingerprint to its old ones.
    */
-  adoptLegacyLinkedCards(legacy: ReadonlyMap<string, { fingerprint: string; fingerprints?: string[]; url: string }>): number {
+  adoptLegacyLinkedCards(legacy: ReadonlyMap<string, OldLinkedCard>): number {
     const move = this.db.prepare(
-      `UPDATE cards SET fingerprint = ?, source_ref = ? WHERE kind = 'linked_item' AND fingerprint = ? AND thread_link = ?
-         AND NOT EXISTS (SELECT 1 FROM cards WHERE fingerprint = ?)`
+      `UPDATE cards SET fingerprint = :current, source_ref = :current
+       WHERE kind = 'linked_item' AND fingerprint = :old AND thread_link IS :url AND (:url IS NOT NULL OR title = :title)
+         AND NOT EXISTS (SELECT 1 FROM cards WHERE fingerprint = :current)`
     );
     let moved = 0;
-    for (const [current, old] of legacy) {
-      // The first old id that has a card with this item's link becomes the item's card.
-      for (const fingerprint of old.fingerprints ?? [old.fingerprint]) {
-        const changes = Number(move.run(current, current, fingerprint, old.url, current).changes);
+    for (const [current, { fingerprints, url, title }] of legacy) {
+      // The first old id that has this item's card gives it up.
+      for (const old of fingerprints) {
+        const changes = Number(move.run({ current, old, url, title }).changes);
         moved += changes;
         if (changes) break;
       }
@@ -2698,21 +2700,23 @@ export class Store {
   /**
    * Closes the cards of linked-account items that are gone from their service. Only connectors in
    * `connectorIds` are touched: those read whole this pass, or no longer linked at all. A connector
-   * that failed to read keeps its cards as they are.
+   * that failed to read keeps its cards as they are. `readFrom` says for each one read whole which
+   * account and sites that read listed.
    */
   resolveStaleLinkedItems(
     activeFingerprints: ReadonlySet<string>,
     connectorIds: ReadonlySet<string>,
-    scopes: ReadonlyMap<string, string | LinkedSites> = new Map()
+    readFrom: ReadonlyMap<string, LinkedReadFrom> = new Map()
   ): number {
     const now = new Date().toISOString();
     const ofAccount = this.db.prepare(
-      `SELECT id, fingerprint, status, resolution_note FROM cards
+      `SELECT id, fingerprint, status, resolution_note, json_extract(metadata_json, '$.linkedAccount') AS account FROM cards
        WHERE fingerprint >= ? AND fingerprint < ? AND kind = 'linked_item' AND status IN ('open', 'snoozed', 'done')`
     );
     const rows = [...connectorIds].flatMap((id) =>
-      (ofAccount.all(...linkedIdRange(id)) as { id: string; fingerprint: string; status: string; resolution_note: string | null }[])
-        .map((row) => ({ ...row, connectorId: id }))
+      (ofAccount.all(...linkedIdRange(id)) as {
+        id: string; fingerprint: string; status: string; resolution_note: string | null; account: string | null;
+      }[]).map((row) => ({ ...row, connectorId: id }))
     );
     const close = this.db.prepare(
       `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'cleared_at_source', updated_at = ? WHERE id = ?`
@@ -2724,16 +2728,18 @@ export class Store {
     for (const row of rows) {
       if (activeFingerprints.has(row.fingerprint)) continue;
       const { connectorId } = row;
-      const scope = scopes.get(connectorId);
+      const read = readFrom.get(connectorId);
+      const scope = read?.scope;
       const sites = typeof scope === 'string' ? { whole: [scope], unread: [] } : scope;
       const rest = row.fingerprint.slice(`linked:${connectorId}:`.length);
       // An id from before ids named the site has no slash, and goes as before.
       const site = rest.includes('/') ? rest.slice(0, rest.lastIndexOf('/') + 1) : null;
       if (site && (sites?.unread.includes(site) || (sites?.more && !sites.whole.includes(site)))) continue;
       if (row.status === 'done') {
-        // A read of one site says nothing about a closed card from another site of the same
-        // service, so switching sites and back leaves it closed.
-        if (site && sites && !sites.whole.includes(site)) continue;
+        // Only the account that listed an item can say that it is gone, at the site it is from. So a
+        // closed card stays closed over a disconnect and over a visit to another site or account.
+        if (!read || (site && sites && !sites.whole.includes(site))) continue;
+        if (row.account && read.account && row.account !== read.account) continue;
         if (row.resolution_note !== 'cleared_at_source') markCleared.run(row.id);
         continue;
       }

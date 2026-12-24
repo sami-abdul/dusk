@@ -1114,7 +1114,7 @@ describe('follow-ups from the account-swap review', () => {
     store.updateCardStatus(first.id, 'done');
     store.upsertCard(b);
     // A full read of site B says nothing about site A's items.
-    store.resolveStaleLinkedItems(new Set([b.fingerprint]), new Set(['jira']), new Map([['jira', 'b.test/']]));
+    store.resolveStaleLinkedItems(new Set([b.fingerprint]), new Set(['jira']), new Map([['jira', { scope: 'b.test/', account: null }]]));
     expect(store.upsertCard(a).card.status).toBe('done');
   });
 
@@ -1126,7 +1126,7 @@ describe('follow-ups from the account-swap review', () => {
       'workspace-a', new Date().toISOString());
     const stored = store.upsertCard(card).card;
     store.updateCardStatus(stored.id, 'done');
-    store.resolveStaleLinkedItems(new Set(), new Set(['gitlab']), new Map([['gitlab', 'git.example.test/']]));
+    store.resolveStaleLinkedItems(new Set(), new Set(['gitlab']), new Map([['gitlab', { scope: 'git.example.test/', account: null }]]));
     expect(store.upsertCard(card).card.status).toBe('done');
   });
 

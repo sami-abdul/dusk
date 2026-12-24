@@ -78,7 +78,8 @@ export interface LinkedItem {
   externalId: string;
   /**
    * The id an earlier version gave this item, before it named the site. A card under that id whose
-   * link is this item's link becomes this item's card, so a card the user closed stays closed.
+   * link is this item's link becomes this item's card, so a card the user closed stays closed. An
+   * item without a link has to have the card's title, and the card no link either.
    */
   legacyExternalId?: string;
   /** Other ids earlier versions gave this item, tried after `legacyExternalId`, in order. */
@@ -103,6 +104,19 @@ export interface LinkedSites {
   unread: readonly string[];
   /** The account has more sites that nobody could name, so the open cards of a site on neither list stay too. */
   more?: boolean;
+}
+
+/** Where earlier versions kept the card of an item that has another id by now. `title` is the card's title. */
+export interface OldLinkedCard {
+  fingerprints: string[];
+  url: string | null;
+  title: string;
+}
+
+/** Whose items a whole read listed: the sites it read, and a name for the account, null when that is not known. */
+export interface LinkedReadFrom {
+  scope?: string | LinkedSites;
+  account: string | null;
 }
 
 export interface LinkedReadResult {
