@@ -1209,13 +1209,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const closedBy = aggregate.closedBy(source, messageId, bare);
       try {
         if (!adapter) throw unreachable(name);
-        const sent = await adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, (live) => {
+        const sent = await adapter.whole(adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, (live) => {
           const closed = closedBy(live);
           if (!closed) return aggregate.sentAlready(source, messageId, live, alike);
           // What keeps the answer back is news for the card too, which the person looks at next.
           publish(environmentId, { type: 'projection', threadId, projection: live });
           return new HostError(whyClosed(closed, name), 409);
-        });
+        }));
         return sent.messageId;
       } catch (error) {
         if (error instanceof UnknownOutcome) throw error;
@@ -1242,7 +1242,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       if (!project && adapter.status !== 'online') throw unreachable(name);
       if (!project) throw new HostError(`${name} no longer has that project. Pick another one.`, 404);
       try {
-        return { machine: name, project: project.title, threadId: await adapter.startThread(asked, ids, project, offers) };
+        return { machine: name, project: project.title, threadId: await adapter.whole(adapter.startThread(asked, ids, project, offers)) };
       } catch (error) {
         throw error instanceof HostError && !(error instanceof UnknownOutcome) && error.status === 503 ? unreachable(name) : error;
       }
@@ -1260,8 +1260,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const machine = adapter?.host.name ?? source?.environmentName ?? 'This device';
       if (!adapter) throw unreachable(machine);
       try {
-        return await answerQuestion({ adapter, machine, threadId, cardThreadId: card.threadId!, question, tried: deps.store.answers,
-          byReader: Boolean(card.metadata.t3RuntimeRequest), news: (event) => publish(environmentId, event) }, chosen);
+        return await adapter.whole(answerQuestion({ adapter, machine, threadId, cardThreadId: card.threadId!, question, tried: deps.store.answers,
+          byReader: Boolean(card.metadata.t3RuntimeRequest), news: (event) => publish(environmentId, event) }, chosen));
       } catch (error) {
         if (error instanceof UnknownOutcome) throw error;
         if (!(error instanceof HostError)) throw new HostError(`Could not send to ${machine}.`, 502);

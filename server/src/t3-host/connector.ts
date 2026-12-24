@@ -407,12 +407,17 @@ export class Connector {
     throw last;
   }
 
-  /** Whether T3 here can give a code for this machine now, nothing else is about to connect it, and the last try is long enough ago. */
-  private mayRenew(id: string): boolean {
+  /**
+   * Whether T3 here can give a code for this machine now, nothing else is about to connect it, and the last try is long
+   * enough ago. The code would go to `at`, so T3 here must know the machine there. What a machine says of itself is no proof:
+   * one that came with a pasted link can say that it is another.
+   */
+  private mayRenew(id: string, at: Target): boolean {
     const link = this.deps.link(id), attempt = this.attempts.get(id);
+    if (!link?.targets.some((to) => to.origin === at.origin)) return false;
     // The person who disconnected this device wants its T3 left alone.
     const here = this.deps.machine(this.deps.config.t3EnvironmentId)?.status === 'online';
-    return here && this.again(id, false) === 'press' && link?.status !== 'unreachable' && link?.status !== 'expired'
+    return here && this.again(id, false) === 'press' && link.status !== 'unreachable' && link.status !== 'expired'
       && (!attempt || attempt.failure !== null) && !this.renewals.has(id) && Date.now() >= (this.renewAgain.get(id) ?? 0);
   }
 
@@ -427,7 +432,7 @@ export class Connector {
   async renew(machine: T3HostAdapter): Promise<void> {
     const { id } = machine.host;
     const inUse = machine.endingWithin(RENEWAL.lastMs);
-    if (!inUse || !this.mayRenew(id)) return;
+    if (!inUse || !this.mayRenew(id, inUse.to)) return;
     const { to, session } = inUse;
     const run: Run = { cut: new AbortController() };
     const allows = (one: AuthSession) => verifySession(to, one, this.limit(PRESS_BOUNDS.reachMs, run));
