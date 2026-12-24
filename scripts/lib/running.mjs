@@ -4,7 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
-import { APP, command } from './product.mjs';
+import { again, APP, command } from './product.mjs';
 import { run, tail } from './shell.mjs';
 import { Stop } from './talk.mjs';
 import { isAlive, places, readJson, writeWhole } from './versions.mjs';
@@ -94,7 +94,7 @@ export function refuseServiceByHand(services) {
   const other = services.find((service) => !service.ours);
   if (other) {
     throw new Stop(`The login service ${other.name} starts ${APP} from this folder, and someone made it by hand. ` +
-      `Nothing was changed. Remove that service first, then run this again. Its file is\n  ${other.file}`);
+      `Nothing was changed. Its file is\n  ${other.file}\nRemove that service, then run this again:${again()}`);
   }
 }
 
@@ -119,8 +119,8 @@ async function stateOf(service) {
     return { pid: Number(/^MainPID=(\d+)$/m.exec(out)?.[1] ?? 0), kept: /^ActiveState=(active|activating|reloading)$/m.test(out) };
   } catch (err) {
     if (err instanceof Stop) throw err;
-    throw new Stop(`This cannot tell whether the login service ${service.name} runs. Run it again in a terminal on this computer, ` +
-      `signed in as yourself. ${service.kind === 'systemd' ? 'systemctl' : 'launchctl'} says:\n${tail(err.output, 3)}`);
+    throw new Stop(`This cannot tell whether the login service ${service.name} runs. ${service.kind === 'systemd' ? 'systemctl' : 'launchctl'} says:\n` +
+      `${tail(err.output, 3)}\nIn a terminal on this computer, signed in as yourself, run this again:${again()}`);
   }
 }
 
@@ -233,13 +233,13 @@ export async function howItRuns(p) {
     // A copy from before this command leaves no note, and neither does one that ends right after each start.
     if (kept && (!note || line.includes(pid))) return { ...service, url: note?.url ?? null };
     if (kept && terminal) {
-      throw new Stop(`${APP} runs in a terminal, and the login service ${service.name} tries to start it too. Stop it in the terminal with Ctrl+C, then run this again.`);
+      throw new Stop(`${APP} runs in a terminal, and the login service ${service.name} tries to start it too. Stop it in the terminal with Ctrl+C, then run this again:${again()}`);
     }
   }
   if (terminal) return terminal;
   if (!inUse) return null;
   throw new Stop(`${APP} runs, but not in a way this command can stop and start. Stop it first, with Ctrl+C in its terminal ` +
-    'or in the program that started it. Then run this again.');
+    `or in the program that started it. Then run this again:${again()}`);
 }
 
 /** Whether what ran the server is still there to run it again. A terminal may have been closed since. */

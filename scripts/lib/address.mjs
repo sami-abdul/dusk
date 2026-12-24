@@ -1,7 +1,7 @@
 /** `scripts/address.sh`: the address at which other devices open the app. */
 import path from 'node:path';
 import { rightsProblem } from './make.mjs';
-import { APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
+import { again, APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
 import { howItRuns, lastWords, letGo, opensAt, readNote, start, stop, waitUntilItAnswers } from './running.mjs';
 import { address as listens, saveSettings } from './settings.mjs';
 import { tail } from './shell.mjs';
@@ -54,7 +54,7 @@ async function tell(p, address) {
   }
   if (at.url && !(await opensAt(at.url, address))) {
     throw new Stop(`\nThe address is saved in ${file}, but ${APP} does not use it. COMMAND_INBOX_CONFIG or COMMAND_INBOX_TAILSCALE_URL ` +
-      `is set in this terminal, or where ${APP} is started. Take it away there, start ${APP} again, then run this again.`);
+      `is set in this terminal, or where ${APP} is started. Take it away there, start ${APP} again, then run this again:${again()}`);
   }
   if (at.url && isDirect(address, at.url) && isHere(listens().host) && !(await opensAt(address, address))) {
     throw new Stop(`\nThe address is saved, but ${APP} listens only on this computer, so no other device can open it there. ` +
