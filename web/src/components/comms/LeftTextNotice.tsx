@@ -25,14 +25,14 @@ export interface LeftNoticeProps extends HTMLAttributes<HTMLDivElement> {
   label: string;
   why: string;
   text: string;
-  /** The words may have arrived already. */
-  unsure?: boolean;
+  /** They may have arrived already, or they did not go out. */
+  warn?: boolean;
   /** What can be done with them. */
   children: ReactNode;
 }
 
 /** Words whose field is gone, and why that is. */
-export function LeftNotice({ label, why, text, unsure = false, children, className, ...rest }: LeftNoticeProps) {
+export function LeftNotice({ label, why, text, warn = false, children, className, ...rest }: LeftNoticeProps) {
   return (
     <div
       {...rest}
@@ -40,7 +40,7 @@ export function LeftNotice({ label, why, text, unsure = false, children, classNa
       aria-label={label}
       className={cn(
         'grid gap-x-4 gap-y-1 rounded-xl border px-3 py-2.5 text-[12px] leading-[17px] sm:grid-cols-[minmax(0,1fr)_auto]',
-        unsure
+        warn
           ? 'border-[var(--u-high-edge)] bg-[var(--u-high-soft)] text-[var(--u-high-ink)]'
           : 'border-[var(--hairline)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]',
         className
@@ -59,24 +59,35 @@ export interface LeftTextNoticeProps {
   left: LeftText;
   /** `answerable`: another message of this conversation can be answered below. */
   status: OpenView['status'] | 'answerable';
+  busy?: boolean;
   /** Puts the words into the field below. Null when there is none, or when they may have arrived already. */
-  onUse: (() => void) | null;
-  onDrop: () => void;
+  onUse: (() => void | Promise<void>) | null;
+  onDrop: () => void | Promise<void>;
 }
 
 /** Words that were typed here and whose field is gone: it was answered, closed or put away meanwhile. */
-export function LeftTextNotice({ left, status, onUse, onDrop }: LeftTextNoticeProps) {
-  const { kind, item, text, lockedAt } = left;
+export function LeftTextNotice({ left, status, busy = false, onUse, onDrop }: LeftTextNoticeProps) {
+  const { kind, item, text, lockedAt, back } = left;
   const inOutlook = item.linkedReply?.connectorId === 'outlook-zoho';
-  const why = kind === 'draft' ? 'The draft you changed is closed now. Your words are kept here.'
+  const warn = Boolean(lockedAt || back);
+  const why = back ? (back.why ? `Your reply did not go out. ${back.why}` : 'Your reply did not go out.')
+    : kind === 'draft' ? 'The draft you changed is closed now. Your words are kept here.'
     : kind === 'note' ? 'You began a note about a draft that is closed now.'
     : lockedAt ? `Your reply may ${inOutlook ? 'be in Outlook' : 'have arrived'} already. Look in ${item.channel} before you use it again.`
     : REPLY[status];
   return (
-    <LeftNotice label={LABEL[kind]} why={why} text={text} unsure={Boolean(lockedAt)} data-left-text={kind} data-left-status={lockedAt ? 'unsure' : status} className="mb-2">
-      {onUse && <Button type="button" variant="secondary" data-use-left onClick={onUse}>Use it below</Button>}
+    <LeftNotice
+      label={back ? 'A reply that did not go out' : LABEL[kind]}
+      why={why}
+      text={text}
+      warn={warn}
+      data-left-text={kind}
+      data-left-status={back ? 'back' : lockedAt ? 'unsure' : status}
+      className="mb-2"
+    >
+      {onUse && <Button type="button" variant="secondary" data-use-left disabled={busy} onClick={onUse}>Use it below</Button>}
       <Button type="button" variant={onUse ? 'ghost' : 'secondary'} data-copy-left onClick={() => void copyWords(text)}>Copy it</Button>
-      <Button type="button" variant="ghost" data-drop-left onClick={onDrop}>Drop it</Button>
+      <Button type="button" variant="ghost" data-drop-left disabled={busy} onClick={onDrop}>Drop it</Button>
     </LeftNotice>
   );
 }

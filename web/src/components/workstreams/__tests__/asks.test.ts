@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { NOW, ago, need, question, row } from '@/lib/__tests__/work-builders';
-import { asksInOrder, countWords, needBeside, putOffIn, waitingIn, waitingOf } from '../asks';
+import { asksInOrder, countWords, needBeside, putOffIn, waitingIn, waitingOf, withKept } from '../asks';
 
 const ids = (cards: readonly { id: string }[]) => cards.map(({ id }) => id);
 
@@ -8,6 +8,14 @@ it('takes the questions of a workstream from the cards that the page holds, so o
   const cards = [question('a', 'One'), question('b', 'Two', { status: 'done' }), question('c', 'Three', { status: 'snoozed' }), question('d', 'Four'), question('e', 'Five')];
   expect(ids(waitingOf(['d', 'c', 'b', 'a', 'gone'], cards))).toEqual(['a', 'd']);
   expect(waitingOf([], cards)).toEqual([]);
+});
+
+it('keeps one that words closed while the person is at it, also once the list of the workstream has it no more', () => {
+  const cards = [question('a', 'One'), question('b', 'Two'), question('c', 'Three', { status: 'done' }), question('d', 'Elsewhere')];
+  const now = waitingOf(['a'], cards);
+  expect(ids(withKept(now, new Set(['a', 'b', 'c']), cards, () => true))).toEqual(['a', 'b']);
+  // One that moved to another workstream, and that nobody is at, goes at once
+  expect(withKept(now, new Set(['a', 'b', 'c']), cards, () => false)).toBe(now);
 });
 
 it('gathers for a group what waits in its workstreams and in none of them, and nothing that belongs elsewhere', () => {

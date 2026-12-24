@@ -59,6 +59,12 @@ const mixed = card([
 ]);
 
 describe('row models', () => {
+  it('keep what stands beside an ask apart from its context', () => {
+    const [row, plain] = buildRowModels(card([item('Pick the retry count', { context: 'For the import.', beside: ' The tests are green. ' }), item('Pick a colour', { beside: null })]));
+    expect([row.context, row.beside]).toEqual(['For the import.', 'The tests are green.']);
+    expect([plain.context, plain.beside]).toEqual([null, undefined]);
+  });
+
   it('offers only the choices the server accepts for each kind of item', () => {
     const [safe, irreversible, open] = buildRowModels(mixed);
     expect(choicesFor(safe)).toEqual(['default', 'override', 'hold']);
@@ -596,6 +602,17 @@ describe('selections sent to the server', () => {
     const partial = buildSelections(rows, { ...emptyDraft('msg_1'), rows: { '0': { choice: 'default', text: '' } } }).selections;
     expect(willResolve(rows, partial)).toBe(false);
     expect(remainingAfter(rows, partial)).toBe(2);
+  });
+
+  it('keeps an item open that the words typed on it move to another day, and shows its line as the agent gets it', () => {
+    const tasks = buildRowModels(card([item('Call the bank'), item('Sign the lease')]));
+    const typed = (text: string) => buildSelections(tasks, {
+      ...emptyDraft('msg_1'), rows: { '0': { choice: 'done', text: '' }, '1': { choice: 'override', text } },
+    }).selections;
+    const moved = typed('Move to Tuesday next week');
+    expect([previewReply(tasks, moved), willResolve(tasks, moved), remainingAfter(tasks, moved)]).toEqual(['1. Done.\n2. Move to Tuesday next week', false, 1]);
+    const signed = typed('Signed on Tuesday');
+    expect([previewReply(tasks, signed), willResolve(tasks, signed)]).toEqual(['1. Done.\n2. Answer: Signed on Tuesday', true]);
   });
 });
 

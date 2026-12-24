@@ -33,7 +33,7 @@ import {
 import { nextLineOf, onTheirClock } from '@/lib/workstreams-need';
 import { counted, lookingWords, todayKey } from '@/lib/workstreams-words';
 import { DismissedList, HiddenGroups } from './AwayList';
-import { needBeside, putOffIn, waitingIn, waitingOf, type PutOff } from './asks';
+import { needBeside, putOffIn, waitingIn, waitingOf, withKept, type PutOff } from './asks';
 import { ContextField } from './ContextField';
 import { GroupPanel } from './GroupPanel';
 import { LeftWordsNote } from './LeftWordsNote';
@@ -250,13 +250,19 @@ export function WorkstreamsPage({
   const part = asked && asked.of === (group ?? panelRow)?.id ? asked.part : null;
   /** The questions that wait where the panel is, from the cards that the app holds. One that was answered is gone at once. */
   const held = asks?.snapshot.cards;
+  const place = group?.id ?? panelRow?.id;
+  const before = useRef({ place, ids: new Set<string>() });
   const putOff = needed?.putOff;
   const waiting = useMemo(() => {
     if (!held) return [];
-    const open = group ? waitingIn(group, answer.workstreams, held) : panelRow ? waitingOf(panelRow.askCards, held) : [];
+    const now = group ? waitingIn(group, answer.workstreams, held) : panelRow ? waitingOf(panelRow.askCards, held) : [];
+    const open = before.current.place === place ? withKept(now, before.current.ids, held) : now;
     const later = putOff && !open.some(({ id }) => id === putOff.id) && putOffIn(held, putOff);
     return later ? [...open, later] : open;
-  }, [held, group, panelRow, answer.workstreams, putOff]);
+  }, [held, place, group, panelRow, answer.workstreams, putOff]);
+  useEffect(() => {
+    before.current = { place, ids: new Set(waiting.map(({ id }) => id)) };
+  }, [place, waiting]);
   const reopened = putOff ? held?.some(({ id, status }) => id === putOff.id && status === 'open') : false;
   useEffect(() => {
     if (reopened) setNeeded((now) => (now?.putOff ? { ...now, putOff: { ...now.putOff, reopened } } : now));

@@ -24,7 +24,7 @@ import { answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_
 import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { SideCardHead } from '@/components/inbox/SideCardHead';
-import { fieldIn, fieldKeeper, footIn, placeKeeper, whatIsAsked } from '@/components/inbox/place-keeper';
+import { fieldIn, fieldKeeper, footIn, placeKeeper, showSent, whatIsAsked } from '@/components/inbox/place-keeper';
 import { hasMultipleDecisionAsksInPlay } from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { InTheBrowser } from '@/components/inbox/InTheBrowser';
@@ -51,11 +51,11 @@ import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { useCardKeys } from '@/hooks/useCardKeys';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useFinger } from '@/hooks/useMediaQuery';
-import { ApiError, api, formatLocalTime, safeHttpUrl, tomorrowLocalDate } from '@/lib/api';
+import { ApiError, api, failureText, formatLocalTime, safeHttpUrl, tomorrowLocalDate } from '@/lib/api';
 import { cardFace, cardHeadline, cardSource, URGENCY_TONE } from '@/lib/card-kinds';
 import { moveCards, prioritizeCard } from '@/lib/card-moves';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
-import { closedReason, doneLabel } from '@/lib/closed-reason';
+import { closedReason, doneLabel, isOverInT3 } from '@/lib/closed-reason';
 import {
   clearScopedDraft,
   readScopedDraft,
@@ -71,6 +71,7 @@ import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 import { askOf, isHeld, sendAgain, useArrived, useOutgoing } from '@/lib/outgoing';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
+import { unlessKept, useReading, useStaysFor } from '@/lib/still-open';
 import type { DashboardSnapshot, InboxCard, Priority, RunFailure, ThreadMessageItem, TrackerItem } from '@/lib/types';
 import { getUrgencyLevel, goesOnByItself } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
@@ -285,8 +286,10 @@ export function CardDetail({
   const question = questionOf(card);
   /** What T3 itself asks is no message of the agent. While it waits the agent does not work, and it takes no message. */
   const inT3 = asksInT3(card);
-  const waits = open && inT3;
+  const waits = inT3 && (open || card.status === 'snoozed');
   const signIn = signInOf(card);
+  /** Whether what T3 asks has its form in the conversation. */
+  const hasForm = Boolean(question || signIn?.form);
   const approval = useMemo(() => (card.metadata.environment ? null : parseT3Approval(card.metadata)), [card.metadata]);
   const snapshotActiveRun = useMemo(() => {
     if (!card.threadId) return null;
@@ -654,18 +657,18 @@ export function CardDetail({
   }, [tight]);
 
   const markDone = useCallback(
-    () => actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot })),
+    () => unlessKept(card.id, () => actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot }))),
     [actions, card, onSnapshot]
   );
-  const setPriority = (priority: Priority) => {
+  const setPriority = (priority: Priority) => unlessKept(card.id, () => {
     const send = () => prioritizeCard(card, priority, onSnapshot);
     // The last choice counts, also one that is made while the one before it is still on its way.
     return actions.isBusy('header:priority') ? send() : actions.runAction('header:priority', priority, send);
-  };
-  const snooze = (snoozedUntil: string) =>
-    actions.runAction('header:snooze', 'snooze', () => moveCards([card], 'snoozed', { show: onSnapshot, snoozedUntil }));
+  });
+  const snooze = (snoozedUntil: string) => unlessKept(card.id, () =>
+    actions.runAction('header:snooze', 'snooze', () => moveCards([card], 'snoozed', { show: onSnapshot, snoozedUntil })));
 
-  const hide = () => actions.runAction('header:hide', 'hide', () => moveCards([card], 'hidden', { show: onSnapshot }));
+  const hide = () => unlessKept(card.id, () => actions.runAction('header:hide', 'hide', () => moveCards([card], 'hidden', { show: onSnapshot })));
 
   const reopen = () =>
     actions.runAction('header:reopen', 'reopen', () => moveCards([card], 'open', { show: onSnapshot }));
@@ -818,6 +821,11 @@ export function CardDetail({
   }, [busy, onBusyChange]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
+  const reading = useReading(card);
+  // What the person wrote can close the card some seconds later. Not while they write more, or have something open, and not
+  // before all of it is read: a question back opens it again.
+  useStaysFor(card.id, !leaving && (busy || decision.dirty || onItsWay || reading || snoozeOpen || priorityOpen || moreOpen), detailRef);
+
   const { link: threadLink, inBrowser: threadInBrowser, place: threadPlace } = useOpenInT3()(card.threadLink);
 
   // Decisions that still need the person: no complete answer is chosen yet, or the chosen one has to be reviewed.
@@ -833,7 +841,8 @@ export function CardDetail({
   const closed = closedReason(card.resolutionNote);
   const statusLabel = card.status === 'done' ? doneLabel(card.resolutionNote) : STATUS_LABELS[card.status];
   // The agent no longer waits for this one, so an opened card would close again at once.
-  const over = card.status === 'done' && (card.metadata.closedByThread as { note?: string } | undefined)?.note === card.resolutionNote;
+  const over = card.status === 'done' && ((card.metadata.closedByThread as { note?: string } | undefined)?.note === card.resolutionNote
+    || (inT3 && (isOverInT3(card.resolutionNote) || Boolean(question?.told?.length))));
   const headerDoneBusy = actions.isBusy('header:done');
   const doneTip = face.agent ? 'Closes the card here. Tells the agent nothing.' : 'Closes the card here.';
   const headerSnoozeBusy = actions.isBusy('header:snooze');
@@ -886,6 +895,8 @@ export function CardDetail({
   const answersInTalk = tight || listed !== null;
   const decisionPanel = showDecisions && (
     <DecisionPanel
+      cardId={card.id}
+      reading={reading}
       state={decision}
       disabled={reply.missingFiles.length > 0}
       hasNote={reply.hasNote}
@@ -895,12 +906,24 @@ export function CardDetail({
       onSend={() => reply.submit()}
       onSendSelections={sendAtOnce}
       gone={gone}
+      onUndoMove={(index, move) => void actions.runAction(`move:${index}`, 'undo', async () => {
+        onSnapshot((await api.undoMove(card.id, index, move)).snapshot);
+      }, { onError: (err) => cardToast.error('Not moved back', { ...toastLink, description: failureText(err) }) })}
+      movingBack={(index) => actions.isBusy(`move:${index}`)}
       keysEnabled={keysEnabled}
       phone={phone}
       inTalk={tight}
       sendSlot={sendSlot}
     />
   );
+  const onSent = (row: Element): boolean => {
+    // The person is at their message now, so the view does not go back to the ask
+    settleUntil.current = 0;
+    // Where what the card still asks stands below the message, the end is past it
+    const view = answersInTalk && (decisionPanel || draftBar) ? row.closest<HTMLElement>('[role="region"]') : null;
+    if (view) showSent(view, row);
+    return view !== null;
+  };
 
   /** The room at both sides of the conversation, where the window has more than a phone. */
   const edge = side && !phone ? null : 'sm:px-5';
@@ -1145,7 +1168,7 @@ export function CardDetail({
             '[@media(max-height:500px)]:min-h-[120px] [@media(max-height:500px)]:max-h-[55dvh] [@media(max-height:500px)]:shrink-0 max-sm:[@media(max-height:680px)]:min-h-[120px] max-sm:[@media(max-height:680px)]:max-h-[38dvh] max-sm:[@media(max-height:680px)]:shrink-0'
         )}
         // The light around the slider of a draft reaches past its track, and nothing here is to be moved sideways
-        viewportClassName={cn('px-3 pt-3 pb-4', tight && 'overflow-x-hidden', edge, ((waits && question) || (open && !face.agent)) && 'pb-[max(16px,env(safe-area-inset-bottom))]')}
+        viewportClassName={cn('px-3 pt-3 pb-4', tight && 'overflow-x-hidden', edge, ((waits && hasForm) || (open && !face.agent)) && 'pb-[max(16px,env(safe-area-inset-bottom))]')}
       >
         <MessageScrollerContent
           className={cn('mx-auto w-full max-w-[820px]', tight && '[&_:is(button,[data-decision-row])]:scroll-mb-20')}
@@ -1200,7 +1223,7 @@ export function CardDetail({
               ) : message.variant === 'ask' && question && (open || question.told?.length) ? (
                 <T3Question card={card} question={question} online={online} onSnapshot={onSnapshot} />
               ) : message.variant === 'ask' && signIn && (open || signIn.words) ? (
-                <T3SignIn card={card} signIn={signIn} online={online} />
+                <T3SignIn card={card} signIn={signIn} online={online} onSnapshot={onSnapshot} />
               ) : undefined
             }
             renderFooter={(message) => {
@@ -1320,6 +1343,7 @@ export function CardDetail({
           <OutgoingRows
             card={card}
             shown={timeline.messages}
+            onSent={onSent}
             // Words that come back bring the box of a card that shows none without them. A question of T3 has no box at all.
             onEdit={open && !answeredElsewhere(card, true) ? edit : undefined}
           />
@@ -1365,7 +1389,7 @@ export function CardDetail({
         </MessageScrollerContent>
         {tight ? (
           <WaitsBelow
-            label={waitsBelow({ decisions: showDecisions ? unchosen : 0, draft: Boolean(draftBar) })}
+            label={waitsBelow({ decisions: showDecisions ? unchosen : 0, draft: Boolean(draftBar), reading })}
             target={answersRef}
             roomy={phone}
             loading={timeline.state === 'loading'}
@@ -1392,7 +1416,7 @@ export function CardDetail({
       )}
 
       {/* Row 3: decisions and the reply field, docked, no higher than leaves the head, the chat and Send in view.
-          It is gone when nothing is in it: a question of T3 has its form in the conversation, and without an agent
+          It is gone when nothing is in it: what T3 asks has its form in the conversation, and without an agent
           nobody reads an answer. */}
       <div
         data-detail-dock
@@ -1538,8 +1562,8 @@ export function CardDetail({
             </div>
           )}
           {tight ? !waits && showDecisions && <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
-          {waits && !question && !approval ? (
-            <AnswerInT3 why={source || signIn ? null : 'This question cannot be shown here.'} threadLink={card.threadLink} />
+          {waits && !hasForm && !approval ? (
+            <AnswerInT3 why={source || signIn ? null : 'This question cannot be shown here.'} kept={signIn?.kept} machine={source?.environmentName} threadLink={card.threadLink} />
           ) : elsewhere ? open && !inT3 && <AnswerElsewhere source={elsewhere} />
           : face.agent && (!waits || approval) && <div data-composer-dock className="shrink-0">
             <PromptComposer

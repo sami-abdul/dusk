@@ -205,6 +205,18 @@ describe('Send', () => {
     expect(outgoing()).toMatchObject([{ ask: askOf(one({ body: 'Red or green?' })) }]);
   });
 
+  it('sends at once after the words of the person moved an item to another day, and after Undo', async () => {
+    const needed = { day: '2026-12-29', at: null, is: 'from', quote: 'on Tuesday', messageId: 'message-1', saidBy: 'person' } as const;
+    const moved = one({ items: [{ ...items[0], needed, deadlineAt: '2026-12-29T18:59:59.000Z', deadlinePkt: '29 Dec' }] });
+    await show(one());
+    await write('And in capitals.');
+    await show(moved);
+    expect(await press()).toBe(true);
+    await write('Red');
+    await show(one());
+    expect([await press(), outgoing().length]).toEqual([true, 2]);
+  });
+
   it('sends at once on a card that was opened again, whose closed text was cut short', async () => {
     await show(one({ status: 'done', body: 'Red or' }));
     await show(one());
