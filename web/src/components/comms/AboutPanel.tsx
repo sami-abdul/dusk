@@ -1,8 +1,9 @@
 import type { CommsAbout, CommsCall, CommsOpenPoint } from '@dusk/shared';
-import { useRef, type ReactNode } from 'react';
-import { ArrowUpRight, CircleDot, GitPullRequest, MessagesSquare, PencilLine, Phone, RefreshCw, type LucideIcon } from 'lucide-react';
+import { useRef } from 'react';
+import { CircleDot, GitPullRequest, MessagesSquare, PencilLine, Phone, RefreshCw, type LucideIcon } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
-import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { SideLine, SideSection } from '@/components/side-panel';
+import { useFluidHover } from '@/hooks/use-fluid-hover';
 import { safeAboutLink } from '@/lib/comms-about';
 import type { CommsPerson } from '@/lib/comms-people';
 import { capital, factWords, fullMoment, momentWords, plainLine, plannedWords, shortName, sinceWords, whenWords } from '@/lib/comms-words';
@@ -33,56 +34,6 @@ export interface AboutPanelProps {
   bare?: boolean;
 }
 
-type Register = (index: number, el: HTMLElement | null) => void;
-
-function Section({ title, count, empty, children }: { title: string; count?: number; empty: string | null; children?: ReactNode }) {
-  return (
-    <section className="pt-4">
-      <h3 className="flex items-baseline gap-1.5 px-2 text-[12px] leading-[17px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>
-        {title}
-        {count !== undefined && count > 0 && <span className="text-[11px] tabular-nums text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 440' }}>{count}</span>}
-      </h3>
-      {empty ? <p data-about-empty className="px-2 pt-0.5 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">{empty}</p> : <div className="pt-0.5">{children}</div>}
-    </section>
-  );
-}
-
-const ROW = 'relative block w-full rounded-lg px-2 py-1.5 text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)]';
-
-/** One line of the panel. It leads somewhere, or it is only text. */
-function Row({ index, register, icon: Icon, text, meta, metaTitle, onPress, href, clamp = true, ...data }: {
-  index: number;
-  register: Register;
-  icon?: LucideIcon;
-  text: ReactNode;
-  meta?: ReactNode;
-  metaTitle?: string;
-  onPress?: () => void;
-  href?: string | null;
-  clamp?: boolean;
-} & { [key: `data-${string}`]: string | undefined }) {
-  const className = cn(ROW, useFingers() && 'min-h-11');
-  const ref = useRef<HTMLElement | null>(null);
-  useRegisterFluidHoverItem(onPress || href ? register : NOTHING, index, ref);
-  const body = (
-    <span className="relative z-10 flex gap-2">
-      {Icon && <Icon className="mt-[2px] size-3.5 shrink-0 text-[var(--ink-tertiary)]" strokeWidth={1.8} aria-hidden />}
-      <span className="min-w-0 flex-1">
-        <span className={cn('block text-[13px] leading-[18px] break-words text-[var(--ink)]', clamp && 'line-clamp-3')}>{text}</span>
-        {meta && <span title={metaTitle} className="block text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">{meta}</span>}
-      </span>
-      {href && <ArrowUpRight className="mt-[2px] size-3.5 shrink-0 text-[var(--ink-muted)]" strokeWidth={1.8} aria-hidden />}
-    </span>
-  );
-  if (href) {
-    return <a ref={(el) => { ref.current = el; }} href={href} target="_blank" rel="noopener noreferrer" className={className} {...data}>{body}</a>;
-  }
-  if (onPress) {
-    return <button ref={(el) => { ref.current = el; }} type="button" onClick={onPress} className={className} {...data}>{body}</button>;
-  }
-  return <div className={ROW} {...data}>{body}</div>;
-}
-const NOTHING: Register = () => {};
 const LONG_NAME = 26;
 
 /** Everything about one person in one place: where things stand, what is open on both sides, what belongs to them. */
@@ -99,7 +50,7 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
   const since = sinceWords(status.since, nowMs);
   let index = 0;
   const point = (entry: CommsOpenPoint, side: string) => (
-    <Row
+    <SideLine
       key={entry.id}
       index={index++}
       register={hover.registerItem}
@@ -112,7 +63,7 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
     />
   );
   const call = (entry: CommsCall, which: 'next' | 'last') => (
-    <Row
+    <SideLine
       key={which}
       index={index++}
       register={hover.registerItem}
@@ -186,15 +137,15 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
 
       <div ref={listRef} {...hover.handlers} className="relative">
         <FluidHoverHighlight hover={hover} className="rounded-lg" />
-        <Section title="Waits on you" count={onYou.length} empty={onYou.length === 0 ? 'Nothing waits on you.' : null}>
+        <SideSection title="Waits on you" count={onYou.length} empty={onYou.length === 0 ? 'Nothing waits on you.' : null}>
           {onYou.map((entry) => point(entry, 'you'))}
-        </Section>
-        <Section title="You wait for" count={onThem.length} empty={onThem.length === 0 ? `You wait for nothing from ${name}.` : null}>
+        </SideSection>
+        <SideSection title="You wait for" count={onThem.length} empty={onThem.length === 0 ? `You wait for nothing from ${name}.` : null}>
           {onThem.map((entry) => point(entry, 'them'))}
-        </Section>
+        </SideSection>
         {draft && (
-          <Section title="Draft" empty={null}>
-            <Row
+          <SideSection title="Draft" empty={null}>
+            <SideLine
               index={index++}
               register={hover.registerItem}
               data-about-draft={draft.itemId}
@@ -204,15 +155,15 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
               metaTitle={fullMoment(draft.madeAt)}
               onPress={() => onOpen(draft.itemId, null)}
             />
-          </Section>
+          </SideSection>
         )}
-        <Section title="Calls" empty={calls.next || calls.last ? null : 'No call on record.'}>
+        <SideSection title="Calls" empty={calls.next || calls.last ? null : 'No call on record.'}>
           {calls.next && call(calls.next, 'next')}
           {calls.last && call(calls.last, 'last')}
-        </Section>
-        <Section title="Linked work" count={about.work.length} empty={about.work.length === 0 ? `No thread, issue or pull request is linked to ${name}.` : null}>
+        </SideSection>
+        <SideSection title="Linked work" count={about.work.length} empty={about.work.length === 0 ? `No thread, issue or pull request is linked to ${name}.` : null}>
           {about.work.map((entry) => (
-            <Row
+            <SideLine
               key={`${entry.kind}:${entry.link ?? entry.title}`}
               index={index++}
               register={hover.registerItem}
@@ -224,7 +175,7 @@ export function AboutPanel({ person, about, state, nowMs, onRetry, onOpen, bare 
               href={safeAboutLink(entry.link)}
             />
           ))}
-        </Section>
+        </SideSection>
       </div>
 
       {state === 'failed' && (

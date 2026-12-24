@@ -99,7 +99,8 @@ button.env-detail:hover strong { color: var(--brand-ink); }
   margin: auto;
   position: fixed;
   width: min(450px, calc(100% - 24px));
-  max-height: 90dvh;
+  /* It stands in the middle of what the line at the top leaves, so both ends keep the larger distance of the two. */
+  max-height: min(90dvh, 100dvh - var(--away-height, 0px) - 2 * max(var(--edge-top, env(safe-area-inset-top, 0px)), env(safe-area-inset-bottom, 0px)));
   padding: clamp(16px, 4vw, 24px);
   background: var(--surface-raised);
   color: var(--ink);
