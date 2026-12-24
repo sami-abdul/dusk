@@ -224,6 +224,19 @@ describe('the plans Health shows', () => {
     expect(Object.keys(plans[0]).sort()).toEqual(['accentColor', 'displayName', 'driver', 'providerInstanceId', 'quota', 'shortBadge']);
   });
 
+  it('promises no number for an agent whose usage T3 never asks for', async () => {
+    const note = async (driver: string) => {
+      const planner = new MaintenancePlanner({
+        getCatalog: async () => ({ live: true, providers: [entry('agent', driver, 'any')] }),
+        t3Limits: async () => [limits('agent', null, { driver, limits: null })], listSubscriptions: () => [], canRun: () => true,
+      });
+      return (await planner.plans()).plans[0].quota.note;
+    };
+    expect(await note('acpRegistry')).toBe('T3 has no usage for it');
+    // T3 reads this one's shortly after it starts.
+    expect(await note('codex')).toBe('No usage reading yet');
+  });
+
   it('says that a plan ran out, or is signed out, as the tidying cards do', async () => {
     const { planner } = setup(() => [limits('claude-main', 100), limits('codex-main', 20, { auth: 'unauthenticated' })]);
     const { plans } = await planner.plans();

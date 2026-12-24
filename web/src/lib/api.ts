@@ -699,19 +699,6 @@ export const api = {
       method: 'DELETE',
     }).then(assertMutationResult),
 
-  subscribePush: (sub: { endpoint: string; keys: { p256dh: string; auth: string } }, signal?: AbortSignal) =>
-    apiFetch<{ ok: boolean }>('/api/push/subscribe', {
-      method: 'POST',
-      body: JSON.stringify(sub),
-      signal,
-    }),
-
-  testPush: () =>
-    apiFetch<{ sent: number; failed: number }>('/api/push/test', {
-      method: 'POST',
-      body: '{}',
-    }),
-
   transcribeAudio: async (blob: Blob) => {
     const fd = new FormData();
     fd.append('file', blob, 'voice.webm');
@@ -785,16 +772,6 @@ export function tomorrowMorningIso(nowMs = Date.now()): string {
 export function nextMondayLocalDate(nowMs = Date.now()): string {
   const weekday = new Date(nowMs).getDay(); // 0=Sun .. 6=Sat
   return localDateOffset(weekday === 0 ? 1 : 8 - weekday, nowMs);
-}
-
-/**
- * A whole hour in Pakistan time, the way the push gate stores quiet hours, on the viewer's clock
- * today: hour 22 is `22:00` in Karachi and `17:00` in London.
- */
-export function pktHourOnLocalClock(hour: number, nowMs = Date.now()): string {
-  const today = new Date(nowMs);
-  const instant = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate(), hour - 5));
-  return `${pad2(instant.getHours())}:${pad2(instant.getMinutes())}`;
 }
 
 export function safeHttpUrl(raw: string | null | undefined): string | null {

@@ -8,6 +8,7 @@
 import type { CommsPerson } from './contracts/comms.js';
 import type { ContextVisibilityState } from './contracts/contexts.js';
 import type { T3Health } from './contracts/environments.js';
+import type { AlertRefusal, AlertSettings } from './contracts/onboarding.js';
 import type { WorkstreamsUpdatedEvent } from './contracts/workstreams.js';
 
 export * from './contracts/comms.js';
@@ -439,7 +440,12 @@ export interface DashboardSnapshot {
     enabled: boolean;
     subscriptionCount: number;
     vapidPublicKey: string | null;
+    /** The quiet window in hours of Pakistan time, for a page an earlier build left open. */
     quietHoursPkt: { start: number; end: number };
+    /** What is in force now. Absent from an older server. */
+    settings?: AlertSettings;
+    /** The last alert that was refused, until one gets through. */
+    refusal?: AlertRefusal | null;
   };
   voiceStatus: {
     available: boolean;

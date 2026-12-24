@@ -457,8 +457,8 @@ describe('Slice 4: Native T3 user-input UI & capability boundaries', () => {
   });
 });
 
-describe('Slice 4: Move Alerts and voice and Priority & Noise Rules from Health to Settings', () => {
-  it('removes Alerts and voice and Priority & Noise Rules from HealthView while keeping the check of every source', () => {
+describe('Slice 4: Move alerts, spoken answers and Priority & Noise Rules from Health to Settings', () => {
+  it('removes alerts, spoken answers and Priority & Noise Rules from HealthView while keeping the check of every source', () => {
     const snapshot = makeSnapshot();
     const healthHtml = renderToStaticMarkup(
       createElement(
@@ -476,13 +476,13 @@ describe('Slice 4: Move Alerts and voice and Priority & Noise Rules from Health 
 
     expect(healthHtml).toContain('data-health-headline');
     expect(healthHtml).toContain('Check now');
-    expect(healthHtml).not.toContain('Alerts and voice');
+    expect(healthHtml).not.toContain('Speak your answers');
     expect(healthHtml).not.toContain('Priority &amp; Noise Rules');
-    expect(healthHtml).not.toContain('Turn on alerts');
+    expect(healthHtml).not.toContain('Quiet hours');
     expect(healthHtml).not.toContain('Mute routine staging notices');
   });
 
-  it('renders Alerts and voice and Priority & Noise Rules inside AutomationSettingsView with interactive controls', () => {
+  it('renders alerts, spoken answers and Priority & Noise Rules inside AutomationSettingsView with interactive controls', () => {
     const snapshot = makeSnapshot();
     const settingsHtml = renderToStaticMarkup(
       createElement(
@@ -497,13 +497,14 @@ describe('Slice 4: Move Alerts and voice and Priority & Noise Rules from Health 
     );
 
     expect(settingsHtml).toContain('data-settings-view');
-    expect(settingsHtml).toContain('data-settings-push-voice');
-    expect(settingsHtml).toContain('Alerts and voice');
-    expect(settingsHtml).toContain('Turn on alerts (2)');
-    expect(settingsHtml).toContain('Send Test');
-    expect(settingsHtml).toContain('22:00-07:00');
-    expect(settingsHtml).toContain('faster-whisper (base.en)');
-    expect(settingsHtml).toContain('Warm');
+    expect(settingsHtml).toContain('data-settings-alerts');
+    expect(settingsHtml).toContain('Alerts in this browser');
+    // Which of the browsers with alerts are other ones shows once this one is checked.
+    expect(settingsHtml).toContain('Checking this browser…');
+    expect(settingsHtml).not.toContain('other browsers');
+    expect(settingsHtml).toContain('data-settings-voice');
+    expect(settingsHtml).toContain('Speak your answers');
+    expect(settingsHtml).toContain('Ready');
 
     expect(settingsHtml).toContain('data-settings-rules');
     expect(settingsHtml).toContain('Priority &amp; Noise Rules (2)');

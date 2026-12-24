@@ -911,7 +911,7 @@ async function main() {
 
       await goTo('health');
       await waitText('Everything works', 'health');
-      check(!(await bodyHas('Alerts and voice')), 'Health no longer renders Alerts and voice');
+      check(!(await bodyHas('Quiet hours')), 'Health leaves alerts to Settings');
       check(!(await bodyHas('Priority & Noise Rules')), 'Health no longer renders Priority & Noise Rules');
       equal(await navBadge('health'), 0, 'a healthy host raises no badge');
 
@@ -932,7 +932,7 @@ async function main() {
       await browser.navigate(synthetic.baseUrl);
 
       await goTo('settings');
-      await waitText('Alerts and voice', 'settings alerts and voice');
+      await waitText('Quiet hours', 'alerts in Settings');
       check(await bodyHas('Priority & Noise Rules'), 'Settings renders Priority & Noise Rules');
 
       await cdp.pointerClick('[data-settings-tab="about"]', 'About tab');
