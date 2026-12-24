@@ -1,29 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { EnvironmentView } from '@dusk/shared/types';
+import type { EnvironmentView, LinkedEnvironment, MachineConnection } from '@dusk/shared/types';
 import { parseTailnetPeers } from '../adapters/tailscale.js';
-import { buildSetupMap, pairingOrigins, readPairClient, routeKindOf, scanTailnet, tailnetOrigins } from '../t3-host/setup-map.js';
-
-describe('Route kinds read from an address', () => {
-  it('names Tailscale, LAN, T3 Connect and this device', () => {
-    expect(routeKindOf('https://box.example.ts.net')).toBe('tailscale');
-    expect(routeKindOf('http://100.101.2.3:3773')).toBe('tailscale');
-    expect(routeKindOf('http://192.168.1.20:3773')).toBe('lan');
-    expect(routeKindOf('https://box.local:3773')).toBe('lan');
-    expect(routeKindOf('https://relay.t3.codes')).toBe('t3_connect');
-    expect(routeKindOf('http://127.0.0.1:3773')).toBe('local');
-    expect(routeKindOf('https://example.com')).toBeNull();
-    expect(routeKindOf('not a url')).toBeNull();
-  });
-
-  it('tries Tailscale and LAN before T3 Connect, and never the linked machine\'s loopback', () => {
-    expect(pairingOrigins(['https://relay.t3.codes/x', 'http://127.0.0.1:3773', 'https://box.local:3773', 'https://box.example.ts.net/pair']))
-      .toEqual(['https://box.example.ts.net', 'https://box.local:3773', 'https://relay.t3.codes']);
-    // Plain http is tried only when insecure LAN is allowed, since pairing refuses it otherwise.
-    expect(pairingOrigins(['http://192.168.1.20:3773', 'https://box.example.ts.net'])).toEqual(['https://box.example.ts.net']);
-    expect(pairingOrigins(['http://192.168.1.20:3773', 'https://box.example.ts.net'], true))
-      .toEqual(['https://box.example.ts.net', 'http://192.168.1.20:3773']);
-  });
-});
+import { readPairClient } from '../t3-host/pair-client.js';
+import { buildSetupMap, scanTailnet, tailnetOrigins } from '../t3-host/setup-map.js';
 
 describe('Tailnet scan', () => {
   const status = {
@@ -47,10 +26,11 @@ describe('Tailnet scan', () => {
     expect(parseTailnetPeers({ Peer: null })).toEqual([]);
   });
 
-  it('asks https first, and plain http only when insecure LAN is allowed', () => {
+  it('asks https first, then T3\'s own port by name, and a bare address only when insecure LAN is allowed', () => {
     const peer = { dnsName: 'build.example.ts.net', ip: '100.64.0.2', hostName: 'build' };
-    expect(tailnetOrigins(peer)).toEqual(['https://build.example.ts.net', 'https://build.example.ts.net:3773']);
-    expect(tailnetOrigins(peer, true)).toContain('http://100.64.0.2:3773');
+    const named = ['https://build.example.ts.net', 'https://build.example.ts.net:3773', 'http://build.example.ts.net:3773'];
+    expect(tailnetOrigins(peer)).toEqual(named);
+    expect(tailnetOrigins(peer, true)).toEqual([...named, 'http://100.64.0.2:3773']);
   });
 
   it('keeps each T3 that answers once, at its first address that answers', async () => {
@@ -72,65 +52,74 @@ describe('Tailnet scan', () => {
 });
 
 describe('The map', () => {
+  const state = (over: Partial<MachineConnection> = {}): MachineConnection => ({ state: 'ready', route: null, reason: null, fix: 'press', ...over });
+  const online = state({ state: 'connected', route: 'tailscale', fix: null });
+  const elsewhere = state({ reason: 'Pair it with a link.', fix: 'link' });
   const machine = (over: Partial<EnvironmentView>): EnvironmentView => ({
     id: 'x', name: 'X', kind: 'server', enabled: true, localFallback: false, linkOut: 'app', preferredRoute: null,
     activeRoute: 'tailscale', addedAt: '2026-01-01T00:00:00.000Z', t3Version: null, switchedAt: 0, routes: [],
-    status: 'online', suggestedRoutes: [], lastSyncedAt: null, linkedEnvironments: [], thisDevice: false, ...over,
+    status: 'online', connection: online, lastSyncedAt: null, linkedEnvironments: [], thisDevice: false, ...over,
   });
+  const link = (environmentId: string, over: Partial<LinkedEnvironment> = {}): LinkedEnvironment =>
+    ({ environmentId, label: environmentId, status: 'reachable', routeHints: [], connection: state(), ...over });
+  const none = { here: { environmentId: 'here', label: 'laptop', connection: state() }, machines: [], linkOrder: [], links: [], pressed: [],
+    found: [], elsewhere, scannedAt: null, looking: false };
 
-  it('lists each machine once, paired before linked before found, and marks what T3 can pair', () => {
-    const map = buildSetupMap({
-      thisDeviceId: 'here', thisDeviceName: 'laptop', scannedAt: null,
+  it('lists this device, then its links in T3\'s order whether connected or not, then the rest, each once', () => {
+    const map = buildSetupMap({ ...none,
       machines: [
-        machine({ id: 'here', name: 'Laptop', thisDevice: true, linkedEnvironments: [
-          { environmentId: 'lab', label: 'Lab', status: 'unknown', routeHints: [] },
-          { environmentId: 'srv', label: 'Server again', status: 'reachable', routeHints: [] },
-        ] }),
-        machine({ id: 'srv', name: 'Server', status: 'degraded', routes: [{ kind: 'tailscale', origin: 'https://srv.example.ts.net',
-          health: 'offline', latencyMs: null, checkedAt: null, lastSuccessAt: null, successes: 0, mode: 'rpc' }],
-        linkedEnvironments: [{ environmentId: 'far', label: 'Far', status: 'unreachable', routeHints: [{ kind: 'lan', origin: 'https://far.local' }] }] }),
+        machine({ id: 'far-hub', name: 'Hub', linkedEnvironments: [link('far', { connection: elsewhere }), link('lab', { connection: elsewhere })] }),
+        machine({ id: 'here', name: 'Laptop', thisDevice: true, linkedEnvironments: [link('lab')] }),
+        machine({ id: 'studio', name: 'Studio', connection: state({ state: 'asleep', reason: 'Asleep.' }), routes: [{ kind: 'tailscale',
+          origin: 'https://studio.example.ts.net', health: 'offline', latencyMs: null, checkedAt: null, lastSuccessAt: null, successes: 0, mode: 'rpc' }] }),
       ],
+      linkOrder: ['lab', 'studio'], links: [link('lab')],
+      pressed: [{ environmentId: 'gone', label: 'Gone', connection: state({ state: 'refused', reason: 'No longer linked.', fix: null }) }],
       found: [
         { environmentId: 'lab', label: 'Lab', origin: 'https://lab.example.ts.net', kind: 'tailscale' },
         { environmentId: 'new', label: 'New', origin: 'https://new.example.ts.net', kind: 'tailscale' },
       ],
     });
-    expect(map.machines.map((m) => [m.environmentId, m.source, m.paired, m.online, m.pairThroughT3 ?? false, m.via ?? null])).toEqual([
-      ['here', 'this_device', true, true, false, null],
-      ['srv', 'paired', true, false, false, null],
-      ['lab', 'linked', false, true, true, null],
-      ['far', 'linked', false, false, false, 'Server'],
-      ['new', 'tailnet', false, true, false, null],
+    expect(map.machines.map((m) => [m.environmentId, m.source, m.paired, m.connection.state, m.connection.fix, m.via ?? null])).toEqual([
+      ['here', 'this_device', true, 'connected', null, null],
+      ['lab', 'linked', false, 'ready', 'press', null],
+      ['studio', 'paired', true, 'asleep', 'press', null],
+      ['gone', 'linked', false, 'refused', null, null],
+      ['far-hub', 'paired', true, 'connected', null, null],
+      ['far', 'linked', false, 'ready', 'link', 'Hub'],
+      ['new', 'tailnet', false, 'ready', 'link', null],
     ]);
-    expect(map.machines[2].routes).toEqual([{ kind: 'tailscale', origin: 'https://lab.example.ts.net' }]);
+    // The scan found another address of a machine that is listed already.
+    expect(map.machines[1].routes).toEqual([{ kind: 'tailscale', origin: 'https://lab.example.ts.net' }]);
   });
 
-  it('offers Pair through T3 for a machine this device links to, even when a paired machine listed first links to it too', () => {
-    const map = buildSetupMap({
-      thisDeviceId: 'here', thisDeviceName: 'laptop', scannedAt: null,
-      machines: [
-        machine({ id: 'srv', name: 'Server', linkedEnvironments: [{ environmentId: 'lab', label: 'Lab', status: 'reachable', routeHints: [] }] }),
-        machine({ id: 'here', name: 'Laptop', thisDevice: true, linkedEnvironments: [{ environmentId: 'lab', label: 'Lab', status: 'reachable', routeHints: [] }] }),
-      ],
-      found: [],
+  it('shows this device before it is in Connections, with what a press on it would meet', () => {
+    const connection = state({ state: 'asleep', reason: 'T3 is not running here.' });
+    expect(buildSetupMap({ ...none, here: { ...none.here, connection }, looking: true })).toEqual({
+      machines: [{ environmentId: 'here', label: 'laptop', source: 'this_device', paired: false, connection, routes: [{ kind: 'local', origin: null }] }],
+      scannedAt: null, looking: true,
     });
-    expect(map.machines.find((m) => m.environmentId === 'lab')).toMatchObject({ pairThroughT3: true });
-    expect(map.machines.find((m) => m.environmentId === 'lab')?.via).toBeUndefined();
-  });
-
-  it('shows this device unpaired when it is not in Connections yet', () => {
-    expect(buildSetupMap({ thisDeviceId: 'here', thisDeviceName: 'laptop', scannedAt: null, machines: [], found: [] }).machines)
-      .toEqual([{ environmentId: 'here', label: 'laptop', source: 'this_device', paired: false, online: null, routes: [{ kind: 'local', origin: null }] }]);
   });
 });
 
 describe('T3\'s answer to pairClient', () => {
-  it('reads a credential and refuses anything else in plain words', () => {
-    expect(readPairClient({ type: 'credential', environmentId: 'a', label: 'A', urls: ['https://a.example.ts.net'], credential: 'abcdef123', expiresAt: 'x' }, 'a'))
-      .toEqual({ credential: 'abcdef123', urls: ['https://a.example.ts.net'] });
-    expect(() => readPairClient({ type: 'credential', environmentId: 'b', urls: [], credential: 'abcdef123' }, 'a')).toThrow('Check the selected machine.');
-    expect(() => readPairClient({ type: 'unsupported', reason: 'unreachable' }, 'a')).toThrow(/^T3 cannot reach that machine right now\./);
-    expect(() => readPairClient({ refused: true }, 'a')).toThrow(/^T3 could not pair that machine\./);
-    expect(() => readPairClient(42, 'a')).toThrow(/does not understand/);
+  const value = { type: 'credential', environmentId: 'a', label: 'A', urls: ['https://a.example.ts.net'], credential: 'abcdef123', expiresAt: 'x' };
+  const refused = (reason: string) => ({ failure: [{ _tag: 'Fail', error: { _tag: 'PeerLinkError', reason, message: 'A message with an address in it' } }] });
+
+  it('reads a code and the machine\'s addresses, for the machine it was asked about alone', () => {
+    expect(readPairClient({ value }, 'a')).toEqual({ credential: 'abcdef123', urls: ['https://a.example.ts.net'] });
+    expect(() => readPairClient({ value }, 'b')).toThrow(expect.objectContaining({ refusal: 'failed' }));
+  });
+
+  it('keeps T3\'s reason, and none of its message', () => {
+    for (const reason of ['unreachable', 'link_access', 'version', 'refused']) {
+      expect(() => readPairClient({ value: { type: 'unsupported', environmentId: 'a', reason } }, 'a')).toThrow(expect.objectContaining({ refusal: reason }));
+    }
+    for (const reason of ['unknown_link', 'expired', 'disabled']) {
+      expect(() => readPairClient(refused(reason), 'a')).toThrow(expect.objectContaining({ refusal: reason, message: 'T3 could not pair that machine.' }));
+    }
+    for (const odd of [refused('something_new'), { failure: 'text' }, { failure: undefined }, { value: 42 }, { value: { type: 'credential' } }]) {
+      expect(() => readPairClient(odd, 'a')).toThrow(expect.objectContaining({ refusal: 'failed' }));
+    }
   });
 });

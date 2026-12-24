@@ -6,7 +6,7 @@ import {
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState, type AutomationTaskConfig,
   type CommsAbout, type CommsItem, type CommsMessage, type CommsPerson, type ContextVisibilityState, type ContextVisibilityUpdate, type DashboardSnapshot, type EnvironmentPatch, type EnvironmentRoute,
   type HealthCheck, type HealthResponse, type HostCapabilities, type InboxCard, type LinkedEnvironment, type NeedsOperatorItem,
-  type OnboardingPreferences, type OnboardingStateDto, type OpenPullRequest, type PairRequest, type PreferenceRule, type RouteSuggestion,
+  type OnboardingPreferences, type OnboardingStateDto, type OpenPullRequest, type PairRequest, type PreferenceRule, type RouteHint,
   type StateChanges, type SubscriptionStatus, type T3Coverage, type T3Environment, type T3Project, type ThreadMessageItem,
   type TimelineUpdatedEvent, type TrackerItem, type TrackerSnapshot, type WorkspaceCluster, type WorkspaceClusterOverride,
   type WorkspaceDefinition, type WorkspaceSummary, type Workstream, type WorkstreamContextUpdate,
@@ -43,7 +43,7 @@ describe('schemas and types', () => {
     expectTypeOf<Out<typeof schemas.pairRequestSchema>>().toEqualTypeOf<PairRequest>();
     expectTypeOf<Out<typeof schemas.openPullRequestSchema>>().toEqualTypeOf<OpenPullRequest>();
     expectTypeOf<Out<typeof schemas.preferenceRuleSchema>>().toEqualTypeOf<PreferenceRule>();
-    expectTypeOf<Out<typeof schemas.routeSuggestionSchema>>().toEqualTypeOf<RouteSuggestion>();
+    expectTypeOf<Out<typeof schemas.routeHintSchema>>().toEqualTypeOf<RouteHint>();
     expectTypeOf<Out<typeof schemas.subscriptionStatusSchema>>().toEqualTypeOf<SubscriptionStatus>();
     expectTypeOf<Out<typeof schemas.t3CoverageSchema>>().toEqualTypeOf<T3Coverage>();
     expectTypeOf<Out<typeof schemas.t3EnvironmentSchema>>().toEqualTypeOf<T3Environment>();
@@ -76,7 +76,7 @@ const environment = (patch: Partial<T3Environment> = {}): T3Environment => ({
 
 describe('environments', () => {
   it('names every route in failover order', () => {
-    expect(ROUTE_KINDS).toEqual(['local', 'lan', 'tailscale', 't3_connect']);
+    expect(ROUTE_KINDS).toEqual(['local', 'tailscale', 'lan', 't3_connect']);
     expect(Object.keys(ROUTE_LABELS)).toEqual([...ROUTE_KINDS]);
   });
 
@@ -114,6 +114,7 @@ describe('environments', () => {
     const linked = {
       environmentId: 'env-peer', label: 'Build box', status: 'reachable',
       routeHints: [{ kind: 'tailscale', origin: 'https://build.example.ts.net' }],
+      connection: { state: 'ready', route: null, reason: null, fix: 'press' },
     };
     expect(schemas.linkedEnvironmentSchema.parse({ ...linked, access: 'operate', token: 'secret' })).toEqual(linked);
     expect(schemas.linkedEnvironmentSchema.safeParse({ ...linked, status: 'paired' }).success).toBe(false);
@@ -126,10 +127,9 @@ describe('environments', () => {
     expect(schemas.linkedEnvironmentSchema.safeParse({ ...linked, label: 'two\nlines' }).success).toBe(false);
   });
 
-  it('pairs from one sign-in only with a named machine and refuses stray fields', () => {
+  it('takes a pairing on this device or with a link or code, and refuses a sign-in and stray fields', () => {
     const flowId = '7f1c6a52-3c1e-4d0b-9a57-0c1f8e5b2d11';
-    expect(schemas.pairRequestSchema.safeParse({ mode: 'connect', flowId, environmentId: 'env-a' }).success).toBe(true);
-    expect(schemas.pairRequestSchema.safeParse({ mode: 'connect', flowId }).success).toBe(false);
+    expect(schemas.pairRequestSchema.safeParse({ mode: 'connect', flowId, environmentId: 'env-a' }).success).toBe(false);
     expect(schemas.pairRequestSchema.safeParse({ mode: 'direct', url: 'https://t3.example', code: 'abcdef123' }).success)
       .toBe(true);
     expect(schemas.pairRequestSchema.safeParse({ mode: 'direct', link: 'x', password: 'hunter2' }).success).toBe(false);
