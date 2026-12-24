@@ -39,9 +39,9 @@ class GroupIds {
     this.giveAll(({ key, name }) => {
       const its = this.stored.find((one) => one.key === key && !one.configured);
       const call = plainKey(its?.givenName ?? its?.foundName ?? name);
-      return this.stored.find((one) => (one.configured || one.key === null) && one.givenName !== null && plainKey(one.givenName) === call && this.isFree(one));
+      return this.stored.find((one) => one.givenName !== null && plainKey(one.givenName) === call);
     });
-    this.giveAll(({ key }) => this.stored.find((one) => one.key === key && this.isFree(one)));
+    this.giveAll(({ key }) => this.stored.find((one) => one.key === key));
     // The person can make a group before Dusk finds it, or give its name to one of the settings file.
     for (const isIts of [(known: string, name: string) => plainKey(known) === plainKey(name), areAlike]) {
       this.giveAll(({ name }) => this.stored.find((one) => this.isFree(one) && [one.givenName, one.foundName].some((known) => known !== null && isIts(known, name))));
@@ -76,15 +76,17 @@ class GroupIds {
 
   /**
    * The groups by their IDs, as a look would name them: also one that this look has nothing in, and with the name that the
-   * person gave. One that they made has its ID for a key: a look would find "Acme 2" by that of "Acme".
+   * person gave. One that they made has its ID for a key, also once a look finds it: that would find "Acme 2" by the key of
+   * "Acme", and an answer from before knows it by its ID.
    */
   sayings(): Map<string, { key: string; name: string; configured: string | null }> {
     const [given, keys] = [new Map(this.stored.map(({ id, givenName }) => [id, givenName])), new Set(this.sorted.groups.map(({ key }) => key))];
+    const made = new Set(this.stored.filter(({ id, key, configured }) => !configured && (key === null || key === id)).map(({ id }) => id));
     const all = new Map(this.stored.flatMap(({ id, key, givenName, foundName, configured }) => {
       const name = givenName ?? foundName;
-      return configured || name === null ? [] : [[id, { key: key === null || keys.has(key) ? id : key, name, configured: null as string | null }] as const];
+      return configured || name === null ? [] : [[id, { key: made.has(id) || keys.has(key!) ? id : key!, name, configured: null as string | null }] as const];
     }));
-    for (const { id, key, name } of this.found) all.set(id, { key, name: given.get(id) ?? name, configured: null });
+    for (const { id, key, name } of this.found) all.set(id, { key: made.has(id) ? id : key, name: given.get(id) ?? name, configured: null });
     for (const [id, label] of this.contexts) all.set(id, { key: id, name: given.get(id) ?? label, configured: id });
     return all;
   }

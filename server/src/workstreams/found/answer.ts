@@ -504,8 +504,11 @@ export class Answering {
       const isPlans = !isSettled && !still && said !== null;
       // They can take their own name back, and then the one that a plan gave stands again.
       const under = isSettled && this.stood && said !== null ? [respell(said, names)] : [];
+      // What the person put over a border stays there, and so does what the last list had in a row that they moved.
+      const from: readonly Asked[] = this.stood && its.some(({ settled }) => settled.group) ? [...its, ...thingsIn.get(target) ?? []] : [];
+      const foundIn = [...new Set([...its.flatMap(({ stream }) => stream.foundIn ?? []), ...from.map(groupOf)])].filter((other) => other !== group);
       return {
-        stream: { name: '', namedBy: 'rule', others: names, group, threads: [...making.threads].sort((a, b) => Number(threads.get(b)!.own) - Number(threads.get(a)!.own)), places: making.places },
+        stream: { name: '', namedBy: 'rule', others: names, group, ...(foundIn.length ? { foundIn } : {}), threads: [...making.threads].sort((a, b) => Number(threads.get(b)!.own) - Number(threads.get(a)!.own)), places: making.places },
         at, home, rows: its.map(({ stream }) => stream), isPlans, turn: isSettled ? 0 : still || (this.stood ? isPlans : !isPlans && its.length === 1) ? 1 : isPlans ? 2 : 3,
         names: isPlans ? [respell(said, names), ...names] : still && !isSettled ? [still.stream.name, ...names] : [...names.slice(0, 1), ...under, ...names.slice(1)], isPlansUnder: under.length > 0, isSaid: entries.has(target),
       };

@@ -3,7 +3,7 @@ import type { Thread, Work, WorkFacts } from './facts.js';
 import { likeness } from './groups.js';
 import { keysOf, placeKey } from './kept.js';
 import { thingsOf } from './lay.js';
-import { keyWords, nameKey, partsOf } from './names.js';
+import { areAlike, keyWords, nameKey, partsOf } from './names.js';
 import { isChanged, isOpen, numbering, owning, type Asked, type AskedRow, type Numbered, type Settled } from './question.js';
 import type { PlanAsked } from './plan.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
@@ -154,12 +154,12 @@ class Matching {
 /**
  * The rules' list, with what they found under the name that a plan gave to another group in that group, since titles
  * say what the person reads. What the person hid stays apart from what they see, and so does a group that they named.
- * Each row that is a copy then goes by the one that it was.
+ * "Acme" does not go into an "Acme 2" of theirs either. Each row that is a copy then goes by the one that it was.
  */
 function underOneName(sorted: Sorted, last: LastList, { hidden, called }: { hidden: ReadonlySet<string>; called: ReadonlyMap<string, string> }): { sorted: Sorted; was: ReadonlyMap<SortedWorkstream, SortedWorkstream> } {
   const [here, known] = [sorted, last].map(({ groups }) => new Set(groups.map(({ key }) => key)));
   const goesTo = new Map(sorted.groups.filter(({ key, configured }) => !configured && !known.has(key) && !called.has(key)).flatMap(({ key, name }) => {
-    const its = last.groups.find((one) => here.has(one.key) && nameKey(one.name) === nameKey(name));
+    const its = last.groups.find((one) => here.has(one.key) && (called.has(one.key) ? areAlike(one.name, name) : nameKey(one.name) === nameKey(name)));
     return its && (!hidden.has(key) || hidden.has(its.key)) ? [[key, its.key] as const] : [];
   }));
   if (!goesTo.size) return { sorted, was: new Map() };
