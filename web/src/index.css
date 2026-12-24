@@ -1228,6 +1228,9 @@ html[data-focus-from='pointer'] [role='tablist'] > [class*='--focus-ring'] {
     color: var(--ink-secondary);
     border-left-color: var(--hairline-strong);
   }
+  .ci-prose ol {
+    list-style-type: decimal;
+  }
   .ci-prose li::marker {
     color: var(--ink-muted);
   }

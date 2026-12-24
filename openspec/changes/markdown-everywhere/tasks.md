@@ -17,6 +17,7 @@
 - [x] 3.2 Workstreams: the rows, the panel and the page of a group
 - [x] 3.3 Search finds words that stand in marks, and shows them without
 - [x] 3.4 Recent activity, Health and Settings
+- [x] 3.5 Ordered lists keep their own numbers from the text, except when every line starts with `1.`
 
 ## 4. Checks
 
