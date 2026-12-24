@@ -44,7 +44,8 @@ export interface SideLineProps {
 export function SideLine({
   index, register, icon: Icon, lead, text, meta, metaTitle, late = false, onPress, href, end: End = href ? ArrowUpRight : undefined, clamp = true, ...data
 }: SideLineProps & { [key: `data-${string}`]: string | undefined }) {
-  const className = cn(LINE, useFingers() && 'min-h-11');
+  // What a finger needs is more than one line of text, so that stands in the middle
+  const className = cn(LINE, useFingers() && 'flex min-h-11 flex-col justify-center');
   const ref = useRef<HTMLElement | null>(null);
   useRegisterFluidHoverItem(onPress || href ? register : NOTHING, index, ref);
   const body = (

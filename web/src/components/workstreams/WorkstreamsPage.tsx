@@ -830,7 +830,7 @@ export function WorkstreamsPage({
                   {title}
                 </header>
               ) : (
-                <Button type="button" size="icon-compact" variant="ghost" aria-label="Close" className="absolute top-2.5 right-2.5 z-10" onClick={() => closeSide()}><X /></Button>
+                <Button type="button" size="icon-compact" variant="ghost" aria-label="Close" className="absolute top-2.5 right-2.5 z-10 bg-[var(--surface)]" onClick={() => closeSide()}><X /></Button>
               )}
               <div key={current ? `${current.kind}:${current.id}` : 'none'} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-3 pb-[max(32px,env(safe-area-inset-bottom))] max-md:px-2.5 max-md:pt-1">{panel}</div>
             </motion.aside>
