@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api } from '@/lib/api';
 import { useUnsentWork } from '@/lib/chunk-recovery';
+import { microphoneWords, useWriting, writeDown } from '@/lib/dictation';
 import { emptyLevels, pushLevel, rmsLevel } from '@/lib/voice-levels';
 
 const METER_INTERVAL_MS = 60;
@@ -19,14 +19,24 @@ interface ActiveTake {
   stream: MediaStream;
   chunks: BlobPart[];
   discard: boolean;
+  place: string;
   targetKey?: string;
 }
 
+/** What became of a recording: its words, or why there are none. */
+type Outcome = { targetKey?: string } & ({ words: string } | { error: string });
+/** The field that is on the page now for each place. A recording can outlive the field that it was made in. */
+const fields = new Map<string, (outcome: Outcome) => void>();
+
 export interface VoiceRecorderOptions {
-  /** Scope identifier (e.g. cardId + askMessageId) captured when recording starts so a delayed transcript never lands in a newer ask. */
+  /** Where the person speaks, such as a card. A field that comes back for the same place has the recording that is still on its way. */
+  place: string;
+  /** What the words are meant for there, such as the ask of the card. When it is another one by the time they come, `onBackgroundTranscript` gets them. */
   targetKey?: string;
-  /** Called if a transcript finishes after the component unmounted or its targetKey changed. */
+  /** Called with words that came after the field was gone, or for another targetKey than the one it has now. */
   onBackgroundTranscript?: (text: string, capturedTargetKey?: string) => void;
+  /** Called with the reason when there are no words and the field is gone. */
+  onBackgroundError?: (message: string) => void;
   /** Called if an active microphone recording had to be discarded because the component unmounted. */
   onDiscardedOnUnmount?: () => void;
 }
@@ -34,20 +44,21 @@ export interface VoiceRecorderOptions {
 /**
  * Records the microphone and hands back a transcript. While it records it also measures the
  * signal, so the composer can draw a live meter (`levels`, newest on the right) and a clock
- * (`elapsedMs`). `stop` ends the take and transcribes it; `cancel` ends it and throws it away.
+ * (`elapsedMs`). `stop` ends the take and transcribes it; `cancel` throws it away, also while it is
+ * being transcribed or is `waiting` because Dusk does not answer.
  * Nothing here sends a message: the transcript goes to `onTranscript` and stays a draft.
  */
-export function useVoiceRecorder(
-  onTranscript: (text: string) => void,
-  options: VoiceRecorderOptions = {}
-) {
+export function useVoiceRecorder(onTranscript: (text: string) => void, options: VoiceRecorderOptions) {
+  const { place } = options;
   const [recording, setRecording] = useState(false);
-  const [transcribing, setTranscribing] = useState(false);
+  const writing = useWriting(place);
+  const transcribing = writing !== null;
+  const waiting = writing?.waits ?? false;
   const [error, setError] = useState<string | null>(null);
   const [levels, setLevels] = useState<number[]>(() => emptyLevels());
   const [elapsedMs, setElapsedMs] = useState(0);
-  // What was said is nowhere else yet.
-  useUnsentWork(recording || transcribing);
+  // What was said is nowhere else yet. While it is written down, `writeDown` keeps the page.
+  useUnsentWork(recording);
 
   const activeTakeRef = useRef<ActiveTake | null>(null);
   const liveStreamsRef = useRef<Set<MediaStream>>(new Set());
@@ -57,10 +68,21 @@ export function useVoiceRecorder(
   const unmountedRef = useRef(false);
   const audioRef = useRef<AudioContext | null>(null);
   const meterRef = useRef<number | null>(null);
-  const onTranscriptRef = useRef(onTranscript);
-  onTranscriptRef.current = onTranscript;
+  const hearRef = useRef((_: Outcome) => {});
+  hearRef.current = (outcome) => {
+    if ('error' in outcome) setError(outcome.error);
+    else if (outcome.targetKey === options.targetKey) onTranscript(outcome.words);
+    else options.onBackgroundTranscript?.(outcome.words, outcome.targetKey);
+  };
+  useEffect(() => {
+    const field = (outcome: Outcome) => hearRef.current(outcome);
+    fields.set(place, field);
+    return () => { if (fields.get(place) === field) fields.delete(place); };
+  }, [place]);
   const onBackgroundTranscriptRef = useRef(options.onBackgroundTranscript);
   onBackgroundTranscriptRef.current = options.onBackgroundTranscript;
+  const onBackgroundErrorRef = useRef(options.onBackgroundError);
+  onBackgroundErrorRef.current = options.onBackgroundError;
   const onDiscardedOnUnmountRef = useRef(options.onDiscardedOnUnmount);
   onDiscardedOnUnmountRef.current = options.onDiscardedOnUnmount;
   const targetKeyRef = useRef(options.targetKey);
@@ -183,6 +205,7 @@ export function useVoiceRecorder(
         stream,
         chunks: [],
         discard: false,
+        place,
         targetKey: startedTargetKey,
       };
       recorder.ondataavailable = (ev) => {
@@ -198,29 +221,23 @@ export function useVoiceRecorder(
         stopStream(take.stream);
         const chunks = take.chunks;
         take.chunks = [];
-        if (unmountedRef.current || take.discard) return;
+        // One that was stopped goes on also when the field is gone by now. Leaving in the middle of one throws it away.
+        if (take.discard) return;
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
-        if (blob.size < 256) return;
-        setTranscribing(true);
+        let outcome: Outcome;
         try {
-          const res = await api.transcribeAudio(blob);
-          const clean = res.text.trim();
-          if (unmountedRef.current || (take.targetKey !== undefined && take.targetKey !== targetKeyRef.current)) {
-            if (clean) onBackgroundTranscriptRef.current?.(clean, take.targetKey);
-            return;
-          }
-          if (clean) {
-            onTranscriptRef.current(clean);
-          } else {
-            setError('No speech detected.');
-          }
+          // So few bytes hold no word.
+          const words = blob.size < 256 ? '' : await writeDown(blob, take.place);
+          // The person threw it away.
+          if (words === null) return;
+          outcome = { targetKey: take.targetKey, ...(words ? { words } : { error: 'No speech detected.' }) };
         } catch (err) {
-          if (!unmountedRef.current) {
-            setError((err as Error).message || 'Voice transcription failed');
-          }
-        } finally {
-          if (!unmountedRef.current) setTranscribing(false);
+          outcome = { error: (err as Error).message || 'Voice transcription failed' };
         }
+        const field = fields.get(take.place);
+        if (field) field(outcome);
+        else if ('error' in outcome) onBackgroundErrorRef.current?.(outcome.error);
+        else onBackgroundTranscriptRef.current?.(outcome.words, outcome.targetKey);
       };
       recorder.start();
       activeTakeRef.current = take;
@@ -231,12 +248,12 @@ export function useVoiceRecorder(
       stopStream(stream);
       stopMeter();
       if (!unmountedRef.current) {
-        setError((err as Error).message || 'Microphone permission denied');
+        setError(microphoneWords(err));
       }
     } finally {
       startingRef.current = false;
     }
-  }, [transcribing, stopMeter, stopStream, startMeter]);
+  }, [place, transcribing, stopMeter, stopStream, startMeter]);
 
   const finish = useCallback(
     (discard: boolean) => {
@@ -265,13 +282,16 @@ export function useVoiceRecorder(
 
   /** End the take and transcribe it. */
   const stop = useCallback(() => finish(false), [finish]);
-  /** End the take and throw it away. */
-  const cancel = useCallback(() => finish(true), [finish]);
+  /** End the take and throw it away, also one that is written down right now. */
+  const cancel = useCallback(() => {
+    writing?.discard();
+    finish(true);
+  }, [writing, finish]);
   const clearError = useCallback(() => setError(null), []);
 
   return useMemo(
-    () => ({ recording, transcribing, error, levels, elapsedMs, start, stop, cancel, clearError }),
-    [recording, transcribing, error, levels, elapsedMs, start, stop, cancel, clearError]
+    () => ({ recording, transcribing, waiting, error, levels, elapsedMs, start, stop, cancel, clearError }),
+    [recording, transcribing, waiting, error, levels, elapsedMs, start, stop, cancel, clearError]
   );
 }
 

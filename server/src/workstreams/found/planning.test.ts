@@ -20,7 +20,7 @@ let open: FoundWorkstreams[];
 let plan: Plan;
 const warn = vi.fn();
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: Date.parse('2026-12-24T09:00:00.000Z') });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'], now: Date.parse('2026-12-24T09:00:00.000Z') });
   store = new Store(':memory:');
   [open, plan] = [[], new Plan()];
   warn.mockReset();

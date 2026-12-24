@@ -24,7 +24,7 @@ import { SampleInboxStep } from '../SampleInboxStep';
 import { TidyingStep } from '../TidyingStep';
 import { LIST_NOT_READ_AGAIN } from '../../tidying/plans';
 import { useOnboardingController, type OnboardingController } from '../useOnboardingController';
-import { claudePick, codexPick, scanResult, setupMap, stateDto } from './fixtures';
+import { claudePick, codexPick, pushStatus, scanResult, setupMap, stateDto } from './fixtures';
 import { byAttr, byType, call, click, comeBack, mount, press, reply, settle, stubWindow, target, unmountAll, type Mounted } from './harness';
 
 const http = vi.fn<typeof fetch>();
@@ -92,12 +92,12 @@ describe('the setup flow', () => {
   });
 
   const mountFlow = (mode: OnboardingMode, state: OnboardingStateDto | null = stateDto()) =>
-    mount(() => OnboardingFlow({ mode, state, dark: false, onToggleTheme, onDone: (r) => done.push(r) }));
+    mount(() => OnboardingFlow({ mode, state, pushStatus: pushStatus(), dark: false, onToggleTheme, onDone: (r) => done.push(r) }));
 
   const step = (flow: Mounted) => byAttr(flow.view(), 'data-onb-step')['data-onb-step'];
 
   const mountRun = (state: OnboardingStateDto = stateDto()) => mount(() => OnboardingFlow({
-    mode: 'first-run', state, dark: false, onToggleTheme, onDone: (r) => done.push(r),
+    mode: 'first-run', state, pushStatus: pushStatus(), dark: false, onToggleTheme, onDone: (r) => done.push(r),
   }));
   const tidying = (flow: Mounted) => byType(flow.view(), TidyingStep);
   /** From the first screen to the one that asks for a plan. */
@@ -161,6 +161,8 @@ describe('the setup flow', () => {
     expect(sent('PATCH /api/onboarding/state').at(-1)).toEqual({ currentStep: savedStep('workstreams'), expectedVersion: 1 });
     await call(byType(flow.view(), ImportPreviewStep).onContinue);
     expect(flow.markup()).toContain('6 of 6');
+    // Alerts are turned on here, for real.
+    expect(byType(flow.view(), QuietHoursMobileStep)).toMatchObject({ live: true, pushStatus: pushStatus() });
     await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
     await settle();
     const [commit] = sent('POST /api/onboarding/complete');
@@ -739,6 +741,7 @@ describe('the setup flow', () => {
       }
       await call(byType(flow.view(), screen).onContinue);
     }
+    expect(byType(flow.view(), QuietHoursMobileStep).live).toBe(false);
     await call(byType(flow.view(), QuietHoursMobileStep).onPrefsChange, { alerts: { urgentFailures: false } });
     await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS * 4));
     await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
