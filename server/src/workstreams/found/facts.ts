@@ -87,6 +87,8 @@ export interface Pull {
   review: boolean;
   /** The start of its branch, as a key of its repository's `starts`. */
   start: string | null;
+  /** When it last moved, as far as one of the threads knows. GitHub's own list has no time, and then it is 0. */
+  movedAt: number;
   tasks: Set<string>;
   threads: Set<string>;
 }
@@ -133,7 +135,7 @@ const pullId = (url: string) => url.trim().toLowerCase().replace(/[/?#]+$/, '');
 export const repositoryId = (key: string) => `repository:${key.toLowerCase()}`;
 const letters = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 /** Whether a text is the person's name or account, however it is written. */
-const isMe = (text: string, { logins, names }: WorkFacts['me']) => [...logins, ...names].some((one) => letters(one) === letters(text));
+export const isMe = (text: string, { logins, names }: WorkFacts['me']) => [...logins, ...names].some((one) => letters(one) === letters(text));
 /** The owner of a repository, unless it is the person's own account. */
 export function ownerOf({ name }: Pick<Place, 'name'>, me: WorkFacts['me']): string | null {
   const owner = name.split('/').slice(0, -1).join('/');
@@ -264,7 +266,7 @@ class Gathering {
 
   private pull(shown: TrackerPullRequest, at: Place, forMe = false): Pull {
     const id = pullId(shown.url);
-    const held: Pull = this.work.pulls.get(id) ?? { id, place: at.id, shown, forMe: false, review: false, start: null, tasks: new Set(), threads: new Set() };
+    const held: Pull = this.work.pulls.get(id) ?? { id, place: at.id, shown, forMe: false, review: false, start: null, movedAt: 0, tasks: new Set(), threads: new Set() };
     held.review ||= shown.pills.some(({ kind }) => kind === 'review_by_you');
     held.forMe ||= forMe || held.review;
     // GitHub's own list of what waits on the person holds open ones only, and no time.
@@ -347,6 +349,7 @@ class Gathering {
       const held = this.pull({ repository: place.name, number: one.number, title: one.title ?? `#${one.number}`, url: one.url, reviewers: [], pills: [{ kind: 'open', label: 'PR open' }] }, place);
       held.threads.add(ref);
       held.start ??= begins;
+      held.movedAt = Math.max(held.movedAt, pulls[i].moved);
       kept.pulls.add(held.id);
       for (const task of named) held.tasks.add(task.id);
       for (const task of held.tasks) {
