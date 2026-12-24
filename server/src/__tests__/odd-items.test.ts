@@ -1,0 +1,394 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { accountsBench, type AccountsBench } from './fakes/bench.js';
+import { make, type FakeReply, type FakeRequest, type ServiceId } from './fakes/services.js';
+
+/**
+ * One item, page or project that cannot be read costs no other its place, and nothing counts as done
+ * because it could not be read. Every outside service is made up.
+ */
+
+type Row = Record<string, unknown>;
+
+let bench: AccountsBench;
+afterEach(async () => {
+  await bench?.close();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+const numbered = <T>(from: number, to: number, one: (n: number) => T) => Array.from({ length: to - from + 1 }, (_, i) => one(from + i));
+const numbersIn = (titles: string[]) =>
+  titles.flatMap((title) => / (\d+)$/.exec(title)?.[1] ?? []).map(Number).sort((a, b) => a - b);
+/** The numbers of the items on open cards. Every made-up title ends with one. */
+const cards = () => numbersIn(bench.openCards());
+const signIns = () => bench.openCards().filter((title) => title.startsWith('Sign in'));
+const summary = (id: string) => bench.health(id)?.summary;
+/** What the tool's own row says in setup and Settings. */
+async function line(id: ServiceId): Promise<string> {
+  const res = await bench.app.inject({ method: 'GET', url: '/api/connectors/setup' });
+  return res.json().services.find((one: { id: string }) => one.id === id).intake.line;
+}
+/** Answers in place of a service for the requests that `when` picks. */
+function answers(id: ServiceId, when: (req: FakeRequest) => boolean, reply: FakeReply) {
+  bench.services.services[id].instead = (req) => (when(req) ? reply : undefined);
+}
+const asBefore = (id: ServiceId) => { bench.services.services[id].instead = undefined; };
+async function connected(id: ServiceId) {
+  await bench.connect(id);
+  await bench.tick();
+}
+
+const WHOLE = 'Dusk could not read the whole list, so more may wait.';
+
+/** The services whose items become cards, each with an item that lacks what a card needs, and one that does not say which it is. */
+const LISTS = [
+  {
+    id: 'github', word: 'item', item: make.githubPull, odd: { title: null }, nameless: { html_url: undefined },
+    put: (rows: Row[]) => { bench.services.github.review = rows; },
+  },
+  {
+    id: 'gitlab', word: 'to-do', item: make.gitlabTodo, odd: { target: null, body: null }, nameless: { id: null },
+    put: (rows: Row[]) => { bench.services.gitlab.todos = rows; },
+  },
+  {
+    id: 'jira', word: 'ticket', item: make.jiraIssue, odd: { fields: null }, nameless: { key: 7 },
+    put: (rows: Row[]) => { bench.services.jira.issues = rows; },
+  },
+] as const;
+const laterPage = ({ url }: FakeRequest) => Number(url.searchParams.get('page') ?? 1) > 1 || url.searchParams.has('nextPageToken');
+
+describe.each(LISTS)('the cards of $id', ({ id, word, item, odd, nameless, put }) => {
+  it('keep one whose item came without what a card needs, and take in every other item', async () => {
+    bench = await accountsBench();
+    put([item(1), item(2), item(3)]);
+    await connected(id);
+    expect(cards()).toEqual([1, 2, 3]);
+    put([item(1), item(2, odd), item(4)]);
+    await bench.tick();
+    expect(cards()).toEqual([1, 2, 4]);
+    expect(bench.health(`linked:${id}`)).toMatchObject({ state: 'degraded', summary: `2 items need you. 1 ${word} could not be read.` });
+    expect(await line(id)).toMatch(new RegExp(`^3 .+\\. 1 ${word} could not be read\\.$`));
+    // Its next good answer brings it back in line, and one that is done there closes.
+    put([item(2), item(4)]);
+    await bench.tick();
+    expect(cards()).toEqual([2, 4]);
+    expect(bench.health(`linked:${id}`)).toMatchObject({ state: 'ok', summary: '2 items need you.' });
+  });
+
+  it('all stay while an item does not say which one it is', async () => {
+    bench = await accountsBench();
+    put([item(1), item(2)]);
+    await connected(id);
+    put([item(1, nameless)]);
+    await bench.tick();
+    expect(cards()).toEqual([1, 2]);
+    expect(summary(`linked:${id}`)).toBe(`0 items need you. 1 ${word} could not be read.`);
+    put([item(1)]);
+    await bench.tick();
+    expect(cards()).toEqual([1]);
+  });
+
+  it('come from the pages that were read when a later one fails, and none closes', async () => {
+    bench = await accountsBench();
+    put(numbered(1, 150, item));
+    answers(id, laterPage, { status: 500 });
+    await connected(id);
+    expect(cards()).toEqual(numbered(1, 30, (n) => n));
+    expect(summary(`linked:${id}`)).toBe(`100 items need you. ${WHOLE}`);
+    expect(await line(id)).toMatch(new RegExp(`^At least 30 .+\\. ${WHOLE}$`));
+    put(numbered(2, 150, item));
+    await bench.tick();
+    expect(cards()).toContain(1);
+    asBefore(id);
+    await bench.tick();
+    expect(cards()).not.toContain(1);
+    expect(bench.health(`linked:${id}`)).toMatchObject({ state: 'ok', summary: '149 items need you.' });
+  });
+
+  it('wait for a new sign-in when a later page refuses this one', async () => {
+    bench = await accountsBench();
+    put(numbered(1, 150, item));
+    answers(id, laterPage, { status: 401 });
+    await connected(id);
+    expect(signIns()).toHaveLength(1);
+  });
+});
+
+describe('a list that is read in parts', () => {
+  it('shows the review requests while the search for assigned work fails, and closes nothing', async () => {
+    bench = await accountsBench();
+    bench.services.github.review = [make.githubPull(1)];
+    bench.services.github.assigned = [make.githubPull(2)];
+    await connected('github');
+    bench.services.github.review.push(make.githubPull(3));
+    answers('github', ({ url }) => !url.searchParams.get('q')?.includes('review-requested'), { status: 502 });
+    await bench.tick();
+    expect(cards()).toEqual([1, 2, 3]);
+    expect(summary('linked:github')).toBe(`2 items need you. ${WHOLE}`);
+  });
+
+  it('closes no GitLab card that slipped onto a page already read', async () => {
+    bench = await accountsBench();
+    bench.services.gitlab.todos = [make.gitlabTodo(101)];
+    await connected('gitlab');
+    bench.services.gitlab.todos = numbered(1, 101, (n) => make.gitlabTodo(n));
+    // One of the first page is done between the two requests, so number 101 moves up onto that page.
+    bench.services.services.gitlab.instead = (req) => {
+      if (laterPage(req)) bench.services.gitlab.todos = bench.services.gitlab.todos.slice(1);
+      return undefined;
+    };
+    await bench.tick();
+    expect(cards()).toContain(101);
+  });
+
+  it('hands over what it has when its time is up', async () => {
+    bench = await accountsBench({ linkedAccounts: { limitMs: 400 } });
+    bench.services.gitlab.todos = numbered(1, 150, (n) => make.gitlabTodo(n));
+    bench.services.services.gitlab.instead = (req) => (laterPage(req) ? new Promise(() => {}) : undefined);
+    await connected('gitlab');
+    expect(cards()).toHaveLength(30);
+    expect(summary('linked:gitlab')).toBe(`100 items need you. ${WHOLE}`);
+  });
+});
+
+/** The numbers of the stored tracker items. */
+const stored = () => numbersIn(bench.store.listTrackerItems().map(({ title }) => title));
+
+describe('the issues of Linear', () => {
+  const put = (rows: unknown[]) => { bench.services.linear.mine = rows; };
+  const issue = make.linearIssue;
+  const nextPage = ({ body }: FakeRequest) => body.includes('CommandInboxMyIssuesPage');
+
+  it.each<[string, Row]>([
+    ['team', { team: 'NOR' }], ['project', { project: { id: 5, name: 'Shop' } }], ['person', { assignee: { name: 'Dana Reyes' } }],
+    ['state', { state: null }], ['day', { dueDate: 20200101 }], ['last change', { updatedAt: undefined }],
+  ])('keep the row of one whose %s cannot be read, and take in every other one', async (_what, odd) => {
+    bench = await accountsBench();
+    put([issue(1), issue(2), issue(3)]);
+    await connected('linear');
+    put([issue(1), issue(2, odd), issue(4)]);
+    await bench.tick();
+    expect(stored()).toEqual([1, 2, 4]);
+    expect(bench.health('connector:linear')).toMatchObject({ state: 'degraded', summary: expect.stringContaining('partial') });
+    expect(await line('linear')).toBe('3 open issues are assigned to you, 3 are due. 1 open issue could not be read.');
+    expect(signIns()).toEqual([]);
+  });
+
+  it('come from the pages that were read when a later one fails, and none goes', async () => {
+    bench = await accountsBench();
+    put(numbered(1, 150, issue));
+    await connected('linear');
+    expect(stored()).toHaveLength(150);
+    put([issue(151), ...numbered(2, 150, issue)]);
+    answers('linear', nextPage, { status: 500 });
+    await bench.tick();
+    expect(stored()).toEqual(numbered(1, 151, (n) => n));
+    expect(await line('linear')).toBe(`151 open issues are assigned to you, 151 are due. ${WHOLE}`);
+    asBefore('linear');
+    await bench.tick();
+    expect(stored()).toEqual(numbered(2, 151, (n) => n));
+    expect(bench.health('connector:linear')).toMatchObject({ state: 'ok' });
+  });
+
+  it('are the first thousand of a longer list', async () => {
+    bench = await accountsBench();
+    put(numbered(1, 1050, issue));
+    await connected('linear');
+    expect(stored()).toEqual(numbered(1, 1000, (n) => n));
+    expect(await line('linear')).toContain(WHOLE);
+  });
+
+  it('come also when the list of the whole team cannot be read', async () => {
+    bench = await accountsBench();
+    put([issue(1)]);
+    bench.services.services.linear.instead = (req) => {
+      const reply = bench.services.answer(req) as { body: { data: Row } };
+      return { body: { data: { ...reply.body.data, teamIssues: { nodes: null } } } };
+    };
+    await connected('linear');
+    expect(stored()).toEqual([1]);
+    expect(await line('linear')).toContain(WHOLE);
+  });
+
+  it('wait for a new sign-in when a later page refuses this one', async () => {
+    bench = await accountsBench();
+    put(numbered(1, 150, issue));
+    answers('linear', nextPage, { status: 401 });
+    await connected('linear');
+    expect(signIns()).toHaveLength(1);
+  });
+});
+
+describe('the work items of Plane', () => {
+  const issue = make.planeIssue;
+  const inProject = (n: number, list = 'issues') => ({ url }: FakeRequest) => url.pathname.endsWith(`/projects/project-${n}/${list}/`);
+  const put = (...projects: unknown[][]) => {
+    bench.services.plane.projects = projects.map((issues, i) => make.planeProject(i + 1, issues as Row[]));
+  };
+
+  it.each<[string, Row]>([
+    ['name', { name: null }], ['number', { sequence_id: null }], ['day', { target_date: 20200101 }],
+    ['people', { assignees: 'plane-me' }], ['person', { assignees: [{ display_name: 'Dana Reyes' }] }], ['state', { state: 5 }],
+  ])('keep the row of one whose %s cannot be read, and take in every other one', async (_what, odd) => {
+    bench = await accountsBench();
+    put([issue(1), issue(2), issue(3)]);
+    await connected('plane');
+    put([issue(1), issue(2, odd), issue(4)]);
+    await bench.tick();
+    expect(stored()).toEqual([1, 2, 4]);
+    expect(bench.health('connector:plane')).toMatchObject({ state: 'degraded', summary: expect.stringContaining('partial') });
+    expect(await line('plane')).toBe('3 open issues are assigned to you, 3 are due. 1 open issue could not be read.');
+  });
+
+  it('come from every project but the one that fails, whose rows stay', async () => {
+    bench = await accountsBench();
+    put([issue(1)], [issue(2)]);
+    await connected('plane');
+    put([issue(3)], [issue(4)]);
+    answers('plane', inProject(2), { status: 500 });
+    await bench.tick();
+    expect(stored()).toEqual([2, 3]);
+    expect(bench.health('connector:plane')).toMatchObject({ state: 'degraded', summary: expect.stringContaining('P2') });
+    expect(await line('plane')).toBe('2 open issues are assigned to you, 2 are due. Dusk could not read all of Project 2.');
+    asBefore('plane');
+    await bench.tick();
+    expect(stored()).toEqual([3, 4]);
+  });
+
+  it('come also when half an answer is all that one project sends', async () => {
+    bench = await accountsBench();
+    put([issue(1)], [issue(2)]);
+    bench.services.services.plane.instead = (req) => (inProject(2)(req) ? { ...bench.services.answer(req), half: true } : undefined);
+    await connected('plane');
+    expect(stored()).toEqual([1]);
+    expect(await line('plane')).toContain('Dusk could not read all of Project 2.');
+  });
+
+  it('come from the pages of a long project that were read, and only what was not read stays as it was', async () => {
+    bench = await accountsBench();
+    put(numbered(1, 150, issue));
+    await connected('plane');
+    const done = { state: 'state-done' };
+    put([issue(1, done), ...numbered(2, 149, issue), issue(150, done)]);
+    answers('plane', ({ url }) => url.pathname.endsWith('/issues/') && url.searchParams.has('cursor'), { status: 500 });
+    await bench.tick();
+    expect(stored()).toEqual(numbered(2, 150, (n) => n));
+    asBefore('plane');
+    await bench.tick();
+    expect(stored()).toEqual(numbered(2, 149, (n) => n));
+  });
+
+  it('leave out a project the person is not in, and ask for no new sign-in', async () => {
+    bench = await accountsBench();
+    put([issue(1)], [issue(2)], [issue(3)]);
+    await connected('plane');
+    bench.services.plane.projects[1].is_member = false;
+    // An older server does not say so in its list. It only refuses.
+    answers('plane', ({ url }) => url.pathname.includes('/projects/project-3/'), { status: 403 });
+    await bench.tick();
+    expect(stored()).toEqual([1]);
+    expect(bench.health('connector:plane')).toMatchObject({ state: 'ok' });
+    expect(signIns()).toEqual([]);
+  });
+
+  it('wait for a new sign-in when the key is refused in the middle', async () => {
+    bench = await accountsBench();
+    put([issue(1)], [issue(2)]);
+    answers('plane', inProject(2, 'states'), { status: 401 });
+    await connected('plane');
+    expect(signIns()).toHaveLength(1);
+  });
+
+  it('stay as they were in every project left once Plane asks for a pause, and no more is asked', async () => {
+    bench = await accountsBench();
+    put([issue(1)], [issue(2)], [issue(3)]);
+    await connected('plane');
+    put([issue(4)], [issue(5)], [issue(6)]);
+    answers('plane', inProject(2), { status: 429, headers: { 'retry-after': '30' } });
+    const before = bench.services.services.plane.requests.length;
+    await bench.tick();
+    expect(stored()).toEqual([2, 3, 4]);
+    expect(bench.services.services.plane.requests.slice(before).filter(({ url }) => url.pathname.includes('project-3'))).toEqual([]);
+    expect(await line('plane')).toContain('Dusk could not read all of Project 2 and Project 3.');
+  });
+
+  it('come also for a guest, who may not see the members', async () => {
+    bench = await accountsBench();
+    put([issue(1), issue(2, { assignees: ['plane-2'] })]);
+    answers('plane', ({ url }) => url.pathname.endsWith('/members/'), { status: 403 });
+    await connected('plane');
+    expect(stored()).toEqual([1, 2]);
+    expect(await line('plane')).toBe('1 open issue is assigned to you, 1 is due');
+    expect(signIns()).toEqual([]);
+  });
+
+  it('come also when one project or one member in a list cannot be read', async () => {
+    bench = await accountsBench();
+    put([issue(1)], [issue(2)]);
+    await connected('plane');
+    bench.services.plane.members.push(null, { id: 7 }, 'Lee Park');
+    bench.services.plane.projects[1].name = null as unknown as string;
+    bench.services.plane.projects.push(null as never);
+    put([issue(3)]);
+    bench.services.plane.projects.push({ ...make.planeProject(2, [issue(4)]), name: null as unknown as string });
+    await bench.tick();
+    expect(stored()).toEqual([2, 3]);
+    expect(bench.health('connector:plane')).toMatchObject({ state: 'degraded' });
+  });
+
+  it('count as not read when no project could be read, which is no reason to ask for a new sign-in', async () => {
+    bench = await accountsBench();
+    put([issue(1)], [issue(2)]);
+    await connected('plane');
+    answers('plane', ({ url }) => url.pathname.endsWith('/issues/'), { status: 403 });
+    await bench.tick();
+    expect(stored()).toEqual([1, 2]);
+    expect(await line('plane')).toBe('Dusk could not read Plane just now. It tries again by itself.');
+    expect(signIns()).toEqual([]);
+  });
+});
+
+describe('the mail', () => {
+  it('of every other Missive conversation comes when one cannot be read, and that one keeps its card', async () => {
+    bench = await accountsBench();
+    const talk = make.missiveConversation;
+    bench.services.missive.conversations = [talk(1), talk(2), talk(3), talk(4)];
+    await connected('missive');
+    expect(cards()).toEqual([1, 2, 3, 4]);
+    const { message } = talk(3);
+    bench.services.missive.conversations = [
+      talk(1, { id: null }), talk(2), talk(3, { message: { ...message, delivered_at: 1e20 } }), talk(4), talk(5), talk(6),
+    ];
+    answers('missive', ({ url }) => url.pathname.includes('/conv-4/'), { status: 500 });
+    await bench.tick();
+    // Nobody can say whether the first one is among those that did not come, so all of them stay.
+    expect(cards()).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(summary('linked:missive')).toBe('3 items need you. 3 conversations could not be read.');
+    asBefore('missive');
+    bench.services.missive.conversations = [talk(5)];
+    await bench.tick();
+    expect(cards()).toEqual([5]);
+  });
+
+  it('that a teammate answered in Missive counts as answered, not as odd', async () => {
+    bench = await accountsBench();
+    const talk = make.missiveConversation(1);
+    bench.services.missive.conversations = [talk];
+    await connected('missive');
+    expect(cards()).toEqual([1]);
+    bench.services.missive.conversations = [{ ...talk, message: { ...talk.message, author: { id: 'missive-2', name: 'Lee Park' } } }];
+    await bench.tick();
+    expect(cards()).toEqual([]);
+    expect(bench.health('linked:missive')).toMatchObject({ state: 'ok', summary: '0 items need you.' });
+  });
+
+  it('that Outlook sends in an odd shape is counted, unless it was read already', async () => {
+    bench = await accountsBench();
+    const mail = make.outlookMessage;
+    bench.services.outlook.messages = [mail(1), mail(2), mail(3, { isRead: true, from: 'nobody' }), mail(4, { from: { emailAddress: { address: 'system' } } })];
+    await connected('outlook-zoho');
+    expect(cards()).toEqual([1, 2]);
+    expect(summary('linked:outlook-zoho')).toBe('2 items need you. 1 email could not be read.');
+  });
+});

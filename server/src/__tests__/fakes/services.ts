@@ -59,6 +59,8 @@ export interface PlaneProject {
   id: string;
   name: string;
   identifier: string;
+  /** False for a public project of others. Plane lists it, and refuses everything in it. */
+  is_member?: boolean;
   states: Row[];
   issues: Row[];
 }
@@ -167,7 +169,7 @@ export class FakeServices {
     service.mostOpen = Math.max(service.mostOpen, ++service.open);
     try {
       await wait(service.slow, init?.signal);
-      const reply = (await service.instead?.(req)) ?? this.answer(req);
+      const reply = (await untilAborted(service.instead?.(req), init?.signal)) ?? this.answer(req);
       init?.signal?.throwIfAborted();
       const text = JSON.stringify(reply.body ?? null);
       return new Response(reply.half ? text.slice(0, Math.floor(text.length / 2)) : text, {
@@ -267,7 +269,7 @@ export class FakeServices {
       };
     };
     if (route === 'members/') return { body: this.plane.members };
-    if (route === 'projects/') return pageOf(this.plane.projects.map(({ id, name, identifier }) => ({ id, name, identifier })));
+    if (route === 'projects/') return pageOf(this.plane.projects.map(({ states: _states, issues: _issues, ...project }) => project));
     const [, projectId, list, issueId] = /^projects\/([^/]+)\/(states|issues)\/(?:([^/]+)\/)?$/.exec(route) ?? [];
     const project = this.plane.projects.find((p) => p.id === projectId);
     if (project && issueId && method === 'PATCH') {
@@ -275,6 +277,7 @@ export class FakeServices {
       return { body: project.issues.find((issue) => issue.id === issueId) };
     }
     if (!project || !list) return { status: 404, body: { error: 'The required object does not exist.' } };
+    if (project.is_member === false) return { status: 403, body: { detail: 'You do not have permission to perform this action.' } };
     return pageOf(list === 'states' ? project.states : project.issues);
   }
 
@@ -377,15 +380,20 @@ export function serviceAt(url: URL): ServiceId | null {
 function wait(ms: number, signal?: AbortSignal | null): Promise<void> {
   signal?.throwIfAborted();
   if (ms <= 0) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const abort = () => {
-      clearTimeout(timer);
-      reject(signal!.reason);
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', abort);
-      resolve();
-    }, ms);
-    signal?.addEventListener('abort', abort, { once: true });
-  });
+  let timer: NodeJS.Timeout;
+  return untilAborted(new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); }), signal).finally(() => clearTimeout(timer));
+}
+
+/** Settles with `answer`, or fails like a real request as soon as its signal is aborted. */
+async function untilAborted<T>(answer: T | Promise<T>, signal?: AbortSignal | null): Promise<T> {
+  if (!signal || !(answer instanceof Promise)) return answer;
+  signal.throwIfAborted();
+  const aborted = Promise.withResolvers<never>();
+  const abort = () => aborted.reject(signal.reason);
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    return await Promise.race([answer, aborted.promise]);
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
 }
