@@ -6379,7 +6379,9 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         // Retire any open ask on the same thread that this newer message directly restates/supersedes
         // (same grant permission set, same quoted choice, same draft target, or same-issue restatement).
         for (const prev of [...leftOpen, ...openAsks]) {
-          if (supersedesOpenAskInThread(prev, newAsk)) {
+          // Its other items still wait for the day that the person moved them to. Once all are asked again, `card-dedup.ts` closes it.
+          const waitsForItsDay = isPutOff(prev) && asShown(prev).items.length > 1;
+          if (!waitsForItsDay && supersedesOpenAskInThread(prev, newAsk)) {
             resolveAsk(prev, newAsk.createdAt);
             const prevCycleIdx = cycleAsks.indexOf(prev);
             if (prevCycleIdx !== -1) {

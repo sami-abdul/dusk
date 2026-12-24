@@ -790,6 +790,20 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
     expect(daysOfTasks()).toHaveLength(1);
   });
 
+  it('stays when the agent asks one of the items again alone, and gives way once it asks for all of them', async () => {
+    const venue = 'Which venue? Reply "use the mill" or "use the barn"';
+    const items = [venue, ...TASKS.slice(1)];
+    const { waiting } = await meanwhile(() => answers(MOVED.join('\n')), items);
+    await queue.begins(waiting);
+    await agent.asks(waiting.run, ['It is Tuesday. Reply "use the mill" or "use the barn".']);
+    await sync();
+    expect(shown().map((card) => card.open)).toContainEqual(items);
+    expect(open()).toHaveLength(2);
+    await agent.asks((await sends('Go on.', { by: 'agent' })).run, [...items, HALL]);
+    await sync();
+    expect(shown().filter((card) => card.open.includes(venue))).toEqual([{ open: [...items, HALL], settled: {} }]);
+  });
+
   it('is open again without that day when the words never reach the agent, and an answer to it closes the card', async () => {
     const { waiting } = await meanwhile(() => answers(MOVED.join('\n')));
     await queue.drops(waiting);
