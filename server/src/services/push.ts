@@ -166,6 +166,8 @@ export interface AlertAccess {
  * a pull request, a merge or a deploy, and Apple refused every one of theirs.
  */
 const NOBODY_LEFT_OUT_SINCE_KEY = 'alerts_leave_nobody_out_since';
+/** The cards that alert together, by their ID, each with the name of the machine that brought them. */
+const TOGETHER_KEY = 'alerts_together';
 
 export class PushService {
   private keys: VapidKeys | null = null;
@@ -318,31 +320,57 @@ export class PushService {
     return this.browsersFor(card).length > 0;
   }
 
+  private machines(): Map<string, string> {
+    return new Map(JSON.parse(this.store.getMeta(TOGETHER_KEY) ?? '[]') as [string, string][]);
+  }
+
   /**
-   * One alert for cards that came at once, such as all that the agents of a machine asked while it was away. The
-   * most urgent of them alerts, or else the newest, and says how many there are. The others count as sent, so that
-   * none of them alerts later by itself.
+   * Notes that these cards came at once, such as all that the agents of a machine asked while it was away, so that
+   * they make one alert. That is kept as long as they are open, because the alert can wait for the end of the quiet
+   * hours or for a browser that can be reached, also over a restart.
    */
+  bringTogether(cards: readonly InboxCard[], machine: string): void {
+    const waiting = [...this.machines()].filter(([id]) => this.store.getCardById(id)?.status === 'open');
+    this.store.setMeta(TOGETHER_KEY, JSON.stringify([...waiting, ...cards.map(({ id }) => [id, machine])]));
+  }
+
+  /** Splits cards into those that alert by themselves and those of each machine that alert together. */
+  sortOut(cards: readonly InboxCard[]): { alone: InboxCard[]; together: Map<string, InboxCard[]> } {
+    const machines = this.machines();
+    const alone: InboxCard[] = [];
+    const together = new Map<string, InboxCard[]>();
+    for (const card of cards) {
+      const machine = machines.get(card.id);
+      if (machine === undefined) alone.push(card);
+      else together.set(machine, [...(together.get(machine) ?? []), card]);
+    }
+    return { alone, together };
+  }
+
+  /** One alert for cards that a machine brought at once. The most urgent of them alerts, or else the newest, and says how many there are. */
   async notifyTogether(cards: readonly InboxCard[], machine: string, nowDate = new Date()): Promise<boolean> {
     // In the quiet hours they wait as one alert too.
     const atAnyHour = { ...this.quietHours(), enabled: false };
-    const [first, ...others] = cards.filter((card) => this.wouldNotify(card, nowDate, atAnyHour)).sort((a, b) =>
+    const due = cards.filter((card) => this.wouldNotify(card, nowDate, atAnyHour)).sort((a, b) =>
       Number(b.priority === 'urgent') - Number(a.priority === 'urgent') || Date.parse(b.askCreatedAt) - Date.parse(a.askCreatedAt));
-    if (!first) return false;
-    for (const card of others) this.store.claimPush(alertKeys(card, this.config.t3EnvironmentId), card.id);
-    return this.notifyForCard(first, nowDate, others.length ? { title: `${machine}: ${others.length + 1} cards need you`, body: first.title } : {});
+    return due.length > 0 && this.send(due, nowDate, machine);
   }
 
-  /** `words` stand in place of the card's own. */
-  async notifyForCard(card: InboxCard, nowDate = new Date(), words: { title?: string; body?: string } = {}): Promise<boolean> {
+  async notifyForCard(card: InboxCard, nowDate = new Date()): Promise<boolean> {
+    return this.send([card], nowDate);
+  }
+
+  /** Sends one alert that opens the first of these cards. When there are more, it says how many `machine` brought. */
+  private async send(cards: readonly InboxCard[], nowDate: Date, machine?: string): Promise<boolean> {
+    const [card] = cards;
     if (!this.keys || !this.allows(card)) return false;
     const verdict = isTier1PushWorthy(card, nowDate, this.quietHours());
     if (!verdict.shouldSend) return false;
 
     // The caller reads a card again only when `wouldNotify` says yes. When it said no, the card goes
     // with a later sync, also if that changes while this one waits.
-    const keys = alertKeys(card, this.config.t3EnvironmentId);
-    if (keys.some((key) => this.store.hasPushBeenSent(key))) return false;
+    const keysOf = (one: InboxCard) => alertKeys(one, this.config.t3EnvironmentId);
+    if (keysOf(card).some((key) => this.store.hasPushBeenSent(key))) return false;
     const reachedNobody = this.browsersFor(card).length === 0;
     await this.recheck();
     if (reachedNobody) return false;
@@ -351,11 +379,18 @@ export class PushService {
     // same moment. Only one of them gets the claim.
     const subs = this.browsersFor(card);
     if (subs.length === 0) return false;
-    if (!this.store.claimPush(keys, card.id)) return false;
+    const claimed = cards.filter((one) => this.store.claimPush(keysOf(one), one.id));
+    // Nothing reached a device, so the claims are given back for a later pass.
+    const giveBack = () => { for (const one of claimed) this.store.releasePush(keysOf(one), one.id); };
+    if (claimed[0] !== card) {
+      giveBack();
+      return false;
+    }
 
+    const [title, body] = claimed.length > 1 ? [`${machine}: ${claimed.length} cards need you`, card.title] : [card.title, card.summary];
     const payload = JSON.stringify({
-      title: `${card.priority === 'urgent' ? '[Urgent] ' : ''}${words.title ?? card.title}`,
-      body: (words.body ?? card.summary).slice(0, 180),
+      title: `${card.priority === 'urgent' ? '[Urgent] ' : ''}${title}`,
+      body: body.slice(0, 180),
       cardId: card.id,
       // Relative, so each browser opens the card at the address it uses itself.
       url: `/?card=${encodeURIComponent(card.id)}`,
@@ -363,8 +398,7 @@ export class PushService {
     });
 
     const delivered = (await Promise.all(subs.map((sub) => this.deliver(sub, payload)))).includes('sent');
-    // Nothing reached a device, so the claim is given back for a later pass.
-    if (!delivered) this.store.releasePush(keys, card.id);
+    if (!delivered) giveBack();
     return delivered;
   }
 

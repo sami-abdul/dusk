@@ -496,6 +496,28 @@ describe('A machine that was away for a week', () => {
     expect(alertWords()[1].title).toBe('Next page: Which colour do you want for the header?');
   });
 
+  it('keeps them for one alert that waits for the end of the quiet hours, whatever happens to one of them, also over a restart', async () => {
+    const t3 = await anotherMachine();
+    asked(t3, 3);
+    const quiet = { enabled: true, start: at(60).slice(11, 16), end: at(240).slice(11, 16), timezone: 'UTC' };
+    const d = await dusk(t3, undefined, { quietHours: quiet });
+    await open(d, 'page-0', 'page-1', 'page-2');
+    await later();
+    // The person answers the newest, and Dusk starts again.
+    const { id } = await byThread(d, 'Page 2');
+    await d.call('POST', `/cards/${encodeURIComponent(id)}/status`, { status: 'done' });
+    await d.sync.syncNow();
+    await d.close();
+    expect(d.alerts).toEqual([]);
+    const next = await dusk(t3, d.dbPath, { quietHours: { ...quiet, enabled: false } });
+    await open(next, 'page-0', 'page-1');
+    await next.sync.syncNow();
+    await vi.waitFor(() => expect(alertWords().map(({ title }) => title)).toEqual(['Studio: 2 cards need you']));
+    await next.sync.syncNow();
+    await later();
+    expect(next.alerts).toHaveLength(1);
+  });
+
   it('alerts with the words of the card when it brings only one', async () => {
     const t3 = await anotherMachine();
     asked(t3, 1);

@@ -48,7 +48,7 @@ A paired machine's threads come in over T3's own connection. `asks.ts` keeps wha
 
 **Off where the kit is.** The kit tells agents never to end with a question unless they mean it, and to write the lines when they do. Its folder is what says that it is there. Dusk notes when it last saw the folder. Only once it has been gone for ten minutes do questions count, and only those asked since it was last there, so an update that moves the folder brings no flood. A question that is on the list when the folder appears stays there: the person has not answered it.
 
-**One alert for a machine that is back.** After a week away, a machine can bring sixty questions at once. All of them get a card, and one alert says how many there are. It goes out when all threads are read, or half a minute after the first card. What is asked after the machine sent its list alerts by itself.
+**One alert for a machine that is back.** After a week away, a machine can bring sixty questions at once. All of them get a card, and one alert says how many there are. It goes out when all threads are read, or half a minute after the first card. What is asked after the machine sent its list alerts by itself. The cards count as alerted only once that alert has reached a browser. Until then Dusk keeps in its database that they belong together, so quiet hours, a push service that refuses or a restart make no more than one alert out of them either, and no card is left out because another one of them closed.
 
 **When the machine was first connected decides which questions are too old.** Pairing a machine again sets the time from which asks alert. It must not hide what its agents asked while T3 had signed Dusk out, so the first time is kept next to it.
 

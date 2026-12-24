@@ -129,11 +129,15 @@ A question in plain words SHALL make a card only when it was written less than t
 - **THEN** what its agents asked in that week is on the list
 
 ### Requirement: One Alert for a Machine That Is Back
-All cards that a machine brings as it connects SHALL make one alert, which says how many there are. It SHALL go out once every thread of the machine is read, and at the latest half a minute after the first of these cards. None of them SHALL alert by itself later. What an agent asks after the machine sent its list SHALL alert by itself.
+All cards that a machine brings as it connects SHALL make one alert, which says how many there are. It SHALL go out once every thread of the machine is read, and at the latest half a minute after the first of these cards. None of them SHALL alert by itself later. While the alert cannot go out, such as in the quiet hours or while no browser can be reached, it SHALL wait as one alert, also over a restart, and then count the cards that are still open. What an agent asks after the machine sent its list SHALL alert by itself.
 
 #### Scenario: A week away
 - **WHEN** a machine comes back whose agents asked sixty questions meanwhile
 - **THEN** all sixty are on the list, and one alert says "60 cards need you" with the name of the machine
+
+#### Scenario: Back in the quiet hours
+- **WHEN** a machine brings three questions in the quiet hours, and the person answers one of them before those end
+- **THEN** one alert goes out at the end of the quiet hours, and says "2 cards need you"
 
 ### Requirement: Agents That Follow the Kit
 On a computer where the kit is installed whose agents write closing lines, a question in plain words SHALL NOT make a card. When the kit has been gone for ten minutes, only what is asked after it was last seen SHALL count. A question that is on the list when the kit appears SHALL stay there.

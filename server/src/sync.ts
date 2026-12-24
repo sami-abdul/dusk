@@ -329,7 +329,9 @@ export class SyncEngine {
 
   /** Sends one alert for all the cards that a machine brought as it came back. */
   notifyTogether(cards: readonly InboxCard[], machine: string): void {
-    this.alert([this.push.notifyTogether(cards.filter(this.contexts.pushFilter()), machine)]);
+    this.push.bringTogether(cards, machine);
+    const ids = new Set(cards.map((card) => card.id));
+    this.pushOpenCards((card) => ids.has(card.id));
   }
 
   private alert(sent: readonly Promise<boolean>[]): void {
@@ -370,16 +372,8 @@ export class SyncEngine {
         }
       }
     }
-    if (stored.length === 0) return;
-    const pushBatch = Promise.allSettled(
-      stored.map((card) =>
-        Promise.race([
-          this.checkThenNotify(card),
-          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000).unref?.()),
-        ])
-      )
-    );
-    pushBatch.catch((err) => console.warn('[push] batch notify error:', err));
+    const { alone, together } = this.push.sortOut?.(stored) ?? { alone: stored, together: new Map<string, InboxCard[]>() };
+    this.alert([...alone.map((card) => this.checkThenNotify(card)), ...[...together].map(([machine, cards]) => this.push.notifyTogether(cards, machine))]);
   }
 
   /**

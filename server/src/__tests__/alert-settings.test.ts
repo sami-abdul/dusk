@@ -190,6 +190,10 @@ describe('which cards alert', () => {
     expect(await push.notifyTogether([ask(1), quiet], 'Studio')).toBe(false);
     await push.notifyTogether([ask(7), ask(1), quiet], 'Studio');
     expect(words().slice(2)).toEqual(['Ask 7']);
+    // Nothing reached the browser, so all of them are told of by the next try.
+    vi.mocked(webpush.sendNotification).mockRejectedValueOnce({ statusCode: 503, body: '' });
+    expect([await push.notifyTogether([ask(8), ask(10)], 'Studio'), await push.notifyTogether([ask(8), ask(10)], 'Studio')]).toEqual([false, true]);
+    expect(words().slice(3)).toEqual(['Studio: 2 cards need you', 'Studio: 2 cards need you']);
   });
 
   it('the ones that never alerted in an earlier version stay quiet after the update', async () => {
@@ -263,8 +267,8 @@ describe('changing alerts in Settings', () => {
     expect(await server!.push.notifyTogether(cards, 'Studio')).toBe(false);
     expect(sent).not.toHaveBeenCalled();
     vi.setSystemTime(new Date('2026-07-16T06:31:00Z'));
-    for (const one of cards) await server!.push.notifyForCard(one);
-    expect(sent.mock.calls.map(([, body]) => JSON.parse(String(body)).cardId)).toEqual(['ask-1']);
+    expect(await server!.push.notifyTogether(cards, 'Studio')).toBe(true);
+    expect(sent.mock.calls.map(([, body]) => JSON.parse(String(body)).title)).toEqual(['Studio: 2 cards need you']);
   });
 
   it('works for someone who skipped setup, and changes nothing else', async () => {
