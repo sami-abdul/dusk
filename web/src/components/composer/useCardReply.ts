@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { withReplyContext } from '@dusk/shared';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { REPLY_MAX_CHARS, withReplyContext } from '@dusk/shared';
 import { FILES_ONLY_MESSAGE, matchesDelivery, replyNeedle } from './reply-matching';
 import {
   decisionContextCard,
@@ -26,12 +26,7 @@ import {
   type UploadState,
 } from '@/lib/draft-store';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
-import {
-  clearStaleOutboxForAsk,
-  resolveUnconfirmedOutboxItems,
-  type MessageQueueState,
-  type QueueDispatchPayload,
-} from './useMessageQueue';
+import { clearStaleOutboxForAsk, resolveUnconfirmedOutboxItems, type QueueDispatchPayload } from './useMessageQueue';
 export { FILES_ONLY_MESSAGE, matchesOutgoingMessage, replyNeedle } from './reply-matching';
 
 /** What the uploads endpoint takes, in the form the composer's file picker and drop zone read. */
@@ -40,6 +35,8 @@ export const COMPOSER_ACCEPT =
 export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 export const MAX_UPLOAD_FILES = 8;
 export const MAX_REPLY_CHARS = 8_000;
+/** An ask that changed under the person's hands has to stand for this long before anything goes out for it. */
+export const LOOK_MS = 1_500;
 const ACCEPTED_EXTENSIONS = /\.(png|jpe?g|webp|gif|pdf|csv|tsv|txt|md|html)$/i;
 const FOLLOWUP_QUESTION_RE =
   /\b(clarify|fresh link|new link|renew link|expired link|without approval|question|hold off|before approving|explain|can you|could you|please check|please send)\b/i;
@@ -448,6 +445,14 @@ function writeUnconfirmed(cardId: string, value: UnconfirmedSend | null): void {
   notifyUnconfirmed(cardId, value);
 }
 
+/** Where `submit` puts a message, so the box is free for the next one. */
+export interface ReplyQueue {
+  enqueue: (payload: QueueDispatchPayload) => void;
+  sending: boolean;
+  /** It keeps each message until T3 has it, so a person can send one while Dusk is away. */
+  waits?: boolean;
+}
+
 interface UseCardReplyArgs {
   card: InboxCard;
   decision: DecisionDraftState;
@@ -462,7 +467,7 @@ interface UseCardReplyArgs {
   /** Open sibling card summaries/asks in the same thread for disambiguating `[Re: ...]` headers. */
   siblingAskSummaries?: readonly string[];
   /** Optional optimistic chat queue. When supplied, `submit` enqueues immediately and dispatches FIFO. */
-  queue?: MessageQueueState;
+  queue?: ReplyQueue;
   /** Optional explicit keep-open override for ongoing live conversation. */
   keepOpen?: boolean;
   /** The agents know lanes. Where they do not, a lane kept from before stays behind. */
@@ -528,6 +533,8 @@ export function useCardReply({
   );
 
   const inFlight = useRef(false);
+  /** What the last press took out of the box. */
+  const sentDraft = useRef<DecisionDraftState['draft'] | null>(null);
   const draftRef = useRef(decision.draft);
   draftRef.current = decision.draft;
   const noteRef = useRef<string>(decision.draft.note);
@@ -806,6 +813,19 @@ export function useCardReply({
   const note = decision.draft.note;
   const hasNote = note.trim().length > 0;
   const open = card.status === 'open';
+  /** The longest message that can go out. A note beside answers has less room. */
+  const maxCharsWith = (answers: number) => (queue?.waits && answers === 0 ? REPLY_MAX_CHARS : MAX_REPLY_CHARS);
+  const maxChars = maxCharsWith(decision.selections.length);
+
+  // The agent can ask something else on this card in the moment before a press. That press was for what stood here before.
+  const asks = useMemo(() => JSON.stringify([askId, card.body, card.items]), [askId, card.body, card.items]);
+  const onScreen = useRef({ cardId: card.id, asks, since: -Infinity });
+  useLayoutEffect(() => {
+    const before = onScreen.current;
+    // A closed card has its text cut short, so only an open one is compared.
+    if (!open || (before.cardId === card.id && before.asks === asks)) return;
+    onScreen.current = { cardId: card.id, asks, since: before.cardId === card.id ? performance.now() : -Infinity };
+  }, [open, card.id, asks]);
 
   const siblingSummariesFor = useCallback(
     (selections: readonly DecisionSelection[]) => {
@@ -1173,7 +1193,11 @@ export function useCardReply({
   const submit = useCallback(
     async (only?: DecisionSelection[]): Promise<boolean> => {
       if (inFlight.current || inFlightCardSends.has(card.id) || !open) return false;
-      if (!canReach()) {
+      if (performance.now() - onScreen.current.since < LOOK_MS) {
+        cardToast.warning('The ask changed', { ...toastLink, description: 'Nothing was sent. Look at what it asks now.' });
+        return false;
+      }
+      if (!queue?.waits && !canReach()) {
         cardToast.warning('Not sent', { ...toastLink, description: `${unreachable()} What you typed is kept.` });
         return false;
       }
@@ -1248,10 +1272,11 @@ export function useCardReply({
         });
         return false;
       }
-      if (text.length > MAX_REPLY_CHARS) {
+      const limit = maxCharsWith(selections.length);
+      if (text.length > limit) {
         cardToast.warning('Message is too long', {
           ...toastLink,
-          description: `Shorten your message to ${MAX_REPLY_CHARS.toLocaleString()} characters or fewer (currently ${text.length.toLocaleString()}).`,
+          description: `Shorten your message to ${limit.toLocaleString()} characters or fewer (currently ${text.length.toLocaleString()}).`,
         });
         return false;
       }
@@ -1281,6 +1306,11 @@ export function useCardReply({
           : undefined;
 
       if (queue) {
+        if (queue.waits) {
+          // A second press before the box is empty again is no second message.
+          if (sentDraft.current === decision.draft) return true;
+          sentDraft.current = decision.draft;
+        }
         const attachments = readyPaths.map((path) => ({ path }));
         const outgoingText =
           selections.length > 0
@@ -1329,6 +1359,12 @@ export function useCardReply({
           hasPreSendBaseline: timelineReadyRef.current,
           files: files.slice(),
         });
+        if (queue.waits) {
+          rememberSentForScope(historyScopeKey, text);
+          setHistory(getScopedSentHistory(historyScopeKey));
+          decision.clear();
+          clearDraftAfterEnqueue();
+        }
         return true;
       }
 
@@ -1366,6 +1402,7 @@ export function useCardReply({
       keepOpen,
       includeAskContext,
       dispatch,
+      historyScopeKey,
       toastLink,
     ]
   );
@@ -1540,7 +1577,7 @@ export function useCardReply({
     !effectiveSending &&
     unconfirmed === null &&
     missing.length === 0 &&
-    note.length <= MAX_REPLY_CHARS &&
+    note.length <= maxChars &&
     decision.staleRows.length === 0 &&
     !nativeQuestionChanged &&
     (hasNote || files.length > 0 || decision.selections.length > 0);
@@ -1549,6 +1586,7 @@ export function useCardReply({
     note,
     setNote: decision.setNote,
     hasNote,
+    maxChars,
     nativeQuestionChanged,
     acknowledgeNativeQuestionChange,
     files,
@@ -1557,8 +1595,8 @@ export function useCardReply({
     clearDraftAfterEnqueue,
     recordDeliveredFromQueue,
     recordUnconfirmedFromQueue,
-    /** Which line the composer shows for text kept from an earlier ask, if any. */
-    askChangedLine: hasNote ? (decision.draft.askChanged ?? null) : null,
+    /** Which line the composer shows above what needs a look before it goes out, if any. */
+    askChangedLine: decision.dirty ? (decision.draft.askChanged ?? null) : null,
     uploads,
     retryUpload,
     uploadingCount,

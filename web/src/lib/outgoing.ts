@@ -1,0 +1,229 @@
+import { useSyncExternalStore } from 'react';
+import { sha256Hex } from '@dusk/shared';
+import { newTryId } from './access-api';
+import type { api } from './api';
+import type { InboxCard } from './types';
+
+/**
+ * The messages a person sent from the Inbox that T3 is not known to have.
+ *
+ * Send writes a message here under an ID of its own, and `sending.ts` brings it to the server. It leaves the
+ * browser when T3 has it, or when the person takes it back. Every window of the browser reads the same ones.
+ */
+
+/** What the server gets of a message, without what each try adds. */
+type Fixed<Options> = Omit<Options, 'clientRequestId' | 'confirmNotDelivered' | 'signal'>;
+
+export interface Outgoing {
+  /** T3 takes each ID once, so a message can go out again until T3 has it. */
+  id: string;
+  cardId: string;
+  /** The card and its question in a few words, for a line about them while another card is open. */
+  title: string;
+  asked: string;
+  /** The name of the machine that has the thread, or null for this computer. */
+  machine: string | null;
+  /** The ask it answers, as `askOf` names it. Messages for one ask go out in their order. */
+  ask: string;
+  /** When it was sent. No two have the same. */
+  at: number;
+  /** What the conversation shows of it. */
+  text: string;
+  /** The reply box as it was, for Edit. */
+  draft: string;
+  request:
+    | { to: 'reply'; message: string; options: Fixed<Parameters<typeof api.replyCard>[2]> }
+    | { to: 'decide'; options: Fixed<Parameters<typeof api.decideCard>[1]> };
+  tries: number;
+  /** When the next try is due. */
+  nextAt: number;
+  /** Since when a try is under way. */
+  since?: number;
+  /** It goes out again only when the person says so. */
+  stopped?: boolean;
+  /** One of its tries may have brought it to T3. */
+  mayHaveArrived?: boolean;
+  /** The person knows that, and sent it again. */
+  sentAnyway?: boolean;
+  /** Why the last try did not bring it to T3. */
+  reason?: string;
+}
+
+/** What an open card asks now. The words belong to it, because an agent can change them under one ID. */
+export const askOf = ({ askMessageId, body }: Pick<InboxCard, 'askMessageId' | 'body'>): string =>
+  `${askMessageId ?? ''}/${sha256Hex(body)}`;
+
+const PREFIX = 'ci.message.';
+/** What the browser had no room for. It lasts as long as the page. */
+const unstored = new Map<string, string>();
+const readers = new Set<() => void>();
+const tell = () => { for (const reader of [...readers]) reader(); };
+
+const onStorage = ({ key }: StorageEvent) => { if (key === null || key.startsWith(PREFIX)) tell(); };
+/** A window that was put aside hears of nothing until it is back. */
+const HEARS = ['pageshow', 'visibilitychange'] as const;
+
+export function subscribeOutgoing(reader: () => void): () => void {
+  if (readers.size === 0) {
+    window.addEventListener('storage', onStorage);
+    for (const name of HEARS) window.addEventListener(name, tell);
+  }
+  readers.add(reader);
+  return () => {
+    readers.delete(reader);
+    if (readers.size > 0) return;
+    window.removeEventListener('storage', onStorage);
+    for (const name of HEARS) window.removeEventListener(name, tell);
+  };
+}
+
+function stored(): string[] {
+  const found = new Map<string, string>();
+  try {
+    const { localStorage } = window;
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      const text = key?.startsWith(PREFIX) ? localStorage.getItem(key) : null;
+      if (text) found.set(key!.slice(PREFIX.length), text);
+    }
+  } catch {
+    // A browser that blocks its storage keeps nothing in it.
+  }
+  for (const [id, text] of unstored) found.set(id, text);
+  return [...found.values()].sort();
+}
+
+function parse(text: string): Outgoing[] {
+  try {
+    const message = JSON.parse(text) as Partial<Outgoing> | null;
+    return message?.id && message.cardId && message.request ? [message as Outgoing] : [];
+  } catch {
+    return [];
+  }
+}
+
+let seen = '';
+let read: readonly Outgoing[] = [];
+/** All of them, oldest first. The same list as long as nothing changed. */
+export function outgoing(): readonly Outgoing[] {
+  const now = stored();
+  const all = now.join('\n');
+  if (all !== seen) {
+    seen = all;
+    read = now.flatMap(parse).sort((a, b) => a.at - b.at);
+  }
+  return read;
+}
+
+export const useOutgoing = (): readonly Outgoing[] => useSyncExternalStore(subscribeOutgoing, outgoing, outgoing);
+
+function keep(message: Outgoing): void {
+  const text = JSON.stringify(message);
+  try {
+    window.localStorage.setItem(PREFIX + message.id, text);
+    unstored.delete(message.id);
+  } catch {
+    unstored.set(message.id, text);
+  }
+  tell();
+}
+
+function drop(id: string): void {
+  unstored.delete(id);
+  try {
+    window.localStorage.removeItem(PREFIX + id);
+  } catch {
+    // Nothing is stored.
+  }
+  tell();
+}
+
+/** Whether a reload of the page would lose a message. */
+export const holdsUnstored = (): boolean => unstored.size > 0;
+
+const find = (id: string) => outgoing().find((message) => message.id === id) ?? null;
+
+/** Changes a message that is still there, and returns it as it is then. */
+export function change(id: string, to: (message: Outgoing) => Outgoing): Outgoing | null {
+  const message = find(id);
+  if (!message) return null;
+  const next = to(message);
+  if (next !== message) keep(next);
+  return next;
+}
+
+/** What the person sends. From here on it goes out by itself. Returns its ID. */
+export function send(message: Omit<Outgoing, 'id' | 'at' | 'tries' | 'nextAt'>): string {
+  const id = newTryId();
+  // A clock that was set back must not change the order.
+  const at = Math.max(Date.now(), (outgoing().at(-1)?.at ?? 0) + 1);
+  keep({ ...message, id, at, tries: 0, nextAt: 0 });
+  return id;
+}
+
+/** A stopped message goes out again, under the same ID. Whoever says so has looked whether T3 has it. */
+export const sendAgain = (id: string) =>
+  change(id, (message) => (message.stopped
+    ? { ...message, stopped: false, reason: undefined, tries: 0, nextAt: 0, mayHaveArrived: false, sentAnyway: message.mayHaveArrived }
+    : message));
+
+/** One try takes no longer than this. The server gives up on T3 long before. */
+export const LIMIT_MS = 60_000;
+/** After this long, the window that made a try is gone, or asleep. */
+export const TURN_MS = LIMIT_MS + 5_000;
+
+/** Whether a try is under way, in whichever window. */
+export const underWay = ({ since }: Pick<Outgoing, 'since'>, now = Date.now()): boolean =>
+  since !== undefined && now - since < TURN_MS;
+
+/**
+ * Removes a message, unless a try is under way, because that may bring it to T3. `withLater` takes along what was
+ * written after it for the same ask, which would go out before it otherwise. Returns what it took, oldest first.
+ */
+export function take(id: string, withLater = false): Outgoing[] {
+  const message = find(id);
+  if (!message || underWay(message)) return [];
+  const { cardId, ask, at } = message;
+  const taken = withLater ? outgoing().filter((one) => one.cardId === cardId && one.ask === ask && one.at >= at) : [message];
+  for (const one of taken) drop(one.id);
+  return taken;
+}
+
+/** Undo of a removal. It goes on where it was. */
+export const putBack = keep;
+
+/** What T3 has, until the conversation shows it. */
+export interface Arrived extends Pick<Outgoing, 'id' | 'cardId' | 'at' | 'text'> { messageId: string }
+/** Longer ago than this, the conversation no longer waits for it. */
+const SHOWN_MS = 10 * 60_000;
+let arrivals: readonly Arrived[] = [];
+export const arrived = (): readonly Arrived[] => arrivals;
+export const useArrived = (): readonly Arrived[] => useSyncExternalStore(subscribeOutgoing, arrived, arrived);
+
+/** T3 has it, so it leaves the browser. Without its ID there, nobody could tell when the conversation shows it. */
+export function noteArrival({ id, cardId, at, text }: Outgoing, messageId: string | null | undefined): void {
+  if (messageId) arrivals = [...arrivals.filter((one) => Date.now() - one.at < SHOWN_MS), { id, cardId, at, text, messageId }];
+  drop(id);
+}
+
+/** The conversation shows these messages now, so nothing has to stand in for them. */
+export function noteShown(messageIds: ReadonlySet<string>): void {
+  const left = arrivals.filter(({ messageId }) => !messageIds.has(messageId));
+  if (left.length === arrivals.length) return;
+  arrivals = left;
+  tell();
+}
+
+/**
+ * The message of a card that goes out next. One that stopped holds back what was written after it for the same
+ * ask, because that was written in the belief that this one is through.
+ */
+export function nextOf(cardId: string): Outgoing | null {
+  const held = new Set<string>();
+  for (const message of outgoing()) {
+    if (message.cardId !== cardId || held.has(message.ask)) continue;
+    if (!message.stopped) return message;
+    held.add(message.ask);
+  }
+  return null;
+}

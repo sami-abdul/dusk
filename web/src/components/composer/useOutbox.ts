@@ -1,0 +1,115 @@
+import { useMemo } from 'react';
+import { sha256Hex } from '@dusk/shared';
+import {
+  parseStoredDraft,
+  questionsOf,
+  readAnswered,
+  readRevisions,
+  reconcileDecisionDraftAfterConflict,
+  storedDraft,
+  withNote,
+  type DecisionDraft,
+  type StoredAnswer,
+} from '@/components/decision/logic';
+import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
+import { cardToast, cardToastRef } from '@/lib/cardToast';
+import type { Source } from '@/lib/environments-api';
+import { askOf, outgoing, send, take, useOutgoing, type Outgoing } from '@/lib/outgoing';
+import type { InboxCard } from '@/lib/types';
+import { FILES_ONLY_MESSAGE } from './reply-matching';
+import type { ReplyQueue } from './useCardReply';
+import type { QueueDispatchPayload } from './useMessageQueue';
+
+/** The files of messages on their way, for Edit. The browser keeps the messages, and its page keeps the files. */
+const filesOf = new Map<string, File[]>();
+
+/** The reply box with a message back in it, next to what stands there now. */
+export function withMessage(current: DecisionDraft, { ask, draft, request, mayHaveArrived }: Outgoing, card: InboxCard): DecisionDraft {
+  const { expectedAskMessageId } = request.options;
+  // A closed card has its text cut short, so there the ID alone says it.
+  const sameAsk = expectedAskMessageId === (card.askMessageId ?? null) && (card.status !== 'open' || ask === askOf(card));
+  const next = reconcileDecisionDraftAfterConflict({
+    currentDraft: current,
+    // Choices stay only for the ask they were made for, in its own words.
+    previousDraft: { ...parseStoredDraft(draft, expectedAskMessageId), askMessageId: sameAsk ? expectedAskMessageId : '' },
+    submittedDecisions: request.to === 'decide' ? request.options.decisions : [],
+    submittedItems: questionsOf(JSON.parse(draft)),
+    refreshedCard: card,
+  });
+  if (!mayHaveArrived) return next;
+  return sameAsk ? { ...next, askChanged: 'again' } : withNote(next, next.note, next.baseQuestionsHash, 'reply');
+}
+
+/** The card with the answers that are on their way to it, so nobody gives them a second time. */
+export function withAnswersOnTheirWay(card: InboxCard, messages: readonly Outgoing[]): InboxCard {
+  const going = messages.filter(({ cardId, stopped }) => cardId === card.id && !stopped);
+  if (going.length === 0) return card;
+  const ask = askOf(card);
+  const items: Record<number, StoredAnswer> = readAnswered(card);
+  for (const { request } of going.filter((message) => message.ask === ask)) {
+    const answer = (choice: StoredAnswer['choice'], text = ''): StoredAnswer => ({ choice, text, answeredAt: '', onItsWay: true });
+    if (request.to === 'decide') {
+      for (const { index, choice, overrideText } of request.options.decisions) items[index] = answer(choice, overrideText);
+    } else if (request.options.markDone) {
+      // A message that closes its card answers what is still open on it.
+      card.items.forEach((_, index) => { items[index] ??= answer('override', request.message); });
+    }
+  }
+  const askMessageId = card.askMessageId ?? null;
+  return { ...card, metadata: { ...card.metadata, answeredDecisions: { askMessageId, items, revisions: readRevisions(card) } } };
+}
+
+export function useAnswersOnTheirWay(card: InboxCard): InboxCard {
+  const messages = useOutgoing();
+  return useMemo(() => withAnswersOnTheirWay(card, messages), [card, messages]);
+}
+
+/**
+ * Lets the reply box of a card send through `outgoing.ts`, and brings a message back into it. It gets the card as
+ * the server has it, and `decision` knows of the answers on their way.
+ */
+export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'draft' | 'pending' | 'replaceDraft'>) {
+  const source = card.metadata?.environment as Source | undefined;
+
+  const enqueue = ({ text, outgoingText, expectedAskMessageId, expectedItems, attachments, decisions, files }: QueueDispatchPayload) => {
+    const about = { expectedAskMessageId, expectedTextHash: sha256Hex(card.body), attachments };
+    const id = send({
+      cardId: card.id,
+      title: cardToastRef(card).cardTitle ?? '',
+      asked: card.summary.slice(0, 80),
+      machine: source?.environmentName ?? null,
+      ask: askOf(card),
+      text: outgoingText,
+      draft: storedDraft(decision.draft, card.items),
+      request: decisions
+        ? { to: 'decide', options: { ...about, decisions, note: text || undefined } }
+        : {
+            to: 'reply',
+            message: text || FILES_ONLY_MESSAGE,
+            // The server finds a question back by itself, and leaves the card open for it.
+            options: { ...about, expectedItems, markDone: card.kind !== 'outbound_draft' && decision.pending.length < 2 },
+          },
+    });
+    const there = new Set(outgoing().map((message) => message.id));
+    for (const old of filesOf.keys()) if (!there.has(old)) filesOf.delete(old);
+    if (files?.length) filesOf.set(id, files);
+  };
+  const queue: ReplyQueue = { enqueue, sending: false, waits: true };
+
+  /** Edit: a message goes back into the box, with what was written after it for the same ask. */
+  const edit = (id: string, attach: (files: File[]) => void) => {
+    const taken = take(id, true);
+    if (taken.length === 0) {
+      cardToast.info('It is on its way right now', { ...cardToastRef(card), description: 'You can change it if it does not get through.' });
+      return;
+    }
+    // From the last one to the first, so that in the box they stand in their order.
+    decision.replaceDraft(taken.reduceRight((draft, message) => withMessage(draft, message, card), decision.draft));
+    attach(taken.flatMap((message) => filesOf.get(message.id) ?? []));
+    if (taken.some((message) => message.request.options.attachments?.length && !filesOf.has(message.id))) {
+      cardToast.warning('Attach your files again', { ...cardToastRef(card), description: 'They did not outlast a reload of the page.' });
+    }
+  };
+
+  return { queue, edit };
+}

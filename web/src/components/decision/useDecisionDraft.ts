@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { getNativeUserInputQuestionsHash, readCardDraft, writeCardDraft } from '@/lib/draft-store';
+import { getNativeUserInputQuestionsHash, readCardDraft, sha256Hex, writeCardDraft } from '@/lib/draft-store';
 import type { DecisionChoice, DecisionSelection } from '@/lib/api';
 import type { InboxCard } from '@/lib/types';
 import {
@@ -27,10 +27,19 @@ import {
   type RowModel,
 } from './logic';
 
-function readStored(cardId: string, askMessageId: string | null, questionsHash: string | null = null): DecisionDraft {
+/**
+ * The words that an answer to a paired machine's card is for, as a hash. Null for every other card, and for a
+ * closed one, whose text arrives cut short.
+ */
+const questionOf = (card: InboxCard | null): string | null =>
+  card?.status === 'open' && card.metadata?.environment ? sha256Hex(card.body) : null;
+
+function readStored(card: InboxCard, question: string | null): DecisionDraft {
+  const askMessageId = card.askMessageId ?? null;
+  const questionsHash = getNativeUserInputQuestionsHash(card);
   try {
-    const raw = readCardDraft(draftStorageKey(cardId));
-    const draft = parseStoredDraft(raw, askMessageId);
+    const raw = readCardDraft(draftStorageKey(card.id));
+    const draft = parseStoredDraft(raw, askMessageId, question);
     // Text moved to a newer ask in this read is checked against the question shown with that ask,
     // so a later change of question under the same ask still blocks the send.
     if (draft.askChanged && questionsHash && draft.baseQuestionsHash === undefined) {
@@ -44,11 +53,11 @@ function readStored(cardId: string, askMessageId: string | null, questionsHash: 
 }
 
 /** What is typed for a card now, as one text, in whichever view of it. */
-export const keptText = (card: InboxCard): string => typedText(readStored(card.id, card.askMessageId ?? null), card.items);
+export const keptText = (card: InboxCard): string => typedText(readStored(card, questionOf(card)), card.items);
 
-/** Keeps what is typed for a card, for the next look at it. `items` are the ones it was typed for. */
-export function writeStored(cardId: string, draft: DecisionDraft, items: InboxCard['items']): void {
-  writeCardDraft(draftStorageKey(cardId), isDraftEmpty(draft) ? null : storedDraft(draft, items));
+/** Keeps what is typed for a card, for the next look at it. `items` and `question` are the ones it was typed for. */
+export function writeStored(cardId: string, draft: DecisionDraft, items: InboxCard['items'], question: string | null = null): void {
+  writeCardDraft(draftStorageKey(cardId), isDraftEmpty(draft) ? null : storedDraft(question ? { ...draft, question } : draft, items));
 }
 
 /**
@@ -61,24 +70,25 @@ export function writeStored(cardId: string, draft: DecisionDraft, items: InboxCa
 export function useDecisionDraft(card: InboxCard | null) {
   const cardId = card?.id ?? null;
   const askMessageId = card?.askMessageId ?? null;
-  const [draft, setDraft] = useState<DecisionDraft>(() =>
-    cardId ? readStored(cardId, askMessageId, getNativeUserInputQuestionsHash(card)) : emptyDraft(null)
-  );
-  const loadedFor = useRef<string | null>(cardId ? `${cardId}|${askMessageId ?? ''}` : null);
-
-  // A different card, or a newer ask on the same card, loads its own draft.
-  const identity = cardId ? `${cardId}|${askMessageId ?? ''}` : null;
+  const question = useMemo(() => questionOf(card), [card]);
+  const load = () => (card ? readStored(card, question) : emptyDraft(null));
+  const [draft, setDraft] = useState<DecisionDraft>(load);
+  // A different card, or a newer ask on the same card, or other words of it, loads its own draft.
+  const identity = cardId ? `${cardId}|${askMessageId ?? ''}|${question ?? ''}` : null;
+  const loadedFor = useRef<string | null>(identity);
   if (loadedFor.current !== identity) {
     loadedFor.current = identity;
-    setDraft(cardId ? readStored(cardId, askMessageId, getNativeUserInputQuestionsHash(card)) : emptyDraft(null));
+    setDraft(load());
   }
 
   const itemsRef = useRef<InboxCard['items']>([]);
   itemsRef.current = card?.items ?? [];
   const askRef = useRef(askMessageId);
   askRef.current = askMessageId;
+  const questionRef = useRef(question);
+  questionRef.current = question;
   useLayoutEffect(() => {
-    if (cardId) writeStored(cardId, draft, itemsRef.current);
+    if (cardId) writeStored(cardId, draft, itemsRef.current, questionRef.current);
   }, [cardId, draft]);
 
   const rows: RowModel[] = useMemo(() => (card ? buildRowModels(card) : []), [card]);
@@ -382,7 +392,7 @@ export function useDecisionDraft(card: InboxCard | null) {
   const replaceDraft = useCallback(
     (nextDraft: DecisionDraft) => {
       setDraft(nextDraft);
-      if (cardId) writeStored(cardId, nextDraft, itemsRef.current);
+      if (cardId) writeStored(cardId, nextDraft, itemsRef.current, questionRef.current);
     },
     [cardId]
   );
