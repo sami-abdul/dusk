@@ -112,11 +112,35 @@ The Slack reader SHALL ask for one thread at most once per reading window, SHALL
 - **THEN** direct messages and channels are read as before
 
 ### Requirement: A Closed Card Stays Closed
-A card of a connected account that the person closed SHALL stay closed while the same item is still open at the service, also after a disconnect, after another site was connected in between, and when the item has no link. Items that differ only in the letter case of their GitLab path SHALL keep separate cards.
+A card of a connected account that the person closed SHALL stay closed while the same item is still open at the service, however long that lasts, also after a disconnect, after another site or account was connected in between, and when the item has no link. It SHALL open again when an account lists the item that had missed it in a whole read since, as that is a new ask. A card that was open or snoozed when its account was disconnected or changed SHALL come back as it was. A card the person hid SHALL stay hidden. A closed or hidden card SHALL be deleted once its item was not listed for 30 days. Items that differ only in the letter case of their GitLab path SHALL keep separate cards.
 
 #### Scenario: Another site and back
 - **WHEN** the person closes a Jira or GitLab card, connects another site and then the first one again
 - **THEN** the card stays closed
+
+#### Scenario: Another person's account and back
+- **WHEN** the person closes a GitHub card, connects another GitHub account and then the first one again
+- **THEN** the card stays closed
+
+#### Scenario: Two accounts that were asked the same
+- **WHEN** the person closes a GitHub card, connects another GitHub account that lists the item too, that account loses it, and the first one is connected again
+- **THEN** the card stays closed
+
+#### Scenario: Closed long ago
+- **WHEN** the person closed a card more than 30 days ago, its item is still listed, and the account is disconnected and connected again
+- **THEN** the card stays closed
+
+#### Scenario: Asked again
+- **WHEN** a closed card's item is gone for the same account and later waits for the person again
+- **THEN** the card opens again
+
+#### Scenario: Asked again after another way in
+- **WHEN** a closed card's item is gone, the person connects the same account with a key in place of a sign-in, and the item then waits for them again
+- **THEN** the card opens again
+
+#### Scenario: Snoozed over a disconnect
+- **WHEN** the person snoozed a card until tomorrow, disconnects the account and connects it again today
+- **THEN** the card is snoozed until tomorrow
 
 #### Scenario: GitLab to-do without a link
 - **WHEN** a closed card of a GitLab to-do without a link is read again after an upgrade
