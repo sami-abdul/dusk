@@ -274,12 +274,12 @@ Every tool in the catalog, WhatsApp, and every plan provider Dusk knows SHALL be
 - **AND** "Out of room" stands above the models of the second while the person looks at them
 
 #### Scenario: The room cannot be read
-- **WHEN** the list opens again and T3's numbers cannot be read
-- **THEN** the plans can be picked as before, and none shows an old number
+- **WHEN** the list opens and T3's numbers cannot be read
+- **THEN** the plans can be picked as before, and none shows a number
 
 #### Scenario: T3 answers late
-- **WHEN** the list is open and the numbers come a few seconds later
-- **THEN** they appear under the names, and no plan moves
+- **WHEN** the list opens again and the numbers come a few seconds later
+- **THEN** no plan shows its old number meanwhile, and none moves when the new ones appear
 
 #### Scenario: Two plans of one company in a narrow reply box
 - **WHEN** a thread runs on the plan "Claude Work", there is also a plan "Claude Home", and the reply box is narrow
