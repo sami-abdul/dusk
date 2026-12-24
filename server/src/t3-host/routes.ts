@@ -1207,11 +1207,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
      * T3 says just now that the thread still waits on the ask of that card, in the words the card shows. It fails
      * with an `UnknownOutcome` when the answer may have arrived. After any other error nothing went out. `bare`: the
      * answer does not say itself what it is for, such as an approval. `more`: the person's own words closed the card, and
-     * they go on, so the thread need not wait on that ask any more. Returns what the message is called in T3,
-     * which is another window's name for it when that one sent one of `alike` and the agent has not answered yet.
+     * they go on, so the thread need not wait on that ask any more. `late`: why it comes too late, once that read is there.
+     * Returns what the message is called in T3, which is another window's name for it when that one sent one of `alike` and
+     * the agent has not answered yet.
      */
-    async answer(source: LinkedSource, text: string, { commandId, messageId }: ReplyIds,
-      { bare, alike, more = false }: { bare: boolean; alike: readonly string[]; more?: boolean }): Promise<string> {
+    async answer(source: LinkedSource, text: string, { commandId, messageId }: ReplyIds, { bare, alike, more = false, late }: {
+      bare: boolean; alike: readonly string[]; more?: boolean; late?: () => string | null;
+    }): Promise<string> {
       const { environmentId, environmentName, threadId } = source;
       const adapter = hosts.get(environmentId);
       const name = adapter?.host.name ?? environmentName;
@@ -1220,10 +1222,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         if (!adapter) throw unreachable(name);
         const sent = await adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, (live) => {
           const closed = more ? null : closedBy(live);
-          if (!closed) return aggregate.sentAlready(source, messageId, live, alike);
+          const there = closed ? null : aggregate.sentAlready(source, messageId, live, alike);
+          const why = closed ? whyClosed(closed, name) : there ? null : late?.();
+          if (!why) return there;
           // What keeps the answer back is news for the card too, which the person looks at next.
           publish(environmentId, { type: 'projection', threadId, projection: live });
-          return new HostError(whyClosed(closed, name), 409);
+          return new HostError(why, 409);
         });
         return sent.messageId;
       } catch (error) {

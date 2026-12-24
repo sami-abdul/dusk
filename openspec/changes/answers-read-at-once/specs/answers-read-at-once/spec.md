@@ -5,6 +5,8 @@ When the person answers a card in their own words, the plan that tidies for them
 
 An item that the words do not speak of, that the plan is not sure of, or whose settling words the person did not write, SHALL stay open. When the person asks something back, the items that they ask about SHALL stay open.
 
+A draft of a message to somebody and a question in T3's own form SHALL keep their buttons, and no words settle them.
+
 #### Scenario: One word for one item of five
 - **WHEN** a card has five items, the first one asks for `"accept A, B and C", or "no" to any one`, and the person writes "accept on all" in its field
 - **THEN** the first item closes within seconds with "accept on all" under it, and the other four stay open
@@ -35,6 +37,31 @@ While a plan can read the words, a rule SHALL NOT close a card with several open
 #### Scenario: The plan takes long
 - **WHEN** the plan has not answered after ten seconds
 - **THEN** the card no longer says that it is being read, and what the plan says later still closes what the words settled
+
+#### Scenario: The rules close it after the wait
+- **WHEN** the plan has not answered after ten seconds, and the rules say that the words settle the whole card
+- **THEN** the card leaves the list with those words and with Undo
+
+#### Scenario: Alerts
+- **WHEN** an agent asks again while the person's answer to the same items is being read
+- **THEN** no alert goes out until that is known, and none for an item that the words settled
+
+### Requirement: Going On After an Answer
+The person SHALL be able to write more on a card that their words closed. It SHALL go to the same agent, and the card SHALL stay closed unless the person asks something back about an item. An answer to an item that the person presses SHALL count more than words that they wrote before it.
+
+An answer that waited for a connection SHALL NOT reach the agent after something the person wrote later about the same ask. It SHALL stay with the person, together with the newer words.
+
+#### Scenario: Thanks
+- **WHEN** the words closed the card, and the person writes "thanks" on it
+- **THEN** the message goes to the agent and the card stays closed
+
+#### Scenario: A question after it
+- **WHEN** the words closed the card, and the person writes "wait, what does B cost?" on it
+- **THEN** the message goes to the agent and that item is open again
+
+#### Scenario: An older answer comes through
+- **WHEN** a phone without a connection keeps "yes, send it" for twenty minutes, and the person has written "wait until tomorrow" on their computer since
+- **THEN** the older answer is not sent, and the phone shows the newer words and asks the person to look again
 
 ### Requirement: Nothing Moves Below a Hand
 While a finger, the pointer or the focus is at the list of items, an item that the words settle SHALL show a tick and keep its size and its place, and SHALL fold once they are elsewhere. A pointer that only rests there while the person types SHALL NOT hold it back.
@@ -76,8 +103,14 @@ Words that the person writes in T3 itself SHALL be read in the same way, on this
 - **THEN** both items are closed, each with the words that settled it
 
 ### Requirement: A Reading Does Nothing Else
-A reading SHALL send nothing and press nothing. The plan SHALL get no tools, only the words of this one ask and answer, without links and keys, and only while the person has agreed that it reads for them. What the agent wrote SHALL NOT decide what the person's words settle.
+A reading SHALL send nothing and press nothing. The plan SHALL get no tools, only the words of this one ask, of the answer and of what the person wrote to the same agent just before. Links, keys, passwords and codes SHALL stay out of it, and a word that may be a password SHALL settle nothing. It SHALL happen only while the person has agreed that the plan reads for them, and the words they agree to SHALL name their answers.
+
+What the agent wrote SHALL NOT decide what the person's words settle, and what the agent only quotes SHALL NOT go to the plan.
 
 #### Scenario: The agreement is taken back
 - **WHEN** the person turns tidying off while an answer is being read
 - **THEN** the reading stops, and nothing closes because of it
+
+#### Scenario: A password in the answer
+- **WHEN** a card has several items, and the person writes "the password is" and a word
+- **THEN** the plan does not get that word, and the item that asks for it stays open until the person or the agent says more
