@@ -97,6 +97,8 @@ function checkWords(check: HealthCheck): Words {
   switch (check.id) {
     case 't3:history-reader':
       return { title: "T3's history could not be read", line: `Some cards may be missing. ${again}` };
+    case 't3:runtime-requests':
+      return { title: "T3's open questions could not be read", line: `An agent that waits for you may be missing. ${again}` };
     case 'wattson:logins':
       return { title: 'A plan needs a new sign-in', line: SIGN_IN_LINE };
     case 'linked:collection':

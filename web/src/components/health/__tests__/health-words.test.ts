@@ -117,6 +117,14 @@ describe('what needs a look', () => {
       .toMatchObject([{ title: 'Not everything in Plane could be read', tone: 'urgent', fix: { to: 'connectors' } }]);
   });
 
+  it('is not green while the open questions of T3 cannot be read', () => {
+    const unread = check({ id: 't3:runtime-requests', name: 'T3 requests', state: 'degraded', summary: 'Could not read pending T3 requests' });
+    expect(entriesOf({ t3: t3([studio()]), health: [unread] })).toMatchObject([{
+      title: "T3's open questions could not be read", line: `An agent that waits for you may be missing. ${BRAND.name} tries again by itself.`,
+      picture: { icon: 't3' }, tone: 'high', fix: null,
+    }]);
+  });
+
   it('names a plan, a WhatsApp and a history that cannot be read', () => {
     const health = [
       check({ id: 'sub-auth:claude-work', category: 'host', name: 'Claude Code', state: 'broken' }),

@@ -326,7 +326,7 @@ export function t3Faults(t3: T3Health | undefined): T3Fault[] {
     if (machine.thisDevice && (t3.otherProfile || !machine.silent)) continue;
     if (machine.state === 'refused') faults.push({ kind: 'refused', machine });
     // With its history read, its threads still show. None can be answered until it is back.
-    else if (machine.thisDevice && (machine.state === 'asleep' || machine.state === 'history')) faults.push({ kind: 'silent', machine });
+    else if (machine.thisDevice) faults.push({ kind: 'silent', machine });
   }
   return faults;
 }

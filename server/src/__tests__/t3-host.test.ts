@@ -3648,6 +3648,27 @@ describe('How T3 stands, for Health', () => {
     expect(issues()).toBe(before + 1);
   });
 
+  it('stays at fault while T3 answers each check and takes no connection, and is connected once it takes one', async () => {
+    const f = await fixture();
+    f.host.state.sessionSeconds = 3600;
+    await f.pair();
+    const here = () => f.sync.buildSnapshot().t3!.machines[0];
+    f.host.state.hangsUp = true;
+    f.host.drop();
+    await vi.waitFor(() => expect(here().state).not.toBe('connected'));
+    later(61_000);
+    // The first check that T3 answers looks like a T3 that is back. No connection came of it, so the next one does not.
+    await vi.waitFor(async () => {
+      await f.call('POST', '/probe-all');
+      expect(here()).toMatchObject({ state: 'connecting', silent: true });
+    }, { timeout: 5000 });
+    f.host.state.hangsUp = false;
+    await vi.waitFor(async () => {
+      await f.call('POST', '/probe-all');
+      expect(here()).toMatchObject({ state: 'connected', silent: false });
+    }, { timeout: 5000 });
+  });
+
   it('counts another machine that must be connected again, and not one that is turned off', async () => {
     const host = await mockServer('workstation-alpha');
     const dir = temporary();

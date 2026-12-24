@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { t3HealthSchema } from '@dusk/shared/schemas';
+import { t3Faults } from '@dusk/shared/sorting';
 import type { EnvironmentRoute, HostStatus, MachineConnection, MachineState } from '@dusk/shared/types';
 import { hostRow } from '../collectors/health.js';
 import { SAY } from '../t3-host/connector.js';
@@ -16,9 +17,11 @@ const route = (lastSuccessAt: string | null, kind: EnvironmentRoute['kind'] = 't
 const STATES: Record<HostStatus, MachineState> = {
   online: 'connected', connecting: 'connecting', degraded: 'asleep', disabled: 'off', sign_in: 'refused', compatibility: 'history',
 };
-type Patch = Partial<Omit<MachineInput['view'], 'connection'>> & { downMs?: number; connection?: Partial<MachineConnection> };
-function machine(id: string, status: HostStatus, { downMs = status === 'online' ? 0 : SILENT_MS, connection, ...view }: Patch = {}): MachineInput {
-  return { downMs, view: {
+type Patch = Partial<Omit<MachineInput['view'], 'connection'> & Omit<MachineInput, 'view'>> & { connection?: Partial<MachineConnection> };
+function machine(
+  id: string, status: HostStatus, { downMs = status === 'online' ? 0 : SILENT_MS, tookNone = false, connection, ...view }: Patch = {}
+): MachineInput {
+  return { downMs, tookNone, view: {
     id, name: id, kind: 'desktop', thisDevice: false, status, routes: [route(CHECKED)],
     connection: { state: STATES[status], route: status === 'online' ? 'tailscale' : null, reason: null, fix: null, ...connection }, ...view,
   } };
@@ -110,6 +113,10 @@ describe('how T3 stands', () => {
     for (const thisDevice of [true, false]) {
       expect(back(thisDevice)).toMatchObject({ state: 'connecting', machines: [{ state: 'connecting', silent: false }] });
     }
+    // One whose T3 answers each check and takes no connection would come and go with every check.
+    const never = health([machine('Zebra', 'degraded', { thisDevice: true, connection, downMs: SILENT_MS * 5, tookNone: true })]);
+    expect(never).toMatchObject({ state: 'offline', machines: [{ silent: true }] });
+    expect(t3Faults(never)).toMatchObject([{ kind: 'silent' }]);
   });
 
   it('is offline when every machine is asleep, to be connected again or turned off', () => {

@@ -1720,12 +1720,12 @@ export class SyncEngine {
     const historyReader = t3HistoryAvailable(this.config);
     if (runtime.error && historyReader) {
       extraHealth.push({
-        id: 't3:runtime-requests', category: 't3', name: 'T3 requests', state: 'degraded',
+        id: 't3:runtime-requests', category: 'connector', name: 'T3 requests', state: 'degraded',
         summary: runtime.error, detail: null, repairHint: 'Check the T3 history reader.',
         lastCheckedAt: nowIso, lastSuccessAt: null,
       });
     } else if (!runtime.error) {
-      reportRecovery('t3:runtime-requests', 'T3 requests', 't3');
+      reportRecovery('t3:runtime-requests', 'T3 requests', 'connector');
       this.retryRequestLookup(await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds));
     }
 

@@ -121,7 +121,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   let looking = 0;
   sync.environmentHealth = () => t3Health({
     machines: [...hosts.values()].map((adapter) => (
-      { view: { ...adapter.publicView(), connection: connector.paired(adapter) }, downMs: adapter.downMs })),
+      { view: { ...adapter.publicView(), connection: connector.paired(adapter) }, downMs: adapter.downMs, tookNone: adapter.tookNone })),
     looking: looking > 0, readsHistory: t3HistoryAvailable(config), otherProfile: t3ProfileState(config) === 'mismatch',
   });
   aggregate.onOpened = (card) => sync.notifyCards([card]);

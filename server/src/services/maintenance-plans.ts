@@ -303,6 +303,8 @@ function stillTrue(answer: readonly T3ProviderLimits[], now: number): T3Provider
 
 export class MaintenancePlanner {
   private t3Cache: { at: number; profile: string | null; value: readonly T3ProviderLimits[] } | null = null;
+  /** The list T3 had sent when it last answered a question. The answer is newer, until T3 sends another list. */
+  private sentBefore: readonly T3ProviderLimits[] | null = null;
   /** The last answer of `fault`, and what it went by. */
   private judged: { by: readonly unknown[]; fault: TidyingFault | null } = { by: [], fault: null };
   /** The plans of T3's settings that its answer did not name when it was last asked about them. */
@@ -313,12 +315,13 @@ export class MaintenancePlanner {
   /**
    * The plan picked for tidying while it cannot run, by the list T3 sent last. Every state for a page asks
    * for it and it reads T3's files, so it is worked out again only once T3, the kit or the person changed
-   * something. `changes` counts what the person changed.
+   * something. `changes` counts what the person changed. While tidying is paused, because another T3
+   * profile is on disk, no plan is at fault.
    */
   fault(automation: { settings: FaultInputs['settings']; changes: number }, subscriptions: readonly SubscriptionStatus[]): TidyingFault | null {
     const t3 = this.deps.t3Sent?.();
-    if (!t3?.length) return null;
-    const by = [t3, automation.changes, JSON.stringify(subscriptions)];
+    if (!t3?.length || this.deps.profileProblem?.()) return null;
+    const by = [t3, automation.changes, JSON.stringify(subscriptions), this.deps.profile?.()];
     if (by.some((one, i) => one !== this.judged.by[i])) {
       this.judged = { by, fault: tidyingFault({ settings: automation.settings, t3, subscriptions, canRun: (id, driver) => this.canRun(id, driver) }) };
     }
@@ -333,12 +336,13 @@ export class MaintenancePlanner {
   private async t3(fresh: boolean): Promise<{ answer: readonly T3ProviderLimits[] | null; last: readonly T3ProviderLimits[] | null; reused?: true }> {
     const now = (this.deps.now ?? Date.now)();
     const profile = this.deps.profile?.() ?? null;
-    const sent = fresh ? null : this.deps.t3Sent?.();
-    if (sent?.length) {
-      this.t3Cache = { at: now, profile, value: sent };
-      return { answer: sent, last: null, reused: true };
-    }
+    const sent = this.deps.t3Sent?.() ?? null;
     const kept = this.t3Cache?.profile === profile ? this.t3Cache : null;
+    if (sent?.length && !fresh) {
+      const value = kept && sent === this.sentBefore ? kept.value : sent;
+      this.t3Cache = { at: now, profile, value };
+      return { answer: value, last: null, reused: true };
+    }
     const recent = kept !== null && now - kept.at < (this.deps.t3TtlMs ?? 60_000);
     if (kept && recent && !fresh) return { answer: kept.value, last: null, reused: true };
     let value: readonly T3ProviderLimits[] | null = null;
@@ -351,6 +355,7 @@ export class MaintenancePlanner {
     // the drivers it knows, so an empty list is none.
     if (value?.length) {
       this.t3Cache = { at: now, profile, value };
+      this.sentBefore = sent;
       return { answer: value, last: null };
     }
     return { answer: null, last: kept && (recent ? kept.value : stillTrue(kept.value, now)) };

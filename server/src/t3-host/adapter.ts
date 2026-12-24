@@ -171,6 +171,8 @@ export class T3HostAdapter {
   /** When the connection was last there. A machine this inbox just took up counts from now. */
   private lastConnectedAt = Date.now();
   private lost = false;
+  /** Whether T3 has answered since the connection was lost, and took no new one. */
+  tookNone = false;
   /** When the connection was last lost, while it is. */
   private lostAt: number | null = null;
   private lastSyncedAt: string | null = null;
@@ -590,6 +592,8 @@ export class T3HostAdapter {
       held: this.held,
       onChange: (connected, unauthorized) => {
         if (client !== this.client || this.stopped) return;
+        if (connected) this.tookNone = false;
+        else if (!this.connected && route.health === 'healthy') this.tookNone = true;
         this.setConnected(connected);
         this.lost = !connected;
         this.lostAt = connected ? null : Date.now();

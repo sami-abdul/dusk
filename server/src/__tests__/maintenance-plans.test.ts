@@ -392,6 +392,11 @@ describe('the plans Health shows', () => {
     expect(await room()).toBe(40);
     expect(ask).not.toHaveBeenCalled();
     expect(await room(true)).toBe(90);
+    // That answer is newer than the list from before it, and holds until T3 sends another one.
+    expect(await room()).toBe(90);
+    sent = [limits('claude-main', 20)];
+    expect(await room()).toBe(80);
+    expect(await room(true)).toBe(90);
     // The link went away a moment ago, so what came over it last still holds.
     sent = null;
     ask.mockRejectedValue(new Error('offline'));
@@ -476,6 +481,19 @@ describe('the plan picked for tidying, on Health', () => {
     t3 = [full];
     expect(now()).toMatchObject({ covered: false });
     automation.update({ enabled: false });
+    expect(now()).toBeNull();
+  });
+
+  it('is no fault while another T3 profile is on disk, because tidying is paused then', () => {
+    let problem: string | null = null;
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => ({ live: true, providers: [] }), t3Sent: () => t3, listSubscriptions: () => [], canRun: () => true,
+      profileProblem: () => problem,
+    });
+    const t3 = [full, codex()];
+    const now = () => planner.fault({ settings: picked, changes: 0 }, []);
+    expect(now()).toMatchObject({ plan: { displayName: 'Work' } });
+    problem = 'another profile';
     expect(now()).toBeNull();
   });
 });

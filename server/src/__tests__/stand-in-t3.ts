@@ -86,6 +86,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     label: id,
     /** How long the thread list's first snapshot waits before it goes out. */
     shellDelayMs: 0,
+    /** Ends each new connection at once and answers everything else, as behind a proxy that passes no sockets. */
+    hangsUp: false,
     /** The machines this T3 links to. */
     get links() { return links; },
     set links(value: Link[]) { links = value; saveLinks(); },
@@ -235,7 +237,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     const params = new URL(req.url!, 'http://localhost').searchParams;
     const asking = tickets.get(params.get('wsTicket')!);
     tickets.delete(params.get('wsTicket')!);
-    if (!asking || params.get('clientSurface') !== 'web' || params.get('orchestrationProtocol') !== '2') return client.terminate();
+    if (state.hangsUp || !asking || params.get('clientSurface') !== 'web' || params.get('orchestrationProtocol') !== '2') return client.terminate();
     state.sockets++;
     client.on('message', (raw) => {
       const frame = JSON.parse(raw.toString());

@@ -8,6 +8,8 @@ export const SILENT_MS = 60_000;
 export interface MachineInput {
   view: Pick<EnvironmentView, 'id' | 'name' | 'kind' | 'thisDevice' | 'status' | 'connection' | 'routes'>;
   downMs: number;
+  /** Its T3 has answered since then, and took no connection all the same. */
+  tookNone: boolean;
 }
 
 export interface T3HealthInput {
@@ -20,7 +22,7 @@ export interface T3HealthInput {
   otherProfile: boolean;
 }
 
-function machineHealth({ view, downMs }: MachineInput): MachineHealth {
+function machineHealth({ view, downMs, tookNone }: MachineInput): MachineHealth {
   const { id, name, kind, thisDevice, status, routes, connection: { state, route, reason } } = view;
   const down = status === 'degraded' || status === 'sign_in';
   // The routes are checked every few seconds. The time of the last event would call a quiet machine old.
@@ -36,8 +38,9 @@ function machineHealth({ view, downMs }: MachineInput): MachineHealth {
     id, name, kind, thisDevice, route, state: shown,
     // That it is asleep or closed is what its state says.
     reason: reason === SAY.asleep || closed ? null : reason,
-    // One that answers again is on its way, however long it was away.
-    silent: (down || status === 'compatibility') && state !== 'connecting' && downMs >= SILENT_MS, lastSuccessAt: answered || null,
+    // One that answers again is on its way, however long it was away. Not when that has come to nothing before.
+    silent: (down || status === 'compatibility') && (state !== 'connecting' || tookNone) && downMs >= SILENT_MS,
+    lastSuccessAt: answered || null,
   };
 }
 
@@ -46,7 +49,7 @@ const isRead = ({ state }: MachineHealth) => state === 'connected' || state === 
 
 /** It is being connected, or was there a moment ago and comes back without the person. */
 const isComing = ({ state, silent, thisDevice }: MachineHealth) =>
-  state === 'connecting' || (!silent && (state === 'asleep' || (state === 'refused' && thisDevice)));
+  !silent && (state === 'connecting' || state === 'asleep' || (state === 'refused' && thisDevice));
 
 function linkState(machines: readonly MachineHealth[], input: T3HealthInput): T3LinkState {
   // The history is read for this computer's T3 also while only other machines are in Connections. One that is there says it itself.
