@@ -147,6 +147,6 @@
 /* A finger needs more room than a pointer */
 @media (pointer: coarse) {
   /* The taller target reaches over the space around it, so the text stays where it was */
-  .plan-action { min-height: 40px; margin-block: -8px; }
-  .plan-options select { min-height: 40px; font-size: 16px; }
+  .plan-action { min-height: 44px; margin-block: -10px; }
+  .plan-options select { min-height: 44px; font-size: 16px; }
 }

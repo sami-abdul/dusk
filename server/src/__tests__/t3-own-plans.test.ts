@@ -383,12 +383,13 @@ describe('where a run on such a plan starts', () => {
       { name: 'ANTHROPIC_BASE_URL', value: 'https://gateway.example.test' }, { name: 'CLAUDE_CONFIG_DIR', value: '~/office' },
       { name: 'GITHUB_TOKEN', value: '', sensitive: true, valueRedacted: true }, { name: 'not a name', value: 'x' },
       // What takes the tools away from a run stays as it is, whatever T3 has.
-      { name: 'ENABLE_CLAUDEAI_MCP_SERVERS', value: 'true' },
+      { name: 'ENABLE_CLAUDEAI_MCP_SERVERS', value: 'true' }, { name: 'CLAUDE_CODE_DISABLE_ATTACHMENTS', value: '0' },
+      { name: 'CLAUDE_CODE_DISABLE_CLAUDE_MDS', value: '' },
     ] } } });
     const { answer, started } = await run('studio');
     expect(answer).toEqual({ ok: true, data: { ids: [] } });
     expect(started()).toMatchObject({ ANTHROPIC_BASE_URL: 'https://gateway.example.test', CLAUDE_CONFIG_DIR: file('home', 'office'), HOME: file('home'),
-      ENABLE_CLAUDEAI_MCP_SERVERS: 'false' });
+      ENABLE_CLAUDEAI_MCP_SERVERS: 'false', CLAUDE_CODE_DISABLE_ATTACHMENTS: '1', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' });
     for (const name of ['GITHUB_TOKEN', 'not a name']) expect(started()).not.toHaveProperty(name);
   });
 
