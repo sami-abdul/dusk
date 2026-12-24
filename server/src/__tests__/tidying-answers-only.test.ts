@@ -106,26 +106,38 @@ describe('A tidying run can only answer', () => {
   it.each(['claudeAgent', 'codex'] as const)('passes on what people wrote as plain text, word for word: %s', async (driver) => {
     profile(driver);
     const evidence = { team: ['@dana'], conversations: [{ subject: '@here: $rate', messages: [
-      'dana@example.test', '(@here) @"Dana Reyes"', 'Hello\n@here', 'a$rate, ($rate) or $Rate_2', '$5,000 for US$4', 'C:\\@home', String.raw`\u0040here`,
-      'cut in the middle @her',
+      'dana@example.test', '(@here) @"Dana Reyes"', 'Hello\n@here', 'C:\\@home', String.raw`\u0040here`, 'cut in the middle @her',
+      'a$rate, ($rate) or $Rate_2', '$2nd-rate, $3d, $5kg, $24-7 and $é', '$5,000 for US$4, $5k, $1.5M or $ 3',
     ] }] };
     await run('slot', prompt('Say what is open.', evidence));
     const { input } = started();
-    expect(input).not.toMatch(/@|\$[a-z_]/i);
     expect(JSON.parse(input.slice(input.indexOf('\n')))).toEqual(evidence);
-    // An amount stays as easy to read as it was.
-    expect(input).toContain('$5,000 for US$4');
+    // Only an amount keeps its mark, so it stays easy to read.
+    expect(input.match(/@|\$[^\s",]*/g)).toEqual(['$5', '$4', '$5k', '$1.5M', '$']);
   });
 
-  it.each(['claudeAgent', 'codex'] as const)('reads an answer with the marks that the messages had: %s', async (driver) => {
-    profile(driver);
-    const ids = ['check:dana@example.test', '$rate'];
-    for (const answer of [JSON.stringify({ ids }), String.raw`{"ids":["check:dana\u0040example.test","\u0024rate"]}`,
-      String.raw`{"ids":["check:dana\\u0040example.test","\\u0024rate"]}`]) {
-      const said = driver === 'codex' ? answer : `{"structured_output":${answer}}`;
-      fs.writeFileSync(at('program.cjs'), `#!/usr/bin/env node\nprocess.stdin.resume().on('end', () => console.log(${JSON.stringify(said)}));\n`);
+  /** A program that gives this answer. Claude Code may give it as data or as a text that holds it. */
+  const answering = (answer: string, asText = false) => fs.writeFileSync(at('program.cjs'),
+    `#!/usr/bin/env node\nprocess.stdin.resume().on('end', () => console.log(${JSON.stringify(asText ? JSON.stringify({ result: answer }) : answer)}));\n`);
+
+  it('shows the marks in an answer the way the messages had them', async () => {
+    const ids = ['check:dana@example.test', '$rate', 'C:\\@home'];
+    const inJson = String.raw`{"ids":["check:dana\u0040example.test","\u0024rate","C:\\\u0040home"]}`;
+    const letterByLetter = String.raw`{"ids":["check:dana\\u0040example.test","\\u0024rate","C:\\\\u0040home"]}`;
+    profile('codex');
+    for (const answer of [JSON.stringify({ ids }), inJson, letterByLetter]) {
+      answering(answer);
       expect(await run(), answer).toEqual({ ok: true, data: { ids } });
     }
+    profile('claudeAgent');
+    for (const answer of [JSON.stringify({ ids }), inJson, letterByLetter]) {
+      answering(answer, true);
+      expect(await run(), answer).toEqual({ ok: true, data: { ids } });
+    }
+    // Somebody wrote such a number as text, and the plan repeats it.
+    const text = [String.raw`The export prints \u0040 for @`];
+    answering(JSON.stringify({ ids: text }), true);
+    expect(await run('slot', prompt('Say what is open.', text))).toEqual({ ok: true, data: { ids: text } });
   });
 
   // What a program gets is made safe in one place, so every question has to go through `runStructuredLlm`.
@@ -133,12 +145,14 @@ describe('A tidying run can only answer', () => {
     const source = path.resolve(import.meta.dirname, '..');
     const files = fs.readdirSync(source, { recursive: true, encoding: 'utf8' })
       .filter((file) => file.endsWith('.ts') && !/__tests__|\.test\.ts$/.test(file)).map((file) => file.split(path.sep).join('/'));
-    const having = (words: RegExp, among = files) => among.filter((file) => words.test(fs.readFileSync(path.join(source, file), 'utf8'))).sort();
-    const starters = having(/['"](?:node:)?child_process['"]/);
+    const text = (file: string) => fs.readFileSync(path.join(source, file), 'utf8');
+    const starters = files.filter((file) => /['"](?:node:)?child_process['"]/.test(text(file)));
     expect(starters).toContain('services/automation-llm.ts');
-    expect(having(/\bbinaryPath\b|['"`](?:claude|claudeAgent|codex)['"`]/, starters)).toEqual(['services/automation-llm.ts']);
-    // The other three find the program or ask whether it is there.
-    expect(having(/\bbinaryPath\b/)).toEqual(['index.ts', 'onboarding/scanner.ts', 'services/automation-llm.ts', 'services/provider-catalog.ts']);
+    expect(starters.filter((file) => /\bbinaryPath\b|['"`](?:claude|claudeAgent|codex)['"`]/.test(text(file)))).toEqual(['services/automation-llm.ts']);
+    // Others may ask whether the program is there. Its path stays with the file that finds it and the one that starts it.
+    const asks = /Boolean\(resolveProviderHomePath\([^()]*\)\?\.binaryPath\)/g;
+    expect(files.filter((file) => /\bbinaryPath\b/.test(text(file).replace(asks, ''))).sort())
+      .toEqual(['services/automation-llm.ts', 'services/provider-catalog.ts']);
   });
 
   it.each(['claudeAgent', 'codex'] as const)('works in an empty folder that is gone afterwards: %s', async (driver) => {
