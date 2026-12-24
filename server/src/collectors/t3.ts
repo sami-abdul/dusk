@@ -3,7 +3,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
+import { movesAway } from '@dusk/shared/moves';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
+import { ownWords } from '../answers/question.js';
 import type { AnswerReader, OpenAsk, PersonsWords, WordsRead } from '../answers/reader.js';
 import {
   classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, NON_ROOT_THREAD_PREFIXES, threadOwner, type ThreadOrigin,
@@ -11,7 +13,7 @@ import {
 import { cutText, keeping, readableText, shortTitle, withoutLongBlanks } from '../long-texts.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
 import { isImplicitReferenceApproval, ownDefault, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
-import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
+import { expandReplyContextLinks, formatReplyContextSummary, isQuoteOf } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
 import { closingCard, doneByWords, readClosingAsk, readPlainQuestion, type ClosingAsk } from './closing-card.js';
@@ -5261,33 +5263,35 @@ export interface AskedAt {
 
 /**
  * A person's words with the ask that they had in front of them, when it is another one than the ask at hand. `others` are all other
- * asks of the thread that are known. Words from a card are for its ask, `sentFor`. The inbox on another computer says in the line
- * above the words which ask they are for. All others are for what the agent asked last by then: `to` from before the one at hand,
- * `after` from after it.
+ * asks of the thread that are known. Words from a card are for its ask, `sentFor`. The inbox on another computer quotes above the
+ * words what its card is called, or one of its items. Nobody can tell which ask is meant when several have that and differ, so the
+ * words are for none of them then, as they are when none has it. All others are for what the agent asked last by then: `to` from
+ * before the one at hand, `after` from after it.
  */
 export function theirAsk(words: PersonsWords, { at, ask }: AskedAt, others: readonly AskedAt[], sentFor?: string | null): PersonsWords {
   const writtenAt = Date.parse(words.at);
+  const isEarlier = writtenAt < at;
   const known = others.filter((one) => one.at <= writtenAt).sort((a, b) => a.at - b.at);
-  const line = /^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?([^\n\]]+)\]\r?\n/i.exec(words.text)?.[1];
-  const says = (...asks: string[]) => line !== undefined && doesHeaderName(line, asks);
-  // It has the summary of the card, or one item of it.
-  const isBySummary = [ask, ...known.map((one) => one.ask)].some((one) => says(one.summary));
-  const isNamed = (one: OpenAsk) => (sentFor ? one.askMessageId === sentFor : isBySummary ? says(one.summary) : says(...one.items.map((item) => item.ask)));
-  const named = known.filter((one) => isNamed(one.ask));
-  if (writtenAt < at) {
-    const before = (sentFor || named.length || isNamed(ask) ? named : known).at(-1);
-    return before ? { ...words, to: before.ask } : words;
+  const line = sentFor ? undefined : /^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?([^\n\]]+)\]\r?\n/i.exec(words.text)?.[1];
+  if (!sentFor && line === undefined) {
+    const last = known.filter((one) => isEarlier || one.at > at).at(-1)?.ask;
+    return !last ? words : isEarlier ? { ...words, to: last } : { ...words, after: last };
   }
-  if (isNamed(ask)) {
-    // An agent can ask the same once more. Of two asks that only begin alike, the later one is meant.
-    const asksFor = (one: OpenAsk) => [one.summary, ...one.items.map((item) => item.ask)].join('\n');
-    const later = named.filter((one) => one.at > at && asksFor(one.ask) !== asksFor(ask)).at(-1);
-    return later ? { ...words, after: later.ask } : { ...words, isForIt: true };
-  }
-  if (named.length || sentFor) return { ...words, to: named.at(-1)?.ask, isElsewhere: true };
-  const last = known.filter((one) => one.at > at).at(-1);
-  return last ? { ...words, after: last.ask } : words;
+  const isMeant = (one: OpenAsk) => (sentFor ? one.askMessageId === sentFor : asksOf(one).some((asked) => isQuoteOf(line!, asked)));
+  const isOwn = !isEarlier && isMeant(ask);
+  const meant = [...known.map((one) => one.ask).filter(isMeant), ...(isOwn ? [ask] : [])];
+  // An agent can ask the same once more, and then the latest is meant.
+  const isClear = Boolean(sentFor) || new Set(meant.map((one) => asksOf(one).join('\n'))).size === 1;
+  if (isOwn && isClear) return { ...words, isForIt: true };
+  const to = isClear ? meant.at(-1) : undefined;
+  if (isEarlier) return to ? { ...words, to } : words;
+  // What they move stays in each ask that may be meant, also where the line only begins like it.
+  const isMaybe = !to && line !== undefined && movesAway(ownWords(words.text)) && (isOwn || doesHeaderName(line, asksOf(ask)));
+  return { ...words, to, isElsewhere: true, ...(isMaybe ? { isMaybe } : {}) };
 }
+
+/** What an ask is called, and what it asks for. */
+const asksOf = (ask: OpenAsk): string[] => [ask.summary, ...ask.items.map((item) => item.ask)];
 
 function doesHeaderName(headerText: string, candidates: readonly string[]): boolean {
   const preservePathCase = /[._/#]/.test(headerText);

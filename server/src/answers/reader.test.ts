@@ -657,6 +657,40 @@ it('gives a plan the later ask that the words were written after, and takes no n
   await soon(() => expect(asked).toHaveLength(2));
 });
 
+it('takes nothing from words that are for another ask, and leaves those from before this version to the word rules', () => {
+  const { answers, asked, file } = reader();
+  const card = file('ask-1');
+  const early = new Date(answers.from - 1000).toISOString();
+  expect(how(answers, card, wrote('1. Done.', { isElsewhere: true }), wrote('1. Done.', { isElsewhere: true, at: early }))).toEqual(['read', 'rules']);
+  // Any words of a person end a failed run.
+  const failed = file('ask-2', { kind: 'failed_run', items: [] });
+  expect(how(answers, failed, wrote('Try it again.', { isElsewhere: true }), wrote('1. Done.', { isElsewhere: true, to: card }))).toEqual(['rules', 'read']);
+  expect(asked).toEqual([]);
+});
+
+it('keeps an ask put off when the words begin with a move and the plan finds none in them', async () => {
+  const { answers, says, file } = reader();
+  for (const [i, words, isPutOff] of [[1, 'Move all of it to Tuesday next week.', true], [2, 'Tell Dana Reyes about Tuesday.', false]] as const) {
+    const card = file(`ask-${i}`, { threadId: `thread-${i}` });
+    answers.look(card, [wrote(words)]);
+    says({});
+    await soon(() => expect(answers.readingOf(card)).toBeUndefined());
+    expect(answers.isPutOff(card)).toBe(isPutOff);
+  }
+});
+
+it('keeps an ask put off by words that may move something of it, and takes no answer from them', () => {
+  const { answers, asked, file } = reader();
+  const card = file('ask-1');
+  const text = '1. yes\n2. Move to Tuesday next week.';
+  expect(answers.look(card, [wrote(text, { isElsewhere: true })])).toMatchObject({ answered: null, closed: null, keepsOpen: false });
+  expect(answers.isPutOff(card)).toBe(false);
+  const words = wrote(text, { isElsewhere: true, isMaybe: true });
+  for (let i = 0; i < 2; i += 1) expect(answers.look(card, [words])).toMatchObject({ answered: null, closed: null, keepsOpen: true, words: new Map([[words.messageId, 'read']]) });
+  expect(answers.isPutOff(card)).toBe(true);
+  expect(asked).toEqual([]);
+});
+
 it('keeps an ask put off once something of it was moved, until the words turn out never to have got to the agent', async () => {
   const { answers, says, file, now, press } = reader();
   const card = file('ask-1');
@@ -699,7 +733,7 @@ it('keeps an ask put off that a button gave a day, and finds the day in the word
   expect([isPutOff(), pressed.answers.look(card, [words]).answered?.moved]).toEqual([true, undefined]);
 });
 
-it('keeps an ask put off when Dusk stops while a plan reads the words of its card, and has them read once more', async () => {
+it('keeps an ask put off when this stops while a plan reads the words of its card, and has them read once more', async () => {
   const { answers, asked, file, store, now } = reader();
   const card = file('ask-1');
   const [words, other] = [wrote('Move all of it to Tuesday next week.'), wrote('Move it to Friday.')];
