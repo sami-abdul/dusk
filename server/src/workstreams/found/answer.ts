@@ -398,11 +398,14 @@ export class Answering {
   }
 
   /** Decides the group of an entry and drops what cannot be in it. `isOne` is not said when it put two together that the person changed. */
-  private settle({ group: named, rows, things }: Entry): (Pick<Target, 'group' | 'home'> & { members: Asked[]; isOne: boolean }) | null {
+  private settle({ group: named, rows, things: all }: Entry): (Pick<Target, 'group' | 'home'> & { members: Asked[]; isOne: boolean }) | null {
     // Two rows that the person changed are two things to them.
     const [first] = rows.filter(({ settled }) => isChanged(settled)).sort((a, b) => weigh(b) - weigh(a));
-    const its = rows.filter((row) => row === first || !(isChanged(row.settled) || (first && this.isBound(first))));
-    const isOne = its.length === rows.length;
+    const isBound = first !== undefined && this.isBound(first);
+    const its = rows.filter((row) => row === first || !(isChanged(row.settled) || isBound));
+    // Nor does it get a thread or a place from there, which would go along with it when they take their word back.
+    const things = isBound ? all.filter(({ row, group }) => row === first || first.stream.foundIn?.includes(group)) : all;
+    const isOne = its.length === rows.length && things.length === all.length;
     const tiesOf = (some: readonly Asked[]) => some.flatMap((one) => { const tie = this.ties.get(one); return tie ? [{ ...tie, weight: weigh(one) }] : []; });
     const mostly = (some: readonly Asked[]) => heaviest(some.map((one) => [groupOf(one), weigh(one)]));
     // Whose it is, whole rows say before what is taken out of another.

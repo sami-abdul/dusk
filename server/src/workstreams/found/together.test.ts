@@ -218,6 +218,18 @@ describe('what the person changes in a list that a plan sorted', () => {
     expect(picture()).toEqual(before);
   });
 
+  it('takes nothing of a larger one along to another client when a title puts what they moved into that one', async () => {
+    await begin('pf', 'Northwind: Audit', { id: 'audit', made: 1 });
+    found.change(id('Audit'), { groupId: group('Retail') });
+    const now = picture();
+    const { machines: [one] } = from.facts();
+    from.now({ machines: [{ ...one, threads: one.threads.map((its) => (its.id === 'audit' ? { ...its, title: 'Northwind: Reports' } : its)) }] });
+    await begin('home', NEWS[0], { made: 1 });
+    expect(names()).toEqual({ ...SORTED, Retail: ['Audit', 'Newsletter', 'Online shop'] });
+    expect(picture()).toEqual(now);
+    await stands(now);
+  });
+
   it('comes back with all that it had, whatever the plan said since', async () => {
     const before = picture();
     const [files, billing, shop] = ['Office files', 'Billing', 'Online shop'].map(id);
@@ -248,6 +260,34 @@ describe('what the plan says of one that the person changed', () => {
     expect(names()).toEqual(after);
     found.change(id('Money'), { groupId: group('Northwind') });
     await stands(picture());
+  });
+
+  it('has it go back with another one that was found beside it', async () => {
+    const { undo } = found.change(id('Taxes 2026'), { groupId: group('Northwind') });
+    await ask((all) => but(all, [{ name: 'Paperwork', group: all.group('Northwind'), has: all.rows('Taxes 2026', 'Lisbon trip') }]));
+    expect(names()).toEqual({ Northwind: ['Billing', 'Bookings', 'Office files', 'Paperwork'], Retail: SORTED.Retail });
+    found.undo(undo!);
+    expect(names()).toEqual({ ...SORTED, Personal: ['Paperwork'] });
+  });
+
+  it('takes no thread of a client along when they take the move back', async () => {
+    const { undo } = found.change(id('Taxes 2026'), { groupId: group('Northwind') });
+    await ask((all) => but(all, [{ name: 'Taxes 2026', group: all.group('Northwind'), has: [all.row('Taxes 2026'), all.thread('Northwind: Exports')] }]));
+    const after = { ...SORTED, Personal: ['Lisbon trip'], Northwind: ['Billing', 'Bookings', 'Office files', 'Taxes 2026'] };
+    expect(names()).toEqual(after);
+    found.undo(undo!);
+    expect(names()).toEqual(after);
+  });
+
+  it('puts no thread into it where only their word has it in the group of another client', async () => {
+    await begin('pf', 'Why is the export slow?', { id: 'slow', made: 1 });
+    const before = picture();
+    const { undo } = found.change(id('Online shop'), { groupId: group('Northwind') });
+    const now = picture();
+    await ask((all) => but(all, [{ name: 'Online shop', group: all.group('Northwind'), has: [all.row('Online shop'), all.thread('Why is the export slow?')] }]));
+    expect(picture()).toEqual(now);
+    found.undo(undo!);
+    expect(picture()).toEqual(before);
   });
 
   it('makes nothing one with it where only their word has it in the group of another client', async () => {
@@ -409,6 +449,18 @@ describe('a group that the person made', () => {
       expect([names(), group('Finances')]).toEqual([{ ...SORTED, Personal: ['Taxes 2026'], Finances: ['Budget', 'Lisbon trip', 'Loans', 'Rent', 'Savings'] }, made]);
       await then();
     }
+  });
+
+  it('has the name of the plan again when they take theirs back after another answer, also when titles began with theirs', async () => {
+    for (const title of ['Lamps', 'Rugs']) await begin('home', title, { made: 1 });
+    await ask((all) => but(all, ['Lamps', 'Rugs'].map((name) => ({ name, group: 'N1', has: [all.row(name)] })), [{ id: 'N1', name: 'Money' }]));
+    const money = group('Money');
+    const { undo } = found.changeGroup(money, { name: 'Finances' });
+    for (const title of ['Budget', 'Savings']) await begin('home', `Finances / ${title}`, { made: 1 });
+    await ask((all) => all.same());
+    expect(group('Finances')).toBe(money);
+    found.undo(undo!);
+    expect(group('Money')).toBe(money);
   });
 
   it('is the one that the plan means by a name like it, and not by one with another number', async () => {

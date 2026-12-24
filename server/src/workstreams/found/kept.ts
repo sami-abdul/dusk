@@ -135,7 +135,12 @@ export function match<R extends Row>(work: Work, rows: readonly R[], kept: reado
     return [...new Set([...keysOf(one), ...own])].map((key) => ({ key, one, isOwn: own.has(key) }));
   }), ({ key }) => key);
   const changed = new Map([...changedOf(kept)].map((one) => [one, signsOf(work, one)] as const));
-  const hasMost = (signs: ReadonlyMap<string, number>, its: ReadonlyMap<string, number> = new Map()) => sumOf(its, (key) => signs.has(key)) > Math.max(sumOf(its) / 2, ENOUGH);
+  /** Whether a row has most of one that the person changed. One that they moved takes no larger one along from another group. */
+  const isThatOne = (row: R, one: KeptWorkstream, signs: ReadonlyMap<string, number>): boolean => {
+    const [its, group, to] = [changed.get(one), groupOf(row), one.given?.group];
+    if (!its || sumOf(its, (key) => signs.has(key)) <= Math.max(sumOf(its) / 2, ENOUGH)) return false;
+    return to === undefined || to === group || (one.group === group && nameKey(one.name) === nameKey(row.name)) || sumOf(signs, (key) => its.has(key)) * 2 >= sumOf(signs);
+  };
   const named = Map.groupBy(kept.flatMap((one) => union([nameKey(one.name)], one.given?.name ? [nameKey(one.given.name)] : []).map((key) => ({ key, one }))), ({ key }) => key);
   const pairs = rows.flatMap((row) => {
     const signs = signsOf(work, row);
@@ -151,7 +156,7 @@ export function match<R extends Row>(work: Work, rows: readonly R[], kept: reado
     for (const { one } of named.get(nameKey(row.name)) ?? []) if (scores.has(one) || one.group === group || one.given?.group === group) add(one, SAME_NAME);
     const all = sumOf(signs);
     return [...scores].filter(([one, { sum }]) => sum >= ENOUGH && may(row, one))
-      .map(([one, { sum, own }]) => ({ row, one, rank: own > 0 && own * 2 >= all ? 2 : Number(hasMost(signs, changed.get(one))), score: sum * (one.given ? CHANGED : 1), part: sum / all }));
+      .map(([one, { sum, own }]) => ({ row, one, rank: own > 0 && own * 2 >= all ? 2 : Number(isThatOne(row, one, signs)), score: sum * (one.given ? CHANGED : 1), part: sum / all }));
   });
   const found = new Map<R, KeptWorkstream>();
   const taken = new Set<KeptWorkstream>();

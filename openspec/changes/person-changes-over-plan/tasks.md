@@ -11,6 +11,7 @@
 - [x] 2.3 What the person put over the border of a group that is kept apart stays whole, whatever a plan says
 - [x] 2.4 A plan makes one of a moved workstream and another only where that one can be without the person's word too
 - [x] 2.5 A group that the person made is one group by its ID and by what a look finds under its name
+- [x] 2.6 One that the person moved takes no larger workstream along out of another group
 
 ## 3. Checks
 
