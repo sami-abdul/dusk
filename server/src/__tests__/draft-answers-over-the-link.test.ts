@@ -139,6 +139,47 @@ for (const [where, options, threadId] of [
       }
     });
 
+    it('leaves no older version behind when both were written before anybody looked', async () => {
+      const t3 = await fakeT3('studio', 'Send it', asks(HELLO));
+      t3.agent(asks(TUESDAY));
+      const { inbox, confirm, words } = await page(await startInbox(t3, options));
+      expect(words()).toEqual([TUESDAY]);
+      expect(await confirm()).toMatchObject({ status: 200 });
+      t3.agent(DONE);
+      await later();
+      expect([words(), await inbox.linked()]).toEqual([[], []]);
+    });
+
+    it('goes with the next DONE when its card was answered in other words', async () => {
+      const { t3, inbox, confirm, card, waiting, words, shows } = await written(options);
+      const said = await inbox.post(`/api/cards/${encodeURIComponent(card()!.id)}/reply`, { message: 'Make it shorter.', clientRequestId: randomUUID() });
+      expect(said).toMatchObject({ status: 200, keptOpen: false });
+      t3.agent(asks(TUESDAY, 'Send the shorter one'));
+      // Either can be sent until the agent is done.
+      await vi.waitFor(() => expect(words().sort()).toEqual([HELLO, TUESDAY]), { timeout: 5000 });
+      expect(await confirm({}, waiting().find((one) => one.fullText === TUESDAY)!)).toMatchObject({ status: 200 });
+      t3.agent(DONE);
+      await shows();
+    });
+
+    it('closes once the time to answer about it is over, when a newer version came meanwhile', async () => {
+      const { t3, inbox, item, confirm, waiting, words } = await written(options);
+      t3.person('Make it Tuesday.');
+      expect(await confirm()).toMatchObject({ status: 409, code: 'later_activity' });
+      t3.agent(asks(TUESDAY));
+      await vi.waitFor(() => expect(words().sort()).toEqual([HELLO, TUESDAY]), { timeout: 5000 });
+      expect(await confirm({}, waiting().find((one) => one.id !== item.id)!)).toMatchObject({ status: 200 });
+      t3.agent(DONE);
+      await later();
+      expect(words()).toEqual([HELLO]);
+      // The drafts of another thread are read in between.
+      inbox.store.retireSupersededThreadDrafts([], new Map(), new Set(), 'another-thread');
+      const now = Date.now();
+      vi.spyOn(Date, 'now').mockImplementation(() => now + 31 * 60_000);
+      await inbox.turn(true);
+      expect(words()).toEqual([]);
+    });
+
     it('gets its note once when the connection breaks before T3 says that it has it', async () => {
       for (const from of ['confirm', 'confirmCard', 'change'] as const) {
         const { t3, inbox, commands, ...press } = await written(options);
