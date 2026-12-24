@@ -33,9 +33,31 @@ The workspace stays what it was: how the settings file files something. Typed te
 
 ## Impact
 
+Every file below read, named or hid something by its workspace, or tests or describes that.
+
+Which group, and where it is kept:
+
 - `server/src/contexts/`: asks the list, files the stored rows, and says which groups there are and which are hidden
 - `server/src/db.ts`: a column `group_id` on cards, conversations, threads, projects, tracker items and rules, and on a card of due tasks the group of each task
-- `server/src/sync.ts`, `t3-host/aggregator.ts`, `comms/`, `services/automation.ts`: hidden goes by group
 - `server/src/workstreams/found/filing.ts`: the question that is asked of the list. The list itself is `find-workstreams`
+- `server/src/workstreams/found/source.ts` and `server/src/workstreams/found/service.ts`: say the title of a thread beside its project, because a title can name a group. Their tests: `server/src/workstreams/found/source.test.ts` and `server/src/workstreams/found/list.test.ts`
+- `server/src/index.ts`: hands the list to the groups, and stores a taught rule with the group of its card
+
+Hidden, counted and named by group:
+
+- `server/src/sync.ts`: cards, counts, activity, live events and alerts
+- `server/src/t3-host/aggregator.ts`, `server/src/t3-host/routes.ts` and `server/src/t3-host/work-list.ts`: threads, projects and activity of linked machines. The test: `server/src/t3-host/work-list.test.ts`
+- `server/src/comms/`: people, conversations, linked work and summaries
+- `server/src/collectors/tracker-triage.ts`: the card of due tasks leaves out those of a hidden group
+- `server/src/collectors/signed-in-trackers.ts`: one sentence about a tracker account said "workspace"
+- `server/src/linked-accounts/cards.ts`: a chosen account route is a group
+- `server/src/services/automation.ts`: tidying reads nothing of a hidden group
 - `packages/shared`: `groupId` on the rows, and the groups in page order
 - `web/`: the filter and the words
+
+Proof and words:
+
+- `server/src/__tests__/`: the tests of all of this
+- `scripts/e2e-smoke.mjs`: the browser check chooses and hides by group
+- `scripts/mac-check/parts/newcomer.mjs`: says "hidden groups" in what it prints
+- `DESIGN.md`, `docs/features.md`, `docs/settings.md` and `docs/t3.md`: say group, how groups are found and hidden, and how the settings file sets them
