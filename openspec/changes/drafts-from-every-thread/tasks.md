@@ -47,7 +47,16 @@
 ## 7. Each draft with its own words
 
 - [x] 7.1 Two drafts for one person in one message both wait, and their card shows each with its own copy and confirmation and stays until none waits
-- [x] 7.2 The drafts of a very long message are read from all of its words, over the link and by the history reader, which reads such a message once more by its ID
+- [x] 7.2 The drafts of a very long message are read from all of its words, over the link and by the history reader, which reads such a message once more
 - [x] 7.3 A draft of which a part is missing ends there, says so, and can be put away but not copied, confirmed or changed. What an older version stored with such a gap is put right
 - [x] 7.4 The coverage, Health and the Inbox say when drafts of a very long message could not be read
 - [x] 7.5 A draft over the link is judged by the read and by what was seen of the thread before, since T3 leaves messages out and deletes none
+
+## 8. No draft goes away without a word
+
+- [x] 8.1 A draft that waits stays while its message cannot be read whole, when more than 500 wait in its thread, and when T3 adds messages while the reader reads
+- [x] 8.2 The second read of a very long message finds it also when the reader masks its ID
+- [x] 8.3 A draft ends where the next one begins, also in a list, and a name with no words is no draft. What an older version stored that way is put right
+- [x] 8.4 A card closes once the last draft it asks about was replaced, sent or put away
+- [x] 8.5 A draft of up to 100,000 characters can be confirmed on its card
+- [x] 8.6 The check on a real T3 goes back over a draft, and has a message that is longer than T3 takes in one piece

@@ -20,7 +20,7 @@ Dusk SHALL file every draft that an agent addressed to a person in a finished me
 - **THEN** nothing is filed until the message is finished
 
 ### Requirement: A draft waits as long as its thread does
-Both ways of reading SHALL decide alike which drafts still wait. A draft that the person's own message in the thread already followed SHALL NOT be filed anew, also when that message has no words, such as a picture alone. A draft SHALL leave the list once the agent says DONE after it, unless a question in its message is still open, and once a newer one from a later message for the same person and channel takes its place: one that asks for the same, one that the agent says to use instead, the first one after the person's own message, or the answer to a change the person asked for. Its card SHALL close with it when the newer one asks nothing, unless the card asks for something else, alone or as well. Other drafts for the same person SHALL stay side by side. All of this SHALL hold also for a draft from before the part of the thread that was read. A message of a run that was rolled back SHALL NOT count.
+Both ways of reading SHALL decide alike which drafts still wait. A draft that the person's own message in the thread already followed SHALL NOT be filed anew, also when that message has no words, such as a picture alone. A draft SHALL leave the list once the agent says DONE after it, unless a question in its message is still open, and once a newer one from a later message for the same person and channel takes its place: one that asks for the same, one that the agent says to use instead, the first one after the person's own message, or the answer to a change the person asked for. Its card SHALL close with the last draft of its message when the newer ones ask nothing, unless the card asks for something else, alone or as well. Other drafts for the same person SHALL stay side by side. All of this SHALL hold also for a draft from before the part of the thread that was read. A draft that waits SHALL stay while its message, or a part of it, cannot be read. A message of a run that was rolled back SHALL NOT count, and a draft that was filed from it before SHALL NOT be confirmed any more. That one SHALL stay until the agent writes the next draft for the same person or is done, or the person puts it away.
 
 #### Scenario: The agent finishes
 - **WHEN** the agent writes DONE after the draft
@@ -42,6 +42,10 @@ Both ways of reading SHALL decide alike which drafts still wait. A draft that th
 - **WHEN** the message with the older draft asks which photo to use, and the newer draft comes without a question
 - **THEN** Comms shows the newer one alone, and the question about the photo stays in the Inbox
 
+#### Scenario: A question about two drafts
+- **WHEN** a message with drafts for two people asks whether both can go out, and newer messages without a question take the place of one after the other
+- **THEN** the question stays in the Inbox until the second one is replaced, and is gone then
+
 #### Scenario: Two drafts for one person
 - **WHEN** the agent writes a draft about a photo and another about a price for the same person, and nobody asked for a change
 - **THEN** Comms shows both
@@ -49,6 +53,10 @@ Both ways of reading SHALL decide alike which drafts still wait. A draft that th
 #### Scenario: A long thread
 - **WHEN** a draft about a photo waits, the agent writes hundreds of messages, and then a draft about a price for the same person
 - **THEN** Comms shows both
+
+#### Scenario: A person goes back over a draft
+- **WHEN** a person goes back in T3 to before a draft that waits, and the agent writes another one for the same person
+- **THEN** the first one cannot be marked as sent meanwhile, and the second one takes its place
 
 #### Scenario: An old thread
 - **WHEN** a linked machine is paired and one of its threads was last used a month ago
@@ -66,15 +74,23 @@ A message can hold several drafts, also for the same person on the same channel.
 - **THEN** the other stays in Comms, and the card stays with it
 
 ### Requirement: A draft has its own words and all of them
-Dusk SHALL read the drafts of a message from all of its words, also when it shows only the start and the end of that message. It SHALL never show words from somewhere else as part of a draft. A draft of which a part is missing SHALL end there and say so. It SHALL lead to its thread in T3, and Dusk SHALL let the person put it away but not copy it, change it or confirm it, until all of it is read. When drafts of a very long message could not be read, Health and the Inbox SHALL say so, and Dusk SHALL try again.
+Dusk SHALL read the drafts of a message from all of its words, also when it shows only the start and the end of that message. It SHALL never show words from somewhere else as part of a draft: a draft ends where the next one begins, and a name with no words below it is no draft. A draft of which a part is missing SHALL end there and say so. It SHALL lead to its thread in T3, and Dusk SHALL let the person put it away but not copy it, change it or confirm it, until all of it is read. When drafts of a very long message could not be read, Health and the Inbox SHALL say so, and Dusk SHALL try again.
 
 #### Scenario: Many drafts in one long message
 - **WHEN** an agent writes drafts for twenty people in one message of 60,000 characters
 - **THEN** Comms shows all twenty, each whole and with its own words only, whichever way Dusk read the message
 
+#### Scenario: Drafts in a list
+- **WHEN** an agent writes a numbered list of drafts for three people, and leaves out the words below the first name
+- **THEN** Comms shows the other two, each with its own words, and nothing for the first
+
 #### Scenario: Only a part of a long message can be read
 - **WHEN** the history reader brings the start and the end of such a message and cannot read the rest
 - **THEN** a draft that goes on into the missing part shows as cut off, without a way to copy or confirm it, and Health says that drafts may be missing
+
+#### Scenario: Dusk starts again meanwhile
+- **WHEN** a draft from the middle of a very long message waits, Dusk starts again, and the history reader cannot read the rest of that message
+- **THEN** the draft stays, also beside another one for the same person in the part that can be read
 
 #### Scenario: The rest comes later
 - **WHEN** the whole message can be read again
@@ -92,8 +108,8 @@ Dusk SHALL read a message or a thread of any length without holding up everythin
 - **THEN** Comms shows the newest 500 of them
 
 #### Scenario: Hundreds of drafts, one after the other
-- **WHEN** an agent writes 600 drafts for 600 people while Dusk reads along
-- **THEN** Comms shows all of them until the agent says DONE
+- **WHEN** an agent writes 600 drafts for 600 people while Dusk reads along, and then one more for the first of them about something else
+- **THEN** Comms shows all 601 until the agent says DONE
 
 ### Requirement: One draft counts once
 Dusk SHALL keep one row for one draft, also when the history reader and the link both bring it, one after the other or in turns, and also when one of them shows parts of it masked. Words without a mask SHALL NOT be replaced by masked ones.
