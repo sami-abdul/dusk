@@ -57,7 +57,9 @@ const WORK_PART = `document.querySelector('[data-work-panel]')?.dataset.workPart
 const PAYMENTS_GROUP = `document.querySelector('${PAYMENTS}')?.closest('[data-work-group]')?.dataset.workGroup`;
 
 async function main() {
-  const synthetic = await bootSyntheticApp();
+  /** The made-up plan that reads what a person writes to an agent. Until a section gives it answers it can read nothing. */
+  let readAnswer = async () => null;
+  const synthetic = await bootSyntheticApp({ createApp: { readAnswer: (question) => readAnswer(question) } });
   const browser = await openBrowser();
   const { cdp } = browser;
   let checks = 0;
@@ -1529,6 +1531,7 @@ async function main() {
       ]);
       const question = { requestId: 'request-e2e', mark: questionsMark('request-e2e', questions), questions };
       // As once this computer is connected to its T3, which takes the answers.
+      const { namesReplies } = synthetic.environments;
       synthetic.environments.namesReplies = () => true;
       synthetic.environments.answerQuestion = async (_card, _question, drafts) => toldAnswers(questions, answersFor(questions, drafts));
       const { card } = synthetic.store.upsertCard({
@@ -1593,6 +1596,7 @@ async function main() {
       } }], 'one press sends the places of the picks and the own words, for the question that was shown');
       await until(`!document.querySelector('[data-queue-row][data-card-id="${card.id}"]')`, 'the card is answered');
       equal(synthetic.store.getCardById(card.id).metadata.t3Question.told.map(({ answer }) => answer), [['Large'], ['Home', 'Help'], ['Closed on Friday']], 'and keeps what the agent got');
+      synthetic.environments.namesReplies = namesReplies;
     });
 
     // ── 17. More groups than a phone is wide: the chosen one can be seen ──
@@ -1642,7 +1646,263 @@ async function main() {
       await holdNoMore();
     });
 
-    // ── 19. A sign-in that an agent asks for in T3 is shown whole, however long its words are, and given right there ──
+    // ── 19. What the person's own words settle folds at once, but nothing moves below a hand, and nothing typed goes away ──
+    await section('an answer in own words: read, folded with the words, and the card leaves with Undo', async () => {
+      const FIELD = '[data-prompt-composer] textarea';
+      const READING = '[data-answer-reading]';
+      const row = (number) => `[data-decision-row][data-index="${number - 1}"]`;
+      const reads = [];
+      readAnswer = ({ items }) => new Promise((resolve) => {
+        reads.push((settled, words, again, moved) => resolve({
+          items: items.map(({ number }) => ({
+            number, settled: settled.includes(number) ? 'yes' : again.includes(number) ? 'open_again' : number in moved ? 'moved' : 'no',
+            words: settled.includes(number) || number in moved ? words : '', day: moved[number] ?? '',
+          })),
+          asksBack: again.length > 0,
+        }));
+      });
+      /** The plan's answer to the words that were sent last: the items that they settle, those that they open again, and the day of those that they move. */
+      const settle = async (settled, words, again = [], moved = {}) => {
+        for (let i = 0; i < 160 && reads.length === 0; i += 1) await sleep(50);
+        check(reads.length === 1, `the plan reads "${words}" once`);
+        reads.pop()(settled, words, again, moved);
+      };
+      const item = (itemNumber, ask, defaultAction = '') => ({
+        itemNumber, ask, defaultAction, hasDefault: defaultAction !== '', reversible: defaultAction !== '', deadlinePkt: null, deadlineAt: null,
+      });
+      const { card } = synthetic.store.upsertCard({
+        ...synthetic.store.listCards('open')[0], id: undefined, fingerprint: 'e2e_own_words', kind: 'decision', workspace: 'ws-alpha', priority: 'urgent',
+        title: 'Banner for the fair: Take the three sketches?', summary: 'Take the three sketches?', body: 'Sketch 24 of the banner is ready.',
+        items: [item(1, 'Take the three sketches? Reply "accept A, B and C", or "no" to any one.'), item(2, 'Which day does it go up?', 'Thursday at 09:00'),
+          item(3, 'Keep the old one?', 'Keep it for a week'), item(4, 'Who prints it?', 'The shop on the corner'), item(5, 'Take the frame along?', 'Yes, with four screws')],
+        recommendedDefault: null, threadId: 'thread-e2e-banner', threadTitle: 'Banner for the fair', sender: 'Banner for the fair', sourceRef: null, askMessageId: 'msg-ban-24',
+        threadLink: 't3-thread://v2/env-e2e/thread-e2e-banner', askCreatedAt: new Date().toISOString(), metadata: {},
+      });
+      const isOpen = `document.querySelector('[data-card-detail]')?.getAttribute('data-card-id') === ${q(card.id)}`;
+      const inList = `Boolean(document.querySelector('[data-queue-row][data-card-id="${card.id}"]'))`;
+      const openItems = (number, label) => until(`${isOpen} && document.querySelector('[data-decision-panel]')?.getAttribute('data-open-count') === '${number}'`, label);
+      const field = () => js(`(() => { const one = document.querySelector(${q(FIELD)}); return [document.activeElement === one, one.value]; })()`);
+      const stateOf = (number) => js(`(({ state, settled }) => [state, settled ?? null])(document.querySelector(${q(row(number))}).dataset)`);
+      const middleOf = (selector) => js(`(() => { const box = document.querySelector(${q(selector)}).getBoundingClientRect(); return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) }; })()`);
+      const pointAt = async (selector) => cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...(await middleOf(selector)) });
+      /** Sends words from the reply field, and waits until the card says that they are read. */
+      const write = async (words) => {
+        await cdp.pointerClick(FIELD, 'the reply field');
+        await cdp.type(words);
+        await cdp.press('Enter');
+        await until(`Boolean(document.querySelector('[data-card-detail] ${READING}'))`, `the card says that "${words}" is read`);
+      };
+      const hasLeft = `!(${inList}) && !(${isOpen}) && Boolean(document.querySelector('[data-card-detail]'))`;
+
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await browser.navigate(synthetic.baseUrl);
+      await goTo('inbox');
+      await openCard(card.id);
+      await openItems(5, 'five open items');
+      const heightInList = () => js(`document.querySelector('[data-queue-row][data-card-id="${card.id}"]').getBoundingClientRect().height`);
+      const tall = await heightInList();
+      await cdp.pointerClick(FIELD, 'the reply field');
+      await cdp.type('accept on all');
+      await cdp.press('Enter');
+      await until(`document.querySelectorAll('[data-card-detail] ${READING}, [data-queue-row][data-card-id="${card.id}"] ${READING}').length === 2`, 'the card and its row say that the answer is read');
+      equal([await count('[data-decision-count]'), await heightInList()], [0, tall], 'where the count stood, and its row is no taller for it');
+      equal(await field(), [true, ''], 'the words are sent at once, and the field is ready for more');
+      await cdp.type('And');
+      await settle([1], 'accept on all');
+      await openItems(4, 'the item that the words settle is no longer open');
+      await until(`document.querySelector(${q(row(1))}).dataset.state === 'answered'`, 'it folds');
+      equal(await text(`${row(1)} [data-answer-words]`), '“accept on all”', 'with the words under it');
+      equal(await text('[data-decision-count]'), '4 open', 'and the count goes down');
+      equal(await field(), [true, 'And'], 'what the person types meanwhile stays, with the caret');
+
+      // The pointer rests on the third item while the words for it are read.
+      await cdp.type(' the defaults for 2 and 3');
+      await cdp.press('Enter');
+      await until(`Boolean(document.querySelector('[data-card-detail] ${READING}'))`, 'the next words are read');
+      await pointAt(row(3));
+      const places = () => js(`[...document.querySelectorAll('[data-decision-row], [data-safe-defaults]')].map((one) => { const box = one.getBoundingClientRect(); return [box.top, box.width, box.height].map(Math.round); })`);
+      const stood = await places();
+      await settle([2, 3], 'the defaults for 2 and 3');
+      await openItems(2, 'two more are settled');
+      equal([await stateOf(2), await stateOf(3)], [['pending', 'true'], ['pending', 'true']], 'they are ticked, and do not fold below the pointer');
+      equal(await places(), stood, 'nothing there changes its place or its size');
+      await pointAt('[data-card-detail] header');
+      await until(`[2, 3].every((number) => document.querySelector('[data-decision-row][data-index="' + (number - 1) + '"]').dataset.state === 'answered')`, 'they fold once it is elsewhere');
+
+      // One of the last two goes to another day, and back.
+      const isFolded = (number) => `document.querySelector(${q(row(number))}).dataset.state === 'answered'`;
+      await write('The frame can wait until the fair');
+      await settle([], 'The frame can wait until the fair', [], { 5: new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10) });
+      await until(`Boolean(document.querySelector(${q(`${row(5)} [data-decision-moved]`)}))`, 'an item that the words move to another day says so');
+      check(/^Moved to \w+ \d+ \w+\s+Undo\s+“The frame can wait until the fair”$/.test(await text(`${row(5)} [data-decision-moved]`)), 'with that day, the words and Undo');
+      equal([await text('[data-decision-count]'), await stateOf(5)], ['2 open', ['pending', null]], 'and it is still open');
+      await cdp.click(`${row(5)} [data-undo-move]`, 'Undo');
+      await until(`!document.querySelector('[data-decision-moved]')`, 'Undo gives it its old day back');
+
+      // They type an answer of their own for the fifth item when their words settle the fourth, above it.
+      await write('the shop is fine');
+      await cdp.click(`${row(5)} [data-choice-button="override"]`, 'an answer of their own');
+      const OWN = `${row(5)} [data-decision-override]`;
+      await until(`document.activeElement === document.querySelector(${q(OWN)})`, 'the caret is in its field');
+      await cdp.type('Only two');
+      /** Where that field is, once it stands still: the line with Send slides in below it. */
+      const ownTop = async () => {
+        const look = () => js(`Math.round(document.querySelector(${q(OWN)}).getBoundingClientRect().top)`);
+        let [was, now] = [null, await look()];
+        for (let i = 0; i < 40 && now !== was; i += 1) {
+          await sleep(100);
+          [was, now] = [now, await look()];
+        }
+        return now;
+      };
+      const stoodAt = await ownTop();
+      await settle([4], 'the shop is fine');
+      await openItems(1, 'the one above is settled');
+      equal([await stateOf(4), await ownTop()], [['pending', 'true'], stoodAt], 'and does not fold while they type, so their field stays where it is');
+      await cdp.press('a', { ctrl: true });
+      await cdp.press('Backspace');
+      await cdp.press('Escape');
+      await cdp.click(`${row(5)} [data-choice-button="override"]`, 'no answer of their own');
+      await write('Who prints it, again?');
+      await until(isFolded(4), 'it folds once they are elsewhere');
+      await settle([], 'Who prints it, again?', [4]);
+      await openItems(2, 'a question about it opens it again');
+
+      // The last of it.
+      const before = await navBadge('inbox');
+      await write('yes to both');
+      await settle([4, 5], 'yes to both');
+      await until(hasLeft, 'with nothing left open it leaves the list, and the next one opens');
+      await waitText('Your answer closed this card', 'the notice');
+      await waitBadge('inbox', before - 1);
+      await cdp.clickText('Undo');
+      await until(isOpen, 'Undo brings it back');
+      await openItems(2, 'with the items that the last words had closed');
+
+      // The same while the person writes on.
+      await write('yes, both of them');
+      await cdp.type('One more');
+      await settle([4, 5], 'yes, both of them');
+      await openItems(0, 'nothing is open any more');
+      equal(await text('[data-decision-count]'), 'All answered', 'the card says so');
+      equal([await field(), await navBadge('inbox')], [[true, 'One more'], before], 'and stays while something is typed');
+      await cdp.press('a', { ctrl: true });
+      await cdp.press('Backspace');
+      await until(hasLeft, 'it leaves once that is taken back');
+      await cdp.clickText('Undo');
+      await until(isOpen, 'and Undo brings it back again');
+
+      // A finger rests on the panel when the plan answers.
+      await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+      await browser.navigate(synthetic.baseUrl);
+      if (!(await js(isOpen))) await openCard(card.id);
+      await openItems(2, 'the same card on a phone');
+      await cdp.pointerClick(FIELD, 'the reply field');
+      await cdp.type('both are fine');
+      await cdp.click('[aria-label="Send reply"]', 'Send');
+      await until(`(() => {
+        const view = document.querySelector('[data-card-detail] [role="region"]').getBoundingClientRect();
+        const signs = Array.from(document.querySelectorAll('[data-card-detail] ${READING}, [data-go-below]')).filter((one) => one.innerText.includes('Reading your answer'));
+        return signs.map((one) => one.getBoundingClientRect()).some(({ top, bottom }) => top >= view.top && bottom <= view.bottom);
+      })()`, 'the phone says that the answer is read, where the person sees it');
+      await noOverflow('a phone while the answer is read');
+      await js(`(document.querySelector(${q(row(4))}).scrollIntoView({ block: 'center' }), true)`);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [await middleOf(`${row(4)} [data-decision-ask]`)] });
+      await settle([4, 5], 'both are fine');
+      await openItems(0, 'nothing is open any more, below the finger');
+      equal(await stateOf(4), ['pending', 'true'], 'and nothing folds there');
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await until(`!(${inList}) && !(${isOpen})`, 'the card leaves once the finger has lifted');
+      await waitText('Your answer closed this card', 'the notice on a phone');
+      await noOverflow('a phone after the card has left');
+
+      // Words close the card while "Not now" is chosen for the items that they settle. Once that is sent it counts more, and these are open again.
+      await cdp.clickText('Undo');
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await browser.navigate(synthetic.baseUrl);
+      if (!(await js(isOpen))) await openCard(card.id);
+      await openItems(2, 'the same card on a wide window');
+      await write('the last two as you said');
+      for (const number of [4, 5]) await cdp.click(`${row(number)} [data-choice-button="hold"]`, `Not now for item ${number}`);
+      await settle([4, 5], 'the last two as you said');
+      await openItems(2, 'the items with a choice in them stay open');
+      /** How the card is filed, and the numbers of the items that have an answer. */
+      const filedAs = async (status) => {
+        const now = () => synthetic.store.getCardById(card.id);
+        for (let i = 0; i < 160 && now().status !== status; i += 1) await sleep(50);
+        return [now().status, Object.keys(now().metadata.answeredDecisions?.items ?? {}).map((index) => Number(index) + 1)];
+      };
+      equal(await filedAs('done'), ['done', [1, 2, 3, 4, 5]], 'although the words closed the card');
+      await cdp.click('[data-send-decisions]', 'Send answers');
+      equal(await filedAs('open'), ['open', [1, 2, 3]], 'which opens it again, with these two');
+      await until(`${isOpen} && ${inList} && !document.querySelector('[data-decision-row][data-state="on-its-way"]')`, 'and it never left the list');
+      await openItems(2, 'where both are open');
+
+      // Words close the card while the person writes on, and what they write asks something back.
+      await write('now yes to both');
+      await cdp.type('Wait, who prints it?');
+      await settle([4, 5], 'now yes to both');
+      await openItems(0, 'they close the card');
+      await cdp.press('Enter');
+      const isSent = (words) => synthetic.sentMessages().some((one) => one.text.endsWith(words));
+      for (let i = 0; i < 160 && !isSent('Wait, who prints it?'); i += 1) await sleep(50);
+      check(isSent('Wait, who prints it?'), 'the question goes to the agent');
+      await until(`Boolean(document.querySelector('[data-card-detail] ${READING}'))`, 'and is read as well');
+      equal([(await filedAs('done'))[0], await js(`${isOpen} && ${inList}`)], ['done', true], 'the card is closed, and stays here for as long as that is read');
+      await pointAt(row(5));
+      const below = await places();
+      await settle([], 'Wait, who prints it?', [4]);
+      await openItems(1, 'the item that they ask about is open again');
+      equal([await stateOf(4), await places()], [['open-again', null], below], 'it says so, and stands folded, so nothing moves below the pointer');
+      await pointAt('[data-card-detail] header');
+      await until(`document.querySelector(${q(row(4))}).dataset.state === 'pending'`, 'it opens once the pointer is elsewhere');
+      equal([await filedAs('open'), await field()], [['open', [1, 2, 3, 5]], [true, '']], 'the card is open, and the caret is still in its field');
+      await cdp.type('The shop on the corner');
+      await cdp.press('Enter');
+      await until(`!(${inList}) && !(${isOpen})`, 'an answer to the only open item takes the card away at once');
+      await settle([4], 'The shop on the corner');
+      equal(synthetic.sentMessages().filter((one) => one.threadId === 'thread-e2e-banner').map((one) => one.text.split('\n').at(-1)),
+        ['accept on all', 'And the defaults for 2 and 3', 'The frame can wait until the fair', 'the shop is fine', 'Who prints it, again?', 'yes to both', 'yes, both of them', 'both are fine', 'the last two as you said', '5. Not now. Do not act on this yet.',
+          'now yes to both', 'Wait, who prints it?', 'The shop on the corner'], 'the agent got each message once, and nothing else');
+
+      // A move to another day, typed beside a button for another item, and then in the field of the item itself.
+      const { card: tasks } = synthetic.store.upsertCard({
+        ...card, id: undefined, fingerprint: 'e2e_moves', title: 'The fair: Call the bank', summary: 'Call the bank', body: 'Three things are yours.',
+        items: [item(1, 'Call the bank about the new card'), item(2, 'Sign the lease of the hall'), item(3, 'Write to the band')],
+        threadId: 'thread-e2e-hall', threadTitle: 'The fair', sender: 'The fair', askMessageId: 'msg-hall-1', threadLink: 't3-thread://v2/env-e2e/thread-e2e-hall',
+      });
+      const openTasks = (number, label) => until(`document.querySelector('[data-card-detail]')?.getAttribute('data-card-id') === ${q(tasks.id)} &&
+        document.querySelector('[data-decision-panel]')?.getAttribute('data-open-count') === '${number}'`, label);
+      const isMoved = (number) => `Boolean(document.querySelector(${q(`${row(number)} [data-decision-moved]`)}))`;
+      const TUESDAY = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10);
+      await browser.navigate(synthetic.baseUrl);
+      await openCard(tasks.id);
+      await openTasks(3, 'three things that only the person can do');
+      await cdp.click(`${row(1)} [data-choice-button="done"]`, 'Done');
+      await cdp.pointerClick(FIELD, 'the reply field');
+      await cdp.type('Move the others to Tuesday next week.');
+      await cdp.click('[data-send-decisions]', 'Send answers');
+      await settle([], 'Move the others to Tuesday next week.', [], { 2: TUESDAY, 3: TUESDAY });
+      await until(`${isMoved(2)} && ${isMoved(3)}`, 'words beside a button move the items that it leaves open');
+      await openTasks(2, 'which stay open');
+      equal((await stateOf(1))[0], 'answered', 'and the button answers its own');
+      await cdp.click(`${row(2)} [data-undo-move]`, 'Undo');
+      await until(`!(${isMoved(2)}) && ${isMoved(3)}`, 'one of them gets its old day back');
+      await cdp.click(`${row(2)} [data-choice-button="override"]`, 'an answer of their own');
+      await until(`document.activeElement === document.querySelector(${q(`${row(2)} [data-decision-override]`)})`, 'the caret is in the field of that item');
+      await cdp.type('Move to Tuesday next week');
+      await until(`document.querySelector('[data-send-summary]')?.innerText === 'Sends “2. Move to Tuesday next week”'`, 'beside Send stands what the agent gets');
+      equal(await text('[data-decision-outcome]'), '2 questions stay open', 'and that the item stays open');
+      await cdp.click('[data-send-decisions]', 'Send answers');
+      await settle([], 'Move to Tuesday next week', [], { 2: TUESDAY });
+      await until(`${isMoved(2)} && ${isMoved(3)}`, 'a move typed there moves it too');
+      await openTasks(2, 'and is no answer to it');
+      equal([(await stateOf(2))[0], synthetic.store.getCardById(tasks.id).status], ['pending', 'open'], 'so it stays, and its card too');
+      equal(synthetic.sentMessages().filter((one) => one.threadId === 'thread-e2e-hall').map((one) => one.text.split('\n').filter(Boolean).slice(1)),
+        [['1. Done.', 'Move the others to Tuesday next week.'], ['2. Move to Tuesday next week']], 'the agent got both, word for word');
+    });
+
+    // ── 20. A sign-in that an agent asks for in T3 is shown whole, however long its words are, and given right there ──
     await section('a sign-in that T3 asks for: all of it in the card, and given there, by mouse and on a phone', async () => {
       const host = 'signin.a-long-name-for-one-company.region-north-2.example.com';
       const page = `https://${host}/device?state=${'9f8e7d6c'.repeat(40)}`;

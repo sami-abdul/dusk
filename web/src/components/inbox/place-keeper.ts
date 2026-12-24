@@ -11,6 +11,18 @@ export function fieldIn(view: Element): Element | null {
 export const footIn = (view: HTMLElement, row: Element): number =>
   row.getBoundingClientRect().bottom - view.getBoundingClientRect().top + view.scrollTop;
 
+/** The day stands this far into the top of the conversation. */
+const HEAD = 40;
+/** Room below a sent message for the head of the decisions, clear of the fade at the foot. */
+const BELOW = 160;
+
+/** Brings a message that the person just sent into sight, and goes no further than that. */
+export function showSent(view: HTMLElement, row: Element): void {
+  const { top, height } = row.getBoundingClientRect();
+  const at = top - view.getBoundingClientRect().top;
+  view.scrollTop += at - Math.max(HEAD, Math.min(at, view.clientHeight - height - BELOW));
+}
+
 /** The letters and digits of a text, because its marks and spaces are drawn another way than they are written. */
 const lettersOf = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 /** A headline can be cut, and this much of it still says which words it was. */

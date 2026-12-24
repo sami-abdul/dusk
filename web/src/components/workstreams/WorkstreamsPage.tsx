@@ -27,7 +27,7 @@ import {
 } from '@/lib/workstreams-list';
 import { counted, lookingWords, todayKey } from '@/lib/workstreams-words';
 import { DismissedList, HiddenGroups } from './AwayList';
-import { waitingIn, waitingOf } from './asks';
+import { waitingIn, waitingOf, withKept } from './asks';
 import { ContextField } from './ContextField';
 import { GroupPanel } from './GroupPanel';
 import { PanelEdge, usePanelWidth } from './PanelEdge';
@@ -202,6 +202,8 @@ export function WorkstreamsPage({
   const looking = lookingWords(answer.finding);
   /** Nothing was found so far, in any group. */
   const nothing = answer.workstreams.length === 0 && answer.groups.every(({ loose }) => loose.tasks + loose.pullRequests === 0);
+  /** Then an empty page asks for no thread in it. */
+  const noT3 = answer.finding.reason === 'no_t3';
 
   const row = chosen?.kind === 'work' ? shown.rows.find(({ id }) => id === chosen.id) : undefined;
   const group = chosen?.kind === 'group' ? shown.groups.find(({ id }) => id === chosen.id) : undefined;
@@ -218,10 +220,16 @@ export function WorkstreamsPage({
   const part = asked && asked.of === (group ?? panelRow)?.id ? asked.part : null;
   /** The questions that wait where the panel is, from the cards that the app holds. One that was answered is gone at once. */
   const held = asks?.snapshot.cards;
+  const place = group?.id ?? panelRow?.id;
+  const before = useRef({ place, ids: new Set<string>() });
   const waiting = useMemo(() => {
     if (!held) return [];
-    return group ? waitingIn(group, answer.workstreams, held) : panelRow ? waitingOf(panelRow.askCards, held) : [];
-  }, [held, group, panelRow, answer.workstreams]);
+    const now = group ? waitingIn(group, answer.workstreams, held) : panelRow ? waitingOf(panelRow.askCards, held) : [];
+    return before.current.place === place ? withKept(now, before.current.ids, held) : now;
+  }, [held, place, group, panelRow, answer.workstreams]);
+  useEffect(() => {
+    before.current = { place, ids: new Set(waiting.map(({ id }) => id)) };
+  }, [place, waiting]);
   const parts = panelRow ? partsOf({ ...panelRow, asks: waiting.length }, details.work(panelRow.id)) : [];
   /** Its pull requests are what the panel shows just now. */
   const pullsShown = !phone && (wide || side) && panelRow !== undefined && partShown(parts, part) === 'pulls';
@@ -925,8 +933,8 @@ export function WorkstreamsPage({
               tone="quiet"
               title={gone.length > 0 ? 'No workstream is left' : 'No workstreams yet'}
               line={gone.length > 0 ? 'What you dismissed stands below. New work comes up here on its own.' : answer.tools.configured.length > 0
-                ? 'Start a thread in T3, or an issue or a pull request, and your work comes up here.'
-                : 'Start a thread in T3, or connect GitHub, Linear or Plane, and your work comes up here.'}
+                ? `Start ${noT3 ? '' : 'a thread in T3, or '}an issue or a pull request, and your work comes up here.`
+                : `${noT3 ? 'Connect' : 'Start a thread in T3, or connect'} GitHub, Linear or Plane, and your work comes up here.`}
             >
               {answer.tools.configured.length === 0 && onOpenConnectors && (
                 <Button type="button" size="default" variant="primary" leadingIcon={Plug} onClick={() => onOpenConnectors(null)}>Connect a tool</Button>

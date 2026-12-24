@@ -481,22 +481,24 @@ describe('The next step of an approval', () => {
       expect(d.alerts).toHaveLength(2);
     }, 20_000);
 
-  it('opens a card again that a person closed without an answer, and T3 saying the same again does not', async () => {
-    const t3 = await anotherMachine();
-    wants(t3);
-    const d = await dusk(t3);
-    const found = await shown(d);
-    await vi.waitFor(() => expect(d.alerts).toEqual([found.id]));
-    await closeByHand(d, found);
-    t3.asksLeaveNext('header', {});
-    await later();
-    await d.sync.syncNow(true);
-    expect((await card(d)).status).toBe('done');
-    expect(d.alerts).toHaveLength(1);
-    t3.asksLeaveNext('header', { prompt: DEPLOY });
-    expect((await read(d, await is(d, 'open'))).approval).toMatchObject({ words: DEPLOY });
-    await vi.waitFor(() => expect(d.alerts).toEqual([found.id, found.id]));
-  }, 20_000);
+  it.each([['although T3 dates it like the one before', true], ['and T3 dates it later', false]])(
+    'opens a card again that a person closed without an answer when the agent wants something else, %s, and T3 saying the same again does not',
+    async (_how, isSameTime) => {
+      const t3 = await anotherMachine();
+      wants(t3);
+      const d = await dusk(t3);
+      const found = await shown(d);
+      await vi.waitFor(() => expect(d.alerts).toEqual([found.id]));
+      await closeByHand(d, found);
+      t3.asksLeaveNext('header', {}, found.askCreatedAt);
+      await later();
+      await d.sync.syncNow(true);
+      expect((await card(d)).status).toBe('done');
+      expect(d.alerts).toHaveLength(1);
+      t3.asksLeaveNext('header', { prompt: DEPLOY }, isSameTime ? found.askCreatedAt : undefined);
+      expect((await read(d, await is(d, 'open'))).approval).toMatchObject({ words: DEPLOY });
+      await vi.waitFor(() => expect(d.alerts).toEqual([found.id, found.id]));
+    }, 20_000);
 
   it('changes what an open card shows without another alert', async () => {
     const t3 = await anotherMachine();

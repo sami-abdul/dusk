@@ -66,6 +66,7 @@ Use an installed component before writing a control by hand.
 - What T3 itself waits on is answered inside its ask: the form of a question, a sign-in or an approval. The card has no reply field then.
 - What an agent asks leave for stands in frames that nothing else on a card has (`AgentWords.tsx`). It is text alone, letter by letter to its end, with numbered lines in code and a mark for a letter that does not show. Nothing in a frame can be pressed. The buttons below are no glass, and take a press once a person can have read that far (`useReadThrough.ts`).
 - When the thread asks something newer while its older card is open, a strip under the header says what, and leads there. The words a person reads stay where they are on the screen.
+- Nothing folds or leaves below a hand. An item that the person's own words settled shows its tick and keeps its height while a finger, the pointer or the keyboard's focus is at the decisions, and folds after that. A card that words closed stays while something typed or chosen in it is not sent. `web/src/lib/hand.ts` and `web/src/lib/still-open.ts` know both.
 - Day pills ride the top of the conversation while the reader scrolls and fade once the view rests. A scroll the app makes, as when a card opens, does not raise them.
 - The jump-to-latest button sits in the right corner of the conversation, clear of the text.
 - Notices leave the work in view. On a computer they stand in the sidebar, right above its foot and as wide as its rows, so no row of the list, action of the card or reply field is covered. On a phone they stand top-centre, and under the head of an open card. The page stays still as one arrives: `gather` is off.
@@ -99,7 +100,7 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 - Three columns from 1280px: people (276 to 340px), the conversation, and the panel about the person (272 to 340px). From 1024px a button opens the panel over the page. Below that one column shows at a time. On a phone the conversation covers the app's bars, and the panel comes up from below.
 - One row of 54px per person: initials with the channel at the foot, the name, whose turn it is, the time the list is sorted by, and the last line. "Your turn" is the only word in a row that takes the brand colour.
 - One line above the messages says whose turn it is and why. The sentences of the list, that line and the panel come from `web/src/lib/comms-words.ts`, so they never disagree.
-- The composer says in one line what will happen and as whom. Every way to a person ends in the slider, or in WhatsApp's own send button.
+- The composer says in one line what will happen and as whom. The person's own words go with Enter or the button, and a notice offers Undo for five seconds. An agent's words end in the slider, and a WhatsApp reply in WhatsApp's own send button.
 - Words in the composer that are taller than their room fade at the edge where they go on, and a line ends them there. The line somebody types in never fades.
 - An open conversation is never swapped for another one. When it closes elsewhere, it stays in its last form and the next person is offered.
 - Words that were typed and whose field closed stand above the composer until someone uses, copies or drops them.

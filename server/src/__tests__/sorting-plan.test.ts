@@ -238,6 +238,19 @@ describe('the plan that may sort the work', () => {
     expect(mayPlanSort({ ...config, t3BoundEnvironmentId: 'B' })).toEqual({ plan: null, why: 'off' });
   });
 
+  it('is none where there is no T3, whatever tidying is set to, and is asked for once there is one', async () => {
+    fs.rmSync(file('t3', 'environment-id'));
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'no_t3' });
+    await settings({ enabled: false });
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'no_t3' });
+    await settings({ enabled: true });
+    t3Names('A');
+    expect(mayPlanSort()).toEqual({ plan: null, why: 'no_plan' });
+    // Dusk was connected to it, and it is gone: that is not somebody who never had one.
+    fs.rmSync(file('t3', 'environment-id'));
+    expect(mayPlanSort({ ...config, t3BoundEnvironmentId: 'A' })).not.toHaveProperty('why', 'no_t3');
+  });
+
   it('is asked for anew under another T3 profile', async () => {
     await setup(agreed(studio));
     t3Names('B');

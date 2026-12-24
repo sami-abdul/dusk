@@ -24,6 +24,7 @@ Types and rules that the server and the web app have to agree on.
 | `@dusk/shared/long-text` | How a very long message is cut for a card and for a page |
 | `@dusk/shared/markdown` | What a text in Markdown says in one line, and how marks that were left open are closed |
 | `@dusk/shared/markdown-limits` | How much work a text may be for the reader of Markdown, before it shows as it was written |
+| `@dusk/shared/moves` | What counts as moving an item to another day, and which texts name a day |
 | `@dusk/shared/restart` | What the server says about starting itself again |
 | `@dusk/shared/t3-asks` | What an agent asks with T3's own form, and what counts as an answer |
 | `@dusk/shared/t3-approvals` | What an agent asks leave for, and what can be answered to it |

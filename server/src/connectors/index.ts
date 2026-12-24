@@ -190,6 +190,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     tokenStore,
     oauthManager,
     healthMonitor,
+    linkedAccount,
     sendGuard,
     signIn,
     endSignIns() {

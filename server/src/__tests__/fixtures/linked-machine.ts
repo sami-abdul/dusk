@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { expect, vi } from 'vitest';
 import webpush from 'web-push';
 import { WebSocketServer, type WebSocket } from 'ws';
+import type { ReadAnswer } from '../../answers/question.js';
 import { Store } from '../../db.js';
 import { createApp } from '../../index.js';
 import { THIS_COMPUTER } from '../../own-devices.js';
@@ -477,11 +478,11 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     changesLeave: (threadId: string, wish: object) => { Object.assign(asked.get(threadId)![0], wish); },
     /**
      * An agent goes on to the next step of an approval, or T3 has other words for the one that waits: the request waits
-     * under the same ID, and T3 says so.
+     * under the same ID, and T3 says so. With a `createdAt` it is still the same asking.
      */
-    asksLeaveNext(threadId: string, wish: object) {
+    asksLeaveNext(threadId: string, wish: object, createdAt = new Date().toISOString()) {
       const [entry] = asked.get(threadId)!;
-      const pending = { ...requests.get(threadId)![0], status: 'pending', resolvedAt: null, decision: undefined, feedback: undefined, createdAt: new Date().toISOString() } as unknown as Pending;
+      const pending = { ...requests.get(threadId)![0], status: 'pending', resolvedAt: null, decision: undefined, feedback: undefined, createdAt } as unknown as Pending;
       Object.assign(entry, wish, { status: 'waiting' });
       requests.set(threadId, [pending]);
       const row = { ...rows.get(threadId)!, status: 'waiting', pendingRuntimeRequest: pending, updatedAt: new Date().toISOString() };
@@ -684,9 +685,10 @@ export function pair(dbPath: string, by: Partial<Record<'local' | 'lan', Pick<Ma
 /**
  * Dusk, with the other machine paired. Alerts go to `alerts` in place of a push service. `config` says
  * which T3 this computer has: without it, none, and no history reader either. Nothing runs by the clock,
- * except the quick watch of this computer's T3 when `watchMs` says how often.
+ * except the quick watch of this computer's T3 when `watchMs` says how often. `readAnswer` reads what a person writes, in place
+ * of a plan.
  */
-export async function dusk(t3: Machine | null, dbPath = database(), config: Partial<RuntimeConfig> = {}, watchMs?: number) {
+export async function dusk(t3: Machine | null, dbPath = database(), config: Partial<RuntimeConfig> = {}, watchMs?: number, readAnswer?: ReadAnswer) {
   if (t3) pair(dbPath, { local: t3 });
   const alerts: string[] = [];
   vi.spyOn(webpush, 'sendNotification').mockImplementation(async (_device, payload) => {
@@ -694,7 +696,7 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
     return { statusCode: 201, body: '', headers: {} };
   });
   const none = path.join(path.dirname(dbPath), 'none');
-  const { app, store, sync, environments } = await createApp({ dbPath, disableTimer: true, fastWatchIntervalMs: watchMs, configOverride: {
+  const { app, store, sync, environments, pulls } = await createApp({ dbPath, disableTimer: true, fastWatchIntervalMs: watchMs, readAnswer, configOverride: {
     t3EnvironmentId: 'this-device', t3DataDir: none, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
     vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none, quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null }, ...config,
   } });
@@ -731,5 +733,5 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
       message, clientRequestId: randomUUID(), expectedAskMessageId: card.askMessageId });
     return [sent.status, sent.body.error];
   };
-  return { app, store, sync, environments, call, board, feed, threads, cards, asks, shows, alerts, answer, close, dbPath };
+  return { app, store, sync, environments, pulls, call, board, feed, threads, cards, asks, shows, alerts, answer, close, dbPath };
 }

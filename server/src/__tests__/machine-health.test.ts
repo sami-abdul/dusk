@@ -27,7 +27,7 @@ function machine(
   } };
 }
 const health = (machines: MachineInput[], patch: Partial<T3HealthInput> = {}) =>
-  t3Health({ machines, looking: false, readsHistory: false, otherProfile: false, ...patch });
+  t3Health({ machines, looking: false, readsHistory: false, otherProfile: false, never: false, ...patch });
 
 describe('how T3 stands', () => {
   it('is connected while one machine answers, and names this computer first and the others by name', () => {
@@ -45,6 +45,19 @@ describe('how T3 stands', () => {
     // No address of a machine goes into the state that every open page gets.
     expect(JSON.stringify(t3)).not.toContain('example.ts.net');
     expect(t3HealthSchema.parse(t3)).toEqual(t3);
+  });
+
+  it('is absent, which is no fault, only on a computer that never had one and with no other machine there', () => {
+    const never = health([], { never: true, looking: true });
+    expect(never).toEqual({ state: 'absent', otherProfile: false, machines: [] });
+    expect(t3HealthSchema.parse(never)).toEqual(never);
+    expect(t3Faults(never)).toEqual([]);
+    // A history that nobody has looked at yet says nothing here.
+    expect(health([], { never: true, readsHistory: true }).state).toBe('absent');
+    const studio = (status: HostStatus) => health([machine('Studio', status)], { never: true });
+    expect(studio('online').state).toBe('connected');
+    expect(studio('degraded').state).toBe('offline');
+    expect(t3Faults(studio('sign_in')).map(({ kind }) => kind)).toEqual(['refused']);
   });
 
   it('is missing only when no machine is there and nothing still looks for one', () => {

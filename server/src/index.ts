@@ -7,10 +7,14 @@ import { REWORDED } from './t3-host/asks.js';
 import { scoped, whyClosed } from './t3-host/linked-cards.js';
 import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linked-source.js';
 import { refusalOf, type NewThread } from './t3-host/new-thread.js';
-import type { T3ProviderLimits } from './t3-host/provider-limits.js';
+import { unread, type T3ProviderLimits } from './t3-host/provider-limits.js';
 import { asksTheSame, choicesFor, choseTheSame, howItEnded, maskIn, questionOf, told, type KeptQuestion } from './t3-host/questions.js';
-import { replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
+import { forAsk, isSameReply, replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
 import { HostError, NoLongerAsked, textHash, threadId as t3Id, UnknownOutcome } from './t3-host/types.js';
+import { withTypedAnswers } from './answers/numbered.js';
+import { AnswerReader, closedByWords, isClosedByWords, type WordsOnTheirWay } from './answers/reader.js';
+import { answerPrompt, answerSchema, answerValidator, type ReadAnswer } from './answers/question.js';
+import { PlanAtOnce } from './services/ask-at-once.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import { SIGN_IN_ANSWERS } from './t3-host/sign-ins.js';
 import type { ThreadRead } from './t3-host/thread-read.js';
@@ -24,6 +28,7 @@ import { askTextHash, matchesDraftBodyHash, normalizeDraftReceiptBodyHash } from
 import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
 import { isCut } from '@dusk/shared/long-text';
+import { isOnItsWay } from '@dusk/shared/sorting';
 import { answersFor, answersMark, readQuestions, type T3Answers, type T3Drafts, type ToldAnswer } from '@dusk/shared/t3-asks';
 import { signInOf } from '@dusk/shared/t3-sign-ins';
 import { consentFor, KEEP_NOTHING_HEADER, type ReplyFailure } from '@dusk/shared/types';
@@ -41,6 +46,7 @@ import {
   environmentIdSchema,
   LATER_ACTIVITY_CODE,
   takeDefaultRequestSchema,
+  undoMoveRequestSchema,
   type CardExpectations,
 } from '@dusk/shared/schemas';
 import cors from '@fastify/cors';
@@ -67,7 +73,7 @@ import { CLOSE_LIMIT_MS, createRestarter, registerRestartRoutes, type RestartPro
 import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
 import { localHistoryState, stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
-import { t3InstallState, t3StartLine } from './adapters/t3-install.js';
+import { t3InstallState, t3StartLine, withoutT3 } from './adapters/t3-install.js';
 import {
   DISPATCH_MATCH_MS,
   checkLiveT3ThreadAskState,
@@ -122,6 +128,7 @@ import {
   extractValidAnsweredDecisions,
   hashDecisionItem,
   mergeDecisionProgress,
+  isPressedAfter,
   staleDecisionError,
   validateAndComposeDecisions,
 } from './services/decisions.js';
@@ -164,6 +171,8 @@ import { inspectT3Result, pendingRequestIdentity, T3McpClient, type T3McpTranspo
 import { sortingPlan, watchSorter } from './services/sorting-plan.js';
 import { VoiceBusyError, VoiceService } from './services/voice.js';
 import { LivePages } from './live-pages.js';
+import { KnownPulls } from './pulls/known-pulls.js';
+import { PullStore } from './pulls/store.js';
 import {
   createConnectorRuntime,
   oauthCorrelationCookieName,
@@ -174,6 +183,7 @@ import { registerSignInRoutes, SIGN_IN_OPEN_ROUTE, SIGN_IN_RETURN_ROUTE } from '
 import {
   createLinkedAccountsProvider, linkedItemWorkspace, ToolReads, type LinkedAccountsOptions, type LinkedAccountsProvider,
 } from './linked-accounts/index.js';
+import { createOutgoingReplies } from './linked-accounts/outgoing.js';
 import { createReplyDelivery } from './linked-accounts/reply.js';
 import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProblem } from './start-checks.js';
 import { SyncEngine } from './sync.js';
@@ -688,6 +698,8 @@ export async function createApp(opts?: {
   /** The process a restart from the page starts again. Tests replace parts of it. */
   restart?: { root?: string; process?: Partial<RestartProcess> };
   linkedAccounts?: LinkedAccountsOptions;
+  /** Reads what the person writes to an agent, in place of the picked plan. */
+  readAnswer?: ReadAnswer;
 }) {
   const config = opts?.config ?? loadConfig(undefined, undefined, undefined, opts?.configOverride);
   // Off this machine the Host and Origin checks prove nothing, so a token is the only gate.
@@ -728,6 +740,32 @@ export async function createApp(opts?: {
   let groupSources: GroupSources | null = null;
   const contexts = new ContextService(store, config, () => groupSources);
   const sync = new SyncEngine(store, config, push, voice, hostAdapters, contexts);
+  /** Asks the plan of tidying one question at once. Null until tidying is there, further down. */
+  let planAtOnce: PlanAtOnce | null = null;
+  const answers = new AnswerReader({
+    store,
+    canRead: () => Boolean(opts?.readAnswer) || (planAtOnce !== null && automation.mayAskAtOnce),
+    read: async (question, signal, about) => {
+      if (opts?.readAnswer) return opts.readAnswer(question, signal);
+      const answer = await planAtOnce?.ask({
+        ...about, prompt: answerPrompt(question), schema: answerSchema(question), validator: answerValidator(question), first: true, quick: true, signal,
+      });
+      return answer && 'data' in answer ? answer.data : null;
+    },
+    isBusy: (cardId) => inFlightCardMutations.has(cardId),
+    asksBack: ({ kind }, words) => (kind === 'auth_grant' ? isAuthFollowUp(words) : isGeneralFollowUp(words)),
+    answered: (card) => {
+      const source = linkedSource(card);
+      if (source) environments.answered(source);
+    },
+    changed: (threadId) => {
+      sync.announce();
+      // On this computer the link files what the history reader leaves out.
+      environments.heard(threadId);
+      if (!threadId.startsWith('@')) sync.weighAgain();
+    },
+  });
+  sync.answers = answers;
   const whatsapp = new WhatsAppIntake(store, config, createWhatsAppMacAdapter(opts?.whatsapp), opts?.whatsapp?.macos);
   sync.whatsapp = whatsapp;
   // Someone already using the app, or who finished setup, has agreed to this server reaching T3. A
@@ -739,7 +777,8 @@ export async function createApp(opts?: {
   /** Whether nobody goes through a first setup any more, which can be left with Skip too. */
   const setupOver = () => t3Consented() || onboarding.read().status === 'skipped';
   const mcpClient = new T3McpClient(config, opts?.mcpTransport);
-  const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs, t3Consented);
+  // A T3 that nobody has opened has no plans to name, and asking for them would run it.
+  const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs, () => t3Consented() && !withoutT3(config));
 
   // A configured reader can serve an external projection. Even on cold start
   // a missing or inaccessible reader must fail the live check before sending.
@@ -1121,6 +1160,7 @@ export async function createApp(opts?: {
     const rules = {
       doneRuleFrom: store.doneRuleFrom(),
       cardMarks: store.cardMarks(store.listClosedT3Asks(card.threadId)).get(card.threadId),
+      answers,
       nameDrafts: draftNames(card.threadId, (threadId) => store.threadDrafts(threadId)),
     };
     let live: Awaited<ReturnType<typeof checkLiveT3ThreadAskState>>;
@@ -1135,6 +1175,8 @@ export async function createApp(opts?: {
       });
       return true;
     }
+    // The person's own words closed the card, and they go on.
+    if (live.status === 'closed' && isClosedByWords(card)) return false;
     if (live.status === 'unavailable') {
       reply.code(503).send({
         error:
@@ -1250,7 +1292,7 @@ export async function createApp(opts?: {
     const { ask, otherOpen, siblings } = quotable(card, selectedIndices);
     const quoted = withReplyContext(ask, message, true, siblings);
     // The history here is this computer's. The link counts what the agent wrote after the ask.
-    const words = needsReplyContext(card, otherOpen, undefined) ? quoted : message;
+    const words = isClosedByWords(card) || needsReplyContext(card, otherOpen, undefined) ? quoted : message;
     return { words, bare: !namesItsAsk(ask, words, siblings), alike: [message, quoted] };
   }
 
@@ -1473,9 +1515,23 @@ export async function createApp(opts?: {
     return has === undefined ? payload : pages.answer(payload, has);
   });
   sync.subscribeTimeline((event) => pages.send('timeline_updated', event));
+  const knownPulls: KnownPulls = new KnownPulls({
+    config, store: new PullStore(store),
+    follows: (environmentId, id) => environments.followsPull(environmentId, id),
+    account: () => {
+      const accounts = sync.linkedAccounts;
+      // One whose sign-in ran out for a moment is still connected.
+      return accounts?.trackerAccess().github ?? (accounts?.linked('github') === false ? null : undefined);
+    },
+    logins: () => trackerWorkstreams.logins(),
+    listening: () => pages.size > 0,
+    // Who brings a GitHub CLI for the board, as tests do, has no other one run beside it.
+    ghApi: opts?.trackerDeps?.runGh && (async () => null),
+    warn: (details) => app.log.warn(details, 'GitHub did not say how pull requests stand'),
+  });
   const environments = registerEnvironmentRoutes(app, {
     config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => pages.size > 0,
-    autoRegister: t3Consented, setupOver,
+    autoRegister: t3Consented, setupOver, answers, pulls: knownPulls,
   });
   // Each list names the T3 profile it was read under, so a page knows when its plans are out of date.
   const broadcastCatalog = (providers: ProviderCatalogEntry[]) => {
@@ -1611,6 +1667,18 @@ export async function createApp(opts?: {
   };
 
   /**
+   * Puts the ask that an answer is for into the ID of its message. That is the one the person saw, as their page says, or else the
+   * one that the card shows. A repeat keeps the ID of its first try, which a version before this one may have sent without the ask,
+   * so T3 has it once and it is found again.
+   */
+  function namingAsk(ids: ReplyIds, cardId: string, clientRequestId: string | undefined, seen: string | null | undefined): ReplyIds {
+    const first = clientRequestId ? store.getDispatchedReply(cardId, clientRequestId)?.replyId : null;
+    if (first && isSameReply(first, ids.messageId)) return { ...ids, messageId: first };
+    const askId = seen === undefined ? store.getCardById(cardId)?.askMessageId : seen;
+    return askId ? forAsk(ids, askId) : ids;
+  }
+
+  /**
    * Looks up an earlier try of this very reply or decision. It comes before every check of the card,
    * because the agent may have answered it since. 'recorded': its sender only missed the answer.
    * 'arrived' and 'absent' are what T3 says now. An absent one can go out again under the same ID, but
@@ -1694,6 +1762,33 @@ export async function createApp(opts?: {
     card.items.length ? card.items.map((item) => hashDecisionItem(item)) : card.recommendedDefault, cardDraft(card).body,
     store.repliesInOwnWords(card.id, seen)]);
 
+  /** Whether a plan read that the person's own words settled the last of this card. They can go on all the same. */
+  const takesAnswer = (card: InboxCard) => card.status === 'open' || isClosedByWords(card);
+  const closedMeanwhile = (card: InboxCard) => ({
+    error: `This card closed with what you wrote: “${closedByWords(card)!.words.slice(0, 80)}”. Look at it again before you send this.`,
+    dispatchFailedBeforeDelivery: true,
+  });
+  /**
+   * When the person pressed, by this computer's clock. Read as soon as a request is there, since what follows takes its time.
+   * An age of more than a year comes from a clock that stood wrong.
+   */
+  const pressedAt = ({ waitedMs = 0 }: { waitedMs?: number }) => Date.now() - Math.min(waitedMs, 366 * 24 * 60 * 60_000);
+  /** How long an answer goes out whatever the person wrote meanwhile, because its page may not have shown that yet. */
+  const PRESS_IS_NEW_MS = 60_000;
+  /** What a slow line can add to the age of an answer. Two answers of one page keep their order by themselves. */
+  const SLOW_LINE_MS = 10_000;
+  /**
+   * Why an answer that waited for a connection does not go out any more, or null. The person wrote to the agent about the same
+   * ask since, so the older words must not get there last.
+   */
+  function overtaken(card: InboxCard, { waitedMs = 0 }: { waitedMs?: number }, pressMs: number, { presses }: { presses: boolean }) {
+    const words = waitedMs > PRESS_IS_NEW_MS ? answers.writtenSince(card, pressMs + SLOW_LINE_MS, presses) : null;
+    return words === null ? null : {
+      error: `You wrote ${words ? `“${words.slice(0, 80)}”` : 'to this agent'} meanwhile. Look at it again before you send this.`,
+      dispatchFailedBeforeDelivery: true,
+    };
+  }
+
   /** Whether a card still shows an ask, as it was before its answer went out. The link may close it for that very answer. */
   function stillShows(fresh: InboxCard | null, asked: InboxCard): fresh is InboxCard {
     const ask = asked.askMessageId ?? null;
@@ -1755,18 +1850,20 @@ export async function createApp(opts?: {
    * Sends an answer to a card of a paired link, over that link alone and under our own ID, so T3 has it once
    * however often it goes out. `leavesOpen`: its ask still waits after it. `bare`: it approves or takes a default,
    * or its words do not say what they answer. `alike`: how another window may have worded it, which has an ID of its own.
+   * `late`: why it comes too late, asked again right before it goes out.
    * Returns when it first went out and what T3 calls it, or null once `reply` says why it did not.
    */
-  async function sendOverLink(req: FastifyRequest, reply: FastifyReply, { card, source, attempt, ids, earlier, words, leavesOpen, bare, alike = [] }: {
+  async function sendOverLink(req: FastifyRequest, reply: FastifyReply, { card, source, attempt, ids, earlier, words, leavesOpen, bare, alike = [], late }: {
     card: InboxCard; source: LinkedSource; attempt: Attempt; ids: ReplyIds;
-    earlier: { sent: SentReply | null } | null; words: string; leavesOpen: boolean; bare: boolean; alike?: string[];
+    earlier: { sent: SentReply | null } | null; words: string; leavesOpen: boolean; bare: boolean; alike?: string[]; late?: () => string | null;
   }): Promise<{ sentAt: string; messageId: string } | null> {
+    const more = isClosedByWords(card);
     const fail = (error: HostError) => {
       const dispatchFailedBeforeDelivery = !(error instanceof UnknownOutcome);
       reply.code(error.status).send({ error: error.message, dispatchFailedBeforeDelivery });
       return null;
     };
-    const refused = environments.keepsBack(source);
+    const refused = environments.keepsBack(source, more);
     if (refused) return fail(refused);
     const { kind, cardId, clientRequestId } = attempt;
     const key = clientRequestKey(clientRequestId, kind, cardId);
@@ -1776,7 +1873,7 @@ export async function createApp(opts?: {
     if (!earlier) unclearTries.delete(req);
     let messageId: string;
     try {
-      messageId = await environments.answer(source, words, ids, { bare, alike });
+      messageId = await environments.answer(source, words, ids, { bare, alike, more, late });
       // Another window sent the same words, and the record of that message says all there is to say, unless T3
       // may still write an earlier try of this one.
       if (messageId !== ids.messageId && !earlier) store.deleteDispatchedReply(record.id);
@@ -1836,6 +1933,19 @@ export async function createApp(opts?: {
       ? isAuthFollowUp(message) || !isExplicitAuthCompletion(message)
       : isGeneralFollowUp(message));
   }
+
+  /**
+   * Has a plan read the words of a reply that goes out now, where one can. `closes` is what the word rules say, and `note` is
+   * what the card closes with then. Null for a draft that went out, since that is a button.
+   */
+  const readWords = (card: InboxCard, { message, confirmSent }: CardReply, pressMs: number, closes: boolean, note: string) => (confirmSent ? null
+    : answers.begin(card, message, new Date(pressMs).toISOString(), {
+      closes,
+      close: (messageId, at) => {
+        store.replyLeavesOpen(card.threadId!, messageId, null);
+        finish(card, note, at);
+      },
+    }));
 
   /** Whether a card still shows the items its sender saw. */
   const showsSameItems = (card: InboxCard, { expectedItems, expectedItemHashes }: CardReply) =>
@@ -2250,7 +2360,7 @@ export async function createApp(opts?: {
     allowSnoozed = false
   ): boolean => {
     if (!fresh) return false;
-    if (fresh.status !== 'open' && !(allowSnoozed && fresh.status === 'snoozed')) return false;
+    if (!takesAnswer(fresh) && !(allowSnoozed && fresh.status === 'snoozed')) return false;
     if ((fresh.askMessageId ?? null) !== expectedAskMessageId) return false;
     return cardItemsMatch(fresh, expectedItemHashes);
   };
@@ -2289,6 +2399,7 @@ export async function createApp(opts?: {
     listening: () => pages.size > 0,
     refreshMs: opts?.disableTimer ? 0 : WORKSTREAMS_REFRESH_MS,
     onRead: () => foundWorkstreams.noticed(),
+    onPulls: (open) => knownPulls.takeBoard(open),
     ...opts?.trackerDeps,
   });
   const foundWorkstreams = new FoundWorkstreams({
@@ -2345,21 +2456,28 @@ export async function createApp(opts?: {
     problem: (id) => tidyingProblem(config, id),
     look: (ids, fresh) => askVersions(config, ids, fresh),
     profileProblem: () => t3ProfileProblem(config),
+    withoutT3: () => withoutT3(config),
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
+  planAtOnce = new PlanAtOnce({ config, store, automation });
   sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);
   sync.tidyingUpdatedAt = () => automation.updatedAt;
   sync.tidies = () => automation.busy;
   const planSaved = watchSorter({ config, onboarding, automation }, () => foundWorkstreams.sorterChanged());
+  /** Asks in Needs You for the plan that tidying waits for. Whoever turned it off, or runs it by hand alone, is asked by their press. */
+  const askForPlan = () => {
+    const { enabled, intervalMinutes, provider } = automation.settings;
+    if (enabled && intervalMinutes > 0 && !provider) void automation.choosePlan().then(() => sync.announce()).catch(() => {});
+  };
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
   // and nothing goes to a model until the person picks. A new install waits for setup.
-  if (!automation.settings.provider && t3Consented() && !opts?.disableTimer) {
-    setTimeout(() => {
-      if (automation.settings.provider) return;
-      void automation.choosePlan().then(() => sync.announce()).catch(() => {});
-    }, UPGRADE_PICK_DELAY_MS).unref();
-  }
+  if (t3Consented() && !opts?.disableTimer) setTimeout(askForPlan, UPGRADE_PICK_DELAY_MS).unref();
+  // Setup without a T3 has no step for the plan. Once this computer's first T3 is connected and has looked at its plans,
+  // Needs You asks for one. Somebody who just got T3 signs in there later, so what is offered follows each list T3 sends.
+  environments.onFirstPlans((plans) => {
+    if (setupOver() && !plans.some(unread)) askForPlan();
+  });
   let automationInterval: NodeJS.Timeout | undefined;
   let scheduledRun: Promise<void> | undefined;
   function configureAutomationTimer() {
@@ -2472,11 +2590,10 @@ export async function createApp(opts?: {
         // Recorded under the profile just checked, not one read from disk a moment later.
         automation.update(automationSettingsPatch.parse(maintenance), { profile: consent!.profile, sorting: consent!.sorting });
         configureAutomationTimer();
-      } else if (!automation.settings.provider) {
+      } else {
         // No pick: ask in Needs You once this device's first pairing try is over, so the card can
         // read T3's quota, rather than at the next scheduled run.
-        void registering.catch(() => {}).then(() => automation.settings.provider ? undefined : automation.choosePlan())
-          .then(() => sync.announce()).catch(() => {});
+        void registering.catch(() => {}).then(askForPlan);
       }
       sync.announce();
     },
@@ -2528,12 +2645,14 @@ export async function createApp(opts?: {
     const { id } = req.params as { id: string };
     const sentByPage = cardReplyRequestSchema.parse(req.body);
     const body = withKnownLane(sentByPage);
+    const pressMs = pressedAt(body);
 
     if (inFlightCardMutations.has(id)) {
       return reply.code(409).send({ error: 'Another reply or decision is already in flight for this card', repeat: true });
     }
     inFlightCardMutations.add(id);
     const heldDraftConfirmKeys: string[] = [];
+    let words: WordsOnTheirWay | null = null;
     try {
       // The draft of a linked card is confirmed the way Comms does it, by the record that both share. There a try
       // finds the one before it, from whichever window and place that came, and the person is asked about what the
@@ -2547,21 +2666,28 @@ export async function createApp(opts?: {
       // A sync can change what a card asks or proposes under the same ask ID, also while T3 is asked.
       const showsSame = (current: InboxCard) => showsSameItems(current, body) &&
         (asked === null || askOf(current, body.expectedAskMessageId) === asked);
-      const ids = consent ?? replyIds('reply', id, body.clientRequestId ?? crypto.randomUUID(),
-        body.message.trim(), sentByPage.lane ?? '', ...body.attachments.map((att) => att.path));
-      const attempt: Attempt = {
-        kind: 'reply', cardId: id, clientRequestId: consent?.messageId ?? body.clientRequestId, messageId: ids.messageId,
-        looked: body.confirmNotDelivered,
-      };
+      const clientRequestId = consent?.messageId ?? body.clientRequestId;
+      const ids = namingAsk(consent ?? replyIds('reply', id, body.clientRequestId ?? crypto.randomUUID(),
+        body.message.trim(), sentByPage.lane ?? '', ...body.attachments.map((att) => att.path)), id, clientRequestId, body.expectedAskMessageId);
+      const attempt: Attempt = { kind: 'reply', cardId: id, clientRequestId, messageId: ids.messageId, looked: body.confirmNotDelivered };
       // A confirmed draft of this computer has receipts and checks of its own.
       const earlier = body.confirmSent && !consent ? null : await earlierTry(req, reply, attempt);
       if (earlier === 'answered') return reply;
       const card = store.getCardById(id);
       if (earlier && earlier.state !== 'absent') {
         const itemsChanged = card !== null && !showsSame(card);
+        const { sent } = earlier;
+        const name = sent?.messageId ?? attempt.messageId;
+        // What a plan has read has settled what it settles.
+        const isRead = card !== null && answers.hasRead(card, name);
         // A reply that T3 has closes its card, whichever try brought it there, for what it answered alone.
-        const closes = card !== null && !itemsChanged && !leavesOpen(card, body);
-        return alreadySent(attempt, earlier.sent, body.message, { closes, itemsChanged });
+        const closes = card !== null && !isClosedByWords(card) && !itemsChanged && !isRead && !leavesOpen(card, body);
+        if (card?.status === 'open' && sent && !itemsChanged && !isRead && (card.askMessageId ?? null) === sent.askMessageId) {
+          words = readWords(card, body, pressMs, closes, body.message);
+        }
+        const answer = alreadySent(attempt, sent, body.message, { closes: closes && !words?.keepsOpen, itemsChanged });
+        if (sent) words?.sent(name, sent.sentAt);
+        return answer;
       }
       const source = card && linkedSource(card);
       const refused = source && refuseLinked(card, source, body);
@@ -2613,7 +2739,15 @@ export async function createApp(opts?: {
         messageId: null, snapshot: sync.emitSnapshot(),
       });
       if (inComms?.state === 'approved') return confirmedInComms(noteWords(threadDraft(inComms)!));
-      if (card.status !== 'open') return reply.code(409).send({ error: 'This card is no longer open' });
+      if (!takesAnswer(card)) return reply.code(409).send({ error: 'This card is no longer open' });
+      // That a message went out stays true, whatever the person wrote since.
+      const isOvertaken = (now: InboxCard) => {
+        const refusal = body.confirmSent ? null : overtaken(now, body, pressMs, { presses: true });
+        if (refusal) reply.code(409).send(refusal);
+        return refusal !== null;
+      };
+      if (isOvertaken(card)) return reply;
+      const isMore = isClosedByWords(card);
       if (
         body.expectedAskMessageId !== undefined &&
         (card.askMessageId ?? null) !== (body.expectedAskMessageId ?? null)
@@ -2687,13 +2821,19 @@ export async function createApp(opts?: {
         ? withParts(noteWords(draft, { newer })) : finalMessage;
       finalMessage = sentWords();
       if (source) {
-        const keptOpen = leavesOpen(card, body);
+        const closes = !isMore && !leavesOpen(card, body);
+        if (!environments.keepsBack(source, isMore)) words = readWords(card, body, pressMs, closes, unquotedMessage);
+        const keptOpen = !isMore && (!closes || Boolean(words?.keepsOpen));
         const answer = body.confirmSent ? { words: finalMessage, bare: finalMessage === unquotedMessage } : linkedAnswer(card, finalMessage);
         finalMessage = answer.words;
-        const sent = await sendOverLink(req, reply, { card, source, attempt, ids, earlier, ...answer, leavesOpen: keptOpen });
+        const sent = await sendOverLink(req, reply, {
+          card, source, attempt, ids, earlier, ...answer, leavesOpen: keptOpen || isMore,
+          late: () => (body.confirmSent ? null : overtaken(card, body, pressMs, { presses: true })?.error ?? null),
+        });
         if (!sent) return reply;
         store.releaseDraftsOf(card);
-        const shown = keptOpen ? stillShows(store.getCardById(id), card) : finish(card, unquotedMessage, sent.sentAt);
+        const shown = keptOpen || isMore ? stillShows(store.getCardById(id), card) : finish(card, unquotedMessage, sent.sentAt);
+        words?.sent(sent.messageId, sent.sentAt);
         store.recordAudit({
           action: 't3_reply', targetType: 'card', targetId: id, summary: sentFrom.reply(card),
           detail: card.kind === 'auth_grant' ? null : finalMessage.slice(0, 240),
@@ -2748,11 +2888,7 @@ export async function createApp(opts?: {
       }
       const preDispatchCard = store.getCardById(id);
       if (rejectStaleReply(preDispatchCard)) return reply;
-      if (
-        !preDispatchCard ||
-        preDispatchCard.status !== 'open' ||
-        !cardAskStillMatches(preDispatchCard, expectedAskMsgId, expectedItemHashes)
-      ) {
+      if (!cardAskStillMatches(preDispatchCard, expectedAskMsgId, expectedItemHashes)) {
         return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
       }
       const pairedCommsIds = store.findPairedOutboundDraftCommsIds(card);
@@ -2844,8 +2980,12 @@ export async function createApp(opts?: {
       let sentAt = alreadyNotifiedT3 ? new Date(confirmReceiptInfo!.createdAtMs).toISOString()
         : retry?.sentAt ?? openTry(prior)?.createdAt;
       const isNativeRuntimeReq = Boolean(card.metadata?.t3RuntimeRequest);
-      const keptOpen = leavesOpen(card, body);
+      const closes = !isMore && !leavesOpen(card, body);
+      // The plan reads the words while T3 is looked at once more and gets them.
+      words = readWords(card, body, pressMs, closes, unquotedMessage);
+      const keptOpen = !isMore && (!closes || Boolean(words?.keepsOpen));
       let messageId = retry?.messageId ?? null;
+      let dispatchId: string | null = null;
       let confirmReceiptPersisted = false;
       if (alreadyNotifiedT3) {
         if (store.getT3ConfirmReceiptStatus(confirmReceiptKeys) === 'confirmed') {
@@ -2882,6 +3022,7 @@ export async function createApp(opts?: {
         if (latest?.threadId !== card.threadId || !cardAskStillMatches(latest, expectedAskMsgId, expectedItemHashes)) {
           return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
         }
+        if (!messageId && isOvertaken(latest!)) return reply;
         if (!(prior ? reserveRequest(requestKey, { retryUncertain: true }) : reserveCardRequest(
           requestKey, body.confirmNotDelivered, retry, hadPriorUncertainReceipt ? confirmReceiptKeys : undefined
         ))) {
@@ -2894,7 +3035,6 @@ export async function createApp(opts?: {
         // Reserve BOTH dispatch echo AND (for confirmSent) a durable pre-dispatch 'uncertain' receipt
         // BEFORE spawning t3 so mid-dispatch storage failures or crashes never lose restart protection
         // across views.
-        let dispatchId: string;
         let newRecord: string | null = null;
         try {
           const messageName = named ? ids.messageId : null;
@@ -2911,7 +3051,7 @@ export async function createApp(opts?: {
             aboutSent ? null : ids.messageId,
             aboutSent ?? undefined
           ));
-          store.leavesAskOpen(dispatchId, keptOpen && !isNativeRuntimeReq ? expectedAskMsgId : null);
+          store.leavesAskOpen(dispatchId, (keptOpen || isMore) && !isNativeRuntimeReq ? expectedAskMsgId : null);
           if (body.confirmSent && confirmReceiptKeys.length > 0) {
             const reserved = recordConfirmReceipts(confirmReceiptKeys, 'uncertain');
             if (!reserved) {
@@ -2947,7 +3087,7 @@ export async function createApp(opts?: {
         const { preDelivery } = res;
         if (res.ok && aboutSent) keepNote({ id: dispatchId, messageId });
         try {
-          const recover = !res.ok && !keptOpen && !body.confirmSent && card.kind !== 'outbound_draft';
+          const recover = !res.ok && !keptOpen && !isMore && !body.confirmSent && card.kind !== 'outbound_draft';
           store.finalizeDispatchedReply(dispatchId, messageId, recover);
         } catch (err) {
           console.warn('[reply] finalizeDispatchedReply failed after T3 delivery:', err);
@@ -3011,7 +3151,7 @@ export async function createApp(opts?: {
         body.confirmSent
       );
       store.releaseDraftsOf(card);
-      if (!keptOpen && (stillSameAsk || draft?.id)) {
+      if (!keptOpen && !isMore && (stillSameAsk || draft?.id)) {
         try {
           store.transaction(() => {
             if (stillSameAsk) {
@@ -3061,6 +3201,8 @@ export async function createApp(opts?: {
           clearInMemoryConfirmReceipts(confirmReceiptKeys);
         }
       }
+      const name = messageId ?? dispatchId;
+      if (name) words?.sent(name, sentAt!);
       const snapshot = sync.emitSnapshot();
       if (card.threadId) {
         sync.emitTimelineUpdated({
@@ -3078,6 +3220,7 @@ export async function createApp(opts?: {
         snapshot,
       };
     } finally {
+      words?.over();
       for (const k of heldDraftConfirmKeys) inFlightDraftConfirmKeys.delete(k);
       inFlightCardMutations.delete(id);
     }
@@ -3086,7 +3229,8 @@ export async function createApp(opts?: {
   app.post('/api/cards/:id/decide', { preSerialization: sayOutcome }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const sentByPage = cardDecideRequestSchema.parse(req.body);
-    const body = withKnownLane(sentByPage);
+    const pressed = withKnownLane(sentByPage);
+    const pressMs = pressedAt(pressed);
 
     const rejectNativeDecision = (current: InboxCard) => reply.code(409).send({
       error: 'Native T3 requests cannot be answered through /decide. Use the prompt controls above or open the thread in T3.',
@@ -3098,28 +3242,30 @@ export async function createApp(opts?: {
       return reply.code(409).send({ error: 'Another decision is already in flight for this card', repeat: true });
     }
     inFlightCardMutations.add(id);
+    let words: ReturnType<typeof answers.begin> | null = null;
     try {
-      const ids = replyIds('decide', id, body.clientRequestId ?? crypto.randomUUID(),
-        JSON.stringify([body.decisions, body.note, sentByPage.lane, body.attachments]));
+      const ids = namingAsk(replyIds('decide', id, pressed.clientRequestId ?? crypto.randomUUID(),
+        JSON.stringify([pressed.decisions, pressed.note, sentByPage.lane, pressed.attachments])), id, pressed.clientRequestId, pressed.expectedAskMessageId);
       const attempt: Attempt = {
-        kind: 'decide', cardId: id, clientRequestId: body.clientRequestId, messageId: ids.messageId, looked: body.confirmNotDelivered,
+        kind: 'decide', cardId: id, clientRequestId: pressed.clientRequestId, messageId: ids.messageId, looked: pressed.confirmNotDelivered,
       };
       const earlier = await earlierTry(req, reply, attempt);
       if (earlier === 'answered') return reply;
       const card = store.getCardById(id);
       if (!card) return reply.code(404).send({ error: 'Card not found' });
       if (isHostAlert(card)) return reply.code(409).send(asksNothing);
+      const body = withTypedAnswers(card, pressed);
       const source = linkedSource(card);
       const expectedAskMsgId = card.askMessageId ?? null;
       const tried = earlier?.sent ?? null;
       const arrived = earlier !== null && earlier.state !== 'absent';
       const finished = () => alreadySent(attempt, tried, body.note ?? '');
       // An answer that T3 has is still marked on the card below, unless that was done or the card has moved on from its ask.
-      if (arrived && (!tried || card.status !== 'open' || tried.askMessageId !== expectedAskMsgId)) return finished();
+      if (arrived && (!tried || !takesAnswer(card) || tried.askMessageId !== expectedAskMsgId)) return finished();
       const refused = source && !arrived && refuseLinked(card, source, body);
       if (refused) return reply.code(409).send(refused);
       if (card.metadata.t3RuntimeRequest) return arrived ? finished() : rejectNativeDecision(card);
-      if (card.status !== 'open') {
+      if (!takesAnswer(card)) {
         return reply.code(409).send({ error: `Card is already ${card.status}` });
       }
       const decideRequestKey = clientRequestKey(body.clientRequestId, 'decide', id);
@@ -3127,7 +3273,11 @@ export async function createApp(opts?: {
       const defaultsTaken = body.decisions
         .filter(({ choice, awaitOperator, expectedDefaultAction }) => choice === 'default' || (awaitOperator && expectedDefaultAction))
         .map(({ index }) => index);
-      const composed = validateAndComposeDecisions(card, body, uploadsDir);
+      const late = arrived ? null : overtaken(card, body, pressMs, { presses: false });
+      if (late) return reply.code(409).send(late);
+      // A page from before this says nothing of its age, and its press wins over nothing.
+      const known = body.waitedMs === undefined ? null : pressMs;
+      const composed = validateAndComposeDecisions(card, body, uploadsDir, known);
       if (!composed.ok) {
         return arrived ? finished() : reply.code(composed.status).send({ error: composed.error });
       }
@@ -3138,8 +3288,8 @@ export async function createApp(opts?: {
       const progressFor = (latest: InboxCard) => {
         const current = extractDecisionProgress(latest);
         for (const { index } of body.decisions) {
-          if (current.revisions[index] !== validated.revisions[index]) {
-            return staleDecisionError(latest.items[index].itemNumber ?? index + 1);
+          if (current.revisions[index] !== validated.revisions[index] && !isPressedAfter(current.items[index], known)) {
+            return staleDecisionError(latest.items[index].itemNumber ?? index + 1, current.items[index]);
           }
         }
         return {
@@ -3192,22 +3342,30 @@ export async function createApp(opts?: {
         if (beforeDispatch?.metadata.t3RuntimeRequest) return rejectNativeDecision(beforeDispatch);
         if (
           beforeDispatch?.threadId !== card.threadId ||
-          beforeDispatch.status !== 'open' ||
           !cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes) ||
           !sameOwnDefaults(beforeDispatch.items, card.items, defaultsTaken)
         ) {
           return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
         }
+        const lateNow = retry?.messageId ? null : overtaken(beforeDispatch!, body, pressMs, { presses: false });
+        if (lateNow) return reply.code(409).send(lateNow);
         const progress = progressFor(beforeDispatch);
         if (!progress.ok) return reply.code(progress.status).send({ error: progress.error });
         composed.allResolved = progress.allResolved;
       }
+      // What the person typed beside their buttons is read for the items that nothing else answers. When T3 had the first try and
+      // the connection broke, nobody has read it yet.
+      if (body.toRead?.length && !(arrived && answers.hasRead(card, retry?.messageId ?? ids.messageId))) {
+        const pressed = card.items.map((_, index) => index).filter((index) => !body.toRead!.includes(index));
+        words = answers.begin(card, composed.message, new Date(pressMs).toISOString(), { closes: false, close: () => {} }, pressed);
+      }
       if (source && !arrived) {
-        const { words, bare, alike } = linkedAnswer(card, composed.message, body.decisions.map(({ index }) => index));
-        composed.message = words;
+        const { words: message, bare, alike } = linkedAnswer(card, composed.message, body.decisions.map(({ index }) => index));
+        composed.message = message;
         const sent = await sendOverLink(req, reply, {
-          card, source, attempt, ids, earlier, words, alike, leavesOpen: !composed.allResolved,
+          card, source, attempt, ids, earlier, words: message, alike, leavesOpen: !composed.allResolved,
           bare: bare || body.decisions.some(({ choice }) => choice === 'approve' || choice === 'default' || choice === 'offered'),
+          late: () => overtaken(card, body, pressMs, { presses: false })?.error ?? null,
         });
         if (!sent) return reply;
         ({ sentAt, messageId } = sent);
@@ -3295,6 +3453,8 @@ export async function createApp(opts?: {
       } else if (composed.allResolved) {
         draftAnswered(card, sentAt);
       }
+      answers.notePress(card, messageId, composed.message, new Date(pressMs).toISOString(), body.decisions.map(({ index }) => index));
+      if (messageId) words?.sent(messageId, sentAt ?? new Date(pressMs).toISOString());
       if (source && composed.allResolved) environments.answered(source);
 
       store.recordAudit({
@@ -3322,6 +3482,7 @@ export async function createApp(opts?: {
         snapshot,
       };
     } finally {
+      words?.over();
       inFlightCardMutations.delete(id);
     }
   });
@@ -3338,9 +3499,11 @@ export async function createApp(opts?: {
       if (!first) return reply.code(404).send({ error: 'Card not found' });
       // An ask has one default, however often and in however many windows it is taken.
       const asked = askOf(first, body?.expectedAskMessageId);
-      const ids = replyIds('default', id, asked);
+      const taken = replyIds('default', id, asked);
+      const clientRequestId = taken.messageId;
+      const ids = namingAsk(taken, id, clientRequestId, body?.expectedAskMessageId);
       const looked = body?.confirmNotDelivered === true;
-      const attempt: Attempt = { kind: 'default', cardId: id, clientRequestId: ids.messageId, messageId: ids.messageId, looked };
+      const attempt: Attempt = { kind: 'default', cardId: id, clientRequestId, messageId: ids.messageId, looked };
       /** Whether a sync changed what is proposed since the press, while something else was waited for. */
       const changed = () => {
         const now = store.getCardById(id);
@@ -3362,7 +3525,7 @@ export async function createApp(opts?: {
       const refused = source && refuseLinked(card, source, body);
       if (refused) return reply.code(409).send(refused);
       if (card.status !== 'open') {
-        return reply.code(409).send({ error: `Card is already ${card.status}` });
+        return reply.code(409).send(isClosedByWords(card) ? closedMeanwhile(card) : { error: `Card is already ${card.status}` });
       }
       if (
         body?.expectedAskMessageId !== undefined &&
@@ -3514,7 +3677,7 @@ export async function createApp(opts?: {
         const plain = dispatchMsg;
         dispatchMsg = await contextualReply(card, plain);
         if (looked && !earlier) {
-          const retry = await checkCardRetry(reply, card, ids.messageId, dispatchMsg, plain);
+          const retry = await checkCardRetry(reply, card, clientRequestId, dispatchMsg, plain);
           if (retry === 'blocked') return reply;
           if (retry) {
             unclearTries.delete(req);
@@ -3522,7 +3685,7 @@ export async function createApp(opts?: {
           }
           if (retry?.messageId) {
             store.finalizeDispatchedReply(retry.id, retry.messageId);
-            return arrived(store.getDispatchedReply(id, ids.messageId));
+            return arrived(store.getDispatchedReply(id, clientRequestId));
           }
         }
         if (await blockWaitingPrompt(reply, card.threadId)) return reply;
@@ -3545,7 +3708,7 @@ export async function createApp(opts?: {
         ) {
           return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
         }
-        const requestKey = clientRequestKey(ids.messageId, 'default', id);
+        const requestKey = clientRequestKey(clientRequestId, 'default', id);
         const named = goesByName(earlier, attempt);
         const noted = noteTry(attempt, ids, card, dispatchMsg, { again: earlier !== null, named });
         if (!noted) {
@@ -3642,6 +3805,7 @@ export async function createApp(opts?: {
     });
     if (isClosed(card.status) !== isClosed(body.status)) {
       store.movedByHand([card.id]);
+      if (isClosed(card.status)) answers.takenBack(card);
       environments.cardsMoved();
     }
     store.reconcileWorkstreamsFromOpenCards();
@@ -3654,6 +3818,22 @@ export async function createApp(opts?: {
       detail: body.snoozedUntil ?? body.note ?? null,
     });
 
+    return { ok: true, snapshot: sync.emitSnapshot() };
+  });
+
+  /** The person takes back the day that their own words gave an item. The words are with the agent already. */
+  app.post('/api/cards/:id/undo-move', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const { index, day, messageId } = undoMoveRequestSchema.parse(req.body);
+    const card = store.getCardById(id);
+    if (!card) return reply.code(404).send({ error: 'Card not found' });
+    const needed = card.items[index]?.needed;
+    if (needed?.saidBy !== 'person' || needed.day !== day || needed.messageId !== messageId) {
+      return reply.code(409).send({ error: 'This item changed. Refresh before you take the day off it.' });
+    }
+    answers.undoMove(card, index);
+    store.reconcileWorkstreamsFromOpenCards();
+    store.recordAudit({ action: 'undo_move', targetType: 'card', targetId: id, summary: `Back to its own date: ${card.title}`, detail: null });
     return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
@@ -3697,6 +3877,8 @@ export async function createApp(opts?: {
     });
     if (ids.length === 0 && body.ids.length > 0) return reply.code(409).send(staysOpen);
 
+    const reopened = isClosed(body.status) ? []
+      : ids.flatMap((id) => store.getCardById(id) ?? []).filter((card) => isClosed(card.status));
     const res = store.transaction(() => {
       for (const id of ids) {
         const state = body.expectedCardStates && Object.hasOwn(body.expectedCardStates, id)
@@ -3725,6 +3907,7 @@ export async function createApp(opts?: {
     if (!res) {
       return reply.code(409).send({ error: 'One or more cards changed. Refresh before updating the batch.' });
     }
+    for (const card of reopened) answers.takenBack(card);
     environments.cardsMoved();
 
     if (res.updatedIds.length === 0) {
@@ -3751,9 +3934,9 @@ export async function createApp(opts?: {
   app.post('/api/cards/batch-restore', async (req, reply) => {
     const body = batchCardRestoreRequestSchema.parse(req.body);
 
-    const closedCards = () => new Set(body.entries.map((e) => e.id).filter((id) => {
+    const closedCards = () => new Map(body.entries.flatMap(({ id }) => {
       const card = store.getCardById(id);
-      return card !== null && isClosed(card.status);
+      return card !== null && isClosed(card.status) ? [[id, card] as const] : [];
     }));
     const closedBefore = closedCards();
     const { restoredCount, skippedCount } = store.restoreCardStates(
@@ -3772,6 +3955,7 @@ export async function createApp(opts?: {
     // Undoing a snooze neither closes nor opens a card, so its draft stays as it is.
     const closedNow = closedCards();
     store.movedByHand(body.entries.map((e) => e.id).filter((id) => closedBefore.has(id) !== closedNow.has(id)));
+    for (const [id, card] of closedBefore) if (!closedNow.has(id)) answers.takenBack(card);
     environments.cardsMoved();
 
     if (restoredCount === 0 && skippedCount === 0) {
@@ -4962,8 +5146,20 @@ export async function createApp(opts?: {
     try {
       const item = store.getCommsById(id);
       if (!item) return reply.code(404).send({ error: 'Comms item not found' });
+      if (body.action === 'archive' && isOnItsWay(item.linkedReply?.outgoing)) {
+        return reply.code(409).send({ error: 'Your reply is on its way there. Take it back first, or wait until it is out.', dispatchFailedBeforeDelivery: true });
+      }
 
       const isDraft = item.direction === 'outbound_draft';
+      if (body.action === 'dismiss' || body.action === 'undismiss') {
+        if (item.direction !== 'inbound') {
+          return reply.code(409).send({
+            error: body.action === 'dismiss'
+              ? 'Only incoming conversations can be dismissed.'
+              : 'This conversation cannot be put back.',
+          });
+        }
+      }
       // A draft that a sync or the operator archived can still go out. One the agent knows was sent cannot.
       const refuseClosed = (): boolean => {
         if (isDraft ? item.state !== 'approved' : item.state === 'pending_review') return false;
@@ -5020,6 +5216,40 @@ export async function createApp(opts?: {
       if (inboundChanged(item) || (body.expectedEventId !== undefined &&
           (item.sourceMessageId ?? null) !== body.expectedEventId)) {
         return reply.code(409).send({ error: 'A newer message arrived. Review the conversation first.' });
+      }
+      if (body.action === 'dismiss' || body.action === 'undismiss') {
+        if (body.action === 'dismiss' && item.state !== 'needs_reply') {
+          return reply.code(409).send({ error: 'This conversation is no longer waiting on you.' });
+        }
+        if (body.action === 'undismiss' && (item.state !== 'waiting' || item.waitReason !== 'dismissed')) {
+          return reply.code(409).send({ error: 'This conversation changed and could not be put back.' });
+        }
+        let changed = false;
+        try {
+          changed = body.action === 'dismiss'
+            ? store.resolveCommsEvent(item, 'dismissed')
+            : store.restoreDismissedCommsEvent(item);
+        } catch (err) {
+          return reply.code(500).send({
+            error: 'Failed to save conversation state.',
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
+        if (!changed) {
+          return reply.code(409).send({ error: 'This conversation changed. Review the latest version.' });
+        }
+        try {
+          store.recordAudit({
+            action: `comms_${body.action}`,
+            targetType: 'comms',
+            targetId: item.id,
+            summary: `${body.action === 'dismiss' ? 'Dismissed' : 'Back in Waiting on you'}: ${item.contact}`,
+            detail: item.channel,
+          });
+        } catch (err) {
+          console.warn('[comms/confirm] recordAudit warning:', err);
+        }
+        return { ok: true, snapshot: sync.emitSnapshot() };
       }
       // Enforce exclusion policy BEFORE inspecting or touching any uncertain confirmation receipt
       // so an excluded thread or policy lookup failure can never clear duplicate protection.
@@ -5620,6 +5850,7 @@ export async function createApp(opts?: {
   }
   const inWorkstreams = (id: string): id is WorkstreamSource => ['linear', 'plane', 'github'].includes(id);
   const refreshWorkstreams = (disconnected?: WorkstreamSource) => {
+    knownPulls.accountChanged();
     trackerWorkstreams.refreshNow(disconnected).catch((err) => app.log.warn({ err }, 'Workstreams read after an account change failed'));
   };
   // What the person does with an account is followed by a read of it at once, not at the next timed one.
@@ -5651,8 +5882,11 @@ export async function createApp(opts?: {
     onDisconnected: (connectorId) => {
       void sync.accountChanged(connectorId);
       if (inWorkstreams(connectorId)) refreshWorkstreams(connectorId);
+      sync.announce();
     },
     onConnected: (connectorId) => {
+      // An Inbox that said that nothing is connected says so no more, before the first read is in.
+      sync.announce();
       if (!readsAtOnce) return;
       void sync.accountChanged(connectorId);
       // The account may take over from another one, whose rows must not stay in open windows.
@@ -5724,13 +5958,26 @@ export async function createApp(opts?: {
   };
   oauthCallbackCorrelated = (connectorId, state, cookie) =>
     connectorRuntime.oauthManager.matchesCorrelation(connectorId, state, cookie);
-  connectorRuntime.deliverReply = createReplyDelivery(store, connectorRuntime, opts?.linkedAccounts?.http);
+  const delivery = createReplyDelivery(store, connectorRuntime, opts?.linkedAccounts?.http);
+  connectorRuntime.deliverReply = delivery.deliver;
+  const outgoing = createOutgoingReplies({
+    store, delivery, changed: () => sync.emitSnapshot(), undoMs: opts?.linkedAccounts?.undoMs,
+  });
+  connectorRuntime.outgoing = outgoing;
+  // Only once the page can reach the server, so that an Undo from before a restart is in time. A server that cannot
+  // listen, because another one runs here, leaves that one's replies alone.
+  app.addHook('onListen', async () => outgoing.resume());
   registerConnectorRoutes(app, connectorRuntime);
   registerSignInRoutes(app, connectorRuntime.signIn);
   registerAccessRoutes(app, {
     signIns, address: ownAddress, apiToken: config.apiToken, withoutSignIn, refuse, push, store, onboarding, pages, tools: connectorRuntime, sync,
   });
   sync.toolReads = toolReads;
+  sync.unconnected = () => {
+    if (whatsapp.connected || connectorRuntime.setup.anyConnected()) return null;
+    const t3 = t3InstallState(config);
+    return t3 === 'ready' ? null : t3;
+  };
   // Linked accounts feed Needs You on each sync. Tests pass fake services; nothing else does.
   sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, {
     ...opts?.linkedAccounts, openMessages: () => store.listComms(), now: opts?.connectors?.now,
@@ -5794,9 +6041,12 @@ export async function createApp(opts?: {
 
   // Fastify waits for open connections before onClose, including hijacked SSE streams.
   app.addHook('preClose', async () => {
+    outgoing.stop();
+    answers.close();
     // The pass running ends after its T3 read, and every history reader this server started stops now.
     sync.halt();
     foundWorkstreams.stop();
+    knownPulls.close();
     stopReaders(config);
     pages.close({ updating: isBeingUpdated(folderOf(REPO_ROOT)) });
     // A press that waits for Tailscale holds its connection open.
@@ -5812,6 +6062,7 @@ export async function createApp(opts?: {
   app.addHook('onClose', async () => {
     automation.close();
     await scheduledRun;
+    await outgoing.settled();
     await sync.close();
     await connectorRuntime.signIn.sessions.close();
     voice.close();
@@ -5819,7 +6070,7 @@ export async function createApp(opts?: {
     store.close();
   });
 
-  return { app, store, sync, push, config, environments };
+  return { app, store, sync, push, config, environments, pulls: knownPulls };
 }
 
 /** How long the process may live on after an orderly close before it ends itself. */
