@@ -115,7 +115,7 @@ T3's own requests, an ask whose default acts by itself, an ask with a time, and 
 - **THEN** its card stays in the list and rings
 
 ### Requirement: What Is Finished Is Named
-A reading SHALL also say whether a piece of work that the person ordered is finished now and there is something to look at or to try: what is finished and how to look at it, in one line each, with the link when the thread holds it whole. A status, an answer to a question, a failure, "nothing to do" and a part that only the agent cares about SHALL NOT count.
+A reading SHALL also say whether a piece of work that the person ordered is finished now and there is something to look at or to try: what is finished and how to look at it, in one line each, with the link when the thread holds it whole, and with no file or folder that the thread does not name. A status, an answer to a question, a failure, "nothing to do" and a part that only the agent cares about SHALL NOT count.
 
 #### Scenario: A page is ready
 - **WHEN** an agent ends with "The new price page is ready, open the preview" and a link

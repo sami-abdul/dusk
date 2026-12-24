@@ -325,12 +325,12 @@ class Reader {
     return short(sentences.filter((sentence) => !hidesSomething(text) && this.isKnown(sentence)).join(' '), most);
   }
 
-  /** Whether the thread holds each figure and each address of this sentence. A link never stands in one. */
+  /** Whether the thread holds each figure, each address and each path of this sentence. A link never stands in one. */
   private isKnown(sentence: string): boolean {
     const { text } = loose(sentence);
     return !/https?:|www\./i.test(text) && !isMasked(text) &&
       (text.match(FIGURE) ?? []).every((figure) => figureNames(figure).some((name) => this.figures.has(name))) &&
-      (text.match(ADDRESS) ?? []).every((address) => this.thread.includes(address));
+      [ADDRESS, PATH].flatMap((kind) => text.match(kind) ?? []).every((one) => this.thread.includes(one.replace(/[./]+$/, '')));
   }
 }
 
@@ -372,6 +372,8 @@ const figureNames = (figure: string): string[] => [...new Set([figure, figure.re
 const NAMES_A_FILE = /(?:^|[\s"'(])(?:~?\/)?(?:[\w.-]+\/)*[\w-]+\.[a-z][a-z0-9]{1,4}(?=$|[\s"'),.:;?!])|(?:^|[\s"'(])~?\/[\w.-]+/;
 /** Something with an "@" or a dot inside, such as a mail address, a domain or the name of a file. */
 const ADDRESS = /[\p{L}\p{N}._+-]*@[\p{L}\p{N}.-]+|[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]*\p{L}[\p{L}\p{N}_-]*)+/gu;
+/** The way to a file or a folder: "~/plan", "/srv/pages", "reports/spring/prices". One slash alone can stand between two words. */
+const PATH = /(?<![\p{L}\p{N}./~-])(?:~|\.{1,2})?\/[\p{L}\p{N}._/-]+|(?<![\p{L}\p{N}./~-])[\p{L}\p{N}._-]+(?:\/[\p{L}\p{N}._-]+){2,}/gu;
 /** The number of an ask, at the start of its line or behind the sentence before it: "2. Rename the file?", "Question 2: ...". */
 const NUMBERED = /(?:^|[.?!:;,]\s+|\(\s*|#|\b(?:question|item|point|decision|ask|no\.?)\s+)[\s>*_-]*\(?(\d{1,2})[.):]\s*[\s*_"'\u201c\u2018`(]*$/i;
 const ended = (words: string) => (/[.!?]$/.test(words) ? words : `${words}.`);

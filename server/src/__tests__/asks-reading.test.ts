@@ -460,6 +460,13 @@ describe('work that is finished', () => {
     expect(finished({ line: 40 })).toBeNull();
     expect(finished({ what: 'All 14 pages are done' })).toBeNull();
   });
+
+  it('names a file or a folder only as the conversation does', () => {
+    const report = conversation(['person', 'Write the report.'], 'The report is ready in reports/spring/first.md, with its pictures in ~/pictures/spring. It says yes/no to each point.');
+    const look = (words: string) => read(report, (at) => ({ finished: [{ what: 'The report', look: words, line: at('The report is')[0], link: 0 }] })).finished!.look;
+    for (const words of ['Read reports/spring/first.md.', 'Open ~/pictures/spring.', 'Read first.md, with a yes/no or and/or for each point.']) expect(look(words)).toBe(words);
+    for (const words of ['Read reports/autumn/first.md.', 'Open ~/pictures/autumn.', 'Open /pictures/spring/new.', 'Read second.md.', 'Look in reports/spring/pictures.']) expect(look(words)).toBeNull();
+  });
 });
 
 describe('the plan\'s own words', () => {
