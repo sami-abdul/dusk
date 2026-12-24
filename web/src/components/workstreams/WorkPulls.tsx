@@ -120,9 +120,8 @@ export function WorkPulls({ detail, count, failed, onRetry, nowMs, beside }: Wor
 function PullList({ detail, nowMs, beside }: { detail: FoundWorkstreamDetail; nowMs: number; beside?: readonly string[] }) {
   /** The parts that a press opened or folded. One where something is open begins unfolded. */
   const [turned, setTurned] = useState<ReadonlyMap<string, boolean>>(new Map());
-  const earlier = useOlderBuilds(detail.id, detail.older);
-  const lately = new Set(detail.builds.map(({ id }) => id));
-  const before = earlier.builds.filter(({ id }) => !lately.has(id));
+  const earlier = useOlderBuilds(detail);
+  const before = earlier.builds;
   const all = [...detail.builds, ...before];
   const names = repositoryNames(all);
   const lines = (builds: readonly WorkBuild[]) => (
