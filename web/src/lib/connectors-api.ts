@@ -3,7 +3,7 @@ import { reach } from './reach';
 
 import type {
   ConnectorProbeResponse, ConnectorsOverviewResponse, ConnectorSetupResponse, ConnectRequest, ConnectResponse,
-  DismissNudgeResponse, OAuthStartResponse, SignInStartResponse, SignInStatus, WorkspaceRoute, WorkspaceRouteMode,
+  DismissNudgeResponse, OAuthStartResponse, ReplyFate, SignInStartResponse, SignInStatus, WorkspaceRoute, WorkspaceRouteMode,
 } from '@dusk/shared';
 
 async function connectorFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -42,15 +42,19 @@ interface ReplyPayload {
 }
 
 export const connectorsApi = {
-  reviewReply: (id: string, payload: ReplyPayload) =>
+  reviewReply: (id: string, payload: ReplyPayload, signal?: AbortSignal) =>
     connectorFetch<{ confirmationToken: string }>(`/api/connectors/${encodeURIComponent(id)}/send/confirm-token`, {
-      method: 'POST', body: JSON.stringify(payload),
+      method: 'POST', body: JSON.stringify(payload), signal,
     }),
 
-  confirmReply: (id: string, payload: ReplyPayload, confirmationToken: string) =>
-    connectorFetch<{ sent: boolean; draftSaved: boolean }>(`/api/connectors/${encodeURIComponent(id)}/send`, {
-      method: 'POST', body: JSON.stringify({ ...payload, confirmationToken, initiator: 'human', humanConfirmed: true }),
+  /** With a `replyId` the server takes the reply and sends it a moment later. Outlook saves it as a draft at once. */
+  confirmReply: (id: string, payload: ReplyPayload, confirmationToken: string, { replyId, signal }: { replyId?: string; signal?: AbortSignal } = {}) =>
+    connectorFetch<{ taken?: boolean; draftSaved?: boolean }>(`/api/connectors/${encodeURIComponent(id)}/send`, {
+      method: 'POST', body: JSON.stringify({ ...payload, replyId, confirmationToken, initiator: 'human', humanConfirmed: true }), signal,
     }),
+
+  undoReply: (id: string, request: { commsId: string; replyId: string; didNotArrive?: boolean }, signal?: AbortSignal) =>
+    connectorFetch<{ fate: ReplyFate }>(`/api/connectors/${encodeURIComponent(id)}/send/undo`, { method: 'POST', body: JSON.stringify(request), signal }),
 
   getOverview: () => connectorFetch<ConnectorsOverviewResponse>('/api/connectors'),
   /** The list of tools, each in its state, with the last scan of the computer Dusk runs on. */

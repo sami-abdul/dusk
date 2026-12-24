@@ -30,7 +30,7 @@ Dusk reads the accounts you connect in **Settings**, such as Slack and Missive. 
 
 In a WhatsApp group, a message that mentions somebody else is not your turn. A question that mentions you stays open until you answer it.
 
-Nothing goes to a person by itself. A reply or a draft leaves only after you slide to confirm.
+Nothing goes to a person by itself. What you write yourself goes out with Enter or the button, and for five seconds **Undo** takes it back. That works also when you close the page. What an agent wrote leaves only after you slide to confirm. In WhatsApp you press Send yourself, and a reply to Outlook is only saved there as a draft.
 
 The number at **Comms** counts the people who wait for an answer from you. Automatic mail, a closing thank you, calls and conversations that are answered or archived do not count. The tab **Waiting on you** lists exactly the people it counts.
 

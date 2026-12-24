@@ -10,7 +10,7 @@ import type {
   CommsChannelGroup, CommsLastLine, CommsNextMove, CommsPerson, CommsPersonConversation, CommsSendWay,
 } from './contracts/comms.js';
 import { inGroup } from './groups.js';
-import { isPendingDraft, isWaitingOnOperator } from './sorting.js';
+import { isOnItsWay, isPendingDraft, isWaitingOnOperator } from './sorting.js';
 import type { CommsItem, CommsMessage } from './types.js';
 import { isWhatsAppMacConversation, WHATSAPP_MAC_KEY_PREFIX, whatsappPhoneFromChatId } from './whatsapp.js';
 
@@ -200,13 +200,21 @@ function tellsTwoPeople(names: readonly (readonly string[])[]): boolean {
 export const isSlackChannel = (item: Pick<CommsItem, 'channel' | 'contact' | 'conversationKey' | 'direction'>) => normalizeChannelGroup(item.channel) === 'Slack' &&
   (item.direction === 'outbound_draft' ? item.contact.trim().startsWith('#') : !item.conversationKey?.startsWith('D'));
 
+/** How long a reply that is sent from here waits before it goes out, so that it can be taken back. */
+export const REPLY_UNDO_MS = 5_000;
+
+/** What the operator answered from here, also while it is on its way. */
+export function answerFromHere({ linkedReply }: Pick<CommsItem, 'linkedReply'>): { text: string; at: string } | undefined {
+  return isOnItsWay(linkedReply?.outgoing) ? linkedReply.outgoing : linkedReply?.answer;
+}
+
 export function commsNextMove(
   item: Pick<CommsItem, 'channel' | 'contact' | 'conversationKey' | 'direction' | 'state' | 'waitReason' | 'linkedReply'>
 ): CommsNextMove {
   if (isWaitingOnOperator(item)) return 'you';
   if (isPendingDraft(item)) return 'draft';
   // Sent from here, or a draft the operator confirmed as sent.
-  const sent = item.linkedReply?.answer || (item.direction === 'outbound_draft' && item.state === 'approved');
+  const sent = answerFromHere(item) || (item.direction === 'outbound_draft' && item.state === 'approved');
   if (sent) return isSlackChannel(item) ? 'none' : 'them';
   if (item.direction === 'outbound_draft') return 'none';
   const wroteLast = item.direction === 'waiting_external' || item.waitReason === 'operator_replied';
@@ -278,7 +286,7 @@ function lastLineOf(
   if (item.direction === 'outbound_draft') {
     return { fromYou: true, text: clipLine(withoutCodeMarks(item.fullText || item.preview), LAST_LINE_CHARS), sender: null, unsent: isPendingDraft(item) };
   }
-  const answer = item.linkedReply?.answer?.text;
+  const answer = answerFromHere(item)?.text;
   if (answer?.trim()) return { fromYou: true, text: clipLine(answer, LAST_LINE_CHARS), sender: null, unsent: false };
   // A teammate's comment in Missive was never said to them.
   const last = item.messages?.findLast((message) => message.external !== false) ?? item.messages?.at(-1);
@@ -313,7 +321,7 @@ export function commsCallDay(item: Pick<CommsItem, 'sourceFile'>): string | null
 /** When something last happened in a conversation, sent from here or read from the channel. */
 function lastActivityOf(item: CommsItem, isCall: boolean): string {
   if (item.direction === 'outbound_draft') return item.updatedAt;
-  const at = item.linkedReply?.answer?.at ?? item.lastActivityAt ?? item.updatedAt;
+  const at = answerFromHere(item)?.at ?? item.lastActivityAt ?? item.updatedAt;
   // For a call this is when its file was last written: today, after a copy of the folder. The day in its
   // name can be ahead of that, because it is the day where the call was.
   const day = isCall ? commsCallDay(item) : null;

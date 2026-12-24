@@ -1,9 +1,11 @@
 import {
+  answerFromHere,
   conversationsIn,
   countCommsPeople,
   findCommsPerson,
   groupCommsPeople,
   inGroup,
+  isOnItsWay,
   isPendingDraft,
   isPutAway,
   isWaitingOnOperator,
@@ -538,9 +540,10 @@ export function buildCommsChat(item: CommsItem): ChatMessage[] {
       delivery: outbound ? 'sent' : undefined,
     });
   }
-  const answer = item.linkedReply?.answer;
+  const answer = answerFromHere(item);
   if (answer?.text.trim() && !out.some((message) => isOwn(message) && timeOf(message.sentAt) >= timeOf(answer.at) - CLOCK_SLACK_MS)) {
-    placeByTime(out, { id: answerId(item.id), side: 'out', sender: 'You', sentAt: answer.at, text: answer.text, delivery: 'sent' });
+    const delivery = isOnItsWay(item.linkedReply?.outgoing) ? 'pending' : 'sent';
+    placeByTime(out, { id: answerId(item.id), side: 'out', sender: 'You', sentAt: answer.at, text: answer.text, delivery });
   }
   return out;
 }
@@ -554,7 +557,7 @@ function placeByTime(messages: ChatMessage[], message: ChatMessage): void {
 /** The message a point leads to when it names only the conversation: what was answered there, or else its first one. */
 export function firstShown(item: CommsItem): string | null {
   const said = buildCommsChat(item);
-  return ((item.linkedReply?.answer && said.findLast(isOwn)) || said[0])?.id ?? null;
+  return ((answerFromHere(item) && said.findLast(isOwn)) || said[0])?.id ?? null;
 }
 
 /**
@@ -633,7 +636,7 @@ export function answeredFromHereAt(thread: CommsThread, replies: readonly SentRe
   const at = new Map(replies.map((reply) => [reply.itemId, reply.at]));
   let lastInbound = 0;
   for (const { conversation, item } of thread.entries) {
-    const answer = item?.linkedReply?.answer;
+    const answer = item && answerFromHere(item);
     if (answer) at.set(conversation.itemId, answer.at);
     else if (conversation.next === 'you' && !at.has(conversation.itemId)) return null;
     lastInbound = Math.max(lastInbound, timeOf(item?.lastInboundAt));
@@ -671,7 +674,7 @@ export function waitingSinceOf(item: CommsItem): string | null {
 export type ComposerChoice =
   /** An agent's draft: change it, copy it, send it by hand, confirm. */
   | { kind: 'draft'; item: CommsItem }
-  /** A linked account sends the reply, or saves it as a draft in Outlook. */
+  /** A linked account sends the reply, or saves it as a draft in Outlook. Also while one is on its way. */
   | { kind: 'reply'; item: CommsItem }
   /** WhatsApp on this Mac opens with the reply. */
   | { kind: 'whatsapp'; item: CommsItem };
@@ -684,7 +687,7 @@ export function composerChoices(thread: CommsThread): ComposerChoice[] {
   return [
     ...present(thread.drafts).filter(isPendingDraft).map((item) => ({ kind: 'draft' as const, item })),
     ...newestFirst
-      .filter((item) => item.linkedReply && !item.linkedReply.draftSaved && isWaitingOnOperator(item))
+      .filter((item) => item.linkedReply && !item.linkedReply.draftSaved && (isWaitingOnOperator(item) || isOnItsWay(item.linkedReply.outgoing)))
       .map((item) => ({ kind: 'reply' as const, item })),
     ...(whatsapp ? [{ kind: 'whatsapp' as const, item: whatsapp }] : []),
   ];

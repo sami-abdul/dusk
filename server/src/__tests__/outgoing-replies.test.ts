@@ -1,0 +1,291 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { findCommsPerson } from '@dusk/shared/comms-people';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Store } from '../db.js';
+import { createOutgoingReplies } from '../linked-accounts/outgoing.js';
+import { unknown, type Refusal } from '../linked-accounts/reply.js';
+import type { CommsItem } from '../types.js';
+import { at, fakeRead, fixture, ids, reply } from './linked-fixture.js';
+
+const A_MOMENT = 40;
+const LONG = 60_000;
+
+describe('a reply that goes out with one press', () => {
+  /** Dusk with one message that waits in Slack, and a press on Send for it. */
+  async function asked(undoMs: number, id: (typeof ids)[number] = 'slack') {
+    const dusk = await fixture({ undoMs });
+    await dusk.connect(id);
+    await dusk.sync.syncNow(false);
+    const commsId = dusk.store.listComms()[0].id;
+    const press = async (replyId: string, more: Record<string, unknown> = {}) =>
+      dusk.submit(id, 'send', { ...await dusk.review(id), replyId, ...more });
+    const undo = async (replyId: string, more: Record<string, unknown> = {}) =>
+      (await dusk.submit(id, 'send/undo', { commsId, replyId, ...more })).json().fate;
+    const outgoing = () => dusk.store.getCommsById(commsId)?.linkedReply?.outgoing;
+    const card = () => dusk.store.listCards().find((one) => one.metadata.commsId === commsId)!.status;
+    /** Whose turn it is there, and what was said last. */
+    const listed = () => {
+      const { person, conversation } = findCommsPerson(dusk.sync.buildSnapshot().people!, commsId)!;
+      return [conversation?.next, person.lastLine?.text];
+    };
+    return { ...dusk, commsId, press, undo, outgoing, card, listed };
+  }
+
+  it('goes out once, a moment after the press, and closes the card only then', async () => {
+    const { press, undo, outgoing, card, listed, posts, store, commsId } = await asked(A_MOMENT * 10);
+    expect((await press('reply-0001')).json()).toMatchObject({ taken: true });
+    expect(posts).toHaveLength(0);
+    expect(outgoing()).toMatchObject({ id: 'reply-0001', text: reply, state: 'waiting' });
+    expect(listed()).toEqual(['them', 'Thursday <3 & Friday. Please confirm.']);
+    expect(card()).toBe('open');
+    await vi.waitFor(() => expect(outgoing()?.state).toBe('sent'));
+    expect(posts.map(({ url }) => url)).toEqual(['https://slack.com/api/chat.postMessage']);
+    expect(store.getCommsById(commsId)).toMatchObject({ state: 'archived', linkedReply: { answer: { text: reply } } });
+    expect(outgoing()?.text).toBe('');
+    expect(card()).not.toBe('open');
+    expect(await undo('reply-0001')).toBe('sent');
+    expect(store.getCommsById(commsId)?.state).toBe('archived');
+  });
+
+  it('does not go out when it is taken back, and can be sent again', async () => {
+    const { press, undo, outgoing, listed, posts, store, commsId } = await asked(LONG);
+    await press('reply-0001');
+    expect(await undo('reply-0001')).toBe('undone');
+    expect(outgoing()).toBeUndefined();
+    expect(listed()[0]).toBe('you');
+    expect(store.getCommsById(commsId)?.state).toBe('needs_reply');
+    expect((await press('reply-0002')).json()).toMatchObject({ taken: true });
+    expect(outgoing()?.id).toBe('reply-0002');
+    expect(posts).toHaveLength(0);
+  });
+
+  it('is refused when it comes after the page gave up on it', async () => {
+    const { press, undo, outgoing, posts } = await asked(A_MOMENT);
+    expect(await undo('reply-0001')).toBe('undone');
+    const late = await press('reply-0001');
+    expect([late.statusCode, late.json().error]).toEqual([409, 'You took this reply back. Nothing went out.']);
+    await new Promise((done) => setTimeout(done, A_MOMENT * 3));
+    expect(outgoing()).toBeUndefined();
+    expect(posts).toHaveLength(0);
+  });
+
+  it('takes no second reply while one waits', async () => {
+    const { press, outgoing, posts } = await asked(A_MOMENT * 10);
+    await press('reply-0001');
+    expect((await press('reply-0002')).statusCode).toBe(409);
+    await vi.waitFor(() => expect(outgoing()).toMatchObject({ id: 'reply-0001', state: 'sent' }));
+    expect(posts).toHaveLength(1);
+  });
+
+  it('comes back with the reason when the service refuses it, and its card stays', async () => {
+    const { press, outgoing, card, listed, post } = await asked(A_MOMENT);
+    post.mockResolvedValueOnce({ status: 200, body: { ok: false, error: 'missing_scope' } });
+    await press('reply-0001');
+    await vi.waitFor(() => expect(outgoing()).toMatchObject({
+      state: 'back', text: reply, why: 'Reconnect this account with permission to reply.',
+    }));
+    expect(listed()[0]).toBe('you');
+    expect(card()).toBe('open');
+  });
+
+  it('is sent once also when nobody knows whether it arrived, until the person has looked', async () => {
+    const { press, undo, outgoing, posts, post, sync } = await asked(A_MOMENT);
+    post.mockResolvedValueOnce({ status: 500, body: null });
+    await press('reply-0001');
+    await vi.waitFor(() => expect(outgoing()).toMatchObject({ state: 'unsure', text: reply }));
+    await sync.syncNow(false);
+    expect(outgoing()?.state).toBe('unsure');
+    expect(await undo('reply-0001')).toBe('unsure');
+    expect(posts).toHaveLength(1);
+    expect(await undo('reply-0001', { didNotArrive: true })).toBe('undone');
+    expect(outgoing()).toBeUndefined();
+    await press('reply-0002');
+    await vi.waitFor(() => expect(outgoing()?.state).toBe('sent'));
+    expect(posts).toHaveLength(2);
+  });
+
+  it('is settled by the person who found it there', async () => {
+    const { press, undo, outgoing, card, post, store, commsId } = await asked(A_MOMENT);
+    post.mockResolvedValueOnce({ status: 500, body: null });
+    await press('reply-0001');
+    await vi.waitFor(() => expect(outgoing()?.state).toBe('unsure'));
+    store.markReplySent(commsId, reply);
+    expect(outgoing()).toBeUndefined();
+    expect(card()).not.toBe('open');
+    expect(store.getCommsById(commsId)?.linkedReply?.answer?.text).toBe(reply);
+    expect(await undo('reply-0009')).toBe('undone');
+  });
+
+  it('goes to the conversation it was written in when they write again meanwhile', async () => {
+    const { press, outgoing, posts, read, sync, store, commsId } = await asked(A_MOMENT * 10);
+    await press('reply-0001');
+    read.mockImplementation((url) => (url.includes('conversations.history') && url.includes('D1')
+      ? { status: 200, body: { ok: true, messages: [
+        { user: 'U2', text: 'And where do we meet?', ts: '1793536300.000001' },
+        { user: 'U2', text: 'Could you confirm the date for the review?', ts: '1793536200.000001' },
+      ] } } : fakeRead(url)));
+    await sync.syncNow(false);
+    await vi.waitFor(() => expect(outgoing()?.state).toBe('sent'));
+    expect(JSON.parse(posts[0].body!)).toMatchObject({ channel: 'D1', thread_ts: '1793536200.000001' });
+    const newer = store.listComms().find(({ id }) => id !== commsId)!;
+    expect([newer.state, newer.fullText]).toEqual(['needs_reply', 'And where do we meet?']);
+  });
+
+  it('needs the press of a person, and a token for exactly these words', async () => {
+    const { press, outgoing, posts } = await asked(A_MOMENT);
+    for (const more of [{ initiator: 'agent' }, { humanConfirmed: false }, { body: 'Other words' }, { confirmationToken: 'made-up' }]) {
+      expect((await press('reply-0001', more)).statusCode, JSON.stringify(more)).toBe(403);
+    }
+    await new Promise((done) => setTimeout(done, A_MOMENT * 3));
+    expect(outgoing()).toBeUndefined();
+    expect(posts).toHaveLength(0);
+  });
+
+  it('does not wait in front of Outlook, which only saves a draft', async () => {
+    const { press, outgoing, posts } = await asked(LONG, 'outlook-zoho');
+    expect((await press('reply-0001')).json()).toMatchObject({ draftSaved: true, sent: false });
+    expect(outgoing()).toBeUndefined();
+    expect(posts).toHaveLength(1);
+  });
+
+  it('does not go out to an account that was connected again', async () => {
+    const { press, outgoing, connect, posts } = await asked(A_MOMENT * 5);
+    await press('reply-0001');
+    await connect('slack');
+    await vi.waitFor(() => expect(outgoing()?.state).toBe('back'));
+    expect(posts).toHaveLength(0);
+  });
+});
+
+describe('a stop while a reply waits', () => {
+  const PRESSED = Date.parse('2026-11-01T13:00:00.000Z');
+  let folder: string;
+  let clock: number;
+  let handed: string[];
+  let answer: Refusal | null | Promise<Refusal | null>;
+  const open: Store[] = [];
+
+  beforeEach(() => {
+    folder = fs.mkdtempSync(path.join(os.tmpdir(), 'dusk-outgoing-'));
+    vi.useFakeTimers();
+    clock = PRESSED;
+    handed = [];
+    answer = null;
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    for (const store of open.splice(0)) store.close();
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+
+  const asks: CommsItem = {
+    id: 'linked:slack:one', workspace: 'studio', channel: 'Slack', direction: 'inbound', state: 'needs_reply', contact: 'Dana Reyes',
+    subject: 'Direct message', preview: 'Which day?', fullText: 'Which day?', messages: [], conversationKey: 'D1', sourceMessageId: '1793536200.000001',
+    linkedReply: { connectorId: 'slack', generation: 1, recipient: 'D1', subject: 'Direct message' },
+    sourceFile: null, threadId: null, threadLink: null, createdAt: at, updatedAt: at,
+  };
+  /** Dusk as it starts on the same file. */
+  function start() {
+    const store = new Store(path.join(folder, 'dusk.db'));
+    open.push(store);
+    if (!store.getCommsById(asks.id)) store.upsertCommsItem(asks);
+    const replies = createOutgoingReplies({
+      store,
+      delivery: {
+        accept: () => store.getCommsById(asks.id) as never,
+        hand: async (_item, text, arrived) => {
+          handed.push(text);
+          const said = await answer;
+          if (!said) arrived();
+          return said;
+        },
+      },
+      changed: () => {},
+      now: () => clock,
+    });
+    replies.resume();
+    const state = () => store.getCommsById(asks.id)?.linkedReply?.outgoing;
+    return { store, replies, state };
+  }
+  const press = (replies: ReturnType<typeof start>['replies']) => replies.take({
+    connectorId: 'slack', recipient: 'D1', subject: 'Direct message', body: 'Thursday.', commsId: asks.id, replyId: 'reply-0001',
+  } as Parameters<typeof replies.take>[0]);
+  const pass = async (ms: number) => {
+    clock += ms;
+    await vi.advanceTimersByTimeAsync(ms);
+  };
+
+  it('sends it once at the next start, within half a minute', async () => {
+    const before = start();
+    expect(press(before.replies)).toEqual({ taken: true });
+    await pass(2_000);
+    before.replies.stop();
+    await pass(20_000);
+    expect(handed).toEqual([]);
+    const after = start();
+    await pass(0);
+    expect(handed).toEqual(['Thursday.']);
+    expect(after.state()).toMatchObject({ id: 'reply-0001', state: 'sent' });
+    await pass(60_000);
+    start();
+    await pass(60_000);
+    expect(handed).toHaveLength(1);
+  });
+
+  it('waits out the rest of its time when the start comes sooner', async () => {
+    const before = start();
+    press(before.replies);
+    await pass(1_000);
+    before.replies.stop();
+    const after = start();
+    await pass(3_000);
+    expect(handed).toEqual([]);
+    expect(after.replies.undo({ commsId: asks.id, replyId: 'reply-0001' })).toBe('undone');
+    await pass(60_000);
+    expect(handed).toEqual([]);
+  });
+
+  it('gives it back when nobody expects it any more, after a longer stop and after sleep', async () => {
+    const before = start();
+    press(before.replies);
+    before.replies.stop();
+    await pass(40_000);
+    const after = start();
+    await pass(0);
+    expect(after.state()).toMatchObject({ state: 'back', text: 'Thursday.', why: 'Dusk was off, or its computer asleep, when it was due.' });
+    expect(after.replies.undo({ commsId: asks.id, replyId: 'reply-0001' })).toBe('undone');
+    // The clock went on while the timers stood still
+    press(after.replies);
+    clock += 3_600_000;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(after.state()?.state).toBe('back');
+    expect(handed).toEqual([]);
+  });
+
+  it('never sends one again that was going out when it stopped', async () => {
+    answer = new Promise(() => {});
+    const before = start();
+    press(before.replies);
+    await pass(5_000);
+    expect(before.state()?.state).toBe('going');
+    expect(before.replies.undo({ commsId: asks.id, replyId: 'reply-0001' })).toBe('going');
+    before.replies.stop();
+    const after = start();
+    expect(after.state()).toMatchObject({ state: 'unsure', text: 'Thursday.' });
+    await pass(60_000);
+    expect(handed).toEqual(['Thursday.']);
+  });
+
+  it('forgets one that is not sure to have arrived once the account shows an answer', async () => {
+    answer = unknown;
+    const { store, replies, state } = start();
+    press(replies);
+    await pass(5_000);
+    expect(state()?.state).toBe('unsure');
+    store.upsertCommsItem({ ...asks, state: 'waiting', waitReason: 'operator_replied' });
+    expect(state()).toMatchObject({ state: 'sent', text: '' });
+    expect(replies.undo({ commsId: asks.id, replyId: 'reply-0001', didNotArrive: true })).toBe('sent');
+  });
+});

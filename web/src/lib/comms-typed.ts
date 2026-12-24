@@ -16,6 +16,7 @@ const noteKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => scopedDraftKey(it
 // A message keeps its ID when its account goes to another workspace, so a reply to it is kept under the ID alone.
 export const replyKey = ({ id }: Pick<CommsItem, 'id'>) => scopedDraftKey('global', 'comms-reply', id);
 const openedKey = ({ id }: Pick<CommsItem, 'id'>) => scopedDraftKey('global', 'comms-reply-opened', id);
+const byAgentKey = ({ id }: Pick<CommsItem, 'id'>) => scopedDraftKey('global', 'comms-reply-by-agent', id);
 
 // An earlier version kept it under the workspace too, and the message may be in another one by now. So
 // everything it left comes along once, when the page opens, and is never looked for there again.
@@ -127,11 +128,16 @@ export function readReply(item: Pick<CommsItem, 'id' | 'workspace'>): string {
   return readScopedDraft(replyKey(item), '')?.value ?? '';
 }
 
-/** Other words are another reply, so it counts as not opened in WhatsApp yet. */
+/** Other words are another reply, so it counts as not opened in WhatsApp yet. An empty box is the person's own again. */
 export function writeReply(item: Pick<CommsItem, 'id' | 'workspace'>, text: string): void {
   writeScopedDraft(replyKey(item), text, '');
   clearScopedDraft(openedKey(item));
+  if (!text.trim()) clearScopedDraft(byAgentKey(item));
 }
+
+/** The reply was begun with an agent's words, so the person reads it over before it goes to somebody. */
+export const markReplyByAgent = (item: Pick<CommsItem, 'id'>): void => writeScopedDraft(byAgentKey(item), '1', '');
+export const isReplyByAgent = (item: Pick<CommsItem, 'id'>): boolean => readScopedDraft(byAgentKey(item), '') !== null;
 
 /** The reply was opened in WhatsApp. `own` are the operator's messages that stood in the chat by then. */
 export function markReplyOpened(item: Pick<CommsItem, 'id' | 'workspace'>, own: ReadonlySet<string>): void {

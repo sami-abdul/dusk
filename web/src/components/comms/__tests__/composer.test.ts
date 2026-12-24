@@ -8,7 +8,9 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { endDraft, heldDrafts, holdDraft, readHolds } from '@/lib/comms-held-drafts';
 import { buildThreads, composerChoices, withHeldDrafts } from '@/lib/comms-people';
 import { lockReply, readReplyLock, unlockReply } from '@/lib/comms-reply-lock';
-import { readDraftText, readReply, rememberTyped, typedForDraft, typedForOlderDraft, writeDraftText, writeReply } from '@/lib/comms-typed';
+import {
+  isReplyByAgent, readDraftText, readReply, rememberTyped, typedForDraft, typedForOlderDraft, writeDraftText, writeReply,
+} from '@/lib/comms-typed';
 import { ago, chat, directoryOf, draft, HOUR, NOW } from '@/lib/__tests__/comms-builders';
 import type { CommsItem } from '@/lib/types';
 import { find, installBrowser, mount, press, withData, wordsOf } from './harness';
@@ -64,6 +66,14 @@ describe('the way to answer that is open', () => {
     holdDraft(copied.id);
     expect(choiceKey(firstChoice(choices)!)).toBe('draft:copied-first');
     endDraft(copied.id);
+  });
+
+  it('is the reply that is on its way, or that did not go out, before a draft and before a newer message', () => {
+    const reply = { id: 'reply-1', text: 'Yes', at: ago(0), goesAt: ago(0) };
+    const having = (state: 'waiting' | 'back' | 'unsure' | 'sent') => ({ ...message('one', 30), linkedReply: { ...linkedReply, outgoing: { ...reply, state } } });
+    const others = [message('two', 5), draft({ id: 'answer', contact: 'Mira Holt', channel: 'Slack' })];
+    for (const state of ['waiting', 'back', 'unsure'] as const) expect(choiceKey(firstChoice(choicesOf([having(state), ...others]))!), state).toBe('reply:one');
+    expect(choiceKey(firstChoice(choicesOf([having('sent'), ...others]))!)).toBe('draft:answer');
   });
 
   it('never swaps a draft for a newer one while it is open', () => {
@@ -193,6 +203,8 @@ describe('words whose field is gone', () => {
     expect(wordsOf(noticeIn(view))).toContain('Friday is better');
     await press(withData(noticeIn(view), 'data-use-left'));
     expect([noticeIn(view), readReply(asked), typedForDraft(answer)]).toEqual([null, 'Friday is better', null]);
+    // An agent began them, so they keep the slide
+    expect(isReplyByAgent(asked)).toBe(true);
   });
 
   it('finds them again when the draft closed while someone else was open', async () => {

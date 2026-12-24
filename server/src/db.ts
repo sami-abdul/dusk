@@ -39,6 +39,7 @@ import type {
   CommsWaitReason,
   HealthCheck,
   InboxCard,
+  OutgoingReply,
   PreferenceRule,
   Priority,
   RuntimeConfig,
@@ -3583,6 +3584,12 @@ export class Store {
         ? existing.updatedAt
         : item.updatedAt;
     const messagesJson = JSON.stringify(item.messages ?? []);
+    let outgoing = existing?.linkedReply?.outgoing;
+    // Once it is answered in the account itself, nobody has to say what became of a reply from here.
+    if (state !== 'needs_reply') {
+      if (outgoing?.state === 'back') outgoing = undefined;
+      else if (outgoing?.state === 'unsure') outgoing = { ...outgoing, text: '', state: 'sent' };
+    }
     this.db
       .prepare(UPSERT_COMMS)
       .run(
@@ -3612,6 +3619,7 @@ export class Store {
           ...item.linkedReply, draftSaved: existing?.linkedReply?.draftSaved || item.linkedReply.draftSaved,
           // They wrote again, so the answer from here is no longer the last word.
           answer: changed ? undefined : existing?.linkedReply?.answer,
+          outgoing,
         }) : null
       );
   }
@@ -3654,8 +3662,23 @@ export class Store {
    */
   markReplySent(id: string, text: string, at = new Date().toISOString()): void {
     this.updateCommsState(id, 'archived');
-    this.db.prepare(`UPDATE comms_items SET updated_at = ?, linked_reply_json = json_set(linked_reply_json, '$.answer', json(?))
+    this.db.prepare(`UPDATE comms_items SET updated_at = ?,
+        linked_reply_json = json_remove(json_set(linked_reply_json, '$.answer', json(?)), '$.outgoing')
       WHERE id = ? AND linked_reply_json IS NOT NULL`).run(at, JSON.stringify({ text, at }), id);
+  }
+
+  /** Says what became of the reply that was sent from here last. Null takes it away. */
+  setOutgoingReply(id: string, reply: OutgoingReply | null): void {
+    const next = reply ? `json_set(linked_reply_json, '$.outgoing', json(?))` : `json_remove(linked_reply_json, '$.outgoing')`;
+    this.db.prepare(`UPDATE comms_items SET linked_reply_json = ${next} WHERE id = ? AND linked_reply_json IS NOT NULL`)
+      .run(...(reply ? [JSON.stringify(reply)] : []), id);
+  }
+
+  /** The conversations with a reply that waits to go out, or that was going out when the server stopped. */
+  commsOnTheirWay(): CommsItem[] {
+    const rows = this.db.prepare(`SELECT * FROM comms_items
+      WHERE json_extract(linked_reply_json, '$.outgoing.state') IN ('waiting', 'going') ORDER BY id`).all() as Record<string, unknown>[];
+    return rows.map((row) => this.rowToComms(row));
   }
 
   private closeLinkedCommsCard(id: string): void {

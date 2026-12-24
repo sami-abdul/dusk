@@ -226,6 +226,27 @@ export type CommsWaitReason =
   | 'operator_replied' | 'automated' | 'acknowledged' | 'call' | 'unparsed'
   | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler' | 'for_someone_else';
 
+/**
+ * A reply that the person sent from here, and what became of it. The server keeps it for a moment, so that they can
+ * take it back, and then sends it once, also when their page is closed by then.
+ */
+export interface OutgoingReply {
+  /** Made with the press that sent it. */
+  id: string;
+  /** Empty once `answer` has the words. */
+  text: string;
+  at: string;
+  /** Until when it can be taken back. */
+  goesAt: string;
+  /** `unsure`: the service did not say whether it has it. `back`: nothing went out. */
+  state: 'waiting' | 'going' | 'sent' | 'unsure' | 'back';
+  /** Why nothing went out, in words for the person. */
+  why?: string;
+}
+
+/** What the server says when a reply is taken back: it does not go out, or it is too late for that. */
+export type ReplyFate = 'undone' | 'going' | 'sent' | 'unsure';
+
 export interface CommsItem {
   /** Set only for messages read from a linked account. The server owns the reply destination. */
   linkedReply?: {
@@ -238,6 +259,8 @@ export interface CommsItem {
     from?: string;
     /** What the operator answered from here, and when it went out. `text` is empty when nobody has the words any more. */
     answer?: { text: string; at: string };
+    /** The newest reply that was sent from here with one press. */
+    outgoing?: OutgoingReply;
   };
   id: string;
   workspace: string;

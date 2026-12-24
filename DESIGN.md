@@ -93,7 +93,7 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 - Three columns from 1280px: people (276 to 340px), the conversation, and the panel about the person (272 to 340px). From 1024px a button opens the panel over the page. Below that one column shows at a time. On a phone the conversation covers the app's bars, and the panel comes up from below.
 - One row of 54px per person: initials with the channel at the foot, the name, whose turn it is, the time the list is sorted by, and the last line. "Your turn" is the only word in a row that takes the brand colour.
 - One line above the messages says whose turn it is and why. The sentences of the list, that line and the panel come from `web/src/lib/comms-words.ts`, so they never disagree.
-- The composer says in one line what will happen and as whom. Every way to a person ends in the slider, or in WhatsApp's own send button.
+- The composer says in one line what will happen and as whom. The person's own words go with Enter or the button, and a notice offers Undo for five seconds. An agent's words end in the slider, and a WhatsApp reply in WhatsApp's own send button.
 - Words in the composer that are taller than their room fade at the edge where they go on, and a line ends them there. The line somebody types in never fades.
 - An open conversation is never swapped for another one. When it closes elsewhere, it stays in its last form and the next person is offered.
 - Words that were typed and whose field closed stand above the composer until someone uses, copies or drops them.

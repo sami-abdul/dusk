@@ -93,6 +93,7 @@ import { follow, openThread, T3State } from '@/lib/open-in-t3';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { NoAnswerError } from '@/lib/reach';
+import { followReplies, openConversationsWith } from '@/lib/comms-sending';
 import { noteMachines, startSending } from '@/lib/sending';
 import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
@@ -393,6 +394,8 @@ export function App() {
   // An answered card closes in the same moment as its message leaves the browser, so it never looks open again.
   useEffect(() => (letIn ? startSending((next) => flushSync(() => setSnapshot(next))) : undefined), [letIn, setSnapshot]);
   useEffect(() => noteMachines(snapshot?.cards ?? []), [snapshot?.cards]);
+  // Here and not in Comms, because a reply goes out also while the person looks at something else.
+  useEffect(() => (letIn && snapshot ? followReplies(snapshot.comms) : undefined), [letIn, snapshot]);
   // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
   const alerts = useRenewedAlerts(letIn && !sseDisconnected ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
@@ -863,6 +866,11 @@ export function App() {
     },
     [snapshot, workspaceFilter]
   );
+
+  // Undo and what went wrong with a reply lead to its conversation, unless that is in front already.
+  useEffect(() => openConversationsWith((commsId) => {
+    if (commsPlace.current.itemId !== commsId) handleJumpToComms(commsId, 'waiting_on_you');
+  }), [handleJumpToComms]);
 
   const handleJumpToWork = useCallback((id: string) => {
     setWorkJump({ id });

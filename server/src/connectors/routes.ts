@@ -58,7 +58,8 @@ export interface ConnectorRouteDeps {
   signIn: SignIn;
   /** Ends every sign-in to a tool that is under way. */
   endSignIns(): void;
-  deliverReply?: ReturnType<typeof import('../linked-accounts/reply.js').createReplyDelivery>;
+  deliverReply?: ReturnType<typeof import('../linked-accounts/reply.js').createReplyDelivery>['deliver'];
+  outgoing?: Pick<ReturnType<typeof import('../linked-accounts/outgoing.js').createOutgoingReplies>, 'take' | 'undo'>;
   onConnected?: (connectorId: string) => void;
   /** Called after the person chose which workspace an account's items go to. */
   onRouted?: (connectorId: string) => void;
@@ -159,6 +160,7 @@ const confirmSendTokenSchema = z
   })
   .strict();
 
+const replyId = z.string().min(8).max(80);
 const guardedSendSchema = z
   .object({
     commsId: z.string().min(1).max(160).optional(),
@@ -170,8 +172,12 @@ const guardedSendSchema = z
     automated: z.boolean().optional(),
     background: z.boolean().optional(),
     initiator: z.string().max(64).optional(),
+    /** Made with the press. The reply then waits a moment, in which it can be taken back. */
+    replyId: replyId.optional(),
   })
   .strict();
+
+const undoReplySchema = z.object({ commsId: z.string().min(1).max(160), replyId, didNotArrive: z.boolean().optional() }).strict();
 
 function escapeHtml(text: string): string {
   return text
@@ -605,6 +611,13 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
     }
   });
 
+  // POST /api/connectors/:id/send/undo: takes back a reply that has not gone out yet, or says that it has
+  app.post('/api/connectors/:id/send/undo', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const body = undoReplySchema.parse(req.body ?? {});
+    return { fate: deps.outgoing?.undo(body) ?? 'undone' };
+  });
+
   // POST /api/connectors/:id/send — hard-guarded outbound send endpoint (rejects unattended sends with 403)
   app.post('/api/connectors/:id/send', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
@@ -623,6 +636,12 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
         background: body.background,
         initiator: body.initiator,
       });
+      // What Outlook only saves can be dropped there, so it does not wait
+      if (body.commsId && body.replyId && deps.outgoing && id !== 'outlook-zoho') {
+        const taken = deps.outgoing.take({ ...body, connectorId: id, commsId: body.commsId, replyId: body.replyId });
+        if ('error' in taken) return reply.code(taken.status).send({ error: taken.error });
+        return { ...verified, ...taken };
+      }
       if (body.commsId && deps.deliverReply) {
         const result = await deps.deliverReply({ ...body, connectorId: id, commsId: body.commsId });
         if ('error' in result) return reply.code(result.status).send({ error: result.error });
