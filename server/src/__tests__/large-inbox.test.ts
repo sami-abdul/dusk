@@ -29,7 +29,7 @@ vi.mock('../services/push.js', () => ({
   },
 }));
 
-const { LARGE, makeThreads, writeHistoryDatabase, writeMonthOfUse, writeVault } =
+const { LARGE, historyWriter, makeThreads, writeHistoryDatabase, writeMonthOfUse, writeVault } =
   await import(new URL('../../../scripts/lib/large-inbox.mjs', import.meta.url).href);
 
 /** The shape of the large inbox at a size a test can write in a moment. */
@@ -147,6 +147,9 @@ beforeAll(async () => {
 });
 
 beforeAll(async () => {
+  // The clock stands still from here, or a pass that begins a new five minutes reads the last 24 hours
+  // again. It is ten seconds on, as T3's files count as unchanged only when they were at rest for a moment.
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
   await server.sync.syncNow(false);
 });
 
@@ -171,7 +174,7 @@ describe('the work a large inbox takes', () => {
   it('stays small for a pass that finds nothing new', async () => {
     expect(server.store.listCards('open').length).toBeGreaterThan(20);
     expectWithin('A pass that finds nothing new', await quietPass(), {
-      historyReads: 1, statements: 700, rowsRead: 2100, rowsWritten: 30, lettersParsed: 1_600_000, filesRead: 75, statesBuilt: 0,
+      historyReads: 0, statements: 700, rowsRead: 2100, rowsWritten: 30, lettersParsed: 1_600_000, filesRead: 75, statesBuilt: 0,
     });
   });
 
@@ -205,6 +208,20 @@ describe('the work a large inbox takes', () => {
     it('stays the same for the full state', async () => {
       expectWithin('The full state after a month of use', await fullState(), { ...before.state, rowsRead: before.state.rowsRead + 60 });
     });
+  });
+
+  it('reads the messages of the one thread that changed, and of no other', async () => {
+    const reads = vi.mocked(history.runReader).mock.calls;
+    const from = reads.length;
+    const changed = inbox.threads.find(({ state }: { state: string }) => state === 'waiting');
+    const writer = historyWriter(path.join(dir, 'statev2.sqlite'), inbox);
+    writer.finish('done', changed);
+    writer.close();
+    const { historyReads } = await quietPass();
+    const messages = reads.slice(from).map(([, args]) => args.at(-1)!).filter((query) => query.includes('WITH ranked AS'));
+    expect(messages).toHaveLength(1);
+    expect(inbox.threads.filter(({ id }: { id: string }) => messages[0].includes(id)).map(({ id }: { id: string }) => id)).toEqual([changed.id]);
+    expect(historyReads).toBeLessThan(20);
   });
 });
 

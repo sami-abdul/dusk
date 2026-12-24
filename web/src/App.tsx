@@ -808,7 +808,7 @@ export function App() {
   const handleSync = useCallback(async (quiet = false) => {
     setSyncing(true);
     try {
-      const snap = await api.syncNow();
+      const snap = await api.syncNow({ everything: true });
       setSnapshot(snap);
       refreshProviderCatalog(true);
       if (!quiet) toast.success('Everything is up to date');
