@@ -111,15 +111,20 @@ export function commsEventKey(item: CommsItem, keepMediaNotes = false): string {
     const allInbound = msgs.filter((m) => !m.isOperator);
     if (allInbound.length > 0) {
       const mac = !keepMediaNotes && isWhatsAppMacConversation(item.conversationKey);
-      inboundTexts = allInbound.map((m) => normalizeCommsEventText(mac ? withoutWhatsAppMediaNote(m.text) : m.text));
+      inboundTexts = allInbound.map((m) => {
+        const text = m.keyText ?? m.text;
+        return normalizeCommsEventText(mac ? withoutWhatsAppMediaNote(text) : text);
+      });
     }
   }
-  const contentFingerprint = inboundTexts ?? [normalizeCommsEventText(item.fullText)];
+  // Where only the user wrote, the words of the whole conversation count, without the names behind mentions.
+  const allTexts = msgs.some(({ keyText }) => keyText !== undefined) ? msgs.map((m) => `${m.sender}: ${m.keyText ?? m.text}`).join('\n') : item.fullText;
+  const contentFingerprint = inboundTexts ?? [normalizeCommsEventText(allTexts)];
   // Legacy rows have no source clock. Keep their source body and attention state independent
   // of the display preview and archive flag.
   const identity = id || at
     ? [id, latestId, at, contentFingerprint]
-    : [item.contact, normalizeCommsEventText(item.fullText), item.state === 'waiting'];
+    : [item.contact, normalizeCommsEventText(allTexts), item.state === 'waiting'];
   return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
 
@@ -3654,17 +3659,25 @@ export class Store {
    * when the user takes a chat out of what a local reader may read, or withdraws their permission.
    */
   deleteCommsByConversationPrefix(prefix: string, keep: ReadonlySet<string>): number {
-    const escaped = prefix.replace(/[\\%_]/g, (m) => `\\${m}`);
-    const rows = this.db
-      .prepare(`SELECT id, conversation_key FROM comms_items WHERE conversation_key LIKE ? ESCAPE '\\'`)
-      .all(`${escaped}%`) as { id: string; conversation_key: string }[];
     let removed = 0;
-    for (const row of rows) {
-      if (keep.has(row.conversation_key)) continue;
-      this.db.prepare('DELETE FROM comms_items WHERE id = ?').run(row.id);
+    for (const { id, conversationKey } of this.commsByConversationPrefix(prefix)) {
+      if (keep.has(conversationKey!)) continue;
+      this.db.prepare('DELETE FROM comms_items WHERE id = ?').run(id);
       removed++;
     }
     return removed;
+  }
+
+  commsByConversationPrefix(prefix: string): CommsItem[] {
+    const escaped = prefix.replace(/[\\%_]/g, (m) => `\\${m}`);
+    const rows = this.db.prepare(`SELECT * FROM comms_items WHERE conversation_key LIKE ? ESCAPE '\\'`).all(`${escaped}%`) as Record<string, unknown>[];
+    return rows.map((row) => this.rowToComms(row));
+  }
+
+  /** Gives a stored conversation the names that its people have now. Its state, its times and its key stay. */
+  renameCommsPeople(item: Pick<CommsItem, 'id' | 'contact' | 'subject' | 'preview' | 'fullText' | 'messages'>): void {
+    this.db.prepare('UPDATE comms_items SET contact = ?, subject = ?, preview = ?, full_text = ?, messages_json = ? WHERE id = ?')
+      .run(item.contact, item.subject, item.preview, item.fullText, JSON.stringify(item.messages ?? []), item.id);
   }
 
   markOutlookDraftSaved(id: string): void {

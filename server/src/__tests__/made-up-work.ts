@@ -34,6 +34,8 @@ interface ThreadLine {
   from?: string;
   /** A schedule wrote in it, and not the person. */
   byClock?: boolean;
+  /** An agent works in it now. */
+  running?: boolean;
 }
 
 let count = 0;
@@ -50,7 +52,7 @@ export function thread(project: string, title: string, line: ThreadLine = {}): W
       snapshot: { title: name, headBranch: branch ?? null, ...(i < (line.pulls?.length ?? 0) ? { state: 'open' } : { state: 'merged', mergedAt: ago(moved) }) },
     })),
     issues: line.issues?.map((key) => ({ key, displayKey: key, title: key })),
-    group: line.group ? { id: line.group, name: line.group } : null, pinnedAt: line.pinned ? ago(made) : null, status: 'idle', activeRunId: null,
+    group: line.group ? { id: line.group, name: line.group } : null, pinnedAt: line.pinned ? ago(made) : null, status: line.running ? 'running' : 'idle', activeRunId: line.running ? 'run-1' : null,
     settledAt: line.settled ? ago(moved) : null, archivedAt: null, deletedAt: null,
     createdAt: ago(made), latestRunCompletedAt: ago(moved), latestUserMessageAt: ago(said),
     latestUserAuthoredMessageAt: !line.byClock && (by === 'user' || line.said !== undefined) ? ago(said) : null,
@@ -64,7 +66,7 @@ export const project = (id: string, title: string, repository?: string, named = 
 
 export const machine = (label: string, projects: WorkProject[], threads: WorkThread[]) => ({ environmentId: label, label, projects, threads });
 
-type IssueLine = [key: string, title: string, more?: { state?: StateGroup; by?: string | null; moved?: number; due?: string; pulls?: TrackerPullRequest[] }];
+type IssueLine = [key: string, title: string, more?: { state?: StateGroup; called?: string; by?: string | null; moved?: number; due?: string; pulls?: TrackerPullRequest[] }];
 
 export const pull = (repository: string, number: number, title: string, forMe = false): TrackerPullRequest => ({
   repository, number, title, url: `https://github.com/${repository}/pull/${number}`, reviewers: [],
@@ -76,7 +78,7 @@ export const row = (at: `${'linear' | 'plane'}:${string}`, title: string, over: 
   id: `${workspace}:${at}:${title.toLowerCase().replace(/\W+/g, '-')}`, workspaceId: workspace, workspaceLabel: workspace, contextId: workspace,
   tracker: at.split(':')[0] as 'linear' | 'plane', title, parent: over, unmatchedPrs: [],
   issues: issues.map(([issueKey, name, more]) => ({
-    id: issueKey, issueKey, title: name, url: `https://example.com/${issueKey}`, stateName: more?.state ?? 'started', stateGroup: more?.state ?? 'started', stateColor: null,
+    id: issueKey, issueKey, title: name, url: `https://example.com/${issueKey}`, stateName: more?.called ?? more?.state ?? 'started', stateGroup: more?.state ?? 'started', stateColor: null,
     priority: 'normal', assigneeName: more?.by ?? null, labels: [], updatedAt: ago(more?.moved ?? 2), dueDate: more?.due ?? null, pullRequests: more?.pulls ?? [],
   })),
 });

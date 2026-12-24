@@ -24,7 +24,7 @@ The Workstreams page SHALL list the found workstreams under the name of their gr
 - **THEN** it stands on top under "Pinned" with "Lumen" beside its standing, and not under its group
 
 ### Requirement: A Row Says How It Stands
-Each row SHALL say the workstream's name, its standing in a word and a mark, where it stands in one line, the next step when there is one, whom it waits on, and when it last moved. A row without a line from the server SHALL say how many tasks and pull requests are open, or that nothing is open. When a review waits on the person and on somebody else, the row SHALL say "Review by you" and name the other one behind it. Two names SHALL be written in full, and where it stands SHALL give way to them. Two people beside each other SHALL NOT have the same letters.
+Each row SHALL say the workstream's name, its standing in a word and a mark, where it stands in one line, the next step when there is one, whom it waits on while it stands still for them, and when it last moved. A row without a line from the server SHALL say how many tasks and pull requests are open, or that nothing is open. Two names SHALL be written in full, and where it stands SHALL give way to them. Two people beside each other SHALL NOT have the same letters.
 
 #### Scenario: It waits on a person
 - **WHEN** a workstream waits on Theo Marchetti
@@ -36,7 +36,7 @@ Each row SHALL say the workstream's name, its standing in a word and a mark, whe
 
 #### Scenario: The person and somebody else
 - **WHEN** a workstream has a pull request that asks the person for a review and another one that waits on Mira
-- **THEN** its row says "Review by you" and then that it waits on Mira
+- **THEN** its row says that it needs the person and names nobody, and its panel has Mira under "You wait for"
 
 #### Scenario: Nothing is known but when it moved
 - **WHEN** a workstream has no place, no task and no pull request
@@ -174,14 +174,18 @@ The person SHALL be able to dismiss a workstream for one of three reasons. "Out 
 - **THEN** it stands in the list again, and the page says once that it is back and why
 
 ### Requirement: Hidden Work Goes On
-The workstreams of a hidden group SHALL NOT show in the list, the counts or the search. The foot of the page SHALL list the hidden groups, each with a way to show it again. Hiding SHALL NOT stop the work, its cards or its reading.
+The workstreams of a hidden group SHALL NOT show in the list, the counts or the search. The foot of the page SHALL list the hidden groups, each with a way to show it again. Hiding SHALL NOT stop the work or its reading. A hidden group SHALL leave the other screens too, and the page SHALL say so when the person hides it.
 
 #### Scenario: A group is hidden in Settings
 - **WHEN** the person hides a group in Settings
 - **THEN** its workstreams leave the page at once, and the foot of the page has the way back
 
+#### Scenario: Every group is hidden
+- **WHEN** the person hides the last group
+- **THEN** the page still opens, says that every group is hidden, and lists them at its foot
+
 ### Requirement: Where The List Comes From
-The page SHALL say above the list, and only then, that no plan sorted it and why, that the last sort failed, that the threads of a machine have not arrived, or that a tool waits for a new sign-in. Each line SHALL offer the step that helps, where there is one, and SHALL show all of its words however long the list is. While the list is being sorted, the bar above it SHALL say so where nothing moves by it. The page SHALL say when the list was last checked, and offer to check again. Things that came since the last sort SHALL be counted at the foot with a way to sort them. As long as nothing was looked for yet, the page SHALL show the board of tracker projects.
+The page SHALL say above the list, and only then, that no plan sorted it and why, that the last sort failed, that the threads of a machine have not arrived, or that a tool waits for a new sign-in. Each line SHALL offer the step that helps, where there is one, and SHALL show all of its words however long the list is. While the list is being sorted, the bar above it SHALL say so where nothing moves by it. With a tool connected, the page SHALL say when the tools were last read, and offer to read them now. Things that came since the last sort SHALL be counted at the foot with a way to sort them.
 
 #### Scenario: Without a plan
 - **WHEN** no plan is picked
@@ -207,12 +211,16 @@ The page SHALL say above the list, and only then, that no plan sorted it and why
 - **WHEN** a look ended and found no work
 - **THEN** the page says how work gets here, and offers to connect a tool when none is connected
 
+#### Scenario: Nothing is connected
+- **WHEN** no machine and no tool is there yet, so nothing was looked for
+- **THEN** the page says how work gets here, with a way to connect a tool and one to look now
+
 #### Scenario: Tasks that a tool did not send whole
 - **WHEN** three open issues of Linear came without something the page needs
 - **THEN** a line says that three are missing here, and that they are in Linear
 
 ### Requirement: Find And Narrow
-The page SHALL have tabs for all workstreams, those that need the person, moving ones and waiting ones, each with its count, and a search over names, groups, contexts, tasks, pull requests, people, repositories and projects. The group picked in the menu SHALL narrow the list and the counts. A search or a tab SHALL show matching quiet ones too.
+The page SHALL have tabs for all workstreams, those that need the person, moving ones and waiting ones, each with its count, and a search over names, groups, contexts, tasks, pull requests, people, repositories and projects. The group picked in the menu SHALL narrow the list and the counts. A search or a tab SHALL show matching quiet ones too. What a search finds among the tasks and pull requests that belong to no workstream SHALL stand under their group in one line, which names the first of them and opens the others. The search of the whole app SHALL find a workstream by its name, its group, what its row says, its context and the places it lives in.
 
 #### Scenario: Search for a person
 - **WHEN** the person types "mira"
@@ -221,6 +229,14 @@ The page SHALL have tabs for all workstreams, those that need the person, moving
 #### Scenario: The match is a task
 - **WHEN** the words stand only in the title of a task
 - **THEN** the row of its workstream names that task in place of the next step
+
+#### Scenario: The match belongs to no workstream
+- **WHEN** the words stand only in a pull request that belongs to a group and to none of its workstreams
+- **THEN** the group shows one line that names it, and a press opens the panel of the group with the same search
+
+#### Scenario: From another screen
+- **WHEN** the person types "invoices" into the search of the app while a card is open, and picks a workstream
+- **THEN** each one found has its group beside it, and the page opens with the picked one chosen, also when the page showed another group or a list from before that one was found
 
 #### Scenario: No match
 - **WHEN** nothing matches

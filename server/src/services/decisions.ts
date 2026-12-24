@@ -1,6 +1,10 @@
+import { PLAIN_ANSWERS } from '@dusk/shared/types';
 import {
   hashDecisionItem,
+  itemPrefix,
   legacyHashDecisionItem,
+  offeredPress,
+  offeredWords,
   type DecisionChoice,
   type DecisionSelectionInput,
   type StoredAnsweredDecision,
@@ -127,6 +131,38 @@ export function isDecisionItemSensitive(
     false
   );
   return classified.kind === 'auth_grant' || classified.kind === 'outbound_draft';
+}
+
+/** A question about holding something back, to which a "No" sets it off. */
+const HOLDS_BACK = /\b(?:hold|keep|stop|cancel|wait|paus|delay|postpon|skip|leave|not|without|don['\u2019]?t)/i;
+
+/** Agents ask for a merge all day, and another one takes it back. One that goes live counts like anything that does. */
+const withoutMerges = (text: string): string => text.replace(/\bmerg(?:e|es|ed|ing)\b(?!.{0,40}\b(?:prod|production|live|release)\b)/gi, 'take');
+
+/**
+ * Whether an answer that was read asks for one more press. The plan can say so by what the answer sets off, and the rules
+ * by the words of the item: a message to somebody, an access, or something that cannot be taken back. What the plan says
+ * never takes away what the rules know. `sensitiveCard`: the whole card is a draft or an access.
+ */
+export function asksOnceMore(
+  { ask, context, defaultAction, reading }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'reading'>,
+  offered: DecisionSelectionInput['offered'],
+  sensitiveCard = false
+): boolean {
+  const press = offeredPress(reading, offered);
+  if (!reading || !press || offered === 'missing') return false;
+  if (press.confirm || (press.effect !== 'none' && press.effect !== 'here')) return true;
+  let does = press.says;
+  if (typeof offered === 'number') {
+    if (reading.answers[offered].sent || does === PLAIN_ANSWERS.done) return false;
+    const holdsBack = does === PLAIN_ANSWERS.no || does === PLAIN_ANSWERS.noToAll;
+    if (holdsBack && !HOLDS_BACK.test(reading.quote)) return false;
+  } else {
+    does = reading.default!.does;
+    if (reading.default!.waits && !proposedDefaultAction(does)) return false;
+  }
+  return sensitiveCard || isDecisionItemSensitive({ ask: `${ask}\n${reading.quote}`, context, defaultAction: `${defaultAction}\n${does}` }) ||
+    [ask, reading.quote].some((asked) => !classifyDefaultAction(withoutMerges(does), withoutMerges(asked)).reversible);
 }
 
 // Keep the original item indices for subsequent decisions and stale-ask checks.
@@ -268,6 +304,12 @@ export function validateAndComposeDecisions(
       const previousMs = Date.parse(revision);
       if (previousMs >= answeredAtMs) answeredAtMs = previousMs + 1;
     }
+    const press = d.choice === 'offered' ? offeredPress(item.reading, d.offered) : null;
+    // A page that knows nothing of readings would take a default without the extra press that this one may ask for.
+    const olderPage = item.reading && !d.awaitOperator && (d.choice === 'default' || d.choice === 'approve');
+    if (olderPage || (d.choice === 'offered' && (!press || !card.askReading || d.reading !== card.askReading.id))) {
+      return { ok: false, status: 409, error: `Item ${itemNum} offers other answers by now. Refresh and pick one again.` };
+    }
     const defaultInfo = classifyDefaultAction(item.defaultAction, item.ask + ' ' + (item.context ?? ''));
     const hasRealDefault = Boolean(item.hasDefault && defaultInfo.hasDefault);
     if (
@@ -285,6 +327,9 @@ export function validateAndComposeDecisions(
 
     const sensitiveCard = card.kind === 'outbound_draft' || card.kind === 'auth_grant';
     const requiresOperator = sensitiveItem || (sensitiveCard && !card.items.some(isDecisionItemSensitive));
+    if (press && !d.confirmed && asksOnceMore(item, d.offered, requiresOperator)) {
+      return { ok: false, status: 400, error: `Item ${itemNum} reaches somebody else or cannot be taken back, so confirm it once more.` };
+    }
     if (d.awaitOperator) {
       // This sends a fixed wait instruction, never a grant or an outbound default.
       if (!requiresOperator || d.choice !== 'approve' || d.expectedDefaultAction !== '' ||
@@ -406,12 +451,11 @@ export function validateAndComposeDecisions(
   const selected: Pick<DecisionProgress, 'items' | 'revisions'> = { items: {}, revisions: {} };
 
   const summaryLines: string[] = [];
-  const multi = card.items.length > 1;
 
   for (const d of sortedDecisions) {
     const item = card.items[d.index];
     const itemNum = item.itemNumber ?? d.index + 1;
-    const numPrefix = multi ? `${itemNum}. ` : '';
+    const numPrefix = itemPrefix(item, d.index, card.items.length > 1);
     let line = '';
     let storedText = '';
 
@@ -419,7 +463,7 @@ export function validateAndComposeDecisions(
       line = `${numPrefix}I approve the plan. Wait for me to complete this step.`;
     } else if (d.choice === 'default') {
       storedText = item.defaultAction.trim();
-      line = multi
+      line = numPrefix
         ? `${numPrefix}Default: ${storedText}`
         : `Go with your default: ${storedText}`;
     } else if (d.choice === 'approve') {
@@ -427,19 +471,22 @@ export function validateAndComposeDecisions(
       line = d.expectedDefaultAction ? `${numPrefix}Approved: ${storedText}` : `${numPrefix}${storedText}`;
     } else if (d.choice === 'override') {
       storedText = (d.overrideText ?? '').trim();
-      line = multi ? `${numPrefix}Override: ${storedText}` : storedText;
+      line = numPrefix ? `${numPrefix}Override: ${storedText}` : storedText;
     } else if (d.choice === 'done') {
       storedText = 'Completed.';
       line = `${numPrefix}${storedText}`;
     } else if (d.choice === 'hold') {
       storedText = 'Defer for now. Do not act on this yet.';
       line = `${numPrefix}${storedText}`;
+    } else if (d.choice === 'offered') {
+      storedText = offeredWords(item, d)!;
+      line = `${numPrefix}${storedText}`;
     }
 
     if (line) summaryLines.push(line);
 
     selected.revisions[d.index] = nowIso;
-    if (d.choice !== 'hold' && !d.awaitOperator) {
+    if (d.choice !== 'hold' && !d.awaitOperator && !(d.choice === 'offered' && d.offered === 'missing')) {
       selected.items[d.index] = {
         choice: d.choice,
         text: storedText,

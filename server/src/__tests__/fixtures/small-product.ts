@@ -1,6 +1,6 @@
 /**
  * A product small enough to install and update in a test: the real `scripts/` around a server of a few
- * lines, with a git history, a download address and stand-ins for pnpm, systemd and launchd. Everything
+ * lines, with a git history, a download address and stand-ins for pnpm, npm, systemd and launchd. Everything
  * is in one temporary folder, and every process it starts is ended again.
  */
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -110,6 +110,11 @@ export class SmallProduct {
   private readonly state = path.join(this.dir, 'services');
   private readonly children: ChildProcess[] = [];
   private web?: http.Server;
+  /** Gives this computer a pnpm that is too old, so npm has to fetch one. */
+  hasOldPnpm(): void {
+    fs.writeFileSync(path.join(this.dir, 'bin/pnpm'), '#!/bin/sh\necho 9.0.0\n');
+  }
+
   /** What a person set in the terminal they type the commands in. */
   readonly terminal: NodeJS.ProcessEnv = {};
   /** The archives that were asked for, by the branch or the commit they were asked for with. */
@@ -127,7 +132,7 @@ export class SmallProduct {
     fs.mkdirSync(path.join(this.home, '.config', 'command-inbox'), { recursive: true });
     fs.symlinkSync(process.execPath, path.join(bin, 'node'));
     const program = (name: string, command: string) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${command}\n`, { mode: 0o755 });
-    program('pnpm', `exec sh '${STAND_INS}/pnpm.sh' "$@"`);
+    for (const name of ['pnpm', 'npm']) program(name, `exec sh '${STAND_INS}/${name}.sh' "$@"`);
     // Of all programs on this computer only those of this test, so none of them is taken for another copy.
     program('ps', `[ "$1" = -axww ] && { /bin/ps "$@" | grep -F '${this.dir}'; exit; }\nexec /bin/ps "$@"`);
     for (const name of ['systemctl', 'launchctl', 'journalctl']) {
