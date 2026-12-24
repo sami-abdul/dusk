@@ -5,6 +5,7 @@ import { askedWaitMs, USUAL_WAIT_MS } from '../connectors/sign-in/http.js';
 import { CUT_SHORT_WORDS, LESS_OFTEN, lessOftenWords, missingWords } from '../connectors/sign-in/words.js';
 import { list, rec } from '../linked-accounts/ask.js';
 import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from './plane-pages.js';
+import { isEntity, isText, markUnsaid, UNNAMED_MEMBER } from './tracker-answers.js';
 import { readTrackerFileKey, TrackerAccessChangedError, trackerAccessGuard, trackerDisconnected } from './tracker-credentials.js';
 import {
   planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, selectorsUse, trackerItemWorkspace,
@@ -152,11 +153,6 @@ const endsRead = (err: unknown) =>
 const whyUnread = (err: unknown): string =>
   err instanceof BadAnswer || err instanceof SyntaxError ? (err instanceof BadAnswer && err.status ? `HTTP ${err.status}` : 'malformed') : 'did not answer';
 
-const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
-/** A team, a project or the like, as the workspace rule reads it. */
-const isEntity = (value: unknown): value is TrackerEntity =>
-  typeof value === 'object' && value !== null && isText((value as TrackerEntity).id) && typeof (value as TrackerEntity).name === 'string';
-
 /** Stamps written before they were keyed have no prefix and count as no stamp at all. */
 const STAMP_VERSION = 'v2:';
 /** Used only when the app wired no install secret, so no stamp is ever a plain hash of a key. */
@@ -298,19 +294,6 @@ interface LinearNode {
   project: (TrackerEntity & { initiatives?: LinearConnection<TrackerEntity> }) | null;
 }
 
-/**
- * Linear can send its lists and an error beside them, whose path says what it is about. When that is
- * one issue, all but its ID goes, so it counts as odd and never as an issue without a project. False
- * for an error about anything else.
- */
-function dropOddIssue(data: unknown, path: unknown): boolean {
-  const [name, key, index] = list(path);
-  const nodes = rec(rec(data)[String(name)]).nodes;
-  if (key !== 'nodes' || typeof index !== 'number' || !Array.isArray(nodes) || !(index in nodes)) return false;
-  nodes[index] = { id: rec(nodes[index]).id };
-  return true;
-}
-
 /** Whether an issue came with all that a stored row needs, and says whose it is and where it belongs. */
 const isLinearIssue = ({ identifier, title, dueDate, updatedAt, state, assignee, team, project }: LinearNode): boolean =>
   [identifier, title, updatedAt, state?.name, state?.type].every((value) => typeof value === 'string') &&
@@ -396,7 +379,7 @@ export async function collectLinearTrackers(
     });
     if (!res.ok) throw new BadAnswer(`Linear HTTP ${res.status}`, res.status);
     const json = (await res.json()) as { data?: T; errors?: unknown } | null;
-    const error = list(json?.errors).map(rec).find(({ path }) => !dropOddIssue(json?.data, path));
+    const error = list(json?.errors).map(rec).find(({ path }) => !markUnsaid(json?.data, path));
     if (error) throw new BadAnswer(String(error.message ?? 'Linear refused the query'));
     if (!json?.data) throw new BadAnswer('Linear response malformed');
     return json.data;
@@ -535,7 +518,7 @@ export async function collectLinearTrackers(
         stateName: n.state.name,
         stateGroup: n.state.type,
         priority: mapLinearPriority(n.priority),
-        assigneeName: n.assignee?.name ?? null,
+        assigneeName: n.assignee ? isText(n.assignee.name) ? n.assignee.name : UNNAMED_MEMBER : null,
         ownerBucket,
         dueDate: due,
         isOverdue,
@@ -564,7 +547,6 @@ export async function collectLinearTrackers(
   }
 }
 
-const UNNAMED_MEMBER = 'Member';
 interface PlaneMemberRaw {
   member?: { id?: string; display_name?: string; first_name?: string; email?: string };
   id?: string;

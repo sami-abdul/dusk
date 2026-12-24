@@ -2,34 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Check, Copy } from 'lucide-react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
+import { copyText } from '@/lib/copy-text';
 import { cn } from '@/lib/utils';
-
-/** Puts text on the clipboard. Falls back to a hidden field where the API is denied. */
-export async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Denied: try the older way.
-  }
-  const field = document.createElement('textarea');
-  field.value = text;
-  field.setAttribute('readonly', '');
-  field.style.position = 'fixed';
-  field.style.opacity = '0';
-  field.style.fontSize = '16px';
-  document.body.appendChild(field);
-  field.select();
-  try {
-    return document.execCommand('copy');
-  } catch {
-    return false;
-  } finally {
-    field.remove();
-  }
-}
 
 /** Copy text and report it for a moment. */
 export function useCopied(resetMs = 1600): [boolean, (text: string) => Promise<boolean>, boolean] {
@@ -55,9 +29,7 @@ export function useCopied(resetMs = 1600): [boolean, (text: string) => Promise<b
       } else {
         setCopied(false);
         setFailed(true);
-        toast.error('Clipboard access blocked', {
-          description: 'Copy manually from the text box or grant clipboard permission.',
-        });
+        toast.error('Could not copy it', { description: 'Select the text and copy it yourself.' });
       }
       return ok;
     },
@@ -67,7 +39,7 @@ export function useCopied(resetMs = 1600): [boolean, (text: string) => Promise<b
   return [copied, copy, failed];
 }
 
-/** A quiet text button that copies and swaps its icon for a tick, with visible recovery on denial. */
+/** A quiet text button that copies and swaps its icon for a tick. When it could not, the text stands beside it to be selected. */
 export function CopyAction({
   label,
   getText,
@@ -97,7 +69,7 @@ export function CopyAction({
           failed && 'text-[var(--u-urgent-ink)] [&_svg]:text-[var(--u-urgent-ink)]'
         )}
       >
-        <span aria-live="polite">{copied ? copiedLabel : failed ? 'Copy blocked' : label}</span>
+        <span aria-live="polite">{copied ? copiedLabel : failed ? 'Not copied' : label}</span>
       </Button>
       {manualText !== null && (
         <span
