@@ -109,7 +109,7 @@ const tasks = [
   { id: 'reconcile_cards', label: 'Reconcile open cards',
     description: 'Close superseded asks and reviews for merged or closed pull requests.', run: reconcileOpenCards },
   { id: 'reconcile_comms', label: 'Reconcile comms waiting list',
-    description: 'Check whether the operator or a teammate already answered each conversation.', run: reconcileComms },
+    description: 'Check whether you or a teammate already answered each conversation.', run: reconcileComms },
   { id: 'triage_degraded_health', label: 'Triage degraded health checks',
     description: 'Flag broken connections and expired logins, then clear recovered alerts.', run: triageHealth },
   { id: 'summarize_comms', label: 'Summarize who waits',
