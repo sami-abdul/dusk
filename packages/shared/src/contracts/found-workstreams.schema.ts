@@ -112,8 +112,11 @@ export const workstreamsChangedSchema = workstreamsAnswerSchema.extend({
 
 // ---- What the person sends ----
 
-/** Characters that show nothing and that no script or emoji needs, as pages often have them in between letters. */
-const INVISIBLE = /[\u00AD\u200B\u200E\u200F\u2060\uFEFF]/gu;
+/**
+ * Characters that show nothing and that no script or emoji needs, as pages often have them in between letters. Tags can
+ * spell a whole sentence that only a model reads. The flag of Wales and its like need a few of them.
+ */
+const INVISIBLE = /[\u00AD\u200B\u200E\u200F\u2060\uFEFF]|(?<!\u{1F3F4}[\u{E0061}-\u{E007A}]{0,6})[\u{E0000}-\u{E007F}]/gu;
 /** Shows nothing either, or turns the letters after it around. */
 const UNREADABLE = /[\p{Cc}\u202A-\u202E\u2066-\u2069]/u;
 /** At least one character that a person can see. */
@@ -135,10 +138,8 @@ const context = z.string()
   .refine((value) => (value?.length ?? 0) <= WORK_CONTEXT_MAX, `Keep it to ${WORK_CONTEXT_MAX.toLocaleString('en')} characters.`);
 const contextChange = { context: context.nullable().optional(), contextWas: context.nullable().optional() };
 /** Without the text that was there, one window could write over another and nobody would know. */
-const saysWhatWas = [
-  (change: Pick<WorkGroupChange, 'context' | 'contextWas'>) => change.context === undefined || change.contextWas !== undefined,
-  { message: 'Send the context that was there before too.', path: ['contextWas'] },
-] as const;
+const saysWhatWas = (change: Pick<WorkGroupChange, 'context' | 'contextWas'>) => change.context === undefined || change.contextWas !== undefined;
+const unsaid = { message: 'Send the context that was there before too.', path: ['contextWas'] };
 
 export const workstreamChangeSchema = z.object({
   name: name.nullable().optional(),
@@ -148,7 +149,7 @@ export const workstreamChangeSchema = z.object({
   ...contextChange,
 }).strict().refine(({ groupId, newGroup }) => groupId === undefined || newGroup === undefined, {
   message: 'Send a group or the name of a new one, not both.', path: ['newGroup'],
-}).refine(...saysWhatWas) satisfies z.ZodType<WorkstreamChange, z.ZodTypeDef, unknown>;
+}).refine(saysWhatWas, unsaid) satisfies z.ZodType<WorkstreamChange, z.ZodTypeDef, unknown>;
 
 export const workstreamDismissSchema = z.discriminatedUnion('why', [
   z.object({ why: z.enum(['out_of_date', 'wrong']) }).strict(),
@@ -169,6 +170,6 @@ export const workGroupChangeSchema = z.object({
   name: name.optional(),
   hidden: z.boolean().optional(),
   ...contextChange,
-}).strict().refine(...saysWhatWas) satisfies z.ZodType<WorkGroupChange, z.ZodTypeDef, unknown>;
+}).strict().refine(saysWhatWas, unsaid) satisfies z.ZodType<WorkGroupChange, z.ZodTypeDef, unknown>;
 
 export const workstreamsUndoSchema = z.object({ undo: id }).strict() satisfies z.ZodType<WorkstreamsUndo>;
