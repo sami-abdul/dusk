@@ -1,7 +1,7 @@
 import { WORK_NAME_MAX } from '@dusk/shared/types';
 import { z } from 'zod';
 import { mayHold, ownerOf, type Place, type Thread, type Work, type WorkFacts } from './facts.js';
-import { Groups, type SortedGroup } from './groups.js';
+import { foundKey, Groups, type SortedGroup } from './groups.js';
 import { namedInSettings } from './named.js';
 import { after, inside, isFolder, isPeriod, nameKey, partsOf, shown, tidy } from './names.js';
 import { isChanged, isOpen, LATELY, owning, type AskedRow, type AskedThing, type Numbered } from './question.js';
@@ -247,6 +247,9 @@ export class Answering {
     for (const { id, name: said } of this.answer.groups) {
       const name = this.readName(said, null);
       if (!name || !id) continue;
+      // One that the person hid is not asked about, and nothing goes into it, also when nothing is in it now. So the plan
+      // cannot know of it, and may use its name.
+      if (!this.stood && this.hidden.has(foundKey(name))) continue;
       const key = this.groupIds.get(id);
       const same = this.groupCalled(name);
       if (key) {
@@ -255,8 +258,7 @@ export class Answering {
         continue;
       }
       const stands = this.stood?.get(id);
-      const made = (stands && this.hidden.has(stands) ? stands : same ?? stands) ?? `found:${nameKey(name).replaceAll(' ', '-')}`;
-      // One that the person hid is not asked about, and nothing goes into it.
+      const made = (stands && this.hidden.has(stands) ? stands : same ?? stands) ?? foundKey(name);
       if (this.groupNames.has(made) && !known.has(made)) continue;
       known.add(made);
       this.groupIds.set(id, made);

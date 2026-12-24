@@ -111,14 +111,19 @@ describe('asking the plan that the person picked', () => {
     expect([sent.length, told]).toEqual([1, ['Studio Max']]);
   });
 
-  it('tells a plan from one of the same ID under another T3 profile', () => {
+  it('tells a plan from one of the same ID under another T3 profile, and knows it when T3 has named its profile since', () => {
     let now: SortingPlan = picked('studio');
-    const { picked: which, refusal } = pickedSorter({ config: { t3DataDir: '' }, sorter: () => now, planner: planner([]), byItself: () => true });
+    const { picked: which, isPicked, refusal } = pickedSorter({ config: { t3DataDir: '' }, sorter: () => now, planner: planner([]), byItself: () => true });
     const first = which();
+    expect([first, 'dana', null].map(isPicked)).toEqual([true, false, false]);
     now = { plan: picked('studio').plan!, profile: 'B' };
-    expect([first === null, first === which(), refusal()]).toEqual([false, false, null]);
+    expect([which() === null, isPicked(first), refusal()]).toEqual([false, false, null]);
+    now = { plan: picked('studio').plan!, profile: 'local' };
+    const before = which();
+    now = picked('studio');
+    expect([isPicked(before), isPicked(first)]).toEqual([true, true]);
     now = { plan: null, why: 'off' };
-    expect([which(), refusal()]).toMatchObject([null, { reason: 'off' }]);
+    expect([which(), isPicked(first), isPicked(null), refusal()]).toMatchObject([null, false, false, { reason: 'off' }]);
   });
 
   it('asks one question at a time', async () => {

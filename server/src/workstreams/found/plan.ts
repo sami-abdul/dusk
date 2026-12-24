@@ -54,6 +54,6 @@ export async function sortByPlan(facts: WorkFacts, work: Work, sorted: Sorted, {
   // Like a row, a group that stood in the last list keeps the name that the person has read until now.
   const stood = new Set(last?.groups.map(({ key }) => key));
   const said = { ...answer.data, groups: answer.data.groups.filter(({ id }) => !stood.has(question.groups.get(id) ?? '')) };
-  const { sorted: after } = await inTurns(new Answering(facts, work, first.sorted, question, said, { groups: sorted.groups }).result());
+  const { sorted: after } = await inTurns(new Answering(facts, work, first.sorted, question, said, { groups: sorted.groups, hidden }).result());
   return { sorted: after, plan: answer.plan, why: null, last: keeping(after, work, unsentOf({ ...first, hidden }, work, question, last)) };
 }

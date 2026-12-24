@@ -145,13 +145,14 @@ class Matching {
 
 /**
  * The rules' list, with what they found under the name that a plan gave to another group in that group, since titles
- * say what the person reads. Each row that is a copy then goes by the one that it was.
+ * say what the person reads. What the person hid stays apart from what they see. Each row that is a copy then goes by
+ * the one that it was.
  */
-function underOneName(sorted: Sorted, last: LastList): { sorted: Sorted; was: ReadonlyMap<SortedWorkstream, SortedWorkstream> } {
+function underOneName(sorted: Sorted, last: LastList, hidden: ReadonlySet<string>): { sorted: Sorted; was: ReadonlyMap<SortedWorkstream, SortedWorkstream> } {
   const [here, known] = [sorted, last].map(({ groups }) => new Set(groups.map(({ key }) => key)));
   const goesTo = new Map(sorted.groups.filter(({ key, configured }) => !configured && !known.has(key)).flatMap(({ key, name }) => {
     const its = last.groups.find((one) => here.has(one.key) && nameKey(one.name) === nameKey(name));
-    return its ? [[key, its.key] as const] : [];
+    return its && (!hidden.has(key) || hidden.has(its.key)) ? [[key, its.key] as const] : [];
   }));
   if (!goesTo.size) return { sorted, was: new Map() };
   const to = (key: string) => goesTo.get(key) ?? key;
@@ -178,7 +179,7 @@ export interface LaidOver extends Pick<Asked, 'sorted' | 'settled' | 'still'> {
  * is new stands where the rules have it, and the plan has to speak only of what is wrong now. Nothing goes out for this.
  */
 export function* layOver(facts: WorkFacts, work: Work, { sorted: found, settled: settledOf, hidden }: Pick<Asked, 'sorted' | 'settled' | 'hidden'>, last: LastList): Slices<LaidOver> {
-  const { sorted, was: origin } = underOneName(found, last);
+  const { sorted, was: origin } = underOneName(found, last, hidden);
   const settled = (row: SortedWorkstream) => settledOf(origin.get(row) ?? row);
   const matching = new Matching(work, last, sorted.groups);
   const asked = yield* numbering(work, { sorted, settled, hidden: new Set() });

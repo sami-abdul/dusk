@@ -191,11 +191,14 @@ export class Finder {
     this.check();
   }
 
-  /** The keys of the groups that the person hid. One of the settings file has its ID for a key, and takes in the found one of the name they gave it. */
+  /**
+   * The keys of the groups that the person hid. One of the settings file has its ID for a key. Each takes in what is found
+   * under the name that they read of it, which can be one that they gave or that a plan did.
+   */
   private hidden(): Set<string> {
     const hidden = this.deps.saved.hiddenGroups();
     const stored = this.deps.saved.groups().filter(({ id }) => hidden.has(id));
-    return new Set([...hidden, ...stored.flatMap(({ key, givenName }) => [...(key ? [key] : []), ...(givenName ? [foundKey(givenName)] : [])])]);
+    return new Set([...hidden, ...stored.flatMap(({ key, foundName, givenName }) => [...(key ? [key] : []), ...[foundName, givenName].flatMap((name) => (name ? [foundKey(name)] : []))])]);
   }
 
   /** All that a look goes by. Whether a plan can be asked is thought over after each one, so that is in it too. */

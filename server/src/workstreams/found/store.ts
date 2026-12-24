@@ -45,6 +45,8 @@ export interface StoredPlanning {
   failure: WhyNot | null;
   /** The person wants a question that got neither an answer nor a reason so far. */
   isDue: boolean;
+  /** They wait for an answer, also after a reason why there is none, or want to read that reason. */
+  isWanted: boolean;
   /** When the last question went out, and how many in a row got no answer. */
   askedAt: number;
   fails: number;

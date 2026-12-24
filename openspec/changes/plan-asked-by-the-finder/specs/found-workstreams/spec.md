@@ -1,9 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: A Plan Is Asked By Itself, And Only When Something Is New
-As soon as the person has let a plan sort their work and that work is found, the plan SHALL get its first question without a press. After an answer it SHALL be asked again by itself only when there is a thread or a project that no plan has placed and that the rules did not put into a row of the last answer. At least an hour SHALL lie between two questions that nobody asked for, or a minute when at least five things and a fifth of the list are new. A press SHALL ask at once, and SHALL stop a question that is out. When the person tidies only by hand, only a press SHALL ask. To let a plan sort, or another one, SHALL count as a press. A plan that has sorted the list SHALL get no question only because tidying was off and is on again, and what became of the questions to another plan SHALL not hold it back. When the person takes back that a plan may sort, the question that is out SHALL stop and its answer SHALL change nothing. No look and no page SHALL wait for an answer.
+As soon as the person has let a plan sort their work and that work is found, the plan SHALL get its first question without a press. After an answer it SHALL be asked again by itself only when there is a thread or a project that no plan has placed and that the rules did not put into a row of the last answer. At least an hour SHALL lie between two questions that nobody asked for, or a minute when at least five things and a fifth of the list are new. A press SHALL ask at once, and SHALL stop a question that is out. When the person tidies only by hand, only a press SHALL ask. To let a plan sort, or another one, SHALL count as a press. To pick another model of the plan SHALL count as one while the person waits for an answer, and SHALL leave a question alone that is out. A plan that has sorted the list SHALL get no question only because tidying was off and is on again, and what became of the questions to another plan SHALL not hold it back. When the person takes back that a plan may sort, the question that is out SHALL stop and its answer SHALL change nothing. No look and no page SHALL wait for an answer.
 
 Nothing SHALL be asked about an empty list or about a hidden group, also when the person hides that group while the question is made or before it goes out a second time. Once they show it, what is in it SHALL count as new, also when a thread there was closed since or another one came. What a question has no room for SHALL count as new too, and SHALL come first in the next one.
+
+An answer SHALL put nothing into a hidden group, also when nothing is in that group now, and SHALL give its name to no other one. What a title puts into a hidden group SHALL stay there, also when a plan called another group so before.
 
 #### Scenario: The person agrees
 - **WHEN** the person lets their plan sort their work
@@ -25,6 +27,14 @@ Nothing SHALL be asked about an empty list or about a hidden group, also when th
 - **WHEN** Claude has sorted the list and the person lets their ChatGPT plan sort it from now on
 - **THEN** that plan is asked at once, also when they tidy only by hand
 
+#### Scenario: The model is gone
+- **WHEN** the page says that the plan no longer offers the picked model, and the person picks another one
+- **THEN** the plan is asked at once
+
+#### Scenario: A plan uses the name of a hidden group
+- **WHEN** the person hid "Fabrikam", all of its threads are closed since, and the plan answers with a new group "Fabrikam" for the shop
+- **THEN** the shop stays in the group that it was in, and the person still sees it
+
 #### Scenario: More than one question holds
 - **WHEN** the list has 200 rows and a question has room for 150
 - **THEN** the other 50 are in the next question, and after its answer nothing counts as not sorted
@@ -34,7 +44,7 @@ Nothing SHALL be asked about an empty list or about a hidden group, also when th
 - **THEN** the page counts what is in it as not sorted yet, and the next question has it
 
 ### Requirement: The Last Answer Stays
-What a plan said SHALL be stored and laid over every later look, also after a restart, and the server SHALL NOT ask again for that. A question that is cut off because the server stops SHALL go out again at the next start, and so SHALL one that the person pressed for and that had not gone out yet, also when T3 is away for a moment then. A question that went out SHALL count as one without an answer until the answer is there, so that a server that fails on it does not send it again and again. When a stored answer cannot be laid any more, the list of the rules SHALL stand and say that something went wrong. Only a press SHALL ask the plan then, since nobody knows any more what stood in the groups that the person hid.
+What a plan said SHALL be stored and laid over every later look, also after a restart, and the server SHALL NOT ask again for that. A question that is cut off because the server stops SHALL go out again at the next start, and so SHALL one that the person pressed for and that had not gone out yet, also when T3 is away for a moment then. Who waits for a plan that gave no answer SHALL still wait for it after a restart. A question that went out SHALL count as one without an answer until the answer is there, so that a server that fails on it does not send it again and again. When a stored answer cannot be laid any more, the list of the rules SHALL stand and say that something went wrong. Only a press SHALL ask the plan then, since nobody knows any more what stood in the groups that the person hid.
 
 #### Scenario: A restart
 - **WHEN** the plan has sorted the list and the server starts again

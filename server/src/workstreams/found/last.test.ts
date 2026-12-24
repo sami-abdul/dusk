@@ -202,6 +202,16 @@ describe('a second look', () => {
     expect(JSON.stringify(dataOf(question))).not.toMatch(/contoso|shop|newsletter|retail|garden|kitchen/i);
   });
 
+  it('neither shows nor sends what a title puts into a hidden group, when the plan called another one so', async () => {
+    const given = busy();
+    const { machines: [one] } = given;
+    const { last } = await renamed();
+    const grown = { ...given, machines: [{ ...one, threads: [...one.threads, thread('home', 'Retail / Salary talk', { id: 'salary', made: 1 }), thread('home', 'Retail / Exit plan', { made: 1 })] }] };
+    const { question, sorted } = await askPlan(grown, (ids) => ids.same(), { last, hidden: new Set(['found:retail']) });
+    expect(JSON.stringify(dataOf(question))).not.toMatch(/salary|exit/i);
+    expect(sorted.groups.flatMap(({ key }) => sorted.workstreams.flatMap(({ group, threads }) => (group === key && threads.includes('Studio:salary') ? key : [])))).toEqual(['found:retail']);
+  });
+
   it('sends nothing of a group that the person hid, whatever the plan called it since', async () => {
     const { question, list } = await askPlan(busy(), (ids) => ids.same(), await renamed());
     expect(JSON.stringify(dataOf(question))).not.toMatch(/contoso|shop|newsletter|retail/i);

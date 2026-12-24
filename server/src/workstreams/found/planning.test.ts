@@ -29,11 +29,13 @@ class Plan implements Sorter {
   ready: Promise<void> | null = null;
 
   picked = () => (this.why ? null : this.id);
+  isPicked = (id: string | null) => !this.why && this.id === id;
   refusal = () => this.why;
   byItself = () => this.alone;
   asking: Sorter['asking'] = ({ onAsk, isCurrent }): Ask => async (text, _schema, validator, signal) => {
     await this.ready;
-    if (this.full) return { ok: false, ...this.full };
+    const why = this.why ?? this.full;
+    if (why) return { ok: false, ...why };
     if (signal!.aborted || !isCurrent()) return { ok: false, ...SILENT };
     onAsk(NAMES[this.id]);
     const ids = new Ids(dataOf(text));
@@ -328,6 +330,52 @@ describe('another plan, or none', () => {
     expect([plan.questions.length, plan.now.ids.sent.list.map(({ name }) => name)]).toEqual([2, expect.arrayContaining(['Garden shed'])]);
   });
 
+  it('is asked at once with another model when the last question got no answer, and goes on with one that is out', async () => {
+    const found = await start(source(busy()));
+    // The question is out to this very plan, with the model from before.
+    found.sorterChanged();
+    await pass();
+    expect([plan.questions.length, plan.now.signal.aborted, finding(found).state]).toEqual([1, false, 'asking']);
+    plan.now.answer(better);
+    await pass();
+    const GONE: WhyNot = { reason: 'no_plan', note: 'Studio Max no longer offers the model you picked. Pick another one.' };
+    [plan.alone, plan.full] = [false, GONE];
+    found.find();
+    await pass();
+    expect([plan.questions.length, finding(found)]).toMatchObject([1, { state: 'failed', ...GONE }]);
+    plan.full = null;
+    found.sorterChanged();
+    await pass();
+    expect([plan.questions.length, finding(found).state]).toEqual([2, 'asking']);
+    plan.now.answer(same);
+    await pass();
+    // Nobody waits for anything now.
+    found.sorterChanged();
+    await pass(HOUR);
+    expect([plan.questions.length, finding(found)]).toMatchObject([2, STANDS]);
+  });
+
+  it('is still asked when it had no room at first, also after a restart and when T3 is away for a moment', async () => {
+    const first = await start(source(busy()));
+    plan.now.answer(better);
+    await pass();
+    [plan.id, plan.full] = ['dana', FULL];
+    first.sorterChanged();
+    await pass();
+    expect(finding(first)).toMatchObject({ state: 'failed', by: 'plan', plan: 'Studio Max', ...FULL });
+    first.stop();
+    const second = await start(source(busy()));
+    expect(finding(second)).toMatchObject({ state: 'failed', by: 'plan', plan: 'Studio Max', ...FULL });
+    plan.why = OFF;
+    second.noticed();
+    await pass(MINUTE);
+    expect([plan.questions.length, finding(second)]).toMatchObject([1, { state: 'failed', ...OFF }]);
+    [plan.why, plan.full] = [null, null];
+    second.noticed();
+    await pass(15 * MINUTE);
+    expect([plan.questions.length, finding(second)]).toMatchObject([2, { state: 'asking', plan: 'Dana Pro' }]);
+  });
+
   it('is asked nothing when it may sort again what it has sorted', async () => {
     const found = await start(source(busy()));
     plan.now.answer(better);
@@ -457,6 +505,24 @@ describe('without an answer', () => {
     expect([plan.questions.length, finding(second).state]).toEqual([2, 'asking']);
   });
 
+  it('does not forget a press when T3 is away for a moment while the question is made', async () => {
+    const found = await start(source(busy()));
+    plan.now.answer(better);
+    await pass(MINUTE);
+    let isReady = () => undefined as void;
+    [plan.alone, plan.ready] = [false, new Promise((resolve) => { isReady = resolve; })];
+    found.find();
+    await pass();
+    plan.why = OFF;
+    isReady();
+    await pass();
+    expect([plan.questions.length, finding(found)]).toMatchObject([1, { state: 'failed', by: 'plan', ...OFF }]);
+    plan.why = null;
+    found.noticed();
+    await pass(MINUTE);
+    expect([plan.questions.length, finding(found).state]).toEqual([2, 'asking']);
+  });
+
   it('asks by itself as soon as the person no longer tidies by hand', async () => {
     plan.alone = false;
     const found = await start(source(busy()));
@@ -552,6 +618,46 @@ describe('without an answer', () => {
     expect([plan.questions.length, finding(found).state]).toEqual([1, 'reading']);
     await pass(MINUTE);
     expect([plan.questions.length, plan.now.ids.sent.groups.map(({ name }) => name)]).toEqual([2, ['Work', 'Retail', 'Northwind']]);
+  });
+
+  it('puts nothing into a hidden group that has nothing in it now, and gives its name to no other one', async () => {
+    const from = source(busy());
+    const { machines: [one] } = from.facts();
+    from.now({ machines: [{ ...one, threads: [...one.threads, ...['Contract', 'Menu'].map((name) => thread('home', `Fabrikam / ${name}`, { made: 1 }))] }] });
+    plan.why = OFF;
+    const found = await start(from);
+    found.changeGroup(found.answer().groups.find(({ name }) => name === 'Fabrikam')!.id, { hidden: true });
+    from.now({ machines: [one] });
+    plan.why = null;
+    found.find();
+    await pass();
+    expect(plan.now.ids.sent.groups.map(({ name }) => name)).toEqual(['Work', 'Personal', 'Contoso', 'Northwind']);
+    plan.now.answer((all) => but(all, [{ name: 'Online shop', group: 'N1', has: [all.row('Shop')] }], [{ id: 'N1', name: 'Fabrikam' }, { id: all.group('Northwind'), name: 'Fabrikam' }]));
+    await pass();
+    expect([finding(found), names(found)]).toMatchObject([STANDS, { ...BY_RULES, Contoso: ['Newsletter', 'Online shop'] }]);
+  });
+
+  it('says how much is new also while the next look is under way', async () => {
+    const from = source(busy());
+    const found = await start(from);
+    plan.now.answer(better);
+    await pass();
+    add(from, thread('home', 'Garden shed', { made: 1 }));
+    found.noticed();
+    await pass(MINUTE);
+    add(from, thread('home', 'Choir', { made: 1 }));
+    found.noticed();
+    // Others have their turn after each step of the look.
+    let clock = 0;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => (clock += 100));
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    const counts = new Set<number>();
+    for (let turn = 0; turn < 500; turn++) {
+      counts.add(found.answer().unsorted);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    now.mockRestore();
+    expect([...counts]).toEqual([1, 2]);
   });
 
   it('sends nothing a second time that the person hid since, and asks about the rest', async () => {

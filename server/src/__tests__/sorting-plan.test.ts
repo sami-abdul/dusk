@@ -283,14 +283,21 @@ describe('the list of workstreams', () => {
     expect(heard).toEqual([]);
     await setup({ ...agreed(studio), currentStep: 5 });
     expect(heard).toEqual(['studio']);
-    // Nothing that follows is another plan: another choice, a change of the level, the end of setup.
+    // Nothing that follows is another pick: another choice, and the end of setup.
     await setup({ currentStep: 7 });
-    await setup(agreed({ ...studio, effort: 'high' }));
     await finish();
     expect(heard).toEqual(['studio']);
     await setup(agreed(dana));
     await finish();
     expect(heard).toEqual(['studio', 'dana']);
+  });
+
+  it('hears of another model or level of the plan, since the one before may be gone', async () => {
+    await pickInSettings(studio, { sorting: true });
+    await settings({ model: 'other', profile: 'A' });
+    await settings({ effort: 'high', profile: 'A' });
+    await settings({ intervalMinutes: 60 });
+    expect(heard).toEqual(['studio', 'studio', 'studio']);
   });
 
   it('hears of the press in Settings, and when tidying is turned off and on again', async () => {

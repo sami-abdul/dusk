@@ -89,13 +89,20 @@ export function askPickedPlan({ config, sorter, planner, onAsk, isCurrent = () =
   };
 }
 
+/** Two T3 profiles can each have a plan of the same ID. */
+const idOf = (profile: string, plan: MaintenanceModelConfig) => `${profile}/${plan.providerInstanceId}`;
+
 /** The picked plan for whoever decides when to ask it. */
 export const pickedSorter = ({ byItself, ...asking }: Omit<PlanAsking, 'onAsk' | 'isCurrent'> & Pick<Sorter, 'byItself'>): Sorter => ({
   byItself,
   picked: () => {
     const now = asking.sorter();
-    // Two T3 profiles can each have a plan of the same ID.
-    return now.plan && `${now.profile}/${now.plan.providerInstanceId}`;
+    return now.plan && idOf(now.profile, now.plan);
+  },
+  isPicked: (id) => {
+    const now = asking.sorter();
+    // A pick from before T3 named its profile goes to the one that it named.
+    return now.plan !== null && [now.profile, 'local'].some((profile) => idOf(profile, now.plan) === id);
   },
   refusal: () => {
     const now = asking.sorter();

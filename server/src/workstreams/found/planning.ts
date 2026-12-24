@@ -24,6 +24,8 @@ const LONGEST_MS = 86_400_000;
 export interface Sorter {
   /** The ID of the plan that may get the names of the work now. Null when none may. */
   picked: () => string | null;
+  /** Whether that is the plan that had this ID before. T3 can have named its profile since. */
+  isPicked: (id: string | null) => boolean;
   /** Why none may. Null when one may. */
   refusal: () => WhyNot | null;
   /** Whether it may be asked without a press of the person's. */
@@ -59,7 +61,7 @@ export interface Looked {
   rows: number;
 }
 
-const NEVER: StoredPlanning = { version: 1, last: null, plan: null, planId: null, failure: null, isDue: false, askedAt: 0, fails: 0 };
+const NEVER: StoredPlanning = { version: 1, last: null, plan: null, planId: null, failure: null, isDue: false, isWanted: false, askedAt: 0, fails: 0 };
 const NOT_YET: WhyNot = { reason: 'no_answer', note: 'Your plan has not sorted your work yet.' };
 const BROKEN: WhyNot = { reason: 'no_answer', note: `Something went wrong while ${BRAND.name} sorted your work.` };
 const nothing = () => undefined;
@@ -75,8 +77,6 @@ export class Planning {
   private unplaced = none;
   /** There is nothing to ask about. */
   private isIdle = false;
-  /** The person waits for an answer, or wants to know why there is none. */
-  private isWanted: boolean;
   /** Stops the question that is out or about to go out. */
   private run: AbortController | null = null;
   /** The groups that were hidden when it was made. */
@@ -89,18 +89,17 @@ export class Planning {
 
   constructor(private readonly deps: PlanningDependencies) {
     this.stored = { ...NEVER, ...deps.saved.planning() };
-    this.isWanted = this.stored.isDue;
     this.ask = deps.sorter?.asking({ onAsk: (plan) => this.heard(plan), isCurrent: () => areSame(this.hiddenThen, deps.hidden()) });
   }
 
   /** Who sorted the list, and how far a question is. It holds as long as no look is under way that the person waits for. */
   get finding(): Omit<WorkstreamsFinding, 'missing' | 'foundAt'> {
-    const { last, plan, failure } = this.stored;
+    const { last, plan, failure, isWanted } = this.stored;
     const { sorter } = this.deps;
     const now = { by: last ? 'plan' : 'rules', plan, reason: null, note: null } as const;
     if (this.asked) return { ...now, state: 'asking', plan: this.asked.plan };
     // What a plan sorted stands, also when no plan can answer now. Only who asked hears why.
-    if (!sorter || (last && !this.isWanted)) return { ...now, state: 'done' };
+    if (!sorter || (last && !isWanted)) return { ...now, state: 'done' };
     const refusal = sorter.refusal();
     // Why the last question got no answer stands until another one goes out.
     if (!refusal && !failure && (this.run || (this.isNext && !this.isIdle))) return { ...now, state: 'reading' };
@@ -123,15 +122,16 @@ export class Planning {
   *laying(sight: Sight): Slices<Sight> {
     const { facts, work, sorted } = sight;
     const { last } = this.stored;
-    this.unplaced = none;
     try {
       const laid = last && (yield* layOver(facts, work, { sorted, settled: nothing, hidden: facts.hidden }, last));
+      // Until now this was about the list on screen, which stands until the look is done.
       this.unplaced = new Set([...laid?.fresh ?? []].filter(([, group]) => !facts.hidden.has(group)).map(([key]) => key));
       // One that came meanwhile waits for the next look.
       if (!this.run && last === this.stored.last) this.asked = null;
       return laid ? { ...sight, sorted: laid.sorted } : sight;
     } catch (err) {
       this.deps.warn?.(err);
+      this.unplaced = none;
       if (last !== this.stored.last) return sight;
       // No later look could go on with it either.
       this.keep({ last: null, plan: null, failure: BROKEN });
@@ -145,10 +145,11 @@ export class Planning {
     const { facts: { hidden }, sorted: { groups, workstreams } } = sight;
     [this.sight, this.looked] = [sight, looked];
     this.isIdle = workstreams.every(({ group }) => hidden.has(group)) && groups.every(({ key, threads }) => hidden.has(key) || !threads.length);
+    const { stored: { isDue, isWanted, failure } } = this;
     const isRefused = Boolean(this.deps.sorter?.refusal());
-    // Who presses reads why none may. A press from before waits, since T3 can only be away for a moment.
-    if (isRefused && looked.asked && this.stored.isDue) this.keep({ isDue: false });
-    if (this.isIdle || (isRefused && !looked.asked && !this.stored.isDue)) this.isWanted = false;
+    // Who presses reads why none may. A press from before waits, and so does one that got no answer: T3 can be away for a moment.
+    if (isRefused && looked.asked && isDue) this.keep({ isDue: false });
+    if (isWanted && (this.isIdle || (isRefused && !looked.asked && !isDue && !failure))) this.keep({ isWanted: false });
     this.next();
   }
 
@@ -161,19 +162,19 @@ export class Planning {
   }
 
   /**
-   * Another plan may sort than before, or none any more. To pick one is as good as a press. The one that sorted the list
-   * gets no question only because it may sort again.
+   * Another plan may sort than before, or another model of it, or none any more. To pick another plan is as good as a
+   * press, and so is any pick for who waits for an answer. The plan that sorted the list gets no question only because
+   * it may sort again.
    */
   switched(): void {
+    const { deps: { sorter }, stored: { planId, isWanted } } = this;
+    // The question that is out went to this very plan, only with the model from before.
+    if (this.run && this.asked && sorter?.isPicked(this.asked.id)) return;
     this.drop();
-    // How it went with another plan says nothing of this one.
+    // How it went before says nothing of this one.
     this.restsUntil = 0;
-    const picked = this.deps.sorter?.picked() ?? null;
-    if (picked !== null && picked !== this.stored.planId) this.want();
-    else {
-      this.isWanted = false;
-      this.keep({ isDue: false, failure: null, fails: 0 });
-    }
+    if (sorter?.picked() && (isWanted || !sorter.isPicked(planId))) this.want();
+    else this.keep({ isDue: false, isWanted: false, failure: null, fails: 0 });
     this.next();
     this.deps.changed();
   }
@@ -193,8 +194,7 @@ export class Planning {
   }
 
   private want(): void {
-    this.isWanted = true;
-    this.keep({ isDue: true, failure: null, fails: 0 });
+    this.keep({ isDue: true, isWanted: true, failure: null, fails: 0 });
   }
 
   /** The person wants a question that goes out as soon as it can. One that the server broke down with waits like any other. */
@@ -205,14 +205,19 @@ export class Planning {
   /** Asks the plan, or comes back when it may be asked. */
   private next(): void {
     clearTimeout(this.timer);
-    const { deps: { sorter, warn, hidden }, sight, stored: { last, planId, failure, isDue, askedAt, fails }, looked: { readyAt, unsorted, rows } } = this;
+    const { deps: { sorter, warn, hidden }, sight, stored: { last, planId, failure, isDue, isWanted, askedAt, fails }, looked: { readyAt, unsorted, rows } } = this;
     // An answer that is not in the list yet can have placed all that is new there.
-    if (!sorter || !sight || this.isIdle || this.run || this.asked || sorter.refusal()) return;
+    if (!sorter || !sight || this.isIdle || this.run || this.asked) return;
+    if (sorter.refusal()) {
+      // Who waits did not take that back, so T3 is away, and nobody says when it is there again.
+      if (isWanted) this.timer = setTimeout(() => this.next(), SOON_MS).unref();
+      return;
+    }
     // The person hid or showed a group since. The look that follows on that comes here again.
     if (!areSame(sight.facts.hidden, hidden())) return;
     // Without the answer that made them, nobody knows what was in the groups that the person hid. So only a press asks then.
     const isLost = !last && planId !== null;
-    if (!isDue && (isLost || !sorter.byItself() || !(this.isWanted || !last || unsorted))) return;
+    if (!isDue && (isLost || !sorter.byItself() || !(isWanted || !last || unsorted))) return;
     const now = Date.now();
     // One that could not go out took no room, so only the rest after it counts.
     const pause = fails ? Math.min(RETRY_MS * 2 ** (fails - 1), LONGEST_MS) : failure || unsorted >= Math.max(MUCH, rows / 5) ? SOON_MS : PAUSE_MS;
@@ -232,21 +237,20 @@ export class Planning {
     });
     // Another one took its place, or the server stops.
     if (this.run !== run) return;
-    if (got.plan === null && !areSame(facts.hidden, this.deps.hidden())) {
-      // It could not go out as it was made, or not a second time. Another one follows.
+    if (got.plan === null && (this.deps.sorter!.refusal() || !areSame(facts.hidden, this.deps.hidden()))) {
+      // It could not go out as it was made, or not a second time, or T3 is away for a moment. Another one follows.
       this.drop();
-      return this.next();
+      this.next();
+      return this.deps.changed();
     }
     this.run = null;
     if (got.plan !== null) {
-      this.isWanted = false;
-      this.keep({ last: got.last, plan: got.plan, planId: this.asked?.id ?? null, failure: null, isDue: false, fails: 0 });
+      this.keep({ last: got.last, plan: got.plan, planId: this.asked?.id ?? null, failure: null, isDue: false, isWanted: false, fails: 0 });
       return this.deps.answered();
     }
     this.asked = null;
     this.restsUntil = Date.now() + RETRY_MS;
-    if (!got.why) this.isWanted = false;
-    this.keep({ isDue: false, ...(got.why ? { failure: got.why } : {}) });
+    this.keep({ isDue: false, ...(got.why ? { failure: got.why } : { isWanted: false }) });
     this.next();
     this.deps.changed();
   }
