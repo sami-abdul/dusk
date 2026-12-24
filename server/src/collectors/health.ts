@@ -49,26 +49,17 @@ export interface HealthAndUsageResult {
 // What counts, and what an error text means, is decided once for the server and the page.
 export { isActionableHealthCheck as isActionableHealthIssue, isTrackerAuthError } from '@dusk/shared/sorting';
 
-/** Whole hours, or days once there are more than two of them. */
-function runningFor(seconds: number): string {
-  const hours = Math.floor(seconds / 3600);
-  if (hours < 1) return 'less than an hour';
-  const [count, unit] = hours < 48 ? [hours, 'hour'] : [Math.floor(hours / 24), 'day'];
-  return `${count} ${unit}${count === 1 ? '' : 's'}`;
-}
-
-/** The computer this server runs on, as Health shows it. */
+/** The memory of the computer this server runs on, for the last line of Health. */
 export function hostRow(
-  hostName: string, now: string,
-  { platform = process.platform, total = os.totalmem(), free = os.freemem(), uptime = os.uptime() } = {}
+  hostName: string, now: string, { platform = process.platform, total = os.totalmem(), free = os.freemem() } = {}
 ): HealthCheck {
   // macOS leaves memory it can give back at once out of its free memory, so a Mac would look full all day.
   const used = platform === 'linux' ? total - free : null;
   const gb = (bytes: number) => Math.round(bytes / 1024 ** 3);
   return {
-    id: 'host:local-resources', category: 'host', name: hostName,
+    id: 'host:local-resources', category: 'host', name: hostName.replace(/\.local$/i, ''),
     state: used !== null && used / total > 0.92 ? 'degraded' : 'ok',
-    summary: `${used === null ? '' : `${gb(used)} of ${gb(total)} GB of memory in use. `}Running for ${runningFor(uptime)}.`,
+    summary: used === null ? '' : `${gb(used)} of ${gb(total)} GB of memory in use.`,
     detail: null, repairHint: null, lastCheckedAt: now, lastSuccessAt: now,
   };
 }

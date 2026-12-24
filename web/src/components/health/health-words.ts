@@ -298,12 +298,17 @@ export function planRows({ plans, live }: T3Plans, nowMs = Date.now()): HealthPl
   });
 }
 
-/** The rows about the computer itself: the one line about it, and what its agents check on their own. */
-export function computerRows(health: readonly HealthCheck[]): { host: HealthCheck | null; more: HealthCheck[] } {
+/**
+ * What the page says about the computer itself: one line, by the name it has among the machines, and
+ * what its agents check on their own.
+ */
+export function computerRows(health: readonly HealthCheck[], t3: T3Health | undefined): { line: string | null; more: HealthCheck[] } {
   const counted = (row: HealthCheck) => isActionableHealthCheck(row) || isNonOkConnectorCheck(row);
+  const host = health.find((row) => row.id === 'host:local-resources');
+  const here = t3?.machines.find((machine) => machine.thisDevice)?.name ?? host?.name;
   return {
-    host: health.find((row) => row.id === 'host:local-resources') ?? null,
-    more: health.filter((row) => row.id !== 'host:local-resources' && row.id !== 't3:profile' && !counted(row) &&
+    line: host?.summary ? `${name} runs on ${here}. ${host.summary}` : null,
+    more: health.filter((row) => row !== host && row.id !== 't3:profile' && !counted(row) &&
       !/^(?:linked:|connector:(?:linear|plane|whatsapp)$)/.test(row.id)),
   };
 }

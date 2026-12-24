@@ -235,7 +235,7 @@ export function HealthPage({ snapshot, lost: contact, syncing = false, onCheckNo
   const headline = healthHeadline({ t3, entries: entries.length, lost: contact, syncedAt, stale: isSnapshotStale(syncedAt, nowMs), nowMs });
   const tools = toolRows(reads.tools, reads.whatsapp);
   const plans = reads.plans ? planRows(reads.plans, nowMs) : [];
-  const { host, more } = computerRows(snapshot.health);
+  const { line, more } = computerRows(snapshot.health, t3);
 
   const [slow, setSlow] = useState(false);
   useEffect(() => {
@@ -325,11 +325,7 @@ export function HealthPage({ snapshot, lost: contact, syncing = false, onCheckNo
         )}
 
         {more.length > 0 && <MoreChecks rows={more} nowMs={nowMs} />}
-        {host && (
-          <p data-health-host className="px-1 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">
-            {BRAND.name} runs on {host.name}. {host.summary}
-          </p>
-        )}
+        {line && <p data-health-host className="px-1 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">{line}</p>}
       </div>
     </div>
   );

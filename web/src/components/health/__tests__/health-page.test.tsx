@@ -107,13 +107,13 @@ describe('the Health page', () => {
   it('keeps the texts of the kit in a closed part, and the computer in one line', () => {
     const html = page({
       health: [
-        check({ id: 'host:local-resources', category: 'host', name: 'Studio', summary: '44 of 123 GB of memory in use. Running for 6 days.' }),
+        check({ id: 'host:local-resources', category: 'host', name: 'Studio', summary: '44 of 123 GB of memory in use.' }),
         check({ id: 'updater:notes', category: 'watch', name: 'Notes updater', summary: 'Ran at 14:00' }),
       ],
     });
     expect(html).toContain('More checks on this computer (1)');
     expect(html).not.toContain('Notes updater');
-    expect(html).toContain(`${BRAND.name} runs on Studio. 44 of 123 GB of memory in use. Running for 6 days.`);
+    expect(html).toContain(`${BRAND.name} runs on Studio. 44 of 123 GB of memory in use.`);
   });
 });
 

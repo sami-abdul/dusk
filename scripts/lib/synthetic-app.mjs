@@ -1386,7 +1386,7 @@ function seedEverythingElse(store, nowMs) {
       category: 'host',
       name: 'Studio',
       state: 'ok',
-      summary: '8 of 64 GB of memory in use. Running for 6 days.',
+      summary: '8 of 64 GB of memory in use.',
       detail: null,
       repairHint: null,
       lastCheckedAt: nowIso,

@@ -243,13 +243,16 @@ describe('machines, tools and plans', () => {
     expect(planRows({ plans, live: true }, NOW)).toHaveLength(1);
   });
 
-  it('keeps the row of the computer apart, and what the page says elsewhere out of the closed part', () => {
-    const rows = computerRows([
-      check({ id: 'host:local-resources', category: 'host', name: 'Studio' }), check({ id: 'updater:vault', category: 'watch', name: 'Notes' }),
+  it('says one line about the computer, by its name in T3, and keeps what the page says elsewhere out of the closed part', () => {
+    const memory = check({ id: 'host:local-resources', category: 'host', name: 'studio-2', summary: '44 of 123 GB of memory in use.' });
+    const health = [
+      memory, check({ id: 'updater:vault', category: 'watch', name: 'Notes' }),
       check({ id: 'linked:github' }), check({ id: 'connector:linear', state: 'broken' }), check({ id: 't3:profile', category: 't3' }),
-    ]);
-    expect(rows.host?.name).toBe('Studio');
-    expect(rows.more.map((row) => row.id)).toEqual(['updater:vault']);
+    ];
+    expect(computerRows(health, t3([studio()])).line).toBe(`${BRAND.name} runs on Studio. 44 of 123 GB of memory in use.`);
+    expect(computerRows(health, t3([])).line).toBe(`${BRAND.name} runs on studio-2. 44 of 123 GB of memory in use.`);
+    expect(computerRows([{ ...memory, summary: '' }], t3([studio()])).line).toBeNull();
+    expect(computerRows(health, t3([studio()])).more.map((row) => row.id)).toEqual(['updater:vault']);
   });
 });
 

@@ -70,25 +70,15 @@ describe('how T3 stands', () => {
 
 describe('the row about this computer', () => {
   const GB = 1024 ** 3;
-  const row = (patch: Parameters<typeof hostRow>[2]) =>
-    hostRow('studio', NOW, { platform: 'linux', total: 123 * GB, free: 79 * GB, uptime: 28 * 3600, ...patch });
+  const row = (patch: Parameters<typeof hostRow>[2], name = 'studio') =>
+    hostRow(name, NOW, { platform: 'linux', total: 123 * GB, free: 79 * GB, ...patch });
 
-  it('says in plain words how much memory is in use and how long the computer has been running', () => {
-    expect(row({})).toMatchObject({
-      name: 'studio', state: 'ok', summary: '44 of 123 GB of memory in use. Running for 28 hours.', lastCheckedAt: NOW,
-    });
+  it('says in plain words how much memory is in use', () => {
+    expect(row({})).toMatchObject({ name: 'studio', state: 'ok', summary: '44 of 123 GB of memory in use.', lastCheckedAt: NOW });
     expect(row({ free: 3 * GB }).state).toBe('degraded');
   });
 
   it('gives no memory on a Mac, whose free memory looks used up on a good day', () => {
-    expect(row({ platform: 'darwin', free: 1 * GB })).toMatchObject({ state: 'ok', summary: 'Running for 28 hours.' });
-  });
-
-  it('counts whole hours, and days from the third one on', () => {
-    const uptime = (hours: number) => row({ platform: 'darwin', uptime: hours * 3600 }).summary;
-    expect(uptime(0.5)).toBe('Running for less than an hour.');
-    expect(uptime(1)).toBe('Running for 1 hour.');
-    expect(uptime(47.9)).toBe('Running for 47 hours.');
-    expect(uptime(48)).toBe('Running for 2 days.');
+    expect(row({ platform: 'darwin', free: 1 * GB }, 'Studio.local')).toMatchObject({ name: 'Studio', state: 'ok', summary: '' });
   });
 });

@@ -48,7 +48,7 @@ WhatsApp is read by the server on its own. When the chats cannot be read, the se
 
 ### The host row
 
-Memory in use, on Linux only, because on a Mac `os.freemem` leaves out memory the system gives back at once and so reads as almost full. How long the computer has been running. No load numbers. It is the last line of the page. The rows that the operator's own kit adds stand in a closed part above it, because a person without the kit has none.
+Memory in use, on Linux only, because on a Mac `os.freemem` leaves out memory the system gives back at once and so reads as almost full. No load numbers, and not how long the computer has been running: beside "runs on Studio" that reads as the time Dusk runs, and nobody acts on it. The page names the computer as the list of machines does. It is the last line of the page. The rows that the operator's own kit adds stand in a closed part above it, because a person without the kit has none.
 
 ## Risks
 
