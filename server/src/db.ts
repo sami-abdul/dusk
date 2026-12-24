@@ -219,6 +219,8 @@ export class Store {
   private txDepth = 0;
   private readonly keptCards: KeptRows<InboxCard>;
   private readonly keptComms: KeptRows<CommsItem>;
+  /** For each chat a reader gave, the row it became. */
+  private readonly storedAs = new WeakMap<CommsItem, CommsItem>();
   /** Conversations written since `takeChangedComms` last ran. */
   private readonly changedComms = new Set<string>();
   /** Counts what other processes wrote to the database file. */
@@ -3234,6 +3236,9 @@ export class Store {
   }
 
   upsertCommsItem(item: CommsItem): void {
+    // The same chat once more, over the row it left behind, would write what is there.
+    const left = this.storedAs.get(item);
+    if (left && this.keptComms.list([item.id])[0] === left) return;
     const normalizedChannel = normalizeCommsChannel(item.channel);
     type Prior = { id: string; event_key: string | null };
     let prior = this.db.prepare('SELECT id, event_key FROM comms_items WHERE id = ?').get(item.id) as Prior | undefined;
@@ -3367,6 +3372,8 @@ export class Store {
           answer: changed ? undefined : existing?.linkedReply?.answer,
         }) : null
       );
+    const [stored] = this.keptComms.list([item.id]);
+    if (stored) this.storedAs.set(item, stored);
   }
 
   /**
@@ -3529,16 +3536,14 @@ export class Store {
     refreshedIds: Set<string>,
     classify: (item: CommsItem) => { state: CommsItem['state']; waitReason: CommsWaitReason | null }
   ): number {
-    const rows = this.db
+    const waiting = this.db
       .prepare(
-        `SELECT * FROM comms_items
+        `SELECT id FROM comms_items
          WHERE direction = 'inbound' AND state = 'needs_reply' AND source_file IS NOT NULL AND thread_id IS NULL`
       )
-      .all() as Record<string, unknown>[];
+      .all();
     let changed = 0;
-    for (const raw of rows) {
-      const item = this.rowToComms(raw);
-      if (refreshedIds.has(item.id)) continue;
+    for (const item of this.keptComms.list(idsOf(waiting).filter((id) => !refreshedIds.has(id)))) {
       const verdict = classify(item);
       if (verdict.state !== 'waiting') continue;
       this.db

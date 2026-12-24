@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
 import { classifyWorkspace } from '../config.js';
-import { momentOf, personClock } from '../person-time.js';
+import { momentOf, personClock, personTimeZone } from '../person-time.js';
 import type { CommsItem, CommsMessage, CommsWaitReason, RuntimeConfig } from '../types.js';
 
 export type VaultCommsChannel = 'WhatsApp' | 'Missive' | 'Email' | 'Calls';
@@ -564,6 +564,25 @@ function stripLeadingEmailHeaders(text: string): string {
   return lines.slice(i).join('\n').trim() || text;
 }
 
+const WEEK_MS = 7 * 86_400_000;
+
+/** The first moment at which time alone may change what the running read of the chats finds. */
+let turnsAt = Infinity;
+
+/** Whether `at` has passed. If not, what is made of the answer holds until then and no longer. */
+function hasPassed(at: number): boolean {
+  if (at < Date.now()) return true;
+  turnsAt = Math.min(turnsAt, at);
+  return false;
+}
+
+/** Today's date, which holds until midnight. */
+function todayUtc(): string {
+  const now = new Date();
+  turnsAt = Math.min(turnsAt, Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+  return now.toISOString().slice(0, 10);
+}
+
 const GENERIC_UNPARSED_SENDER_RE = /^(?:email|missive|whatsapp|unknown|system)$/i;
 
 function archiveBackfill(file: string, text: string): boolean {
@@ -571,7 +590,7 @@ function archiveBackfill(file: string, text: string): boolean {
   if (!/\bbackfill(?:ed)?\b/i.test(file + ' ' + text)) return false;
   const received = [...text.matchAll(/^(?:-\s*)?(?:\*\*)?Received(?:\*\*)?:\s*(.+)$/gim)]
     .map((m) => Date.parse(m[1].replace(/[\x60*]/g, '').trim())).filter(Number.isFinite);
-  return received.length > 0 && Math.max(...received) < Date.now() - 7 * 86400_000;
+  return received.length > 0 && hasPassed(Math.max(...received) + WEEK_MS);
 }
 
 const BRIDGE_STUB_RE =
@@ -1643,7 +1662,7 @@ function parseFrontmatter(content: string, filename: string): ParsedFrontmatter 
     channel: inferChannelFromFilenameOrFm(filename, fm),
     contact,
     title: cleanedTitle || contact,
-    date: dateMatch ? dateMatch[1] : new Date().toISOString().slice(0, 10),
+    date: dateMatch ? dateMatch[1] : todayUtc(),
     source: (sourceMatch?.[1] ?? '').trim().toLowerCase(),
     account: (accountMatch?.[1] ?? '').trim().toLowerCase(),
   };
@@ -2363,7 +2382,7 @@ function lastActivityIso(messages: CommsMessage[], fallbackMs: number): string {
     const at = messages[i].sentAt;
     if (!at) continue;
     const ms = Date.parse(at);
-    if (Number.isFinite(ms) && ms <= Date.now() + 24 * 3600 * 1000) return new Date(ms).toISOString();
+    if (Number.isFinite(ms) && hasPassed(ms - 24 * 3600 * 1000)) return new Date(ms).toISOString();
     break;
   }
   return new Date(fallbackMs).toISOString();
@@ -2596,11 +2615,23 @@ export function openQuestions(
   return [...open].map(([index, asks]) => ({ message: { ...said[index], text: shown(said[index].text) }, asks: asks.map(shown) }));
 }
 
+/** How long ago a file was written before it counts as written. Its times do not tell two writes in one moment apart. */
+const FILE_WRITTEN_MS = 2_000;
+
+/** The last answer of each server, what it was made from, and until when time alone leaves it as it is. */
+const keptChats = new WeakMap<RuntimeConfig, { from: string; until: number; result: VaultCommsResult }>();
+
+/**
+ * The chats in the notes folder of the last seven days. While no file and no setting they rest on
+ * changes, each call gives the same answer, the same objects, and reads no file.
+ */
 export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
   const meetingsDir = path.join(config.vaultDir, 'meetings');
   if (!fs.existsSync(meetingsDir)) return { items: [], scannedOk: false, supersededFiles: [] };
 
-  const cutoffMs = Date.now() - 7 * 24 * 3600 * 1000;
+  turnsAt = Infinity;
+  /** Whether every file could be read and none was written this moment. */
+  let settled = true;
   const items: CommsItem[] = [];
   const resolved = new Set<string>();
   const supersededFiles: string[] = [];
@@ -2661,19 +2692,36 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
     } catch {
       // File may have been renamed or deleted by a concurrent vault sync; skip cleanly
       result = null;
+      settled = false;
     }
     loadedCache.set(entry.f, result);
     return result;
   };
 
   try {
-    const candidates: Candidate[] = [];
+    const recent: { f: string; full: string; st: fs.Stats }[] = [];
     for (const f of fs.readdirSync(meetingsDir)) {
       if (shouldSkipFilename(f)) continue;
       const full = path.join(meetingsDir, f);
       try {
         const st = fs.statSync(full);
-        if (!st.isFile() || st.mtimeMs < cutoffMs) continue;
+        if (!st.isFile() || hasPassed(st.mtimeMs + WEEK_MS)) continue;
+        recent.push({ f, full, st });
+        if (Date.now() - st.ctimeMs < FILE_WRITTEN_MS) settled = false;
+      } catch {
+        continue;
+      }
+    }
+    const from = JSON.stringify([
+      meetingsDir, config.operatorNames, config.operatorEmail, config.workspaces, personTimeZone(),
+      recent.map(({ f, st }) => [f, st.ino, st.size, st.mtimeMs, st.ctimeMs]),
+    ]);
+    const kept = keptChats.get(config);
+    if (kept && kept.from === from && Date.now() < kept.until) return kept.result;
+
+    const candidates: Candidate[] = [];
+    for (const { f, full, st } of recent) {
+      try {
         const fmPeek = parseFrontmatter(readFrontmatterPrefix(full), f);
         if (fmPeek.internal || !fmPeek.channel) continue;
         candidates.push({
@@ -2685,7 +2733,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
           channel: fmPeek.channel,
         });
       } catch {
-        continue;
+        settled = false;
       }
     }
     candidates.sort(newestFirst);
@@ -2880,7 +2928,10 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         if (candidate.f !== item.sourceFile) supersededFiles.push(candidate.f);
       }
     }
-    return { items: selected, scannedOk: true, supersededFiles };
+    const result = { items: selected, scannedOk: true, supersededFiles };
+    if (settled) keptChats.set(config, { from, until: turnsAt, result });
+    else keptChats.delete(config);
+    return result;
   } catch (err) {
     console.warn('[comms-collector] failed:', (err as Error).message);
     return { items, scannedOk: false, supersededFiles };

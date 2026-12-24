@@ -6,6 +6,8 @@ interface Kept<Row> {
   rows: Row[];
   /** How many of the thread's messages were read to find them. */
   scanned: number;
+  /** What was worked out from the rows, and what else it rests on. */
+  result?: { with: string; value: unknown };
 }
 
 /**
@@ -45,6 +47,17 @@ export class KeptThreads<Row extends object> {
 
   set(threadId: string, key: string, rows: readonly Row[], scanned: number): void {
     this.threads.set(threadId, { key, rows: rows.map((row) => ({ ...row })), scanned });
+  }
+
+  /**
+   * What `work` finds in a thread's rows. It is worked out again only for other rows, or when `also`,
+   * all else it rests on, is another. Callers read the result and change nothing in it.
+   */
+  async worked<T>(threadId: string, key: string | undefined, also: string, work: () => Promise<T>): Promise<T> {
+    const kept = this.threads.get(threadId);
+    if (kept === undefined || kept.key !== key) return work();
+    if (kept.result?.with !== also) kept.result = { with: also, value: await work() };
+    return kept.result.value as T;
   }
 
   /** Lets go of threads that are not listed any more. */

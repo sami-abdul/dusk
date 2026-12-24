@@ -123,6 +123,28 @@ describe('messages of threads T3 did not change', () => {
     expect(runs.slice(before).filter(([, args]) => args.at(-1)!.includes('promotedToSteer'))).toHaveLength(2);
   });
 
+  // An answer typed in T3 closes the thread's ask. One that was sent from here closes the card it was sent for.
+  it('are gone through again when an answer among them turns out to be sent from here', async () => {
+    const id = waiting()[3];
+    const at = new Date().toISOString();
+    const first = newest(id, 'user').id;
+    t3.prepare(`INSERT INTO orchestration_v2_projection_turn_items (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+      SELECT 'answer', thread_id, run_id, ordinal + 1000, type, status, ?, json_set(payload_json, '$.messageId', 'answer')
+      FROM orchestration_v2_projection_turn_items WHERE json_extract(payload_json, '$.messageId') = ?`).run(at, first);
+    change(id, `INSERT INTO orchestration_v2_projection_messages (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+      SELECT 'answer', thread_id, run_id, role, streaming, ?, ?, json_set(payload_json, '$.text', 'Take the first one.')
+      FROM orchestration_v2_projection_messages WHERE message_id = ?`, at, at, first);
+    /** The cards of the thread in a server that sent one message, under this ID. */
+    const cardsAfter = async (config: RuntimeConfig, messageId: string) =>
+      (await collectFromT3(config, new Map([[id, [{ messageId, messageHash: '', createdAtMs: Date.parse(at) }]]]))).cards
+        .filter((card) => card.threadId === id);
+    expect(await cardsAfter(warm, 'another')).toEqual([]);
+    let after: unknown;
+    expect(await threadsReadBy(async () => { after = await cardsAfter(warm, 'answer'); })).toEqual([]);
+    expect(after).toHaveLength(1);
+    expect(after).toEqual(await cardsAfter(server(), 'answer'));
+  });
+
   it('are read again when a read failed, since nothing of that read is kept', async () => {
     const id = waiting()[0];
     change(id, "UPDATE orchestration_v2_projection_runs SET status = 'rolled_back' WHERE run_id = ?", newest(id, 'user').run);

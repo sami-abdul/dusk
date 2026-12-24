@@ -7246,9 +7246,9 @@ async function readT3History(
       openThreadSet.has(id) || runtimeThreadIds.has(id), Boolean(replies), Boolean(replies?.some((reply) => reply.cardId)),
       activeRunsByThread.has(id),
     ]);
+    threadKeys.set(id, key);
     const kept = keptThreads.get(id, key);
     if (kept) keptAnswers.set(id, kept);
-    else threadKeys.set(id, key);
     return !kept;
   });
   if (keptAnswers.size > 0) keptReads?.goWith(keptThreads.since);
@@ -7514,7 +7514,9 @@ async function readT3History(
     );
   }
   if (!filterMeta.metadataUnavailable && !deepReadFailed && readAfterList()) {
-    for (const [id, key] of threadKeys) keptThreads.set(id, key, msgsByThread.get(id) ?? [], rawScannedCountByThread.get(id) ?? 0);
+    for (const [id, key] of threadKeys) {
+      if (!keptAnswers.has(id)) keptThreads.set(id, key, msgsByThread.get(id) ?? [], rawScannedCountByThread.get(id) ?? 0);
+    }
   }
   keptThreads.keepOnly(scannedIds);
   for (const [id, { rows, scanned }] of keptAnswers) {
@@ -7585,12 +7587,8 @@ async function readT3History(
     await new Promise<void>((resolve) => setImmediate(resolve));
     // Evaluate per-ask resolution using the shared pure evaluator so cold import and warm sync
     // produce identical results for both single-ask and multi-ask threads.
-    const evalResult = await evaluateT3ThreadAsksAsync({
-      threadId: th.thread_id,
-      threadTitle: th.title,
-      messages: threadMsgs,
-      dispatches,
-    });
+    const evalResult = await keptThreads.worked(th.thread_id, threadKeys.get(th.thread_id), JSON.stringify([th.title, [...dispatches]]), () =>
+      evaluateT3ThreadAsksAsync({ threadId: th.thread_id, threadTitle: th.title, messages: threadMsgs, dispatches }));
     if (scannedIds.has(th.thread_id)) {
       threadEvalInputsByThread.set(th.thread_id, {
         messages: threadMsgs,
