@@ -1024,8 +1024,8 @@ export function CardDetail({
   );
   const opens = face.place ? `Open ${face.place}` : threadWords(threadInBrowser);
   const where = threadPlace && `In ${threadPlace}`;
-  // First, because a narrow line loses its end, and nothing else says it.
-  const about = [where, face.kind, workspaceLabel, environmentName];
+  // First, because a narrow line loses its end, and nothing else says it. It names the computer already.
+  const about = [where, face.kind, workspaceLabel, where?.endsWith(` ${environmentName}`) ? null : environmentName];
   const meta = [...about, formatLocalTime(card.askCreatedAt)].filter(Boolean).join(' · ');
   const closed = closedReason(card.resolutionNote);
   // The agent no longer waits for this one, so an opened card would close again at once.

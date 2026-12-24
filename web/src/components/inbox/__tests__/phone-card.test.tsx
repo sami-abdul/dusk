@@ -161,6 +161,9 @@ describe('the way from a card to its thread', () => {
       expect(html(card(), {}, away)).not.toContain('Open in T3');
       expect(context(html(card(), {}, away))).toContain('In T3 on this computer');
       expect(context(html(card({ threadLink: 't3-thread://v2/studio/th-1' }), {}, away))).toContain('In T3 on Studio');
+      const linked = { ...card({ threadLink: 't3-thread://v2/studio/th-1' }), environmentName: 'Studio' };
+      expect(context(html(linked, {}, away))?.match(/Studio/g)).toHaveLength(1);
+      expect(context(html(linked))).toContain('Question · Alpha · Studio');
       expect(context(html(card({ threadLink: null }), {}, away))).not.toContain('In T3');
     }
   });
