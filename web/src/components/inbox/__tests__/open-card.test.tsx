@@ -188,7 +188,7 @@ describe('which card opens', () => {
     }
   });
 
-  it('shows an alert as one, with no workspace, and every other card as before', async () => {
+  it('shows an alert as one, with no group, and every other card as before', async () => {
     await mount(cards(['a'], ['pair', PAIR], ['alert', ALERT], ['pick', PICK]));
     expect([openCard(), openAlert()]).toEqual(['a', null]);
     for (const id of ['pair', 'alert', 'pick']) {

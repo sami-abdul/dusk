@@ -1,4 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { groupsOf } from '@dusk/shared/groups';
 import { AnimatePresence, motion } from 'motion/react';
 import { AboutLayer } from '@/components/comms/AboutLayer';
 import { AboutPanel } from '@/components/comms/AboutPanel';
@@ -32,6 +33,7 @@ import {
   listPeople,
   lostConversation,
   PEOPLE_TABS,
+  placesOf,
   readDirectory,
   threadWith,
   withHeldDrafts,
@@ -44,6 +46,7 @@ import {
 } from '@/lib/comms-people';
 import { pruneStaleUncertainCommsRevisions } from '@/lib/comms-revision';
 import { aboutLine, shortName } from '@/lib/comms-words';
+import { groupNamer, shownGroups } from '@/lib/groups';
 import { notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot } from '@/lib/types';
@@ -66,7 +69,7 @@ export interface CommsViewProps {
   offline?: boolean;
   syncing?: boolean;
   onSync?: () => void;
-  onWorkspaceFilter?: (workspace: string) => void;
+  onWorkspaceFilter?: (group: string) => void;
   onOpenConnectors?: () => void;
   /** Leaves for Needs you. */
   onLeave?: () => void;
@@ -131,10 +134,10 @@ export function CommsView({
     [listed, whole.everyone, stored.items]
   );
   const holds = useSyncExternalStore(subscribeHolds, readHolds, readHolds);
-  const hidden = snapshot.contextVisibility?.hiddenWorkspaceIds;
+  const hidden = snapshot.contextVisibility?.hiddenContextIds;
   const directory = useMemo(
-    () => withHeldDrafts(known, heldDrafts(holds).filter(({ item }) => !hidden?.includes(item.workspace)), workspaceFilter),
-    [known, holds, hidden, workspaceFilter]
+    () => withHeldDrafts(known, heldDrafts(holds).filter(({ item }) => !groupsOf(item).some((id) => hidden?.includes(id)))),
+    [known, holds, hidden]
   );
   // Confirmed on another device, so nobody has to say it here
   useEffect(() => {
@@ -196,7 +199,7 @@ export function CommsView({
   }, [lost]);
   const detailShown = !twoColumns && detailOpen && (view !== null || lost !== null);
 
-  // The app's workspace switch changes the list from outside
+  // The app's filter by group changes the list from outside
   const lastWorkspace = useRef(workspaceFilter);
   useEffect(() => {
     if (lastWorkspace.current === workspaceFilter) return;
@@ -380,8 +383,8 @@ export function CommsView({
   const about = useShownAbout(lost ? null : view, stamp);
   useAgainWhenBack(about.state === 'failed', about.retry);
   const facts = layout === 'wide' ? null : aboutLine(about.about);
-  const labelOf = (id: string) => snapshot.workspaces.find((workspace) => workspace.id === id)?.label ?? null;
-  const manyWorkspaces = snapshot.workspaces.length > 1;
+  const groups = useMemo(() => shownGroups(snapshot), [snapshot]);
+  const nameOf = useMemo(() => groupNamer(snapshot), [snapshot]);
   const panel = view && !lost && about.about && (
     <motion.div key={view.person.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={spring.moderate}>
       <AboutPanel
@@ -422,12 +425,12 @@ export function CommsView({
             tab={tab}
             counts={counts}
             anyone={directory.everyone.length > 0}
-            workspaceLabel={workspaceFilter !== 'all' && manyWorkspaces ? labelOf(workspaceFilter) : null}
+            groupLabel={groups.find(({ contextId }) => contextId === workspaceFilter)?.label ?? null}
             inNeedsYou={directory.inNeedsYou.size}
             syncing={syncing}
             onSync={onSync}
             onTab={(key) => showList({ tab: key })}
-            onEveryWorkspace={onWorkspaceFilter && (() => onWorkspaceFilter('all'))}
+            onEveryGroup={onWorkspaceFilter && (() => onWorkspaceFilter('all'))}
             onOpenConnectors={onOpenConnectors}
             onOpenNeedsYou={onLeave}
           />
@@ -454,9 +457,10 @@ export function CommsView({
               channel={channel}
               channels={channels}
               onChannel={(key) => showList({ channel: key })}
-              workspace={workspaceFilter}
-              workspaces={snapshot.workspaces}
-              onWorkspace={onWorkspaceFilter}
+              group={workspaceFilter}
+              groups={groups}
+              onGroup={onWorkspaceFilter}
+              nameOf={nameOf}
               inNeedsYou={directory.inNeedsYou}
               onOpen={showPerson}
               onOpenFirst={() => {
@@ -521,7 +525,7 @@ export function CommsView({
                   <ConversationColumn
                     view={view}
                     layout={layout}
-                    workspaceLabel={workspaceFilter === 'all' && manyWorkspaces ? labelOf(view.person.workspace) : null}
+                    groupLabel={workspaceFilter === 'all' ? nameOf(...placesOf(view.person, view.thread)) : null}
                     facts={facts}
                     place={open.place}
                     total={hits.length}

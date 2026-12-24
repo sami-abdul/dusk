@@ -174,7 +174,7 @@ export interface CardDetailProps {
   card: InboxCard;
   snapshot: DashboardSnapshot;
   nowMs: number;
-  /** Shown when the queue mixes workspaces. */
+  /** The group it stands in, shown when the queue mixes groups. */
   workspaceLabel: string | null;
   /** Cards from the same thread in the current queue. */
   threadCount: number;

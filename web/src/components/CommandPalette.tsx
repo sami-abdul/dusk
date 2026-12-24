@@ -1,4 +1,4 @@
-import { isPutAway } from '@dusk/shared';
+import { inGroup, isPutAway, type Grouped } from '@dusk/shared';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -23,6 +23,7 @@ import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hove
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { cardHeadline, URGENCY_TONE } from '@/lib/card-kinds';
+import { groupNamer } from '@/lib/groups';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, Workstream } from '@/lib/types';
 import { getUrgencyLevel, getUrgencyStyle, type UrgencyLevel } from '@/lib/urgency';
@@ -230,11 +231,11 @@ export function CommandPalette({
     }
 
     // The second half is what earlier versions called these.
-    command('settings general alerts quiet hours phones browsers signed in out workspaces tidying plan schedule priority noise rules speak voice machines connections connectors about contexts automation cleanup reconcile maintenance', {
+    command('settings general alerts quiet hours phones browsers signed in out groups tidying plan schedule priority noise rules speak voice machines connections connectors about workspaces contexts automation cleanup reconcile maintenance', {
       id: 'act_settings',
       group: 'Navigation',
       label: 'Settings',
-      sublabel: 'Alerts, your phone, workspaces, and the plan that tidies your inbox',
+      sublabel: 'Alerts, your phone, groups, and the plan that tidies your inbox',
       icon: Settings,
       onSelect: () => {
         onNavigate('settings');
@@ -242,21 +243,16 @@ export function CommandPalette({
       },
     });
 
-    const wsLabels = new Map(snapshot.workspaces.map((ws) => [ws.id, ws.label]));
+    const nameOf = groupNamer(snapshot);
     const trackerById = new Map(snapshot.trackers.map((t) => [t.id, t]));
-    const inScope = (ws: string) => workspaceFilter === 'all' || ws === workspaceFilter;
-    const withWsLabel = (ws: string, sublabel: string) => {
-      const wsLabel = wsLabels.get(ws) ?? ws;
-      if (workspaceFilter !== 'all' && ws !== workspaceFilter) {
-        return `${wsLabel} · ${sublabel}`;
-      }
-      return sublabel;
-    };
+    const here = (row: Grouped) => inGroup(row, workspaceFilter);
+    /** What the filter leaves out is found too, and says where it stands. */
+    const withGroup = (row: Grouped, sublabel: string) => [here(row) ? null : nameOf(row), sublabel].filter(Boolean).join(' · ');
 
     const openCards = snapshot.cards.filter((x) => x.status === 'open');
     const orderedCards = [
-      ...openCards.filter((c) => inScope(c.workspace)),
-      ...openCards.filter((c) => !inScope(c.workspace)),
+      ...openCards.filter(here),
+      ...openCards.filter((c) => !here(c)),
     ];
     for (const c of orderedCards) {
       const trackerIds = Array.isArray(c.metadata?.trackerItemIds)
@@ -269,7 +265,7 @@ export function CommandPalette({
         .map((item) => `${item.issueKey} ${item.title}`)
         .join(' ');
       const itemText = c.items.map((it) => it.ask).join(' ');
-      const hay = `${c.title} ${c.summary} ${c.body ?? ''} ${itemText} ${linkedTrackerText} ${c.sender ?? ''} ${c.threadTitle ?? ''} ${wsLabels.get(c.workspace) ?? ''}`.toLowerCase();
+      const hay = `${c.title} ${c.summary} ${c.body ?? ''} ${itemText} ${linkedTrackerText} ${c.sender ?? ''} ${c.threadTitle ?? ''} ${nameOf(c) ?? ''}`.toLowerCase();
       if (!q || hay.includes(q)) {
         const matchedTracker =
           q && !c.summary.toLowerCase().includes(q)
@@ -284,7 +280,7 @@ export function CommandPalette({
           id: c.id,
           group: 'Needs you',
           label: cardHeadline(c),
-          sublabel: withWsLabel(c.workspace, baseSublabel),
+          sublabel: withGroup(c, baseSublabel),
           icon: Inbox,
           urgency: getUrgencyLevel(c),
           onSelect: () => {
@@ -296,17 +292,17 @@ export function CommandPalette({
     }
 
     const orderedWorkstreams = [
-      ...snapshot.workstreams.filter((w) => inScope(w.workspace)),
-      ...snapshot.workstreams.filter((w) => !inScope(w.workspace)),
+      ...snapshot.workstreams.filter(here),
+      ...snapshot.workstreams.filter((w) => !here(w)),
     ];
     for (const w of orderedWorkstreams) {
-      if (!q || `${w.title} ${w.activeProvider} ${w.activeModel} ${wsLabels.get(w.workspace) ?? ''}`.toLowerCase().includes(q)) {
+      if (!q || `${w.title} ${w.activeProvider} ${w.activeModel} ${nameOf(w) ?? ''}`.toLowerCase().includes(q)) {
         out.push({
           id: w.id,
           group: 'Thread',
           label: w.title,
-          sublabel: withWsLabel(
-            w.workspace,
+          sublabel: withGroup(
+            w,
             `${w.activeProvider} · ${w.blockedOnMeCount} blocked · ${w.runningWorkersCount} running`
           ),
           icon: Activity,
@@ -329,18 +325,18 @@ export function CommandPalette({
       conversations.flatMap(({ archived, itemId }) => (archived ? [] : [itemId]))));
     const activeComms = snapshot.comms.filter((x) => x.state !== 'archived' || (!isPutAway(x) && (!listed || listed.has(x.id))));
     const orderedComms = [
-      ...activeComms.filter((cm) => inScope(cm.workspace)),
-      ...activeComms.filter((cm) => !inScope(cm.workspace)),
+      ...activeComms.filter(here),
+      ...activeComms.filter((cm) => !here(cm)),
     ];
     let commsMatched = 0;
     for (const cm of orderedComms) {
-      const hay = `${cm.contact} ${cm.subject ?? ''} ${cm.preview} ${cm.channel} ${wsLabels.get(cm.workspace) ?? ''}`.toLowerCase();
+      const hay = `${cm.contact} ${cm.subject ?? ''} ${cm.preview} ${cm.channel} ${nameOf(cm) ?? ''}`.toLowerCase();
       if (!q || hay.includes(q)) {
         out.push({
           id: cm.id,
           group: cm.channel,
           label: cm.contact,
-          sublabel: withWsLabel(cm.workspace, cm.preview),
+          sublabel: withGroup(cm, cm.preview),
           icon: MessageSquare,
           onSelect: () => {
             onSelectComms(cm.id);

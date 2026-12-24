@@ -70,13 +70,21 @@ export class ContextStore {
       .run(workstreamKey, contextId, new Date().toISOString());
   }
 
-  /** Open cards and conversations waiting on a reply, by group. Host alerts belong to none. */
+  /**
+   * Open cards and conversations waiting on a reply, by group. Host alerts belong to none. A card that counts due
+   * tasks of several groups stands in none of them, and waits in each.
+   */
   countActiveItems(): Map<string, number> {
     const rows = this.store.db
       .prepare(
         `SELECT group_id, COUNT(*) AS n FROM (
            SELECT group_id FROM cards WHERE status = 'open' AND COALESCE(source_ref, '') NOT LIKE 'health:%'
            UNION ALL SELECT group_id FROM comms_items WHERE direction = 'inbound' AND state = 'needs_reply'
+           UNION ALL SELECT group_id FROM (
+             SELECT DISTINCT cards.id, tracker_items.group_id FROM cards, json_each(cards.metadata_json, '$.trackerItemIds') AS due
+             JOIN tracker_items ON tracker_items.id = due.value
+             WHERE cards.status = 'open' AND cards.kind = 'tracker_triage' AND cards.group_id IS NULL
+           )
          ) WHERE group_id IS NOT NULL GROUP BY group_id`
       )
       .all() as { group_id: string; n: number }[];

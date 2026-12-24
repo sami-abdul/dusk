@@ -11,17 +11,16 @@ import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { ApiError, api, isValidDashboardSnapshot } from '@/lib/api';
 import { registerUnsentWorkGuard, subscribeBlockedChunkReload } from '@/lib/chunk-recovery';
-import { clearScopedDraft, readScopedDraft, scopedDraftKey, writeScopedDraft } from '@/lib/draft-store';
+import { clearScopedDraft, newThreadKey, readScopedDraft, scopedDraftKey, writeScopedDraft } from '@/lib/draft-store';
+import { groupNamer } from '@/lib/groups';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot } from '@/lib/types';
+import { inGroup } from '@dusk/shared/groups';
 
-export const NEW_WORKSTREAM_DRAFT_KEY = scopedDraftKey('global', 'new-workstream', 'modal');
-export function newWorkstreamDraftKey(workspaceFilter?: string): string {
-  const scope = workspaceFilter && workspaceFilter !== 'all' ? workspaceFilter : 'global';
-  return scopedDraftKey(scope, 'new-workstream', 'modal');
-}
+export const NEW_WORKSTREAM_DRAFT_KEY = newThreadKey();
+export const newWorkstreamDraftKey = newThreadKey;
 export const NEW_WORKSTREAM_PENDING_LAUNCH_KEY = scopedDraftKey(
   'global',
   'new-workstream',
@@ -615,7 +614,7 @@ function holdsWork(state: HydratedModalState): boolean {
 }
 
 /**
- * The workspace an opening belongs to. A launch that is not settled is shown under every filter, so
+ * The filter an opening belongs to. A launch that is not settled is shown under every filter, so
  * its text is filed where it was launched and never over the text kept for the filter in use.
  */
 function openingScope(workspaceFilter: string): string {
@@ -651,11 +650,7 @@ export function NewWorkstreamModal({
   const projects = projectsRef.current;
   const dialogRef = useRef<HTMLDivElement>(null);
   useFocusTrap(open, dialogRef, { autoFocus: false });
-  const wsLabelMap = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const w of snapshot.workspaces) m.set(w.id, w.label);
-    return m;
-  }, [snapshot.workspaces]);
+  const groupOf = useMemo(() => groupNamer(snapshot), [snapshot]);
 
   const catalogEntries = useMemo(
     () =>
@@ -665,20 +660,19 @@ export function NewWorkstreamModal({
     [providerCatalog, snapshot.subscriptions]
   );
 
-  // Latch the workspace scope when the dialog opens so a background workspace switch
+  // Latch the group when the dialog opens so a background switch of the filter
   // (e.g. from clicking a push notification while this dialog is open) never overwrites or
-  // clears an unrelated workspace's saved draft.
+  // clears another group's saved draft.
   const [draftScope, setDraftScope] = useState(() => (open ? openingScope(workspaceFilter) : workspaceFilter));
   const draftScopeRef = useRef(draftScope);
   draftScopeRef.current = draftScope;
   const activeWorkspaceScope = open ? draftScope : workspaceFilter;
 
-  // Never silently preselect a different workspace's project when a specific workspace is filtered.
+  // Never silently preselect another group's project while one group is chosen.
   const defaultProjectId = useMemo(() => {
     if (projects.length === 0) return '';
     if (activeWorkspaceScope !== 'all') {
-      const wsMatch = projects.find((p) => p.workspace === activeWorkspaceScope);
-      return wsMatch?.id ?? '';
+      return projects.find((p) => inGroup(p, activeWorkspaceScope))?.id ?? '';
     }
     const nonEmpty = projects.find((p) => p.title.toLowerCase() !== 'no project');
     return nonEmpty?.id ?? projects[0].id;
@@ -1312,15 +1306,18 @@ export function NewWorkstreamModal({
                             {missingSavedProjectId
                               ? 'Saved project unavailable — select a target project...'
                               : activeWorkspaceScope !== 'all'
-                                ? `Select a project (none in ${wsLabelMap.get(activeWorkspaceScope) ?? activeWorkspaceScope})`
+                                ? `Select a project (none in ${groupOf({ workspace: '', groupId: activeWorkspaceScope }) ?? 'this group'})`
                                 : 'Select a T3 project...'}
                           </option>
                         )}
-                        {projects.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.title} ({wsLabelMap.get(p.workspace) ?? p.workspace})
-                          </option>
-                        ))}
+                        {projects.map((p) => {
+                          const group = groupOf(p);
+                          return (
+                            <option key={p.id} value={p.id}>
+                              {group ? `${p.title} (${group})` : p.title}
+                            </option>
+                          );
+                        })}
                       </select>
                       {missingSavedProjectId && !projectId && (
                         <p

@@ -1,0 +1,422 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { StateLog, stateName } from '@dusk/shared/state-changes';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WorkspaceRoute } from '../connectors/types.js';
+import { ContextService } from '../contexts/service.js';
+import { ContextStore } from '../contexts/store.js';
+import { Store } from '../db.js';
+import { pushKey } from '../services/push.js';
+import { SyncEngine } from '../sync.js';
+import type { CommsItem, DashboardSnapshot, InboxCard, RuntimeConfig, TrackerItem, WorkspaceDefinition, Workstream } from '../types.js';
+import type { FiledPlace, Filing } from '../workstreams/found/filing.js';
+
+/** Everything here stands where a made-up list of workstreams puts it. The real list has its own tests. */
+
+const HERE = 'env-studio';
+const LAPTOP = 'env-laptop';
+const workspace = (id: string, label: string, extra: Partial<WorkspaceDefinition> = {}): WorkspaceDefinition => ({
+  id, label, threadTitlePatterns: [`^${id}`], commsFilePatterns: [], trackerSources: [], ...extra,
+});
+const ACME: [string, string] = ['acme', 'Acme'];
+const STUDIO: [string, string] = ['Studio', 'Studio'];
+const NORTHWIND: [string, string] = ['group_n', 'Northwind'];
+const HARBOR: [string, string] = ['group_h', 'Harbor'];
+
+interface Listed {
+  groups?: [id: string, name: string][];
+  /** The group of each thread it has, by machine and ID. */
+  threads?: Record<string, string>;
+  places?: Record<string, string>;
+  /** Machines that sent nothing since the start. */
+  away?: string[];
+  went?: Record<string, string>;
+}
+
+let dir: string;
+let store: Store;
+let config: RuntimeConfig;
+let contexts: ContextService;
+let list: Filing;
+let routes: Record<string, WorkspaceRoute>;
+let asked: number;
+let version: number;
+
+const nameOf = (place: FiledPlace) =>
+  place.kind === 'repository' ? place.key : place.kind === 'task' ? `${place.tracker}:${place.key}` : `${place.environmentId}:${place.projectId}`;
+
+/** The list as it is from now on. */
+function listed({ groups = [ACME, STUDIO, NORTHWIND, HARBOR], threads = {}, places = {}, away = [], went = {} }: Listed): void {
+  list = {
+    version: ++version,
+    groups: groups.map(([id, name]) => ({ id, name, hidden: false })),
+    went,
+    groupOf: (machine, id) => {
+      asked += 1;
+      if (away.includes(machine)) return undefined;
+      const groupId = threads[`${machine}/${id}`];
+      return groupId ? { groupId, workstreamId: 'work_1' } : null;
+    },
+    groupOfPlace: (place) => places[nameOf(place)] ?? null,
+  };
+}
+
+const openStore = () => new Store(path.join(dir, 'inbox.sqlite'));
+const start = () => {
+  contexts = new ContextService(store, config, () => ({
+    list: () => list, routeOf: (id) => routes[id] ?? { mode: 'all', workspaceIds: [], updatedAt: null },
+  }));
+};
+
+const restart = () => {
+  store.close();
+  store = openStore();
+  start();
+};
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-groups-'));
+  store = openStore();
+  config = {
+    t3EnvironmentId: HERE, operatorNames: [], quietHours: { enabled: false },
+    workspaces: [workspace('acme', 'Acme'), workspace('services', 'Services', { context: 'Studio' }), workspace('launch', 'Launch', { context: 'Studio' })],
+  } as unknown as RuntimeConfig;
+  routes = {};
+  [asked, version] = [0, 0];
+  listed({});
+  start();
+});
+afterEach(() => {
+  store.close();
+  vi.restoreAllMocks();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+/** A stored card. The key and the link of a thread are as each reader writes them. */
+function addCard(id: string, extra: Partial<InboxCard> = {}): InboxCard {
+  return store.upsertCard({
+    id, fingerprint: id, kind: 'decision', workspace: 'services', priority: 'normal', basePriority: 'normal', score: 50, status: 'open',
+    title: id, summary: id, body: id, recommendedDefault: null, defaultDeadlinePkt: null, reversibleDefault: false, items: [],
+    threadId: null, threadTitle: null, threadLink: null, sourceRef: null, sender: null, channel: null, buriedTurns: 0,
+    askCreatedAt: minutesAgo(30), snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {}, ...extra,
+  }).card;
+}
+const here = (id: string) => ({ threadId: id, threadLink: `t3-thread://v2/${HERE}/${id}` });
+const onLaptop = (id: string) => ({ threadId: `@${LAPTOP}/${id}`, threadLink: `t3-thread://v2/${LAPTOP}/${id}` });
+function addComms(id: string, extra: Partial<CommsItem> = {}): void {
+  store.upsertCommsItem({
+    id, workspace: 'services', channel: 'WhatsApp', direction: 'inbound', state: 'needs_reply', contact: id, subject: id, preview: id,
+    fullText: 'Does Thursday work?', sourceFile: null, threadId: null, threadLink: null, createdAt: minutesAgo(30), updatedAt: minutesAgo(30), ...extra,
+  });
+}
+const stream = (id: string, extra: Partial<Workstream> = {}): Workstream => ({
+  id, workspace: 'services', title: id, threadId: id, threadLink: `t3-thread://v2/${HERE}/${id}`, status: 'idle', activeProvider: '', activeModel: '',
+  lane: 'unknown', blockedOnMeCount: 0, waitingOnOthersCount: 0, runningWorkersCount: 0, itemCount: 0, compactionRisk: false, openPrs: [],
+  blockedOnMeSummary: [], waitingOnOthersSummary: [], runningSummary: [], lastActivityAt: minutesAgo(5), ...extra,
+});
+const task = (issueKey: string, extra: Partial<TrackerItem> = {}): TrackerItem => ({
+  id: `task-${issueKey}`, source: 'linear', workspace: 'services', issueKey, title: `${issueKey} title`, stateName: 'Todo', stateGroup: 'unstarted',
+  priority: 'normal', assigneeName: null, ownerBucket: 'me', dueDate: '2026-01-01', isOverdue: true, isDueToday: false, url: null, projectName: null,
+  updatedAt: minutesAgo(30), ...extra,
+});
+
+function engine(): SyncEngine {
+  const push = { getPublicKey: () => null, notifyForCard: async () => false };
+  const voice = { getStatus: () => ({ available: false, backend: 'none', model: '', detail: '' }) };
+  return new SyncEngine(store, config, push as never, voice as never, undefined, contexts);
+}
+
+/** Has everything filed by the list as it is, as any read does. */
+const look = () => contexts.getState();
+const cardGroup = (id: string) => store.getCardById(id)?.groupId;
+const cardGroups = (...ids: string[]) => ids.map(cardGroup);
+const commsGroup = (id: string) => store.getCommsById(id)?.groupId;
+
+describe('the group that something stands in', () => {
+  it('is that of its thread, on this computer and on a linked one', () => {
+    listed({ threads: { [`${HERE}/t-1`]: 'group_n', [`${LAPTOP}/t-1`]: 'group_h' } });
+    look();
+    addCard('here', here('t-1'));
+    // Before T3 has written its ID, a link says `local` for this computer.
+    addCard('local', { threadId: 't-1', threadLink: 't3-thread://v2/local/t-1' });
+    addCard('no-link', { threadId: 't-1' });
+    addCard('laptop', onLaptop('t-1'));
+    addComms('draft', { ...onLaptop('t-1'), direction: 'outbound_draft', state: 'pending_review' });
+    store.replaceWorkstreams([stream('t-1'), stream('t-2')]);
+    expect(cardGroups('here', 'local', 'no-link', 'laptop')).toEqual(['group_n', 'group_n', 'group_n', 'group_h']);
+    expect(commsGroup('draft')).toBe('group_h');
+    expect(store.listWorkstreams().map(({ id, groupId }) => [id, groupId])).toEqual([['t-1', 'group_n'], ['t-2', 'Studio']]);
+    // Threads that a machine has at the moment and nothing stores.
+    const groupOf = contexts.groupOf();
+    expect([groupOf('services', { machine: LAPTOP, id: 't-1' }), groupOf('services', { machine: LAPTOP, id: 't-9' }), groupOf('gone')]).toEqual(['group_h', 'Studio', null]);
+  });
+
+  it('is that of its repository, its task or its project when it has no thread', () => {
+    listed({ places: { 'github.com/acme/web': 'group_n', 'linear:APP-1': 'group_h', [`${HERE}:p-site`]: 'group_n' } });
+    look();
+    addCard('linked:github:Acme/Web/pull/12', { kind: 'linked_item' });
+    addCard('linked:github:acme/other/pull/3', { kind: 'linked_item' });
+    store.replaceTrackerItems('linear', [task('APP-1'), task('APP-2')]);
+    store.replaceProjects(['p-site', 'p-none'].map((id) => ({ id, title: id, workspace: 'acme', defaultProvider: null, defaultModel: null })));
+    expect(cardGroups('linked:github:Acme/Web/pull/12', 'linked:github:acme/other/pull/3')).toEqual(['group_n', 'Studio']);
+    expect(store.listTrackerItems().map(({ issueKey, groupId }) => [issueKey, groupId])).toEqual([['APP-1', 'group_h'], ['APP-2', 'Studio']]);
+    expect(store.listProjects().map(({ id, groupId }) => [id, groupId])).toEqual([['p-none', 'acme'], ['p-site', 'group_n']]);
+  });
+
+  it('is the one the settings file files it in while the list has it nowhere, and none when that left the list', () => {
+    listed({ groups: [ACME, NORTHWIND] });
+    look();
+    addCard('acme-ask', { ...here('t-1'), workspace: 'acme' });
+    addCard('studio-ask', here('t-2'));
+    addComms('chat');
+    expect([...cardGroups('acme-ask', 'studio-ask'), commsGroup('chat')]).toEqual(['acme', null, null]);
+  });
+
+  it('is found again as soon as a thread begins to answer to another title', () => {
+    listed({});
+    look();
+    store.replaceWorkstreams([stream('t-1')]);
+    store.replaceWorkstreams([stream('t-1', { workspace: 'acme' })]);
+    expect(store.listWorkstreams()[0]!.groupId).toBe('acme');
+  });
+});
+
+describe('another list', () => {
+  const seed = () => {
+    listed({ threads: { [`${HERE}/t-1`]: 'group_n', [`${LAPTOP}/t-1`]: 'group_n' } });
+    look();
+    addCard('first', { ...here('t-1'), askCreatedAt: minutesAgo(50) });
+    addCard('second', { ...onLaptop('t-1'), askCreatedAt: minutesAgo(40) });
+    addCard('later', { ...here('t-1'), status: 'snoozed', snoozedUntil: minutesAgo(-60) });
+    addCard('done', { ...here('t-1'), status: 'done', resolvedAt: minutesAgo(5) });
+    addCard('other', { askCreatedAt: minutesAgo(45) });
+    addComms('draft', { ...here('t-1'), direction: 'outbound_draft', state: 'pending_review' });
+  };
+
+  it('moves open and closed cards and drafts with their workstream, and changes nothing else of them', () => {
+    seed();
+    const rows = () => store.listSnapshotCards().map(({ groupId: _group, ...rest }) => rest);
+    const before = rows();
+    listed({ threads: { [`${HERE}/t-1`]: 'group_h', [`${LAPTOP}/t-1`]: 'group_h' } });
+    look();
+    expect(cardGroups('first', 'second', 'later', 'done', 'other')).toEqual(['group_h', 'group_h', 'group_h', 'group_h', 'Studio']);
+    expect(commsGroup('draft')).toBe('group_h');
+    // The state, the version, the times and the order: with these a page would show a card as new.
+    expect(rows()).toEqual(before);
+  });
+
+  it('is asked once, not once for each card and read', () => {
+    seed();
+    listed({ threads: { [`${HERE}/t-1`]: 'group_h' } });
+    asked = 0;
+    look();
+    const once = asked;
+    for (let i = 0; i < 20; i += 1) [look(), contexts.hiddenGroups(), contexts.pushFilter(), contexts.groupOf()];
+    expect([once, asked]).toEqual([5, 5]);
+  });
+
+  it('leaves everything of a machine that is away where it stood, also over a restart', () => {
+    seed();
+    store.replaceWorkstreams([stream('t-1')]);
+    listed({ threads: { [`${HERE}/t-1`]: 'group_h' }, away: [HERE, LAPTOP] });
+    restart();
+    look();
+    expect(cardGroups('first', 'second', 'done')).toEqual(['group_n', 'group_n', 'group_n']);
+    // The rows of threads are written anew with each read.
+    store.replaceWorkstreams([stream('t-1', { title: 'Another title' }), stream('t-2')]);
+    expect(store.listWorkstreams().map(({ id, groupId }) => [id, groupId])).toEqual([['t-1', 'group_n'], ['t-2', 'Studio']]);
+    // A new ask of a thread stands where its others stand.
+    addCard('new', { ...onLaptop('t-1'), workspace: 'acme' });
+    expect(cardGroup('new')).toBe('group_n');
+
+    listed({ threads: { [`${HERE}/t-1`]: 'group_h' } });
+    look();
+    expect(cardGroups('first', 'second', 'new')).toEqual(['group_h', 'Studio', 'acme']);
+  });
+
+  it('follows a group into the one it went to, over several steps, while nobody can say more', () => {
+    seed();
+    listed({ groups: [ACME, STUDIO, HARBOR], went: { group_n: 'group_x', group_x: 'group_h', a: 'b', b: 'a' }, away: [HERE, LAPTOP] });
+    expect(look().movedGroups).toEqual({ group_n: 'group_h', group_x: 'group_h' });
+    expect(cardGroups('first', 'second')).toEqual(['group_h', 'group_h']);
+  });
+
+  it('that cannot be read leaves everything where it stood, and is tried again with the next look', () => {
+    seed();
+    const warned = vi.spyOn(console, 'warn').mockReturnValue();
+    listed({ threads: { [`${HERE}/t-1`]: 'group_h' } });
+    const { groupOf } = list;
+    list = { ...list, groupOf: (machine, id) => { if (machine === LAPTOP) throw new Error('gone'); return groupOf(machine, id); } };
+    expect(look().contexts.map(({ contextId }) => contextId)).toEqual(['acme', 'Studio', 'group_n', 'group_h']);
+    expect(cardGroups('first', 'second')).toEqual(['group_n', 'group_n']);
+    expect(warned).toHaveBeenCalled();
+    list = { ...list, groupOf };
+    look();
+    expect(cardGroups('first', 'second')).toEqual(['group_h', 'Studio']);
+  });
+
+  it('reaches an open page as a change of the rows that moved', () => {
+    seed();
+    const sync = engine();
+    const pages = new StateLog<DashboardSnapshot>();
+    const has = stateName(pages.settle(sync.buildSnapshot()));
+    listed({ threads: { [`${HERE}/t-1`]: 'group_h', [`${LAPTOP}/t-1`]: 'group_n' } });
+    pages.settle(sync.buildSnapshot());
+    const { cards, comms } = pages.since(has)!.lists!;
+    expect(cards!.put.map(([, row]) => [(row as InboxCard).id, (row as InboxCard).groupId]).sort())
+      .toEqual([['done', 'group_h'], ['first', 'group_h'], ['later', 'group_h']]);
+    expect(comms!.put).toMatchObject([[0, { id: 'draft', groupId: 'group_h' }]]);
+    // Nothing changed places.
+    expect([cards!.order, comms!.order, cards!.gone]).toEqual([undefined, undefined, undefined]);
+  });
+});
+
+describe('what a change of groups alerts', () => {
+  const mayAlert = (id: string) => {
+    const card = store.getCardById(id)!;
+    return contexts.pushFilter()(card) && !store.hasPushBeenSent(pushKey(card));
+  };
+  const hide = (contextId: string, hidden = true) => contexts.update({ contextId, hidden });
+
+  it('is nothing for what comes out of a hidden group, except an ask that the list has only now seen', () => {
+    listed({ threads: { [`${HERE}/t-1`]: 'group_h', [`${HERE}/t-2`]: 'group_h' } });
+    hide('group_h');
+    addCard('old', here('t-1'));
+    addCard('of-now', { ...here('t-2'), askCreatedAt: new Date().toISOString() });
+    addCard('elsewhere', here('t-3'));
+    expect(['old', 'of-now', 'elsewhere'].map(mayAlert)).toEqual([false, false, true]);
+    listed({ threads: { [`${HERE}/t-1`]: 'group_n', [`${HERE}/t-2`]: 'group_n' } });
+    look();
+    expect(cardGroups('old', 'of-now')).toEqual(['group_n', 'group_n']);
+    expect(['old', 'of-now', 'elsewhere'].map(mayAlert)).toEqual([false, true, true]);
+  });
+
+  it('is nothing at the first start after the update, when nothing stored had a group yet', () => {
+    // As the version before left it: a context that was hidden, and rows that nobody filed under a group.
+    store.close();
+    store = openStore();
+    new ContextStore(store).write(new Map([['Studio', true]]));
+    addCard('hidden-ask', here('t-1'));
+    addCard('shown-ask', { ...here('t-2'), workspace: 'acme' });
+    expect(cardGroups('hidden-ask', 'shown-ask')).toEqual([null, null]);
+    const versions = store.listCards().map(({ id, updatedAt }) => [id, updatedAt]);
+
+    listed({ threads: { [`${HERE}/t-1`]: 'group_n' } });
+    start();
+    look();
+    expect(cardGroups('hidden-ask', 'shown-ask')).toEqual(['group_n', 'acme']);
+    expect(['hidden-ask', 'shown-ask'].map(mayAlert)).toEqual([false, true]);
+    expect(store.listCards().map(({ id, updatedAt }) => [id, updatedAt])).toEqual(versions);
+    // The one that is hidden stays hidden under its name.
+    expect(look().hiddenContextIds).toEqual(['Studio']);
+  });
+});
+
+describe('a new install', () => {
+  it('leaves Work and Personal with the first groups, and loses nothing that stood there', () => {
+    config.workspaces = [workspace('work', 'Work'), workspace('personal', 'Personal')];
+    listed({ groups: [['work', 'Work'], ['personal', 'Personal']] });
+    look();
+    addCard('ask', { ...here('t-1'), workspace: 'work' });
+    addCard('no-thread', { workspace: 'work' });
+    addComms('chat', { workspace: 'work' });
+    expect([...cardGroups('ask', 'no-thread'), commsGroup('chat')]).toEqual(['work', 'work', 'work']);
+
+    listed({ groups: [NORTHWIND, HARBOR], threads: { [`${HERE}/t-1`]: 'group_n' } });
+    expect(look().contexts.map(({ label }) => label)).toEqual(['Northwind', 'Harbor']);
+    expect([...cardGroups('ask', 'no-thread'), commsGroup('chat')]).toEqual(['group_n', null, null]);
+    expect(store.listSnapshotCards(60, ['group_n', 'group_h']).map(({ id }) => id)).toEqual(['no-thread']);
+    expect(store.listComms(['group_n', 'group_h']).map(({ id }) => id)).toEqual(['chat']);
+  });
+});
+
+describe('what comes in from an account', () => {
+  const send = (connector: string, ...workspaceIds: string[]) => {
+    routes[connector] = { mode: workspaceIds.length ? 'selected' : 'all', workspaceIds, updatedAt: null };
+    contexts.rerouted();
+  };
+
+  it('stands in the group the person chose, and follows that one when it goes into another', () => {
+    listed({ places: { 'github.com/acme/web': 'group_n' } });
+    look();
+    addCard('linked:github:acme/web/pull/1', { kind: 'linked_item' });
+    addComms('linked:slack:C1');
+    send('slack', 'group_h');
+    send('github', 'group_h', 'group_n');
+    // Of several, a pull request goes to the one it belongs to.
+    expect([cardGroup('linked:github:acme/web/pull/1'), commsGroup('linked:slack:C1')]).toEqual(['group_n', 'group_h']);
+    send('github', 'group_h');
+    expect(cardGroup('linked:github:acme/web/pull/1')).toBe('group_h');
+    addComms('linked:slack:C2');
+    expect(commsGroup('linked:slack:C2')).toBe('group_h');
+
+    listed({ groups: [ACME, STUDIO, NORTHWIND], went: { group_h: 'group_n' } });
+    look();
+    expect([cardGroup('linked:github:acme/web/pull/1'), commsGroup('linked:slack:C2')]).toEqual(['group_n', 'group_n']);
+    send('slack');
+    expect(commsGroup('linked:slack:C2')).toBe('Studio');
+  });
+
+  it('counts a workspace that was chosen before there were groups as its group', () => {
+    addComms('linked:slack:C1', { workspace: 'acme' });
+    send('slack', 'launch');
+    expect(commsGroup('linked:slack:C1')).toBe('Studio');
+    send('slack', 'gone');
+    expect(commsGroup('linked:slack:C1')).toBe('acme');
+  });
+});
+
+describe('a card that counts due tasks', () => {
+  it('shows under each group of its tasks, and says nothing of a hidden one', () => {
+    listed({ places: { 'linear:APP-1': 'group_n', 'linear:SHOP-1': 'group_h' } });
+    look();
+    store.replaceTrackerItems('linear', [task('APP-1'), task('SHOP-1')]);
+    addCard('due', { kind: 'tracker_triage', title: '2 tracker items due (2 overdue)', body: 'APP-1 and SHOP-1', metadata: { trackerItemIds: ['task-APP-1', 'task-SHOP-1'] } });
+    const sync = engine();
+    const [both] = sync.buildSnapshot().cards;
+    expect(both).toMatchObject({ groupId: null, taskGroups: ['group_n', 'group_h'], title: '2 tracker items due (2 overdue)' });
+    expect(contexts.getState().contexts.map(({ contextId, activeItemCount }) => [contextId, activeItemCount]))
+      .toEqual([['acme', 0], ['Studio', 0], ['group_n', 1], ['group_h', 1]]);
+
+    contexts.update({ contextId: 'group_h', hidden: true });
+    const shown = sync.buildSnapshot();
+    expect(shown.cards).toMatchObject([{ taskGroups: ['group_n'], title: '1 tracker item due (1 overdue)', metadata: { trackerItemIds: ['task-APP-1'] } }]);
+    expect(JSON.stringify([shown.cards, shown.trackers])).not.toContain('SHOP-1');
+    contexts.update({ contextId: 'group_n', hidden: true });
+    expect(sync.buildSnapshot().cards).toEqual([]);
+    // Hiding is only for the eye: the stored card still counts both.
+    expect(store.getCardById('due')?.metadata.trackerItemIds).toEqual(['task-APP-1', 'task-SHOP-1']);
+  });
+
+  it('stands in the group of its tasks when that is one, and moves with them', () => {
+    listed({ places: { 'linear:APP-1': 'group_n', 'linear:APP-2': 'group_n' } });
+    look();
+    store.replaceTrackerItems('linear', [task('APP-1'), task('APP-2')]);
+    addCard('due', { kind: 'tracker_triage', metadata: { trackerItemIds: ['task-APP-1', 'task-APP-2'] } });
+    expect(cardGroup('due')).toBe('group_n');
+    listed({ places: { 'linear:APP-1': 'group_h', 'linear:APP-2': 'group_h' } });
+    look();
+    expect(cardGroup('due')).toBe('group_h');
+  });
+});
+
+it('files 5,000 threads and 500 cards again with one question for each', () => {
+  const threads = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`${i % 2 ? HERE : LAPTOP}/t-${i}`, i % 3 ? 'group_n' : 'group_h']));
+  listed({ threads });
+  look();
+  store.transaction(() => {
+    for (let i = 0; i < 500; i += 1) addCard(`card-${i}`, { ...(i % 2 ? here : onLaptop)(`t-${i}`), status: i % 5 ? 'done' : 'open', body: 'Which region goes first? '.repeat(40) });
+  });
+  store.replaceWorkstreams(Array.from({ length: 2500 }, (_, i) => stream(`t-${2 * i + 1}`)));
+  listed({ threads: Object.fromEntries(Object.entries(threads).map(([id, group]) => [id, group === 'group_n' ? 'group_h' : 'group_n'])) });
+  asked = 0;
+  const from = performance.now();
+  look();
+  const took = performance.now() - from;
+  expect(asked).toBe(3000);
+  expect(cardGroups('card-1', 'card-3')).toEqual(['group_h', 'group_n']);
+  // Far above what it takes, so that a busy computer passes too.
+  expect(took).toBeLessThan(5000);
+});

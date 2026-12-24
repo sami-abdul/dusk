@@ -2,7 +2,7 @@ import { CARDS_STAY } from '@dusk/shared/alerts';
 import type { HealthCheck, InboxCard } from '@dusk/shared/types';
 import { getConnectorCatalogEntry } from '../connectors/catalog.js';
 import type { WorkspaceRoute } from '../connectors/types.js';
-import { classifyWorkspace, fallbackWorkspaceId } from '../config.js';
+import { classifyWorkspace, fallbackWorkspaceId, workspaceContextName } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
 import type { LinkedItem } from './types.js';
 
@@ -21,9 +21,16 @@ export function connectorName(connectorId: string): string {
   return getConnectorCatalogEntry(connectorId)?.name ?? connectorId;
 }
 
-/** The workspaces chosen for an account. One that was removed since counts no more, so nothing goes to it. */
-export function routedWorkspaces(config: Pick<RuntimeConfig, 'workspaces'>, route: WorkspaceRoute): string[] {
-  return route.mode === 'selected' ? route.workspaceIds.filter((id) => config.workspaces.some((ws) => ws.id === id)) : [];
+/**
+ * The workspaces chosen for an account, each by its own ID or by the group it is in. One that was removed since counts
+ * no more, so nothing goes to it, and a group that was found has none.
+ */
+export function routedWorkspaces({ workspaces }: Pick<RuntimeConfig, 'workspaces'>, route: WorkspaceRoute): string[] {
+  if (route.mode !== 'selected') return [];
+  return route.workspaceIds.flatMap((id) => {
+    const named = workspaces.some((ws) => ws.id === id);
+    return workspaces.filter((ws) => (named ? ws.id : workspaceContextName(ws)) === id).map((ws) => ws.id);
+  });
 }
 
 /**

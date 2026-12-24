@@ -189,8 +189,8 @@ describe('context list', () => {
   it('groups workspaces that name the same context', () => {
     expect(listContexts([services, alpha, launch])).toEqual([
       {
-        id: 'Studio', label: 'Studio', description: 'Studio: Services, Studio: Launch',
-        workspaceIds: ['services', 'launch'],
+        // The names of its workspaces stay off the page, which knows only groups.
+        id: 'Studio', label: 'Studio', description: null, workspaceIds: ['services', 'launch'],
       },
       { id: 'alpha', label: 'Context Alpha', description: 'Client delivery', workspaceIds: ['alpha'] },
     ]);
@@ -212,7 +212,7 @@ describe('context list', () => {
   it('adds a workspace to the one its context names, under that label', () => {
     const extra = workspace('extra', 'Extra', { context: 'alpha' });
     expect(listContexts([alpha, extra])).toEqual([{
-      id: 'alpha', label: 'Context Alpha', description: 'Context Alpha, Extra', workspaceIds: ['alpha', 'extra'],
+      id: 'alpha', label: 'Context Alpha', description: null, workspaceIds: ['alpha', 'extra'],
     }]);
   });
 
@@ -224,14 +224,14 @@ describe('context list', () => {
           hidden: false, backgroundSyncActive: true, activeItemCount: 0, updatedAt: null,
         },
         {
-          contextId: 'Studio', label: 'Studio', description: 'Studio: Services, Studio: Launch',
-          workspaceIds: ['services', 'launch'],
+          contextId: 'Studio', label: 'Studio', description: null, workspaceIds: ['services', 'launch'],
           hidden: false, backgroundSyncActive: true, activeItemCount: 0, updatedAt: null,
         },
       ],
       hiddenContextIds: [],
       hiddenWorkspaceIds: [],
-      backgroundSyncNote: 'Hidden workspaces stay up to date.',
+      movedGroups: {},
+      backgroundSyncNote: 'Hidden groups stay up to date.',
     });
 
     configure([alpha, workspace('beta', 'Context Beta')]);
@@ -414,16 +414,16 @@ describe('snapshot of a hidden context', () => {
     expect(listed(await setHidden('Studio', true))).toEqual(['third', 'second', 'first']);
   });
 
-  it('keeps host alerts in view while any context is', async () => {
+  it('keeps host alerts in view whatever is hidden, and names no group for them', async () => {
     addCard('expired-sign-in', 'services', { kind: 'auth_grant', sourceRef: 'health:sub-auth:slot' });
     addAudit('card', 'expired-sign-in');
     const hidden = await setHidden('Studio', true);
-    expect(hidden.cards).toMatchObject([{ id: 'expired-sign-in', workspace: 'alpha' }]);
+    expect(hidden.cards).toMatchObject([{ id: 'expired-sign-in', workspace: 'services', groupId: null }]);
     expect(hidden.recentAudit).toMatchObject([{ targetId: 'expired-sign-in' }]);
     expect(hidden.counts.needsYou).toBe(1);
     expect(hidden.contextVisibility.contexts[1].activeItemCount).toBe(0);
-    expect(server.store.getCardById('expired-sign-in')?.workspace).toBe('services');
-    expect((await setHidden('alpha', true)).cards).toEqual([]);
+    expect(server.store.getCardById('expired-sign-in')?.groupId).toBe('Studio');
+    expect((await setHidden('alpha', true)).cards).toMatchObject([{ id: 'expired-sign-in', groupId: null }]);
   });
 
   it('can be empty, with every context still listed', async () => {

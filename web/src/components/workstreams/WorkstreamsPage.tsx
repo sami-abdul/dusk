@@ -14,7 +14,7 @@ import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { spring } from '@/lib/springs';
 import type { ContextVisibilityEntry, WorkstreamsAnswer } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { WORK_TABS, countWork, firstToShow, listWork, pickedGroup, rowsInOrder, shownWork, type WorkTab } from '@/lib/workstreams-list';
+import { WORK_TABS, countWork, firstToShow, listWork, rowsInOrder, shownWork, type WorkTab } from '@/lib/workstreams-list';
 import { counted } from '@/lib/workstreams-words';
 import { LoosePanel } from './LoosePanel';
 import { WorkItems } from './WorkItems';
@@ -105,7 +105,7 @@ export function WorkstreamsPage({
   const words = useDeferredValue(query);
 
   // ---- What the page shows ----
-  const groupId = pickedGroup(workspaceFilter, contexts);
+  const groupId = workspaceFilter === 'all' ? null : workspaceFilter;
   const shown = useMemo(() => shownWork(answer, groupId), [answer, groupId]);
   const counts = useMemo(() => countWork(shown.rows), [shown]);
   const searched = words.trim() !== '';

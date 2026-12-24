@@ -29,7 +29,7 @@ export function unsortable(config: { workspaces: readonly TrackerSelectors[] }, 
   if (tracker !== 'linear' && tracker !== 'plane') return null;
   const [scope, word] = UNKNOWN_GROUPS[tracker];
   return selectorsUse(config.workspaces, tracker, scope)
-    ? `A workspace here picks ${NAMES[tracker]} issues by ${word}, which ${BRAND.name} can read only with a key`
+    ? `Your settings file picks ${NAMES[tracker]} issues by ${word}, which ${BRAND.name} can read only with a key`
     : null;
 }
 

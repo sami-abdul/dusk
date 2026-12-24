@@ -37,6 +37,7 @@ import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { api, ApiError, formatLocalTime, formatRelativeTime } from '@/lib/api';
 import { useAgainWhenBack } from '@/lib/away';
 import { lazyPart } from '@/lib/chunk-recovery';
+import { readGroups } from '@/lib/groups';
 import { pr11Api } from '@/lib/pr11-api';
 import { SETTINGS_AUTOMATION_TAB } from '@dusk/shared';
 import type {
@@ -635,8 +636,7 @@ export function AutomationSettingsView({
         <TabsPanel index={2} selectedIndex={SETTINGS_SECTIONS.indexOf(activeSection)} idPrefix="settings">
           <Suspense fallback={<SettingsSkeleton />}>
             <ConnectorsView
-              workspaces={snapshot.workspaces}
-              hiddenWorkspaceIds={snapshot.contextVisibility?.hiddenWorkspaceIds}
+              groups={readGroups(snapshot)}
               openTool={movedOn ? null : openTool}
             />
           </Suspense>

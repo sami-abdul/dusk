@@ -78,7 +78,7 @@ class UnknownGroupError extends Error {
 }
 
 /** The groups of the settings file alone, where nothing says more. */
-const settingsOnly = (config: Pick<RuntimeConfig, 'workspaces'>): GroupSources => ({
+const settingsOnly = (config: Pick<RuntimeConfig, 'workspaces'>) => (): GroupSources => ({
   list: (): Filing => ({
     version: 0, groups: listContexts(config.workspaces).map(({ id, label }) => ({ id, name: label, hidden: false })), went: {},
     groupOf: () => null, groupOfPlace: () => null,
@@ -98,7 +98,7 @@ export class ContextService {
   constructor(
     store: Store,
     private readonly config: Pick<RuntimeConfig, 'workspaces' | 't3EnvironmentId'>,
-    sources: GroupSources = settingsOnly(config)
+    sources: () => GroupSources | null = settingsOnly(config)
   ) {
     this.saved = new ContextStore(store);
     this.grouping = new Grouping(store, config, sources, (workspace) => this.contextOf(workspace), () => this.alertsBy());
@@ -123,7 +123,7 @@ export class ContextService {
       contexts,
       hiddenContextIds: hidden.map((context) => context.contextId),
       hiddenWorkspaceIds: hidden.flatMap((context) => context.workspaceIds),
-      movedGroups: { ...this.grouping.current()?.went },
+      movedGroups: this.grouping.moved(),
     };
   }
 

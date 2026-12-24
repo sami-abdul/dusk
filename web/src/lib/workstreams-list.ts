@@ -1,6 +1,6 @@
 import { WORKSTREAM_STANDINGS } from '@dusk/shared';
 import type {
-  ContextVisibilityEntry, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace,
+  FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace,
   WorkstreamsAnswer, WorkstreamStanding,
 } from './types';
 
@@ -41,15 +41,6 @@ export const PINNED = 'pinned';
 const rank = (standing: WorkstreamStanding) => WORKSTREAM_STANDINGS.indexOf(standing);
 /** The one that needs the person first. The server's order stands among equals. */
 const byStanding = (a: WorkHit, b: WorkHit) => rank(a.row.standing) - rank(b.row.standing);
-
-/**
- * The group that the app's own filter means. A group from the settings file has the ID of its context,
- * and the filter names one of the context's workspaces.
- */
-export function pickedGroup(filter: string, contexts: readonly ContextVisibilityEntry[] = []): string | null {
-  if (!filter || filter === 'all') return null;
-  return contexts.find((context) => context.workspaceIds.includes(filter))?.contextId ?? filter;
-}
 
 export interface ShownWork {
   groups: WorkGroup[];

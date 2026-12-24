@@ -5,10 +5,10 @@ import type { InboxCard, RuntimeConfig } from '../types.js';
 import type { Filing } from '../workstreams/found/filing.js';
 
 export interface GroupSources {
-  /** The list of workstreams. Left out until it is up. */
-  list?: () => Filing;
-  /** Which groups the person chose for what comes in from an account. Left out until the accounts are up. */
-  routeOf?: (connectorId: string) => WorkspaceRoute;
+  /** The list of workstreams as it is now. */
+  list: () => Filing;
+  /** Which groups the person chose for what comes in from an account. */
+  routeOf: (connectorId: string) => WorkspaceRoute;
 }
 
 /** The group of a thread, or of what has only a workspace. */
@@ -59,7 +59,8 @@ export class Grouping {
   constructor(
     private readonly store: Store,
     private readonly config: Pick<RuntimeConfig, 'workspaces' | 't3EnvironmentId'>,
-    private readonly sources: GroupSources,
+    /** Null until the list and the accounts are up. */
+    private readonly sources: () => GroupSources | null,
     /** The context of a workspace, or null when the settings file has no such workspace. */
     private readonly contextOf: (workspace: string) => string | null,
     /** Which cards may alert, each by the group it is given with. */
@@ -70,7 +71,7 @@ export class Grouping {
 
   /** The list, or null while it is not up. When it is another one, everything stored is filed by it first. */
   current(): Filing | null {
-    const list = this.sources.list?.();
+    const list = this.sources()?.list();
     const { workspaces, t3EnvironmentId: machine } = this.config;
     const same = this.filedFor?.workspaces === workspaces && this.filedFor.machine === machine && this.list?.version === list?.version;
     if (!list || same) return this.list;
@@ -103,10 +104,23 @@ export class Grouping {
     this.current();
   }
 
-  /** The group that a group is by now: itself, or the one that its work went to. */
+  /** The groups that are gone, each with the one its work is in now. */
+  moved(): Record<string, string> {
+    const { went = {} } = this.current() ?? {};
+    return Object.fromEntries(Object.keys(went).flatMap((id) => {
+      const now = this.byNow(id);
+      return now && now !== id ? [[id, now]] : [];
+    }));
+  }
+
+  /** The group that a group is by now: itself, or the one that its work went to, also over several steps. */
   private byNow(id: string): string | null {
-    const now = this.listed.has(id) ? id : this.list?.went[id];
-    return now && this.listed.has(now) ? now : null;
+    const passed = new Set<string>();
+    for (let at: string | undefined = id; at && !passed.has(at); at = this.list?.went[at]) {
+      if (this.listed.has(at)) return at;
+      passed.add(at);
+    }
+    return null;
   }
 
   /** `stood` is the group the row has so far. It stays there while nobody can say another. */
@@ -174,11 +188,10 @@ export class Grouping {
   private ofAccount(list: Filing, name: string, settle: (found: Found) => string | null): string | null {
     const [, connector, item] = /^linked:([^:]+):(.*)$/s.exec(name) ?? [];
     if (!connector) return settle(null);
-    const route = this.sources.routeOf?.(connector);
-    if (!route) return settle(undefined);
     const repository = connector === 'github' ? /^[^/]+\/[^/]+(?=\/)/.exec(item)?.[0].toLowerCase() : undefined;
     const group = settle(repository ? list.groupOfPlace({ kind: 'repository', key: `github.com/${repository}` }) : null);
-    const chosen = route.mode === 'selected' ? route.workspaceIds.flatMap((id) => this.byNow(this.contextOf(id) ?? id) ?? []) : [];
+    const { mode, workspaceIds } = this.sources()!.routeOf(connector);
+    const chosen = mode === 'selected' ? workspaceIds.flatMap((id) => this.byNow(this.contextOf(id) ?? id) ?? []) : [];
     return chosen.length === 0 || (group && chosen.includes(group)) ? group : chosen[0];
   }
 

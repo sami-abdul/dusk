@@ -1,7 +1,7 @@
 import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCheck } from 'lucide-react';
-import { isHostAlert, onlyClosesByItself } from '@dusk/shared';
+import { inGroup, isHostAlert, onlyClosesByItself } from '@dusk/shared';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { AlertCard } from '@/components/inbox/AlertCard';
 import { CardDetail } from '@/components/inbox/CardDetail';
@@ -26,6 +26,7 @@ import {
   setActiveChunkRecoveryCardId,
 } from '@/lib/chunk-recovery';
 import type { Source } from '@/lib/environments-api';
+import { groupNamer } from '@/lib/groups';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
@@ -451,12 +452,12 @@ export function InboxView({
   onOpenConnectors,
   onCover,
 }: InboxViewProps) {
-  // After a reload the card that was on the screen opens again, in its tab. Not when the workspace was
+  // After a reload the card that was on the screen opens again, in its tab. Not when the group was
   // changed in another view since: a phone would then show a card nobody opened.
   const [reloadedCardId, setReloadedCardId] = useState(() => {
     const id = selectedCardId || jumpRequest ? null : peekChunkReloadCardId();
     const card = id ? linkedCard(snapshot.cards, id) : undefined;
-    return card && (workspaceFilter === 'all' || card.workspace === workspaceFilter) ? card.id : null;
+    return card && inGroup(card, workspaceFilter) ? card.id : null;
   });
   const [statusTab, setStatusTab] = useState<QueueStatusTab>(() => {
     // Back from another view, or after a reload, the tab stays as it was, also when the open card was
@@ -523,15 +524,14 @@ export function InboxView({
     return () => window.clearInterval(timer);
   }, []);
 
-  const wsLabelMap = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const w of snapshot.workspaces) m.set(w.id, w.label);
-    return m;
-  }, [snapshot.workspaces]);
+  const { contextVisibility, workspaces } = snapshot;
+  const groupNames = useMemo(() => groupNamer({ contextVisibility, workspaces }), [contextVisibility, workspaces]);
+  // An alert is about what every group runs on, so it names none.
+  const groupLabel = (card: InboxCard) => (workspaceFilter === 'all' && !isHostAlert(card) ? groupNames(card) : null);
 
   const statusScopedCards = useMemo(() => {
     const matches = snapshot.cards.filter((c) => {
-      if (workspaceFilter !== 'all' && c.workspace !== workspaceFilter) return false;
+      if (!inGroup(c, workspaceFilter)) return false;
       if (statusTab === 'open') return c.status === 'open';
       if (statusTab === 'later') return c.status === 'snoozed';
       return c.status === 'done' || c.status === 'hidden';
@@ -583,7 +583,7 @@ export function InboxView({
     [statusTab, filteredCards, nowMs]
   );
 
-  // A batch selection and a thread filter belong to one workspace and one status tab.
+  // A batch selection and a thread filter belong to one group and one status tab.
   useEffect(() => {
     setSelectMode(false);
     setSelectedIds(new Set());
@@ -717,9 +717,9 @@ export function InboxView({
   }
 
   const placeKey = `${statusTab}|${workspaceFilter}`;
-  // Back in a workspace, its own open card counts, also when the list holds the one opened elsewhere,
-  // and also when the workspace was changed in another view.
-  const backInWorkspace = !jumpRequest && lastShown.workspace !== workspaceFilter && listPlaces.has(placeKey);
+  // Back in a group, its own open card counts, also when the list holds the one opened elsewhere,
+  // and also when the group was changed in another view.
+  const backInGroup = !jumpRequest && lastShown.workspace !== workspaceFilter && listPlaces.has(placeKey);
   useEffect(() => {
     lastShown.workspace = workspaceFilter;
   }, [workspaceFilter]);
@@ -728,7 +728,7 @@ export function InboxView({
     : openCardFor({
         listed: filteredCards,
         tab: statusScopedCards,
-        chosenId: backInWorkspace ? null : (chosenCard?.id ?? reloadedCardId),
+        chosenId: backInGroup ? null : (chosenCard?.id ?? reloadedCardId),
         place: listPlaces.get(placeKey),
         // The agent's report on a failed run takes the place of the card the run had before it.
         replacementFor: (gone, place) =>
@@ -843,7 +843,6 @@ export function InboxView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [paletteOpen, selectMode, filteredCards, activeCard, onSelectCard]);
 
-  const showWorkspace = workspaceFilter === 'all';
   const coverageIncomplete = Boolean(
     snapshot.t3Coverage &&
       (snapshot.t3Coverage.incomplete ||
@@ -887,8 +886,7 @@ export function InboxView({
         sections={openSections}
         activeCardId={activeCard?.id ?? null}
         nowMs={nowMs}
-        // An alert is about what every workspace runs on, so it names none.
-        workspaceLabelFor={showWorkspace ? (card) => (isHostAlert(card) ? null : wsLabelMap.get(card.workspace) ?? card.workspace) : null}
+        workspaceLabelFor={groupLabel}
         selectMode={selectMode}
         selectedIds={selectedIds}
         selectedCount={selectedVisibleIds.length}
@@ -966,7 +964,7 @@ export function InboxView({
             card={activeCard}
             snapshot={snapshot}
             nowMs={nowMs}
-            workspaceLabel={showWorkspace ? (wsLabelMap.get(activeCard.workspace) ?? activeCard.workspace) : null}
+            workspaceLabel={groupLabel(activeCard)}
             threadCount={activeCard.threadId ? (threadCardCounts.get(activeCard.threadId) ?? 0) : 0}
             threadFilterActive={Boolean(threadFilter && threadFilter.threadId === activeCard.threadId)}
             onToggleThreadFilter={() => {

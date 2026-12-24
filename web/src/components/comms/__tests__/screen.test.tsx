@@ -141,10 +141,10 @@ describe('the Comms screen', () => {
       expect(marked([...after, mail])).toEqual([[copied.channel, true], ['Outlook', false]]);
     });
 
-    it('says nothing of it while its context is hidden', () => {
+    it('says nothing of it while its group is hidden', () => {
       copy();
-      const hiding = (...hiddenWorkspaceIds: string[]) =>
-        drawn([], { initialTab: 'all', more: { contextVisibility: { hiddenWorkspaceIds } } as never }).count('all');
+      const hiding = (...hiddenContextIds: string[]) =>
+        drawn([], { initialTab: 'all', more: { contextVisibility: { contexts: [], hiddenContextIds } } as never }).count('all');
       expect([hiding('studio'), hiding('northwind')]).toEqual([0, 1]);
     });
 
@@ -285,7 +285,7 @@ describe('what an empty place says', () => {
   const nobody = (props: Partial<ComponentProps<typeof Nobody>>) => {
     installBrowser();
     return renderToStaticMarkup(
-      <Nobody tab="waiting_on_you" counts={{ waiting_on_you: 0, drafts: 0, all: 3 }} anyone workspaceLabel={null} inNeedsYou={0}
+      <Nobody tab="waiting_on_you" counts={{ waiting_on_you: 0, drafts: 0, all: 3 }} anyone groupLabel={null} inNeedsYou={0}
         syncing={false} onTab={() => {}} onOpenNeedsYou={() => {}} {...props} />
     );
   };
@@ -293,7 +293,7 @@ describe('what an empty place says', () => {
   it('leads to the drafts when nobody waits and an agent wrote some', () => {
     expect(nobody({ counts: { waiting_on_you: 0, drafts: 2, all: 3 } })).toContain('Check 2 drafts');
     expect(nobody({})).not.toContain('data-show-drafts');
-    expect(nobody({ workspaceLabel: 'Studio' })).toContain('Nobody waits on you in Studio');
+    expect(nobody({ groupLabel: 'Studio' })).toContain('Nobody waits on you in Studio');
   });
 
   it('says where the drafts are when they are cards', () => {

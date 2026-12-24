@@ -433,7 +433,7 @@ export class EnvironmentAggregator {
   constructor(
     private readonly config: RuntimeConfig, private readonly asks: EnvironmentAskStore, private readonly store: Store,
     /** Says in which group each thread stands, by the list as it is when it is called. */
-    private readonly groups: () => GroupOf
+    private readonly groups: () => GroupOf = () => () => null
   ) {
     this.cards = new LinkedCards(config, store, asks, (id) => this.hosts.get(id)?.adapter.host, (ask) => {
       const state = this.hosts.get(ask.environmentId)?.threads.get(ask.nativeThreadId);
@@ -538,7 +538,7 @@ export class EnvironmentAggregator {
     if (!state) return;
     const key = scoped(environmentId, state.row.id);
     this.removed.delete(key);
-    this.removed.set(key, classifyWorkspace(this.config, state.row.title));
+    this.removed.set(key, this.place(environmentId, state).groupId);
     while (this.removed.size > REMOVED_LIMIT) this.removed.delete(this.removed.keys().next().value!);
   }
 

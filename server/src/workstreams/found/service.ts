@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { Store } from '../../db.js';
 import { listContexts } from '../../contexts/service.js';
 import type { MachineThreadList } from '../../t3-host/aggregator.js';
@@ -6,6 +7,7 @@ import type {
   WorkPlaceMove, WorkstreamChange, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFinding, WorkstreamsFoundEvent,
 } from '../../types.js';
 import type { SourceSnapshot } from '../service.js';
+import type { Filing } from './filing.js';
 import { FoundStore } from './store.js';
 
 export interface FoundDependencies {
@@ -22,6 +24,8 @@ export interface FoundDependencies {
   };
   /** Tells every open window that the list changed. */
   announce?: (event: WorkstreamsFoundEvent) => void;
+  /** `filing` gives another list, so that everything else can stand in another group. */
+  refiled?: () => void;
   /** A group was hidden or shown, which changes what every other screen shows. */
   visibilityChanged?: () => void;
 }
@@ -43,6 +47,7 @@ export class FoundWorkstreams {
   private readonly saved: FoundStore;
   /** The list as open windows last heard of it, to tell them only of a change. */
   private told = '';
+  private filed: Filing = { version: 0, groups: [], went: {}, groupOf: () => null, groupOfPlace: () => null };
   private looking?: NodeJS.Timeout;
   private stopped = false;
 
@@ -112,10 +117,19 @@ export class FoundWorkstreams {
     return this.changed();
   }
 
+  /** The list, for whatever has a thread and has to know its group. */
+  filing(): Filing {
+    const groups = this.groups().map(({ id, name, hidden }) => ({ id, name, hidden }));
+    if (!isDeepStrictEqual(groups, this.filed.groups)) this.filed = { ...this.filed, version: this.filed.version + 1, groups };
+    return this.filed;
+  }
+
   /** Tells the open windows that something outside changed the list, such as a group hidden in Settings. */
   announce(): void {
     const answer = this.answer();
     this.told = JSON.stringify(answer);
+    const { version } = this.filed;
+    if (this.filing().version !== version) this.deps.refiled?.();
     this.deps.announce?.({ state: answer.finding.state });
   }
 

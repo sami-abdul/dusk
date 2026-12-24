@@ -563,8 +563,8 @@ describe('a workspace that picks issues by something only a key can read', () =>
     { id: 'launch', label: 'Launch', threadTitlePatterns: [], commsFilePatterns: [], trackerSources: ['linear', 'plane'], ...selectors },
   ] as unknown as WorkspaceDefinition[];
   const CASES = [
-    ['linear', 'Linear', { linearInitiatives: ['Launch'] }, 'A workspace here picks Linear issues by initiative, which Dusk can read only with a key.'],
-    ['plane', 'Plane', { planeModules: ['Launch'] }, 'A workspace here picks Plane issues by module, which Dusk can read only with a key.'],
+    ['linear', 'Linear', { linearInitiatives: ['Launch'] }, 'Your settings file picks Linear issues by initiative, which Dusk can read only with a key.'],
+    ['plane', 'Plane', { planeModules: ['Launch'] }, 'Your settings file picks Plane issues by module, which Dusk can read only with a key.'],
   ] as const;
 
   it.each(CASES)('%s: the row offers a key and says why, and nothing starts a sign-in', async (id, _name, selectors, reason) => {

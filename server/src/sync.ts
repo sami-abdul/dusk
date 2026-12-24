@@ -50,6 +50,7 @@ import { CommsPeople } from './comms/people.js';
 import { AccountReads, type FiledAccount } from './linked-accounts/account-reads.js';
 import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.js';
 import { classifyWorkspace, T3_PROFILE_MISMATCH, t3ProfileState } from './config.js';
+import type { GroupOf } from './contexts/grouping.js';
 import type { Store } from './db.js';
 import { KeptConversations } from './kept-conversations.js';
 import { quietHoursToPkt } from './onboarding/quiet-hours.js';
@@ -226,9 +227,11 @@ export class SyncEngine {
     return this.accountReads.restart(connectorId);
   }
 
-  /** Moves an account's messages to the workspace the person chose for it, and shows them there. */
+  /** Moves what came in from an account to the group the person chose for it, and shows it there. */
   accountRouted(connectorId: string): void {
-    if (this.accountReads.reroute(connectorId)) this.announce();
+    this.accountReads.reroute(connectorId);
+    this.contexts.rerouted();
+    this.announce();
   }
 
   /** Shows a change a tracker accepted at once. The answer to the person never waits for the tracker's next read. */
@@ -2335,7 +2338,7 @@ export class SyncEngine {
       workstreams,
       projects,
       comms,
-      people: this.people.list(hiddenIds),
+      people: this.people.list(hidden),
       health,
       ...(t3 ? { t3 } : {}),
       ...(tidyingFault ? { tidyingFault } : {}),

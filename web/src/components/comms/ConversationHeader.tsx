@@ -41,7 +41,7 @@ export interface ArchiveAction {
 
 export interface ConversationHeaderProps {
   person: CommsPerson;
-  workspaceLabel: string | null;
+  groupLabel: string | null;
   /** Facts in one line, for layouts where the panel is folded away. */
   facts: string | null;
   layout: CommsLayout;
@@ -95,12 +95,12 @@ const YIELDS = '@max-[540px]:hidden';
 
 /** Who this is, where they stand in the list, and what can be done with the conversation. */
 export function ConversationHeader({
-  person, workspaceLabel, facts, layout, place, total, canStep, onStep, onBack, onAbout, aboutOpen, threadLink, archive,
+  person, groupLabel, facts, layout, place, total, canStep, onStep, onBack, onAbout, aboutOpen, threadLink, archive,
 }: ConversationHeaderProps) {
   const phone = layout === 'phone';
   const yields = useFingers() ? YIELDS : undefined;
   const href = safeT3Link(threadLink);
-  const line = [workspaceLabel, person.kind === 'group' ? 'Group' : null, facts].filter(Boolean).join(' · ');
+  const line = [groupLabel, person.kind === 'group' ? 'Group chat' : null, facts].filter(Boolean).join(' · ');
   const back = onBack && (
     <Button type="button" size="icon-compact" variant="ghost" aria-label="Back to the list" data-comms-back className={phone ? undefined : 'mt-px -ml-1.5'} onClick={onBack}>
       <ArrowLeft />
