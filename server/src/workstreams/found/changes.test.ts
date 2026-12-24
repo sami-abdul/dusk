@@ -199,6 +199,31 @@ describe('every change of the person', () => {
     expect(shown(await look())).toEqual(shown(before));
   });
 
+  it.each(CHANGES)('can come twice, when the page did not get the answer, and is taken back as one: %s', async (_name, make) => {
+    const before = await list();
+    const press = make(before);
+    const { made, undo, ...first } = await send(...press);
+    await look();
+    const { status, body } = await call(...press);
+    expect([status, body.made, body.undo, known(body)]).toEqual([200, made, undo, known(first)]);
+    expect(shown(await send('POST', '/undo', { undo }))).toEqual(shown(before));
+    // After that it is a new one.
+    expect((await send(...press)).undo).not.toBe(undo);
+  });
+
+  it('is still taken back after a press that changes nothing', async () => {
+    const now = await list();
+    const [billing, shop] = [called(now, 'Billing').id, called(now, 'Shop').id];
+    await send('PATCH', `/${shop}`, { pinned: true });
+    const { undo } = await send('PATCH', `/${billing}`, { name: 'Money in' });
+    const heard = told.length;
+    for (const press of [['PATCH', `/${shop}`, { pinned: true }], ['POST', `/${shop}/restore`], ['PATCH', `/groups/${group(now, 'Contoso').id}`, { hidden: false }]] as Press[]) {
+      const { status, body } = await call(...press);
+      expect([status, body.undo, told.length]).toEqual([200, undefined, heard]);
+    }
+    expect(called(await send('POST', '/undo', { undo }), 'Billing').id).toBe(billing);
+  });
+
   it('is taken back only until the next one, whichever window made that', async () => {
     const now = await list();
     const first = await send('PATCH', `/${called(now, 'Billing').id}`, { name: 'Money in' });
@@ -237,6 +262,9 @@ describe('a name', () => {
     await send('PATCH', `/${cleanup.id}`, { name: 'Shop' });
     expect(await refused('PATCH', `/${cleanup.id}`, { groupId: group(now, 'Contoso').id })).toBe(409);
     expect(await refused('PATCH', `/${cleanup.id}`, { newGroup: 'contoso' })).toBe(409);
+    // Without that name it can.
+    const moved = await send('PATCH', `/${cleanup.id}`, { name: null, groupId: group(now, 'Contoso').id });
+    expect(called(moved, 'Data cleanup')).toMatchObject({ id: cleanup.id, groupId: group(now, 'Contoso').id, namedBy: 'rule' });
   });
 });
 
@@ -302,6 +330,16 @@ describe('a group', () => {
     expect(await refused('PATCH', at(PLATFORM), { workstreamId: shop })).toBe(409);
     // What is in there already can still be put together.
     await send('POST', `/${relaunch}/merge`, { into: shop });
+  });
+
+  it('gets no name that another one has, also not one that is not in the list now', async () => {
+    const now = await list();
+    const { id } = group(now, 'Contoso');
+    expect([now.groups.map(({ name }) => name), await refused('PATCH', '/groups/personal', { name: 'contoso' })]).toEqual([['Northwind', 'Contoso', 'Personal'], 409]);
+    expect(await refused('PATCH', `/groups/${id}`, { name: 'Northwind' })).toBe(409);
+    expect(await refused('PATCH', `/groups/${id}`, { name: 'Work' })).toBe(409);
+    // Its own one, written in another way.
+    await send('PATCH', `/groups/${id}`, { name: 'CONTOSO' });
   });
 
   it('is a new one for the name that one of the settings file had before the person gave it another', async () => {
@@ -585,6 +623,25 @@ describe('bringing one back', () => {
       expect(called(answer, 'Holidays').id).toBe(training);
       expect(called(answer, 'Lisbon trip')).toMatchObject({ id: trip, namedBy: 'rule', context: 'Flights.' });
     }
+  });
+
+  it('gives no name twice before the first look after a start, or when two come back in one look', async () => {
+    const now = await list();
+    const [trip, training] = ['Lisbon trip', 'Marathon training'].map((name) => called(now, name).id);
+    const both = (answer: WorkstreamsAnswer) => [trip, training].map((id) => answer.workstreams.find((one) => one.id === id)!.name);
+    await send('PATCH', `/${trip}`, { name: 'Holidays' });
+    await send('POST', `/${trip}/dismiss`, { why: 'out_of_date' });
+    await send('PATCH', `/${training}`, { name: 'Holidays' });
+    await restart();
+    const { undo } = await send('POST', `/${trip}/restore`);
+    for (const answer of [await list(), await look()]) expect(both(answer)).toEqual(['Lisbon trip', 'Holidays']);
+
+    await send('POST', '/undo', { undo });
+    await send('POST', `/${training}/dismiss`, { why: 'out_of_date' });
+    const saidAt = later();
+    for (const title of ['Lisbon trip', 'Marathon training']) goOn(title, { saidAt, wrote: true });
+    const back = both(await look());
+    expect([back.includes('Holidays'), new Set(back).size]).toEqual([true, 2]);
   });
 
   it('shows it at once, also before the first look after a start, like one that is made then', async () => {

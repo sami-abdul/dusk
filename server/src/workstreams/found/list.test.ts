@@ -418,7 +418,7 @@ describe('the groups', () => {
     expect(names(found)).toMatchObject({ Work: ['Lisbon trip'] });
   });
 
-  it('of the settings file keeps its work together when the person gives it the name of a found one', async () => {
+  it('of the settings file has the found one in it that comes with its name, and all of its own', async () => {
     const workspaces = [
       { ...STARTING_WORKSPACES[0], id: 'acme', label: 'Acme', isolated: true, githubOrgs: ['acme'], linearTeams: ['Acme'] }, { ...STARTING_WORKSPACES[0], id: 'other', label: 'Other' },
     ];
@@ -428,14 +428,37 @@ describe('the groups', () => {
       ])],
       board: [row('linear:linearTeams', 'Acme', null, [['AC-1', 'Shop: Gift cards', { by: 'Dana Reyes' }], ['AC-2', 'Shop: Returns']], 'acme')],
     });
+    const [zenith, without_] = [from.facts().machines, from.facts().machines.map((one) => ({ ...one, threads: one.threads.slice(0, 1) }))];
     const found = start(from, { config: { workspaces } });
     await look(found);
     const { counts } = called(found, 'Shop');
-    expect(counts.tasks).toBe(2);
-    found.changeGroup('acme', { name: 'Zenith' });
-    const fresh = start(from, { config: { workspaces } });
-    await look(fresh);
-    expect(called(fresh, 'Shop')).toMatchObject({ groupId: 'acme', counts });
+    expect([counts.tasks, names(found)]).toEqual([2, { Acme: ['Shop'], Other: [], Zenith: ['Menu', 'Rota'] }]);
+    expect(() => found.changeGroup('acme', { name: 'Zenith' })).toThrow('Another group has this name.');
+    // Dusk knows the group from before, and nothing is in it now.
+    from.now({ machines: without_ });
+    await look(found);
+    const { undo } = found.changeGroup('acme', { name: 'Zenith' });
+    from.now({ machines: zenith });
+    for (let i = 0; i < 2; i++) {
+      await look(found);
+      expect([names(found), called(found, 'Shop')]).toMatchObject([{ Zenith: ['Menu', 'Rota', 'Shop'], Other: [] }, { groupId: 'acme', counts }]);
+    }
+    const back = found.undo(undo!);
+    expect(back.groups.map(({ name }) => name)).toEqual(['Acme', 'Other', 'Zenith']);
+    await look(found);
+    expect(names(found)).toEqual({ Acme: ['Shop'], Other: [], Zenith: ['Menu', 'Rota'] });
+  });
+
+  it('that one took in stay in it when it gets another name', async () => {
+    const from = source({ machines: two('Northwind', 'Contoso') });
+    const found = start(from);
+    found.changeGroup('work', { name: 'Northwind' });
+    for (const name of ['Fabrikam', 'Zenith']) {
+      await look(found);
+      found.changeGroup('work', { name });
+    }
+    await look(found);
+    expect([called(found, 'Shop').groupId, found.answer().groups.map(({ name }) => name)]).toEqual(['work', ['Contoso', 'Zenith']]);
   });
 });
 
