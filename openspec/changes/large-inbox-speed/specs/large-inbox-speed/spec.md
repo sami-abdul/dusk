@@ -13,7 +13,7 @@ With 5,000 threads on a paired T3 and no page open, the server SHALL use under 1
 
 #### Scenario: A tool that checks by its own clock
 - **WHEN** the 30-second sync runs, and the watch bridge said how its checks are less than five minutes ago
-- **THEN** no program starts to ask it again, and Health says how old its line is. A person who presses Sync gets a new one
+- **THEN** no program starts to ask it again, and Health says how old its line is. A person who presses Sync gets a new one, and a bridge that does not run is asked by every sync
 
 ### Requirement: Read Only What T3 Changed
 On a host with a reader for T3's history, the server SHALL start it only after T3 wrote to its files, and SHALL read the messages of a thread again only after T3 recorded a change of that thread or something Dusk knows about it changed. It SHALL ask the questions that do not wait for each other in one start. Cards, drafts and threads SHALL be the same as after reading everything. It SHALL keep nothing from a read that failed, and what it kept SHALL file no card while the reader is known to fail. It SHALL read everything again when T3 changed its own tables, for another database file, reader or T3 profile, on a T3 that numbers no changes, when a person presses Sync, and at least once an hour.
@@ -104,7 +104,7 @@ On a host with a reader for T3's history, the server SHALL start it only after T
 
 #### Scenario: The list of threads takes seconds
 - **WHEN** a busy computer needs seconds to read the list of T3's threads
-- **THEN** the sync goes by that list, and no other reader starts to ask which of its threads are open
+- **THEN** the sync goes by that list, and no other reader starts to ask which of its threads are open. One that is settled meanwhile is found by the next look
 
 #### Scenario: A sync waits for something else
 - **WHEN** a sync waited two seconds or more for another tool after it read T3

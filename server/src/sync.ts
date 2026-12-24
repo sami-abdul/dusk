@@ -121,7 +121,10 @@ function isAutomationTaskEnabled(store: Store, taskId: string): boolean {
 
 /** How long a sync that has read T3 still waits for accounts, so its answer holds the quick ones. */
 const ACCOUNTS_GRACE_MS = 2000;
-/** How long a thread on T3's list counts as open after T3 was read. A sync that waited longer for something else asks T3 again. */
+/**
+ * How long the threads on T3's list count as open once all of that read is done. A sync that waited longer for something else asks
+ * T3 again. What is settled while Dusk reads changes T3's files, so the next look finds it.
+ */
 const T3_LIST_PROVES_MS = 2000;
 /** So many reads of T3 in a row may run out of time and change nothing. The next one brings what it can get, and says what it could not. */
 const T3_LATE_READS = 5;
@@ -1645,7 +1648,8 @@ export class SyncEngine {
 
   private async syncAll(notifyPush: boolean, { cached = false, accounts = true } = {}): Promise<void> {
     const startedAt = performance.now();
-    if (!cached) this.adapters.watch.forgetStatus();
+    // A sync after something in T3 says nothing of the watch bridge either.
+    if (!cached && accounts) this.adapters.watch.forgetStatus();
     const reads = accounts ? this.accountReads.start({ notify: notifyPush, timed: cached }) : null;
     await this.runOrJoinPass(notifyPush, cached);
     if (!reads || this.closing) return;

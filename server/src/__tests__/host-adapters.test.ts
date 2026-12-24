@@ -252,12 +252,12 @@ describe('a tool that appears while the server is running', () => {
 describe('the watch bridge', () => {
   it('is asked once in five minutes, and at once when a person syncs', async () => {
     const { store, sync, config } = await start();
-    const { now } = performance;
+    const { now } = Date;
     let minutes = 0;
-    vi.spyOn(performance, 'now').mockImplementation(() => now.call(performance) + minutes * 60_000);
-    /** What Health says of it after a sync by the timer, or by a person. */
-    const says = async (person = false) => {
-      await (person ? sync.syncNow(false) : sync.syncNow(false, { cached: true }));
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + minutes * 60_000);
+    /** What Health says of it after a sync by the timer, by a person, or after something in T3. */
+    const says = async (by: 'timer' | 'person' | 'T3' = 'timer') => {
+      await (by === 'timer' ? sync.syncNow(false, { cached: true }) : sync.syncNow(false, { accounts: by === 'person' }));
       return store.listHealthChecks().find(({ id }) => id === 'watch:t3-watch');
     };
     installWatch(config);
@@ -266,24 +266,48 @@ describe('the watch bridge', () => {
     installWatch(config, "console.log('running, 3 checks, 1 failing');");
     minutes = 4;
     // The line is as old as Health says it is.
-    expect(await says()).toEqual(first);
+    expect([await says(), await says('T3')]).toEqual([first, first]);
     minutes = 6;
     expect(await says()).toMatchObject({ state: 'degraded', summary: 'running, 3 checks, 1 failing' });
     installWatch(config);
     expect(await says()).toMatchObject({ state: 'degraded' });
-    expect(await says(true)).toMatchObject({ state: 'ok' });
+    expect(await says('person')).toMatchObject({ state: 'ok' });
+    installWatch(config, "console.log('running, 3 checks, 1 failing');");
+    // Somebody set the clock back.
+    minutes = -60;
+    expect(await says()).toMatchObject({ state: 'degraded' });
   });
 
-  it('is asked again by each sync while it does not answer', async () => {
+  it.each([
+    ['does not answer', 'process.exit(3);'],
+    ['says that it does not run', "console.log('stopped');"],
+  ])('is asked again by each sync while it %s', async (_what, script) => {
+    const { store, sync, config } = await start();
+    const state = async () => {
+      await sync.syncNow(false, { cached: true });
+      return store.listHealthChecks().find(({ id }) => id === 'watch:t3-watch')?.state;
+    };
+    installWatch(config, script);
+    expect(await state()).toBe('degraded');
+    installWatch(config);
+    expect(await state()).toBe('ok');
+  });
+
+  it('gives a person who syncs a new line, also while an older sync still waits for one', async () => {
     const config = t3OnlyConfig();
     const { watch } = createSourceAdapters(config);
+    const [asked, answers] = [inHome('asked'), inHome('answers')];
+    installWatch(config, `const fs = require('node:fs');
+      fs.writeFileSync(${JSON.stringify(asked)}, '');
+      setInterval(() => { if (fs.existsSync(${JSON.stringify(answers)})) { console.log('running, 3 checks, 1 failing'); process.exit(); } }, 5);`);
+    const older = watch.readStatus();
+    await vi.waitUntil(() => fs.existsSync(asked));
     installWatch(config);
-    const { line } = (await watch.readStatus())!;
-    installWatch(config, 'process.exit(3);');
     watch.forgetStatus();
-    await expect(watch.readStatus()).rejects.toThrow();
-    await expect(watch.readStatus()).rejects.toThrow();
-    installWatch(config);
+    const line = 'running, 3 checks, 0 failing';
+    expect((await watch.readStatus())?.line).toBe(line);
+    fs.writeFileSync(answers, '');
+    expect((await older)?.line).toBe('running, 3 checks, 1 failing');
     expect((await watch.readStatus())?.line).toBe(line);
   });
 });

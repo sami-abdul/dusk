@@ -728,14 +728,10 @@ export async function collectHealthAndUsage(
   try {
     const status = await adapters.watch.readStatus();
     if (status !== null) {
-      const { line, at } = status;
+      const { line, running, at } = status;
       const failingMatch = line.match(/(\d+)\s+failing/i);
       const failingCount = failingMatch ? Number(failingMatch[1]) : 0;
-      const state: HealthCheck['state'] = !line.toLowerCase().startsWith('running')
-        ? 'degraded'
-        : failingCount > 0
-          ? 'degraded'
-          : 'ok';
+      const state: HealthCheck['state'] = running && failingCount === 0 ? 'ok' : 'degraded';
       health.push({
         id: 'watch:t3-watch',
         category: 'watch',
