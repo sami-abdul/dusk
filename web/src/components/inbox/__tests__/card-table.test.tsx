@@ -67,7 +67,8 @@ const nudges = {
   busyId: null,
 };
 
-function page(c: InboxCard, phone: boolean): string {
+/** The page of a card: on a computer, on a phone, or in the panel of a workstream. */
+function page(c: InboxCard, phone: boolean, side = false): string {
   const entries = new Map<string, string>();
   vi.stubGlobal('window', {
     HTMLIFrameElement: class {}, location: { hostname: '127.0.0.1' }, innerHeight: 844, addEventListener() {}, removeEventListener() {},
@@ -80,7 +81,7 @@ function page(c: InboxCard, phone: boolean): string {
   } as unknown as DashboardSnapshot;
   return renderToStaticMarkup(
     <T3State.Provider value={t3State()}><FluidProvider>
-      <CardDetail card={c} snapshot={snapshot} nowMs={Date.parse('2026-12-20T03:00:00.000Z')} workspaceLabel="Alpha" threadCount={1} threadFilterActive={false}
+      <CardDetail side={side} card={c} snapshot={snapshot} nowMs={Date.parse('2026-12-20T03:00:00.000Z')} workspaceLabel="Alpha" threadCount={1} threadFilterActive={false}
         onToggleThreadFilter={vi.fn()} keysEnabled={false} onSnapshot={vi.fn()} onOpenHealth={vi.fn()} onOpenComms={vi.fn()} onOpenConnectors={vi.fn()} connectorNudges={nudges} />
     </FluidProvider></T3State.Provider>
   );
@@ -121,7 +122,7 @@ describe('what a card is and what it has to offer', () => {
     expect(page(card({ kind: 'failed_run', items: [] }), false)).toContain('placeholder="A reply starts the agent again"');
   });
 
-  it('tells the card Done apart from a row Done by tooltip, on desktop and phone', () => {
+  it('tells the card Done apart from a row Done by tooltip, on a computer, on a phone and in the panel of a workstream', () => {
     const tasks = card({
       kind: 'auth_grant',
       items: [
@@ -129,14 +130,16 @@ describe('what a card is and what it has to offer', () => {
         item('Which account should the receipt go to?'),
       ],
     });
-    for (const phone of [false, true]) {
-      const html = page(tasks, phone);
+    for (const html of [page(tasks, false), page(tasks, true), page(tasks, false, true)]) {
       expect(html).toContain('title="Closes the card here. Tells the agent nothing."');
       expect(html).toContain('title="Tells the agent this is done."');
       const doneRow = html.match(/<button[^>]*data-choice-button="done"[^>]*>.*?<\/button>/s)?.[0];
       expect(doneRow && text(doneRow)).toBe('Done');
       expect(html).not.toContain('I did it');
+      // One row asks for a task and the other one only for an answer.
+      expect(html.match(/data-choice-button="done"/g)).toHaveLength(1);
     }
     expect(page(linked('GitHub', PULL), false)).toContain('title="Closes the card here."');
+    expect(page(tasks, false, true)).toContain('data-card-title-block');
   });
 });
