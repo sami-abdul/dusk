@@ -834,14 +834,14 @@ export function App() {
   );
 
   const handleJumpToComms = useCallback(
-    (commsId: string) => {
+    (commsId: string, tab?: CommsJump['tab']) => {
       if (snapshot) {
         const workspace = snapshot.comms.find((c) => c.id === commsId)?.workspace
           ?? findCommsPerson(snapshot.people ?? [], commsId)?.person.workspace;
         if (workspace && workspaceFilter !== 'all' && workspace !== workspaceFilter) setWorkspaceFilter('all');
       }
       setSelectedCommsId(commsId);
-      setCommsJumpRequest({ commsId, nonce: Date.now() });
+      setCommsJumpRequest({ commsId, tab, nonce: Date.now() });
       setView('comms');
     },
     [snapshot, workspaceFilter]
@@ -1391,7 +1391,8 @@ export function App() {
                     onClose={() => setActivityOpen(false)}
                     snapshot={snapshot}
                     onSelectCard={handleJumpToCard}
-                    onSelectComms={handleJumpToComms}
+                    // Most entries are of a conversation that was archived just then. With its list named, it opens to be read.
+                    onSelectComms={(commsId) => handleJumpToComms(commsId, 'all')}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

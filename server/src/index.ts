@@ -3855,6 +3855,9 @@ export async function createApp(opts?: {
 
   // ---- Thread Start, Inspect, Configure (Subscription/Model switch) & Lane ----
 
+  /** What Recent activity calls a thread. */
+  const threadName = (threadId: string) => store.listWorkstreams().find((w) => w.threadId === threadId)?.title ?? 'a thread';
+
   /** The machine a list of plans is asked for, or null for this computer as its files and its `t3` command describe it. */
   function planMachine(query: unknown) {
     const { environment } = z.object({ environment: environmentIdSchema.optional() }).parse(query);
@@ -4239,7 +4242,7 @@ export async function createApp(opts?: {
       if (!result.ok) return reply.code(result.timedOut ? 504 : 502).send({ error: result.error });
       try {
         store.recordAudit({
-          action: 'settle_thread', targetType: 'thread', targetId: threadId, summary: 'Settled thread in T3', detail: null,
+          action: 'settle_thread', targetType: 'thread', targetId: threadId, summary: `Settled in T3: ${threadName(threadId)}`, detail: null,
         });
       } catch {
         console.warn('[threads/settle] Could not record settlement in the audit log');
@@ -4298,7 +4301,7 @@ export async function createApp(opts?: {
       action: 'switch_subscription',
       targetType: 'thread',
       targetId: threadId,
-      summary: `Model set for ${store.listWorkstreams().find((w) => w.threadId === threadId)?.title ?? 'a thread'}`,
+      summary: `Model set for ${threadName(threadId)}`,
       detail: planWords(catalogService.getCachedCatalog(store), body),
     });
     const snapshot = body.skipSync ? sync.emitSnapshot() : await sync.syncNow(false, { accounts: false });
@@ -4347,7 +4350,7 @@ export async function createApp(opts?: {
       action: 'switch_lane',
       targetType: 'thread',
       targetId: threadId,
-      summary: `Switched thread lane to ${body.lane}`,
+      summary: `Lane set to ${body.lane} for ${threadName(threadId)}`,
       detail: null,
     });
     const snapshot = await sync.syncNow(false, { accounts: false });
