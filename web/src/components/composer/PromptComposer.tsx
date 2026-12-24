@@ -116,11 +116,9 @@ export interface PromptComposerProps {
   /** False while another surface owns the keyboard (batch select, the palette). */
   keysEnabled: boolean;
   placeholder?: string;
-  sseDisconnected?: boolean;
   providerCatalog?: ProviderCatalogEntry[];
   onRefreshCatalog?: (force?: boolean) => void;
   onOpenHealth?: () => void;
-  onRetryConnection?: () => void;
 }
 
 /**
@@ -136,11 +134,9 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     onSnapshot,
     keysEnabled,
     placeholder,
-    sseDisconnected = false,
     providerCatalog = [],
     onRefreshCatalog,
     onOpenHealth,
-    onRetryConnection,
   },
   ref
 ) {
@@ -458,11 +454,9 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
   return (
     <div data-prompt-composer data-sending={reply.sending ? 'true' : undefined} className="@container/composer min-w-0">
       <ComposerEdgeBanners
-        sseDisconnected={sseDisconnected}
         activeSub={activeSub}
         onSwitchProvider={workstream ? () => setPickerOpen(true) : undefined}
         onOpenHealth={onOpenHealth}
-        onRetryConnection={onRetryConnection}
       />
       {reply.destinationUnavailable && reply.open && (
         <Banner status="info" size="compact" icon={Info} className="mb-2" data-missing-destination>

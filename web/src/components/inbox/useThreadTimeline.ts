@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { useAgainWhenBack } from '@/lib/away';
 import { subscribeLiveSnapshot, subscribeTimelineUpdated } from '@/lib/live-events';
+import { NoAnswerError } from '@/lib/reach';
 import type {
   ActiveRunInfo,
   DashboardSnapshot,
@@ -128,6 +130,8 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
   let epoch = 0;
 
   let loaded = Boolean(cached);
+  /** The last read got no answer. The page says so on its own line, and reads go on until one succeeds. */
+  let unanswered = false;
   let disposed = false;
   let pendingEarlier = false;
   let inFlight = false;
@@ -164,7 +168,7 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
     const shouldPoll = Boolean(
       !disposed &&
         threadId &&
-        (effectiveActiveRun() !== null || hasQueuedMessages() || awaitingReply)
+        (effectiveActiveRun() !== null || hasQueuedMessages() || awaitingReply || unanswered)
     );
     if (shouldPoll) {
       if (pollTimer === null) {
@@ -240,6 +244,7 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       earlier = (trim || page.length === limit) && earlier !== 'none' ? 'more' : 'none';
       cache.set(threadId, { messages, activeRun: rawActiveRun, exhausted: earlier === 'none' });
       state = 'ready';
+      unanswered = false;
       if (error !== 'earlier' || earlier === 'none') error = null;
       if (!loaded) {
         loaded = true;
@@ -247,10 +252,14 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       }
       syncPolling();
       emit();
-    } catch {
+    } catch (err) {
       if (disposed || gen !== readGeneration) return;
-      error = loaded ? 'refresh' : 'initial';
-      if (!loaded) state = 'error';
+      unanswered = err instanceof NoAnswerError;
+      if (!loaded) {
+        error = 'initial';
+        state = 'error';
+      } else if (!unanswered) error = 'refresh';
+      syncPolling();
       emit();
     } finally {
       finishRead(gen);
@@ -456,6 +465,8 @@ export function useThreadTimeline(
     setSlowRetryNonce((n) => n + 1);
     await controllerRef.current?.retry();
   }, []);
+  // Without any answer the reads go on by themselves. A server that is closing answers with an error.
+  useAgainWhenBack(snapshot.error === 'initial' || snapshot.error === 'refresh', () => void retry());
 
   const loadEarlier = useCallback(async () => {
     await controllerRef.current?.loadEarlier();

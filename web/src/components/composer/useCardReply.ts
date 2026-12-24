@@ -14,6 +14,7 @@ import { writeStored, type DecisionDraftState } from '@/components/decision/useD
 import type { DraftLaterActivity } from '@dusk/shared';
 import { api, ApiError, type DecisionSelection, type ExpectedReplyItem } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
+import { canReach, unreachable } from '@/lib/reach';
 import {
   fileKey,
   getNativeUserInputQuestionsHash,
@@ -1154,11 +1155,8 @@ export function useCardReply({
   const submit = useCallback(
     async (only?: DecisionSelection[]): Promise<boolean> => {
       if (inFlight.current || inFlightCardSends.has(card.id) || !open) return false;
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        cardToast.warning('You are offline', {
-          ...toastLink,
-          description: 'Your draft is preserved in the composer. Reconnect before sending.',
-        });
+      if (!canReach()) {
+        cardToast.warning('Not sent', { ...toastLink, description: `${unreachable()} What you typed is kept.` });
         return false;
       }
       const selections = only ?? decision.selections;

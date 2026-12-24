@@ -1,4 +1,5 @@
 import { pr11Api } from './pr11-api';
+import { NoAnswerError, reach } from './reach';
 import type { DecisionSelection, HealthResponse, ReplyFailure } from '@dusk/shared';
 import { BRAND, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
@@ -39,9 +40,9 @@ export class ApiError extends Error {
   }
 }
 
-/** Why a call failed, as a sentence. A call that got no answer has only the browser's words for it. */
+/** Why a call failed, as a sentence. The browser's own words for a failure are not one. */
 export function failureText(err: unknown): string {
-  const message = err instanceof Error && !(err instanceof TypeError) ? err.message : '';
+  const message = err instanceof NoAnswerError || (err instanceof Error && !(err instanceof TypeError)) ? err.message : '';
   if (/^HTTP \d+$/.test(message)) return `${BRAND.name} answered with an error, ${message}.`;
   return message || `${BRAND.name} did not answer.`;
 }
@@ -254,13 +255,13 @@ export function assertStartThreadResult<
 
 /** What to tell a person whose reply failed. Without an answer it may be through, and the same request is taken once. */
 export function replyFailure(error: unknown): ReplyFailure {
-  return error instanceof ApiError && error.outcome
-    ? { error: error.message, ...error.outcome }
-    : { error: 'The connection broke before an answer came.', repeat: true, mayHaveArrived: true };
+  if (error instanceof ApiError && error.outcome) return { error: error.message, ...error.outcome };
+  const why = error instanceof NoAnswerError ? error.message : 'The connection broke before an answer came.';
+  return { error: why, repeat: true, mayHaveArrived: true };
 }
 
 export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await reach(url, {
     credentials: 'same-origin',
     ...init,
     headers: {
