@@ -1774,7 +1774,7 @@ else console.log('[]');
     );
     const col5 = await collectFromT3({ ...server.config, t3HistoryBin: reader2 });
     for (const tid of ['th-neg-after-sub', 'th-run-waiting', 'th-run-needsop', 'th-file-only', 'th-hold-now']) {
-      expect(col5.cards.filter((c) => c.threadId === tid && c.kind === 'auth_grant'), tid).toHaveLength(1);
+      expect(col5.cards.filter((c) => c.threadId === tid && c.kind === 'auth_grant' && c.metadata.closingState === 'NEEDS YOU'), tid).toHaveLength(1);
       expect(col5.latestProgressAfterReplyByThread.has(tid), tid).toBe(false);
     }
 

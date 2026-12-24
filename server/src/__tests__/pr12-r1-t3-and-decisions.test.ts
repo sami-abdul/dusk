@@ -5106,6 +5106,7 @@ if (args[0] === 'sql') {
       });
       store.upsertCard({
         ...baseCard,
+        body: 'Pick formats and a colour',
         items: [
           baseCard.items[0],
           baseCard.items[1],

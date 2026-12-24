@@ -5011,7 +5011,7 @@ function normalizeScopedMatchText(text: string, preservePathCase: boolean): stri
   return collapsed.replace(/\S+/g, (tok) => (/[._/#]/.test(tok) ? tok : tok.toLowerCase()));
 }
 
-function doesScopedHeaderMatchAsk(headerText: string, ask: EvaluatedThreadAsk): boolean {
+function doesScopedHeaderMatchAsk(headerText: string, ask: Pick<EvaluatedThreadAsk, 'askText' | 'block'>): boolean {
   const preservePathCase = /[._/#]/.test(headerText);
   const headerNorm = normalizeScopedMatchText(headerText, preservePathCase);
   if (!headerNorm) return false;
@@ -5094,6 +5094,60 @@ export const isScheduledPrompt = (messageId: string): boolean => messageId.start
 const withoutEndMark = keeping((text) => stripReplyEnvelope(text).replace(/(?<![.!])[.!]+$/, '').trim());
 const topicsOfMessage = keeping((text): readonly string[] => [...tokenizeTopicText(
   stripReplyEnvelope(text).replace(/\bgo\s+ahead\b|n['’]t\b|['’](?:ve|re|ll|s|m|d)\b/gi, ''))]);
+
+/** A question, by what words that a person typed are compared with. */
+type Asked = Pick<EvaluatedThreadAsk, 'dedupKey' | 'askText' | 'bodyText' | 'block' | 'isAuthAsk'>;
+
+/** Whether these are the very words that the question asks for, such as in: Reply "ship it" to release. */
+function isQuotedIn(ask: Asked, words: string): boolean {
+  const command = withoutEndMark(words);
+  return command.length >= 2 && command.length <= 40 &&
+    new RegExp(`["“]${escapeRegExp(command)}["”]`, 'i').test(ask.askText);
+}
+
+/** Whether each topic word of a message is one of the question's own. */
+function isAllAbout(ask: Asked, words: string): boolean {
+  const topics = topicsOfMessage(words);
+  if (topics.length === 0) return ask.isAuthAsk && isExplicitAuthCompletion(words);
+  const own = getAskOnlyTokens(ask);
+  return topics.every((t) => own.has(t)) && topics.some((t) => !SOLE_ASK_GENERIC_ACTION_VERBS.has(t));
+}
+
+/**
+ * Whether words that a person types while the agent goes on, or after it is done, can be meant for what it
+ * asked there. They are a new task as often as an answer. "Yes" names nothing, and "Tuesday" is in the question.
+ */
+function canBeFor(ask: Asked, words: string): boolean {
+  const topics = topicsOfMessage(words).filter((t) => !SOLE_ASK_GENERIC_ACTION_VERBS.has(t));
+  return topics.length === 0 || topics.some((t) => getAskOnlyTokens(ask).has(t));
+}
+
+/** Whether words written for a question answer it, and ask nothing back. */
+function isAnswer(ask: Asked, words: string): boolean {
+  if (ask.isAuthAsk) return isExplicitAuthCompletion(words);
+  return isQuotedIn(ask, words) ||
+    !(isHousekeepingText(words) || isGeneralFollowUp(words) || isUnrelatedCompletionForChoiceAsk(ask.askText, words));
+}
+
+/** The line that says which question a reply is for. */
+const REPLY_HEADER = /^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?([^\n\]]+)\]\r?\n/i;
+
+/**
+ * Whether words that a person typed in T3 answer what an agent asked without stopping for it. `isLast`: it asked
+ * nothing since, and is not done with that. Later on the words have to be all about the question.
+ */
+export function answersInPassing(ask: Asked, words: string, isLast: boolean): boolean {
+  const header = words.match(REPLY_HEADER);
+  if (header) return doesScopedHeaderMatchAsk(header[1], ask) && isAnswer(ask, stripReplyEnvelope(words.slice(header[0].length)));
+  return (isLast ? canBeFor(ask, words) || isQuotedIn(ask, words) : isAllAbout(ask, words)) && isAnswer(ask, words);
+}
+
+/** What a person's message asks of the agent: how it all stands, something back, or nothing. `isReply`: it went out from a card. */
+export function asksAgent(words: string, isReply: boolean): 'all' | 'back' | null {
+  const plain = stripReplyEnvelope(words.replace(REPLY_HEADER, ''));
+  if (!isReply && HOW_THINGS_STAND_RE.test(normalizeSpaces(plain))) return 'all';
+  return isGeneralFollowUp(plain) || (!isReply && isHousekeepingText(plain)) ? 'back' : null;
+}
 
 interface EvaluateT3ThreadAsksArgs extends ThreadReadingRules {
   threadId: string;
@@ -5387,46 +5441,18 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     if (cycleAsks.length >= 2) hadMultiAskCycle = true;
   };
 
-  /** Whether these are the very words that the question asks for, such as in: Reply "ship it" to release. */
-  const isQuotedIn = (ask: EvaluatedThreadAsk, words: string): boolean => {
-    const command = withoutEndMark(words);
-    return command.length >= 2 && command.length <= 40 &&
-      new RegExp(`["“]${escapeRegExp(command)}["”]`, 'i').test(ask.askText);
-  };
-
   /** Whether words typed for this question answer it. `scopedBody` is what stands under a `[Re: …]` header. */
   const isAnswerTo = (ask: EvaluatedThreadAsk, i: number, scopedBody?: string): boolean => {
-    const words = scopedBody ?? messages[i].text ?? '';
-    const scoped = scopedBody !== undefined;
-    if (ask.isAuthAsk) return scoped ? isExplicitAuthCompletion(words) : isMsgAuthCompletion(i);
-    return (
-      isQuotedIn(ask, words) ||
-      (!(scoped ? isHousekeepingText(words) : isMsgHousekeeping(i)) &&
-        !(scoped ? isGeneralFollowUp(words) : isMsgGeneralFollowUp(i)) &&
-        !isUnrelatedCompletionForChoiceAsk(ask.askText, words))
-    );
+    if (scopedBody !== undefined) return isAnswer(ask, scopedBody);
+    if (ask.isAuthAsk) return isMsgAuthCompletion(i);
+    const words = messages[i].text ?? '';
+    return isQuotedIn(ask, words) ||
+      (!isMsgHousekeeping(i) && !isMsgGeneralFollowUp(i) && !isUnrelatedCompletionForChoiceAsk(ask.askText, words));
   };
 
   /** Whether the agent asked nothing since this question that the message could answer as well. */
   const isLastAsked = (ask: EvaluatedThreadAsk, i: number): boolean =>
     !messages.slice(ask.msgIdx + 1, i).some((m) => m.role === 'assistant' && m.text?.includes('?'));
-
-  /** Whether each topic word of the message is one of the question's own. */
-  const isAllAbout = (ask: EvaluatedThreadAsk, i: number): boolean => {
-    const topics = topicsOfMessage(messages[i].text ?? '');
-    if (topics.length === 0) return ask.isAuthAsk && isMsgAuthCompletion(i);
-    const own = getAskOnlyTokens(ask);
-    return topics.every((t) => own.has(t)) && topics.some((t) => !SOLE_ASK_GENERIC_ACTION_VERBS.has(t));
-  };
-
-  /**
-   * Whether words that a person types while the agent goes on, or after it is done, can be meant for what it
-   * asked there. They are a new task as often as an answer. "Yes" names nothing, and "Tuesday" is in the question.
-   */
-  const canBeFor = (ask: EvaluatedThreadAsk, i: number): boolean => {
-    const topics = topicsOfMessage(messages[i].text ?? '').filter((t) => !SOLE_ASK_GENERIC_ACTION_VERBS.has(t));
-    return topics.length === 0 || topics.some((t) => getAskOnlyTokens(ask).has(t));
-  };
 
   /** Whether words name a question that a DONE left open, or one of a report, and none of the current talk. */
   const isForLeftOpen = (words: string): boolean => {
@@ -5473,13 +5499,9 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const before = [...parsedByIdx].filter(([k, block]) => k < i && block.state !== 'RUNNING').at(-1)?.[0] ?? -1;
     const answered = userTurns.filter((j) =>
       messages[j].run_id && messages[i].run_id ? inOneRun(j, i) : j > before);
-    const askedForAll = answered.length > 0 && answered.every((j) =>
-      operatorTurn(j) && !dispatches.has(j) && HOW_THINGS_STAND_RE.test(normalizeSpaces(stripReplyEnvelope(operatorText(j)))));
-    const askedBack = answered.length > 0 && answered.every((j) => {
-      const words = stripReplyEnvelope(operatorText(j));
-      return operatorTurn(j) && (isGeneralFollowUp(words) || (!dispatches.has(j) && isHousekeepingText(words)));
-    });
-    return { before, answered, askedForAll, askedBack };
+    const asked = answered.map((j) => (operatorTurn(j) ? asksAgent(messages[j].text ?? '', dispatches.has(j)) : null));
+    const askedBack = asked.length > 0 && !asked.includes(null);
+    return { before, answered, askedForAll: askedBack && !asked.includes('back'), askedBack };
   };
 
   /**
@@ -5526,7 +5548,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       if (dispatchRec?.answeredDraftId) answeredDraftIds.add(dispatchRec.answeredDraftId);
       answersDraftNote = Boolean(dispatchRec?.draftId);
       const rawMsgText = msg.text ?? '';
-      const scopedHeaderMatch = rawMsgText.match(/^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?([^\n\]]+)\]\r?\n/i);
+      const scopedHeaderMatch = rawMsgText.match(REPLY_HEADER);
       let strippedReplyBody = '';
       let isKeepOpenScopedReply = false;
       if (scopedHeaderMatch) {
@@ -5556,7 +5578,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
           canResolve(ask, i, msgMs) &&
           (scopedHeaderMatch
             ? doesScopedHeaderMatchAsk(scopedHeaderMatch[1], ask)
-            : isAllAbout(ask, i) || (isQuotedIn(ask, msgText) && isLastAsked(ask, i))));
+            : isAllAbout(ask, msgText) || (isQuotedIn(ask, msgText) && isLastAsked(ask, i))));
         if (named.length === 1 && apart().includes(named[0])) {
           if (isAnswerTo(named[0], i, scopedHeaderMatch ? strippedReplyBody : undefined)) {
             resolveAsk(named[0], msg.created_at);
@@ -5565,7 +5587,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         }
       }
       if (openAsks.length === 0) {
-        if (report && !scopedHeaderMatch && canResolve(report, i, msgMs) && canBeFor(report, i) && isAnswerTo(report, i)) {
+        if (report && !scopedHeaderMatch && canResolve(report, i, msgMs) && canBeFor(report, msgText) && isAnswerTo(report, i)) {
           resolveAsk(report, msg.created_at);
         }
         continue;
@@ -5593,7 +5615,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
           }
           if (
             scopedHeaderMatchesSingle &&
-            (scopedHeaderMatch || (!isForLeftOpen(msgText) && (!isWish(single) || canBeFor(single, i)))) &&
+            (scopedHeaderMatch || (!isForLeftOpen(msgText) && (!isWish(single) || canBeFor(single, msgText)))) &&
             isAnswerTo(single, i, scopedHeaderMatch ? strippedReplyBody : undefined)
           ) {
             resolveAsk(single, msg.created_at);
