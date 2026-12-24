@@ -2,12 +2,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, 
 import { BRAND, isGitName } from '@dusk/shared';
 import { AnimatePresence, motion } from 'motion/react';
 import { ChevronRight, Mic, MicOff, X } from 'lucide-react';
-import {
-  buildFallbackProviderCatalog, ModelEffortPicker, planWords, reconcileSelectionWithCatalog,
-} from '@/components/composer/ModelEffortPicker';
+import { buildFallbackProviderCatalog, ModelEffortPicker, planWords } from '@/components/composer/ModelEffortPicker';
 import { usePlanRooms } from '@/components/composer/usePlanRooms';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import { findTarget, HERE, projectOn, shownTarget, startPlaces, t3Plan, type StartPlace } from '@/components/new-thread/places';
+import { findTarget, HERE, projectOn, shownTarget, startPlaces, stillListed, t3Plan, type StartPlace } from '@/components/new-thread/places';
 import {
   EMPTY_FORM, finishStart, hasText, joined, newStartId, pendingStart, readDraft, readOutcomes, send, takeBack, writeDraft,
   type PendingStart, type ThreadForm,
@@ -21,7 +19,7 @@ import { subscribeBlockedChunkReload } from '@/lib/chunk-recovery';
 import { whyNoRecording } from '@/lib/dictation';
 import { followGroups } from '@/lib/draft-store';
 import { groupNamer } from '@/lib/groups';
-import type { ModelEffortSelection, ProviderCatalogEntry } from '@/lib/pr11-types';
+import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { unreachable, useCanReach } from '@/lib/reach';
 import { spring } from '@/lib/springs';
 import { fieldTouchClass } from '@/lib/type-scale';
@@ -53,13 +51,6 @@ function opening(workspaceFilter: string): Shown {
   const pending = pendingStart();
   const scope = pending?.scope ?? workspaceFilter;
   return { scope, form: pending?.form ?? readDraft(scope) ?? EMPTY_FORM, pending, refusal: null };
-}
-
-/** A picked plan as the list has it now. T3 has the choice again when it is gone. */
-function stillListed(picked: ModelEffortSelection | null, plans: ProviderCatalogEntry[]): ModelEffortSelection | null {
-  if (!picked) return null;
-  const { providerRemoved, providerId, model, effort, effortOptionId } = reconcileSelectionWithCatalog(plans, picked);
-  return providerRemoved || !model ? null : { providerId, model, effort, effortOptionId };
 }
 
 /** Whether something has been going on for a second. A start takes a tenth of one, and words that flash past say nothing. */

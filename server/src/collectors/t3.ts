@@ -2360,6 +2360,12 @@ export function resolveDeicticAskText(
   return out;
 }
 
+/** Whether the lines that close a message say NEEDS YOU, and no bare nothing under `Needs operator:` takes it back. */
+export function saysItNeedsYou(text: string): boolean {
+  const block = parseClosingBlock(text);
+  return block?.state === 'NEEDS YOU' && (block.items.length > 0 || !block.hadExplicitAskLine);
+}
+
 /** The words of a default where nothing is asked. Right under "Default: none" can stand where the work is, which is no part of it. */
 const withoutPlaces = ([first, ...below]: readonly string[]) => below.reduce(
   (said, line) => (/^(?:none|nothing|wait)?\W*$/i.test(plainDefault(said)) && isPlace(line) ? said : `${said} ${line}`.trim()), first);
@@ -3709,8 +3715,10 @@ export function classifyUserMessageDeliveryState(
 
 interface RawTimelineMsgRow extends RawMsgRow {
   run_id?: string | null;
+  msg_updated_at?: string | null;
   is_truncated?: number;
   is_streaming?: number;
+  is_by_program?: number;
   msg_started_at?: string | null;
   msg_queue_position?: number | string | null;
   msg_input_intent?: string | null;
@@ -3718,7 +3726,7 @@ interface RawTimelineMsgRow extends RawMsgRow {
 
 const TIMELINE_COLUMNS = [
   'message_id', 'thread_id', 'run_id', 'role', 'created_by', 'created_at', 'msg_started_at', 'msg_queue_position',
-  'msg_input_intent', 'is_streaming', 'is_truncated', 'text',
+  'msg_input_intent', 'msg_updated_at', 'is_streaming', 'is_by_program', 'is_truncated', 'text',
 ] as const satisfies readonly (keyof RawTimelineMsgRow)[];
 
 export async function latestAssistantAt(config: RuntimeConfig, threadId: string): Promise<string | undefined> {
@@ -3919,7 +3927,10 @@ async function readTimelineBatch(
         json_extract(payload_json, '$.startedAt') AS msg_started_at,
         json_extract(payload_json, '$.queuePosition') AS msg_queue_position,
         json_extract(payload_json, '$.inputIntent') AS msg_input_intent,
+        json_extract(payload_json, '$.updatedAt') AS msg_updated_at,
         COALESCE(json_extract(payload_json, '$.streaming'), 0) AS is_streaming,
+        COALESCE(json_extract(payload_json, '$.scheduledTaskId'), json_extract(payload_json, '$.senderThreadId'),
+          json_extract(payload_json, '$.linkedSender'), json_extract(payload_json, '$.idleCompaction')) IS NOT NULL AS is_by_program,
         CASE
           WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000 THEN 1
           ELSE 0
@@ -4166,7 +4177,9 @@ async function readTimelineBatch(
       runId: m.run_id,
       role,
       createdBy: m.created_by,
+      ...(m.created_by === 'user' && (m.is_by_program || isScheduledPrompt(m.message_id)) ? { byProgram: true as const } : {}),
       createdAt: m.created_at,
+      ...(role === 'assistant' && m.msg_updated_at ? { finishedAt: m.msg_updated_at } : {}),
       text: (m.text ?? '').trim(),
       truncated: Boolean(m.is_truncated),
       ...(deliveryState ? { deliveryState } : {}),
@@ -4330,6 +4343,8 @@ export interface CardMark {
   thisMessageOnly?: boolean;
   /** It closed with the person's own words, in this message. */
   said?: string;
+  /** Whether this is the text of the message on its card. Left out for a card that says nothing of what became of the ask. */
+  shows?: (text: string) => boolean;
 }
 
 /** How the messages of a thread are read, beside what they say. */
@@ -4483,6 +4498,8 @@ export interface CollectFromT3Options {
   storedDrafts?: (threadId: string) => readonly CommsItem[];
   /** Whether a card still waits for the answer to what a message asks. */
   isAsked?: (threadId: string, messageId: string) => boolean;
+  /** The fingerprint of the card that an ask has already. An older version may have made it of other words. */
+  filedAs?: (ask: Omit<InboxCard, 'id' | 'updatedAt'>) => string | null;
   doneRuleFrom?: number;
   /** What was done on the cards of each thread. */
   cardMarksByThread?: ReadonlyMap<string, readonly CardMark[]>;
@@ -5707,11 +5724,15 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     .map((mark) => ({ ...mark, atMs: Date.parse(mark.at) }))
     .filter((mark) => Number.isFinite(mark.atMs))
     .sort((a, b) => a.atMs - b.atMs);
-  const isMarkOf = (mark: CardMark, ask: EvaluatedThreadAsk): boolean =>
-    ask.dedupKey === mark.fingerprint &&
-    (!mark.askMessageId ||
-      ask.messageId === mark.askMessageId ||
-      (!mark.thisMessageOnly && ask.kind !== 'outbound_draft' && ask.mergedMessageIds.has(mark.askMessageId)));
+  /** The same message with the same text is the same ask, also when an older version took other words from it. */
+  const isMarkOf = (mark: CardMark, ask: EvaluatedThreadAsk): boolean => {
+    const { askMessageId } = mark;
+    if (!askMessageId) return ask.dedupKey === mark.fingerprint;
+    const isIts = ask.messageId === askMessageId;
+    if (!isIts && (mark.thisMessageOnly || ask.kind === 'outbound_draft' || !ask.mergedMessageIds.has(askMessageId))) return false;
+    const text = () => (isIts ? ask.bodyText : messages.find((message) => message.message_id === askMessageId)?.text ?? '').trim();
+    return ask.dedupKey === mark.fingerprint || Boolean(mark.shows?.(text()));
+  };
   /** Takes in what was done on the cards before this time. */
   const readCardMarks = (beforeMs: number): void => {
     while (cardMarks.length > 0 && cardMarks[0].atMs < beforeMs) {
@@ -8577,8 +8598,9 @@ async function readT3History(
     // Exclude asks already closed locally (done/hidden or actively snoozed in Command Inbox,
     // unless a fresher re-asked episode should reopen a done card) BEFORE applying the
     // per-thread 10-card cap so completed/hidden/snoozed cards never consume active open slots.
+    const filedAs = new Map(openCandidates.map((card) => [card, options?.filedAs?.(card) ?? card.fingerprint]));
     const isLocallyClosedCandidate = (card: (typeof openCandidates)[number]): boolean => {
-      const meta = options?.locallyClosedCardsByFingerprint?.get(card.fingerprint);
+      const meta = options?.locallyClosedCardsByFingerprint?.get(filedAs.get(card)!);
       if (meta) {
         if (meta.status === 'hidden' || meta.status === 'snoozed') return true;
         if (meta.resolutionNote === 'settled_in_t3') return false;
@@ -8598,7 +8620,7 @@ async function readT3History(
               (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs));
         return !isFreshEpisode;
       }
-      return Boolean(options?.locallyClosedAskKeys?.has(card.fingerprint));
+      return Boolean(options?.locallyClosedAskKeys?.has(filedAs.get(card)!));
     };
 
     const activeOpenCandidates = openCandidates.filter((card) => !isLocallyClosedCandidate(card));
@@ -8622,10 +8644,10 @@ async function readT3History(
         cards.push(card);
         continue;
       }
-      const manualPrio = manualOverrides?.get(card.fingerprint);
+      const manualPrio = manualOverrides?.get(filedAs.get(card)!);
       const effectivePriority: Priority =
         manualPrio ?? (evaluated ? evaluated.priority : card.priority);
-      const storedOpen = storedOpenByFp?.get(card.fingerprint);
+      const storedOpen = storedOpenByFp?.get(filedAs.get(card)!);
       const storedAnswered =
         storedOpen &&
         (storedOpen.askMessageId ?? null) === (card.askMessageId ?? null) &&
@@ -8657,7 +8679,7 @@ async function readT3History(
     for (const { card } of rankedOpen) {
       if (outstanding >= PER_THREAD_OPEN_ASK_CAP) {
         coverage.asksOmitted++;
-        threadOmittedFingerprints.push(card.fingerprint);
+        threadOmittedFingerprints.push(filedAs.get(card)!);
         continue;
       }
       outstanding++;

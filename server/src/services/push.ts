@@ -199,7 +199,7 @@ export class PushService {
   private readonly refusals = new Map<string, AlertRefusal>();
   private readonly nobodyLeftOutSince: string;
   /** The open pages, which hear of a card first. */
-  readonly openPages = new PageAlerts((card) => this.stillWaits(card));
+  readonly openPages = new PageAlerts((card) => this.stillWaits(card), (browser, cards) => this.notifies(browser, cards));
 
   constructor(
     private readonly store: Store,
@@ -327,7 +327,7 @@ export class PushService {
   }
 
   /** The browsers these cards alert: the ones signed up when one of them came, so a new one gets no old cards. */
-  private browsersFor(...cards: readonly InboxCard[]) {
+  private browsersFor(...cards: readonly Pick<InboxCard, 'kind' | 'askCreatedAt'>[]) {
     if (!this.keys) return [];
     return this.devices().filter((sub) => cards.some((card) => {
       const cameBefore = (time: string) => Date.parse(card.askCreatedAt) < Date.parse(time);
@@ -335,6 +335,11 @@ export class PushService {
       const leftOut = cameBefore(this.nobodyLeftOutSince) && (card.kind === 'pr_review' || pushServiceOf(sub.endpoint) === 'Apple');
       return !leftOut && !cameBefore(sub.createdAt);
     }));
+  }
+
+  /** Whether a notification of these cards goes to this browser. Where the last one was refused, this one probably is too. */
+  private notifies(browser: string, cards: readonly Pick<InboxCard, 'kind' | 'askCreatedAt'>[]): boolean {
+    return !this.refusals.has(browser) && this.browsersFor(...cards).some(({ endpoint }) => endpoint === browser);
   }
 
   /** Whether anybody would hear of one of these cards: a browser that gets alerts, or a page that is open. */
@@ -404,14 +409,20 @@ export class PushService {
     return this.wouldNotify(card, nowDate, { ...this.quietHours(), enabled: false });
   }
 
+  /** Names the machine whose one alert tells of a card, or null for a card that alerts by itself. */
+  toldWith(): (card: InboxCard) => string | null {
+    const grouped = new Set(this.grouped());
+    // By its ID, since two machines can have one name.
+    return (card) => (grouped.has(card.id) && linkedSource(card)?.environmentId) || null;
+  }
+
   /** Splits cards into those that alert by themselves and those of each machine that alert together. */
   sortOut(cards: readonly InboxCard[]): { alone: InboxCard[]; together: InboxCard[][] } {
-    const grouped = new Set(this.grouped());
+    const machineOf = this.toldWith();
     const alone: InboxCard[] = [];
-    // By its ID, since two machines can have one name.
     const machines = new Map<string, InboxCard[]>();
     for (const card of cards) {
-      const machine = grouped.has(card.id) && linkedSource(card)?.environmentId;
+      const machine = machineOf(card);
       if (!machine) alone.push(card);
       else machines.set(machine, [...(machines.get(machine) ?? []), card]);
     }

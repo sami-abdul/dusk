@@ -5086,16 +5086,16 @@ if (args[0] === 'sql') {
         metadata: {},
       };
 
+      /** The card as the agent's message asks it. Other questions stand in another text. */
+      const asking = (items: NeedsOperatorItem[]) => ({ ...baseCard, items, body: ['Pick formats', ...items.map((item) => item.ask)].join('\n') });
+
       // Step 1: initial 3 items
-      store.upsertCard(baseCard);
+      store.upsertCard(asking(baseCard.items));
       // Step 2: remove item 2 -> changedItemIndices records index 2
-      store.upsertCard({ ...baseCard, items: baseCard.items.slice(0, 2) });
+      store.upsertCard(asking(baseCard.items.slice(0, 2)));
       expect(store.getCardById('card-r7-h2')?.metadata.changedItemIndices).toContain(2);
       // Step 3: re-add unrelated item at index 2 -> index 2 stays recorded in changedItemIndices
-      store.upsertCard({
-        ...baseCard,
-        items: [baseCard.items[0], baseCard.items[1], baseItem('Q3 unrelated?', 'Immediate')],
-      });
+      store.upsertCard(asking([baseCard.items[0], baseCard.items[1], baseItem('Q3 unrelated?', 'Immediate')]));
       expect(store.getCardById('card-r7-h2')?.metadata.changedItemIndices).toContain(2);
 
       // Step 4 (R7 High #7): answer all 3 -> done, then append 4th question under same askMessageId -> reopens preserving 3 receipts!
@@ -5111,15 +5111,12 @@ if (args[0] === 'sql') {
           revisions: {},
         },
       });
-      store.upsertCard({
-        ...baseCard,
-        items: [
-          baseCard.items[0],
-          baseCard.items[1],
-          baseItem('Q3 unrelated?', 'Immediate'),
-          baseItem('Q4 new appended question?', 'Use blue'),
-        ],
-      });
+      store.upsertCard(asking([
+        baseCard.items[0],
+        baseCard.items[1],
+        baseItem('Q3 unrelated?', 'Immediate'),
+        baseItem('Q4 new appended question?', 'Use blue'),
+      ]));
       const reopened = store.getCardById('card-r7-h2');
       expect(reopened?.status).toBe('open');
       expect(reopened?.items.length).toBe(4);

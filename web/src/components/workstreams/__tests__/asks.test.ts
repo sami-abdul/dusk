@@ -37,6 +37,19 @@ it('gathers for a group what waits in its workstreams and in none of them, and n
   expect(waits([{ id: 'north' }, { id: 'harbor' }] as ReturnType<typeof inGroups>)).toEqual([['shop-1', 'loose'], ['site-1']]);
 });
 
+it('takes the card of due tasks for the question of the agent that works on them, as it stands in there', () => {
+  const its = question('question', 'Which of the two?', { groupId: 'north' });
+  const cards = [question('tasks', 'Two tasks are late', { kind: 'tracker_triage', groupId: null, request: {
+    words: 'Close them', askedAt: ago(5), press: 'press', messageId: 'message', machine: 'Laptop', project: 'website', state: 'asks', ask: its,
+  } })];
+  expect(ids(waitingOf(['question'], cards))).toEqual(['tasks']);
+  const waits = (its: string[], own: string[] = []) => ids(waitingIn({ id: 'north' }, { groups: [group('north', 'North', { askCards: own })], workstreams: [row('shop', 'north', { askCards: its })] }, cards));
+  expect([waits(['question']), waits([], ['question']), waits([])]).toEqual([['tasks'], ['tasks'], []]);
+  // So the row needs no second line for what that card asks, and names it once the card is put off
+  const beside = (shown: typeof cards, held = cards) => needBeside(need('Which of the two?', { card: 'question' }), shown, held)?.what ?? null;
+  expect([beside(cards), beside([]), beside([], [{ ...cards[0], status: 'snoozed' }])]).toEqual([null, null, 'Which of the two?']);
+});
+
 it('stands in the order of Needs you, with the newest question of a thread first and its older ones right after', () => {
   const cards = [
     question('old', 'Asked first', { threadId: 'one', askCreatedAt: ago(9), priority: 'high', score: 80 }),

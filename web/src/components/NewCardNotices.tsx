@@ -8,6 +8,7 @@ import { usePageAlerts } from '@/hooks/usePageAlerts';
 import { chosenAlerts } from '@/lib/alert-choice';
 import { onSoundAllowed, playSound, soundAllowed } from '@/lib/alert-sound';
 import { cardHeadline, cardSource } from '@/lib/card-kinds';
+import { agentState, linkedCard } from '@/lib/card-request';
 import { cardToastRef } from '@/lib/cardToast';
 import { groupNamer } from '@/lib/groups';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
@@ -36,7 +37,7 @@ export function newCardWords(cards: InboxCard[], groupOf: ReturnType<typeof grou
   const source = cardSource(card);
   const title = cardToastRef(card).cardTitle ?? source;
   // Where the thread names the card, its headline is only a state, such as "Run failed".
-  const from = [title === source ? cardHeadline(card) : source, groupOf(card)];
+  const from = [(card.request && agentState(card.request)?.words) ?? (title === source ? cardHeadline(card) : source), groupOf(card)];
   return { title, from: from.filter((words) => words && words !== title).join(' · ') };
 }
 
@@ -67,17 +68,23 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
 
   const update = () => {
     const cards: InboxCard[] = [];
-    const open = snapshot?.cards.find(({ id }) => id === openCardId);
+    const onPage = snapshot?.cards ?? [];
+    const open = onPage.find(({ id }) => id === openCardId);
     // A strip in the open card leads to a newer one of its thread.
-    const inStrip = open && newerInThread(snapshot?.cards ?? [], open)?.id;
+    const inStrip = open && newerInThread(onPage, open)?.id;
     for (const [id, news] of fresh.current) {
-      const card = snapshot?.cards.find((one) => one.id === id && one.status === 'open');
-      if (card && (id === openCardId || id === inStrip)) told.current.set(id, card.askCreatedAt);
-      if (card && told.current.get(id) !== card.askCreatedAt) {
-        news.ask = card.askCreatedAt;
-        cards.push(card);
-        // What it asks now can be on its way to the page.
-      } else if (news.ask || Date.now() - news.at > COMES_WITHIN_MS) fresh.current.delete(id);
+      const card = linkedCard(onPage, id);
+      if (card?.status === 'open') {
+        const ask = (card.request?.ask ?? card).askCreatedAt;
+        if (card.id === openCardId || card.id === inStrip) told.current.set(id, ask);
+        if (told.current.get(id) !== ask) {
+          news.ask = ask;
+          if (!cards.includes(card)) cards.push(card);
+          continue;
+        }
+      }
+      // What it asks now can be on its way to the page.
+      if (news.ask || Date.now() - news.at > COMES_WITHIN_MS) fresh.current.delete(id);
     }
     const words = snapshot && cards.length > 0 && !covered ? newCardWords(cards, groupNamer(snapshot)) : null;
     const next = words ? JSON.stringify([words, cards[0].id]) : '';
@@ -90,7 +97,7 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
           description: words.from && <span className="line-clamp-2">{words.from}</span>,
           action: { label: 'Open', onAction: () => onOpen(cards[0].id) },
           onDismiss: () => {
-            // Here its cards are dealt with, or something covers the page.
+            // Here its cards are dealt with, something covers the page, or the notice goes to its other place.
             if (closing.current) return;
             for (const [id, { ask }] of fresh.current) {
               if (!ask) continue;
@@ -115,12 +122,13 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
       duration: STAYS_MS,
       description: 'Your browser lets it ring once you press something here.',
       action: { label: 'Allow sound', onAction: () => void playSound() },
+      onDismiss: () => { if (closing.current) missed.current = 'untold'; },
     });
   };
   const latest = useRef(update);
   latest.current = update;
 
-  usePageAlerts({ openCardId, covered }, (cardIds) => {
+  usePageAlerts({ shows: (id) => linkedCard(snapshot?.cards ?? [], id)?.id === openCardId, covered }, (cardIds) => {
     for (const id of cardIds) fresh.current.set(id, { at: Date.now() });
     latest.current();
   }, () => {
@@ -135,11 +143,16 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
     return () => document.removeEventListener('visibilitychange', look);
   }, []);
   useEffect(() => {
+    // On a tablet that is turned a notice goes to its other place.
+    latest.current();
     const heard = onSoundAllowed(() => setTimeout(() => queue.dismiss(NO_SOUND), PRESS_MS));
     return () => {
       heard();
+      closing.current = true;
       queue.dismiss(NEW_CARDS);
       queue.dismiss(NO_SOUND);
+      closing.current = false;
+      said.current = '';
     };
   }, [queue]);
 

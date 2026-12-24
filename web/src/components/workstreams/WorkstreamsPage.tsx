@@ -14,6 +14,7 @@ import { useHandSigns, useSteadyClock } from '@/hooks/useDayClock';
 import type { Point } from '@/hooks/useHold';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { lastMoveAt } from '@/lib/card-moves';
+import { linkedCard, waitsAs } from '@/lib/card-request';
 import { finishedCardId } from '@/lib/finished-card';
 import { cardKeysClaimed, claimCardKeys, isTypingTarget } from '@/lib/key-scope';
 import { useArrived } from '@/lib/outgoing';
@@ -760,7 +761,8 @@ export function WorkstreamsPage({
   const chooseNeed = (one: Chosen, asked?: WorkstreamNeed) => {
     const need = asked ?? (one.kind === 'work' ? workOf(one.id) : groupOf(one.id))?.nextNeeded ?? null;
     choose(one, { of: one.id, part: need ? 'needs' : 'done' });
-    const later = need?.card && held?.find(({ id, status }) => id === need.card && status === 'snoozed');
+    const its = need?.card && held ? linkedCard(held, need.card) : undefined;
+    const later = its?.status === 'snoozed' ? its : null;
     setNeeded(need && { ...need, putOff: later ? { id: later.id, until: later.snoozedUntil } : null });
   };
   const openNeed = (one: Chosen, need?: WorkstreamNeed) => {
@@ -885,7 +887,7 @@ export function WorkstreamsPage({
     cards: waiting,
     needed: needed?.about,
     onPutOff: current ? (need: WorkstreamNeed) => openNeed(current, need) : undefined,
-    asks: asks && { ...asks, ...(needed?.card && { wanted: needed.card, onWanted: hasOpened }), keysEnabled: asks.keysEnabled && (wide || sideShown) },
+    asks: asks && { ...asks, ...(needed?.card && { wanted: linkedCard(waiting, needed.card)?.id ?? needed.card, onWanted: hasOpened }), keysEnabled: asks.keysEnabled && (wide || sideShown) },
     onLeave: backToLine,
   };
   /** They wait where their box was, and the row leads there. Without either of them they stand over the list. */
@@ -906,7 +908,7 @@ export function WorkstreamsPage({
       onPart={(next) => setAsked({ of: group.id, part: next })}
       {...questions}
       more={shown.rows.some(({ groupId: its, standing, asks: open }) => its === group.id && standing === 'needs_you' && open === 0)}
-      nameOf={(card) => answer.workstreams.find(({ askCards }) => askCards.includes(card.id))?.name ?? null}
+      nameOf={(card) => answer.workstreams.find(({ askCards }) => waitsAs(card).some((id) => askCards.includes(id)))?.name ?? null}
       sought={sought?.id === group.id ? sought : null}
     />
   ) : panelRow && (

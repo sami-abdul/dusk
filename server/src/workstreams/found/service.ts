@@ -184,6 +184,11 @@ export class FoundWorkstreams {
     return { ...row, ...finished, ...detailOf(listed.share, this.now()), modules: [], builds: [], older: null };
   }
 
+  /** The threads of the workstreams that one of these tasks is in, as `machine:thread`. One that works on two of them is there twice. */
+  threadsFor(taskKeys: ReadonlySet<string>): string[] {
+    return this.finder.now.rows.flatMap(({ share }) => (share?.tasks.some(({ issue }) => taskKeys.has(issue.issueKey)) ? share.threads.map(({ ref }) => ref) : []));
+  }
+
   /** What belongs to a group and to none of its workstreams. */
   groupDetail(id: string): WorkGroupDetail {
     const now = this.now();
