@@ -4,7 +4,7 @@ import path from 'node:path';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
 import { classifyWorkspace } from '../config.js';
 import { cutText, keeping, readableText, withoutLongBlanks } from '../long-texts.js';
-import { momentOf, personClock } from '../person-time.js';
+import { isoTime, momentOf, personClock } from '../person-time.js';
 import type { CommsItem, CommsMessage, CommsWaitReason, RuntimeConfig } from '../types.js';
 
 export type VaultCommsChannel = 'WhatsApp' | 'Missive' | 'Email' | 'Calls';
@@ -1701,24 +1701,26 @@ interface WrittenAt {
   sentAt: string | null;
   keyAt?: string;
 }
-const isoOf = (ms: number): string | null => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
 
-/**
- * A clock without a zone is the person's own. `wall` is that clock written as if it were UTC, and
- * `earlier` the moment earlier versions took it for, which stays the time in keys.
- */
-function onPersonClock(wall: number, earlier: number): WrittenAt {
-  const sentAt = isoOf(momentOf(wall));
+/** Any time that a calendar has. */
+const isoOf = (ms: number): string | null => (Number.isNaN(new Date(ms).getTime()) ? null : new Date(ms).toISOString());
+
+/** `earlier` is the moment earlier versions took it for. That stays the time in keys, also when it is years ahead. */
+function writtenAt(ms: number, earlier = ms): WrittenAt {
+  const sentAt = isoTime(ms);
   const keyAt = isoOf(earlier);
   return keyAt === null || keyAt === sentAt ? { sentAt } : { sentAt, keyAt };
 }
+
+/** A clock without a zone is the person's own. `wall` is that clock written as if it were UTC. */
+const onPersonClock = (wall: number, earlier: number): WrittenAt => writtenAt(momentOf(wall), earlier);
 
 function parseWaTimestamp(rawTs: string): WrittenAt {
   const m = rawTs.trim().match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(?::(\d{2}))?(?:\s+([+-]\d{2}:\d{2}))?$/);
   if (!m) return { sentAt: null };
   const clock = `${m[1]}T${m[2]}:${m[3] ?? '00'}`;
   return m[4]
-    ? { sentAt: isoOf(Date.parse(clock + m[4])) }
+    ? writtenAt(Date.parse(clock + m[4]))
     : onPersonClock(Date.parse(`${clock}Z`), Date.parse(`${clock}+05:00`));
 }
 
@@ -1728,7 +1730,7 @@ const NAMES_ZONE_RE = /\d:\d\d(?::\d\d(?:\.\d+)?)?(?:\s*[ap]m\b)?\s*(?![ap]m\b)(
 function parseMailTime(text: string): WrittenAt {
   // This takes a clock without a zone for the server's own, and a day alone for midnight on UTC.
   const read = Date.parse(text);
-  if (NAMES_ZONE_RE.test(text)) return { sentAt: isoOf(read) };
+  if (NAMES_ZONE_RE.test(text)) return writtenAt(read);
   // That midnight was five in the morning where Dusk was made. It stays that, on the day the mail names.
   if (/^\d{4}-\d\d-\d\d$/.test(text)) return onPersonClock(Date.parse(`${text}T05:00Z`), read);
   return onPersonClock(Date.parse(`${text} UTC`) || Date.parse(`${text}Z`), read);
@@ -1897,6 +1899,25 @@ function judgedText(whole: string): string {
   return text === whole ? whole : readableText(stripForwardedAndQuoted(whole));
 }
 
+/**
+ * When the entries of a list in a note came, in milliseconds. Missive writes seconds. One whose time is missing or broken
+ * keeps its place: it came right after the one before it, or right before the next one when it is the oldest. All are
+ * zero while none has a time.
+ */
+function missiveTimes(seconds: unknown[]): number[] {
+  const times = seconds.map((value) => (isoTime(Number(value) * 1000) ? Number(value) * 1000 : 0));
+  const beginsWithNewest = times.find(Boolean)! > times.findLast(Boolean)!;
+  if (beginsWithNewest) times.reverse();
+  const first = times.findIndex(Boolean);
+  if (first < 0) return times;
+  for (let i = first - 1; i >= 0; i--) times[i] = times[i + 1] - 1;
+  for (let i = first + 1; i < times.length; i++) times[i] ||= times[i - 1] + 1;
+  return beginsWithNewest ? times.reverse() : times;
+}
+
+/** A name or an address in a note. Empty when something else stands there. */
+const nameIn = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+
 function parseMissiveBody(
   body: string,
   operatorNames: string[],
@@ -1945,6 +1966,8 @@ function parseMissiveBody(
       const entries: {
         sourceId?: string;
         ts: number;
+        /** The time in the note, whatever it is. */
+        noted: unknown;
         sender: string;
         text: string;
         bodyText: string;
@@ -1955,14 +1978,16 @@ function parseMissiveBody(
       const commentList = [
         ...(Array.isArray(payload.internal_comments) ? payload.internal_comments : []),
         ...(Array.isArray(payload.comments) ? payload.comments : []),
-      ];
-      for (const c of commentList) {
+      ].filter(Boolean);
+      const commentTimes = missiveTimes(commentList.map((c) => c.created_at));
+      for (const [i, c] of commentList.entries()) {
         const text = writtenText(String(c.body ?? '')).replace(/\s+/g, ' ').trim();
         if (!text) continue;
         entries.push({
           sourceId: typeof c.id === 'string' ? c.id : undefined,
-          ts: Number(c.created_at ?? 0),
-          sender: c.author?.name?.trim() || 'Teammate',
+          ts: commentTimes[i],
+          noted: c.created_at,
+          sender: nameIn(c.author?.name) || 'Teammate',
           text,
           bodyText: text,
           external: false,
@@ -1972,8 +1997,9 @@ function parseMissiveBody(
       const messageList = [
         ...(Array.isArray(payload.external_messages) ? payload.external_messages : []),
         ...(Array.isArray(payload.messages) ? payload.messages : []),
-      ];
-      for (const m of messageList) {
+      ].filter(Boolean);
+      const messageTimes = missiveTimes(messageList.map((m) => m.delivered_at));
+      for (const [i, m] of messageList.entries()) {
         const previewLines = writtenText(String(m.preview ?? ''));
         // The mail that it answers goes first. In a shortened text nothing may show where that one begins.
         const wholeBody = plainText(String(m.body ?? ''));
@@ -1986,12 +2012,13 @@ function parseMissiveBody(
         const text = bodyClean || previewClean;
         const bodyText = bodyRawLines.replace(/\s+/g, ' ').trim() || previewClean;
         if (!text) continue;
-        const entrySender = m.from_field?.name?.trim() || m.from_field?.address?.trim() || 'Contact';
-        const entryAddress = m.from_field?.address?.trim() || undefined;
+        const entryAddress = nameIn(m.from_field?.address) || undefined;
+        const entrySender = nameIn(m.from_field?.name) || entryAddress || 'Contact';
         const senderForAuto = entryAddress || entrySender;
         entries.push({
           sourceId: typeof m.id === 'string' ? m.id : undefined,
-          ts: Number(m.delivered_at ?? 0),
+          ts: messageTimes[i],
+          noted: m.delivered_at,
           sender: entrySender,
           text,
           bodyText,
@@ -2009,18 +2036,18 @@ function parseMissiveBody(
         const last = entries[entries.length - 1];
         const formatted = entries
           .slice(-10)
-          .map((e) => `${e.ts > 0 ? `[${personClock(e.ts * 1000)}] ` : ''}${e.sender}: ${e.text}`)
+          .map((e) => `${e.ts ? `[${personClock(e.ts)}] ` : ''}${e.sender}: ${e.text}`)
           .join('\n');
         const fullBlock = proseIntro ? `${proseIntro}\n\n${formatted}` : formatted;
-        const structuredMessages: CommsMessage[] = entries.map((e) => {
-          const sentAt = e.ts > 0 ? new Date(e.ts * 1000).toISOString() : null;
+        const structuredMessages: ParsedMessageBlock['messages'] = entries.map((e) => {
+          const written = writtenAt(e.ts, e.noted ? Number(e.noted) * 1000 : NaN);
           const truncated = e.text.length > MAX_COMMS_MSG_CHARS;
           const boundedText = truncated ? e.text.slice(0, MAX_COMMS_MSG_CHARS) : e.text;
           return {
-            id: e.sourceId || makeStableCommsMsgId('missive', e.sender, sentAt, boundedText),
+            id: e.sourceId || makeStableCommsMsgId('missive', e.sender, written.keyAt ?? written.sentAt, boundedText),
             sender: e.sender,
             isOperator: isOperatorSender(e.address && operatorEmail ? e.address : e.sender, operatorNames, operatorEmail),
-            sentAt,
+            ...written,
             text: boundedText,
             external: e.external,
             automatedEvidence: e.automatedEvidence || undefined,

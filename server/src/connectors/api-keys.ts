@@ -216,14 +216,19 @@ export function parseBody(text: string | undefined): unknown {
   }
 }
 
+/** GitHub answers too many requests with 403 as well, which says nothing about the key. */
+const saysTooMany = (body: string | undefined) => /rate limit|abuse detection/i.test(str(rec(parseBody(body)).message) ?? '');
+
 /** Whether a check answer means the key works, and the account it names. */
 export function apiKeyVerdict(
   id: string,
   response: { status: number; body?: string },
   settings: ApiKeySettings
-): { ok: true; account: string | null } | { ok: false; refused: boolean } {
+): { ok: true; account: string | null } | { ok: false; refused: boolean; tooMany?: boolean } {
   const service = apiKeyService(id);
   if (!service) return { ok: false, refused: false };
+  const tooMany = response.status === 429 || (response.status === 403 && saysTooMany(response.body));
+  if (tooMany) return { ok: false, refused: false, tooMany };
   if (response.status === 401 || response.status === 403) return { ok: false, refused: true };
   if (response.status < 200 || response.status >= 300) return { ok: false, refused: false };
   const body = parseBody(response.body);
