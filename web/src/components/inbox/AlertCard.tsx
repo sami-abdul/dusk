@@ -19,7 +19,8 @@ import { cardSource } from '@/lib/card-kinds';
 import { moveCards } from '@/lib/card-moves';
 import { closedReason, isOver } from '@/lib/closed-reason';
 import { capital, momentWords, plannedWords, sinceWords, whenWords } from '@/lib/comms-words';
-import { plansPage, saidByServer, type Source } from '@/lib/environments-api';
+import { saidByServer, type Source } from '@/lib/environments-api';
+import { plansPage } from '@/lib/open-in-t3';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 import { getUrgencyLevel } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
@@ -103,7 +104,7 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
           priority={card.priority}
           busy={moving !== null}
           finishing={moving === 'done'}
-          threadUrl={null}
+          threadLink={null}
           thread={null}
           more={more}
           onMore={setMore}
