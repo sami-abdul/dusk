@@ -16,6 +16,7 @@ export interface LinkedCredential {
   token: string | null;
   /** Non-secret settings stored beside a pasted key, such as a Jira site or a GitLab address. */
   settings: Record<string, string>;
+  /** Tells this account from others of the same service, by its ID or name there. Null when the service gave neither. */
   account: string | null;
   /**
    * The connector's generation when the credential was listed. Each connect and disconnect starts a
@@ -78,7 +79,8 @@ export interface LinkedItem {
   externalId: string;
   /**
    * The id an earlier version gave this item, before it named the site. A card under that id whose
-   * link is this item's link becomes this item's card, so a card the user closed stays closed.
+   * link is this item's link becomes this item's card, so a card the user closed stays closed. An
+   * item without a link has to have the card's title, and the card no link either.
    */
   legacyExternalId?: string;
   /** Other ids earlier versions gave this item, tried after `legacyExternalId`, in order. */
@@ -103,6 +105,19 @@ export interface LinkedSites {
   unread: readonly string[];
   /** The account has more sites that nobody could name, so the open cards of a site on neither list stay too. */
   more?: boolean;
+}
+
+/** Where earlier versions kept the card of an item that has another id by now. They did not cut the card's `title`. */
+export interface OldLinkedCard {
+  fingerprints: string[];
+  url: string | null;
+  title: string;
+}
+
+/** Whose items a whole read listed: the sites it read, and the mark of the account. */
+export interface LinkedReadFrom {
+  scope?: string | LinkedSites;
+  account: string;
 }
 
 export interface LinkedReadResult {
