@@ -101,6 +101,37 @@ Default: wait
     expect(drafts[0].body).not.toContain('NEEDS YOU');
   });
 
+  describe('where a draft ends', () => {
+    const WORDS = 'Hi Dana, the venue is booked for Friday.';
+    const HEAD = '**Draft for Dana Reyes, WhatsApp**\n\n';
+    const ASKS = 'Needs operator: none\nDefault: none';
+    const bodies = (text: string) => extractDraftBlocks(text).map((d) => d.body);
+
+    it.each(['NEEDS YOU', 'DONE', 'RUNNING', 'FAILED'])('is before the lines of %s, however they are written', (word) => {
+      for (const closing of [
+        word, `${word}\n${ASKS}`, `**${word}**\n**Needs operator:** none\n**Default:** none`, ` ${word} \r\n${ASKS}`,
+        `${word}\n\nI look again at 15:00.\n${ASKS}`, `${word}\nI look again at 15:00.`, `DONE\n${ASKS}\n\n${word}\n${ASKS}`, ASKS,
+      ]) expect(bodies(`Here it is.\n\n${HEAD}${WORDS}\n\n${closing}`), closing).toEqual([WORDS]);
+    });
+
+    it('holds for each draft before and after them, and nothing else is no draft', () => {
+      const mail = '**Draft for Dana Reyes, Email**\n\nHello Dana.';
+      expect(bodies(`${HEAD}${WORDS}\n\n${mail}\n\nRUNNING\n${ASKS}`)).toEqual([WORDS, 'Hello Dana.']);
+      expect(bodies(`${HEAD}${WORDS}\n\nRUNNING\n${ASKS}\n\n${mail}`)).toEqual([WORDS, 'Hello Dana.']);
+      expect(bodies(`${HEAD}RUNNING\n${ASKS}`)).toEqual([]);
+    });
+
+    it.each([
+      ['a line that starts with the word', 'FAILED payments are back.\nRUNNING costs stay the same.'],
+      ['a list with the word as its heading', 'The tests of today:\n\nPASSED\n- sign in\n\nFAILED\n- export\n\nMore tomorrow.'],
+      ['the word in a code block', 'The log says:\n\n```\nFAILED\n```'],
+    ])('is not at %s', (_name, words) => {
+      for (const closing of [`RUNNING\n${ASKS}`, 'RUNNING\nI look again at 15:00.', `DONE\n${ASKS}`, `Used: notes.md\n\nFAILED\n${ASKS}`]) {
+        expect(bodies(`${HEAD}${words}\n\n${closing}`), closing).toEqual([words]);
+      }
+    });
+  });
+
   it('classifies auth grants and outbound drafts with proper priority', () => {
     expect(inferCardKindAndPriority('NEEDS YOU', 'File ProductionMaintenance AWS grant', false)).toEqual({
       kind: 'auth_grant',
@@ -416,28 +447,18 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     expect(hidden.appliedRuleIds).toContain('rule_2');
   });
 
-  it('filters Tier-1 push notifications strictly, validates push endpoints, and respects PKT quiet hours', () => {
+  it('filters Tier-1 push notifications strictly, validates push endpoints, and respects quiet hours', () => {
     const store = new Store(':memory:');
     const { card } = store.upsertCard(baseCardInput());
+    const quiet = { enabled: true, start: '22:00', end: '07:00', timezone: 'Asia/Karachi' };
 
     const daytime = new Date('2026-12-17T10:00:00Z');
-    expect(isTier1PushWorthy(card, daytime, { start: 22, end: 7 }).shouldSend).toBe(true);
+    expect(isTier1PushWorthy(card, daytime, quiet).shouldSend).toBe(true);
 
     const night = new Date('2026-12-17T19:00:00Z');
-    expect(isTier1PushWorthy(card, night, { start: 22, end: 7 }).shouldSend).toBe(false);
-    // A whole-day window from rounding keeps every hour quiet, and equal hours keep none.
-    for (const at of [daytime, night]) {
-      expect(isTier1PushWorthy(card, at, { start: 0, end: 24 }).reason).toBe('quiet_hours');
-      expect(isTier1PushWorthy(card, at, { start: 0, end: 0 }).shouldSend).toBe(true);
-    }
-    expect(
-      isTier1PushWorthy({ ...card, priority: 'urgent' }, night, { start: 22, end: 7 }).shouldSend
-    ).toBe(true);
-
-    expect(
-      isTier1PushWorthy({ ...card, kind: 'tracker_triage' }, daytime, { start: 22, end: 7 })
-        .shouldSend
-    ).toBe(false);
+    expect(isTier1PushWorthy(card, night, quiet)).toEqual({ shouldSend: false, reason: 'quiet_hours' });
+    expect(isTier1PushWorthy({ ...card, priority: 'urgent' }, night, quiet).shouldSend).toBe(true);
+    expect(isTier1PushWorthy({ ...card, kind: 'tracker_triage' }, daytime, quiet).shouldSend).toBe(false);
 
     // SSRF guard on push endpoints
     expect(isValidPushEndpoint('https://fcm.googleapis.com/fcm/send/abc123')).toBe(true);
@@ -1335,7 +1356,7 @@ Summary intro paragraph for the weekly call.
         excludeThreadTitlePatterns: [],
         metaThreadTitlePatterns: [],
         prReviewerRules: [],
-        quietHoursPkt: { start: 23, end: 8 },
+        quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null },
         workspaces: [
           {
             id: 'general',
@@ -1579,13 +1600,14 @@ Summary intro paragraph for the weekly call.
     });
     expect(branchWithoutWorktree.statusCode).toBe(400);
 
-    // Fail closed with 403 when T3 SQL cannot verify project exclusion
+    // Start nothing when T3's history cannot say whether the project is excluded
     const failClosedProj = await app.inject({
       method: 'POST',
       url: '/api/threads/start',
       payload: { projectId: 'proj_123', message: 'hello' },
     });
-    expect(failClosedProj.statusCode).toBe(403);
+    expect(failClosedProj.statusCode).toBe(503);
+    expect(failClosedProj.json()).toMatchObject({ dispatchFailedBeforeDelivery: true });
 
     await app.close();
   });
@@ -1666,7 +1688,7 @@ Summary intro paragraph for the weekly call.
         excludeThreadTitlePatterns: [],
         metaThreadTitlePatterns: [],
         prReviewerRules: [{ repoPattern: 'service-api', label: 'Lead reviewer' }],
-        quietHoursPkt: { start: 23, end: 8 },
+        quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null },
         workspaces: [],
       }
     );
@@ -2275,7 +2297,7 @@ Default: Apply defaults.
         metadata: { checkId: 'wattson:t3.accounts' },
       };
       expect(
-        isTier1PushWorthy(legacyQuotaAlert, new Date('2026-12-18T10:00:00Z'), { start: 22, end: 7 })
+        isTier1PushWorthy(legacyQuotaAlert, new Date('2026-12-18T10:00:00Z'), { enabled: false, start: '22:00', end: '08:00', timezone: null })
           .shouldSend
       ).toBe(false);
     } finally {
@@ -2894,7 +2916,7 @@ describe('Human-waiting Comms attention filter', () => {
     excludeThreadTitlePatterns: [],
     metaThreadTitlePatterns: [],
     prReviewerRules: [],
-    quietHoursPkt: { start: 23, end: 8 },
+    quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null },
     workspaces: [
       {
         id: 'ws-alpha',

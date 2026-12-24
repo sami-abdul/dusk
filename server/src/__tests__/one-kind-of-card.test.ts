@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -39,10 +39,10 @@ const have = (d: Dusk, ...titles: string[]) => vi.waitFor(async () => {
 }, { timeout: 5000 });
 /** The cards of threads in the store, whatever became of them. */
 const stored = (d: Dusk) => d.store.listCards().filter((card) => card.threadId);
-/** Has Dusk check its history reader now, as it does every 15 seconds, and read the history when it can. */
+/** Has Dusk read the history now, when it can, and then check its reader, which it does again once a read failed. */
 const check = async (d: Dusk) => {
-  await d.environments.checkLocal();
   await d.sync.syncNow();
+  await d.environments.checkLocal();
 };
 /** The alerts sent for threads. A history reader that stops raises one of its own. */
 const alerts = (d: Dusk) => d.alerts.filter((id) => !id.startsWith('auto-health:'));
@@ -672,6 +672,58 @@ describe('This computer, while its history reader stops and comes back', () => {
     expect(alerts(d)).toHaveLength(2);
   });
 
+  it('leaves the cards to the link while the reader fails and T3 writes nothing, and takes them back once it reads', async () => {
+    const { t3, history } = await studio(waiting('open', 'Open'));
+    utimesSync(path.join(history.config.t3DataDir, 'statev2.sqlite'), new Date(at(1)), new Date(at(1)));
+    const dbPath = database();
+    pair(dbPath, { local: t3 });
+    const d = await dusk(null, dbPath, history.config);
+    await check(d);
+    await d.shows('Open');
+    // The first read opened a card, whose thread the next one asks for by name.
+    await check(d);
+    /** The sync of every 30 seconds, which has its answers from before while T3 writes nothing. */
+    const sync = () => d.sync.syncNow(true, { cached: true });
+    const linked = () => stored(d).map((card) => linkedSource(card) !== null);
+    history.breaks();
+    await sync();
+    await d.environments.checkLocal();
+    expect(linked()).toEqual([false]);
+    // The read before an answer is the first to fail, and the next check of the reader looks for itself.
+    const card = (await d.board()).Open;
+    const refused = await d.call('POST', `/cards/${card.id}/reply`,
+      { message: 'Take the photo.', clientRequestId: 'r-1', expectedAskMessageId: card.askMessageId });
+    expect([refused.status, t3.state.answers]).toEqual([503, []]);
+    await d.environments.checkLocal();
+    expect(linked()).toEqual([true]);
+    await sync();
+    expect(linked()).toEqual([true]);
+    history.works();
+    await d.environments.checkLocal();
+    await sync();
+    expect(linked()).toEqual([false]);
+    expect((await d.board()).Open).toMatchObject({ id: card.id, status: 'open' });
+  });
+
+  it('closes another machine\'s card that was opened again although its ask is closed, also when the reader just read', async () => {
+    const { t3, history } = await studio(waiting('own', 'Own'));
+    const attic = await anotherMachine('attic', 'Attic');
+    const ask = waiting('header', 'Website header');
+    attic.hold(...ask);
+    const dbPath = database();
+    pair(dbPath, { local: t3 });
+    pair(dbPath, { lan: attic });
+    const d = await dusk(null, dbPath, history.config);
+    await have(d, 'Website header');
+    attic.hold(...answered(ask));
+    attic.drop();
+    await vi.waitFor(async () => expect((await d.board())['Website header'].status).toBe('done'), { timeout: 5000 });
+    await check(d);
+    await press(d, (await d.board())['Website header'], 'open');
+    await d.environments.checkLocal();
+    expect((await d.board())['Website header']).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
+  });
+
   it('keeps what the reader read of a question that T3 waits on', async () => {
     const { t3, history } = await studio();
     const row = listed('header', 'Website header', { status: 'waiting' });
@@ -942,6 +994,7 @@ describe('This computer, while its history reader stops and comes back', () => {
     await check(d);
     const { id } = (await d.board())['Nightly build'];
     await vi.waitFor(() => expect(alerts(d)).toEqual([id]));
+    await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'build/build-report-1': 'open' }), { timeout: 5000 });
     // The link hears of the second run at once. The reader reads nothing of it any more, and has waited its time.
     Object.assign(READER_BOUNDS, { askWaitMs: 0 });
     t3.hold({ ...row, latestRunId: 'run:build:2', latestRunStartedAt: at(4), latestRunCompletedAt: at(6), updatedAt: at(6),

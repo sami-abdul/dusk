@@ -623,6 +623,11 @@ export class EnvironmentAggregator {
     }
   }
 
+  /** Whether an ask waits for the history reader: to file its card, or to close it. */
+  get isWaitingForReader(): boolean {
+    return this.later !== undefined;
+  }
+
   /** Stops every wait, as the server closes. */
   stop() {
     clearTimeout(this.later);

@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import {
   INSTALL_KINDS, ONBOARDING_STATUSES,
-  type MaintenanceModelConfig, type OnboardingPreferences, type OnboardingStateDto,
+  type AlertRefusal, type AlertSettings, type MaintenanceModelConfig, type OnboardingPreferences,
+  type OnboardingStateDto, type QuietHoursConfig,
 } from './onboarding.js';
 
 /*
@@ -17,15 +18,28 @@ const maintenanceModelRecord = z.object({
   effort: z.string().nullable(),
 }) satisfies z.ZodType<MaintenanceModelConfig>;
 
+const quietHoursRecord = z.object({
+  enabled: z.boolean(),
+  start: z.string(),
+  end: z.string(),
+  timezone: z.string().nullable(),
+}) satisfies z.ZodType<QuietHoursConfig>;
+
+export const alertSettingsSchema = z.object({
+  quietHours: quietHoursRecord,
+  alerts: z.object({ humanBlockingAsks: z.boolean(), urgentFailures: z.boolean() }),
+}) satisfies z.ZodType<AlertSettings>;
+
+export const alertRefusalSchema = z.object({
+  service: z.string(),
+  answer: z.string().nullable(),
+  at: z.string(),
+}) satisfies z.ZodType<AlertRefusal>;
+
 export const onboardingPreferencesRecordSchema = z.object({
   maintenanceModel: maintenanceModelRecord.nullable(),
   maintenanceConsent: z.object({ plan: maintenanceModelRecord, profile: z.string() }).nullable(),
-  quietHours: z.object({
-    enabled: z.boolean(),
-    start: z.string(),
-    end: z.string(),
-    timezone: z.string().nullable(),
-  }),
+  quietHours: quietHoursRecord,
   alerts: z.object({
     humanBlockingAsks: z.boolean(),
     urgentFailures: z.boolean(),
