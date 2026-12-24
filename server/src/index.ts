@@ -416,6 +416,9 @@ const OPEN_ROUTES: ReadonlySet<string> = new Set([
   `GET ${SIGN_IN_RETURN_ROUTE}`,
 ]);
 const OAUTH_CALLBACK_ROUTE = '/api/connectors/:id/oauth/callback';
+/** A browser shows an answer with these in no frame of another page, and loads it there as no picture or script. */
+const NOT_FOR_OTHER_PAGES = { 'X-Frame-Options': 'DENY', 'Cross-Origin-Resource-Policy': 'same-origin' };
+
 declare module 'fastify' {
   interface FastifyRequest {
     /** Who the check in front of the API let in. Null on a route that is open to everybody. */
@@ -1292,13 +1295,13 @@ export async function createApp(opts?: {
   });
   await app.register(multipart, { limits: { fileSize: 15 * 1024 * 1024 } });
 
-  // Prevent preview iframes (including srcdoc frames with Run scripts enabled) from navigating
+  // Pages of other sites show nothing of this one: in a frame, a press meant for them would be a press
+  // here. `frame-src` keeps previews (including srcdoc frames with Run scripts enabled) from navigating
   // to localhost, tailnet, or remote URLs.
-  app.addHook('onSend', async (req, reply, payload) => {
-    const ct = String(reply.getHeader('content-type') ?? '');
-    if (ct.includes('text/html') && !reply.getHeader('content-security-policy')) {
-      reply.header('Content-Security-Policy', "frame-src 'none'");
-    }
+  app.addHook('onSend', async (_req, reply, payload) => {
+    const policy = String(reply.getHeader('content-security-policy') ?? "frame-src 'none'");
+    if (!policy.includes('frame-ancestors')) reply.header('Content-Security-Policy', `${policy}; frame-ancestors 'none'`);
+    reply.headers(NOT_FOR_OTHER_PAGES);
     return payload;
   });
   compressAnswers(app);
@@ -1340,7 +1343,8 @@ export async function createApp(opts?: {
     const isOAuthNavigateCallback =
       (oauthCallbackId !== null || (req.method === 'GET' && route === SIGN_IN_RETURN_ROUTE)) &&
       String(req.headers['sec-fetch-mode'] ?? '').toLowerCase() === 'navigate';
-    if (secFetchSite === 'cross-site' && !isOAuthNavigateCallback) {
+    // A page on another port of this computer, or on another device of the tailnet, is of the same site.
+    if (['cross-site', 'same-site'].includes(secFetchSite) && !isOAuthNavigateCallback) {
       return reply.code(403).send({ error: 'Cross-site API request rejected' });
     }
     const origin = req.headers.origin;
@@ -2260,6 +2264,7 @@ export async function createApp(opts?: {
       return { providers, live: source === 'live' };
     },
     t3Limits: () => environments.localProviderLimits(),
+    t3Sent: () => environments.localLimitsSent(),
     t3Connected: () => environments.localConnected(),
     settingsUnread: () => t3SettingsUnread(config),
     listSubscriptions: () => store.listSubscriptions(),
@@ -2267,6 +2272,7 @@ export async function createApp(opts?: {
     profileProblem: () => t3ProfileProblem(config),
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
+  sync.tidyingFault = (subscriptions) => maintenancePlanner.fault(automation, subscriptions);
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
   // and nothing goes to a model until the person picks. A new install waits for setup.
@@ -2290,6 +2296,12 @@ export async function createApp(opts?: {
     }, intervalMinutes * 60_000);
     automationInterval.unref();
   }
+
+  // The plans of the T3 on this computer and the room they have, for Health. `?fresh=1` asks T3 again.
+  app.get('/api/plans', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    return maintenancePlanner.plans({ fresh: (req.query as { fresh?: string }).fresh === '1' });
+  });
 
   app.get('/api/automation/settings', async (_req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
@@ -2319,6 +2331,7 @@ export async function createApp(opts?: {
     try {
       const settings = automation.update(patch, { profile });
       configureAutomationTimer();
+      sync.announce();
       return { ok: true, settings };
     } catch (error) {
       if (!(error instanceof PickProfileChangedError)) throw error;
@@ -2393,6 +2406,8 @@ export async function createApp(opts?: {
       return reply.code(429).send({ error: 'Too many active event streams' });
     }
     reply.hijack();
+    // No hook sees this answer.
+    for (const [name, value] of Object.entries(NOT_FOR_OTHER_PAGES)) reply.raw.setHeader(name, value);
     // A page from before an update of the server names nothing and gets whole states, as it knows them.
     const { changes, since } = req.query as { changes?: unknown; since?: unknown };
     const { letInAs: mark } = req;

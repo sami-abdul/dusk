@@ -42,7 +42,7 @@ describe('local media in a Markdown tree', () => {
     );
     expect(tree.children?.[0]).toMatchObject({ type: 'mediaGroup' });
     expect(tree.children?.[0].children?.[0].data?.hProperties).toEqual({ dataPath: '/srv/out/report.csv', dataKind: 'table' });
-    expect(tree.children?.[1].children?.[0].data?.hProperties).toEqual({ dataPath: '/srv/out/page.html', dataKind: 'html' });
+    expect(tree.children?.[1].children?.[0].data?.hProperties).toEqual({ dataPath: '/srv/out/page.html', dataKind: 'html', dataLabel: 'the page' });
     expect(tree.children?.[2]).toMatchObject({ type: 'paragraph' });
     expect(tree.children?.[2].children?.[0].type).toBe('link');
     expect(tree.children?.[3].children?.[0]).toMatchObject({ type: 'inlineCode', value: 'npm run build' });
