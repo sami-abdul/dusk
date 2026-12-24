@@ -425,11 +425,12 @@ export function OnboardingFlow({
 
   // A read that failed on an earlier screen is tried again as the tidying screen opens. The import screen
   // reads again whenever it opens, since connecting tools takes a while and a machine may have sent its
-  // threads by then. What was read before stands until the answer is here.
+  // threads by then. What was read before stands until the answer is here. A screen that waits for a
+  // machine reads again by itself, as above.
   useEffect(() => {
-    const { status, stale } = flowRef.current.scan;
-    if (flow.step === TIDYING_STEP && stale) void loadScan();
-    else if (flow.step === WORK_STEP && (status === 'ready' || status === 'error')) void loadScan(false, status === 'ready');
+    const { scan } = flowRef.current;
+    if (flow.step === TIDYING_STEP && scan.stale) void loadScan();
+    else if (flow.step === WORK_STEP && !waitsForThreads(scan) && (scan.status === 'ready' || scan.status === 'error')) void loadScan(false, scan.status === 'ready');
   }, [flow.step, loadScan]);
 
   // Chats picked on the tools screen count when the person goes on, also without a press on the list's

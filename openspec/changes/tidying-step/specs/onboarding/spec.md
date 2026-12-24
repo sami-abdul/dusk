@@ -180,6 +180,11 @@ A part of setup that scrolls SHALL end with the last thing a person can see in i
 - **WHEN** setup shows two columns, only the middle of a step's card scrolls, text for screen readers stands at its end, and the person turns the wheel over the card's title
 - **THEN** nothing moves, and over the middle of the card the wheel scrolls up to its last line
 
+## RENAMED Requirements
+
+- FROM: `### Requirement: Plain Words on Screens One and Three`
+- TO: `### Requirement: Plain Words on the First and the Import Screen`
+
 ## MODIFIED Requirements
 
 ### Requirement: Plain Words on the First and the Import Screen
