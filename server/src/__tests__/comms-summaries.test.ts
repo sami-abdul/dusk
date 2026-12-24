@@ -11,6 +11,7 @@ import { loadConfig, t3ProfileOnDisk } from '../config.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { linkedItemCard } from '../linked-accounts/cards.js';
+import { setPersonTimeZone } from '../person-time.js';
 import * as llm from '../services/automation-llm.js';
 import { AutomationService } from '../services/automation.js';
 import type { CommsAbout, CommsItem, CommsMessage, RuntimeConfig, WorkspaceDefinition } from '../types.js';
@@ -69,6 +70,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setPersonTimeZone(null);
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -173,6 +175,32 @@ describe('what goes to a plan', () => {
     });
     // What the plan never saw is still listed.
     expect(about(item).summary?.waitingOnThem).toMatchObject([{ text: 'Which size is it?' }]);
+  });
+
+  it('names the day it was where the person is', async () => {
+    agree();
+    setPersonTimeZone('Pacific/Auckland');
+    const asked = plan();
+    chat('Dana Reyes', PRICE);
+    await summarize();
+    // Shortly before noon on UTC is one in the morning of the next day there.
+    expect(asked[0].conversations[0].messages.at(-1)!.day).toBe('Wednesday, 16 December 2026');
+  });
+
+  it('goes there again when the person saves another zone, because the days are others', async () => {
+    agree();
+    setPersonTimeZone('Europe/Berlin');
+    const asked = plan();
+    chat('Dana Reyes', PRICE);
+    await summarize();
+    // Their computer travels, and they still count in their own zone.
+    vi.stubEnv('TZ', 'Asia/Tokyo');
+    await summarize();
+    expect(asked).toHaveLength(1);
+    setPersonTimeZone('Pacific/Auckland');
+    await summarize();
+    await summarize();
+    expect(asked).toHaveLength(2);
   });
 
   it('holds nothing of a context the person hid, also when they hide it meanwhile', async () => {
@@ -382,6 +410,13 @@ describe('what goes to a plan', () => {
     ['someone they may have had a call with later that day', () => {
       const item = chat('Dana Reyes', PRICE, { last: 180 });
       call('Dana Reyes', '2026-12-15', 1);
+      return item;
+    }],
+    ['someone they may have had a call with later that day, which is longer where they live', () => {
+      vi.stubEnv('TZ', 'UTC');
+      setPersonTimeZone('America/New_York');
+      const item = chat('Dana Reyes', PRICE, { last: 8 * 60 });
+      call('Dana Reyes', '2026-12-14', 1);
       return item;
     }],
     ['someone whom only the title of a later call names', () => {
