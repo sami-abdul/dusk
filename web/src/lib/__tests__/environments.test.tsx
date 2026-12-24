@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MachineConnection, PairRequest, SetupMapMachine } from '@dusk/shared';
+import { BRAND, type MachineConnection, type PairRequest, type SetupMapMachine } from '@dusk/shared';
 import { AddEnvironmentModal } from '@/components/environments/AddEnvironmentModal';
 import { EnvironmentsListView, MachineButton, type Controls } from '@/components/environments/EnvironmentsListView';
 import { EnvironmentsMapView, placeCards } from '@/components/environments/EnvironmentsMapView';
@@ -44,7 +44,7 @@ const listOf = (...environments: Machine[]): MachineList => ({
 const render = (child: React.ReactNode) => renderToStaticMarkup(<T3State.Provider value={t3State()}><FluidProvider>{child}</FluidProvider></T3State.Provider>);
 const controls = (over: Partial<Controls> = {}): Controls => ({ busy: false, add: vi.fn(), connect: vi.fn(), run: vi.fn(), say: vi.fn(), ...over });
 /** Where the person ends this app's access in the T3 of a machine they disconnected. */
-const REVOKE = "To end Dusk's access there too, open Settings, Sharing & access in T3 on Studio and revoke Dusk, or Inbox from an earlier version.";
+const REVOKE = `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on Studio and revoke every entry that says ${BRAND.name} on Laptop.`;
 
 describe('Connections', () => {
   const http = vi.fn<typeof fetch>();

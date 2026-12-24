@@ -256,7 +256,7 @@ export type AgentStep = { say: string } | { fail: string } | { ask: { question: 
 export interface T3UnderTest {
   /** Where it answers, for example `http://127.0.0.1:3773`. */
   origin: string;
-  /** Makes a pairing code for exactly these scopes, as `t3 auth pairing create` does. */
+  /** Makes a pairing code for exactly these scopes, with the label `Contract`, as `t3 auth pairing create` does. */
   code(scopes: readonly string[]): Promise<string>;
   /** A thread in the list that a person started and that is done, one in the archive, and one that was deleted. */
   threads: { open: string; archived: string; deleted: string };
@@ -287,12 +287,14 @@ export const LAUNCH = 'orchestration.launchThread';
 export const FOLDER = 'vcs.refreshStatus';
 export const SETTINGS = 'subscribeServerConfig';
 export const REFRESH = 'server.refreshProviders';
+/** Who may use a T3, as its page lists them. This app does not ask for it: a person finds this app in it. */
+export const CLIENTS = 'subscribeAuthAccess';
 /** What this app asks T3 to leave out of its list. A T3 that does not know these leaves nothing out. */
 export const SHORT_LIST = { omitIdleSubagents: true, omitOlderSettled: true };
-/** The methods this app uses, and the scope each needs. Another scope is not enough, and the refusal names this one. */
+/** The methods this app and these checks use, and the scope each needs. Another scope is not enough, and the refusal names this one. */
 export const SCOPE_FOR: Record<string, string> = {
-  'server.getConfig': READ, [SETTINGS]: READ, [REFRESH]: READ, [SHELL]: READ, [WATCH]: READ, [THREAD]: READ, [ENTRY]: READ,
-  'peerLinks.names': READ, [FOLDER]: READ, [COMMAND]: OPERATE, [LAUNCH]: OPERATE, 'peerLinks.list': 'access:read', 'peerLinks.pairClient': 'access:write',
+  'server.getConfig': READ, [SETTINGS]: READ, [REFRESH]: READ, [SHELL]: READ, [WATCH]: READ, [THREAD]: READ, [ENTRY]: READ, 'peerLinks.names': READ,
+  [FOLDER]: READ, [COMMAND]: OPERATE, [LAUNCH]: OPERATE, 'peerLinks.list': 'access:read', [CLIENTS]: 'access:read', 'peerLinks.pairClient': 'access:write',
 };
 const GRANT = {
   grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
@@ -525,6 +527,22 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       assert.deepEqual([known.data.authenticated, known.data.scopes], [true, [READ]]);
       const none = await exchange(t3, await t3.code([READ]), 'access:write');
       assert.deepEqual([none.status, none.data.code, none.data.reason], [400, 'invalid_request', 'scope_not_granted']);
+    },
+  },
+  {
+    name: 'lists a client by the name of its code, and by what it says it runs on',
+    async check(t3) {
+      const own = `Check ${randomUUID()}`;
+      const { data } = await http(t3, '/oauth/token', {
+        form: { ...GRANT, client_label: own, client_os: own, subject_token: await t3.code([READ]), scope: READ },
+      });
+      const { sessionId } = (await http(t3, '/api/auth/session', { token: data.access_token })).data;
+      await onLine(t3, await session(t3, READ, 'access:read'), async (line) => {
+        const stream = line.request(CLIENTS);
+        const { payload } = await line.until('the list of clients', () => line.values(stream)[0]);
+        const { client } = payload.clientSessions.find((one: Json) => one.sessionId === sessionId);
+        assert.deepEqual([client.label, client.os], ['Contract', own]);
+      });
     },
   },
   {

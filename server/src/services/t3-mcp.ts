@@ -4,6 +4,7 @@ import type { RuntimeConfig } from '../types.js';
 import { askerStillIn, SIGNED_OUT } from '../access/asker.js';
 import { t3CliBaseArgs, t3CliProblem } from '../adapters/t3-cli.js';
 import { t3ProfileProblem } from '../config.js';
+import { clientName } from '../this-computer.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -179,7 +180,7 @@ export function createDefaultT3McpTransport(): T3McpTransport {
             '--subject',
             'mcp-client',
             '--label',
-            'command-inbox',
+            clientName(),
             '--json',
           ],
           { timeout: 5_000, maxBuffer: MAX_CLI_BYTES }
