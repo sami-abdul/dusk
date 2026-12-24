@@ -1,4 +1,6 @@
 import {
+  commsDisplayName,
+  commsFullName,
   conversationsIn,
   countCommsPeople,
   findCommsPerson,
@@ -519,7 +521,8 @@ export function buildCommsChat(item: CommsItem): ChatMessage[] {
     return {
       id: m.id,
       side: m.isOperator ? 'out' : 'in',
-      sender: m.isOperator ? 'You' : m.sender,
+      sender: m.isOperator ? 'You' : commsDisplayName(m.sender),
+      ...(m.byName ? { signed: commsDisplayName(m.sender) } : {}),
       sentAt: m.sentAt,
       text: m.text,
       variant: comment ? 'note' : undefined,
@@ -587,6 +590,22 @@ export function threadMessages(thread: CommsThread): ChatMessage[] {
     if (body) placeByTime(messages, body);
   }
   return messages;
+}
+
+/** Whether the messages on the left need a name: several people write there, or another one than the page names above. */
+export function needsNames(person: Pick<CommsPerson, 'kind' | 'name'>, messages: readonly ChatMessage[]): boolean {
+  const senders = [...new Set(messages.filter(({ side }) => side === 'in').map(({ sender }) => sender))];
+  return person.kind === 'group' || senders.length > 1 || senders.some((sender) => commsFullName(sender) !== commsFullName(person.name));
+}
+
+/**
+ * The one name in a conversation that nobody answered, when no message shows it. The operator may
+ * have written there under a name that no tool knows as theirs.
+ */
+export function onlyWriter(person: Pick<CommsPerson, 'kind' | 'name'>, thread: CommsThread): string | null {
+  if (thread.channelGroup === 'Calls' || !thread.entries.some(({ item }) => item?.messages?.length)) return null;
+  const messages = threadMessages(thread);
+  return messages.every(({ side }) => side === 'in') && !needsNames(person, messages) ? messages[0].sender : null;
 }
 
 /** A reply that went out from this page. */

@@ -10,6 +10,7 @@ import { mediaIn } from '@/lib/comms-words';
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
 import { Button, useFingers } from './controls';
+import { SenderName, type SayWhose } from './SenderName';
 
 /** How many messages stand on the page when a conversation opens, and how many join per step up. */
 const FIRST = 60;
@@ -58,6 +59,10 @@ export interface MessageTarget {
 
 export interface ConversationHistoryProps {
   messages: ChatMessage[];
+  /** Whether the messages on the left say who wrote them. */
+  named: boolean;
+  /** Hears whether a name is the operator's own. */
+  onSayWhose: SayWhose;
   /** Messages the reader cut short. Their whole text is in the channel. */
   shortened: ReadonlySet<string>;
   /** The reader keeps only the recent part of this conversation. */
@@ -81,7 +86,7 @@ interface RowsProps extends ConversationHistoryProps {
 }
 
 function HistoryRows({
-  messages, shortened, olderElsewhere, onReadEarlier, channel, channelIcon, nowMs, target, onTargetDone, state, onRetry, rootRef,
+  messages, named, onSayWhose, shortened, olderElsewhere, onReadEarlier, channel, channelIcon, nowMs, target, onTargetDone, state, onRetry, rootRef,
 }: RowsProps) {
   // The window is held by the first message on the page, not by a count: messages that arrive at the
   // end, and old ones the reader drops, never move what is being read.
@@ -190,6 +195,9 @@ function HistoryRows({
         nowMs={nowMs}
         channelIcon={channelIcon}
         markedId={markedId}
+        showSenderNames={named}
+        // The channel itself says that a message is theirs, so there is nothing to take back
+        renderSender={(name, { side, signed }) => (side === 'in' || signed ? <SenderName name={name} mine={side === 'out'} onSay={onSayWhose} /> : undefined)}
         renderBody={(message) => mediaBody(message, channel)}
         renderFooter={(message) =>
           shortened.has(message.id) ? (

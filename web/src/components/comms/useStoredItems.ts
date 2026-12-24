@@ -9,8 +9,8 @@ import type { CommsItem } from '@/lib/types';
 const AT_ONCE = 4;
 
 interface Fetched {
-  /** The conversation's last activity when it was read, to notice a newer one. */
-  stamp: string | null;
+  /** The conversation's last activity when it was read, to notice a newer one. Undefined asks for it again. */
+  stamp?: string | null;
   item: CommsItem | null;
 }
 
@@ -26,6 +26,8 @@ export function useStoredItems(known: ReadonlyMap<string, CommsItem>): {
   read: (conversations: readonly CommsPersonConversation[]) => void;
   stateOf: (itemIds: readonly string[]) => ReadState;
   retry: () => void;
+  /** Reads those that were read by ID again, because something changed that no new message tells. */
+  readAgain: () => void;
 } {
   const [fetched, setFetched] = useState<ReadonlyMap<string, Fetched>>(() => new Map());
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
@@ -80,6 +82,7 @@ export function useStoredItems(known: ReadonlyMap<string, CommsItem>): {
   );
   const retry = useCallback(() => setFailed(new Set()), []);
   useAgainWhenBack([...failed], retry);
+  const readAgain = useCallback(() => setFetched((prev) => new Map([...prev].map(([id, { item }]) => [id, { item }]))), []);
 
-  return { items, read, stateOf, retry };
+  return { items, read, stateOf, retry, readAgain };
 }
