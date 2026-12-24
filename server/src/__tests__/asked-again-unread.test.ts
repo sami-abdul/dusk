@@ -601,6 +601,78 @@ async function olderSends(words: string, { from = open()[0], waits = true } = {}
   return sent;
 }
 
+/** The last lines of an agent that asks these and does not wait for them. */
+const passing = (state: string, items: string[]) => `Here is where it stands.\n\n${block(items).replace('NEEDS YOU', state)}`;
+/** An inbox that was there before the agent asked these. */
+async function startsWith(state: string, items: string[]) {
+  const { run } = await sends('Plan the Friday evening.');
+  await opens();
+  await agent.ends(run, passing(state, items));
+  await sync();
+}
+
+describe('what the agent asks in passing, while it goes on or once it is done', { timeout: 60_000 }, () => {
+  const QUESTION = [PARTS, VENUE, BAND];
+  const REPORT = [MENU, LABEL];
+  /** The agent has stopped for a question, went on after that, and ended with a report that asks for more. */
+  async function besideReport(question = QUESTION, given: { reads?: boolean } = {}) {
+    await start(question, given);
+    await agent.ends((await sends('Look at the lights too.', { by: 'agent' })).run, passing('RUNNING', REPORT));
+    await sync();
+    expect(shown().map((card) => card.open)).toEqual(expect.arrayContaining([question, REPORT]));
+  }
+  const waits = (items: string[]) => [{ open: items, settled: {} }];
+
+  it.each(['RUNNING', 'DONE'].flatMap((state) => WAYS.map(([where, write]) => [state, where, write] as const)))(
+    'asked under %s is settled by the words, written %s, also when the agent asks it once more before it had them', async (state, _where, write) => {
+      await startsWith(state, FIVE);
+      const { run } = await sends('Look at the lights too.', { by: 'agent' });
+      await sync();
+      const waiting = await write('accept on all');
+      await sync();
+      expect(shown()).toEqual(SETTLED);
+      const [{ id }] = open();
+      await agent.ends(run, passing(state, FIVE));
+      await sync();
+      expect([shown(), open()[0].id]).toEqual([SETTLED, id]);
+      await queue.begins(waiting);
+      await agent.ends(waiting.run, passing(state, FOUR));
+      await sync();
+      expect([shown(), open()[0].id]).toEqual([waits(FOUR), id]);
+      expect(read.map(({ words }) => words)).toEqual(['accept on all']);
+    });
+
+  it.each([true, false])('gets the lines with its numbers, and the question that the agent stopped for waits, where a plan can read: %s', async (reads) => {
+    await besideReport(QUESTION, { reads });
+    await sends('1. fish\n2. red');
+    await sync();
+    expect(shown()).toEqual(waits(QUESTION));
+    // Lines with a number that it lacks are for the question, although the report came later.
+    await sends('1. accept A, B and C\n2. the mill\n3. jazz');
+    await sync();
+    expect(shown()).toEqual([]);
+    expect(read).toEqual([]);
+  });
+
+  it.each([true, false])('gets no bare yes beside a question that the agent stopped for, where a plan can read: %s', async (reads) => {
+    settles.set('yes', [HALL]);
+    await besideReport([HALL], { reads });
+    await sends('yes');
+    await sync();
+    expect(shown()).toEqual(waits(REPORT));
+    // The plan hears of the question that waited beside the report.
+    if (reads) expect(read.find(({ items }) => items.length === 2)?.later.join()).toContain(HALL);
+  });
+
+  it('is settled by words that are about it, and the question waits', async () => {
+    settles.set('Fish for the dinner, and the red label.', REPORT);
+    await besideReport();
+    await sends('Fish for the dinner, and the red label.');
+    await sync();
+    expect(shown()).toEqual(waits(QUESTION));
+  });
+});
+
 describe('an item that the person moves to another day', { timeout: 60_000 }, () => {
   const TASKS = ['Call the bank about the new card', 'Sign the lease of the hall', 'Pay the deposit for the band'];
   const dayIn = (days: number) => personToday(new Date(Date.now() + days * 86_400_000));
@@ -648,6 +720,21 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
       await sync();
       expect(days()).toEqual([Object.fromEntries(TASKS.map((ask) => [ask, null]))]);
       expect(read.map(({ words }) => words)).toEqual([MOVED.join('\n'), 'How do things stand?']);
+    });
+
+  it.each(['NEEDS YOU', 'RUNNING', 'DONE'].flatMap((first) => ['RUNNING', 'DONE'].map((next) => [first, next])))(
+    'stays when it was asked under %s and the agent asks something else in passing after it, under %s', async (first, next) => {
+      await startsWith(first, TASKS);
+      const { run } = await sends(MOVED.join('\n'));
+      await sync();
+      await agent.ends(run, 'I look at it again on Tuesday.\n\nDONE\nNeeds operator: nothing until Tuesday\nDefault: none');
+      await sync();
+      expect(days()).toEqual(ALL);
+      await agent.ends((await sends('Look at the lights too.', { by: 'agent' })).run, passing(next, [HALL]));
+      await sync();
+      expect(shown().map((card) => card.open)).toEqual(expect.arrayContaining([TASKS, [HALL]]));
+      expect(days()).toContainEqual(ALL[0]);
+      expect(open()).toHaveLength(2);
     });
 
   it.each([true, false])('is found after an update, on a card that the version before it left open, where a plan can read: %s', async (reads) => {
