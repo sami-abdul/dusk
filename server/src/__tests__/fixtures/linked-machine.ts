@@ -57,6 +57,8 @@ export type Pending = Record<string, unknown> & { id: string; status: string; an
 type Asked = Record<string, unknown> & { id: string; requestId: string; questions: object[]; status: string };
 /** The entry of a thread with a sign-in that its agent waits for, or with a machine that T3 asks to connect. */
 export type Wanted = Record<string, unknown> & { id: string; type: 'secret_request' | 'link_request'; status: string };
+/** What T3 is given for a sign-in. */
+export interface Given { threadId: string; turnItemId: string; answer: { type: 'save' | 'decline'; secret?: string; values?: Record<string, string> } }
 /** An answer to a question, as Dusk sends it. */
 export type Respond = { type: string; commandId: string; threadId: string; requestId: string; answers: Record<string, unknown> };
 
@@ -136,11 +138,13 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     answers: [] as string[], commands: [] as { threadId: string; messageId: string; text: string }[],
     /** The answers to questions T3 was given, in order. */
     responds: [] as Respond[],
+    /** What T3 was given for a sign-in, in order. */
+    given: [] as Given[],
     /** T3 says that it took an answer once this is over. `null`: the connection breaks before it says so. */
     says: Promise.resolve() as Promise<void> | null,
-    /** The connection breaks before an answer to a question gets to T3. */
+    /** The connection breaks before an answer to a question or a sign-in gets to T3. */
     loses: false,
-    /** Why T3 takes no answer to a question that still waited when Dusk read it. A function runs right before T3 would take it. */
+    /** Why T3 takes no answer to what still waited when Dusk read it. A function runs right before T3 would take it. */
     refuses: null as string | (() => string | null) | null,
   };
   const server = createServer(async (req, res) => {
@@ -267,6 +271,36 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     if (!refusal) close(threadId, requestId, { status: 'resolved', answers });
     return refusal;
   };
+  /** What T3 asked for is over. It says so in the entry and then on its list, or with `quietly` nowhere. */
+  const wantsNoMore = (threadId: string, how: 'saved' | 'declined' | 'cancelled' | 'linked' | 'failed', { quietly = false, listOnly = false } = {}) => {
+    const now = new Date().toISOString();
+    const entry = wanted.get(threadId)!;
+    const status = how === 'saved' || how === 'linked' ? 'completed' : how === 'failed' ? 'failed' : 'cancelled';
+    wanted.set(threadId, { ...entry, status, [entry.type === 'link_request' ? 'linkStatus' : 'secretStatus']: how, completedAt: now, updatedAt: now });
+    const row = { ...rows.get(threadId)!, pendingRuntimeRequest: null, updatedAt: now };
+    rows.set(threadId, row);
+    if (quietly) return;
+    const sequence = ++state.sequence;
+    if (!listOnly) chunk(threadId, { kind: 'event', sequence, event: { type: 'turn-item.updated', payload: wanted.get(threadId)! } });
+    chunk('list', { kind: 'thread.updated', sequence, location: 'active', thread: row });
+  };
+  /** Takes what a person gives for a sign-in as T3 does. Returns T3's name of the reason why not, or null. */
+  const take = ({ threadId, turnItemId, answer }: Given): string | null => {
+    const entry = wanted.get(threadId);
+    if (entry?.id !== turnItemId || entry.type !== 'secret_request') return 'not_found';
+    if (entry.secretStatus !== 'pending') return 'already_answered';
+    const refusal = typeof state.refuses === 'function' ? state.refuses() : state.refuses;
+    if (refusal) return refusal;
+    if (answer.type === 'save') {
+      const fields = entry.fields as { name: string; optional?: boolean }[] | undefined;
+      const names = Object.keys(answer.values ?? {});
+      const fits = fields ? names.length > 0 && names.every((name) => fields.some((one) => one.name === name)) && fields.every((one) => one.optional || names.includes(one.name))
+        : Boolean(answer.secret);
+      if (!fits) return 'fields_mismatch';
+    }
+    wantsNoMore(threadId, answer.type === 'save' ? 'saved' : 'declined');
+    return null;
+  };
   sockets.on('connection', (client) => {
     socket = client;
     streams = new Map();
@@ -324,6 +358,15 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
         }
         const all = [...asked.get(payload.threadId) ?? [], wanted.get(payload.threadId)];
         return exit({ _tag: 'Success', value: { item: all.find((one) => one?.id === payload.itemId) ?? null } });
+      }
+      if (tag === 'secrets.answerRequest') {
+        if (state.loses) return client.terminate();
+        state.given.push(payload);
+        const reason = take(payload);
+        if (!state.says) return client.terminate();
+        // T3 can repeat in a refusal what it was given.
+        return void state.says.then(() => exit(reason === null ? { _tag: 'Success' }
+          : { _tag: 'Failure', cause: [{ _tag: 'Fail', error: { _tag: 'SecretRequestError', reason, cause: payload.answer } }] }));
       }
       const taken = () => exit({ _tag: 'Success', value: { sequence: 2 } });
       if (tag !== 'orchestration.dispatchCommand') return taken();
@@ -384,19 +427,9 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       wanted.set(row.id, wants);
       return wants;
     },
-    /** That is over. T3 says so in the entry and then on its list, or with `quietly` nowhere. */
-    wantsNoMore(threadId: string, how: 'saved' | 'declined' | 'cancelled' | 'linked' | 'failed', { quietly = false, listOnly = false } = {}) {
-      const now = new Date().toISOString();
-      const entry = wanted.get(threadId)!;
-      const status = how === 'saved' || how === 'linked' ? 'completed' : how === 'failed' ? 'failed' : 'cancelled';
-      wanted.set(threadId, { ...entry, status, [entry.type === 'link_request' ? 'linkStatus' : 'secretStatus']: how, completedAt: now, updatedAt: now });
-      const row = { ...rows.get(threadId)!, pendingRuntimeRequest: null, updatedAt: now };
-      rows.set(threadId, row);
-      if (quietly) return;
-      const sequence = ++state.sequence;
-      if (!listOnly) chunk(threadId, { kind: 'event', sequence, event: { type: 'turn-item.updated', payload: wanted.get(threadId)! } });
-      chunk('list', { kind: 'thread.updated', sequence, location: 'active', thread: row });
-    },
+    wantsNoMore,
+    /** The words of a sign-in change, or come in another order. Nothing is sent. */
+    rewants: (threadId: string, change: (entry: Wanted) => Wanted) => { wanted.set(threadId, change(wanted.get(threadId)!)); },
     /** The words of a question change, as when T3 asks again under the same ID. Nothing is sent. */
     rewords: (threadId: string, questions: object[]) => { asked.get(threadId)![0].questions = questions; },
     /** A question or an approval is over, and T3 says so. */

@@ -572,6 +572,20 @@ export const cardAnswerRequestSchema = z.object({
   }).strict()),
 }).strict();
 
+/**
+ * `POST /api/cards/:id/sign-in`: what a person gives for the sign-in that their page showed. It holds what they typed, so it
+ * is read without a word of it in an error.
+ */
+export const cardSignInRequestSchema = z.object({
+  signInId: z.string().min(1).max(512),
+  mark: z.string().regex(/^[a-f0-9]{64}$/),
+  answer: z.union([
+    z.object({ type: z.literal('save'), secret: z.string() }).strict(),
+    z.object({ type: z.literal('save'), values: z.record(z.string()) }).strict(),
+    z.object({ type: z.literal('decline') }).strict(),
+  ]),
+}).strict();
+
 /** `POST /api/cards/:id/decide`. */
 export const cardDecideRequestSchema = z.object({
   decisions: z
@@ -699,6 +713,7 @@ export { LATER_ACTIVITY_CODE } from './later-activity.js';
 
 export type CardReplyRequest = z.output<typeof cardReplyRequestSchema>;
 export type CardAnswerRequest = z.output<typeof cardAnswerRequestSchema>;
+export type CardSignInRequest = z.output<typeof cardSignInRequestSchema>;
 export type CardDecideRequest = z.output<typeof cardDecideRequestSchema>;
 export type TakeDefaultRequest = z.output<typeof takeDefaultRequestSchema>;
 export type CardStatusRequest = z.output<typeof cardStatusRequestSchema>;

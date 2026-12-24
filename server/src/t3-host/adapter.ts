@@ -27,6 +27,7 @@ import { BRAND } from '@dusk/shared/brand';
 import type { EnvironmentView, LinkedEnvironmentStatus, RouteHint } from '@dusk/shared/types';
 import { environmentNameSchema } from '@dusk/shared/schemas';
 import type { T3Answers } from '@dusk/shared/t3-asks';
+import type { SignInAnswer } from '@dusk/shared/t3-sign-ins';
 import { BASE_SCOPES, HostError, UnknownOutcome, dispatchPayload, environmentId, pairingCredential, routeOrder,
   type AuthSession, type Descriptor, type Dispatch, type Environment, type HostStatus, type Patch, type Project, type Projection,
   type QuestionItem, type Route, type RouteKind, type RuntimeRequest, type ShellThread, type SignIn, type StreamEvent } from './types.js';
@@ -862,6 +863,16 @@ export class T3HostAdapter {
   async signIn(threadId: string, itemId: string): Promise<SignIn | null> {
     if (!this.client?.ready || !this.connected) throw offline();
     return this.client.signIn(threadId, itemId);
+  }
+
+  /** Hands T3 what `decide` makes of what T3 says of a sign-in just now. It sends nothing when that fails, and never waits for a machine that is away. */
+  async answerSignIn(threadId: string, itemId: string, decide: (now: SignIn | null) => SignInAnswer): Promise<void> {
+    const client = this.answering();
+    const [{ live }, now] = await Promise.all([client.question(threadId, null), client.signIn(threadId, itemId)]);
+    this.checkThread(live, threadId);
+    const answer = decide(now);
+    if (!askerStillIn()) throw new HostError(SIGNED_OUT, 409);
+    await this.answering().answerSignIn(threadId, itemId, answer);
   }
 
   /** Sends the answers that `decide` makes of what T3 says of a question just now. It sends nothing when that gives none, or fails. */

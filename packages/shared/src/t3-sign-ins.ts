@@ -1,6 +1,7 @@
 /**
  * What T3 asks a person for on a card of its own that takes no message: a sign-in, a key or a password that an agent
- * needs, or a yes to connect another machine.
+ * needs, or a yes to connect another machine. What a person types there goes to T3 and is never kept, so nothing here
+ * describes it but the request that carries it.
  */
 
 /** One value that T3 asks for. */
@@ -27,6 +28,17 @@ export interface SignInWords {
   isWhole: boolean;
 }
 
+/** What it takes to answer such a request from a card. */
+export interface SignInForm {
+  /** Names every word that T3 has of it. An answer goes out only while T3 asks for the very same. */
+  mark: string;
+  /** Whether the agent can read what is typed. Otherwise T3 uses it for the agent and never shows it. */
+  isReadable: boolean;
+}
+
+/** What a person gives: the one value, or one by T3's name of each field, or nothing. */
+export type SignInAnswer = { type: 'save'; secret: string } | { type: 'save'; values: Record<string, string> } | { type: 'decline' };
+
 /** Such a request as its card has it. */
 export interface CardSignIn {
   /** T3's ID of it. */
@@ -36,6 +48,10 @@ export interface CardSignIn {
   label: string;
   /** Missing once it is over, and while nothing here can say it, as when its machine is away. */
   words?: SignInWords;
+  /** Only while it can be answered here: all of it came over the link to its machine, and an answer may go back that way. */
+  form?: SignInForm;
+  /** Why T3 takes no answer to it from here at all: there is no link to that T3, or one that may only read. */
+  kept?: 'not_connected' | 'read_only';
 }
 
 /** The line that a list, a title and an alert have for it. */

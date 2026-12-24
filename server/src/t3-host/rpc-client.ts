@@ -3,6 +3,7 @@ import type { Socket } from 'node:net';
 import WebSocket from 'ws';
 import { z } from 'zod';
 import type { T3Answers } from '@dusk/shared/t3-asks';
+import type { SignInAnswer } from '@dusk/shared/t3-sign-ins';
 import type { Launch } from './new-thread.js';
 import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js';
 import { socketOptions } from './address.js';
@@ -34,9 +35,13 @@ const envelope = z.object({
   _tag: z.string(), requestId: z.string().optional(), values: z.array(z.unknown()).optional(),
   exit: z.object({ _tag: z.string(), value: z.unknown(), cause: z.unknown() }).optional(),
 });
-// Why T3 refused a request. A fault of T3's own comes without a sentence that can be used.
-const refusal = z.array(z.object({ error: z.object({ message: z.string() }) }).nullable().catch(null));
-const reasonIn = (cause: unknown) => refusal.safeParse(cause).data?.find((part) => part)?.error.message;
+// Why T3 refused a request, in a sentence or in a name of its own such as `agent_stopped`. A fault of T3's own comes without
+// either, and can quote what was sent.
+const refusal = z.array(z.object({ error: z.object({ message: z.string().optional(), reason: z.string().optional() }) }).nullable().catch(null));
+const reasonIn = (cause: unknown) => {
+  const { message, reason } = refusal.safeParse(cause).data?.find((part) => part)?.error ?? {};
+  return message ?? reason;
+};
 // A message of T3's thread list stream. A `snapshot` is T3's full list, unless it carries
 // `resolvedRepositoryIdentityRoots`: then it brings details of the projects' repositories, and its
 // thread list is empty on purpose. T3's own client tells the two apart by that field.
@@ -756,15 +761,27 @@ export class RpcClient {
   }
 
   /**
-   * T3 takes a command ID once, also after a restart. A T3 that is only slow finishes the command, so it is not
-   * interrupted, and the next try finds what it did.
+   * Hands T3 what a person gives for a sign-in, as T3's own page does. Nothing here keeps it. T3 has no name for such a
+   * try and takes one answer: after an `UnknownOutcome` only the request itself can say whether this one arrived.
+   */
+  async answerSignIn(id: string, itemId: string, answer: SignInAnswer) {
+    if (!this.canReply) throw new HostError('This session cannot answer that thread.', 403);
+    await this.certain('secrets.answerRequest', { threadId: threadId.parse(id), turnItemId: itemId, answer }, 'answer', z.unknown());
+  }
+
+  /**
+   * T3 takes a command ID once, also after a restart. A T3 that is only slow finishes the command, so the next try finds
+   * what it did.
    */
   private async command(command: { commandId: string; type: string; [field: string]: unknown }, what: string): Promise<number> {
+    return (await this.certain('orchestration.dispatchCommand', command, what, z.object({ sequence: z.number() }))).sequence;
+  }
+
+  /** Has T3 do a thing that must not get lost, so nothing interrupts it. An error without an answer from T3 is an `UnknownOutcome`. */
+  private async certain<Answer>(tag: string, payload: object, what: string, answer: z.ZodType<Answer>): Promise<Answer> {
     if (!this.ready) throw offline();
     try {
-      const { sequence } = z.object({ sequence: z.number() })
-        .parse(await this.call('orchestration.dispatchCommand', command, { interrupt: false, waits: SLOW_WAITS }));
-      return sequence;
+      return answer.parse(await this.call(tag, payload, { interrupt: false, waits: SLOW_WAITS }));
     } catch (error) {
       if (error instanceof HostError && error.status === 502) throw error;
       throw new UnknownOutcome(`T3 did not answer, so it is not known whether your ${what} arrived.`, 503);

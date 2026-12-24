@@ -63,3 +63,5 @@ export function withoutCodes(label: string, code?: string | null, url?: string |
 export const SIGN_IN_ENDS = {
   saved: 'saved_in_t3', declined: 'declined_in_t3', cancelled: 't3_request_withdrawn', linked: 'connected_in_t3', failed: 'not_connected_in_t3',
 } as const;
+/** The same for an answer from a card, once T3 said that it took it. */
+export const SIGN_IN_ANSWERS = { save: 'saved_in_dusk', decline: 'declined_in_dusk' } as const;

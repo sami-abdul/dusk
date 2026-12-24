@@ -12,7 +12,7 @@ import { alertInfo, isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import { planMachine } from '@dusk/shared/sorting';
 import { questionsText } from '@dusk/shared/t3-asks';
-import { signInLine, signInOf } from '@dusk/shared/t3-sign-ins';
+import { signInLine, signInOf, type CardSignIn } from '@dusk/shared/t3-sign-ins';
 import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
   anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, isHeld, isPlaceholder, latestClosing, laterHuman, newestOf,
@@ -1326,11 +1326,11 @@ export class EnvironmentAggregator {
    * ask for a run T3 names, or one filed for a later moment, as `replyCovers` decides: either may be
    * a newer failure.
    */
-  answered(id: string) {
+  answered(id: string, note?: string) {
     const ask = this.asks.get(id);
     if (!ask) return;
     if (ask.kind !== 'failed') {
-      this.asks.answer(id, { answered: true });
+      this.asks.answer(id, { answered: true }, note);
       this.file();
       return;
     }
@@ -1465,11 +1465,18 @@ export class EnvironmentAggregator {
         ...source, ...info, signIn: false, thisDevice: source.environmentId === this.config.t3EnvironmentId } } }, source);
   }
 
-  /** The card of a sign-in with what that asks for, while it waits. The history reader hides parts of it, so the link's words go first. */
+  /**
+   * The card of a sign-in with what that asks for, while it waits, and with how it is answered from here. The history
+   * reader hides parts of it, so the link's words go first, and only those take an answer.
+   */
   private withWords(card: InboxCard, { environmentId, threadId }: Pick<LinkedSource, 'environmentId' | 'threadId'>): InboxCard {
     const signIn = card.status === 'open' || card.status === 'snoozed' ? signInOf(card) : null;
-    const words = signIn && this.lookup(environmentId, threadId)?.signIns.get(signIn.id)?.words;
-    return words ? { ...card, metadata: { ...card.metadata, t3SignIn: { ...signIn, words } } } : card;
+    if (!signIn) return card;
+    const adapter = this.hosts.get(environmentId)?.adapter;
+    const now = this.lookup(environmentId, threadId)?.signIns.get(signIn.id);
+    const kept = signIn.kind === 'machine' ? null : !adapter?.paired ? 'not_connected' : adapter.canReply ? null : 'read_only';
+    const t3SignIn: CardSignIn = { ...signIn, ...(now && { words: now.words }), ...(kept ? { kept } : now?.form && { form: now.form }) };
+    return { ...card, metadata: { ...card.metadata, t3SignIn } };
   }
 
   /** Those threads of every machine that pass. Only those are put together, because a click waits for them. */
@@ -1584,9 +1591,12 @@ export class EnvironmentAggregator {
    * the store has not read yet, and come straight back.
    */
   merge(base: DashboardSnapshot, hiddenGroups: ReadonlySet<string>): DashboardSnapshot {
-    // The closed cards of machines that were removed still name them.
-    if (!this.hosts.size) return { ...base, cards: base.cards.map((c) => (linkedSource(c) ? this.tagged(c) : c)) };
     const localId = this.config.t3EnvironmentId;
+    // The closed cards of machines that were removed still name them.
+    if (!this.hosts.size) {
+      return { ...base, cards: base.cards.map((c) => (linkedSource(c) ? this.tagged(c)
+        : c.threadId ? this.withWords(c, { environmentId: localId, threadId: c.threadId }) : c)) };
+    }
     const here = this.hosts.get(localId);
     const local = here?.adapter;
     const active = local?.host.enabled ?? true;

@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { readQuestions } from '@dusk/shared/t3-asks';
-import type { CardSignIn, SignInField, SignInWords } from '@dusk/shared/t3-sign-ins';
+import type { CardSignIn, SignInField, SignInForm, SignInWords } from '@dusk/shared/t3-sign-ins';
 import {
   ROUTE_KINDS, type EnvironmentPatch, type EnvironmentRoute, type HostStatus, type PairRequest, type RouteHealth,
   type RouteKind, type T3Environment,
@@ -205,6 +205,8 @@ const signInField = z.object({
   name: z.string().min(1), label: z.string(), placeholder: z.string().nullish(), secret: z.boolean().nullish(), optional: z.boolean().nullish(),
 }).transform(({ name, label, placeholder, secret, optional }): SignInField => (
   { name, label: hide(label.trim()) || name, placeholder: hide(placeholder?.trim() ?? '') || null, isHidden: secret !== false, isOptional: optional === true }));
+/** T3 takes the values by the names of their fields, so two of one name could not both be given. */
+const signInFields = z.array(signInField).min(1).max(50).refine((all) => new Set(all.map(({ name }) => name)).size === all.length);
 const maybeText = z.string().nullish().catch(null);
 const askedFor = {
   id: threadId, runId: maybeText, reason: z.string().catch(''), url: maybeText, startedAt: maybeText, updatedAt: maybeText, completedAt: maybeText,
@@ -215,11 +217,20 @@ function pageOf(raw: string): string | null {
   return url && /^https?:$/.test(url.protocol) && !url.username && !url.password ? url.href : null;
 }
 /**
+ * Names every word of a request, in whatever order T3 sends its parts, and whether it leaves an empty one out or not. The
+ * same request has the same mark after a restart.
+ */
+const markOf = (parts: unknown) => createHash('sha256').update(JSON.stringify(parts, (_name, part: unknown) => (
+  !part || typeof part !== 'object' || Array.isArray(part) ? part
+    : Object.fromEntries(Object.entries(part).filter(([, one]) => one != null).sort(([a], [b]) => (a < b ? -1 : 1)))))).digest('hex');
+/**
  * The entry with a sign-in, a key or a password that an agent asks for, or with a machine that T3 asks to connect. T3's
  * list names it by its own ID, and T3 keeps no request of it.
  */
 export const signInItem = z.discriminatedUnion('type', [
-  z.object({ ...askedFor, type: z.literal('secret_request'), secretStatus: z.string(), label: z.string(), placeholder: maybeText, fields: z.unknown() }),
+  z.object({ ...askedFor, type: z.literal('secret_request'), secretStatus: z.string(), label: z.string(), placeholder: maybeText, fields: z.unknown(),
+    /** `file` when the agent reads what is typed from a file of its own. Otherwise only T3 has it. */
+    delivery: z.unknown() }),
   z.object({ ...askedFor, type: z.literal('link_request'), linkStatus: z.string(), label: maybeText, hint: maybeText,
     /** How much the agent wants to be allowed there. T3 has it chosen already in the window that asks for the link. */
     requestedAccess: maybeText }),
@@ -230,17 +241,24 @@ export const signInItem = z.discriminatedUnion('type', [
   const code = isSecret ? codeIn(`${reason}\n${item.label}`) : null;
   const label = withoutCodes(hide(cutText(((isSecret ? item.label : item.label ?? item.hint) ?? '').trim(), 300)), code, url);
   const one = isSecret ? [{ name: null, label, placeholder: hide(item.placeholder?.trim() ?? '') || null, isHidden: true, isOptional: false }] : [];
-  const fields = isSecret && item.fields != null ? z.array(signInField).min(1).max(50).safeParse(item.fields).data : one;
+  const fields = isSecret && item.fields != null ? signInFields.safeParse(item.fields).data : one;
   const isHidden = [reason, label, ...(fields ?? []).flatMap((field) => [field.label, field.placeholder])].some((text) => text?.includes('[masked:'));
-  const isWhole = (!item.url || url !== null) && fields !== undefined && !isHidden && (item.type === 'secret_request' || !item.requestedAccess);
+  // A person has to know who gets what they type. Of a way that is new here, only T3 can say it.
+  const isKnown = isSecret ? item.delivery == null || item.delivery === 'file' : !item.requestedAccess;
+  const isWhole = (!item.url || url !== null) && fields !== undefined && !isHidden && isKnown;
+  const form = isSecret && isWhole ? { isReadable: item.delivery === 'file' || item.fields != null,
+    mark: markOf([item.id, item.label, item.reason, item.url, item.placeholder, item.delivery, item.fields]) } : null;
   return {
     id: item.id, kind: isSecret ? 'secret' : 'machine', label, state: isSecret ? item.secretStatus : item.linkStatus, runId: item.runId ?? null,
-    askedAt: item.startedAt ?? item.updatedAt ?? '', endedAt: item.completedAt ?? null, words: { reason, url, code, fields: fields ?? [], isWhole },
+    askedAt: item.startedAt ?? item.updatedAt ?? '', endedAt: item.completedAt ?? null,
+    words: { reason, url, code, fields: fields ?? [], isWhole }, form,
   };
 });
 /** Such a request as T3 has it. `state` is `pending` while it waits, and then says how it ended. */
 export type SignIn = Pick<CardSignIn, 'id' | 'kind' | 'label'> & {
   words: SignInWords; state: string; runId: string | null; askedAt: string; endedAt: string | null;
+  /** Null for what only T3 itself can take an answer to. */
+  form: SignInForm | null;
 };
 export const run = z.object({
   id: threadId, status: z.string(), startedAt: z.string().nullish(), completedAt: z.string().nullish(),

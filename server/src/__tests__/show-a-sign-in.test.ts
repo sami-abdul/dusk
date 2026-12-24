@@ -1,45 +1,15 @@
 import { signInOf } from '@dusk/shared/t3-sign-ins';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import webpush from 'web-push';
 import { codeIn, withoutCodes } from '../t3-host/sign-ins.js';
-import { anotherMachine, at, cleanUp, database, dusk, later, listed, ownHistory, pair, said, type Machine } from './fixtures/linked-machine.js';
+import { anotherMachine, at, cleanUp, database, dusk, later, listed, said } from './fixtures/linked-machine.js';
+import { alerts, card, closed, CODE, FIELDS, here, online, PAGE, REASON, shown, SIGN_IN, stored, wants } from './fixtures/sign-ins.js';
 
 afterEach(cleanUp);
 
-type Dusk = Awaited<ReturnType<typeof dusk>>;
-
-const PAGE = 'https://signin.example.com/device?flow=k3v9q2';
-const CODE = 'QCFK-7WBX';
-const REASON = `The build needs to read the packages.\n\nOpen ${PAGE} and enter the code **${CODE}**. It lasts *ten minutes*.`;
-const SIGN_IN = { label: 'Northwind packages', reason: REASON, url: PAGE, placeholder: 'Paste the key' };
-const FIELDS = [{ name: 'user', label: 'Email address', secret: false }, { name: 'password', label: 'Password' },
-  { name: 'team', label: 'Team', placeholder: 'northwind', secret: false, optional: true }];
 /** Has the shape of a key, and is none. */
 const TOKEN = 'sk-ant-api03-' + 'a1B2c3D4'.repeat(6);
 /** None of these may be kept anywhere. */
 const PRIVATE = [PAGE, 'k3v9q2', CODE, 'read the packages'];
-
-/** A thread whose agent waits for a sign-in. */
-const wants = (t3: Machine, entry: object = SIGN_IN) => t3.wants(listed('build', 'Build'), entry, [said('start', 'user', 'Please begin.', 0)]);
-const card = async (d: Dusk) => (await d.board()).Build;
-/** Waits until the card says what is asked for. */
-const shown = (d: Dusk) => vi.waitFor(async () => {
-  const found = await card(d);
-  expect(signInOf(found)?.words).toBeTruthy();
-  return found;
-}, { timeout: 5000 });
-/** Waits until the card is closed, and returns why, and what it still says. */
-const closed = (d: Dusk) => vi.waitFor(async () => {
-  const found = await card(d);
-  expect(found?.status).toBe('done');
-  return { note: found.resolutionNote, signIn: signInOf(found) };
-}, { timeout: 5000 });
-/** All that the inbox has in its database, as one text. */
-const stored = ({ store: { db } }: Dusk) => JSON.stringify((db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as { name: string }[])
-  .map(({ name }) => db.prepare(`SELECT * FROM "${name}"`).all()));
-/** What the alerts said on the phone. */
-const alerts = () => vi.mocked(webpush.sendNotification).mock.calls.map(([, payload]) => String(payload));
-const online = (d: Dusk) => vi.waitFor(async () => expect((await d.feed()).environments[0].status).toBe('online'), { timeout: 8000 });
 
 describe('A sign-in that T3 asks for, over the link', () => {
   it('shows all that T3 has of it, and its line and its alert say what it is for', async () => {
@@ -49,7 +19,8 @@ describe('A sign-in that T3 asks for, over the link', () => {
     const found = await shown(d);
     expect(found).toMatchObject({ kind: 'auth_grant', priority: 'urgent', status: 'open', title: 'Build: Sign-in: Northwind packages',
       summary: 'Sign-in: Northwind packages', body: 'Sign-in: Northwind packages' });
-    expect(signInOf(found)).toEqual({ id, kind: 'secret', label: 'Northwind packages', words: { reason: REASON, url: PAGE, code: CODE, isWhole: true, fields: [
+    expect(signInOf(found)).toEqual({ id, kind: 'secret', label: 'Northwind packages', form: { mark: expect.stringMatching(/^[a-f0-9]{64}$/), isReadable: true },
+      words: { reason: REASON, url: PAGE, code: CODE, isWhole: true, fields: [
       { name: 'user', label: 'Email address', placeholder: null, isHidden: false, isOptional: false },
       { name: 'password', label: 'Password', placeholder: null, isHidden: true, isOptional: false },
       { name: 'team', label: 'Team', placeholder: 'northwind', isHidden: false, isOptional: true },
@@ -294,18 +265,6 @@ describe('The code of a sign-in', () => {
 });
 
 describe('A sign-in on this computer', () => {
-  /** This computer with T3's history reader, and with a link to its own T3 or without. */
-  async function here(entry: object = SIGN_IN, linked = false) {
-    const [t3, history, dbPath] = [await anotherMachine(), ownHistory(), database()];
-    const wanted = wants(t3, entry);
-    history.hold(t3.rows.get('build')!, t3.messages.get('build')!);
-    history.wants('build', wanted);
-    if (linked) pair(dbPath, { local: t3 });
-    const d = await dusk(null, dbPath, history.config);
-    await d.sync.syncNow(false);
-    return { t3, history, wanted, d };
-  }
-
   it('shows the same without a link, from the history reader', async () => {
     const { wanted, d } = await here({ ...SIGN_IN, fields: FIELDS });
     const found = await card(d);
