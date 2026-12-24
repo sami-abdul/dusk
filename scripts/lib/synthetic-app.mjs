@@ -1461,7 +1461,7 @@ export async function bootSyntheticApp(options = {}) {
     media: path.join(tmpRoot, 'media'),
     bin: path.join(tmpRoot, 'bin'),
     wattson: path.join(tmpRoot, 'wattson'),
-    // An empty T3 folder, so the run never reads the T3 installed on this machine.
+    // A T3 folder of its own, so the run never reads the T3 installed on this machine.
     t3: path.join(tmpRoot, 't3', 'userdata'),
   };
   for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true });
@@ -1507,6 +1507,9 @@ export async function bootSyntheticApp(options = {}) {
       { ...FIXTURE.workspaces[1], trackerSources: ['plane'] },
     ],
   };
+
+  // T3 writes its ID there when it is opened first. Without it this would be a computer that has no T3.
+  fs.writeFileSync(path.join(dirs.t3, 'environment-id'), config.t3EnvironmentId);
 
   const { createApp } = await import(pathToFileURL(distIndex).href);
   const { collectVaultComms } = await import(pathToFileURL(distComms).href);
