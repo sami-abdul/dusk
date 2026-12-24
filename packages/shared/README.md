@@ -20,6 +20,7 @@ Types and rules that the server and the web app have to agree on.
 | `@dusk/shared/git-ref` | Which names a new thread may start its branch from |
 | `@dusk/shared/later-activity` | The question asked before a draft is sent when something came after it |
 | `@dusk/shared/long-text` | How a very long message is cut for a card and for a page |
+| `@dusk/shared/markdown-limits` | How much work a text may be for the reader of Markdown, before it shows as it was written |
 | `@dusk/shared/restart` | What the server says about starting itself again |
 | `@dusk/shared/t3-asks` | What an agent asks with T3's own form, and what counts as an answer |
 | `@dusk/shared/whatsapp` | The states of the WhatsApp connection on a Mac, and its chat list |

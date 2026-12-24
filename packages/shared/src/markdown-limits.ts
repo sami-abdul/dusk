@@ -1,31 +1,33 @@
-import type { MdNode } from './remarkLocalMedia';
-
 /**
- * What people and agents write is read as Markdown in no time. Some texts, made for it or broken, send
- * the reader back over what it has, again and again, and the page stands still for minutes. So its work
- * is counted, and a text that takes too much of it shows as it was written.
+ * How much work a text may be for the reader of Markdown.
+ *
+ * What people and agents write is read in no time. Some texts, made for it or broken, send the reader
+ * back over what it has, again and again, and the page stands still for minutes. So its work is counted,
+ * and a text that takes too much of it shows as it was written.
  *
  * The count is in steps and not in seconds: a message looks the same on every device, each time it is
  * drawn. A step is about what one character takes. Whatever goes back is counted by how far it goes.
  */
+
+/** Thrown by the reader where a text takes more than it may. */
 export class TooMuchMarkdown extends Error {}
 
 /** A text over this length is a log or a whole file, and is not read at all. */
 export const MAX_MARKDOWN_CHARS = 60_000;
-/** What a text may take: some steps to begin with, and some for each character. That is a second for the longest one on a computer. */
-const FIRST_STEPS = 2_000_000;
-const STEPS_EACH = 130;
+/** The steps for a message that is drawn as a page: some to begin with, and some for each character. That is a second for the longest one on a computer. */
+export const pageSteps = (length: number): number => 2_000_000 + 150 * length;
 /** Lists in lists and quotes in quotes, deeper than this, end the drawing of a page in an error. */
 const MOST_DEPTH = 200;
 
 type Spend = (steps: number) => void;
 
-function budget(length: number): Spend {
-  let left = FIRST_STEPS + STEPS_EACH * length;
-  return (steps) => {
-    left -= steps;
-    if (left < 0) throw new TooMuchMarkdown();
-  };
+/** The few fields of a tree (mdast) that say what it takes to draw it. */
+interface TreeNode {
+  type: string;
+  value?: string;
+  url?: string;
+  title?: string | null;
+  children?: TreeNode[];
 }
 
 /** The few parts of the reader (micromark) that are needed here. */
@@ -91,6 +93,8 @@ function containers(reader: Reader, effects: Effects, spend: Spend): Work {
   return {
     consumes: (code) => {
       if (!endsLine(code)) return;
+      // What a line takes, however short it is.
+      spend(300);
       tried = 0;
       ended = false;
     },
@@ -207,8 +211,8 @@ function countsWork(spend: Spend) {
 }
 
 /** What it takes to draw the tree. No function here calls itself: a deep tree is one of the things it looks for. */
-function weigh(tree: MdNode, spend: Spend): void {
-  const open: [node: MdNode, depth: number][] = [[tree, 0]];
+function weigh(tree: TreeNode, spend: Spend): void {
+  const open: [node: TreeNode, depth: number][] = [[tree, 0]];
   let uses = 0;
   let address = 0;
   for (let next = open.pop(); next; next = open.pop()) {
@@ -228,11 +232,15 @@ function weigh(tree: MdNode, spend: Spend): void {
   spend(uses * address);
 }
 
-/** The plugin for one drawing of a text of this length. It has to be the last one, so that it sees each character before the others do. */
-export const remarkLimits = (length: number) =>
-  function (this: { data: () => object }): void {
-    const spend = budget(length);
-    const data = this.data() as { micromarkExtensions?: object[]; fromMarkdownExtensions?: object[] };
-    (data.micromarkExtensions ??= []).push(countsWork(spend));
-    (data.fromMarkdownExtensions ??= []).unshift({ transforms: [(tree: MdNode) => weigh(tree, spend)] });
+/**
+ * Counts one reading, and ends it after `most` steps. `text` goes to the reader after every other extension,
+ * because the last one sees each character first, and `tree` to the maker of the tree before every other.
+ */
+export function markdownLimits(most: number): { text: object; tree: { transforms: ((tree: TreeNode) => void)[] } } {
+  let left = most;
+  const spend: Spend = (steps) => {
+    left -= steps;
+    if (left < 0) throw new TooMuchMarkdown();
   };
+  return { text: countsWork(spend), tree: { transforms: [(tree) => weigh(tree, spend)] } };
+}

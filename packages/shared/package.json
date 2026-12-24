@@ -57,6 +57,10 @@
       "types": "./dist/long-text.d.ts",
       "default": "./dist/long-text.js"
     },
+    "./markdown-limits": {
+      "types": "./dist/markdown-limits.d.ts",
+      "default": "./dist/markdown-limits.js"
+    },
     "./restart": {
       "types": "./dist/restart.d.ts",
       "default": "./dist/restart.js"

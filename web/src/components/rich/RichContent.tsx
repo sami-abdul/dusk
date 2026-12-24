@@ -1,6 +1,7 @@
 import { Component, createContext, memo, Suspense, useContext, type ComponentProps, type ReactNode } from 'react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { markdownLimits, MAX_MARKDOWN_CHARS, pageSteps, TooMuchMarkdown } from '@dusk/shared/markdown-limits';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { InlineMediaSkeleton } from '@/components/LoadingSkeleton';
 import { createRetryableLazy } from '@/lib/chunk-recovery';
@@ -10,7 +11,6 @@ import type CsvTableComponent from './CsvTable';
 import type HtmlPreviewComponent from './HtmlPreview';
 import { childElements, codeLanguage, hastText, isElement } from './hast';
 import { ImageGallery, resolveImage, type RichImage } from './ImageCard';
-import { MAX_MARKDOWN_CHARS, remarkLimits, TooMuchMarkdown } from './limits';
 import { MdTable, MdTbody, MdTd, MdTh, MdThead, MdTr } from './MdTable';
 import { localPathFromUrl, remarkLocalMedia } from './remarkLocalMedia';
 import { TABLE_FRAME } from './tableStyles';
@@ -290,18 +290,32 @@ function AsWritten({ text }: { text: string }) {
   );
 }
 
-/** A text drawn as Markdown, or as it was written when it is too much for that. */
-function MarkdownOrAsWritten({ source, text }: { source: string; text: string }) {
-  if (source.length > MAX_MARKDOWN_CHARS) return <AsWritten text={text} />;
+/** Ends the drawing of a text that takes too much. It has to be the last plugin, see `markdownLimits`. */
+const remarkLimits = (length: number) =>
+  function (this: { data: () => object }): void {
+    const { text, tree } = markdownLimits(pageSteps(length));
+    const data = this.data() as { micromarkExtensions?: object[]; fromMarkdownExtensions?: object[] };
+    (data.micromarkExtensions ??= []).push(text);
+    (data.fromMarkdownExtensions ??= []).unshift(tree);
+  };
+
+/** A text read as Markdown, or null when that takes too much. */
+export function readMarkdown(source: string): ReactNode {
+  if (source.length > MAX_MARKDOWN_CHARS) return null;
   try {
     // A plain function: called here, what it throws is caught here.
     return Markdown({
       children: source, remarkPlugins: [remarkGfm, remarkLocalMedia, remarkLimits(source.length)], components: COMPONENTS, urlTransform,
     });
   } catch (error) {
-    if (error instanceof TooMuchMarkdown) return <AsWritten text={text} />;
+    if (error instanceof TooMuchMarkdown) return null;
     throw error;
   }
+}
+
+/** A component of its own, so that `MessageBoundary` catches what fails in it. */
+function MarkdownOrAsWritten({ source, text }: { source: string; text: string }) {
+  return readMarkdown(source) ?? <AsWritten text={text} />;
 }
 
 /**

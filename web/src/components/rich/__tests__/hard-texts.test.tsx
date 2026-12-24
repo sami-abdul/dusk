@@ -2,10 +2,11 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { InlineMarkdown } from '@/components/MarkdownText';
-import { MessageBoundary, RichContent } from '../RichContent';
+import { MessageBoundary, readMarkdown, RichContent } from '../RichContent';
 
 const draw = (content: string) => renderToStaticMarkup(<RichContent content={content} />);
-const isAsWritten = (content: string) => draw(content).includes('data-as-written');
+/** Whether a text takes too much. Drawing a long one takes far longer than reading it. */
+const isAsWritten = (content: string) => readMarkdown(content) === null;
 /** A text of about this many characters, made of one piece. */
 const filled = (piece: string, chars: number) => piece.repeat(Math.ceil(chars / piece.length));
 /** The longest text that reaches the page by itself, line by line. */
@@ -13,6 +14,15 @@ function lines(line: (at: number) => string): string {
   let text = '';
   for (let at = 0; text.length < 23_800; at++) text += line(at);
   return text;
+}
+
+const MARKS = [...'[]()*_~`>-|<!\\=#:^a \n', 'sentence'];
+/** A text by chance, always the same one for a number: up to three pieces of a few marks, each of them once, often, or all through the text. */
+function byChance(seed: number): string {
+  let next = seed;
+  const pick = (of: number) => (next = (next * 48_271) % 2_147_483_647) % of;
+  const pieces = Array.from({ length: 1 + pick(3) }, () => Array.from({ length: 1 + pick(5) }, () => MARKS[pick(MARKS.length)]).join(''));
+  return pieces.map((piece) => filled(piece, [1, 99 * piece.length, 12_000, 24_000][pick(4)])).join('').slice(0, 24_000);
 }
 
 /** The processor time a call takes, in milliseconds. */
@@ -48,6 +58,21 @@ describe('a message that is too much for Markdown', () => {
     }
     // Word for word, also where a drawn message reads a typed bullet as a list.
     expect(draw(filled('• one\r\n', 80_000))).toContain('• one\n• one\n');
+  });
+
+  // One text for each price in `markdown-limits.ts`: without that price it is drawn, some of them only after a long time.
+  it.each([
+    3_774, 5_796, 64_783, 71_428, 89_504, 213_167, 243_524, 1_362_798, 2_885_941, 10_096_348, 11_284_798, 15_778_833, 135_354_442, 346_148_898,
+  ])('shows as it was written when it takes the reader too many steps (text %i)', (seed) => {
+    expect(isAsWritten(byChance(seed))).toBe(true);
+  });
+
+  it.each(Object.entries({
+    'brackets in brackets': filled(`[${'x'.repeat(20)} `, 12_000) + filled(`] ${'x'.repeat(20)} `, 12_000),
+    'a wide table with short rows': `${'| a '.repeat(200)}|\n${'|---'.repeat(200)}|\n${filled('| b |\n', 14_000)}`,
+    'a long address, used many times': `[a]: https://a.example/${'b'.repeat(12_000)}\n\n${'[a] '.repeat(1_000)}`,
+  }))('shows as it was written when it takes too many steps: %s', (_what, text) => {
+    expect(isAsWritten(text)).toBe(true);
   });
 
   it('shows a hundred of its files as cards, and the others in their line', () => {
