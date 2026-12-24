@@ -407,6 +407,17 @@ describe('A linked T3', () => {
     expect(closed()).toEqual({ [`${threadId}/${request.id}`]: 't3_request_cancelled' });
   }, 20_000);
 
+  it.each([['its thread', false], ['only its list', true]])("has the card of a sign-in in an agent's thread, and says how it ended when %s says that it is over", async (_, listOnly) => {
+    const t3 = await anotherMachine();
+    t3.wants(listed('chairs', 'Count the chairs', { createdBy: 'agent', creationSource: 'mcp', latestUserAuthoredMessageAt: null }),
+      { label: 'Northwind packages', reason: 'The list of chairs is there.' }, [{ ...said('task', 'user', 'Count them.', 0), createdBy: 'agent', senderThreadId: 'lead' }]);
+    const { asks, board, threads } = await dusk(t3);
+    await vi.waitFor(async () => expect((await board())['Count the chairs']).toMatchObject({
+      status: 'open', summary: 'Sign-in: Northwind packages', metadata: { t3SignIn: { words: { reason: 'The list of chairs is there.' } } } }), { timeout: 5000 });
+    t3.wantsNoMore('chairs', 'saved', { listOnly });
+    await vi.waitFor(async () => expect([asks(), await threads()]).toEqual([{ 'chairs/turn-item:asked:chairs': 'saved_in_t3' }, []]), { timeout: 5000 });
+  }, 20_000);
+
   it.each([['resolved', 't3_request_completed'], ['cancelled', 't3_request_cancelled']])(
     "has the card of an approval that was %s in an agent's thread once more when T3 waits for it anew", async (status, note) => {
       const { t3, shown, closed } = await linked();
