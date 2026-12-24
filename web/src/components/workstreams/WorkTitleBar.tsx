@@ -85,7 +85,7 @@ export function WorkTitleBar({
   const freshness = (
     <div data-work-read className="flex min-w-0 items-center gap-0.5">
       {stacked && busy ? busy : checkedAt !== undefined && (
-        <span title={fullMoment(checkedAt) || undefined} className={`min-w-0 truncate text-[12px] leading-[16px] text-[var(--ink-tertiary)] ${stacked ? '' : 'max-[1240px]:hidden'}`}>
+        <span title={fullMoment(checkedAt) || undefined} className={`min-w-0 truncate text-[12px] leading-[16px] text-[var(--ink-tertiary)] ${stacked ? 'max-[359px]:hidden' : 'max-[1240px]:hidden'}`}>
           {checking ? 'Reading your tools' : stacked ? readWords(checkedAt, nowMs).replace(/^Last checked /, '') : readWords(checkedAt, nowMs)}
         </span>
       )}

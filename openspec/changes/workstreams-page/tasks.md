@@ -21,6 +21,7 @@
 
 - [ ] 3.1 Sorting, no plan, failed, a machine that is missing, a tool that waits for a sign-in, nothing yet, first look, no answer from the server
 - [x] 3.2 Hidden groups at the foot, with the way back
+- [x] 3.3 Whatever stands above, in or below the list keeps its height, on a small phone too
 
 ## 4. Around it
 
