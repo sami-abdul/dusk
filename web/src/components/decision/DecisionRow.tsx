@@ -1,12 +1,10 @@
-import { forwardRef, Fragment, useEffect, useId, useRef, useState } from 'react';
+import { forwardRef, Fragment, useEffect, useRef, useState } from 'react';
 import { CalendarClock, Check, Clock, RotateCcw } from 'lucide-react';
 import { LONGEST_BROUGHT } from '@dusk/shared';
 import { plainWords } from '@dusk/shared/markdown';
 import { READING_WORDS } from '@/components/inbox/ReadingBadge';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { ToneBadge } from '@/components/ToneBadge';
-import { Tooltip } from '@/components/ui/tooltip';
-import { useFinger } from '@/hooks/useMediaQuery';
 import { whenWords } from '@/lib/comms-words';
 import { cn } from '@/lib/utils';
 import { BroughtBox, CopyButton, MissingBox, OpenChatButton } from './BroughtBox';
@@ -19,11 +17,11 @@ import {
   choicesFor,
   chosenPress,
   goesAtOnce,
-  NOT_NOW_DOES,
   pressWords,
   proposalLine,
   rowDue,
   saysMore,
+  type Press,
   type Answer,
   type RowDraft,
   type RowModel,
@@ -31,8 +29,12 @@ import {
   type StoredAnswer,
 } from './logic';
 import { MovedLine } from './MovedLine';
+import { DayField, NotNowMenu, useDayField } from './NotNow';
 import { OnceMore, type OnceMoreProps } from './OnceMore';
 import { RowButton } from './RowButton';
+
+/** How "Not now" asks for its day: in a menu, or in a field for any other day. */
+export type AsksUntil = 'menu' | 'day';
 
 /** The person's own words that settled an item, without the marks they wrote them with, or null when a button did. */
 const wordsOf = ({ by, text }: StoredAnswer): string | null => (by === 'words' && plainWords(text).trim()) || null;
@@ -73,7 +75,13 @@ export interface DecisionRowProps {
   rides?: string;
   /** The second press for an answer that asks for one, where the question is the only one. */
   second?: Pick<NonNullable<OnceMoreProps['second']>, 'canSend' | 'onSend'>;
+  /** "Not now" asks until when: its menu is open, or the field for another day. */
+  asksUntil?: AsksUntil | null;
+  /** `shut`: the menu is gone, and the field may have taken its place. */
+  onAsksUntil?: (how: AsksUntil | 'shut' | null) => void;
   onAnswer: (answer: Answer) => void;
+  /** Lets go of a chosen "Not now". */
+  onTakeBack?: () => void;
   onText: (text: string) => void;
   onChanged: (text: string | undefined) => void;
   onReopen: () => void;
@@ -90,6 +98,9 @@ export interface DecisionRowProps {
 
 /** How the label of a time starts that is not over yet. */
 const DUE = 'Due ';
+/** Tells the "Done" of a question from the one that closes the whole card. */
+const DONE_TELLS = 'Tells the agent this is done.';
+const isDone = ({ choice, label }: Press) => choice === 'done' || (choice === 'offered' && label === 'Done');
 /** What stands beside the buttons of an item that the person's words settled, where nothing else can say it. */
 export const ANSWERED = 'Answered';
 
@@ -107,14 +118,13 @@ const STALE: Partial<Record<NonNullable<RowStaleReason>, string>> = {
 export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function DecisionRow(
   {
     row, draft, pending, waiting = false, settled = false, openAgain = false, moves = false, staleReason = null, multi, roomy = false, active, disabled, busy = false, atOnce = false,
-    going = null, stands = null, reads = false, rides = '', second,
-    onAnswer, onText, onChanged, onReopen, onKeepAnswer, onReviewLatest, onUndoMove, movingBack = false, onActivate, onOpenComms, registerInput,
+    going = null, stands = null, reads = false, rides = '', second, asksUntil = null, onAsksUntil,
+    onAnswer, onTakeBack, onText, onChanged, onReopen, onKeepAnswer, onReviewLatest, onUndoMove, movingBack = false, onActivate, onOpenComms, registerInput,
   },
   ref
 ) {
-  const touch = useFinger();
-  const holdId = useId();
   const [opened, setOpened] = useState(false);
+  const { field: dayField, wants: wantsDay, onButtonFocus } = useDayField();
   /** The button that takes the focus back once what it opened is closed again. */
   const back = useRef<string | null>(null);
   const takesFocus = (name: string) => (el: HTMLButtonElement | null) => {
@@ -195,8 +205,8 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
   const when = rowDue(row, now);
   const due = when && row.moved && when.tone === 'later' ? null : when;
   const theirs = due && agentsTime(row);
-  /** When the person said something to it that leaves it open. What they asked for because it was not there counts too. */
-  const wrote = row.answered === null && (row.heldAt ?? (reading?.missing ? row.revision : null));
+  /** When the person said something to it that leaves it open, unless they gave it a day, which stands there then. What they asked for because it was not there counts too. */
+  const wrote = row.answered === null && !row.moved && (row.heldAt ?? (reading?.missing ? row.revision : null));
   const proposal = proposalLine(row);
   const chosen = chosenPress(row, draft);
   const mayWait = choicesFor(row).includes('hold');
@@ -212,9 +222,9 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
   const note = cn('text-[var(--ink-tertiary)] [overflow-wrap:anywhere]', roomy ? 'text-[12.5px] leading-[18px]' : 'text-[12px] leading-[17px]');
   const under = cn('min-w-0', number && (roomy ? 'col-span-2' : 'col-start-2'));
 
-  const button = (answer: Answer, label: string, quiet = false) => {
+  const button = (answer: Press | 'override', label: string, quiet = false) => {
     const key = answerKey(answer);
-    const picked = typeof answer === 'string' ? draft.choice === answer : answer === chosen;
+    const picked = answer === 'override' ? draft.choice === answer : answer === chosen;
     const sendsNow = atOnce && goesAtOnce(answer);
     const isSent = editing && answer === sent;
     return (
@@ -224,7 +234,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
         variant={picked || (isSent && atOnce) ? 'primary' : quiet ? 'ghost' : 'tertiary'}
         data-choice-button={key}
         aria-pressed={sendsNow ? undefined : picked}
-        aria-describedby={answer === 'hold' ? holdId : undefined}
+        title={answer !== 'override' && isDone(answer) ? DONE_TELLS : undefined}
         loading={going === key}
         disabled={disabled || busy || (isSent && text.trim() === '')}
         onClick={() => onAnswer(answer)}
@@ -392,7 +402,22 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               <span className={cn('inline-flex max-w-full flex-wrap items-center gap-0.5', roomy && answers.length > 0 && '-ml-1.5')}>
                 {button('override', choiceLabel('override', row), answers.length > 0)}
                 {mayWait && (
-                  <Tooltip content={NOT_NOW_DOES}>{button('hold', choiceLabel('hold', row), true)}</Tooltip>
+                  <NotNowMenu
+                    until={draft.choice === 'hold' ? draft.until ?? null : undefined}
+                    open={asksUntil === 'menu'}
+                    onOpenChange={(open) => onAsksUntil?.(open ? 'menu' : 'shut')}
+                    buttonRef={takesFocus('hold')}
+                    roomy={roomy}
+                    loading={going === 'hold'}
+                    disabled={disabled || busy}
+                    onPick={(until) => onAnswer({ choice: 'hold', until })}
+                    onOtherDay={() => {
+                      wantsDay();
+                      onAsksUntil?.('day');
+                    }}
+                    onTakeBack={() => onTakeBack?.()}
+                    onFocus={onButtonFocus}
+                  />
                 )}
                 {row.answered && staleReason === null && !waiting && (
                   <RowButton roomy={roomy} variant="ghost" leadingIcon={RotateCcw} disabled={disabled} onClick={onKeepAnswer}>
@@ -406,15 +431,25 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           )}
           {!reads && !editing && (
             <>
+              {mayWait && asksUntil === 'day' && (
+                <DayField
+                  roomy={roomy}
+                  disabled={disabled || busy}
+                  day={draft.until}
+                  inputRef={dayField}
+                  onPick={(until) => {
+                    back.current = 'hold';
+                    onAnswer({ choice: 'hold', until });
+                  }}
+                  onBack={() => {
+                    back.current = 'hold';
+                    onAsksUntil?.(null);
+                  }}
+                />
+              )}
               {answers.filter(saysMore).map((press) => (
                 <p key={answerKey(press)} data-answer-says className={cn('mt-1.5', note)}>“{press.label}” tells the agent: “{press.says}”</p>
               ))}
-              {/* A finger cannot rest on the button to read it, and there one press may send it */}
-              {mayWait && (
-                <p id={holdId} data-not-now-does className={touch && atOnce ? cn('mt-1.5', note) : 'sr-only'}>
-                  {touch && atOnce ? `“${choiceLabel('hold', row)}”: ${NOT_NOW_DOES}` : NOT_NOW_DOES}
-                </p>
-              )}
             </>
           )}
 

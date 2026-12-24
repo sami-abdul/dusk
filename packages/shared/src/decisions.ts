@@ -32,6 +32,11 @@ export interface DecisionSelection {
   confirmed?: boolean;
   /** Approve the plan only. The operator still has to complete the external step. */
   awaitOperator?: boolean;
+  /**
+   * With `hold`: the day on which the operator comes back to it, such as "2026-12-29", on their own calendar. The item stays
+   * open and waits for that day. Null for none. A page from before this says nothing, and a day from earlier stays then.
+   */
+  until?: string | null;
   /** Required for `default` and `approve`: the exact default the operator saw. */
   expectedDefaultAction?: string;
   expectedAsk?: string;
@@ -70,9 +75,9 @@ export interface ClosedByWords {
   said?: string;
 }
 
-/** An item that the person moved to another day in their own words. It is still open, and nothing is needed for it until then. */
+/** An item that the person moved to another day, in their own words or with "Not now". It is still open, and nothing is needed for it until then. */
 export interface MovedDecision extends Needed {
-  /** When they wrote these words. */
+  /** When they wrote these words, or pressed. */
   movedAt: string;
   itemHash: string;
 }
@@ -286,6 +291,16 @@ export function offeredPress(
   if (!reading || offered === undefined) return null;
   if (offered === 'missing') return reading.missing && { says: reading.missing.says, effect: 'none', confirm: false };
   return (offered === 'default' ? reading.default : reading.answers[offered]) ?? null;
+}
+
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** What the agent hears for an item that the person puts off, with the day on which they come back to it, if they gave one. */
+export function putOffWords(until?: string | null): string {
+  const day = new Date(`${until}T00:00:00.000Z`);
+  if (!until || Number.isNaN(day.getTime())) return 'Not now. Do not act on this yet.';
+  return `Not now, I come back to this on ${WEEKDAYS[day.getUTCDay()]} ${day.getUTCDate()} ${MONTHS[day.getUTCMonth()]}. Do not act on this yet.`;
 }
 
 /** So much of an agent's own words is enough for it to know them again. */

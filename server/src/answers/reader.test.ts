@@ -1,4 +1,4 @@
-import type { StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
+import { putOffWords, type StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { afterEach, expect, it, vi } from 'vitest';
 import { askCard, item, plan, THREE } from '../__tests__/fixtures/answers.js';
 import { Store } from '../db.js';
@@ -674,6 +674,29 @@ it('keeps an ask put off once something of it was moved, until the words turn ou
   expect(isPutOff()).toBe(true);
   answers.gone(card.threadId!, words.messageId);
   expect(isPutOff()).toBe(false);
+});
+
+it('keeps an ask put off that a button gave a day, and finds the day in the words of another computer', () => {
+  const day = `${new Date().getFullYear() + 1}-01-31`;
+  const [pressed, linked] = [reader(), reader()];
+  const [card, copy] = [pressed.file('ask-1'), linked.file('ask-1')];
+  const isPutOff = () => pressed.answers.isPutOff(card);
+  const words = wrote(`1. ${putOffWords(day)}\n2. Default: I keep it.`);
+  pressed.store.recordDispatchedReply(card.threadId!, card.id, 'hash', words.at, words.messageId, card.askMessageId);
+  pressed.press(card, 2, words.at, 'I keep it.');
+  pressed.answers.notePress(card, words.messageId, words.text, words.at, [0, 1], new Map([[0, day]]));
+  expect(isPutOff()).toBe(true);
+  // T3 shows the message a moment later, and it says what was pressed.
+  const needed = { day, at: null, is: 'from', quote: '', messageId: null, saidBy: 'person' };
+  for (const [{ answers, asked }, ask] of [[pressed, card], [linked, copy]] as const) {
+    expect(answers.look(ask, [words])).toMatchObject({ keepsOpen: true, closed: null, answered: { moved: { 0: needed } }, words: new Map([[words.messageId, 'read']]) });
+    expect(asked).toHaveLength(0);
+  }
+  expect(linked.now(copy).items[0].needed).toEqual(needed);
+  // It is no words of theirs, which would refuse a press from before it.
+  expect(pressed.answers.writtenSince(card, Date.parse(words.at) - 60_000, false)).toBeNull();
+  pressed.answers.undoMove(pressed.now(card), 0);
+  expect([isPutOff(), pressed.answers.look(card, [words]).answered?.moved]).toEqual([true, undefined]);
 });
 
 it('keeps an ask put off when no plan can tell what was moved, or to which day, and says nothing for words that move nothing', () => {

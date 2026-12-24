@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { putOffWords } from '@dusk/shared/decisions';
 import { classifyDefaultAction, evaluateT3ThreadAsks, isAuthFollowUp, isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
-import { validateAndComposeDecisions, type DecisionSelectionInput } from '../services/decisions.js';
+import { personToday } from '../person-time.js';
+import { heldUntil, validateAndComposeDecisions, type DecisionSelectionInput } from '../services/decisions.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
 
 // A Dusk on another computer reads the same thread and has no record of what this one sent. There the words alone
 // say whether a question is answered, so whoever changes them here has to know that they are still understood.
 
+/** The date where the person is, so many days from now. */
+const dayIn = (days: number) => personToday(new Date(Date.now() + days * 86_400_000));
 const item = (ask: string): NeedsOperatorItem => ({ ask, defaultAction: 'Use two retries', hasDefault: true, reversible: true, deadlinePkt: null });
 const sent = (kind: InboxCard['kind'], asks: string[], decisions: DecisionSelectionInput[]): string => {
   const card = { id: 'card', kind, askMessageId: 'ask', items: asks.map(item), metadata: {} } as unknown as InboxCard;
@@ -38,6 +42,37 @@ describe('the words of an answer, read in the thread by another Dusk', () => {
       expect(isAuthFollowUp(words)).toBe(true);
       expect(isExplicitAuthCompletion(words)).toBe(false);
     }
+  });
+
+  it('"Not now" with a day says which, and leaves the question open too, whatever stands beside it', () => {
+    const until = dayIn(5);
+    const words = putOffWords(until);
+    expect(words).toMatch(/^Not now, I come back to this on [A-Z][a-z]+day \d{1,2} [A-Z][a-z]+\. Do not act on this yet\.$/);
+    expect(sent('decision', ['How many retries?'], [{ index: 0, choice: 'hold', until }])).toBe(words);
+    const beside: DecisionSelectionInput[] = [{ index: 0, choice: 'done' }, { index: 0, choice: 'default', expectedDefaultAction: 'Use two retries' }];
+    for (const kind of ['decision', 'auth_grant'] as const) {
+      for (const other of kind === 'auth_grant' ? beside.slice(0, 1) : beside) {
+        const both = sent(kind, ['How many retries?', 'Which region?'], [other, { index: 1, choice: 'hold', until }]);
+        expect(both).toMatch(new RegExp(`\\n2\\. ${words}$`));
+        for (const text of [words, both]) {
+          expect([text, isGeneralFollowUp(text), isAuthFollowUp(text), isExplicitAuthCompletion(text)]).toEqual([text, true, true, false]);
+        }
+      }
+    }
+    // Whoever reads it later knows the day again, also in the next year.
+    expect(heldUntil(words, new Date().toISOString())).toBe(until);
+    expect(heldUntil('Not now, I come back to this on Monday 4 January. Do not act on this yet.', '2026-12-25T09:00:00.000Z')).toBe('2027-01-04');
+    for (const other of ['Not now. Do not act on this yet.', 'Not now, I come back to this on Monday 32 January. Do not act on this yet.', 'Tuesday']) {
+      expect(heldUntil(other, new Date().toISOString())).toBeNull();
+    }
+  });
+
+  it.each([['today', 0], ['yesterday', -1], ['in more than a year', 400]])('"Not now" takes no day that is %s', (_when, days) => {
+    const card = { id: 'card', kind: 'decision', askMessageId: 'ask', items: [item('How many retries?')], metadata: {} } as unknown as InboxCard;
+    const holds = (until: string) => validateAndComposeDecisions(card, { expectedAskMessageId: 'ask', decisions: [{ index: 0, choice: 'hold', until }] }, '');
+    const refused = { ok: false, status: 400, error: 'Pick a day after today for question 1, within a year.' };
+    expect(holds(dayIn(days))).toEqual(refused);
+    expect(holds('2027-02-30')).toEqual(refused);
   });
 
   it('"Done" closes a single step, and one step of several leaves the others open', () => {

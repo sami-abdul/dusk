@@ -1,5 +1,5 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { type Hand, watchHand } from '@/lib/hand';
+import { type Hand, hasOpenMenu, watchHand } from '@/lib/hand';
 import { mayGo, watchCard } from '@/lib/still-open';
 import { settledByWords, type RowModel } from './logic';
 
@@ -52,7 +52,8 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
   const [days, setDays] = useState<ReadonlyMap<number, RowModel>>(() => new Map(rows.map((row) => [row.index, row])));
   const isMove = (row: RowModel) => {
     const before = days.get(row.index);
-    return before?.ask === row.ask && moveOf(before) !== moveOf(row);
+    // A day from "Not now" comes with the press on it, like any answer from a button.
+    return before?.ask === row.ask && moveOf(before) !== moveOf(row) && row.moved?.messageId !== null;
   };
   const undone = useRef(new Set<number>());
   const hand = useRef<Hand | null>(null);
@@ -60,7 +61,7 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
   const rowOf = (index: number) => panel.current?.querySelector<HTMLElement>(`[data-decision-row][data-index="${index}"]`) ?? null;
 
   const fold = () => {
-    const held = hand.current !== null && (hand.current.here() || isTyping(panel.current));
+    const held = hand.current !== null && (hand.current.here() || isTyping(panel.current) || hasOpenMenu(panel.current));
     const isFree = ({ index }: RowModel) => !held && !isPicked(rowOf(index));
     const due = rows.filter((row) => {
       const before = days.get(row.index);
@@ -104,7 +105,7 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
     };
     const watched = watchHand(node, look);
     hand.current = watched;
-    const stop = watchCard(cardId, () => watched.here() || isPicked(node.querySelector('[data-decision-row][data-state="pending"]:focus-within')));
+    const stop = watchCard(cardId, () => watched.here() || hasOpenMenu(node) || isPicked(node.querySelector('[data-decision-row][data-state="pending"]:focus-within')));
     // What gets the focus next has it only after this.
     const onLeave = () => void setTimeout(look);
     node.addEventListener('focusout', onLeave);

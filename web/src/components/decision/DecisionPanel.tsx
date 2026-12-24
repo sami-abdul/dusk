@@ -18,7 +18,7 @@ import {
 } from '@/lib/shortcut-guard';
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
-import { ANSWERED, DecisionRow } from './DecisionRow';
+import { ANSWERED, DecisionRow, type AsksUntil } from './DecisionRow';
 import { DockSendRow } from './DockSendRow';
 import {
   answerKey,
@@ -158,7 +158,12 @@ export function DecisionPanel({
    */
   const stable = useRef<{ all: 'sends' | 'chooses' | null; alone: number | null; earlierLeft: boolean }>({ all: null, alone: null, earlierLeft: false });
 
-  const inWork = (row: RowModel) => draft.reopened.includes(row.index) || holdsWork(draft.rows[String(row.index)]);
+  /** The question whose "Not now" asks until when, by its place in this very list, and whether that is its menu or the field for another day. */
+  const [until, setUntil] = useState<{ index: number; how: AsksUntil; list: string } | null>(null);
+  const list = JSON.stringify([draft.askMessageId, rows.map(({ readingId, ask }) => [readingId, ask])]);
+  const asksUntil = until?.list === list ? until : null;
+
+  const inWork = (row: RowModel) => draft.reopened.includes(row.index) || holdsWork(draft.rows[String(row.index)]) || asksUntil?.index === row.index;
   // Whoever answers already is not made to wait.
   const reads = planReads && !rows.some(inWork);
 
@@ -224,7 +229,8 @@ export function DecisionPanel({
     (row: RowModel, answer: Answer) => {
       const current = (draft.rows[String(row.index)] ?? EMPTY_ROW).choice;
       focusRowFor.current = null;
-      if (typeof answer === 'string') setChoice(row.index, answer);
+      setUntil(null);
+      if (answer === 'override') setChoice(row.index, answer);
       else setChoice(row.index, answer.choice, answer);
       setActiveIndex(row.index);
       if (answer === 'override' && current !== 'override') focusInputFor.current = row.index;
@@ -280,12 +286,14 @@ export function DecisionPanel({
         choose(activeRow, 'override');
       } else if (letter === 'h' && choicesFor(activeRow).includes('hold')) {
         event.preventDefault();
-        choose(activeRow, 'hold');
+        focusRowFor.current = null;
+        setActiveIndex(activeRow.index);
+        setUntil({ index: activeRow.index, how: 'menu', list });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [keysEnabled, disabled, busy, inView, activeRow, safeUnset, selectSafe, choose, folded, reads]);
+  }, [keysEnabled, disabled, busy, inView, activeRow, safeUnset, selectSafe, choose, folded, reads, list]);
 
   // The preview closes on Escape and on a click anywhere outside the footer.
   useEffect(() => {
@@ -393,11 +401,15 @@ export function DecisionPanel({
         reads={reads}
         rides={asksOnce ? ridesWords({ hasNote, files: fileCount, lane }) : ''}
         second={asksOnce && row === alone ? { canSend, onSend } : undefined}
+        asksUntil={asksUntil?.index === row.index ? asksUntil.how : null}
+        onAsksUntil={(how) => setUntil((now) => (how === 'shut' ? (now?.how === 'menu' ? null : now) : how && { index: row.index, how, list }))}
         onAnswer={(answer) => {
+          if (!(fresh && row === alone && goesAtOnce(answer))) return choose(row, answer);
+          setUntil(null);
           // Where it did not go out, the row says so.
-          if (fresh && row === alone && goesAtOnce(answer)) void sendNow(`${row.index}/${answerKey(answer)}`, [selectionFor(row, answer, draft)]).catch(() => undefined);
-          else choose(row, answer);
+          void sendNow(`${row.index}/${answerKey(answer)}`, [selectionFor(row, answer, draft)]).catch(() => undefined);
         }}
+        onTakeBack={() => setChoice(row.index, null)}
         onText={(text) => setText(row.index, text)}
         onChanged={(text) => setChanged(row.index, text)}
         onReopen={() => {

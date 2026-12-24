@@ -769,8 +769,8 @@ export function isGeneralFollowUp(message: string): boolean {
     return true;
   }
   const unquoted = stripReportedSpeech(text);
-  // Any "Not now. Do not act on this yet." line keeps at least one question open on the card.
-  if (/\bnot\s+now\.\s+do\s+not\s+act\s+on\s+this\s+yet\b/i.test(unquoted)) return true;
+  // Any "Not now. Do not act on this yet." line keeps at least one question open on the card, also with the day in it.
+  if (/\bnot\s+now(?:,\s+i\s+come\s+back\s+to\s+this\s+on\s+[\w ]{5,40})?\.\s+do\s+not\s+act\s+on\s+this\s+yet\b/i.test(unquoted)) return true;
   const deferral = evaluateDecisionDeferralUnquoted(unquoted);
   if (deferral.deferred) return true;
   const hasQuestionOrStatusPrompt =

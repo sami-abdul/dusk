@@ -24,6 +24,7 @@ import {
   selectSafeDefaults,
   storedDraft,
   type DecisionDraft,
+  type NotNow,
   type Press,
   withNote,
   withoutAgain,
@@ -117,8 +118,11 @@ export function useDecisionDraft(card: InboxCard | null) {
     [rows, draft]
   );
 
-  /** Chooses an answer. One that was read comes with its `press`, so another one of them is another choice. */
-  const setChoice = useCallback((index: number, choice: DecisionChoice | null, press?: Press) => {
+  /**
+   * Chooses an answer. One that was read, and "Not now" with its day, come as `answer`, so another one of them is another
+   * choice. The chosen one again lets go of it, except for "Not now", whose menu has a line for that.
+   */
+  const setChoice = useCallback((index: number, choice: DecisionChoice | null, answer?: Press | NotNow) => {
     const currentRow = rowsRef.current.find((r) => r.index === index);
     const prior = currentRow ? rowRevision(currentRow) : null;
     const currentDefault = currentRow ? rowDefaultAction(currentRow, choice) : '';
@@ -127,8 +131,8 @@ export function useDecisionDraft(card: InboxCard | null) {
     setDraft((before) => {
       const current = withoutAgain(before);
       const row = current.rows[String(index)] ?? EMPTY_ROW;
-      // Picking the chosen option again clears it.
-      const next = row.choice === choice && row.offered === press?.offered ? null : choice;
+      const isSame = choice !== 'hold' && row.choice === choice && row.offered === (answer as Press | undefined)?.offered;
+      const next = isSame ? null : choice;
       const isReopened = current.reopened.includes(index);
       if (next === null && !isReopened && !holdsWork({ ...row, choice: null })) {
         const rest = { ...current.rows };
@@ -155,7 +159,7 @@ export function useDecisionDraft(card: InboxCard | null) {
             ? undefined
             : currentContext;
       const nextRow: RowDraft = {
-        ...(next && press ? chosenAs(press) : { choice: next }),
+        ...(next && answer ? chosenAs(answer) : { choice: next }),
         text: row.text,
         ...(row.changed !== undefined && { changed: row.changed }),
         baseAnsweredAt,

@@ -231,10 +231,11 @@ describe('answers on their way', () => {
       id: 'm', cardId: 'card-1', ask: askOf(linked()), at: 2, request: { to: 'decide', options: { decisions: [{ index: 1, choice: 'approve' }] } }, ...more,
     }) as unknown as Outgoing;
     const revisions = { 0: '2026-12-20T02:00:00.000Z' };
-    const before = linked({ metadata: { answeredDecisions: { askMessageId: 'ask-1', items: { 0: { choice: 'hold', text: '', answeredAt: revisions[0] } }, revisions } } });
+    const held = { 2: '2026-12-20T01:00:00.000Z' };
+    const before = linked({ metadata: { answeredDecisions: { askMessageId: 'ask-1', items: { 0: { choice: 'hold', text: '', answeredAt: revisions[0] } }, revisions, held } } });
     const answered = (shown: InboxCard) => shown.metadata!.answeredDecisions;
     expect(answered(withAnswersOnTheirWay(before, [message({})]))).toEqual({
-      askMessageId: 'ask-1', revisions,
+      askMessageId: 'ask-1', revisions, held,
       items: { 0: { choice: 'hold', text: '', answeredAt: revisions[0] }, 1: { choice: 'approve', text: '', answeredAt: '', onItsWay: true } },
     });
     expect(withAnswersOnTheirWay(before, [message({ stopped: true }), message({ cardId: 'card-2' })])).toBe(before);

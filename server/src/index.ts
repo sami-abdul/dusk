@@ -3411,7 +3411,8 @@ export async function createApp(opts?: {
       } else if (composed.allResolved) {
         draftAnswered(card, sentAt);
       }
-      answers.notePress(card, messageId, composed.message, new Date(pressMs).toISOString(), body.decisions.map(({ index }) => index));
+      answers.notePress(card, messageId, composed.message, new Date(pressMs).toISOString(), body.decisions.map(({ index }) => index),
+        new Map(body.decisions.flatMap(({ index, choice, until }) => (choice === 'hold' && until ? [[index, until] as const] : []))));
       if (messageId) words?.sent(messageId, sentAt ?? new Date(pressMs).toISOString());
       if (source && composed.allResolved) environments.answered(source);
 
@@ -3777,7 +3778,7 @@ export async function createApp(opts?: {
     return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
-  /** The person takes back the day that their own words gave an item. The words are with the agent already. */
+  /** The person takes back the day that they gave an item. The agent has heard of it already. */
   app.post('/api/cards/:id/undo-move', async (req, reply) => {
     const { id } = req.params as { id: string };
     const { index, day, messageId } = undoMoveRequestSchema.parse(req.body);

@@ -1567,6 +1567,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       {
         index: 2,
         choice: 'hold',
+        until: null,
         expectedAsk: 'Confirm existing cache policy',
         expectedContext: '',
         expectedPriorAnsweredAt: answeredAtT1,

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { ASK_READ_WAIT_MS } from '@dusk/shared';
+import { hasOpenMenu } from '@/lib/hand';
 import type { InboxCard } from '@/lib/types';
 
 /** When this page first saw that a plan reads an ask. The server's clock can be another one than the viewer's. */
@@ -23,10 +24,10 @@ function readsFor({ id, status, askReadSince, askReading }: InboxCard): number {
 const isLateReading = (shown: InboxCard, card: InboxCard): boolean =>
   shown.id === card.id && shown.status === card.status && shown.askMessageId === card.askMessageId && shown.askReading?.id !== card.askReading?.id;
 
-/** Whether the person is at the questions of a card: with the pointer of a mouse, or with the focus. */
+/** Whether the person is at the questions of a card: with the pointer of a mouse, with the focus, or in the menu of one. */
 export function atQuestions(detail: HTMLElement | null): boolean {
   const panel = detail?.querySelector('[data-decision-panel]');
-  return Boolean(panel && (panel.contains(document.activeElement) || panel.matches(':hover')));
+  return Boolean(panel && (panel.contains(document.activeElement) || panel.matches(':hover') || hasOpenMenu(panel)));
 }
 
 /**

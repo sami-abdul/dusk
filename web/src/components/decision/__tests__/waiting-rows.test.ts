@@ -5,8 +5,9 @@ import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
 import { buildRowModels } from '../logic';
 import { useWaitingRows, type WaitingRows } from '../useWaitingRows';
 
-const hand = vi.hoisted(() => ({ here: false, gone: () => undefined as void }));
+const hand = vi.hoisted(() => ({ here: false, menu: false, gone: () => undefined as void }));
 vi.mock('@/lib/hand', () => ({
+  hasOpenMenu: () => hand.menu,
   watchHand: (_part: unknown, gone: () => void) => {
     hand.gone = gone;
     return { here: () => hand.here, stop() {} };
@@ -43,7 +44,7 @@ describe('the rows that the words of the person change', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('window', Object.assign(new EventTarget(), { HTMLIFrameElement: class {}, matchMedia: () => ({ matches: true }) }));
     vi.stubGlobal('document', { hasFocus: () => true });
-    typing = hand.here = false;
+    typing = hand.here = hand.menu = false;
     root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
     await receive(rows());
   });
@@ -98,5 +99,22 @@ describe('the rows that the words of the person change', () => {
     await receive(rows());
     expect(moved(rows())).toBeUndefined();
     expect(waiting.moves.size).toBe(0);
+  });
+
+  it('wait for a menu of a row to close, which hangs outside of the panel', async () => {
+    hand.menu = true;
+    const now = rows({ 0: words }, tuesday);
+    await receive(now);
+    expect([[...waiting.settled], moved(now)]).toEqual([[0], undefined]);
+    hand.menu = false;
+    await receive(rows({ 0: words }, tuesday));
+    expect([[...waiting.settled], moved(now)]).toEqual([[], '2026-12-29']);
+  });
+
+  it('show the day of a "Not now" with the press on it, also below the pointer', async () => {
+    hand.here = true;
+    const now = rows({}, { ...tuesday, is: 'from', quote: '', messageId: null });
+    await receive(now);
+    expect([moved(now), waiting.moves.size]).toEqual(['2026-12-29', 0]);
   });
 });

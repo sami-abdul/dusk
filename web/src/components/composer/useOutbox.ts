@@ -120,7 +120,7 @@ export function withAnswersOnTheirWay(card: InboxCard, messages: readonly Outgoi
     }
   }
   const askMessageId = card.askMessageId ?? null;
-  return { ...card, metadata: { ...card.metadata, answeredDecisions: { askMessageId, items, revisions: readRevisions(card) } } };
+  return { ...card, metadata: { ...card.metadata, answeredDecisions: { askMessageId, items, revisions: readRevisions(card), held: readRevisions(card, 'held') } } };
 }
 
 export function useAnswersOnTheirWay(card: InboxCard): InboxCard {

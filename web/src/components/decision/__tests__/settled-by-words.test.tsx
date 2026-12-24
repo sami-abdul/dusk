@@ -188,6 +188,18 @@ describe('an item that the person moved to another day', () => {
     expect(show()).toMatch(/data-decision-deadline[^>]*>.*?Due <\/span>Today/);
   });
 
+  it('has no words to show for a "Not now" from its button, and says after Undo that they said it', () => {
+    const put = (needed: NeedsOperatorItem['needed']) => {
+      const all = card({});
+      const answeredDecisions = { askMessageId: 'ask-1', items: {}, revisions: { 0: AT }, held: { 0: AT } };
+      return show(buildRowModels({ ...all, metadata: { answeredDecisions }, items: all.items.map((one, index) => (index === 0 ? { ...one, needed } : one)) } as InboxCard)[0]);
+    };
+    const page = put({ ...tuesday, is: 'from', quote: '', messageId: null });
+    expect(page).toContain('Moved to Tue 29 Dec<');
+    expect(page).not.toMatch(/data-answer-words|data-decision-put-off/);
+    expect(put(undefined)).toMatch(/data-decision-put-off[^>]*>You said “Not now” /);
+  });
+
   it('counts as open, and no press on all defaults takes it along', () => {
     const rows = models(tuesday);
     expect(pendingRows(rows, emptyDraft('ask-1'))).toHaveLength(3);

@@ -5,14 +5,16 @@ import {
   legacyHashDecisionItem,
   offeredPress,
   offeredWords,
+  putOffWords,
   type DecisionChoice,
   type DecisionSelectionInput,
   type StoredAnsweredDecision,
   type StoredAnsweredDecisionsState,
 } from '@dusk/shared/decisions';
 import { dueItems, isPutOff } from '@dusk/shared/sorting';
+import { laterDay } from '../answers/question.js';
 import { classifyDefaultAction, inferCardKindAndPriority } from '../collectors/t3.js';
-import { endOfPersonDay, personClock } from '../person-time.js';
+import { endOfPersonDay, personClock, personToday } from '../person-time.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import {
   agreesToWait, doneAnswerText, isImplicitReferenceApproval, ownDefault, proposedDefaultAction, requiresExplicitAnswer,
@@ -267,10 +269,19 @@ export function mergeDecisionProgress(
     revisions[index] = selected.revisions[index];
     if (selection.choice === 'hold' || selection.awaitOperator) held[index] = revisions[index];
     else delete held[index];
+    if (selection.choice === 'hold' && selection.until !== undefined) {
+      delete moved[index];
+      if (selection.until) {
+        moved[index] = {
+          day: selection.until, at: null, is: 'from', quote: '', messageId: null, saidBy: 'person',
+          movedAt: revisions[index], itemHash: hashDecisionItem(card.items[index]),
+        };
+      }
+    }
     if (selected.items[index]) {
       items[index] = selected.items[index];
       delete moved[index];
-    } else delete items[index]; // Deferred or waiting for the operator. A day that they gave it stays.
+    } else delete items[index]; // Deferred or waiting for the operator. A day that they gave it before stays, unless they say so.
     // Only an entirely unversioned, never-answered flow can stay in legacy mode.
     if (!items[index] && unversionedSelection(payload, selection) &&
         (!current.revisions[index] || legacyPending.has(index))) {
@@ -290,9 +301,22 @@ export function mergeDecisionProgress(
 }
 
 /** What the agent gets for an item on Hold. */
-export const DEFERS = 'Not now. Do not act on this yet.';
+export const DEFERS = putOffWords();
+/** The same with a day on which the person comes back to it. */
+const DEFERS_UNTIL = /^Not now, I come back to this on [A-Za-z]+ \d{1,2} [A-Za-z]+\. Do not act on this yet\.$/;
 /** Whether a line says no more than that, also from a computer whose Dusk was not updated yet. */
-export const isHold = (words: string): boolean => words === DEFERS || words === 'Defer for now. Do not act on this yet.';
+export const isHold = (words: string): boolean => words === DEFERS || words === 'Defer for now. Do not act on this yet.' || DEFERS_UNTIL.test(words);
+
+/** The day in such a line, or null. It names no year, and it is within one from when it was written. */
+export function heldUntil(words: string, writtenAt: string): string | null {
+  if (!DEFERS_UNTIL.test(words)) return null;
+  const first = Date.parse(`${personToday(new Date(writtenAt))}T00:00:00.000Z`);
+  for (let days = 0; days <= 366; days += 1) {
+    const day = new Date(first + days * 86_400_000).toISOString().slice(0, 10);
+    if (putOffWords(day) === words) return day;
+  }
+  return null;
+}
 
 /** `pressedAt`: when the person pressed, or null when nobody knows. */
 export function validateAndComposeDecisions(
@@ -499,6 +523,10 @@ export function validateAndComposeDecisions(
       };
     }
 
+    if (d.choice === 'hold' && d.until && !laterDay(d.until, null, new Date(pressedAt ?? Date.now()).toISOString())) {
+      return { ok: false, status: 400, error: `Pick a day after today for question ${itemNum}, within a year.` };
+    }
+
     if (d.choice === 'override' && !(d.overrideText ?? '').trim()) {
       return {
         ok: false,
@@ -551,7 +579,7 @@ export function validateAndComposeDecisions(
       storedText = doneAnswerText(item.ask, '');
       line = doneAnswerText(item.ask, numPrefix);
     } else if (d.choice === 'hold') {
-      storedText = DEFERS;
+      storedText = putOffWords(d.until);
       line = `${numPrefix}${storedText}`;
     } else if (d.choice === 'offered') {
       storedText = offeredWords(item, d)!;

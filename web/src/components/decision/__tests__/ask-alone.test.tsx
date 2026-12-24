@@ -8,6 +8,7 @@ import { clearAllScopedDrafts } from '@/lib/draft-store';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
 import { DecisionPanel, type DecisionPanelProps } from '../DecisionPanel';
 import { DecisionRow } from '../DecisionRow';
+import { DayField, NotNowMenu } from '../NotNow';
 import { useDecisionDraft, type DecisionDraftState } from '../useDecisionDraft';
 import { useSteadyAsk } from '../useSteadyAsk';
 
@@ -36,10 +37,10 @@ async function questions(card: InboxCard, extra: Partial<DecisionPanelProps> = {
   let state!: DecisionDraftState;
   const onSend = vi.fn();
   const sent = vi.fn(async (_: DecisionSelection[]): Promise<string | undefined> => undefined);
-  const props = { cardId: card.id, disabled: false, hasNote: false, fileCount: 0, previewText: '', keysEnabled: false, onSend, onSendSelections: sent, ...extra };
+  const props = { cardId: card.id, disabled: false, hasNote: false, fileCount: 0, previewText: '', keysEnabled: false, onSend, onSendSelections: sent };
   const panel = await mount(() => {
     state = useDecisionDraft(card);
-    return DecisionPanel({ state, ...props });
+    return DecisionPanel({ state, ...props, ...extra });
   });
   const rowProps = (index: number) => findAll(panel.view(), (el) => el.type === DecisionRow)
     .map(({ props: one }) => one as unknown as ComponentProps<typeof DecisionRow>).find(({ row }) => row.index === index)!;
@@ -48,7 +49,11 @@ async function questions(card: InboxCard, extra: Partial<DecisionPanelProps> = {
   const row = (index: number) => mount(() => (DecisionRow as unknown as Drawn).render(rowProps(index), null));
   /** Presses a button of a row by its name. */
   const press = async (index: number, name: string) => click(byAttr((await row(index)).view(), 'data-choice-button', name));
-  return { panel, row, press, rowProps, sent, onSend, state: () => state, selections: () => state.selections };
+  /** The menu of "Not now" on a row, or the field for a day of one's own. */
+  const part = async <Of extends typeof NotNowMenu | typeof DayField>(index: number, of: Of) =>
+    findAll((await row(index)).view(), (el) => el.type === of)[0]?.props as unknown as ComponentProps<Of>;
+  const putOff = async (index: number, until: string | null = null) => { const { onPick } = await part(index, NotNowMenu); await act(async () => onPick(until)); };
+  return { panel, row, press, part, putOff, rowProps, sent, onSend, state: () => state, selections: () => state.selections };
 }
 
 beforeEach(() => void installSessionStorage());
@@ -70,12 +75,12 @@ describe('the only question', () => {
   });
 
   it('says where an answer stands that did not go out, and takes no other one while it is out', async () => {
-    const { press, sent, row } = await questions(asked([REVIEW]));
+    const { press, putOff, sent, row } = await questions(asked([REVIEW]));
     sent.mockResolvedValueOnce('Not sent');
     await press(0, 'offered:0');
     expect((await row(0)).markup()).toMatch(/data-answer-stands[^>]*>Not sent/);
-    await press(0, 'hold');
-    expect(sent.mock.calls[1][0]).toMatchObject([{ choice: 'hold' }]);
+    await putOff(0);
+    expect(sent.mock.calls[1][0]).toMatchObject([{ choice: 'hold', until: null }]);
     const out = await row(0);
     expect(out.markup()).toMatch(/data-answer-stands[^>]*>Sent/);
     expect(byAttr(out.view(), 'data-choice-button', 'offered:0').disabled).toBe(true);
@@ -106,17 +111,102 @@ describe('the only question', () => {
     expect(hasAttr((await row(0)).view(), 'once')).toBe(false);
   });
 
-  it('says what "Not now" does before the press, and stands under the message on a phone without a head', async () => {
-    const { panel, row } = await questions(asked([REVIEW]));
-    const beside = await row(0);
-    expect(beside.markup()).toMatch(/data-not-now-does[^>]*sr-only[^>]*>Stays open here\. Tells the agent: “Not now\. Do not act on this yet\.”/);
-    expect(byAttr(beside.view(), 'data-choice-button', 'hold')['aria-describedby']).toBe(byAttr(beside.view(), 'data-not-now-does').id);
+  it('stands under the message on a phone without a head', async () => {
+    const { panel } = await questions(asked([REVIEW]));
     expect(panel.markup()).toContain('<header');
     await unmountAll();
-    Object.assign(window, { matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }) });
     const phone = await questions(asked([REVIEW]), { phone: true });
     expect(phone.panel.markup()).not.toContain('<header');
-    expect((await phone.row(0)).markup()).toMatch(/data-not-now-does(?:(?!sr-only)[^>])*>“Not now”: Stays open here/);
+  });
+});
+
+describe('"Not now"', () => {
+  /** The stock menu draws its rows only in a window, so they are read as they are given to it. */
+  const menuOf = (props: ComponentProps<typeof NotNowMenu>) => {
+    const drawn = NotNowMenu(props);
+    const rows = findAll(drawn, (el) => 'data-not-now' in el.props).map(({ props: one }) => one as { label: string; hint?: string; checked?: boolean; 'data-not-now': string });
+    return { rows: rows.map(({ label, 'data-not-now': day }) => [label, day]), chosen: rows.filter(({ checked }) => checked).map(({ label, hint }) => [label, hint]), drawn };
+  };
+  const at = (iso: string) => vi.useFakeTimers({ now: new Date(iso), toFake: ['Date'] });
+  const ALWAYS = [['Pick a day', 'other'], ['Without a day', 'none']];
+
+  it('asks until when, says before that what it does, and sends the day that was picked', async () => {
+    at('2026-12-25T09:00:00');
+    const { part, row, putOff, sent } = await questions(asked([REVIEW]));
+    expect((await row(0)).markup()).toMatch(/<button[^>]*title="Asks until when\. It stays open here, and the agent is told not to act on it yet\."[^>]*data-choice-button="hold"|data-choice-button="hold"[^>]*title="Asks until when\./);
+    const menu = menuOf(await part(0, NotNowMenu));
+    expect(menu.rows).toEqual([['Tomorrow', '2026-12-26'], ['Monday', '2026-12-28'], ...ALWAYS]);
+    expect(menu.chosen).toEqual([]);
+    expect(JSON.stringify(findAll(menu.drawn, (el) => el.type === 'p').map(({ props }) => props.children))).toContain('It stays open here, and the agent is told not to act on it yet.');
+    await putOff(0, '2026-12-28');
+    expect(sent.mock.calls).toEqual([[[{ index: 0, choice: 'hold', until: '2026-12-28', expectedAsk: REVIEW.ask, expectedContext: '', expectedPriorAnsweredAt: null }]]]);
+  });
+
+  it.each([['Sunday', '2026-12-27T09:00:00', [['Tomorrow', '2026-12-28']]], ['Monday', '2026-12-28T09:00:00', [['Tomorrow', '2026-12-29'], ['Monday', '2027-01-04']]]])(
+    'names no day twice: on a %s', async (_day, now, near) => {
+      at(now);
+      const { part } = await questions(asked([REVIEW]));
+      expect(menuOf(await part(0, NotNowMenu)).rows).toEqual([...near, ...ALWAYS]);
+    });
+
+  it('takes any other day in a field under the buttons, which sends nothing by itself', async () => {
+    at('2026-12-25T09:00:00');
+    const { part, sent } = await questions(asked([REVIEW]));
+    const menu = await part(0, NotNowMenu);
+    await act(async () => menu.onOpenChange(true));
+    expect((await part(0, NotNowMenu)).open).toBe(true);
+    // The menu is gone right after the press in it.
+    await act(async () => { menu.onOtherDay(); menu.onOpenChange(false); });
+    const field = await part(0, DayField);
+    expect((await part(0, NotNowMenu)).open).toBe(false);
+    const drawn = await mount(() => DayField(field));
+    expect(byType(drawn.view(), 'input')).toMatchObject({ type: 'date', min: '2026-12-26', max: '2027-12-25', value: '' });
+    const change = (value: string) => act(async () => (byType(drawn.view(), 'input').onChange as (event: object) => void)({ target: { value } }));
+    for (const over of ['2026-12-25', '2027-12-26']) {
+      await change(over);
+      expect(byAttr(drawn.view(), 'data-other-day-pick')).toMatchObject({ disabled: true, children: 'Pick a day' });
+    }
+    await change('2027-01-12');
+    expect(byAttr(drawn.view(), 'data-other-day-pick')).toMatchObject({ disabled: false, children: 'Not now, until Tue 12 Jan' });
+    expect(sent).not.toHaveBeenCalled();
+    await click(byAttr(drawn.view(), 'data-other-day-pick'));
+    expect(sent.mock.calls[0][0]).toMatchObject([{ choice: 'hold', until: '2027-01-12' }]);
+    expect(await part(0, DayField)).toBeUndefined();
+  });
+
+  it('stands on its button with the day beside other questions, until it is taken back, sent or over', async () => {
+    at('2026-12-25T09:00:00');
+    const { part, putOff, press, row, panel, sent, selections, state } = await questions(asked([REVIEW, SEND]), { hasNote: true });
+    await putOff(1, '2026-12-29');
+    expect((await row(1)).markup()).toMatch(/aria-pressed="true"[^>]*>[\s\S]*Not now · Tue 29 Dec/);
+    expect(menuOf(await part(1, NotNowMenu)).chosen).toEqual([['Pick a day', 'Tue 29 Dec']]);
+    expect(panel.markup()).toContain('Not now, I come back to this on Tuesday 29 December. Do not act on this yet.” + note');
+    await putOff(1, '2026-12-28');
+    expect(menuOf(await part(1, NotNowMenu)).chosen).toEqual([['Monday', 'Mon 28 Dec']]);
+    // The same once more changes nothing.
+    await putOff(1, '2026-12-28');
+    expect(selections()).toMatchObject([{ index: 1, choice: 'hold', until: '2026-12-28' }]);
+    vi.setSystemTime(new Date('2026-12-28T00:01:00'));
+    await press(0, 'offered:default');
+    expect(selections()).toMatchObject([{ index: 0 }]);
+    expect(state().problems).toEqual([{ index: 1, number: 2, message: '“Send Nora the text” needs a later day' }]);
+    await putOff(1);
+    expect(menuOf(await part(1, NotNowMenu)).chosen).toEqual([['Without a day', undefined]]);
+    const { onTakeBack } = await part(1, NotNowMenu);
+    await act(async () => onTakeBack());
+    expect([selections().map(({ index }) => index), sent.mock.calls]).toEqual([[0], []]);
+  });
+
+  it('keeps its place while somebody picks a day, also when the plan begins to read the message again', async () => {
+    const extra = { reads: false };
+    const { rowProps, part } = await questions(asked([REVIEW]), extra);
+    extra.reads = true;
+    for (const how of ['menu', 'day'] as const) {
+      await act(async () => rowProps(0).onAsksUntil!(how));
+      expect([rowProps(0).reads, (await part(0, NotNowMenu)).open]).toEqual([false, how === 'menu']);
+    }
+    await act(async () => rowProps(0).onAsksUntil!(null));
+    expect(rowProps(0).reads).toBe(true);
   });
 });
 

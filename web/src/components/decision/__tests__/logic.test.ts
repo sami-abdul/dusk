@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { localDateOffset } from '@/lib/api';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
 import {
   agentsTime,
@@ -674,6 +675,7 @@ describe('reply preview', () => {
     const own = { index: 2, choice: 'override' as const, overrideText: 'eu-west, for $1 answer' };
     const alone = { hasNote: false, files: 0, lane: null };
     expect(sendsWords(rows, [hold], alone)).toBe('Sends “2. Not now. Do not act on this yet.”');
+    expect(sendsWords(rows, [{ ...hold, until: '2026-12-29' }], alone)).toBe('Sends “2. Not now, I come back to this on Tuesday 29 December. Do not act on this yet.”');
     expect(sendsWords(rows, [own], { ...alone, hasNote: true, files: 1 })).toBe('Sends “3. Answer: eu-west, for $1 answer” + note + 1 file');
     expect(sendsWords(rows, [hold, own], { ...alone, hasNote: true, lane: 'max' })).toBe('Sends 2 answers + note + max lane');
   });
@@ -1050,5 +1052,24 @@ describe('a question that the plan read', () => {
   it('spells an answer out when its button does not hold all of it', () => {
     const [row] = rowsOf([read('Which?', { answers: [{ label: 'Yes', says: 'Yes.', ...ANSWERS }, { label: 'The blue one', says: 'the blue one, with the old frame', ...ANSWERS }, SENT], brings: [TEXT] })]);
     expect(row.presses.map(saysMore)).toEqual([false, true, false]);
+    // "Done" does so only where the agent asked for a word of its own.
+    expect(['Done: "filed"', 'I did it.', '2. Done.'].map((says) => saysMore({ choice: 'done', label: 'Done', says }))).toEqual([true, false, false]);
+  });
+
+  it('keeps the day of a "Not now" that is not sent yet, in storage and after a refusal', () => {
+    const items = [item('Rename it?'), item('Which blue?')];
+    const until = localDateOffset(3);
+    const put = (day: string | null): DecisionDraft => ({
+      ...emptyDraft('msg_1'), rows: { 1: { ...chosenAs({ choice: 'hold', until: day }), text: '', baseAsk: 'Which blue?', baseContext: '', baseAnsweredAt: null } },
+    });
+    const kept = (draft: DecisionDraft) => parseStoredDraft(storedDraft(draft, items), 'msg_1');
+    expect([kept(put(until)), kept(put(null))]).toEqual([put(until), put(null)]);
+    expect(kept(put('next week')).rows[1]).toMatchObject({ choice: 'hold' });
+    expect(kept(put('next week')).rows[1].until).toBeUndefined();
+
+    const { selections } = buildSelections(buildRowModels(card(items)), put(until));
+    expect(selections).toMatchObject([{ index: 1, choice: 'hold', until }]);
+    const refused = reconcileDecisionDraftAfterConflict({ currentDraft: emptyDraft('msg_1'), submittedDecisions: selections, refreshedCard: { ...card(items), status: 'open' } });
+    expect(refused.rows[1]).toMatchObject({ choice: 'hold', until });
   });
 });

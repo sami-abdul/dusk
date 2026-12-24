@@ -1,5 +1,5 @@
 import { localClock } from '@/components/chat/grouping';
-import type { DecisionChoice, DecisionSelection } from '@/lib/api';
+import { tomorrowLocalDate, type DecisionChoice, type DecisionSelection } from '@/lib/api';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
 import { formatWhenChip, whenItemNeeded, type DueChipInfo } from '@/lib/urgency';
 import {
@@ -13,6 +13,7 @@ import {
   offeredWords,
   ownDefault,
   proposedDefaultAction,
+  putOffWords,
   readDefaultNote,
   requiresExplicitAnswer,
   stepAsksForWords,
@@ -92,7 +93,7 @@ export interface RowModel {
   revision: string | null;
   /** When the person said "Not now" to it, or told the agent to wait, unless something else has happened to it since. */
   heldAt?: string;
-  /** The person moved it to another day in their own words. It is still open, and stands under that day. */
+  /** The person moved it to another day, in their own words or with "Not now". It is still open, and stands under that day. */
   moved?: Needed;
   /** What the picked plan read of this item, and the name of that reading. */
   reading?: AskItem;
@@ -107,6 +108,8 @@ export interface RowDraft {
   /** With `offered`: which answer was chosen, and what it said then. One that says something else by now goes nowhere. */
   offered?: DecisionSelection['offered'];
   says?: string;
+  /** With `hold`: the day on which the person comes back to it, or null for none. */
+  until?: string | null;
   /** The agent's text for somebody, as the person changed it. */
   changed?: string;
   /**
@@ -393,18 +396,30 @@ export function buildRowModels(card: Pick<InboxCard, 'kind' | 'askMessageId' | '
 export const choicesFor = ({ presses, reading }: Pick<RowModel, 'presses' | 'reading'>): DecisionChoice[] =>
   [...presses.map(({ choice }) => choice), 'override', ...(reading?.kind === 'offer' ? [] : ['hold' as const])];
 
+/** Not now. The person comes back to it on this day, such as "2026-12-29", or says none. */
+export interface NotNow {
+  choice: 'hold';
+  until: string | null;
+}
+
 /** All that a row can be answered with: a press, words of one's own, or not now. */
-export type Answer = Press | 'override' | 'hold';
+export type Answer = Press | NotNow | 'override';
+
+export const isNotNow = (answer: Answer): answer is NotNow => answer !== 'override' && answer.choice === 'hold';
 
 /** Names an answer among those of its row. */
 export const answerKey = (answer: Answer): string =>
-  typeof answer === 'string' ? answer : answer.offered === undefined ? answer.choice : `${answer.choice}:${answer.offered}`;
+  answer === 'override' ? answer : isNotNow(answer) || answer.offered === undefined ? answer.choice : `${answer.choice}:${answer.offered}`;
 
 /** Whether one press can send it, where the question is the only one. Everything else is chosen first, and sent with a second press. */
-export const goesAtOnce = (answer: Answer): boolean => answer === 'hold' || (answer !== 'override' && !answer.once && !answer.unread);
+export const goesAtOnce = (answer: Answer): boolean => answer !== 'override' && (isNotNow(answer) || (!answer.once && !answer.unread));
 
-/** Whether the words on its button leave out some of what the agent gets. Then those stand below it. */
-export const saysMore = ({ label, says, offered, sent }: Press): boolean => typeof offered === 'number' && !sent && bare(label) !== bare(says);
+/**
+ * Whether the words on its button leave out some of what the agent gets. Then those stand below it. "Done" says all there is,
+ * unless the agent asked for a word of its own.
+ */
+export const saysMore = ({ choice, label, says, offered, sent }: Press): boolean =>
+  choice === 'done' ? says.includes('"') : typeof offered === 'number' && !sent && bare(label) !== bare(says);
 
 /** The press that takes the default of a row. */
 export const defaultPress = ({ presses }: Pick<RowModel, 'presses'>): Press | undefined =>
@@ -418,9 +433,16 @@ export const chosenPress = ({ presses }: Partial<Pick<RowModel, 'presses'>>, ent
 const isPressGone = (row: Partial<Pick<RowModel, 'presses'>>, entry: RowDraft | undefined): boolean =>
   Boolean(row.presses && entry?.choice && entry.choice !== 'override' && entry.choice !== 'hold' && !chosenPress(row, entry));
 
-/** What a draft keeps of a chosen press. */
-export const chosenAs = ({ choice, offered, says }: Press): Pick<RowDraft, 'choice' | 'offered' | 'says'> =>
-  choice === 'offered' ? { choice, offered, says } : { choice };
+/** What a draft keeps of a chosen answer. */
+export const chosenAs = (answer: Press | NotNow): Pick<RowDraft, 'choice' | 'offered' | 'says' | 'until'> => {
+  if (isNotNow(answer)) return { choice: 'hold', until: answer.until };
+  const { choice, offered, says } = answer;
+  return choice === 'offered' ? { choice, offered, says } : { choice };
+};
+
+/** The day of a "Not now", as far as a draft or a message has one. */
+const untilOf = ({ choice, until }: Pick<RowDraft, 'choice' | 'until'>): Pick<RowDraft, 'until'> =>
+  choice === 'hold' && until !== undefined ? { until } : {};
 
 /** A step of the person whose default does something later by itself. Agreeing with it leaves the step open, as with every plan for one. */
 const isOwnPlan = ({ own, sensitive }: RowDefault): boolean => Boolean(sensitive && own && !own.rests);
@@ -762,7 +784,7 @@ export function selectionFor(row: RowModel, answer: Answer, draft: DecisionDraft
         : draft.reopened.includes(index) || holdsWork(entry) ? null : rowRevision(row),
   };
   if (answer === 'override') return { index, choice: answer, overrideText: entry?.text.trim(), ...seen };
-  if (answer === 'hold') return { index, choice: answer, ...seen };
+  if (isNotNow(answer)) return { index, choice: 'hold', until: answer.until, ...seen };
   const { choice, offered, once, sent } = answer;
   if (choice === 'offered') {
     const changed = sent && entry?.changed?.trim();
@@ -782,11 +804,13 @@ export function buildSelections(rows: RowModel[], draft: DecisionDraft): BuiltSe
   for (const row of rows) {
     if (!isPending(row, draft)) continue;
     const entry = draft.rows[String(row.index)];
-    const answer = entry?.choice === 'override' || (entry?.choice === 'hold' && choicesFor(row).includes('hold'))
-      ? entry.choice : chosenPress(row, entry);
+    const answer: Answer | undefined = entry?.choice === 'override' ? 'override'
+      : entry?.choice === 'hold' && choicesFor(row).includes('hold') ? { choice: 'hold', until: entry.until ?? null } : chosenPress(row, entry);
     if (!answer) continue;
     const lacks = answer === 'override' ? !entry.text.trim() && ['your answer', 'Write your answer first']
-      : answer !== 'hold' && answer.sent && entry.changed?.trim() === '' && ['the text that you sent', 'Write the text that you sent first'];
+      // It was chosen some days ago.
+      : isNotNow(answer) ? answer.until !== null && answer.until < tomorrowLocalDate() && ['a later day', 'Pick a later day first']
+        : answer.sent && entry.changed?.trim() === '' && ['the text that you sent', 'Write the text that you sent first'];
     if (lacks) problems.push({ index: row.index, number: row.number, message: rows.length > 1 ? `${rowName(row)} needs ${lacks[0]}` : lacks[1] });
     else selections.push(selectionFor(row, answer, draft));
   }
@@ -929,6 +953,7 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
       const press = row.choice === 'offered' ? chosenPress(latestRows[idx], row) : undefined;
       const kept: RowDraft = {
         ...(press ? chosenAs(press) : { choice: row.choice === 'offered' ? null : row.choice }),
+        ...untilOf(row),
         text: row.text,
         ...changedFor(idx, row.changed),
       };
@@ -957,6 +982,7 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
     const press = sel.choice === 'offered' && sel.reading === row.readingId ? row.presses.find(({ offered }) => offered === sel.offered) : undefined;
     const kept: RowDraft = {
       ...(press ? chosenAs(press) : { choice: sel.choice === 'offered' ? null : sel.choice }),
+      ...untilOf(sel),
       text: sel.choice === 'override' ? (sel.overrideText ?? '') : (nextRows[key]?.text ?? ''),
       ...changedFor(sel.index, sel.choice === 'offered' ? sel.overrideText : nextRows[key]?.changed),
     };
@@ -987,6 +1013,7 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
         choice: row.choice,
         text: row.text,
         ...(row.choice === 'offered' && { offered: row.offered, says: row.says }),
+        ...untilOf(row),
         ...changedFor(idx, row.changed),
         baseAnsweredAt:
           row.baseAnsweredAt !== undefined ? row.baseAnsweredAt : (latestRevisions[idx] ?? null),
@@ -1105,10 +1132,8 @@ export function outcomeWords(
   return left === 1 ? '1 question stays open' : `${left} questions stay open`;
 }
 
-/** What the agent gets for "Not now". */
-const NOT_NOW = 'Not now. Do not act on this yet.';
-/** What "Not now" does, before it is pressed. */
-export const NOT_NOW_DOES = `Stays open here. Tells the agent: “${NOT_NOW}”`;
+/** What "Not now" does, before anything goes out. */
+export const NOT_NOW_DOES = 'It stays open here, and the agent is told not to act on it yet.';
 
 /** What the agent gets for a press. With a text that the person changed it tells that one. */
 export const pressWords = (row: RowModel, { choice, offered, sent, says }: Press, changed?: string): string =>
@@ -1130,7 +1155,7 @@ function choiceWords(row: RowModel, selection: Omit<DecisionSelection, 'index'>,
     case 'done':
       return doneAnswerText(row.ask, prefix);
     case 'hold':
-      return `${prefix}${NOT_NOW}`;
+      return `${prefix}${putOffWords(selection.until)}`;
     case 'offered':
       return `${prefix}${offeredWords(row, selection) ?? ''}`;
   }
@@ -1226,6 +1251,7 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
       const baseContext = typeof value.baseContext === 'string' ? value.baseContext : undefined;
       const rowDraft: RowDraft = { choice, text: typeof value.text === 'string' ? value.text : '' };
       if (read) Object.assign(rowDraft, { offered, says });
+      if (choice === 'hold' && (value.until === null || /^\d{4}-\d{2}-\d{2}$/.test(value.until ?? ''))) rowDraft.until = value.until;
       if (typeof value.changed === 'string') rowDraft.changed = value.changed;
       if (baseAnsweredAt !== undefined) rowDraft.baseAnsweredAt = baseAnsweredAt;
       if (baseDefaultAction !== undefined) rowDraft.baseDefaultAction = baseDefaultAction;

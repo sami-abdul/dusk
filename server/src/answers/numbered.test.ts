@@ -72,6 +72,18 @@ describe('Lines with the numbers of the items', () => {
     expect(read(`1. blue\n${defers}`)).toBeNull();
   });
 
+  it('takes "Not now" with a day for a move to that day, which nobody has to read', () => {
+    const at = '2026-12-24T18:11:00.000Z';
+    const until = 'Not now, I come back to this on Tuesday 29 December. Do not act on this yet.';
+    const moved = { words: '', day: '2026-12-29', time: null };
+    expect(numberedAnswers(FIVE, `1. blue\n3. ${until}`, at)).toEqual({ settled: new Map([[0, 'blue']]), moved: new Map([[2, moved]]), leftOpen: [2], held: [2], isWhole: true });
+    // The only thing there is has no number.
+    expect(numberedAnswers(card([item('Sign the lease')]), until, at)).toEqual({ settled: new Map(), moved: new Map([[0, moved]]), leftOpen: [0], held: [0], isWhole: true });
+    expect(numberedAnswers(FIVE, until, at)).toBeNull();
+    // What they typed for the same number counts more.
+    expect(numberedAnswers(FIVE, `3. ${until}\n\n3. Thursday`, at)).toMatchObject({ settled: new Map([[2, 'Thursday']]), moved: new Map() });
+  });
+
   describe('that move their item to another day', () => {
     const at = '2026-12-24T18:11:00.000Z';
     const moved = (text: string, asked = FIVE) => {
