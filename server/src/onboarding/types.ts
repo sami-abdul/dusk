@@ -2,7 +2,7 @@ import { z } from 'zod';
 import {
   INSTALL_KINDS, ONBOARDING_STATUSES, ONBOARDING_STEP_COUNT, findMergeCycle,
   normalizeClusterLabel,
-  type AlertPreferences, type MaintenanceConsent, type MaintenanceModelConfig, type OnboardingCompleteInput,
+  type AlertPreferences, type AlertSettingsPatch, type MaintenanceConsent, type MaintenanceModelConfig, type OnboardingCompleteInput,
   type OnboardingPreferences, type OnboardingPreferencesPatch, type OnboardingStatePatch, type QuietHoursConfig,
   type MobilePairRedeemRequest, type ScanPreviewRequest, type WorkspaceClusterOverride,
 } from '@dusk/shared/types';
@@ -17,7 +17,7 @@ export {
   ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, defaultOnboardingPreferences, findMergeCycle,
 } from '@dusk/shared/types';
 export type {
-  AlertPreferences, InstallKind, MaintenanceModelCandidate, MaintenanceModelConfig,
+  AlertPreferences, AlertSettings, AlertSettingsPatch, InstallKind, MaintenanceModelCandidate, MaintenanceModelConfig,
   MobilePairRedeemRequest, MobilePairSession, OnboardingCompleteInput, OnboardingPreferences, OnboardingPreferencesPatch,
   OnboardingStateDto, OnboardingStatePatch, OnboardingStatus, OnboardingStepId, QuietHoursConfig,
   ScanPreviewRequest, ScanPreviewResult, TidyingPlans, WorkspaceCluster, WorkspaceClusterOverride,
@@ -97,6 +97,14 @@ export const alertPreferencesSchema = z
     routineAgentTurnsMuted: z.boolean(),
   })
   .strict() satisfies z.ZodType<AlertPreferences>;
+
+/** What Settings changes about alerts after setup. */
+export const alertSettingsPatchSchema = z
+  .object({
+    quietHours: quietHoursConfigSchema.partial().strict().optional(),
+    alerts: alertPreferencesSchema.pick({ humanBlockingAsks: true, urgentFailures: true }).partial().strict().optional(),
+  })
+  .strict() satisfies z.ZodType<AlertSettingsPatch>;
 
 const CLUSTER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,95}$/;
 const clusterId = z.string().regex(CLUSTER_ID_RE, 'Invalid workspace id');

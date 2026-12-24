@@ -44,7 +44,7 @@ describe('the product name', () => {
   });
 
   it('is a placeholder in the files a browser loads before React', () => {
-    for (const file of ['web/index.html', 'web/shell/sw.js']) {
+    for (const file of ['web/index.html', 'web/shell/sw.js', 'web/shell/away.html']) {
       const source = readFileSync(new URL(file, repo), 'utf8');
       expect(source, file).not.toMatch(PRODUCT_NAME);
       expect(source, file).toMatch(/BRAND_NAME/);

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../config.js';
+import { isQuietAt } from '../onboarding/quiet-hours.js';
 
 let home: string;
 
@@ -76,14 +77,13 @@ describe('settings folder', () => {
 });
 
 describe('quiet hours before setup', () => {
-  it('reads setup\'s default night in the host\'s own zone, and keeps hours the settings file names', () => {
-    // Tokyo keeps no daylight saving: 22:00 to 08:00 there is 18:00 to 04:00 in Karachi.
+  it('are setup\'s default night on the clock of this server, or the hours the settings file names in Pakistan time', () => {
     vi.stubEnv('TZ', 'Asia/Tokyo');
-    expect(loadConfig(home).quietHoursPkt).toEqual({ start: 18, end: 4 });
-    vi.stubEnv('TZ', 'Asia/Karachi');
-    expect(loadConfig(home).quietHoursPkt).toEqual({ start: 22, end: 8 });
+    const quietAt = (iso: string) => isQuietAt(loadConfig(home).quietHours, new Date(iso));
+    // 22:00 to 08:00 in Tokyo, which is nine hours ahead of UTC all year.
+    expect(['T12:59', 'T13:00', 'T22:59', 'T23:00'].map((time) => quietAt(`2026-12-17${time}:00Z`))).toEqual([false, true, true, false]);
     settings('command-inbox', 'workspaces.json', '{"quietHoursPkt": {"start": 23, "end": 6}}');
-    vi.stubEnv('TZ', 'Asia/Tokyo');
-    expect(loadConfig(home).quietHoursPkt).toEqual({ start: 23, end: 6 });
+    // 23:00 to 06:00 in Karachi, five hours ahead of UTC all year.
+    expect(['T17:59', 'T18:00', 'T00:59', 'T01:00'].map((time) => quietAt(`2026-12-17${time}:00Z`))).toEqual([false, true, true, false]);
   });
 });

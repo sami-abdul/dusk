@@ -422,8 +422,9 @@ async function main() {
       await until(`(document.querySelector('[data-revision-composer] textarea')?.value ?? '') === ''`, 'the note is gone once it was sent');
       equal(
         synthetic.sentMessages().map((m) => [m.threadId, m.text]),
-        [[FIXTURE.looseDraftThreadId, 'Revise the draft for Contact C: Make it one line shorter.']],
-        'the revision went to the agent thread'
+        [[FIXTURE.looseDraftThreadId, 'Revise the draft for Contact C: Make it one line shorter.\n\n'
+          + 'This is about your Email draft that reads "Hi Contact C, the invoice export is fixed. You can download last month again from the billing page.".']],
+        'the revision went to the agent thread, and names its draft'
       );
       equal(sentToPeople().length, 0, 'no draft was marked sent on the operator\'s behalf');
 
@@ -830,6 +831,8 @@ async function main() {
       await goTo('settings');
       await cdp.pointerClick('[data-settings-tab="connectors"]', 'Connectors tab');
       await cdp.waitFor(`Boolean(document.querySelector('[data-open-add-remote-mcp]'))`, 'Connectors section');
+      // The panel above the button grows once it knows its state, and moves the button from under the pointer.
+      await cdp.waitFor(`document.querySelector('[data-whatsapp-panel]').dataset.state !== 'loading'`, 'WhatsApp panel');
       await cdp.pointerClick('[data-open-add-remote-mcp]', 'Add Remote MCP');
       await cdp.waitFor(`Boolean(document.querySelector(${q(REMOTE_MCP)}))`, 'remote MCP dialog open');
       await cdp.waitFor(`document.querySelector(${q(REMOTE_MCP)}).contains(document.activeElement)`, 'focus moves into the dialog');
@@ -912,12 +915,12 @@ async function main() {
       await goTo('health');
       await waitText('All connectors healthy', 'health');
       check(await bodyHas('2 subscription accounts authenticated'), 'Health counts the signed-in accounts');
-      check(!(await bodyHas('Alerts and voice')), 'Health no longer renders Alerts and voice');
+      check(!(await bodyHas('Quiet hours')), 'Health leaves alerts to Settings');
       check(!(await bodyHas('Priority & Noise Rules')), 'Health no longer renders Priority & Noise Rules');
       equal(await navBadge('health'), 0, 'a healthy host raises no badge');
 
       await goTo('settings');
-      await waitText('Alerts and voice', 'settings alerts and voice');
+      await waitText('Quiet hours', 'alerts in Settings');
       check(await bodyHas('Priority & Noise Rules'), 'Settings renders Priority & Noise Rules');
 
       await cdp.pointerClick('[data-settings-tab="about"]', 'About tab');

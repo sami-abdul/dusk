@@ -16,6 +16,9 @@ export default defineConfig({
     },
   },
   build: {
+    // One stylesheet. The page loads its parts ahead, and when the stylesheet of a part gets lost on
+    // the way, Vite does not load it again: that part would open without its looks.
+    cssCodeSplit: false,
     rollupOptions: {
       output: {
         // Every chunk stays under 500 kB: vendors by family, shared UI kits apart from the entry,

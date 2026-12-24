@@ -36,6 +36,7 @@ if (!folder || parts.length === 0) {
 fs.mkdirSync(folder, { recursive: true });
 
 const commands = { types: () => command('typecheck'), build: () => command('build'), install, start, ui };
+const notBuilt = { ok: false, trouble: 'not tried, because the build failed' };
 let built = true;
 for (const part of parts) {
   const started = Date.now();
@@ -60,6 +61,7 @@ function install() {
 
 /** `pnpm start` as a person types it, in a home folder without settings: the page opens, and Ctrl+C ends it. */
 async function start() {
+  if (!built) return notBuilt;
   const home = fs.mkdtempSync(path.join(scratch, 'home-'));
   const file = path.join(scratch, 'start.log');
   const out = fs.openSync(file, 'w');
@@ -114,7 +116,7 @@ function command(script) {
 
 /** `pnpm test:ui`. It gets a second try, as a test file does, and leaves a picture of where it failed. */
 function ui() {
-  if (!built) return { ok: false, trouble: 'not tried, because the build failed' };
+  if (!built) return notBuilt;
   const file = 'scripts/e2e-smoke.mjs';
   let tries = 0;
   const { faults: failed, secondTry } = withSecondTry([file], () => {

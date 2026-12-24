@@ -1,10 +1,10 @@
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { linkedSource } from '../t3-host/linked-source.js';
-import type { InboxCard } from '../types.js';
+import type { DashboardSnapshot, InboxCard } from '../types.js';
 import {
   anotherMachine, at, cleanUp, database, DONE, dusk, FAILED, later, listed, NEEDS, ownHistory, pair, said,
   type Listed, type Machine, type Said,
@@ -39,10 +39,10 @@ const have = (d: Dusk, ...titles: string[]) => vi.waitFor(async () => {
 }, { timeout: 5000 });
 /** The cards of threads in the store, whatever became of them. */
 const stored = (d: Dusk) => d.store.listCards().filter((card) => card.threadId);
-/** Has Dusk check its history reader now, as it does every 15 seconds, and read the history when it can. */
+/** Has Dusk read the history now, when it can, and then check its reader, which it does again once a read failed. */
 const check = async (d: Dusk) => {
-  await d.environments.checkLocal();
   await d.sync.syncNow();
+  await d.environments.checkLocal();
 };
 /** The alerts sent for threads. A history reader that stops raises one of its own. */
 const alerts = (d: Dusk) => d.alerts.filter((id) => !id.startsWith('auto-health:'));
@@ -900,6 +900,111 @@ describe('This computer, while its history reader stops and comes back', () => {
     await vi.waitFor(() => expect(alerts(d)).toEqual([id]));
   });
 
+  it('leaves out the card of a thread that is snoozed in T3 until the snooze ends, whichever of the two keeps it', async () => {
+    const until = tomorrow();
+    const [row, messages] = waiting('later', 'Later');
+    const [broken, report] = waiting('broken', 'Broken', FAILED('Fix the lint'));
+    const { t3, history } = await studio([{ ...row, snoozedUntil: until }, messages],
+      [{ ...broken, status: 'failed', snoozedUntil: until }, report], waiting('open', 'Open'));
+    const dbPath = database();
+    pair(dbPath, { local: t3 });
+    let d = await dusk(null, dbPath, { ...history.config, ...contexts('Later') });
+    const seen = async () => {
+      const { cards, counts, contextVisibility, workstreams } = (await d.call('GET', '/snapshot')).body as DashboardSnapshot;
+      // A reader that stops, and a T3 that is not running, have a card of their own.
+      const others = cards.filter((card) => !card.threadId && card.status === 'open').length;
+      return { cards: cards.filter((card) => card.threadId).map((card) => card.threadTitle), needsYou: counts.needsYou - others,
+        inContexts: contextVisibility!.contexts.map((context) => [context.contextId, context.activeItemCount]),
+        threads: Object.fromEntries(workstreams.map((w) => [w.title, [w.status, w.blockedOnMeCount, w.blockedOnMeSummary.length]])) };
+    };
+    const asleep = { cards: ['Open'], needsYou: 1, inContexts: [['northwind', 0], ['other', 1]],
+      threads: { Later: ['idle', 0, 0], Broken: ['idle', 0, 0], Open: ['needs_you', 1, 1] } };
+    await d.shows('Later');
+    for (const turn of ['works', 'breaks', 'works'] as const) {
+      history[turn]();
+      await check(d);
+      expect([turn, await seen()]).toMatchObject([turn, asleep]);
+    }
+    const [open] = d.store.listCards('open').filter((card) => card.threadId === 'open');
+    await vi.waitFor(() => expect(alerts(d)).toEqual([open.id]));
+    // T3 is stopped, so that nothing but what was stored says that the thread is snoozed.
+    await d.close();
+    t3.state.away = true;
+    d = await dusk(null, dbPath, { ...history.config, ...contexts('Later') });
+    await check(d);
+    expect(await seen()).toMatchObject(asleep);
+    expect(alerts(d)).toEqual([]);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(until) + 1);
+    await check(d);
+    expect(await seen()).toMatchObject({ needsYou: 3, inContexts: [['northwind', 1], ['other', 2]],
+      threads: { Later: ['needs_you', 1, 1], Broken: ['failed', 1, 1], Open: ['needs_you', 1, 1] } });
+    const woken = d.store.listCards('open').filter((card) => card.threadId === 'later' || card.threadId === 'broken');
+    await vi.waitFor(() => expect(alerts(d).sort()).toEqual(woken.map((card) => card.id).sort()));
+  });
+
+  it('leaves out every card of a thread snoozed in T3 after a start without T3, also one whose ask the link never stored', async () => {
+    const [row, messages] = waiting('later', 'Later');
+    // The link keeps the newest ask of a thread, the reader keeps both.
+    const { t3, history } = await studio([{ ...row, snoozedUntil: tomorrow() }, [...messages, said('later-more', 'assistant', NEEDS('Approve the footer'), 3)]]);
+    const dbPath = database();
+    pair(dbPath, { local: t3 });
+    let d = await dusk(null, dbPath, history.config);
+    await d.shows('Later');
+    for (const away of [false, true]) {
+      await check(d);
+      expect([away, stored(d).map((card) => [card.askMessageId, card.status]).sort()]).toEqual([away, [['later-ask', 'open'], ['later-more', 'open']]]);
+      expect([away, await d.board(), alerts(d)]).toEqual([away, {}, []]);
+      await d.close();
+      t3.state.away = true;
+      if (!away) d = await dusk(null, dbPath, history.config);
+    }
+  });
+
+  it('shows an ask from after the link lost its session, since the person may have ended the snooze by then', async () => {
+    const [row, messages] = waiting('later', 'Later');
+    const { t3, history } = await studio([{ ...row, snoozedUntil: tomorrow() }, messages]);
+    const dbPath = database();
+    pair(dbPath, { local: t3 });
+    let d = await dusk(null, dbPath, history.config);
+    await d.shows('Later');
+    t3.state.signedOut = true;
+    t3.drop();
+    await vi.waitFor(async () => expect((await d.feed()).environments).toMatchObject([{ status: 'sign_in' }]), { timeout: 5000 });
+    await check(d);
+    expect([stored(d).length, await d.board(), alerts(d)]).toEqual([1, {}, []]);
+    // The person writes in T3, which ends the snooze, and the agent asks something else.
+    history.hold({ ...row, updatedAt: at(125) }, [...messages, said('later-answer', 'user', 'Take the photo.', 124), said('later-more', 'assistant', NEEDS('Approve the footer'), 125)]);
+    await check(d);
+    const card = (await d.board()).Later;
+    expect(card).toMatchObject({ status: 'open', askMessageId: 'later-more', summary: 'Approve the footer' });
+    await vi.waitFor(() => expect(alerts(d)).toEqual([card.id]));
+    await d.close();
+    d = await dusk(null, dbPath, history.config);
+    await check(d);
+    expect((await d.board()).Later).toMatchObject({ id: card.id, status: 'open' });
+  });
+
+  it('leaves out the cards the reader filed while its T3 is turned off in Connections, and alerts for none of them', async () => {
+    const { t3, history, hold } = await studio(waiting('open', 'Open'));
+    const dbPath = database();
+    pair(dbPath, { local: t3 });
+    const d = await dusk(null, dbPath, history.config);
+    await check(d);
+    await vi.waitFor(() => expect(alerts(d)).toHaveLength(1));
+    await d.call('PATCH', '/environments/studio', { enabled: false });
+    hold(...waiting('more', 'More'));
+    await check(d);
+    expect(stored(d)).toHaveLength(2);
+    expect(await d.board()).toEqual({});
+    expect((await d.call('GET', '/snapshot')).body.counts.needsYou).toBe(0);
+    await later();
+    expect(alerts(d)).toHaveLength(1);
+    await d.call('PATCH', '/environments/studio', { enabled: true });
+    await check(d);
+    expect(Object.keys(await d.board()).sort()).toEqual(['More', 'Open']);
+    await vi.waitFor(() => expect(alerts(d)).toHaveLength(2));
+  });
+
   it('takes answers over the link once the reader has failed for a while, also on a hidden card that is opened again', async () => {
     Object.assign(READER_BOUNDS, { handOverMs: 300 });
     const { t3, history } = await studio(waiting('open', 'Open'), waiting('hidden', 'Hidden'));
@@ -928,6 +1033,58 @@ describe('This computer, while its history reader stops and comes back', () => {
     expect(t3.state.answers).toEqual(['open: Take the photo.', 'hidden: Take the photo.']);
     expect(stored(d)).toHaveLength(2);
     expect(alerts(d)).toHaveLength(2);
+  });
+
+  it('leaves the cards to the link while the reader fails and T3 writes nothing, and takes them back once it reads', async () => {
+    const { t3, history } = await studio(waiting('open', 'Open'));
+    utimesSync(path.join(history.config.t3DataDir, 'statev2.sqlite'), new Date(at(1)), new Date(at(1)));
+    const dbPath = database();
+    pair(dbPath, { local: t3 });
+    const d = await dusk(null, dbPath, history.config);
+    await check(d);
+    await d.shows('Open');
+    // The first read opened a card, whose thread the next one asks for by name.
+    await check(d);
+    /** The sync of every 30 seconds, which has its answers from before while T3 writes nothing. */
+    const sync = () => d.sync.syncNow(true, { cached: true });
+    const linked = () => stored(d).map((card) => linkedSource(card) !== null);
+    history.breaks();
+    await sync();
+    await d.environments.checkLocal();
+    expect(linked()).toEqual([false]);
+    // The read before an answer is the first to fail, and the next check of the reader looks for itself.
+    const card = (await d.board()).Open;
+    const refused = await d.call('POST', `/cards/${card.id}/reply`,
+      { message: 'Take the photo.', clientRequestId: 'r-1', expectedAskMessageId: card.askMessageId });
+    expect([refused.status, t3.state.answers]).toEqual([503, []]);
+    await d.environments.checkLocal();
+    expect(linked()).toEqual([true]);
+    await sync();
+    expect(linked()).toEqual([true]);
+    history.works();
+    await d.environments.checkLocal();
+    await sync();
+    expect(linked()).toEqual([false]);
+    expect((await d.board()).Open).toMatchObject({ id: card.id, status: 'open' });
+  });
+
+  it('closes another machine\'s card that was opened again although its ask is closed, also when the reader just read', async () => {
+    const { t3, history } = await studio(waiting('own', 'Own'));
+    const attic = await anotherMachine('attic', 'Attic');
+    const ask = waiting('header', 'Website header');
+    attic.hold(...ask);
+    const dbPath = database();
+    pair(dbPath, { local: t3 });
+    pair(dbPath, { lan: attic });
+    const d = await dusk(null, dbPath, history.config);
+    await have(d, 'Website header');
+    attic.hold(...answered(ask));
+    attic.drop();
+    await vi.waitFor(async () => expect((await d.board())['Website header'].status).toBe('done'), { timeout: 5000 });
+    await check(d);
+    await press(d, (await d.board())['Website header'], 'open');
+    await d.environments.checkLocal();
+    expect((await d.board())['Website header']).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
   });
 
   it('keeps what the reader read of a question that T3 waits on', async () => {
@@ -1200,6 +1357,7 @@ describe('This computer, while its history reader stops and comes back', () => {
     await check(d);
     const { id } = (await d.board())['Nightly build'];
     await vi.waitFor(() => expect(alerts(d)).toEqual([id]));
+    await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'build/build-report-1': 'open' }), { timeout: 5000 });
     // The link hears of the second run at once. The reader reads nothing of it any more, and has waited its time.
     Object.assign(READER_BOUNDS, { askWaitMs: 0 });
     t3.hold({ ...row, latestRunId: 'run:build:2', latestRunStartedAt: at(4), latestRunCompletedAt: at(6), updatedAt: at(6),
