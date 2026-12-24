@@ -23,8 +23,9 @@ export interface WorkNote {
 function showNote(note: WorkNote | null): void {
   if (!note) return void toast.dismiss(NOTE);
   const { title, description, refused, undo } = note;
-  if (refused) toast.error(title, { id: NOTE, description, action: undo && { label: 'Try again', onAction: undo } });
-  else toast.success(title, { id: NOTE, duration: NOTE_MS, description, action: undo && { label: 'Undo', onAction: undo } });
+  const action = undo && { label: refused ? 'Try again' : 'Undo', onAction: () => void undo() };
+  if (refused) toast.error(title, { id: NOTE, description, action });
+  else toast.success(title, { id: NOTE, duration: NOTE_MS, description, action });
 }
 
 /** A change that can still be taken back. */
