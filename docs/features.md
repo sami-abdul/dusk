@@ -34,7 +34,17 @@ Slack can miss a mention in a reply when the first message of that thread is not
 
 ## Workstreams
 
-Your projects in Plane and Linear with their issues, who has them and how far they are, and the GitHub pull requests that belong to them. A label says what each review waits on, such as `Review by you`. With GitHub connected, the pull requests that wait on you are listed too, also without Plane or Linear. [Settings](settings.md#workstreams) says how to connect them.
+What you are working on, as Dusk finds it in your T3 threads, your repositories and your projects in Linear and Plane. One line for each piece of work says where it stands, what comes next, who it waits on and when it last moved. In each group the work that needs you stands first, and what has been quiet for a while is folded into one line.
+
+Press a line, and its tasks and pull requests open under it. A label says what each review waits on, such as `Review by you`. The panel at the side lists what waits on you and on others, and the repositories and projects the work lives in. With GitHub connected, the pull requests that wait on you are here too, also without Linear or Plane. [Settings](settings.md#workstreams) says how to connect them.
+
+You put the list in order with the menu behind the three dots, with a key or by dragging. Rename a workstream, pin it, move it to another group, merge it into another one, or give a repository or project to the workstream it belongs to. Every change has Undo.
+
+**Dismiss** takes a workstream off the list and asks why. One that is out of date comes back when you write in one of its threads again. A duplicate goes into the workstream you pick. One that is wrong is taken apart. The foot of the page brings each of them back. Their threads go on, and their questions still come to Needs you.
+
+Under **Context** you write what a workstream or a group is about and what belongs to it. Dusk reads that when it sorts, and it counts more than what Dusk found.
+
+Without a plan, Dusk sorts by repository and project. The plan you pick for tidying in Settings can sort and name your work too, once you agree to that.
 
 ## Health
 

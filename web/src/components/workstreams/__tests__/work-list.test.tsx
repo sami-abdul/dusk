@@ -30,7 +30,8 @@ it('marks the one line of a group that was pressed, because both open the same p
   const marked = () => [name().chosen, loose()['data-work-chosen'] === ''];
   await press(loose(), 'onPress');
   await view.again(list('north'));
-  expect([onOpenGroup.mock.calls, marked()]).toEqual([[['north']], [false, true]]);
+  // Nobody searched, so no words go along
+  expect([onOpenGroup.mock.calls, marked()]).toEqual([[['north', undefined]], [false, true]]);
   await press(name(), 'onOpen', 'north');
   await view.again(list('north'));
   expect(marked()).toEqual([true, false]);

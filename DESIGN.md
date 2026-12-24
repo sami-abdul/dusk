@@ -108,6 +108,18 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 - `AlertChoices.tsx` is the one choice of alerts, in Settings and on the last screen of setup. Beside it one sentence says what this browser does not do, and nothing stands there where it does all of it.
 - The app has one sound, for a card that newly needs the person: two soft tones, half a second long, loud enough beside music. `lib/alert-sound.ts` makes it. Nothing else rings, and nothing rings in the quiet hours.
 
+## Workstreams
+
+- One wide list, with the panel about one workstream (300 to 344px) beside it from 1280px. Below that a button in the title bar opens the panel over the page. On a phone a press on a row opens one page with all of it.
+- A row says four things: how it stands, where it stands with what comes next, who it waits on, and when it last moved. In a list under 600px of width the sentences stand under the name. A press folds it open for its tasks and pull requests, one row at a time.
+- `web/src/lib/workstreams-words.ts` holds the sentences of the list and the panel, and `web/src/lib/workstreams-list.ts` what is listed and in which order.
+- Each standing has a mark and a word. "Needs you" is the only one in the brand colour.
+- What would push the rest of the list away is one line: the quiet ones of a group, what belongs to none of its workstreams, the dismissed ones and the hidden groups. Hundreds of tasks open in the panel, 40 at a time and with a search.
+- The list never jumps. A new answer or a change of the person is drawn through `commit` of the page, which keeps the line under the mouse where it is.
+- Above the list stands only what somebody has to know to read it right, such as a machine that is missing. That the work is being sorted stands in the title bar, where it moves nothing.
+- Each workstream, group, repository and project has one menu: behind its three dots, on a right-click, and on a long press. Another page takes the place of the first one, so nothing opens beside it. Whatever dragging does is in the menu too.
+- A change shows at once and has Undo in its notice. A refused one goes back, and the notice says why in the words of the server. What somebody writes about their work saves when they leave the field, and the field says so.
+
 ## Motion
 
 - Fluid springs (`spring.fast`, `spring.moderate`, `spring.slow` in `web/src/lib/springs.ts`) and the Fluid hover highlight that glides from row to row.

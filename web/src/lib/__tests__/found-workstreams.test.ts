@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   changeWorkGroup, changeWorkstream, dismissWorkstream, findWorkstreams, makeWorkGroup, mergeWorkstream, movePlace, readFoundWorkstream,
-  readFoundWorkstreams, readWorkGroup, restoreWorkstream, undoWorkstreams,
+  readFoundWorkstreams, readToolsNow, readWorkGroup, restoreWorkstream, undoWorkstreams,
 } from '@/lib/found-workstreams-api';
 import { startManagedSseStream, subscribeWorkstreamsFound, type EventSourceLike } from '@/lib/live-events';
 import type { WorkstreamsAnswer } from '@/lib/types';
@@ -35,6 +35,8 @@ describe('the calls for found workstreams', () => {
     expect(sent()).toEqual(['GET', '/api/workstreams', undefined]);
     await findWorkstreams();
     expect(sent()).toEqual(['POST', '/api/workstreams/find', {}]);
+    await readToolsNow();
+    expect(sent()).toEqual(['POST', '/api/workstreams/tracker/refresh', {}]);
     await changeWorkstream('a/b', { name: null, pinned: true });
     expect(sent()).toEqual(['PATCH', '/api/workstreams/a%2Fb', { name: null, pinned: true }]);
     await dismissWorkstream('a', { why: 'duplicate', of: 'b' });
