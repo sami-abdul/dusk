@@ -4,7 +4,7 @@ Dusk has four screens, **Needs you**, **Workstreams**, **Comms** and **Health**,
 
 ## Needs you
 
-This is the inbox. Every question an agent asks you is a card here, and so is a run that failed, a tool that lost its sign-in and a task that is due. A card stays open until it is dealt with, also when the agent goes on writing in its thread. Two cards that ask the same become one.
+This is the inbox. Every question an agent asks you is a card here, and so is a run that failed, a tool that lost its sign-in and a task that is due. A card stays open until it is dealt with, also when the agent goes on writing in its thread. Two cards that ask the same become one. Your agents need no setup for this. [What your agents write](agents.md) says what becomes a card, and has a few lines for their instructions that make the cards exact.
 
 Open a card and you see the whole question with the conversation it comes from. **Take default** sends what the agent proposes at one press, when that can be undone. Else you approve it, write your own answer or say **Not now**, and see the words before they go out. When a card asks several things, you answer each on its own, and your answers go back to the agent as one message.
 
@@ -44,7 +44,11 @@ Whether your computers, your tools and your plans work, and how much is left of 
 
 Your browser or phone gets an alert when an agent waits for your answer, when a message is ready for you to send, and when you need to sign in again. It also gets one when an agent stopped with an error or Dusk can no longer read one of your tools. An agent that finished a step never sends one.
 
-**Settings** turns alerts on in each browser, lets you choose between these two kinds, and sets your quiet hours. In those only urgent cards alert you, and the others wait until the quiet hours end. An iPhone gets alerts only from a page that is on its Home Screen.
+They are off in a browser until you turn them on there, on the last screen of setup or in **Settings**. Your browser asks for permission, and a test alert comes by itself. A Mac also asks for itself the first time, in the top right corner of the screen. When your browser refuses, the page says what to do.
+
+In **Settings** you also choose between these two kinds and set your quiet hours. In those only urgent cards alert you, and the others wait until the quiet hours end.
+
+Alerts work in Chrome, Chromium, Edge, Firefox and Safari, and in Brave once you switch on its service for them. An iPhone gets them only from a page that is on its Home Screen. On Android, use Chrome, Firefox or Samsung Internet. Most private windows allow none, and Firefox forgets them when you close its private window.
 
 ## Dictation
 
@@ -55,6 +59,8 @@ uv run --project voice voice/transcribe.py --prepare
 ```
 
 It fetches a few packages and a speech model of 145 MB, and says when dictation is ready. The microphone then appears in the reply field without a restart.
+
+Browsers let a page record only on the computer Dusk runs on, or where the address starts with `https://`, as the one that Dusk sets up for your phone does. At another address there is no microphone, and Settings says so.
 
 ## Groups
 

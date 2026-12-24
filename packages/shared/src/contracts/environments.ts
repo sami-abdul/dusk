@@ -64,7 +64,10 @@ export interface T3Environment {
   preferredRoute: RouteKind | null;
   /** The route in use, or null while none works. */
   activeRoute: RouteKind | null;
+  /** When the person last connected it. */
   addedAt: string;
+  /** When they connected it for the first time, where that is known. */
+  firstAddedAt?: string;
   /** When T3 first refused this machine's pairing. Missing while T3 takes it, or was never heard to refuse it. */
   refusedAt?: string;
   t3Version: string | null;

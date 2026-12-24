@@ -23,9 +23,11 @@ let typedIn: { field: HTMLElement; sent: boolean } | null = null;
 /** Until when keys are held back, on the clock of `performance.now()`. */
 let heldUntil = 0;
 
+/** The field a person can type in. One that is only read, such as the one a copy goes through, is none. */
 function isEditableTarget(target: EventTarget | null): HTMLElement | null {
   if (!target || typeof target !== 'object') return null;
   const candidate = target as Partial<HTMLElement>;
+  if ((candidate as Partial<HTMLTextAreaElement>).readOnly) return null;
   if (typeof candidate.closest === 'function') {
     const matched = candidate.closest(EDITABLE_SELECTOR);
     if (matched) return matched as HTMLElement;

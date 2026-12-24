@@ -1331,7 +1331,7 @@ export function App() {
           <>
             {(paletteEverOpened || paletteOpen) && (
               <ChunkErrorBoundary
-                label="Command Palette"
+                label="search"
                 inline
                 resetKey={String(paletteOpen)}
                 onDismiss={() => {
@@ -1344,7 +1344,7 @@ export function App() {
                     paletteOpen ? (
                       <ViewSkeleton
                         view="overlay"
-                        label="Command Palette"
+                        label="search"
                         onCancel={() => {
                           setPaletteOpen(false);
                           setPaletteEverOpened(false);
@@ -1371,7 +1371,7 @@ export function App() {
             )}
             {(activityEverOpened || activityOpen) && (
               <ChunkErrorBoundary
-                label="Activity Drawer"
+                label="recent activity"
                 inline
                 resetKey={String(activityOpen)}
                 onDismiss={() => {
@@ -1384,7 +1384,7 @@ export function App() {
                     activityOpen ? (
                       <ViewSkeleton
                         view="drawer"
-                        label="Activity Drawer"
+                        label="recent activity"
                         onCancel={() => {
                           setActivityOpen(false);
                           setActivityEverOpened(false);
@@ -1419,7 +1419,7 @@ export function App() {
                     newWorkstreamOpen ? (
                       <ViewSkeleton
                         view="modal"
-                        label="Start a new thread"
+                        label="the new thread window"
                         onCancel={() => {
                           setNewWorkstreamOpen(false);
                           setNewWorkstreamEverOpened(false);
@@ -1483,6 +1483,8 @@ export function App() {
                     mode={onboarding.mode}
                     fromSettings={onboarding.fromSettings}
                     state={onboarding.state}
+                    pushStatus={snapshot.pushStatus}
+                    alerts={alerts}
                     dark={dark}
                     onToggleTheme={toggleTheme}
                     onDone={onboarding.finish}

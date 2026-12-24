@@ -114,6 +114,45 @@ A read that stopped early or could not name one of its items SHALL show everythi
 - **WHEN** an account has failed for ten minutes and the server restarts
 - **THEN** its alert comes five minutes later, not fifteen
 
+### Requirement: Workstreams Shows What A Tracker Could Give
+Workstreams SHALL show every item that Linear or Plane could give, whatever else of that read failed. An open item that cannot be used SHALL be left out, and the page SHALL say how many there are. What only gives names to what is shown, such as labels, the people of a task and modules that no workspace goes by, SHALL cost no item when it is missing. An item SHALL NOT show in another workspace because the server could not learn where it belongs, and one that may be missing in a workspace for that reason SHALL be counted. When a part of a list did not come, the last whole list SHALL stand in for it for 15 minutes. For as long after a restart, the found list SHALL keep what it knew before beside what came. After that, or when there is none, what came SHALL show. The page SHALL say in both cases that the tracker could not be read. When the key is refused, the tracker asks for a pause or none of the person's projects can be read, the last list SHALL stay.
+
+#### Scenario: A Plane project of others in Workstreams
+- **WHEN** Plane lists a public project the person is not in
+- **THEN** the person's own projects show, nothing in the other one is asked for, and the page does not say that Plane could not be read
+
+#### Scenario: One Plane project fails in Workstreams
+- **WHEN** Plane answers for every project but one, and there is no list from before
+- **THEN** the items of the others show, and the page says that Plane could not be read just now
+
+#### Scenario: One odd Linear issue in Workstreams
+- **WHEN** Linear sends one open issue without its state, or without both its team and its project
+- **THEN** every other issue shows, and the page says that one open task could not be read
+
+#### Scenario: A guest in Plane
+- **WHEN** Plane does not show the members to the person
+- **THEN** every item shows, and one that somebody has is not shown as nobody's
+
+#### Scenario: A long list stops in its middle
+- **WHEN** the third page of the issues in Linear fails, and there is no list from before
+- **THEN** the issues of the first two pages show, and the page says that Linear could not be read just now
+
+#### Scenario: Half a list after a restart
+- **WHEN** the server starts again and Linear sends the first page of the issues and not the next one
+- **THEN** the found list has what came, and all else in it stays as it was before the restart until Linear sends the rest, for 15 minutes at most
+
+#### Scenario: A key of an older Plane ends
+- **WHEN** Plane refuses every project after the first one, does not say who is in them, and then refuses the list of projects too
+- **THEN** the last whole list stays, and the page says that Plane could not be read just now
+
+#### Scenario: An archived module in Plane
+- **WHEN** a work item is in a module that Plane does not list any more
+- **THEN** it shows under its project, as it does in the Inbox
+
+#### Scenario: A tracker stops answering
+- **WHEN** Linear or Plane stops answering in the middle of a read
+- **THEN** the read asks for nothing more after three requests without an answer, and what came before shows
+
 ### Requirement: Every Slack Conversation Gets Its Turn
 The Slack reader SHALL ask for one thread at most once per reading window, SHALL keep room for a mention in a channel however busy the direct chats are, SHALL go on after a failed or limited history read where it stopped, and SHALL read group direct messages when the sign-in allows it.
 
