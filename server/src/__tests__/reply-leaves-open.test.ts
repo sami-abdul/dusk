@@ -32,6 +32,7 @@ describe('whether a reply leaves its card open', () => {
     'Blue for now. Actually, hold.',
     'Blue for now, actually hold.',
     'Go with staging, never mind, wait for me.',
+    'Merge it, actually hold on, the deploy is broken.',
   ])('waits on after "%s"', (reply) => {
     expect(isGeneralFollowUp(reply)).toBe(true);
   });
@@ -53,6 +54,11 @@ describe('whether a reply leaves its card open', () => {
     'Picked staging. Give me an ETA.',
     'Selected Redis. Please summarize what you have done so far.',
     'Decided on Blue. Please give me an update.',
+    'Not sure, actually go with option B.',
+    'Not sure. Actually, go with option B.',
+    'Hold on, actually go ahead and deploy it.',
+    'Not yet, actually do it now.',
+    'Hold off, never mind, ship it.',
   ])('closes with "%s"', (reply) => {
     expect(isGeneralFollowUp(reply)).toBe(false);
   });

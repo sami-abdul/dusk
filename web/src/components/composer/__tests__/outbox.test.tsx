@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useDecisionDraft, type DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import { api } from '@/lib/api';
 import { cardToast } from '@/lib/cardToast';
-import { sha256Hex } from '@/lib/draft-store';
+import { hasUnsentComposerInput, sha256Hex } from '@/lib/draft-store';
 import { askOf, change, outgoing, send, take, TURN_MS, type Outgoing } from '@/lib/outgoing';
 import { startSending } from '@/lib/sending';
 import type { InboxCard } from '@/lib/types';
@@ -115,10 +115,13 @@ describe('Send', () => {
     vi.spyOn(performance, 'now').mockImplementation(() => now);
     await show(here());
     await on(() => pane.reply.addFiles([new File(['plan'], 'plan.pdf')]));
-    await on(() => pane.reply.setLane('max'));
+    await on(() => pane.reply.setLane('min'));
     expect(pane.reply.askChangedLine).toBeNull();
     await show(here({ askMessageId: 'ask-2', body: 'Red or green?' }));
-    expect([pane.reply.files.map(({ name }) => name), pane.reply.lane, pane.reply.askChangedLine]).toEqual([['plan.pdf'], 'max', 'files']);
+    expect([pane.reply.files.map(({ name }) => name), pane.reply.lane, pane.reply.askChangedLine]).toEqual([['plan.pdf'], 'min', 'files']);
+    // Who picks another lane has not looked at them.
+    await on(() => pane.reply.setLane('max'));
+    expect([pane.reply.lane, pane.reply.askChangedLine]).toEqual(['max', 'files']);
     now += LOOK_MS;
     await press();
     expect(outgoing()).toMatchObject([{ request: { options: { expectedAskMessageId: 'ask-2', lane: 'max', attachments: [{ path: '/uploads/plan.pdf' }] } } }]);
@@ -191,11 +194,11 @@ describe('answers on their way', () => {
       ['default', '', true], ['override', 'Friday', true], null,
     ]);
     expect(pane.decision.pending.map(({ index }) => index)).toEqual([2]);
-    // One question is left, so a plain reply answers it and closes the card.
-    await write('Dana does');
+    // One question is left, so a plain reply may close the card. It may ask something back too, so that one stays open.
+    await write('Who could?');
     await press();
     expect(outgoing()[1]).toMatchObject({ request: { to: 'reply', options: { markDone: true } } });
-    expect(pane.decision.pending).toEqual([]);
+    expect(pane.decision.pending.map(({ index }) => index)).toEqual([2]);
   });
 
   it('are open again once their message stopped', () => {
@@ -311,9 +314,17 @@ describe('Edit of a message', () => {
     await press();
     expect(outgoing()).toMatchObject([{ request: { message: 'See the attached files.', options: { attachments: [{ path: '/uploads/plan.pdf' }] } } }]);
     expect(pane.reply.files).toEqual([]);
+    // A page that reloads by itself would lose them.
+    expect(hasUnsentComposerInput()).toBe(true);
     await edit(outgoing()[0]);
-    expect([pane.reply.files, vi.mocked(cardToast.warning).mock.calls]).toEqual([[file], []]);
+    expect([pane.reply.files, pane.reply.askChangedLine, vi.mocked(cardToast.warning).mock.calls]).toEqual([[file], null, []]);
+    await press();
+    await show(one({ body: 'Red or green?' }));
+    await edit(outgoing()[0]);
+    expect([pane.reply.files, pane.reply.askChangedLine]).toEqual([[file], 'files']);
     await on(() => pane.reply.setFiles([]));
+    expect(hasUnsentComposerInput()).toBe(false);
+    await show(one());
     // Sent by a page that was closed since.
     const { id: _, at, tries, nextAt, ...message } = { ...outgoing()[0], cardId: 'card-1', title: '', machine: 'Studio', ask: askOf(one()), text: '', draft: '{}',
       request: { to: 'reply' as const, message: 'See the attached files.', options: { expectedAskMessageId: 'ask-1', attachments: [{ path: '/uploads/old.pdf' }] } } };
@@ -330,6 +341,8 @@ it('lets the person decide about what an earlier version of the page had not sen
   });
   kept.set('command-inbox:outbox:v1', JSON.stringify({ pausedCards: [], itemsByCard: { 'card-1': [
     old('opt-1', 'sending', { kind: 'reply', text: 'Red' }),
+    // Entries that cannot be read keep none of the others back.
+    null, { id: 'opt-3' },
     old('opt-2', 'queued', { kind: 'decide', text: 'Thanks', decisions: [{ index: 1, choice: 'override', overrideText: 'Friday' }] }),
   ] } }));
   startSending(() => undefined)();

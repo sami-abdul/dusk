@@ -190,7 +190,7 @@ export interface CardDetailProps {
   card: InboxCard;
   snapshot: DashboardSnapshot;
   nowMs: number;
-  /** Shown when the queue mixes workspaces. */
+  /** The group it stands in, shown when the queue mixes groups. */
   workspaceLabel: string | null;
   /** Cards from the same thread in the current queue. */
   threadCount: number;
@@ -1442,9 +1442,11 @@ export function CardDetail({
                 activity={confirmLaterAsk.activity}
                 mode="send"
                 busy={sendingAnyway}
+                // As for the bar: it closes the card, and a closed card takes no more messages.
+                sendDisabled={onItsWay}
                 onDontSend={() => setLaterAsk(null)}
                 onSendAnyway={async () => {
-                  if (sendingAnyway) return;
+                  if (sendingAnyway || onItsWay) return;
                   setSendingAnyway(true);
                   try {
                     await confirmDraftSent(

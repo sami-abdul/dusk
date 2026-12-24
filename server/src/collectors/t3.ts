@@ -478,8 +478,14 @@ function stripDeferralPhraseClauses(text: string): string {
 const TRAILING_HARD_BLOCK_OR_REVERSAL_RE =
   /\b(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that|hold\b|on\s+hold\b|wait(?:ing)?\b|paus(?:e|ing)\b|defer(?:ring)?\b|park(?:ing)?\b|not\s+(?:yet|now|sure|ready|decided|chosen)\b|haven['’]?t\s+(?:decided|chosen|picked)\b|have\s+not\s+(?:decided|chosen|picked)\b|no\s+(?:decision|choice|answer)\b|(?:do\s+not|don['’]?t)\s+(?:act|proceed|send|merge|deploy|ship|do|start|run)\b|(?:keep|leave)\b[^.!?;]{0,30}\b(?:open|pending|on\s+hold|paused)\b|let\s+me\s+(?:check|review|think|see|verify|confirm|decide)\b|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should|going\s+to))\s+(?:decide|choose|pick|select|approve)\b)/i;
 
-/** The rest of a message that takes back what stands before it. */
-const TAKES_IT_BACK_RE = /^(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that)\b/i;
+const SECOND_THOUGHT_RE = /^(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that)\b/i;
+
+/**
+ * Whether the rest of a message takes back what stands before it. "Blue for now, actually hold." does, while "Not sure,
+ * actually go with B." gives the answer.
+ */
+const takesItBack = (rest: string): boolean =>
+  SECOND_THOUGHT_RE.test(rest) && (hasDecisionDeferralCue(rest) || !CONCRETE_DECISION_ACTION_RE.test(rest));
 
 function evaluateDecisionDeferralUnquoted(unquoted: string): {
   deferred: boolean;
@@ -499,7 +505,7 @@ function evaluateDecisionDeferralUnquoted(unquoted: string): {
       ) {
         return { deferred: false, hasDeferralCue: true };
       }
-      if (TAKES_IT_BACK_RE.test(restJoined)) return { deferred: true, hasDeferralCue: true };
+      if (takesItBack(restJoined)) return { deferred: true, hasDeferralCue: true };
     }
   }
   const sepMatch = unquoted.match(/(?<!\s)(?:\s*[,;—–]\s*|\s+-\s+)/);
@@ -514,7 +520,7 @@ function evaluateDecisionDeferralUnquoted(unquoted: string): {
     ) {
       return { deferred: false, hasDeferralCue: true };
     }
-    if (firstClause && TAKES_IT_BACK_RE.test(restClause)) return { deferred: true, hasDeferralCue: true };
+    if (firstClause && takesItBack(restClause)) return { deferred: true, hasDeferralCue: true };
   }
   if (!CONCRETE_DECISION_ACTION_RE.test(unquoted)) {
     return { deferred: true, hasDeferralCue: true };

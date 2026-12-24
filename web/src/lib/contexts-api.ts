@@ -33,8 +33,6 @@ export function areAllContextsHidden({ contextVisibility }: DashboardSnapshot): 
   return Boolean(contextVisibility?.contexts.length && contextVisibility.contexts.every((context) => context.hidden));
 }
 
-/** What the filter by workspace calls everything that is not hidden. */
-export function allWorkspacesLabel(snapshot: DashboardSnapshot | null): string {
-  if (!snapshot?.contextVisibility?.hiddenContextIds.length) return 'All';
-  return areAllContextsHidden(snapshot) ? 'None visible' : 'All visible';
-}
+/** What the filter calls everything that is not hidden. */
+export const allGroupsLabel = (snapshot: DashboardSnapshot | null): string =>
+  snapshot?.contextVisibility?.hiddenContextIds.length ? 'All visible' : 'All';

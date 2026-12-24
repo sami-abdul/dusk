@@ -133,6 +133,10 @@ A message SHALL carry the ask that was on the card when the person pressed Send,
 - **WHEN** a person answered one of three questions, and T3 does not have the answer yet
 - **THEN** that question shows the answer as given and offers no other, also after a reload, and the other two can be answered
 
+#### Scenario: Words of the person's own that are on their way
+- **WHEN** a person typed "Which one is cheaper?" to the one question of a card, and T3 does not have it yet
+- **THEN** the message waits under the conversation, and the question still offers its choices
+
 ### Requirement: Text Of A Closed Card Is Kept
 When a card closes while it holds unsent text, the text SHALL move to the box of the same thread's next open ask, with the line that the ask changed. Without one, it SHALL show in the Inbox under "Not sent" with the thread's title, Copy and Delete. A card that is open on screen with text in its box SHALL stay on screen when it closes, and say that it is closed. Done, Snooze and Hide SHALL leave a card open while a message is on its way to it, and say so.
 

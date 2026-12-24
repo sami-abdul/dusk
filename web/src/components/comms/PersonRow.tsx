@@ -47,14 +47,14 @@ export interface PersonRowProps {
   sort: PeopleSort;
   inNeedsYou: ReadonlySet<string>;
   /** Shown when two people on the list share a name. */
-  workspaceLabel: string | null;
+  groupLabel: string | null;
   registerItem: (index: number, el: HTMLElement | null) => void;
   onOpen: (hit: PersonHit) => void;
 }
 
 /** One person: who they are, whose turn it is and since when, and the last line. */
 export const PersonRow = memo(function PersonRow({
-  hit, index, selected, nowMs, query, sort, inNeedsYou, workspaceLabel, registerItem, onOpen,
+  hit, index, selected, nowMs, query, sort, inNeedsYou, groupLabel, registerItem, onOpen,
 }: PersonRowProps) {
   const ref = useRef<HTMLButtonElement>(null);
   useRegisterFluidHoverItem(registerItem, index, ref);
@@ -80,7 +80,7 @@ export const PersonRow = memo(function PersonRow({
       data-comms-id={found?.itemId ?? person.conversations[0]?.itemId}
       data-next={person.next}
       data-attention={person.next === 'you' ? 'waiting_on_you' : person.next === 'draft' ? 'draft' : 'quiet'}
-      className="relative flex h-[54px] w-full shrink-0 items-center gap-2.5 rounded-xl pr-2.5 pl-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)]"
+      className="relative flex h-[54px] w-full shrink-0 items-center gap-2.5 rounded-xl pr-2.5 pl-2 text-left focus-ring-on-top"
     >
       {selected && (
         <motion.span
@@ -102,7 +102,7 @@ export const PersonRow = memo(function PersonRow({
             style={{ fontVariationSettings: heavy ? '"wght" 590' : '"wght" 440' }}
           >
             <Marked text={person.name} query={query} />
-            {workspaceLabel && <span className="text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 400' }}>{` · ${workspaceLabel}`}</span>}
+            {groupLabel && <span className="text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 400' }}>{` · ${groupLabel}`}</span>}
           </span>
           <span className="flex shrink-0 items-baseline gap-1.5 text-[11px] leading-[16px]" title={moment || undefined}>
             {word && (
