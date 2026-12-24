@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Send } from 'lucide-react';
 import { REPLY_MAX_CHARS } from '@dusk/shared';
 import {
-  answersFor, headingOf, pick, picksNeeded, startDraft, stateOf, takesOwnWords, writeOwn,
+  answersFor, explanationOf, headingOf, pick, picksNeeded, startDraft, stateOf, takesOwnWords, writeOwn,
   type CardQuestion, type T3Draft, type T3Drafts, type T3Question, type ToldAnswer,
 } from '@dusk/shared/t3-asks';
 import { MarkdownText } from '@/components/MarkdownText';
@@ -74,8 +74,8 @@ function Question({ q, draft, locked, onDraft }: { q: T3Question; draft: T3Draft
             onClick={() => { if (picked && !q.multiSelect) onDraft(pick(q, draft, index)); }} />
           <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
             <span dir="auto" className="block text-[13px] leading-[19px] text-[var(--ink)]">{option.label}</span>
-            {option.description && option.description !== option.label && (
-              <span dir="auto" className="mt-0.5 block whitespace-pre-line text-[12px] leading-[17px] text-[var(--ink-secondary)]">{option.description}</span>
+            {explanationOf(option) && (
+              <span dir="auto" className="mt-0.5 block whitespace-pre-line text-[12px] leading-[17px] text-[var(--ink-secondary)]">{explanationOf(option)}</span>
             )}
           </span>
         </label>

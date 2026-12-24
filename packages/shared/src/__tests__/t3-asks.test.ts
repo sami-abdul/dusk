@@ -167,7 +167,8 @@ describe('what T3 holds in the end', () => {
   });
 
   it('writes the form as text', () => {
-    expect(questionsText([question({ options: [choice('Blue', { description: 'Like the sea' }), choice('Green')] }), question({ id: 'b', header: 'Which colour?', options: [] })]))
+    expect(questionsText([question({ options: [choice('Blue', { description: 'Like the sea' }), choice('Green', { description: 'Green' })] }),
+      question({ id: 'b', header: 'Which colour?', options: [] })]))
       .toBe('Colour\nWhich colour?\n- Blue: Like the sea\n- Green\n\nWhich colour?');
   });
 });

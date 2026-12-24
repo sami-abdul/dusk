@@ -168,7 +168,11 @@ A question or an approval that T3 waits on SHALL show what is asked in the agent
 
 #### Scenario: Request is over without an answer
 - **WHEN** the run was stopped, or the request ran out or was taken back
-- **THEN** the card closes and says which of these it was
+- **THEN** the card closes and says which of these it was, and nothing on the page calls it done
+
+#### Scenario: Approval that nobody gave
+- **WHEN** T3 takes an approval back, for example because it restarted, and the command never ran
+- **THEN** the card closes with the reason, and nothing on the page calls it done
 
 #### Scenario: Question changed on the way
 - **WHEN** what T3 asks is no longer what the card showed when the person pressed

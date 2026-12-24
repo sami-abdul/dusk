@@ -67,6 +67,9 @@ export const headingOf = ({ header, question }: Pick<T3Question, 'header' | 'que
   return heading === question.trim() || /^Question(?: \d+)?$/.test(heading) ? '' : heading;
 };
 
+/** What a choice says about itself. T3 repeats the label there when the agent gave no explanation. */
+export const explanationOf = ({ label, description }: Pick<T3Choice, 'label' | 'description'>): string => (description.trim() === label.trim() ? '' : description);
+
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 /** A field T3 may leave out. Undefined when it holds something else. */
 const optional = <T>(value: unknown, is: (value: unknown) => value is T): T | null | undefined =>
@@ -207,5 +210,5 @@ export function toldAnswers(questions: readonly T3Question[], answers: Readonly<
 
 /** The whole form as plain text, for a search and wherever a card has no room for the form. */
 export const questionsText = (questions: readonly T3Question[]): string => questions.map((q) => [
-  headingOf(q), q.question, ...q.options.map(({ label, description }) => '- ' + (description ? `${label}: ${description}` : label)),
+  headingOf(q), q.question, ...q.options.map((one) => '- ' + [one.label, explanationOf(one)].filter(Boolean).join(': ')),
 ].filter(Boolean).join('\n')).join('\n\n');
