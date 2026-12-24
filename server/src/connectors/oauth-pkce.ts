@@ -681,6 +681,8 @@ export class OAuthPkceManager {
     // before it can never write over this one.
     this.connectorStore.bumpGeneration(entry.id, obtainedAt);
     this.tokenStore.setToken(tokenRecord);
+    // Whose account a key belonged to says nothing about this one, and no check would put it right.
+    const isSameWay = this.connectorStore.getConnector(entry.id)?.authMode === tokenRecord.authMode;
     this.connectorStore.upsertConnector({
       id: entry.id,
       tier: 'tier_b',
@@ -691,6 +693,7 @@ export class OAuthPkceManager {
       connectedAt: obtainedAt,
       lastProbeError: null,
       authMode: tokenRecord.authMode,
+      ...(isSameWay ? {} : { metadata: {} }),
       updatedAt: obtainedAt,
     });
 

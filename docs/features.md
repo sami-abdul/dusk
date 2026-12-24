@@ -18,6 +18,8 @@ A reply to another computer waits in your browser while that computer is asleep 
 
 Tables, code, pictures and small web pages that an agent sends look as they should. Nothing in a message runs by itself. A web page opens in a closed frame that reaches no network, and a picture from the internet loads only when you ask for it.
 
+Dusk closes a card by itself once it no longer needs you, such as a question that a newer one in the same thread replaces, or a review whose pull request is merged. The clear cases close as soon as Dusk sees them. Tidying looks for the rest, with the plan you picked. It runs as often as you choose in **Settings**, and at once when you press **Tidy now** at the bottom of the sidebar, or the broom at the top of the page on a phone. Dusk then says how many cards it closed, and **Undo** brings them back.
+
 You can hide a card. The notice that follows offers to hide every later card of its thread too, or of its sender when it has no thread. A new priority for a card holds for later ones by itself. **Settings** lists these rules in plain words, and there you can switch one off, delete it or add one.
 
 ## Comms
@@ -27,6 +29,8 @@ One row for each person who writes to you, over all channels, with whose turn it
 Dusk reads the accounts you connect in **Settings**, such as Slack and Missive. On a Mac it also reads the chats that the WhatsApp app keeps there, and shows you the steps. You choose the chats. For the people in them, and for nobody else, Dusk looks up the name in WhatsApp's contacts. It reads your own number in WhatsApp's settings, to know when somebody mentions you. A name with `~` is the one that somebody gave themselves.
 
 In a WhatsApp group, a message that mentions somebody else is not your turn. A question that mentions you stays open until you answer it.
+
+Your own messages stand on the right. Dusk knows them by the name and the address of the accounts you connect. Where it takes you for somebody else, press the name on a message and choose **This is me**. That counts in every conversation.
 
 Nothing goes to a person by itself. A reply or a draft leaves only after you slide to confirm.
 

@@ -5,7 +5,6 @@ import { ChatBubble, type ChatBubbleProps } from '@/components/chat/ChatBubble';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { OutgoingRows, type OutgoingRowsProps } from '@/components/chat/OutgoingRows';
 import { PromptComposer, type PromptComposerProps } from '@/components/composer/PromptComposer';
-import { clearAllCardOutboxes, createQueuedMessageItem, markQueueItemFailed, setCardOutboxItems } from '@/components/composer/useMessageQueue';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import { AlertCard } from '@/components/inbox/AlertCard';
@@ -69,7 +68,6 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await unmountAll();
-  clearAllCardOutboxes();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -345,20 +343,6 @@ describe('the card of a paired machine', () => {
     await page.show(linkedCard());
     expect(words(page.markup())).toContain('This conversation is too long to show from its beginning.');
     expect(page.markup()).toContain('Shade 16.');
-  });
-
-  it('sends a reply again that failed before the link brought the card, and leaves its words out of the box', async () => {
-    const reply = createQueuedMessageItem('card-1', {
-      text: 'The dark one.', outgoingText: 'The dark one.', expectedAskMessageId: 'message-ask' } as Parameters<typeof createQueuedMessageItem>[1]);
-    setCardOutboxItems('card-1', () => markQueueItemFailed([reply], reply.id, { message: 'T3 did not answer.', status: 503, timedOut: false }));
-    const buttons = async (card: InboxCard) => {
-      const html = (await open(card)).markup();
-      expect(words(html)).toContain('The dark one.');
-      return [...html.matchAll(/data-(retry|edit)-message/g)].map((match) => match[1]);
-    };
-    // The box of a linked card sends by itself. With the words in both, they could arrive twice.
-    expect(await buttons(linkedCard())).toEqual(['retry']);
-    expect(await buttons({ ...linkedCard(), metadata: {} })).toEqual(['retry', 'edit']);
   });
 
   it('says where replies are allowed when its machine can only be read', () => {

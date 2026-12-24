@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WhatsAppMacState, WhatsAppSelection, WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
@@ -53,6 +54,41 @@ describe('WhatsApp in setup step 4', () => {
     const html = render('not_opened', { initiallyOpen: true });
     expect(html).toContain('data-whatsapp-panel');
     expect(html).toContain('aria-expanded="true"');
+  });
+
+  it('opens when it is asked for while it is on the page, and another tool that is asked for closes nothing here', async () => {
+    const { api } = fakeApi(status('not_connected'));
+    let ask!: (visit: number | undefined) => void;
+    const row = await mount(() => {
+      const [visit, setVisit] = useState<number>();
+      ask = setVisit;
+      return WhatsAppSetupRow({ api, here: true, visit });
+    });
+    const isOpen = () => Boolean(byType(row.view(), ToolRow).below);
+    expect(isOpen()).toBe(false);
+    await call(ask, 1);
+    expect(isOpen()).toBe(true);
+    await call(ask, undefined);
+    expect(isOpen()).toBe(true);
+    await click(byAttr(byType(row.view(), ToolRow).action, 'data-onb-connect'));
+    expect(isOpen()).toBe(false);
+    await call(ask, 2);
+    expect(isOpen()).toBe(true);
+  });
+
+  it('is among the connected tools when it was connected before Search led to it, and stays in its place when it is connected there', async () => {
+    const chosen = { selection: { allChats: true, chatIds: [] } };
+    const told = vi.fn();
+    const before = fakeApi(status('ready', chosen));
+    await mount(() => WhatsAppSetupRow({ api: before.api, here: true, initiallyOpen: true, visit: 1, onConnectedChange: told }));
+    expect(told).toHaveBeenLastCalledWith(true, true);
+
+    const { api, says } = fakeApi(status('not_connected'));
+    const row = await mount(() => WhatsAppSetupRow({ api, here: true, initiallyOpen: true, visit: 1, onConnectedChange: told }));
+    expect(told).toHaveBeenLastCalledWith(false, true);
+    says(status('ready', chosen));
+    await call(() => (byType(byType(row.view(), ToolRow).below, WhatsAppPanel).wa as WhatsAppControl).connect());
+    expect(told).toHaveBeenLastCalledWith(true, false);
   });
 
   it('connects and changes nothing in a replay of setup', async () => {

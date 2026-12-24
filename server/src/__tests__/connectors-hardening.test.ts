@@ -180,6 +180,20 @@ describe('OAuth grants stay inside the consented scopes', () => {
     expect(tokenStore.getToken('outlook-zoho')?.scopes).toEqual(['Mail.Read', 'Mail.ReadWrite', 'openid', 'profile', 'email']);
   });
 
+  it("keeps whose account it was for the next sign-in in the browser, and forgets a key's", async () => {
+    const { connectorStore, tokenStore } = stores();
+    const { transport } = scriptedTransport(() => ({ status: 200, body: JSON.stringify({ access_token: 'gh', scope: 'read:user' }) }));
+    const oauth = new OAuthPkceManager({ tokenStore, connectorStore, allowedOrigins: new Set([ORIGIN]), env: { DUSK_OAUTH_GITHUB_CLIENT_ID: 'gh' }, transport });
+    const metadata = { me: { name: 'Lee Park', address: 'lee@studio.example' } };
+    for (const [authMode, after] of [['api_key', {}], ['oauth_pkce', metadata]] as const) {
+      connectorStore.upsertConnector({ id: 'github', tier: 'tier_b', status: 'connected', accountLabel: 'lee', authMode, metadata });
+      const started = oauth.startAuthorization({ connectorId: 'github', redirectUri: redirectFor('github') });
+      await oauth.handleCallback({ connectorId: 'github', code: 'c', state: started.state });
+      expect(connectorStore.getConnector('github')).toMatchObject({ authMode: 'oauth_pkce', status: 'connected' });
+      expect(connectorStore.getConnector('github')!.metadata).toEqual(after);
+    }
+  });
+
   it('refuses a refresh that widens the grant and keeps the consented token', async () => {
     const { connectorStore, tokenStore } = stores();
     let refreshScope = 'read';
