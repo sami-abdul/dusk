@@ -21,8 +21,10 @@ export type AccountsApi = Pick<typeof connectorsApi, 'getOverview' | 'updateRout
 export interface ConnectorsViewProps {
   /** The groups of Workstreams. A hidden one is not named, but an account may still go to it. */
   groups: Groups;
-  /** The tool a suggestion in the inbox named. Its row comes into view, ready to connect. */
+  /** The tool that a card or Search named. Its row opens, ready to connect, and the page brings it into view. */
   openTool?: string | null;
+  /** Another number each time a tool is asked for, so that an open page goes to it as well. */
+  visit?: number;
   toolsApi?: ToolsApi;
   accountsApi?: AccountsApi;
 }
@@ -178,41 +180,27 @@ const Problem = ({ text }: { text?: string }) =>
     </span>
   ) : null;
 
-/** How many frames the page waits for the row of WhatsApp: about two seconds. */
-const ROW_FRAMES = 120;
-
 /**
  * Settings, Connectors: the same list of tools and the same scan as in setup. A connected tool also
  * says which group shows its items.
  */
-export function ConnectorsView({ groups, openTool = null, toolsApi, accountsApi = connectorsApi }: ConnectorsViewProps) {
+export function ConnectorsView({ groups, openTool = null, visit = 0, toolsApi, accountsApi = connectorsApi }: ConnectorsViewProps) {
   const tools = useTools({ api: toolsApi });
   const { overview, picked, errors, choose, leftovers, removeLeftover } = useAccounts(accountsApi);
   // Its row opens itself, because what to do about it stands in its panel.
-  const whatsapp = useWhatsAppSlot(tools.places, openTool === 'whatsapp' ? { initiallyOpen: true } : {});
+  const whatsapp = useWhatsAppSlot(tools.places, openTool === 'whatsapp' ? { initiallyOpen: true, visit } : {});
   const place = tools.setup ? computerWords(tools.setup.computer, onDuskComputer()) : 'this computer';
   const services = tools.services ?? [];
   const connected = services.filter((s) => toolState(s) === 'connected').length + (whatsapp.connected ? 1 : 0);
 
-  const opened = useRef(false);
+  /** The visit that is done. After that the page is the person's. */
+  const done = useRef<number | null>(null);
   useEffect(() => {
-    if (!openTool || opened.current || !tools.services) return;
-    opened.current = true;
+    if (!openTool || done.current === visit || !tools.setup || !tools.services) return;
+    done.current = visit;
     const service = tools.services.find((s) => s.id === openTool);
-    if (service && toolWords(service, place).main?.press.kind === 'open') tools.toggle(openTool);
-    const show = (framesLeft: number) => requestAnimationFrame(() => {
-      const row = document.querySelector<HTMLElement>(`[data-onb-service="${openTool}"]`);
-      if (!row) {
-        // The row of WhatsApp comes with an answer of its own, a moment after the others.
-        if (framesLeft > 0) show(framesLeft - 1);
-        return;
-      }
-      row.scrollIntoView({ block: 'center' });
-      // Where its button only comes with the answer of the company, the row takes the keyboard.
-      (row.querySelector<HTMLElement>('[data-onb-connect]') ?? row).focus({ preventScroll: true });
-    });
-    show(openTool === 'whatsapp' ? ROW_FRAMES : 0);
-  }, [openTool, place, tools]);
+    if (service && toolWords(service, place).main?.press.kind === 'open' && !tools.row(openTool).open) tools.toggle(openTool);
+  }, [openTool, place, tools, visit]);
 
   const choice = groups.contexts.length > 1;
   return (

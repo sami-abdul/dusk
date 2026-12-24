@@ -18,6 +18,8 @@ A reply to another computer waits in your browser while that computer is asleep 
 
 Tables, code, pictures and small web pages that an agent sends look as they should. Nothing in a message runs by itself. A web page opens in a closed frame that reaches no network, and a picture from the internet loads only when you ask for it.
 
+Dusk closes a card by itself once it no longer needs you, such as a question that a newer one in the same thread replaces, or a review whose pull request is merged. The clear cases close as soon as Dusk sees them. Tidying looks for the rest, with the plan you picked. It runs as often as you choose in **Settings**, and at once when you press **Tidy now** at the bottom of the sidebar, or the broom at the top of the page on a phone. Dusk then says how many cards it closed, and **Undo** brings them back.
+
 You can hide a card. The notice that follows offers to hide every later card of its thread too, or of its sender when it has no thread. A new priority for a card holds for later ones by itself. **Settings** lists these rules in plain words, and there you can switch one off, delete it or add one.
 
 ## Comms
@@ -27,6 +29,8 @@ One row for each person who writes to you, over all channels, with whose turn it
 Dusk reads the accounts you connect in **Settings**, such as Slack and Missive. On a Mac it also reads the chats that the WhatsApp app keeps there, and shows you the steps. You choose the chats. For the people in them, and for nobody else, Dusk looks up the name in WhatsApp's contacts. It reads your own number in WhatsApp's settings, to know when somebody mentions you. A name with `~` is the one that somebody gave themselves.
 
 In a WhatsApp group, a message that mentions somebody else is not your turn. A question that mentions you stays open until you answer it.
+
+Your own messages stand on the right. Dusk knows them by the name and the address of the accounts you connect. Where it takes you for somebody else, press the name on a message and choose **This is me**. That counts in every conversation.
 
 Nothing goes to a person by itself. A reply or a draft leaves only after you slide to confirm.
 
@@ -56,13 +60,17 @@ Whether your computers, your tools and your plans work, and how much is left of 
 
 ## Alerts
 
-Your browser or phone gets an alert when an agent waits for your answer, when a message is ready for you to send, and when you need to sign in again. It also gets one when an agent stopped with an error or Dusk can no longer read one of your tools. An agent that finished a step never sends one.
+You get an alert when an agent waits for your answer, when a message is ready for you to send, and when you need to sign in again. You also get one when an agent stopped with an error or Dusk can no longer read one of your tools. An agent that finished a step never sends one.
 
-They are off in a browser until you turn them on there, on the last screen of setup or in **Settings**. Your browser asks for permission, and a test alert comes by itself. A Mac also asks for itself the first time, in the top right corner of the screen. When your browser refuses, the page says what to do.
+They are off in a browser until you choose **Notifications** or **Notifications with sound** there, on the last screen of setup or in **Settings**. Your browser asks for permission, and a test alert comes by itself. A Mac also asks for itself the first time, in the top right corner of the screen. When your browser refuses, the page says what to do.
 
-In **Settings** you also choose between these two kinds and set your quiet hours. In those only urgent cards alert you, and the others wait until the quiet hours end.
+While you work in Dusk, a new card shows as a notice at the top right, with **Open**. While Dusk is closed or out of view, your browser or phone shows a notification. With sound, Dusk plays one short sound, once for several cards that come together, and never in your quiet hours. Press **Play it** to hear the sound.
 
-Alerts work in Chrome, Chromium, Edge, Firefox and Safari, and in Brave once you switch on its service for them. An iPhone gets them only from a page that is on its Home Screen. On Android, use Chrome, Firefox or Samsung Internet. Most private windows allow none, and Firefox forgets them when you close its private window.
+Chrome and Edge show their notifications on a Mac without a sound, so there Dusk rings while it is open in a tab. The page says so where you choose. On Linux your desktop decides.
+
+In **Settings** you also choose between these two kinds and set your quiet hours. In those only urgent cards alert you, without a sound, and the others wait until the quiet hours end.
+
+Notifications while Dusk is closed work in Chrome, Chromium, Edge, Firefox and Safari, and in Brave once you switch on its service for them. An iPhone gets them only from a page that is on its Home Screen. On Android, use Chrome, Firefox or Samsung Internet. Most private windows allow none, and Firefox forgets them when you close its private window. There, and at a plain `http` address, you still see new cards while Dusk is open.
 
 ## Dictation
 
