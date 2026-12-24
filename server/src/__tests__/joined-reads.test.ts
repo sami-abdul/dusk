@@ -4,7 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as history from '../adapters/t3-history.js';
-import { readTogether, type Row } from '../collectors/t3-joined-reads.js';
+import { outOfTime, readTogether, type Row, type T3Answer } from '../collectors/t3-joined-reads.js';
 import { collectFromT3, getThreadTimelineMessagesWithMeta, readT3ChangeMark } from '../collectors/t3.js';
 import { collectT3RuntimeRequests } from '../collectors/t3-runtime-requests.js';
 import { loadConfig } from '../config.js';
@@ -64,15 +64,21 @@ const server = (): RuntimeConfig => ({
 });
 
 describe('the reads of one moment', () => {
-  const ask = async (query: string, maxRows: number) => {
+  const ask = async (query: string, maxRows: number): Promise<T3Answer> => {
     starts.push(query);
     try {
-      return t3.prepare(query).all().slice(0, maxRows) as Row[];
-    } catch {
-      return null;
+      if (failing && query.includes(failing)) throw new Error('database is locked');
+      return { rows: t3.prepare(query).all().slice(0, maxRows) as Row[], error: null, stderr: '' };
+    } catch (error) {
+      return { rows: [], error: 'failed', stderr: String(error) };
     }
   };
-  const read = (config: RuntimeConfig, query: string, columns: string[], maxRows = 5) => readTogether(config, { query, columns, maxRows }, ask);
+  /** The rows of a read, what stopped it, or null when it has to go alone. */
+  const together = async (...asked: Parameters<typeof readTogether>) => {
+    const answer = await readTogether(...asked);
+    return answer && (answer.error ?? answer.rows);
+  };
+  const read = (config: RuntimeConfig, query: string, columns: string[], maxRows = 5) => together(config, { query, columns, maxRows }, ask);
 
   it('share one start, and each gets its own rows in their order', async () => {
     const config = server();
@@ -112,7 +118,7 @@ describe('the reads of one moment', () => {
 
   it('answer what speaks of all of them only when one start answers them all', async () => {
     const config = server();
-    const mark = () => readTogether(config, { query: 'SELECT 7 AS mark', columns: ['mark'], maxRows: 1, ofAll: true }, ask);
+    const mark = () => together(config, { query: 'SELECT 7 AS mark', columns: ['mark'], maxRows: 1, ofAll: true }, ask);
     expect(await Promise.all([mark(), read(config, 'SELECT 1 AS n', ['n'])])).toEqual([[{ mark: 7 }], [{ n: 1 }]]);
     // Two starts look at two moments.
     const sizes = [600, 300, 600, 300];
@@ -131,6 +137,12 @@ describe('the reads of one moment', () => {
     expect(alone).toMatch(/\w/);
     expect((await Promise.all([readT3ChangeMark(config, undefined, true), ...others(900)]))[0]).toBe(alone);
     expect((await Promise.all([readT3ChangeMark(config, undefined, true), ...others(900, 600, 300)]))[0]).toBeNull();
+    // Two starts of which one waits for the other bring it too, with the first.
+    vi.spyOn(console, 'warn').mockReturnValue();
+    vi.mocked(history.runReader).mockResolvedValueOnce({ code: null, stdout: '', stderr: '', failure: 'timeout' });
+    starts = [];
+    expect(await Promise.all([readT3ChangeMark(config, undefined, true), ...others(900)])).toEqual([alone, [{ n: 1 }]]);
+    expect(starts.map((query) => query.includes('newest_run'))).toEqual([true, false]);
   });
 
   it.each([
@@ -138,12 +150,12 @@ describe('the reads of one moment', () => {
     ['the reader answers something else', ["SELECT 1 AS n UNION ALL SELECT 2"]],
   ])('go alone for a while when %s, longer each time, and take no others with them', async (what, [query]) => {
     const config = server();
-    const other = async () => [{ ok: 1 }] as Row[];
+    const other = async () => ({ rows: [{ ok: 1 }], error: null, stderr: '' });
     const both = async () => {
       const warnings = warned.mock.calls.length;
       expect(await Promise.all([
-        readTogether(config, { query: 'SELECT 5 AS n', columns: ['n'], maxRows: 1 }, what.startsWith('the reader') ? other : ask),
-        readTogether(config, { query, columns: ['n'], maxRows: 2 }, ask),
+        together(config, { query: 'SELECT 5 AS n', columns: ['n'], maxRows: 1 }, what.startsWith('the reader') ? other : ask),
+        together(config, { query, columns: ['n'], maxRows: 2 }, ask),
       ])).toEqual([null, null]);
       return warned.mock.calls.length > warnings;
     };
@@ -173,11 +185,109 @@ describe('the reads of one moment', () => {
     const warned = vi.spyOn(console, 'warn').mockReturnValue();
     const closes = async () => {
       history.stopReaders(config);
-      return null;
+      return outOfTime();
     };
     const one = { query: 'SELECT 1 AS n', columns: ['n'], maxRows: 1 };
-    expect(await Promise.all([readTogether(config, one, closes), readTogether(config, one, closes)])).toEqual([null, null]);
+    expect(await Promise.all([together(config, one, closes), together(config, one, closes)])).toEqual([null, null]);
     expect(warned).not.toHaveBeenCalled();
+  });
+
+  describe('on a busy computer', () => {
+    const LATE = outOfTime().error;
+    const SIX = [1, 2, 3, 4, 5, 6];
+    /**
+     * Asks six questions of one moment, of which the fourth speaks of all. The computer needs `seconds`
+     * for each and for ever for one that `never` finds, and a start ends after twelve. Gives what each
+     * question got and how many each start had.
+     */
+    function busy(seconds: number, never = /^$/) {
+      const config = server();
+      const computer = { seconds };
+      let clock = 0;
+      let running = 0;
+      vi.spyOn(performance, 'now').mockImplementation(() => clock);
+      const warned = vi.spyOn(console, 'warn').mockReturnValue();
+      const slow = async (query: string, maxRows: number) => {
+        const questions = query.match(/ AS read,/g)?.length ?? 1;
+        running += 1;
+        expect(running).toBe(1);
+        await new Promise((resolve) => setImmediate(resolve));
+        running -= 1;
+        const needs = never.test(query) ? Infinity : questions * computer.seconds;
+        const late = needs > 12;
+        clock += Math.min(needs, 12) * 1000;
+        const answer = await ask(query, maxRows);
+        return late ? outOfTime() : answer;
+      };
+      const moment = async () => {
+        starts = [];
+        const got = await Promise.all(SIX.map((n) =>
+          together(config, { query: `SELECT ${n} AS n${n}`, columns: [`n${n}`], maxRows: 1, ofAll: n === 4 }, slow)));
+        return { got, sizes: starts.map((query) => query.match(/ AS read,/g)?.length ?? 1) };
+      };
+      return { computer, moment, warned };
+    }
+    const answered = (...late: number[]) => SIX.map((n) => (late.includes(n) ? LATE : [{ [`n${n}`]: n }]));
+
+    it('go in two starts, one after the other, until both are quick', async () => {
+      const { computer, moment, warned } = busy(2.5);
+      expect(await moment()).toEqual({ got: answered(), sizes: [6, 3, 3] });
+      expect(warned).toHaveBeenCalledTimes(1);
+      // What speaks of all of them was read first, so it is no newer than any of them.
+      expect(starts[1]).toContain('SELECT 4 AS n4');
+      expect(await moment()).toEqual({ got: answered(), sizes: [3, 3] });
+      expect(starts[0]).toContain('SELECT 4 AS n4');
+      computer.seconds = 1;
+      expect((await moment()).sizes).toEqual([3, 3]);
+      computer.seconds = 0.5;
+      expect((await moment()).sizes).toEqual([3, 3]);
+      expect(await moment()).toEqual({ got: answered(), sizes: [6] });
+      expect(warned).toHaveBeenCalledTimes(1);
+    });
+
+    it('go in smaller parts from one moment to the next, and in one start again once the computer has time', async () => {
+      const { computer, moment } = busy(7);
+      expect(await moment()).toEqual({ got: answered(...SIX), sizes: [6, 3] });
+      expect(await moment()).toEqual({ got: answered(3, 5, 6), sizes: [2, 1, 1, 1, 3] });
+      expect(await moment()).toEqual({ got: answered(), sizes: [1, 1, 1, 2, 1, 1, 1] });
+      expect(await moment()).toEqual({ got: answered(), sizes: [1, 1, 1, 1, 1, 1] });
+      computer.seconds = 0.5;
+      expect((await moment()).sizes).toEqual([1, 1, 1, 1, 1, 1]);
+      expect(await moment()).toEqual({ got: answered(), sizes: [6] });
+    });
+
+    it('wait for two starts at most when there is time for none', async () => {
+      const { moment } = busy(13);
+      for (let n = 0; n < 5; n += 1) {
+        const { got, sizes } = await moment();
+        expect(got).toEqual(answered(...SIX));
+        expect(sizes).toHaveLength(2);
+      }
+    });
+
+    it('get their answers beside one that never ends, once it goes alone', async () => {
+      const { moment } = busy(0.5, /AS n5/);
+      const tries = [await moment(), await moment(), await moment()];
+      expect(tries.map(({ got }) => got.filter((answer) => answer === LATE).length)).toEqual([3, 2, 1]);
+      for (let n = 0; n < 3; n += 1) {
+        const { got, sizes } = await moment();
+        expect(got).toEqual(answered(5));
+        expect(sizes.length).toBeLessThan(5);
+      }
+    });
+
+    it('are not asked twice when one that went alone cannot be answered', async () => {
+      const { computer, moment } = busy(7);
+      await moment();
+      await moment();
+      failing = 'AS n6';
+      const got = answered().with(5, 'failed');
+      expect(await moment()).toEqual({ got, sizes: [1, 1, 1, 2, 1, 1, 1] });
+      // The ones that work go together again. The others stay apart while one of them fails.
+      computer.seconds = 0.5;
+      await moment();
+      expect(await moment()).toEqual({ got, sizes: [3, 2, 1] });
+    });
   });
 });
 
@@ -205,6 +315,30 @@ describe('a pass over a large inbox', () => {
     expect(starts.filter(joins)).toHaveLength(3);
     expect(starts.length).toBeGreaterThan(9);
     expect(alone).toEqual(together);
+  });
+
+  it.each([
+    ['Dusk ends it', { code: null, stdout: '', stderr: '', failure: 'timeout' as const }],
+    ['it ends itself', { code: 2, stdout: '', stderr: 'no more time', failure: null }],
+  ])('finds the same when a start has time for three questions, whether %s', async (_how, end) => {
+    const config = server();
+    await pass(config);
+    const together = await pass({ ...config });
+    const { now } = performance;
+    let lost = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now.call(performance) + lost);
+    vi.spyOn(console, 'warn').mockReturnValue();
+    const read = vi.mocked(history.runReader).getMockImplementation()!;
+    const sizes: number[] = [];
+    vi.mocked(history.runReader).mockImplementation(async (...asked) => {
+      const questions = asked[1].at(-1)!.match(/ AS read,/g)?.length ?? 1;
+      sizes.push(questions);
+      if (questions <= 3) return read(...asked);
+      lost += 12_000;
+      return end;
+    });
+    expect(await pass({ ...config })).toEqual(together);
+    expect(sizes).toEqual([6, 3, 3, 3, 1, 2]);
   });
 
   it('shows an open thread the same in one start as in four', async () => {
