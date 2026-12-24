@@ -29,6 +29,20 @@ export function configuredCommandMissing(file: string): string {
     `Fix that path, or remove it so ${BRAND.name} finds T3's own command, then try again.`;
 }
 
+/**
+ * Which run of T3 has this data folder, from the file T3 writes as it starts and removes as it ends. Another run can be
+ * another version, and has read its settings anew. Empty while T3 is closed.
+ */
+export function t3Run({ t3DataDir }: Pick<RuntimeConfig, 't3DataDir'>): string {
+  if (!t3DataDir) return '';
+  try {
+    const { pid, startedAt } = JSON.parse(fs.readFileSync(path.join(t3DataDir, 'server-runtime.json'), 'utf8')) as Record<string, unknown>;
+    return `${pid} ${startedAt}`;
+  } catch {
+    return '';
+  }
+}
+
 /** Folders a macOS user installs apps into. Only their top level is read, for a T3 Code app. */
 const MAC_APP_FOLDERS = (homeDir: string) => ['/Applications', path.join(homeDir, 'Applications')];
 

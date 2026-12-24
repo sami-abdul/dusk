@@ -48,6 +48,7 @@ import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hove
 import { useElementHeight } from '@/hooks/useElementHeight';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
+import { useFinger } from '@/hooks/useMediaQuery';
 import { useRefusal } from '@/hooks/useRefusal';
 import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
@@ -89,6 +90,7 @@ import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
 import { THEME_KEY } from '@/lib/theme';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
+import { cn } from '@/lib/utils';
 
 // Secondary views and dialogs load after the Inbox, which keeps its own bundle light
 const WorkstreamsView = lazyPart(() =>
@@ -854,6 +856,7 @@ export function App() {
   // edges and gap with each notice.
   const windowHeight = useSyncExternalStore(onResize, () => window.innerHeight);
   const noticesThatFit = Math.floor((windowHeight - sidebarFootHeight - 54) / (noticeHeight + 34));
+  const touch = useFinger();
   const NAV_ITEMS: {
     id: ViewId;
     label: string;
@@ -885,15 +888,16 @@ export function App() {
         onClick={() => setView(item.id)}
       />
     ));
+  const reconnecting = sseDisconnected && !away && !authRequired;
   const brand = (
     <span className="flex min-w-0 items-center gap-2">
       <span className="flex size-6 shrink-0 items-center justify-center">
         <DuskLogo />
       </span>
-      <span className="truncate text-[14px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
+      <span className={cn('truncate text-[14px] leading-none text-[var(--ink)]', reconnecting && 'max-sm:hidden')} style={{ fontVariationSettings: '"wght" 620' }}>
         {BRAND.name}
       </span>
-      {sseDisconnected && !away && !authRequired && (
+      {reconnecting && (
         <span
           data-reconnecting
           className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--u-high-soft)] px-2 py-0.5 text-[10.5px] text-[var(--u-high-ink)]"
@@ -925,7 +929,7 @@ export function App() {
           {dark ? <Sun /> : <Moon />}
         </Button>
       </Tooltip>
-      {!authRequired && (
+      {!authRequired && !touch && (
         <Tooltip content="Keyboard shortcuts" shortcut="?">
           <Button type="button" size="icon-compact" variant="ghost" aria-label="Keyboard shortcuts" onClick={() => setShortcutsOpen(true)}>
             <Keyboard />
@@ -961,11 +965,11 @@ export function App() {
           ref={appLayoutRef}
           data-app-layout
           inert={anyOverlayOpen || undefined}
-          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:flex-row"
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] md:flex-row"
         >
         {isDesktop ? (
           /* Fog sidebar: brand, search, the four destinations, the workspace, utilities */
-          <aside aria-label="Sidebar" data-sidebar inert={barsCovered || undefined} className="flex w-[236px] shrink-0 flex-col px-2.5 pt-3 pb-2.5">
+          <aside aria-label="Sidebar" data-sidebar inert={barsCovered || undefined} className="flex w-[236px] shrink-0 flex-col px-2.5 pt-[max(12px,var(--edge-top,env(safe-area-inset-top)))] pb-[max(10px,env(safe-area-inset-bottom))]">
             <div className="flex h-8 shrink-0 items-center px-1.5">{brand}</div>
 
             {!authRequired && (
@@ -978,7 +982,7 @@ export function App() {
                 >
                   <Search className="size-3.5 shrink-0" aria-hidden />
                   <span className="flex-1 text-left">Search</span>
-                  <KeyCaps keys="⌘K" />
+                  {!touch && <KeyCaps keys="⌘K" />}
                 </button>
 
                 {/* With enough room only the workspaces scroll. In a low window all of these rows do, so a
@@ -1051,7 +1055,7 @@ export function App() {
             <div ref={sidebarFoot} className="mt-auto pt-3">
               {!authRequired && (
                 <div className="px-0.5 pb-2.5 empty:hidden">
-                  <PhoneReminder show={onboarding.showPill} onDismiss={onboarding.dismissPill} />
+                  <PhoneReminder show={onboarding.showPill && !phone} onDismiss={onboarding.dismissPill} />
                 </div>
               )}
               <div className="flex items-center justify-between gap-1 px-0.5">{utilities}</div>
@@ -1059,8 +1063,8 @@ export function App() {
           </aside>
         ) : (
           /* Phone: a slim top bar, the workspace switch under it, the tab bar at the foot */
-          <header data-topbar inert={barsCovered || undefined} className="shrink-0 px-2.5 pt-2 pb-1.5">
-            <div className="flex h-8 items-center justify-between gap-2 px-1">
+          <header data-topbar inert={barsCovered || undefined} className="shrink-0 px-2.5 pt-[max(8px,var(--edge-top,env(safe-area-inset-top)))] pb-1.5">
+            <div className="flex min-h-8 items-center justify-between gap-2 px-1">
               {brand}
               <span className="flex shrink-0 items-center gap-0.5">
                 {!authRequired && (
@@ -1075,7 +1079,7 @@ export function App() {
               <div className="scrollbar-hide -mx-2.5 mt-1.5 overflow-x-auto px-2.5">
                 <GlassTabs
                   aria-label="Workspace filter"
-                  size="sm"
+                  size={touch ? 'lg' : 'sm'}
                   value={workspaceFilter}
                   onValueChange={setWorkspaceFilter}
                   options={workspaceTabs}
@@ -1086,7 +1090,7 @@ export function App() {
         )}
 
         {/* The inset workspace: one rounded card the views live in */}
-        <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${isDesktop ? 'py-2 pr-2' : 'px-2'}`}>
+        <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${isDesktop ? 'pt-[max(8px,var(--edge-top,env(safe-area-inset-top)))] pr-2 pb-[max(8px,env(safe-area-inset-bottom))]' : cn('px-2', authRequired && 'pb-[env(safe-area-inset-bottom)]')}`}>
           <main className="ha-workspace" data-workspace-surface>
             <HealthStrip
               snapshot={snapshot}

@@ -5,9 +5,11 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { brandShell } from './vite/brand-shell';
 import { compressedCopies } from './vite/compressed-copies';
+import { leastText } from './vite/least-text';
 
 export default defineConfig({
   plugins: [brandShell(), react(), tailwindcss(), compressedCopies()],
+  css: { postcss: { plugins: [leastText()] } },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
