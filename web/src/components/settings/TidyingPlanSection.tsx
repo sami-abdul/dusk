@@ -72,6 +72,7 @@ export function TidyingPlanSection({
   saving,
   saved,
   focus = false,
+  onSettled,
   onSave,
   onReload,
 }: {
@@ -81,6 +82,8 @@ export function TidyingPlanSection({
   saved?: string;
   /** Bring the cards into view once they are read, as the Needs You card asks. */
   focus?: boolean;
+  /** Is told once the cards are read, or could not be, so what stands below them stays where it is. */
+  onSettled?: () => void;
   onSave: (change: PlanChange) => void;
   /** Reads the settings again: another window, or another T3 profile, may have another plan. */
   onReload: () => void;
@@ -151,6 +154,9 @@ export function TidyingPlanSection({
     focused.current = true;
     section.current?.scrollIntoView?.({ block: 'start' });
   }, [focus, settled]);
+  useEffect(() => {
+    if (settled) onSettled?.();
+  }, [settled, onSettled]);
 
   const offer = settled ? planOffer(plans, failed) : null;
   const list = offer?.kind === 'plans' ? { ...offer.plans, inUse } : null;
