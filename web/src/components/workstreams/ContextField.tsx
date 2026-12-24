@@ -47,31 +47,36 @@ export function ContextField({ kind, id, name, value, about = null, asked, onAsk
   const [cut, setCut] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const shown = useRef<HTMLParagraphElement>(null);
+  /** The caret goes into the field as soon as that is drawn. */
+  const caret = useRef(false);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
 
-  const begin = () => {
+  const write = () => {
+    caret.current = true;
+    if (writing) return;
     setText(value ?? '');
     setWas(value);
     setState('typing');
     setWriting(true);
   };
-  useEffect(() => {
+  useIsoLayoutEffect(() => {
     if (!asked) return;
     onAsked();
-    if (!writing) begin();
-    // A frame later, when the menu that led here has let go of the focus
-    const frame = requestAnimationFrame(() => {
-      const el = field.current;
-      el?.focus();
-      el?.setSelectionRange(el.value.length, el.value.length);
-    });
-    return () => { if (!alive.current) cancelAnimationFrame(frame); };
+    write();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [asked]);
+  // Before the next key is pressed, and while the tap still counts that brings up the keyboard of a phone
+  useIsoLayoutEffect(() => {
+    const el = field.current;
+    if (!el || !caret.current) return;
+    caret.current = false;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  });
 
   // As high as its words, until the panel would be nothing else
   useIsoLayoutEffect(() => {
@@ -143,7 +148,7 @@ export function ContextField({ kind, id, name, value, about = null, asked, onAsk
   if (writing) {
     const room = WORK_CONTEXT_MAX - text.length;
     return (
-      <section data-work-context="writing" className="px-2 pt-3">
+      <section data-work-context="writing" className="px-2 pt-3 pb-1">
         <h3 className="flex items-baseline justify-between text-[12px] leading-[17px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>
           Context
           <span role="status" className="text-[11.5px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 440' }}>
@@ -210,24 +215,20 @@ export function ContextField({ kind, id, name, value, about = null, asked, onAsk
       </section>
     );
   }
-  const start = () => {
-    begin();
-    requestAnimationFrame(() => field.current?.focus());
-  };
   if (!value) {
     return (
       <div data-work-context="empty">
         {about && <p className={cn(TEXT, 'px-2 pt-1.5 text-[var(--ink-secondary)]')}>{about}</p>}
-        <Button type="button" variant="ghost" leadingIcon={Plus} className={cn(MORE_IN_PANEL, 'mt-1')} onClick={start}>Add context</Button>
+        <Button type="button" variant="ghost" leadingIcon={Plus} className={cn(MORE_IN_PANEL, 'mt-1')} onClick={write}>Add context</Button>
       </div>
     );
   }
   return (
-    <section data-work-context="written" className="px-2 pt-3">
+    <section data-work-context="written" className="px-2 pt-3 pb-1">
       <div className="flex items-center gap-2">
         <h3 className="flex-1 text-[12px] leading-[17px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>Context</h3>
         {saved && <span role="status" className="text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">Saved</span>}
-        <Button type="button" size="icon-compact" variant="ghost" aria-label="Edit context" className="-my-1.5 -mr-1.5" onClick={start}><NotebookPen /></Button>
+        <Button type="button" size="icon-compact" variant="ghost" aria-label="Edit context" className="-my-1.5 -mr-1.5" onClick={write}><NotebookPen /></Button>
       </div>
       <p
         ref={shown}
@@ -235,7 +236,7 @@ export function ContextField({ kind, id, name, value, about = null, asked, onAsk
         className={cn(TEXT, 'mt-0.5 cursor-text break-words whitespace-pre-wrap text-[var(--ink)]', !whole && 'line-clamp-6')}
         onClick={() => {
           // Somebody who marks a few words of it wants to copy them
-          if (!window.getSelection()?.toString()) start();
+          if (!window.getSelection()?.toString()) write();
         }}
       >
         {value}

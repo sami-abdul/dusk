@@ -36,6 +36,7 @@ export interface WorkMenuProps {
   rows: readonly FoundWorkstream[];
   /** What the place that shows it has no room for. */
   without?: readonly ('context' | 'pin')[];
+  /** Comes before `onAct` once something is picked, and may come again after it. */
   onClose: () => void;
   onAct: (menu: OpenMenu, act: WorkAct) => void;
 }
@@ -44,17 +45,23 @@ const TITLES = { move: 'Move', merge: 'Merge', dismiss: 'Dismiss', duplicate: 'P
 
 /** Everything that can be done with one workstream or one group. */
 export function WorkMenu({ menu, groups, rows, without = [], onClose, onAct }: WorkMenuProps) {
-  // What it showed stays while it goes away
-  const kept = useRef(menu);
+  // What it showed stays while it goes away, also the line that took its own workstream out of the list
+  const kept = useRef({ menu, groups, rows });
   const serial = useRef(0);
-  if (menu && menu !== kept.current) serial.current += 1;
-  if (menu) kept.current = menu;
+  if (menu && menu !== kept.current.menu) serial.current += 1;
+  if (menu) kept.current = { menu, groups, rows };
   const now = kept.current;
+  const pick = (act: WorkAct) => {
+    // A second press while it goes away does nothing more
+    if (!menu) return;
+    onClose();
+    onAct(menu, act);
+  };
   return (
     <Menu open={menu !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DropdownTrigger render={<span aria-hidden className="pointer-events-none fixed" style={now?.at ?? { left: 0, top: 0 }} />} />
-      <MenuContent align={now?.end ? 'end' : 'start'} sideOffset={4} collisionPadding={12} className="w-[272px] max-w-[calc(100vw-24px)] max-md:w-[320px]">
-        {now && <MenuPages key={serial.current} menu={now} groups={groups} rows={rows} without={without} onAct={(act) => onAct(now, act)} />}
+      <DropdownTrigger render={<span aria-hidden className="pointer-events-none fixed" style={now.menu?.at ?? { left: 0, top: 0 }} />} />
+      <MenuContent align={now.menu?.end ? 'end' : 'start'} sideOffset={4} collisionPadding={12} className="w-[272px] max-w-[calc(100vw-24px)] max-md:w-[320px]">
+        {now.menu && <MenuPages key={serial.current} menu={now.menu} groups={now.groups} rows={now.rows} without={without} onAct={pick} />}
       </MenuContent>
     </Menu>
   );

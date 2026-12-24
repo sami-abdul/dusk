@@ -109,10 +109,16 @@ it('opens when the menu or a key asks for it, and saves when the window goes out
   await view.again(field({ asked: true }));
   expect([shown(), onAsked.mock.calls.length]).toEqual(['writing', 1]);
   await view.again(field());
+  // Asked once more, the caret goes behind the last word before the next key is pressed
+  const drawn = { style: {}, value: 'Half', focus: vi.fn(), setSelectionRange: vi.fn() };
+  (textarea()!.ref as { current: unknown }).current = drawn;
+  await view.again(field({ asked: true }));
+  expect([drawn.focus.mock.calls.length, drawn.setSelectionRange.mock.calls]).toEqual([1, [[4, 4]]]);
+  await view.again(field());
   await type('Half a sent');
   // Another tab: the field keeps the focus and gets no blur
   const page = document as unknown as { hidden: boolean; dispatchEvent: (event: Event) => void };
-  Object.assign(page, { hidden: true, activeElement: null });
+  Object.assign(page, { hidden: true, activeElement: drawn });
   await act(async () => page.dispatchEvent(new Event('visibilitychange')));
   expect(onSave.mock.calls).toEqual([['Half a sent', null]]);
   expect(shown()).toBe('writing');

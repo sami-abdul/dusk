@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { find, installBrowser, mount, press, wordsOf } from '@/components/comms/__tests__/harness';
 import { group, row } from '@/lib/__tests__/work-builders';
-import { MenuPages, type MenuPage, type OpenMenu, type WorkAct } from '../WorkMenu';
+import { MenuPages, WorkMenu, type MenuPage, type OpenMenu, type WorkAct } from '../WorkMenu';
 
 const groups = [group('north', 'Northwind', { context: 'The roasters' }), group('lumen', 'Lumen'), group('past', 'Old projects', { hidden: true })];
 const rows = [
@@ -12,6 +12,7 @@ const onAct = vi.fn<(act: WorkAct) => void>();
 const menuFor = (id: string, page: MenuPage = 'all', kind: OpenMenu['kind'] = 'work'): OpenMenu => ({ kind, id, page, at: { left: 0, top: 0, width: 0, height: 0 }, end: false, from: 'row' });
 const pages = (menu: OpenMenu, without: ('context' | 'pin')[] = []) => () => MenuPages({ menu, groups, rows, without, onAct });
 let view: Awaited<ReturnType<typeof mount<ReturnType<typeof MenuPages>>>>;
+type Pages = Parameters<typeof MenuPages>[0];
 
 type Item = { label: string; hint?: string; 'data-work-pick'?: string; onSelect: () => void };
 const items = () => {
@@ -98,4 +99,20 @@ it('merges into one that is picked, and Enter does nothing before somebody typed
   expect(onAct).not.toHaveBeenCalled();
   await pick('Billing');
   expect(onAct.mock.calls).toEqual([[{ do: 'merge', into: 'billing' }]]);
+});
+
+it('closes once something is picked, also with Enter, and shows the same until it is gone', async () => {
+  const told: string[] = [];
+  const menu = menuFor('shop', 'dismiss');
+  const whole = (open: OpenMenu | null, list = rows) => () =>
+    WorkMenu({ menu: open, groups, rows: list, onClose: () => told.push('closed'), onAct: (of, act) => told.push(`${act.do} ${of.id}`) });
+  view = await mount(whole(menu));
+  const inside = () => find(view.now(), (_, type) => type === MenuPages) as unknown as Pages;
+  await press(inside() as never, 'onAct', { do: 'dismiss', how: { why: 'wrong' } });
+  expect(told).toEqual(['closed', 'dismiss shop']);
+  // The change shows at once, while the menu still fades
+  await view.again(whole(null, rows.slice(1)));
+  expect([inside().menu, inside().rows]).toEqual([menu, rows]);
+  await press(inside() as never, 'onAct', { do: 'dismiss', how: { why: 'wrong' } });
+  expect(told).toHaveLength(2);
 });

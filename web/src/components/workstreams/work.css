@@ -16,7 +16,7 @@
   -webkit-touch-callout: none;
 }
 [data-work-chosen] > .work-row, .work-group[data-work-chosen] { background: var(--selected); }
-[data-work-held] > .work-row, .work-group[data-work-held] { background: var(--hover); }
+[data-work-held]:not([data-work-chosen]) > .work-row, .work-group[data-work-held]:not([data-work-chosen]) { background: var(--hover); }
 .work-mark { grid-area: mark; display: grid; place-items: center; height: 20px; }
 .work-mark > * { grid-area: 1 / 1; transition: opacity 0.1s, rotate 0.16s; }
 .work-chevron { opacity: 0; color: var(--ink-secondary); }
@@ -66,10 +66,11 @@
 .work-end { position: relative; grid-area: end; display: flex; justify-content: flex-end; align-items: center; height: 20px; }
 .work-when { color: var(--ink-tertiary); font-family: var(--font-mono); font-size: 11px; white-space: nowrap; }
 
-/* The menu of a line. Beside a mouse it takes the place of the time once that is over the row */
+/* The menu of a line. It takes the place of the time once the mouse is over the row. Some browsers name no kind of pointer
+   for a mouse, for example on a machine that is worked from afar, so only a finger is asked for */
 .work-dots { display: none; flex: none; place-items: center; width: 26px; height: 26px; border-radius: 7px; color: var(--ink-secondary); cursor: pointer; outline: none; }
 .work-end > .work-dots { position: absolute; top: -3px; right: -4px; }
-@media (hover: hover) and (pointer: fine) {
+@media not all and (pointer: coarse) {
   .work-dots { display: grid; opacity: 0; }
   .work-dots:hover, [data-work-held] .work-dots { background: var(--active); color: var(--ink); }
   .work-dots:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
@@ -163,6 +164,8 @@
   .work-item-face { grid-area: 1 / 4; }
   .work-item-rest { display: flex; flex-flow: row wrap; grid-column: 2 / -1; gap: 4px 10px; align-items: center; }
   .work-item-pills { flex-wrap: wrap; }
+  /* A finger that hits the title above it means the task */
+  .work-item-pills > a::after { top: -3px; }
   .work-item-state { order: -1; margin-left: 0; line-height: 18px; }
 }
 
