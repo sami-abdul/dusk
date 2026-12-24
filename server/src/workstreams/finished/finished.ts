@@ -152,9 +152,11 @@ export class Finished {
     this.write((store) => store.end(id, new Date().toISOString()));
   }
 
-  /** A machine was disconnected. */
+  /** A machine was disconnected. When it comes back, all of it is asked and heard anew. */
   forget(environmentId: string): void {
     this.write((store) => store.forget(environmentId));
+    this.asked.clear();
+    this.heard.clear();
   }
 
   private write(change: (store: FinishedStore) => void): void {
