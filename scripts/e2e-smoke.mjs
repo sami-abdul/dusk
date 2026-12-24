@@ -39,14 +39,20 @@ const QUEUE_ON_SCREEN = `Array.from(document.querySelectorAll('[data-queue-row]'
   return box.height > 0 && n.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
 })`;
 
-/** True when no workstream title wraps: a squeezed card header breaks its title over two lines. */
-const ONE_LINE_STREAM_TITLES = `(() => {
-  const titles = Array.from(document.querySelectorAll('[data-workstream-title]')).filter((h) => h.getClientRects().length > 0);
-  return titles.length > 0 && titles.every((h) => h.getBoundingClientRect().height < 30);
+/** True when no name of a workstream wraps. */
+const ONE_LINE_WORK_NAMES = `(() => {
+  const names = Array.from(document.querySelectorAll('[data-work-row] .work-name')).filter((name) => name.getClientRects().length > 0);
+  return names.length > 0 && names.every((name) => name.getBoundingClientRect().height < 30);
 })()`;
 
-/** The Linear workstream of the tracker fixtures, which belongs to Alpha until it is moved. */
-const PAYMENTS = '[data-workstream-id="ws-alpha:linear:linearProjects:pay"]';
+/** One of the two workstreams that the server finds in the tracker fixtures. The other one is Accessibility, in Beta. */
+const PAYMENTS = '[data-work-row][aria-label="Payments"]';
+/** The names of the workstreams on the page, from top to bottom. */
+const WORK_NAMES = `Array.from(document.querySelectorAll('[data-work-row]')).map((row) => row.getAttribute('aria-label')).join()`;
+const CHOSEN_WORK = `document.querySelector('[data-work-row][data-work-chosen]')?.getAttribute('aria-label')`;
+const FOCUSED_WORK = `document.activeElement?.closest('[data-work-row]')?.getAttribute('aria-label')`;
+/** The group that Payments stands under. */
+const PAYMENTS_GROUP = `document.querySelector('${PAYMENTS}')?.closest('[data-work-group]')?.dataset.workGroup`;
 
 async function main() {
   const synthetic = await bootSyntheticApp();
@@ -94,6 +100,9 @@ async function main() {
   })()`;
   const navBadge = (view) => js(navBadgeExpr(view));
   const waitBadge = (view, wanted) => cdp.waitFor(`${navBadgeExpr(view)} === ${wanted}`, `${view} badge ${wanted}`);
+
+  /** Waits until the page lists these workstreams, by name and in this order. */
+  const untilWork = (names, label) => until(`${WORK_NAMES} === ${q(names)}`, label);
 
   const goTo = async (view) => {
     await cdp.click(`[data-nav="${view}"]`, `${view} nav`);
@@ -961,62 +970,106 @@ async function main() {
       await cdp.waitFor(`!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`, 'shortcuts closed');
     });
 
-    // ── 11. Workstreams and Health ──
-    await section('workstreams and health', async () => {
+    // ── 11. Workstreams: found, opened, searched, and put in order ──
+    await section('workstreams: found, opened and searched', async () => {
       await goTo('workstreams');
-      await waitText('Payments', 'tracker workstreams');
-      check(await js(ONE_LINE_STREAM_TITLES), 'each workstream title sits on one line');
-      const streams = await text('[data-workspace-surface]');
-      for (const label of ['Linear', 'Plane', '3 issues', 'Accessibility', 'Review by you', 'Blocked on Morgan']) {
-        check(streams.includes(label), 'Workstreams shows ' + label);
+      // The server looks by itself only once it runs for real, so this run asks for it as a person can
+      await waitText('No workstreams yet', 'the page before anything was looked for');
+      await cdp.clickText('Look now', '[data-work-page]');
+      await waitRequest('/api/workstreams/find');
+      await untilWork('Payments,Accessibility', 'the work of both groups is found');
+      check(await js(ONE_LINE_WORK_NAMES), 'each name sits on one line');
+      equal(
+        await js(`Array.from(document.querySelectorAll('[data-work-title] [data-tab]')).map((tab) => tab.dataset.tab + ' ' + tab.dataset.count)`),
+        ['all 2', 'needs_you 1', 'moving 1', 'waiting 0'],
+        'the tabs count them by how they stand'
+      );
+      const row = (await text(PAYMENTS)).replace(/\s+/g, ' ');
+      for (const words of ['Needs you', 'One review waits for you.', 'Review: PAY-42 Show invoice total']) check(row.includes(words), `a row says "${words}"`);
+      check(!row.includes('Waits on'), 'a row whose work goes on names nobody that it waits on');
+      check(!row.includes('PAY-44'), 'its tasks stay folded until a press');
+      equal(await navBadge('workstreams'), 0, 'no count on Workstreams');
+
+      await cdp.pointerClick(`${PAYMENTS} > .work-row`, 'the middle of the Payments row');
+      await until(`Boolean(document.querySelector('${PAYMENTS}[data-work-open] [data-work-items="ready"]'))`, 'a press opens its tasks');
+      const inside = await text(`${PAYMENTS} [data-work-items]`);
+      for (const words of ['PAY-42', 'PAY-43', 'PAY-44', 'Review by you', 'Waits on Morgan', 'Pull requests without a task', 'Approved']) {
+        check(inside.includes(words), `an open workstream shows "${words}"`);
       }
-      check(!/Release Thread|workers running|New workstream|Settle|Open in T3|PAY-42/.test(streams), 'only tracker summaries show before expansion');
-      equal(await navBadge('workstreams'), 0, 'no thread count on Workstreams');
-      await cdp.pointerClick(`${PAYMENTS} > div`, 'the middle of the Payments header');
-      await waitText('PAY-42');
-      for (const label of ['PR open · Review by you', 'PR open · Code review blocked on Morgan', 'Open PRs', 'PR open · Approved']) {
-        check(await bodyHas(label), 'expanded workstream shows ' + label);
-      }
-      equal(await count('[data-workstream-id] :is(a[href^="t3code:"], a[href*="/threads/"])'), 0, 'no thread links');
-      equal(await count('[data-workstream-id] a[href$="PAY-42"][rel="noopener noreferrer"]'), 1, 'issue has a safe tracker link');
-      equal(await count('[data-workstream-id] a[href$="pull/87"][rel="noopener noreferrer"]'), 1, 'review links to the PR');
-      check(!(await bodyHas('PAY-45')), 'completed issues start hidden');
-      const choose = async (label, value) => js(`(() => {
-        const field = document.querySelector('select[aria-label="' + ${q(label)} + '"]');
-        field.value = ${q(value)};
-        field.dispatchEvent(new Event('change', { bubbles: true }));
-        return true;
-      })()`);
-      await choose('Focus', 'all');
+      check(!inside.includes('PAY-45'), 'a finished task stays folded');
+      await cdp.click(`${PAYMENTS} [data-work-done]`, 'the finished tasks');
       await waitText('PAY-45');
-      await choose('Focus', 'mine');
-      await until(`document.querySelectorAll('[data-workstream-id]').length === 1 && !document.body.innerText.includes('PAY-43')`, 'review by you filter');
-      await choose('Focus', 'blocked');
-      await waitText('PAY-43');
-      check(!(await bodyHas('PAY-42')), 'blocked on review isolates other reviewers');
-      await choose('Focus', 'active');
-      await choose('Tool', 'plane');
-      await waitText('Accessibility');
-      check(!(await bodyHas('Payments')), 'tracker filter hides Linear');
-      await choose('Tool', 'all');
-      check(await focusOn('[aria-label="Search workstreams"]'), 'search input takes focus');
+      equal(await count('[data-work-page] :is(a[href^="t3code:"], a[href*="/threads/"])'), 0, 'no thread links');
+      equal(await count(`${PAYMENTS} a[href$="PAY-42"][rel="noopener noreferrer"]`), 1, 'a task has a safe link to its tool');
+      equal(await count(`${PAYMENTS} a[href$="pull/87"][rel="noopener noreferrer"]`), 1, 'a review leads to its pull request');
+      const panel = await text('[data-work-panel]');
+      for (const words of ['Waits on you', 'You wait for', 'Where it lives', 'studio/core']) check(panel.includes(words), `the panel shows "${words}"`);
+
+      const showWork = (tab) => cdp.pointerClick(`[data-work-title] [data-tab="${tab}"]`, `Workstreams tab ${tab}`);
+      await showWork('needs_you');
+      await untilWork('Payments', 'only what needs the person');
+      await showWork('moving');
+      await untilWork('Accessibility', 'only what moves without them');
+      await showWork('all');
+      check(await focusOn('[aria-label="Search workstreams, tasks and people"]'), 'the search takes focus');
       await cdp.type('PAY-44');
-      await until(`document.querySelector('[aria-label="Search workstreams"]').value === 'PAY-44'`, 'search field updated');
-      await waitText('PAY-44');
-      check(!(await bodyHas('PAY-43')), 'search filters issues by key');
-      await cdp.click('[aria-label="Clear search"]');
-      await cdp.clickText('Expand all');
-      await waitText('WEB-31');
-      await cdp.clickText('Collapse all');
-      await until(`!document.body.innerText.includes('PAY-42') && !document.body.innerText.includes('WEB-31')`, 'collapsed all');
-      await cdp.clickText('Refresh', '[data-workspace-surface]');
+      await until(`document.querySelector('${PAYMENTS} [data-work-found="task"]')?.innerText.includes('Support multiple billing addresses')`, 'the search finds a task by its key and names it');
+      await untilWork('Payments', 'and leaves out the rest');
+      await cdp.click('[aria-label="Clear the search"]');
+      await untilWork('Payments,Accessibility', 'a cleared search shows all of it');
+      await cdp.click('[data-work-check]', 'Check now');
       await waitRequest('/api/workstreams/tracker/refresh');
       await cdp.click('[data-workspace="ws-beta"]');
-      await until(`!document.body.innerText.includes('Payments')`, 'the filter by group leaves out the others');
-      check(await bodyHas('Accessibility'), 'visible tracker remains');
+      await untilWork('Accessibility', 'the filter by group leaves out the others');
       await cdp.click('[data-workspace="all"]');
 
-      // The global palette still launches a thread, independently of the tracker.
+      // The search of the app finds one from any screen
+      await goTo('inbox');
+      await blurActive();
+      await cdp.press('k', { meta: true });
+      await waitText('Start a new thread');
+      await cdp.type('accessib');
+      await waitText('Beta · One task is open.', 'a workstream with its group beside it');
+      await cdp.press('Enter');
+      await until(`${CHOSEN_WORK} === 'Accessibility'`, 'and opens the page with that one chosen');
+      await until(`!document.querySelector('[aria-label="Command palette"]')`, 'the search window is gone, or it takes the next press');
+    });
+
+    await section('workstreams: context, Dismiss, a drag, and Undo', async () => {
+      await cdp.pointerClick(`${PAYMENTS} .work-name`, 'Payments');
+      await until(`${CHOSEN_WORK} === 'Payments'`, 'a press chooses it');
+      await cdp.press('c');
+      await until(`Boolean(document.activeElement?.matches('[data-work-context-field]'))`, 'C puts the caret into its context');
+      await cdp.type('The checkout, and everything about invoices.');
+      await cdp.press('Escape');
+      await until(`document.querySelector('[data-work-context="written"]')?.innerText.includes('Saved')`, 'what was typed saves once the field is left');
+
+      // Whoever dismisses one goes on to the next, without the mouse
+      await cdp.pointerClick(`${PAYMENTS} [data-work-dots]`, 'the menu of Payments');
+      await cdp.waitFor(`Boolean(document.querySelector('[data-work-menu="all"]'))`, 'its menu');
+      await cdp.clickText('Dismiss', '[data-work-menu]');
+      await cdp.waitFor(`Boolean(document.querySelector('[data-work-menu="dismiss"]'))`, 'the three reasons');
+      await cdp.clickText('Out of date', '[data-work-menu]');
+      await untilWork('Accessibility', 'a dismissed one leaves the list');
+      await until(`!document.querySelector('[data-work-menu]')`, 'the menu closes');
+      await until(`${CHOSEN_WORK} === 'Accessibility' && ${FOCUSED_WORK} === 'Accessibility'`, 'the next one has the mark and the focus');
+      await cdp.click('[data-work-away="dismissed"] .work-fold', 'the dismissed ones');
+      await cdp.click('[data-work-gone] [data-work-back]', 'Bring back');
+      await untilWork('Payments,Accessibility', 'the foot of the page brings it back');
+      await browser.navigate(`${synthetic.baseUrl}/?view=workstreams`);
+      await untilWork('Payments,Accessibility', 'both stand after a reload');
+      await until(`document.querySelector('[data-work-panel] [data-work-context]')?.innerText.includes('everything about invoices')`, 'and so does what was written');
+
+      equal(await js(PAYMENTS_GROUP), 'ws-alpha', 'a workstream starts in the group of its tracker');
+      await cdp.drag(`${PAYMENTS} .work-status`, '[data-work-group-line="ws-beta"]');
+      await until(`${PAYMENTS_GROUP} === 'ws-beta'`, 'a drag takes it to another group');
+      await cdp.press('z', { ctrl: true });
+      await until(`${PAYMENTS_GROUP} === 'ws-alpha'`, 'Undo puts it back');
+    });
+
+    // ── 12. Health ──
+    await section('health', async () => {
+      // The search of the app starts a thread, too
       await blurActive();
       await cdp.press('k', { meta: true });
       await waitText('Start a new thread');
@@ -1061,7 +1114,7 @@ async function main() {
       check((await js(`document.querySelectorAll('[data-notice]').length`)) > 15, 'About lists the work of others');
     });
 
-    // ── 12. Phone layout ──
+    // ── 13. Phone layout ──
     await section('phone: 390 x 844, no sideways scroll', async () => {
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
       await sleep(400);
@@ -1070,13 +1123,22 @@ async function main() {
         await sleep(350);
         await noOverflow(`phone ${view}`);
         if (view === 'workstreams') {
-          await waitText('Payments');
-          check(await js(ONE_LINE_STREAM_TITLES), 'workstream titles fit on a phone');
-          await cdp.clickText('Expand all');
-          await waitText('WEB-31');
+          await untilWork('Payments,Accessibility', 'the workstreams on a phone');
+          check(await js(ONE_LINE_WORK_NAMES), 'the names of workstreams fit on a phone');
+          await cdp.click(`${PAYMENTS} .work-name`);
+          await until(`Boolean(document.querySelector('[data-work-side="page"] [data-work-task="PAY-42"]'))`, 'a press opens a page with its tasks');
           await sleep(350);
-          await noOverflow('expanded tracker workstreams');
-          check(await js(`[...document.querySelectorAll('[data-workstream-id]')].every(n => n.scrollWidth <= n.clientWidth)`), 'no sideways scroll inside expanded workstreams');
+          await noOverflow('the page of a workstream');
+          check(await js(`[...document.querySelectorAll('[data-work-side="page"] *')].every((n) => n.scrollWidth <= n.clientWidth || !['auto', 'scroll'].includes(getComputedStyle(n).overflowX))`), 'and nothing in it scrolls sideways');
+          await cdp.click('[aria-label="Back to all workstreams"]');
+          await until(`!document.querySelector('[data-work-side="page"]')`, 'and closes again');
+          await cdp.setViewport({ width: 320, height: 400, scale: 2, mobile: true });
+          await sleep(350);
+          check(
+            await js(`(() => { const notes = [...document.querySelectorAll('[data-work-note]')]; return notes.length > 0 && notes.every((note) => note.clientHeight > note.querySelector('p').offsetHeight + 8); })()`),
+            'a notice above a list that is longer than the screen is as high as its words'
+          );
+          await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
         }
       }
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount - 3}`, 'phone queue');
@@ -1208,7 +1270,7 @@ async function main() {
       await until(QUEUE_ON_SCREEN, 'and from the list it leads to Needs you, inside the app');
     });
 
-    // ── 13. One tap accepts a safe default, from the phone ──
+    // ── 14. One tap accepts a safe default, from the phone ──
     await section('approve default: one tap sends the safe default', async () => {
       await openCard(CARD.artifacts);
       // The button in the row has the same words and only chooses. The one at the head sends.
@@ -1231,7 +1293,7 @@ async function main() {
       check(sent[0].text.includes('Save it to the shared folder at 17:00 PKT'), 'the message carries the accepted default');
     });
 
-    // ── 14. A hidden group leaves the app while its work keeps arriving, and takes its workstreams along ──
+    // ── 15. A hidden group leaves the app while its work keeps arriving, and takes its workstreams along ──
     await section('groups: hide, keep collecting, move a workstream, show again', async () => {
       const openCards = synthetic.store.listCards('open');
       const alpha = openCards.filter((c) => c.workspace === 'ws-alpha').length;
@@ -1239,15 +1301,18 @@ async function main() {
       check(beta > 0, 'Beta has an open card to hide');
       const waiting = await navBadge('comms');
       const toggle = (id) => cdp.click(`[data-context-toggle="${id}"]`, `${id} switch`);
-      const contextOf = (row) => `document.querySelector(${q(`${row} [data-context-picker]`)})?.innerText.trim()`;
-      const movePayments = async (choice) => {
-        await cdp.pointerClick(`${PAYMENTS} [data-context-picker]`, 'group picker');
-        await cdp.waitFor(`document.querySelectorAll('[role="menu"] [role="menuitemradio"]').length === 2`, 'group menu');
-        equal(await js(`document.querySelector(${q(`${PAYMENTS} h2 button`)}).getAttribute('aria-expanded')`), 'false', 'the group picker leaves the row closed');
-        await cdp.clickText(choice, '[role="menu"]');
+      const movePayments = async (group, id) => {
+        await cdp.pointerClick(`${PAYMENTS} .work-name`, 'Payments');
+        await cdp.press('g');
+        await cdp.waitFor(`Boolean(document.activeElement?.closest('[data-work-menu="move"]'))`, 'the groups, with the caret in their search');
+        await cdp.type(group);
+        await cdp.press('Enter');
+        await until(`${PAYMENTS_GROUP} === ${q(id)}`, `Payments moves to ${group}`);
       };
 
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await goTo('workstreams');
+      await movePayments('Beta', 'ws-beta');
       await goTo('settings');
       await until(`document.querySelectorAll('[data-context]').length === 2`, 'Settings lists both groups');
       check(
@@ -1262,12 +1327,9 @@ async function main() {
       await waitBadge('inbox', alpha);
       await waitBadge('comms', waiting - 1);
       await goTo('workstreams');
-      await waitText('Payments', 'the visible workstreams');
-      check(!(await bodyHas('Accessibility')), 'Workstreams leaves out the hidden group');
-      equal(await js(contextOf(PAYMENTS)), 'Alpha', 'a workstream starts in the group its tracker belongs to');
-      await movePayments('Beta (hidden)');
-      await until(`!document.querySelector(${q(PAYMENTS)})`, 'a workstream moved to a hidden group leaves with it');
-      await waitText('Payments moved to Beta', 'where the workstream went');
+      await until(`document.querySelector('[data-work-away="hidden"]')?.dataset.count === '1'`, 'the foot of Workstreams has the way back to the hidden group');
+      await untilWork('', 'its own workstream leaves with it, and so does the one that was moved there');
+      check(await bodyHas('All of your work is hidden'), 'and the page says why nothing is listed');
 
       // What a collector stores when the hidden group gets a new ask
       synthetic.store.upsertCard({
@@ -1286,16 +1348,17 @@ async function main() {
       await waitText('Asked while Beta was hidden', 'the ask that came in while it was hidden');
       await browser.navigate(synthetic.baseUrl);
       await goTo('workstreams');
-      await until(`Boolean(document.querySelector(${q(PAYMENTS)})) && document.body.innerText.includes('Accessibility')`, 'showing Beta brings back its own workstream and the one moved there');
-      equal(await js(contextOf(PAYMENTS)), 'Beta', 'the move survives a reload');
-      await movePayments('Alpha (default)');
-      await until(`${contextOf(PAYMENTS)} === 'Alpha'`, 'the default puts it back');
+      await untilWork('Payments,Accessibility', 'showing Beta brings back its own workstream and the one moved there');
+      equal(await js(PAYMENTS_GROUP), 'ws-beta', 'the move survives a reload');
+      await movePayments('Alpha', 'ws-alpha');
 
       await goTo('settings');
       await toggle('ws-alpha');
       await toggle('ws-beta');
       await waitBadge('inbox', 0);
-      for (const view of ['inbox', 'workstreams', 'comms']) {
+      await goTo('workstreams');
+      await until(`Boolean(document.querySelector('[data-work-empty="hidden"]')) && document.querySelector('[data-work-away="hidden"]')?.dataset.count === '2'`, 'Workstreams says so too, and lists both at its foot');
+      for (const view of ['inbox', 'comms']) {
         await goTo(view);
         await until(`Boolean(document.querySelector('[data-all-contexts-hidden]'))`, `${view} says that all groups are hidden`);
       }
@@ -1315,7 +1378,7 @@ async function main() {
       await until(QUEUE_ON_SCREEN, 'the queue is back');
     });
 
-    // ── 15. After an update an open page takes the version that runs ──
+    // ── 16. After an update an open page takes the version that runs ──
     await section('update: an open page takes the new version by itself, and waits for a press while a reply is half typed', async () => {
       // Only once, because the page that comes then asks too.
       cdp.on('Fetch.requestPaused', async ({ requestId }) => {
@@ -1372,16 +1435,16 @@ async function main() {
       await update();
       await comes(`document.querySelector('[data-settings-tab][aria-selected="true"]')?.dataset.settingsTab === 'connectors'`, 'and with the same section of Settings');
 
-      await goTo('workstreams');
-      const menu = 'select[aria-label="Focus"]';
-      await until(`Boolean(document.querySelector(${q(menu)}))`, 'a menu in Workstreams');
-      check(await focusOn(menu), 'the menu takes the focus');
-      await js(`document.querySelector(${q(menu)}).dispatchEvent(new Event('input', { bubbles: true }))`);
+      await cdp.pointerClick('[data-settings-tab="general"]', 'Automation');
+      const time = '[data-alert-time="start"]';
+      await until(`Boolean(document.querySelector(${q(time)}))`, 'the time when the quiet hours start');
+      check(await focusOn(time), 'the time takes the focus');
+      await js(`document.querySelector(${q(time)}).dispatchEvent(new Event('input', { bubbles: true }))`);
       await update();
-      await comes(`Boolean(document.querySelector(${q(menu)}))`, 'what a person picked in a menu does not hold the new page back');
+      await comes(`Boolean(document.querySelector(${q(time)}))`, 'a time that a person picked does not hold the new page back');
     });
 
-    // ── 16. What an agent asks with T3's own form stands in the card, and one press sends all of it ──
+    // ── 17. What an agent asks with T3's own form stands in the card, and one press sends all of it ──
     await section('a question of T3: its form in the card, by mouse and on a phone', async () => {
       const questions = readQuestions([
         { id: 'size', header: 'Size', question: 'Which size should the banner have?',
