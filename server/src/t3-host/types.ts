@@ -108,9 +108,10 @@ export const newThreadSettings = newThreadChoices.extend({
   projectSettingsFolded: z.boolean().optional().catch(undefined),
 });
 export type NewThreadSettings = z.infer<typeof newThreadSettings>;
-/** A project of T3's list. Its folder is left out: it names the person's home, and T3 knows it by the ID. */
+/** A project of T3's list. Its folder names the person's home, so it stays on this server. */
 export const project = newThreadChoices.pick({ defaultModelSelection: true, defaultThreadEnvMode: true }).extend({
   id: threadId, title: z.string().max(1000), archivedAt: z.string().nullish(), deletedAt: z.string().nullish(),
+  workspaceRoot: z.string().min(1).max(4096).optional().catch(undefined),
 });
 export type Project = z.infer<typeof project>;
 export const runtimeRequest = pending.extend({ status: z.string() });

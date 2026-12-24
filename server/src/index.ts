@@ -3838,7 +3838,8 @@ export async function createApp(opts?: {
     const ids = startIds(environmentId, asked.projectId, press, asked.message);
     const key = clientRequestKey(ids.commandId, 'machine-start');
     const done = (threadId: string): StartAnswer => ({ code: 200, answer: {
-      ok: true, threadId, threadLink: `t3-thread://v2/${environmentId}/${threadId}`, snapshot: sync.emitSnapshot(),
+      ok: true, threadId, threadLink: `t3-thread://v2/${environmentId}/${threadId}`, linkOut: environments.linkOut(environmentId),
+      snapshot: sync.emitSnapshot(),
     } });
     const failed = (error: string, code: number, unclear: boolean): StartAnswer => ({ code, answer: {
       error, ...(code === 503 && { repeat: true }), ...(unclear ? { mayHaveArrived: true } : { dispatchFailedBeforeDelivery: true }),
@@ -3936,11 +3937,11 @@ export async function createApp(opts?: {
       })
       .parse(req.body);
 
+    if (body.title && isExcludedThreadTitle(config, body.title)) {
+      return reply.code(403).send({ error: `${BRAND.name} is set to leave out threads with this title. Pick another one.`, dispatchFailedBeforeDelivery: true });
+    }
     if (body.environmentId) {
       const { environmentId, projectId, message, title, provider, model, options, worktree, branch } = body;
-      if (title && isExcludedThreadTitle(config, title)) {
-        return reply.code(403).send({ error: `${BRAND.name} is set to leave out threads with this title. Pick another one.`, dispatchFailedBeforeDelivery: true });
-      }
       try {
         store.assertWritable();
       } catch {
@@ -3959,14 +3960,8 @@ export async function createApp(opts?: {
         dispatchFailedBeforeDelivery: true,
       });
     }
-    if (project.excluded) {
-      return reply.code(403).send({ error: 'Project is excluded by policy' });
-    }
-    if (!project.exists) {
-      return reply.code(404).send({ error: 'Active T3 project not found' });
-    }
-    if (body.title && isExcludedThreadTitle(config, body.title)) {
-      return reply.code(403).send({ error: 'Thread title is excluded by policy' });
+    if (project.excluded || !project.exists) {
+      return reply.code(project.excluded ? 403 : 404).send({ error: 'T3 no longer has that project. Pick another one.', dispatchFailedBeforeDelivery: true });
     }
     const startOptsCheck = await catalogService.validateOptions(
       store,
@@ -3993,7 +3988,7 @@ export async function createApp(opts?: {
       if (inFlightThreadStartRequests.has(startRequestKey) ||
           !reserveRequest(startRequestKey, { retryUncertain: body.confirmNotDelivered })) {
         return reply.code(409).send({
-          error: 'This workstream launch was already submitted. Check T3 before retrying.',
+          error: 'This start went out already. Look in T3 whether the thread is there before you start it again.',
         });
       }
       inFlightThreadStartRequests.add(startRequestKey);
@@ -4021,7 +4016,7 @@ export async function createApp(opts?: {
       return reply
         .code(res.timedOut ? 504 : 502)
         .send({
-          error: res.stderr || 'Failed to start T3 thread',
+          error: res.stderr || 'T3 did not start the thread. Look in T3 whether it is there before you try again.',
           ...(preDelivery ? { dispatchFailedBeforeDelivery: true } : {}),
         });
     }

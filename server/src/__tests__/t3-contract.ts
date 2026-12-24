@@ -38,6 +38,8 @@ const thread = z.object({
   delegatedFrom: z.object({ environmentId: id, threadId: id, title: text }).optional(),
   createdAt: moment, updatedAt: moment, archivedAt: moment.nullable(), settledAt: moment.nullable(),
   snoozedUntil: moment.nullable(), deletedAt: moment.nullable(),
+  /** The branch it works on, and its worktree when it has one of its own. */
+  branch: id.nullable(), worktreePath: id.nullable(),
 });
 export const isSubagent = ({ lineage }: Json): boolean => lineage.relationshipToParent === 'subagent';
 
@@ -141,14 +143,23 @@ export const provider = z.object({
   auth: z.object({ status: z.enum(['authenticated', 'unauthenticated', 'unknown']) }), checkedAt: moment,
   models: z.array(z.object({ slug: id, name: id, isCustom: z.boolean() })),
 });
+const plan = z.object({ instanceId: id, model: id, options: z.array(z.object({ id, value: z.union([text, z.boolean()]) })).optional() });
+/** What a new thread starts with. A project can have a choice of its own for each of these. */
+const startsWith = z.object({
+  defaultModelSelection: plan.nullable(), fallbackModelSelection: plan.nullable(),
+  defaultRuntimeMode: z.enum(['approval-required', 'auto-accept-edits', 'auto', 'full-access']),
+  defaultThreadEnvMode: z.enum(['local', 'worktree']).nullable(), newWorktreesStartFromOrigin: z.boolean(),
+});
+export const settings = startsWith.extend({ projectSettingsOverrides: z.record(id, startsWith.partial()), projectSettingsFolded: z.boolean() });
 export const serverConfig = z.object({
-  environment: descriptor, providers: z.array(provider),
+  environment: descriptor, providers: z.array(provider), settings,
   directEndpoints: z.array(z.object({ kind: z.enum(['lan', 'tailnet']), httpBaseUrl: z.string().url() })),
 });
 /** What the stream of the settings sends: all of them at first, and later what changed. */
 const settingsChange = z.discriminatedUnion('type', [
   z.object({ type: z.literal('snapshot'), config: serverConfig }),
   z.object({ type: z.literal('providerStatuses'), payload: z.object({ providers: z.array(provider) }) }),
+  z.object({ type: z.literal('settingsUpdated'), payload: z.object({ settings }) }),
 ]);
 /** A machine as `peerLinks.list` gives it. `peerLinks.names` gives its first two fields alone. */
 export const linkedMachine = z.object({
@@ -213,6 +224,8 @@ export interface T3UnderTest {
   script(threadId: string, steps: AgentStep[]): Promise<void>;
   /** Answers the question that a thread waits on, as a person does in T3. */
   answer(threadId: string, text: string): Promise<void>;
+  /** Changes T3's settings, as a person does there. */
+  set(change: Partial<z.infer<typeof settings>>): Promise<void>;
   /** Makes T3 read its repositories again, which it tells everybody who has the list open. */
   readRepositories(): Promise<void>;
   /** Adds what months of work leave behind: a done subagent of a settled thread, and 26 threads settled after that. Names the first of those. */
@@ -225,13 +238,15 @@ export const SHELL = 'orchestration.subscribeShell';
 export const WATCH = 'orchestration.subscribeThread';
 export const THREAD = 'orchestration.getThreadProjection';
 export const COMMAND = 'orchestration.dispatchCommand';
+export const LAUNCH = 'orchestration.launchThread';
+export const FOLDER = 'vcs.refreshStatus';
 export const SETTINGS = 'subscribeServerConfig';
 /** What this app asks T3 to leave out of its list. A T3 that does not know these leaves nothing out. */
 export const SHORT_LIST = { omitIdleSubagents: true, omitOlderSettled: true };
 /** The methods this app uses, and the scope each needs. Another scope is not enough, and the refusal names this one. */
 export const SCOPE_FOR: Record<string, string> = {
   'server.getConfig': READ, [SETTINGS]: READ, [SHELL]: READ, [WATCH]: READ, [THREAD]: READ, 'peerLinks.names': READ,
-  [COMMAND]: OPERATE, 'peerLinks.list': 'access:read', 'peerLinks.pairClient': 'access:write',
+  [FOLDER]: READ, [COMMAND]: OPERATE, [LAUNCH]: OPERATE, 'peerLinks.list': 'access:read', 'peerLinks.pairClient': 'access:write',
 };
 const GRANT = {
   grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
@@ -388,9 +403,16 @@ const message = (threadId: string, words: string, more: object = {}) => ({
   type: 'message.dispatch', commandId: randomUUID(), messageId: randomUUID(), threadId, text: words, attachments: [],
   createdBy: 'user', creationSource: 'web', dispatchMode: { type: 'start_immediately' }, ...more,
 });
+/** What starts a thread in the project of another one, on the same plan. */
+const start = ({ projectId, modelSelection }: Json, words: string, workspaceStrategy: object = { type: 'root' }) => ({
+  commandId: randomUUID(), threadId: randomUUID(), creationSource: 'web', projectId, title: words, generateTitle: true, modelSelection,
+  runtimeMode: 'full-access', interactionMode: 'default', workspaceStrategy, initialMessage: { messageId: randomUUID(), text: words, attachments: [] },
+});
+const worktree = (baseRef: string, branch?: string) => ({ type: 'worktree', baseRef, ...(branch && { branch }), startFromOrigin: false });
 /** What a request has to say, for T3 to look at who asks at all. */
 const ASKED: Record<string, object> = {
   [WATCH]: { threadId: 'any' }, [THREAD]: { threadId: 'any' }, [COMMAND]: message('any', 'Hello'), 'peerLinks.pairClient': { environmentId: 'any' },
+  [FOLDER]: { cwd: '/any', localOnly: true }, [LAUNCH]: start({ projectId: 'any', modelSelection: { instanceId: 'any', model: 'any' } }, 'Hello'),
 };
 
 /** Waits until the turn that a message started is over, and says how it ended. The one before it can still have news then. */
@@ -747,6 +769,51 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
     }),
   },
   {
+    name: 'starts a thread once, whatever a second start with its ID says, and names it both times',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const { open } = t3.threads;
+      const { rows } = await follow(line, open);
+      const { thread: other } = await line.value(THREAD, readOf(open));
+      const sent = start(other, 'Count the pots, please.');
+      await t3.script(sent.threadId, says('Nine.'));
+      const first = await line.value(LAUNCH, sent);
+      const again = await line.value(LAUNCH, { ...start(other, 'Twice?'), commandId: sent.commandId });
+      assert.deepEqual([first, again].map((one) => [one.threadId, one.resumed]), [[sent.threadId, false], [sent.threadId, true]]);
+      await over(line, line.request(WATCH, { threadId: sent.threadId, acceptBoundedSnapshot: true }), sent.initialMessage.messageId);
+      const { thread: made, messages } = fits(threadRead, await line.value(THREAD, readOf(sent.threadId)), 'the new thread');
+      assert.deepEqual([made.projectId, made.createdBy, made.creationSource, made.worktreePath], [other.projectId, 'user', 'web', null]);
+      assert.deepEqual(messages.map((one) => one.text), ['Count the pots, please.', 'Nine.']);
+      await line.until('the new thread in the list', () => rowsOf(line, rows, sent.threadId).at(-1)?.status === 'completed');
+    }),
+  },
+  {
+    name: 'gives a new thread a worktree of its own from the branch its project is on, and makes no thread where that cannot be',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const { thread: other } = await line.value(THREAD, readOf(t3.threads.open));
+      const list = line.request(SHELL, SHORT_LIST);
+      const { snapshot } = await line.until('the list', () => line.values(list)[0]);
+      const { workspaceRoot: cwd } = snapshot.projects.find((one: Json) => one.id === other.projectId);
+      const { refName } = fits(z.object({ refName: id }), await line.value(FOLDER, { cwd, localOnly: true }), 'the branch of a project');
+      for (const [strategy, words] of [
+        [worktree('no-such-branch'), 'Base ref "no-such-branch" does not resolve to a commit in project '],
+        [worktree(refName, refName), `Branch "${refName}" already exists in project `],
+        [worktree(refName, `${refName}/pots`), `Branch "${refName}/pots" cannot be created in project `],
+      ] as const) {
+        const refused = start(other, 'Paint the pots, please.', strategy);
+        const { _tag, error } = await line.refusal(LAUNCH, refused);
+        assert.deepEqual([_tag, error._tag], ['Fail', 'OrchestrationV2ThreadLaunchError']);
+        assert.ok(error.message.startsWith(words), error.message);
+        assert.equal((await line.refusal(THREAD, readOf(refused.threadId))).error._tag, 'OrchestrationV2GetThreadProjectionError');
+      }
+      const sent = start(other, 'Paint the pots, please.', worktree(refName));
+      await t3.script(sent.threadId, says('They are blue.'));
+      assert.equal((await line.value(LAUNCH, sent)).threadId, sent.threadId);
+      await over(line, line.request(WATCH, { threadId: sent.threadId, acceptBoundedSnapshot: true }), sent.initialMessage.messageId);
+      const { thread: made } = fits(threadRead, await line.value(THREAD, readOf(sent.threadId)), 'the new thread');
+      assert.ok(made.worktreePath && made.worktreePath !== cwd && made.branch && made.branch !== refName, JSON.stringify(made));
+    }),
+  },
+  {
     name: 'holds a stream back while a client leaves it unacknowledged, and goes on after that',
     async check(t3) {
       const { open } = t3.threads;
@@ -789,6 +856,24 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       assert.equal(config.environment.environmentId, environmentId);
       const stream = line.request(SETTINGS, { omitKeybindings: true, workspaceSnapshotsOnDemand: true });
       assert.equal(settingsItem(await line.until('the settings', () => line.values(stream)[0])).type, 'snapshot');
+    }),
+  },
+  {
+    name: 'says what a new thread starts with, and sends all of it when a person changes something',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const { settings: before } = fits(serverConfig, await line.value('server.getConfig'), 'the settings');
+      const stream = line.request(SETTINGS, { omitKeybindings: true, workspaceSnapshotsOnDemand: true });
+      await line.until('the settings', () => line.values(stream)[0]);
+      const [defaultThreadEnvMode, defaultRuntimeMode] = [before.defaultThreadEnvMode === 'worktree' ? 'local' as const : 'worktree' as const, 'auto-accept-edits' as const];
+      await t3.set({ defaultThreadEnvMode, defaultRuntimeMode });
+      try {
+        const changed = await line.until('the change', () => line.values(stream).slice(1).map(settingsItem)
+          .find((one) => one.type === 'settingsUpdated' && one.payload.settings.defaultRuntimeMode === defaultRuntimeMode && one.payload.settings.defaultThreadEnvMode === defaultThreadEnvMode));
+        assert.deepEqual(changed.type === 'settingsUpdated' && changed.payload.settings, { ...before, defaultThreadEnvMode, defaultRuntimeMode });
+        assert.deepEqual(fits(serverConfig, await line.value('server.getConfig'), 'the settings after that').settings, { ...before, defaultThreadEnvMode, defaultRuntimeMode });
+      } finally {
+        await t3.set({ defaultThreadEnvMode: before.defaultThreadEnvMode, defaultRuntimeMode: before.defaultRuntimeMode });
+      }
     }),
   },
   {

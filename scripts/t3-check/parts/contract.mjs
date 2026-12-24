@@ -36,6 +36,7 @@ export async function run({ report, rig, scene, dusk }) {
     linked: machine === 'laptop' ? scene.ids.studio : null,
     script: async (threadId, steps) => rig.script(machine, threadId, steps),
     answer: async (threadId, text) => rig.answer(machine, threadId, text),
+    set: async (patch) => { await (await rig.client(machine)).call('server.updateSettings', { patch }); },
     readRepositories: async () => {
       await sleep(REPOSITORIES_AFTER);
       await (await rig.client(machine)).list();

@@ -32,7 +32,7 @@ export interface NewThread {
   title?: string;
   /** Left out when T3 picks the plan. */
   plan?: { provider: string; model: string; options?: Readonly<Record<string, string>> };
-  /** Where a worktree of its own starts, such as a branch. Without it the thread works in the project's folder. */
+  /** Where a worktree of its own starts, such as a branch, or `HEAD` for the one the project is on. Without it the thread works in the project's folder. */
   worktree?: string;
   branch?: string;
 }

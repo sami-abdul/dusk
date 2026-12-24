@@ -574,6 +574,12 @@ export class RpcClient {
     return settings ? { settings, providers: parseProviderLimits(raw) } : null;
   }
 
+  /** The branch checked out in a folder on T3's computer, or null when there is none or T3 does not say. */
+  async branch(folder: string): Promise<string | null> {
+    const status = await this.call('vcs.refreshStatus', { cwd: folder, localOnly: true }).catch(() => null);
+    return z.object({ refName: z.string().min(1) }).safeParse(status).data?.refName ?? null;
+  }
+
   /**
    * Starts a thread, and says which one it is. T3 answers a command it knows with the thread it made for it, so
    * the same one can go out again. An error without an answer from T3 is an `UnknownOutcome`.

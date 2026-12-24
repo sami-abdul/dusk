@@ -955,6 +955,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const adapter = hosts.get(environmentId);
       return adapter ? { plans: adapter.sentLimits ?? aggregate.plans(environmentId), now: adapter.sentLimits !== null } : null;
     },
+    /** Where the person opens a machine's threads: in T3's app, or in T3 on the web. */
+    linkOut: (environmentId: string) => hosts.get(environmentId)?.host.linkOut ?? 'app',
     /**
      * Starts a thread on a machine over its connection, and says in which project and what T3 calls it there. `offers`
      * says whether these plans have the picked one. It fails with an `UnknownOutcome` when the thread may have started.

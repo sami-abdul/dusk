@@ -728,14 +728,17 @@ export class T3HostAdapter {
     if (now && asked.plan && !offers(now.providers)) throw new HostError(`${name} no longer has the plan or the model you picked. Pick another one.`, 400);
     const plan = asked.plan ? pickedPlan(asked.plan) : machine && planFor(machine, project, Date.now());
     if (machine && !plan) throw new HostError(`T3 on ${name} has no plan that can run now. Sign in to one there first.`, 409);
-    const command = machine && plan && launchOf(asked, plan, ids, project, machine);
+    // T3's own window names the branch too: a start from `HEAD` would leave out what is new at the remote.
+    const start = asked.worktree === 'HEAD' && project.workspaceRoot
+      ? { ...asked, worktree: await client.branch(project.workspaceRoot) ?? 'HEAD' } : asked;
+    const command = machine && plan && launchOf(start, plan, ids, project, machine);
     if (!command) throw new HostError(`T3 on ${name} did not say how much an agent may do there. Start the thread in T3.`, 409);
     if (!askerStillIn()) throw new HostError(SIGNED_OUT, 409);
     try {
       return await client.launch(command);
     } catch (error) {
       if (!(error instanceof HostError) || error.status !== 502) throw error;
-      throw new HostError(whyNotStarted(error.said, asked, project.title, name), 502);
+      throw new HostError(whyNotStarted(error.said, start, project.title, name), 502);
     }
   }
 

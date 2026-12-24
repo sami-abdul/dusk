@@ -25,6 +25,7 @@ async function underTest(): Promise<T3UnderTest> {
     code: async (scopes) => t3.makeCode([...scopes]),
     script: async (threadId, steps) => t3.script(threadId, steps),
     answer: async (threadId, text) => t3.answer(threadId, text),
+    set: async (change) => { t3.set(change); },
     readRepositories: async () => { t3.readRepositories(); },
     oldWork: async () => {
       const settledAt = (minute: number) => new Date(Date.parse(date) + minute * 60_000).toISOString();
