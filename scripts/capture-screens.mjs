@@ -120,7 +120,9 @@ async function main() {
         await cdp.waitFor(`document.querySelectorAll('[data-work-row]').length >= 5`, 'the workstreams');
         await setTheme(theme === 'dark');
         if (size.mobile) await shot(`${name}-list-${theme}`);
-        await cdp.click('[data-work-row="shop"] .work-name', 'the online shop');
+        await cdp.pointerClick('[data-work-row="shop"] .work-name', 'the online shop');
+        // Out of the way, or its row shows what it shows under a mouse
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
         await cdp.waitFor(`Boolean(document.querySelector('${size.mobile ? '[data-work-side="page"] ' : ''}[data-work-items="ready"]'))`, 'its tasks');
         await shot(`${name}-${theme}`);
       }
