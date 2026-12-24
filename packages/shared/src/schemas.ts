@@ -6,6 +6,7 @@
  */
 
 import { z } from 'zod';
+import { askItemSchema, askReadingSchema } from './contracts/asks.schema.js';
 import { commsPersonSchema } from './contracts/comms.schema.js';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
 import { t3HealthSchema } from './contracts/environments.schema.js';
@@ -15,7 +16,7 @@ import { pageAlertSchema } from './contracts/page-alerts.schema.js';
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
 import type { StateChanges } from './state-changes.js';
 import {
-  HOST_CAPABILITY_NAMES, REPLY_MAX_CHARS,
+  HOST_CAPABILITY_NAMES, LONGEST_BROUGHT, REPLY_MAX_CHARS,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState,
   type AutomationTaskConfig, type CommsItem, type CommsMessage, type DashboardSnapshot, type HealthCheck,
   type HealthResponse, type HostCapabilities, type InboxCard, type LiveEventMap, type LiveEventName,
@@ -25,6 +26,7 @@ import {
 } from './types.js';
 
 export * from './contracts/access.schema.js';
+export * from './contracts/asks.schema.js';
 export * from './contracts/comms.schema.js';
 export * from './contracts/environments.schema.js';
 export * from './contracts/found-workstreams.schema.js';
@@ -78,6 +80,7 @@ export const needsOperatorItemSchema = z.object({
   sensitive: z.boolean().optional(),
   deadlinePkt: nullableText,
   deadlineAt: nullableText.optional(),
+  reading: askItemSchema.optional(),
 }) satisfies z.ZodType<NeedsOperatorItem>;
 
 export const inboxCardSchema = z.object({
@@ -121,6 +124,8 @@ export const inboxCardSchema = z.object({
   metadata: z.record(z.unknown()),
   updatedAt: z.string(),
   reopenedAt: z.string().optional(),
+  askReading: askReadingSchema.optional(),
+  askReadSince: z.string().optional(),
 }) satisfies z.ZodType<InboxCard>;
 
 // ---- Workstreams ----
@@ -576,10 +581,13 @@ export const cardDecideRequestSchema = z.object({
     .array(
       z.object({
         index: z.number().int().min(0).max(50),
-        choice: z.enum(['default', 'approve', 'override', 'hold', 'defer', 'done'])
+        choice: z.enum(['default', 'approve', 'override', 'hold', 'defer', 'done', 'offered'])
           .transform((choice) => choice === 'defer' ? 'hold' as const : choice),
         awaitOperator: z.boolean().optional(),
-        overrideText: z.string().max(4000).optional(),
+        overrideText: z.string().max(LONGEST_BROUGHT + 2_000).optional(),
+        offered: z.union([z.number().int().min(0).max(20), z.enum(['default', 'missing'])]).optional(),
+        reading: z.string().max(64).optional(),
+        confirmed: z.boolean().optional(),
         expectedDefaultAction: z.string().max(4000).optional(),
         expectedAsk: z.string().max(4000).optional(),
         expectedContext: z.string().max(4000).nullable().optional(),
