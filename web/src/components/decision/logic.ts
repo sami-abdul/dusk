@@ -14,6 +14,8 @@ export interface StoredAnswer {
   choice: DecisionChoice;
   text: string;
   answeredAt: string;
+  /** Sent, but not known to have arrived. Until then it cannot be changed here. */
+  onItsWay?: boolean;
 }
 
 /** What the agent says it will do with an item, and under which condition. */
@@ -84,14 +86,21 @@ export interface DecisionDraft {
   /** Native T3 `user_input_request` `questionsHash` observed when `note` was drafted. */
   baseQuestionsHash?: string | null;
   /**
+   * The hash of the words that this answers. Only on a card of a paired machine, where the words can
+   * change while the ask keeps its ID. Other words then count as a newer ask.
+   */
+  question?: string;
+  /**
    * Set when this note was written for an earlier ask and kept when a newer one arrived: `text`
-   * for typed text, `reply` for a reply that may already have reached the agent. The composer
+   * for typed text, `reply` for a reply that may already have reached the agent. `again` is such a
+   * reply too, taken back while its ask still stands. The composer
    * says so until the person edits, sends or clears the note. It is never sent by itself.
    */
   askChanged?: AskChangedMark;
 }
 
-export type AskChangedMark = 'text' | 'reply';
+const MARKS = ['text', 'reply', 'again'] as const;
+export type AskChangedMark = (typeof MARKS)[number];
 
 /**
  * The draft with a new composer note. Any new note drops the `askChanged` mark, since the person
@@ -111,6 +120,13 @@ export function withNote(
   return next;
 }
 
+/** The draft once the person changes an answer in it: a message taken back is no longer the one that may have arrived. */
+export function withoutAgain(draft: DecisionDraft): DecisionDraft {
+  if (draft.askChanged !== 'again') return draft;
+  const { askChanged: _, ...rest } = draft;
+  return rest;
+}
+
 /** Whether an answer in the person's own words is being written for an item, and no other choice took its place. */
 const isWritten = (row: RowDraft) => (row.choice === 'override' || row.choice === null) && row.text.trim() !== '';
 
@@ -120,15 +136,8 @@ const typedPieces = ({ rows, note }: Pick<DecisionDraft, 'rows' | 'note'>, items
     .map(([index, { text }]) => (items.length > 1 ? `${items[Number(index)]?.itemNumber ?? Number(index) + 1}. ${text}` : text)),
   note,
 ].filter(Boolean);
-
-/** The same as one text, for a page with a single box. */
-export const typedText = (draft: Pick<DecisionDraft, 'rows' | 'note'>, items: readonly Pick<NeedsOperatorItem, 'itemNumber'>[]): string =>
-  typedPieces(draft, items).join('\n');
-
-/** The draft once that one text was edited. All of it is the note then, so no answer is in it twice. */
-export function withTypedText(draft: DecisionDraft, text: string): DecisionDraft {
-  return withNote({ ...draft, rows: Object.fromEntries(Object.entries(draft.rows).filter(([, row]) => !isWritten(row))) }, text, undefined);
-}
+/** The same as one text. */
+const typedText = (...typed: Parameters<typeof typedPieces>): string => typedPieces(...typed).join('\n');
 
 export const EMPTY_ROW: RowDraft = { choice: null, text: '' };
 
@@ -157,6 +166,7 @@ export function readAnswered(card: Pick<InboxCard, 'askMessageId' | 'items' | 'm
       choice: entry.choice as DecisionChoice,
       text: typeof entry.text === 'string' ? entry.text : '',
       answeredAt: typeof entry.answeredAt === 'string' ? entry.answeredAt : '',
+      ...(entry.onItsWay && { onItsWay: true }),
     };
   }
   return out;
@@ -897,8 +907,12 @@ export function sendSummary(answers: number, hasNote: boolean, files: number): s
 export const storedDraft = (draft: DecisionDraft, items: InboxCard['items']): string =>
   JSON.stringify({ ...draft, ...(items.length > 1 && { numbers: items.map((item, index) => item.itemNumber ?? index + 1) }) });
 
-/** A stored draft, read back defensively: storage can hold anything. */
-export function parseStoredDraft(raw: string | null, askMessageId: string | null): DecisionDraft {
+/** The questions a stored draft was written for, as far as `typedText` needs them. */
+export const questionsOf = ({ numbers }: { numbers?: unknown }): { itemNumber?: number }[] =>
+  (Array.isArray(numbers) ? numbers : []).map((number) => (Number.isInteger(number) ? { itemNumber: number } : {}));
+
+/** A stored draft, read back defensively: storage can hold anything. `question` is the hash of the words the card has now. */
+export function parseStoredDraft(raw: string | null, askMessageId: string | null, question: string | null = null): DecisionDraft {
   if (!raw) return emptyDraft(askMessageId);
   try {
     const parsed = JSON.parse(raw) as (Partial<DecisionDraft> & { numbers?: unknown }) | null;
@@ -926,14 +940,14 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
       rows[key] = rowDraft;
     }
     const note = typeof parsed.note === 'string' ? parsed.note : '';
+    const mark = MARKS.find((one) => one === parsed.askChanged);
+    const answers = typeof parsed.question === 'string' ? parsed.question : null;
     // A draft written against an older ask answers questions that are no longer on the card, so its choices
     // go. Everything typed stays as the note, marked, each answer with the number of its question.
-    if ((parsed.askMessageId ?? null) !== askMessageId) {
-      const questions = (Array.isArray(parsed.numbers) ? parsed.numbers : [])
-        .map((number) => (Number.isInteger(number) ? { itemNumber: number } : {}));
-      const kept = typedText({ rows, note }, questions);
-      const mark: AskChangedMark = parsed.askChanged === 'reply' ? 'reply' : 'text';
-      return kept.trim() ? { ...emptyDraft(askMessageId), note: kept, askChanged: mark } : emptyDraft(askMessageId);
+    if ((parsed.askMessageId ?? null) !== askMessageId || (question && answers && answers !== question)) {
+      const kept = typedText({ rows, note }, questionsOf(parsed));
+      const askChanged = mark === 'reply' || mark === 'again' ? 'reply' : 'text';
+      return kept.trim() ? { ...emptyDraft(askMessageId), note: kept, askChanged } : emptyDraft(askMessageId);
     }
     const reopened = Array.isArray(parsed.reopened)
       ? parsed.reopened.filter((n): n is number => Number.isInteger(n) && n >= 0)
@@ -950,7 +964,9 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
       reopened,
       note,
       ...(baseQuestionsHash !== undefined ? { baseQuestionsHash } : {}),
-      ...((parsed.askChanged === 'text' || parsed.askChanged === 'reply') && note.trim() ? { askChanged: parsed.askChanged } : {}),
+      ...(answers ? { question: answers } : {}),
+      // A choice alone can have reached the agent too.
+      ...(mark && (note.trim() || mark === 'again') ? { askChanged: mark } : {}),
     };
   } catch {
     return emptyDraft(askMessageId);

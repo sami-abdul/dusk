@@ -7,8 +7,10 @@ import { vi } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
 import * as address from '../t3-host/address.js';
 import type { ShellThread } from '../t3-host/types.js';
-import { COMMAND, LIVE_STATES, REFRESH, SCOPE_FOR, SETTINGS, SHELL, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow, settingsItem,
-  threadItem, threadRead, type AgentStep } from './t3-contract.js';
+import {
+  CLIENTS, COMMAND, FOLDER, LAUNCH, LIVE_STATES, REFRESH, SCOPE_FOR, SETTINGS, SHELL, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow,
+  settingsItem, threadItem, threadRead, type AgentStep,
+} from './t3-contract.js';
 
 /*
  * A stand-in for T3's server and its `t3` command. What it allows, refuses and answers is what T3
@@ -56,7 +58,7 @@ function rowOf(held: Held): Fields {
     forkedFrom: null, status: 'completed', latestRunId, latestRunStartedAt: latest?.startedAt ?? null, latestRunCompletedAt: latest?.completedAt ?? null,
     activeRunId: null, pendingRuntimeRequest: null, latestUserMessageAt: null, latestUserAuthoredMessageAt: null,
     itemCount: 2, createdAt: date, updatedAt: date, archivedAt: null, settledOverride: null, settledAt: null, unsettledAt: null,
-    snoozedUntil: null, deletedAt: null, ...told, latestVisibleMessage: null,
+    snoozedUntil: null, deletedAt: null, branch: null, worktreePath: null, ...told, latestVisibleMessage: null,
     modelSelection: { instanceId: told.providerInstanceId, ...told.modelSelection },
     lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: told.id, ...told.lineage },
   };
@@ -158,20 +160,22 @@ const AHEAD = 8;
 /** How many of the things in a thread are in its newest part, and in each part before it, where T3 gives a thread part by part. */
 const NEWEST = 500, BEFORE = 1000;
 
-export interface Session { token: string; scopes: string[]; expiresAt: number; sessionId: string }
+/** What T3 lists a session by: a name, and below it what the client says it runs on. */
+interface Client { label?: string; os?: string; deviceType: string }
+export interface Session { token: string; scopes: string[]; expiresAt: number; sessionId: string; client: Client }
 /** T3's sessions last 30 days. */
 const A_MONTH = 30 * 24 * 3600;
 export const session = (scopes = ['orchestration:read', 'orchestration:operate'], seconds = A_MONTH): Session => {
   const sessionId = randomUUID(), expiresAt = Date.now() + seconds * 1000;
   const claims = { v: 1, kind: 'session', sid: sessionId, sub: 'one-time-token', scopes, method: 'bearer-access-token', iat: Date.now(), exp: expiresAt };
-  return { token: Buffer.from(JSON.stringify(claims)).toString('base64url') + '.' + randomUUID(), scopes, expiresAt, sessionId };
+  return { token: Buffer.from(JSON.stringify(claims)).toString('base64url') + '.' + randomUUID(), scopes, expiresAt, sessionId, client: { deviceType: 'desktop' } };
 };
 
 /** What a pairing code made in T3 allows. */
 export const T3_SCOPES = ['orchestration:read', 'orchestration:operate', 'terminal:operate', 'relay:read', 'access:read', 'access:write', 'relay:write'];
 
 /** What a stand-in asks of the one it links to. */
-interface Peer { id: string; state: { label: string }; up(): boolean; makeCode(scopes?: string[]): string }
+interface Peer { id: string; state: { label: string }; up(): boolean; makeCode(scopes?: string[], label?: string): string }
 
 /** A machine a T3 links to, as `peerLinks.list` and `t3 environment list` report it. */
 export interface Link {
@@ -197,12 +201,14 @@ export type StandIn = Awaited<ReturnType<typeof standInT3>>;
 
 export async function standInT3(id: string, cleanup: (() => void | Promise<void>)[]) {
   /** Every code and session this T3 knows, and each secret it ever gave out. */
-  const codes = new Map<string, string[]>();
+  const codes = new Map<string, { scopes: string[]; label?: string }>();
   const sessions = [session()];
   const secrets: string[] = [sessions[0].token];
   const tickets = new Map<string, { asking: Session; until: number }>();
   /** The threads this T3 holds. */
   const threads = new Map<string, Held>();
+  /** The projects it lists. Each is a repository with the branches of `state.branches`. */
+  const projects = new Map<string, Fields>([[project.id, project]]);
   /** T3's number of the last thing that happened. */
   let sequence = 1;
   const isNew = (threadId: string): Held =>
@@ -217,6 +223,18 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
 
   const state = { reads: 0, reject: false, sockets: 0, acks: 0,
     pings: 0, answerHeartbeat: true, sent: [] as Record<string, unknown>[],
+    /** Every start that made a thread. */
+    started: [] as Fields[],
+    /**
+     * What gets lost of the next message or start: T3's answer to it, or the command before T3 has it. The connection breaks with
+     * it. Or the reason: T3 made the thread, and says only that something failed.
+     */
+    loses: null as 'answer' | 'command' | 'reason' | null,
+    /** The branches of its projects. The first is checked out. Without any there is no commit yet, and T3 checks no base then. */
+    branches: ['main', 'spring-sale'],
+    /** What a new thread starts with. A new T3 is set like this. */
+    settings: { defaultModelSelection: null, fallbackModelSelection: null, defaultRuntimeMode: 'full-access',
+      newWorktreesStartFromOrigin: true, projectSettingsOverrides: {}, projectSettingsFolded: false } as Fields,
     /** The messages of the first thread, and its turns. */
     set messages(messages: Fields[]) {
       inOrder(main, main.messages);
@@ -274,15 +292,17 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     /** Every HTTP path it was asked for, and every RPC request's tag, in order. */
     paths: [] as string[], calls: [] as string[] };
 
-  /** Permissions that a code or a session of the `t3` command carries, null when there is none or it ended. */
+  /** The permissions and the name that a code or a session of the `t3` command carries, null when there is none or it ended. */
   const fromCommand = (kind: 'code' | 'session', value: string | undefined) => {
     const number = /^(?:code|cli-token)-(\d+)$/.exec(value ?? '')?.[1];
     if (!data || !number) return null;
-    try { return readFileSync(path.join(data, kind + '-' + number), 'utf8').trim().split(' ').filter(Boolean); } catch { return null; }
+    const read = (what: string) => readFileSync(path.join(data!, what + '-' + number), 'utf8').trim();
+    try { return { scopes: read(kind).split(' ').filter(Boolean), label: read('label') || undefined }; } catch { return null; }
   };
-  const makeCode = (scopes = T3_SCOPES) => {
+  /** Makes a code, with the name that its client gets in the list. T3's own page makes one without, and `t3 pair` calls it that. */
+  const makeCode = (scopes = T3_SCOPES, label?: string) => {
     const code = 'code-' + randomUUID();
-    codes.set(code, scopes.filter((scope) => !state.codesAllow || state.codesAllow.includes(scope)));
+    codes.set(code, { scopes: scopes.filter((scope) => !state.codesAllow || state.codesAllow.includes(scope)), label });
     secrets.push(code);
     return code;
   };
@@ -297,8 +317,9 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
   const sessionOf = (authorization: string | undefined): Session | undefined => {
     const token = authorization?.replace(/^Bearer /, '');
     const own = live().find((s) => s.token === token);
-    const scopes = own ? null : fromCommand('session', token);
-    return own ?? (token && scopes?.length ? { token, scopes, expiresAt: Date.now() + 60_000, sessionId: token.replace('token-', '') } : undefined);
+    const { scopes = [], label } = (own ? null : fromCommand('session', token)) ?? {};
+    return own ?? (token && scopes.length
+      ? { token, scopes, expiresAt: Date.now() + 60_000, sessionId: token.replace('token-', ''), client: { label, deviceType: 'bot' } } : undefined);
   };
   /** T3 closes the sockets of a session that is over, whoever ended it. */
   const hangUp = () => { for (const [client, { asking }] of lines) if (!sessionOf(asking.token)) client.close(1000); };
@@ -330,11 +351,14 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       state.codesTried.push(code);
       const allowed = allowedBy(code);
       if (!allowed) return refuse('invalid_credential');
-      const granted = requested.filter((scope) => allowed.includes(scope) && !state.withheld.includes(scope));
+      const granted = requested.filter((scope) => allowed.scopes.includes(scope) && !state.withheld.includes(scope));
       // T3 keeps a code that allows nothing of what was asked.
       if (!granted.length) return respond({ _tag: 'EnvironmentRequestInvalidError', code: 'invalid_request', reason: 'scope_not_granted' }, 400);
       spend(code);
       const given = session(granted, state.sessionSeconds);
+      // The name of the code wins over the client's own. What the client says it runs on stands below either.
+      given.client = { label: allowed.label ?? params.get('client_label') ?? undefined, os: params.get('client_os') ?? undefined,
+        deviceType: params.get('client_device_type') ?? 'unknown' };
       sessions.push(given);
       secrets.push(given.token);
       await state.tradeGate;
@@ -494,9 +518,21 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       // It is kept, so a thread that comes back is still the one a test speaks of.
       const gone = value.kind === 'thread.removed' ? threads.get(value.threadId) : undefined;
       if (gone) gone.place = 'deleted';
-      return { sequence: ++sequence, location: 'active', ...value, ...(value.thread ? { thread: hold(value.thread) } : {}) };
+      if (value.kind === 'project.removed') projects.delete(value.projectId);
+      const changed = value.project && { ...project, ...projects.get(value.project.id), ...value.project };
+      if (changed) projects.set(changed.id, changed);
+      return { sequence: ++sequence, ...(changed ? {} : { location: 'active' }), ...value, ...(changed && { project: changed }),
+        ...(value.thread ? { thread: hold(value.thread) } : {}) };
     }
-    if (value.type === 'providerStatuses') state.plans = value.payload.providers;
+    if (tag === SETTINGS) {
+      if (value.type === 'providerStatuses') state.plans = value.payload.providers;
+      if (value.type === 'settingsUpdated') {
+        // A choice that was taken back is left out. With its first change T3 also moves in what its projects were set to.
+        const { defaultThreadEnvMode, ...others } = { ...state.settings, projectSettingsFolded: true, ...value.payload.settings };
+        state.settings = { ...others, ...(defaultThreadEnvMode && { defaultThreadEnvMode }) };
+      }
+      return value.type === 'settingsUpdated' ? { ...value, payload: { settings: state.settings } } : value;
+    }
     if (tag !== WATCH) return value;
     const threadId = value.threadId ?? row.id;
     if (value.kind === 'snapshot') {
@@ -525,10 +561,13 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     if (!tell(tag, tag === WATCH ? values[0].threadId ?? row.id : undefined, ...sent)) throw new Error(`Nobody follows ${tag}`);
   }
   const list = (options: Fields): Fields => ({ kind: 'snapshot', snapshot: { schemaVersion: 2, snapshotSequence: sequence, eventLogId: 'events-1',
-    archivedThreads: [], projects: [project], threads: shortened([...threads.values()].filter((one) => one.place === 'list').map(rowOf), options) } });
-  /** T3 learned about the repositories. It says so to everybody with the list open, in a list that names no thread. */
-  const readRepositories = () => tell(SHELL, undefined, { kind: 'snapshot', resolvedRepositoryIdentityRoots: [project.workspaceRoot],
-    snapshot: { schemaVersion: 2, snapshotSequence: sequence, archivedThreads: [], projects: [project], threads: [] } });
+    archivedThreads: [], projects: [...projects.values()], threads: shortened([...threads.values()].filter((one) => one.place === 'list').map(rowOf), options) } });
+  /**
+   * T3 learned about the repositories. It says so to everybody with the list open, for each project as it is done with it,
+   * in a list that names that project alone and no thread.
+   */
+  const readRepositories = () => tell(SHELL, undefined, ...[...projects.values()].map((one) => ({ kind: 'snapshot', resolvedRepositoryIdentityRoots: [one.workspaceRoot],
+    snapshot: { schemaVersion: 2, snapshotSequence: sequence, archivedThreads: [], projects: [one], threads: [] } })));
 
   /** What the agent will do in the next turn of a thread. Until a test writes that down, it goes on working. */
   const scripts = new Map<string, AgentStep[]>();
@@ -631,7 +670,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       return unsupported('unreachable');
     }
     if (link.refuses) return unsupported(link.refuses);
-    const credential = link.peer.makeCode(asking.scopes.filter((scope) => T3_SCOPES.includes(scope)));
+    const credential = link.peer.makeCode(asking.scopes.filter((scope) => T3_SCOPES.includes(scope)),
+      `${asking.client.label?.slice(0, 80) ?? 'T3 Code client'} · via ${state.label}`);
     return success({ type: 'credential', environmentId, label, urls, credential, expiresAt: new Date(Date.now() + 180_000).toISOString() });
   }
 
@@ -651,6 +691,39 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     write(command);
     taken.set(command.commandId, ++sequence);
     return success({ sequence });
+  }
+
+  /** The thread that each start made. T3 takes the ID of one once too, and names that thread again. With another thread's ID beside it, it refuses. */
+  const started = new Map<string, string>();
+  function launch(command: Fields): object {
+    const { commandId, projectId, threadId, title, modelSelection, runtimeMode, interactionMode, workspaceStrategy: place, initialMessage } = command;
+    const refused = (message: string) => fail('OrchestrationV2ThreadLaunchError', { commandId, projectId, message });
+    const made = (id: string, resumed: boolean) => success({ threadId: id, projection: read(id), resumed });
+    const before = started.get(commandId);
+    if (before) return before === threadId ? made(before, true) : refused('Failed to launch thread');
+    const project = projects.get(projectId);
+    if (!project || threads.has(threadId)) return refused('Failed to launch thread');
+    const { instanceId } = modelSelection;
+    if (!state.plans.some((one) => one.instanceId === instanceId && one.enabled !== false)) {
+      return refused(`Provider instance "${instanceId}" is disabled for project ${projectId}.`);
+    }
+    const own = place.type === 'worktree';
+    if (own) {
+      const [{ branches }, { baseRef, branch }, where] = [state, place, `project "${project.title}"`];
+      if (branches.length && baseRef !== 'HEAD' && !branches.includes(baseRef)) {
+        return refused(`Base ref "${baseRef}" does not resolve to a commit in ${where} (${project.workspaceRoot}).`);
+      }
+      if (branches.includes(branch)) return refused(`Branch "${branch}" already exists in ${where}.`);
+      const beside = branches.find((one) => branch?.startsWith(`${one}/`) || one.startsWith(`${branch}/`));
+      if (beside) return refused(`Branch "${branch}" cannot be created in ${where}: branch "${beside}" exists.`);
+    }
+    started.set(commandId, threadId);
+    state.started.push(command);
+    const id = threadId.slice(0, 8);
+    hold({ id: threadId, title, projectId, providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode, interactionMode, status: 'idle',
+      updatedAt: date, branch: own ? place.branch ?? `t3code/${id}` : null, worktreePath: own ? `/work/worktrees/${id}` : null });
+    write({ ...initialMessage, threadId });
+    return made(threadId, false);
   }
 
   const ws = new WebSocketServer({ noServer: true });
@@ -705,8 +778,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       const { tag, payload } = frame;
       state.calls.push(tag);
       if (!knows(tag)) return exit(die('Unknown request tag: ' + tag));
-      for (const field of { [THREAD]: ['threadId'], [WATCH]: ['threadId'], [COMMAND]: ['commandId', 'threadId', 'messageId', 'text'],
-        'peerLinks.pairClient': ['environmentId'] }[tag as string] ?? []) {
+      for (const field of { [THREAD]: ['threadId'], [WATCH]: ['threadId'], [COMMAND]: ['commandId', 'threadId', 'messageId', 'text'], [FOLDER]: ['cwd'],
+        [LAUNCH]: ['commandId', 'projectId', 'title', 'runtimeMode', 'interactionMode'], 'peerLinks.pairClient': ['environmentId'] }[tag as string] ?? []) {
         if (typeof payload[field] === 'string') continue;
         return exit(die(`${field in payload ? `Expected string, got ${payload[field]}` : 'Missing key'}\n  at ["${field}"]`));
       }
@@ -731,14 +804,24 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
         return;
       }
       const plans = () => state.plans.map((one) => ({ ...one, token: secrets[0] }));
-      const config = { environment: describe(), providers: plans(), directEndpoints: state.endpoints };
+      const config = { environment: describe(), providers: plans(), settings: state.settings, directEndpoints: state.endpoints };
       if (tag === 'server.getConfig') return exit(success(config));
       if (tag === REFRESH) {
         state.plans = state.plans.map((one) => (one.instanceId === payload.instanceId ? { ...one, ...state.program } : one));
         tell(SETTINGS, undefined, { type: 'providerStatuses', payload: { providers: plans() } });
         return exit(success({ providers: plans() }));
       }
-      if (tag === COMMAND) return exit(take(payload));
+      if (tag === FOLDER) {
+        const known = [...projects.values()].some((one) => one.workspaceRoot === payload.cwd);
+        return exit(success({ isRepo: known, refName: (known && state.branches[0]) || null }));
+      }
+      if (tag === COMMAND || tag === LAUNCH) {
+        const { loses } = state;
+        state.loses = null;
+        const answer = loses !== 'command' && (tag === LAUNCH ? launch(payload) : take(payload));
+        if (loses === 'reason') return exit(fail('OrchestrationV2ThreadLaunchError', { message: 'Failed to launch thread' }));
+        return answer && !loses ? exit(answer) : client.terminate();
+      }
       const { threadId } = payload;
       if (threadId && !['list', 'archived'].includes(threads.get(threadId)?.place ?? '')) {
         return exit(fail('OrchestrationV2GetThreadProjectionError', { threadId }));
@@ -752,6 +835,10 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       streams.set(frame.id, stream);
       const first = (value: Fields) => chunk(client, frame.id, stream, [value]);
       if (tag === SETTINGS) return first({ type: 'snapshot', config });
+      if (tag === CLIENTS) {
+        const clientSessions = live().map(({ sessionId, scopes, client }) => ({ sessionId, scopes, client }));
+        return first({ version: 1, revision: 1, type: 'snapshot', payload: { pairingLinks: [], clientSessions } });
+      }
       if (tag === WATCH) {
         return first({ kind: 'snapshot', snapshotSequence: sequence, projection: read(threadId, undefined, true), historyCursor: null,
           hasMoreHistory: false, latestLocalTurnOrdinal: null });
@@ -780,6 +867,18 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     script(threadId: string, steps: AgentStep[]) { scripts.set(threadId, steps); },
     /** A person answers the question that a thread waits on, in T3 itself. */
     answer(threadId: string, text: string) { questions.get(threadId)!(text); },
+    /** A person changes something in T3's settings. */
+    set(change: Fields) {
+      const told = complete(SETTINGS, { type: 'settingsUpdated', payload: { settings: change } });
+      settingsItem(told);
+      tell(SETTINGS, undefined, told);
+    },
+    /** Adds a project, or changes one. Who has the list open is told, as in T3. */
+    project(fields: Fields) {
+      const told = complete(SHELL, { kind: 'project.updated', project: fields });
+      listItem(told);
+      tell(SHELL, undefined, told);
+    },
     /** A person goes back in a thread to before its last turns. T3 ends all of them at that moment. */
     goBack(threadId: string, turns: number) {
       const held = threads.get(threadId)!;
@@ -806,9 +905,9 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       secrets.push(given.token);
       return given;
     },
-    /** Ends every session, as removing the clients in T3 does. */
-    endSessions() {
-      sessions.splice(0, sessions.length, session());
+    /** Ends every session, as removing the clients in T3 does, or the one a person revokes there. */
+    endSessions(one?: Pick<Session, 'token'>) {
+      sessions.splice(0, sessions.length, ...(one ? sessions.filter((s) => s.token !== one.token) : [session()]));
       hangUp();
     },
     /** Links to another stand-in at these addresses, with full access unless a test says otherwise. */
@@ -842,19 +941,19 @@ export function installCommand(host: StandIn, file: string, args: string) {
   host.useData(data);
   writeFileSync(file, `#!/bin/sh
 printf '%s\\n' "$@" >> '${args}'
-did="$1 $2 $3"; ended="$4"; scopes=; json=
+did="$1 $2 $3"; ended="$4"; scopes=; json=; label=
 while [ $# -gt 0 ]; do
-  if [ "$1" = --scope ]; then scopes="$scopes $2"; json="$json,\\"$2\\""; fi
+  case "$1" in --scope) scopes="$scopes $2"; json="$json,\\"$2\\"" ;; --label) label="$2" ;; esac
   shift
 done
 case "$did" in
   'auth pairing create')
-    printf '%s' "$scopes" > '${data}'/code-$$
-    printf '{"id":"link-%s","credential":"code-%s","label":"Dusk"}' $$ $$ ;;
+    printf '%s' "$label" > '${data}'/label-$$; printf '%s' "$scopes" > '${data}'/code-$$
+    printf '{"id":"link-%s","credential":"code-%s","label":"%s"}' $$ $$ "$label" ;;
   'auth session issue')
-    printf '%s' "$scopes" > '${data}'/session-$$
+    printf '%s' "$label" > '${data}'/label-$$; printf '%s' "$scopes" > '${data}'/session-$$
     printf '{"sessionId":"cli-%s","token":"cli-token-%s","method":"bearer-access-token","scopes":[%s],' $$ $$ "\${json#,}"
-    printf '"subject":"cli-issued-session","client":{"label":"Dusk","deviceType":"bot"},"expiresAt":"2099-01-01T00:00:00.000Z"}' ;;
+    printf '"subject":"cli-issued-session","client":{"label":"%s","deviceType":"bot"},"expiresAt":"2099-01-01T00:00:00.000Z"}' "$label" ;;
   'auth session revoke')
     case "$ended" in cli-*) : > '${data}'/session-"\${ended#cli-}" ;; *) : > '${data}'/ended-"$ended" ;; esac
     printf 'Revoked session %s.\n' "$ended" ;;

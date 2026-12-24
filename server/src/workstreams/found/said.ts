@@ -175,6 +175,8 @@ export interface Said {
   sorted: Sorted;
   /** What of a row the person changed. Two rows whose parts they chose are two things to them. */
   settled: (row: SortedWorkstream) => Settled | undefined;
+  /** The groups that they named, by their keys: what they call each, and what it was called before that. */
+  called: ReadonlyMap<string, { name: string; found: string }>;
   /** What they wrote about a row, and about a group by its key. */
   context: (row: SortedWorkstream) => string | null;
   groupContext: (key: string) => string | null;
@@ -224,6 +226,10 @@ export function asSaid(sight: Sight, known: Known): Said {
       const all = one && { name: one.given?.name !== undefined || isBare(row), group: one.given?.group !== undefined || isBare(row), parts: made.has(one) };
       return all && isChanged(all) ? all : undefined;
     },
+    called: new Map(known.groups.flatMap(({ id, givenName, foundName }) => {
+      const key = sayings.get(id)?.key;
+      return key === undefined || givenName === null ? [] : [[key, { name: givenName, found: sorted.groups.find((group) => group.key === key)?.name ?? foundName ?? givenName }] as const];
+    })),
     context: (row) => rows.get(row)?.given?.context ?? null,
     groupContext: (key) => known.groups.find(({ id }) => sayings.get(id)?.key === key)?.context ?? null,
     dismissed: known.kept.flatMap((one) => {

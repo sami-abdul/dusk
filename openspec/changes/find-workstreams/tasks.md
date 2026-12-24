@@ -17,9 +17,9 @@
 
 ## 3. Found by the plan
 
-- [ ] 3.1 The picked plan sorts and names once, from names alone, only after the person agreed to it
-- [ ] 3.2 What it leaves out or makes up is caught, and the rules fill in
-- [ ] 3.3 No run when nothing is new, and the list says why no plan sorted it
+- [x] 3.1 The picked plan sorts and names once, from names alone, only after the person agreed to it
+- [x] 3.2 What it leaves out or makes up is caught, and the rules fill in
+- [x] 3.3 No run when nothing is new, and the list says why no plan sorted it
 
 ## 4. The person's changes
 

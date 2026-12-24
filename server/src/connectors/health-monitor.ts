@@ -594,7 +594,7 @@ export class ConnectorHealthMonitor {
         };
       }
 
-      if (response.status === 401 || response.status === 403) {
+      if (!keyVerdict && (response.status === 401 || response.status === 403)) {
         const { card } = this.fileRecoveryAlert(
           entry.id,
           'token_revoked',

@@ -1,8 +1,9 @@
 import { BRAND } from '@dusk/shared/brand';
 import type { WorkstreamsFinding } from '../../types.js';
 import { foundKey } from './groups.js';
-import type { KeptWorkstream } from './kept.js';
+import { keysOf, type KeptWorkstream } from './kept.js';
 import { dismissedOf, listOf, looking, rowsOf, type Before, type FoundList, type Listed, type Sight } from './look.js';
+import { Planning, type Sorter } from './planning.js';
 import { Memory } from './seen.js';
 import { looseOf } from './shown.js';
 import { inTurns } from './slices.js';
@@ -44,10 +45,14 @@ export interface FinderDependencies {
   shown: () => ReadonlyMap<string, KeptWorkstream['shown']>;
   /** The IDs of the groups on the screen. */
   groups: () => readonly string[];
+  /** The plan that the person picked to sort their work. */
+  sorter?: Sorter;
   warn?: (err: unknown) => void;
 }
 
 type Finding = Omit<WorkstreamsFinding, 'missing'>;
+/** How far the looks are. What a plan has to do with the list is said beside it. */
+type Looked = Pick<Finding, 'state' | 'note' | 'foundAt'>;
 
 /** All that a change of the person's can make another. */
 export interface Stand {
@@ -64,12 +69,14 @@ export interface Stand {
   went: Readonly<Record<string, string>>;
   /** How much stands under each group that something stands in. */
   loose: ReadonlyMap<string, StoredList['groups'][string]>;
+  /** What in the list no plan has placed. */
+  fresh: ReadonlySet<string>;
 }
 
 export class Finder {
   /** It is never changed, only another one is put in its place. */
   now: Stand;
-  finding: Finding = { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null };
+  private looked: Looked = { state: 'never', note: null, foundAt: null };
   private timer?: NodeJS.Timeout;
   private wroteTimer?: NodeJS.Timeout;
   private wakesAt = 0;
@@ -79,6 +86,8 @@ export class Finder {
   private isAsked = false;
   /** The person wrote something that the look under way may not know of. */
   private isBehind = false;
+  /** An answer of the plan is not in the list yet. */
+  private isAnswered = false;
   private isLooking = false;
   private isStopped = false;
   /** What was known at the last look, when that ended, and when the next one may begin. */
@@ -90,14 +99,41 @@ export class Finder {
   private written = '';
   private writtenAt = 0;
   private readonly memory: Memory;
+  private readonly planning: Planning;
 
   constructor(private readonly deps: FinderDependencies) {
     this.memory = new Memory(deps.saved, WRITE_MS);
+    this.planning = new Planning({
+      saved: deps.saved, sorter: deps.sorter, hidden: () => this.hidden(), known: () => ({ kept: this.now.kept, groups: deps.saved.groups() }), warn: deps.warn,
+      changed: () => deps.changed(),
+      answered: () => {
+        this.isAnswered = true;
+        void this.work();
+      },
+    });
     const stored = deps.saved.list();
     const kept = stored?.workstreams ?? [];
-    this.now = { sight: null, list: null, kept, rows: rowsOf(kept), dismissed: dismissedOf(kept), went: stored?.went ?? {}, loose: new Map(Object.entries(stored?.groups ?? {})) };
+    this.now = { sight: null, list: null, kept, rows: rowsOf(kept), dismissed: dismissedOf(kept), went: stored?.went ?? {}, loose: new Map(Object.entries(stored?.groups ?? {})), fresh: new Set() };
     // A change of the person's is written down before the first look too.
-    if (stored) this.finding = { state: stored.finding.foundAt === null ? 'never' : 'done', ...stored.finding };
+    if (stored) this.looked = { state: stored.finding.foundAt === null ? 'never' : 'done', note: null, foundAt: stored.finding.foundAt };
+  }
+
+  /** How far the finding is, and who sorted the list. */
+  get finding(): Finding {
+    const { looked: { state, note, foundAt }, planning: { finding } } = this;
+    if (state === 'done') return { ...finding, foundAt };
+    const { by, plan } = foundAt === null ? { by: null, plan: null } : finding;
+    return { state, by, plan, reason: null, note, foundAt };
+  }
+
+  /** How many threads and projects in the list no plan has placed since they came. */
+  get unsorted(): number {
+    const { now: { list, fresh }, planning, deps: { saved } } = this;
+    if (!list || !fresh.size || !planning.counts) return 0;
+    const hidden = saved.hiddenGroups();
+    const rows = list.rows.filter(({ one }) => !hidden.has(one.group)).flatMap(({ one }) => keysOf(one));
+    const heads = [...list.heads].filter(([, group]) => !hidden.has(group)).map(([ref]) => ref);
+    return new Set([...rows, ...heads].filter((key) => fresh.has(key))).size;
   }
 
   /** Looks by itself from now on. Until then it only does when the person asks. */
@@ -114,6 +150,7 @@ export class Finder {
     clearTimeout(this.timer);
     clearTimeout(this.wroteTimer);
     this.timer = undefined;
+    this.planning.drop();
     if (!this.now.list) return;
     this.write(true);
     this.memory.storeNow();
@@ -127,8 +164,14 @@ export class Finder {
   /** Looks because the person wants it. It returns at once. */
   find(): void {
     this.isAsked = true;
-    this.finding = { ...this.finding, state: 'reading', note: null };
+    this.planning.press();
+    this.looked = { ...this.looked, state: 'reading', note: null };
     void this.work();
+  }
+
+  /** To call when another plan may sort than before, or none any more. */
+  sorterChanged(): void {
+    if (!this.isStopped) this.planning.switched();
   }
 
   /** Takes what the person changed about their workstreams and groups: makes the list of the last look again with it, and writes it down. */
@@ -151,7 +194,7 @@ export class Finder {
     clearTimeout(this.wroteTimer);
     this.wroteTimer = setTimeout(() => {
       // The very first look waits until there is something to look at, and has these words then.
-      if (this.isStopped || (this.finding.foundAt === null && !this.isLooking)) return;
+      if (this.isStopped || (this.looked.foundAt === null && !this.isLooking)) return;
       this.isBehind = true;
       this.tell({ state: 'reading', note: null });
       void this.work();
@@ -178,14 +221,14 @@ export class Finder {
     if (!source.isThere() && !this.now.rows.length) {
       this.thereSince = 0;
       // The one that it waited for was taken out again.
-      if (this.finding.state === 'reading') this.tell({ state: 'never' });
+      if (this.looked.state === 'reading') this.tell({ state: 'never' });
       return;
     }
     this.thereSince ||= now;
     const waitsUntil = this.thereSince + ARRIVAL_MS;
     // Without a list there is nothing to go on with, and names that half of the work gave would stay.
-    if (this.finding.foundAt === null && !source.isRead() && now < waitsUntil) {
-      if (this.finding.state === 'never') this.tell({ state: 'reading' });
+    if (this.looked.foundAt === null && !source.isRead() && now < waitsUntil) {
+      if (this.looked.state === 'never') this.tell({ state: 'reading' });
       return this.wake(waitsUntil - now);
     }
     if (this.stampNow() === this.stamp && now < this.lookedAt + ANYWAY_MS) return this.wake(this.lookedAt + ANYWAY_MS - now);
@@ -200,27 +243,32 @@ export class Finder {
     do {
       await this.look();
       await this.memory.store(() => this.isStopped).catch((err: unknown) => this.deps.warn?.(err));
-    } while ((this.isAsked || this.isBehind) && !this.isStopped);
+    } while ((this.isAsked || this.isBehind || this.isAnswered) && !this.isStopped);
     this.isLooking = false;
     this.check();
   }
 
-  /** The keys of the groups that the person hid. One of the settings file has its ID for a key, and takes in the found one of the name they gave it. */
+  /**
+   * The keys of the groups that the person hid. One of the settings file has its ID for a key. Each takes in what is found
+   * under the name that they read of it, which can be one that they gave or that a plan did.
+   */
   private hidden(): Set<string> {
     const hidden = this.deps.saved.hiddenGroups();
     const stored = this.deps.saved.groups().filter(({ id }) => hidden.has(id));
-    return new Set([...hidden, ...stored.flatMap(({ key, givenName }) => [...(key ? [key] : []), ...(givenName ? [foundKey(givenName)] : [])])]);
+    return new Set([...hidden, ...stored.flatMap(({ key, foundName, givenName }) => [...(key ? [key] : []), ...[foundName, givenName].flatMap((name) => (name ? [foundKey(name)] : []))])]);
   }
 
+  /** All that a look goes by. Whether a plan can be asked is thought over after each one, so that is in it too. */
   private stampNow(): string {
-    return JSON.stringify([this.deps.source.stamp(), [...this.hidden()].sort()]);
+    const { source, sorter } = this.deps;
+    return JSON.stringify([source.stamp(), [...this.hidden()].sort(), sorter?.picked(), sorter?.byItself()]);
   }
 
   private async look(): Promise<void> {
     const { source } = this.deps;
-    const asked = this.isAsked;
-    this.isAsked = this.isBehind = false;
-    const isFirst = this.finding.foundAt === null;
+    const [asked, answered] = [this.isAsked, this.isAnswered];
+    this.isAsked = this.isBehind = this.isAnswered = false;
+    const isFirst = this.looked.foundAt === null;
     if (isFirst) this.tell({ state: 'reading' });
     if (asked) await this.readAgain();
     if (this.isStopped) return;
@@ -232,12 +280,13 @@ export class Finder {
       if (this.isStopped) return;
       this.take(sight, this.listFor(sight, { kept: this.now.kept, away, asked: asked || isFirst }), asked);
       if (!this.isAsked && !this.isBehind) {
-        this.finding = { state: 'done', by: 'rules', plan: null, reason: null, note: null, foundAt: asked || isFirst ? new Date().toISOString() : this.finding.foundAt };
+        this.looked = { state: 'done', note: null, foundAt: asked || isFirst || answered ? new Date().toISOString() : this.looked.foundAt };
+        this.planning.consider(sight, { asked, readyAt: asked || this.wasRead ? 0 : this.thereSince + ARRIVAL_MS, unsorted: this.unsorted, rows: this.now.rows.length });
       }
       this.write(false);
     } catch (err) {
       this.deps.warn?.(err);
-      if (!this.isAsked) this.finding = { ...this.finding, state: 'failed', note: failedNote(this.finding.foundAt !== null) };
+      if (!this.isAsked) this.looked = { ...this.looked, state: 'failed', note: failedNote(this.looked.foundAt !== null) };
     }
     // The store can be closed by now, and telling the windows reads it.
     if (this.isStopped) return;
@@ -246,9 +295,11 @@ export class Finder {
     this.deps.changed();
   }
 
-  /** The list of a look, with all that the person said by now over it. */
-  private listFor(sight: Sight, more: Pick<Before, 'kept' | 'away' | 'asked'>): FoundList {
-    return listOf(sight, { ...more, groups: this.deps.saved.groups(), rows: this.now.rows });
+  /** The list of a look, with the last answer of the plan and all that the person said by now over it. */
+  private listFor(sight: Sight, more: Pick<Before, 'kept' | 'away' | 'asked'>): Pick<Stand, 'fresh'> & { list: FoundList } {
+    const groups = this.deps.saved.groups();
+    const { sight: laid, fresh } = this.planning.lay(sight, { kept: more.kept, groups });
+    return { list: listOf(laid, { ...more, groups, rows: this.now.rows }), fresh };
   }
 
   /** Has the tools read again and waits for machines that are about to send, but not for ever. */
@@ -259,17 +310,17 @@ export class Finder {
     clearTimeout(timer);
   }
 
-  /** Keeps the found groups. The name that the person knows stays, unless they asked or the group goes by another one now. */
+  /** Keeps the found groups. The name that the person knows stays, unless they asked, a plan gave another one, or the group goes by another one now. */
   private keepGroups({ groups }: FoundList, asked: boolean): void {
     const known = new Map(this.deps.saved.groups().map((group) => [group.id, group]));
     const news = groups.map(({ id, key, name }) => {
       const before = known.get(id);
-      return { id, key, name: !asked && before?.key === key && before.foundName ? before.foundName : name };
+      return { id, key, name: this.planning.nameOf(key) ?? (!asked && before?.key === key && before.foundName ? before.foundName : name) };
     }).filter(({ id, key, name }) => known.get(id)?.key !== key || known.get(id)?.foundName !== name);
     if (news.length) this.deps.saved.keepGroups(news);
   }
 
-  private take(sight: Sight, list: FoundList, asked: boolean): void {
+  private take(sight: Sight, { list, fresh }: ReturnType<Finder['listFor']>, asked: boolean): void {
     this.keepGroups(list, asked);
     const { rows, kept, dismissed } = list;
     const counts = [...list.loose.keys()].map((id) => [id, looseOf(list, id)] as const).filter(([, { tasks, pulls }]) => tasks.length + pulls.length)
@@ -277,7 +328,7 @@ export class Finder {
     // A dismissed one can be brought back into its group, also when nothing else is in there.
     const filled = [...rows.map(({ one }) => one.group), ...list.heads.values(), ...kept.flatMap(({ given }) => given?.dismissed?.group ?? [])];
     const loose = new Map([...filled.map((id) => [id, { tasks: 0, pullRequests: 0 }] as const), ...counts]);
-    this.now = { ...this.now, sight, list, rows, kept, dismissed, loose };
+    this.now = { ...this.now, sight, list, rows, kept, dismissed, loose, fresh };
     this.now = { ...this.now, went: this.follow(list) };
   }
 
@@ -301,8 +352,8 @@ export class Finder {
     }));
   }
 
-  private tell(more: Partial<Finding>): void {
-    this.finding = { ...this.finding, ...more };
+  private tell(more: Partial<Looked>): void {
+    this.looked = { ...this.looked, ...more };
     this.deps.changed();
   }
 
