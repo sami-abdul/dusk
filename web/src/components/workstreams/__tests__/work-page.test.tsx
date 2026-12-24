@@ -139,7 +139,7 @@ describe('what stands above and in place of the list', () => {
   });
 
   it('names the machines and tools whose work is missing or old', () => {
-    expect(told({ missing: ['Studio Mac', 'Office'] })).toContain('|The threads of Studio Mac and Office have not arrived yet. That work is missing here.|');
+    expect(told({ missing: ['Studio Mac', 'Office'] })).toContain('|The threads of Studio Mac and Office have not arrived yet. Their work here may be old or missing.|');
     const html = told({}, { unavailable: ['linear', 'github'], signedOut: ['linear'], unreadable: { plane: 2 } });
     expect(html).toContain('|Linear waits for a new sign-in. What it shows here may be old.|Sign in|');
     expect(html).toContain('|GitHub could not be read just now. What it shows here may be old.|');

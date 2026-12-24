@@ -64,7 +64,9 @@ export function WorkNotes({ answer: { finding, tools }, failed, listed, onReadAg
           {note ?? `Without a plan, ${BRAND.name} can only sort by repository and project.`}
         </Note>
       )}
-      {missing.length > 0 && <Note name="missing" kind="plain">{`The threads of ${listWords(missing)} have not arrived yet. That work is missing here.`}</Note>}
+      {missing.length > 0 && (
+        <Note name="missing" kind="plain">{`The threads of ${listWords(missing)} have not arrived yet. ${missing.length > 1 ? 'Their' : 'Its'} work here may be old or missing.`}</Note>
+      )}
       {signedOut.map((tool) => (
         <Note key={tool} name={`signed-out-${tool}`} kind="warn" action="Sign in" onAction={onOpenConnectors && (() => onOpenConnectors(tool))}>
           {`${TOOL_NAMES[tool]} waits for a new sign-in. What it shows here may be old.`}
