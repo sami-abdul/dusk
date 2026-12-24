@@ -77,7 +77,7 @@ function ReadingAloud({ reading, count }: { reading: boolean; count: string }) {
 /**
  * The agent's open questions, one row each, docked above the composer. Each row shows the exact
  * ask and the exact default, and takes one choice. Nothing is sent until the operator presses
- * Send, except "Take all defaults", which is offered only when every open row is a reversible
+ * Send, except "Approve all defaults", which is offered only when every open row is a reversible
  * default.
  */
 export function DecisionPanel({
@@ -203,10 +203,10 @@ export function DecisionPanel({
       }
       // A folded list takes no blind choices: its letter keys wait until it is open again.
       if (event.shiftKey || !activeRow || folded) return;
-      const takes = activeRow.accept ?? 'approve';
-      if (letter === 'd' && choicesFor(activeRow).includes(takes)) {
+      const [first] = choicesFor(activeRow);
+      if (letter === 'd' && (first === 'default' || first === 'approve')) {
         event.preventDefault();
-        choose(activeRow, takes);
+        choose(activeRow, first);
       } else if (letter === 'o') {
         event.preventDefault();
         choose(activeRow, 'override');
@@ -350,7 +350,7 @@ export function DecisionPanel({
           </button>
         )}
         {button === 'all' ? (
-          <div className="ml-auto max-w-full shrink-0">
+          <div data-approve-defaults className="ml-auto max-w-full shrink-0">
             <GlassActionButton
               size={phone ? 'lg' : touch ? 'md' : 'sm'}
               disabled={disabled || staleRows.length > 0 || !takeAll}
@@ -360,7 +360,7 @@ export function DecisionPanel({
               errorLabel="Not sent"
               onAction={() => onSendSelections(takeAllSelections())}
             >
-              {offeredCount === 1 ? 'Take default' : 'Take all defaults'}
+              {offeredCount === 1 ? 'Approve default' : 'Approve all defaults'}
             </GlassActionButton>
           </div>
         ) : (

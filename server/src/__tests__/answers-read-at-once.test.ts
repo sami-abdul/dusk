@@ -188,6 +188,13 @@ describe('The person goes on while their words are read, or after they closed th
     expect(await reply('yes, send it now', { markDone: false, waitedMs: 0 })).toMatchObject({ status: 200 });
   });
 
+  it('takes an answer from a page whose clock stood wrong', async () => {
+    const { t3, press, reply } = await laptop();
+    expect(await press(1, 'override', Number.MAX_SAFE_INTEGER)).toMatchObject({ status: 200 });
+    expect(await reply('accept on all', { waitedMs: Number.MAX_SAFE_INTEGER, markDone: false })).toMatchObject({ status: 200 });
+    expect(t3.answers()).toHaveLength(2);
+  });
+
   it('sends what waited together in its order, and older words not after a newer press', async () => {
     const { t3, reply, press } = await laptop();
     const ago = (seconds: number) => 20 * 60_000 - seconds * 1000;
@@ -221,5 +228,66 @@ describe('The person goes on while their words are read, or after they closed th
     const words = t3.answerIds().map((messageId, index) => ({ messageId, text: t3.answers()[index], at: at(3 + index) }));
     expect(inbox.answers.look(now(), words)).toMatchObject({ closed: null, answered: { items: { 1: {}, 2: {} } } });
     expect(t3.answers()).toHaveLength(3);
+  });
+});
+
+describe('A card of a linked computer', () => {
+  const ASKS = ['The contract is ready.', '', 'NEEDS YOU', 'Needs operator: 1. Accept A, B and C 2. Send it to Dana Reyes? 3. Sign in to the shop once',
+    'Default: 1. none 2. I keep it 3. none'].join('\n');
+  async function studio() {
+    const t3 = await fakeT3('studio', '', ASKS);
+    const reads = plan();
+    const inbox = await startInbox(t3, { readAnswer: reads.readAnswer });
+    const card = await vi.waitFor(() => {
+      const found = inbox.store.getCardByAsk('@studio/thread-1', t3.askId);
+      expect(found?.items).toHaveLength(3);
+      return found!;
+    }, { timeout: 5000 });
+    return { t3, inbox, reads, ...about(inbox, card.id) };
+  }
+
+  it('folds what the words settle, closes with the last of it on the link too, and Undo brings both back', async () => {
+    const { t3, inbox, reads, reply, now, answered, closedBy, undo } = await studio();
+    await inbox.shows('Accept A, B and C');
+    expect(await reply('accept on all', { markDone: false })).toMatchObject({ status: 200, keptOpen: true });
+    expect(t3.answers()).toEqual([expect.stringMatching(/accept on all$/)]);
+    reads.says({ 1: 'accept on all' });
+    await soon(() => expect(answered()).toEqual([[1, 'words', 'accept on all']]));
+    await inbox.shows('Send it to Dana Reyes?');
+
+    await reply('send it, and I am signed in', { markDone: false });
+    reads.says({ 2: 'send it', 3: 'I am signed in' });
+    await soon(() => expect(now().status).toBe('done'));
+    expect(closedBy()).toBe('send it, and I am signed in');
+    await inbox.shows();
+    t3.agent('Thank you, I go on with that.');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(now().status).toBe('done');
+    expect(closedBy()).toBe('send it, and I am signed in');
+
+    expect((await undo()).json()).toMatchObject({ restoredCount: 1 });
+    await inbox.shows('Send it to Dana Reyes?');
+    expect(answered()).toEqual([[1, 'words', 'accept on all']]);
+  });
+
+  it('reads an answer that T3 had when the connection broke', async () => {
+    const { t3, inbox, reads, reply, answered } = await studio();
+    const again = { markDone: false, clientRequestId: randomUUID() };
+    t3.state.next = 'answer lost';
+    expect(await reply('accept on all', again)).toMatchObject({ status: 503, mayHaveArrived: true });
+    await inbox.online();
+    expect(await reply('accept on all', again)).toMatchObject({ status: 200 });
+    expect(t3.answers()).toHaveLength(1);
+    reads.says({ 1: 'accept on all' });
+    await soon(() => expect(answered()).toEqual([[1, 'words', 'accept on all']]));
+  });
+
+  it('sends no answer that waited after newer words', async () => {
+    const { t3, reply, press } = await studio();
+    await reply('wait with everything until tomorrow', { markDone: false });
+    const refused = { status: 409, dispatchFailedBeforeDelivery: true, error: expect.stringContaining('You wrote “wait with everything until tomorrow” meanwhile') };
+    expect(await reply('yes, send it', { waitedMs: 20 * 60_000, markDone: false })).toMatchObject(refused);
+    expect(await press(1, 'override', 20 * 60_000)).toMatchObject(refused);
+    expect(t3.answers()).toHaveLength(1);
   });
 });

@@ -263,6 +263,19 @@ describe('a thread on a linked machine', () => {
     expect([localHistoryState(history.config), await unread()]).toEqual(['unknown', 1]);
   });
 
+  it('does not count what an agent says in a thread of its own, where only T3 itself waits for the person', async () => {
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const t3 = await anotherMachine();
+    const approval = { id: 'approve', kind: 'command', status: 'pending', createdAt: at(5) };
+    t3.hold({ ...listed('odd', 'Alpha odd', { createdBy: 'agent', latestUserAuthoredMessageAt: null }), status: 'waiting', activeRunId: 'run:odd:1',
+      latestRunCompletedAt: null, pendingRuntimeRequest: approval }, [
+      { ...said('task', 'user', 'Look at the fonts.', 0), createdBy: 'agent' }, said('report', 'assistant', asks(`Pick a font ${UNREADABLE}`), 5),
+    ], [approval]);
+    const inbox = await dusk(t3);
+    await vi.waitFor(() => expect([inbox.asks(), log.mock.calls.flat()]).toEqual([{ 'odd/approve': 'open' }, ['[t3] message report could not be read:', 'RangeError']]), { timeout: 3000 });
+    expect((await inbox.call('GET', '/snapshot')).body.t3Coverage).toBeUndefined();
+  });
+
   it('keeps a question in plain words whose message cannot be read any more, and closes one that asks nothing any more', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const closed = (text: string) => {

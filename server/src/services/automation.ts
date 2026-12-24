@@ -161,6 +161,8 @@ interface TaskContext {
   signal: AbortSignal;
   /** Why no model call may go out now, or null. Checked before each batch and right before it starts. */
   permit: SendCheck;
+  /** A person pressed for this run. */
+  byHand: boolean;
   comms?: AboutDeps;
   /**
    * Which rows a plan may read now: those of a workspace in the person's settings that stand in no group they hid.
@@ -339,8 +341,8 @@ export class AutomationService {
   private whole = false;
   /** The names T3 gave its plans, by their IDs. */
   private readonly planNames = new Map<string, string>();
-  /** The models of each plan that take the level `low`, by the ID of the plan. */
-  private readonly quickModels = new Map<string, string[]>();
+  /** The models of each plan, by its ID. */
+  private readonly planModels = new Map<string, MaintenanceModelCandidate['models']>();
   /** Its plan is the newest pick, whichever profile that was made under. Read `settings` for the plan that counts now. */
   private readonly state: AutomationSettingsState;
   private readonly picks: Picks;
@@ -448,7 +450,8 @@ export class AutomationService {
     if (!pick) return { none: 'no-plan', why: NO_PICK };
     const taken = chosen ?? pick;
     if (!taken.provider || !taken.model) return { none: 'no-room', why: `${NONE_CAN}.` };
-    const plan = quick && this.quickModels.get(taken.provider)?.includes(taken.model) ? { ...taken, effort: 'low' } : taken;
+    const model = this.planModels.get(taken.provider)?.find(({ id }) => id === taken.model);
+    const plan = quick && model?.efforts.some(({ value }) => value === 'low') ? { ...taken, effort: 'low' } : taken;
     const basis = { ...pick, profile: profileOnDisk(this.config) };
     const stop = signal ? AbortSignal.any([signal, changed]) : changed;
     return {
@@ -609,7 +612,7 @@ export class AutomationService {
     const saved = this.currentPick() ?? rulesOnly;
     for (const { providerInstanceId: id, displayName, models } of candidates) {
       this.planNames.set(id, displayName);
-      this.quickModels.set(id, models.filter((model) => model.efforts.some(({ value }) => value === 'low')).map((model) => model.id));
+      this.planModels.set(id, models);
     }
     // Plans read under a profile the folder no longer names are not offered or acted on here.
     if (profileOnDisk(this.config) !== asked) {
@@ -811,7 +814,7 @@ export class AutomationService {
           closed: outcome.closed,
           store: this.store, config: this.config, settings, signal: controller.signal,
           planName: this.planNames.get(settings.provider) ?? settings.provider,
-          permit: () => this.permit(basis, controller.signal), comms: this.comms,
+          permit: () => this.permit(basis, controller.signal), byHand: trigger !== 'scheduled', comms: this.comms,
           mayRead: () => this.mayRead(),
         });
         record.status = result.error ? 'error' : 'ok';
@@ -1170,10 +1173,10 @@ async function reconcileComms({ store, config, settings, signal, permit, mayRead
 }
 
 /** Writes nothing without a plan. The panel then shows what is found without one. */
-async function summarizeComms({ config, settings, planName, signal, permit, mayRead, comms }: TaskContext): Promise<TaskResult> {
+async function summarizeComms({ config, settings, planName, signal, permit, byHand, mayRead, comms }: TaskContext): Promise<TaskResult> {
   if (!comms) return { summary: '' };
   return summarizeWhoWaits(comms, {
-    name: planName, permit, mayRead: (person) => mayRead()(person), signal,
+    name: planName, id: `${settings.provider} ${settings.model}`, permit, byHand, mayRead: (person) => mayRead()(person), signal,
     ask: (question, schema, validator, allow) => runStructuredLlm(config, settings, question, schema, validator, signal, allow),
   });
 }

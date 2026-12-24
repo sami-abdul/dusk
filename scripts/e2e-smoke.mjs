@@ -1273,13 +1273,13 @@ async function main() {
     });
 
     // ── 14. One tap accepts a safe default, from the phone ──
-    await section('take default: one tap sends the safe default', async () => {
+    await section('approve default: one tap sends the safe default', async () => {
       await openCard(CARD.artifacts);
-      // The glass button also carries its label for screen readers, so its text reads twice
-      const takeDefault = `Array.from(document.querySelectorAll('[data-decision-panel] button')).some((b) => b.innerText.includes('Take default'))`;
-      await until(takeDefault, 'a card with one safe default offers Take default');
+      // The button in the row has the same words and only chooses. The one at the head sends.
+      const approve = '[data-decision-panel] [data-approve-defaults] button';
+      await until(`Boolean(document.querySelector(${q(approve)})?.innerText.includes('Approve default'))`, 'a card with one safe default offers Approve default');
       check((await text('[data-decision-default]')).includes('Agent will: Save it to the shared folder at 17:00 PKT'), 'the default it takes is spelled out');
-      await cdp.clickText('Take default', '[data-decision-panel]');
+      await cdp.click(approve, 'Approve default');
       const path = `/api/cards/${CARD.artifacts}/decide`;
       await waitRequest(path);
       const body = requestsTo(path)[0].body;
@@ -1671,7 +1671,11 @@ async function main() {
       await cdp.pointerClick(FIELD, 'the reply field');
       await cdp.type('both are fine');
       await cdp.click('[aria-label="Send reply"]', 'Send');
-      await until(`Boolean(document.querySelector('[data-card-detail] ${READING}'))`, 'the phone says that the answer is read');
+      await until(`(() => {
+        const view = document.querySelector('[data-card-detail] [role="region"]').getBoundingClientRect();
+        const signs = Array.from(document.querySelectorAll('[data-card-detail] ${READING}, [data-go-below]')).filter((one) => one.innerText.includes('Reading your answer'));
+        return signs.map((one) => one.getBoundingClientRect()).some(({ top, bottom }) => top >= view.top && bottom <= view.bottom);
+      })()`, 'the phone says that the answer is read, where the person sees it');
       await noOverflow('a phone while the answer is read');
       await js(`(document.querySelector(${q(row(4))}).scrollIntoView({ block: 'center' }), true)`);
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [await middleOf(`${row(4)} [data-decision-ask]`)] });
@@ -1686,7 +1690,7 @@ async function main() {
         ['accept on all', 'And the defaults for 2 and 3', 'yes to both', 'both are fine'], 'the agent got each message once, and nothing else');
     });
 
-    // ── 19. A sign-in that an agent asks for in T3 is shown whole, however long its words are ──
+    // ── 20. A sign-in that an agent asks for in T3 is shown whole, however long its words are ──
     await section('a sign-in that T3 asks for: all of it in the card, by mouse and on a phone', async () => {
       const host = 'signin.a-long-name-for-one-company.region-north-2.example.com';
       const page = `https://${host}/device?state=${'9f8e7d6c'.repeat(40)}`;

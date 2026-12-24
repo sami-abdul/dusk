@@ -388,7 +388,8 @@ describe('an ask with one item that the agent repeats before it has the answer',
   it.each(WAYS)('stays open when the plan reads that the words, written %s, are about something else', async (_where, write) => {
     settles.set('Dim the lights in the hall.', []);
     const { waiting, repeats } = await meanwhile(write, 'Dim the lights in the hall.');
-    expect(open()).toHaveLength(1);
+    // With one item the rules close the card at once, and the plan takes that back.
+    await vi.waitFor(() => expect(open()).toHaveLength(1), { timeout: 5_000 });
     await repeats();
     expect(open()).toHaveLength(1);
     await queue.begins(waiting);

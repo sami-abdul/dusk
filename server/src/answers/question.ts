@@ -44,6 +44,10 @@ export function beginning(text: string, most: number): string {
   return text.slice(0, to);
 }
 
+/** A line that can begin or end a block of code: its marks, and what stands before and after them. A block can begin behind the marks of a list. */
+const FENCE = /^((?:\s*(?:[-+*]|\d{1,9}[.)])(?=\s))*\s*)(`{3,}|~{3,})(.*)$/;
+const widthOf = (blanks: string) => blanks.replaceAll('\t', '    ').length;
+
 /**
  * A text without what it only quotes, which is where the words of others stand: lines after `>`, and blocks of code. As in
  * Markdown, a block ends at a line with nothing but its own marks, as many as it began with or more. So nobody who is quoted
@@ -53,13 +57,13 @@ function withoutQuotes(text: string, instead: string | null = null): string {
   const kept: string[] = [];
   let block: { mark: string; indent: number } | null = null;
   for (const line of text.split(/\r?\n/)) {
-    const [, blanks = '', mark = '', rest = ''] = /^(\s*)(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
+    const [, before = '', mark = '', rest = ''] = FENCE.exec(line) ?? [];
     const isQuoted = block !== null || /^\s*>/.test(line);
     let isFence = false;
     if (block) {
-      if (mark.startsWith(block.mark) && !rest.trim() && blanks.length <= block.indent + 3) block = null;
+      if (mark.startsWith(block.mark) && !before.trim() && !rest.trim() && widthOf(before) <= block.indent + 3) block = null;
     } else if (mark && !(mark[0] === '`' && rest.includes('`'))) {
-      block = { mark, indent: blanks.length };
+      block = { mark, indent: widthOf(before) };
       isFence = true;
     }
     if (!isQuoted && !isFence) kept.push(line);
