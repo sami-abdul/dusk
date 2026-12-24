@@ -433,6 +433,7 @@ export const dashboardSnapshotSchema = z.object({
   t3: t3HealthSchema.optional(),
   unconnected: z.enum(['not_opened', 'not_installed']).optional(),
   tidyingFault: tidyingFaultSchema.optional(),
+  tidyingUpdatedAt: nullableText.optional(),
   tidying: z.literal(true).optional(),
   subscriptions: z.array(subscriptionStatusSchema),
   trackers: z.array(trackerItemSchema),

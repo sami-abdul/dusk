@@ -1,5 +1,5 @@
 import { isHostAlert } from '@dusk/shared';
-import { useCallback, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
 import { AnimatePresence, LayoutGroup, motion, useIsPresent } from 'motion/react';
 import { AlertCircle, AlertTriangle, Check, CheckCheck, Clock, Loader2, RotateCcw, Search, X } from 'lucide-react';
 import {
@@ -373,17 +373,30 @@ function QueueList({
     keepPlace();
   }, [selectMode]);
 
-  // Cards and headings that come in above, such as after Undo, push the open row down. When it was in
-  // view it stays in view. When the person had scrolled away from it, the list stays where it is.
-  const groups: Pick<OpenCardSection, 'cards'>[] = sections ?? [{ cards }];
-  const order = groups.map((group) => group.cards.map((card) => card.id).join('|')).join('||');
-  useLayoutEffect(() => {
+  /** When the open row was in view it stays in view. When the person had scrolled away from it, the list stays where it is. */
+  const holdOpenRow = () => {
     const scroller = scrollerRef.current;
     if (!scroller?.clientHeight) return;
     const off = openRowOff();
     if (openRowInViewRef.current && !selectMode && off) scroller.scrollTop += off + Math.sign(off) * 8;
     keepPlace();
-  }, [order]);
+  };
+  const holdOpenRowRef = useRef(holdOpenRow);
+  holdOpenRowRef.current = holdOpenRow;
+
+  // Cards and headings that come in above, such as after Undo, push the open row down.
+  const groups: Pick<OpenCardSection, 'cards'>[] = sections ?? [{ cards }];
+  const order = groups.map((group) => group.cards.map((card) => card.id).join('|')).join('||');
+  useLayoutEffect(holdOpenRow, [order]);
+
+  // So does a list that loses room, such as to the bar that says that T3 is not connected, or to a smaller window.
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller || typeof ResizeObserver === 'undefined') return;
+    const watching = new ResizeObserver(() => holdOpenRowRef.current());
+    watching.observe(scroller);
+    return () => watching.disconnect();
+  }, []);
 
   let rowIndex = 0;
   const panel = TAB_ORDER.indexOf(statusTab);
