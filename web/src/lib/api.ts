@@ -474,10 +474,12 @@ export const api = {
       lane?: 'min' | 'max' | null;
       attachments?: ReplyAttachment[];
       clientRequestId?: string;
+      signal?: AbortSignal;
     }
   ) =>
     apiFetch<CardReplyResult>(`/api/cards/${encodeURIComponent(id)}/reply`, {
       method: 'POST',
+      signal: opts.signal,
       body: JSON.stringify({
         message,
         markDone: opts.markDone ?? true,
@@ -519,19 +521,24 @@ export const api = {
     payload: {
       decisions: DecisionSelection[];
       expectedAskMessageId: string | null;
+      /** The hash of the text a linked machine's card showed. */
+      expectedTextHash?: string;
       note?: string;
       lane?: 'min' | 'max' | null;
       attachments?: ReplyAttachment[];
       markDone?: boolean;
       confirmNotDelivered?: boolean;
       clientRequestId?: string;
+      signal?: AbortSignal;
     }
   ) =>
     apiFetch<CardDecideResult>(`/api/cards/${encodeURIComponent(id)}/decide`, {
       method: 'POST',
+      signal: payload.signal,
       body: JSON.stringify({
         decisions: payload.decisions,
         expectedAskMessageId: payload.expectedAskMessageId,
+        expectedTextHash: payload.expectedTextHash,
         note: payload.note?.trim() ? payload.note.trim() : undefined,
         lane: payload.lane ?? null,
         attachments: payload.attachments ?? [],

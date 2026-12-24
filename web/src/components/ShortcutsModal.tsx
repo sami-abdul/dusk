@@ -2,14 +2,13 @@ import { useEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Keyboard, X } from 'lucide-react';
 import { isHostAlert, onlyClosesByItself } from '@dusk/shared';
-import { keptText } from '@/components/decision/useDecisionDraft';
+import { hasDraft } from '@/components/decision/useDecisionDraft';
 import { Kbd } from '@/components/FluidLabel';
-import { listsDecisions } from '@/components/inbox/card-actions';
+import { answeredElsewhere, listsDecisions } from '@/components/inbox/card-actions';
 import { parseT3RuntimeRequest } from '@/components/inbox/SecretRequestBanner';
 import { asksInT3 } from '@/components/inbox/T3Question';
 import { SectionLabel } from '@/components/SectionLabel';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
-import type { Source } from '@/lib/environments-api';
 import { spring } from '@/lib/springs';
 import type { InboxCard, TrackerItem } from '@/lib/types';
 
@@ -85,12 +84,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
 function offersOf(card: InboxCard, trackers: TrackerItem[]): Offer[] {
   if (card.status !== 'open') return [];
   if (isHostAlert(card)) return onlyClosesByItself(card) ? [] : ['done'];
-  const linked = card.metadata.environment as Partial<Source> | undefined;
-  if (linked) {
-    // Its reply box is a plain one, without dictation. A machine that may only be read has it for what was typed before.
-    const answers = !linked.request && (!linked.readOnly || keptText(card) !== '');
-    return ['done', 'rank', ...(answers ? ['reply' as const] : [])];
-  }
+  if (answeredElsewhere(card, hasDraft(card))) return ['done', 'rank'];
   // A question of T3 itself is answered in its form, and there is no reply box.
   if (asksInT3(card) && !parseT3RuntimeRequest(card.metadata)) return ['done', 'rank'];
   return ['done', 'rank', 'reply', 'compose', ...(listsDecisions(card, trackers) ? ['decide' as const] : [])];

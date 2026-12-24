@@ -1,4 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Globe, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ChatThread } from '@/components/chat/ChatThread';
@@ -8,14 +9,16 @@ import { isOperatorTurn } from '@/components/composer/reply-matching';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';
 import { OptimisticChatRows } from '@/components/chat/OptimisticChatRows';
+import { OutgoingRows } from '@/components/chat/OutgoingRows';
 import { DraftConfirmBar } from '@/components/composer/DraftConfirmBar';
 import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { PromptComposer, type PromptComposerHandle } from '@/components/composer/PromptComposer';
 import { useCardReply } from '@/components/composer/useCardReply';
 import { getCardOutboxItems, useMessageQueue, type QueueDispatchPayload } from '@/components/composer/useMessageQueue';
+import { useAnswersOnTheirWay, useOutbox } from '@/components/composer/useOutbox';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
-import { listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
-import { LinkedReply } from '@/components/environments/EnvironmentCard';
+import { AnswerElsewhere } from '@/components/environments/EnvironmentCard';
+import { answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
 import { HideCardForm, type HideCardFormProps } from '@/components/inbox/HideCardForm';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { placeKeeper } from '@/components/inbox/place-keeper';
@@ -65,6 +68,7 @@ import {
 import { notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
 import type { Source } from '@/lib/environments-api';
 import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
+import { useArrived } from '@/lib/outgoing';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
 import { spring } from '@/lib/springs';
@@ -105,21 +109,24 @@ function toChatMessage(item: ThreadMessageItem): ChatMessage {
  * dropped because the decision list below already carries it. On a draft card the draft has a
  * bubble of its own, so the ask does not repeat that text.
  *
- * The card of a paired machine (`linked`) has no decision list yet, so its closing block stays. It
- * names no message for what T3 asks by itself or a run that failed, and is then found by its words.
- * An answer to it is for the words of the card, so its ask says those, whatever the thread says by now.
+ * The card of a paired machine (`linked`) names no message for what T3 asks by itself or a run that
+ * failed, and is then found by its words. An answer to it is for the words of the card, so its ask says
+ * those, whatever the thread says by now. Without a decision list (`listed`) its closing block stays.
  *
  * What T3 itself asks (`inT3`) is no message of the agent, so it always stands on its own.
  */
 export function buildCardChat(
   card: Pick<InboxCard, 'id' | 'askMessageId' | 'askCreatedAt' | 'body' | 'summary' | 'kind'>,
   items: ThreadMessageItem[],
-  opts: { askFullText?: string | null; draftText?: string | null; originalDraft?: string | null; linked?: boolean; inT3?: boolean } = {}
+  opts: {
+    askFullText?: string | null; draftText?: string | null; originalDraft?: string | null;
+    linked?: boolean; listed?: boolean; inT3?: boolean;
+  } = {}
 ): ChatMessage[] {
   const out = items.map(toChatMessage);
   const showsDraft = card.kind === 'outbound_draft' && typeof opts.draftText === 'string';
   const askText = (raw: string) => {
-    const stripped = opts.linked ? raw : stripClosingBlock(raw);
+    const stripped = opts.linked && !opts.listed ? raw : stripClosingBlock(raw);
     const withoutDraft = showsDraft && opts.originalDraft ? stripDraftBlock(stripped, opts.originalDraft) : stripped;
     if (withoutDraft.trim()) return withoutDraft;
     // A closing-block-only message has no prose above NEEDS YOU; keep the raw/summary text so
@@ -268,11 +275,16 @@ export function CardDetail({
     );
   }, [card.threadId, snapshot.activeRunsByThread, snapshot.workstreams]);
   const [awaitingReplySince, setAwaitingReplySince] = useState<number | null>(null);
+  /** The messages that T3 has and the conversation does not show yet. */
+  const unseen = useArrived().filter(({ cardId }) => cardId === card.id).length;
   const timeline = useThreadTimeline(card.threadId, card.askMessageId ?? null, {
     snapshotActiveRun,
-    awaitingReply: awaitingReplySince !== null,
+    awaitingReply: awaitingReplySince !== null || unseen > 0,
   });
   const { refresh: refreshTimeline } = timeline;
+  useEffect(() => {
+    if (unseen > 0) void refreshTimeline();
+  }, [unseen, refreshTimeline]);
   const wasStale = useRef(stale);
   useEffect(() => {
     if (wasStale.current === stale) return;
@@ -280,7 +292,8 @@ export function CardDetail({
     // While the machine is away the reads fail, and the page says why. As soon as it is back they work again.
     void refreshTimeline();
   }, [stale, refreshTimeline]);
-  const decision = useDecisionDraft(card);
+  const decision = useDecisionDraft(useAnswersOnTheirWay(card));
+  const outbox = useOutbox(card, decision);
   const cardRef = useRef(card);
   cardRef.current = card;
   const decisionRef = useRef(decision);
@@ -492,11 +505,12 @@ export function CardDetail({
       card,
       hasMultipleDecisionAsksInPlay(decision.rows, decision.selections) ||
         siblingAskSummaries.length > 0,
-      timeline.messages.findLast((m) => m.role === 'assistant')?.createdAt
+      // The server does not look at the conversation of a linked card for this.
+      source ? undefined : timeline.messages.findLast((m) => m.role === 'assistant')?.createdAt
     ),
     siblingAskSummaries,
-    queue: messageQueue,
-    lanes: snapshot.lanes,
+    queue: source ? outbox.queue : messageQueue,
+    lanes: snapshot.lanes && !source,
   });
   clearAfterEnqueueRef.current = reply.clearDraftAfterEnqueue;
   restoreFilesRef.current = reply.setFiles;
@@ -612,6 +626,12 @@ export function CardDetail({
     }
   }, [draftStorageKey, originalDraftHash, originalDraft]);
 
+  // ── Tracker triage rows ride under the ask ──
+  const linkedTrackers = useMemo(() => trackersOf(card, snapshot.trackers), [card, snapshot.trackers]);
+
+  const elsewhere = answeredElsewhere(card, decision.dirty);
+  const showDecisions = !elsewhere && listsDecisions(card, snapshot.trackers);
+
   // ── The ask, in full. The list endpoint cuts very long messages, the ask is never cut. ──
   const [askFull, setAskFull] = useState<{ id: string; words: string; text: string } | null>(null);
   const [askFullFailedId, setAskFullFailedId] = useState<string | null>(null);
@@ -653,9 +673,10 @@ export function CardDetail({
         draftText: isDraftCard ? draftText : null,
         originalDraft: isDraftCard ? originalDraft : null,
         linked,
+        listed: showDecisions,
         inT3,
       }),
-    [card, timeline.messages, answerId, askFullText, isDraftCard, draftText, originalDraft, linked, inT3]
+    [card, timeline.messages, answerId, askFullText, isDraftCard, draftText, originalDraft, linked, showDecisions, inT3]
   );
 
   // ── Bring the ask on screen when the card opens and when its history arrives ──
@@ -907,9 +928,6 @@ export function CardDetail({
     laterAsk && laterAsk.cardId === card.id && laterAsk.confirmKey === cardDraftConfirmKey ? laterAsk : null;
   const laterQueueItem = messageQueue.items.find((item) => item.delivery === 'failed' && item.laterActivity);
 
-  // ── Tracker triage rows ride under the ask ──
-  const linkedTrackers = useMemo(() => trackersOf(card, snapshot.trackers), [card, snapshot.trackers]);
-
   const trackerAction = async (item: TrackerItem, action: 'close' | 'tomorrow') => {
     const key = `tracker:${item.id}`;
     const confirmLabel = action === 'close' ? 'Closed' : 'Moved to tomorrow';
@@ -970,7 +988,6 @@ export function CardDetail({
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
   const { link: threadLink, inBrowser: threadInBrowser, place: threadPlace } = useOpenInT3()(card.threadLink);
-  const showDecisions = listsDecisions(card, snapshot.trackers);
 
   // Decisions that still need the person: no complete answer is chosen yet, or the chosen one has to be reviewed.
   const unchosen = decision.pending.filter(
@@ -1459,6 +1476,20 @@ export function CardDetail({
             }}
           />
           </FilesOn>
+          <OutgoingRows
+            card={card}
+            shown={timeline.messages}
+            // Words that come back bring the box of a card that shows none without them. A question of T3 has no box at all.
+            onEdit={
+              open && !answeredElsewhere(card, true)
+                ? (id) => {
+                    // The box of a machine that may only be read is there once it holds words, and the caret goes into it.
+                    flushSync(() => outbox.edit(id, reply.addFiles));
+                    composerRef.current?.focus();
+                  }
+                : undefined
+            }
+          />
           <OptimisticChatRows
             items={messageQueue.items}
             paused={messageQueue.paused}
@@ -1472,7 +1503,7 @@ export function CardDetail({
                 : null)
             }
             onRetry={messageQueue.retryItem}
-            // The box of a linked card sends for itself and leaves these as they are, so their words would go out twice.
+            // The box of a linked card sends another way and leaves these as they are, so their words would go out twice.
             onEdit={source ? undefined : messageQueue.editItem}
             onCancelEdit={messageQueue.cancelEdit}
             onCancelQueued={messageQueue.cancelQueued}
@@ -1745,11 +1776,10 @@ export function CardDetail({
               </div>
             )}
           {phone ? !waits && <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
-          {waits && !question && !runtimeRequest && (
+          {waits && !question && !runtimeRequest ? (
             <AnswerInT3 why={source ? null : 'This question cannot be shown here.'} threadLink={card.threadLink} />
-          )}
-          {source && open && !inT3 && <LinkedReply card={card} keysEnabled={keysEnabled} decision={decision} onSnapshot={onSnapshot} />}
-          {!source && (!waits || runtimeRequest) && <div data-composer-dock className="shrink-0">
+          ) : elsewhere ? open && !inT3 && <AnswerElsewhere source={elsewhere} />
+          : (!waits || runtimeRequest) && <div data-composer-dock className="shrink-0">
             {activeSendingItem && (
               <div
                 role="status"
@@ -1777,7 +1807,7 @@ export function CardDetail({
               onOpenHealth={onOpenHealth}
               placeholder={
                 !open
-                  ? undefined
+                  ? over ? 'This card is closed' : undefined
                   : isDraftCard
                     ? 'Ask the agent to revise the draft'
                     : showDecisions

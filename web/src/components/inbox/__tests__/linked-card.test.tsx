@@ -3,19 +3,26 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatBubble, type ChatBubbleProps } from '@/components/chat/ChatBubble';
 import type { ChatMessage } from '@/components/chat/grouping';
+import { OutgoingRows, type OutgoingRowsProps } from '@/components/chat/OutgoingRows';
+import { PromptComposer, type PromptComposerProps } from '@/components/composer/PromptComposer';
 import { clearAllCardOutboxes, createQueuedMessageItem, markQueueItemFailed, setCardOutboxItems } from '@/components/composer/useMessageQueue';
+import { DecisionPanel } from '@/components/decision/DecisionPanel';
+import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import { AlertCard } from '@/components/inbox/AlertCard';
 import { buildCardChat, CardDetail } from '@/components/inbox/CardDetail';
 import { HideCardForm } from '@/components/inbox/HideCardForm';
 import { clearThreadTimelineCache } from '@/components/inbox/useThreadTimeline';
 import { InboxView } from '@/components/InboxView';
 import * as toastModule from '@/components/liquid-glass/glass-toast';
-import { byAttr, call, click, findAll, json, mount, press, stubWindow, target, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { byAttr, byType, call, click, findAll, json, mount, press, stubWindow, target, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { InputMessage } from '@/components/ui/input-message';
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
-import { sha256Hex } from '@/lib/draft-store';
+import { clearAllScopedDrafts, sha256Hex } from '@/lib/draft-store';
 import { FluidProvider } from '@/lib/fluid-provider';
 import type { Source } from '@/lib/environments-api';
 import { T3State } from '@/lib/open-in-t3';
+import { arrived, noteShown, outgoing, take } from '@/lib/outgoing';
+import { startSending } from '@/lib/sending';
 import type { DashboardSnapshot, InboxCard, ThreadMessageItem } from '@/lib/types';
 import { t3State } from '@/lib/__tests__/t3-state';
 
@@ -102,17 +109,30 @@ describe('the card of a paired machine', () => {
     expect(markup(linkedCard())).toContain('href="https://app.t3.codes/threads/studio/colours"');
     expect(html.indexOf('Find a blue for the shop.')).toBeLessThan(html.indexOf('I look at the paint samples.'));
     expect(askOf(html)).toHaveLength(1);
-    // One box takes the whole answer, so the ask still says what happens without one.
-    expect(askOf(html)[0]).toContain('The shop has two shades of blue. NEEDS YOU Needs operator: Which blue do you want? Default: the light one');
-    expect(html).toContain('Reply to Studio');
-    expect(html).not.toContain('data-prompt-composer');
-    expect(html).not.toContain('data-decision-panel');
+    expect(askOf(html)[0]).toContain('The shop has two shades of blue.');
 
-    // The same card, read by this computer's own history reader, has its list of decisions below.
-    const own = markup({ ...linkedCard(), metadata: {} });
-    expect(own).toContain('data-decision-panel');
-    expect(askOf(own)[0]).not.toContain('NEEDS YOU');
-    expect(own).not.toContain('Reply to Studio');
+    // Its decisions stand in their list, as on the same card read by this computer's own history reader.
+    for (const page of [html, markup({ ...linkedCard(), metadata: {} })]) {
+      expect(page).toContain('data-decision-panel');
+      expect(askOf(page)[0]).not.toContain('NEEDS YOU');
+      expect(page).toContain('Add a note, or answer in your own words');
+    }
+  });
+
+  it('has a box that names its machine, without what works on this computer alone', () => {
+    const workstreams = [{ threadId: '@studio/colours', activeProvider: 'plan-1', activeModel: 'model-1', lane: 'max' }];
+    const subscriptions = [{ providerId: 'plan-1', name: 'Plan', status: 'signed_out', models: ['model-1'] }];
+    const box = (card: InboxCard) => markup(card, { snapshot: { ...snapshotOf([card]), lanes: true, workstreams, subscriptions } as unknown as DashboardSnapshot })
+      .split('data-prompt-composer')[1];
+    const here = 'the plan, the lane and the files of this computer';
+    const what = (html: string) => (/aria-label="Attach files"/.test(html) && /data-lane-pill/.test(html) && /data-edge-banner="signed_out"/.test(html) ? here
+      : /Attach files|data-lane-pill|data-edge-banner/.exec(html)?.[0]);
+    const asks = linkedCard({ items: [] });
+    expect([/placeholder="([^"]*)"/.exec(box(asks))![1], what(box(asks))]).toEqual(['Reply to Studio', undefined]);
+    // Files can go to a thread of this computer, also over a link of its own.
+    const own = box(linkedCard({ items: [] }, { thisDevice: true }));
+    expect([/placeholder="([^"]*)"/.exec(own)![1], what(own)]).toEqual(['Reply to the agent', 'Attach files']);
+    expect(what(box({ ...asks, metadata: {} }))).toBe(here);
   });
 
   it('is not the card of a machine that has to be connected again, which is an alert', async () => {
@@ -182,8 +202,8 @@ describe('the card of a paired machine', () => {
     const draft = { draftBody: 'Thursday works.', draftContact: 'Dana Reyes', draftChannel: 'email' };
     const html = markup(linkedCard({ kind: 'outbound_draft', body }, {}, draft));
     expect(askOf(html)[0]).toContain('Draft for Dana Reyes, email Thursday works.');
-    expect(html).not.toMatch(/data-draft-editor|data-draft-confirm/);
-    expect(html).toContain('Reply to Studio');
+    expect(html).not.toMatch(/data-draft-editor|data-draft-confirm|data-decision-panel/);
+    expect(html).toContain('placeholder="Reply to Studio"');
     expect(markup({ ...linkedCard({ kind: 'outbound_draft', body }), metadata: draft })).toMatch(/data-draft-editor.*data-draft-confirm/s);
   });
 
@@ -205,8 +225,8 @@ describe('the card of a paired machine', () => {
     await passes(2_500);
     expect(words(page.markup())).toContain('Studio cannot be reached right now. The current ask is still here.');
     expect(askOf(page.markup())[0]).toContain('Which blue do you want?');
-    // An answer can be written until then. Sending it says that it was not sent.
-    expect(page.markup()).toContain('Reply to Studio');
+    // It takes an answer all the same, which goes out once Studio is back.
+    expect(page.markup()).toContain('data-prompt-composer');
     expect(actions(page.markup())).toEqual(['done', 'snooze', 'priority', 'hide']);
 
     const show = (card: InboxCard) => soon(page.show(card));
@@ -344,7 +364,7 @@ describe('the card of a paired machine', () => {
 
   it('says where replies are allowed when its machine can only be read', () => {
     const html = markup(linkedCard({}, { readOnly: true }));
-    expect(html).toMatch(/data-read-only="true">Studio can be read, but not answered from here\. <a[^>]*href="\?view=settings&amp;tab=connections">Allow replies in Connections<\/a>/);
+    expect(html).toMatch(/data-read-only="true"[^>]*>Studio can be read, but not answered from here\. <a[^>]*href="\?view=settings&amp;tab=connections">Allow replies in Connections<\/a>/);
     expect(html).not.toContain('<textarea');
     expect(askOf(html)[0]).toContain('The shop has two shades of blue.');
   });
@@ -357,15 +377,17 @@ describe('the card of a paired machine', () => {
     expect(head(linkedCard({}, { stale: true }))).toContain('Decision · Work · Studio Out of date Done');
   });
 
-  it('is Reopen alone, with how it was dealt with and no box, once a person took it off the list', () => {
+  it('is Reopen alone, with how it was dealt with, once a person took it off the list', () => {
     // The person's own press needs no reason.
     for (const [status, note, says] of [['done', 'marked_done_in_inbox', 'Done'], ['hidden', 'hidden_by_operator', 'Hidden'],
       ['hidden', 'batch_hidden_in_inbox', 'Hidden']] as const) {
       const closed = markup(linkedCard({ status, resolutionNote: note }));
       expect(actions(closed)).toEqual([]);
       expect(closed).toContain(`<span>Status: ${says}</span>`);
-      expect(closed).toContain('Reopen');
-      expect(closed).not.toContain('data-linked-reply');
+      expect(closed).toMatch(/>Reopen</);
+      expect(closed).toMatch(/<textarea[^>]*placeholder="Reopen this card to reply"[^>]*disabled=""/);
+      // Nothing else on the page says what was asked, and no list of decisions does.
+      expect(askOf(closed)[0]).toContain('Needs operator: Which blue do you want?');
     }
   });
 
@@ -375,7 +397,7 @@ describe('the card of a paired machine', () => {
       const closed = markup(linkedCard({ status: 'done', resolutionNote: note }, {}, { closedByThread: { note } }));
       expect(closed).toContain('Status: ' + says);
       expect(closed).not.toContain('Reopen');
-      expect(closed).not.toContain('data-linked-reply');
+      expect(closed).toMatch(/<textarea[^>]*placeholder="This card is closed"[^>]*disabled=""/);
     }
   });
 
@@ -444,5 +466,200 @@ describe('the card of a paired machine', () => {
         expectedStatus: status, expectedSnoozedUntil: null, expectedResolutionNote: 'as ' + status }] }]);
       expect(shown).toHaveBeenLastCalledWith(after('open'));
     }
+  });
+});
+
+describe('an answer to the card of a paired machine', () => {
+  const plain = (change: Partial<InboxCard> = {}, source: Partial<Source> = {}) => linkedCard({ items: [], ...change }, source);
+  /** What the page asked the server to do, and what the server makes of each. */
+  let sent: { to: string; body: Record<string, unknown> }[];
+  let answer: () => Response | Promise<Response>;
+  /** The card as the server has it. */
+  let now: InboxCard;
+  let stop = () => {};
+  const shown = vi.fn<(snapshot: DashboardSnapshot) => void>();
+  const taken = (card: InboxCard) => json({ ok: true, messageId: 't3-answer', askSuperseded: false, snapshot: snapshotOf([card]) });
+  const refused = (error: string, repeat: boolean) => json({ error, repeat, mayHaveArrived: false }, repeat ? 503 : 409);
+  const AWAY = 'Studio cannot be reached right now.';
+
+  beforeEach(() => {
+    const kept = new Map<string, string>();
+    const storage = {
+      get length() { return kept.size; }, key: (i: number) => [...kept.keys()][i] ?? null, getItem: (key: string) => kept.get(key) ?? null,
+      setItem: (key: string, text: string) => void kept.set(key, text), removeItem: (key: string) => void kept.delete(key),
+    };
+    stubWindow({ setInterval, clearInterval, localStorage: storage, sessionStorage: storage });
+    sent = [];
+    const talk = read;
+    read = (url) => (url === '/api/snapshot' ? json(snapshotOf([now])) : talk(url));
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const to = decodeURIComponent(url);
+      if (init?.method !== 'POST') return read(to);
+      sent.push({ to, body: JSON.parse(String(init.body)) as Record<string, unknown> });
+      return answer();
+    });
+  });
+  afterEach(async () => {
+    stop();
+    await unmountAll();
+    for (const { id } of outgoing()) take(id);
+    noteShown(new Set(arrived().map(({ messageId }) => messageId)));
+    clearAllScopedDrafts();
+    shown.mockClear();
+  });
+
+  type Page = Awaited<ReturnType<typeof open>>;
+  /** Opens the card on a page that sends. */
+  const openPage = async (card: InboxCard) => {
+    now = card;
+    stop = startSending(shown);
+    return open(card);
+  };
+  const box = (page: Page) => byType(page.view(), PromptComposer) as unknown as PromptComposerProps;
+  const write = (page: Page, text: string) => act(async () => box(page).reply.setNote(text));
+  const press = async (page: Page) => {
+    await act(async () => void box(page).reply.submit());
+    await settle();
+  };
+  /** Presses Edit at the first message on its way. */
+  const edit = (page: Page) => act(async () => (byType(page.view(), OutgoingRows) as unknown as OutgoingRowsProps).onEdit!(outgoing()[0].id));
+  /** The messages on their way under the conversation, each with what became of it and what can be done. */
+  const rows = (page: Page) => page.markup().split('data-outgoing-rows')[1].split('data-optimistic-id').slice(1)
+    .map((row) => words(`<${row}`).replace(/ \d\d:\d\d /, ' ').replace(/(Sending|Sent|Remove) .*/, '$1').trim());
+
+  it('goes out for the ask the card shows, and stands under the conversation until that has it', async () => {
+    const told = vi.spyOn(toastModule.toast, 'success').mockReturnValue('toast-1');
+    let arrives!: (response: Response) => void;
+    answer = () => new Promise((done) => { arrives = done; });
+    const page = await openPage(plain());
+    await write(page, ' The dark one. ');
+    await press(page);
+    expect(sent).toEqual([{ to: '/api/cards/card-1/reply', body: expect.objectContaining({
+      message: 'The dark one.', expectedAskMessageId: 'message-ask', expectedTextHash: sha256Hex(ASK), markDone: true, clientRequestId: expect.any(String),
+    }) }]);
+    expect([rows(page), box(page).reply.note]).toEqual([['The dark one. Sending'], '']);
+
+    // T3 has it, so the page looks for it in the conversation at once.
+    read = () => json({ ok: true, messages: [...TALK, said('t3-answer', 12, 'The dark one.', 'user')], activeRun: null });
+    const closed = plain({ status: 'done' });
+    await act(async () => arrives(taken(closed)));
+    await settle();
+    expect([rows(page), page.markup().split('The dark one.').length]).toEqual([[], 2]);
+    expect(shown).toHaveBeenCalledWith(snapshotOf([closed]));
+    // The card closes and the next one opens, so the notice is what the person sees.
+    expect(told.mock.calls).toEqual([['Reply sent to Studio', { data: { cardId: 'card-1', cardTitle: 'Which blue do you want?' } }]]);
+  });
+
+  it('is chosen in its list of decisions, and stands as given while it is on its way', async () => {
+    const told = vi.spyOn(toastModule.toast, 'success').mockReturnValue('toast-1');
+    let arrives!: (response: Response) => void;
+    answer = () => new Promise((done) => { arrives = done; });
+    const item = (ask: string, defaultAction: string) => ({ ask, defaultAction, hasDefault: true, reversible: true, deadlinePkt: null });
+    const card = linkedCard({ items: [item('Which blue do you want?', 'the light one'), item('Which day?', 'Monday')] });
+    const page = await openPage(card);
+    const list = () => byType(page.view(), DecisionPanel).state as DecisionDraftState;
+    await act(async () => list().setChoice(0, 'default'));
+    await press(page);
+    expect(sent).toEqual([{ to: '/api/cards/card-1/decide', body: expect.objectContaining({
+      expectedAskMessageId: 'message-ask', expectedTextHash: sha256Hex(ASK), decisions: [expect.objectContaining({ index: 0, choice: 'default', expectedDefaultAction: 'the light one' })],
+    }) }]);
+    expect(list().rows.map(({ answered }) => answered?.onItsWay)).toEqual([true, undefined]);
+    expect(page.markup()).toContain('On its way');
+    // What is left can be answered meanwhile.
+    expect(list().pending.map(({ index }) => index)).toEqual([1]);
+    const answeredDecisions = { askMessageId: 'message-ask', items: { 0: { choice: 'default', text: '', answeredAt: at(12) } }, revisions: { 0: at(12) } };
+    const half = linkedCard({ items: card.items }, {}, { answeredDecisions });
+    await act(async () => arrives(taken(half)));
+    await settle();
+    await page.show(half);
+    expect(list().rows.map(({ answered }) => answered?.onItsWay)).toEqual([undefined, undefined]);
+    expect(told.mock.calls).toEqual([['Answer sent to Studio', expect.objectContaining({ description: '1 item is still open on this card.' })]]);
+  });
+
+  it('waits while its machine is away, and can be changed until it goes', async () => {
+    answer = () => refused(AWAY, true);
+    const page = await openPage(plain({}, { stale: true }));
+    await write(page, 'The dark one.');
+    await press(page);
+    expect(rows(page)).toEqual([`The dark one. Waiting ${AWAY} It goes out by itself. Edit Remove`]);
+    await write(page, 'By Friday.');
+    await edit(page);
+    expect([rows(page), box(page).reply.note]).toEqual([[], 'The dark one.\n\nBy Friday.']);
+    answer = () => taken(plain({ status: 'done' }));
+    await press(page);
+    expect(sent.map(({ body }) => body.message)).toEqual(['The dark one.', 'The dark one.\n\nBy Friday.']);
+    expect(sent[1].body.clientRequestId).not.toBe(sent[0].body.clientRequestId);
+  });
+
+  it('comes back into the box where the card has one, and can be copied elsewhere', async () => {
+    answer = () => refused(AWAY, true);
+    const page = await openPage(plain());
+    await write(page, 'The dark one.');
+    await press(page);
+    const says = `The dark one. Waiting ${AWAY} It goes out by itself.`;
+    for (const card of [plain({}, { request: true }), plain({ status: 'done' })]) {
+      await page.show(card);
+      expect(rows(page)).toEqual([`${says} Copy Remove`]);
+    }
+    // The box of a machine that may only be read is there as long as it holds words.
+    await page.show(plain({}, { readOnly: true }));
+    expect([rows(page), page.markup().includes('data-prompt-composer')]).toEqual([[`${says} Edit Remove`], false]);
+    await edit(page);
+    expect([rows(page), box(page).reply.note]).toEqual([[], 'The dark one.']);
+  });
+
+  it.each<[string, (about: string) => InboxCard]>([
+    ['', (about) => plain({ body: `${about}\n\nWhich blue do you want?` })],
+    [' in the middle, which its card leaves out', (about) => plain({}, { textHash: sha256Hex(about) })],
+  ])('is kept when the server says that the question changed%s, and goes out for what is read then', async (_, asks) => {
+    vi.spyOn(toastModule.toast, 'error').mockReturnValue('toast-1');
+    const [before, after] = [asks('It is for the shop.'), asks('It is for the other shop.')];
+    const says = 'The agent changed this question. Read it again, then answer.';
+    answer = () => { now = after; return refused(says, false); };
+    const page = await openPage(before);
+    await write(page, 'The dark one.');
+    await press(page);
+    expect(shown).toHaveBeenCalledWith(snapshotOf([after]));
+    await page.show(after);
+    expect(rows(page)).toEqual([`The dark one. Not sent ${says} Edit Remove`]);
+    await edit(page);
+    expect(words(page.markup())).toContain('The ask changed. Check your text before you send it.');
+    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 60_000);
+    answer = () => taken(plain({ status: 'done' }));
+    await press(page);
+    expect(sent.map(({ body }) => [body.message, body.expectedTextHash])).toEqual([before, after].map((card) =>
+      ['The dark one.', (card.metadata.environment as Source).textHash ?? sha256Hex(card.body)]));
+  });
+
+  it('stays in reach when its machine takes no more answers from here', async () => {
+    const page = await openPage(plain());
+    await write(page, 'The dark');
+    await page.show(plain({}, { readOnly: true }));
+    expect(box(page).reply.note).toBe('The dark');
+    await write(page, '');
+    expect(page.markup()).toContain('Studio can be read, but not answered from here.');
+    expect(page.markup()).not.toContain('data-prompt-composer');
+  });
+
+  it('can be long, and takes no file to another computer', async () => {
+    const told = vi.spyOn(toastModule.toast, 'info').mockReturnValue('toast-1');
+    const page = await openPage(plain());
+    await write(page, 'x'.repeat(60_001));
+    expect(words(page.markup())).toContain(`${(60_001).toLocaleString()} / ${(60_000).toLocaleString()} characters (too long to send)`);
+    await write(page, 'x'.repeat(60_000));
+    expect(page.markup()).not.toContain('too long to send');
+
+    const { render } = PromptComposer as unknown as { render(props: PromptComposerProps, ref: null): ReactNode };
+    const composer = await mount(() => render(box(page), null));
+    const files = [new File(['blue'], 'blue.png', { type: 'image/png' })];
+    const paste = (byType(composer.view(), InputMessage).textareaProps as { onPaste(event: unknown): void }).onPaste;
+    const stopped = vi.fn();
+    await call(paste, { clipboardData: { files, getData: () => '' }, preventDefault: stopped });
+    const field = byAttr(composer.view(), 'data-prompt-composer');
+    await call(field.onDragOver, { dataTransfer: { types: ['Files'] }, preventDefault: stopped });
+    await call(field.onDrop, { dataTransfer: { files }, preventDefault: stopped });
+    expect([told.mock.calls, stopped.mock.calls.length]).toEqual([Array(2).fill(
+      ['Files stay on this computer', expect.objectContaining({ description: 'Send your answer to Studio without them.' })]), 3]);
+    expect(box(page).reply.files).toEqual([]);
   });
 });

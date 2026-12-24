@@ -100,7 +100,7 @@ describe.each(['link', 'reader'] as const)('the card of a question that T3 waits
     expect(bubble(html)).toContain('data-send-answers');
     // The message next to it stays what it is.
     expect(words(html.split('data-chat-variant="ask"')[0]!)).toContain('I look at the paint samples.');
-    expect(html).not.toMatch(/data-prompt-composer|data-linked-reply|data-decision-panel|data-runtime-request|data-answer-in-t3/);
+    expect(html).not.toMatch(/data-prompt-composer|data-decision-panel|data-runtime-request|data-answer-in-t3/);
     // Nothing stands below, so there is no empty bar either.
     expect(dock(html)).toMatch(/^="true" class="[^"]*has-\[&gt;div:empty\]:hidden[^"]*"><div class="[^"]*"><\/div>/);
     expect([...html.matchAll(/data-action="(\w+)"/g)].map((match) => match[1])).toEqual(['done', 'snooze', 'priority', 'hide']);
@@ -126,7 +126,7 @@ describe.each(['link', 'reader'] as const)('the card of a question that T3 waits
     expect(words(bubble(html))).toContain('The agent asks something in T3');
     expect(words(dock(html))).toContain(`${where === 'link' ? 'Answer this one' : 'This question cannot be shown here. Answer it'} in T3. Open in T3`);
     expect(dock(html)).toMatch(/data-answer-in-t3.*href="https:\/\/app\.t3\.codes\/threads\/studio\/colours"/s);
-    expect(html).not.toMatch(/data-prompt-composer|data-linked-reply|data-decision-panel|<textarea|data-send-answers/);
+    expect(html).not.toMatch(/data-prompt-composer|data-decision-panel|<textarea|data-send-answers/);
   });
 });
 
