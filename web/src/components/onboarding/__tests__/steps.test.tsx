@@ -431,7 +431,7 @@ describe('the tools', () => {
     const scanned = setupOf([github(), ...services.filter((s) => s.id !== 'github')]);
     const api: ToolsApi = {
       getSetup: vi.fn(async () => setupOf(services, patch)), runMachineCheck: vi.fn(async () => scanned),
-      connect: vi.fn(), revoke: vi.fn(), probe: vi.fn(), startOAuth: vi.fn(),
+      connect: vi.fn(), revoke: vi.fn(), probe: vi.fn(), startOAuth: vi.fn(), startNewFile: vi.fn(),
     };
     const onContinue = vi.fn();
     const screen = await mount(() => ConnectorsStep({ mode, touch: false, onContinue, onBack: vi.fn(), api }));

@@ -667,6 +667,17 @@ export class T3HostAdapter {
     return this.client.providerLimits();
   }
 
+  /** Has this machine's T3 look again at how one plan stands. What it finds comes with its list of plans. */
+  async refreshPlan(instanceId: string): Promise<void> {
+    if (!this.client?.ready || !this.connected) {
+      throw new HostError(`${this.host.name} is not connected, so ${BRAND.name} cannot check now.`, 503);
+    }
+    await this.client.refreshPlan(instanceId).catch((error: unknown) => {
+      // A T3 that cannot look again on request still says by itself what changed.
+      if (!(error instanceof HostError) || error.status !== 502) throw error;
+    });
+  }
+
   /** The same as T3 sent it last by itself, without asking. */
   get sentLimits(): readonly T3ProviderLimits[] | null {
     return this.client?.ready && this.connected ? this.client.sentLimits : null;

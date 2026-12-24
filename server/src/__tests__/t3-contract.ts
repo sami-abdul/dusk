@@ -159,6 +159,8 @@ export const provider = z.object({
   auth: z.object({ status: z.enum(['authenticated', 'unauthenticated', 'unknown']) }), checkedAt: moment,
   models: z.array(z.object({ slug: id, name: id, isCustom: z.boolean() })),
 });
+/** What T3 answers when it is asked to look at its plans again. */
+export const refreshed = z.object({ providers: z.array(provider) });
 export const serverConfig = z.object({
   environment: descriptor, providers: z.array(provider),
   directEndpoints: z.array(z.object({ kind: z.enum(['lan', 'tailnet']), httpBaseUrl: z.string().url() })),
@@ -248,11 +250,12 @@ export const WATCH = 'orchestration.subscribeThread';
 export const THREAD = 'orchestration.getThreadProjection';
 export const COMMAND = 'orchestration.dispatchCommand';
 export const SETTINGS = 'subscribeServerConfig';
+export const REFRESH = 'server.refreshProviders';
 /** What this app asks T3 to leave out of its list. A T3 that does not know these leaves nothing out. */
 export const SHORT_LIST = { omitIdleSubagents: true, omitOlderSettled: true };
 /** The methods this app uses, and the scope each needs. Another scope is not enough, and the refusal names this one. */
 export const SCOPE_FOR: Record<string, string> = {
-  'server.getConfig': READ, [SETTINGS]: READ, [SHELL]: READ, [WATCH]: READ, [THREAD]: READ, 'peerLinks.names': READ,
+  'server.getConfig': READ, [SETTINGS]: READ, [REFRESH]: READ, [SHELL]: READ, [WATCH]: READ, [THREAD]: READ, 'peerLinks.names': READ,
   [COMMAND]: OPERATE, 'peerLinks.list': 'access:read', 'peerLinks.pairClient': 'access:write',
 };
 const GRANT = {
@@ -412,7 +415,7 @@ const message = (threadId: string, words: string, more: object = {}) => ({
 });
 /** What a request has to say, for T3 to look at who asks at all. */
 const ASKED: Record<string, object> = {
-  [WATCH]: { threadId: 'any' }, [THREAD]: { threadId: 'any' }, [COMMAND]: message('any', 'Hello'), 'peerLinks.pairClient': { environmentId: 'any' },
+  [REFRESH]: { instanceId: 'any' }, [WATCH]: { threadId: 'any' }, [THREAD]: { threadId: 'any' }, [COMMAND]: message('any', 'Hello'), 'peerLinks.pairClient': { environmentId: 'any' },
 };
 
 /** Waits until the turn that a message started is over, and says how it ended. The one before it can still have news then. */
@@ -552,6 +555,15 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       await line.until('a defect', () => line.frames.some((one) => one._tag === 'Defect'));
       await line.value('server.getConfig');
       assert.equal(line.closed, false);
+    }),
+  },
+  {
+    name: 'looks again at one plan when it is asked to, and answers with the list of all of them',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const { providers } = fits(serverConfig, await line.value('server.getConfig'), 'the settings');
+      const [{ instanceId }] = providers;
+      const again = fits(refreshed, await line.value(REFRESH, { instanceId }), 'the plans');
+      assert.deepEqual(again.providers.map((one) => one.instanceId), providers.map((one) => one.instanceId));
     }),
   },
   {

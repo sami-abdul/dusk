@@ -7,7 +7,7 @@ import { vi } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
 import * as address from '../t3-host/address.js';
 import type { ShellThread } from '../t3-host/types.js';
-import { COMMAND, LIVE_STATES, SCOPE_FOR, SETTINGS, SHELL, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow, settingsItem,
+import { COMMAND, LIVE_STATES, REFRESH, SCOPE_FOR, SETTINGS, SHELL, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow, settingsItem,
   threadItem, threadRead, type AgentStep } from './t3-contract.js';
 
 /*
@@ -236,6 +236,10 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     capabilities: { peerLinks: true, linkClientPairing: true } as Record<string, unknown> | null,
     /** The name the descriptor gives this T3. */
     label: id,
+    /** The plans of this T3. */
+    plans: [catalog] as Fields[],
+    /** What the program of a plan says that T3 does not know yet. T3 hears it once it is asked to look again. */
+    program: {} as Fields,
     /** How long the thread list's first snapshot waits before it goes out. */
     shellDelayMs: 0,
     /** Ends each new connection at once and answers everything else, as behind a proxy that passes no sockets. */
@@ -492,6 +496,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       if (gone) gone.place = 'deleted';
       return { sequence: ++sequence, location: 'active', ...value, ...(value.thread ? { thread: hold(value.thread) } : {}) };
     }
+    if (value.type === 'providerStatuses') state.plans = value.payload.providers;
     if (tag !== WATCH) return value;
     const threadId = value.threadId ?? row.id;
     if (value.kind === 'snapshot') {
@@ -725,8 +730,14 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
         });
         return;
       }
-      const config = { environment: describe(), providers: [{ ...catalog, token: secrets[0] }], directEndpoints: state.endpoints };
+      const plans = () => state.plans.map((one) => ({ ...one, token: secrets[0] }));
+      const config = { environment: describe(), providers: plans(), directEndpoints: state.endpoints };
       if (tag === 'server.getConfig') return exit(success(config));
+      if (tag === REFRESH) {
+        state.plans = state.plans.map((one) => (one.instanceId === payload.instanceId ? { ...one, ...state.program } : one));
+        tell(SETTINGS, undefined, { type: 'providerStatuses', payload: { providers: plans() } });
+        return exit(success({ providers: plans() }));
+      }
       if (tag === COMMAND) return exit(take(payload));
       const { threadId } = payload;
       if (threadId && !['list', 'archived'].includes(threads.get(threadId)?.place ?? '')) {

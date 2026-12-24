@@ -129,7 +129,8 @@ export type Message = z.infer<typeof message>;
 export const says = ({ text, words }: Message, said: string) => (words ? words === wordsOf(said) : text === said);
 export const provider = z.object({
   instanceId: z.string(), driver: z.string(), displayName: z.string().optional(),
-  enabled: z.boolean(), status: z.string(), auth: z.object({ status: z.string() }).optional(),
+  enabled: z.boolean(), installed: z.boolean().optional().catch(undefined), status: z.string(),
+  auth: z.object({ status: z.string() }).optional(),
   models: z.array(z.object({ slug: z.string(), name: z.string() })).default([]),
 });
 export type Provider = z.infer<typeof provider>;
