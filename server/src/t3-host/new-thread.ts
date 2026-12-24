@@ -1,4 +1,5 @@
 import type { T3Project } from '@dusk/shared/types';
+import { readT3Options } from '../actions/t3-dispatch.js';
 import { planWindows, type T3ProviderLimits } from './provider-limits.js';
 import type { StartIds } from './reply-ids.js';
 import type { ModelSelection, NewThreadChoices, NewThreadSettings, Project, ShellThread } from './types.js';
@@ -92,17 +93,11 @@ export function planFor(machine: MachineSetup, project: Project, now: number): M
   return other && plan && isFull(plan, now) && runs(standIn) && !isFull(standIn, now) ? other : set;
 }
 
-/** A plan's choices that are words, such as the effort. The page shows those. */
-function wordsOf({ options }: ModelSelection): Record<string, string> | undefined {
-  const words = (Array.isArray(options) ? options : []).filter((o): o is { id: string; value: string } =>
-    typeof o?.id === 'string' && typeof o.value === 'string');
-  return words.length ? Object.fromEntries(words.map(({ id, value }) => [id, value])) : undefined;
-}
-
 /** A project as the page lists it, with what T3 would pick there. */
 export function listedProject(machine: MachineSetup | null, project: Project, workspace: string, environmentId: string, now: number): T3Project {
   const plan = machine && planFor(machine, project, now);
-  const options = plan ? wordsOf(plan) : undefined;
+  // The page shows the choices that are words, such as the effort.
+  const options = readT3Options(plan?.options);
   return {
     id: project.id, title: project.title, workspace, environmentId,
     defaultProvider: plan?.instanceId ?? null, defaultModel: plan?.model ?? null, ...(options ? { defaultOptions: options } : {}),
@@ -160,6 +155,9 @@ export const pickedPlan = ({ provider, model, options = {} }: NonNullable<NewThr
  */
 export function refusalOf(said: string, { worktree, branch }: Pick<NewThread, 'worktree' | 'branch'>, project: string): string | null {
   if (/^Base ref /.test(said)) return `${project} has no branch or commit “${worktree}”. Pick another one to start from.`;
+  if (!branch && /^Branch .* (?:already exists|cannot be created)/.test(said)) {
+    return `T3 picked a branch name that ${project} cannot take. Name the new branch yourself under More options.`;
+  }
   if (/^Branch .* already exists/.test(said)) return `${project} already has a branch “${branch}”. Pick another name.`;
   if (/^Branch .* cannot be created/.test(said)) return `${project} has a branch that “${branch}” cannot stand beside. Pick another name.`;
   if (/^Project .* is not a Git repository/.test(said) || /^Git cannot use the repository/.test(said)) {

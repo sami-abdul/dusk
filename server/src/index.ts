@@ -6,7 +6,7 @@ import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linke
 import { refusalOf, type NewThread } from './t3-host/new-thread.js';
 import type { T3ProviderLimits } from './t3-host/provider-limits.js';
 import { replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
-import { HostError, textHash, UnknownOutcome } from './t3-host/types.js';
+import { HostError, textHash, threadId as t3Id, UnknownOutcome } from './t3-host/types.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -3960,7 +3960,7 @@ export async function createApp(opts?: {
     const body = z
       .object({
         environmentId: environmentIdSchema.optional(),
-        projectId: z.string().refine(isValidProjectId, 'Invalid project identifier'),
+        projectId: z.string().refine((id) => t3Id.safeParse(id).success, 'Invalid project identifier'),
         message: z.string().trim().min(1).max(12000),
         title: z.preprocess(emptyToUndefined, z.string().trim().max(160).optional()),
         provider: z.preprocess(
@@ -3987,6 +3987,13 @@ export async function createApp(opts?: {
         confirmNotDelivered: z.boolean().optional().default(false),
       })
       .superRefine((val, ctx) => {
+        if (!val.environmentId && !isValidProjectId(val.projectId)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['projectId'],
+            message: 'Invalid project identifier',
+          });
+        }
         if (Boolean(val.provider) !== Boolean(val.model)) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,

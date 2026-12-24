@@ -4,6 +4,7 @@ import { BRAND, isGitName } from '@dusk/shared';
 import { askerStillIn, SIGNED_OUT } from '../access/asker.js';
 import { t3CliBaseArgs, t3CliProblem } from '../adapters/t3-cli.js';
 import { T3_COMMAND_MISSING } from '../adapters/t3-install.js';
+import { cutText } from '../long-texts.js';
 import { type T3McpClient, t3MutationStatus } from '../services/t3-mcp.js';
 import type { RuntimeConfig } from '../types.js';
 
@@ -360,12 +361,15 @@ const IN_BRACKETS = new RegExp(String.raw` ?\((?=${FOLDER})(?:[^()\n]|\([^()\n]*
 const IN_QUOTES = new RegExp(String.raw`(["'\`])(?=${FOLDER})[^\n]*?\1(?!\w)`, 'g');
 const TO_THE_END = new RegExp(String.raw`(?<![\w./\\~)-])${FOLDER}[^\n]*`, 'g');
 
+/** More of it than this nobody reads. */
+const MAX_SAID = 2_000;
+
 /**
  * What the `t3` command said, without the folders it names, which hold the person's name. A name may have spaces, so
  * what follows a folder on its line goes too, unless quotes or brackets say where it ends.
  */
 export const withoutFolders = (said: string): string =>
-  said.replace(IN_BRACKETS, '').replace(IN_QUOTES, '$1…$1').replace(TO_THE_END, '…');
+  cutText(said, MAX_SAID).replace(IN_BRACKETS, '').replace(IN_QUOTES, '$1…$1').replace(TO_THE_END, '…');
 
 /** Why the `t3` command did not even begin. The system's own words name its folder. */
 const notBegun = ({ code }: NodeJS.ErrnoException) =>

@@ -86,8 +86,13 @@ describe('the command palette', () => {
     clearDraft('all');
     expect(await line()).toBeUndefined();
 
-    vi.spyOn(pr11Api, 'startThreadWithEffort').mockRejectedValue(new TypeError('Failed to fetch'));
-    await send({ id: 'ws-1', scope: 'work', form, inWorktree: false, project: 'Northwind site', machine: null, running: true }, nothing);
+    let lose = (_why: Error) => {};
+    vi.spyOn(pr11Api, 'startThreadWithEffort').mockReturnValue(new Promise((_, reject) => { lose = reject; }));
+    const sent = send({ id: 'ws-1', scope: 'work', form, inWorktree: false, project: 'Northwind site', machine: null, running: true }, nothing);
+    // One with a worktree takes seconds.
+    expect(await line()).toBe('The last one is still starting');
+    lose(new TypeError('Failed to fetch'));
+    await sent;
     expect(await line()).toBe('It is not known whether the last one started');
     // The window opens with that start, whatever could start now.
     await open([site]);

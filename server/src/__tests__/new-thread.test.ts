@@ -70,7 +70,8 @@ describe('The plan of a new thread is the one T3 would pick', () => {
   });
 
   it('comes with its choices, and the page never sees the folder', () => {
-    const settings = set({ defaultThreadEnvMode: 'worktree', defaultModelSelection: { ...choice('work'), options: [{ id: 'effort', value: 'high' }, { id: 'fast', value: true }] } });
+    const options = [{ id: 'effort', value: 'high' }, { id: 'fast', value: true }, { id: 'note', value: 'long '.repeat(1_000) }];
+    const settings = set({ defaultThreadEnvMode: 'worktree', defaultModelSelection: { ...choice('work'), options } });
     expect(listedProject(setupOf(settings, plans, []), shop, 'northwind', 'studio', NOW)).toEqual({
       id: 'shop', title: 'Garden shop', workspace: 'northwind', environmentId: 'studio', worktree: true,
       defaultProvider: 'work', defaultModel: 'work-1', defaultOptions: { effort: 'high' },
@@ -143,6 +144,11 @@ describe('What goes to T3', () => {
       // T3 may have made the thread before it says these, so they are no refusal.
       null, null,
     ]);
+    // Without a name from the person T3 picks one, and that is the one it means.
+    for (const said of all.slice(1, 3)) {
+      expect(whyNotStarted(said, { ...tree, branch: undefined }, 'Garden shop', 'Studio'))
+        .toBe('T3 picked a branch name that Garden shop on Studio cannot take. Name the new branch yourself under More options.');
+    }
   });
 
   it('is nothing when the freedom set for that project cannot be read, whatever is set for all', () => {
@@ -267,6 +273,15 @@ describe('The projects a thread can start in', () => {
     await vi.waitFor(() => expect(titles()).toEqual(['website']), PATIENT);
   });
 
+  it('keep their place with the start of a very long name', async () => {
+    const studio = await machine('studio');
+    studio.project({ id: 'garden', title: 'Garden shop '.repeat(1_000), workspaceRoot: '/work/garden' });
+    const { projects } = await dusk([studio]);
+    const [garden] = projects();
+    expect(garden).toMatchObject({ id: 'garden', title: expect.stringMatching(/^Garden shop Garden shop .*…$/) });
+    expect(garden.title).toHaveLength(1_000);
+  });
+
   it('stay whole while T3 reads the repository of one of them', async () => {
     const studio = await machine('studio');
     studio.project(own('garden', 'Garden shop'));
@@ -306,14 +321,30 @@ describe('The projects a thread can start in', () => {
     expect(launches(studio)).toBe(0);
   });
 
-  it('come from the history reader only while this computer\'s own T3 is not connected', async () => {
+  it('come from the history reader only while this computer\'s own T3 is not in Connections, or may only be read', async () => {
     const [laptop, studio] = [await machine('laptop'), await machine('studio')];
+    const listed = ({ store, projects }: Awaited<ReturnType<typeof dusk>>) => {
+      store.replaceProjects([{ id: 'from-history', title: 'From history', workspace: 'personal', defaultProvider: null, defaultModel: null }]);
+      return projects().map((one) => `${one.title} on ${one.environmentId}`).sort();
+    };
+    const reading = await dusk([laptop], { reads: true, scopes: ['orchestration:read'] });
+    expect(listed(reading)).toEqual(['From history on undefined']);
+    await reading.close();
     const inbox = await dusk([studio], { reads: true });
-    inbox.store.replaceProjects([{ id: 'from-history', title: 'From history', workspace: 'personal', defaultProvider: null, defaultModel: null }]);
-    expect(inbox.projects().map((one) => [one.title, one.environmentId])).toEqual([['From history', undefined], ['website', 'studio']]);
+    expect(listed(inbox)).toEqual(['From history on undefined', 'website on studio']);
     await inbox.pair(laptop);
     await inbox.online(laptop);
-    expect(inbox.projects().map((one) => `${one.title} on ${one.environmentId}`).sort()).toEqual(['website on laptop', 'website on studio']);
+    expect(listed(inbox)).toEqual(['website on laptop', 'website on studio']);
+    // The `t3` command needs a running T3 as well, so the history does not stand in for one that was closed.
+    laptop.state.hangsUp = true;
+    laptop.drop();
+    const { environments } = await vi.waitFor(async () => {
+      const said = await inbox.ask('GET', '/api/environments');
+      expect(said.environments.find((one: { id: string }) => one.id === 'laptop').status).not.toBe('online');
+      return said;
+    }, PATIENT);
+    expect(environments).toHaveLength(2);
+    expect(listed(inbox)).toEqual(['website on laptop', 'website on studio']);
   });
 });
 
@@ -371,6 +402,15 @@ describe('A start on another machine', () => {
     expect(launches(laptop)).toBe(1);
   });
 
+  it('takes every project the machine lists, whatever its ID looks like', async () => {
+    const studio = await machine('studio');
+    const ids = ['garden%2Fshop', 'code/garden', 'garden-'.repeat(40)];
+    ids.forEach((id, i) => studio.project(own(id, `Garden ${i}`)));
+    const inbox = await dusk([studio]);
+    for (const projectId of ids) expect((await inbox.start({ projectId })).status).toBe(200);
+    expect(studio.state.started.map((one) => one.projectId)).toEqual(ids);
+  });
+
   it('starts a worktree at the branch the project is on, by its name, as T3\'s own window does', async () => {
     const studio = await machine('studio');
     const inbox = await dusk([studio]);
@@ -397,6 +437,7 @@ describe('A start on another machine', () => {
   it.each([
     ['a git name that starts like a flag', { worktree: '--upload-pack=x' }, 400], ['a model without its plan', { model: 'model-1' }, 400],
     ['nothing written', { message: '  ' }, 400], ['a project ID with a path', { projectId: '../x' }, 400], ['a machine ID with a path', { environmentId: '../x' }, 400],
+    ['a project ID the `t3` command could take for a path', { environmentId: undefined, projectId: 'code/garden' }, 400],
     ['a machine that is not in Connections', { environmentId: 'attic' }, 409], ['a title of the exclusion list', { title: 'My private list' }, 403],
   ])('sends nothing for %s', async (_what, body, status) => {
     const studio = await machine('studio');

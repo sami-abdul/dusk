@@ -8,7 +8,7 @@ Two real servers, one of each version, were asked before anything was built. A s
 
 **One route, `POST /api/threads/start`, with a machine.** With `environmentId` the start goes to that machine over its connection. Without it the route does what it did. Rejected: a second route, because the page would have to know which way a machine takes.
 
-**The projects come from the connection wherever there is one that may write.** The history reader's list stands in only for a computer whose T3 is not connected. Rejected: joining both lists, because the same project would stand there twice.
+**The projects come from the connection wherever there is one that may write.** The history reader's list stands in only for this computer, while its T3 is not in Connections, refuses the app or may only be read. While T3 is only closed, its own list stays and the window says that it does not answer, because the `t3` command needs a running T3 as well. Rejected: joining both lists, because the same project would stand there twice.
 
 **Three IDs from one press.** The page gives each press an ID and keeps it until the answer is known. The server makes the command, the message and the thread ID from it, the machine, the project and the words, as it does for a reply. T3 answers a known command with the thread it made for it. So the second press sends the same command, and no look at T3 is needed before it. Rejected: asking the person to look in T3 first, because T3 already answers that question. A second page that asks for a start while it is on its way waits for the same answer.
 
@@ -31,6 +31,7 @@ Two real servers, one of each version, were asked before anything was built. A s
 ## Risks
 
 - A start runs an agent on somebody's machine. The route sits behind the same sign-in and origin checks as every other write, checks the project against the machine's own list, and leaves projects out that the exclusion list names.
+- A press can make a second thread when it ran the `t3` command on the person's word, that answer got lost as well, and it then goes out unchanged over a pairing that came back meanwhile. T3 knows nothing of the command's press.
 - T3 may start the thread and fail on the first message. The same command picks up where it stopped, so the window keeps the ID until T3 confirms.
 - A project can set where its threads work in a `t3.json` in its folder. T3 does not send that, so the box then shows what T3 itself is set to.
 - The room of a plan is read for the plan as a whole, so the window does not say that one model of it is used up. T3 says so when the thread runs.
