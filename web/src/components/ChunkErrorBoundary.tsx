@@ -8,6 +8,7 @@ import {
   isChunkLoadError,
   getActiveChunkRecoveryCardId,
   persistChunkReloadCardId,
+  subscribeBlockedChunkReload,
   tryGuardedChunkReload,
 } from '@/lib/chunk-recovery';
 
@@ -57,6 +58,7 @@ export class ChunkErrorBoundary extends Component<
   ChunkErrorBoundaryState
 > {
   state: ChunkErrorBoundaryState = INITIAL_STATE;
+  private stopListening?: () => void;
 
   static getDerivedStateFromError(
     error: Error
@@ -66,6 +68,17 @@ export class ChunkErrorBoundary extends Component<
       isChunkError: isChunkLoadError(error),
       error,
     };
+  }
+
+  componentDidMount() {
+    // The reload waits until the server answers. Text typed meanwhile stops it, and the person reloads.
+    this.stopListening = subscribeBlockedChunkReload(() => {
+      if (this.state.reloading) this.setState({ reloading: false });
+    });
+  }
+
+  componentWillUnmount() {
+    this.stopListening?.();
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {

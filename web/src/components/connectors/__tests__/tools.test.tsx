@@ -2,8 +2,9 @@ import type { ConnectorSetupResponse, ConnectorSetupService, ToolIntake } from '
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  byAttr, byType, call, click, findAll, hasAttr, key, mount, settle, stubWindow, unmountAll, type Mounted,
+  byAttr, byType, call, click, comeBack, findAll, hasAttr, key, mount, settle, stubWindow, unmountAll, type Mounted,
 } from '../../onboarding/__tests__/harness';
+import { NoAnswerError, unreachable } from '@/lib/reach';
 import { ConnectPanel } from '../ConnectPanel';
 import { ServiceRow, ToolList } from '../ToolRow';
 import { ToolScan } from '../ToolScan';
@@ -232,11 +233,48 @@ describe('the list and its scan', () => {
     expect(list.tools().scanError).toBe('Could not look for tools. Dusk answered with an error, HTTP 500.');
   });
 
+  it('loads the list by itself when Dusk is back', async () => {
+    const getSetup = vi.fn(async () => setupOf([github()])).mockRejectedValueOnce(new NoAnswerError(null));
+    const list = await open({ getSetup });
+    expect(list.ids()).toEqual([]);
+    await comeBack();
+    expect([list.tools().loadError, list.ids()]).toEqual([null, ['github']]);
+  });
+
+  it('carries the first yes along when Dusk stopped before the scan', async () => {
+    const getSetup = vi.fn(async () => unasked([github()]));
+    const runMachineCheck = vi.fn(async () => setupOf([foundGitHub()])).mockRejectedValueOnce(new NoAnswerError(null));
+    const list = await open({ getSetup, runMachineCheck });
+    await call(list.tools().scan);
+    expect(list.tools().scanError).toBe(`Could not look for tools. ${unreachable()}`);
+    await comeBack();
+    expect(runMachineCheck.mock.calls).toEqual([[true], [true]]);
+    expect(list.tools().scanError).toBeNull();
+    expect(await list.html('github')).toContain('Found on this Mac');
+    // Later the page looks by itself again, without a press.
+    getSetup.mockResolvedValue(unscanned([github()]));
+    await call(list.tools().start);
+    expect(runMachineCheck).toHaveBeenLastCalledWith(false);
+  });
+
+  it('looks once more when the scan hung while Dusk came back, and the list did not', async () => {
+    const scan = held<ConnectorSetupResponse>();
+    const getSetup = vi.fn(async () => setupOf([github()])).mockRejectedValueOnce(new NoAnswerError(null));
+    const runMachineCheck = vi.fn(async () => setupOf([foundGitHub()])).mockReturnValueOnce(scan.promise);
+    const list = await open({ getSetup, runMachineCheck });
+    await act(async () => void list.tools().scan());
+    await comeBack();
+    expect(list.ids()).toEqual(['github']);
+    await act(async () => scan.refuse(new NoAnswerError(null)));
+    await settle();
+    expect(runMachineCheck.mock.calls).toEqual([[true], [true]]);
+    expect(list.tools().scanError).toBeNull();
+  });
+
   it('says that the list could not be loaded, and loads it on Try again', async () => {
     let up = false;
-    // What a browser says when nothing answers.
-    const list = await open({ getSetup: vi.fn(async () => (up ? setupOf([github()]) : Promise.reject(new TypeError('Failed to fetch')))) });
-    expect(list.tools().loadError).toBe('Could not load your tools. Dusk did not answer. Check that it is running.');
+    const list = await open({ getSetup: vi.fn(async () => (up ? setupOf([github()]) : Promise.reject(new NoAnswerError(null)))) });
+    expect(list.tools().loadError).toBe(`Could not load your tools. ${unreachable()}`);
     up = true;
     await call(list.tools().start);
     expect([list.tools().loadError, list.ids()]).toEqual([null, ['github']]);
