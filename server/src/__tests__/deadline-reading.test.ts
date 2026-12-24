@@ -282,6 +282,16 @@ describe('a time without a zone is the person\'s own', () => {
     ['at 20:00 UTC +8', '20:00 UTC +8', '2026-12-24T12:00:00.000Z'],
     ['at 20:00 GMT-3:30', '20:00 GMT-3:30', '2026-12-23T23:30:00.000Z'],
     ['at 20:00 -03', '20:00 -03', '2026-12-23T23:00:00.000Z'],
+    ['at 20:00 (-03:00)', '20:00 -03:00', '2026-12-23T23:00:00.000Z'],
+    ['at 20:00 UTC\u22123', '20:00 UTC\u22123', '2026-12-23T23:00:00.000Z'],
+    ['at 20:00 Etc/GMT+3', '20:00 Etc/GMT+3', '2026-12-23T23:00:00.000Z'],
+    ['at 20:00 Etc/GMT-1', '20:00 Etc/GMT-1', '2026-12-23T19:00:00.000Z'],
+    ['at 20:00 utc', '20:00 utc', '2026-12-23T20:00:00.000Z'],
+    ['at 20:00 gmt+1', '20:00 gmt+1', '2026-12-23T19:00:00.000Z'],
+    ['today, 17:00-19:00 UTC', 'today 17:00 UTC', '2026-12-23T17:00:00.000Z'],
+    ['17:00 to 19:00 UTC', '17:00 UTC', '2026-12-23T17:00:00.000Z'],
+    ['between 17:00 and 19:00 UTC', '17:00 UTC', '2026-12-23T17:00:00.000Z'],
+    ['at 5pm \u2013 6pm ET', '5pm ET', '2026-12-23T22:00:00.000Z'],
     ['at 20:00 +0100', '20:00 +0100', '2026-12-23T19:00:00.000Z'],
     ['at 20:00+01:00', '20:00+01:00', '2026-12-23T19:00:00.000Z'],
     ['on 2026-12-26T18:00:00-05:00', '2026-12-26 18:00:00-05:00', '2026-12-26T23:00:00.000Z'],
@@ -294,6 +304,26 @@ describe('a time without a zone is the person\'s own', () => {
   ])('keeps the zone it names: %s', (when, label, expected) => {
     setPersonTimeZone('Europe/Berlin');
     expect(itemDeadline('Which banner goes up?', `the winter one ${when}`, asked)).toEqual({ deadlinePkt: label, deadlineAt: expected });
+  });
+
+  it.each([
+    ['at 5:00 p.m.', '5:00 pm', '2026-12-23T16:00:00.000Z'],
+    ['at 5 p.m. ET', '5 pm ET', '2026-12-23T22:00:00.000Z'],
+    ['at 9 a.m. tomorrow', 'tomorrow 9 am', '2026-12-24T08:00:00.000Z'],
+    ['at 9 a.m. Friday', 'Friday 9 am', '2026-12-25T08:00:00.000Z'],
+    ['today, 5:00-7:00 pm', 'today 5:00 pm', '2026-12-23T16:00:00.000Z'],
+    ['today, 5:00 p.m.-7:00 p.m. ET', 'today 5:00 pm ET', '2026-12-23T22:00:00.000Z'],
+    ['tomorrow, 11:00-1:00 pm', 'tomorrow 11:00', '2026-12-24T10:00:00.000Z'],
+    ['tomorrow, 00:30-1:00 am', 'tomorrow 00:30', '2026-12-23T23:30:00.000Z'],
+  ])('knows the half of the day: %s', (when, label, expected) => {
+    setPersonTimeZone('Europe/Berlin');
+    expect(itemDeadline('Which banner goes up?', `the winter one ${when}`, asked)).toEqual({ deadlinePkt: label, deadlineAt: expected });
+  });
+
+  it('keeps the end of a sentence after "p.m."', () => {
+    setPersonTimeZone('Europe/Berlin');
+    // As one sentence with the question, it would only tell what the agent asks about.
+    expect(read('The winter one goes up at 5:00 p.m. Did Dana see it?').deadlineAt).toBe('2026-12-23T16:00:00.000Z');
   });
 
   it('takes the summer clock of a place in summer', () => {

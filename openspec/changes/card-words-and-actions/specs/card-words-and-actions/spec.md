@@ -70,7 +70,7 @@ A deadline SHALL come from the agent's default or from its ask. When both say wh
 - **THEN** the card is due on Friday at 10:00
 
 ### Requirement: Times Without A Zone Are The Person's Own
-A time without a zone SHALL be read in the zone the person saved with their quiet hours, or in the server's own zone when none is saved, by the clock that zone has at the moment of the deadline. A time with a zone SHALL keep it, whether an agent writes an offset, the name of a place or a short name in capitals. A short name that means the person's own zone where they live SHALL mean that one. When the person saves another zone, the open cards SHALL follow it.
+A time without a zone SHALL be read in the zone the person saved with their quiet hours, or in the server's own zone when none is saved, by the clock that zone has at the moment of the deadline. A time with a zone SHALL keep it, whether an agent writes an offset, the name of a place or a short name in capitals. A short name that means the person's own zone where they live SHALL mean that one. The zone and the half of the day written after a span such as "1:00-3:00 pm ET" SHALL hold for both its times. When the person saves another zone, the open cards SHALL follow it.
 
 #### Scenario: A person in Berlin
 - **WHEN** the server runs in Berlin and an agent writes "by 18:00"

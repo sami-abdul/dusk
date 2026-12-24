@@ -71,14 +71,18 @@ const OWN_NAMES: Record<string, RegExp> = {
   BST: /^Asia\/Dhaka$/, CST: /^(?:Asia\/(?:Shanghai|Taipei|Macau)|America\/Havana)$/,
   IST: /^(?:Asia\/(?:Jerusalem|Tel_Aviv)|Europe\/Dublin)$/, PST: /^Asia\/Manila$/,
 };
+const UTC = '(?:[Uu][Tt][Cc]|[Gg][Mm][Tt])';
 // "+1", "+01", "+0100" or "+01:00", but not "+10 minutes", nor the end of "10:00 UTC-11:00 UTC".
-const OFFSET = String.raw`(?:0?\d|1[0-4])(?::?[0-5]\d)?(?!:?\d|\s*(?:%|min|h(?:ours?)?\b|UTC|GMT))`;
+const OFFSET = String.raw`(?:0?\d|1[0-4])(?::?[0-5]\d)?(?!:?\d|\s*(?:%|min|h(?:ours?)?\b|${UTC}))`;
 const ZONE = [
-  String.raw`(?:GMT|UTC)\s?[+-]${OFFSET}`,
+  // U+2212 is the minus sign of typeset text.
+  String.raw`${UTC}\s?[+\u2212-]${OFFSET}`,
   String.raw`\+(?=\d\d)${OFFSET}`,
-  // In "09:00-11:00" the second time is an end. A minus is a zone after a space, or in a full "T09:00:00-05:00".
-  String.raw`(?<=\s|T\d\d:\d\d|:\d\d:\d\d(?:\.\d+)?)-(?=\d\d)${OFFSET}`,
+  // In "09:00-11:00" the second time is an end. A minus is a zone after a space or a bracket, or in a full "T09:00:00-05:00".
+  String.raw`(?<=[\s(\[]|T\d\d:\d\d|:\d\d:\d\d(?:\.\d+)?)-(?=\d\d)${OFFSET}`,
+  String.raw`Etc/GMT[+-]\d{1,2}`,
   String.raw`(?:Africa|America|Antarctica|Asia|Atlantic|Australia|Etc|Europe|Indian|Pacific)(?:/[A-Z][\w-]+){1,2}`,
+  UTC,
   // In capitals only: "est." and "ist" are words.
   ...Object.keys({ ...ZONE_HOURS, ...ZONE_PLACES }),
 ].join('|');
@@ -87,6 +91,10 @@ const CLOCK_TOKEN = new RegExp(
     String.raw`(?:[*_\x60]*\s*[*_\x60(\[]*(${ZONE}))?\b`,
   'g'
 );
+/** What stands between two times that share what follows them: "09:00-11:00 UTC", "between 1:00 and 3:00 pm". */
+const SPAN = /^[*_`]*\s*(?:[-\u2013\u2014]|to|until|and|or)\s*[*_`]*$/i;
+/** "5:00 p.m. ET" is one time. A dot that ends a sentence there stays. */
+const DOTTED = new RegExp(String.raw`(?<=\d\s?)([AaPp])\.([Mm])\b(?:\.(?=\S|\s+(?:[a-z\d(]|(?:${ZONE}|${DAY_TOKEN.source})\b)))?`, 'g');
 const STRONG_FINISH_CUE = /\b(?:by|before|due|deadline|no later than)\s*:?\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
 const UNTIL_FINISH_CUE = /\buntil\s*:?\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
 const BACKGROUND_UNTIL_CUE = /\b(?:runs?|running|lasts?|lasting|continues?|continuing|stays?\s+open|scheduled|active|ongoing)\s+until\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
@@ -208,6 +216,9 @@ interface DeadlineToken {
   label: string;
   day?: string;
   clock?: RegExpMatchArray;
+  /** The half of the day and the zone the agent wrote for the clock, or for the end of its span. */
+  half?: string;
+  zone?: string;
 }
 
 interface DeadlineReading {
@@ -264,7 +275,8 @@ function readSentence(raw: string): { text: string; voice: Voice }[] {
 /** Choose a single deadline before interpreting its date, AM/PM and time zone. */
 function readDeadline(raw: string, line: Line): DeadlineReading | null {
   // The reason for a default is not when the agent goes on.
-  const text = line === 'text' ? raw : line === 'ask' ? withoutQuotes(raw) : withoutQuotes(raw).replace(REASON, ' ');
+  const plain = raw.replace(DOTTED, '$1$2');
+  const text = line === 'text' ? plain : line === 'ask' ? withoutQuotes(plain) : withoutQuotes(plain).replace(REASON, ' ');
   let best: DeadlineReading | null = null;
   let request = false;
   function consider(token: DeadlineToken, rank: number, voice: Voice) {
@@ -292,7 +304,8 @@ function readDeadline(raw: string, line: Line): DeadlineReading | null {
       if (/^[a-z]{3,5}$/i.test(word) && word.toLowerCase() !== 'today') return /^[A-Z]/.test(word);
       return !/^\d+\s+[a-z]/.test(word);
     });
-    for (const clock of sentence.matchAll(CLOCK_TOKEN)) {
+    const clocks = [...sentence.matchAll(CLOCK_TOKEN)];
+    for (const [index, clock] of clocks.entries()) {
       const prefix = sentence.slice(0, clock.index);
       if (isEvent(prefix) || RECURRING_CLOCK.test(prefix) || RECURRING_AFTER.test(sentence.slice(clock.index + clock[0].length))) continue;
       const clockStrongFinish = STRONG_FINISH_CUE.test(prefix) || BEFORE_EVENT_CUE.test(prefix);
@@ -321,10 +334,16 @@ function readDeadline(raw: string, line: Line): DeadlineReading | null {
       const untilFinish = clockUntilFinish || byDayUntil;
       const finish = strongFinish || untilFinish || clockBackgroundUntil || byDayBgUntil;
       const at = /\bat\s*[`"'*_(\[]*$/i.test(prefix);
-      if (!finish && !at && !clock[4] && !day) continue;
+      const next = clocks[index + 1];
+      const end = next && SPAN.test(sentence.slice(clock.index + clock[0].length, next.index)) ? next : undefined;
+      // "1:00-3:00 pm" begins in the afternoon, and "11:00-1:00 pm" before noon.
+      const hour = Number(clock[1]);
+      const half = clock[3] ?? (hour && hour <= Number(end?.[1]) ? end?.[3] : undefined);
+      const zone = clock[4] ?? end?.[4];
+      if (!finish && !at && !zone && !day) continue;
       if (voice === 'offers' && !strongFinish) continue;
       const cleanClock = clock[0].replace(/[*`(\[]|_(?!\w)|(?<!\w)_/g, '').replace(/\s+/g, ' ').trim();
-      const label = day ? day + ' ' + cleanClock : cleanClock;
+      const label = [day, cleanClock, !clock[3] && half, !clock[4] && zone].filter(Boolean).join(' ');
       const rank = strongFinish
         ? 7
         : untilFinish
@@ -336,7 +355,7 @@ function readDeadline(raw: string, line: Line): DeadlineReading | null {
               : at
                 ? 3
                 : 2;
-      consider({ day, clock, label }, rank, voice);
+      consider({ day, clock, half, zone, label }, rank, voice);
     }
     for (const date of days) {
       const prefix = sentence.slice(0, date.index);
@@ -372,9 +391,11 @@ function readDeadline(raw: string, line: Line): DeadlineReading | null {
 /** How far a clock in the zone an agent wrote is ahead of UTC at a moment. Without a zone it is the person's. */
 function clockOffsetMs(zone: string | undefined, at: number): number {
   if (!zone) return personOffsetMs(at);
-  const offset = zone.match(/([+-])(\d{1,2}):?(\d{2})?$/);
-  if (offset) return (offset[1] === '-' ? -1 : 1) * (Number(offset[2]) * 60 + Number(offset[3] ?? 0)) * 60_000;
-  if (zone in ZONE_HOURS) return OWN_NAMES[zone]?.test(personTimeZone() ?? '') ? personOffsetMs(at) : ZONE_HOURS[zone] * 3600_000;
+  // The place "Etc/GMT-5" is five hours ahead of UTC, not behind it.
+  const offset = zone.includes('/') ? null : zone.match(/([+\u2212-])(\d{1,2}):?(\d{2})?$/);
+  if (offset) return (offset[1] === '+' ? 1 : -1) * (Number(offset[2]) * 60 + Number(offset[3] ?? 0)) * 60_000;
+  const name = zone.toUpperCase();
+  if (name in ZONE_HOURS) return OWN_NAMES[name]?.test(personTimeZone() ?? '') ? personOffsetMs(at) : ZONE_HOURS[name] * 3600_000;
   try {
     return timeZoneOffsetMinutes(ZONE_PLACES[zone] ?? zone, new Date(at)) * 60_000;
   } catch {
@@ -386,8 +407,8 @@ function clockOffsetMs(zone: string | undefined, at: number): number {
 function deadlineInstant(token: DeadlineToken | null, anchorIso?: string): string | null {
   // Immediate asks have a stable Now label, never an invented clock that turns overdue.
   if (!token || token.label === 'Now') return null;
-  const { day, clock } = token;
-  const offsetAt = (at: number) => clockOffsetMs(clock?.[4], at);
+  const { day, clock, half, zone } = token;
+  const offsetAt = (at: number) => clockOffsetMs(zone, at);
   const anchorMs = anchorIso && Number.isFinite(Date.parse(anchorIso)) ? Date.parse(anchorIso) : Date.now();
   const local = new Date(anchorMs + offsetAt(anchorMs));
   let year = local.getUTCFullYear();
@@ -396,9 +417,9 @@ function deadlineInstant(token: DeadlineToken | null, anchorIso?: string): strin
   const weekday = day ? WEEKDAY_INDEX[day.toLowerCase()] : undefined;
   let hour = clock ? Number(clock[1]) : weekday === undefined ? 23 : 18;
   const minute = clock ? Number(clock[2] ?? 0) : weekday === undefined ? 59 : 0;
-  if (clock?.[3]) {
+  if (half) {
     if (hour < 1 || hour > 12) return null;
-    hour = hour % 12 + (clock[3].toLowerCase() === 'pm' ? 12 : 0);
+    hour = hour % 12 + (half.toLowerCase() === 'pm' ? 12 : 0);
   }
   if (hour > 23 || minute > 59) return null;
   const instant = () => momentOf(Date.UTC(year, month, date, hour, minute), offsetAt);
