@@ -15,6 +15,8 @@ export interface MachinePlans {
   environmentId: string;
   name: string;
   enabled: boolean;
+  /** Whether it is connected now, so that its T3 would have told of a change. */
+  connected: boolean;
   /** Empty until its T3 has sent the list. */
   providers: readonly Provider[];
   /** When it did last. */
@@ -25,10 +27,10 @@ export interface PlanReport {
   /** One check for each plan that is signed out. */
   signedOut: HealthCheck[];
   /**
-   * The plans of this computer that nobody has to sign in to, by their ID in T3: those turned off there, and those
-   * it calls signed in while the readings of them stopped.
+   * Whether a reading of this computer that calls a plan signed out counts no more: the plan is turned off in T3,
+   * or T3 called it signed in after the reading had not been renewed for an hour.
    */
-  settled: ReadonlySet<string>;
+  overrules: (reading: SubscriptionStatus) => boolean;
 }
 
 /** What T3 calls a plan that got no name of its own. */
@@ -41,9 +43,17 @@ const SIGNED_OUT_MS = 60_000;
 /** A reading of the operator's kit goes before T3's word for this long. */
 const READING_MS = 60 * 60_000;
 
-const KEY = 'plans_signed_in_v1';
-/** A plan that was signed in, by `machine/plan`, and since when it is not. */
-const known = z.record(z.object({ name: z.string(), out: z.string().datetime().nullable() }));
+const KEY = 'plans_in_t3_v1';
+/** What T3 last said of a plan, by `machine/plan`. It outlives a restart. One that is signed out and never was signed in is not in here. */
+const known = z.record(z.object({
+  name: z.string(),
+  state: z.enum(['in', 'out', 'off']),
+  since: z.string().datetime(),
+  /** It was still signed out after that time, so its alert stands until T3 says otherwise. */
+  alert: z.literal(true).optional(),
+  /** The kit's readings up to this moment are overruled. */
+  readingsTo: z.number().optional(),
+}));
 type Known = z.infer<typeof known>;
 
 /** How a plan stands. Null while T3 does not know, which changes nothing. */
@@ -66,51 +76,57 @@ export class PlanChecks {
     const stored = this.store.getMeta(KEY);
     const before = this.parse(stored);
     const after: Known = {};
-    const settled = new Set<string>();
-    const here = ({ environmentId }: MachinePlans) => environmentId === this.config.t3EnvironmentId;
-    const readOf = (plan: string) => subscriptions.find((sub) => sub.providerId === plan);
+    const isHere = ({ environmentId }: MachinePlans) => environmentId === this.config.t3EnvironmentId;
+    const readingsOf = (plan: string) => subscriptions.filter((sub) => sub.providerId === plan);
     const isFresh = (sub: SubscriptionStatus) => now - Date.parse(sub.updatedAt) < READING_MS;
     for (const machine of machines) {
-      const { environmentId, enabled, providers } = machine;
+      const { environmentId, enabled, connected, providers } = machine;
       const own = `${environmentId}/`;
       if (!enabled || !providers.length) {
         for (const [key, plan] of Object.entries(before)) if (key.startsWith(own)) after[key] = plan;
         continue;
       }
       const used = providers.filter((plan) => standing(plan) !== 'off');
-      for (const plan of used) {
-        const was = before[own + plan.instanceId];
-        const state = standing(plan);
-        if (!was && state !== 'in') continue;
-        const out = state === 'in' ? null : was.out ?? (state === 'out' ? new Date(now).toISOString() : null);
-        after[own + plan.instanceId] = { name: nameOf(plan, used), out };
-      }
-      if (!here(machine)) continue;
       for (const plan of providers) {
-        const read = readOf(plan.instanceId);
-        if (!used.includes(plan) || (standing(plan) === 'in' && read && !isFresh(read))) settled.add(plan.instanceId);
+        const key = own + plan.instanceId;
+        const was = before[key];
+        const says = standing(plan);
+        const state = says ?? was?.state;
+        // Nobody ever signed in to it, or nobody did since it was turned on again.
+        if (!state || (state === 'out' && (!was || was.state === 'off'))) continue;
+        const since = was?.state === state ? was.since : new Date(now).toISOString();
+        const stillOut = connected && says === 'out' && now - Date.parse(since) >= SIGNED_OUT_MS;
+        const old = isHere(machine) && connected && says === 'in'
+          ? readingsOf(plan.instanceId).filter((sub) => sub.state === 'signed_out' && !isFresh(sub)) : [];
+        const readingsTo = Math.max(was?.readingsTo ?? 0, ...old.map((sub) => Date.parse(sub.updatedAt) || 0));
+        after[key] = {
+          name: nameOf(plan, used), state, since,
+          ...(state === 'out' && (was?.alert || stillOut) ? { alert: true as const } : {}), ...(readingsTo > 0 ? { readingsTo } : {}),
+        };
       }
     }
     const next = JSON.stringify(after);
     if (next !== (stored ?? '{}')) this.store.setMeta(KEY, next);
 
-    const on = machines.filter((machine) => machine.enabled);
-    /** Whether the kit's own reading decides about a plan of this computer. */
-    const kitSays = (machine: MachinePlans, plan: string) => {
-      const read = here(machine) ? readOf(plan) : undefined;
-      return read !== undefined && (read.state === 'signed_out' || (read.state !== 'unknown' && isFresh(read)));
+    const overrules = (sub: SubscriptionStatus) => {
+      const plan = after[`${this.config.t3EnvironmentId}/${sub.providerId}`];
+      return sub.state === 'signed_out' && plan !== undefined && (plan.state === 'off' || Date.parse(sub.updatedAt) <= (plan.readingsTo ?? 0));
     };
-    const signedOut = on.flatMap((machine) => Object.entries(after).flatMap(([key, { name, out }]): HealthCheck[] => {
+    /** Whether the kit's own readings decide about a plan of this computer. */
+    const kitSays = (plan: string) => readingsOf(plan)
+      .some((sub) => !overrules(sub) && (sub.state === 'signed_out' || (sub.state !== 'unknown' && isFresh(sub))));
+    const on = machines.filter((machine) => machine.enabled);
+    const signedOut = on.flatMap((machine) => Object.entries(after).flatMap(([key, { name, since, alert }]): HealthCheck[] => {
       const own = `${machine.environmentId}/`;
       const plan = key.slice(own.length);
-      if (!out || !key.startsWith(own) || now - Date.parse(out) < SIGNED_OUT_MS || kitSays(machine, plan)) return [];
+      if (!alert || !key.startsWith(own) || (isHere(machine) && kitSays(plan))) return [];
       return [{
-        id: planCheckId(machine.environmentId, plan), category: 't3', name: on.length > 1 || !here(machine) ? `${name} on ${machine.name}` : name, state: 'broken',
+        id: planCheckId(machine.environmentId, plan), category: 't3', name: on.length > 1 || !isHere(machine) ? `${name} on ${machine.name}` : name, state: 'broken',
         summary: 'Signed out in T3.', detail: null, repairHint: 'Sign in to it in T3, under Settings, Providers.',
-        lastCheckedAt: machine.toldAt > 0 ? new Date(machine.toldAt).toISOString() : out, lastSuccessAt: out,
+        lastCheckedAt: machine.toldAt > 0 ? new Date(machine.toldAt).toISOString() : since, lastSuccessAt: since,
       }];
     }));
-    return { signedOut, settled };
+    return { signedOut, overrules };
   }
 
   private parse(stored: string | null | undefined): Known {

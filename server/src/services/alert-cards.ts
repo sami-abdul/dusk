@@ -43,7 +43,9 @@ const RECOVERED = { resolutionNote: 'recovered_automatically' };
 
 /** Closes the alerts whose check is good again. Returns how many. */
 export function resolveRecoveredHealth(store: Store): number {
-  const recovered = new Set(store.listHealthChecks().filter((c) => c.state === 'ok').map((c) => c.id));
+  // Once a signed-out plan is known by its name, the row that says only that there is one is no longer broken.
+  const isOver = ({ id, state }: HealthCheck) => state === 'ok' || (id === 'wattson:logins' && state === 'degraded');
+  const recovered = new Set(store.listHealthChecks().filter(isOver).map((c) => c.id));
   const subUpdatedMs = new Map<string, number>();
   for (const sub of store.listSubscriptions()) {
     const key = 'sub-auth:' + sub.name;

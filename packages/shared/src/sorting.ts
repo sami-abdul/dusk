@@ -365,7 +365,11 @@ export interface ActionableHealthSummary {
 }
 
 /** The row of a signed-out plan that T3 on a machine told of. The plans of the operator's own kit go by their name. */
-export const planCheckId = (machine: string, plan: string) => `sub-auth:@${machine}/${plan}`;
+const FROM_T3 = 'sub-auth:@';
+export const planCheckId = (machine: string, plan: string) => `${FROM_T3}${machine}/${plan}`;
+/** The machine such a row is about, by its ID. Null for any other row. */
+export const planMachine = (checkId: string): string | null =>
+  checkId.startsWith(FROM_T3) ? checkId.slice(FROM_T3.length).split('/')[0] : null;
 
 export function isActionableHealthCheck(
   check: Pick<HealthCheck, 'id' | 'category' | 'state'>
@@ -445,7 +449,8 @@ export function getActionableHealthSummary(
     }
   }
 
-  const hasSpecificSubAuth = rawReauthChecks.some((h) => h.id.startsWith('sub-auth:'));
+  // `wattson:logins` is about this computer, so a plan that T3 on another machine told of does not stand for it.
+  const hasSpecificSubAuth = rawReauthChecks.some((h) => h.id.startsWith('sub-auth:') && !planMachine(h.id));
   const reauthChecks = hasSpecificSubAuth
     ? rawReauthChecks.filter((h) => h.id !== 'wattson:logins')
     : rawReauthChecks;

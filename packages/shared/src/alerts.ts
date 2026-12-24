@@ -1,5 +1,5 @@
 import { BRAND } from './brand.js';
-import { isTrackerAuthError } from './sorting.js';
+import { isTrackerAuthError, planMachine } from './sorting.js';
 import type { HealthCheck, InboxCard } from './types.js';
 
 /**
@@ -41,7 +41,8 @@ export const wasNotRead = (check: Pick<HealthCheck, 'summary'>) => check.summary
 export function alertKind(check: HealthCheck): AlertKind | null {
   if (check.state === 'ok' || passesByItself(check)) return null;
   const broken = check.state === 'broken';
-  if (check.id.startsWith('sub-auth:') || (broken && check.id === 'wattson:logins')) return 'auth_grant';
+  if (check.id.startsWith('sub-auth:')) return 'auth_grant';
+  if (check.id === 'wattson:logins') return broken ? 'auth_grant' : null;
   if (isOwnTool(check.id)) {
     if (!broken || cameInPart(check.summary)) return null;
     // Its words can say "sign-in" while nothing was refused, as in "does not let this sign-in read".
@@ -97,12 +98,6 @@ const SIGN_IN = {
   line: 'Your agents cannot use this plan until then. Sign in to it in T3.',
   steps: 'In T3, open Settings, then Providers.',
 };
-/** A signed-out plan that T3 itself told of, as `sub-auth:@machine/plan`. The other ones go by their name. */
-const FROM_T3 = 'sub-auth:@';
-
-/** The machine a signed-out plan is on, by its ID, when T3 told of it. */
-export const planMachine = (checkId: string): string | null =>
-  checkId.startsWith(FROM_T3) ? checkId.slice(FROM_T3.length).split('/')[0] : null;
 
 /**
  * The words for one check. `refused` says that somebody has to sign in again, and not only that nothing
@@ -141,7 +136,7 @@ export function alertWords(check: Pick<HealthCheck, 'id' | 'name' | 'summary' | 
 
   if (check.id.startsWith('sub-auth:')) {
     // A name in small letters alone, such as "gemini", is a word here.
-    const plan = check.id.startsWith(FROM_T3) ? check.name
+    const plan = planMachine(check.id) ? check.name
       : check.id.slice('sub-auth:'.length).replace(/^[a-z]+$/, (word) => word[0].toUpperCase() + word.slice(1));
     return words(`Sign in to ${plan} again`, SIGN_IN.line, {
       who: plan, steps: `${SIGN_IN.steps} If you no longer use this plan, turn it off there, and this card closes.`,

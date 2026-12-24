@@ -3,8 +3,9 @@ import { filterCardsForView, filterItemsByVisibleWorkspaces, isWorkspaceHidden }
 import type { Store } from '../db.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
 import type { T3HostAdapter } from './adapter.js';
-import { alertInfo, isHostAlert, planMachine, type AlertInfo } from '@dusk/shared/alerts';
+import { alertInfo, isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
+import { planMachine } from '@dusk/shared/sorting';
 import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
   anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, inOrder, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
@@ -799,8 +800,8 @@ export class EnvironmentAggregator {
 
   /** The plans of every machine in Connections, as its T3 last listed them. */
   plans(): MachinePlans[] {
-    return [...this.hosts.values()].map(({ adapter: { host }, providers, plansAt }) =>
-      ({ environmentId: host.id, name: host.name, enabled: host.enabled, providers, toldAt: plansAt }));
+    return [...this.hosts.values()].map(({ adapter: { host, connectedSince }, providers, plansAt }) =>
+      ({ environmentId: host.id, name: host.name, enabled: host.enabled, connected: connectedSince !== null, providers, toldAt: plansAt }));
   }
 
   /** The card of a signed-out plan, with the way to T3's own page for it while the person opens that machine's threads on the web. */

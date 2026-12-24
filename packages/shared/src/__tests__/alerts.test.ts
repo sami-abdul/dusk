@@ -96,6 +96,9 @@ describe('which checks are alerts', () => {
     expect(kind('connector:linear', 'Linear is unreachable', 'degraded')).toBeNull();
     expect(kind('vault-connector:missive', 'Missive HTTP 429', 'degraded')).toBeNull();
     expect(kind('connector:plane', 'Plane partial sync failed (PAY issues HTTP 403)')).toBeNull();
+    // The plan that is signed out is known by its name then, and has its own alert.
+    expect(kind('wattson:logins', 'A sign-in ran out')).toBe('auth_grant');
+    expect(kind('wattson:logins', 'A sign-in ran out', 'degraded')).toBeNull();
   });
 });
 
