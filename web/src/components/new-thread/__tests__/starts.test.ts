@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { ApiError } from '@/lib/api';
+import { writeScopedDraft } from '@/lib/draft-store';
 import { pr11Api } from '@/lib/pr11-api';
 import { NoAnswerError } from '@/lib/reach';
 import { lastStart } from '../places';
@@ -13,7 +14,7 @@ const form = (more: Partial<ThreadForm> = {}): ThreadForm => ({
   ...EMPTY_FORM, machineId: 'env-studio', projectId: 'p-app', message: 'Build the winter sale page.', ...more,
 });
 const start = (more: Partial<PendingStart> = {}): PendingStart => ({
-  id: 'ws-1', scope: 'work', environmentId: 'env-studio', form: form(), project: 'Northwind app', machine: 'Studio', running: true, ...more,
+  id: 'ws-1', scope: 'work', environmentId: 'env-studio', form: form(), inWorktree: false, project: 'Northwind app', machine: 'Studio', running: true, ...more,
 });
 const answer = { ok: true as const, threadId: 'th-1', threadLink: 't3-thread://v2/env-studio/th-1', snapshot: {} as never };
 const refusal = (status: number, message: string, before = false) => new ApiError(message, status, true, before);
@@ -52,10 +53,10 @@ describe('what a start asks of the server', () => {
 
   it('names the plan, the worktree and the title that were picked', () => {
     const plan = { providerId: 'codex_studio', model: 'gpt-6-codex', effort: 'high', effortOptionId: 'effort' };
-    expect(startRequest(start({ form: form({ title: 'Winter sale', plan, useWorktree: true }) }))).toMatchObject({
+    expect(startRequest(start({ form: form({ title: 'Winter sale', plan }), inWorktree: true }))).toMatchObject({
       title: 'Winter sale', provider: 'codex_studio', model: 'gpt-6-codex', effort: 'high', effortOptionId: 'effort', worktree: 'HEAD', branch: undefined,
     });
-    expect(startRequest(start({ form: form({ useWorktree: true, worktreeRef: 'release', branchName: 'feat/sale' }) }))).toMatchObject({ worktree: 'release', branch: 'feat/sale' });
+    expect(startRequest(start({ form: form({ worktreeRef: 'release', branchName: 'feat/sale' }), inWorktree: true }))).toMatchObject({ worktree: 'release', branch: 'feat/sale' });
     expect(startRequest(start({ form: form({ worktreeRef: 'release', branchName: 'feat/sale' }) }))).not.toHaveProperty('worktree');
   });
 
@@ -124,10 +125,13 @@ describe('the text of a start', () => {
   it('survives in the shape an older version kept it', () => {
     writeDraft('work', { projectId: 'p-app', title: 'Winter sale', message: 'Build it.', selectedSub: 'codex_studio', model: 'gpt-6', branchName: 'feat/sale' } as unknown as ThreadForm);
     expect(readDraft('work')).toMatchObject({ projectId: 'p-app', title: 'Winter sale', message: 'Build it.', branchName: 'feat/sale', plan: null, useWorktree: null });
-    writeDraft('work', { projectId: 'p-app', title: '', message: 'Build it.', useWorktree: false } as unknown as ThreadForm);
-    expect(readDraft('work')?.useWorktree).toBeNull();
-    writeDraft('work', form({ useWorktree: false }));
-    expect(readDraft('work')?.useWorktree).toBe(false);
+    // It wrote down `main` beside a box that nobody had ticked.
+    writeDraft('work', { projectId: 'p-app', title: '', message: 'Build it.', useWorktree: false, worktreeRef: 'main' } as unknown as ThreadForm);
+    expect(readDraft('work')).toMatchObject({ useWorktree: null, worktreeRef: '' });
+    writeDraft('work', { projectId: 'p-app', title: '', message: 'Build it.', useWorktree: true, worktreeRef: 'main' } as unknown as ThreadForm);
+    expect(readDraft('work')).toMatchObject({ useWorktree: true, worktreeRef: 'main' });
+    writeDraft('work', form({ useWorktree: false, worktreeRef: 'main' }));
+    expect(readDraft('work')).toMatchObject({ useWorktree: false, worktreeRef: 'main' });
   });
 });
 
@@ -188,6 +192,26 @@ describe('a start whose window is closed', () => {
     // Through the `t3` command the person has looked in T3 before the further try.
     await send(start({ environmentId: undefined, machine: null }), () => {}, true);
     expect(pendingStart()).toBeNull();
+  });
+
+  it('stays open when an older version did not know how it ended', async () => {
+    const payload = {
+      workspace: 'work', projectId: 'p-app', title: 'Winter sale', prompt: 'Build it.', provider: 'codex_laptop', model: 'gpt-6-codex', effort: 'high',
+      effortOptionId: 'effort', useWorktree: false, worktree: 'main', branch: '',
+    };
+    const keep = (more: object) => writeScopedDraft(PENDING_START_KEY, JSON.stringify({ clientRequestId: 'old-1', status: 'uncertain', payload, ...more }), 'v1');
+    keep({});
+    const old = pendingStart()!;
+    expect(old).toMatchObject({ id: 'old-1', scope: 'work', running: false, form: { projectId: 'p-app', message: 'Build it.', useWorktree: null, worktreeRef: '' } });
+    // It went through the `t3` command, so a further try goes the same way with the same ID and plan, once the person has looked in T3.
+    expect(old.environmentId).toBeUndefined();
+    await send(old, () => {}, true);
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      clientRequestId: 'old-1', confirmNotDelivered: true, environmentId: undefined, title: 'Winter sale', provider: 'codex_laptop', model: 'gpt-6-codex', effort: 'high',
+    }));
+    expect(pendingStart()).toBeNull();
+    keep({ duplicateConflict: true, payload: { ...payload, workspace: undefined, provider: 'default', useWorktree: true } });
+    expect(pendingStart()).toMatchObject({ scope: 'all', twice: true, inWorktree: true, form: { plan: null, useWorktree: true, worktreeRef: 'main' } });
   });
 
   it('tells an open window in place of a notice', async () => {

@@ -40,8 +40,10 @@ export interface PendingStart {
   scope: string;
   /** The machine, when it goes over the connection to it. Otherwise it goes through this computer's `t3` command. */
   environmentId?: string;
-  /** Exactly what went out. */
+  /** What stood in the window. It goes back there when no thread came of it. */
   form: ThreadForm;
+  /** Whether it goes into a worktree: what the box showed, also when nobody had touched it. */
+  inWorktree: boolean;
   /** Their names, also for when the lists do not have them any more. */
   project: string;
   machine: string | null;
@@ -75,12 +77,16 @@ function read<T>(key: string): Partial<T> | null {
   }
 }
 
+/** The window before this one kept a box that nobody had ticked as the person's own, with `main` as the branch to start from. */
+const untouched = (form: ThreadForm): ThreadForm => (form.useWorktree ? form : { ...form, useWorktree: null, worktreeRef: '' });
+
 export function readDraft(scope: string): ThreadForm | null {
   const kept = read<ThreadForm>(draftKey(scope));
-  const form = kept && { ...EMPTY_FORM, ...kept };
-  // The window from before this one kept an unticked box that nobody had touched. It knew no machines.
-  if (form && kept?.machineId === undefined) form.useWorktree ||= null;
-  return form && hasText(form) ? form : null;
+  if (!kept) return null;
+  const form = { ...EMPTY_FORM, ...kept };
+  if (!hasText(form)) return null;
+  // That window knew no machines.
+  return kept.machineId === undefined ? untouched(form) : form;
 }
 
 /** Keeps a form with its text. One without any keeps nothing. */
@@ -96,10 +102,34 @@ let runningId: string | null = null;
 /** Why this page does not know how a start ended. It is not kept, because a page that is being left fails as one without a connection does. */
 let unclear: Pick<PendingStart, 'id' | 'why'> | null = null;
 
+/** What the window before this one kept of a start. All of them went through this computer's `t3` command. */
+interface EarlierStart {
+  clientRequestId: string;
+  duplicateConflict?: boolean;
+  payload: {
+    workspace?: string; projectId: string; title: string; prompt: string;
+    provider: string; model: string; effort: string | null; effortOptionId: string | null;
+    useWorktree: boolean; worktree: string; branch: string;
+  };
+}
+
+function fromEarlier({ clientRequestId, duplicateConflict, payload }: EarlierStart): PendingStart {
+  const { workspace, projectId, title, prompt, provider, model, effort, effortOptionId, useWorktree, worktree, branch } = payload;
+  return {
+    id: clientRequestId, scope: workspace || 'all', project: 'The project you picked', machine: null, running: false, twice: duplicateConflict,
+    inWorktree: useWorktree,
+    form: untouched({
+      ...EMPTY_FORM, projectId, title, message: prompt, useWorktree, worktreeRef: worktree, branchName: branch,
+      plan: provider === 'default' ? null : { providerId: provider, model, effort, effortOptionId },
+    }),
+  };
+}
+
 export function pendingStart(): PendingStart | null {
-  const kept = read<PendingStart>(PENDING_START_KEY);
-  if (!kept?.id || !kept.form) return null;
-  return { ...(kept as PendingStart), running: kept.id === runningId, why: unclear?.id === kept.id ? unclear.why : undefined };
+  const kept = read<PendingStart & EarlierStart>(PENDING_START_KEY);
+  const start = kept?.payload ? fromEarlier(kept as EarlierStart) : kept as PendingStart | null;
+  if (!start?.id || !start.form) return null;
+  return { ...start, running: start.id === runningId, why: unclear?.id === start.id ? unclear.why : undefined };
 }
 
 export const forgetPendingStart = () => clearScopedDraft(PENDING_START_KEY);
@@ -144,12 +174,12 @@ export const newStartId = () =>
   `ws-${globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`}`;
 
 /** What goes to the server for a start. `again` is a further try, after the person looked in T3 where that is needed. */
-export function startRequest({ id, environmentId, form }: PendingStart, again = false) {
-  const { projectId, message, title, plan, useWorktree, worktreeRef, branchName } = form;
+export function startRequest({ id, environmentId, form, inWorktree }: PendingStart, again = false) {
+  const { projectId, message, title, plan, worktreeRef, branchName } = form;
   return {
     environmentId, projectId, message, title: title || undefined, clientRequestId: id,
     ...(plan ? { provider: plan.providerId, model: plan.model, effort: plan.effort, effortOptionId: plan.effortOptionId } : {}),
-    ...(useWorktree ? { worktree: worktreeRef || 'HEAD', branch: branchName || undefined } : {}),
+    ...(inWorktree ? { worktree: worktreeRef || 'HEAD', branch: branchName || undefined } : {}),
     ...(again && !environmentId ? { confirmNotDelivered: true } : {}),
   };
 }

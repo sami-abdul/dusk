@@ -180,8 +180,8 @@ export function NewWorkstreamModal({
     setMore(Boolean(title || useWorktree || worktreeRef || branchName));
     setUpdated(false);
     return () => {
-      // The words so far are written down, for the project that was picked last.
-      if (recorded.current) recorded.current.form = now.current.form;
+      // The words so far are written down, for the project that was picked last where they were said.
+      if (recorded.current?.scope === now.current.scope) recorded.current.form = now.current.form;
       voice.stop();
       voice.clearError();
     };
@@ -214,7 +214,8 @@ export function NewWorkstreamModal({
     };
   }, [open]);
 
-  const inWorktree = form.useWorktree ?? project?.worktree ?? false;
+  // A start that is out keeps what it went out with, whatever T3 is set to since.
+  const inWorktree = pending?.inWorktree ?? form.useWorktree ?? project?.worktree ?? false;
   const badName = inWorktree && [form.worktreeRef, form.branchName].map((name) => name.trim()).find((name) => name && !isGitName(name));
   const over = form.message.trim().length - MAX_MESSAGE;
   const gone = Boolean(target.projectId) && !project;
@@ -235,10 +236,10 @@ export function NewWorkstreamModal({
     const { startId, ...asked } = form;
     const sent: PendingStart = {
       id: startId ?? newStartId(), scope, environmentId: project.environmentId, running: true, further: startId !== undefined,
-      project: project.title, machine: place.id === HERE ? null : place.name,
+      project: project.title, machine: place.id === HERE ? null : place.name, inWorktree,
       form: {
         ...asked, machineId: place.id, projectId: project.id, title: form.title.trim(), message: form.message.trim(), plan: picked,
-        useWorktree: inWorktree, worktreeRef: form.worktreeRef.trim(), branchName: form.branchName.trim(),
+        worktreeRef: form.worktreeRef.trim(), branchName: form.branchName.trim(),
       },
     };
     show({ ...now.current, form: sent.form, pending: sent, refusal: null });

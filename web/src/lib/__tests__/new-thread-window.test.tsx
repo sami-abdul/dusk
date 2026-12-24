@@ -295,6 +295,21 @@ describe('the new thread window', () => {
     expect(field('nw-message')?.value).toBe('Use the blue banner. And a footer.');
   });
 
+  it('files the words where they were said, also when the window was opened and closed elsewhere before they came', async () => {
+    await type('nw-project', 'p-app');
+    await press(button('Dictate'));
+    await close();
+    await act(async () => setFilter('home'));
+    await reopen();
+    await type('nw-project', 'p-site');
+    await close();
+    await act(async () => voice.say('Use the blue banner.'));
+    await act(async () => setFilter('all'));
+    await reopen();
+    expect(field('nw-message')?.value).toBe('Use the blue banner.');
+    expect(field('nw-project')?.value).toBe('p-app');
+  });
+
   it('keeps the words of a recording that the closing of the window ended', async () => {
     await type('nw-message', 'Build the winter sale page.');
     await close();
@@ -410,6 +425,31 @@ describe('a new thread on a machine', () => {
     await writeFor('p-site');
     await submit();
     expect(sent(0)).toMatchObject({ worktree: 'release', branch: 'feat/winter-sale' });
+  });
+
+  it('leaves a box nobody touched to T3 after a start that was refused', async () => {
+    const box = () => field('nw-in-worktree')?.checked;
+    starts.mockRejectedValueOnce(failed(409, 'T3 on Laptop said no.', { before: true }));
+    await writeFor('p-site');
+    await submit();
+    expect(words()).toContain('T3 on Laptop said no.');
+    expect(box()).toBe(false);
+    await type('nw-machine', 'env-studio');
+    expect(box()).toBe(true);
+    await submit();
+    expect(sent(1)).toMatchObject({ projectId: 'p-app', worktree: 'HEAD' });
+  });
+
+  it('shows of a start that is out what it went out with, whatever T3 is set to since', async () => {
+    starts.mockReturnValueOnce(new Promise(() => {}));
+    await type('nw-machine', 'env-studio');
+    await writeFor('p-app');
+    await submit();
+    await act(async () => receive(connected([laptop, studio], [onLaptop, { ...onStudio, worktree: false }])));
+    expect(field('nw-in-worktree')?.checked).toBe(true);
+    await loadAgain();
+    await press(mark('data-retry-launch'));
+    expect(sent(1)).toEqual(sent(0));
   });
 
   it('begins the next one where the last one started', async () => {

@@ -24,7 +24,7 @@ Two real servers, one of each version, were asked before anything was built. A s
 
 **The two ways of a computer without a connection.** The `t3` command knows no ID, so after a lost answer the window still asks the person to look in T3 there, and offers "It is there" and one more try. Rejected: hiding this way, because the operator's own computers start threads through it while T3 is not connected.
 
-**Text of the old window stays.** The title, the message, the project and the branches typed before the update are still there after it. The plan picked for them is T3's own choice again.
+**Text of the old window stays.** The title, the message, the project and the branches typed before the update are still there after it. The plan picked for them is T3's own choice again. A launch whose outcome the old window did not know stays open here too, and asks the person to look in T3 before it goes out again through the `t3` command.
 
 ## Risks
 

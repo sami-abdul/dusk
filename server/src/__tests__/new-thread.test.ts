@@ -336,6 +336,22 @@ describe('A start on another machine', () => {
     expect(studio.state.started).toHaveLength(2);
   });
 
+  it('takes every plan the list of this computer shows, and says so when one is signed out', async () => {
+    const laptop = await machine('laptop');
+    // T3 names no models for either. The list has those of this computer's files.
+    const plans = (status: string) => [catalog, { ...catalog, instanceId: 'claudeAgent', driver: 'claudeAgent', displayName: 'Claude', models: [], auth: { status } }];
+    laptop.state.plans = plans('unknown');
+    const inbox = await dusk([laptop]);
+    const { providers } = await inbox.ask('GET', '/api/providers/catalog?environment=laptop');
+    const model = providers.find((one: { providerInstanceId: string }) => one.providerInstanceId === 'claudeAgent').models[0].id;
+    const start = () => inbox.start({ environmentId: 'laptop', provider: 'claudeAgent', model });
+    expect((await start()).status).toBe(200);
+    expect(laptop.state.started[0].modelSelection).toMatchObject({ instanceId: 'claudeAgent', model });
+    laptop.update(SETTINGS, { type: 'providerStatuses', payload: { providers: plans('unauthenticated') } });
+    expect(await start()).toEqual({ status: 409, error: 'Claude is signed out on Laptop. Sign in there, or pick another plan.', dispatchFailedBeforeDelivery: true });
+    expect(launches(laptop)).toBe(1);
+  });
+
   it('starts a worktree at the branch the project is on, by its name, as T3\'s own window does', async () => {
     const studio = await machine('studio');
     const inbox = await dusk([studio]);

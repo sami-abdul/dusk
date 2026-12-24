@@ -5,9 +5,9 @@
 
 An empty window SHALL begin with the project of the last start from that browser, or with the only project there is, and otherwise with none. A picked project SHALL stay with the text typed for it, also when T3 no longer lists it, and nothing SHALL start until another one is picked.
 
-The plan SHALL be the one T3 would pick for that project until the person picks another, and the list SHALL show the plans of the picked machine alone. A title, a worktree of its own and its branches SHALL stand in a closed part. The worktree SHALL be ticked as T3 is set for that project.
+The plan SHALL be the one T3 would pick for that project until the person picks another, and the list SHALL show the plans of the picked machine alone. A title, a worktree of its own and its branches SHALL stand in a closed part. The worktree SHALL be ticked as T3 is set for that project until the person says otherwise, also after a start that T3 refused.
 
-`POST /api/threads/start` SHALL need the same sign-in as every other write, and SHALL check the machine, the project, the title, the plan, the model, its options and the git names before anything is sent. After a start the page SHALL say on which machine it runs and offer to open it in T3. Typed text SHALL stay until T3 has confirmed the start.
+`POST /api/threads/start` SHALL need the same sign-in as every other write, and SHALL check the machine, the project, the title, the plan, the model, its options and the git names before anything is sent. After a start the page SHALL say on which machine it runs and offer to open it in T3. Typed text SHALL stay until T3 has confirmed the start. A start whose outcome was not known before an update SHALL still be shown as such after it.
 
 #### Scenario: Somebody without the operator's kit
 - **WHEN** a person has connected this computer, has no history reader, and opens "Start a new thread"
@@ -28,6 +28,10 @@ The plan SHALL be the one T3 would pick for that project until the person picks 
 #### Scenario: T3 refuses the start
 - **WHEN** the person names a branch that the project does not have
 - **THEN** the window says so with the name of the project and of the branch, the text stays, and no thread is left in T3
+
+#### Scenario: The picked plan is signed out
+- **WHEN** the person starts a thread with a plan that is signed out on that machine
+- **THEN** the window names the plan and the machine and says that it is signed out, the text stays, and nothing is sent to T3
 
 #### Scenario: Excluded project or invalid git ref is rejected
 - **WHEN** a request names an excluded project, a project the machine does not have, a git name that starts like a flag, or a model without its plan

@@ -232,7 +232,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     branches: ['main', 'spring-sale'],
     /** What a new thread starts with. A new T3 is set like this. */
     settings: { defaultModelSelection: null, fallbackModelSelection: null, defaultRuntimeMode: 'full-access',
-      newWorktreesStartFromOrigin: true, projectSettingsOverrides: {}, projectSettingsFolded: true } as Fields,
+      newWorktreesStartFromOrigin: true, projectSettingsOverrides: {}, projectSettingsFolded: false } as Fields,
     /** The messages of the first thread, and its turns. */
     set messages(messages: Fields[]) {
       inOrder(main, main.messages);
@@ -519,8 +519,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     if (tag === SETTINGS) {
       if (value.type === 'providerStatuses') state.plans = value.payload.providers;
       if (value.type === 'settingsUpdated') {
-        // A choice that was taken back is left out.
-        const { defaultThreadEnvMode, ...others } = { ...state.settings, ...value.payload.settings };
+        // A choice that was taken back is left out. With its first change T3 also moves in what its projects were set to.
+        const { defaultThreadEnvMode, ...others } = { ...state.settings, projectSettingsFolded: true, ...value.payload.settings };
         state.settings = { ...others, ...(defaultThreadEnvMode && { defaultThreadEnvMode }) };
       }
       return value.type === 'settingsUpdated' ? { ...value, payload: { settings: state.settings } } : value;

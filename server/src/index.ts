@@ -4,6 +4,7 @@ import { REWORDED } from './t3-host/asks.js';
 import { scoped, whyClosed } from './t3-host/linked-cards.js';
 import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linked-source.js';
 import { refusalOf, withoutFolders, type NewThread } from './t3-host/new-thread.js';
+import type { T3ProviderLimits } from './t3-host/provider-limits.js';
 import { replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
 import { HostError, textHash, UnknownOutcome } from './t3-host/types.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
@@ -3830,14 +3831,17 @@ export async function createApp(opts?: {
     if (!environment) return null;
     const machine = environments.machinePlans(environment);
     if (!machine) throw Object.assign(new Error('That machine is no longer in Connections.'), { statusCode: 404 });
-    return { ...machine, here: environment === config.t3EnvironmentId };
+    return { ...machine, environment };
   }
+
+  /** The plans of a machine as the page lists them. What this computer's T3 is set to show of its own counts there too, wherever the list came from. */
+  const plansOn = (environmentId: string, plans: readonly T3ProviderLimits[]) =>
+    environmentId === config.t3EnvironmentId ? catalogService.fromT3(store, plans) : machineCatalog(plans);
 
   app.get('/api/providers/catalog', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const machine = planMachine(req.query);
-    // What this computer's T3 is set to show of its plans counts for those too, wherever its list came from.
-    if (machine) return { ok: true, providers: machine.here ? catalogService.fromT3(store, machine.plans) : machineCatalog(machine.plans) };
+    if (machine) return { ok: true, providers: plansOn(machine.environment, machine.plans) };
     const { providers, changed } = await catalogService.getCatalog(store);
     if (changed) {
       broadcastCatalog(providers);
@@ -3880,7 +3884,7 @@ export async function createApp(opts?: {
       const { provider, model, options } = asked.plan ?? {};
       try {
         const { threadId, project, machine } = await environments.startThread(environmentId, asked, ids,
-          (plans) => validateOptionsAgainstCatalog(machineCatalog(plans), provider, model, options).ok);
+          (plans) => validateOptionsAgainstCatalog(plansOn(environmentId, plans), provider, model, options).ok);
         recordOutcome(key, 'confirmed');
         try {
           store.recordAudit({

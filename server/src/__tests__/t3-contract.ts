@@ -1016,12 +1016,14 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       const stream = line.request(SETTINGS, { omitKeybindings: true, workspaceSnapshotsOnDemand: true });
       await line.until('the settings', () => line.values(stream)[0]);
       const [defaultThreadEnvMode, defaultRuntimeMode] = [before.defaultThreadEnvMode === 'worktree' ? 'local' as const : 'worktree' as const, 'auto-accept-edits' as const];
+      // With the first change T3 also moves in what its projects were set to by themselves, and says so.
+      const after = { ...before, defaultThreadEnvMode, defaultRuntimeMode, projectSettingsFolded: true };
       await t3.set({ defaultThreadEnvMode, defaultRuntimeMode });
       try {
         const changed = await line.until('the change', () => line.values(stream).slice(1).map(settingsItem)
           .find((one) => one.type === 'settingsUpdated' && one.payload.settings.defaultRuntimeMode === defaultRuntimeMode && one.payload.settings.defaultThreadEnvMode === defaultThreadEnvMode));
-        assert.deepEqual(changed.type === 'settingsUpdated' && changed.payload.settings, { ...before, defaultThreadEnvMode, defaultRuntimeMode });
-        assert.deepEqual(fits(serverConfig, await line.value('server.getConfig'), 'the settings after that').settings, { ...before, defaultThreadEnvMode, defaultRuntimeMode });
+        assert.deepEqual(changed.type === 'settingsUpdated' && changed.payload.settings, after);
+        assert.deepEqual(fits(serverConfig, await line.value('server.getConfig'), 'the settings after that').settings, after);
       } finally {
         await t3.set({ defaultThreadEnvMode: before.defaultThreadEnvMode ?? null, defaultRuntimeMode: before.defaultRuntimeMode });
       }
