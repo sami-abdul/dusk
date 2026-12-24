@@ -18,11 +18,14 @@ export function WorkBar({ progress: { all, done, review, moving }, className }: 
 /** How far a workstream is, in its row. Where nobody can say, the row says what is known in the place of the bar. */
 export function RowProgress({ row }: { row: FoundWorkstream }) {
   if (row.progress && row.progress.all > 0) {
-    const [done, ...more] = progressParts(row.progress);
+    const [, ...more] = progressParts(row.progress);
     return (
       <div className="work-far" title={more.length > 0 ? progressWords(row.progress) : undefined}>
         <WorkBar progress={row.progress} />
-        <span className="work-far-words">{done}{more.map((part) => <span key={part} className="work-far-more">, {part}</span>)}</span>
+        <span className="work-far-words">
+          <span>{row.progress.done} of {row.progress.all}<span className="work-far-done"> done</span></span>
+          {more.map((part) => <span key={part} className="work-far-more">, {part}</span>)}
+        </span>
       </div>
     );
   }

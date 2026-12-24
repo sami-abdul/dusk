@@ -1,8 +1,12 @@
 import { BRAND, WORK_NAME_MAX, WORKSTREAM_STANDINGS } from '@dusk/shared';
+import { compareWhenPoints } from '@dusk/shared/when-needed';
 import { capital } from './comms-words';
-import { changeWorkGroup, changeWorkstream, dismissWorkstream, mergeWorkstream, movePlace, restoreWorkstream } from './found-workstreams-api';
-import type { DismissedWorkstream, FoundWorkstream, WorkGroup, WorkPlace, WorkstreamDismiss, WorkstreamsAnswer, WorkstreamsChanged } from './types';
-import { GOES_ON } from './workstreams-words';
+import { quoted } from './finished-card';
+import { changeWorkGroup, changeWorkstream, dismissWorkstream, mergeWorkstream, movePlace, restoreWorkstream, seenFinished } from './found-workstreams-api';
+import type {
+  DismissedWorkstream, FinishedWork, FoundWorkstream, WorkGroup, WorkPlace, WorkstreamDismiss, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamStanding,
+} from './types';
+import { AGENT_HAS_IT, GOES_ON } from './workstreams-words';
 
 /** What a person changes in their work. No screen. */
 
@@ -27,22 +31,25 @@ export const withGroup = (id: string, change: Partial<WorkGroup>): WorkEdit => (
 export const intoNewGroup = (id: string, name: string): WorkEdit => (answer) => {
   const there = answer.groups.find((group) => !group.hidden && group.name === name)?.id;
   const own = there ?? (answer.groups.some((group) => group.id === NEW_GROUP) ? `${NEW_GROUP}:${name}` : NEW_GROUP);
-  const group: WorkGroup = { id: own, name, hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 } };
+  const group: WorkGroup = { id: own, name, hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 }, nextNeeded: null };
   return withRow(id, { groupId: own })(there ? answer : { ...answer, groups: [...answer.groups, group] });
 };
 
-const rank = ({ standing }: FoundWorkstream) => WORKSTREAM_STANDINGS.indexOf(standing);
+const rank = (standing: WorkstreamStanding) => WORKSTREAM_STANDINGS.indexOf(standing);
 const later = (a: string | null, b: string | null) => (a === null || (b !== null && b > a) ? b : a);
 
 /** One workstream with everything of the other. The more pressing of the two says where it stands. */
 function joined(row: FoundWorkstream, gone: FoundWorkstream): FoundWorkstream {
-  const { standing, status, next } = rank(gone) < rank(row) ? gone : row;
+  const { standing, status, next } = rank(gone.standing) < rank(row.standing) ? gone : row;
   return {
     ...row, standing, status, next,
+    apart: rank(gone.apart) < rank(row.apart) ? gone.apart : row.apart,
+    nextNeeded: gone.nextNeeded && (!row.nextNeeded || compareWhenPoints(gone.nextNeeded, row.nextNeeded) < 0) ? gone.nextNeeded : row.nextNeeded,
     pinned: row.pinned || gone.pinned,
     waitsOn: standing === 'waiting' ? [...new Set([...row.waitsOn, ...gone.waitsOn])] : [],
     asks: row.asks + gone.asks,
     askCards: [...row.askCards, ...gone.askCards],
+    finished: [...row.finished, ...gone.finished].sort((a, b) => b.at.localeCompare(a.at)),
     counts: {
       threads: row.counts.threads + gone.counts.threads,
       tasks: row.counts.tasks + gone.counts.tasks,
@@ -86,6 +93,26 @@ export const placedIn = (place: WorkPlace, into: string): WorkEdit => (answer) =
   };
 };
 
+/** Without these finished pieces. A workstream that was done with nothing else stands as `then` says, until the server knows. */
+const withoutPieces = (gone: (id: string) => boolean, then: Partial<FoundWorkstream> & { standing: FoundWorkstream['apart'] }): WorkEdit => (answer) => {
+  if (!answer.workstreams.some(({ finished }) => finished.some(({ id }) => gone(id)))) return answer;
+  return {
+    ...answer,
+    workstreams: answer.workstreams.map((row) => {
+      const finished = row.finished.filter(({ id }) => !gone(id));
+      if (finished.length === row.finished.length) return row;
+      if (finished.length > 0 || row.apart !== 'done') return { ...row, finished };
+      return { ...row, finished, apart: then.standing, ...(row.standing === 'done' && then) };
+    }),
+  };
+};
+
+export const lookedAt = (id: string): WorkEdit => withoutPieces((one) => one === id, { standing: 'quiet' });
+
+/** The agent has what the person wrote about these pieces, so it is its turn. */
+export const answered = (ids: ReadonlySet<string>): WorkEdit =>
+  withoutPieces((id) => ids.has(id), { standing: 'moving', status: AGENT_HAS_IT, next: null });
+
 // ---- What goes to the server, and what the page says about it ----
 
 export interface WorkChange {
@@ -106,6 +133,8 @@ export interface WorkChange {
   undone?: () => void;
   /** Takes it back once a newer change has ended the server's own way to do that. */
   instead?: () => Promise<WorkstreamsChanged>;
+  /** Its note has gone, and Undo with it. */
+  over?: () => void;
 }
 
 /** Null when the name is the same. An empty one brings the name back that was found, and a group has no other. */
@@ -204,6 +233,14 @@ export const dismissWork = ({ id, name }: FoundWorkstream, how: WorkstreamDismis
   said: into ? partOf(name, into.name) : { title: `“${name}” is ${how.why === 'wrong' ? 'taken apart' : 'dismissed'}`, description: GOES_ON },
   refused: `“${name}” could not be dismissed`,
   instead: () => restoreWorkstream(id),
+});
+
+/** What an agent finished needs nothing more. */
+export const looksGood = ({ id, what }: FinishedWork): WorkChange => ({
+  send: () => seenFinished(id),
+  edit: lookedAt(id),
+  said: { title: 'Looks good', description: `${quoted(what)} is off the list. Nothing was sent.` },
+  refused: 'This is still on the list',
 });
 
 /** `hiddenIn` is the name of its group, when the page does not show that one. */

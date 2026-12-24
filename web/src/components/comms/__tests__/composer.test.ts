@@ -1,8 +1,9 @@
+import { asCut, CUT_MARK } from '@dusk/shared';
 import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { choiceKey, Composer, firstChoice, heldChoice, readOnlyLine, type ComposerProps } from '@/components/comms/Composer';
 import { DraftComposer, type DraftComposerProps } from '@/components/comms/DraftComposer';
-import { LeftTextNotice, type LeftTextNoticeProps } from '@/components/comms/LeftTextNotice';
+import { LeftNotice, LeftTextNotice, type LeftNoticeProps, type LeftTextNoticeProps } from '@/components/comms/LeftTextNotice';
 import { ReplyComposer } from '@/components/comms/ReplyComposer';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { endDraft, heldDrafts, holdDraft, readHolds } from '@/lib/comms-held-drafts';
@@ -106,7 +107,8 @@ describe('words whose field is gone', () => {
   const open = (...what: Parameters<typeof using>) => mount(using(...what));
   const noticeIn = (view: Awaited<ReturnType<typeof open>>) => {
     const props = find(view.now(), (_, kind) => kind === LeftTextNotice);
-    return props && LeftTextNotice(props as unknown as LeftTextNoticeProps);
+    const notice = props && find(LeftTextNotice(props as unknown as LeftTextNoticeProps), (_, kind) => kind === LeftNotice);
+    return notice && LeftNotice(notice as unknown as LeftNoticeProps);
   };
   /** The message the field below answers. */
   const answering = (view: Awaited<ReturnType<typeof open>>) =>
@@ -255,6 +257,17 @@ describe('words whose field is gone', () => {
     expect(wordsOf(noticeIn(view))).toContain('Say it shorter');
     await press(withData(noticeIn(view), 'data-drop-left'));
     expect([noticeIn(view), readDraftText(answer).text]).toEqual([null, 'Wednesday is better']);
+  });
+
+  it('has what is known of a draft that was cut off, and no button to copy it', async () => {
+    const answer = draft({ id: 'gone-and-cut', contact: 'Mira Holt', channel: 'Slack', text: asCut('Wednesday is better, and') });
+    const view = await open([answer], 'gone');
+    expect(wordsOf(withData(view.now(), 'data-closed-draft')!.children)).toBe('Wednesday is better, and');
+    expect(withData(view.now(), 'data-copy-closed')).toBeNull();
+    // While it waits, the menu names it by the same words
+    const waits = await open([message('asked', 30), answer]);
+    expect(find(waits.now(), ({ label }) => String(label).endsWith('“Wednesday is better, and”'))).not.toBeNull();
+    expect(find(waits.now(), ({ label }) => String(label).includes(CUT_MARK))).toBeNull();
   });
 
   it('keeps the changes to a draft that stood alone on its channel, in the conversation that opens instead', async () => {

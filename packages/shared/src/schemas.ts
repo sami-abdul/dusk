@@ -11,8 +11,11 @@ import { commsPersonSchema } from './contracts/comms.schema.js';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
 import { t3HealthSchema } from './contracts/environments.schema.js';
 import { workstreamsFoundEventSchema } from './contracts/found-workstreams.schema.js';
+import { neededSchema } from './contracts/needed.schema.js';
 import { alertRefusalSchema, alertSettingsSchema, tidyingFaultSchema } from './contracts/onboarding.schema.js';
+import { pageAlertSchema } from './contracts/page-alerts.schema.js';
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
+import { MAX_DRAFT_WORDS } from './drafts.js';
 import type { StateChanges } from './state-changes.js';
 import {
   HOST_CAPABILITY_NAMES, LONGEST_BROUGHT, REPLY_MAX_CHARS,
@@ -29,7 +32,9 @@ export * from './contracts/asks.schema.js';
 export * from './contracts/comms.schema.js';
 export * from './contracts/environments.schema.js';
 export * from './contracts/found-workstreams.schema.js';
+export * from './contracts/needed.schema.js';
 export * from './contracts/onboarding.schema.js';
+export * from './contracts/page-alerts.schema.js';
 export * from './contracts/contexts.schema.js';
 export * from './contracts/workstreams.schema.js';
 
@@ -78,6 +83,7 @@ export const needsOperatorItemSchema = z.object({
   sensitive: z.boolean().optional(),
   deadlinePkt: nullableText,
   deadlineAt: nullableText.optional(),
+  needed: neededSchema.nullish(),
   reading: askItemSchema.optional(),
 }) satisfies z.ZodType<NeedsOperatorItem>;
 
@@ -214,6 +220,7 @@ export const t3CoverageSchema = z.object({
   threadsOmitted: count,
   messageWindowsTruncated: count,
   asksOmitted: count,
+  draftsUnread: count.optional(),
   threadsUnread: count.optional(),
 }) satisfies z.ZodType<T3Coverage>;
 
@@ -229,6 +236,8 @@ export const commsMessageSchema = z.object({
   automatedEvidence: z.boolean().optional(),
   truncated: z.boolean().optional(),
   syntheticId: z.boolean().optional(),
+  address: z.string().optional(),
+  knownBy: z.enum(['name', 'address']).optional(),
   keyText: z.string().optional(),
   speaksTo: z.enum(['you', 'others']).optional(),
 }) satisfies z.ZodType<CommsMessage>;
@@ -252,6 +261,7 @@ export const commsItemSchema = z.object({
   state: z.enum(['needs_reply', 'pending_review', 'approved', 'waiting', 'archived']),
   conversationKey: nullableText.optional(),
   sourceMessageId: nullableText.optional(),
+  askKey: z.string().optional(),
   lastInboundAt: nullableText.optional(),
   lastActivityAt: nullableText.optional(),
   keyAt: z.string().optional(),
@@ -432,7 +442,9 @@ export const dashboardSnapshotSchema = z.object({
   health: z.array(healthCheckSchema),
   t3: t3HealthSchema.optional(),
   tidyingFault: tidyingFaultSchema.optional(),
+  tidyingUpdatedAt: nullableText.optional(),
   tidying: z.literal(true).optional(),
+  workDone: count.optional(),
   subscriptions: z.array(subscriptionStatusSchema),
   trackers: z.array(trackerItemSchema),
   rules: z.array(preferenceRuleSchema),
@@ -478,6 +490,7 @@ export const liveEventSchemas = {
   timeline_updated: timelineUpdatedEventSchema,
   workstreams_updated: workstreamsUpdatedEventSchema,
   workstreams_found: workstreamsFoundEventSchema,
+  alert: pageAlertSchema,
   catalog: z.object({ providers: z.array(z.unknown()) }),
   heartbeat: z.object({ ts: z.string() }),
 } satisfies { [Name in LiveEventName]: z.ZodType<LiveEventMap[Name]> };
@@ -545,7 +558,7 @@ export const cardReplyRequestSchema = z.object({
   expectedTextHash,
   expectedQuestionsHash: z.string().min(1).max(128).nullable().optional(),
   expectedBodyHash: z.string().min(1).max(128).optional(),
-  expectedDraftBody: z.string().max(50_000).optional(),
+  expectedDraftBody: z.string().max(MAX_DRAFT_WORDS).optional(),
   expectedDraftId: z.string().max(256).nullable().optional(),
   expectedDraftContact: z.string().max(256).nullable().optional(),
   expectedDraftChannel: z.string().max(128).nullable().optional(),
@@ -561,6 +574,11 @@ export const cardReplyRequestSchema = z.object({
     .max(10)
     .optional()
     .default([]),
+});
+
+/** `POST /api/workstreams/finished/:id/reply`: what a reply to a card takes, without what is about its ask. */
+export const finishedReplyRequestSchema = cardReplyRequestSchema.pick({
+  message: true, clientRequestId: true, confirmNotDelivered: true, lane: true, attachments: true,
 });
 
 /** `POST /api/cards/:id/answer`: what a person chose in T3's own form, for the request and the words their page showed. */

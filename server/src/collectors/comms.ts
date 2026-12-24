@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { labelTellsApart, mailSender } from '@dusk/shared/comms-people';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
+import { markOwnMessages, namesOf, type Who } from '../comms/own-messages.js';
 import { classifyWorkspace } from '../config.js';
 import { cutText, keeping, readableText, withoutLongBlanks } from '../long-texts.js';
 import { isoTime, momentOf, personClock } from '../person-time.js';
@@ -50,8 +52,10 @@ export function isOperatorSender(
     .trim().toLowerCase().replace(/\s+/g, ' ');
   const normDisplay = normalize(displayName);
   // Strip optional trailing parenthetical/bracket role labels (e.g. "Operator (Ops)") without ever
-  // matching a different person who shares only a first name or surname (e.g. "Jordan Kent").
-  const strippedRoleDisplay = normalize(normDisplay.replace(/\s*(?:\([^)]*\)|\[[^\]]*\])\s*$/g, ''));
+  // matching a different person who shares only a first name or surname (e.g. "Jordan Kent"), or one
+  // told apart by a number (e.g. "Operator (2)").
+  const strippedRoleDisplay = normalize(normDisplay.replace(/\s*(?:\([^)]*\)|\[[^\]]*\])\s*$/g,
+    (label) => (labelTellsApart(label) ? label : '')));
   return operatorNames.some((name) => {
     const normName = normalize(name);
     if (!normName) return false;
@@ -619,14 +623,16 @@ export function countsAsUserAnswer(message: { isOperator: boolean; text: string 
 }
 
 function mentionsOperatorDirectly(text: string, operatorNames: string[] = []): boolean {
-  const generic = new Set(['me', 'you', 'i', 'myself']);
+  // The last ones are in names too, as in "Anna von Berg", and in nearly every sentence of some language.
+  const generic = new Set(['me', 'you', 'i', 'myself', 'the', 'der', 'die', 'das', 'den', 'dem', 'van', 'von', 'bin', 'del', 'dos', 'los', 'las', 'les']);
   const tokens = new Set<string>();
   for (const name of operatorNames) {
     const clean = name.trim().toLowerCase();
     if (clean.length >= 3 && !generic.has(clean)) {
       tokens.add(clean);
       for (const part of clean.split(/\s+/)) {
-        if (part.length >= 3 && !generic.has(part)) tokens.add(part);
+        // The number in "Building Site 120" speaks to nobody by itself.
+        if (part.length >= 3 && !generic.has(part) && /\p{L}/u.test(part)) tokens.add(part);
       }
     }
   }
@@ -1580,6 +1586,12 @@ export function conversationKeyForVaultFile(
   return dedupeKeyForVaultFilename(filename);
 }
 
+/** Whether a mail stands in this conversation only because it was taken for the person's own. The key names the other side. */
+export function isFromSomebodyElse({ channel, sourceFile, conversationKey }: Pick<CommsItem, 'channel' | 'sourceFile' | 'conversationKey'>, sender: string): boolean {
+  const otherSide = channel === 'Email' && sourceFile ? mailSender(conversationKey ?? '') : null;
+  return otherSide !== null && senderIdentity(sender) !== otherSide;
+}
+
 /**
  * Conversation key for a stored row written before keys were persisted. Only channels whose key
  * depends on the filename alone can be derived. Email returns null.
@@ -2079,6 +2091,7 @@ function parseMissiveBody(
             ...written,
             text: boundedText,
             external: e.external,
+            ...(e.address ? { address: e.address.toLowerCase() } : {}),
             automatedEvidence: e.automatedEvidence || undefined,
             ...(truncated ? { truncated: true } : {}),
             ...(!e.sourceId ? { syntheticId: true } : {}),
@@ -2575,6 +2588,34 @@ export function classifyStoredCommsItem(
 }
 
 /**
+ * A stored conversation with the messages marked that the person wrote, by what is known of them now, and judged
+ * again when that changed a mark. The same object when it changed none.
+ */
+export function withOwnMessages(item: CommsItem, config: Who & Pick<RuntimeConfig, 'workspaces'>): CommsItem {
+  const before: StoredMessage[] = item.messages ?? [];
+  const toolKnows = Boolean(item.linkedReply) || isWhatsAppMacConversation(item.conversationKey);
+  // Of a long mail the row has only the beginning, and says whether a machine wrote it. An older version did not say so.
+  const judged = item.channel !== 'Email' ? before : before.map((message) => ({
+    ...message, automatedEvidence: message.truncated ? message.automatedEvidence !== false : isAutomatedEmailBody(message.text, message.sender),
+  }));
+  const messages: StoredMessage[] = markOwnMessages(judged, config, item.channel, toolKnows)
+    .map((message, index) => ({ ...message, automatedEvidence: before[index].automatedEvidence }));
+  if (messages.every((message, index) => message.isOperator === before[index].isOperator && message.knownBy === before[index].knownBy)) return item;
+  const inbound = messages.findLast((message) => !message.isOperator && message.external !== false) ?? messages.findLast((message) => !message.isOperator);
+  const marked: CommsItem = {
+    ...item, messages,
+    // The time that another message has in keys is not stored.
+    ...(inbound?.id === item.sourceMessageId ? {} : { sourceMessageId: inbound?.id ?? null, lastInboundAt: inbound?.sentAt ?? null, keyAt: undefined }),
+  };
+  const { direction, state, waitReason } = classifyStoredCommsItem(
+    // The verdict on the whole conversation rests on the marks that were wrong, so what is left of it decides.
+    { ...marked, messages: messages.map(({ earlierMessagesOmitted: _cut, ...message }) => message) },
+    namesOf(config), config.workspaces.find(({ id }) => id === item.workspace)?.teamMemberNames
+  );
+  return { ...marked, direction, state, waitReason };
+}
+
+/**
  * The stored messages that still wait for the operator, oldest first, by the rules that make the
  * conversation wait. Each comes with its open questions. A message without one counts too: "the login
  * is broken", or a request in a language in which the rules read no questions.
@@ -2854,6 +2895,16 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
     }
     candidates.sort(newestFirst);
 
+    // The key of a mail that the person sent names whom it went to, so who wrote is found out before there are keys.
+    for (const entry of candidates) {
+      const mail = entry.channel === 'Email' ? load(entry)?.parsed : null;
+      if (!mail) continue;
+      const [message] = mail.messages;
+      const [marked] = markOwnMessages([{ ...message, automatedEvidence: mail.bodyLooksAutomated }], config, 'Email');
+      mail.messages = [{ ...marked, automatedEvidence: message.truncated ? Boolean(mail.bodyLooksAutomated) : message.automatedEvidence }];
+      mail.isOperatorLast = marked.isOperator;
+    }
+
     // Group every candidate by conversation. Because candidates are already newest first, each
     // group is newest first too, so an empty or half-written newest snapshot falls back to the
     // previous valid one for the same conversation.
@@ -2963,6 +3014,9 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         }
       }
       messages = messages.slice(-MAX_READ_MESSAGES);
+      if (channel !== 'Email') messages = markOwnMessages(messages, config, channel);
+      const newest = messages.at(-1);
+      const isOperatorLast = parsed.isOperatorLast || (newest?.isOperator === true && newest.sender === parsed.lastSender);
       const cleanMessages = messages.map(({ _hasExplicitSentAt: _ignored, keyAt: _key, ...rest }) => rest);
       const updatedIso = lastActivityIso(cleanMessages, entry.mtimeMs);
       for (const candidate of group) loadedCache.delete(candidate.f);
@@ -2976,7 +3030,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
       const trustedWorkspaceHint = `${entry.f} ${fm.account} ${fm.source}`;
       let fallbackWorkspaceHint = `${trustedWorkspaceHint} ${fm.contact} ${fm.title}`;
       if (channel === 'Email') {
-        const counterparty = parsed.isOperatorLast ? (parsed.recipient ?? '') : parsed.lastSender;
+        const counterparty = isOperatorLast ? (parsed.recipient ?? '') : parsed.lastSender;
         if (counterparty && counterparty !== 'Email') {
           contact = senderDisplayName(counterparty) || fm.contact;
           fallbackWorkspaceHint += ` ${counterparty} ${parsed.subjectOverride ?? ''}`;
@@ -3000,9 +3054,9 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
 
       const attention = classifyConversation({
         channel,
-        parsed: { ...parsed, messages: cleanMessages },
+        parsed: { ...parsed, isOperatorLast, messages: cleanMessages },
         sourceFile: entry.f,
-        operatorNames: config.operatorNames,
+        operatorNames: namesOf(config),
         teamMemberNames: config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames,
       });
       if (attention.waitReason === 'handled_by_team' || attention.waitReason === 'operator_replied' ||

@@ -1,3 +1,4 @@
+import type { HTMLAttributes, ReactNode } from 'react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import type { LeftText } from '@/lib/comms-begun-replies';
 import { copyText } from '@/lib/copy-text';
@@ -19,6 +20,41 @@ export async function copyWords(text: string): Promise<void> {
   else toast.error('Could not copy it', { description: 'Select the text and copy it yourself.' });
 }
 
+export interface LeftNoticeProps extends HTMLAttributes<HTMLDivElement> {
+  /** What a screen reader calls it. */
+  label: string;
+  why: string;
+  text: string;
+  /** The words may have arrived already. */
+  unsure?: boolean;
+  /** What can be done with them. */
+  children: ReactNode;
+}
+
+/** Words whose field is gone, and why that is. */
+export function LeftNotice({ label, why, text, unsure = false, children, className, ...rest }: LeftNoticeProps) {
+  return (
+    <div
+      {...rest}
+      role="group"
+      aria-label={label}
+      className={cn(
+        'grid gap-x-4 gap-y-1 rounded-xl border px-3 py-2.5 text-[12px] leading-[17px] sm:grid-cols-[minmax(0,1fr)_auto]',
+        unsure
+          ? 'border-[var(--u-high-edge)] bg-[var(--u-high-soft)] text-[var(--u-high-ink)]'
+          : 'border-[var(--hairline)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]',
+        className
+      )}
+    >
+      <p>{why}</p>
+      <div className="scroll-divider [--scroll-divider-size:20px]! sm:col-span-2">
+        <p className="scroll-fade max-h-24 overflow-auto text-[13px] leading-[19px] break-words whitespace-pre-wrap text-[var(--ink)] [--scroll-fade-size:20px]!">{text}</p>
+      </div>
+      <div className="-ml-1 flex items-center gap-1 sm:col-start-2 sm:row-start-1 sm:-mt-1 sm:-mr-1.5 sm:ml-0">{children}</div>
+    </div>
+  );
+}
+
 export interface LeftTextNoticeProps {
   left: LeftText;
   /** `answerable`: another message of this conversation can be answered below. */
@@ -37,27 +73,10 @@ export function LeftTextNotice({ left, status, onUse, onDrop }: LeftTextNoticePr
     : lockedAt ? `Your reply may ${inOutlook ? 'be in Outlook' : 'have arrived'} already. Look in ${item.channel} before you use it again.`
     : REPLY[status];
   return (
-    <div
-      role="group"
-      aria-label={LABEL[kind]}
-      data-left-text={kind}
-      data-left-status={lockedAt ? 'unsure' : status}
-      className={cn(
-        'mb-2 grid gap-x-4 gap-y-1 rounded-xl border px-3 py-2.5 text-[12px] leading-[17px] sm:grid-cols-[minmax(0,1fr)_auto]',
-        lockedAt
-          ? 'border-[var(--u-high-edge)] bg-[var(--u-high-soft)] text-[var(--u-high-ink)]'
-          : 'border-[var(--hairline)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]'
-      )}
-    >
-      <p>{why}</p>
-      <div className="scroll-divider [--scroll-divider-size:20px]! sm:col-span-2">
-        <p className="scroll-fade max-h-24 overflow-auto text-[13px] leading-[19px] break-words whitespace-pre-wrap text-[var(--ink)] [--scroll-fade-size:20px]!">{text}</p>
-      </div>
-      <div className="-ml-1 flex items-center gap-1 sm:col-start-2 sm:row-start-1 sm:-mt-1 sm:-mr-1.5 sm:ml-0">
-        {onUse && <Button type="button" variant="secondary" data-use-left onClick={onUse}>Use it below</Button>}
-        <Button type="button" variant={onUse ? 'ghost' : 'secondary'} data-copy-left onClick={() => void copyWords(text)}>Copy it</Button>
-        <Button type="button" variant="ghost" data-drop-left onClick={onDrop}>Drop it</Button>
-      </div>
-    </div>
+    <LeftNotice label={LABEL[kind]} why={why} text={text} unsure={Boolean(lockedAt)} data-left-text={kind} data-left-status={lockedAt ? 'unsure' : status} className="mb-2">
+      {onUse && <Button type="button" variant="secondary" data-use-left onClick={onUse}>Use it below</Button>}
+      <Button type="button" variant={onUse ? 'ghost' : 'secondary'} data-copy-left onClick={() => void copyWords(text)}>Copy it</Button>
+      <Button type="button" variant="ghost" data-drop-left onClick={onDrop}>Drop it</Button>
+    </LeftNotice>
   );
 }

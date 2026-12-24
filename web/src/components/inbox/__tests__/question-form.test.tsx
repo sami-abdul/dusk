@@ -223,5 +223,5 @@ describe('a question that cannot be answered from here', () => {
 });
 
 it('tells what was answered', () => {
-  expect(renderToStaticMarkup(<ToldAnswers told={[{ question: 'Which pages?', answer: ['Home', 'Prices'] }]} />)).toMatch(/Which pages\?.*Home\nPrices/s);
+  expect(renderToStaticMarkup(<ToldAnswers told={[{ question: 'Which pages?', answer: ['Home', 'Prices'] }]} />)).toMatch(/>Which pages\?<.*>Home<.*>Prices</s);
 });

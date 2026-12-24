@@ -1,12 +1,13 @@
 import {
   alertKind, alertWords, BRAND, cameInPart, isActionableHealthCheck, isNonOkConnectorCheck, isOwnTool, toolState,
-  type ActionableHealthSummary, type ConnectorSetupResponse, type FixPlace, type HealthCheck, type MachineHealth, type RouteKind, type T3Fault,
+  type ActionableHealthSummary, type ConnectorSetupResponse, type FixPlace, type HealthCheck, type MachineHealth, type RouteKind,
   type T3Health, type T3Plans, type TidyingFault, type WhatsAppStatusResponse,
 } from '@dusk/shared';
 import { formatLocalTime, localDateOffset } from '@/lib/api';
 import { WHATSAPP_MAC_STATES } from '@dusk/shared/whatsapp';
 import { planRoom, roomAgain, SOME_LESS, untilItRuns } from '../tidying/plans';
 import { hasPicks, onDuskMac, rowWords, stateWords } from '../whatsapp/whatsapp-words';
+import { quietWords, some, t3Words } from './t3-words';
 
 /**
  * What Health and the strip over the other pages say. The rows in the state keep the texts the server
@@ -35,42 +36,6 @@ type Words = Pick<HealthEntry, 'title' | 'line'> & { fix?: HealthEntry['fix'] };
 const OPEN_TOOL = { text: 'Open in Settings', to: 'connectors' } as const;
 /** Said of what this app does not read itself, so it cannot promise another try. */
 const AGENTS_READ = 'Your agents read it on their own';
-
-function t3Words(fault: T3Fault): Words {
-  switch (fault.kind) {
-    case 'missing':
-      return {
-        title: 'T3 is not connected', line: `${name} reads your agents from T3. Nothing new comes in until it is connected.`,
-        fix: { text: 'Connect T3', to: 'connections' },
-      };
-    case 'other_profile':
-      return {
-        title: `${name} was set up with another T3`,
-        line: `It reads nothing from the T3 on this computer. Open the other T3 again, or start ${name} with an empty inbox to use this one.`,
-      };
-    case 'silent': {
-      // It was never let in, so opening it is not what puts it right.
-      if (fault.machine.state === 'history' && fault.machine.reason) {
-        return {
-          title: `Threads on ${fault.machine.name} cannot be answered`,
-          line: `They show, but ${name} cannot connect to T3 there. ${fault.machine.reason}`,
-          fix: { text: 'Connect it', to: 'connections' },
-        };
-      }
-      const shown = fault.machine.state === 'history' ? 'Its threads show, but you cannot answer them. ' : '';
-      return {
-        title: `T3 on ${fault.machine.name} does not answer`,
-        line: `${shown}If T3 is closed there, open it. ${name} connects by itself.`,
-      };
-    }
-    case 'refused':
-      return {
-        title: `Connect ${fault.machine.name} again`,
-        line: `${fault.machine.reason ?? 'Its T3 refused.'} Nothing new comes in from it until then.`,
-        fix: { text: 'Connect it again', to: 'connections' },
-      };
-  }
-}
 
 /** A tool's own name, out of the name of its row, such as `GitHub account` or `Linear Tracker`. */
 const toolName = (check: HealthCheck) => check.name.replace(/ (?:account|tracker|connector)$/i, '');
@@ -185,11 +150,6 @@ export function agoWords(iso: string, nowMs = Date.now()): string | null {
   return `${count} ${unit}${count === 1 ? '' : 's'} ago`;
 }
 
-/** `Laptop`, `Laptop and Attic`, `Laptop, Attic and Garage`. */
-const list = (names: readonly string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
-/** The machines by name, or how many they are. */
-const some = (machines: readonly MachineHealth[]) => (machines.length > 3 ? `${machines.length} machines` : list(machines.map((machine) => machine.name)));
-
 export interface HealthHeadline {
   kind: 'lost' | 'connecting' | 'offline' | 'read_only' | 'stale' | 'ok';
   title: string;
@@ -240,12 +200,7 @@ export function healthHeadline({ t3, entries, lostSince, syncedAt, stale, nowMs 
   if (lostSince !== null) {
     return { kind: 'lost', title: `This is how it was at ${clockWords(lostSince, nowMs)}`, line: `The page looks again as soon as ${name} answers.` };
   }
-  if (!t3 || t3.state === 'connecting') return { kind: 'connecting', title: 'Connecting to T3', line: 'This can take up to a minute.' };
-  if (t3.state !== 'connected') {
-    return t3.machines.every((machine) => machine.state === 'off')
-      ? { kind: 'offline', title: 'Every machine is turned off', line: 'Nothing comes in from T3 until you turn one on.' }
-      : { kind: 'offline', title: 'No machine is connected', line: 'Nothing new comes in from T3 until one of them is back.' };
-  }
+  if (t3?.state !== 'connected') return quietWords(t3);
   if (stale) {
     const ago = agoWords(syncedAt, nowMs);
     return ago

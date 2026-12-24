@@ -8,13 +8,15 @@ import { Tabs } from '@/components/ui/tabs';
 import { useFluidHover } from '@/hooks/use-fluid-hover';
 import { safeHttpUrl } from '@/lib/api';
 import { fullMoment, shortAge } from '@/lib/comms-words';
-import type { FoundPullRequest, FoundTask, WorkGroup, WorkGroupDetail } from '@/lib/types';
-import { contentsOf, pullsWith, tasksWith } from '@/lib/workstreams-list';
-import { pullWords, taskState, todayKey, waitWords } from '@/lib/workstreams-words';
+import type { FoundPullRequest, FoundTask, InboxCard, WorkGroup, WorkGroupDetail } from '@/lib/types';
+import { contentsOf, needsIn, partShown, pullsWith, tasksWith, type PanelPart } from '@/lib/workstreams-list';
+import { pullWords, taskState, todayKey } from '@/lib/workstreams-words';
+import { needBeside } from './asks';
 import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
+import { NoneLeft, PanelParts, useNeeded } from './PanelParts';
 import { SearchField } from './SearchField';
 import { TaskMark } from './WorkMarks';
-import { WAIT_ICON } from './WorkPanel';
+import { NeedsPart, type NeedsPartProps } from './WorkPanel';
 
 /** How many lines are added at a time. A group can hold hundreds of them. */
 const STEP = 40;
@@ -52,10 +54,8 @@ export function useSoughtWords(sought: { words: string } | null) {
   return [query, setQuery] as const;
 }
 
-export interface GroupPanelProps {
+interface AboutGroupProps {
   group: WorkGroup;
-  /** Its name, where the page has no title of its own for it. */
-  title?: ReactNode;
   /** What the person says it is about. */
   context?: ReactNode;
   detail: WorkGroupDetail | undefined;
@@ -67,7 +67,7 @@ export interface GroupPanelProps {
 }
 
 /** What a group is about, and what belongs to it and to none of its workstreams, the newest first. */
-export function GroupPanel({ group, title, context, detail, failed, onRetry, nowMs, sought = null }: GroupPanelProps) {
+function AboutGroup({ group, context, detail, failed, onRetry, nowMs, sought = null }: AboutGroupProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
   const [query, setQuery] = useSoughtWords(sought);
@@ -89,7 +89,6 @@ export function GroupPanel({ group, title, context, detail, failed, onRetry, now
   const side = (both && picked) || (foundTasks.length > 0 || foundPulls.length === 0 && tasks.length > 0 ? 'tasks' : 'pulls');
   const tabSize = useTabSize();
   const found: readonly (FoundTask | FoundPullRequest)[] = few ? [...tasks, ...pulls] : side === 'tasks' ? foundTasks : foundPulls;
-  const mine = (detail?.waits ?? []).filter(({ on }) => on === 'you');
   /** Everything in the group belongs to a workstream, and the line above says so. */
   const none = group.loose.tasks + group.loose.pullRequests === 0 && tasks.length + pulls.length === 0;
   let index = 0;
@@ -129,13 +128,12 @@ export function GroupPanel({ group, title, context, detail, failed, onRetry, now
   };
 
   return (
-    <div data-work-panel={group.id} data-work-loose-panel="">
-      {title}
+    <div data-work-loose-panel="">
       {context}
       <h3 className="px-2 pt-4 text-[12px] leading-[17px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>Without a workstream</h3>
       <p className="px-2 pt-0.5 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">
         {group.loose.tasks + group.loose.pullRequests > 0
-          ? `These belong to ${group.name} and to none of its workstreams.` : `Everything in ${group.name} belongs to a workstream.`}
+          ? `These belong to ${group.name} and to none of its workstreams.` : `Every task and pull request of ${group.name} belongs to a workstream.`}
       </p>
       {detail && !few && (
         <div className="flex flex-col gap-2 px-2 pt-3 pb-1">
@@ -176,16 +174,6 @@ export function GroupPanel({ group, title, context, detail, failed, onRetry, now
       )}
       <div ref={listRef} {...hover.handlers} className="relative">
         <FluidHoverHighlight hover={hover} className="rounded-lg" />
-        {mine.length > 0 && !searched && (
-          <SideSection title="Waits on you" count={mine.length}>
-            {mine.map((one, at) => {
-              const { title, meta, late } = waitWords(one, nowMs);
-              return (
-                <SideLine key={`${one.ref}:${at}`} index={index++} register={hover.registerItem} icon={WAIT_ICON[one.kind]} data-work-wait="you" text={title} meta={meta} metaTitle={fullMoment(one.since)} late={late} href={safeHttpUrl(one.url)} />
-              );
-            })}
-          </SideSection>
-        )}
         {detail && !none && (
           <SideSection title={searched ? 'Found' : few ? 'What there is' : 'Newest first'} count={found.length} empty={found.length === 0 ? (searched ? `Nothing matches “${searched}”.` : 'Nothing is left here.') : null}>
             {found.slice(0, reach).map(line)}
@@ -205,5 +193,39 @@ export function GroupPanel({ group, title, context, detail, failed, onRetry, now
       </div>
       {failed && <PanelFailed onRetry={onRetry}>{detail ? 'This is from before. It could not be read again.' : 'This list could not be read.'}</PanelFailed>}
     </div>
+  );
+}
+
+export interface GroupPanelProps extends AboutGroupProps, Pick<NeedsPartProps, 'nameOf' | 'onLeave' | 'needed' | 'onPutOff'> {
+  /** Its name, where the page has no title of its own for it. */
+  title?: ReactNode;
+  /** The part that was asked for. Without one it begins with what needs the person. */
+  part?: PanelPart | null;
+  onPart: (part: PanelPart) => void;
+  /** The questions that wait on the person in its workstreams, and in none of them. */
+  cards?: readonly InboxCard[];
+  asks?: NeedsPartProps['asks'];
+  /** One of its workstreams needs the person for more than a question. Its own panel shows that. */
+  more?: boolean;
+}
+
+const NO_CARDS: readonly InboxCard[] = [];
+
+/** Everything about one group: what needs the person in any of its workstreams, and what it is about. */
+export function GroupPanel({ title, part = null, onPart, cards = NO_CARDS, needed: askedFor, onPutOff, asks = null, more = false, nameOf, onLeave, ...about }: GroupPanelProps) {
+  const { group, detail, failed, onRetry, nowMs } = about;
+  const next = needBeside(group.nextNeeded, cards, asks?.snapshot.cards ?? NO_CARDS);
+  const needs = needsIn({ asks: cards.length, nextNeeded: next }, detail);
+  const needed = useNeeded(needs);
+  // Until it is read, nobody knows whether a review or a task there says what the person is needed for
+  const parts: PanelPart[] = needs > 0 || (!detail && next !== null) ? ['needs', 'about'] : ['about'];
+  const shown = partShown(parts, part);
+  return (
+    <PanelParts of={group} title={title} parts={parts} counts={{ needs }} shown={shown} onPart={onPart} fills={shown === 'needs' && cards.length > 0}>
+      {needed && needs === 0 && part !== 'about' && <NoneLeft rows={more} />}
+      {shown === 'needs'
+        ? <NeedsPart of={`group:${group.id}`} cards={cards} asks={asks} nameOf={nameOf} onLeave={onLeave} detail={detail} next={next} needed={askedFor} onPutOff={onPutOff} failed={failed} onRetry={onRetry} nowMs={nowMs} />
+        : <AboutGroup {...about} />}
+    </PanelParts>
   );
 }

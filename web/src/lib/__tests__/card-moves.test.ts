@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import type { CardStateSnapshot } from '@/lib/api';
-import { moveCards, noticesWithRoom, openCardsWith, prioritizeCard, takeBackLast, takesBackNext } from '@/lib/card-moves';
+import { lastMoveAt, moveCards, noticesWithRoom, openCardsWith, prioritizeCard, takeBackLast, takesBackNext } from '@/lib/card-moves';
 import { extractCardToastData } from '@/lib/cardToast';
 import { change, send, take } from '@/lib/outgoing';
 import type { CardStatus, DashboardSnapshot, InboxCard, PreferenceRule } from '@/lib/types';
@@ -527,12 +527,31 @@ describe('the key Z', () => {
     expect(notices()[0]).toBe('Nothing to undo');
   });
 
+  it('knows when the move was made that it would take back', async () => {
+    const dusk = serve(card('a'), card('b'));
+    expect(lastMoveAt()).toBe(0);
+    const first = Date.now();
+    await moveCards([card('a')], 'done', { show });
+    await vi.advanceTimersByTimeAsync(5_000);
+    const second = Date.now();
+    await moveCards([card('b')], 'done', { show });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(lastMoveAt()).toBe(second);
+    await pressZ();
+    expect([dusk.card('b').status, lastMoveAt()]).toEqual(['open', first]);
+    await pressZ();
+    expect(lastMoveAt()).toBe(0);
+  });
+
   it('works away from the Inbox only while the notice shows', async () => {
     const dusk = serve(card('a'));
+    const movedAt = Date.now();
     await moveCards([card('a')], 'done', { show });
+    expect(lastMoveAt(false)).toBe(movedAt);
     const id = toast.toasts()[0].id;
     toast.dismiss(id);
     await vi.advanceTimersByTimeAsync(1_000);
+    expect([lastMoveAt(false), lastMoveAt(true)]).toEqual([0, movedAt]);
     expect(await pressZ(false)).toBe(false);
     expect(dusk.card('a').status).toBe('done');
     expect(await pressZ()).toBe(true);

@@ -1,19 +1,22 @@
-import { describe, expect, it } from 'vitest';
-import { machine, project, pull, reviews, row, thread } from '../../__tests__/made-up-work.js';
+import { afterEach, describe, expect, it } from 'vitest';
+import { ask, machine, project, pull, reviews, row, thread } from '../../__tests__/made-up-work.js';
 import { STARTING_WORKSPACES } from '../../config.js';
+import { setPersonTimeZone } from '../../person-time.js';
 import type { RuntimeConfig } from '../../types.js';
 import type { AskedSources, SourceSnapshot } from '../service.js';
 import { workSource } from './source.js';
 
+afterEach(() => setPersonTimeZone(null));
+
 describe('what the server knows of the work', () => {
   const studio = machine('Studio', [project('a', 'a', 'northwind/app'), project('b', 'Notes')], [thread('a', 'App', { id: 'app' }), { ...thread('b', 'Notes', { id: 'notes' }), running: true }]);
   const list = (label: string, state: string, arrived = false) => ({ environmentId: label, label, state, arrived, threads: [] });
-  interface Known { machines?: object[]; tools?: SourceSnapshot['configured']; asked?: Record<string, boolean>; rows?: SourceSnapshot['workstreams']; items?: object[]; logins?: string[] }
+  interface Known { machines?: object[]; tools?: SourceSnapshot['configured']; asked?: Record<string, boolean>; rows?: SourceSnapshot['workstreams']; items?: object[]; logins?: string[]; putOff?: object[]; triage?: object[] }
   /** `asked` says of each tool that was asked whether it has answered. */
-  function from({ machines = [list('Studio', 'read', true)], tools = [], asked = {}, rows = [], items = [], logins = ['dana-at-work'] }: Known = {}) {
+  function from({ machines = [list('Studio', 'read', true)], tools = [], asked = {}, rows = [], items = [], logins = ['dana-at-work'], putOff = [], triage = [] }: Known = {}) {
     return workSource({
       config: { workspaces: STARTING_WORKSPACES, operatorNames: ['Dana Reyes', '@danareyes', 'me'], excludeThreadTitlePatterns: ['^private'], metaThreadTitlePatterns: ['^Morning brief$'] } as unknown as RuntimeConfig,
-      store: { listTrackerItems: () => items as never }, contexts: { placeWorkstreams: (rows) => rows.map((one) => ({ ...one, contextId: 'work', contextLabel: 'Work' })) },
+      store: { listTrackerItems: () => items as never, listTriageCards: () => triage as never }, contexts: { placeWorkstreams: (rows) => rows.map((one) => ({ ...one, contextId: 'work', contextLabel: 'Work' })) },
       tools: {
         held: () => ({ configured: tools, unavailable: [], workstreams: rows, syncedAt: null }), logins: () => logins,
         asked: () => new Map(Object.entries(asked).map(([tool, hasAnswered]) => [tool, { account: `${tool}:1`, hasAnswered }])) as AskedSources,
@@ -22,6 +25,7 @@ describe('what the server knows of the work', () => {
         threadLists: () => machines as never, workLists: () => [studio], workStamp: () => 'one',
         threadNow: (_id, one) => studio.threads.filter(({ id }) => id === one).map(({ title, projectId }) => ({ title, project: studio.projects.find(({ id }) => id === projectId) ?? null }))[0] ?? null,
         openAsks: () => [{ environmentId: 'Studio', threadId: 'app', card: { id: 'card-1', title: 'App', summary: 'Which colour?' } as never }],
+        putOffAsks: () => putOff.map((card) => ({ environmentId: 'Studio', threadId: 'app', card: { id: 'card-2', title: 'App', summary: 'Which size?', ...card } as never })),
       },
     });
   }
@@ -66,9 +70,22 @@ describe('what the server knows of the work', () => {
     expect(board({ rows: [], asked: { github: true } })).not.toBe(board({ rows: [], asked: { github: false } }));
     expect(board({ rows: [reviews([pull('northwind/app', 1, 'Photos')])] })).not.toBe(board());
     expect(from({ items: [{ ownerBucket: 'me', assigneeName: null, issueKey: 'NW-1' }] }).stamp()).not.toBe(from().stamp());
-    expect(from().asks()).toEqual([{ card: 'card-1', ref: 'Studio:app', text: 'Which colour?' }]);
+    expect(from().asks()).toEqual([ask('card-1', 'Studio:app', 'Which colour?')]);
     expect(['app', 'notes', 'gone'].map((id) => from().threadNow('Studio', id))).toEqual([
       { title: 'App', place: 'repository:github.com/northwind/app' }, { title: 'Notes', place: 't3_project:Studio:b' }, null,
     ]);
+  });
+
+  it('has what the person put off at the time that they gave, by the IDs that the work has', () => {
+    setPersonTimeZone('Asia/Tokyo');
+    const [until, soon] = ['2026-12-27T20:00:00.000Z', '2026-12-25T06:00:00.000Z'];
+    const { ref, need } = ask('card-2', 'Studio:app', 'Which size?', { day: '2026-12-28', at: until, is: 'from' });
+    // One that has no time waits until its agent asks anew.
+    expect(from({ putOff: [{ snoozedUntil: until }, { snoozedUntil: null }] }).asksPutOff()).toEqual([{ ref, need }]);
+    const triage = [
+      { status: 'snoozed', snoozedUntil: until, metadata: { trackerItemIds: ['linear:a1', 'plane:shop:b2'] } }, { status: 'snoozed', snoozedUntil: soon, metadata: { trackerItemIds: ['linear:c3'] } },
+      { status: 'open', snoozedUntil: null, metadata: { trackerItemIds: ['linear:d4'] } }, { status: 'snoozed', snoozedUntil: soon, metadata: {} },
+    ];
+    expect([...from({ triage }).tasksPutOff()]).toEqual([['linear:a1', Date.parse(until)], ['plane:b2', Date.parse(until)], ['linear:c3', Date.parse(soon)]]);
   });
 });

@@ -1,0 +1,23 @@
+## 1. The contract
+
+- [ ] 1.1 `nextNeeded` and `apart` of a workstream, `nextNeeded` of a group, with their schemas
+
+## 2. The server
+
+- [ ] 2.1 The first of what agents ask, what the person put off, their own tasks with a day, and reviews
+- [ ] 2.2 The standing, its line and the next step go by what is needed by today
+- [ ] 2.3 The order within a group
+- [ ] 2.4 What is in a group and in none of its workstreams
+- [ ] 2.5 Midnight of the person's clock, and a question that moves to another day
+- [ ] 2.6 Due tasks that the person put off, from their time on
+- [ ] 2.7 What the plan read about the next time an agent needs the person
+
+## 3. The page
+
+- [x] 3.1 The day on each row, in one fixed place, and what opens it
+- [x] 3.2 The tab "Needs you" under the same days as the list of Needs you
+- [x] 3.3 One line on top: when the person is needed next in all of it, and where
+
+## 4. Before it is done
+
+- [ ] 4.1 A phone, light and dark, and midnight on a page that is open

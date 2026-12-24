@@ -486,7 +486,7 @@ describe('free-text replies while T3 is waiting for input', () => {
       const stale = await reply(change === 'count' ? [] : original);
       expect(stale.statusCode).toBe(409);
       expect(stale.json()).toEqual({
-        error: 'The ask or proposed action changed. Refresh and review before replying.',
+        error: 'This question changed meanwhile. Look at it again before you send.',
         dispatchFailedBeforeDelivery: true,
       });
       expect(send).not.toHaveBeenCalled();
@@ -559,6 +559,20 @@ describe('free-text replies while T3 is waiting for input', () => {
     db.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed'");
     expect((await reply('card-one')).statusCode).toBe(200);
     expect(send).toHaveBeenCalledOnce();
+  });
+
+  it("counts a thread as the person's from right before their word on a sign-in there leaves", async () => {
+    const { app, store } = await open();
+    fixtureProjection();
+    const answeredIn: string[][] = [];
+    vi.spyOn(dispatch, 'dispatchToT3Thread').mockImplementation(async () => {
+      answeredIn.push([...store.answeredThreads().keys()]);
+      return { ok: true, stdout: '', stderr: '' };
+    });
+    store.upsertCard({ ...cardInput(), metadata: { t3RuntimeRequest: { type: 'secret_request', turnItemId, status: 'waiting' } } });
+    const sent = await app.inject({ method: 'POST', url: '/api/cards/card-one/reply', payload: { message: 'I have signed in.', clientRequestId: 'one' } });
+    expect(sent.statusCode).toBe(200);
+    expect(answeredIn).toEqual([[threadId]]);
   });
 
   it('checks again at dispatch when a native prompt appears during preflight', async () => {
@@ -1145,7 +1159,7 @@ describe('individual decisions from two tabs', () => {
   });
   const override = { ...approve(0), choice: 'override' as const, overrideText: 'Do not run the cutover.' };
   const legacyApproval = { index: 0, choice: 'approve', expectedDefaultAction: '' };
-  const conflict = 'Item 1 was already answered or updated. Refresh to review the latest decision before sending.';
+  const conflict = 'Question 1 was answered or changed meanwhile. Look at it again before you send.';
 
   async function decisionsFixture() {
     stubEmptyHistory();
@@ -1295,7 +1309,7 @@ describe('individual decisions from two tabs', () => {
     expect(current().remainingCount).toBe(1);
     const change = { ...fourth, overrideText: 'Check the rota.', expectedPriorAnsweredAt: answers()[3].answeredAt };
     expect((await post([change])).statusCode).toBe(200);
-    expect(send.mock.calls[1][2]).toBe('[Re: ' + asks[3] + ']\n\n4. Override: Check the rota.');
+    expect(send.mock.calls[1][2]).toBe('[Re: ' + asks[3] + ']\n\n4. Answer: Check the rota.');
     expect((await post([approve(2)])).statusCode).toBe(200);
     expect(send.mock.calls[2][2]).toBe('3. Approved. Please proceed.');
   });
@@ -1396,7 +1410,7 @@ describe('individual decisions from two tabs', () => {
     const { post, send, answers, current } = await decisionsFixture();
     const fourth = { ...approve(3), choice: 'override', overrideText: 'Use the duty roster.' };
     expect((await post([fourth])).statusCode).toBe(200);
-    expect(send.mock.calls[0][2]).toBe('[Re: ' + asks[3] + ']\n\n4. Override: Use the duty roster.');
+    expect(send.mock.calls[0][2]).toBe('[Re: ' + asks[3] + ']\n\n4. Answer: Use the duty roster.');
     expect((await post([override])).statusCode).toBe(200);
     expect(current().summary).toBe(asks[1]);
     const prior = answers()[0].answeredAt;

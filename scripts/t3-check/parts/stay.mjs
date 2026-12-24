@@ -23,20 +23,6 @@ export async function run({ report, rig, scene, minutes, out }) {
   const page = await Page.open(rig.duskUrl, out);
   const watch = new Watch(scene);
 
-  /** Every message a person sent with these words, in all threads of both machines. */
-  const arrivals = async (words) => {
-    const found = [];
-    for (const machine of BOTH) {
-      const client = await rig.client(machine);
-      const { threads, archivedThreads } = await client.threads();
-      for (const { id } of [...threads, ...archivedThreads]) {
-        const { messages } = await client.thread(id);
-        found.push(...messages.filter((one) => one.role === 'user' && one.text.includes(words)).map(() => id));
-      }
-    }
-    return found;
-  };
-
   /** Answers a card on the page, up to the end of the turn that this starts, and sends the same twice more. */
   const answer = async (machine, name, words, picture) => {
     const { id } = scene.threads.get(name);
@@ -57,7 +43,7 @@ export async function run({ report, rig, scene, minutes, out }) {
     const took = await scene.shows(name, 'thread');
     answers.push(await again());
     await sleep(2000);
-    const found = await arrivals(words);
+    const found = await scene.arrivals(words);
     check(found.length === 1 && found[0] === id, `${found.length} threads got it, ${found.filter((one) => one === id).length} times the right one. ${APP} said to the repeated ones: ${answers.join(', ')}.`);
     await scene.shows(name, 'thread');
     return `The card went ${took.toFixed(1)} s after the agent was done. The same answer sent twice more was not posted again (${answers.join(', ')})`;
@@ -96,11 +82,33 @@ export async function run({ report, rig, scene, minutes, out }) {
 
     for (const machine of BOTH) {
       const name = machine === 'laptop' ? 'Pack the boxes' : 'Load the van';
-      await report.point(`A run that fails on ${WHERE[machine]} has a card and alerts once`, async () => {
-        await scene.add(machine, name, [{ say: 'I have begun.' }, { fail: 'The tool stopped with code 137.' }], { alerts: 1 });
+      await report.point(`A run that fails on ${WHERE[machine]} has a card and one alert, and both say why`, async () => {
+        const why = 'The tool stopped with code 137.';
+        await scene.add(machine, name, [{ say: 'I have begun.' }, { fail: why }], { alerts: 1 });
         const took = await scene.shows(name, 'card');
+        const { summary } = await scene.cardOf(name);
         await scene.alerted([name]);
-        return `the card came after ${took.toFixed(1)} s, with the alert "${scene.alertsOf(name)[0].title}"`;
+        const [{ title, body }] = scene.alertsOf(name);
+        check(summary.includes(why) && body.includes(why), `The card says "${summary}", and the alert "${title}: ${body}".`);
+        return `the card came after ${took.toFixed(1)} s, with the alert "${title}: ${body}"`;
+      });
+    }
+
+    for (const machine of BOTH) {
+      const name = machine === 'laptop' ? 'Ask the printer for a price' : 'Ask the harbour for a place';
+      await report.point(`What an agent opened on ${WHERE[machine]} shows from the person's first message there on`, async () => {
+        const id = await scene.add(machine, name, [{ say: `I found two of them.\n\n${closing('NEEDS YOU', 'Choose one of the two', 'the first one')}` }], { by: 'agent' });
+        await scene.shows(name, 'nothing');
+        // The agent that opened it gets this one. A card would be here by then, or in the alerts.
+        await sleep(5000);
+        await scene.complete(0);
+        Object.assign(scene.threads.get(name), { shows: null, alerts: 1 });
+        await rig.message(machine, id, 'Which one is cheaper?', { steps: [{ say: `The second one.\n\n${closing('NEEDS YOU', 'Say if I may book it', 'it waits')}` }] });
+        const took = await scene.shows(name, 'card');
+        const asks = (await scene.cardOf(name)).items.map(({ ask }) => ask);
+        check(asks.join() === 'Say if I may book it', `The card asks: ${asks.join(', ')}`);
+        await scene.alerted([name]);
+        return `the card came after ${took.toFixed(1)} s`;
       });
     }
 

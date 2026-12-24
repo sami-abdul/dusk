@@ -1,7 +1,9 @@
 import { aboutTask, pullBuild } from '@dusk/shared/types';
-import type { FoundWorkstream, TrackerPullRequest, WorkstreamStep, WorkstreamWait } from '../../types.js';
+import { resolveWhenPoint } from '@dusk/shared/when-needed';
+import type { FoundWorkstream, TrackerPullRequest, WorkstreamNeed, WorkstreamStep, WorkstreamWait } from '../../types.js';
 import { YOUR_TURN } from '../github.js';
 import { DAY, isMe, type Pull, type Task, type WorkFacts } from './facts.js';
+import type { ThreadNeed } from './needs.js';
 import type { People } from './people.js';
 import type { Share } from './shares.js';
 
@@ -10,12 +12,9 @@ import type { Share } from './shares.js';
  * from what the tools say, without a model, so two people who look at the same tools read the same sentence.
  */
 
-/** An ask in the Inbox, with the thread it came from. */
-export interface OpenAsk {
+/** An ask in the Inbox, with the thread it came from and when it needs the person. */
+export interface OpenAsk extends ThreadNeed {
   card: string;
-  /** The thread, as `<environmentId>:<threadId>`. */
-  ref: string;
-  text: string;
 }
 
 /** Who and when it is, for all of the list. */
@@ -25,9 +24,13 @@ export interface Now {
   now: number;
   /** The date where the person is, such as `2026-12-24`. */
   today: string;
+  /** The zone that they live in. Without one, it is that of this computer. */
+  zone?: string;
+  /** Until when they put off a due task, by the ID of the task. */
+  putOff: ReadonlyMap<string, number>;
 }
 
-export type Standing = Pick<FoundWorkstream, 'standing' | 'status' | 'next' | 'waitsOn' | 'asks' | 'askCards' | 'counts' | 'movedAt'>;
+export type Standing = Pick<FoundWorkstream, 'standing' | 'apart' | 'nextNeeded' | 'status' | 'next' | 'waitsOn' | 'asks' | 'askCards' | 'counts' | 'movedAt'>;
 
 /** Something moves there while its last change is no older than this. */
 const MOVING_MS = 7 * DAY;
@@ -37,7 +40,7 @@ const ON_IT_MS = 2 * DAY;
 const HELD_UP = /block|wait|hold|pending|feedback|clarif|question|stuck/iu;
 const URGENT = ['urgent', 'high', 'normal', 'medium', 'low'];
 const STEP_CHARS = 120;
-const TITLE_CHARS = 60;
+export const TITLE_CHARS = 60;
 
 const NUMBERS = 'no one two three four five six seven eight nine ten eleven twelve'.split(' ');
 const spelled = (count: number) => NUMBERS[count] ?? String(count);
@@ -62,8 +65,14 @@ export function* namesIn({ tasks, pulls }: Pick<Share, 'tasks' | 'pulls'>): Gene
   for (const { shown } of pulls) yield* shown.reviewers;
 }
 
-/** What waits there and on whom, the person's own first and then what is late. A task of theirs that others review waits for those, however late it is. */
-export function waitsIn(share: Pick<Share, 'tasks' | 'pulls'>, { me, people, today }: Now): WorkstreamWait[] {
+/** Whether something needs the person by today. */
+export const isForToday = (need: WorkstreamNeed | null, { now, zone }: Pick<Now, 'now' | 'zone'>): boolean => resolveWhenPoint(need, now, zone).countsToday;
+
+/**
+ * What waits there and on whom, the person's own first and then what is late. A task of theirs that others review waits for
+ * those, however late it is, and one that they put off waits for nobody until its time comes.
+ */
+export function waitsIn(share: Pick<Share, 'tasks' | 'pulls'>, { me, people, today, now, putOff }: Now): WorkstreamWait[] {
   const waits: WorkstreamWait[] = [];
   const waiting = inReview(share, me);
   for (const { shown, review, movedAt } of share.pulls) {
@@ -75,7 +84,7 @@ export function waitsIn(share: Pick<Share, 'tasks' | 'pulls'>, { me, people, tod
     const { issue, open, mine } = task;
     // Nobody has it, so it waits on nobody.
     const [who] = issue.assigneeName?.split(', ') ?? [];
-    if (!open || (mine ? waiting.has(task) : !who)) continue;
+    if (!open || (mine ? waiting.has(task) || (putOff.get(task.id) ?? 0) > now : !who)) continue;
     const about = { on: mine ? 'you' : people.call(who), text: issue.title, ref: issue.issueKey, url: issue.url, about: aboutTask(issue) };
     if (issue.dueDate && (issue.dueDate < today || (mine && issue.dueDate === today))) waits.push({ ...about, kind: issue.dueDate < today ? 'late' : 'due', since: issue.dueDate });
     else if (!mine && HELD_UP.test(issue.stateName)) waits.push({ ...about, kind: 'answer', since: issue.updatedAt });
@@ -89,7 +98,7 @@ const isBegun = ({ open, issue }: Task) => open && issue.stateGroup === 'started
  * The pull requests that wait for nothing but the review of others, and the tasks in progress that wait with all of
  * theirs. One whose checks failed too is for whoever made it, and one can name a task that nobody has begun.
  */
-function inReview({ tasks, pulls }: Pick<Share, 'tasks' | 'pulls'>, me: Now['me']): ReadonlySet<Pull | Task> {
+export function inReview({ tasks, pulls }: Pick<Share, 'tasks' | 'pulls'>, me: Now['me']): ReadonlySet<Pull | Task> {
   const those = new Map(pulls.filter(({ shown, review }) => !review && reviewersOf(shown, me).length && !has(shown, ...YOUR_TURN)).map((pull) => [pull.id, pull]));
   return new Set([...those.values(), ...tasks.filter((task) => isBegun(task) && task.pulls.size && [...task.pulls].every((id) => those.has(id)))]);
 }
@@ -121,15 +130,18 @@ function othersIn(waits: readonly WorkstreamWait[]): string[] {
   ];
 }
 
-function statusOf({ tasks, pullRequests }: FoundWorkstream['counts'], waits: readonly WorkstreamWait[], asks: number, running: number): string | null {
+/** What waits for the person by today, with these questions: "One question and one review wait for you, and one task is late". */
+function yoursIn(waits: readonly WorkstreamWait[], asks: number): string[] {
   const own = (kind: WorkstreamWait['kind']) => waits.filter((wait) => wait.on === 'you' && wait.kind === kind).length;
   const [reviews, late, due] = [own('review'), own('late'), own('due')];
   const waiting = [...(asks ? [counted(asks, 'question')] : []), ...(reviews ? [counted(reviews, 'review')] : [])];
-  const yours = [
+  return [
     ...(waiting.length ? [`${listed(waiting)} ${asks + reviews === 1 ? 'waits' : 'wait'} for you`] : []),
     ...(late ? [`${counted(late, 'task is', 'tasks are')} late`] : []), ...(due ? [`${counted(due, 'task is', 'tasks are')} due today`] : []),
   ];
-  if (yours.length) return sentence(yours);
+}
+
+function statusOf({ tasks, pullRequests }: FoundWorkstream['counts'], waits: readonly WorkstreamWait[], running: number): string | null {
   const others = [...(running ? [running === 1 ? 'an agent is at work' : `${counted(running, 'agent')} are at work`] : []), ...othersIn(waits)];
   if (others.length) return sentence(others.slice(0, 2));
   const parts = [...(tasks ? [counted(tasks, 'task')] : []), ...(pullRequests ? [counted(pullRequests, 'pull request')] : [])];
@@ -137,7 +149,7 @@ function statusOf({ tasks, pullRequests }: FoundWorkstream['counts'], waits: rea
 }
 
 /** What a line of Markdown says: a link by its label, and none of the marks around the words. In code, as in `*.log`, nothing is a mark. */
-function wordsOf(line: string): string {
+export function wordsOf(line: string): string {
   const code: string[] = [];
   return line.replace(/`([^`]+)`/gu, (_all, its: string) => `\0${code.push(its) - 1}\0`)
     .replace(/\[([^[\]]+)\]\((?:[^)\s\]]|\](?!\())+\)/gu, '$1')
@@ -145,16 +157,17 @@ function wordsOf(line: string): string {
     .replace(/(?<![\p{L}\p{N}*])\*(\S(?:[^*]*\S)?)\*(?![\p{L}\p{N}*])/gu, '$1')
     .replace(/\0(\d+)\0/gu, (_all, at: string) => code[Number(at)] ?? '');
 }
-const cut = (text: string, most = STEP_CHARS) => {
+export const cut = (text: string, most = STEP_CHARS) => {
   const line = wordsOf(text.trim().split('\n')[0]);
   return line.length > most ? `${line.slice(0, most).replace(/\s+\S*$/u, '')}…` : line;
 };
 
-/** What the person does next there: what waits for them first, then what they have begun. A task of theirs that others review is no step. */
-function nextOf({ tasks, pulls }: Share, waits: readonly WorkstreamWait[], [ask]: readonly OpenAsk[], waiting: ReadonlySet<Pull | Task>): WorkstreamStep | null {
-  if (ask) return { text: `Answer: ${cut(ask.text)}`, url: null };
-  const wait = waits.find(({ on }) => on === 'you');
-  if (wait) return { text: wait.kind === 'review' ? `Review: ${cut(wait.text)}` : cut(wait.text), url: wait.url };
+const rank = (one: string) => (URGENT.includes(one) ? URGENT.indexOf(one) : URGENT.length);
+/** The more urgent of two tasks first. */
+export const byUrgency = (a: Task, b: Task) => rank(a.issue.priority) - rank(b.issue.priority);
+
+/** What the person can go on with there, whatever waits for them: their pull requests, then what they have begun. A task of theirs that others review is no step. */
+function stepOf({ tasks, pulls }: Share, waiting: ReadonlySet<Pull | Task>): WorkstreamStep | null {
   const step = (verb: string, ...kinds: Parameters<typeof has>[1][]) => {
     const own = pulls.find(({ forMe, review, shown }) => forMe && !review && has(shown, ...kinds));
     return own && { text: `${verb}: ${cut(own.shown.title)}`, url: own.shown.url };
@@ -162,33 +175,38 @@ function nextOf({ tasks, pulls }: Share, waits: readonly WorkstreamWait[], [ask]
   const pull = step('Merge', 'ready_to_merge', 'approved') ?? step('Change what the review asks for', 'changes_requested') ?? step('Look at the failed checks', 'checks_failing')
     ?? step('Solve the merge conflict', 'conflicts');
   if (pull) return pull;
-  const rank = (one: string) => (URGENT.includes(one) ? URGENT.indexOf(one) : URGENT.length);
   const [task] = tasks.filter((one) => one.open && one.mine && one.issue.stateGroup !== 'backlog' && !waiting.has(one)).sort((a, b) =>
-    Number(b.issue.stateGroup === 'started') - Number(a.issue.stateGroup === 'started') || rank(a.issue.priority) - rank(b.issue.priority)
+    Number(b.issue.stateGroup === 'started') - Number(a.issue.stateGroup === 'started') || byUrgency(a, b)
       || (a.issue.dueDate ?? '9').localeCompare(b.issue.dueDate ?? '9') || timeOf(b.issue.updatedAt) - timeOf(a.issue.updatedAt));
   return task ? { text: cut(task.issue.title), url: task.issue.url } : null;
 }
 
-/** All that can be said of what is in a workstream. `asks` has the most urgent first. */
-export function standingOf(share: Share, asks: readonly OpenAsk[], at: Now): Standing {
+/** All that can be said of what is in a workstream. `asks` and `needs` have in front what needs the person first. */
+export function standingOf(share: Share, asks: readonly OpenAsk[], needs: readonly WorkstreamNeed[], at: Now): Standing {
   const { threads, tasks, pulls } = share;
   const [waits, waiting] = [waitsIn(share, at), inReview(share, at.me)];
   const running = threads.filter((thread) => thread.running).length;
-  const next = nextOf(share, waits, asks, waiting);
+  const [nextNeeded = null] = needs;
+  const isNeeded = isForToday(nextNeeded, at);
+  const step = stepOf(share, waiting);
   // Whoever has a task that others review holds nothing up. The reviewer does.
   const holders = waitsIn({ tasks: tasks.filter((task) => !waiting.has(task)), pulls }, at).filter(({ on }) => on !== 'you');
-  // One thing that waits for somebody is not enough: nothing else there may go on, with the person or without them. What waits for them is their next step.
-  const isHalted = holders.length > 0 && !running && !next && !goesOn(share, waiting, at.now);
-  const isAll = tasks.every((task) => !isBegun(task) || waiting.has(task) || holders.some(({ about }) => about === aboutTask(task.issue)));
+  // One thing that waits for somebody is not enough: nothing else there may go on, with the person or without them.
+  const isHalted = holders.length > 0 && !running && !step && !goesOn(share, waiting, at.now);
+  const isAll = !needs.length && tasks.every((task) => !isBegun(task) || waiting.has(task) || holders.some(({ about }) => about === aboutTask(task.issue)));
   const moved = [...threads.map(({ movedAt }) => movedAt), ...pulls.map(({ movedAt }) => movedAt), ...tasks.map(({ issue }) => timeOf(issue.updatedAt))].reduce((a, b) => Math.max(a, b), 0);
   const counts = {
     // The person's own. What agents do for them is in the pull requests and in what they ask.
     threads: threads.filter((thread) => thread.own && !thread.settled).length, tasks: tasks.filter((task) => task.open).length, pullRequests: pulls.length,
   };
+  const apart = isHalted ? 'waiting' : running || moved > at.now - MOVING_MS ? 'moving' : 'quiet';
+  const yours = isNeeded ? yoursIn(waits, asks.filter(({ need }) => isForToday(need, at)).length) : [];
+  const rest = isHalted ? sentence([`${isAll ? 'everything' : 'it'} waits for ${heldUpBy(holders)}`]) : statusOf(counts, waits, running);
   return {
-    standing: asks.length || waits.some(({ on }) => on === 'you') ? 'needs_you' : isHalted ? 'waiting' : running || moved > at.now - MOVING_MS ? 'moving' : 'quiet',
-    status: isHalted ? sentence([`${isAll ? 'everything' : 'it'} waits for ${heldUpBy(holders)}`]) : statusOf(counts, waits, asks.length, running) ?? (counts.threads ? null : 'Nothing is open.'),
-    next, waitsOn: isHalted ? [...new Set(holders.map(({ on }) => on))] : [],
+    standing: isNeeded ? 'needs_you' : apart, apart, nextNeeded,
+    status: yours.length ? sentence(yours) : rest ?? (counts.threads || needs.length ? null : 'Nothing is open.'),
+    next: nextNeeded && isNeeded ? { text: `${nextNeeded.card ? 'Answer: ' : ''}${nextNeeded.what}`, url: nextNeeded.url } : step,
+    waitsOn: isHalted && !isNeeded ? [...new Set(holders.map(({ on }) => on))] : [],
     asks: asks.length, askCards: asks.map(({ card }) => card), counts, movedAt: isoOf(moved),
   };
 }

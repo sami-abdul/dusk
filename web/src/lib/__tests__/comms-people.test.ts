@@ -1,3 +1,4 @@
+import { groupCommsRows, readCommsRow } from '@dusk/shared';
 import { describe, expect, it } from 'vitest';
 import {
   answeredFromHereAt,
@@ -6,6 +7,7 @@ import {
   composerChoices,
   countChannels,
   countTabs,
+  draftsOfCard,
   findAgain,
   firstShown,
   itemsToArchive,
@@ -106,6 +108,28 @@ describe('who is listed', () => {
       draft({ id: `tom-${i}`, contact: 'Tom Becker', threadId: 'thread-tom', text }));
     const card = draftCard(first!, { draftContact: 'Tom Becker', draftBody: 'Hi Tom, the first.' });
     expect([...directoryOf([first!, second!], [card]).inNeedsYou]).toEqual(['tom-0']);
+  });
+
+  it('finds the card of a draft by the draft, also when the card calls its thread by the machine\'s name', () => {
+    const [mine, other] = ['tom-0', 'tom-1'].map((id) => draft({ id, contact: 'Tom Becker', threadId: 'thread-tom' }));
+    const card = { ...draftCard(mine!, { draftId: 'tom-0', draftContact: 'Tom Becker' }), threadId: '@studio/thread-tom' };
+    expect([...directoryOf([mine!, other!], [card]).inNeedsYou]).toEqual(['tom-0']);
+    expect(draftsOfCard(card, [other!, mine!])).toEqual([mine]);
+    expect(draftsOfCard(card, [other!, { ...mine!, state: 'approved' }])).toEqual([]);
+    expect(draftsOfCard({ ...card, kind: 'decision' }, [mine!])).toEqual([]);
+  });
+
+  it('shows two drafts for one person as they were written, in Comms and on the card of their message', () => {
+    // An agent wrote both in one message, so they are of the same minute.
+    const [first, second] = ['Hi Tom, the first.', 'Hi Tom, the second.'].map((text, i) =>
+      draft({ id: ['z', 'a'][i]!, contact: 'Tom Becker', threadId: 'thread-tom', sourceMessageId: 'asks', text }));
+    const { people } = groupCommsRows([first!, second!].map((item) => readCommsRow(item)));
+    const directory = readDirectory(snapshotOf([first!, second!], { people, cards: [draftCard(first!, { draftId: 'z', draftIds: ['z', 'a'] })] }), 'all');
+    expect(buildThreads(only(directory.people), directory.items)[0]!.drafts.map(({ item }) => item?.id)).toEqual(['z', 'a']);
+    expect([...directory.inNeedsYou]).toEqual(['z', 'a']);
+    const card = draftCard(first!, { draftId: 'z', draftIds: ['z', 'a'] });
+    expect(draftsOfCard(card, [second!, first!]).map(({ id }) => id)).toEqual(['z', 'a']);
+    expect(draftsOfCard(card, [second!, { ...first!, state: 'approved' }]).map(({ id }) => id)).toEqual(['a']);
   });
 });
 

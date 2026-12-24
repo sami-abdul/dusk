@@ -70,6 +70,10 @@ export interface OpenThread {
   place: string | null;
 }
 
+const namedIn = (threadLink: string | null | undefined) => /^t3-thread:\/\/v2\/([^/]+)\/(.+)$/.exec((threadLink ?? '').trim()) ?? [];
+/** The machine that a thread is on, as its link names it. `local` is this computer. */
+export const machineIn = (threadLink: string | null | undefined): string | undefined => namedIn(threadLink)[1];
+
 /** The words for `link` on a card. Beside `inBrowser` it names the app. */
 export const threadWords = (inBrowser: ThreadLink | null) => (inBrowser ? "Open in T3's app" : 'Open in T3');
 export const IN_THE_BROWSER = 'Open T3 in the browser';
@@ -92,7 +96,7 @@ export function openThread(
   device = thisDevice().device
 ): OpenThread {
   const url = (threadLink ?? '').trim();
-  const [, named, thread] = /^t3-thread:\/\/v2\/([^/]+)\/(.+)$/.exec(url) ?? [];
+  const [, named, thread] = namedIn(threadLink);
   if (!thread) return { ...NOWHERE, link: /^https?:\/\/[^/]/i.test(url) ? onAPage(url) : null };
   if (!t3?.openIn) return NOWHERE;
   const { here, app, machines } = t3.openIn;

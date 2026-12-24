@@ -7,7 +7,9 @@ import { RichContent } from '@/components/rich/RichContent';
 import { Button } from '@/components/ui/button';
 import { useMessageScroller } from '@/components/ui/message-scroller';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
-import { askOf, isHeld, noteShown, putBack, sendAgain, take, underWay, useArrived, useOutgoing, type Arrived, type Outgoing } from '@/lib/outgoing';
+import {
+  askOf, isHeld, isUnstored, noteShown, putBack, sendAgain, take, underWay, useArrived, useOutgoing, type Arrived, type Outgoing,
+} from '@/lib/outgoing';
 import { unreachable, useCanReach } from '@/lib/reach';
 import { spring } from '@/lib/springs';
 import type { InboxCard, ThreadMessageItem } from '@/lib/types';
@@ -47,7 +49,31 @@ export function deliveryOf(message: Outgoing, before: Outgoing | undefined, now:
   return { state: 'queued', label: busy ? 'Sending' : 'Waiting', why: `${why} ${next}`, busy };
 }
 
-const ICONS: Record<Delivery['state'], LucideIcon> = { sending: Loader2, queued: Clock, failed: AlertCircle, sent: Check };
+/** The time, which goes on as long as a message is under way. */
+export function useDeliveryClock(messages: readonly Outgoing[]): number {
+  const [now, setNow] = useState(Date.now);
+  const going = messages.some(({ since }) => since !== undefined);
+  useEffect(() => {
+    if (!going) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, [going]);
+  return now;
+}
+
+/** Takes a message out for good, unless a try is under way. `withLater` takes what was written after it along. */
+export function removeMessage(id: string, card: InboxCard, withLater = false): void {
+  const taken = take(id, withLater);
+  if (taken.length === 0) return;
+  cardToast.info(taken.length === 1 ? 'Message removed' : `${taken.length} messages removed`, {
+    ...cardToastRef(card),
+    ...(taken.some(({ mayHaveArrived }) => mayHaveArrived) && { description: 'It may already have reached the agent.' }),
+    action: { label: 'Undo', onAction: () => taken.forEach(putBack) },
+  });
+}
+
+export const DELIVERY_ICONS: Record<Delivery['state'], LucideIcon> = { sending: Loader2, queued: Clock, failed: AlertCircle, sent: Check };
 
 /** One message of the person's, in the look of the conversation, with what became of it so far. */
 function Row({ id, at, text, delivery: { state, label, why, busy = false }, children }: {
@@ -57,7 +83,7 @@ function Row({ id, at, text, delivery: { state, label, why, busy = false }, chil
 }) {
   const sentAt = new Date(at).toISOString();
   const spins = busy && state !== 'failed';
-  const Icon = spins ? Loader2 : ICONS[state];
+  const Icon = spins ? Loader2 : DELIVERY_ICONS[state];
   return (
     <motion.div
       data-chat-row
@@ -139,14 +165,7 @@ export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
   const mine = messages.filter(({ cardId, id }) => cardId === card.id && !there.has(id));
   const sent = through.filter(({ cardId, id, messageId }) => cardId === card.id && !there.has(id) && !there.has(messageId));
 
-  const [now, setNow] = useState(Date.now);
-  const going = mine.some(({ since }) => since !== undefined);
-  useEffect(() => {
-    if (!going) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1_000);
-    return () => clearInterval(timer);
-  }, [going]);
+  const now = useDeliveryClock(mine);
 
   // Whoever sends wants to see it go, wherever they were reading.
   const newest = mine.at(-1)?.at ?? 0;
@@ -160,27 +179,20 @@ export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
   const stuck = mine.some(({ stopped }) => stopped);
   const ask = useMemo(() => (open && stuck ? askOf(card) : null), [open, stuck, card]);
 
-  const remove = (id: string) => {
-    const [message] = take(id);
-    if (!message) return;
-    cardToast.info('Message removed', {
-      ...cardToastRef(card),
-      ...(message.mayHaveArrived && { description: 'It may already have reached the agent.' }),
-      action: { label: 'Undo', onAction: () => putBack(message) },
-    });
-  };
-
   const rowOf = (message: Outgoing) => {
-    const { id, at, text, stopped, ask: answers } = message;
+    const { id, at, text, stopped, later, ask: answers } = message;
     // One that is held back itself keeps nobody waiting who answers another ask.
     const before = mine.findLast((one) => one.at < at && (one.ask === answers || !isHeld(one, mine)));
     const delivery = deliveryOf(message, before, now, online);
+    // The browser had no room for it, and most phones let a page go without a question.
+    if (isUnstored(id)) delivery.why = [delivery.why, 'Keep this page open until it is sent.'].filter(Boolean).join(' ');
     const off = delivery.busy;
     return (
       <Row key={id} id={id} at={at} text={text} delivery={delivery}>
         {delivery.state !== 'sending' && (
           <>
-            {stopped && answers === ask && (
+            {/* About a draft that something came after, the card itself asks first. */}
+            {stopped && !later && answers === ask && (
               <Button type="button" size="compact" variant="secondary" leadingIcon={RotateCw} data-retry-message={id} onClick={() => sendAgain(id)}>
                 Send again
               </Button>
@@ -192,7 +204,7 @@ export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
             ) : (
               <CopyAction label="Copy" getText={() => text} />
             )}
-            <Button type="button" size="compact" variant="ghost" leadingIcon={X} disabled={off} data-cancel-queued={id} onClick={() => remove(id)}>
+            <Button type="button" size="compact" variant="ghost" leadingIcon={X} disabled={off} data-cancel-queued={id} onClick={() => removeMessage(id, card)}>
               Remove
             </Button>
           </>
