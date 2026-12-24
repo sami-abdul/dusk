@@ -224,7 +224,7 @@ describe('Words on a card of due tasks', () => {
       await bench.tick();
       expect(card()).toMatchObject({ id: before.id, metadata: { trackerItemIds: ['linear:linear-issue-3'] } });
     }, PATIENT);
-    const refused = { status: 409, dispatchFailedBeforeDelivery: true, error: 'The tasks on this card changed meanwhile. Look at them, then edit your words and send them again.' };
+    const refused = { status: 409, dispatchFailedBeforeDelivery: true, mayHaveArrived: false, error: 'The tasks on this card changed meanwhile. Look at them, then edit your words and send them again.' };
     expect(await send('Close them all.', { on: before })).toMatchObject(refused);
     expect(card().request).toBeUndefined();
     expect(launches(studio)).toBe(0);

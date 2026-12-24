@@ -101,7 +101,7 @@ async function tryNext(cardId: string, alone: boolean): Promise<void> {
       since: undefined,
       tries: one.tries + 1,
       nextAt: Date.now() + WAITS_MS[Math.min(one.tries, WAITS_MS.length - 1)],
-      mayHaveArrived: one.mayHaveArrived || mayHaveArrived,
+      mayHaveArrived: mayHaveArrived ?? one.mayHaveArrived ?? false,
       sentAnyway: one.sentAnyway && !mayHaveArrived,
       // Whoever is not let in is asked to sign in, and that says nothing of the message.
       ...(status !== 401 && { reason: error, stopped: !repeat, later: err instanceof ApiError ? err.laterActivity : undefined }),

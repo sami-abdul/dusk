@@ -2541,7 +2541,9 @@ export async function createApp(opts?: {
    */
   async function replyWithoutThread(req: FastifyRequest, reply: FastifyReply, card: InboxCard, body: CardReply, sentLane: CardReply['lane']) {
     const { message, start, tasks, clientRequestId: press = crypto.randomUUID() } = body;
-    const refuse = (error: string, code = 409) => reply.code(code).send({ error, dispatchFailedBeforeDelivery: true });
+    /** Whether nothing of this press went out before. Known once the tries before this one were looked up. */
+    let isFirst = false;
+    const refuse = (error: string, code = 409) => reply.code(code).send({ error, dispatchFailedBeforeDelivery: true, ...(isFirst && { mayHaveArrived: false }) });
     const sent = (messageId: string) => ({
       ok: true, keptOpen: true, allResolved: false, askSuperseded: false, dispatchedMessage: message, messageId, snapshot: sync.emitSnapshot(),
     });
@@ -2570,6 +2572,7 @@ export async function createApp(opts?: {
       cardRequests.heard(card, tasks);
       return alreadySent(attempt, earlier.sent, message);
     }
+    isFirst = !unclearTries.has(req);
     if (card.status !== 'open') return refuse('This card is no longer open');
     if (isMessageCard(card)) return refuse('Nothing was sent. This is somebody\'s message, and you answer it in Comms.');
 

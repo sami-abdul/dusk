@@ -632,8 +632,8 @@ export interface ReplyFailure {
   /** Nothing is wrong with the reply itself. The same request, sent again a little later, may go through. */
   repeat?: boolean;
   /**
-   * The message went out and T3 did not say whether it has it. When a repeat leaves this out, nothing
-   * new is known about the tries before it.
+   * The message went out and T3 did not say whether it has it. False: neither this try nor one before it went out.
+   * When a repeat leaves this out, nothing new is known about the tries before it.
    */
   mayHaveArrived?: boolean;
 }

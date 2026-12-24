@@ -349,6 +349,17 @@ describe('a message from the Inbox', () => {
     expect(words()).not.toContain('And bold');
   });
 
+  it('that got no answer was not sent all the same, once the server knows that nothing of it went out', async () => {
+    answers = [() => 'broken', () => refused('The tasks on this card changed meanwhile.', 409, { mayHaveArrived: false })];
+    const page = await openWindow();
+    write(page, 'Red');
+    await pass();
+    expect(page.outgoing()).toMatchObject([{ mayHaveArrived: true, stopped: false }]);
+    await pass(60_000);
+    expect(page.outgoing()).toMatchObject([{ mayHaveArrived: false, stopped: true }]);
+    expect(page.toast.error.mock.calls[0][0]).toBe('Your reply was not sent');
+  });
+
   it('that may have arrived goes out again only by the person, who looked', async () => {
     answers = [away, () => refused('Check the thread first.', 409, { mayHaveArrived: true })];
     const page = await openWindow();
