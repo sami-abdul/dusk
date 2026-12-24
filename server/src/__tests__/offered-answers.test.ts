@@ -73,6 +73,13 @@ describe('an answer that was read in the message', () => {
     const on = card([item(read({ answers: [answer('Yes', { says: 'Yes.', effect: 'outside', confirm: true })] }))]);
     expect(say(on, { offered: 0 })).toMatchObject({ ok: false, status: 400 });
     expect(say(on, { offered: 0, confirmed: true })).toMatchObject({ ok: true, message: 'Yes.' });
+    // Also when the reading does not say so itself: by what it sets off, and by what the rules know of the item.
+    for (const effect of ['outside', 'final', 'unsure'] as const) {
+      expect(say(card([item(read({ answers: [answer('Yes', { effect })] }))]), { offered: 0 })).toMatchObject({ ok: false, status: 400 });
+    }
+    const mail = { ...item(read({ answers: [answer('Yes'), answer('No', { effect: 'none' })] })), ask: 'May I send the email to the customer?' };
+    expect(say(card([mail]), { offered: 0 })).toMatchObject({ ok: false, status: 400 });
+    expect(say(card([mail]), { offered: 1 })).toMatchObject({ ok: true, message: 'No' });
   });
 
   it('can be the default, also one that only waits', () => {

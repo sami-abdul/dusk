@@ -6,7 +6,7 @@
  * answers look stale, so treat each input format as a storage format.
  */
 
-import type { AskItem, EnvironmentSource, InboxCard, NeedsOperatorItem, OfferedAnswer } from './types.js';
+import type { AnswerEffect, AskItem, EnvironmentSource, InboxCard, NeedsOperatorItem, OfferedAnswer } from './types.js';
 
 // Available in Node and in every browser. Declared here because shared code loads neither set of types.
 declare const TextEncoder: new () => { encode(input: string): Uint8Array };
@@ -249,13 +249,20 @@ export function legacyHashDecisionItem(
 // ---- Answers that the picked plan read in the message ----
 
 
+/**
+ * Whether a press asks once more. `sensitive`: the rules say that its item reaches a person or an access. A "No" to such
+ * an item sets nothing off.
+ */
+export const asksOnceMore = (effect: AnswerEffect, sensitive: boolean): boolean =>
+  effect === 'none' ? false : effect !== 'here' || sensitive;
+
 /** The press that `offered` names. Null when this item has none of that name. */
 export function offeredPress(
   reading: AskItem | undefined,
   offered: DecisionSelection['offered']
-): Pick<OfferedAnswer, 'says' | 'confirm'> | null {
+): Pick<OfferedAnswer, 'says' | 'effect' | 'confirm'> | null {
   if (!reading || offered === undefined) return null;
-  if (offered === 'missing') return reading.missing && { says: reading.missing.says, confirm: false };
+  if (offered === 'missing') return reading.missing && { says: reading.missing.says, effect: 'none', confirm: false };
   return (offered === 'default' ? reading.default : reading.answers[offered]) ?? null;
 }
 

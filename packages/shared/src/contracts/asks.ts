@@ -46,6 +46,9 @@ export interface OfferedDefault extends Omit<OfferedAnswer, 'label' | 'sent'> {
 export const BROUGHT_NAMES = { message: 'text', question: 'question', text: 'text', link: 'link', file: 'file' } as const;
 export type BroughtKind = keyof typeof BROUGHT_NAMES;
 
+/** The longest text that a card brings. The one who sends it may add a little. */
+export const LONGEST_BROUGHT = 8_000;
+
 /** Something that an item points at, cut out of the thread by code, so each word, number and address is the real one. */
 export interface Brought {
   /** `message`: words for a person, to be sent by the person who reads the card. `link`: `text` is the whole address. */
@@ -90,14 +93,14 @@ export interface AskItem {
   oneOfSeveral: boolean;
   /** What it is about, in one or two sentences that stand alone, or ''. */
   about: string;
-  /** The words of the message it was read from. */
+  /** The words of the message it was read from. No two items of a card share them, or a `number`. */
   quote: string;
   /** It wants words or a value, which no button can give. */
   open: boolean;
   /** Up to four, in the order of the message. */
   answers: OfferedAnswer[];
   default: OfferedDefault | null;
-  /** Up to three, each of up to 8,000 characters. At most one is a `message`: texts for two people are two items. */
+  /** Up to three, each no longer than `LONGEST_BROUGHT`. At most one is a `message`: texts for two people are two items. */
   brings: Brought[];
   missing: MissingThing | null;
   priority: Priority;

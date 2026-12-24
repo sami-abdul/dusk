@@ -15,7 +15,7 @@ import { alertRefusalSchema, alertSettingsSchema, tidyingFaultSchema } from './c
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
 import type { StateChanges } from './state-changes.js';
 import {
-  HOST_CAPABILITY_NAMES, REPLY_MAX_CHARS,
+  HOST_CAPABILITY_NAMES, LONGEST_BROUGHT, REPLY_MAX_CHARS,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState,
   type AutomationTaskConfig, type CommsItem, type CommsMessage, type DashboardSnapshot, type HealthCheck,
   type HealthResponse, type HostCapabilities, type InboxCard, type LiveEventMap, type LiveEventName,
@@ -579,7 +579,7 @@ export const cardDecideRequestSchema = z.object({
         choice: z.enum(['default', 'approve', 'override', 'hold', 'defer', 'done', 'offered'])
           .transform((choice) => choice === 'defer' ? 'hold' as const : choice),
         awaitOperator: z.boolean().optional(),
-        overrideText: z.string().max(4000).optional(),
+        overrideText: z.string().max(LONGEST_BROUGHT + 2_000).optional(),
         offered: z.union([z.number().int().min(0).max(20), z.enum(['default', 'missing'])]).optional(),
         reading: z.string().max(64).optional(),
         confirmed: z.boolean().optional(),

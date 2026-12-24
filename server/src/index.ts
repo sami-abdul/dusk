@@ -168,7 +168,7 @@ import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProbl
 import { SyncEngine } from './sync.js';
 import { isGitName, type AboutResponse } from '@dusk/shared';
 import type {
-  CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, WorkstreamSource,
+  CommsItem, HealthResponse, InboxCard, NeedsOperatorItem, RuntimeConfig, ThreadMessageItem, WorkstreamSource,
 } from './types.js';
 import { registerAlertRoutes } from './alert-routes.js';
 import { commandOf, folderOf, isBeingUpdated, readBuildId, readVersion } from './build-info.js';
@@ -1123,10 +1123,12 @@ export async function createApp(opts?: {
     card.items.forEach((_, index) => { if (!answered[index]) pending.add(index); });
     const others = card.threadId ? store.listOtherOpenAskSummaries(card.threadId, card.id) : [];
     const first = selectedIndices.length ? Math.min(...selectedIndices) : -1;
+    // The agent knows its own words, not the sentence that a plan made of them.
+    const asked = ({ ask, reading }: NeedsOperatorItem) => reading?.quote ?? ask;
     return {
-      ask: first >= 0 ? { ...card, summary: card.items[first].ask } : card,
+      ask: first >= 0 ? { ...card, summary: asked(card.items[first]) } : card,
       otherOpen: pending.size > 1 || others.length > 0,
-      siblings: [...others, ...card.items.filter((_, idx) => idx !== first).map((it) => it.ask)],
+      siblings: [...others, ...card.items.filter((_, idx) => idx !== first).map(asked)],
     };
   }
 

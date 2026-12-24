@@ -239,7 +239,7 @@ function describeItem(
   const humanAction = card.kind === 'auth_grant' || card.kind === 'outbound_draft';
   const sensitive = Boolean(item.sensitive) || (humanAction && !card.items.some((row) => row.sensitive));
   const safe = reversible && !humanAction && !card.metadata?.t3RuntimeRequest;
-  const accept = sensitive || requiresAnswer ? null : safe ? 'default' : 'approve';
+  const takes = sensitive || requiresAnswer ? null : safe ? 'default' : 'approve';
   return {
     index,
     number: item.itemNumber ?? index + 1,
@@ -249,9 +249,9 @@ function describeItem(
     hasDefault,
     reversible,
     requiresAnswer,
-    proposal: !hasDefault ? 'none' : accept === 'default' ? 'will' : 'needs_approval',
+    proposal: !hasDefault ? 'none' : takes === 'default' ? 'will' : 'needs_approval',
     note: hasDefault ? null : readDefaultNote(item.defaultNote),
-    accept,
+    accept: item.reading ? null : takes,
     canDone: sensitive && card.kind === 'auth_grant' && !card.metadata?.t3RuntimeRequest,
     sensitive,
     deadline: { deadlineAt: item.deadlineAt ?? null, deadlinePkt: item.deadlinePkt ?? null },
@@ -274,7 +274,8 @@ export function buildRowModels(card: Pick<InboxCard, 'kind' | 'askMessageId' | '
 
 /** The choices a row offers, in display order. Only what the server will accept. */
 export function choicesFor(row: RowModel): DecisionChoice[] {
-  if (row.requiresAnswer) return ['override', 'hold'];
+  // What was read of an item goes out as `offered`, and the server takes no other approval of it.
+  if (row.requiresAnswer || row.reading) return ['override', 'hold'];
   const choices: DecisionChoice[] = [row.accept ?? 'approve', 'override', 'hold'];
   if (row.canDone) choices.push('done');
   return choices;

@@ -1,4 +1,5 @@
 import {
+  asksOnceMore,
   hashDecisionItem,
   itemPrefix,
   legacyHashDecisionItem,
@@ -272,9 +273,6 @@ export function validateAndComposeDecisions(
     if (olderPage || (d.choice === 'offered' && (!press || !card.askReading || d.reading !== card.askReading.id))) {
       return { ok: false, status: 409, error: `Item ${itemNum} offers other answers by now. Refresh and pick one again.` };
     }
-    if (press?.confirm && !d.confirmed) {
-      return { ok: false, status: 400, error: `Item ${itemNum} reaches somebody else or cannot be taken back, so confirm it once more.` };
-    }
     const defaultInfo = classifyDefaultAction(item.defaultAction, item.ask + ' ' + (item.context ?? ''));
     const hasRealDefault = Boolean(item.hasDefault && defaultInfo.hasDefault);
     if (
@@ -292,6 +290,9 @@ export function validateAndComposeDecisions(
 
     const sensitiveCard = card.kind === 'outbound_draft' || card.kind === 'auth_grant';
     const requiresOperator = sensitiveItem || (sensitiveCard && !card.items.some(isDecisionItemSensitive));
+    if (press && !d.confirmed && (press.confirm || asksOnceMore(press.effect, requiresOperator))) {
+      return { ok: false, status: 400, error: `Item ${itemNum} reaches somebody else or cannot be taken back, so confirm it once more.` };
+    }
     if (d.awaitOperator) {
       // This sends a fixed wait instruction, never a grant or an outbound default.
       if (!requiresOperator || d.choice !== 'approve' || d.expectedDefaultAction !== '' ||
