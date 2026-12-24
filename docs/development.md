@@ -22,7 +22,7 @@ pnpm icons
 
 They build `packages/shared` first. After a change there, run `pnpm build:shared` before a script of one package alone.
 
-`pnpm test:ui` needs a build and Chrome. It starts the built server with made-up data in a temporary folder, goes through the app in a hidden Chrome, and touches no real thread or message. `node scripts/capture-screens.mjs [--out <folder>] [--prefix <name>]` takes pictures of the main screens with the same data, in `data/screens` unless you name a folder.
+`pnpm test:ui` needs a build and Chrome. It starts the built server with made-up data in a temporary folder, goes through the app in a hidden Chrome, and touches no real thread or message. `node scripts/capture-screens.mjs [--out <folder>] [--prefix <name>]` takes pictures of the main screens with the same data, in `data/screens` unless you name a folder. `node scripts/readme-picture.mjs` takes the one in the README.
 
 `node scripts/t3-rig/rig.mjs up` starts two real T3 servers that are linked to each other, with made-up threads, and Dusk next to one of them. It needs Docker 28 or newer and your own copy of T3's program for Linux. [Its page](../scripts/t3-rig/README.md) says more.
 

@@ -129,10 +129,11 @@ async function main() {
       await sleep(900);
       // The tidying step goes on once a plan is picked.
       if (step === 4) {
+        await cdp.waitFor(`Boolean(document.querySelector('[data-plan]'))`, 'the plans');
+        await sleep(900);
         await cdp.click('[data-plan]', 'pick a plan for tidying');
+        await cdp.waitFor(`Boolean(document.querySelector('[data-plan][aria-checked="true"]'))`, 'the plan is picked');
         await shot('setup-tidying-light');
-        // While what tidying sends is out of view, the button only brings it there.
-        await cdp.evalJs(`document.querySelector('[data-onb-tidy-foot]').scrollIntoView()`);
       }
       await cdp.click('[data-onb-continue]', `continue from step ${step}`);
     }
