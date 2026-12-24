@@ -31,7 +31,7 @@ export interface AskReaderDeps {
   /** Whether a plan may be asked at all. While none may, the cards stay as the rules made them. */
   canRead: () => boolean;
   /** Which cards a plan may read about now. None of a group that the person hid. */
-  mayRead: () => (card: InboxCard) => boolean;
+  mayRead: () => (about: Pick<InboxCard, 'workspace' | 'groupId'>) => boolean;
   read: ReadAskWithPlan;
   /** The newest messages of a thread, together with the one that asks, the oldest first. `isCut`: without the one that the agent writes now. */
   conversation: (threadId: string, askMessageId: string) => Promise<{ messages: ThreadMessage[]; isRunning: boolean; isCut?: boolean }>;
@@ -45,6 +45,8 @@ export interface AskReaderDeps {
   answers: Pick<AnswerReader, 'hasRead' | 'isPutOff' | 'tookBack'>;
   /** The first reading of a card is over, or the card has changed. `closed`: it is done. */
   changed: (card: InboxCard, closed: boolean) => void;
+  /** A plan has read a conversation once more. */
+  heard?: () => void;
   /** Tests make these short. */
   lookMs?: number;
   waitMs?: number;
@@ -292,6 +294,7 @@ export class AskReader {
     this.readings.put({ threadId, askMessageId, asks, upTo, activity: thread.isCut ? null : activity?.at ?? '', readAt, by }, read);
     // What the agent writes just now can ask the same once more, or take back what it wrote before.
     if (read) this.write(card, read, { by, readAt }, !thread.isCut);
+    this.deps.heard?.();
     return 'done';
   }
 

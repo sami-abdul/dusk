@@ -4,6 +4,7 @@ import { localHistoryState } from '../adapters/t3-history.js';
 import type { LanesAdapter } from '../adapters/types.js';
 import { itemsOf } from '../answers/question.js';
 import { closedByWords, isClosedByWords, type AnswerReader, type OpenAsk, type PersonsWords, type WordsRead } from '../answers/reader.js';
+import type { EndedThread } from '../asks/threads.js';
 import { theirAsk, type AskedAt } from '../collectors/t3.js';
 import { classifyWorkspace, isExcludedThreadTitle } from '../config.js';
 import type { GroupOf } from '../contexts/grouping.js';
@@ -1952,11 +1953,16 @@ export class EnvironmentAggregator {
   activityOf(names: Iterable<string>): Map<string, { at: string; isRunning: boolean }> {
     const found = new Map<string, { at: string; isRunning: boolean }>();
     for (const name of names) {
-      const [, environmentId = this.config.t3EnvironmentId, threadId = name] = /^@([^/]+)\/(.+)$/.exec(name) ?? [];
-      const thread = this.hosts.get(environmentId)?.threads.get(threadId);
+      const { thread } = this.named(name);
       if (thread) found.set(name, { at: thread.row.updatedAt, isRunning: statusOf(thread, false) === 'running' });
     }
     return found;
+  }
+
+  /** The thread that a card calls so. Those of this computer go without its name. */
+  private named(name: string): { environmentId: string; thread: Thread | undefined } {
+    const [, environmentId = this.config.t3EnvironmentId, threadId = name] = /^@([^/]+)\/(.+)$/.exec(name) ?? [];
+    return { environmentId, thread: this.hosts.get(environmentId)?.threads.get(threadId) };
   }
 
   /** How far each of the person's own threads is, by machine. What an agent's thread says is for that agent. */
@@ -1972,6 +1978,21 @@ export class EnvironmentAggregator {
         };
       }),
     }));
+  }
+
+  /** Those of them whose agent has stopped, and in which the person wrote before its newest message and nothing since. */
+  endedThreads(): EndedThread[] {
+    return this.lastWords().flatMap(({ environmentId, threads }) => threads.flatMap(({ id, said, wroteAt, undone, isSnoozed, isRunning }) => {
+      const at = Date.parse(said?.at ?? '');
+      const isOver = said !== null && !isRunning && !isSnoozed && wroteAt > -Infinity && wroteAt <= at && !(at > undone.after && at <= undone.until);
+      return isOver ? [{ threadId: environmentId === this.config.t3EnvironmentId ? id : scoped(environmentId, id), messageId: said.id, at: said.at }] : [];
+    }));
+  }
+
+  /** Where a thread stands, by the name that a card has for it. Nothing once it has left the list of its machine. */
+  placeOf(name: string): { workspace: string; groupId: string | null } | null {
+    const { environmentId, thread } = this.named(name);
+    return thread ? this.place(environmentId, thread) : null;
   }
 
   /** The asks that the Inbox shows now, the most urgent first, each with the machine and the thread it came from. */

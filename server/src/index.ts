@@ -14,7 +14,8 @@ import { withTypedAnswers } from './answers/numbered.js';
 import { AnswerReader, closedByWords, isClosedByWords, type WordsOnTheirWay } from './answers/reader.js';
 import { answerPrompt, answerSchema, answerValidator, type ReadAnswer } from './answers/question.js';
 import { ANSWER_SCHEMA, answerValidator as askValidator, asWritten, type ThreadMessage } from './asks/question.js';
-import { AskReader, type ReadAskWithPlan } from './asks/reader.js';
+import { AskReader, type AskReaderDeps, type ReadAskWithPlan } from './asks/reader.js';
+import { ThreadReader } from './asks/threads.js';
 import { PlanAtOnce } from './services/ask-at-once.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import { SIGN_IN_ANSWERS } from './t3-host/sign-ins.js';
@@ -781,13 +782,16 @@ export async function createApp(opts?: {
     },
   });
   sync.answers = answers;
-  const asks = new AskReader({
-    store,
+  /** How a plan reads what agents wrote. */
+  const reads: Pick<AskReaderDeps, 'canRead' | 'mayRead' | 'read' | 'conversation'> = {
     canRead: () => Boolean(opts?.readAsk) || (planAtOnce !== null && automation.mayAskAtOnce),
     mayRead: () => (planAtOnce ? automation.mayRead() : () => false),
     read: (question, about) => (opts?.readAsk ? opts.readAsk(question, about)
       : planAtOnce!.ask({ ...about, prompt: question.prompt, schema: ANSWER_SCHEMA, validator: askValidator, quick: true })),
     conversation: (threadId, askMessageId) => conversationToRead(threadId, askMessageId),
+  };
+  const asks = new AskReader({
+    ...reads, store,
     // The link says at once what the history reader finds with its next pass.
     activity: (threadIds) => new Map([...store.threadActivity(threadIds), ...environments.activityOf(threadIds)]),
     isBusy: (card) => inFlightCardMutations.has(card.id) || answers.readingOf(card) !== undefined,
@@ -801,9 +805,20 @@ export async function createApp(opts?: {
       if (closed) environments.cardsMoved();
       sync.askRead(card);
     },
+    // Workstreams show what the agent finished there and when it needs the person next.
+    heard: () => foundWorkstreams.noticed(),
   });
   sync.asks = asks;
-  sync.subscribe(() => asks.noticed());
+  const endedThreads = new ThreadReader({
+    ...reads, store,
+    threads: () => environments.endedThreads(),
+    placeOf: (threadId) => environments.placeOf(threadId),
+    changed: () => foundWorkstreams.noticed(),
+  });
+  sync.subscribe(() => {
+    asks.noticed();
+    endedThreads.noticed();
+  });
   const whatsapp = new WhatsAppIntake(store, config, createWhatsAppMacAdapter(opts?.whatsapp), opts?.whatsapp?.macos);
   sync.whatsapp = whatsapp;
   // Someone already using the app, or who finished setup, has agreed to this server reaching T3. A
@@ -2462,6 +2477,7 @@ export async function createApp(opts?: {
   });
   const finished = new Finished({
     store, here: () => config.t3EnvironmentId, threads: environments, changed: () => foundWorkstreams.noticed(),
+    told: (environmentId, threadId) => store.asksRead.wordOf(environmentId === config.t3EnvironmentId ? threadId : scoped(environmentId, threadId)),
     warn: (err) => app.log.warn({ err }, 'The finished work could not be read'),
   });
   const foundWorkstreams = new FoundWorkstreams({
@@ -6246,6 +6262,7 @@ export async function createApp(opts?: {
     outgoing.stop();
     answers.close();
     asks.close();
+    endedThreads.close();
     // The pass running ends after its T3 read, and every history reader this server started stops now.
     sync.halt();
     foundWorkstreams.stop();
