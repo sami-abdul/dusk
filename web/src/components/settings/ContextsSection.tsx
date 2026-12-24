@@ -186,7 +186,7 @@ export function ContextsSection({
                   })
                 }
                 className={cn(
-                  'relative inline-flex h-6 w-10 shrink-0 cursor-pointer items-center rounded-full border p-0.5 outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)]',
+                  'relative inline-flex h-6 w-10 shrink-0 cursor-pointer items-center rounded-full border p-0.5 outline-none transition-colors after:absolute after:-inset-[11px] after:hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] pointer-coarse:after:block',
                   context.hidden
                     ? 'border-[var(--hairline-strong)] bg-[var(--surface-subtle)]'
                     : 'border-[var(--brand)] bg-[var(--brand)]'

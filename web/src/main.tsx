@@ -10,6 +10,7 @@ import { LinkPage } from './components/access/LinkPage';
 import { installChunkPreloadRecovery } from './lib/chunk-recovery';
 import { trackFocusSource } from './lib/focus-source';
 import './index.css';
+import './touch.css';
 
 installChunkPreloadRecovery();
 trackFocusSource();
