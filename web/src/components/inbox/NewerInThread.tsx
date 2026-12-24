@@ -35,7 +35,7 @@ export function NewerInThread({ card, onOpen }: { card: InboxCard; onOpen: () =>
       <p className="line-clamp-2 min-w-0">
         Newer in this thread: “<InlineMarkdown plainLinks text={cardHeadline(card)} />”
       </p>
-      <Button type="button" size="compact" variant="secondary" className="pointer-coarse:h-11" onClick={onOpen}>
+      <Button type="button" size="compact" variant="secondary" onClick={onOpen}>
         Open it
       </Button>
     </div>
