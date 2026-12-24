@@ -2173,9 +2173,13 @@ describe('The connection to another machine in its last days', () => {
     expect([d.laptop.state.pairClientAsked, studio.state.codesTried.length]).toEqual([['studio'], 1]);
   });
 
-  it('goes over an address that T3 here has while the one in use is another', async () => {
-    const { dusk, studio, first, pass } = await lastDays(3, REPLIES, [LAN]);
-    const uses = () => vi.waitFor(async () => expect(await dusk.stands('studio')).toMatchObject({ state: 'connected', route: 'tailscale' }), PATIENT);
+  it.each([
+    ['the address in use, also when T3 here has a better one', [TAILSCALE, LAN], 'lan'],
+    ['one that T3 here has, when it does not have the one in use', [LAN], 'tailscale'],
+  ] as const)('hands the code to %s', async (_, urls, route) => {
+    const { dusk, studio, first, pass } = await lastDays(3, REPLIES, [...urls]);
+    const uses = () => vi.waitFor(async () => expect(await dusk.stands('studio')).toMatchObject({ state: 'connected', route }), PATIENT);
+    await vi.waitFor(async () => expect((await dusk.call('PATCH', '/studio', { preferredRoute: route })).status).toBe(200), PATIENT);
     await uses();
     const trade = vi.spyOn(transport, 'exchange');
     await pass();
