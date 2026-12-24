@@ -1044,7 +1044,7 @@ describe('A thread that is hard to read', () => {
     let minute = 0;
     const says = (...all: Says[]) => {
       for (const [role, text] of all) noteMessage(evidence, said(`hard-${++minute}`, role, text, minute));
-      drafts.look('studio', { row: { id: 'hard', title: 'Hard', updatedAt: at(0) }, evidence, read: true, queue: new Set(), takenBack });
+      drafts.look('studio', { row: { id: 'hard', title: 'Hard', createdBy: 'user', updatedAt: at(0) }, evidence, read: true, queue: new Set(), takenBack });
     };
     /** A person takes everything back that was said so far. */
     const takesAllBack = () => { for (const mark of evidence.marks) takenBack.add(mark.id); };

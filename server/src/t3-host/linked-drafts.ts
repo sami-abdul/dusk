@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { localHistoryState } from '../adapters/t3-history.js';
 import { asksAbout, draftNames, waitingDrafts, type DraftMessage, type DraftThread, type StoredDraft } from '../collectors/thread-drafts.js';
 import { evaluateT3ThreadAsks, matchDispatchedReplies } from '../collectors/t3.js';
-import { classifyWorkspace, threadOwner, type ThreadOrigin } from '../config.js';
+import { classifyWorkspace, isOpenedByPerson } from '../config.js';
 import type { Store } from '../db.js';
 import { readableText } from '../long-texts.js';
 import type { CommsItem, InboxCard, RuntimeConfig } from '../types.js';
@@ -28,7 +28,7 @@ function newestOf(marks: readonly MessageMark[]): readonly MessageMark[] {
 
 /** A machine's thread, as far as its drafts go. */
 export interface ThreadWithDrafts {
-  row: ThreadOrigin & Pick<ShellThread, 'updatedAt' | 'isAgents'>;
+  row: Pick<ShellThread, 'id' | 'title' | 'createdBy' | 'byCommand' | 'updatedAt' | 'isAgents'>;
   evidence: Pick<ThreadEvidence, 'marks' | 'undone' | 'humanAt'>;
   /** T3 has sent the messages of this thread since the machine connected. */
   read: boolean;
@@ -119,7 +119,7 @@ export class LinkedDrafts {
    * the person's first word there on, and what the agent was still writing then.
    */
   private forThePerson({ row, evidence: { marks, humanAt } }: ThreadWithDrafts): readonly MessageMark[] {
-    if (threadOwner(this.config, { ...row, latestUserAuthoredMessageAt: null }) === 'person') return marks;
+    if (isOpenedByPerson(row)) return marks;
     const since = Math.min(humanAt, ...marks.map((m) => (m.human ? m.at : Infinity)));
     return marks.filter((m) => m.at >= since);
   }
