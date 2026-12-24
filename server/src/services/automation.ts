@@ -448,10 +448,7 @@ export class AutomationService {
     Object.assign(this.state, options);
     // The operator picked a plan: the note about Dusk's own pick no longer applies, and nothing
     // waits for a pick.
-    if (changedProvider) {
-      this.state.providerNote = null;
-      this.comms?.summaries.forgetFailures();
-    }
+    if (changedProvider) this.state.providerNote = null;
     if (plan?.provider && plan.model) {
       this.picks.byProfile.set(opts.profile!, plan);
       this.picks.newest = opts.profile!;
@@ -1127,7 +1124,7 @@ async function reconcileComms({ store, config, settings, signal, permit, mayRead
 async function summarizeComms({ config, settings, planName, signal, permit, byHand, mayRead, comms }: TaskContext): Promise<TaskResult> {
   if (!comms) return { summary: '' };
   return summarizeWhoWaits(comms, {
-    name: planName, permit, byHand, mayRead: (person) => mayRead()(person), signal,
+    name: planName, id: `${settings.provider} ${settings.model}`, permit, byHand, mayRead: (person) => mayRead()(person), signal,
     ask: (question, schema, validator, allow) => runStructuredLlm(config, settings, question, schema, validator, signal, allow),
   });
 }

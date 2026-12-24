@@ -8,8 +8,8 @@ When a plan gives no answer about somebody who waits, tidying leaves that person
 
 - A press tries again what failed before, after everybody else. That goes for "Tidy now" and for "Run now" at the summaries.
 - A run by the clock still leaves it alone for six hours, and then also asks about everybody else first.
-- A run that leaves somebody without a summary says why, so a press does not answer "Nothing to tidy" then.
-- When the person picks another plan, it is also asked about those whose summary failed or could not be used.
+- A run says why somebody has no summary, so a press does not answer "Nothing to tidy" then. It also says so at each later press while that is so.
+- What one plan did not answer, or not in a way that is of use, holds for that plan only. Another one is asked about the same messages.
 - `docs/features.md` says what tidying closes, and what "Tidy now" does.
 - The spec of the button says that a phone below 380 pixels has no room for it while the page reconnects, as it is built.
 

@@ -738,10 +738,10 @@ describe('how often a plan is asked', () => {
     agree();
     const all = crowd(50);
     const asked = plan();
-    expect(await summarize()).toMatchObject({ did: 'Wrote 5 summaries of who waits.', unfinished: 'The next run goes on with the others.' });
+    expect(await summarize()).toMatchObject({ did: 'Wrote 5 summaries of who waits.', unfinished: 'A later run goes on with the others.' });
     expect(asked.map(({ conversations }) => conversations[0].messages[0].name)).toEqual(all.slice(0, 5).map(({ contact }) => contact));
     for (let run = 0; run < 6; run++) await summarize();
-    // The next run would not go on after these.
+    // No later run of that day goes on after these.
     expect((await summarize()).run.summary).toBe('Wrote 5 summaries of who waits. No more for now: 40 a day is the limit.');
     expect(asked).toHaveLength(40);
     const full = await summarize();
@@ -764,7 +764,7 @@ describe('how often a plan is asked', () => {
     agree();
     crowd(4);
     const asked = plan(() => { vi.setSystemTime(Date.now() + 40_000); return {}; });
-    expect(await summarize()).toMatchObject({ did: 'Wrote 2 summaries of who waits.', unfinished: 'The next run goes on with the others.' });
+    expect(await summarize()).toMatchObject({ did: 'Wrote 2 summaries of who waits.', unfinished: 'A later run goes on with the others.' });
     expect(asked).toHaveLength(2);
   });
 
@@ -842,47 +842,71 @@ describe('how often a plan is asked', () => {
     expect(after.map(({ conversations }) => conversations[0].messages[0].name!.slice(0, 7))).toEqual(['Guest A', 'Guest B']);
   });
 
-  it('does not ask again about messages it got no usable answer for, until another plan is picked', async () => {
+  it('does not ask a plan again about messages it gave no usable answer for, and says so at each press', async () => {
     agree();
-    const [item] = crowd(1);
-    const asked = plan(() => 'I would rather talk about something else.');
-    const why = 'The model returned an invalid structured response.';
-    // So a press does not say that there was nothing to tidy.
+    const [item, other] = crowd(2);
+    const asked = plan((sent) => (sent.conversations[0].messages[0].name!.startsWith('Guest A') ? 'I would rather talk about something else.' : {}));
+    const why = 'The plan gave no usable answer about somebody who waits.';
+    expect(await summarize()).toMatchObject({ did: 'Wrote 1 summary of who waits.', unfinished: why });
     expect(await summarize()).toMatchObject({ did: '', unfinished: why, run: { status: 'ok', summary: `No new summary. ${why}` } });
-    await summarize();
-    agree();
-    await summarize();
-    expect(asked).toHaveLength(1);
+    expect(asked).toHaveLength(2);
     expect(about(item)).toMatchObject({ summary: null, waitingOnYou: [{ text: 'Can you send it by Friday?' }] });
-    agree('codex_home');
-    const better = plan();
-    expect(await summarize()).toMatchObject({ did: 'Wrote 1 summary of who waits.', unfinished: '' });
-    expect(better).toHaveLength(1);
+    expect(about(other).summary).not.toBeNull();
+    // Nobody reads of someone whose group is hidden, not even that their summary is missing.
+    hidden = ['studio'];
+    expect(await summarize()).toMatchObject({ did: '', unfinished: '' });
   });
 
-  it('asks another plan at once about somebody whose summary failed', async () => {
+  it('asks another plan about what one did not answer, and the first one again after it', async () => {
+    agree();
+    crowd(2);
+    const asked: string[] = [];
+    const answers: (string | Error)[] = [new Error('The automation provider failed or timed out.'), 'I would rather talk about something else.'];
+    plan((sent) => {
+      asked.push(`${tidying.settings.provider}: ${sent.conversations[0].messages[0].name!.slice(0, 7)}`);
+      return answers.shift() ?? {};
+    });
+    await byClock();
+    await byClock();
+    expect(asked).toEqual(['claude_work: Guest A', 'claude_work: Guest B']);
+    // By the clock the first one rests, and the second one gave its answer.
+    await byClock();
+    expect(asked).toHaveLength(2);
+    agree('codex_home');
+    answers.push('I would rather talk about something else.', new Error('The automation provider failed or timed out.'));
+    await byClock();
+    agree();
+    expect((await byClock()).run.summary).toBe('Wrote 2 summaries of who waits.');
+    expect(asked.slice(2)).toEqual(['codex_home: Guest B', 'codex_home: Guest A', 'claude_work: Guest B', 'claude_work: Guest A']);
+  });
+
+  it('says why when nothing may go out any more right before the last call', async () => {
     agree();
     crowd(1);
-    const asked = plan(() => new Error('The automation provider failed or timed out.'));
-    await byClock();
-    await byClock();
-    expect(asked).toHaveLength(1);
-    agree('codex_home');
-    plan();
-    expect((await byClock()).run.summary).toBe('Wrote 1 summary of who waits.');
+    vi.spyOn(llm, 'runStructuredLlm').mockImplementation(async (_config, _settings, _question, _schema, _validator, _signal, allow) => {
+      config.t3BoundEnvironmentId = 'another-t3';
+      return { ok: false, error: allow!()!, refused: true };
+    });
+    expect((await summarize()).unfinished).toMatch(/^Tidying is paused\. /);
   });
 
   it('goes on with the others when messages are too long for the plan, and asks a plan that takes them later', async () => {
     agree();
-    crowd(7);
+    crowd(9);
     const asked = plan();
+    const tooLong = (times: number) => {
+      for (let i = 0; i < times; i++) vi.mocked(llm.runStructuredLlm).mockResolvedValueOnce({ ok: false, error: 'This question is too long.', tooLong: true });
+    };
     // More of them than a run asks about.
-    for (let i = 0; i < 6; i++) vi.mocked(llm.runStructuredLlm).mockResolvedValueOnce({ ok: false, error: 'This question is too long.', tooLong: true });
+    tooLong(7);
     expect(await summarize()).toMatchObject({
-      did: 'Wrote 1 summary of who waits.', unfinished: 'Somebody wrote more than this plan takes.', run: { status: 'ok', error: null },
+      did: 'Wrote 2 summaries of who waits.', unfinished: 'Somebody wrote more than this plan takes.', run: { status: 'ok', error: null },
     });
-    expect((await summarize()).run.summary).toBe('Wrote 5 summaries of who waits. The next run goes on with the others.');
-    expect(asked.map(({ conversations }) => conversations[0].messages[0].name!.slice(0, 7)).slice(0, 2)).toEqual(['Guest G', 'Guest A']);
+    tooLong(1);
+    expect((await summarize()).run.summary)
+      .toBe('Wrote 5 summaries of who waits. Somebody wrote more than this plan takes. A later run goes on with the others.');
+    expect((await summarize()).run.summary).toBe('Wrote 2 summaries of who waits.');
+    expect(asked.map(({ conversations }) => conversations[0].messages[0].name!.at(6))).toEqual([...'HIBCDEFAG']);
   });
 
   it.each([
