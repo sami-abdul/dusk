@@ -221,7 +221,8 @@ describe('the work a large inbox takes', () => {
     const messages = reads.slice(from).map(([, args]) => args.at(-1)!).filter((query) => query.includes('WITH ranked AS'));
     expect(messages).toHaveLength(1);
     expect(inbox.threads.filter(({ id }: { id: string }) => messages[0].includes(id)).map(({ id }: { id: string }) => id)).toEqual([changed.id]);
-    expect(historyReads).toBeLessThan(20);
+    // Whether T3 changed, the list with all that goes with it, the messages, and their steps and runs.
+    expect(historyReads).toBeLessThanOrEqual(4);
   });
 });
 
