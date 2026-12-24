@@ -73,17 +73,6 @@ type Automatic = {
 /** This device's name when T3 does not give one. */
 const deviceName = () => computerName() || 'This device';
 
-/** What T3 lists these sessions by, and those they took the place of, each with the time it ends the last one. Empty for one without a name. */
-function namesInT3(sessions: readonly AuthSession[]): Record<string, number> {
-  const names: Record<string, number> = {};
-  for (const { name = '', expiresAt, earlier } of sessions) {
-    for (const [one, until] of [[name, expiresAt] as const, ...Object.entries(earlier ?? {})]) {
-      if (until > Date.now()) names[one] = Math.max(until, names[one] ?? 0);
-    }
-  }
-  return names;
-}
-
 /** Refuses a link or an address that works only on the machine it belongs to, and says how that one is connected from here. */
 function onlyThere(given: 'link' | 'address', t3Here: boolean, own: string): HostError {
   const what = given === 'link' ? 'This link only works on the machine it was made on.' : 'That address only works on the machine itself.';
@@ -604,9 +593,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    * name it was made with, which is empty for one from an earlier version.
    */
   function whereToRevoke(machine: string, names: readonly string[]) {
-    const entries = names.includes('')
-      ? `${BRAND.name}. It may stand there as Inbox, or under the name of the link it was connected with, such as t3 pair.`
-      : `every entry that says ${[...new Set(names)].join(' or ')}.`;
+    const named = [...new Set(names)].filter(Boolean), link = 'the name of the link it was connected with, such as t3 pair.';
+    const entries = !named.length ? `${BRAND.name}. It may stand there as Inbox, or under ${link}` : `every entry that says ${named.join(' or ')}.` +
+      (names.includes('') ? ` One from an earlier version may say ${BRAND.name}, Inbox, or ${link}` : '');
     return `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on ${machine} and revoke ${entries}`;
   }
 
@@ -752,9 +741,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     };
     const replies = (session: AuthSession) => session.scopes.includes('orchestration:operate');
     const better = found.session && !replies(found.session) && current?.status === 'online' && current.canReply ? current.session() : null;
-    // T3 on another machine keeps the session this one takes the place of until it is over, and a disconnect names both.
-    const earlier = id === config.t3EnvironmentId ? {} : namesInT3(current?.sessions() ?? []);
-    const session = better ?? (found.session && { ...found.session, earlier });
+    let session = better ?? found.session;
+    if (session && id !== config.t3EnvironmentId) {
+      // T3 on another machine keeps every session until it is over, so a disconnect also names those that are not used any more.
+      const earlier = current?.entries() ?? {};
+      if (better && found.session) earlier[found.session.name ?? ''] = found.session.expiresAt;
+      session = { ...session, earlier };
+    }
     const others = (prior?.routes ?? []).filter((r) => r.kind !== kind);
     const share = session && !better ? others.filter((r) => r.mode === 'rpc' && r.kind !== 'local') : [];
     const routes = [...others.map((r) => share.includes(r) && r.health === 'unauthorized' ? { ...r, health: 'unknown' as const } : r), route]
@@ -1022,7 +1015,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const { id, name } = adapter.host;
       const here = id === config.t3EnvironmentId;
       // What T3 still takes, read before it is deleted here.
-      const alive = adapter.sessions();
+      const alive = adapter.sessions(), names = Object.keys(adapter.entries());
       // A disconnect is remembered by the machine's ID, so the server never adds it back on its own,
       // whatever identity this device reads at the next start, and a check of it that is running stops.
       sessions.forget(id, true);
@@ -1034,7 +1027,6 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       aggregate.remove(id);
       offerMachines();
       publish(id);
-      const names = Object.keys(namesInT3(alive));
       if (!here) {
         if (cutOff) names.push(clientName());
         return { disconnected: true, note: names.length ? whereToRevoke(name, names) : null };

@@ -179,7 +179,7 @@ async function remove(p, given) {
   const name = `${APP} on ${os.hostname().replace(/\.local$/i, '')}`;
   say('', 'Some things only you can remove, if you set them up:',
     `  In T3 Code, on each computer you connected: every entry that says ${name} under Settings, Sharing & access`,
-    `    One from an earlier version says ${APP}, Inbox or t3 pair.`,
+    `    An older one can say another name this computer had, or only ${APP}, Inbox or t3 pair.`,
     '  At accounts such as Slack or Google: the access you gave',
     '  In your browser and on your phone: the icon, and the permission to notify you',
     ...(MAC ? ['  In System Settings, under Privacy & Security: Full Disk Access for Node.js'] : []),

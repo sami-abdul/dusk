@@ -193,7 +193,7 @@ T3 lists every client that may use it. Each session Dusk has in a T3 SHALL say t
 - **THEN** T3 on Studio lists `t3 pair`, as it does the person's browsers, and `Dusk on Laptop` in the line below
 
 ### Requirement: A Disconnect Ends Access And Says What Is Left
-Disconnecting a machine SHALL stop a press on it that runs, and that press SHALL store nothing afterwards. The server SHALL end this device's own sessions in T3 with T3's command, also one that a pairing cut off by the disconnect had just made, and also the earlier ones when this device is paired again. T3 lets no session end itself and none end one on another machine, so for another machine the answer to a disconnect and Connections SHALL say in one sentence where in its T3 the person revokes Dusk. They SHALL say the same for this device when T3's command did not end the session in time. The sentence SHALL name the entries as T3 lists them: every one with the name the connection was made with, also after this computer got another name, and those of the connections it took the place of, which that T3 keeps until they are over. A connection of an earlier version has none, so there it SHALL say that Dusk can stand under Inbox or under the name of its link. The removal of Dusk SHALL name the same entries. The sentence SHALL stay until the next press, and SHALL NOT show when nothing is left. The server SHALL NOT end sessions of other clients.
+Disconnecting a machine SHALL stop a press on it that runs, and that press SHALL store nothing afterwards. The server SHALL end this device's own sessions in T3 with T3's command, also one that a pairing cut off by the disconnect had just made, and also the earlier ones when this device is paired again. T3 lets no session end itself and none end one on another machine, so for another machine the answer to a disconnect and Connections SHALL say in one sentence where in its T3 the person revokes Dusk. They SHALL say the same for this device when T3's command did not end the session in time. The sentence SHALL name the entries as T3 lists them: every one with the name the connection was made with, also after this computer got another name, and every other one that T3 there still keeps, such as that of a connection a newer one took the place of. A connection of an earlier version has no name, so there it SHALL say that Dusk can stand under Inbox or under the name of its link. The removal of Dusk SHALL name the entries by this computer's name, and say that older ones can have another. The sentence SHALL stay until the next press, and SHALL NOT show when nothing is left. The server SHALL NOT end sessions of other clients.
 
 #### Scenario: This device
 - **WHEN** the person disconnects this device
@@ -202,6 +202,10 @@ Disconnecting a machine SHALL stop a press on it that runs, and that press SHALL
 #### Scenario: Another machine
 - **WHEN** the person disconnects another machine, awake or asleep
 - **THEN** it leaves the list, and Connections says to open Settings, Sharing & access in T3 on that machine and to revoke every entry there that says `Dusk on Laptop`
+
+#### Scenario: Put right with a press
+- **WHEN** a connection of an earlier version could only be read, one press put it right, and the person disconnects the machine a day later
+- **THEN** Connections names both entries, and only the older one when the person had already revoked the newer one in T3
 
 #### Scenario: This computer got another name
 - **WHEN** Dusk connected Studio while this computer was called Laptop, it is called Workshop now, and the person disconnects Studio

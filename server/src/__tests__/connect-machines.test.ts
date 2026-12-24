@@ -55,6 +55,10 @@ const PATIENT = { timeout: 8000, interval: 40 };
 /** What a disconnect says when only the person can end this app's access in T3, whose entry there has this name. */
 const revokeOn = (where: string, name = clientName()) =>
   `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on ${where} and revoke every entry that says ${name}.`;
+/** The same for a connection of an earlier version, which kept no name. */
+const revokeOld = (where: string) =>
+  `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on ${where} and revoke ${BRAND.name}. ` +
+  'It may stand there as Inbox, or under the name of the link it was connected with, such as t3 pair.';
 /** What the row of a machine says that does not answer, and when only Tailscale leads there. */
 const NO_ANSWER = 'Asleep, offline, or T3 is closed there. Check it, then try again.';
 const ASLEEP = 'Asleep, offline, or T3 or Tailscale is off there. Check it, then try again.';
@@ -1583,21 +1587,61 @@ describe('A machine that the person disconnects', () => {
     await settle();
   });
 
-  it.each(['alone', 'beside a newer one', 'and none once T3 ended it'])('says which names an entry from an earlier version can have, %s', async (when) => {
+  it('names an entry that a press just made by the name it was made with, while the press still looks whether it works', async () => {
+    vi.spyOn(os, 'hostname').mockReturnValue('Laptop');
+    const d = await desk();
+    await d.link('studio', [TAILSCALE]);
+    const dusk = await d.open();
+    await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
+    await dusk.press('studio');
+    await vi.waitFor(async () => expect(await dusk.environment('studio')).toBeDefined(), { ...PATIENT, interval: 5 });
+    vi.mocked(os.hostname).mockReturnValue('Workshop');
+    expect((await dusk.call('DELETE', '/studio')).body.note).toBe(revokeOn('Studio', `${BRAND.name} on Laptop`));
+  });
+
+  it('says which names an entry from an earlier version can have', async () => {
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE]);
+    stored(d.dbPath, studio, ['orchestration:read', 'orchestration:operate']);
+    const dusk = await d.open();
+    await dusk.until('studio', 'connected');
+    expect((await dusk.call('DELETE', '/studio')).body.note).toBe(revokeOld('My studio'));
+  });
+
+  it.each([
+    ['both', revokeOn('My studio') + ` One from an earlier version may say ${BRAND.name}, Inbox, or the name of the link it was connected with, such as t3 pair.`],
+    ['the older one once the person revoked the newer', revokeOld('My studio')],
+    ['the newer one once the older is over', revokeOn('My studio')],
+  ])('names what is left there of a connection that was put right with a press: %s', async (left, note) => {
     const d = await desk();
     const studio = await d.link('studio', [TAILSCALE]);
     studio.auth.expiresAt = Date.now() + 3600_000;
-    stored(d.dbPath, studio, when === 'alone' ? ['orchestration:read', 'orchestration:operate'] : ['orchestration:read']);
+    stored(d.dbPath, studio, ['orchestration:read']);
     const dusk = await d.open();
-    if (when !== 'alone') {
-      await dusk.until('studio', 'read_only');
-      await dusk.press('studio');
-    }
+    await dusk.until('studio', 'read_only');
+    await dusk.press('studio');
     await dusk.until('studio', 'connected');
-    if (when === 'and none once T3 ended it') later(2 * 3600_000);
-    expect((await dusk.call('DELETE', '/studio')).body.note).toBe(when === 'and none once T3 ended it' ? revokeOn('My studio')
-      : `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on My studio and revoke ${BRAND.name}. ` +
-        'It may stand there as Inbox, or under the name of the link it was connected with, such as t3 pair.');
+    if (left.startsWith('the older')) {
+      studio.endSessions(studio.auth);
+      await dusk.call('POST', '/studio/probe');
+      await dusk.until('studio', 'refused');
+    }
+    if (left.startsWith('the newer')) later(2 * 3600_000);
+    expect((await dusk.call('DELETE', '/studio')).body.note).toBe(note);
+  });
+
+  it('names the entry of a link that gave less than it had, although it is not used', async () => {
+    vi.spyOn(os, 'hostname').mockReturnValue('Laptop');
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE]);
+    const dusk = await d.open();
+    await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
+    await dusk.press('studio');
+    await dusk.until('studio', 'connected');
+    vi.mocked(os.hostname).mockReturnValue('Workshop');
+    const link = `${TAILSCALE}/pair#token=${studio.makeCode(['orchestration:read'])}`;
+    expect((await dusk.call('POST', '/pair', { mode: 'direct', link })).body.canReply).toBe(true);
+    expect((await dusk.call('DELETE', '/studio')).body.note).toBe(revokeOn('Studio', `${BRAND.name} on Laptop or ${BRAND.name} on Workshop`));
   });
 
   it('gets no code when a press on it was still asking for one', async () => {

@@ -309,14 +309,33 @@ export class T3HostAdapter {
     return !scopes || scopes.includes('orchestration:operate');
   }
 
+  /** What is stored for each route over T3's interface, also what T3 refused or ended. The route in use comes first. */
+  private stored(): (AuthSession & { refused: boolean })[] {
+    return this.host.routes.filter((r) => r.mode === 'rpc').sort((a, b) => Number(b === this.active) - Number(a === this.active))
+      .flatMap((route) => {
+        try { return { ...this.store.session(this.host, route.kind), refused: route.health === 'unauthorized' }; } catch { return []; }
+      });
+  }
+
   /** Every session of this machine that T3 may still take, once each. The one in use comes first. */
   sessions(): AuthSession[] {
-    const all = this.host.routes.filter((r) => r.mode === 'rpc' && r.health !== 'unauthorized')
-      .sort((a, b) => Number(b === this.active) - Number(a === this.active))
-      .flatMap((route) => {
-        try { return this.store.session(this.host, route.kind); } catch { return []; }
-      });
-    return all.filter((session, i) => session.expiresAt > Date.now() && all.findIndex(({ token }) => token === session.token) === i);
+    const all = this.stored().filter((session) => !session.refused && session.expiresAt > Date.now());
+    return all.filter((session, i) => all.findIndex(({ token }) => token === session.token) === i);
+  }
+
+  /**
+   * What this machine's T3 lists this app by, each name with the time its last entry ends. T3 keeps a session that a newer
+   * one took the place of, also after it refused the newer one. The name is empty for one from an earlier version.
+   */
+  entries(): Record<string, number> {
+    const names: Record<string, number> = {};
+    for (const { refused, name = '', expiresAt, earlier } of this.stored()) {
+      const own = refused ? {} : { [name]: expiresAt };
+      for (const [one, until] of [...Object.entries(own), ...Object.entries(earlier ?? {})]) {
+        if (until > Date.now()) names[one] = Math.max(until, names[one] ?? 0);
+      }
+    }
+    return names;
   }
 
   /**

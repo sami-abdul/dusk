@@ -255,7 +255,8 @@ describe('Removing', () => {
     expect(said).toContain(`These files did not come with Small and are still in ${folder}:\n  dist\n  ${own.slice(1).join('\n  ')}\n`);
     expect(said).toContain(`\n  The packages it fetched, which your own projects share if you use pnpm: ${store}\n`);
     // T3 lists the server under the name it gives itself, which is this one.
-    expect(said).toContain(`every entry that says ${clientName().replace(BRAND.name, 'Small')} under Settings, Sharing & access\n`);
+    expect(said).toContain(`every entry that says ${clientName().replace(BRAND.name, 'Small')} under Settings, Sharing & access\n` +
+      '    An older one can say another name this computer had, or only Small, Inbox or t3 pair.\n');
     const copy = fs.readdirSync(product.home).find((name) => name.startsWith('small-copy-'))!;
     expect(files(product.home).filter((name) => !name.startsWith(`${copy}/`))).toEqual(own.map((name) => `my copy/${name}`));
     expect(await product.answers()).toBe(false);
