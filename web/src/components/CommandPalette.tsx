@@ -582,7 +582,7 @@ export function CommandPalette({
                   setQuery(e.target.value);
                   setSelectedId(null);
                 }}
-                placeholder="Search cards, threads and messages"
+                placeholder="Search threads, messages and settings"
                 className="flex-1 bg-transparent text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none"
               />
               {touch ? (
