@@ -558,7 +558,8 @@ export class AutomationService {
     const row = leftOut.find((p) => p.providerInstanceId === saved.provider);
     const unlisted = !live && !savedProvider && !row;
     const problem = unlisted ? this.planner.problem(saved.provider) : null;
-    if (!row && (candidates.length === 0 || (unlisted && !problem))) return saved;
+    if (unlisted && !problem) return this.back(saved);
+    if (!row && candidates.length === 0) return saved;
     const left = row ?? (problem && this.planner.mayHave(saved.provider) ? { displayName: 'The saved plan', ...problem } : null);
     const current = !live || savedProvider?.models.some((m) => m.id === saved.model) ? savedProvider : undefined;
     if (!best) {
@@ -567,11 +568,7 @@ export class AutomationService {
       return rulesOnly;
     }
     this.closeCard(PLAN_CARD_ID);
-    if (current?.quota.healthy) {
-      // Back on the saved plan: a note about moving to another one is out of date.
-      if (this.state.providerNote?.includes(' this time.') || this.state.providerNote?.startsWith(NONE_CAN)) this.note(null);
-      return saved;
-    }
+    if (current?.quota.healthy) return this.back(saved);
     const why = current ? planProblem(current, saved.provider)
       : savedProvider ? 'no longer offers the saved model' : left ? 'cannot tidy' : 'is no longer in T3';
     this.note(joined(
@@ -580,6 +577,13 @@ export class AutomationService {
     ));
     const pick = candidateChoice(best);
     return { provider: pick.providerInstanceId, model: pick.model, effort: pick.effort };
+  }
+
+  /** Tidying runs on the saved plan again, so the card and a note about another plan are out of date. */
+  private back<T>(saved: T): T {
+    this.closeCard(PLAN_CARD_ID);
+    if (this.state.providerNote?.includes(' this time.') || this.state.providerNote?.startsWith(NONE_CAN)) this.note(null);
+    return saved;
   }
 
   private raisePickCard(best: MaintenanceModelCandidate, live: boolean) {

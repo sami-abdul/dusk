@@ -275,7 +275,7 @@ describe('a plan in T3 that tidying cannot use', () => {
   it.each<[string, { driver: string } & Record<string, unknown>]>([
     ['one the person added without a folder of its own', { driver: 'codex' }],
     ['one with a secret for a tool or for another program', { driver: 'claudeAgent',
-      environment: ['GITHUB_TOKEN', 'OPENAI_API_KEY', 'REPORTS_BASE_URL'].map(secret) }],
+      environment: ['GITHUB_TOKEN', 'OPENAI_API_KEY', 'REPORTS_BASE_URL', 'GOOGLE_MAPS_API_KEY', 'AZURE_DEVOPS_PAT', 'REPORTS_PROXY_KEY'].map(secret) }],
     ['the same with Codex', { driver: 'codex', environment: ['ANTHROPIC_API_KEY', 'AWS_SECRET_ACCESS_KEY'].map(secret) }],
     ['one with an address anybody may read', { driver: 'claudeAgent', environment: [{ name: 'ANTHROPIC_BASE_URL', value: 'https://gateway.example.test' }] }],
     ['one that starts with arguments of another kind', { driver: 'codex', config: { launchArgs: '--profiler -c model_verbosity=low', setupMode: 'existing' } }],
@@ -801,7 +801,7 @@ describe('a run while T3 is not there to name its plans', () => {
   });
 
   it('stays on the picked plan while T3 is silent, when only its last word or a guess at the models is against it', async () => {
-    const { automation, answers, planner } = tidying(codexPick);
+    const { automation, answers, planner, store } = tidying(codexPick);
     const rows = async () => (await planner.candidates({ inUse: () => automation.planInUse() })).leftOut.map((plan) => plan.providerInstanceId);
     answers(t3Says({ ...claude, instanceId: 'studio' }, { ...codex, ...notFound }));
     expect(await automation.choosePlan()).toMatchObject({ provider: 'studio' });
@@ -810,13 +810,26 @@ describe('a run while T3 is not there to name its plans', () => {
     expect(await automation.choosePlan()).toEqual(codexPick);
     expect(await rows()).toEqual([]);
 
+    // The card and the note that said none can go with it when there is no other plan.
+    settings({ telemetryTier: 'off' });
+    answers(t3Says({ ...codex, ...notFound }));
+    expect(await automation.choosePlan()).toMatchObject({ provider: '' });
+    expect([store.getCardById(PLAN_CARD_ID)?.status, automation.settings.providerNote]).toEqual(['open', NONE_NOTE]);
+    answers(null);
+    expect(await automation.choosePlan()).toEqual(codexPick);
+    expect([store.getCardById(PLAN_CARD_ID)?.status, automation.settings.providerNote]).toEqual(['done', null]);
+  });
+
+  it('does so too when the person hid every model its files name, beside another plan that could run', async () => {
     const pick = { provider: 'studio', model: 'claude-opus-5-6', effort: null };
-    automation.update(pick, { profile: 'A' });
-    const hidden = catalog().getCachedCatalog(noSubscriptions)[0].models.map((m) => m.id);
-    const written = JSON.parse(fs.readFileSync(file('t3', 'settings.json'), 'utf8'));
-    settings({ ...written, providerModelPreferences: { studio: { hiddenModels: hidden } } });
+    const { automation, planner } = tidying(pick);
+    const hiddenModels = catalog().getCachedCatalog(noSubscriptions)[0].models.map((m) => m.id);
+    settings({ providerInstances: { studio: { driver: 'claudeAgent' }, side: { driver: 'claudeAgent', displayName: 'Side Project' } },
+      providerModelPreferences: { studio: { hiddenModels } } });
     expect(await automation.choosePlan()).toEqual(pick);
     expect(automation.settings.providerNote).toBeNull();
+    // While tidying does not run on it, it stands in the list with the reason.
+    expect(await planner.candidates()).toMatchObject({ candidates: [{ providerInstanceId: 'side' }], leftOut: [{ providerInstanceId: 'studio' }] });
   });
 
   it('offers the plan T3 named last, without telling how much was left on it then', async () => {

@@ -679,14 +679,19 @@ function t3Instance(directory: string, id: string): Json | null {
   return T3_OWN_PLANS.has(id) && !unclear && readEnvironmentId(directory) !== 'local' ? { driver: id } : null;
 }
 
+/** Names of variables that say where the requests of any program go, or which home folder it signs in from. */
+const ANY_PROGRAM = /^(?:HOME|(?:HTTPS?|ALL|NO)_PROXY)$/i;
+/** Those of the clouds that Claude Code can sign in through. Its own files may tell it to. */
+const CLOUDS =
+  /^(?:AWS_|GOOGLE_(?:APPLICATION|CLOUD)_|GCLOUD_|CLOUDSDK_|CLOUD_ML_|VERTEX_|AZURE_(?:CLIENT|TENANT|AUTHORITY|FEDERATED|USERNAME|PASSWORD))/i;
 /**
  * The folder each program uses while nothing names another one, the variable that names one, and the names of
  * variables that say who signs in or where requests go. A run has no tools, so what is for a tool or for another
- * program does not count. Claude Code can sign in through three clouds, and its own files may tell it to.
+ * program does not count.
  */
-const CLAUDE = ['.claude', 'CLAUDE_CONFIG_DIR', /^HOME$|PROXY|ANTHROPIC|CLAUDE|AWS|BEDROCK|AZURE|FOUNDRY|GOOGLE|GCLOUD|VERTEX|CLOUD_ML/i] as const;
-const PROGRAMS: Readonly<Record<string, readonly [folder: string, variable: string, account: RegExp]>> = {
-  claudeAgent: CLAUDE, claude: CLAUDE, codex: ['.codex', 'CODEX_HOME', /^HOME$|PROXY|OPENAI|CODEX|CHATGPT/i],
+const CLAUDE = ['.claude', 'CLAUDE_CONFIG_DIR', [ANY_PROGRAM, CLOUDS, /ANTHROPIC|CLAUDE/i]] as const;
+const PROGRAMS: Readonly<Record<string, readonly [folder: string, variable: string, account: readonly RegExp[]]>> = {
+  claudeAgent: CLAUDE, claude: CLAUDE, codex: ['.codex', 'CODEX_HOME', [ANY_PROGRAM, /OPENAI|CODEX|CHATGPT/i]],
 };
 /** Launch arguments that do the same. */
 const OWN_ROUTE =
@@ -716,14 +721,14 @@ const signInOf = (id: string): PlanProblem => ({
 });
 
 /** The variables T3 gives a plan, and the name of a secret one, by `account`, without which a run could use another account. */
-function variablesOf(instance: Json, account: RegExp | undefined): { variables: Record<string, string>; secret: string | null } {
+function variablesOf(instance: Json, account: readonly RegExp[] = []): { variables: Record<string, string>; secret: string | null } {
   const variables: Record<string, string> = {};
   let secret: string | null = null;
   for (const item of list(instance.environment).map(record)) {
     const { name, value } = item;
     if (typeof name !== 'string' || !/^[a-z_][a-z0-9_]*$/i.test(name)) continue;
     if (item.sensitive || item.valueRedacted || item.secret !== undefined) {
-      if (account?.test(name)) secret ??= name;
+      if (account.some((names) => names.test(name))) secret ??= name;
     } else {
       variables[name] = typeof value === 'string' ? value : '';
     }

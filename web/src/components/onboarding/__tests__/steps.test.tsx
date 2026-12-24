@@ -445,6 +445,8 @@ describe('the plan for tidying', () => {
     const unread = await mountTidying({ ...flow, scan: { status: 'error', result: null, error: 'down' } });
     expect(unread.screen.markup()).toContain('You picked another plan in another window. Continue keeps it.');
     expect(foot(unread.screen)).toBe('keep');
+    const stuck = await mountTidying({ ...flow, scan: plans({ leftOut: [{ ...chat, providerInstanceId: 'new-plan' }] }) });
+    expect(stuck.screen.markup()).toContain('You picked ChatGPT in another window. It cannot tidy. The reason is below.');
     const loading = await mountTidying({ ...flow, scan: { ...idleScan, status: 'loading' } });
     expect(byAttr(loading.screen.view(), 'data-onb-picked-elsewhere').children).toBe('You picked another plan in another window.');
   });

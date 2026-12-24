@@ -5,7 +5,7 @@ import { CheckLine, useChecks } from '../tidying/CheckLine';
 import { LeftOutPlans } from '../tidying/LeftOutPlans';
 import { NoPlans } from '../tidying/NoPlans';
 import { PlanCards } from '../tidying/PlanCards';
-import { LEFT_OUT_TITLE } from '../tidying/plans';
+import { LEFT_OUT_TITLE, leftOutRow } from '../tidying/plans';
 import { tidyingAnswer, tidyingOffer, TIDYING_STEP, type FlowState, type TidyingAnswer, type TidyingOffer } from './flow-state';
 import type { MaintenanceModelConfig } from './onboarding-types';
 import { StepLayout } from './StepLayout';
@@ -36,8 +36,10 @@ function elsewhereText(elsewhere: FlowState['elsewhere'], offer: TidyingOffer, a
     return `You went on without a plan in another window.${next}`;
   }
   const theirs = listed.find((plan) => plan.providerInstanceId === elsewhere.plan);
-  const picked = `You picked ${theirs?.displayName ?? 'another plan'} in another window.`;
+  const row = offer.kind === 'reading' ? undefined : leftOutRow(offer, elsewhere.plan);
+  const picked = `You picked ${(theirs ?? row)?.displayName ?? 'another plan'} in another window.`;
   if (here && here.providerInstanceId !== elsewhere.plan) return `${picked} Press the button below to use ${here.displayName} instead.`;
+  if (row) return `${picked} It cannot tidy. The reason is below.`;
   if (answer?.kind === 'keep') return `${picked} Continue keeps it.`;
   if (theirs) return `${picked} ${here ? 'Keep it with the button below, or pick another plan.' : 'Pick a plan here to go on.'}`;
   return offer.kind === 'reading' ? picked : `${picked} Press Check again to see it here.`;
