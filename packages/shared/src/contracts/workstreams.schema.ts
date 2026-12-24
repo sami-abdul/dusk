@@ -6,7 +6,6 @@ import type {
   WorkstreamsUpdatedEvent,
 } from './workstreams.js';
 
-const tracker = z.enum(['plane', 'linear']);
 const source = z.enum(['plane', 'linear', 'github']);
 
 export const trackerPullRequestSchema = z.object({
@@ -17,7 +16,7 @@ export const trackerPullRequestSchema = z.object({
   reviewers: z.array(z.string()),
   pills: z.array(z.object({
     kind: z.enum([
-      'review_by_you', 'blocked_on_reviewer', 'changes_requested', 'checks_failing',
+      'review_by_you', 'blocked_on_reviewer', 'changes_requested', 'checks_failing', 'conflicts',
       'review_required', 'approved', 'draft', 'ready_to_merge', 'open',
     ]),
     label: z.string(),
@@ -53,7 +52,7 @@ export const trackerWorkstreamSchema = z.object({
 }) satisfies z.ZodType<TrackerWorkstream>;
 
 export const trackerSnapshotSchema = z.object({
-  configured: z.array(tracker),
+  configured: z.array(source),
   syncedAt: z.string().nullable(),
   unavailable: z.array(source),
   workstreams: z.array(trackerWorkstreamSchema),
@@ -68,5 +67,5 @@ export const workstreamsUpdatedEventSchema = z.object({
   changed: z.array(z.object({ id: z.string(), contextId: z.string(), contextLabel: z.string() })),
   syncedAt: z.string().nullable(),
   reload: z.boolean().optional(),
-  disconnected: z.array(z.enum(['plane', 'linear'])).optional(),
+  disconnected: z.array(source).optional(),
 }) satisfies z.ZodType<WorkstreamsUpdatedEvent>;

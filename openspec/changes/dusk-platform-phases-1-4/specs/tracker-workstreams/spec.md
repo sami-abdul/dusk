@@ -4,7 +4,7 @@ Shows the work the operator's issue trackers hold, with each issue's live status
 ## ADDED Requirements
 
 ### Requirement: Workstreams Come From the Trackers
-The Workstreams tab SHALL list the work in Plane and Linear, with the open GitHub pull requests that go with it. A workstream SHALL be one Plane project or module, or one Linear project, team or initiative. Its row SHALL show its name, its tracker, its context, how many issues it has in each status, and a summary of the reviews its pull requests wait for. The tab SHALL NOT read, count or link T3 threads.
+The Workstreams tab SHALL list the work in Plane and Linear, with the open GitHub pull requests that go with it. A workstream SHALL be one Plane project or module, or one Linear project, team or initiative, or one repository whose pull requests wait on the operator (`openspec/changes/real-mac-check`). Its row SHALL show its name, its tracker, its context, how many issues it has in each status, and a summary of the reviews its pull requests wait for. The tab SHALL NOT read, count or link T3 threads.
 
 #### Scenario: Operator opens the tab
 - **WHEN** the operator opens Workstreams on a host that has Plane and Linear set up
@@ -58,9 +58,9 @@ When Plane, Linear or GitHub cannot be read, the tab SHALL keep that source's la
 - **WHEN** Linear fails after an earlier reading
 - **THEN** its rows stay, Plane's rows are current, and a note names Linear
 
-#### Scenario: No tracker is set up
-- **WHEN** no workspace uses a tracker, or no key is set
-- **THEN** the tab says that no issue tracker is set up and how to add a key, and nothing is reported as a fault
+#### Scenario: Nothing is connected
+- **WHEN** no workspace uses a tracker or no key is set, and no GitHub account is connected
+- **THEN** the tab offers to connect a tool, and nothing is reported as a fault
 
 ### Requirement: Search and Filter Workstreams
 The operator SHALL be able to search by workstream, context, issue, person, label, status and pull request, and to narrow the list to one tracker, to pull requests that wait for their review, or to ones that wait for someone else's. Finished issues SHALL be left out unless the operator includes them or one still has an open pull request.
