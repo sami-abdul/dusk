@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AlertCircle, Check, Clock, Loader2, Pencil, RotateCw, X, type LucideIcon } from 'lucide-react';
 import { localClock } from '@/components/chat/grouping';
@@ -50,8 +50,8 @@ export function deliveryOf(message: Outgoing, before: Outgoing | undefined, now:
 const ICONS: Record<Delivery['state'], LucideIcon> = { sending: Loader2, queued: Clock, failed: AlertCircle, sent: Check };
 
 /** One message of the person's, in the look of the conversation, with what became of it so far. */
-function Row({ id, at, text, delivery: { state, label, why, busy = false }, children }: {
-  id: string; at: number; text: string; delivery: Delivery;
+function Row({ ref, id, at, text, delivery: { state, label, why, busy = false }, children }: {
+  ref?: Ref<HTMLDivElement>; id: string; at: number; text: string; delivery: Delivery;
   /** What the person can do with it. */
   children?: ReactNode;
 }) {
@@ -60,6 +60,7 @@ function Row({ id, at, text, delivery: { state, label, why, busy = false }, chil
   const Icon = spins ? Loader2 : ICONS[state];
   return (
     <motion.div
+      ref={ref}
       data-chat-row
       data-chat-side="out"
       data-optimistic-id={id}
@@ -204,7 +205,8 @@ export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
   const rows: (Arrived | Outgoing)[] = [...sent, ...mine].sort((a, b) => a.at - b.at);
   return (
     <div data-outgoing-rows className="flex flex-col">
-      <AnimatePresence initial={false}>
+      {/* The conversation shows the message where this one stood, so this one fades without room of its own. */}
+      <AnimatePresence initial={false} mode="popLayout">
         {rows.map((one) =>
           'request' in one ? rowOf(one) : <Row key={one.id} id={one.id} at={one.at} text={one.text} delivery={{ state: 'sent', label: 'Sent' }} />
         )}
