@@ -81,7 +81,10 @@ async function desk() {
   const dir = path.join(root, 'userdata');
   mkdirSync(dir);
   writeFileSync(path.join(dir, 'environment-id'), laptop.id);
-  const runs = (port = laptop.port) => writeFileSync(path.join(dir, 'server-runtime.json'), JSON.stringify({ port }));
+  /** T3 on this device starts, and writes that down as T3 does. At a port that nothing listens on, it is closed. */
+  const runs = (port = laptop.port) =>
+    writeFileSync(path.join(dir, 'server-runtime.json'), JSON.stringify({ version: 1, pid: ++starts, port, startedAt: date }));
+  let starts = 4_000;
   runs();
   const cli = path.join(root, 't3'), args = path.join(root, 'cli-args'), dbPath = path.join(root, 'inbox.sqlite');
   const reader = path.join(root, 't3-history');
@@ -786,10 +789,11 @@ describe('A machine that cannot be connected says why', () => {
       const pressed = async () => {
         Object.assign(PRESS_BOUNDS, { againMs: 20 });
         const d = await desk();
-        await d.link('studio', [TAILSCALE], { status: 'unreachable', refuses: 'unreachable' });
+        const studio = await d.link('studio', [TAILSCALE], { status: 'unreachable', refuses: 'unreachable' });
+        await d.link('mini', ['https://mini.example.ts.net']);
         d.onTailscale.mockReturnValue(new Set());
         const dusk = await d.open();
-        await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
+        await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(3), PATIENT);
         // Tailscale comes on while T3 waits for the machine.
         const looks = held();
         d.laptop.state.linksGate = looks.until;
@@ -799,19 +803,40 @@ describe('A machine that cannot be connected says why', () => {
         looks.settle();
         await vi.waitFor(() => expect(d.laptop.state.pairClientAsked.length).toBeGreaterThan(2), PATIENT);
         expect(await dusk.stands('studio')).toEqual(connecting);
-        return { d, dusk };
+        /** Tailscale has found it, and its T3 pairs or says why not. */
+        const found = (refuses?: Link['refuses']) => { d.laptop.state.links = d.laptop.state.links.map((link) => ({ ...link, refuses })); };
+        return { d, studio, dusk, found };
       };
 
       it('connects with that press once Tailscale has found it', async () => {
-        const { d, dusk } = await pressed();
-        d.laptop.state.links = d.laptop.state.links.map((link) => ({ ...link, refuses: undefined }));
+        const { dusk, found } = await pressed();
+        found();
         await dusk.until('studio', 'connected');
       });
 
       it('says at once why it cannot be connected when it answers', async () => {
-        const { d, dusk } = await pressed();
-        d.laptop.state.links = d.laptop.state.links.map((link) => ({ ...link, refuses: 'version' }));
+        const { dusk, found } = await pressed();
+        found('version');
         await dusk.until('studio', 'refused');
+      });
+
+      it('is handed one code and no other by itself, also when its answer to that is lost', async () => {
+        const { d, studio, dusk, found } = await pressed();
+        studio.state.tradeGate = held().until;
+        found();
+        await vi.waitFor(() => expect(studio.state.codesTried).toHaveLength(1), PATIENT);
+        const times = d.laptop.state.pairClientAsked.length;
+        await studio.close();
+        await dusk.until('studio', 'ready');
+        expect(d.laptop.state.pairClientAsked).toHaveLength(times);
+      });
+
+      it('lets the presses that wait for their turn go first between two tries', async () => {
+        Object.assign(PRESS_BOUNDS, { atOnce: 1 });
+        const { dusk } = await pressed();
+        await dusk.press('mini');
+        await dusk.until('mini', 'connected');
+        expect(await dusk.stands('studio')).toEqual(connecting);
       });
 
       it('is asleep when it does not answer in all that time', async () => {
@@ -931,21 +956,18 @@ describe('A machine that cannot be connected says why', () => {
     expect(await dusk.stands('studio')).toEqual(asleep);
   });
 
-  it.each([
-    ['is too old', { capabilities: { peerLinks: true } }, { capabilities: { peerLinks: true, linkClientPairing: true } }],
-    ['has linking machines turned off', { linksOff: true }, { linksOff: false }],
-  ])('one that T3 here %s for, and no longer once that T3 was started again', async (_why, before, after) => {
+  it.each([[['studio']], [['laptop', 'studio']]])('one that T3 here is too old for, and no longer once T3 here was updated, after one press on %j', async (ids) => {
     const d = await desk();
     await d.link('studio', [TAILSCALE]);
-    Object.assign(d.laptop.state, before);
+    d.laptop.state.capabilities = { peerLinks: true };
     const dusk = await d.open();
     await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
-    await dusk.press('laptop', 'studio');
-    await dusk.until('laptop', 'connected');
-    await dusk.until('studio', 'refused');
-    Object.assign(d.laptop.state, after);
-    d.laptop.drop();
-    await dusk.until('studio', 'ready');
+    await dusk.press(...ids);
+    for (const id of ids) await dusk.until(id, id === 'studio' ? 'refused' : 'connected');
+    expect((await dusk.stands('studio'))?.reason).toMatch(/^T3 on this device is too old for this\./);
+    d.laptop.state.capabilities = { peerLinks: true, linkClientPairing: true };
+    d.runs();
+    expect(await dusk.stands('studio')).toEqual({ state: 'ready', route: null, reason: null, fix: 'press' });
     await dusk.press('studio');
     await dusk.until('studio', 'connected');
   });
@@ -1316,15 +1338,21 @@ describe('A machine that was paired before', () => {
       { state: 'asleep', route: null, reason: ASLEEP, fix: 'press' }), PATIENT);
   }, 15_000);
 
-  it('says that a press got no answer from a machine that can be read all the same, and does not call it asleep', async () => {
+  it('says that a press got no answer from a machine that can be read all the same, until T3 finds that it answers, and does not call it asleep', async () => {
     const d = await desk();
-    const studio = await d.link('studio', [TAILSCALE], { refuses: 'unreachable' });
+    const studio = await d.link('studio', [TAILSCALE], { status: 'unreachable', refuses: 'unreachable' });
     stored(d.dbPath, studio, ['orchestration:read']);
+    const asked = vi.spyOn(t3Links, 'listT3Links');
     const dusk = await d.open();
     await dusk.until('studio', 'read_only');
+    await answered(asked);
     await dusk.press('studio');
     await vi.waitFor(async () => expect(await dusk.stands('studio')).toEqual(
       { state: 'read_only', route: 'tailscale', reason: 'It did not answer. Try again.', fix: 'press' }), PATIENT);
+    await answered(asked);
+    d.laptop.state.links = d.laptop.state.links.map((link) => ({ ...link, status: 'reachable' }));
+    later(31_000);
+    await vi.waitFor(async () => expect((await dusk.stands('studio'))?.reason).toBe('It can be read, but not answered.'), PATIENT);
   });
 
   it('leaves no session in T3 when Dusk closes while a press runs', async () => {

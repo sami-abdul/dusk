@@ -1,7 +1,7 @@
 import { BRAND } from '@dusk/shared/brand';
 import type { LinkedEnvironmentStatus, MachineConnection } from '@dusk/shared/types';
 import { tailscaleAddresses, tailscaleBin } from '../adapters/tailscale.js';
-import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
+import { t3InstallState, t3NotAnsweringMessage, t3Run } from '../adapters/t3-install.js';
 import { t3ProfileProblem, t3ProfileState } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
 import { discoverLocal, localCredentialProblem, type Linked, type T3HostAdapter } from './adapter.js';
@@ -54,9 +54,6 @@ const REFUSED: Record<Exclude<Refusal, 'unreachable'>, Failure> = {
   failed: refused(SAY.failed),
 };
 
-/** What T3 on this device refuses by itself. Only another version or setting ends it, and T3 starts again for both. */
-const BY_HERE: ReadonlySet<Failure> = new Set([REFUSED.old_here, REFUSED.disabled]);
-
 /** T3 on this device is what pairs a linked machine, so none can be paired while it is closed. */
 const NEEDS_HERE: Failure = { state: 'asleep', reason: SAY.local, fix: 'press' };
 
@@ -107,12 +104,14 @@ interface Attempt {
   endedAt: number;
   /** Null while the press runs. */
   failure: Failure | null;
+  /** The machine did not answer. For any other failure somebody gave a reason. */
+  unanswered: boolean;
+  /** Which run of T3 on this device it failed in. */
+  hereRun: string;
   /** What T3 may say about the machine for this failure to hold. Other news makes it old. */
   news: Set<string>;
   /** Tailscale ran on this device when its last try began. */
   onTailscale: boolean;
-  /** When T3 on this device had connected as it failed, or else did next. Null until then. */
-  hereSince: number | null;
   /** Ends the press when the machine is disconnected or paired another way meanwhile. It then stores nothing. */
   cut: AbortController;
   /** The press handed that machine its code, so the T3 there may have let this app in. */
@@ -163,6 +162,7 @@ export class Connector {
   /** Presses that wait for one that runs to end. */
   private queue: (() => void)[] = [];
   private readonly asker: LinkAsker;
+  private readonly hereRun = oncePerAnswer(() => t3Run(this.deps.config));
   private hereCheck?: { at: number; done: Promise<MachineConnection> };
   /** T3 on this device did not answer when it was last asked, before this device was connected. */
   private hereSilent = false;
@@ -192,7 +192,7 @@ export class Connector {
   private holdsWith(id: string, { state }: Failure, error: unknown): Set<string> {
     const said = new Set([this.news(id)]);
     // T3 finding that a machine answers is no news of one that refused, whatever T3 knew when it was pressed.
-    if (state === 'refused' && this.deps.link(id)?.status !== 'expired') {
+    if (state === 'refused' && !unanswered(error) && this.deps.link(id)?.status !== 'expired') {
       for (const status of ['reachable', 'unknown'] as const) said.add(this.news(id, status));
     }
     // T3's list still names a machine it no longer links to until it is read again.
@@ -215,11 +215,6 @@ export class Connector {
     return this.tooSoon(id, at) || (attempt.onTailscale !== onTailscale() && this.kinds(id).has('tailscale'));
   }
 
-  /** Since when T3 on this device is connected, or null. When it starts again, so does this. */
-  private get hereSince(): number | null {
-    return this.deps.machine(this.deps.config.t3EnvironmentId)?.connectedSince ?? null;
-  }
-
   /** Whether T3 on this device is closed, as far as this app knows. */
   private get hereClosed(): boolean {
     const here = this.deps.machine(this.deps.config.t3EnvironmentId);
@@ -233,11 +228,8 @@ export class Connector {
     if (!attempt?.failure) return attempt;
     const news = this.news(id);
     const { failure, endedAt } = attempt;
-    // With one press for all, T3 here may refuse a machine before this device is connected.
-    attempt.hereSince ??= this.hereSince;
     const old = Date.now() - endedAt > PRESS_BOUNDS.keepMs || (failure === NEEDS_HERE && !this.hereClosed)
-      || (BY_HERE.has(failure) && this.hereSince !== null && this.hereSince !== attempt.hereSince)
-      || (failure.state === 'asleep' && this.inVain(id, attempt, endedAt));
+      || attempt.hereRun !== this.hereRun() || (attempt.unanswered && this.inVain(id, attempt, endedAt));
     if (old || !attempt.news.has(news)) {
       this.attempts.delete(key);
       return undefined;
@@ -269,15 +261,17 @@ export class Connector {
     if (running && !running.failure) return running.done;
     const attempt: Attempt = {
       label: this.deps.machine(id)?.host.name ?? this.deps.link(id)?.label ?? label,
-      endedAt: 0, failure: null, news: new Set(), onTailscale: false, hereSince: null, cut: new AbortController(), traded: false, done: Promise.resolve(),
+      endedAt: 0, failure: null, unanswered: false, hereRun: '', news: new Set(), onTailscale: false,
+      cut: new AbortController(), traded: false, done: Promise.resolve(),
     };
     this.attempts.set(key, attempt);
-    attempt.done = this.inTurn(() => this.press(id, key === '', attempt)).then(() => {
+    attempt.done = this.press(id, key === '', attempt).then(() => {
       if (this.attempts.get(key) === attempt) this.attempts.delete(key);
     }, (error: unknown) => {
       attempt.failure = this.explain(id, key === '', error);
       attempt.endedAt = Date.now();
-      attempt.hereSince = this.hereSince;
+      attempt.unanswered = unanswered(error);
+      attempt.hereRun = this.hereRun();
       attempt.news = this.holdsWith(id, attempt.failure, error);
     }).finally(() => this.deps.changed(id, true));
     this.deps.changed(id, false);
@@ -296,14 +290,19 @@ export class Connector {
     }
   }
 
-  /** Runs a press. While Tailscale still looks for its machines here, one that does not answer is tried again. */
+  /**
+   * Runs a press when its turn comes. While Tailscale still looks for its machines here, one that does not answer is tried
+   * again, after those that wait for their turn. Not once it was handed a code, because its T3 may have let this app in.
+   */
   private async press(id: string, here: boolean, attempt: Attempt): Promise<void> {
     for (;;) {
-      attempt.onTailscale = onTailscale();
       try {
-        return await this.run(id, here, attempt);
+        return await this.inTurn(() => {
+          attempt.onTailscale = onTailscale();
+          return this.run(id, here, attempt);
+        });
       } catch (error) {
-        const over = attempt.cut.signal.aborted || this.deps.closing.aborted;
+        const over = attempt.cut.signal.aborted || this.deps.closing.aborted || attempt.traded;
         if (over || !unanswered(error) || !this.inVain(id, attempt)) throw error;
       }
       await pause(PRESS_BOUNDS.againMs);

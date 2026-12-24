@@ -449,6 +449,21 @@ describe('step 2 in setup', () => {
     expect(main(flow).plan.main.label).toBe('Connect Studio');
   });
 
+  it('moves on once all are connected, also when one came to the list meanwhile and was connected from its row', async () => {
+    const { flow, state, set } = await atConnect([newHere]);
+    await call(main(flow).onContinue);
+    state.map = { ...state.map, machines: [...state.map.machines, studio] };
+    await later(MACHINES_MOVING_MS);
+    expect(main(flow).plan.main.label).toBe('Connect Studio');
+    await call(() => main(flow).machines.connect(['env-studio']));
+    set('env-here', { ...joined, route: 'local' });
+    await later(MACHINES_MOVING_MS);
+    expect(step(flow)).toBe(2);
+    set('env-studio', joined);
+    await later(MACHINES_MOVING_MS);
+    expect(step(flow)).toBe(3);
+  });
+
   it('keeps what failed on screen with its reason, and goes on without it only by the button that says so', async () => {
     const { flow, set, presses } = await atConnect([newHere, studio, attic]);
     expect(main(flow).plan.main.label).toBe('Connect 3 machines');
