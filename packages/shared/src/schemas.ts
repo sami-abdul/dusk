@@ -183,6 +183,7 @@ export const threadMessageItemSchema = z.object({
   createdAt: z.string(),
   text: z.string(),
   truncated: z.boolean().optional(),
+  textHash: z.string().optional(),
   deliveryState: z.enum(['queued', 'sent']).optional(),
 }) satisfies z.ZodType<ThreadMessageItem>;
 
