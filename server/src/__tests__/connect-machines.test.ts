@@ -650,6 +650,17 @@ describe('A machine that cannot be connected says why', () => {
 
   describe('one that only Tailscale leads to, while Tailscale does not run here', () => {
     const says = (reason: string) => ({ state: 'asleep', route: null, reason, fix: 'press' });
+    const ready = { state: 'ready', route: null, reason: null, fix: 'press' };
+    /** Connects this device without a press, whose end would ask T3 for its links as well. */
+    const here = async (dusk: Awaited<ReturnType<Awaited<ReturnType<typeof desk>>['open']>>) => {
+      expect((await dusk.call('POST', '/pair', { mode: 'local' })).status).toBe(200);
+      await dusk.until('laptop', 'connected');
+    };
+    /** Waits until T3 answered every question for its links. */
+    const answered = ({ mock }: { mock: { calls: unknown[]; settledResults: unknown[] } }) => vi.waitFor(() => {
+      expect(mock.calls).not.toHaveLength(0);
+      expect(mock.settledResults).toHaveLength(mock.calls.length);
+    }, PATIENT);
 
     it('says to turn it on once, before a press and after it, and no longer than it is off', async () => {
       const d = await desk();
@@ -662,9 +673,9 @@ describe('A machine that cannot be connected says why', () => {
       await dusk.press('studio');
       await vi.waitFor(async () => expect((await dusk.stands('studio'))?.state).not.toBe('connecting'), PATIENT);
       expect(await dusk.stands('studio')).toEqual(once);
-      // It is on now, and the machine sleeps all the same.
+      // It is on now, and the machine sleeps all the same, as T3 finds when it looks again.
       d.onTailscale.mockReturnValue(new Set(['100.64.0.1']));
-      expect(await dusk.stands('studio')).toEqual(says(ASLEEP));
+      await vi.waitFor(async () => expect(await dusk.stands('studio')).toEqual(says(ASLEEP)), PATIENT);
     });
 
     it('says where to get it when it is not on this device', async () => {
@@ -693,24 +704,43 @@ describe('A machine that cannot be connected says why', () => {
       expect(await dusk.stands('studio')).toEqual(says(reason));
     });
 
-    it('can be connected as soon as it is on, because T3 is asked again at once', async () => {
+    it('can be connected as soon as it is on, whatever T3 found before that', async () => {
       const d = await desk();
       await d.link('studio', [TAILSCALE], { status: 'unreachable' });
       d.onTailscale.mockReturnValue(new Set());
+      const asked = vi.spyOn(RpcClient.prototype, 'peerLinks');
       const dusk = await d.open();
-      await dusk.press('laptop');
-      await dusk.until('laptop', 'connected');
+      await here(dusk);
+      await answered(asked);
       await dusk.until('studio', 'asleep');
-      const asked = () => d.laptop.state.calls.filter((call) => call === 'peerLinks.list').length;
-      await vi.waitFor(() => expect(asked()).toBeGreaterThan(0), PATIENT);
-      const before = asked();
-      await dusk.map();
-      expect(asked()).toBe(before);
-      d.laptop.state.links = d.laptop.state.links.map((link) => ({ ...link, status: 'reachable' }));
+
+      // T3 is asked again at once, and takes its time.
+      const looks = held();
+      d.laptop.state.linksGate = looks.until;
       d.onTailscale.mockReturnValue(new Set(['100.64.0.1']));
-      await dusk.until('studio', 'ready');
+      expect(await dusk.stands('studio')).toEqual(ready);
       await dusk.press('studio');
       await dusk.until('studio', 'connected');
+      looks.settle();
+    });
+
+    it.each(['command', 'interface'])('is asked for anew at once when Tailscale comes on or goes off, over the %s of T3', async (over) => {
+      const d = await desk();
+      const asked = over === 'command' ? vi.spyOn(t3Links, 'listT3Links') : vi.spyOn(RpcClient.prototype, 'peerLinks');
+      const dusk = await d.open();
+      if (over === 'interface') await here(dusk);
+      await dusk.map();
+      await answered(asked);
+      const times = asked.mock.calls.length;
+      await dusk.map();
+      expect(asked).toHaveBeenCalledTimes(times);
+      for (const [turn, addresses] of [[], ['100.64.0.1']].entries()) {
+        d.onTailscale.mockReturnValue(new Set(addresses));
+        await dusk.map();
+        await dusk.map();
+        expect(asked).toHaveBeenCalledTimes(times + turn + 1);
+        await answered(asked);
+      }
     });
   });
 

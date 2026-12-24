@@ -175,6 +175,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   /** When the command was last asked, and when it may be again. */
   let askedAt = -Infinity;
   let nextList = -Infinity;
+  /** Whether Tailscale ran on this device when the map was last asked for, and when it last came on since the start. */
+  let onTailscale = tailscaleAddresses().size > 0;
+  let cameOnAt = -Infinity;
   /** Every machine T3 has linked to in this run, by ID, with its name. */
   const seen = new Map<string, string>();
 
@@ -186,9 +189,15 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const adapter = localAdapter();
     if (adapter && !adapter.host.enabled) return [];
     const streamed = adapter?.linked();
-    if (!streamed || listedAt > streamed.at) return listed;
-    return streamed.detailed ? streamed.links
-      : streamed.links.map((link) => listed.find((l) => l.environmentId === link.environmentId) ?? link);
+    const byCommand = sinceOn(listed, listedAt);
+    if (!streamed || listedAt > streamed.at) return byCommand;
+    return streamed.detailed ? sinceOn(streamed.links, streamed.at)
+      : streamed.links.map((link) => byCommand.find((l) => l.environmentId === link.environmentId) ?? link);
+  }
+
+  /** The links as T3 gave them when it was asked `at`. Who did not answer it before Tailscale came on here may answer now. */
+  function sinceOn(from: readonly Linked[], at: number): readonly Linked[] {
+    return at >= cameOnAt ? from : from.map((link) => link.status === 'unreachable' ? { ...link, status: 'unknown' } : link);
   }
 
   /** Tells each connected machine the addresses this device's T3 has for it. */
@@ -602,16 +611,17 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   let found: FoundServer[] = [];
   let scannedAt: string | null = null;
   let scanning: Promise<void> | undefined;
-  /** Whether Tailscale ran on this device when the map was last asked for. */
-  let onTailscale = tailscaleAddresses().size > 0;
 
   async function setupMap(): Promise<SetupMap> {
     const adapter = localAdapter();
     const on = tailscaleAddresses().size > 0;
     const turned = on !== onTailscale;
     onTailscale = on;
-    // Which machines answered T3 is old news once Tailscale came on or went off here.
-    if (turned) nextList = -Infinity;
+    if (turned) {
+      // Which machines answered T3 is old news now, so it is asked again at once.
+      nextList = -Infinity;
+      if (on) cameOnAt = Date.now();
+    }
     void adapter?.refreshLinks(turned, LINKS_MS);
     listLinks();
     const connection = adapter ? connector.paired(adapter) : await connector.here();
