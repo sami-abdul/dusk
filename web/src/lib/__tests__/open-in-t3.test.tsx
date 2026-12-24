@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { BRAND } from '@dusk/shared/brand';
 import { SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
+import { AnswerInT3 } from '@/components/inbox/T3Question';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { IN_THE_BROWSER, openThread, T3State, useOpenInT3 } from '@/lib/open-in-t3';
 import { pages, t3State } from './t3-state';
@@ -177,15 +178,14 @@ describe('Every button that opens a thread', () => {
     const t3 = t3State({ app: true });
     t3.openIn!.machines.studio!.linked = false;
     const { link, inBrowser } = openThread(STUDIO, t3);
-    const asked = { id: 'q', question: 'Which one?', options: [{ value: 'a', label: 'A' }] };
-    for (const request of [
-      { kind: 'approval_request' as const, title: 'Wants to run a command' }, { kind: 'secret_request' as const, title: 'Sign in to Northwind' },
-      { kind: 'user_input_request' as const, title: 'Pick one', questions: [asked] },
-      { kind: 'user_input_request' as const, title: 'Pick one', questions: [asked], requestId: 'r1', questionsHash: 'h1' },
-    ]) {
-      const banner = show(<SecretRequestBanner request={request} threadLink={STUDIO} />, t3);
-      expect(banner, request.kind).toContain(`href="${link!.href}"`);
-      expect(banner, request.kind).toMatch(new RegExp(`<a href="${inBrowser!.href}"[^>]*>(?:(?!</a>).)*${IN_THE_BROWSER}`));
+    for (const [kind, panel] of Object.entries({
+      approval: <SecretRequestBanner request={{ kind: 'approval_request', title: 'Wants to run a command' }} threadLink={STUDIO} />,
+      secret: <SecretRequestBanner request={{ kind: 'secret_request', title: 'Sign in to Northwind' }} threadLink={STUDIO} />,
+      question: <AnswerInT3 why="This question cannot be shown here." threadLink={STUDIO} />,
+    })) {
+      const html = show(panel, t3);
+      expect(html, kind).toContain(`href="${link!.href}"`);
+      expect(html, kind).toMatch(new RegExp(`<a href="${inBrowser!.href}"[^>]*>(?:(?!</a>).)*${IN_THE_BROWSER}`));
     }
   });
 
