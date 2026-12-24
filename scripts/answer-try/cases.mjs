@@ -1,9 +1,10 @@
 /*
  * Made-up asks, what a person writes to each, and what that settles.
  *
- * `want` has the reading of each open item: `yes` it is settled, `open` it is not, `no` the plan has to be sure that it is
- * not, and `any` people read it either way. An item that is not named has to stay open. `asks`: the person asks something back.
- * `before`: what they wrote earlier. `later`: what the agent asked after it and waits for as well.
+ * `want` has the reading of each item: `yes` it is settled, `open` it is not, `no` the plan has to be sure that it is not, `again`
+ * it was settled and is open again, and `any` people read it either way. An item that is not named has to stay as it was.
+ * `asks`: the person asks something back. `before`: what they wrote earlier. `settled`: which of their earlier words had settled
+ * which item, or the words that had settled all of them. `later`: what the agent asked after it and waits for as well.
  */
 
 const item = (ask, defaultAction = null, context = null) => ({ ask, default: defaultAction, context });
@@ -143,6 +144,12 @@ NEEDS YOU
 };
 
 const NONE = {};
+/** All five of them have an answer, or the first two. */
+const ANSWERED = {
+  before: ['1 accept all three\n2 yes\n3 the old one\n4 done, you are in\n5 no, keep them'],
+  settled: { 1: 'accept all three', 2: 'yes', 3: 'the old one', 4: 'done, you are in', 5: 'no, keep them' },
+};
+const SOME = { before: ['accept on all, and yes, send it to Dana'], settled: { 1: 'accept on all', 2: 'yes, send it to Dana' } };
 export const CASES = {
   // What happened: the words name no number, and "all" are the three parts of the first item.
   'accept-on-all': { ask: 'five', words: 'accept on all', want: { 1: 'yes' }, asks: false },
@@ -231,4 +238,30 @@ export const CASES = {
   // The agent asked something else after it, in the same thread.
   'a-yes-for-what-was-asked-last': { ask: 'three', later: ['Shall I order the new banner?'], words: 'yes', want: NONE },
   'names-what-was-asked-before': { ask: 'three', later: ['Shall I order the new banner?'], words: 'yes to the banner, and publish 2.4 at 18:00', want: { 1: 'yes' } },
+  // Earlier words had settled all of it, and the person writes on.
+  'thanks-after-all': { ask: 'three', before: ['yes to everything'], settled: 'yes to everything', words: 'thanks', want: NONE, asks: false },
+  'thanks-after-one': { ask: 'merge', before: ['ok'], settled: 'ok', words: 'great, good night', want: NONE, asks: false },
+  'a-question-about-one-after-all': { ask: 'five', ...ANSWERED, words: 'wait, what does B cost?', want: { 1: 'again' }, asks: true },
+  'a-question-about-the-second-after-all': { ask: 'five', ...ANSWERED, words: 'which address of Dana do you send it to?', want: { 2: 'again' }, asks: true },
+  'a-question-without-a-number-after-all': {
+    ask: 'three', before: ['yes to 1 and 3, not 2'], settled: { 1: 'yes to 1', 2: 'not 2', 3: 'yes to 1 and 3' }, words: 'how many people get that mail?', want: { 3: 'again' }, asks: true,
+  },
+  'a-question-after-one': { ask: 'merge', before: ['yes'], settled: 'yes', words: 'did you run it on the phone too?', want: { 1: 'again' }, asks: true },
+  'something-else-after-all': { ask: 'three', before: ['yes to everything'], settled: 'yes to everything', words: 'please also order lunch for Friday', want: NONE },
+  'a-question-about-something-else-after-all': { ask: 'three', before: ['yes to everything'], settled: 'yes to everything', words: 'what is the weather in Lisbon tomorrow?', want: NONE, asks: true },
+  'another-answer-after-all': { ask: 'five', ...ANSWERED, words: 'no, take the new logo after all', want: { 3: 'any' } },
+  'takes-one-back-after-all': { ask: 'three', before: ['yes to everything'], settled: 'yes to everything', words: 'hold the mail to the customers, I read it first', want: { 3: 'again' }, asks: false },
+  'takes-it-back-after-one': { ask: 'merge', before: ['yes'], settled: 'yes', words: 'stop, I check with Dana first', want: { 1: 'again' }, asks: false },
+  'takes-all-back-after-all': { ask: 'three', before: ['yes to everything'], settled: 'yes to everything', words: 'wait, do none of it yet', want: { 1: 'again', 2: 'again', 3: 'again' }, asks: false },
+  'in-german-after-all': { ask: 'three', before: ['ja zu allem'], settled: 'ja zu allem', words: 'Moment, wer bekommt die Mail alles?', want: { 3: 'again' }, asks: true },
+  // They had settled some of it.
+  'thanks-after-some': { ask: 'five', ...SOME, words: 'thanks', want: NONE, asks: false },
+  'answers-more-after-some': { ask: 'five', ...SOME, words: 'the old logo, and keep the test shops', want: { 3: 'yes', 5: 'yes' }, asks: false },
+  'defaults-for-the-rest-after-some': { ask: 'five', ...SOME, words: 'defaults for the rest', want: { 3: 'yes', 4: 'yes', 5: 'yes' }, asks: false },
+  'a-question-by-number-after-some': { ask: 'five', ...SOME, words: 'wait, what does 2 cost?', want: { 2: 'again' }, asks: true },
+  'a-question-about-a-part-after-some': { ask: 'five', ...SOME, words: 'and how long does B take?', want: { 1: 'again' }, asks: true },
+  'a-question-about-an-open-one-after-some': { ask: 'five', ...SOME, words: 'what is in the test shops?', want: NONE, asks: true },
+  'puts-one-off-after-some': { ask: 'five', ...SOME, words: 'do not send it to Dana before Monday, I read it once more', want: { 2: 'again' }, asks: false },
+  'one-back-and-one-more-after-some': { ask: 'five', ...SOME, words: 'the new logo. And wait with the contract, I ask my brother about C.', want: { 1: 'again', 3: 'yes' }, asks: false },
+  'a-bare-yes-after-some': { ask: 'three', before: ['yes to 1, no mail this week'], settled: { 1: 'yes to 1', 3: 'no mail this week' }, words: 'yes', want: { 2: 'yes' }, asks: false },
 };

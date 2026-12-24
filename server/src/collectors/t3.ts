@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
 import type { AnswerReader, OpenAsk, PersonsWords, WordsRead } from '../answers/reader.js';
 import {
@@ -13,12 +14,18 @@ import { isImplicitReferenceApproval, ownDefault, pointsToOtherDefaults, propose
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
-import { closingCard, doneByWords, draftLines, readClosingAsk, type ClosingAsk } from './closing-card.js';
+import { closingCard, doneByWords, readClosingAsk, type ClosingAsk } from './closing-card.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
+import {
+  asksAbout, collected, DRAFT_START, draftFacts, draftNames, draftsIn, holdsDraft, judgeDraft, messageKey, newerDrafts, notedBefore, takesBack,
+  waitingDrafts,
+  LATER_CANDIDATES, MAX_DRAFT_TEXT,
+  type CheckedDraft, type DraftCheck, type LaterMessage, type NameDrafts, type NewerDrafts,
+} from './thread-drafts.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { outOfTime, readTogether, type Row, type T3Answer } from './t3-joined-reads.js';
 import { KeptThreads, T3_READ_ALL_MS } from './t3-kept-threads.js';
-import { asCollectedText } from '@dusk/shared/long-text';
+import { asCut, beforeCut, CUT_MARK, isCut } from '@dusk/shared/long-text';
 import type {
   ActiveRunInfo,
   CardKind,
@@ -448,10 +455,10 @@ const DEFERRAL_STANDALONE_RE =
   /^(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?)|hold\s+(?:off|on)|on\s+hold|(?:please\s+)?wait(?:\s+(?:a\s+(?:bit|sec|moment)|for\s+now))?|later(?:\s+today)?|tomorrow|tbd|undecided|decide\s+(?:later|tomorrow))[.!,\s]*$/i;
 
 const DEFERRAL_HOLD_CORE_PATTERN =
-  String.raw`(?:(?:put(?:ting)?|placing)\s+(?:(?![\s.!?;])[^.!?;]{1,35}\s+)?on\s+hold\b|on\s+hold(?=[.!?,;:\s]*$|\s+(?:for\s+now|until\b|till\b|please\b))|hold\s+off|hold(?:ing)?\s+on(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|please|just|let['’]?s|let\s+us|we\s+should|i['’]?ll|we['’]?ll|will)\s+))hold(?:ing)?(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?![\s.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now|pending|open)\b)`;
+  String.raw`(?:(?:put(?:ting)?|placing)\s+(?:(?![\s.!?;])[^.!?;]{1,35}\s+)?on\s+hold\b|on\s+hold(?=[.!?,;:\s]*$|\s+(?:for\s+now|until\b|till\b|please\b))|hold\s+off|hold(?:ing)?\s+on(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|actually|please|just|let['’]?s|let\s+us|we\s+should|i['’]?ll|we['’]?ll|will)\s+))hold(?:ing)?(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?![\s.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now|pending|open)\b)`;
 
 const DEFERRAL_BASE_CORE_PATTERN =
-  String.raw`(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|no\s+(?:decision|choice|answer|call)(?=[.!?,;:\s]*$|\s+(?:yet|for\s+now|right\s+now|so\s+far|from\s+me|at\s+the\s+moment|on\b|for\b|about\b|regarding\b))|(?:more|additional|extra|some)\s+(?:context|info(?:rmation)?|details?|background|clarity)(?=[.!?,;:\s]*$|\s+(?:please|first|before\b))|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity|explanation)\b|(?:give|send|share|provide)\s+(?:me|us)\s+(?:more\s+|some\s+|additional\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity)\b|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind)\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+a\s+(?:choice|decision)|make\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind|make\s+up\s+(?:my|our)\s+mind)\b|(?:do\s+not|don['’]?t)\s+[a-z]+\b[^.!?;]{0,45}\byet\b|(?:is|are|stays?|remains?)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|(?:leave|keep)\s+(?:(?![\s.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?paus(?:e|ing)(?=[.!,\s]*$|\s+\S)|(?:please\s+)?wait(?:ing)?(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\b|on\b|until\b|till\b))|on\s+my\s+way\b|away\s+from\s+(?:my\s+|the\s+)?(?:laptop|computer|desk|keyboard)\b|be\s+(?:right\s+)?back\s+in\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|gonna|going\s+to))|\bwill)\s+(?:do|handle|check|look\s+at|take\s+care\s+of|answer|reply(?:\s+to)?|review|decide(?:\s+on)?|pick|choose|select|send|merge|deploy|ship|approve|confirm)\s+(?:it|this|that|them)\s+(?:in\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment|few\s+(?:secs?|seconds?|mins?|minutes?|hours?))|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+(?:secs?|seconds?|mins?|minutes?|hours?|days?))|later|soon|shortly|tomorrow|tonight|next\s+week|after\b|once\b|when\b)|(?:i|we)(?:['’]?ll|\s+(?:will|can|need\s+to|want\s+to|should|have\s+to|gonna|going\s+to|am\s+going\s+to|are\s+going\s+to|'m\s+going\s+to|'re\s+going\s+to))\s+(?:(?:decide|pick|choose|select|answer|reply|approve|confirm|proceed|go\s+ahead)(?=[.!,\s]*$|\s+(?:(?:on|about|between|for)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|shortly|next\s+week|after\b|once\b|when\b|in\s+(?:a\s+|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+)|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|consider\b|weigh\b|mull\b|think\s+(?:about|over|through)\b|check\s+(?:in\s+)?with\b|come\s+back\s+to\b|let\s+you\s+know\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:(?:it|this|that)\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|select|approve|answer|commit)\b|(?:(?:please|just)\s+)?(?:explain|summarize|compare|describe|outline|list|walk\s+(?:me|us)\s+through|show(?:\s+(?:me|us))?)\s+(?:(?:the|both|all|these|those|each)\s+)?(?:options?|choices?|trade-?offs?|pros\s+and\s+cons|risks?|differences?|implications?|impact|details?|alternatives?|option\s+[a-z0-9])\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check(?:\s+first|\s+with\b)?|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:(?:this|it|that)\s+)?(?:later|tomorrow|tonight|next\s+week|after\b)|(?:decide|pick|choose|select)\s+(?:later|tomorrow|tonight|next\s+week)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?:ring)?(?=[.!,\s]*$|\s+(?!to\s+(?:you|your)\b)\S))`;
+  String.raw`(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|no\s+(?:decision|choice|answer|call|verdict)(?=[.!?,;:\s]*$|\s+(?:yet|for\s+now|right\s+now|so\s+far|from\s+me|at\s+the\s+moment|on\b|for\b|about\b|regarding\b))|no\s+preference\s+(?:yet|so\s+far)\b|(?:more|additional|extra|some)\s+(?:context|info(?:rmation)?|details?|background|clarity)(?=[.!?,;:\s]*$|[,\s]+please\b|\s+(?:first|before\b))|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity|explanation)\b|(?:give|send|share|provide)\s+(?:me|us)\s+(?:more\s+|some\s+|additional\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity)\b|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind)\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+a\s+(?:choice|decision)|make\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind|make\s+up\s+(?:my|our)\s+mind)\b|(?:do\s+not|don['’]?t)\s+[a-z]+\b[^.!?;]{0,45}\byet\b|(?:is|are|stays?|remains?)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|(?:leave|keep)\s+(?:(?![\s.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?paus(?:e|ing)(?=[.!,\s]*$|\s+\S)|(?:please\s+)?wait(?:ing)?(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\b|on\b|until\b|till\b))|on\s+my\s+way\b|away\s+from\s+(?:my\s+|the\s+)?(?:laptop|computer|desk|keyboard)\b|be\s+(?:right\s+)?back\s+in\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|gonna|going\s+to))|\bwill)\s+(?:do|handle|check|look\s+at|take\s+care\s+of|answer|reply(?:\s+to)?|review|decide(?:\s+on)?|pick|choose|select|send|merge|deploy|ship|approve|confirm)\s+(?:it|this|that|them)\s+(?:in\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment|few\s+(?:secs?|seconds?|mins?|minutes?|hours?))|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+(?:secs?|seconds?|mins?|minutes?|hours?|days?))|later|soon|shortly|tomorrow|tonight|next\s+week|after\b|once\b|when\b)|(?:i|we)(?:['’]?ll|\s+(?:will|can|need\s+to|want\s+to|should|have\s+to|gonna|going\s+to|am\s+going\s+to|are\s+going\s+to|'m\s+going\s+to|'re\s+going\s+to))\s+(?:(?:decide|pick|choose|select|answer|reply|approve|confirm|proceed|go\s+ahead)(?=[.!,\s]*$|\s+(?:(?:on|about|between|for)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|shortly|next\s+week|after\b|once\b|when\b|in\s+(?:a\s+|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+)|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|consider\b|weigh\b|mull\b|think\s+(?:about|over|through)\b|check\s+(?:in\s+)?with\b|come\s+back\s+to\b|let\s+you\s+know\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:(?:it|this|that)\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|select|approve|answer|commit)\b|(?:(?:please|just)\s+)?(?:explain|summarize|compare|describe|outline|list|walk\s+(?:me|us)\s+through|show(?:\s+(?:me|us))?)\s+(?:(?:the|both|all|these|those|each)\s+)?(?:options?|choices?|trade-?offs?|pros\s+and\s+cons|risks?|differences?|implications?|impact|details?|alternatives?|option\s+[a-z0-9])\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check(?:\s+first|\s+with\b)?|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:(?:this|it|that)\s+)?(?:later|tomorrow|tonight|next\s+week|after\b)|(?:decide|pick|choose|select)\s+(?:later|tomorrow|tonight|next\s+week)|park\s+(?:this|that|it)\s+for\s+now|need\s+(?:a\s+(?:bit|little)\s+)?more\s+time(?:\s+to\s+decide)?|need\s+(?:some\s+)?time\s+to\s+(?:decide|think|check|review|read|look|consider|discuss|compare|choose|pick)\b|need\s+to\s+(?:think|discuss)(?=[.!?,;\s]*$|\s+(?:it|this|that|first)\b)|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?:ring)?(?=[.!,\s]*$|\s+(?!to\s+(?:you|your)\b)\S))`;
 
 const DEFERRAL_BASE_RE = new RegExp(String.raw`\b${DEFERRAL_BASE_CORE_PATTERN}\b`, 'i');
 const DEFERRAL_HOLD_RE = new RegExp(String.raw`\b${DEFERRAL_HOLD_CORE_PATTERN}\b`, 'i');
@@ -482,12 +489,39 @@ function stripDeferralPhraseClauses(text: string): string {
 const TRAILING_HARD_BLOCK_OR_REVERSAL_RE =
   /\b(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that|hold\b|on\s+hold\b|wait(?:ing)?\b|paus(?:e|ing)\b|defer(?:ring)?\b|park(?:ing)?\b|not\s+(?:yet|now|sure|ready|decided|chosen)\b|haven['’]?t\s+(?:decided|chosen|picked)\b|have\s+not\s+(?:decided|chosen|picked)\b|no\s+(?:decision|choice|answer)\b|(?:do\s+not|don['’]?t)\s+(?:act|proceed|send|merge|deploy|ship|do|start|run)\b|(?:keep|leave)\b[^.!?;]{0,30}\b(?:open|pending|on\s+hold|paused)\b|let\s+me\s+(?:check|review|think|see|verify|confirm|decide)\b|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should|going\s+to))\s+(?:decide|choose|pick|select|approve)\b)/i;
 
-function evaluateDecisionDeferralUnquoted(unquoted: string): {
+/** A second thought that starts a sentence or a clause. */
+const SECOND_THOUGHT_RE =
+  /(?:[.!?;,:—–]["'”’)\]]*\s*|\s-+\s+|\n\s*|\b(?:and|but|no|oh|hmm+|sorry|wait)\s+)(?:actually|never\s*mind|on\s+second\s+thoughts?|scratch\s+that)\b[\s,.!;:—–-]*/gi;
+/** Speaks of waiting and asks for none: "no need to wait for me", "never mind waiting for the tests". */
+const NO_WAIT_RE =
+  /\b(?:(?:no\s+(?:need|reason|point)|nothing|(?:do|does|should|will|would|need|must|can)(?:\s+not|n['’]?t)|won['’]?t|not|never)\s+(?:(?:need|have)\s+)?(?:(?:to|in)\s+)?(?:wait(?:ing)?|hold(?:ing)?|paus(?:e|ing)|defer(?:ring)?)|(?:without|instead\s+of|stop|never\s*mind(?:\s+about)?)\s+(?:waiting|holding|pausing|deferring))\b[^,.;!?]*/gi;
+/** "pause the old job" is a step of its own, and "pause it" stops what was said. */
+const PAUSES_ANOTHER_RE = /\bpaus(?:e|ing)\s+(?!(?:it|this|that|for|until|till|please|now)\b)\w+[^,.;!?]*/gi;
+/** A step that something is said of, such as "the deploy is broken", which decides nothing. */
+const STEP_IS_RE =
+  /\b(?:the|this|that|our|last)\s+(?:[\w-]+\s+)?(?:merge|deploy|release|rollback|restart|rebase)\s+(?:is|was|has|had|isn['’]?t|hasn['’]?t|did|didn['’]?t|failed|broke|looks|seems|still|keeps|went)\b/gi;
+
+/** Whether a message starts with a decision that nothing after it takes back. */
+function opensWithDecision(text: string): boolean {
+  const end = text.search(/(?:(?<=[.!?;,]["'”’)\]]?)|\s[—–-]+)\s/);
+  const [first, rest] = end < 0 ? [text, ''] : [text.slice(0, end), text.slice(end)];
+  return isExplicitConcreteDecisionSentence(first.replace(STEP_IS_RE, ' '), true) && !TRAILING_HARD_BLOCK_OR_REVERSAL_RE.test(rest);
+}
+
+function evaluateDecisionDeferralUnquoted(message: string): {
   deferred: boolean;
   hasDeferralCue: boolean;
 } {
-  if (!hasDecisionDeferralCue(unquoted)) {
+  if (!hasDecisionDeferralCue(message)) {
     return { deferred: false, hasDeferralCue: false };
+  }
+  let unquoted = message.replace(NO_WAIT_RE, ' ');
+  if (unquoted !== message && !hasDecisionDeferralCue(unquoted)) return { deferred: false, hasDeferralCue: false };
+  // What follows a second thought counts. When that neither decides nor asks to wait, what stands before it does.
+  for (const { 0: thought, index } of [...unquoted.matchAll(SECOND_THOUGHT_RE)].slice(-4).reverse()) {
+    if (opensWithDecision(unquoted.slice(index + thought.length))) return { deferred: false, hasDeferralCue: true };
+    if (hasDecisionDeferralCue(unquoted.slice(index).replace(PAUSES_ANOTHER_RE, ' '))) return { deferred: true, hasDeferralCue: true };
+    unquoted = unquoted.slice(0, index);
   }
   const firstBreak = unquoted.match(/(?<=[.!?;]["'”’)\]]{0,20})\s+|\r?\n+/);
   if (firstBreak && firstBreak.index !== undefined) {
@@ -499,9 +533,6 @@ function evaluateDecisionDeferralUnquoted(unquoted: string): {
         !TRAILING_HARD_BLOCK_OR_REVERSAL_RE.test(restJoined)
       ) {
         return { deferred: false, hasDeferralCue: true };
-      }
-      if (/^(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that)\b/i.test(restJoined)) {
-        return { deferred: true, hasDeferralCue: true };
       }
     }
   }
@@ -661,7 +692,26 @@ function hasDeclarativeConcreteDecision(
 }
 
 const STATUS_OR_PROGRESS_PROMPT_RE =
-  /\b(?:any\s+updates?|status\s+update|progress\s+update|progress\s+report|(?:give|send|share|provide)\s+(?:me|us)\s+(?:a\s+|an\s+|the\s+|your\s+)?(?:quick\s+|brief\s+|short\s+|current\s+|latest\s+)?(?:(?:status|progress)\s+)?(?:updates?|eta|estimate|summary|recap|status)|(?:share|provide)\s+(?:an?\s+|the\s+|your\s+)?eta|(?:tell|let)\s+(?:me|us)\s+(?:know\s+)?(?:how\s+(?:long|much\s+longer)\b|where\s+(?:things|we)\s+stand\b|(?:if|whether)\s+we(?:['’]re|\s+are)\s+(?:still\s+)?on\s+track\b|(?:the\s+|your\s+)?(?:current\s+)?(?:status|progress|eta)\b|what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?\b)|(?:want|need|would\s+like)\s+to\s+know\s+(?:if|whether|how\s+(?:long|much\s+longer|far)|when|where\s+(?:things|we)\s+stand)\b|(?:are\s+we|if\s+we(?:['’]re|\s+are)|whether\s+we(?:['’]re|\s+are))\s+(?:still\s+)?on\s+track\b|(?:summarize|summarise|recap)\s+(?:what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?|(?:the\s+|your\s+)?(?:current\s+)?(?:progress|status)(?:\s+so\s+far)?)|update\s+(?:me|us)(?:\s+on\s+(?:the\s+|your\s+)?(?:status|progress|eta|this|that|it))?(?=[.!?,;\s]*$|\s+(?:when|on|about|please|now|asap)\b)|where\s+(?:things|we)\s+stand)\b/i;
+  /\b(?:any\s+updates?|(?:status|progress)\s+(?:update|report)|(?:give|send|share|provide|drop)\s+(?:me|us)\s+(?:a\s+|an\s+|the\s+|your\s+)?(?:quick\s+|brief\s+|short\s+|current\s+|latest\s+)?(?:(?:status|progress)\s+)?(?:updates?|eta|estimate|summary|recap|status)|(?:share|provide)\s+(?:an?\s+|the\s+|your\s+)?eta|(?:tell|let)\s+(?:me|us)\s+(?:know\s+)?(?:how\s+(?:long|much\s+longer|far)\b|what(?:['’]?s|\s+is)\s+(?:left|remaining|done|happening|going\s+on)\b|where\s+(?:things|we|it|this)\s+stands?\b|(?:if|whether)\s+we(?:['’]re|\s+are)\s+(?:still\s+)?on\s+track\b|(?:the\s+|your\s+)?(?:current\s+)?(?:status|progress|eta)\b|what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?\b)|(?:want|need|would\s+like)\s+to\s+know\s+(?:if|whether|how\s+(?:long|much\s+longer|far)|when|where\s+(?:things|we)\s+stand)\b|(?:are\s+we|if\s+we(?:['’]re|\s+are)|whether\s+we(?:['’]re|\s+are))\s+(?:still\s+)?on\s+track\b|(?:summarize|summarise|recap)\s+(?:what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?|(?:the\s+|your\s+)?(?:current\s+)?(?:progress|status)(?:\s+so\s+far)?)|(?:report|outline)\s+(?:(?:on\s+)?(?:the|your)\s+)?(?:current\s+)?(?:progress|status|work\s+so\s+far)|brief\s+(?:me|us)|update\s+(?:me|us)(?:\s+on\s+(?:the\s+|your\s+)?(?:status|progress|eta|this|that|it))?(?=[.!?,;\s]*$|\s+(?:when|on|about|please|now|asap)\b)|where\s+(?:things|we)\s+stand)\b/i;
+
+/** Asks for something before there is an answer: "Explain why we need it.", "Details, please.", "I have a question." */
+const ASKS_FIRST_RE = new RegExp(
+  String.raw`(?:^|[.!;,:—–]\s+)(?:(?:please|just|first|so|ok(?:ay)?|sure|thanks|hi|hey|hello|well|but|and)[,.!\s]+){0,4}(?:` +
+    [
+      String.raw`explain\b(?![^.!?;]*\bin\s+(?:the|a|an|our|your|its)\s)`,
+      String.raw`compare\b`,
+      String.raw`walk\s+(?:me|us)\s+through\b`,
+      String.raw`(?:show|send)\s+(?:me|us)\b`,
+      String.raw`tell\s+(?:me|us)\s+(?:more|why|what|which|about)\b`,
+      String.raw`(?:i|we)(?:['’]?d|\s+would)?\s+(?:want|need|like)\s+to\s+(?:understand|know|see|hear)\b`,
+      String.raw`(?:info(?:rmation)?|details?|context|background)[,\s]+please\b`,
+      String.raw`(?:(?:i|we)\s+(?:(?:still|also|just)\s+)?(?:have|had|got)\s+)?(?:(?:an?|one|two|three|some|another|few|more|other|quick|small|short|last)\s+){0,4}questions?\b(?!\s*#?\d)`,
+      String.raw`(?:quick\s+)?status\s+check\b(?=[.!?,;\s]*$|\s+please\b)`,
+      String.raw`before\s+(?:approving|deciding|merging|deploying|shipping|sending)\b`,
+    ].join('|') +
+    String.raw`)|\bplease\s+(?:check|send\s+(?:me|us))\b|\b(?:i|we)\s+(?:still\s+|also\s+)?(?:need|want)\b[^.!?;]{0,30}\blinks?\b`,
+  'i'
+);
 
 /**
  * Questions, clarifications, status pings, or explicit keep-open directives that apply to any
@@ -684,7 +734,7 @@ export function isGeneralFollowUp(message: string): boolean {
   const deferral = evaluateDecisionDeferralUnquoted(unquoted);
   if (deferral.deferred) return true;
   const hasQuestionOrStatusPrompt =
-    /[?？]/.test(text) || LEADING_QUESTION_RE.test(text) || STATUS_OR_PROGRESS_PROMPT_RE.test(text);
+    /[?？]/.test(text) || LEADING_QUESTION_RE.test(text) || STATUS_OR_PROGRESS_PROMPT_RE.test(text) || ASKS_FIRST_RE.test(text);
   if (hasQuestionOrStatusPrompt) {
     return !hasDeclarativeConcreteDecision(text, {
       unquoted,
@@ -2474,18 +2524,23 @@ export function withoutClosingLines(draft: string, endsMessage = false): string 
   const lines = draft.replace(FENCED_CODE, (code) => code.replace(/[^\n]/g, 'x')).split('\n');
   let end = lines.length;
   let asks = false;
+  /** Nothing is written between this line and `end`. */
+  let bare = true;
   for (let i = end - 1; i >= 0; i--) {
     const asksHere = ASKS_LINE.test(lines[i]);
-    if (!asksHere && !(STATE_LINE.test(lines[i]) &&
-      (asks || (endsMessage && end === lines.length) || lines.slice(i + 1, end).every((l) => !l.trim())))) continue;
+    if (!asksHere && !(STATE_LINE.test(lines[i]) && (asks || bare || (endsMessage && end === lines.length)))) {
+      bare &&= !lines[i].trim();
+      continue;
+    }
     asks = asksHere;
+    bare = true;
     end = i;
   }
   return draft.split('\n').slice(0, end).join('\n').trim();
 }
 
-/** A draft in an agent's message. `raw` still has the closing lines, as older versions stored it. */
-interface DraftBlock {
+/** A draft in an agent's message. `raw` still has the closing lines, as older versions stored it. One that was cut ends with the mark of that. */
+export interface DraftBlock {
   contact: string;
   channel: string;
   body: string;
@@ -2494,17 +2549,17 @@ interface DraftBlock {
 
 export function extractDraftBlocks(text: string): DraftBlock[] {
   const results: DraftBlock[] = [];
-  const regex =
-    /\*\*Draft for ([^,\n*]+),\s*([^*\n]+)\*\*\s*\n+([\s\S]*?)(?=\n(?:Used:|Assumed:|(?:\*\*)?(?:NEEDS YOU|DONE)|\*\*Draft for)|$)/g;
-  let m: RegExpExecArray | null;
-  while ((m = regex.exec(text)) !== null) {
-    const body = withoutClosingLines(m[3], m.index + m[0].length === text.length);
+  for (const m of text.matchAll(DRAFT_BLOCK)) {
+    // What comes after a hole can be the end of another draft, whose name was in the hole.
+    const start = beforeCut(m[3]);
+    const upToHole = (words: string) => (start === null ? words : asCut(words));
+    const body = upToHole(withoutClosingLines(start ?? m[3], start === null && m.index + m[0].length === text.length));
     if (body.length > 5) {
       results.push({
         contact: m[1].trim(),
-        channel: m[2].trim(),
+        channel: (m[2] ?? '').trim(),
         body,
-        raw: m[3].trim(),
+        raw: upToHole((start ?? m[3]).trim()),
       });
     }
   }
@@ -2793,11 +2848,6 @@ export function t3ChangeMarkSql(watched?: T3WatchedRows): string {
     WHERE message_id IN (${messages}) ORDER BY message_id))` : `''`} AS watched_messages`;
 }
 
-const sameContact = (a: string, b: string) =>
-  a.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ') === b.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
-const sameChannel = (a: string, b: string) =>
-  normalizeCommsChannel(a).toLowerCase() === normalizeCommsChannel(b).toLowerCase();
-
 /**
  * Whether a message row is still part of the thread: not deleted, cancelled or rolled back, itself or
  * through its run. A rollback in T3 marks the run `rolled_back` and keeps its messages. A message can
@@ -2817,30 +2867,6 @@ export const liveMessageSql = (m: string) => `(COALESCE(json_extract(${m}.payloa
     WHERE ur.thread_id = ${m}.thread_id AND json_extract(ur.payload_json, '$.userMessageId') = ${m}.message_id
     AND ur.status = 'rolled_back'))`;
 
-/** What came after a draft that the person should see before it is sent. */
-export interface DraftLaterActivity {
-  /** `user`: the operator wrote in the thread; `draft`: a newer draft for the same person and channel; `done`: the agent finished. */
-  reason: 'user' | 'draft' | 'done';
-  messageId: string;
-  /** A short plain excerpt: the user's words, or the newer draft's first line. Null for `done`. */
-  excerpt: string | null;
-  at: string | null;
-  /** For `draft`: the person and channel the newer draft is for, as the draft names them. */
-  contact?: string;
-  channel?: string;
-}
-
-export type DraftCheck =
-  | { verdict: 'send' }
-  | { verdict: 'refuse' }
-  | { verdict: 'unreadable' }
-  | { verdict: 'ask'; later: DraftLaterActivity };
-
-/**
- * Candidate rows read per kind, newest first. One more is read to tell a full list from a short one:
- * when the list is full and none of it matches, an older row might, so the check asks.
- */
-const LATER_CANDIDATES = 100;
 /**
  * What the reader of closing blocks drops around a line: all that `trim()` removes in JavaScript, the
  * stars of bold text and what is left of the marks of a code fence. SQLite's own trim takes spaces only.
@@ -2858,27 +2884,6 @@ const DONE_LINE_SQL = `char(10) || ${LINE_PADDING.reduce(
   (text, code) => `replace(${text}, char(${code}), '')`,
   `replace(replace(json_extract(m.payload_json, '$.text'), '\`\`\`', char(10)), '~~~', char(10))`
 )} || char(10) GLOB '*' || char(10) || 'DONE' || char(10) || '*'`;
-const EXCERPT_CHARS = 160;
-
-function excerptOf(text: string): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
-  const chars = Array.from(flat);
-  return chars.length <= EXCERPT_CHARS ? flat : `${chars.slice(0, EXCERPT_CHARS - 1).join('')}\u2026`;
-}
-
-interface CheckedDraft {
-  threadId: string;
-  /** Null for a draft stored before the inbox kept its source. */
-  sourceMessageId: string | null;
-  contact: string;
-  channel: string;
-  fullText: string | null;
-}
-
-/** Whether a message holds this draft word for word, as the collector shortens it or as an earlier version did. */
-const holdsDraft = (text: string, draft: CheckedDraft) => [readableText(text), asCollectedText(text)].some((t) =>
-  extractDraftBlocks(t).some((d) => sameContact(d.contact, draft.contact) && sameChannel(d.channel, draft.channel)
-    && [d.body, d.raw].includes(String(draft.fullText ?? '').trim())));
 
 /** The newest message of the thread that holds this draft, null when none does, or undefined when T3 cannot say. */
 async function findDraftSource(config: RuntimeConfig, draft: CheckedDraft): Promise<string | null | undefined> {
@@ -2891,7 +2896,7 @@ async function findDraftSource(config: RuntimeConfig, draft: CheckedDraft): Prom
      ORDER BY m.created_at DESC, m.rowid DESC LIMIT ${LATER_CANDIDATES}`,
     LATER_CANDIDATES
   ));
-  return error ? undefined : rows.find((r) => holdsDraft(String(r.text ?? ''), draft))?.id ?? null;
+  return error ? undefined : rows.find((r) => holdsDraft({ text: String(r.text ?? '') }, draft))?.id ?? null;
 }
 
 /**
@@ -2982,54 +2987,10 @@ export async function t3DraftCheck(
   ));
   const source = rows.find((r) => r.kind === 'source');
   if (error || !source) return { verdict: 'unreadable' };
-  const rest = rows.filter((r) => r !== source);
-  if (Number(source.live) !== 1) return { verdict: 'refuse' };
-  // The source must still hold this draft word for word: T3 can edit a message in place. The inbox
-  // filed it from the text as the collector reads it, which shortens a very long message.
-  if (!holdsDraft(String(source.text ?? ''), draft)) return { verdict: 'refuse' };
-  const forThem = (d: { contact: string; channel: string }) =>
-    sameContact(d.contact, draft.contact) && sameChannel(d.channel, draft.channel);
-
-  const found: (DraftLaterActivity & { row: number })[] = [];
-  const pick = (kind: string) => rest.filter((r) => r.kind === kind && r.id);
-  const user = pick('user')[0];
-  if (user) {
-    found.push({ reason: 'user', messageId: user.id!, excerpt: excerptOf(String(user.text ?? '')), at: user.at, row: Number(user.row) });
-  }
-  // The SQL only finds rows that mention a draft; the contact and channel are matched here, the way
-  // the collector reads them, since SQLite's lower() and a plain search miss names outside ASCII.
-  const draftRows = pick('draft');
-  const firstLine = (body: string) => excerptOf(body.split('\n').find((l) => l.trim()) ?? '');
-  const newerDraft = draftRows.slice(0, LATER_CANDIDATES).find((r) =>
-    extractDraftBlocks(readableText(String(r.text ?? ''))).some(forThem));
-  if (newerDraft) {
-    const newer = extractDraftBlocks(readableText(String(newerDraft.text ?? ''))).find(forThem)!;
-    found.push({
-      reason: 'draft', messageId: newerDraft.id!, excerpt: firstLine(newer.body),
-      at: newerDraft.at, row: Number(newerDraft.row), contact: newer.contact, channel: normalizeCommsChannel(newer.channel),
-    });
-  } else if (draftRows.length > LATER_CANDIDATES) {
-    // More later drafts than one read holds, none of them for this person and channel: an older one
-    // might be. Ask about the newest rather than send.
-    const r = draftRows[0];
-    const shown = extractDraftBlocks(readableText(String(r.text ?? '')))[0];
-    found.push({
-      reason: 'draft', messageId: r.id!, excerpt: shown ? firstLine(shown.body) : null, at: r.at, row: Number(r.row),
-      ...(shown ? { contact: shown.contact, channel: normalizeCommsChannel(shown.channel) } : {}),
-    });
-  }
-  const doneRows = pick('done');
-  const done = doneRows.slice(0, LATER_CANDIDATES).find((r) =>
-    parseClosingBlock(readableText(String(r.text ?? '')), r.at ?? undefined)?.state === 'DONE');
-  // As above: a full list with no DONE in it asks about its newest row.
-  const doneRow = done ?? (doneRows.length > LATER_CANDIDATES ? doneRows[0] : undefined);
-  if (doneRow) found.push({ reason: 'done', messageId: doneRow.id!, excerpt: null, at: doneRow.at, row: Number(doneRow.row) });
-  if (found.length === 0) return { verdict: 'send' };
-  const newest = found.reduce((a, b) =>
-    String(b.at ?? '') > String(a.at ?? '') || (String(b.at ?? '') === String(a.at ?? '') && b.row > a.row) ? b : a);
-  const laterActivity: DraftLaterActivity = { ...newest };
-  delete (laterActivity as Partial<typeof newest>).row;
-  return { verdict: 'ask', later: laterActivity };
+  return judgeDraft(draft, { words: { text: String(source.text ?? '') }, live: Number(source.live) === 1 },
+    rows.flatMap((r): LaterMessage[] => (r === source || !r.id ? [] : [{
+      kind: r.kind as LaterMessage['kind'], id: r.id, text: String(r.text ?? ''), at: r.at, row: Number(r.row),
+    }])));
 }
 
 /**
@@ -3436,20 +3397,77 @@ interface RawCollectedMsgRow extends RawMsgRow {
   msg_deleted_at?: string | null;
   msg_cancelled_at?: string | null;
   msg_canceled_at?: string | null;
-  /** When an agent's message was finished. */
+  /** When an agent's message was finished, or when a person changed one of theirs that waited in T3's queue. */
   msg_updated_at?: string | null;
   /** Set on words that no agent has: they wait in T3's queue, or T3 took them back before one began on them. */
   reach?: 'waits' | 'never';
+  /** How many characters an agent's message has from its first draft on, when `text` is only a part of it. */
+  drafts_length?: number | null;
+  drafts?: readonly DraftBlock[];
 }
 const MESSAGE_COLUMNS = [
   'message_id', 'thread_id', 'role', 'created_by', 'created_at', 'run_id', 'is_streaming', 'msg_started_at', 'msg_queue_position',
-  'msg_input_intent', 'msg_status', 'msg_deleted_at', 'msg_cancelled_at', 'msg_canceled_at', 'msg_updated_at', 'text',
+  'msg_input_intent', 'msg_status', 'msg_deleted_at', 'msg_cancelled_at', 'msg_canceled_at', 'msg_updated_at', 'drafts_length', 'text',
 ] as const satisfies readonly (keyof RawCollectedMsgRow)[];
 
-/** Rows with their text as the rules read it. */
-function withCollectedTexts<T extends { text: string | null }>(rows: T[]): T[] {
-  for (const row of rows) if (typeof row?.text === 'string') row.text = readableText(row.text);
+/** Rows with their text as the rules read it. Drafts that lie in a part the reader left out come later. */
+function withCollectedTexts(rows: RawCollectedMsgRow[]): RawCollectedMsgRow[] {
+  for (const row of rows) {
+    if (typeof row?.text !== 'string') continue;
+    const { text, drafts } = collected(row.text);
+    row.text = text;
+    if (drafts && !row.drafts_length) row.drafts = drafts;
+  }
   return rows;
+}
+
+type LongRow = Pick<RawCollectedMsgRow, 'thread_id' | 'created_at' | 'message_id' | 'drafts_length' | 'text'>;
+/** What tells a very long message from the others. The reader can mask its ID like theirs. */
+const longKey = (row: LongRow) => `${row.thread_id} ${row.created_at} ${row.message_id} ${row.drafts_length}`;
+/** The drafts in very long messages of T3's history, as long as the reader brings those messages. */
+const longDraftsOf = new WeakMap<RuntimeConfig, Map<string, { says: string; drafts: readonly DraftBlock[] }>>();
+
+/**
+ * The history reader brings only the start and the end of a very long message, so its drafts are read once more
+ * by where it stands. Returns how many messages could not be read again: of those only the drafts in that start and
+ * end are known, and the next pass tries again.
+ */
+async function readLongDrafts(config: RuntimeConfig, rows: readonly RawCollectedMsgRow[]): Promise<number> {
+  const long = rows.filter((row) => row.drafts_length && !row.is_streaming);
+  const before = longDraftsOf.get(config);
+  const known: NonNullable<typeof before> = new Map();
+  longDraftsOf.set(config, known);
+  /** What the drafts were read under. T3 can change a message in place. */
+  const saysOf = (row: RawCollectedMsgRow) => `${row.msg_updated_at} ${row.text}`;
+  const batches: { places: string[]; size: number }[] = [];
+  for (const row of long) {
+    const kept = before?.get(longKey(row));
+    if (kept?.says === saysOf(row)) {
+      known.set(longKey(row), kept);
+      continue;
+    }
+    const place = `(${sqlId(row.thread_id)}, ${sqlId(row.created_at)})`;
+    const size = Math.min(row.drafts_length!, MAX_DRAFT_TEXT);
+    const last = batches.at(-1);
+    if (last && last.size + size <= MAX_DRAFT_TEXT && last.places.length < 50) {
+      last.places.push(place);
+      last.size += size;
+    } else batches.push({ places: [place], size });
+  }
+  // Kept as drafts, so not once more as the reader's answer. Two messages can have been written in the same moment.
+  const answers = await withT3KeptReads(null, () => runWithConcurrency(batches, T3_SQL_BATCH_CONCURRENCY, ({ places }) =>
+    runT3Sql<LongRow>(config, `SELECT thread_id, created_at, message_id, length(text) - instr(text, '${DRAFT_START}') + 1 AS drafts_length,
+        substr(text, instr(text, '${DRAFT_START}'), ${MAX_DRAFT_TEXT + 1}) AS text
+      FROM (SELECT thread_id, created_at, message_id, json_extract(payload_json, '$.text') AS text FROM orchestration_v2_projection_messages
+        WHERE (thread_id, created_at) IN (VALUES ${places.join(', ')}) AND role = 'assistant')
+      WHERE instr(text, '${DRAFT_START}') > 0`, places.length + 10)));
+  const texts = new Map(answers.flatMap((answer) => answer.rows).map((row) => [longKey(row), row.text]));
+  for (const row of long) {
+    const text = texts.get(longKey(row));
+    if (typeof text === 'string') known.set(longKey(row), { says: saysOf(row), drafts: draftsIn(text) });
+    row.drafts = known.get(longKey(row))?.drafts;
+  }
+  return long.filter((row) => !row.drafts).length;
 }
 
 /** A thread whose steps T3 keeps, and whether an agent's messages are among them. */
@@ -3887,7 +3905,7 @@ async function readTimelineBatch(
         END AS is_truncated,
         CASE
           WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000
-          THEN substr(json_extract(payload_json, '$.text'), 1, 10000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(payload_json, '$.text'), -13500)
+          THEN substr(json_extract(payload_json, '$.text'), 1, 10000) || char(10) || '${CUT_MARK}' || char(10) || substr(json_extract(payload_json, '$.text'), -13500)
           ELSE COALESCE(json_extract(payload_json, '$.text'), '')
         END AS text
       ${rows}`,
@@ -4272,19 +4290,25 @@ export interface ThreadEvalMessage {
   created_by: string | null;
   created_at: string;
   text: string | null;
+  /** The drafts in it, when `text` leaves something out and all of it was read. */
+  drafts?: readonly DraftBlock[];
   /** The run T3 names on it. Words of a person and what the agent answers to them carry the same one. */
   run_id?: string | null;
+  /** When an agent's message was finished, or when a person changed one of theirs that waited in T3's queue. */
+  msg_updated_at?: string | null;
 }
 
 /** A question that was closed on its card, or opened again there by hand. */
 export interface CardMark {
   fingerprint: string;
   askMessageId: string | null;
-  draftId?: string | null;
+  draftIds?: readonly string[];
   at: string;
   open: boolean;
   /** It closed with its pull request, at the time a sync saw that. The agent can have asked the same again before. */
   thisMessageOnly?: boolean;
+  /** It closed with the person's own words, in this message. */
+  said?: string;
 }
 
 /** How the messages of a thread are read, beside what they say. */
@@ -4298,11 +4322,13 @@ export interface ThreadReadingRules {
   /** T3's data on the runs could not be read, so nothing here tells what people wrote. */
   metadataUnavailable?: boolean;
   /** Tells what the person's own words settle. Where it has read them, the rules on words pass over them. */
-  answers?: Pick<AnswerReader, 'look'>;
+  answers?: Pick<AnswerReader, 'look' | 'isGone'>;
   /** The context of the thread, which says whether a plan may read it. */
   workspace?: InboxCard['workspace'];
   /** What the person sent and T3 still holds back from the agent. `own` went out from a card of this inbox. */
   waiting?: readonly (PersonsWords & { own: boolean })[];
+  /** Names the thread's drafts as this inbox keeps them. */
+  nameDrafts?: NameDrafts;
 }
 
 export interface StoredCardForEval {
@@ -4317,6 +4343,7 @@ export interface StoredCardForEval {
   items: NeedsOperatorItem[];
   recommendedDefault?: string | null;
   workspace?: InboxCard['workspace'];
+  metadata?: Readonly<Record<string, unknown>>;
 }
 
 export interface EvaluatedThreadAsk {
@@ -4331,11 +4358,17 @@ export interface EvaluatedThreadAsk {
   dedupKey: string;
   askText: string;
   bodyText: string;
+  /** The drafts in its message, when `bodyText` leaves something out and all of it was read. */
+  drafts?: readonly DraftBlock[];
+  /** The same by the IDs that its card has, when its message was not read. */
+  draftIds?: readonly string[];
   block?: ParsedClosingBlock;
   /** What it asks for, when its message was not read. */
   items?: NeedsOperatorItem[];
   cardId?: string;
   resolvedAt: string | null;
+  /** It was about the drafts of its message, and ended when newer ones took the last of them back. */
+  endedWithDraft?: boolean;
   /** The first words that the person typed in T3 while this was the newest question and that name no other, by index. */
   typedUnder?: number;
   /** When the person opened it again on its card. */
@@ -4344,7 +4377,7 @@ export interface EvaluatedThreadAsk {
   read?: WordsRead;
 }
 
-export interface ThreadEvalInput extends ThreadReadingRules {
+export interface ThreadEvalInput extends Omit<ThreadReadingRules, 'nameDrafts'> {
   messages: ThreadEvalMessage[];
   dispatches: Map<number, DispatchedReplyRecord>;
   evalResult?: ThreadAskEvalResult;
@@ -4425,6 +4458,10 @@ export interface CollectFromT3Options {
     string,
     Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
   >;
+  /** The drafts this inbox has of a thread, so that one keeps its name however its words come. */
+  storedDrafts?: (threadId: string) => readonly CommsItem[];
+  /** Whether a card still waits for the answer to what a message asks. */
+  isAsked?: (threadId: string, messageId: string) => boolean;
   doneRuleFrom?: number;
   /** What was done on the cards of each thread. */
   cardMarksByThread?: ReadonlyMap<string, readonly CardMark[]>;
@@ -4437,8 +4474,8 @@ export interface CollectFromT3Options {
   answeredThreads?: ReadonlyMap<string, string>;
   /** Brings what can be read when the reader runs out of time for a part. Without this such a pass brings nothing. */
   insists?: boolean;
-  /** Reads the person's own words. It also hears which of them reached the agent. */
-  answers?: Pick<AnswerReader, 'look' | 'gone' | 'reached'>;
+  /** Reads the person's own words. It also hears which of them reached the agent, and which never did. */
+  answers?: Pick<AnswerReader, 'look' | 'gone' | 'isGone' | 'reached'>;
 }
 
 export interface DispatchedReplyRecord {
@@ -4454,6 +4491,8 @@ export interface DispatchedReplyRecord {
   createdAtMs: number;
   /** For a note about a draft, that it was sent or what should change: the draft. */
   draftId?: string | null;
+  /** For such a note: T3 is known to have it. */
+  noteTold?: boolean;
   /** For a reply that closed the Inbox card of a draft, in whatever words: that draft. */
   answeredDraftId?: string | null;
 }
@@ -4676,11 +4715,15 @@ async function runWithConcurrency<T, R>(
   );
   return results;
 }
-type DispatchTurn = Omit<RawMsgRow, 'thread_id'>;
+type DispatchTurn = Omit<RawMsgRow, 'thread_id'> & Pick<RawCollectedMsgRow, 'msg_updated_at'>;
+
+/** When a person wrote the words of a message. One that waits in T3's queue can be changed there, and T3 keeps its first time too. */
+const wordedAt = ({ created_at: first, msg_updated_at: changed }: DispatchTurn): string => (Date.parse(changed ?? '') > Date.parse(first) ? changed! : first);
 
 /**
  * One receipt per message. T3 knows a reply by its ID. Only the `t3` command leaves one without, and it
  * writes as an agent, so what a person typed in T3 is never taken for a reply of ours that says the same.
+ * A note about a draft that T3 got before the first of these messages has a place below zero.
  */
 export function matchDispatchedReplies(
   messages: DispatchTurn[],
@@ -4717,14 +4760,22 @@ export function matchDispatchedReplies(
     matched.set(i, candidates[0]);
     remaining.splice(remaining.indexOf(candidates[0]), 1);
   }
+  const seen = new Set(matched.values());
+  const before = dispatched.filter((r) => r.draftId && r.noteTold && !seen.has(r) && earliest > r.createdAtMs + 2 * 60_000);
+  for (const [i, note] of before.entries()) matched.set(i - before.length, note);
   return matched;
 }
 
 /** What the person wrote of the messages that T3 holds back, and which of it went out from a card of this inbox. */
 function wordsThatWait(held: readonly DispatchTurn[], dispatched: DispatchedReplyRecord[] | undefined): NonNullable<ThreadReadingRules['waiting']> {
   const sent = matchDispatchedReplies([...held], dispatched, true);
-  return held.flatMap(({ message_id: messageId, created_by, created_at: at, text }, i) =>
-    text?.trim() && !isScheduledPrompt(messageId) && (created_by === 'user' || sent.has(i)) ? [{ messageId, text, at, own: sent.has(i) }] : []);
+  return held.flatMap((message, i) => {
+    const { message_id: messageId, created_by, created_at, text } = message;
+    if (!text?.trim() || isScheduledPrompt(messageId) || !(created_by === 'user' || sent.has(i))) return [];
+    const at = wordedAt(message);
+    // What was changed since is no answer from a card any more.
+    return [{ messageId, text, at, own: sent.has(i) && at === created_at }];
+  });
 }
 
 export function findDispatchedMessageIndices(
@@ -4917,12 +4968,13 @@ function extractGrantTimeTag(text: string): string | null {
 
 /** Keeps what was read in an ask and its message, because each new ask is compared with each open one of its thread. */
 function perAsk<T>(read: (ask: EvaluatedThreadAsk) => T): (ask: EvaluatedThreadAsk) => T {
-  const kept = new WeakMap<EvaluatedThreadAsk, { askText: string; bodyText: string; found: T }>();
+  const kept = new WeakMap<EvaluatedThreadAsk, Pick<EvaluatedThreadAsk, 'messageId' | 'askText' | 'bodyText' | 'drafts'> & { found: T }>();
   return (ask) => {
+    const { messageId, askText, bodyText, drafts } = ask;
     const known = kept.get(ask);
-    if (known && known.askText === ask.askText && known.bodyText === ask.bodyText) return known.found;
+    if (known && known.messageId === messageId && known.askText === askText && known.bodyText === bodyText && known.drafts === drafts) return known.found;
     const found = read(ask);
-    kept.set(ask, { askText: ask.askText, bodyText: ask.bodyText, found });
+    kept.set(ask, { messageId, askText, bodyText, drafts, found });
     return found;
   };
 }
@@ -4932,7 +4984,22 @@ const grantAccountOf = perAsk((ask) => extractGrantAccount(ask.askText, ask.body
 const grantDateOf = perAsk((ask) => extractGrantDateTag(ask.askText, ask.bodyText));
 const grantTimeOf = perAsk((ask) => extractGrantTimeTag(`${ask.askText}\n${ask.bodyText}`));
 const grantPermissionsOf = perAsk((ask) => extractGrantPermissionSets(ask.askText, ask.bodyText));
-const draftsOf = perAsk((ask) => extractDraftBlocks(ask.bodyText));
+export const draftsOf = perAsk((ask) => ask.drafts ?? extractDraftBlocks(ask.bodyText));
+
+/** Every draft in the message of an ask. None when a part of the message is missing, since another can be there. */
+const allDraftsOf = perAsk((ask) => {
+  const drafts = draftsOf(ask);
+  return ask.drafts || ask.draftIds?.length === drafts.length || !isCut(ask.bodyText) ? drafts : [];
+});
+
+/** The drafts that an ask is about, when it is about them and nothing else. It asks no more questions than it has drafts then. */
+const askedDraftsOf = perAsk((ask) => {
+  const drafts = allDraftsOf(ask);
+  const asks = ask.block?.items.map((item) => item.ask) ?? ask.askText.split('\n');
+  const isAbout = asksAbout(drafts);
+  const isAboutThem = asks.length < 2 ? isAbout(ask.askText) : asks.length <= drafts.length && asks.every(isAbout);
+  return isAboutThem && !ask.isAuthAsk ? drafts : [];
+});
 
 const asksForAnotherGrant = perAsk((ask) =>
   /\b(?:separate\s+(?:[\w-]+\s+){0,3}(?:request|grant|window|slot)|another\s+(?:[\w-]+\s+){0,3}(?:request|grant|window|slot)|second\s+(?:[\w-]+\s+){0,2}(?:request|grant|window|slot)|additional\s+(?:[\w-]+\s+){0,2}(?:request|grant|window|slot)|also\s+(?:file|submit|request|need|approve|create)\b|again\s+(?:tomorrow|later|tonight|this\s+afternoon|this\s+evening))\b/i.test(
@@ -5113,8 +5180,8 @@ function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedTh
 
   // 3. Same-recipient outbound_draft revision on the same thread (e.g. operator requested a shorter update)
   if (older.kind === 'outbound_draft' && newer.kind === 'outbound_draft') {
-    const oldDrafts = draftsOf(older);
-    const newDrafts = draftsOf(newer);
+    const oldDrafts = allDraftsOf(older);
+    const newDrafts = allDraftsOf(newer);
     if (oldDrafts.length === 1 && newDrafts.length === 1) {
       const sameTarget =
         oldDrafts[0].contact.trim().toLowerCase() === newDrafts[0].contact.trim().toLowerCase() &&
@@ -5201,15 +5268,6 @@ function doesScopedHeaderMatchAsk(headerText: string, ask: EvaluatedThreadAsk): 
   return false;
 }
 
-/**
- * The ID of a draft in the inbox: the same words for the same person in the same message are the same draft.
- * It is made of the raw words, so that a draft an older version stored keeps its ID.
- */
-function draftIdFor(threadId: string, messageId: string | null | undefined, { contact, channel, raw }: DraftBlock): string {
-  const key = `${threadId}|draft|${contact.trim().toLowerCase()}|${normalizeCommsChannel(channel).toLowerCase()}|${messageId ?? ''}|${raw}`;
-  return 'draft_' + crypto.createHash('sha1').update(key).digest('hex').slice(0, 20);
-}
-
 /** Whether an ask no longer waits for the person: each default was due by then, or it failed and asked for nothing. */
 export function isOver(ask: Pick<EvaluatedThreadAsk, 'kind' | 'block' | 'items'>, atMs: number): boolean {
   const items = ask.block?.items ?? ask.items ?? [];
@@ -5235,7 +5293,9 @@ interface EvaluateT3ThreadAsksArgs extends ThreadReadingRules {
 }
 
 function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<void, ThreadAskEvalResult, void> {
-  const { threadId, messages, dispatches, storedCards, answers, waiting = [], workspace = '', doneRuleFrom = Infinity } = args;
+  const {
+    threadId, messages, dispatches, storedCards, answers, waiting = [], workspace = '', doneRuleFrom = Infinity, nameDrafts = draftNames(args.threadId),
+  } = args;
   const threadTitle = args.threadTitle ?? threadId;
 
   const operatorTurn = (i: number) =>
@@ -5310,7 +5370,6 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   for (let i = messages.length - 1; i >= 0; i--) {
     if ((i & 15) === 0) yield;
     if (!operatorTurn(i) || dispatches.has(i)) continue;
-    const msgText = messages[i].text ?? '';
     if (lastAuthConfirmIdx === -1 && isMsgAuthCompletion(i)) {
       lastAuthConfirmIdx = i;
       latestAuthConfirmAt = messages[i].created_at;
@@ -5321,7 +5380,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       latestHumanMessage = {
         messageId: messages[i].message_id,
         createdAt: messages[i].created_at,
-        text: msgText,
+        text: args.messages[i].text ?? '',
       };
     }
     if (lastHumanIdx !== -1 && lastAuthConfirmIdx !== -1) break;
@@ -5363,7 +5422,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       parsed.state === 'FAILED' ||
       (parsed.state === 'NEEDS YOU' && !(parsed.hadExplicitAskLine && parsed.items.length === 0))
     ) {
-      const classified = readClosingAsk(threadId, threadTitle, msg.text, parsed);
+      const classified = readClosingAsk(threadId, threadTitle, msg.text, parsed, msg.drafts);
       saidByIdx.set(i, classified);
       const createdAtMs = Date.parse(msg.created_at);
       const ask: EvaluatedThreadAsk = {
@@ -5378,6 +5437,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         dedupKey: classified.fingerprint,
         askText: classified.askText,
         bodyText: msg.text,
+        drafts: msg.drafts,
         block: parsed,
         resolvedAt: null,
       };
@@ -5414,6 +5474,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       dedupKey: c.fingerprint,
       askText: c.items.length > 0 ? c.items.map((it) => it.ask).join('\n') : c.summary,
       bodyText: c.body,
+      draftIds: draftIdsOf(c.metadata),
       items: c.items,
       cardId: c.id,
       resolvedAt: null,
@@ -5440,15 +5501,31 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   let scopedReply = false;
   let pendingInventoryQuestionIdx = -1;
   let latestDoneAt: string | null = null;
-  const notedDraftIds = new Set<string>();
+  const notedDraftIds = notedBefore(dispatches);
   /** Drafts whose Inbox card closed with a reply in other words. */
   const answeredDraftIds = new Set<string>();
   const finishedDraftIds = new Set<string>();
   let answersDraftNote = false;
   let hadDoneToNote = false;
+  /** Drafts that a newer one took back. */
+  const takenBackIds = new Set<string>();
+  const namesOf = perAsk((ask) => nameDrafts(ask.messageId, draftsOf(ask)));
+  const draftIdsIn = (ask: EvaluatedThreadAsk): readonly string[] =>
+    ask.draftIds?.length ? ask.draftIds : namesOf(ask).map(({ id }) => id);
   const holdsUnansweredDraft = (ask: EvaluatedThreadAsk): boolean =>
-    extractDraftBlocks(ask.bodyText).map((d) => draftIdFor(threadId, ask.messageId, d))
-      .some((id) => !notedDraftIds.has(id) && !answeredDraftIds.has(id));
+    draftIdsIn(ask).some((id) => !notedDraftIds.has(id) && !answeredDraftIds.has(id));
+  /** This draft and the others of its message. A reply on their card answers them all. */
+  const withItsMessage = (draftId: string): readonly string[] =>
+    [...leftOpen, ...openAsks, ...resolvedAsks].map(draftIdsIn).find((ids) => ids.includes(draftId)) ?? [draftId];
+  /** Whether message `i` takes back the last draft that an ask is about, without asking the same again. */
+  const endsWithDraft = (ask: EvaluatedThreadAsk, i: number, newer: NewerDrafts): boolean => {
+    const drafts = askedDraftsOf(ask);
+    const names = drafts.length ? namesOf(ask) : [];
+    const takenBack = names.filter(({ id }, n) => takesBack(newer, { ...drafts[n], id }, notedDraftIds));
+    for (const { id } of takenBack) takenBackIds.add(id);
+    return takenBack.length > 0 && names.every(({ id, isClosed }) => isClosed || takenBackIds.has(id)) &&
+      timelineAskByIdx.get(i)?.dedupKey !== ask.dedupKey;
+  };
   let latestResolvedProgressHumanIdx = -1;
   let latestResolvedProgressRunningIdx = -1;
 
@@ -5537,25 +5614,26 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     .map((mark) => ({ ...mark, atMs: Date.parse(mark.at) }))
     .filter((mark) => Number.isFinite(mark.atMs))
     .sort((a, b) => a.atMs - b.atMs);
+  const isMarkOf = (mark: CardMark, ask: EvaluatedThreadAsk): boolean =>
+    ask.dedupKey === mark.fingerprint &&
+    (!mark.askMessageId ||
+      ask.messageId === mark.askMessageId ||
+      (!mark.thisMessageOnly && ask.kind !== 'outbound_draft' && ask.mergedMessageIds.has(mark.askMessageId)));
   /** Takes in what was done on the cards before this time. */
   const readCardMarks = (beforeMs: number): void => {
     while (cardMarks.length > 0 && cardMarks[0].atMs < beforeMs) {
       const mark = cardMarks.shift()!;
-      const isMarked = (ask: EvaluatedThreadAsk): boolean =>
-        ask.dedupKey === mark.fingerprint &&
-        (!mark.askMessageId ||
-          ask.messageId === mark.askMessageId ||
-          (!mark.thisMessageOnly && ask.kind !== 'outbound_draft' && ask.mergedMessageIds.has(mark.askMessageId)));
+      const isMarked = (ask: EvaluatedThreadAsk): boolean => isMarkOf(mark, ask);
       if (!mark.open) {
         for (const ask of [...leftOpen, ...openAsks].filter(isMarked)) resolveAsk(ask, mark.at);
         if (openAsks.length === 0) resetCycleAsks();
         continue;
       }
-      if (mark.draftId) for (const ids of [notedDraftIds, answeredDraftIds, finishedDraftIds]) ids.delete(mark.draftId);
+      for (const id of mark.draftIds ?? []) for (const ids of [notedDraftIds, answeredDraftIds, finishedDraftIds, takenBackIds]) ids.delete(id);
       const ask = [...openAsks, ...leftOpen, ...resolvedAsks].filter(isMarked).at(-1);
       if (!ask) continue;
       takeOut(ask);
-      Object.assign(ask, { resolvedAt: null, typedUnder: undefined, openedAtMs: mark.atMs });
+      Object.assign(ask, { resolvedAt: null, typedUnder: undefined, endedWithDraft: undefined, openedAtMs: mark.atMs });
       addToTalk(ask);
     }
   };
@@ -5576,22 +5654,39 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
 
   // ---- What the person's own words settle, where a plan can read them ----
 
+  const closedBySaid = (args.cardMarks ?? []).filter(({ said }) => said);
+  /** The person's message that closed the card of an ask, while the agent has said nothing since it had it. */
+  const closedWith = (ask: EvaluatedThreadAsk): string | undefined => {
+    const said = closedBySaid.find((mark) => isMarkOf(mark, ask))?.said;
+    if (!said || waiting.some(({ messageId }) => messageId === said)) return said;
+    const at = messages.findIndex((message) => message.message_id === said);
+    return at < 0 || messages.some(({ role }, i) => i > at && role === 'assistant' && hadRead(at, i)) ? undefined : said;
+  };
   /** An ask as its card shows it. */
   const asShown = (ask: EvaluatedThreadAsk): OpenAsk => {
+    const more = { finishedAt: messages[ask.msgIdx]?.msg_updated_at, said: closedWith(ask) };
     const said = saidByIdx.get(ask.msgIdx);
     if (said) {
-      return closingCard(said, {
-        threadId, threadTitle, threadLink: null, workspace, text: ask.bodyText, messageId: ask.messageId, createdAt: ask.createdAt, buriedTurns: 0,
-      });
+      return {
+        ...closingCard(said, {
+          threadId, threadTitle, threadLink: null, workspace, text: ask.bodyText, messageId: ask.messageId, createdAt: ask.createdAt, buriedTurns: 0,
+        }),
+        ...more,
+      };
     }
     const card = storedCards?.find(({ id }) => id === ask.cardId);
     return {
-      threadId, askMessageId: ask.messageId, kind: ask.kind, items: ask.items ?? [], summary: card?.summary ?? ask.askText, body: ask.bodyText,
-      recommendedDefault: card?.recommendedDefault ?? null, workspace: card?.workspace ?? workspace,
+      threadId, askMessageId: ask.messageId, askCreatedAt: ask.createdAt, kind: ask.kind, items: ask.items ?? [], summary: card?.summary ?? ask.askText,
+      body: ask.bodyText, recommendedDefault: card?.recommendedDefault ?? null, workspace: card?.workspace ?? workspace, ...more,
     };
   };
-  const wordsAt = (i: number): PersonsWords =>
-    ({ messageId: messages[i].message_id, text: messages[i].text ?? '', at: messages[i].created_at });
+  /** T3 may date a message by when its run began, and this inbox knows when it sent one that nobody has changed since. */
+  const wordsAt = (i: number): PersonsWords => {
+    const { message_id: messageId, text, created_at } = messages[i];
+    const at = wordedAt(messages[i]);
+    const sentMs = at === created_at ? dispatches.get(i)?.createdAtMs ?? NaN : NaN;
+    return { messageId, text: text ?? '', at: sentMs < Date.parse(at) ? new Date(sentMs).toISOString() : at };
+  };
   /** Whether a plan has read what the person typed for this ask, or reads it now. The rules on words pass over it then. */
   const isLeftToPlan = (ask: EvaluatedThreadAsk, i: number): boolean => {
     if (!answers || dispatches.has(i) || !messages[i].text?.trim()) return false;
@@ -5600,7 +5695,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   };
   /**
    * The person's words that count for an ask, oldest first: those written after it, and those that the agent had not read
-   * when it wrote the ask. An answer from a card is left out when it was sent after the ask, for its card knows of it.
+   * when it wrote the ask. An answer from a card is left out when it was sent after the ask, for its card knows of it, unless
+   * T3 brings it to the agent after it had seemed lost.
    */
   const wordsFor = (ask: EvaluatedThreadAsk): PersonsWords[] => {
     const isBeforeOpening = (ms: number) => ask.openedAtMs !== undefined && !(ms > ask.openedAtMs);
@@ -5608,7 +5704,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       const ms = Date.parse(messages[i].created_at);
       if (!operatorTurn(i) || !messages[i].text?.trim() || isBeforeOpening(ms)) return false;
       // T3 may date a message by when its run began, and this inbox knows when it was sent.
-      if (canResolve(ask, i, ms)) return !dispatches.has(i) || dispatches.get(i)!.createdAtMs < ask.createdAtMs;
+      if (canResolve(ask, i, ms)) return !dispatches.has(i) || dispatches.get(i)!.createdAtMs < ask.createdAtMs || answers!.isGone(threadId, messages[i].message_id);
       return i < ask.msgIdx && !hadRead(i, ask.msgIdx);
     });
     const held = waiting.filter(({ at, own }) => !isBeforeOpening(Date.parse(at)) && !(own && Date.parse(at) > ask.createdAtMs));
@@ -5663,7 +5759,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       // Keep-open / deferral replies never block a later cycle DONE.
       const dispatchRec = dispatches.get(i);
       if (dispatchRec?.draftId) notedDraftIds.add(dispatchRec.draftId);
-      if (dispatchRec?.answeredDraftId) answeredDraftIds.add(dispatchRec.answeredDraftId);
+      if (dispatchRec?.answeredDraftId) for (const id of withItsMessage(dispatchRec.answeredDraftId)) answeredDraftIds.add(id);
       answersDraftNote = Boolean(dispatchRec?.draftId);
       const rawMsgText = msg.text ?? '';
       const scopedHeaderMatch = rawMsgText.match(/^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?([^\n\]]+)\]\r?\n/i);
@@ -5974,10 +6070,17 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
 
     // Explicit assistant cancellation/replacement of previous asks (e.g. "The previous question is
     // cancelled. Ignore my previous question.") retires earlier open asks immediately, whether
-    // standalone or accompanied by a new question on a different topic.
-    if (openAsks.length + leftOpen.length > 0 && EXPLICIT_PREVIOUS_ASK_CANCEL_RE.test(msg.text)) {
-      for (const prev of openAsks.length > 0 ? [...openAsks] : leftOpen.slice(-1)) {
-        if (prev.msgIdx < i) {
+    // standalone or accompanied by a new question on a different topic. A newer draft does the same to
+    // the ask about the draft it takes back.
+    const waiting = [...leftOpen, ...openAsks];
+    const cancelled = waiting.length > 0 && EXPLICIT_PREVIOUS_ASK_CANCEL_RE.test(msg.text)
+      ? openAsks.length > 0 ? [...openAsks] : leftOpen.slice(-1) : [];
+    const newer = newerDrafts(msg.text, waiting.length > 0 ? msg.drafts ?? extractDraftBlocks(msg.text) : []);
+    if (cancelled.length > 0 || newer.whom.size > 0) {
+      for (const prev of waiting) {
+        const isCancelled = cancelled.includes(prev);
+        if (prev.msgIdx < i && (isCancelled || endsWithDraft(prev, i, newer))) {
+          if (!isCancelled) prev.endedWithDraft = true;
           resolveAsk(prev, msg.created_at);
           const prevCycleIdx = cycleAsks.indexOf(prev);
           if (prevCycleIdx !== -1) {
@@ -6163,6 +6266,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         existingOpen.block = newAsk.block;
         existingOpen.askText = newAsk.askText;
         existingOpen.bodyText = newAsk.bodyText;
+        existingOpen.drafts = newAsk.drafts;
+        existingOpen.draftIds = undefined;
         existingOpen.kind = newAsk.kind;
         existingOpen.priority = newAsk.priority;
         existingOpen.isAuthAsk = newAsk.isAuthAsk;
@@ -6187,7 +6292,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   leftToPlan = noAsks;
   readCardMarks(Infinity);
   const stillOpen = [...leftOpen, ...openAsks];
-  for (const ask of answers ? stillOpen : []) {
+  // One that the person's words closed is open again when they think better of it.
+  for (const ask of answers ? [...stillOpen, ...resolvedAsks.filter(closedWith)] : []) {
     yield;
     const words = wordsFor(ask);
     if (words.length > 0) ask.read = answers!.look(asShown(ask), words);
@@ -6383,6 +6489,7 @@ interface LiveMessage {
   msg_deleted_at: string | null;
   msg_cancelled_at: string | null;
   msg_canceled_at: string | null;
+  msg_updated_at: string | null;
   text: string | null;
 }
 
@@ -6414,6 +6521,7 @@ async function readLiveMessages(
       json_extract(m.payload_json, '$.deletedAt') AS msg_deleted_at,
       json_extract(m.payload_json, '$.cancelledAt') AS msg_cancelled_at,
       json_extract(m.payload_json, '$.canceledAt') AS msg_canceled_at,
+      json_extract(m.payload_json, '$.updatedAt') AS msg_updated_at,
       COALESCE(json_extract(m.payload_json, '$.text'), '') AS text
     FROM orchestration_v2_projection_messages m
     WHERE m.thread_id = '${threadId.replace(/'/g, "''")}' AND ${which}`,
@@ -6792,8 +6900,9 @@ export async function checkLiveT3ThreadAskState(
       role: m.role,
       created_by: m.created_by,
       created_at: m.created_at,
-      text: readableText(m.text ?? ''),
+      ...collected(m.text ?? ''),
       run_id: m.run_id,
+      msg_updated_at: m.msg_updated_at,
     });
   }
 
@@ -6933,6 +7042,8 @@ interface FilterT3MetadataResult {
   metadataUnavailable: boolean;
   metadataUnavailableThreads: Set<string>;
   metadataError: string | null;
+  /** The messages of each thread that T3 says are no part of it any more: deleted, cancelled or rolled back. */
+  goneByThread: Map<string, ReadonlySet<string>>;
 }
 
 async function filterInactiveAndQueuedT3Messages(
@@ -6948,6 +7059,7 @@ async function filterInactiveAndQueuedT3Messages(
       metadataUnavailable: Boolean(runsMetadataError),
       metadataUnavailableThreads: new Set(),
       metadataError: runsMetadataError,
+      goneByThread: new Map(),
     };
   }
 
@@ -7293,6 +7405,7 @@ async function filterInactiveAndQueuedT3Messages(
   }
 
   const metadataUnavailableThreads = new Set<string>();
+  const goneByThread = new Map<string, Set<string>>();
   const globalMetadataUnavailable = turnItemsQueryFailed || runsQueryFailed;
 
   for (const tid of threadIds) {
@@ -7309,6 +7422,8 @@ async function filterInactiveAndQueuedT3Messages(
     const threadHasActiveRun = activeRunsByThread.has(tid);
 
     const filtered: RawCollectedMsgRow[] = [];
+    const gone = new Set<string>();
+    goneByThread.set(tid, gone);
     for (const m of msgs) {
       /** Sets the person's own words apart. Only what T3 says of them counts, never what a read did not show. */
       const setApart = (reach: 'waits' | 'never') => {
@@ -7339,9 +7454,10 @@ async function filterInactiveAndQueuedT3Messages(
         nonEmptyString(m.msg_deleted_at) !== null ||
         nonEmptyString(m.msg_cancelled_at) !== null ||
         nonEmptyString(m.msg_canceled_at) !== null ||
-        (run && runStatus === 'rolled_back')
+        runStatus === 'rolled_back'
       ) {
         setApart('never');
+        gone.add(messageKey(m.message_id, m.created_at)!);
         continue;
       }
 
@@ -7354,7 +7470,10 @@ async function filterInactiveAndQueuedT3Messages(
           continue;
         }
       }
-      if (ti && INACTIVE_TURN_STATUSES.has(tiStatus)) continue;
+      if (INACTIVE_TURN_STATUSES.has(tiStatus)) {
+        gone.add(messageKey(m.message_id, m.created_at)!);
+        continue;
+      }
 
       if (m.role === 'user') {
         if (run && INACTIVE_TURN_STATUSES.has(runStatus)) continue;
@@ -7416,6 +7535,7 @@ async function filterInactiveAndQueuedT3Messages(
     metadataUnavailable,
     metadataUnavailableThreads,
     metadataError: metadataUnavailable ? (firstMetadataError ?? 'T3 metadata query failed') : null,
+    goneByThread,
   };
 }
 
@@ -7780,7 +7900,7 @@ async function readT3History(
   if (keptThreads.startOver(`${readerProfileKey(config)}\0${topThreads[0]?.tables_version}`, keptReads?.startedAt ?? performance.now())) {
     deepThreadScanCache.clear();
   }
-  const keptAnswers = new Map<string, { rows: RawCollectedMsgRow[]; scanned: number }>();
+  const keptAnswers = new Map<string, NonNullable<ReturnType<typeof keptThreads.get>>>();
   const threadKeys = new Map<string, string>();
   const withMessages = topThreads.filter((thread) => {
     if (thread.msg_count === 0) return false;
@@ -7816,8 +7936,13 @@ async function readT3History(
           json_extract(m.payload_json, '$.canceledAt') AS msg_canceled_at,
           json_extract(m.payload_json, '$.updatedAt') AS msg_updated_at,
           CASE
+            WHEN m.role = 'assistant' AND length(COALESCE(json_extract(m.payload_json, '$.text'), '')) > 24000
+              AND instr(json_extract(m.payload_json, '$.text'), '${DRAFT_START}') > 0
+            THEN length(json_extract(m.payload_json, '$.text')) - instr(json_extract(m.payload_json, '$.text'), '${DRAFT_START}') + 1
+          END AS drafts_length,
+          CASE
             WHEN length(COALESCE(json_extract(m.payload_json, '$.text'), '')) > 24000
-            THEN substr(json_extract(m.payload_json, '$.text'), 1, 10000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(m.payload_json, '$.text'), -13500)
+            THEN substr(json_extract(m.payload_json, '$.text'), 1, 10000) || char(10) || '${CUT_MARK}' || char(10) || substr(json_extract(m.payload_json, '$.text'), -13500)
             ELSE COALESCE(json_extract(m.payload_json, '$.text'), '')
           END AS text`;
   const msgFlatSelectList = MESSAGE_COLUMNS.join(', ');
@@ -8081,12 +8206,15 @@ async function readT3History(
     );
   }
   if (!filterMeta.metadataUnavailable && !deepReadFailed && readAfterList()) {
-    for (const [id, key] of threadKeys) keptThreads.set(id, key, msgsByThread.get(id) ?? [], rawScannedCountByThread.get(id) ?? 0);
+    for (const [id, key] of threadKeys) {
+      keptThreads.set(id, key, msgsByThread.get(id) ?? [], rawScannedCountByThread.get(id) ?? 0, filterMeta.goneByThread.get(id) ?? new Set());
+    }
   }
   keptThreads.keepOnly(scannedIds);
-  for (const [id, { rows, scanned }] of keptAnswers) {
+  for (const [id, { rows, scanned, gone }] of keptAnswers) {
     msgsByThread.set(id, rows);
     rawScannedCountByThread.set(id, scanned);
+    filterMeta.goneByThread.set(id, gone);
   }
   // What the agent does not have is no part of the talk, and still says something about the person's own words.
   const setApart = new Map<string, RawCollectedMsgRow[]>();
@@ -8096,6 +8224,8 @@ async function readT3History(
     setApart.set(id, apart);
     msgsByThread.set(id, rows.filter((row) => !row.reach));
   }
+  const draftsUnread = await readLongDrafts(config, [...msgsByThread.values()].flat());
+  if (draftsUnread) coverage.draftsUnread = draftsUnread;
 
   const readThread = async (th: RawThreadRow, threadMsgs: RawCollectedMsgRow[]): Promise<void> => {
     let payload: Record<string, unknown> = {};
@@ -8155,11 +8285,13 @@ async function readT3History(
     // Evaluate per-ask resolution using the shared pure evaluator so cold import and warm sync
     // produce identical results for both single-ask and multi-ask threads.
     const apart = setApart.get(th.thread_id) ?? [];
-    for (const { reach, message_id: id } of apart) if (reach === 'never') options?.answers?.gone(th.thread_id, id);
+    // A card that such words had closed is open again, and was marked as closed before this.
+    const openAgain = new Set(apart.flatMap(({ reach, message_id: id }) => (reach === 'never' ? options?.answers?.gone(th.thread_id, id) ?? [] : [])));
     options?.answers?.reached(th.thread_id, [...threadMsgs, ...apart].flatMap(({ role, reach, message_id: id }) => (role === 'user' && reach !== 'never' ? [id] : [])));
-    const reading: ThreadReadingRules = {
+    const nameDrafts = draftNames(th.thread_id, options?.storedDrafts);
+    const reading = {
       doneRuleFrom,
-      cardMarks: options?.cardMarksByThread?.get(th.thread_id),
+      cardMarks: options?.cardMarksByThread?.get(th.thread_id)?.filter(({ open, askMessageId }) => open || !openAgain.has(askMessageId ?? '')),
       metadataUnavailable: filterMeta.metadataUnavailable || filterMeta.metadataUnavailableThreads.has(th.thread_id),
       answers: options?.answers,
       workspace,
@@ -8170,6 +8302,7 @@ async function readT3History(
       threadTitle: th.title,
       messages: threadMsgs,
       dispatches,
+      nameDrafts,
       ...reading,
     });
     if (scannedIds.has(th.thread_id)) {
@@ -8194,8 +8327,6 @@ async function readT3History(
     if (evalResult.latestProgressAfterReplyAt) {
       latestProgressAfterReplyByThread.set(th.thread_id, evalResult.latestProgressAfterReplyAt);
     }
-    const lastHumanIdx = evalResult.lastHumanIdx;
-    const latestDoneMs = evalResult.latestDoneAt ? Date.parse(evalResult.latestDoneAt) : NaN;
 
     // Only flag a truncated message window when older messages were cut off WITHOUT a closing DONE
     // boundary inside the scanned window, so finished long threads do not cause false warnings.
@@ -8206,80 +8337,11 @@ async function readT3History(
     const unresolvedAsks: { idx: number; block: ParsedClosingBlock; read?: WordsRead }[] = evalResult.unresolvedAsks
       .filter((a): a is EvaluatedThreadAsk & { block: ParsedClosingBlock } => a.msgIdx >= 0 && Boolean(a.block))
       .map((a) => ({ idx: a.msgIdx, block: a.block, read: a.read }));
-    const latestDraftByKey = new Map<string, CommsItem>();
-    const lastHumanMs = Date.parse(threadMsgs[lastHumanIdx]?.created_at ?? '');
-
-    for (let i = 0; i < threadMsgs.length; i++) {
-      const msg = threadMsgs[i];
-      // Drafts come from finished messages only: half a draft would keep its first half for good.
-      if (msg.role !== 'assistant' || !msg.text || msg.is_streaming) continue;
-      const msgMs = Date.parse(msg.created_at);
-      // The draft of an open question waits as long as the question does.
-      const isAsked = msgMs >= doneRuleFrom && unresolvedAsks.some((ask) => ask.idx === i && !ask.read?.closed);
-      // The operator's message answers what was there to read, not what the agent was still writing.
-      if (!isAsked && i < lastHumanIdx && !(Date.parse(msg.msg_updated_at ?? '') > lastHumanMs)) continue;
-      const completedByDone =
-        !isAsked && Number.isFinite(latestDoneMs) && Number.isFinite(msgMs) && latestDoneMs > msgMs;
-
-      const parsed = parseClosingBlock(msg.text, msg.created_at);
-
-      // Always extract explicit **Draft for X, channel** blocks the operator has not answered.
-      // Key by (contact, channel, normalized ask) so distinct asks stay separate (even with
-      // identical 80-char openings), while revisions of the SAME ask or explicit discard/replace
-      // corrections retire the superseded older draft cleanly.
-      if (!completedByDone) {
-        const drafts = extractDraftBlocks(msg.text);
-        const askKey = parsed
-          ? (parsed.items.length > 1
-              ? parsed.items.map((it) => it.ask).join('\n')
-              : (parsed.items[0]?.ask ?? '')
-            )
-              .trim()
-              .toLowerCase()
-              .replace(/\s+/g, ' ')
-          : '';
-        const explicitReplace =
-          /\b(?:discard|replace|supersede|ignore)\b[^.\n]{0,40}\b(?:old|previous|earlier|prior)\b[^.\n]{0,20}\bdraft\b|\buse\s+this\s+(?:one|draft)\s+instead\b/i.test(
-            msg.text
-          );
-        for (const dr of drafts) {
-          const normChannel = normalizeCommsChannel(dr.channel);
-          const commId = draftIdFor(th.thread_id, msg.message_id, dr);
-          const recipientChannelPrefix = `${dr.contact.trim().toLowerCase()}::${normChannel.toLowerCase()}::`;
-          if (explicitReplace) {
-            for (const existingKey of Array.from(latestDraftByKey.keys())) {
-              if (existingKey.startsWith(recipientChannelPrefix)) {
-                latestDraftByKey.delete(existingKey);
-              }
-            }
-          }
-          const slotKey = askKey
-            ? `${recipientChannelPrefix}ask:${askKey}`
-            : `${recipientChannelPrefix}id:${commId}`;
-          latestDraftByKey.set(slotKey, {
-            id: commId,
-            workspace,
-            channel: normChannel,
-            direction: 'outbound_draft',
-            state: 'pending_review',
-            sourceMessageId: msg.message_id,
-            contact: dr.contact,
-            subject: `Draft reply for ${dr.contact}`,
-            preview: dr.body.slice(0, 220),
-            fullText: dr.body,
-            sourceFile: null,
-            threadId: th.thread_id,
-            threadLink,
-            createdAt: msg.created_at,
-            updatedAt: msg.created_at,
-          });
-        }
-      }
-    }
-    // A finished draft leaves only now, so that no older version of it counts as the newest.
-    for (const draftItem of latestDraftByKey.values()) {
-      if (!evalResult.finishedDraftIds.has(draftItem.id)) draftComms.push(draftItem);
-    }
+    draftComms.push(...waitingDrafts({ threadId: th.thread_id, threadLink, workspace }, threadMsgs, dispatches, evalResult, { nameDrafts, doneRuleFrom }, {
+      waiting: () => (options?.storedDrafts?.(th.thread_id) ?? []).filter((draft) => draft.state === 'pending_review' && draft.sourceMessageId),
+      isGone: (draft) => filterMeta.goneByThread.get(th.thread_id)?.has(messageKey(draft.sourceMessageId, draft.createdAt)!) ?? false,
+      isAsked: (messageId) => options?.isAsked?.(th.thread_id, messageId) ?? false,
+    }));
 
     const blockedOnMeSummary: string[] = [];
     const waitingOnOthersSummary: string[] = [];
@@ -8295,8 +8357,7 @@ async function readT3History(
         if (threadMsgs[j].role === 'assistant') buriedTurns++;
       }
 
-      const ask = readClosingAsk(th.thread_id, th.title, askMsg.text ?? '', entry.block);
-      const primaryDraft = ask.drafts[0] ?? null;
+      const ask = readClosingAsk(th.thread_id, th.title, askMsg.text ?? '', entry.block, askMsg.drafts);
       if (seenFingerprints.has(ask.fingerprint)) continue;
       seenFingerprints.add(ask.fingerprint);
 
@@ -8318,8 +8379,7 @@ async function readT3History(
           closingState: entry.block.state,
           openPrCount: openPrs.length,
           pullRequests: tracked,
-          ...(primaryDraft && { draftId: draftIdFor(th.thread_id, askMsg.message_id, primaryDraft) }),
-          ...draftLines(ask),
+          ...draftFacts(askMsg.message_id, ask.drafts, nameDrafts),
           ...(entry.read?.answered && { answeredDecisions: entry.read.answered }),
           ...(entry.read?.closed && { closedByWords: entry.read.closed }),
         },
@@ -8360,7 +8420,7 @@ async function readT3History(
         // The same rule as in `upsertCard`: a later draft that still waits is an ask of its own.
         const isFreshEpisode =
           Number.isFinite(inputAskMs) &&
-          (meta.resolutionNote === 'pr_closed' || (card.metadata.draftId && !options?.isDraftClosed?.(card.metadata.draftId))
+          (meta.resolutionNote === 'pr_closed' || (card.metadata.draftId && draftIdsOf(card.metadata).some((id) => !options?.isDraftClosed?.(id)))
             ? Boolean(card.askMessageId) &&
               card.askMessageId !== (meta.askMessageId ?? null) &&
               Number.isFinite(existingAskMs) &&
@@ -8550,6 +8610,7 @@ async function readT3History(
     filterMeta.metadataUnavailable ||
     coverage.threadsOmitted > 0 ||
     coverage.messageWindowsTruncated > 0 ||
+    draftsUnread > 0 ||
     coverage.asksOmitted > 0 ||
     Boolean(coverage.threadsUnread);
   return {

@@ -36,13 +36,16 @@ const MENU = 'Which menu for the dinner, fish or pasta?';
 const LABEL = 'Which label colour, red or blue?';
 const BAND = 'Which band, jazz or swing?';
 const FIVE = [PARTS, VENUE, MENU, LABEL, BAND];
+const HALL = 'Cancel the booking of the old hall?';
 
 let t3: ReturnType<typeof createHarness>;
 let server: Awaited<ReturnType<typeof createApp>>;
 let last: number;
 let count: number;
-/** What the made-up plan says that these words settle. It is unsure of words that are not named here. */
+/** What the made-up plan says that these words settle, and open again. It is unsure of words that are not named here. */
 let settles: Map<string, string[]>;
+const SECOND = 'Wait, what does the fish cost?';
+const opensAgain = new Map([[SECOND, [MENU]]]);
 /** What was put to it, and what holds its answer back. */
 let read: AnswerQuestion[];
 let hold: Promise<void> | null;
@@ -100,6 +103,11 @@ const queue = {
   drops: async ({ run }: Sent) => setRun(run, { status: 'cancelled' }, await now()),
   /** T3 cannot start the agent. */
   fails: async ({ run }: Sent) => setRun(run, { status: 'failed' }, await now()),
+  /** The person changes it while it waits. T3 keeps the time at which they first wrote it. */
+  async changes({ run, message, at }: Sent, text: string) {
+    t3.seedMessage(message, 'th-1', 'user', text, at, { createdBy: 'user', runId: run, updatedAt: await now() });
+    changed();
+  },
   /** It goes into the run that is under way. The run it waited for is over then. */
   async joins({ run, message, text, at }: Sent, into: string) {
     t3.seedMessage(message, 'th-1', 'user', text, at, { createdBy: 'user', runId: into, inputIntent: 'promoted_queued_to_steer' });
@@ -112,8 +120,11 @@ const plan = async (question: AnswerQuestion): Promise<AnswerReading> => {
   await hold;
   const settled = settles.get(question.words);
   return {
-    items: question.items.map(({ number, ask }) => (settled?.includes(ask) ? { number, settled: 'yes', words: question.words }
-      : { number, settled: settled ? 'no' : 'unsure', words: '' })),
+    items: question.items.map(({ number, ask, settledBy }) => {
+      if (settled?.includes(ask)) return { number, settled: 'yes', words: question.words };
+      if (settledBy !== null) return { number, settled: opensAgain.get(question.words)?.includes(ask) ? 'open_again' : 'unsure', words: '' };
+      return { number, settled: settled || opensAgain.has(question.words) ? 'no' : 'unsure', words: '' };
+    }),
     asksBack: question.words.endsWith('?'),
   };
 };
@@ -131,7 +142,7 @@ const shown = () => open().map((card) => {
 /** T3 is read, what the person wrote is read, and what comes of it is on the list. */
 async function sync() {
   await server.sync.syncNow(true);
-  await vi.waitFor(() => { expect(open().filter((card) => server.sync.answers!.readingOf(card))).toEqual([]); }, { timeout: 5_000 });
+  await vi.waitFor(() => { expect(all().filter((card) => server.sync.answers!.readingOf(card))).toEqual([]); }, { timeout: 5_000 });
   await server.sync.syncNow(true);
 }
 /** The person opens the card again that their words had closed. */
@@ -242,6 +253,18 @@ describe('an ask that the agent repeats before it has the answer', { timeout: 60
       expect(shown()).toEqual(UNSETTLED);
     });
 
+  it.each(WAYS)('leaves the list once more when T3 brings what the person wrote %s to the agent after all', async (_where, write) => {
+    settles.set('accept on all', FIVE);
+    const { waiting } = await meanwhile(write);
+    expect(shown()).toEqual([]);
+    await queue.fails(waiting);
+    await sync();
+    expect(shown()).toEqual(UNSETTLED);
+    await queue.begins(waiting);
+    await sync();
+    expect(shown()).toEqual([]);
+  });
+
   it.each(WAYS)('is open again on the newer card too when what the person wrote %s is taken out of the queue', async (_where, write) => {
     const { waiting, repeats } = await meanwhile(write);
     await repeats();
@@ -269,6 +292,98 @@ describe('an ask that the agent repeats before it has the answer', { timeout: 60
     expect(shown()).toEqual(both);
     await repeats();
     expect(shown()).toEqual(both);
+  });
+
+  it.each(WAYS)('leaves open what the agent asks for the first time after the person wrote %s', async (_where, write) => {
+    settles.set('accept on all', FIVE);
+    const { run, waiting } = await meanwhile(write);
+    expect(shown()).toEqual([]);
+    await agent.asks(run, [...FIVE, HALL]);
+    await sync();
+    const all = Object.fromEntries(FIVE.map((ask) => [ask, 'accept on all']));
+    expect(shown()).toEqual([{ open: [HALL], settled: all }]);
+    // T3 can date what waited by when it begins on it.
+    t3.seedMessage(waiting.message, 'th-1', 'user', waiting.text, await now(), { createdBy: 'user', runId: waiting.run });
+    changed();
+    await sync();
+    expect(shown()).toEqual([{ open: [HALL], settled: all }]);
+    expect(read).toHaveLength(1);
+  });
+
+  it.each(WAYS)('leaves something else open that the agent asks alone after the person wrote %s', async (_where, write) => {
+    settles.set('accept on all', FIVE);
+    const { run } = await meanwhile(write);
+    await agent.asks(run, [HALL]);
+    await sync();
+    expect(shown()).toEqual([{ open: [HALL], settled: {} }]);
+    expect(read).toHaveLength(1);
+  });
+
+  it('settles nothing with words that no plan had read before the agent repeated the ask with more in it', async () => {
+    settles.set('accept on all', [...FIVE, HALL]);
+    await start();
+    const { run } = await sends('Look at the lights too.', { by: 'agent' });
+    await sends('accept on all', { waits: true });
+    await agent.asks(run, [...FIVE, HALL]);
+    await sync();
+    expect(shown()).toEqual([{ open: [...FIVE, HALL], settled: {} }]);
+  });
+
+  it.each([['before', false], ['before', true], ['after', false], ['after', true]] as const)(
+    'counts words that the person changed in the queue %s the agent asked for more from when they changed them, first ones read: %s', async (when, isRead) => {
+      settles.set('accept on all', [...FIVE, HALL]);
+      await start();
+      const { run } = await sends('Look at the lights too.', { by: 'agent' });
+      const waiting = await sends('I look at it tonight.', { waits: true });
+      if (isRead) await sync();
+      if (when === 'before') await queue.changes(waiting, 'accept on all');
+      await agent.asks(run, [...FIVE, HALL]);
+      if (when === 'after') await queue.changes(waiting, 'accept on all');
+      await sync();
+      expect(shown()).toEqual(when === 'after' ? [] : [{ open: [...FIVE, HALL], settled: {} }]);
+    });
+
+  /** All of it is settled, and nothing is left of the card. */
+  async function closedBy(write: (text: string) => Promise<Sent>) {
+    settles.set('accept on all', FIVE);
+    const given = await meanwhile(write);
+    expect(shown()).toEqual([]);
+    return given;
+  }
+  const AGAIN = [{ open: [MENU], settled: Object.fromEntries(FIVE.filter((ask) => ask !== MENU).map((ask) => [ask, 'accept on all'])) }];
+
+  it.each(WAYS)('opens what the person asks about next, after what they wrote %s had closed the card', async (_where, write) => {
+    const { waiting, repeats } = await closedBy(write);
+    const second = await sends(SECOND, { waits: true });
+    await sync();
+    expect(shown()).toEqual(AGAIN);
+    await repeats();
+    expect(shown()).toEqual(AGAIN);
+    expect(read.map(({ words }) => words)).toEqual(['accept on all', SECOND]);
+    await queue.begins(waiting);
+    await queue.begins(second);
+    await agent.asks(second.run, [MENU], 'The fish is 40.');
+    await sync();
+    expect(shown()).toEqual([{ open: [MENU], settled: {} }]);
+  });
+
+  it('opens it on the newer card as well, when the agent had repeated the ask before the person thought again', async () => {
+    const { repeats } = await closedBy(WAYS[1][1]);
+    await repeats();
+    expect(shown()).toEqual([]);
+    await sends(SECOND, { waits: true });
+    await sync();
+    expect(shown()).toEqual(AGAIN);
+  });
+
+  it('leaves the card closed for what the person writes once the agent has gone on with the answer', async () => {
+    const { waiting } = await closedBy(WAYS[1][1]);
+    await queue.begins(waiting);
+    await agent.ends(waiting.run, 'I order all of it.');
+    await sends(SECOND);
+    await sync();
+    expect(shown()).toEqual([]);
+    expect(read).toHaveLength(1);
   });
 
   it('adds up what several messages settle, each with its own words', async () => {
@@ -361,6 +476,83 @@ describe('an ask that the agent repeats before it has the answer', { timeout: 60
   });
 });
 
+describe('answers in lines with the numbers of the items, while they wait in the queue of T3', { timeout: 60_000 }, () => {
+  const LINES = ['1. accept A, B and C', '2. the mill', '3. pasta', '4. blue', '5. jazz'];
+  /** The agent is in the middle of a run when they are written, and ends it with the same items. */
+  async function meanwhile(write: () => Promise<Sent>, { items = FIVE, reads = true } = {}) {
+    await start(items, { reads });
+    const { run } = await sends('Look at the lights too.', { by: 'agent' });
+    await sync();
+    const waiting = await write();
+    await sync();
+    return { waiting, repeats: async (more = items) => { await agent.asks(run, more); await sync(); } };
+  }
+  const GIVEN = WAYS.flatMap(([where, write]) => [true, false].map((reads) => [where, reads ? 'a plan can read' : 'none can', write, reads] as const));
+
+  it.each(GIVEN)('close all five at once, written %s, where %s', async (_where, _plan, write, reads) => {
+    const { waiting, repeats } = await meanwhile(() => write(LINES.join('\n')), { reads });
+    expect(open()).toEqual([]);
+    expect(server.store.listCards('done')[0].metadata.closedByWords).toMatchObject({ said: waiting.message });
+    await repeats();
+    expect(open()).toEqual([]);
+    await queue.begins(waiting);
+    await agent.done(waiting.run);
+    await sync();
+    expect(open()).toEqual([]);
+    expect(read).toEqual([]);
+  });
+
+  it.each(GIVEN)('leave the one open that has no line, written %s, where %s', async (_where, _plan, write, reads) => {
+    const { waiting, repeats } = await meanwhile(() => write(LINES.filter((line) => !line.startsWith('3')).join('\n')), { reads });
+    const four = { [PARTS]: 'accept A, B and C', [VENUE]: 'the mill', [LABEL]: 'blue', [BAND]: 'jazz' };
+    expect(shown()).toEqual([{ open: [MENU], settled: four }]);
+    // What the agent asks for the first time is newer than the lines, whatever number it has.
+    await repeats([...FIVE, HALL]);
+    expect(shown()).toEqual([{ open: [MENU, HALL], settled: four }]);
+    expect(read).toEqual([]);
+    await queue.drops(waiting);
+    await sync();
+    expect(shown()).toEqual([{ open: [...FIVE, HALL], settled: {} }]);
+  });
+
+  it.each(WAYS.flatMap(([where, write]) => ['later', '?'].map((words) => [words, where, write] as const)))(
+    'has the plan read "3. %s", written %s, and counts the other four when none can', async (words, _where, write) => {
+      const text = LINES.map((line) => (line.startsWith('3') ? `3. ${words}` : line)).join('\n');
+      const four = { [PARTS]: 'accept A, B and C', [VENUE]: 'the mill', [LABEL]: 'blue', [BAND]: 'jazz' };
+      await meanwhile(() => write(text), { reads: false });
+      expect(shown()).toEqual([{ open: [MENU], settled: four }]);
+      await server.app.close();
+      vi.restoreAllMocks();
+      t3.cleanup();
+      runs.clear();
+      t3 = createHarness();
+      t3.seedThread('th-1');
+      settles.set(text, []);
+      await meanwhile(() => write(text));
+      expect(read.map((question) => question.words)).toEqual([text]);
+      expect(shown()).toEqual(UNSETTLED);
+    }
+  );
+
+  it('count more than a button for the same item, also Defer', async () => {
+    const TASKS = ['Call the bank about the new card', 'Sign the lease of the hall', 'Pay the deposit for the band'];
+    const typed = ['1. Move to Tuesday next week.', '2. Move to Tuesday next week.', '3. Move to 31 Dec.'];
+    const { waiting, repeats } = await meanwhile(() => fromCard('decide', {
+      decisions: [{ index: 0, choice: 'hold', expectedAsk: TASKS[0] }], note: typed.join('\n'), expectedAskMessageId: open()[0].askMessageId,
+    }), { items: TASKS });
+    expect(waiting.text.split('\n').slice(-3)).toEqual(typed);
+    expect(waiting.text).not.toContain('Defer');
+    expect(open()).toEqual([]);
+    await repeats();
+    expect(open()).toEqual([]);
+    await queue.begins(waiting);
+    await agent.done(waiting.run);
+    await sync();
+    expect(open()).toEqual([]);
+    expect(read).toEqual([]);
+  });
+});
+
 describe('an ask with one item that the agent repeats before it has the answer', { timeout: 60_000 }, () => {
   async function meanwhile(write: (text: string) => Promise<Sent>, words: string) {
     await start([VENUE]);
@@ -395,5 +587,20 @@ describe('an ask with one item that the agent repeats before it has the answer',
     await queue.begins(waiting);
     await sync();
     expect(open()).toHaveLength(1);
+  });
+
+  it('closes with the second message in T3 while the plan still reads that the first one leaves it open', async () => {
+    settles.set('Dim the lights in the hall.', []).set('The mill, please.', [VENUE]);
+    await start([VENUE]);
+    let go = () => {};
+    hold = new Promise((resolve) => { go = resolve; });
+    await sends('Dim the lights in the hall.', { waits: true });
+    await server.sync.syncNow(true);
+    await sends('The mill, please.', { waits: true });
+    await now();
+    go();
+    await vi.waitFor(() => expect(open()).toHaveLength(1), { timeout: 5_000 });
+    await sync();
+    expect(open()).toEqual([]);
   });
 });

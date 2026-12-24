@@ -99,7 +99,7 @@ function dusk(t3: Thread, { withPlan = true, waitMs = 60_000, store = new Store(
   const alerts: string[] = [];
   const news: string[] = [];
   const answers = new AnswerReader({
-    store, waitMs, canRead: () => withPlan, isBusy: () => false, read: reads.readAnswer,
+    store, waitMs, canRead: () => withPlan, isBusy: () => false, asksBack: (_, words) => words.trim().endsWith('?'), read: reads.readAnswer,
     changed: (key) => { news.push(key); machines.heard(key); }, answered: (card) => machines.answered(shownAsk(linkedSource(card)!)),
   });
   const none = path.join(path.dirname(database()), 'none');
@@ -208,13 +208,17 @@ describe('Words typed in the T3 of another machine', () => {
     t3.queues('words-1', 'accept on all', 5, 'run-3');
     t3.queues('words-2', 'yes, send it', 6, 'run-4');
     t3.queues('words-3', 'I am signed in', 7, 'run-5');
-    expect(d.asked.map(({ question }) => question.words)).toEqual(['accept on all', 'yes, send it', 'I am signed in']);
-    d.says({ 1: 'accept on all' }, { at: 0 });
-    d.says({ 2: 'yes, send it' }, { at: 1 });
-    await soon(() => expect(d.list()).toEqual([['ask-1', [3]]]));
+    // One after the other, since a later message goes on from what the earlier ones settled.
+    const asked = () => d.asked.map(({ question }) => question.words);
+    expect(asked()).toEqual(['accept on all']);
+    d.says({ 1: 'accept on all' });
+    await soon(() => expect(asked()).toEqual(['accept on all', 'yes, send it']));
+    d.says({ 2: 'yes, send it' });
+    await soon(() => expect(asked()).toEqual(['accept on all', 'yes, send it', 'I am signed in']));
+    expect(d.list()).toEqual([['ask-1', [3]]]);
     t3.ends('ask-2', ASKS(...FIVE.slice(0, 3)), 15);
     expect(d.list()).toEqual([['ask-2', [3]]]);
-    d.says({ 3: 'I am signed in' }, { at: 2 });
+    d.says({ 3: 'I am signed in' });
     await soon(() => expect(d.list()).toEqual([]));
     expect(d.card('ask-2')).toMatchObject({ status: 'done' });
     expect(d.asked).toHaveLength(3);

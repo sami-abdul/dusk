@@ -18,6 +18,10 @@
 - [x] 3.6 "Reading your answer" for about ten seconds at most, and the rules when no plan can read
 - [x] 3.7 More words on a card that words closed go out, and an answer that waited does not go out after newer words
 - [x] 3.8 The words that a person agrees to name their answers
+- [x] 3.9 Words settle nothing that the agent asked for the first time after they were written
+- [x] 3.10 Several messages to one ask count in the order they were written, and a question opens the item it is about
+- [x] 3.11 A press, also Hold, counts more than words from before it, and opens a card that they had closed
+- [x] 3.12 Lines with the numbers of the items settle them without a plan, and count more than a button for the same item
 
 ## 4. The page
 

@@ -26,16 +26,19 @@ function about(inbox: Inbox, id: string) {
     .map(([index, { choice, text, by }]) => [Number(index) + 1, by ?? choice, text]);
   const reply = (message: string, more: object = {}) =>
     inbox.post(`${url}/reply`, { message, clientRequestId: randomUUID(), expectedAskMessageId: now().askMessageId, ...more });
-  const press = (index: number, choice: 'approve' | 'override', waitedMs?: number, more: object = {}) => inbox.post(`${url}/decide`, {
+  const press = (index: number, choice: 'approve' | 'override' | 'hold', waitedMs?: number, more: object = {}) => inbox.post(`${url}/decide`, {
     decisions: [{ index, choice, expectedAsk: now().items[index].ask, ...(choice === 'override' ? { overrideText: 'no' } : {}), ...more }],
     clientRequestId: randomUUID(), expectedAskMessageId: now().askMessageId, waitedMs });
+  /** Presses Defer on the first item and types this below, in one message. */
+  const defersAndTypes = (note: string) => inbox.post(`${url}/decide`, { decisions: [{ index: 0, choice: 'hold', expectedAsk: now().items[0].ask }],
+    note, clientRequestId: randomUUID(), expectedAskMessageId: now().askMessageId });
   /** The card as a page gets it. */
   const shown = async () => (await inbox.app.inject('/api/snapshot')).json().cards.find((card: InboxCard) => card.id === id) as InboxCard;
   /** Undo, as the page sends it. */
   const undo = () => inbox.app.inject({ method: 'POST', url: '/api/cards/batch-restore', payload: { entries: [{
     id, status: 'open', expectedStatus: 'done', expectedResolutionNote: now().resolutionNote, expectedAskMessageId: now().askMessageId }] } });
   const closedBy = () => (now().metadata.closedByWords as ClosedByWords | undefined)?.words;
-  return { id, now, answered, reply, press, shown, undo, closedBy };
+  return { id, now, answered, reply, press, defersAndTypes, shown, undo, closedBy };
 }
 const soon = (check: () => void) => vi.waitFor(check, { timeout: 3000 });
 
@@ -60,8 +63,9 @@ describe('What a person writes folds what it settles, at once', () => {
     reads.says({ 1: 'accept on all' });
     await soon(() => expect(answered()).toHaveLength(1));
     await reply('send it, and I am signed in', { markDone: false });
-    // What is settled is no part of the next question, and the words before go along.
-    expect(reads.asked[1].question).toMatchObject({ before: ['accept on all'], items: [{ number: 2 }, { number: 3 }] });
+    // What is settled goes along as such, so that the person can take it back.
+    expect(reads.asked[1].question).toMatchObject({ before: ['accept on all'], items: [
+      { number: 1, settledBy: 'accept on all' }, { number: 2, settledBy: null }, { number: 3, settledBy: null }] });
     reads.says({ 2: 'send it', 3: 'I am signed in' });
     await soon(() => expect(now().status).toBe('done'));
     expect(closedBy()).toBe('send it, and I am signed in');
@@ -98,28 +102,92 @@ describe('What a person writes folds what it settles, at once', () => {
     expect(await shown()).not.toHaveProperty('reading');
   });
 
-  it('leaves it to the word rules when no plan can read, and closes no card with several open items by them until then', async () => {
-    const { t3, reads, reply, now, undo, closedBy } = await laptop({ kind: 'decision' });
+  it('leaves all of a card with several open items open when no plan can read, as the word rules do', async () => {
+    const { inbox, reads, reply, now, answered } = await laptop({ kind: 'decision' });
     expect(await reply('accept on all')).toMatchObject({ status: 200, keptOpen: true });
+    expect(inbox.answers.readingOf(now())).toBeTruthy();
+    reads.asked[0].answer(null);
+    await soon(() => expect(inbox.answers.readingOf(now())).toBeUndefined());
+    const without = await laptop({ kind: 'decision' }, false);
+    expect(await without.reply('accept on all')).toMatchObject({ status: 200, keptOpen: true });
+    for (const one of [{ now, answered }, without]) expect([one.now().status, one.answered()]).toEqual(['open', []]);
+  });
+
+  it('has the word rules close a card once no plan can read, where all but one item is about a draft that went out', async () => {
+    const { inbox, t3, reads, reply, now, undo, closedBy } = await laptop({ kind: 'decision', items: [item('Which colour for the button?'), item('Shall I send the draft?')] });
+    inbox.store.upsertCommsItem({ id: 'draft-1', workspace: 'general', channel: 'Mail', direction: 'outbound_draft', state: 'approved', contact: 'Dana Reyes',
+      subject: '', preview: 'Hello', fullText: 'Hello', sourceFile: null, sourceMessageId: t3.askId, threadId: 'thread-1', threadLink: null, createdAt: at(2), updatedAt: at(2) });
+    expect(await reply('the blue one')).toMatchObject({ status: 200, keptOpen: true });
     expect(now().status).toBe('open');
     reads.asked[0].answer(null);
     // It leaves some time after the press, so the page says which words closed it, with Undo.
-    await soon(() => expect(now()).toMatchObject({ status: 'done', resolutionNote: 'accept on all', metadata: {
-      closedByWords: { words: 'accept on all', said: t3.answerIds()[0], at: expect.any(String) } } }));
+    await soon(() => expect(now()).toMatchObject({ status: 'done', resolutionNote: 'the blue one', metadata: {
+      closedByWords: { words: 'the blue one', said: t3.answerIds()[0], at: expect.any(String) } } }));
     expect((await undo()).json()).toMatchObject({ restoredCount: 1 });
     expect(now()).toMatchObject({ status: 'open' });
     expect(closedBy()).toBeUndefined();
-
-    const without = await laptop({ kind: 'decision' }, false);
-    expect(await without.reply('accept on all')).toMatchObject({ status: 200, keptOpen: false });
-    expect(without.now().status).toBe('done');
-    expect(without.closedBy()).toBeUndefined();
   });
 
   it('is not asked about a confirmed draft, a draft at all, or a card of no agent', async () => {
     const { reads, reply } = await laptop({ kind: 'outbound_draft', items: [] });
     await reply('Make it shorter');
     expect(reads.asked).toHaveLength(0);
+  });
+});
+
+const FIVE = ['Which colour?', 'Rename the folder?', 'Which day?', 'Keep the logo?', 'How many seats?'];
+const LINES = ['1. blue', '2. yes', '3. Tuesday', '4. no', '5. 12'];
+const MOVED = ['1. Move to Tuesday next week.', '2. Move to Tuesday next week.', '3. Move to 31 Dec.'];
+
+describe('Lines with the numbers of the items', () => {
+  const ASKED = { kind: 'decision' as const, items: FIVE.map((ask) => item(ask)) };
+
+  it.each([['a plan can read', true], ['none can', false]])('close the card as soon as T3 has them, where %s, and Undo brings it back', async (_plan, withPlan) => {
+    const { t3, reads, reply, now, answered, closedBy, undo } = await laptop(ASKED, withPlan);
+    expect(await reply(LINES.join('\n'))).toMatchObject({ status: 200, keptOpen: true });
+    await soon(() => expect(now().status).toBe('done'));
+    expect(answered()).toEqual([[1, 'words', 'blue'], [2, 'words', 'yes'], [3, 'words', 'Tuesday'], [4, 'words', 'no'], [5, 'words', '12']]);
+    expect(closedBy()).toBe(LINES.join('\n'));
+    expect(t3.answers()).toHaveLength(1);
+    expect(reads.asked).toHaveLength(0);
+    expect((await undo()).json()).toMatchObject({ restoredCount: 1 });
+    expect([now().status, answered()]).toEqual(['open', []]);
+  });
+
+  it('settle nothing when they did not reach the agent', async () => {
+    const { t3, reply, now, answered } = await laptop(ASKED);
+    t3.state.next = 'refused';
+    expect((await reply(LINES.join('\n'))).status).not.toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect([now().status, answered()]).toEqual(['open', []]);
+  });
+
+  it('count together with the buttons for other items, and more than one for the same item', async () => {
+    const { t3, reads, defersAndTypes, now, answered } = await laptop(ASKED);
+    expect(await defersAndTypes('2. yes\n3. later')).toMatchObject({ status: 200, allResolved: false });
+    expect(t3.answers()).toEqual([expect.stringMatching(/\n1\. Defer for now\. Do not act on this yet\.\n\n2\. yes\n3\. later$/)]);
+    expect(answered()).toEqual([[2, 'override', 'yes']]);
+    expect(await defersAndTypes('1. blue\n3. Tuesday\n4. no\n5. 12')).toMatchObject({ status: 200, allResolved: true });
+    expect(t3.answers()[1]).toMatch(/\n\n1\. blue\n3\. Tuesday\n4\. no\n5\. 12$/);
+    expect(t3.answers()[1]).not.toContain('Defer');
+    expect(now().status).toBe('done');
+    expect(reads.asked).toHaveLength(0);
+  });
+
+  it('count more than a button also when they ask something or put the item off, and leave it open then', async () => {
+    const { t3, inbox, id, now, answered } = await laptop(ASKED);
+    const approves = (note: string) => inbox.post(`/api/cards/${encodeURIComponent(id)}/decide`, { note, clientRequestId: randomUUID(), expectedAskMessageId: now().askMessageId,
+      decisions: [{ index: 0, choice: 'override', overrideText: 'red', expectedAsk: FIVE[0], expectedPriorAnsweredAt: now().metadata.answeredDecisions
+        ? (now().metadata.answeredDecisions as StoredAnsweredDecisionsState).revisions?.[0] ?? null : null }] });
+    expect(await approves('1. which one is cheaper?')).toMatchObject({ status: 200, allResolved: false });
+    expect(await approves('1. wait, not yet')).toMatchObject({ status: 200, allResolved: false });
+    expect(t3.answers()).toEqual([expect.stringMatching(/\n\n1\. which one is cheaper\?$/), expect.stringMatching(/\n\n1\. wait, not yet$/)]);
+    expect(t3.answers().join()).not.toContain('red');
+    expect([now().status, answered()]).toEqual(['open', []]);
+    // Any other text says nothing against the button.
+    expect(await approves('Take your time.\n1. blue')).toMatchObject({ status: 200, allResolved: false });
+    expect(t3.answers()[2]).toMatch(/\n1\. Override: red\n\nTake your time\.\n1\. blue$/);
+    expect(answered()).toEqual([[1, 'override', 'red']]);
   });
 });
 
@@ -208,7 +276,7 @@ describe('The person goes on while their words are read, or after they closed th
   });
 
   it('takes a second message on a card that the first one closed, and opens it for a question back', async () => {
-    const { inbox, t3, reads, reply, answered, now } = await laptop();
+    const { inbox, t3, reads, reply, answered, now, shown } = await laptop();
     await reply('all of it, I am signed in too', { markDone: false });
     reads.says({ 1: 'all of it', 2: 'all of it', 3: 'I am signed in too' });
     await soon(() => expect(now().status).toBe('done'));
@@ -219,28 +287,60 @@ describe('The person goes on while their words are read, or after they closed th
     expect(now().status).toBe('done');
 
     expect(await reply('wait, what does B cost?')).toMatchObject({ status: 200, keptOpen: false });
-    expect(reads.asked.at(-1)!.question.items.map(({ number }) => number)).toEqual([1, 2, 3]);
-    const { question, answer } = reads.asked.at(-1)!;
-    answer({ asksBack: true, items: question.items.map(({ number }) => ({ number, settled: number === 1 ? 'no' : 'unsure', words: '' })) });
+    expect(reads.asked.at(-1)!.question.items.map(({ settledBy }) => settledBy)).toEqual(['all of it', 'all of it', 'I am signed in too']);
+    // The page keeps the card while they are read.
+    expect((await shown()).reading?.since).toBeTruthy();
+    reads.says({}, { again: [1] });
     await soon(() => expect(now().status).toBe('open'));
+    expect(await shown()).not.toHaveProperty('reading');
     expect(answered().map(([number]) => number)).toEqual([2, 3]);
     // What the first message had settled stays open for the reader of T3 too.
     const words = t3.answerIds().map((messageId, index) => ({ messageId, text: t3.answers()[index], at: at(3 + index) }));
     expect(inbox.answers.look(now(), words)).toMatchObject({ closed: null, answered: { items: { 1: {}, 2: {} } } });
     expect(t3.answers()).toHaveLength(3);
   });
+
+  it('opens a card that words have just closed when an item goes on Hold', async () => {
+    const { inbox, t3, reads, reply, press, answered, now, shown, closedBy } = await laptop();
+    await reply('all of it, I am signed in too', { markDone: false });
+    reads.says({ 1: 'all of it', 2: 'all of it', 3: 'I am signed in too' });
+    await soon(() => expect(now().status).toBe('done'));
+    // The page had not heard of it yet.
+    expect(await press(1, 'hold', 0)).toMatchObject({ status: 200, allResolved: false });
+    expect(await shown()).toMatchObject({ status: 'open', resolutionNote: null });
+    expect(closedBy()).toBeUndefined();
+    expect(answered()).toEqual([[1, 'words', 'all of it'], [3, 'words', 'I am signed in too']]);
+    expect(t3.answers()).toHaveLength(2);
+    // The same words settle it no more for the reader of T3, which may date them later.
+    const look = inbox.answers.look(now(), [{ messageId: t3.answerIds()[0], text: t3.answers()[0], at: new Date().toISOString() }]);
+    expect(look.closed).toBeNull();
+    expect(Object.keys(look.answered!.items)).toEqual(['0', '2']);
+    // It counts as soon as they say more.
+    await reply('fine, send it', { markDone: false });
+    reads.says({ 2: 'send it' });
+    await soon(() => expect(now().status).toBe('done'));
+  });
+
+  it('keeps an item on Hold that was pressed while the words before it were read', async () => {
+    const { reads, reply, press, answered, now } = await laptop();
+    await reply('all of it, I am signed in too', { markDone: false });
+    expect(await press(1, 'hold', 0)).toMatchObject({ status: 200 });
+    reads.says({ 1: 'all of it', 2: 'all of it', 3: 'I am signed in too' });
+    await soon(() => expect(answered()).toEqual([[1, 'words', 'all of it'], [3, 'words', 'I am signed in too']]));
+    expect(now().status).toBe('open');
+  });
 });
 
 describe('A card of a linked computer', () => {
   const ASKS = ['The contract is ready.', '', 'NEEDS YOU', 'Needs operator: 1. Accept A, B and C 2. Send it to Dana Reyes? 3. Sign in to the shop once',
     'Default: 1. none 2. I keep it 3. none'].join('\n');
-  async function studio() {
-    const t3 = await fakeT3('studio', '', ASKS);
+  async function studio(asks = ASKS, count = 3) {
+    const t3 = await fakeT3('studio', '', asks);
     const reads = plan();
     const inbox = await startInbox(t3, { readAnswer: reads.readAnswer });
     const card = await vi.waitFor(() => {
       const found = inbox.store.getCardByAsk('@studio/thread-1', t3.askId);
-      expect(found?.items).toHaveLength(3);
+      expect(found?.items).toHaveLength(count);
       return found!;
     }, { timeout: 5000 });
     return { t3, inbox, reads, ...about(inbox, card.id) };
@@ -268,6 +368,83 @@ describe('A card of a linked computer', () => {
     expect((await undo()).json()).toMatchObject({ restoredCount: 1 });
     await inbox.shows('Send it to Dana Reyes?');
     expect(answered()).toEqual([[1, 'words', 'accept on all']]);
+  });
+
+  const numbered = (asks: string[]) => ['Here is where it stands.', '', 'NEEDS YOU', `Needs operator: ${asks.map((ask, index) => `${index + 1}. ${ask}`).join(' ')}`,
+    `Default: ${asks.map((_, index) => `${index + 1}. none`).join(' ')}`].join('\n');
+
+  it('closes it for lines with the numbers of the items, on the link too, while the message waits there', async () => {
+    const { t3, inbox, reads, reply, now, answered } = await studio(numbered(FIVE), 5);
+    await inbox.shows(FIVE[0]);
+    expect(await reply(LINES.filter((line) => !line.startsWith('4')).join('\n'))).toMatchObject({ status: 200, keptOpen: true });
+    await soon(() => expect(answered().map(([number]) => number)).toEqual([1, 2, 3, 5]));
+    await inbox.shows(FIVE[3]);
+    expect(now().status).toBe('open');
+    expect(await reply('4. no')).toMatchObject({ status: 200 });
+    await soon(() => expect(now().status).toBe('done'));
+    await inbox.shows();
+    expect(t3.answers()).toHaveLength(2);
+    expect(reads.asked).toHaveLength(0);
+  });
+
+  it('closes it for such lines that were typed beside Defer', async () => {
+    const TASKS = ['Call the bank about the new card', 'Sign the lease of the hall', 'Pay the deposit for the band'];
+    const { t3, inbox, defersAndTypes, now } = await studio(numbered(TASKS), 3);
+    await inbox.shows(TASKS[0]);
+    expect(await defersAndTypes(MOVED.join('\n'))).toMatchObject({ status: 200, allResolved: true });
+    expect(now().status).toBe('done');
+    await inbox.shows();
+    expect(t3.answers()).toEqual([expect.stringMatching(/1\. Move to Tuesday next week\.\n2\. Move to Tuesday next week\.\n3\. Move to 31 Dec\.$/)]);
+    expect(t3.answers()[0]).not.toContain('Defer');
+  });
+
+  it('opens it again, on the link too, for a question back after the words that closed it', async () => {
+    const { t3, inbox, reads, reply, now, answered } = await studio();
+    await reply('all of it, I am signed in too', { markDone: false });
+    reads.says({ 1: 'all of it', 2: 'all of it', 3: 'I am signed in too' });
+    await soon(() => expect(now().status).toBe('done'));
+    await inbox.shows();
+    await reply('wait, what does B cost?');
+    reads.says({}, { again: [1] });
+    await soon(() => expect(now().status).toBe('open'));
+    await inbox.shows('Accept A, B and C');
+    expect(answered().map(([number]) => number)).toEqual([2, 3]);
+    // T3 shows both messages by now, and neither answers it.
+    t3.agent('One moment.');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(now().status).toBe('open');
+    expect(await reply('fine, accept on all')).toMatchObject({ status: 200 });
+    reads.says({ 1: 'accept on all' });
+    await soon(() => expect(now().status).toBe('done'));
+    await inbox.shows();
+  });
+
+  it('opens it again, on the link too, when an item goes on Hold', async () => {
+    const { t3, inbox, reads, reply, press, now, answered } = await studio();
+    await reply('all of it, I am signed in too', { markDone: false });
+    reads.says({ 1: 'all of it', 2: 'all of it', 3: 'I am signed in too' });
+    await soon(() => expect(now().status).toBe('done'));
+    await inbox.shows();
+    expect(await press(1, 'hold', 0)).toMatchObject({ status: 200 });
+    await inbox.shows('Send it to Dana Reyes?');
+    expect(answered().map(([number]) => number)).toEqual([1, 3]);
+    t3.agent('One moment.');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(now().status).toBe('open');
+  });
+
+  it('opens one with a single item again when the plan is sure that nothing was settled', async () => {
+    const { t3, inbox, reads, reply, now } = await studio('Done.\n\nNEEDS YOU\nNeeds operator: Merge the branch?\nDefault: I leave it open', 1);
+    await inbox.shows('Merge the branch?');
+    expect(await reply('I look at it tonight')).toMatchObject({ status: 200, keptOpen: false });
+    expect(now().status).toBe('done');
+    await inbox.shows();
+    reads.says({});
+    await soon(() => expect(now().status).toBe('open'));
+    await inbox.shows('Merge the branch?');
+    t3.agent('Fine.');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(now().status).toBe('open');
   });
 
   it('reads an answer that T3 had when the connection broke', async () => {

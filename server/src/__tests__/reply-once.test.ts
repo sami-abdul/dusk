@@ -54,6 +54,17 @@ describe('An answer to a card of this device is one message in T3', () => {
     expect(inbox.store.listRecentAudit().filter((entry) => entry.action === 't3_reply').map((entry) => entry.detail)).toEqual(['Use blue']);
   });
 
+  it('leaves a card open for one reply in words while two of its questions wait, also after one was deferred', async () => {
+    const { inbox, card, reply, decide, status } = await laptop({ items: [item('Red or blue?', 'Blue'), item('Which day?', 'Monday')] });
+    expect(await inbox.post(`/api/cards/${card.id}/decide`, { decisions: [{ index: 0, choice: 'hold', expectedAsk: 'Red or blue?' }],
+      clientRequestId: 'd-1', expectedAskMessageId: card.askMessageId })).toMatchObject({ status: 200, ok: true });
+    expect(await reply('Use Friday', 'r-1')).toMatchObject({ status: 200, keptOpen: true });
+    expect(await decide(1, 'd-2')).toMatchObject({ status: 200, ok: true });
+    expect(status()).toBe('open');
+    expect(await reply('Use red', 'r-2')).toMatchObject({ status: 200, keptOpen: false });
+    expect(status()).toBe('done');
+  });
+
   it('closes the card for an answer that T3 took while Dusk was killed', async () => {
     const { t3, inbox, card, reply } = await laptop();
     t3.state.next = 'no answer';

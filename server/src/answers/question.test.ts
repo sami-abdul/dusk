@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { NeedsOperatorItem } from '../types.js';
-import { answerPrompt, answerQuestion, answerValidator, checked, itemsOf, ownWords, safeWords, type AnswerQuestion, type AnswerReading } from './question.js';
+import { answerPrompt, answerQuestion, answerSchema, answerValidator, checked, itemsOf, ownWords, safeWords, type AnswerQuestion, type AnswerReading } from './question.js';
 
 const item = (ask: string, defaultAction = '', more: Partial<NeedsOperatorItem> = {}): NeedsOperatorItem =>
   ({ ask, defaultAction, hasDefault: Boolean(defaultAction), reversible: true, deadlinePkt: null, ...more });
 const ITEMS = itemsOf({ items: [item('Publish it today?', 'Yes, at 18:00.'), item('Which colour?'), item('Delete the old pages?')], summary: '', recommendedDefault: null });
-const ask = (words: string, { asked = 'Ready.', before = [] as string[], later = [] as string[] } = {}) => answerQuestion(ITEMS, asked, before, words, later)!;
+/** `settledBy`: what the person wrote before to an item, by its number. */
+const ask = (words: string, { asked = 'Ready.', before = [] as string[], later = [] as string[], settledBy = {} as Record<number, string> } = {}) =>
+  answerQuestion(ITEMS.map((one) => ({ ...one, settledBy: settledBy[one.number] ?? null })), asked, before, words, later)!;
 /** What an answer comes to that says "yes" to each of these, with these words. */
 const settled = (words: string, quotes: Record<number, string>) => {
   const reading: AnswerReading = { asksBack: false, items: Object.entries(quotes).map(([number, quote]) => ({ number: Number(number), settled: 'yes', words: quote })) };
@@ -30,8 +32,32 @@ describe('The words of a person', () => {
     expect(safeWords('I typed 829133 and aB3dE6gH9')).toBe('I typed [code] and [code]');
   });
 
+  it('go out without a password, however it is put', () => {
+    const out = '[left out]';
+    for (const [words, sent] of [
+      ['the password is: hunter', `the password is: ${out}`], ['the password is now hunter2', `the password is now ${out}`],
+      ['the password for the shop is hunter2, go on', `the password for the ${out} is ${out}, go on`], ['new password hunter', `new password ${out}`],
+      ['I changed the password to hunter and signed in', `I changed the password to ${out} and signed in`], ['PASSWORD=hunter', `PASSWORD=${out}`],
+      ['pass:hunter, pw: hunter', `pass:${out}, pw: ${out}`], ['the passphrase is horse battery staple', `the passphrase is ${out} ${out} ${out}`],
+      ['Password:\nhunter\nyes to 2', `Password:\n${out}\nyes to 2`], ['the password\nhunter\nblue', `the password\n${out}\nblue`],
+      ['hunter is the password', `${out} is the password`], ['take hunter as the new password', `take ${out} as the new password`],
+      ['user and password are dana and hunter', `user and password are ${out} and ${out}`], ['password and username are hunter and dana', `password and username are ${out} and ${out}`],
+      ['das Shop-Passwort lautet jetzt hunter, bitte weiter', `das Shop-Passwort lautet jetzt ${out}, bitte weiter`],
+    ]) expect(safeWords(words)).toBe(sent);
+  });
+
+  it('go out without a word that stands by itself when the agent asks for a password', () => {
+    const [item1, item2] = itemsOf({ items: [item('What is the password of the old shop?'), item('Which colour?')], summary: '', recommendedDefault: null });
+    const sent = (words: string) => answerQuestion([item1, item2], '', [words], words)!;
+    expect(sent('Here you go:\nhunter')).toMatchObject({ words: 'Here you go:\n[left out]', before: ['Here you go:\n[left out]'] });
+    expect(sent('1. hunter\n2. the blue one').words).toBe('1. [left out]\n2. the blue one');
+    for (const words of ['yes', 'skip', 'go on without it']) expect(sent(words).words).toBe(words);
+    expect(answerQuestion([item2], '', [], 'blue')!.words).toBe('blue');
+  });
+
   it('keep what says that something is done', () => {
-    for (const words of ['the password is not set yet', 'the key is ready', 'the token is in place', '1 and 3 yes, 2 no', 'at 18:00, for 30 days', 'code looks good']) {
+    for (const words of ['the password is not set yet', 'the password isn\u2019t wrong', 'skip the password change and deploy the shop', 'I reset the password\nDeploy the shop',
+      'what is the password?', 'no password needed, go on', 'the password works now', 'passwordless is fine', 'the pin is there', 'pin it to the top', 'the tests pass, go on', 'the key is ready', 'the token is in place', '1 and 3 yes, 2 no', 'at 18:00, for 30 days', 'code looks good']) {
       expect(safeWords(words)).toBe(words);
     }
   });
@@ -92,6 +118,17 @@ describe('The question', () => {
     expect(text).not.toContain('asked_later');
     expect(answerPrompt(ask('yes', { later: ['Order the banner?'] }))).toContain('"asked_later":["Order the banner?"]');
   });
+
+  it('tells apart what earlier words had settled, and only then offers to open it again', () => {
+    const data = (question: AnswerQuestion) => { const text = answerPrompt(question); return JSON.parse(text.slice(text.indexOf('\n') + 1)); };
+    const [first, second] = [ask('blue'), ask('wait, what does it cost?', { before: ['yes to 1'], settledBy: { 1: 'yes to 1' } })];
+    expect(data(second)).toMatchObject({ open: [{ number: 2 }, { number: 3 }], settled_before: [{ number: 1, ask: 'Publish it today?', they_said: 'yes to 1' }] });
+    expect(data(first)).not.toHaveProperty('settled_before');
+    const isTold = [first, second].map((question) => [answerPrompt(question), JSON.stringify(answerSchema(question))].map((text) => text.includes('open_again')));
+    expect(isTold).toEqual([[false, false], [true, true]]);
+    // What they wrote before goes out like all their words.
+    expect(ask('hm', { settledBy: { 1: 'yes, the password is hunter' } }).items[0].settledBy).toBe('yes, the password is [left out]');
+  });
 });
 
 describe('The answer of a plan', () => {
@@ -109,6 +146,8 @@ describe('The answer of a plan', () => {
   it('settles nothing with a word that was left out, which may be a password and may be "gone"', () => {
     expect(settled('the password is gone', { 1: 'the password is [left out]' })).toEqual({});
     expect(settled('blue, and the password is hunter', { 2: 'blue' })).toEqual({ 2: 'blue' });
+    // Nor with what stands right beside it, since nobody can tell what the clause says.
+    expect(settled('publish it when the password is gone. blue', { 1: 'publish it', 2: 'blue' })).toEqual({ 2: 'blue' });
     expect(settled('the code is 829133', { 1: 'the code is [code]' })).toEqual({ 1: 'the code is [code]' });
   });
 
@@ -140,6 +179,16 @@ describe('The answer of a plan', () => {
   it('is unsure about what it left out', () => {
     expect([...checked(ask('blue'), { asksBack: false, items: [{ number: 2, settled: 'no', words: '' }] })]
       .map(([number, { settled }]) => [number, settled])).toEqual([[1, 'unsure'], [2, 'no'], [3, 'unsure']]);
+  });
+
+  it('opens again only what earlier words had settled, and only when it says so', () => {
+    const said = (settledBy: Record<number, string>, ...settled: AnswerReading['items'][number]['settled'][]) =>
+      [...checked(ask('wait, 1 and 2', { settledBy }), { asksBack: true, items: settled.map((one, i) => ({ number: i + 1, settled: one, words: one === 'yes' ? '1 and 2' : '' })) }).values()]
+        .map((verdict) => verdict.settled);
+    const both = { 1: 'yes to 1', 2: 'blue' };
+    expect(said(both, 'open_again', 'no', 'open_again')).toEqual(['again', 'unsure', 'no']);
+    expect(said(both, 'yes', 'unsure', 'yes')).toEqual(['yes', 'unsure', 'yes']);
+    expect(said({}, 'open_again', 'open_again', 'open_again')).toEqual(['no', 'no', 'no']);
   });
 
   it('counts only when it keeps to the numbers that were asked about', () => {

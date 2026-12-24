@@ -1,0 +1,36 @@
+/**
+ * What the open pages hear of cards that newly need the person, before the system's notification goes out.
+ * A page answers each one, so the server knows in which browser the person has the app in front of them.
+ */
+
+/** One alert, for one card or for several that came at once. The next one comes only when this one is over. */
+export interface PageAlert {
+  /** Names it in the answer. */
+  id: string;
+  cardIds: string[];
+}
+
+/**
+ * Whether a page can play the sound now. `blocked`: the person wants it, and the browser allows none before the
+ * first press in the page. `off`: they do not want it, or they have the card before their eyes.
+ */
+export const PAGE_SOUNDS = ['ready', 'blocked', 'off'] as const;
+export type PageSound = (typeof PAGE_SOUNDS)[number];
+
+/** `POST /api/alerts/page`. */
+export interface PageAlertAnswer {
+  id: string;
+  /** The browser the page is open in: the address its alerts go to, or a name it gave itself where it has none. */
+  browser: string;
+  /** The person works in this page now and it shows the card itself, so the system says nothing in this browser. */
+  inUse: boolean;
+  sound: PageSound;
+}
+
+/** What a page does, once all of them answered. */
+export interface PageAlertVerdict {
+  /** The cards that still wait. */
+  due: string[];
+  /** `play`: this page rings. `missed`: a sound was due, and no page of this browser could play it. */
+  sound: 'play' | 'missed' | null;
+}

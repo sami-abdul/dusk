@@ -10,6 +10,7 @@ import type {
   CommsChannelGroup, CommsLastLine, CommsNextMove, CommsPerson, CommsPersonConversation, CommsSendWay,
 } from './contracts/comms.js';
 import { inGroup } from './groups.js';
+import { beforeCut } from './long-text.js';
 import { isPendingDraft, isWaitingOnOperator } from './sorting.js';
 import type { CommsItem, CommsMessage } from './types.js';
 import { isWhatsAppMacConversation, WHATSAPP_MAC_KEY_PREFIX, whatsappPhoneFromChatId } from './whatsapp.js';
@@ -104,8 +105,8 @@ export function clipLine(text: string, max: number): string {
   return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : line;
 }
 
-/** A draft without the marks of the code block an agent put it in. */
-export const withoutCodeMarks = (draft: string): string => draft.replace(/^[ \t]*(?:```|~~~).*$/gm, '');
+/** The words of a draft: all that is known of them, without the marks of the code block an agent put it in. */
+export const draftWords = (draft: string): string => (beforeCut(draft) ?? draft).replace(/^[ \t]*(?:```|~~~).*$/gm, '');
 
 function looksLikeAddress(word: string): boolean {
   const at = word.indexOf('@', 1);
@@ -162,8 +163,13 @@ const nameWords = (name: string) => nameParts(name).flat();
 const ownName = (name: string) =>
   (emailAddressIn(name) ? '' : name.trim().replace(LEADING_LABEL_RE, '').replace(NAME_LABEL_RE, '$1'));
 
-/** The name in one spelling, or null when it is not one person's full name: two words or more. */
-export function commsFullName(name: string, channelGroup: CommsChannelGroup = 'Other'): string | null {
+const isNameOfItsOwn = (part: readonly string[]) => !part.every((word) => NO_NAME_OF_ITS_OWN.has(word));
+
+/**
+ * One person's name as others say it: without its label, and with the given name first. Null for words that are no such name,
+ * as in "The Boss", "Support" or "Dana & Lee".
+ */
+export function spokenName(name: string, channelGroup: CommsChannelGroup = 'Other'): string | null {
   // The mark is WhatsApp's for a name people gave themselves. Anyone can call themselves Dana Reyes.
   if (name.length > NAME_CHARS || name.trimStart().startsWith('~') || name.endsWith('…')) return null;
   const own = ownName(name);
@@ -171,9 +177,14 @@ export function commsFullName(name: string, channelGroup: CommsChannelGroup = 'O
   const plain = turned ? `${turned[2]} ${turned[1]}` : own;
   if (SEVERAL_NAMES_RE.test(plain) || SEVERAL_BY_ONE_LETTER_RE.test(plain) || ARTICLE_RE.test(plain)) return null;
   const parts = nameParts(plain);
-  const names = parts.filter((part) => !part.every((word) => NO_NAME_OF_ITS_OWN.has(word)));
-  const all = parts.flat();
-  return names.length > 1 && !all.some((word) => NOT_A_NAME.has(word)) ? all.join(' ') : null;
+  const names = parts.filter(isNameOfItsOwn).length;
+  return (names > 1 || (names === 1 && parts.length === 1)) && !parts.flat().some((word) => NOT_A_NAME.has(word)) ? plain : null;
+}
+
+/** The name in one spelling, or null when it is not one person's full name: two words or more. */
+export function commsFullName(name: string, channelGroup: CommsChannelGroup = 'Other'): string | null {
+  const parts = nameParts(spokenName(name, channelGroup) ?? '');
+  return parts.filter(isNameOfItsOwn).length > 1 ? parts.flat().join(' ') : null;
 }
 
 /** What a title sets apart. "Call Dana / Reyes Studio" names no Dana Reyes. */
@@ -233,6 +244,8 @@ export function commsSendWay(
 const NO_NAME_RE = /^(?:contact|email|missive|system|teammate|unknown|whatsapp)$/i;
 /** Somebody of whom only the end of their ID is known. The words say nothing about who it is. */
 const UNNAMED_MEMBER_RE = /^Group member(?: (\d{4}))?$/;
+/** Whether a sender is one of these words. Many people can stand behind them, so they are nobody's name. */
+export const namesNobody = (sender: string): boolean => NO_NAME_RE.test(sender) || UNNAMED_MEMBER_RE.test(sender);
 
 function groupOf(item: CommsItem, channelGroup: CommsChannelGroup, isSomeoneElse: (sender: string) => boolean): string | null {
   const key = item.conversationKey ?? '';
@@ -252,7 +265,7 @@ function groupOf(item: CommsItem, channelGroup: CommsChannelGroup, isSomeoneElse
 }
 
 /** The other side in a mail thread's key, `email:<account>:<subject>:<address or name>`. A subject can hold colons. */
-function mailSender(key: string): string | null {
+export function mailSender(key: string): string | null {
   const rest = /^email:[^:]*:([^]*)$/.exec(key)?.[1];
   return rest?.includes(':') ? rest.slice(rest.lastIndexOf(':') + 1) : null;
 }
@@ -276,7 +289,7 @@ function lastLineOf(
   item: CommsItem, name: string, isGroup: boolean, channelGroup: CommsChannelGroup, isSomeoneElse: (sender: string) => boolean
 ): CommsLastLine | null {
   if (item.direction === 'outbound_draft') {
-    return { fromYou: true, text: clipLine(withoutCodeMarks(item.fullText || item.preview), LAST_LINE_CHARS), sender: null, unsent: isPendingDraft(item) };
+    return { fromYou: true, text: clipLine(draftWords(item.fullText || item.preview), LAST_LINE_CHARS), sender: null, unsent: isPendingDraft(item) };
   }
   const answer = item.linkedReply?.answer?.text;
   if (answer?.trim()) return { fromYou: true, text: clipLine(answer, LAST_LINE_CHARS), sender: null, unsent: false };

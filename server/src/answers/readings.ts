@@ -1,9 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { DecisionChoice } from '@dusk/shared/decisions';
 
-/** What one message of a person says of one item. `words` settle it. `choice` is there when they pressed a button instead. */
+/**
+ * What one message of a person says of one item. `words` settle it. `again`: earlier words had settled it, and this message
+ * opens it again. `choice` is there when they pressed a button instead.
+ */
 export interface Verdict {
-  settled: 'yes' | 'no' | 'unsure';
+  settled: 'yes' | 'no' | 'unsure' | 'again';
   words: string;
   choice?: DecisionChoice;
 }
@@ -19,17 +22,19 @@ export interface Reading {
   wordsHash: string;
   /** By the mark of the item, so that an ask that repeats it finds its answer. */
   items: Record<string, Verdict>;
+  /** Whether the person asks the agent something in it. */
+  asksBack: boolean;
   writtenAt: string;
   /** `undone`: the person opened the card again. `gone`: the message never reached the agent. Neither settles anything. */
   state: 'read' | 'undone' | 'gone';
 }
 
 type Row = {
-  thread_id: string; message_id: string; ask_message_id: string; words_hash: string; items_json: string; written_at: string; state: Reading['state'];
+  thread_id: string; message_id: string; ask_message_id: string; words_hash: string; items_json: string; asks_back: number; written_at: string; state: Reading['state'];
 };
 const fromRow = (row: Row): Reading => ({
   threadId: row.thread_id, messageId: row.message_id, askMessageId: row.ask_message_id, wordsHash: row.words_hash,
-  items: JSON.parse(row.items_json) as Reading['items'], writtenAt: row.written_at, state: row.state,
+  items: JSON.parse(row.items_json) as Reading['items'], asksBack: row.asks_back === 1, writtenAt: row.written_at, state: row.state,
 });
 
 /** What was read of the person's own words. No message is read twice for one ask, also after a restart. */
@@ -44,6 +49,7 @@ export class AnswerReadings {
       ask_message_id TEXT NOT NULL,
       words_hash TEXT NOT NULL,
       items_json TEXT NOT NULL,
+      asks_back INTEGER NOT NULL,
       written_at TEXT NOT NULL,
       state TEXT NOT NULL,
       read_at TEXT NOT NULL,
@@ -81,12 +87,12 @@ export class AnswerReadings {
       .all(threadId, askMessageId) as Row[]).map(fromRow);
   }
 
-  put({ threadId, messageId, askMessageId, wordsHash, items, writtenAt, state }: Reading): void {
+  put({ threadId, messageId, askMessageId, wordsHash, items, asksBack, writtenAt, state }: Reading): void {
     this.threads.add(threadId);
-    this.db.prepare(`INSERT INTO answer_readings (thread_id, message_id, ask_message_id, words_hash, items_json, written_at, state, read_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (thread_id, message_id, ask_message_id) DO UPDATE SET words_hash = excluded.words_hash,
-        items_json = excluded.items_json, state = excluded.state, read_at = excluded.read_at`)
-      .run(threadId, messageId, askMessageId, wordsHash, JSON.stringify(items), writtenAt, state, new Date().toISOString());
+    this.db.prepare(`INSERT INTO answer_readings (thread_id, message_id, ask_message_id, words_hash, items_json, asks_back, written_at, state, read_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (thread_id, message_id, ask_message_id) DO UPDATE SET words_hash = excluded.words_hash,
+        items_json = excluded.items_json, asks_back = excluded.asks_back, state = excluded.state, read_at = excluded.read_at`)
+      .run(threadId, messageId, askMessageId, wordsHash, JSON.stringify(items), asksBack ? 1 : 0, writtenAt, state, new Date().toISOString());
   }
 
   /** Forgets what was read of a message. */
