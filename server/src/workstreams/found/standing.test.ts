@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { facts, machine, NOW, project, pull, row, thread } from '../../__tests__/made-up-work.js';
+import { ask, facts, machine, NOW, project, pull, row, thread } from '../../__tests__/made-up-work.js';
 import type { TrackerPullRequest } from '../../types.js';
 import { gather } from './facts.js';
+import { needsIn } from './needs.js';
 import { People } from './people.js';
 import { shareOut } from './shares.js';
-import { namesIn, standingOf, waitsIn, type OpenAsk } from './standing.js';
+import { namesIn, standingOf, waitsIn, type Now, type OpenAsk } from './standing.js';
 
 describe('how people are called', () => {
   const people = new People(['Theo Lindqvist', 'Dr. Omar Haddad', 'Mia Chen', 'Mia Osei', 'theolindqvist', 'Northwind Platform Team', 'anna-lena.vogt@example.com']);
@@ -30,32 +31,32 @@ describe('how a workstream stands', () => {
   const startPageAnd = (kind: TrackerPullRequest['pills'][number]['kind']): TrackerPullRequest => ({ ...startPage, pills: [...startPage.pills, { kind, label: `PR open · ${kind}` }] });
   type Issues = Parameters<typeof row>[3];
   /** One workstream with this thread, these tasks and these pull requests in it. */
-  function stand(issues: Issues, { line = {}, pulls = [], asks = [] }: { line?: Parameters<typeof thread>[2]; pulls?: TrackerPullRequest[]; asks?: OpenAsk[] } = {}) {
+  function stand(issues: Issues, { line = {}, pulls = [], asks = [], putOff = {} }: { line?: Parameters<typeof thread>[2]; pulls?: TrackerPullRequest[]; asks?: OpenAsk[]; putOff?: Record<string, string> } = {}) {
     const work = gather(facts({
       machines: [machine('Studio', [project('a', 'a', 'northwind/app')], [thread('a', 'App', { id: 'app', moved: 20, ...line })])],
       board: [row('linear:linearProjects', 'App', null, [...issues, ['NW-0', 'Carries the pull requests', { state: 'completed', moved: 30, pulls }]])],
     }));
     const holder = { threads: ['Studio:app'], places: [{ id: 'linear:linearProjects:app', part: null }] };
     const share = shareOut(work, [holder], new Map()).of.get(holder)!;
-    const now = { me: { names: ['Dana Reyes'], logins: ['danareyes'] }, people: new People(['Theo Lindqvist', 'Omar Haddad', ...namesIn(share)]), now: NOW, today };
-    return { ...standingOf(share, asks, now), waits: waitsIn(share, now) };
+    const now: Now = {
+      me: { names: ['Dana Reyes'], logins: ['danareyes'] }, people: new People(['Theo Lindqvist', 'Omar Haddad', ...namesIn(share)]), now: NOW, today, zone: 'UTC',
+      putOff: new Map(Object.entries(putOff).map(([key, until]) => [`linear:${key}`, Date.parse(until)])),
+    };
+    return { ...standingOf(share, asks, needsIn(share, asks, now), now), waits: waitsIn(share, now) };
   }
-  const ask = { card: 'card-1', ref: 'Studio:app', text: `Which of the two colours for the button do you want, the blue one from the old page or the green one that the new brand book asks for on every page?\nMore` };
+  const colour = ask('card-1', 'Studio:app', 'Which of the two colours do you want?');
 
   it('needs the person first of all, with one next step', () => {
-    const said = stand([['NW-1', 'Send the contract', { by: 'Dana Reyes', due: today }], ['NW-2', 'Pay the printer', { by: 'Dana Reyes', due: '2026-12-20' }]], { asks: [ask], pulls: [pull('northwind/app', 3, 'Correct the footer', true)] });
+    const said = stand([['NW-1', 'Send the contract', { by: 'Dana Reyes', due: today }], ['NW-2', 'Pay the printer', { by: 'Dana Reyes', due: '2026-12-20' }]], { asks: [colour], pulls: [pull('northwind/app', 3, 'Correct the footer', true)] });
     expect(said).toMatchObject({ standing: 'needs_you', status: 'One question and one review wait for you, one task is late, and one task is due today.', asks: 1, askCards: ['card-1'], waitsOn: [] });
-    expect(said.next!.text).toMatch(/^Answer: Which of the two colours .{60,100}…$/);
+    // The late task is before the question of today, and the review has no day.
+    expect(said).toMatchObject({ apart: 'moving', nextNeeded: { what: 'Pay the printer', day: '2026-12-20' }, next: { text: 'Pay the printer', url: 'https://example.com/NW-2' } });
     expect(said.waits.map(({ kind, on, text }) => [kind, on, text])).toEqual([['late', 'you', 'Pay the printer'], ['review', 'you', 'Correct the footer'], ['due', 'you', 'Send the contract']]);
   });
 
-  it('names a next step by its words, without the marks around them, and cuts only the words', () => {
-    const next = (text: string) => stand([], { asks: [{ ...ask, text }] }).next!.text;
-    const link = `[#12](https://github.com/northwind/app/pull/12/files/${'a'.repeat(120)})`;
-    expect(next(`**Approve ${link}** and run \`pnpm release\`, *not* 2 * 3 * 4\n${link}`)).toBe('Answer: Approve #12 and run pnpm release, not 2 * 3 * 4');
-    expect(next(`## ${'Is this right? '.repeat(9)}`)).toBe(`Answer: ${'Is this right? '.repeat(7)}Is this right?…`);
+  it('names what an agent asks as the next step, and a task by its words', () => {
+    expect(stand([], { asks: [colour] })).toMatchObject({ standing: 'needs_you', status: 'One question waits for you.', next: { text: 'Answer: Which of the two colours do you want?', url: null } });
     expect(stand([['NW-1', 'Rename `cart` to **basket**', { by: 'Dana Reyes' }]]).next!.text).toBe('Rename cart to basket');
-    expect(next('Delete `*.log`, `tmp/*` and **`**/old`**?')).toBe('Answer: Delete *.log, tmp/* and **/old?');
   });
 
   const omars = (title: string, more: Issues[number][2] = {}): Issues[number] => ['NW-1', title, { by: 'Omar Haddad', moved: 4, ...more }];
@@ -105,6 +106,35 @@ describe('how a workstream stands', () => {
     expect(stand([])).toMatchObject({ standing: 'quiet', status: null });
     expect(stand([], { line: { settled: true } })).toMatchObject({ standing: 'quiet', status: 'Nothing is open.', counts: { threads: 0 } });
     expect(stand([['NW-1', 'Icons', { moved: 1 }]])).toMatchObject({ standing: 'moving', status: 'One task is open.', movedAt: new Date(NOW - 86_400_000).toISOString() });
+  });
+
+  const tuesday = ask('card-2', 'Studio:app', 'File the grant', { day: '2026-12-29', at: '2026-12-29T05:00:00.000Z' });
+  it('stands as it does without what is for a later day, and says when that is', () => {
+    const later = { asks: 1, askCards: ['card-2'], nextNeeded: { what: 'File the grant', day: '2026-12-29', at: '2026-12-29T05:00:00.000Z', card: 'card-2' } };
+    expect(stand([], { asks: [tuesday], line: { running: true } })).toMatchObject({ ...later, standing: 'moving', apart: 'moving', status: 'An agent is at work.', next: null });
+    // Theo holds up all but that question, so it is not everything.
+    expect(stand([], { asks: [tuesday], pulls: [startPage] })).toMatchObject({ ...later, standing: 'waiting', apart: 'waiting', status: 'It waits for Theo\'s review of “New start page”.', waitsOn: ['Theo'] });
+    expect(stand([], { asks: [tuesday], line: { settled: true } })).toMatchObject({ ...later, standing: 'quiet', status: null });
+    // One for today beside it is all that counts.
+    expect(stand([], { asks: [colour, tuesday], pulls: [startPage] })).toMatchObject({
+      standing: 'needs_you', apart: 'waiting', status: 'One question waits for you.', next: { text: 'Answer: Which of the two colours do you want?' }, waitsOn: [], asks: 2, askCards: ['card-1', 'card-2'],
+    });
+  });
+
+  it('does not need the person for a review that has no day, and still names it', () => {
+    expect(stand([], { pulls: [pull('northwind/app', 3, 'Correct the footer', true)] })).toMatchObject({
+      standing: 'quiet', status: 'One pull request is open.', next: null, nextNeeded: { what: 'Review “Correct the footer”', now: false, day: null, url: 'https://github.com/northwind/app/pull/3' },
+    });
+  });
+
+  it('leaves a late task that the person put off alone until its time comes', () => {
+    const printer: Issues = [['NW-1', 'Pay the printer', { by: 'Dana Reyes', due: '2026-12-20', state: 'unstarted' }]];
+    expect(stand(printer, { putOff: { 'NW-1': '2026-12-28T06:00:00.000Z' } })).toMatchObject({
+      standing: 'moving', status: 'One task is open.', waits: [], nextNeeded: { what: 'Pay the printer', day: '2026-12-28', at: '2026-12-28T06:00:00.000Z', is: 'from' },
+    });
+    expect(stand(printer, { putOff: { 'NW-1': '2026-12-24T08:59:00.000Z' } })).toMatchObject({ standing: 'needs_you', status: 'One task is late.', waits: [{ kind: 'late' }], nextNeeded: { day: '2026-12-20', is: 'by' } });
+    // It is for this evening, and not late by then.
+    expect(stand(printer, { putOff: { 'NW-1': '2026-12-24T18:00:00.000Z' } })).toMatchObject({ standing: 'needs_you', status: 'One task is open.', waits: [] });
   });
 
   it('names the own task that was begun as the next step, and not one of the backlog', () => {

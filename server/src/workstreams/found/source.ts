@@ -2,10 +2,12 @@ import { createHash } from 'node:crypto';
 import { isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, ORIGINAL_WORKSPACES, STARTING_WORKSPACES } from '../../config.js';
 import type { ContextService } from '../../contexts/service.js';
 import type { Store } from '../../db.js';
+import { personTimeZone, personToday } from '../../person-time.js';
 import type { EnvironmentAggregator } from '../../t3-host/aggregator.js';
 import type { RuntimeConfig } from '../../types.js';
 import type { AskedSources, SourceSnapshot } from '../service.js';
 import { projectPlace, type WorkFacts } from './facts.js';
+import { needOfCard, notBefore, type ThreadNeed } from './needs.js';
 import { unasked } from './seen.js';
 import type { OpenAsk } from './standing.js';
 
@@ -32,20 +34,27 @@ export interface WorkSource {
   isThere: () => boolean;
   /** The asks that the Inbox shows, the most urgent first. */
   asks: () => readonly OpenAsk[];
+  /** The asks that the person put off, from the time on that they gave. The Inbox shows none of them until then. */
+  asksPutOff: () => readonly ThreadNeed[];
+  /** Until when they put off a due task, by the ID that it has in `Work`. */
+  tasksPutOff: () => ReadonlyMap<string, number>;
   /** What a thread is called now and the repository or project that it is in, for one that came after the last look. */
   threadNow: (environmentId: string, threadId: string) => { title: string; place: string | null } | null;
 }
 
 interface Dependencies {
   config: RuntimeConfig;
-  store: Pick<Store, 'listTrackerItems'>;
+  store: Pick<Store, 'listTrackerItems' | 'listTriageCards'>;
   contexts: Pick<ContextService, 'placeWorkstreams'>;
   tools: { held: () => SourceSnapshot; asked: () => AskedSources; logins: () => readonly string[] };
-  machines: Pick<EnvironmentAggregator, 'threadLists' | 'workLists' | 'workStamp' | 'threadNow' | 'openAsks'>;
+  machines: Pick<EnvironmentAggregator, 'threadLists' | 'workLists' | 'workStamp' | 'threadNow' | 'openAsks' | 'putOffAsks'>;
 }
 
 /** Whether the person wrote the workspaces. Those of a fresh copy say nothing of their work. */
 export const hasOwnWorkspaces = ({ workspaces }: Pick<RuntimeConfig, 'workspaces'>) => workspaces !== STARTING_WORKSPACES && workspaces !== ORIGINAL_WORKSPACES;
+
+/** A due task as the Inbox knows it, such as `plane:<project>:<task>`, by the ID that it has in `Work`. */
+const taskId = (item: string) => `${item.split(':')[0]}:${item.split(':').at(-1)}`;
 
 /** What the settings file calls the person when it does not know their name. */
 const ANYBODY = /^(?:me|you|operator)$/i;
@@ -59,6 +68,7 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
     if (last?.rows !== rows) last = { rows, says: createHash('sha1').update(JSON.stringify(rows)).digest('hex') };
     return last.says;
   };
+  const zone = () => personTimeZone() ?? undefined;
   /** The machines that went away after they sent their threads. */
   const lost = () => new Set(machines.threadLists().filter(({ state, arrived }) => arrived && (state === 'offline' || state === 'signed_out')).map(({ environmentId }) => environmentId));
   return {
@@ -101,7 +111,13 @@ export function workSource({ config, store, contexts, tools, machines }: Depende
       return machines.threadLists().every(({ state, arrived }) => arrived || state !== 'sending') && tools.held().configured.every((tool) => asked.has(tool));
     },
     isThere: () => machines.threadLists().some(({ state }) => state !== 'off') || tools.held().configured.length > 0,
-    asks: () => machines.openAsks().map(({ environmentId, threadId, card }) => ({ card: card.id, ref: `${environmentId}:${threadId}`, text: card.summary || card.title })),
+    asks: () => machines.openAsks().map(({ environmentId, threadId, card }) => ({ card: card.id, ref: `${environmentId}:${threadId}`, need: needOfCard(card, Date.now(), zone()) })),
+    asksPutOff: () => machines.putOffAsks().flatMap(({ environmentId, threadId, card }) => {
+      const until = Date.parse(card.snoozedUntil ?? '');
+      return until ? [{ ref: `${environmentId}:${threadId}`, need: notBefore(needOfCard(card, Date.now(), zone()), until, zone()) }] : [];
+    }),
+    tasksPutOff: () => new Map(store.listTriageCards(personToday()).filter(({ status, snoozedUntil }) => status === 'snoozed' && snoozedUntil).flatMap(({ metadata, snoozedUntil }) =>
+      (Array.isArray(metadata.trackerItemIds) ? metadata.trackerItemIds : []).map((id) => [taskId(String(id)), Date.parse(snoozedUntil!)] as const))),
     threadNow(environmentId, threadId) {
       const now = machines.threadNow(environmentId, threadId);
       return now && { title: now.title, place: now.project && projectPlace(environmentId, now.project) };

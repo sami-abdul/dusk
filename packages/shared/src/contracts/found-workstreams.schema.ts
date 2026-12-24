@@ -8,9 +8,10 @@ import {
   type WorkAgent, type WorkBuild, type WorkBuildChange, type WorkBuildCounts, type WorkBuildsAnswer, type WorkGroup, type WorkGroupChange, type WorkGroupDetail,
   type WorkGroupMake, type WorkHold,
   type WorkMessage, type WorkMessageChange, type WorkMessagesAnswer, type WorkModule, type WorkPlace, type WorkPlaceMove, type WorkProgress,
-  type WorkReminderMade, type WorkReminderMake, type WorkReview, type WorkstreamChange, type WorkstreamDismiss, type WorkstreamMerge,
-  type WorkstreamsAnswer, type WorkstreamsChanged, type WorkstreamsFoundEvent, type WorkstreamNeed, type WorkstreamsUndo, type WorkstreamWait,
+  type WorkReminderMade, type WorkReminderMake, type WorkReview, type WorkstreamChange, type WorkstreamDismiss, type WorkstreamMerge, type WorkstreamNeed,
+  type WorkstreamsAnswer, type WorkstreamsChanged, type WorkstreamsFoundEvent, type WorkstreamsUndo, type WorkstreamWait,
 } from './found-workstreams.js';
+import { NEEDED_IS } from './needed.js';
 import { trackerIssueSchema, trackerPullRequestSchema, trackerReadingSchema } from './workstreams.schema.js';
 
 const count = z.number().int().nonnegative();
@@ -24,15 +25,15 @@ const threadLink = z.string().startsWith('t3-thread://v2/');
 const aboutId = longId.regex(/^(?:workstream$|(?:task|thread):[^\s]|pull:https?:\/\/[^\s])/, 'Say which task or build this is about by its ID.');
 
 export const workstreamNeedSchema = z.object({
-  what: z.string(),
+  what: oneLine.min(1),
   now: z.boolean(),
-  day: z.string().nullable(),
-  at: z.string().nullable(),
-  is: z.enum(['by', 'from']),
+  day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'A day is written as 2026-12-29.').nullable(),
+  at: z.string().datetime().nullable(),
+  is: z.enum(NEEDED_IS),
   card: z.string().nullable(),
   about: z.string().nullable(),
-  url: z.string().nullable(),
-}) satisfies z.ZodType<WorkstreamNeed>;
+  url: webUrl.nullable(),
+}).refine(({ now, day, at }) => (now ? day === null && at === null : at === null || day !== null), 'What waits now has no day, and a moment has its day.') satisfies z.ZodType<WorkstreamNeed>;
 
 export const workGroupSchema = z.object({
   id: z.string(),
@@ -87,7 +88,7 @@ export const foundWorkstreamSchema = z.object({
   pinned: z.boolean(),
   backSince: z.string().nullable(),
   standing: z.enum(WORKSTREAM_STANDINGS),
-  apart: z.enum(WORKSTREAM_STANDINGS),
+  apart: z.enum(WORKSTREAM_STANDINGS).exclude(['needs_you']),
   nextNeeded: workstreamNeedSchema.nullable(),
   status: z.string().nullable(),
   next: z.object({ text: z.string(), url: z.string().nullable() }).nullable(),

@@ -1578,9 +1578,18 @@ export class EnvironmentAggregator {
 
   /** The asks that the Inbox shows now, the most urgent first, each with the machine and the thread it came from. */
   openAsks(): { environmentId: string; threadId: string; card: InboxCard }[] {
+    return this.asksAmong(this.store.listCards('open'));
+  }
+
+  /** The same for the asks that the person put off. */
+  putOffAsks(): { environmentId: string; threadId: string; card: InboxCard }[] {
+    return this.asksAmong(this.store.listCards('snoozed'));
+  }
+
+  private asksAmong(cards: readonly InboxCard[]): { environmentId: string; threadId: string; card: InboxCard }[] {
     const localId = this.config.t3EnvironmentId;
     const active = this.hosts.get(localId)?.adapter.host.enabled ?? true;
-    return this.store.listCards('open').flatMap((card) => {
+    return cards.flatMap((card) => {
       if (!this.shows(card)) return [];
       const source = linkedSource(card);
       if (source) return [{ environmentId: source.environmentId, threadId: source.threadId, card }];

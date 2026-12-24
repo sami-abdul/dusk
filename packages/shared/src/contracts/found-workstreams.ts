@@ -19,7 +19,7 @@ export interface WorkGroup {
    * an issue in a repository that several of them share. It stands under the group, never under a guess.
    */
   loose: { tasks: number; pullRequests: number };
-  /** What the person is needed for next in what belongs to none of its workstreams. Null when that is nothing. */
+  /** When the person is needed next for what is in the group and in none of its workstreams, an ask of a thread too. */
   nextNeeded: WorkstreamNeed | null;
 }
 
@@ -30,6 +30,28 @@ export interface WorkGroup {
  */
 export const WORKSTREAM_STANDINGS = ['needs_you', 'done', 'moving', 'waiting', 'quiet'] as const;
 export type WorkstreamStanding = (typeof WORKSTREAM_STANDINGS)[number];
+
+/**
+ * When the person is needed next, and for what. It is a `WhenPoint` as it stands, so `when-needed.ts` says under which day
+ * it belongs and in which words.
+ */
+export interface WorkstreamNeed {
+  /** For what, in one short line. */
+  what: string;
+  /** An agent has stopped or a run has failed, and nobody gave a day, so it waits today. */
+  now: boolean;
+  /** The day, such as "2026-12-29". Null without one: it waits `now`, or it holds nobody up. */
+  day: string | null;
+  /** The moment. Null when only the day is known, and then no page shows a time. */
+  at: string | null;
+  /** `by`: until then at the latest. `from`: not before it. */
+  is: Needed['is'];
+  /** The card of the ask, which opens in the panel. Null when it is none. It can be one that the person put off. */
+  card: string | null;
+  /** The task or the pull request, as in `WorkstreamWait`. Null for an ask. */
+  about: string | null;
+  url: string | null;
+}
 
 /** `t3_project` is a T3 project that has no repository. One that has a repository is shown as that repository. */
 export const WORK_PLACE_KINDS = ['repository', 'linear', 'plane', 't3_project'] as const;
@@ -82,26 +104,6 @@ export interface WorkstreamWait {
   url: string | null;
   /** The task or the build that waits, as `WorkMessage.about` names it. Null when nobody knows. */
   about: string | null;
-}
-
-/** What a workstream needs the person for next, and when. */
-export interface WorkstreamNeed {
-  /** In one short line, such as "File the grant". */
-  what: string;
-  /** An agent has stopped or a run has failed, so it waits already, whatever its day is. */
-  now: boolean;
-  /** The day, such as "2026-12-29". Null when nobody named one. */
-  day: string | null;
-  /** The moment. Null when only the day is known, and then no page shows a time. */
-  at: string | null;
-  /** Whether they are needed by then, or from then on. */
-  is: Needed['is'];
-  /** The card that asks for it. */
-  card: string | null;
-  /** The task or the pull request that it is about, as `WorkstreamWait.about` names it. */
-  about: string | null;
-  /** Where it opens when neither of the two is there: its tool, or the conversation in T3. */
-  url: string | null;
 }
 
 /**
@@ -178,14 +180,15 @@ export interface FoundWorkstream {
    * says so once for each time. Null for every other one.
    */
   backSince: string | null;
+  /** `needs_you` only when the person is needed there by today, on their clock as the server knows it, and else the same as `apart`. */
   standing: WorkstreamStanding;
-  /** How it stands apart from what needs the person. Only a page knows whether that is today on their clock. */
-  apart: WorkstreamStanding;
-  /** Null when nothing there needs the person, on no day. */
+  /** How it stands apart from what needs the person. A page that shows a need for a later day calmly says this beside it. */
+  apart: Exclude<WorkstreamStanding, 'needs_you'>;
+  /** The first of all that needs the person there, whenever that is. Null when nothing does. */
   nextNeeded: WorkstreamNeed | null;
-  /** Where it stands, in one line. Null when there is nothing to say. */
+  /** Where it stands, in one line. What needs the person on a later day is in `nextNeeded` alone. Null when there is nothing to say. */
   status: string | null;
-  /** Null when no task, pull request or ask names a next step. */
+  /** Null when no task, pull request or ask names a next step. An ask or a review that holds nobody up today is none. */
   next: WorkstreamStep | null;
   /** Who holds it up while it is `waiting`, by first name, each once. Any other one has nobody here, and what waits for others in it is in its detail. */
   waitsOn: string[];

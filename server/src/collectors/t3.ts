@@ -170,9 +170,16 @@ function defaultNote(rawDef: string | null | undefined): Pick<NeedsOperatorItem,
   return { defaultNote: text.length > 500 ? `${text.slice(0, 499)}…` : text };
 }
 
+/** The words that say like "none" that there is no default. */
+const NO_DEFAULT = /^(?:no(?=\s*(?:[.,;:!]|$))|n\s*\/\s*a|not applicable|no default|tbd|to be (?:decided|determined)|undecided)(?![\w-])/i;
+/** A default without the marks around its words. */
+const plainDefault = (rawDef: string) => rawDef.replace(/[*_`"\u201c\u201d]/g, '').trim().replace(NO_DEFAULT, 'none');
+
 /** Whether the agent does something by this default. By "none", "-", "wait" and "none, because main is red" nothing happens. In doubt it does. */
-const namesStep = (rawDef: string): boolean => !/^(?:no\b)?[^\p{L}\p{N}]*$/iu.test(rawDef) &&
-  (Boolean(proposedDefaultAction(rawDef)) || ownDefault({ defaultAction: '', defaultNote: rawDef })?.rests === false);
+function namesStep(rawDef: string): boolean {
+  const line = plainDefault(rawDef);
+  return /[\p{L}\p{N}]/u.test(line) && (Boolean(proposedDefaultAction(line)) || !ownDefault({ defaultAction: '', defaultNote: line })?.rests);
+}
 
 function splitInlineNumbered(text: string): string[] | null {
   const trimmed = text.trim();
@@ -2416,6 +2423,7 @@ export function parseClosingBlock(
   const tail = cleaned.slice(tailOffset);
   const lines = tail.split(/\r?\n/).map((l) => l.trim()
     .replace(/^\*\*(NEEDS YOU|DONE|RUNNING|FAILED)\*\*$/, '$1')
+    .replace(/^[-*\u2022]\s+(?=(?:\*\*)?(?:Needs operator|Default)(?:\*\*)?:)/i, '')
     .replace(/^\*\*(Needs operator|Default)(?::\*\*|\*\*:)\s*/i, '$1: '));
   let stateIdx = -1;
   let state: ParsedClosingBlock['state'] | null = null;
@@ -2452,11 +2460,11 @@ export function parseClosingBlock(
   };
 
   const flushCurrent = () => {
+    const before = items.length;
     if (currentAsk && !isNoOpAsk(currentAsk)) {
       pushAskWithDefault(currentAsk, currentDef);
-    } else if (currentDef) {
-      goesOn ||= namesStep(currentDef);
     }
+    if (currentDef && items.length === before) goesOn ||= namesStep(currentDef);
     currentAsk = null;
     currentDef = null;
   };
@@ -2482,6 +2490,8 @@ export function parseClosingBlock(
     if (defMatch) {
       const defText = defMatch[1].trim();
       currentDef = currentDef ? `${currentDef} ${defText}` : defText;
+      // What stands right under "Default: none" is something else when nothing is asked, such as a link.
+      if ((!currentAsk || isNoOpAsk(currentAsk)) && /^(?:none|nothing|wait)?\W*$/i.test(plainDefault(currentDef))) flushCurrent();
       continue;
     }
     if (currentDef !== null) {

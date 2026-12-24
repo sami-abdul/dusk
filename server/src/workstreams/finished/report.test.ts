@@ -45,6 +45,10 @@ describe('what a report names to look at', () => {
     ['an address in code', 'Open `https://example.com/start`.', 'https://example.com/start'],
     ['the same page twice', `[${PULL}](${PULL}) is ready. It is ${PULL}.`, PULL],
     ['the only one that opens everywhere', `It runs on http://localhost:5173/start, and the change is ${PULL}.`, PULL],
+    ['an address in the quotes of a sentence', 'The page “https://example.com/start” is live.', 'https://example.com/start'],
+    ['an address in other quotes', 'Look at »https://example.com/start« or ‘https://example.com/start’.', 'https://example.com/start'],
+    ['an address before a dash', 'It is on https://example.com/start—the menu too.', 'https://example.com/start'],
+    ['the one beside a page that shows a line of code', `Opened ${PULL}. It was slow because of https://github.com/northwind/app/blob/main/start.tsx#L42.`, PULL],
   ])('is %s, and that opens', (_what, text, url) => {
     expect(namedIn(text)).toEqual({ isThere: true, url });
   });
@@ -65,6 +69,7 @@ describe('what a report names to look at', () => {
   it.each<[string, string]>([
     ['no place', 'The start page loads twice as fast now.'],
     ['the line of a file that it talks of', 'It was slow because of [start.tsx:42](/home/studio/app/start.tsx:42) and [menu.tsx](/home/studio/app/menu.tsx#L7).'],
+    ['the line of a file on a page', 'It was slow because of [start.tsx](https://github.com/northwind/app/blob/main/start.tsx#L42-L50).'],
     ['a file without a link', 'It was slow because of `/home/studio/app/start.tsx`.'],
     ['an address in what somebody else said', `> Look at ${PULL}\n\nI had a look.`],
     ['an address in a block of code', `\`\`\`sh\ncurl ${PULL}\n\`\`\``],
