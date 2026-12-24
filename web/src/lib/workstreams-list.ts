@@ -123,7 +123,7 @@ function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[
   const tasks = inside?.tasks ?? [];
   const pulls = inside?.pullRequests ?? [];
   const waits = inside?.waits ?? [];
-  if (!holds(words, [...seen, ...behind, ...waits.flatMap(({ on, text, ref }) => [on, plainWords(text), ref]), ...tasks.flatMap(taskTexts), ...pulls.flatMap(pullTexts)])) return null;
+  if (!holds(words, [...seen, ...behind, ...theirs.map(({ on }) => on), ...waits.flatMap(({ text, ref }) => [plainWords(text), ref]), ...tasks.flatMap(taskTexts), ...pulls.flatMap(pullTexts)])) return null;
   // The thing that explains it best: one that holds every word the row does not show
   const missing = words.filter((word) => !holds([word], seen));
   if (row.context && holds(missing, [row.context])) return { row, found: { kind: 'context', ref: null, text: partWith(missing, row.context) } };
@@ -134,7 +134,7 @@ function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[
   const place = row.places.find(({ name }) => holds(missing, [name]));
   if (place) return { row, found: { kind: 'place', ref: null, text: place.name } };
   if (theirs[0]) return { row, found: waitFound(theirs[0]) };
-  const matchedWait = waits.find(({ on, text, ref }) => holds(missing, [on, plainWords(text), ref]));
+  const matchedWait = waits.find(({ text, ref }) => holds(missing, [plainWords(text), ref]));
   return { row, found: matchedWait ? (matchedWait.on === 'you' ? { kind: matchedWait.kind === 'review' ? 'pull_request' : 'task', ref: matchedWait.ref, text: matchedWait.text } : waitFound(matchedWait)) : null };
 }
 
