@@ -1,0 +1,105 @@
+import { localDayKey } from '@/components/chat/grouping';
+import { capital, sinceWords, whenWords } from './comms-words';
+import type { FoundTask, FoundWorkstream, ReviewPill, WorkGroup, WorkPlace, WorkstreamSource, WorkstreamStanding, WorkstreamWait } from './types';
+import { isLate } from './workstreams-list';
+
+/** The sentences of the Workstreams page. One place, so the row, the panel and the phone agree. */
+
+export const STANDING_WORDS: Record<WorkstreamStanding, string> = {
+  needs_you: 'Needs you', moving: 'Moving', waiting: 'Waiting', quiet: 'Quiet',
+};
+export const TOOL_NAMES: Record<WorkstreamSource, string> = { github: 'GitHub', linear: 'Linear', plane: 'Plane' };
+export const PLACE_TOOLS: Record<WorkPlace['kind'], string> = { repository: 'GitHub', linear: 'Linear', plane: 'Plane', t3_project: 'T3' };
+
+const SMALL = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+/** "three tasks", and "14 tasks" from eleven on. */
+const spelled = (n: number, one: string) => `${SMALL[n] ?? n} ${one}${n === 1 ? '' : 's'}`;
+/** "3 tasks" */
+export const counted = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+/** "Theo", "Theo and Mira", "Theo and 3 others" */
+export const namesInShort = (names: readonly string[]) =>
+  names.length < 3 ? names.join(' and ') : `${names[0]} and ${names.length - 1} others`;
+
+export const todayKey = (nowMs: number) => localDayKey(new Date(nowMs).toISOString()) ?? '';
+
+/** Where it stands. The server's words, or else what is open in it. */
+export function statusLine({ status, counts, places, movedAt }: FoundWorkstream, nowMs: number): string {
+  if (status) return status;
+  const open = [counts.tasks && spelled(counts.tasks, 'task'), counts.pullRequests && spelled(counts.pullRequests, 'pull request')].filter(Boolean);
+  if (open.length > 0) return `${capital(open.join(' and '))} ${counts.tasks + counts.pullRequests === 1 ? 'is' : 'are'} open.`;
+  // Nothing says what is in it, so the only thing known is when somebody worked on it
+  if (places.length === 0 && movedAt) return `Last moved ${whenWords(movedAt, nowMs)}.`;
+  return 'Nothing is open.';
+}
+
+/** "120 tasks and 125 pull requests" */
+export const looseLine = ({ tasks, pullRequests }: WorkGroup['loose']) =>
+  [tasks && counted(tasks, 'task'), pullRequests && counted(pullRequests, 'pull request')].filter(Boolean).join(' and ');
+
+export interface TaskStateWords {
+  text: string;
+  tone: 'late' | 'soon' | 'plain';
+}
+
+/** Days ahead from which a due day says less than the state of the task. */
+const DUE_SOON_DAYS = 7;
+
+/** The state of a task, or its due day when that has passed or comes soon. */
+export function taskState(task: Pick<FoundTask, 'dueDate' | 'stateGroup' | 'stateName'>, nowMs: number): TaskStateWords {
+  const today = todayKey(nowMs);
+  if (isLate(task, today)) return { text: `Late ${sinceWords(task.dueDate, nowMs)}`, tone: 'late' };
+  const open = task.stateGroup !== 'completed' && task.stateGroup !== 'cancelled';
+  if (open && task.dueDate && task.dueDate <= todayKey(nowMs + (DUE_SOON_DAYS - 1) * 86_400_000)) {
+    return { text: `Due ${whenWords(task.dueDate, nowMs)}`, tone: task.dueDate === today ? 'soon' : 'plain' };
+  }
+  return { text: task.stateName, tone: 'plain' };
+}
+
+const PILL_WORDS: Record<Exclude<ReviewPill['kind'], 'blocked_on_reviewer'>, string> = {
+  review_by_you: 'Review by you', review_required: 'Needs a review', changes_requested: 'Changes asked for', checks_failing: 'Checks fail',
+  conflicts: 'Merge conflict', ready_to_merge: 'Ready to merge', approved: 'Approved', draft: 'Draft', open: 'Open',
+};
+/** The names in "PR open · Code review blocked on Theo Marchetti, Mira Olsen" */
+export const reviewersIn = ({ label }: ReviewPill) =>
+  label.replace(/^PR open · /, '').replace(/^(Code review blocked on|Waits on|Blocked on)\s+/i, '').split(/,\s*/).filter(Boolean);
+export const pillWords = (pill: ReviewPill) =>
+  pill.kind === 'blocked_on_reviewer' ? `Waits on ${namesInShort(reviewersIn(pill))}` : PILL_WORDS[pill.kind] ?? pill.label;
+
+/** Which part of a project belongs here, so that a workstream never claims all of it. */
+export function partWords({ part, shared, kind }: WorkPlace): string | null {
+  if (part?.by === 'start') return `Tasks that start with “${part.text}:”`;
+  if (part?.by === 'name') return `Tasks that say “${part.text}”`;
+  if (part) return 'Some of its tasks';
+  if (!shared) return null;
+  return kind === 'repository' || kind === 't3_project' ? 'Other workstreams use it too' : 'Shared with other workstreams';
+}
+
+/** One thing that waits, as the panel says it. */
+export function waitWords({ on, kind, text, ref, since }: WorkstreamWait, nowMs: number): { title: string; meta: string; late: boolean } {
+  const title = on === 'you'
+    ? (kind === 'review' ? `Review: ${text}` : text)
+    : `${on}${kind === 'review' ? ' reviews' : ''}: ${text}`;
+  const day = kind === 'late' ? 'was due ' : 'due ';
+  const when = !since ? '' : kind === 'late' || kind === 'due' ? `${day}${whenWords(since, nowMs)}` : `last moved ${whenWords(since, nowMs)}`;
+  return { title, meta: capital([ref, when].filter(Boolean).join(' · ')), late: kind === 'late' };
+}
+
+/** "Last moved 12 minutes ago", under where a workstream stands. */
+export const movedWords = (movedAt: string | null, nowMs: number) => (movedAt ? `Last moved ${whenWords(movedAt, nowMs)}` : '');
+
+/**
+ * Two letters for a face. A first name alone gives its first two, so that Theo and Tom differ, and when two
+ * people beside each other would still look the same, the second letter is one that tells them apart.
+ */
+export function faceLetters(name: string, beside: readonly string[] = []): string {
+  const words = name.replace(/[^\p{L}\p{N}\s]/gu, ' ').trim().split(/\s+/).filter(Boolean).map((word) => Array.from(word));
+  if (words.length === 0) return '?';
+  const [first] = words;
+  if (words.length > 1) return (first[0] + words.at(-1)![0]).toUpperCase();
+  const pair = (letters: readonly string[]) => letters[0].toUpperCase() + (letters[1] ?? '').toLowerCase();
+  const alike = beside.filter((other) => other !== name && faceLetters(other) === pair(first)).map((other) => other.toLowerCase());
+  const tells = alike.length === 0 ? undefined
+    : first.findIndex((letter, at) => at > 0 && alike.every((other) => Array.from(other)[at] !== letter.toLowerCase()));
+  return tells === undefined || tells < 2 ? pair(first) : pair([first[0], first[tells]]);
+}
