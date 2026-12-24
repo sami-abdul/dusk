@@ -20,6 +20,7 @@
 - [x] 3.6 Each service's waiting time is kept, also over a restart, and Plane is asked at a pace its limit allows
 - [ ] 3.7 A sign-in that runs out during a read is renewed instead of asked for again
 - [x] 3.8 Workstreams shows every item Linear and Plane could give: one bad project or issue costs no other, and projects of others are left out
+- [x] 3.9 Workstreams reads each tool on its own: a slow or failing one holds up no other, a long list of Linear comes with every open issue, and the reads stay within what each tool allows
 
 ## 4. Messages
 

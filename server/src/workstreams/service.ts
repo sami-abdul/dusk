@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readEnvValue, readTrackerFileKey, TrackerAccessChangedError, trackerAccessGuard } from '../collectors/tracker-credentials.js';
+import { readEnvValue, readTrackerFileKey, trackerAccessGuard } from '../collectors/tracker-credentials.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import type { LinkedGitHub } from '../linked-accounts/types.js';
 import type { Tracker, TrackerSnapshot, WorkstreamSource } from '../types.js';
@@ -232,13 +232,14 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       Object.assign(one, { isWhole: !brought.partial, isCold: false, freshUntil: now() + CACHE_MS, restsUntil });
       if (fault) warn('Tracker source read in part', { tracker: name, reason: reasonOf(fault) });
     } catch (err) {
+      tune();
       // Not a word of an account that is gone. The one there now has not been tried.
-      if (err instanceof TrackerAccessChangedError || sources.get(name) !== one) return;
-      const isCold = Boolean(read) && !one.kept;
+      if (sources.get(name) !== one) return;
+      const isCold = !one.waits && !one.kept;
       const askedMs = retryAfterOf(err);
       const waitMs = isCold ? Math.max(COLD_RETRY_MS, Math.min(askedMs, MAX_COLD_RETRY_MS)) : askedMs;
       Object.assign(one, { isWhole: false, isCold, freshUntil: now() + (isCold ? waitMs : CACHE_MS), restsUntil: now() + waitMs });
-      if (read) warn('Tracker source unavailable', { tracker: name, cachedRows: !isCold, reason: reasonOf(err) });
+      if (!one.waits) warn('Tracker source unavailable', { tracker: name, cachedRows: !isCold, reason: reasonOf(err) });
     } finally {
       snapshot = undefined;
     }

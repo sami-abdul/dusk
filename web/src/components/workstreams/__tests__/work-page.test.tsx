@@ -114,6 +114,13 @@ describe('what stands above and in place of the list', () => {
     expect(html).toContain('|2 open tasks from Plane could not be read. Open Plane to see them.|');
   });
 
+  it('names a tool that is still being read once the list is there, and not while everything is', () => {
+    expect(told({}, { reading: ['plane'] })).toContain('|Plane is still being read. That work is missing here.|');
+    expect(told({}, { reading: ['plane', 'linear'] })).toContain('|Plane and Linear are still being read. That work is missing here.|');
+    expect(told({ state: 'reading' }, { reading: ['plane'] })).not.toContain('still being read');
+    expect(told({})).not.toContain('still being read');
+  });
+
   it('shows the first look, and what to do when it found nothing', () => {
     const none = answer([], []);
     const first = page({ ...none, finding: { ...none.finding, state: 'reading', by: null } });

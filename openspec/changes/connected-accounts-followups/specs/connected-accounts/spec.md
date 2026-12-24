@@ -34,7 +34,7 @@ The server SHALL read each connected account on its own, with its own time limit
 ### Requirement: A Service's Waiting Time Is Kept
 When a service asks to be left alone for a while, or says when a limit that is used up starts again, the server SHALL NOT read that account before that time is over, also after a restart. It SHALL wait an hour at most, and a minute when the service does not say for how long. What was read before SHALL stay, the work of a new day SHALL show from it, and the tool's own row SHALL say why nothing new comes. Only a press of the person that is about this tool SHALL ask the service during that time. Another account that is connected there, or whose key the person puts into the settings file, SHALL be read at once. A limit SHALL be an alert only once it has lasted two hours, however long each wait was. A computer that loses its network while one tool waits SHALL raise no alert about another one.
 
-The timer SHALL leave Plane alone after a read that took many requests, for ten minutes at most and not into a new day, so that its reads stay well below the 60 requests that Plane takes in a minute. A limit that Plane reaches in the middle of a read SHALL be waited out, so a large workspace comes whole. Workstreams reads for itself while a page asks for it, and these waits do not hold it.
+The timer SHALL leave Plane alone after a read that took many requests, for ten minutes at most and not into a new day, so that its reads stay well below the 60 requests that Plane takes in a minute. A limit that Plane reaches in the middle of a read SHALL be waited out, so a large workspace comes whole. Workstreams reads for itself while a page asks for it, and keeps waits of its own.
 
 #### Scenario: A limit that says when it starts again
 - **WHEN** GitHub refuses a read because its limit is used up, names the time it starts again, and the server restarts in between
@@ -136,6 +136,37 @@ Workstreams SHALL show every item that Linear or Plane could give, whatever else
 #### Scenario: Plane stops answering
 - **WHEN** Plane stops answering in the middle of a read
 - **THEN** the read gives up after three requests without an answer, and what came before shows
+
+### Requirement: Each Tool Of Workstreams Is Read On Its Own
+Workstreams SHALL read Linear, Plane and GitHub each on its own, and never one of them twice at once. A page that opens SHALL get what is there within five seconds. A tool whose first read takes longer SHALL be named on the page until its work is there, and the work SHALL then show without a press. A tool that fails SHALL cost the others neither a row nor a request, and when it has nothing to show it SHALL be asked again within a minute. When one account is connected, changed or taken away, what the other tools brought SHALL stay.
+
+A tool that asks for a wait and has work to show SHALL be left alone for that long. After a read that took many requests, the server SHALL leave Linear and Plane alone for up to ten minutes, so that its reads stay well within what each of them allows. A press on Refresh SHALL ask at once in both cases.
+
+Of Linear, the 1,000 issues that changed last SHALL be read and, when there are more, every open one up to 5,000. When there are more than that, what came SHALL show, and the page SHALL say that Linear could not be read whole. An issue that Linear calls a duplicate SHALL count as finished, in Workstreams and in the Inbox.
+
+#### Scenario: One slow tool in Workstreams
+- **WHEN** Linear answers at once and the first read of Plane takes two minutes
+- **THEN** the page shows the work of Linear within five seconds and says that Plane is still being read, and the work of Plane comes by itself
+
+#### Scenario: One tool fails in Workstreams
+- **WHEN** the first read of Plane fails and Linear answers
+- **THEN** Plane is asked again within a minute, and Linear is not
+
+#### Scenario: Another Plane account
+- **WHEN** the person connects another Plane account
+- **THEN** the work of the old one goes at once, and the work of Linear stays while the new one is read
+
+#### Scenario: A long history in Linear
+- **WHEN** Linear holds 6,000 issues, and 120 of them are open and have not changed for years
+- **THEN** all 120 show, and the page does not say that Linear could not be read
+
+#### Scenario: A large Plane workspace in Workstreams
+- **WHEN** a read of Plane took 100 requests
+- **THEN** the server reads it again after five minutes, or at once when the person presses Refresh
+
+#### Scenario: A duplicate in Linear
+- **WHEN** an issue is closed in Linear as a duplicate of another
+- **THEN** Workstreams counts it as finished, and the Inbox does not list it
 
 ### Requirement: Every Slack Conversation Gets Its Turn
 The Slack reader SHALL ask for one thread at most once per reading window, SHALL keep room for a mention in a channel however busy the direct chats are, SHALL go on after a failed or limited history read where it stopped, and SHALL read group direct messages when the sign-in allows it.

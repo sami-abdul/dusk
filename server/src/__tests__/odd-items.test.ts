@@ -212,6 +212,17 @@ describe('the issues of Linear', () => {
     expect(signIns()).toEqual([]);
   });
 
+  it('go when they are finished, and one that is a duplicate is', async () => {
+    bench = await accountsBench();
+    const all = (type: string) => [issue(1), ...['completed', 'canceled', 'duplicate'].map((kind, i) => issue(i + 2, { state: { name: 'State', type: type || kind } }))];
+    put(all('started'));
+    await connected('linear');
+    expect(stored()).toEqual([1, 2, 3, 4]);
+    put(all(''));
+    await bench.tick();
+    expect(stored()).toEqual([1]);
+  });
+
   it('come from the pages that were read when a later one fails, and none goes', async () => {
     bench = await accountsBench();
     put(numbered(1, 150, issue));
