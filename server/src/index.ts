@@ -2527,7 +2527,7 @@ export async function createApp(opts?: {
         // What a plan has read has settled what it settles.
         const isRead = card !== null && answers.hasRead(card, name);
         // A reply that T3 has closes its card, whichever try brought it there, for what it answered alone.
-        const closes = card?.status === 'open' && !itemsChanged && !isRead && !leavesOpen(card, body);
+        const closes = card !== null && !isClosedByWords(card) && !itemsChanged && !isRead && !leavesOpen(card, body);
         if (card?.status === 'open' && sent && !itemsChanged && !isRead && (card.askMessageId ?? null) === sent.askMessageId) {
           words = readWords(card, body, pressMs, closes, body.message);
         }
