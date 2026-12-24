@@ -716,8 +716,9 @@ export class EnvironmentAggregator {
    */
   sentAlready({ environmentId, threadId, askId }: LinkedSource, messageId: string, { messages, runs }: Projection, wordings: readonly string[]): string | null {
     // In the order they set out, and by T3's times where it shows both. One that it does not show may be on its way.
+    const written = ({ id, at }: Aside) => at ?? Date.parse(messages.find((m) => m.id === id)?.createdAt ?? '');
     const last = this.asides(environmentId, threadId).filter((aside) => aside.askId === askId && aside.id !== messageId)
-      .reduce<Aside | null>((latest, next) => (latest?.at && next.at && latest.at > next.at ? latest : next), null);
+      .reduce<Aside | null>((latest, next) => (latest && written(latest) > written(next) ? latest : next), null);
     const said = messages.find((m) => m.id === last?.id && wordings.includes(m.text));
     const run = said && runs.find(({ userMessageId, status }) => userMessageId === said.id && (active.has(status) || status === 'queued'));
     if (!run) return null;

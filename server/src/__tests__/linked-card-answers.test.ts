@@ -413,6 +413,39 @@ describe('The card of a linked machine', () => {
     expect(t3.answers()).toHaveLength(3);
   });
 
+  it('has words again after others that were lost at first and went out late', async () => {
+    const { t3, inbox } = await studio();
+    const say = (words: string, requestId?: string) => answer(t3, inbox, words, requestId, t3.askId, { markDone: false });
+    const late = randomUUID();
+    t3.state.busy = true;
+    t3.state.next = 'command lost';
+    expect(await say('Red', late)).toMatchObject({ status: 503, mayHaveArrived: true });
+    await inbox.online();
+    expect(await say('Blue')).toMatchObject({ status: 200 });
+    await vi.waitFor(() => expect(inbox.store.repliesLeavingAskOpen(THREAD).at(-1)!.writtenAt).not.toBeNull(), { timeout: 5000 });
+    // Dusk has only what it reads for the next answer to go by.
+    t3.state.silent = true;
+    expect(await say('Red', late)).toMatchObject({ status: 200 });
+    expect(await say('Blue')).toMatchObject({ status: 200 });
+    expect(t3.answers()).toEqual(['Blue', 'Red', 'Blue']);
+  });
+
+  it('stays open when T3 writes a question back late that another window has asked since', async () => {
+    const { t3, inbox } = await studio();
+    const late = randomUUID();
+    t3.state.busy = true;
+    t3.state.next = 'slow';
+    expect(await answer(t3, inbox, 'Why?', late)).toMatchObject({ status: 503, mayHaveArrived: true });
+    await inbox.online();
+    for (const requestId of [randomUUID(), late]) expect(await answer(t3, inbox, 'Why?', requestId)).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual(['Why?']);
+    t3.finish();
+    t3.update();
+    await later();
+    expect(t3.answers()).toEqual(['Why?', 'Why?']);
+    expect(cardOf(t3, inbox).status).toBe('open');
+  });
+
   it('has an answer of its own for the next ask, also when the same words still wait for the agent', async () => {
     const { t3, inbox } = await studio();
     t3.state.busy = true;

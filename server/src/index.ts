@@ -1675,8 +1675,9 @@ export async function createApp(opts?: {
     let messageId: string;
     try {
       messageId = await environments.answer(source, words, ids, { bare, alike });
-      // Another window sent the same words, and the record of that message says all there is to say.
-      if (messageId !== ids.messageId) store.deleteDispatchedReply(record.id);
+      // Another window sent the same words, and the record of that message says all there is to say, unless T3
+      // may still write an earlier try of this one.
+      if (messageId !== ids.messageId && !earlier) store.deleteDispatchedReply(record.id);
     } catch (error) {
       if (!(error instanceof HostError)) throw error;
       // The next try still looks for one that went out.
