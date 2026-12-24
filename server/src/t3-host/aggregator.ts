@@ -17,7 +17,7 @@ import { alertInfo, isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import { planMachine } from '@dusk/shared/sorting';
 import { questionsText } from '@dusk/shared/t3-asks';
-import { signInLine, signInOf } from '@dusk/shared/t3-sign-ins';
+import { signInLine, signInOf, type CardSignIn } from '@dusk/shared/t3-sign-ins';
 import type { EnvironmentSource, HostStatus, RunFailure, ScanMachineState } from '@dusk/shared/types';
 import {
   anchorOf, asksForSomething, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, isHeld, isPlaceholder, latestClosing, laterHuman, newestAsking,
@@ -311,7 +311,7 @@ function gotTo(state: Thread | undefined): string {
 function mayChangeCards(event: StreamEvent, before: string | null, state: Thread | undefined): ForCards {
   const certain = (is: unknown) => (is ? 'certain' : null);
   if (event.type === 'snapshot' || event.type === 'runtime-request.updated' || event.type === 'question.updated' ||
-      event.type === 'sign-in.updated') return 'certain';
+      event.type === 'sign-in.updated' || event.type === 'sign-in.gone') return 'certain';
   if (event.type === 'thread.removed') return certain(before !== null);
   if (event.type === 'run.updated' && !well.has(event.run.status)) return 'certain';
   // Something else than a message. Right after one, it can be the step by which the history reader takes that message
@@ -411,6 +411,9 @@ function hear(state: Thread, { id, requestId, questions }: QuestionItem) {
 /** A sign-in as T3's list names it, and how it stands. */
 const asRequest = ({ id, askedAt, state, endedAt }: SignIn): RuntimeRequest => (
   { id, kind: 'user_input', createdAt: askedAt, userOnly: true, status: state, resolvedAt: endedAt });
+
+/** The same for one that T3 has no more. */
+const asGone = (id: string): RuntimeRequest => ({ id, kind: 'user_input', createdAt: '', userOnly: true, status: 'gone', resolvedAt: null });
 
 /** Takes in what a sign-in asks for, or how it ended. T3 waits for one as long as the run is at work that asks for it. */
 function hearSignIn(state: Thread, signIn: SignIn) {
@@ -564,6 +567,8 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
   } else if (event.type === 'sign-in.updated') {
     said.requests = event.sequence ?? said.requests;
     hearSignIn(state, event.item);
+  } else if (event.type === 'sign-in.gone') {
+    close(state, asGone(event.id));
   } else if (event.type === 'message.updated') {
     noteMessage(state.evidence, event.message);
     if (event.message.updatedAt >= (row.latestVisibleMessage?.updatedAt ?? '')) {
@@ -940,7 +945,8 @@ export class EnvironmentAggregator {
     } else if (event.type === 'projection' || event.type === 'thread.removed') host.back?.left.delete(event.threadId);
     this.settle(host, ids, listed, fresh, window ?? null);
     // An agent's thread can have left by the time T3 says how its question or its sign-in ended.
-    const end = event.type === 'runtime-request.updated' ? event.request : event.type === 'sign-in.updated' ? asRequest(event.item) : null;
+    const end = event.type === 'runtime-request.updated' ? event.request : event.type === 'sign-in.updated' ? asRequest(event.item)
+      : event.type === 'sign-in.gone' ? asGone(event.id) : null;
     if (threadId && !state && end && end.status !== 'pending') this.closeRequests(id, threadId, new Map([[end.id, end]]));
     this.file();
     for (const threadId of ids) {
@@ -1791,12 +1797,12 @@ export class EnvironmentAggregator {
    * ask for a run T3 names, or one filed for a later moment, as `replyCovers` decides: either may be
    * a newer failure.
    */
-  answered(id: string) {
+  answered(id: string, note?: string) {
     const ask = this.asks.get(id);
     if (!ask) return;
     if (ask.kind !== 'failed') {
       const card = ask.cardId ? this.store.getCardById(ask.cardId) : null;
-      this.asks.answer(id, { answered: true, by: card && closedByWords(card)?.said });
+      this.asks.answer(id, { answered: true, by: card && closedByWords(card)?.said }, note);
       this.file();
       return;
     }
@@ -1936,9 +1942,10 @@ export class EnvironmentAggregator {
     });
   }
 
-  /** A stored card as a page gets it. Only a linked one is different. */
+  /** A stored card as a page gets it. Only a linked one and one of a sign-in are different. */
   asShown(card: InboxCard): InboxCard {
-    return linkedSource(card) ? this.tagged(card) : card;
+    return linkedSource(card) ? this.tagged(card)
+      : card.threadId ? this.withWords(card, { environmentId: this.config.t3EnvironmentId, threadId: card.threadId }) : card;
   }
 
   /** A linked card as the page shows it: with the name and the connection its machine has now. */
@@ -1952,11 +1959,19 @@ export class EnvironmentAggregator {
         ...source, ...info, signIn: false, thisDevice: source.environmentId === this.config.t3EnvironmentId } } }, source);
   }
 
-  /** The card of a sign-in with what that asks for, while it waits. The history reader hides parts of it, so the link's words go first. */
+  /**
+   * The card of a sign-in with what that asks for, while it waits, and with how it is answered from here. The history
+   * reader hides parts of it, so the link's words go first, and only those take an answer.
+   */
   private withWords(card: InboxCard, { environmentId, threadId }: Pick<LinkedSource, 'environmentId' | 'threadId'>): InboxCard {
     const signIn = card.status === 'open' || card.status === 'snoozed' ? signInOf(card) : null;
-    const words = signIn && this.lookup(environmentId, threadId)?.signIns.get(signIn.id)?.words;
-    return words ? { ...card, metadata: { ...card.metadata, t3SignIn: { ...signIn, words } } } : card;
+    if (!signIn) return card;
+    const adapter = this.hosts.get(environmentId)?.adapter;
+    const now = this.lookup(environmentId, threadId)?.signIns.get(signIn.id);
+    const kept = signIn.kind === 'machine' ? null : !adapter?.paired ? 'not_connected' : adapter.canReply ? null : 'read_only';
+    const isAway = signIn.kind === 'secret' && !kept && !adapter?.spoke;
+    const t3SignIn: CardSignIn = { ...signIn, ...(now && { words: now.words }), ...(kept ? { kept } : now?.form && { form: now.form }), ...(isAway && { isAway }) };
+    return { ...card, metadata: { ...card.metadata, t3SignIn } };
   }
 
   /**
