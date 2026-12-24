@@ -114,8 +114,8 @@ export class SmallProduct {
   readonly terminal: NodeJS.ProcessEnv = {};
   /** The archives that were asked for, by the branch or the commit they were asked for with. */
   readonly fetched: string[] = [];
-  /** The address of the repository takes each question and answers none. */
-  isSilent = false;
+  /** How the address of the repository answers: with the whole archive, with a part of it, or never. */
+  answer: 'whole' | 'part' | 'none' = 'whole';
   port = 0;
   /** When the newest version was made, in seconds. Real ones are apart too. */
   private time = Math.floor(Date.now() / 1000) - 3600;
@@ -148,7 +148,9 @@ export class SmallProduct {
       const name = /^\/small\/archive\/(?:refs\/heads\/)?(\w+)\.tar\.gz$/.exec(pathname)?.[1];
       try {
         this.fetched.push(name!);
-        if (!this.isSilent) response.end(this.git('archive', '--format=tar.gz', `--prefix=small-${name}/`, name!));
+        const file = this.git('archive', '--format=tar.gz', `--prefix=small-${name}/`, name!);
+        if (this.answer === 'part') response.write(file.subarray(0, 100), () => response.destroy());
+        if (this.answer === 'whole') response.end(file);
       } catch {
         response.writeHead(404).end();
       }

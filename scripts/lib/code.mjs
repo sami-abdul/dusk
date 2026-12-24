@@ -84,20 +84,22 @@ export async function versionIn(folder, only) {
   const files = sourceFiles(folder, only);
   const touched = await touchedFiles(folder, files);
   // A file that was only saved again has another time too, and in some copies all have. Without the internet the time has to do.
-  const original = version && !inGit && touched?.length !== 0 ? await originalOf(folder) : null;
+  const original = version && !inGit && touched?.length !== 0 ? await originalOf(folder, 10_000) : null;
   const changed = original ? changedSince(original, folder) : touched;
   const isPlain = changed?.length === 0 && (!original || files.every((name) => fs.existsSync(path.join(original, name))));
-  const hash = hashOf(folder, files, changed);
+  const asCommitted = isPlain && inGit;
+  const hash = asCommitted ? '' : hashOf(folder, files, changed);
   return {
     version, files, changes: someOf(changed ?? []), words: version ? describe(version) : 'as it is in this folder',
     // With changes the files count as they are, under a name that only the same ones get.
     name: isPlain ? nameOf(version) : `${version ? nameOf(version) : day(Date.now() / 1000)}-${hash}`,
     put: (into) => {
-      if (isPlain && inGit) return filesOfCommit(folder, version.commit, into);
-      copyFiles(folder, into, files);
+      if (asCommitted) return filesOfCommit(folder, version.commit, into);
+      const areThere = files.every((name) => fs.existsSync(path.join(folder, name)));
+      if (areThere) copyFiles(folder, into, files);
       // The name and the words are those of the files as they were before the question.
-      if (hashOf(into, files, changed) !== hash) {
-        throw new Stop(`Files in ${folder} were saved after this had looked at them, so it stopped. To take them as they are now, run it again:${again()}`);
+      if (!areThere || hashOf(into, files, changed) !== hash) {
+        throw new Stop(`Files in ${folder} were changed after this had looked at them, so it stopped. To take them as they are now, run it again:${again()}`);
       }
       // The time of the version says later that a file is as it came.
       const asTheyCame = original ? files.filter((name) => !differs(path.join(into, name), path.join(original, name))) : [];
@@ -170,8 +172,8 @@ export async function changedInArchive(folder, known) {
   const version = await versionOf(folder);
   if (!version) return null;
   const untouched = async (at, files) => (await touchedFiles(at, files))?.length === 0;
-  // What a person changed before the install is in that folder too, so one with changes cannot tell.
-  const tells = known && (await versionOf(known))?.commit === version.commit && await untouched(known, sourceFiles(known));
+  // What a person changed before the install is in that folder too, so one with changes cannot tell. It has another name.
+  const tells = known && path.basename(known) === nameOf(version) && await untouched(known, sourceFiles(known));
   const files = sourceFiles(folder, PARTS);
   if (!tells && await untouched(folder, files)) return { came: files, changed: [] };
   const original = tells ? known : await originalOf(folder);
@@ -298,20 +300,22 @@ export async function download(address, patience = 120_000) {
   const clock = setTimeout(() => noAnswer.abort(), patience);
   const answer = await fetch(address, { signal: AbortSignal.any([stopped, noAnswer.signal, AbortSignal.timeout(120_000)]) }).catch(() => null);
   clearTimeout(clock);
+  // It can break off after it began.
+  const body = answer?.ok ? await answer.arrayBuffer().catch(() => null) : null;
   stopped.throwIfAborted();
-  if (!answer?.ok) {
-    throw new Stop(answer
+  if (!body) {
+    throw new Stop(answer && !answer.ok
       ? `${address} answered ${answer.status}. Nothing was changed. If you have a newer archive, name it: ${command(ROOT, 'update.sh <archive>')}`
       : `The new version could not be fetched from ${new URL(address).host}. Nothing was changed. Check the internet connection, then run this again:${again()}`);
   }
   const file = path.join(scratch(), 'new.tar.gz');
-  fs.writeFileSync(file, Buffer.from(await answer.arrayBuffer()));
+  fs.writeFileSync(file, Buffer.from(body));
   return unpack(file);
 }
 
 export const newestArchive = (folder) => download(`${repositoryOf(folder)}/archive/refs/heads/main.tar.gz`);
 /** The version in a folder as it came, or null when it cannot be fetched. */
-const originalOf = async (folder) => download(`${repositoryOf(folder)}/archive/${(await versionOf(folder)).commit}.tar.gz`, 10_000).catch(nothing);
+const originalOf = async (folder, patience) => download(`${repositoryOf(folder)}/archive/${(await versionOf(folder)).commit}.tar.gz`, patience).catch(nothing);
 
 /** The folder with a version in it: an archive is unpacked first, with or without a folder around its files. */
 export async function unpack(given) {
