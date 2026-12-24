@@ -67,6 +67,17 @@ function nextCardVersion(previous: string, nowMs = Date.now()): string {
 const isBeforeReopening = (at: string, reopenedAt: string | null | undefined): boolean =>
   Boolean(reopenedAt) && !(Date.parse(at) > Date.parse(reopenedAt!));
 
+/** The answers a card has, and beside them those its reader brings for items that nobody has touched on it. */
+function withOthers(kept: ReturnType<typeof extractDecisionProgress>, input: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>) {
+  const brought = extractDecisionProgress(input);
+  for (const [index, answer] of Object.entries(brought.items)) {
+    if (kept.items[index] || kept.revisions[index]) continue;
+    kept.items[index] = answer;
+    kept.revisions[index] = brought.revisions[index] ?? answer.answeredAt;
+  }
+  return kept;
+}
+
 function normalizeCommsEventText(value: string | null | undefined): string {
   return typeof value === 'string' ? value.normalize('NFKC').trim().replace(/\s+/g, ' ') : '';
 }
@@ -1062,6 +1073,19 @@ export class Store {
     this.db.prepare('UPDATE dispatched_replies SET open_ask = ? WHERE id = ?').run(askId, id);
   }
 
+  /** The same for a reply that T3 has, once it is known whether it settled its ask. One that Dusk did not send is not noted. */
+  replyLeavesOpen(threadId: string, messageId: string, askId: string | null): void {
+    this.db.prepare('UPDATE dispatched_replies SET open_ask = ? WHERE thread_id = ? AND message_id = ?').run(askId, threadId, messageId);
+  }
+
+  /** The reply that T3 has under this ID: which card it answered, what that asked then, and when it went out. */
+  replyByMessage(threadId: string, messageId: string): { cardId: string | null; askMessageId: string | null; sentAt: string } | null {
+    return (this.db.prepare(
+      `SELECT card_id AS cardId, ask_message_id AS askMessageId, created_at AS sentAt FROM dispatched_replies
+       WHERE thread_id = ? AND message_id = ? ORDER BY rowid DESC LIMIT 1`
+    ).get(threadId, messageId) ?? null) as ReturnType<Store['replyByMessage']>;
+  }
+
   /** The replies on a thread that left their ask open, by their ID in T3, each with that ask. */
   repliesLeavingAskOpen(threadId: string): { id: string; askId: string; writtenAt: string | null }[] {
     return this.db.prepare(
@@ -1748,8 +1772,9 @@ export class Store {
         ...input.metadata,
         ...(keepStatus && linkedGoneFor ? { linkedGoneFor } : {}),
         ...(preserved && (Object.keys(preserved.items).length || Object.keys(preserved.revisions).length)
-          ? { answeredDecisions: preserved }
+          ? { answeredDecisions: withOthers(preserved, input) }
           : {}),
+        ...(keepStatus && existing.metadata.closedByWords ? { closedByWords: existing.metadata.closedByWords } : {}),
         ...(changedItemIndices ? { changedItemIndices } : {}),
       };
       if (finalStatus === 'done') {

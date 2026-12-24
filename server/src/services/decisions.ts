@@ -254,7 +254,8 @@ export function validateAndComposeDecisions(
     const item = card.items[d.index];
     const itemNum = item.itemNumber ?? d.index + 1;
     const revision = previous.revisions[d.index] ?? null;
-    if (revision !== (d.expectedPriorAnsweredAt ?? null) &&
+    // A press wins over what a plan read in the person's words, which the page may not have heard of yet.
+    if (revision !== (d.expectedPriorAnsweredAt ?? null) && previous.items[d.index]?.by !== 'words' &&
         !(previous.legacyPending?.includes(d.index) && unversionedSelection(payload, d))) {
       return staleDecisionError(itemNum);
     }
