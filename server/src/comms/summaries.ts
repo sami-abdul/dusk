@@ -33,7 +33,7 @@ const DAY_MS = 24 * 60 * 60_000;
 const CALLS_A_RUN = 5;
 /** A person may wait for the run they started, so no call starts after this. */
 const RUN_MS = 60_000;
-/** When a call failed, others come first and this one is tried again later. */
+/** When a call failed, others come first and this one is tried again later, or when a person presses for a run. */
 const RETRY_MS = 6 * 60 * 60_000;
 const CALLS_KEY = 'comms_summary_calls';
 
@@ -267,9 +267,14 @@ export class CommsSummaries {
     for (const state of this.failedAt.keys()) if (!states.includes(state)) this.failedAt.delete(state);
   }
 
-  isDue({ state }: Covered, now: number): boolean {
-    if (now - (this.failedAt.get(state) ?? -Infinity) < RETRY_MS) return false;
+  /** Whether no plan has said anything about these messages yet. */
+  isMissing({ state }: Covered): boolean {
     return !this.store.db.prepare('SELECT 1 FROM comms_summaries WHERE state = ?').get(state);
+  }
+
+  /** Whether a call about them failed so short ago that a run by the clock leaves them alone. */
+  rests({ state }: Covered, now: number): boolean {
+    return now - (this.failedAt.get(state) ?? -Infinity) < RETRY_MS;
   }
 
   failed({ state }: Covered, now: number): void {
@@ -303,6 +308,8 @@ export interface Plan {
   ask: <T>(prompt: string, schema: Record<string, unknown>, validator: z.ZodType<T>, allow: SendCheck) => Promise<LlmResult<T>>;
   /** Why nothing may go out now, or null. */
   permit: SendCheck;
+  /** A person pressed for this run, so it also tries again what failed a short while ago. */
+  byHand: boolean;
   /** Whether it may read of someone in this workspace. It never reads what stands in a hidden group. */
   mayRead: (person: Pick<CommsPerson, 'workspace'>) => boolean;
   signal: AbortSignal;
@@ -312,7 +319,7 @@ export interface Plan {
  * Writes a summary for the people who wait and have none for their messages as they are now, the newest
  * first. Its result names nobody.
  */
-export async function summarizeWhoWaits(comms: AboutDeps, { name, ask, permit, mayRead, signal }: Plan): Promise<{ summary: string; did?: string; stopped?: string; error?: string }> {
+export async function summarizeWhoWaits(comms: AboutDeps, { name, ask, permit, byHand, mayRead, signal }: Plan): Promise<{ summary: string; did?: string; stopped?: string; error?: string }> {
   const { store, people, summaries, linkedWork, hiddenGroups } = comms;
   const start = Date.now();
   const itemOf = (itemId: string) => {
@@ -332,8 +339,10 @@ export async function summarizeWhoWaits(comms: AboutDeps, { name, ask, permit, m
   let written = 0;
   const did = () => (written === 0 ? '' : `Wrote ${written} ${written === 1 ? 'summary' : 'summaries'} of who waits.`);
   const report = () => did() || 'No new summary.';
-  for (const { details: { person }, covered } of waiting) {
-    if (!mayRead(person) || !summaries.isDue(covered, start)) continue;
+  const missing = waiting.filter(({ details: { person }, covered }) => mayRead(person) && summaries.isMissing(covered));
+  const resting = missing.filter(({ covered }) => summaries.rests(covered, start));
+  const due = missing.filter((one) => !resting.includes(one));
+  for (const { details: { person }, covered } of byHand ? [...due, ...resting] : due) {
     if (calls === CALLS_A_RUN || Date.now() - start > RUN_MS) break;
     const stop = permit();
     if (stop) return { summary: `${report()} ${stop}`, did: did(), stopped: stop };

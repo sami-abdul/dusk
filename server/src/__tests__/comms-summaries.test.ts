@@ -130,6 +130,8 @@ function plan(answer: (sent: Sent, question: string) => Partial<Answer> | string
   return asked;
 }
 const summarize = () => tidying.run('summarize_comms');
+/** A run that nobody pressed for. */
+const byClock = () => tidying.run('summarize_comms', true);
 const texts = (sent: Sent) => sent.conversations.flatMap(({ messages }) => messages.map(({ text }) => text));
 const about = ({ id }: { id: string }): CommsAbout => commsAboutSchema.strict().parse(aboutPerson(id, comms));
 /** What is listed as waiting for the operator, with a summary or without one. */
@@ -768,16 +770,35 @@ describe('how often a plan is asked', () => {
     agree();
     crowd(3);
     const asked = plan((sent) => (sent.conversations[0].messages[0].name!.startsWith('Guest A') ? new Error('The automation provider failed or timed out.') : {}));
-    const failed = await summarize();
+    const failed = await byClock();
     expect(failed.run).toMatchObject({ status: 'error', summary: 'No new summary.', error: 'The automation provider failed or timed out.' });
-    expect((await summarize()).run).toMatchObject({ status: 'ok', summary: 'Wrote 2 summaries of who waits.' });
-    await summarize();
+    expect((await byClock()).run).toMatchObject({ status: 'ok', summary: 'Wrote 2 summaries of who waits.' });
+    await byClock();
     expect(asked.map(({ conversations }) => conversations[0].messages[0].name!.slice(0, 7))).toEqual(['Guest A', 'Guest B', 'Guest C']);
     // Later it gets another try.
     vi.setSystemTime(NOW + 7 * 60 * MINUTE);
-    await summarize();
+    await byClock();
     expect(asked).toHaveLength(4);
     expect(JSON.stringify(tidying.settings)).not.toMatch(/Guest|price|hall/);
+  });
+
+  it('tries again what failed when a person presses for it, after all others', async () => {
+    agree();
+    const [first] = crowd(3);
+    let works = false;
+    const asked = plan((sent) => (!works && sent.conversations[0].messages[0].name!.startsWith('Guest A') ? new Error('The automation provider failed or timed out.') : {}));
+    await byClock();
+    const names = () => asked.splice(0).map(({ conversations }) => conversations[0].messages[0].name!.slice(0, 7));
+    names();
+    // So a press never says that there was nothing to do while somebody has no summary for that reason.
+    expect(await summarize()).toMatchObject({ did: 'Wrote 2 summaries of who waits.', unfinished: 'The automation provider failed or timed out.' });
+    expect(names()).toEqual(['Guest B', 'Guest C', 'Guest A']);
+    expect(await summarize()).toMatchObject({ did: '', unfinished: 'The automation provider failed or timed out.' });
+    works = true;
+    expect(await summarize()).toMatchObject({ did: 'Wrote 1 summary of who waits.', unfinished: '' });
+    expect(names()).toEqual(['Guest A', 'Guest A']);
+    expect(about(first).summary).not.toBeNull();
+    expect(await summarize()).toMatchObject({ did: '', unfinished: '' });
   });
 
   it('counts no call when the program would not start, and nobody waits longer for it', async () => {

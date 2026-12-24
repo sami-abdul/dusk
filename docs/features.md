@@ -16,6 +16,8 @@ A reply to another computer waits in your browser while that computer is asleep 
 
 Tables, code, pictures and small web pages that an agent sends look as they should. Nothing in a message runs by itself. A web page opens in a closed frame that reaches no network, and a picture from the internet loads only when you ask for it.
 
+Dusk closes a card by itself once it no longer needs you, such as a question that a newer one in the same thread replaces, or a review whose pull request is merged. This is called tidying. It runs as often as you choose in **Settings**, and at once when you press **Tidy now** at the bottom of the sidebar, or the broom at the top of the page on a phone. Dusk then says how many cards it closed, and **Undo** brings them back.
+
 You can give a card another priority, or hide it. Dusk offers to remember that as a rule and lists your rules in Settings.
 
 ## Comms
