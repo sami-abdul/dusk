@@ -116,6 +116,16 @@ describe('A question that T3 waits on, over the link', () => {
     expect(t3.state.responds.map(({ answers }) => answers)).toEqual([{ colour: 'Green' }]);
   });
 
+  it('has every word of a long question on its card, and the start of it in the list and in an alert', async () => {
+    const t3 = await anotherMachine();
+    const question = `Which of these?\n\n${'More about the header. '.repeat(400)}`;
+    asks(t3, [{ ...COLOUR, question }]);
+    const found = await shown(await dusk(t3));
+    expect(questionOf(found)!.questions[0].question).toBe(question);
+    expect(found.summary).toMatch(/^Which of these\? More about the header\. .+\u2026$/);
+    expect(found.summary).toHaveLength(300);
+  });
+
   it('says that it cannot show the words once the agent changed them to such, in place of the ones from before', async () => {
     const t3 = await anotherMachine();
     asks(t3);
