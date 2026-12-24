@@ -1292,7 +1292,8 @@ export function CardDetail({
                   </Button>
                 </div>
               )}
-              <TimelineSkeleton count={3} label="Loading the rest of the thread" />
+              {/* The row above says that the agent works, and what it was asked stands there already. */}
+              {request?.state !== 'working' && <TimelineSkeleton count={3} label="Loading the rest of the thread" />}
             </div>
           )}
         </MessageScrollerContent>
