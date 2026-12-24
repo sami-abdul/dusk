@@ -37,6 +37,9 @@ function isEarlier(a: ThreadMessageItem, b: ThreadMessageItem): boolean {
   return a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.id < b.id);
 }
 
+/** More was said than the server reads back of one conversation. */
+const isTooLong = (err: unknown) => err instanceof ApiError && err.status === 413;
+
 /**
  * Reconciles the freshest page returned by `/api/threads/:id/messages` against the currently
  * rendered timeline:
@@ -253,10 +256,18 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       if (res.more && oldest && isEarlier(oldest, res.messages[0])) throw new Error('Messages are missing in between');
       const pages = [res.messages];
       let page = res.messages;
+      let tooFar = false;
       while (page.length === limit && oldest && isEarlier(oldest, page[0])) {
         const cursor = page[0];
-        page = (await fetchPage(threadId, limit, cursor.createdAt, cursor.id)).messages;
+        try {
+          page = (await fetchPage(threadId, limit, cursor.createdAt, cursor.id)).messages;
+        } catch (err) {
+          // The server does not read back that far any more, so the page goes on without the rows from there.
+          tooFar = isTooLong(err);
+          if (!tooFar) throw err;
+        }
         if (disposed || gen !== readGeneration) return;
+        if (tooFar) break;
         if (page.length && !isEarlier(page[page.length - 1], cursor)) {
           throw new Error('Thread history cursor did not advance');
         }
@@ -269,7 +280,7 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       const trim = Math.max(0, Math.min(start, incoming.length - pageSize));
       rawActiveRun = res.activeRun ?? null;
       messages = trim ? incoming.slice(trim) : incoming;
-      earlier = (trim || page.length === limit || res.more) && earlier !== 'none' ? 'more' : 'none';
+      earlier = tooFar || ((trim || page.length === limit || res.more) && earlier !== 'none') ? 'more' : 'none';
       cache.set(threadId, { messages, activeRun: rawActiveRun, exhausted: earlier === 'none' });
       state = 'ready';
       failingSince = null;
@@ -325,7 +336,7 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
     } catch (err) {
       if (disposed || gen !== readGeneration) return;
       earlier = 'more';
-      error = err instanceof ApiError && err.status === 413 ? 'tooLong' : 'earlier';
+      error = isTooLong(err) ? 'tooLong' : 'earlier';
       emit();
     } finally {
       finishRead(gen);

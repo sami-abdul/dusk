@@ -56,6 +56,7 @@ A card SHALL open with the conversation of its thread and with its ask marked, w
 #### Scenario: Conversation that is too long to read back whole
 - **WHEN** a person goes back so far that more was said since than Dusk reads of one conversation
 - **THEN** the card says that the conversation is too long to show from its beginning and that T3 has all of it
+- **AND** new messages go on showing, without the oldest ones on the card when Dusk no longer reads back to those
 
 #### Scenario: Question changed in its place
 - **WHEN** the agent changes the words of a question while its card is open
