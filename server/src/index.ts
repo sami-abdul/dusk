@@ -3510,7 +3510,6 @@ export async function createApp(opts?: {
     }
     if (isClosed(body.status) && onlyClosesByItself(card)) return reply.code(409).send(staysOpen);
 
-    const { title } = body.status === 'done' ? contexts.dropHiddenTasks(card) : card;
     store.updateCardStatus(card.id, body.status, {
       snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
       resolutionNote: body.note ?? null,
@@ -3525,7 +3524,7 @@ export async function createApp(opts?: {
       action: `card_${body.status}`,
       targetType: 'card',
       targetId: card.id,
-      summary: pressed(body.status, title),
+      summary: pressed(body.status, card.title),
       detail: body.snoozedUntil ?? body.note ?? null,
     });
 
@@ -3586,9 +3585,6 @@ export async function createApp(opts?: {
               expectedUpdatedAt: state?.updatedAt,
               expectedAskMessageId: state?.askMessageId,
             })) return null;
-      }
-      if (body.status === 'done') {
-        for (const card of ids.flatMap((id) => store.getCardById(id) ?? [])) contexts.dropHiddenTasks(card);
       }
       const updated = store.batchUpdateCardStatus(ids, body.status, {
         snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
@@ -3682,18 +3678,18 @@ export async function createApp(opts?: {
     const priorityRank = { low: 0, normal: 1, high: 2, urgent: 3 } as const;
     const remembered = Boolean(body.remember && (card.threadId || card.sender));
     if (remembered) {
-      const matchField = card.threadId ? 'thread_id' : 'sender';
+      const matchField = card.threadId ? 'thread_id' : card.kind === 'tracker_triage' ? 'due_tasks' : 'sender';
       const matchValue = card.threadId ?? card.sender ?? card.title;
       const isBoost = priorityRank[body.priority] >= priorityRank[card.basePriority];
       // Replace any prior boost/demote rule for this same target so the latest operator choice wins
-      for (const name of ruleTargets(matchValue)) store.deletePriorityRulesForTarget(matchField, name);
+      for (const name of ruleTargets(matchValue)) store.deletePriorityRulesForTarget(matchField, name, card.groupId ?? null);
       store.addRule({
         ruleType: isBoost ? 'boost' : 'demote',
         matchField,
         matchValue,
         matchName: card.threadId ? card.threadTitle : card.sender,
         workspace: card.threadId && card.workspace,
-        groupId: contexts.groupSeen(card),
+        groupId: card.groupId,
         priorityOverride: body.priority,
         reason: '',
         active: true,
@@ -5184,7 +5180,7 @@ export async function createApp(opts?: {
         workspace: z.string().max(200).nullable().default(null),
         /** The group that the person saw the card in, or the one a deleted rule stood in. */
         groupId: z.string().max(200).nullable().default(null),
-        matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
+        matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind', 'due_tasks']),
         matchValue: z.string().trim().min(1).max(1000),
         matchName: z.string().max(1000).nullable().default(null),
         priorityOverride: z.enum(['urgent', 'high', 'normal', 'low']).nullable().default(null),
@@ -5201,6 +5197,7 @@ export async function createApp(opts?: {
       rule.ruleType === body.ruleType && rule.matchField === body.matchField &&
       rule.matchValue.toLowerCase() === body.matchValue.toLowerCase() &&
       (body.matchField !== 'sender' || Boolean(rule.matchName) === Boolean(body.matchName)) &&
+      (body.matchField !== 'due_tasks' || (rule.groupId ?? null) === body.groupId) &&
       (body.matchField === 'thread_id' || (rule.workspace ?? null) === body.workspace) && rule.priorityOverride === body.priorityOverride);
     // It may turn that rule on, and never off.
     const rule = !same ? store.addRule(body) : body.active ? store.toggleRule(same.id, true) : same;

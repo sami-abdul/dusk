@@ -353,12 +353,14 @@ export async function prioritizeCard(card: InboxCard, priority: Priority, show: 
 }
 
 async function rank(card: InboxCard, priority: Priority, show: Show, id: string): Promise<InboxCard> {
-  let whose = card.threadId ? 'thread' : card.sender ? 'sender' : null;
+  let whose = card.threadId ? 'this thread' : card.sender ? 'this sender' : null;
   let now = card;
   try {
     const { snapshot } = await api.setCardPriority(card.id, priority, true, buildCardStatusGuard(card));
     show(snapshot);
     now = cardIn(snapshot, card.id) ?? card;
+    const target = hideTarget(card);
+    if (target?.matchField === 'due_tasks') whose = `cards ${fromWhom(target, snapshot)}`;
   } catch (err) {
     const { snapshot, trouble } = await lookAgain(err, show);
     if (!snapshot || cardIn(snapshot, card.id)?.priority !== priority) {
@@ -368,7 +370,7 @@ async function rank(card: InboxCard, priority: Priority, show: Show, id: string)
     // It may have got this priority in another way, and then nothing is remembered.
     whose = null;
   }
-  say(id, `Priority is now ${priority}`, { card, line: whose ? `Remembered for this ${whose}.` : undefined });
+  say(id, `Priority is now ${priority}`, { card, line: whose ? `Remembered for ${whose}.` : undefined });
   return now;
 }
 

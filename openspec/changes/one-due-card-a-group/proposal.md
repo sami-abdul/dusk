@@ -7,7 +7,7 @@ There is one card a day for each workspace of the settings file. Without such a 
 ## What Changes
 
 - The tasks that are due stand on one card for each tracker and each group. Tasks in no group get one card for each tracker, in no group.
-- What the person does to one of these cards reaches only its own tasks. A remembered priority and "Always hide" keep to its tracker and its group. Rules from before the update go on as they are.
+- What the person does to one of these cards reaches only its own tasks. A remembered priority and "Always hide" keep to its tracker and its group, and go into no other group. Rules from before the update go on as they are.
 - A task that was closed, hidden or put off today stays so. What comes up after that comes up without it. Until now, one new task brought back all that was closed.
 - When a project goes to another group, its due tasks go to the card there at once. They keep what the person did to them, nothing alerts and nothing looks new.
 - The first start after the update deals out the cards of before in the same way, closed ones and those that were put off too.
@@ -40,6 +40,7 @@ Which card a task stands on:
 What a rule reaches:
 
 - `server/src/services/preferences.ts` and `server/src/index.ts`: a rule about due tasks keeps to a tracker and a group
+- `server/src/activity.ts`: what Recent activity calls such a rule
 - `packages/shared/src/types.ts` and `packages/shared/src/schemas.ts`: that kind of rule, and a card without the groups of its tasks
 - `packages/shared/src/groups.ts`: a row stands in one group or in none
 - `web/src/lib/rules.ts`, `web/src/lib/card-moves.ts`, `web/src/lib/groups.ts` and `web/src/components/CommsView.tsx`: make and name such a rule, and ask for one group

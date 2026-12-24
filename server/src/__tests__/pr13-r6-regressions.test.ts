@@ -321,7 +321,7 @@ describe('Triage cards while a sync waits on T3, after Codex R6', () => {
   for (const day of ['yesterday', 'today'] as const) {
     for (const [status, opts] of [
       ['open', {}], ['snoozed', { snoozedUntil: '2027-06-01T00:00:00.000Z' }],
-      ['done', { resolutionNote: 'manual_done' }], ['hidden', { resolutionNote: 'suppressed_by_rule' }],
+      ['done', { resolutionNote: 'manual_done' }], ['hidden', {}],
     ] as const) {
       it(`never shows a Linear issue that moved to a hidden workspace on ${day}'s ${status} card, even mid-sync while Plane cannot be read`, async () => {
         vi.useFakeTimers({ toFake: ['Date'] });
@@ -330,9 +330,10 @@ describe('Triage cards while a sync waits on T3, after Codex R6', () => {
         const linear = vi.spyOn(trackers, 'collectLinearTrackers').mockResolvedValue({ items: [issue], error: null });
         const plane = vi.spyOn(trackers, 'collectPlaneTrackers').mockResolvedValue({ items: [workItem], error: null });
         await sync.syncNow(false);
-        const [mixed] = store.listCards().filter((c) => c.kind === 'tracker_triage' && c.workspace === 'visible');
-        expect([...mixed.metadata.trackerItemIds as string[]].sort()).toEqual([issue.id, workItem.id].sort());
-        if (status !== 'open') store.updateCardStatus(mixed.id, status, opts);
+        const cards = store.listCards().filter((c) => c.kind === 'tracker_triage');
+        const [ofLinear, ofPlane] = ['Linear', 'Plane'].map((sender) => cards.find((c) => c.sender === sender)!);
+        expect([ofLinear, ofPlane].map((c) => [c.groupId, c.metadata.trackerItemIds])).toEqual([['visible', [issue.id]], ['visible', [workItem.id]]]);
+        if (status !== 'open') for (const { id } of cards) store.updateCardStatus(id, status, opts);
         expect(leaks(sync.buildSnapshot().cards)).toHaveLength(3);
 
         if (day === 'yesterday') vi.setSystemTime(DAY_2);
@@ -348,13 +349,14 @@ describe('Triage cards while a sync waits on T3, after Codex R6', () => {
         const mid = (await app.inject({ method: 'GET', url: '/api/snapshot' })).json() as { cards: InboxCard[]; trackers: unknown[] };
         expect(leaks(mid.cards)).toEqual([]);
         expect(JSON.stringify(mid.trackers)).not.toContain('WEB-1');
-        expect(store.getCardById(mixed.id)).toMatchObject({ metadata: { trackerItemIds: [workItem.id] } });
+        expect(store.getCardById(ofLinear.id)).toMatchObject({ groupId: 'hidden', metadata: { trackerItemIds: [issue.id] } });
+        expect(store.getCardById(ofPlane.id)).toMatchObject({ groupId: 'visible', metadata: { trackerItemIds: [workItem.id] } });
         release();
         const after = await pass;
         expect(leaks(after.cards)).toEqual([]);
-        // The hidden workspace's own card holds the issue.
-        expect(store.listCards().filter((c) => c.kind === 'tracker_triage' && c.workspace === 'hidden')
-          .map((c) => c.metadata.trackerItemIds)).toEqual([[issue.id]]);
+        // The hidden workspace has the issue once more for each day, and stands with it where the operator left it.
+        expect(store.listCards().filter((c) => c.kind === 'tracker_triage' && c.groupId === 'hidden').map((c) => c.metadata.trackerItemIds))
+          .toEqual(day === 'today' ? [[issue.id]] : [[issue.id], [issue.id]]);
       });
     }
   }

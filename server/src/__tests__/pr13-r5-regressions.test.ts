@@ -209,91 +209,84 @@ describe('Triage cards after Codex R5', () => {
     expect(hide.statusCode).toBe(200);
     return server;
   }
-  const triage = (store: Store, workspace: string) => store.listCards()
-    .filter((c) => c.kind === 'tracker_triage' && c.workspace === workspace);
+  const triage = (store: Store, group: string) => store.listCards()
+    .filter((c) => c.kind === 'tracker_triage' && c.groupId === group);
 
   /**
-   * Day 1 files one card for `issue` and `workItems`. `beforeDay2` then acts on it. Day 2: the issue
+   * Day 1 files a card for `issue` and one for `workItems`. `beforeDay2` then acts on them. Day 2: the issue
    * moved to the hidden workspace, and Plane answers 429.
    */
-  async function nextDayDuringPlaneOutage(issue: CollectedItem, workItems: CollectedItem[], beforeDay2: (store: Store, id: string) => void) {
+  async function nextDayDuringPlaneOutage(issue: CollectedItem, workItems: CollectedItem[], beforeDay2: (store: Store, ids: string[]) => void) {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(DAY_1);
     const { store, sync } = await inbox();
     const linear = vi.spyOn(trackers, 'collectLinearTrackers').mockResolvedValue({ items: [issue], error: null });
     const plane = vi.spyOn(trackers, 'collectPlaneTrackers').mockResolvedValue({ items: workItems, error: null });
     await sync.syncNow(false);
-    const [mixed] = triage(store, 'visible');
-    expect([...mixed.metadata.trackerItemIds as string[]].sort()).toEqual([issue.id, ...workItems.map((w) => w.id)].sort());
+    const cards = triage(store, 'visible');
+    const [ofLinear, ofPlane] = ['Linear', 'Plane'].map((sender) => cards.find((c) => c.sender === sender)!);
+    expect([ofLinear, ofPlane].map((c) => c.metadata.trackerItemIds)).toEqual([[issue.id], workItems.map((w) => w.id)]);
 
     vi.setSystemTime(DAY_2);
     linear.mockResolvedValue({
       items: [{ ...issue, workspace: 'hidden', isOverdue: true, isDueToday: false }], error: null,
     });
     plane.mockResolvedValue({ items: [], error: 'Plane API error 429' });
-    beforeDay2(store, mixed.id);
+    beforeDay2(store, cards.map((c) => c.id));
     const snapshot = await sync.syncNow(false);
-    return { store, snapshot, mixed };
+    return { store, snapshot, ofLinear, ofPlane };
   }
 
-  for (const [status, resolutionNote] of [['done', 'manual_done'], ['hidden', 'suppressed_by_rule']] as const) {
-    it(`takes a moved Linear issue off yesterday's mixed card the operator left ${status}, while Plane cannot be read`, async () => {
+  for (const [status, resolutionNote] of [['done', 'manual_done'], ['hidden', null]] as const) {
+    it(`takes yesterday's card of a moved Linear issue out of view when the operator left it ${status}, while Plane cannot be read`, async () => {
       const issue = tracked('linear', 'linear:issue-1', 'WEB-1', 'Ship the layout', day1);
       const workItem = tracked('plane', 'plane:project-1:item-1', 'OPS-7', 'Renew the certificate', day1);
-      const { store, snapshot, mixed } = await nextDayDuringPlaneOutage(issue, [workItem], (store, id) => {
-        store.updateCardStatus(id, status, { resolutionNote });
+      const { store, snapshot, ofLinear, ofPlane } = await nextDayDuringPlaneOutage(issue, [workItem], (store, ids) => {
+        for (const id of ids) store.updateCardStatus(id, status, { resolutionNote });
       });
       // Not on any card the snapshot holds, closed ones included.
       const shown = JSON.stringify(snapshot.cards);
       expect(shown).not.toContain('WEB-1');
       expect(shown).not.toContain('Ship the layout');
       expect(shown).not.toContain('linear:issue-1');
-      // The card stays as the operator left it, showing only the Plane work item.
-      const archived = snapshot.cards.find((c) => c.id === mixed.id);
-      expect(archived).toMatchObject({
-        status, resolutionNote, title: '1 tracker item due (1 overdue)', summary: 'OPS-7: Renew the certificate',
+      // The other card stays as the operator left it.
+      expect(snapshot.cards.find((c) => c.id === ofPlane.id)).toMatchObject({
+        status, resolutionNote, title: '1 tracker item due (0 overdue)', summary: 'OPS-7: Renew the certificate',
         sender: 'Plane', channel: 'Plane', metadata: { trackerItemIds: ['plane:project-1:item-1'] },
       });
-      expect(archived!.items.map((item) => item.ask)).toEqual(['OPS-7: Renew the certificate (Todo)']);
-      expect(store.getCardById(mixed.id)).toMatchObject({ status, metadata: { trackerItemIds: ['plane:project-1:item-1'] } });
-      // The hidden workspace's own card holds the issue.
-      expect(triage(store, 'hidden').map((c) => [c.status, c.metadata.trackerItemIds])).toEqual([['open', ['linear:issue-1']]]);
+      // The hidden workspace has it, and a card of today for the issue.
+      expect(triage(store, 'hidden').map((c) => [c.id === ofLinear.id, c.status, c.metadata.trackerItemIds]).sort())
+        .toEqual([[false, 'open', ['linear:issue-1']], [true, status, ['linear:issue-1']]]);
     });
   }
 
-  it('keeps on a stale mixed card only the Plane item no current card holds, at that item\'s priority', async () => {
-    const issue: CollectedItem = { ...tracked('linear', 'linear:issue-1', 'WEB-1', 'Ship the layout', day1), priority: 'urgent' };
-    const kept = tracked('plane', 'plane:project-1:item-1', 'OPS-7', 'Renew the certificate', day1);
-    const handedOver = tracked('plane', 'plane:project-1:item-2', 'OPS-8', 'Rotate the keys', day1);
-    const { store, snapshot, mixed } = await nextDayDuringPlaneOutage(issue, [kept, handedOver], (store) => {
-      expect(store.getCardById(triage(store, 'visible')[0].id)).toMatchObject({ status: 'open', priority: 'urgent' });
+  const issue = tracked('linear', 'linear:issue-1', 'WEB-1', 'Ship the layout', day1);
+  const first: CollectedItem = { ...tracked('plane', 'plane:project-1:item-1', 'OPS-7', 'Renew the certificate', day1), priority: 'urgent' };
+  const second = tracked('plane', 'plane:project-1:item-2', 'OPS-8', 'Rotate the keys', day1);
+
+  it('keeps on yesterday\'s Plane card only the item no current card holds, at that item\'s priority', async () => {
+    const { store, snapshot, ofPlane } = await nextDayDuringPlaneOutage(issue, [first, second], (store) => {
+      expect(triage(store, 'visible').find((c) => c.sender === 'Plane')).toMatchObject({ status: 'open', priority: 'urgent' });
       // The second work item has another owner now, so today's card leaves it out.
-      store.db.prepare(`UPDATE tracker_items SET owner_bucket = 'others' WHERE id = ?`).run(handedOver.id);
+      store.db.prepare(`UPDATE tracker_items SET owner_bucket = 'others' WHERE id = ?`).run(second.id);
     });
     // Each Plane item shows on one open card: OPS-7 on today's, OPS-8 on yesterday's.
     const open = snapshot.cards.filter((c) => c.kind === 'tracker_triage' && c.status === 'open');
-    expect(open.map((c) => [c.id === mixed.id ? 'yesterday' : 'today', c.metadata.trackerItemIds]).sort()).toEqual([
-      ['today', [kept.id]],
-      ['yesterday', [handedOver.id]],
+    expect(open.map((c) => [c.id === ofPlane.id ? 'yesterday' : 'today', c.metadata.trackerItemIds]).sort()).toEqual([
+      ['today', [first.id]],
+      ['yesterday', [second.id]],
     ]);
-    // The urgent issue left, and its priority went with it.
-    expect(store.getCardById(mixed.id)).toMatchObject({
-      status: 'open', priority: 'high', basePriority: 'high', title: '1 tracker item due (1 overdue)',
-      summary: 'OPS-8: Rotate the keys', sender: 'Plane', channel: 'Plane',
-      metadata: { trackerItemIds: [handedOver.id] },
+    // The urgent item left, and its priority went with it.
+    expect(store.getCardById(ofPlane.id)).toMatchObject({
+      status: 'open', priority: 'high', basePriority: 'high', title: '1 tracker item due (1 overdue)', summary: 'OPS-8: Rotate the keys',
     });
     expect(JSON.stringify(snapshot.cards)).not.toContain('WEB-1');
-    expect(triage(store, 'hidden').map((c) => [c.status, c.metadata.trackerItemIds])).toEqual([['open', ['linear:issue-1']]]);
   });
 
-  it('closes a stale mixed card when today\'s card holds every Plane item it kept', async () => {
-    const issue: CollectedItem = { ...tracked('linear', 'linear:issue-1', 'WEB-1', 'Ship the layout', day1), priority: 'urgent' };
-    const first = tracked('plane', 'plane:project-1:item-1', 'OPS-7', 'Renew the certificate', day1);
-    const second = tracked('plane', 'plane:project-1:item-2', 'OPS-8', 'Rotate the keys', day1);
-    const { store, snapshot, mixed } = await nextDayDuringPlaneOutage(issue, [first, second], () => undefined);
-    expect(store.getCardById(mixed.id)).toMatchObject({
-      status: 'done', resolutionNote: 'all_due_items_cleared', priority: 'high',
-      metadata: { trackerItemIds: [first.id, second.id] },
+  it('closes yesterday\'s Plane card when today\'s card holds every item of it', async () => {
+    const { store, snapshot, ofPlane } = await nextDayDuringPlaneOutage(issue, [first, second], () => undefined);
+    expect(store.getCardById(ofPlane.id)).toMatchObject({
+      status: 'done', resolutionNote: 'all_due_items_cleared', metadata: { trackerItemIds: [first.id, second.id] },
     });
     const open = snapshot.cards.filter((c) => c.kind === 'tracker_triage' && c.status === 'open');
     expect(open.map((c) => c.metadata.trackerItemIds)).toEqual([[first.id, second.id]]);

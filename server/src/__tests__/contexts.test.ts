@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { groupsOf } from '@dusk/shared/groups';
 import { stateName } from '@dusk/shared/state-changes';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../index.js';
@@ -510,36 +509,29 @@ describe('tracker issues a hidden context claims', () => {
 });
 
 describe('a tracker issue that moves between contexts', () => {
-  it('closes a snoozed triage card whose issues moved to a hidden context, so it never wakes under the old one', async () => {
-    const open = (ws: string) => server.store.listCards()
-      .filter((c) => c.kind === 'tracker_triage' && c.workspace === ws && c.status !== 'done');
+  it('takes a snoozed triage card along to a hidden context, so it never wakes under the old one', async () => {
+    const due = () => server.store.listCards().filter((c) => c.kind === 'tracker_triage').map((c) => [c.id, c.groupId, c.status]);
     sources.trackers = [tracker('MOVE-1', 'alpha')];
-    await server.sync.syncNow();
-    const [card] = open('alpha');
-    expect(card).toMatchObject({ status: 'open', body: expect.stringContaining('MOVE-1') });
-    server.store.updateCardStatus(card.id, 'snoozed', { snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() });
+    const [{ id }] = (await server.sync.syncNow()).cards;
+    expect(due()).toEqual([[id, 'alpha', 'open']]);
+    server.store.updateCardStatus(id, 'snoozed', { snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() });
 
     // The issue moves into a project of the hidden Studio context.
     await setHidden('Studio', true);
     sources.trackers = [tracker('MOVE-1', 'services')];
     await server.sync.syncNow();
-    expect(server.store.getCardById(card.id)).toMatchObject({
-      status: 'done', resolutionNote: 'all_due_items_cleared', snoozedUntil: null,
-    });
-    expect(open('services')).toMatchObject([{ status: 'open', body: expect.stringContaining('MOVE-1') }]);
+    expect(due()).toEqual([[id, 'Studio', 'snoozed']]);
 
-    // When the snooze would have ended, nothing comes back under alpha.
-    server.store.db.prepare(`UPDATE cards SET snoozed_until = ? WHERE id = ? AND status = 'snoozed'`)
-      .run(new Date(Date.now() - 60_000).toISOString(), card.id);
+    // When the snooze ends, nothing comes back under alpha, or anywhere in view.
+    server.store.db.prepare(`UPDATE cards SET snoozed_until = ? WHERE id = ?`).run(new Date(Date.now() - 60_000).toISOString(), id);
     const synced = await server.sync.syncNow();
-    expect(open('alpha')).toEqual([]);
-    // Only the closed card's history still names it; nothing open in view does.
-    expect(synced.cards.filter((c) => c.status !== 'done' && JSON.stringify(c).includes('MOVE-1'))).toEqual([]);
+    expect(due()).toEqual([[id, 'Studio', 'open']]);
+    expect(JSON.stringify(synced.cards)).not.toContain('MOVE-1');
     expect(synced.counts.dueTrackerMe).toBe(0);
   });
 });
 
-describe('a card that counts due tasks of a shown and of a hidden group', () => {
+describe('due tasks of a shown and of a hidden group', () => {
   const closing = {
     alone: (id: string) => ({ url: `/api/cards/${id}/status`, payload: { status: 'done' } }),
     'with others': (id: string) => ({ url: '/api/cards/batch-status', payload: { ids: [id], status: 'done' } }),
@@ -556,17 +548,16 @@ describe('a card that counts due tasks of a shown and of a hidden group', () => 
   it('makes a rule that Settings lists, also when the group of its workspace is the hidden one', async () => {
     await setHidden('alpha', true);
     sources.trackers = [tracker('APP-1', 'alpha'), tracker('SHOP-1', 'alpha')];
-    const [card] = (await server.sync.syncNow()).cards;
-    expect(card).toMatchObject({ kind: 'tracker_triage', title: '1 tracker item due (1 overdue)' });
+    const { cards } = await server.sync.syncNow();
+    expect(cards).toMatchObject([{ kind: 'tracker_triage', title: '1 tracker item due (1 overdue)', groupId: 'Studio', workspace: 'alpha' }]);
     const rulesAfter = async (url: string, payload: object) =>
       ((await server.app.inject({ method: 'POST', url, payload })).json().snapshot as DashboardSnapshot).rules;
-    expect(await rulesAfter(`/api/cards/${card.id}/priority`, { priority: 'low', remember: true })).toMatchObject([{ groupId: 'Studio' }]);
-    // The page says under which group it shows the card.
-    const hide = { ruleType: 'suppress', matchField: 'sender', matchValue: card.sender, workspace: card.workspace, groupId: groupsOf(card)[0] };
+    expect(await rulesAfter(`/api/cards/${cards[0].id}/priority`, { priority: 'low', remember: true })).toMatchObject([{ groupId: 'Studio' }]);
+    const hide = { ruleType: 'suppress', matchField: 'due_tasks', matchValue: cards[0].sender, groupId: cards[0].groupId };
     expect(await rulesAfter('/api/rules', hide)).toMatchObject([{ ruleType: 'suppress', groupId: 'Studio' }, { ruleType: 'demote' }]);
   });
 
-  it.each(['alone', 'with others'] as const)('stays closed when the person closed it %s, until that group is shown', async (how) => {
+  it.each(['alone', 'with others'] as const)('leaves those of the hidden one as they are when the person closes the card %s', async (how) => {
     const due = ({ cards }: DashboardSnapshot) => cards.filter(({ kind }) => kind === 'tracker_triage').map(({ status, title }) => [status, title]);
     const read = async (...items: TrackerItem[]) => {
       sources.trackers = items;
@@ -581,7 +572,7 @@ describe('a card that counts due tasks of a shown and of a hidden group', () => 
     const later = [tracker('APP-1', 'alpha'), tracker('SHOP-1', 'alpha', { stateName: 'In Progress' }), tracker('SHOP-2', 'alpha')];
     expect(await read(...later)).toEqual([['done', '1 tracker item due (1 overdue)']]);
     await setHidden('Studio', false);
-    expect(await read(...later)).toEqual([['open', '3 tracker items due (3 overdue)']]);
+    expect(await read(...later)).toEqual([['open', '2 tracker items due (2 overdue)'], ['done', '1 tracker item due (1 overdue)']]);
   });
 });
 

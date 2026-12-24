@@ -440,70 +440,80 @@ describe('what comes in from an account', () => {
   });
 });
 
-describe('a card that counts due tasks', () => {
-  it('shows under each group of its tasks, and says nothing of a hidden one', () => {
-    listed({ places: { 'linear:APP-1': 'group_n', 'linear:SHOP-1': 'group_h' } });
-    look();
+describe('a card of due tasks', () => {
+  /** A card of the days when one had the tasks of all groups. */
+  const mixed = (...keys: string[]) => addCard('due', {
+    kind: 'tracker_triage', channel: 'Linear', title: `${keys.length} tracker items due (${keys.length} overdue)`, body: keys.join(' and '),
+    items: keys.map((key) => ({ ask: `${key}: ${key} title (Todo)`, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: '2026-01-01' })),
+    metadata: { trackerItemIds: keys.map((key) => `task-${key}`) },
+  });
+  const due = () => store.listCards().filter(({ kind }) => kind === 'tracker_triage')
+    .map(({ groupId, status, metadata }) => [groupId, status, metadata.trackerItemIds]);
+
+  it('stands with the tasks of one group in that group, and nothing names those of a hidden one', () => {
     store.replaceTrackerItems('linear', [task('APP-1'), task('SHOP-1')]);
-    addCard('due', { kind: 'tracker_triage', title: '2 tracker items due (2 overdue)', body: 'APP-1 and SHOP-1', metadata: { trackerItemIds: ['task-APP-1', 'task-SHOP-1'] } });
-    const sync = engine();
-    const [both] = sync.buildSnapshot().cards;
-    expect(both).toMatchObject({ groupId: null, taskGroups: { 'task-APP-1': 'group_n', 'task-SHOP-1': 'group_h' }, title: '2 tracker items due (2 overdue)' });
+    mixed('APP-1', 'SHOP-1');
+    listed({ places: { 'linear:APP-1': 'group_n', 'linear:SHOP-1': 'group_h' } });
     expect(contexts.getState().contexts.map(({ contextId, activeItemCount }) => [contextId, activeItemCount]))
       .toEqual([['acme', 0], ['Studio', 0], ['group_n', 1], ['group_h', 1]]);
+    expect(due()).toEqual(expect.arrayContaining([['group_n', 'open', ['task-APP-1']], ['group_h', 'open', ['task-SHOP-1']]]));
 
     contexts.update({ contextId: 'group_h', hidden: true });
-    const shown = sync.buildSnapshot();
-    expect(shown.cards).toMatchObject([{ title: '1 tracker item due (1 overdue)', metadata: { trackerItemIds: ['task-APP-1'] } }]);
-    expect(shown.cards[0]!.taskGroups).toEqual({ 'task-APP-1': 'group_n' });
+    const shown = engine().buildSnapshot();
+    expect(shown.cards).toMatchObject([{ id: 'due', title: '1 tracker item due (1 overdue)', metadata: { trackerItemIds: ['task-APP-1'] } }]);
     expect(JSON.stringify([shown.cards, shown.trackers])).not.toContain('SHOP-1');
     contexts.update({ contextId: 'group_n', hidden: true });
-    expect(sync.buildSnapshot().cards).toEqual([]);
-    // Hiding is only for the eye: the stored card still counts both.
-    expect(store.getCardById('due')?.metadata.trackerItemIds).toEqual(['task-APP-1', 'task-SHOP-1']);
+    expect(engine().buildSnapshot().cards).toEqual([]);
+    // Hiding is only for the eye.
+    expect(due()).toHaveLength(2);
   });
 
-  it('says nothing of a hidden one either once that is done and has left the tracker, also over a restart and a merge', () => {
+  it('keeps to its group once its tasks are done and have left the tracker, also over a restart and a merge', () => {
+    store.replaceTrackerItems('linear', [task('APP-1'), task('SHOP-1')]);
+    mixed('APP-1', 'SHOP-1', 'OLD-1');
+    store.updateCardStatus('due', 'done');
     listed({ places: { 'linear:APP-1': 'group_n', 'linear:SHOP-1': 'group_h' } });
     look();
     contexts.update({ contextId: 'group_h', hidden: true });
-    store.replaceTrackerItems('linear', [task('APP-1'), task('SHOP-1')]);
-    const metadata = { trackerItemIds: ['task-APP-1', 'task-SHOP-1', 'task-OLD-1'] };
-    addCard('due', { kind: 'tracker_triage', title: '3 tracker items due (3 overdue)', body: 'APP-1, SHOP-1 and OLD-1', metadata });
-    store.updateCardStatus('due', 'done');
     const closed = () => engine().buildSnapshot().cards;
 
     store.replaceTrackerItems('linear', [task('APP-1')]);
-    listed({ places: { 'linear:APP-1': 'group_n' } });
+    listed({ groups: [ACME, STUDIO, NORTHWIND], places: { 'linear:APP-1': 'group_n' } });
     restart();
-    // Nobody knows any more whose OLD-1 was. It counts where the card stands, and has no title left.
-    expect(closed()).toMatchObject([{ id: 'due', status: 'done', title: '1 tracker item due (1 overdue)', metadata: { trackerItemIds: ['task-APP-1', 'task-OLD-1'] } }]);
+    // Nobody knows whose OLD-1 was. It counts where the card stood.
+    expect(closed()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ groupId: 'Studio', status: 'done', body: expect.stringContaining('OLD-1') }),
+      expect.objectContaining({ groupId: 'group_n', status: 'done', body: expect.stringContaining('APP-1') }),
+    ]));
+    expect(closed()).toHaveLength(2);
     expect(JSON.stringify(closed())).not.toContain('SHOP-1');
 
-    // Its group goes into one that is shown, and then the card is as it was.
+    // Its group goes into one that is shown.
     listed({ groups: [ACME, STUDIO, NORTHWIND], places: { 'linear:APP-1': 'group_n' }, went: { group_h: 'group_n' } });
-    expect(closed()).toMatchObject([{ groupId: 'group_n', title: '3 tracker items due (3 overdue)', body: 'APP-1, SHOP-1 and OLD-1' }]);
-    expect(store.getCardById('due')?.updatedAt).toBe(closed()[0]!.updatedAt);
+    expect(closed().map(({ groupId, status, title }) => [groupId, status, title]).sort()).toEqual([
+      ['Studio', 'done', '1 tracker item due (1 overdue)'], ['group_n', 'done', '1 tracker item due (1 overdue)'], ['group_n', 'done', '1 tracker item due (1 overdue)'],
+    ]);
   });
 
-  it('is not written again by a read that finds the same tasks', () => {
-    listed({ places: { 'linear:APP-1': 'group_n' } });
-    look();
+  it('is not written again while its tasks stay where they are', () => {
     store.replaceTrackerItems('linear', [task('APP-1')]);
-    const due = () => addCard('due', { kind: 'tracker_triage', metadata: { trackerItemIds: ['task-APP-1'] } });
-    expect([due().updatedAt, due().updatedAt]).toEqual([due().updatedAt, due().updatedAt]);
-    expect(due().taskGroups).toEqual({ 'task-APP-1': 'group_n' });
+    mixed('APP-1');
+    const versions = [1, 2, 3].map(() => {
+      listed({ places: { 'linear:APP-1': 'group_n' } });
+      look();
+      return store.getCardById('due')?.updatedAt;
+    });
+    expect(new Set(versions).size).toBe(1);
   });
 
-  it('stands in the group of its tasks when that is one, and moves with them', () => {
-    listed({ places: { 'linear:APP-1': 'group_n', 'linear:APP-2': 'group_n' } });
-    look();
+  it('goes with its tasks to another group', () => {
     store.replaceTrackerItems('linear', [task('APP-1'), task('APP-2')]);
-    addCard('due', { kind: 'tracker_triage', metadata: { trackerItemIds: ['task-APP-1', 'task-APP-2'] } });
-    expect(cardGroup('due')).toBe('group_n');
-    listed({ places: { 'linear:APP-1': 'group_h', 'linear:APP-2': 'group_h' } });
-    look();
-    expect(cardGroup('due')).toBe('group_h');
+    mixed('APP-1', 'APP-2');
+    for (const group of ['group_n', 'group_h']) {
+      listed({ places: { 'linear:APP-1': group, 'linear:APP-2': group } });
+      look();
+      expect(due()).toEqual([[group, 'open', ['task-APP-1', 'task-APP-2']]]);
+    }
   });
 });
 

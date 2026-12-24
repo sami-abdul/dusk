@@ -1,3 +1,4 @@
+import { personToday } from '../person-time.js';
 import type { CardStatus, InboxCard, PreferenceRule, Priority } from '../types.js';
 
 const PRIORITY_BASE_SCORE: Record<Priority, number> = {
@@ -45,11 +46,18 @@ export function ruleTargets(name: string): string[] {
   return former ? [name, former] : [name];
 }
 
+/**
+ * Whether nothing but a rule keeps a card from view, so it comes up once no rule does. Due tasks have a new card each day,
+ * so one of a day before stays away.
+ */
+export const isHeldByRule = ({ kind, status, resolutionNote, askCreatedAt }: Pick<InboxCard, 'kind' | 'status' | 'resolutionNote' | 'askCreatedAt'>) =>
+  status === 'hidden' && resolutionNote === 'suppressed_by_rule' && (kind !== 'tracker_triage' || personToday(new Date(askCreatedAt)) === personToday());
+
 export function ruleMatchesCard(
   rule: PreferenceRule,
   card: Pick<
     InboxCard,
-    'workspace' | 'threadId' | 'threadTitle' | 'sourceRef' | 'sender' | 'channel' | 'title' | 'summary' | 'kind'
+    'workspace' | 'groupId' | 'threadId' | 'threadTitle' | 'sourceRef' | 'sender' | 'channel' | 'title' | 'summary' | 'kind'
   > & Partial<Pick<InboxCard, 'metadata'>>
 ): boolean {
   if (!rule.active) return false;
@@ -69,6 +77,8 @@ export function ruleMatchesCard(
         (rule.matchName ? named(name).split('\n') : named(name)).includes(target));
     case 'source':
       return (card.sourceRef ?? '').toLowerCase().includes(target) || named(card.channel).includes(target);
+    case 'due_tasks':
+      return card.kind === 'tracker_triage' && card.sender?.toLowerCase() === target && (card.groupId ?? null) === (rule.groupId ?? null);
     case 'kind':
       return card.kind.toLowerCase() === target;
     case 'keyword': {
@@ -85,6 +95,7 @@ export function evaluateCardWithRules(
     InboxCard,
     | 'kind'
     | 'workspace'
+    | 'groupId'
     | 'basePriority'
     | 'priority'
     | 'status'

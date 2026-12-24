@@ -449,7 +449,7 @@ describe('what else a round of reads keeps right', () => {
     expect(bench.store.listCards().filter((card) => card.kind === 'tracker_triage')).toEqual([]);
   });
 
-  it('adds nothing of a slow tracker to the card a quick one opened in the morning', async () => {
+  it('shows the tasks of a quick tracker in the morning, and those of a slow one only once it has answered', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     bench = await accountsBench();
     const inTwoDays = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
@@ -466,14 +466,15 @@ describe('what else a round of reads keeps right', () => {
     expect(await bench.until(() => triage().length > 0, 1500)).toBe(true);
     await bench.sync.syncNow(false, { accounts: false });
     expect(triage()).toEqual([['linear:linear-issue-1']]);
-    expect(await bench.until(() => (triage()[0] as string[]).length > 1, 8000)).toBe(true);
-    expect((triage()[0] as string[]).toSorted()).toEqual(['linear:linear-issue-1', 'plane:project-1:plane-issue-2']);
+    expect(await bench.until(() => triage().length > 1, 8000)).toBe(true);
+    const both = [['linear:linear-issue-1'], ['plane:project-1:plane-issue-2']];
+    expect(triage().sort()).toEqual(both);
     // What a card of today shows stays on it, also when Dusk starts again and Plane has not answered yet.
     await bench.restart();
     bench.services.services.plane.slow = 3000;
     void bench.tick();
     await bench.sync.syncNow(false, { accounts: false });
-    expect((triage()[0] as string[]).toSorted()).toEqual(['linear:linear-issue-1', 'plane:project-1:plane-issue-2']);
+    expect(triage().sort()).toEqual(both);
   }, 20_000);
 
   it('says once that saved sign-ins cannot be opened, and leaves every card as it is until they can', async () => {

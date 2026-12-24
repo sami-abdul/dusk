@@ -59,7 +59,7 @@ import { quietHoursToPkt } from './onboarding/quiet-hours.js';
 import { alertCard, closeAlertsWithoutCheck, immediateHealthCards, longUnread, resolveRecoveredHealth } from './services/alert-cards.js';
 import { reconcileCards } from './services/card-dedup.js';
 import { isDecisionItemSensitive } from './services/decisions.js';
-import { evaluateCardWithRules } from './services/preferences.js';
+import { evaluateCardWithRules, isHeldByRule } from './services/preferences.js';
 import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
 import { linkedSource } from './t3-host/linked-source.js';
@@ -82,7 +82,6 @@ import type {
 import {
   cardsForView,
   ContextService,
-  dueCardForView,
   isHidden,
   outsideHidden,
 } from './contexts/service.js';
@@ -254,7 +253,6 @@ export class SyncEngine {
       store, config,
       provider: () => this.linkedAccounts,
       healthAlertsOn: () => isAutomationTaskEnabled(store, 'triage_degraded_health'),
-      hiddenGroups: () => this.contexts.hiddenGroups(),
       onFiled: (filed) => this.accountFiled(filed),
     });
   }
@@ -1473,17 +1471,7 @@ export class SyncEngine {
         this.retireDrafts(t3Res, initialDispatchIds);
       }
 
-      // Wake up snoozed cards whose snooze deadline passed before rule re-evaluation
-      const nowMs = Date.now();
-      for (const snoozed of this.store.listCards('snoozed')) {
-        if (
-          snoozed.snoozedUntil &&
-          Number.isFinite(Date.parse(snoozed.snoozedUntil)) &&
-          Date.parse(snoozed.snoozedUntil) <= nowMs
-        ) {
-          this.store.updateCardStatus(snoozed.id, 'open');
-        }
-      }
+      this.wakeSnoozed();
 
       const rules = this.store.listRules();
       this.reconcileSettlements(t3Res);
@@ -1837,6 +1825,13 @@ export class SyncEngine {
     this.t3Kept.reset();
   }
 
+  /** Opens the cards whose time is over, before the rules are looked at again. One of due tasks takes what came up meanwhile. */
+  private wakeSnoozed(): void {
+    const over = this.store.listCards('snoozed').filter(({ snoozedUntil }) => Date.parse(snoozedUntil ?? '') <= Date.now());
+    for (const { id } of over) this.store.updateCardStatus(id, 'open');
+    if (over.some(({ kind }) => kind === 'tracker_triage')) this.accountReads.alignTriageCards(new Date().toISOString(), getTodayPkt());
+  }
+
   /**
    * The rest of a full pass, with its T3 reads answered from what is kept where that holds. `preReadDbSig` names
    * T3's files as they were before the fingerprint, so what T3 stores after it is read next time.
@@ -1850,7 +1845,7 @@ export class SyncEngine {
     // One transaction, so no read in between sees an item under its new workspace while a card, in any
     // state, still shows it under the old one.
     this.store.transaction(() => {
-      this.store.remapRetiredWorkspaces(this.config, todayPkt);
+      this.store.remapRetiredWorkspaces(this.config);
       this.accountReads.alignTriageCards(new Date().toISOString(), todayPkt);
     });
     this.settledDuringSync.clear();
@@ -2263,17 +2258,7 @@ export class SyncEngine {
       );
     }
 
-    // Wake up snoozed cards whose snooze deadline passed BEFORE rule re-evaluation
-    const nowMs = Date.now();
-    for (const snoozed of this.store.listCards('snoozed')) {
-      if (
-        snoozed.snoozedUntil &&
-        Number.isFinite(Date.parse(snoozed.snoozedUntil)) &&
-        Date.parse(snoozed.snoozedUntil) <= nowMs
-      ) {
-        this.store.updateCardStatus(snoozed.id, 'open');
-      }
-    }
+    this.wakeSnoozed();
 
     // Read fresh preference rules AFTER slow async collectors complete so mid-sync rule edits are never undone
     const rules = this.store.listRules();
@@ -2373,10 +2358,7 @@ export class SyncEngine {
         {
           ...card,
           priority: card.basePriority,
-          status:
-            isCapped || (card.status === 'hidden' && card.resolutionNote === 'suppressed_by_rule')
-              ? 'open'
-              : card.status,
+          status: isCapped || isHeldByRule(card) ? 'open' : card.status,
         },
         rules
       );
@@ -2418,10 +2400,8 @@ export class SyncEngine {
     const hiddenWorkspaces = new Set(includeHidden ? [] : contextVisibility.hiddenWorkspaceIds);
     const workspaces = this.config.workspaces.filter((ws) => !hiddenWorkspaces.has(ws.id));
     const allTrackers = this.store.listTrackerItems();
-    const tasks = new Map(allTrackers.map((item) => [item.id, item]));
     const allRules = this.store.listRules();
-    const shownCards = cardsForView(this.store.listSnapshotCards(60, hiddenIds), hidden).flatMap((card) =>
-      card.kind === 'tracker_triage' ? dueCardForView(card, tasks, hidden, allRules) ?? [] : card);
+    const shownCards = cardsForView(this.store.listSnapshotCards(60, hiddenIds), hidden);
     // Tell the client which items the decide endpoint treats as sensitive, with the same rule.
     const cards = shownCards.map((card) => {
       const hydrated = this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests)));

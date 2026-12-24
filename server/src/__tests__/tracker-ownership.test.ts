@@ -338,7 +338,7 @@ describe('stored tracker rows of a retired workspace', () => {
       store.upsertCard(triage('card-claimed', ['claimed']));
       store.upsertCard(triage('card-legacy', ['legacy']));
 
-      store.remapRetiredWorkspaces(runtime([visible, hidden]), today);
+      store.remapRetiredWorkspaces(runtime([visible, hidden]));
 
       expect(store.listTrackerItems().map((t) => [t.id, t.workspace]).sort()).toEqual([
         ['claimed', 'hidden'], ['unclaimed', 'visible'],
@@ -358,7 +358,7 @@ describe('stored tracker rows of a retired workspace', () => {
       store.addRule({ ...rule, workspace: 'retired', matchValue: 'gone', matchName: 'Studio launch' });
       store.addRule({ ...rule, workspace: 'visible', matchValue: 'here', matchName: 'Studio plans' });
       store.addRule({ ...rule, workspace: null, matchValue: 'anywhere', matchName: 'Studio notes' });
-      store.remapRetiredWorkspaces(runtime([visible, ws('studio', { threadTitlePatterns: ['studio'] })]), today);
+      store.remapRetiredWorkspaces(runtime([visible, ws('studio', { threadTitlePatterns: ['studio'] })]));
       expect(Object.fromEntries(store.listRules().map((r) => [r.matchValue, r.workspace])))
         .toEqual({ gone: 'studio', here: 'visible', anywhere: null });
     } finally {
@@ -370,7 +370,7 @@ describe('stored tracker rows of a retired workspace', () => {
     const store = new Store(path.join(dir, 'inbox.sqlite'));
     try {
       store.replaceTrackerItems('linear', [item('legacy')]);
-      store.remapRetiredWorkspaces(runtime([ws('other'), visible]), today);
+      store.remapRetiredWorkspaces(runtime([ws('other'), visible]));
       expect(store.listTrackerItems().map((t) => t.workspace)).toEqual(['visible']);
     } finally {
       store.close();
