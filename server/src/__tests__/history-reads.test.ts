@@ -616,6 +616,11 @@ describe('asks closed in T3 close here on the next watch tick', () => {
       () => setStatus('turn_items', 'req-question', 'cancelled'),
       (open) => expect(open.has('th-question')).toBe(false),
     ],
+    [
+      'a thread moved to another machine',
+      () => seedThread('th-ask', 'Alpha Decision', t0, { handoff: { state: 'departed', label: 'Studio' } }),
+      (open) => expect(open.has('th-ask')).toBe(false),
+    ],
   ];
 
   it.each(cases)('%s', async (_name, change, check) => {

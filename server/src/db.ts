@@ -1082,7 +1082,7 @@ export class Store {
       .run(threadId, messageId, new Date().toISOString());
   }
 
-  /** A person answered T3's own question in this thread from here. */
+  /** A person sent T3 an answer to its own question in this thread from here. The first time stays. */
   noteAnsweredThread(threadId: string, answeredAt: string): void {
     this.db.prepare('INSERT OR IGNORE INTO answered_t3_threads (thread_id, answered_at) VALUES (?, ?)').run(threadId, answeredAt);
   }

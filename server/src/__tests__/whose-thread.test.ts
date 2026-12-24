@@ -44,8 +44,8 @@ function thisComputer() {
     say: (thread: string, minutesAgo: number, text: string, whole = minutesAgo) =>
       inbox.seedMessage(`said-${++messages}`, thread, 'assistant', text, minsAgo(minutesAgo), { updatedAt: minsAgo(whole) }),
     /** T3 waits for a person in the thread: for an answer, or for a yes. */
-    waits: (thread: string, what: 'answer' | 'approval', status = 'waiting') => inbox.seedTurnItem(
-      `${what}:${thread}`, thread, what === 'answer' ? 'user_input_request' : 'approval_request', status, minsAgo(5), what === 'answer'
+    waits: (thread: string, what: 'answer' | 'approval', status = 'waiting', minutesAgo = 5) => inbox.seedTurnItem(
+      `${what}:${thread}`, thread, what === 'answer' ? 'user_input_request' : 'approval_request', status, minsAgo(minutesAgo), what === 'answer'
         ? { requestId: `${what}:${thread}`, questions: [{ id: 'q', header: 'Size', question: 'Which size?', options: [{ label: 'Small' }] }] }
         : { requestId: `${what}:${thread}`, title: 'Delete the old lists', detail: 'rm -r lists' }),
     /** The open cards by thread, each with its first words, and the threads in the list. */
@@ -192,6 +192,8 @@ describe("This computer's own T3", () => {
     inbox.write('mcp:worker', 30, command, 'async-answer:answer:mcp:worker');
     expect(await inbox.shows()).toEqual({ cards: {}, threads: [] });
     inbox.store.noteAnsweredThread('mcp:worker', minsAgo(30));
+    // Many answers in other threads since do not push it out.
+    for (let n = 0; n < 300; n++) inbox.store.noteAnsweredThread(`other-${n}`, minsAgo(25));
     expect(await inbox.shows()).toEqual({ cards: {}, threads: ['mcp:worker'] });
 
     inbox.say('mcp:worker', 20, NEEDS('Say which size'));
@@ -217,6 +219,18 @@ describe("This computer's own T3", () => {
     inbox.say('mcp:done', 50, 'Twelve.\n\nDONE\nNeeds operator: none\nDefault: none');
     const { cards, threads } = await inbox.shows();
     expect([Object.keys(cards).sort(), threads]).toEqual([['mcp:asks', 'mcp:fails', 'mcp:waits'], ['mcp:asks', 'mcp:done', 'mcp:fails', 'mcp:waits']]);
+  });
+
+  it("has a card for what T3 asks in an agent's thread after the person settled it from here", async () => {
+    const inbox = thisComputer();
+    byAgent(inbox, 'mcp:worker');
+    inbox.waits('mcp:worker', 'answer');
+    expect(Object.keys((await inbox.shows()).cards)).toEqual(['mcp:worker']);
+    inbox.syncEngine.settleThread('mcp:worker');
+    expect((await inbox.shows()).cards).toEqual({});
+    inbox.waits('mcp:worker', 'answer', 'completed');
+    inbox.waits('mcp:worker', 'approval', 'waiting', -1);
+    expect(Object.keys((await inbox.shows()).cards)).toEqual(['mcp:worker']);
   });
 
   it('gives up the cards of a thread that moved to another machine', async () => {

@@ -2695,8 +2695,8 @@ function watchedIdList(ids: readonly string[]): string {
  * - recent_runs: the newest change to a message of the last 30 runs that have ended, so a final
  *   message written or rewritten after its run ended shows;
  * - user_messages: the newest user message and their count, so a reply sent in T3 shows;
- * - threads: counts and lengths of archive, delete and settle fields, and checksums of the titles,
- *   so a rename shows even to a title of the same length;
+ * - threads: counts and lengths of archive, delete, settle and move fields, and checksums of the
+ *   titles, so a rename shows even to a title of the same length;
  * - active_asks: assistant messages of active runs that carry an ask, a draft or a closing block,
  *   with the state of the item that publishes each, so a draft written during a run shows;
  * - watched_items and watched_messages: the rows open cards and pending drafts rest on, read by key,
@@ -2736,6 +2736,7 @@ export function t3ChangeMarkSql(watched?: T3WatchedRows): string {
     || ' ' || total(length(COALESCE(json_extract(payload_json, '$.settledAt'), '')))
     || ' ' || total(length(COALESCE(json_extract(payload_json, '$.unsettledAt'), '')))
     || ' ' || total(length(COALESCE(json_extract(payload_json, '$.settledOverride'), '')))
+    || ' ' || total(json_extract(payload_json, '$.handoff.state') = 'departed')
     FROM orchestration_v2_projection_threads) AS threads,
   (SELECT COALESCE(group_concat(m.rowid || ' ' || COALESCE(m.updated_at, '') || ' ' || length(m.payload_json) || ' '
     || COALESCE((SELECT group_concat(i.status) FROM orchestration_v2_projection_turn_items i
@@ -7306,9 +7307,12 @@ async function readT3History(
   const pullRequestsByThread = new Map<string, PullRequestState[]>();
   const openThreadSet = new Set(openThreadIds.filter(isValidThreadId));
   // Sorted after the cut, so the same threads make the same query and a kept answer is reused.
-  const quoted = (ids: Iterable<string>) => [...ids].filter(isValidThreadId).slice(0, 200).sort().map((id) => "'" + id + "'").join(',') || 'NULL';
+  const quoted = (ids: Iterable<string>, most = 200) =>
+    [...ids].filter(isValidThreadId).slice(0, most).sort().map((id) => "'" + id + "'").join(',') || 'NULL';
   const priorityIds = quoted(openThreadSet);
   const { answeredThreads = new Map<string, string>() } = options ?? {};
+  // The person's own threads are among these too, so there can be many. This many of the longest IDs still fit in one query.
+  const answeredIds = quoted(answeredThreads.keys(), 500);
 
   // Page all eligible metadata for Workstreams. Only recent threads need a message scan.
   const pageSize = 200;
@@ -7348,7 +7352,7 @@ async function readT3History(
     WHERE t.deleted_at IS NULL
       AND t.archived_at IS NULL
       AND NOT ${SETTLED_THREAD_SQL}
-      AND (${OWN_THREAD_SQL} OR (${TOP_THREAD_SQL} AND t.thread_id IN (${quoted(answeredThreads.keys())})))
+      AND (${OWN_THREAD_SQL} OR (${TOP_THREAD_SQL} AND t.thread_id IN (${answeredIds})))
       ${titleExclSql}
     ORDER BY CASE
       WHEN t.updated_at < '${since14d}' THEN 4

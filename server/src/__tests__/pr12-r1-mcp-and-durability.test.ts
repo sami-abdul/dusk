@@ -704,7 +704,12 @@ describe('free-text replies while T3 is waiting for input', () => {
 
   it.each(['type', 'kind'])('blocks sibling replies and sends native answers verbatim using %s', async (field) => {
     const { app, store } = await open();
-    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
+    // The threads the person had answered in when each message left.
+    const answeredIn: string[][] = [];
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockImplementation(async () => {
+      answeredIn.push([...store.answeredThreads().keys()]);
+      return { ok: true, stdout: '', stderr: '' };
+    });
     vi.spyOn(t3, 'latestAssistantAt').mockResolvedValue(now);
     store.upsertCard(cardInput());
     const insertPrompt = (id: string, target: string) => store.upsertCard({
@@ -728,7 +733,7 @@ describe('free-text replies while T3 is waiting for input', () => {
       .run(turnItemId, threadId, now, JSON.stringify({ requestId, questions }));
     expect((await reply('native', expectedQuestionsHash)).json()).toMatchObject({ keptOpen: true, dispatchedMessage: 'Blue' });
     expect(send.mock.calls[0].slice(1)).toEqual([threadId, 'Blue']);
-    expect([...store.answeredThreads().keys()]).toEqual([threadId]);
+    expect(answeredIn).toEqual([[threadId]]);
     store.updateCardStatus('native', 'done');
     db.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed'");
     expect((await reply('card-one')).statusCode).toBe(200);

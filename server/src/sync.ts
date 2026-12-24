@@ -1043,16 +1043,18 @@ export class SyncEngine {
     this.store.retireSupersededThreadDrafts(t3Res.draftComms, doneAt, t3Res.finishedDraftIds);
   }
 
-  private reconcileSettlements(t3Res: T3CollectionResult): void {
+  private reconcileSettlements(t3Res: T3CollectionResult, requests: readonly RuntimeCard[]): void {
     // collectFromT3 only includes unsettled projection rows, and lastActivityAt
     // is the thread's updated_at. A pass already reading at settle time cannot
     // attest to reopening, even if the source clock is ahead of this process.
     if (!t3Res.t3Error && this.localSettlements.size) {
-      for (const row of t3Res.workstreams) {
-        const settledAt = this.localSettlements.get(row.threadId);
-        if (settledAt !== undefined && !this.settledDuringSync.has(row.threadId) &&
-            Date.parse(row.lastActivityAt) > settledAt) {
-          this.localSettlements.delete(row.threadId);
+      const active = t3Res.workstreams.map((row) => ({ id: row.threadId, at: row.lastActivityAt }));
+      // An agent's own thread is not among those rows. What T3 asks in it shows that it is open again.
+      const asking = requests.map((card) => ({ id: card.threadId, at: card.askCreatedAt }));
+      for (const { id, at } of [...active, ...asking]) {
+        const settledAt = this.localSettlements.get(id);
+        if (settledAt !== undefined && !this.settledDuringSync.has(id) && Date.parse(at) > settledAt) {
+          this.localSettlements.delete(id);
         }
       }
     }
@@ -1368,7 +1370,7 @@ export class SyncEngine {
       }
 
       const rules = this.store.listRules();
-      this.reconcileSettlements(t3Res);
+      this.reconcileSettlements(t3Res, runtime.cards);
       if (!runtime.error) {
         this.liveRequests = new Map(
           runtime.cards
@@ -2138,7 +2140,7 @@ export class SyncEngine {
 
     // Read fresh preference rules AFTER slow async collectors complete so mid-sync rule edits are never undone
     const rules = this.store.listRules();
-    this.reconcileSettlements(t3Res);
+    this.reconcileSettlements(t3Res, runtime.cards);
     const activeRequests = runtime.cards.filter((card) => !this.settledDuringSync.has(card.threadId));
     this.liveRequests = new Map(activeRequests
       .filter((card) => card.metadata.t3RuntimeRequest.type === 'secret_request')

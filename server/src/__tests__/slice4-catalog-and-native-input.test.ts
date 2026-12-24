@@ -718,6 +718,7 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
       expect((await post()).statusCode).toBe(409);
       expect(toolCalls.map((c) => c.args.action)).toEqual(['read', 'read']);
       expect(store.getCardById(card.id)?.status).toBe('open');
+      expect(store.answeredThreads().size).toBe(0);
     });
 
     it('checks every explicit read threadId before reserving an answer or closing the card', async () => {
@@ -753,7 +754,6 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
         expect((await post('client')).statusCode).toBe(502);
         expect(toolCalls.map((c) => c.args.action)).toEqual(['read', 'respond']);
         expect(store.getCardById(card.id)?.status).toBe('open');
-        expect(store.answeredThreads().size).toBe(0);
       }
     );
 
@@ -793,6 +793,8 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
       const first = await post('client');
       expect(first.statusCode).toBe(503);
       expect(first.json().dispatchFailedBeforeDelivery).not.toBe(true);
+      // T3 may have the answer, so the thread counts as one the person answered in.
+      expect([...store.answeredThreads().keys()]).toEqual(['thread-native-1']);
       expect((await post('client')).statusCode).toBe(409);
       expect(store.getCardById(card.id)?.status).toBe('open');
       // Ordinary draft receipt churn must not evict an unanswered delivery check.
