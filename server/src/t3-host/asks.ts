@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { isOver, isScheduledPrompt, parseClosingBlock } from '../collectors/t3.js';
+import { isOver, isScheduledPrompt, parseClosingBlock, tellUnread } from '../collectors/t3.js';
 import type { Store } from '../db.js';
 import { readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
@@ -647,11 +647,21 @@ export function emptyEvidence(): ThreadEvidence {
   return { marks: [], undone: { after: Infinity, until: -Infinity }, humanAt: -Infinity, listedAt: -Infinity };
 }
 
+/** What a finished message asks. One on which a rule fails asks nothing, so it keeps no other thread of its machine away. */
+function closingOf({ id, text }: Message, writtenAt: string): MessageMark['closing'] {
+  try {
+    return parseClosingBlock(readableText(text), writtenAt);
+  } catch (error) {
+    tellUnread(`message ${id}`, error);
+    return null;
+  }
+}
+
 export function markOf(message: Message): MessageMark {
   const human = message.role === 'user' && message.createdBy !== 'agent' && message.createdBy !== 'system' && !isScheduledPrompt(message.id);
   const finished = message.role === 'assistant' && !message.streaming;
   const writtenAt = message.createdAt ?? message.updatedAt;
-  const closing = finished ? parseClosingBlock(readableText(message.text), writtenAt) : null;
+  const closing = finished ? closingOf(message, writtenAt) : null;
   // A person's message counts from when it was written; an ask from when it was finished.
   return {
     id: message.id, updatedAt: message.updatedAt, writtenAt, finishedAt: message.updatedAt,

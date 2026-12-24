@@ -6570,7 +6570,7 @@ export async function checkLiveT3ThreadAskState(
       (ti?.turn_id ? runById.get(ti.turn_id) : undefined) ??
       runsByUserMsgId.get(m.message_id)?.find((r) => !INACTIVE_TURN_STATUSES.has(r.status.trim().toLowerCase())) ??
       runsByUserMsgId.get(m.message_id)?.[0];
-    const msgStatus = (m.msg_status ?? '').trim().toLowerCase();
+    const msgStatus = String(m.msg_status ?? '').trim().toLowerCase();
     const tiStatus = (ti?.status ?? '').trim().toLowerCase();
     const runStatus = (run?.status ?? '').trim().toLowerCase();
     if (
@@ -7149,7 +7149,7 @@ async function filterInactiveAndQueuedT3Messages(
         }
       }
 
-      const msgStatus = (m.msg_status ?? '').trim().toLowerCase();
+      const msgStatus = String(m.msg_status ?? '').trim().toLowerCase();
       const tiStatus = (ti?.status ?? '').trim().toLowerCase();
       const runStatus = (run?.status ?? '').trim().toLowerCase();
 
@@ -7304,8 +7304,13 @@ const T3_NUMBERS = `(SELECT MAX(e.sequence) FROM orchestration_events e WHERE e.
       (SELECT MAX(migration_id) FROM effect_sql_migrations) AS tables_version`;
 const NO_T3_NUMBERS = 'NULL AS last_event, NULL AS tables_version';
 
-/** Threads the log named as unreadable. A sync runs every few seconds and does not say it again. */
+/** What the log said that it could not be read. The same is read again every few seconds. */
 const toldUnread = new Set<string>();
+/** Says once in the log that a rule failed on something of T3's: which one it is and how it failed, and no word of it. */
+export function tellUnread(what: string, error: unknown): void {
+  if (!toldUnread.has(what)) console.warn(`[t3] ${what} could not be read:`, (error as Error).name);
+  toldUnread.add(what);
+}
 
 async function readT3History(
   config: RuntimeConfig,
@@ -7891,9 +7896,8 @@ async function readT3History(
     const activeOptions = readT3Options(modelSelection.options);
 
     // Open PRs from thread payload (T3 stores state and CI/review details under pr.snapshot)
-    const rawPrs = Array.isArray(payload.pullRequests)
-      ? (payload.pullRequests as Record<string, unknown>[])
-      : [];
+    const rawPrs = (Array.isArray(payload.pullRequests) ? payload.pullRequests : [])
+      .filter((pr): pr is Record<string, unknown> => Boolean(pr) && typeof pr === 'object');
     const openPrs: OpenPullRequest[] = normalizeOpenPullRequests(rawPrs, config);
     const tracked = trackedPullRequests(rawPrs);
     pullRequestsByThread.set(th.thread_id, tracked);
@@ -8276,7 +8280,7 @@ async function readT3History(
       blockedOnMeSummary,
       waitingOnOthersSummary,
       runningSummary,
-      lastActivityAt: th.updated_at,
+      lastActivityAt: th.updated_at ?? new Date(0).toISOString(),
     });
   };
 
@@ -8289,8 +8293,7 @@ async function readT3History(
     } catch (error) {
       // Something in this thread cannot be read, which must not keep the others away. Nothing is said about its asks,
       // so their cards stay as they are, and its row shows what T3's list says.
-      if (!toldUnread.has(id)) console.warn(`[t3] thread ${id} could not be read:`, (error as Error).name);
-      toldUnread.add(id);
+      tellUnread(`thread ${id}`, error);
       cards.length = before.cards;
       draftComms.length = before.drafts;
       recoveredReplyIds.length = before.replies;

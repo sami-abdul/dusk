@@ -47,7 +47,7 @@ The server reads texts that other people, their agents and linked machines wrote
 
 ### Requirement: One broken value costs only itself
 
-Dusk reads dates and numbers that other programs keep in their files. A date that no calendar has, or a number that is too large to hold, SHALL count as missing. The message, the chat or the note around it SHALL still be read, and so SHALL everything next to it.
+Dusk reads dates and numbers that other programs keep in their files. A date that no calendar has, or a number that is too large to hold, SHALL count as missing. The message, the chat or the note around it SHALL still be read, and so SHALL everything next to it. When the reading of one T3 thread fails, whatever the reason, the other threads SHALL be read as always. What is known of that thread SHALL stay as it is, and the inbox SHALL say that some threads were read only in part.
 
 #### Scenario: A date in WhatsApp that no calendar has
 
@@ -59,3 +59,14 @@ Dusk reads dates and numbers that other programs keep in their files. A date tha
 
 - **WHEN** the note on a shared mailbox gives one mail a time that is none
 - **THEN** that mail and the others of its conversation are still listed
+
+#### Scenario: A thread on this computer that cannot be read
+
+- **WHEN** something in one thread makes the reading of it fail
+- **THEN** the questions in all other threads are listed as always
+- **AND** the open cards of that thread stay, and the inbox says that some threads were read only in part
+
+#### Scenario: A message on a linked machine that cannot be read
+
+- **WHEN** an agent on a linked machine writes a message on which a rule fails
+- **THEN** the connection to that machine stays, and its other threads are listed as always
