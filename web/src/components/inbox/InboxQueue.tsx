@@ -422,6 +422,8 @@ export interface InboxQueueProps {
   /** The open queue in its Due, Urgent and Waiting groups. Null on the other tabs. */
   sections: OpenCardSection[] | null;
   activeCardId: string | null;
+  /** False where a finger works the list and it has the screen to itself: no card is open there. */
+  marksOpenCard: boolean;
   nowMs: number;
   workspaceLabelFor: ((card: InboxCard) => string | null) | null;
   selectMode: boolean;
@@ -449,6 +451,7 @@ export function InboxQueue({
   cards,
   sections,
   activeCardId,
+  marksOpenCard,
   nowMs,
   workspaceLabelFor,
   selectMode,
@@ -474,7 +477,7 @@ export function InboxQueue({
       card={card}
       index={index}
       nowMs={nowMs}
-      selected={card.id === activeCardId}
+      selected={marksOpenCard && card.id === activeCardId}
       selectMode={selectMode}
       checked={selectedIds.has(card.id)}
       workspaceLabel={workspaceLabelFor ? workspaceLabelFor(card) : null}

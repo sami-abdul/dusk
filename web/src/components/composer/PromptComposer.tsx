@@ -15,6 +15,7 @@ import { DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dr
 import { InputMessage } from '@/components/ui/input-message';
 import { MenuItem } from '@/components/ui/menu-item';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
+import { useFinger } from '@/hooks/useMediaQuery';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import {
@@ -141,6 +142,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
   },
   ref
 ) {
+  const touch = useFinger();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const caret = useRef<{ start: number; end: number } | null>(null);
   const noteRef = useRef(reply.note);
@@ -575,6 +577,10 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         value={reply.note}
         onValueChange={reply.setNote}
         onSend={() => void send()}
+        // A phone's keyboard has no Shift and Return: there Return starts a new line, and the button sends.
+        onKeyDownCapture={(event) => {
+          if (touch && event.key === 'Enter' && !event.metaKey && !event.ctrlKey && event.target instanceof HTMLTextAreaElement) event.stopPropagation();
+        }}
         onKeyDown={(event) => {
           if (!(event.target instanceof HTMLTextAreaElement)) return;
           if (event.key === 'Escape') {
@@ -629,24 +635,28 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
                   <Paperclip />
                 </Button>
               </Tooltip>
-              <Tooltip
-                content={voiceAvailable ? (voice.recording ? 'Stop and use' : 'Record a voice note') : 'Voice is not set up on this host'}
-                shortcut={voiceAvailable && !voice.recording ? 'Space' : undefined}
-              >
-                <Button
-                  type="button"
-                  size="icon-compact"
-                  variant={voice.recording ? 'secondary' : 'ghost'}
-                  aria-label={voice.recording ? 'Stop recording' : 'Record a voice note'}
-                  aria-pressed={voice.recording}
-                  data-voice-button
-                  className="shrink-0"
-                  disabled={!voiceAvailable || !reply.open || voice.transcribing}
-                  onClick={() => (voice.recording ? voice.stop() : void voice.start())}
+              {/* Beside a mouse the grey button says why it is grey. A finger never sees those words, and the
+                  phone's keyboard has a microphone of its own. */}
+              {(voiceAvailable || !touch) && (
+                <Tooltip
+                  content={voiceAvailable ? (voice.recording ? 'Stop and use' : 'Record a voice note') : 'Voice is not set up on this host'}
+                  shortcut={voiceAvailable && !voice.recording ? 'Space' : undefined}
                 >
-                  <Mic />
-                </Button>
-              </Tooltip>
+                  <Button
+                    type="button"
+                    size="icon-compact"
+                    variant={voice.recording ? 'secondary' : 'ghost'}
+                    aria-label={voice.recording ? 'Stop recording' : 'Record a voice note'}
+                    aria-pressed={voice.recording}
+                    data-voice-button
+                    className="shrink-0"
+                    disabled={!voiceAvailable || !reply.open || voice.transcribing}
+                    onClick={() => (voice.recording ? voice.stop() : void voice.start())}
+                  >
+                    <Mic />
+                  </Button>
+                </Tooltip>
+              )}
 
               {workstream && catalogEntries.length > 0 && (
                 <ModelEffortPicker

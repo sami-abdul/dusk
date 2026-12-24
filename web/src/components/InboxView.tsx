@@ -17,6 +17,7 @@ import {
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { Button } from '@/components/ui/button';
+import { useFinger } from '@/hooks/useMediaQuery';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { ApiError, api, type CardStateSnapshot, type ExpectedCardState, formatLocalTime } from '@/lib/api';
@@ -485,6 +486,7 @@ export function InboxView({
   );
   const rootRef = useRef<HTMLDivElement>(null);
   const phone = usePhoneLayout();
+  const touch = useFinger();
   const covering = phone && mobileDetailOpen;
   const area = useVisualViewport(covering);
   const cardRef = useRef<HTMLElement>(null);
@@ -886,6 +888,7 @@ export function InboxView({
         cards={filteredCards}
         sections={openSections}
         activeCardId={activeCard?.id ?? null}
+        marksOpenCard={isLargeViewport || !touch}
         nowMs={nowMs}
         // An alert is about what every workspace runs on, so it names none.
         workspaceLabelFor={showWorkspace ? (card) => (isHostAlert(card) ? null : wsLabelMap.get(card.workspace) ?? card.workspace) : null}
