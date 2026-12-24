@@ -55,7 +55,7 @@ export class Page {
     await cdp.pointerClick('[data-comms-title] [data-tab="all"]', 'everybody in Comms');
     await cdp.waitFor(row, `${who} in the list`, 15_000);
     await cdp.evalJs(`(${row}.click(), true)`);
-    await cdp.waitFor(`document.querySelector('[data-conversation-header] h2')?.innerText === ${JSON.stringify(who)}`, `${who} opened`);
+    await cdp.waitFor(`document.querySelector('[data-conversation-header]')?.innerText.includes(${JSON.stringify(who)})`, `${who} opened`);
     await cdp.waitFor(`document.querySelector('[data-comms-dock] [data-draft-confirm]')`, `the draft for ${who}`);
   }
 

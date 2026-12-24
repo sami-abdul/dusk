@@ -310,7 +310,6 @@ describe('A draft that waits far back in its thread', () => {
       return { d, goesOn: async (...says) => {
         studio.hold(...thread('header', 'Header', first, ...says));
         studio.send(studio.updated(studio.rows.get('header')!));
-        await vi.waitFor(async () => expect((await words(d)).at(-1)).toBe(NEWER), { timeout: 5000 });
       } };
     }],
   ];
@@ -326,16 +325,33 @@ describe('A draft that waits far back in its thread', () => {
       const { d, goesOn } = await start(['assistant', first]);
       await shows(d, BOTH[0]);
       await goesOn(...long, ...says);
-      expect(await words(d)).toEqual(left);
+      await shows(d, ...left);
     });
 
     it(`goes with its card when the agent was asked to change it long ago, as ${way} sees it`, async () => {
       const { d, goesOn } = await start(['assistant', asking(PHOTO, 'Send it')]);
       await shows(d, BOTH[0]);
       const [{ id, threadId }] = await waiting(d);
-      d.store.recordDispatchedReply(threadId!, null, 'words', at(2), 'header-2', null, null, 'header-2', { draftId: id, change: 'About the price' });
+      const note = d.store.recordDispatchedReply(threadId!, null, 'words', at(2), 'header-2', null, null, 'header-2', { draftId: id, change: 'About the price' });
+      d.store.finalizeDispatchedReply(note, null, true);
       await goesOn(['user', 'Revise it: about the price'], ...long, ['assistant', PRICE]);
-      expect([await words(d), cards(d)]).toEqual([[NEWER], []]);
+      await shows(d, NEWER);
+      expect(cards(d)).toEqual([]);
+      // Nobody saw the note in the thread, so nothing says yet that T3 has it.
+      expect(d.store.db.prepare('SELECT resolve_on_echo AS open FROM dispatched_replies').get()).toEqual({ open: 1 });
+    });
+
+    it(`stays when the agent is done with another one that it got a note about long ago, as ${way} sees it`, async () => {
+      const OMAR = 'Omar Lindt: Hi Omar, the footer is ready.';
+      const says: Says[] = [['assistant', draft('Omar Lindt', 'Hi Omar, the footer is ready.')], ['user', 'The one for Dana is sent.']];
+      const { d, goesOn } = await start(['assistant', PHOTO]);
+      await shows(d, BOTH[0]);
+      const [{ id, threadId }] = await waiting(d);
+      d.store.recordDispatchedReply(threadId!, null, 'words', at(3), 'header-3', null, null, 'header-3', { draftId: id, change: null });
+      await goesOn(...says);
+      await shows(d, BOTH[0], OMAR);
+      await goesOn(...says, ...long, ['assistant', DONE]);
+      await shows(d, OMAR);
     });
   }
 });
