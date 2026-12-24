@@ -12,7 +12,7 @@ import { HostError, textHash, threadId as t3Id, UnknownOutcome } from './t3-host
 import { withTypedAnswers } from './answers/numbered.js';
 import { AnswerReader, closedByWords, isClosedByWords, type WordsOnTheirWay } from './answers/reader.js';
 import { answerPrompt, answerSchema, answerValidator, type ReadAnswer } from './answers/question.js';
-import { ANSWER_SCHEMA, answerValidator as askValidator, type ThreadMessage } from './asks/question.js';
+import { ANSWER_SCHEMA, answerValidator as askValidator, asWritten, type ThreadMessage } from './asks/question.js';
 import { AskReader, type ReadAskWithPlan } from './asks/reader.js';
 import { PlanAtOnce } from './services/ask-at-once.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
@@ -782,10 +782,11 @@ export async function createApp(opts?: {
     // The link says at once what the history reader finds with its next pass.
     activity: (threadIds) => new Map([...store.threadActivity(threadIds), ...environments.activityOf(threadIds)]),
     isBusy: (card) => inFlightCardMutations.has(card.id) || answers.readingOf(card) !== undefined,
-    isRead: (card, messageId) => {
+    answers,
+    isForOther: (card, messageId) => {
       const answered = store.replyByMessage(card.threadId ?? '', messageId)?.askMessageId ?? askOfReply(messageId, [card.askMessageId]);
       // Null is an ask that nobody here can name, and of most messages nobody can say which one they answer.
-      return (answered !== undefined && answered !== card.askMessageId) || answers.hasRead(card, messageId);
+      return answered !== undefined && answered !== card.askMessageId;
     },
     changed: (card, closed) => {
       if (closed) environments.cardsMoved();
@@ -3865,6 +3866,7 @@ export async function createApp(opts?: {
       return reply.code(409).send({ error: 'This item changed. Refresh before you take the day off it.' });
     }
     answers.undoMove(card, index);
+    asks.takeDayOff(id, index);
     store.reconcileWorkstreamsFromOpenCards();
     store.recordAudit({ action: 'undo_move', targetType: 'card', targetId: id, summary: `Back to its own date: ${card.title}`, detail: null });
     return { ok: true, snapshot: sync.emitSnapshot() };
@@ -4394,7 +4396,7 @@ export async function createApp(opts?: {
     const isCut = isRunning && newest?.role === 'assistant' && newest.id !== askMessageId;
     if (isCut) messages.pop();
     return {
-      messages: messages.map(({ id, role, createdBy, byProgram, sentByOperator, text, createdAt }): ThreadMessage => ({
+      messages: asWritten(messages, askMessageId).map(({ id, role, createdBy, byProgram, sentByOperator, text, createdAt }): ThreadMessage => ({
         id, by: role === 'assistant' ? 'agent' : sentByOperator || (createdBy === 'user' && !byProgram) ? 'person' : 'other', text, at: createdAt,
       })),
       isRunning, isCut,

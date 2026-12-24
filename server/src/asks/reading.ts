@@ -4,6 +4,7 @@ import {
   type Priority,
 } from '@dusk/shared/types';
 import { itemPrefix, sentWords } from '@dusk/shared/decisions';
+import { asksForPassword } from '../answers/question.js';
 import { extractDeadlineLabel } from '../collectors/deadlines.js';
 import { personToday } from '../person-time.js';
 import { withoutLinksAndKeys } from '../services/automation-llm.js';
@@ -345,8 +346,10 @@ class Reader {
 
   /** An ask of the rules that waits no more, as the plan says. Nothing when the words that should have settled it do not hold. */
   private gone(rule: number, { is, line }: PlanAnswer['guesses'][number]): GoneAsk[] {
-    const binds = isBinding(this.rules[rule]);
-    if (is === 'no ask') return binds ? [] : [{ rule, settledBy: null }];
+    const { isAccess, isCalledFor } = this.question;
+    const binds = isAccess || isBinding(this.rules[rule]);
+    // That the agent needs the person is its own word there, and no reading takes that back.
+    if (is === 'no ask') return binds || isCalledFor ? [] : [{ rule, settledBy: null }];
     const settledBy = is === 'settled' && settlingWords(this.question, line, this.question.asked, binds);
     return settledBy ? [{ rule, settledBy }] : [];
   }
@@ -401,9 +404,9 @@ class Reader {
     const [day] = this.places([line], isTheirs);
     if (!day) return null;
     const places = this.places([line, ...more], isTheirs);
+    // Whose day it is, is a matter of the words that name it, not of others about the same.
     const needed = neededBy(given, {
-      quote: places.map(({ words }) => words).join(' ... '), messageId: places.at(-1)!.message.id,
-      saidBy: places.some(({ message }) => message.by === 'person') ? 'person' : 'agent', at: day.message.at,
+      quote: places.map(({ words }) => words).join(' ... '), messageId: day.message.id, saidBy: day.message.by === 'person' ? 'person' : 'agent', at: day.message.at,
     });
     return needed && { ...needed, quote: short(needed.quote, MOST.quote) };
   }
@@ -552,8 +555,19 @@ const LEAD = /^(?:[\s>*_#-]+|\(?\d{1,2}[.):][*_]*\s+|(?:needs operator|needs you
 /** How a plan speaks of the two who write to each other. Neither is somebody else that a text could go to. */
 const NOBODY = /^(?:(?:the|your|an?|ai)\s+)*(?:agent|assistant|person|user|operator|you|me|us|myself|yourself)$/i;
 
-/** What the agent does without an answer, what has a time, and what goes outside: a plan's word alone takes none of it off a card. */
-const isBinding = (rule: NeedsOperatorItem): boolean => Boolean(rule.hasDefault || rule.deadlineAt) || isDecisionItemSensitive(rule);
+/** A key, a token, a code or a sign-in, as far as an ask is about giving one. "The sign-in page" and "5,000 tokens" are none. */
+const ACCESS = new RegExp(`(?<!\\p{L})(?:${[
+  '(?:api|access|secret|private|public|ssh|licen[cs]e|signing|encryption|recovery|deploy|account)[\\s-]*keys?', 'keys? (?:for|to|of)', '(?<![\\d.,]\\s?k?\\s|design\\s)tokens?',
+  'credentials?', '(?:one[\\s-]?time|verification|security|access|auth(?:entication|orization)?|login|sign-in|sms|2fa|pairing|six[\\s-]digit|6[\\s-]digit)[\\s-]*codes?',
+  '2fa|mfa|otp|pin', '(?:log|sign)[\\s-]?ins?(?!\\s+(?:page|screen|form|button|link|flow|view|text|copy|dialog|box|field|design)s?)', 'log(?:ged)? in|sign(?:ed)? in',
+  'zugangsdaten|anmeldedaten|zugang|schlüssel|anmeldung',
+].join('|')})(?!\\p{L})`, 'iu');
+/**
+ * What the agent does without an answer, what has a time, what goes outside, and what gives an access: a plan's word alone takes
+ * none of it off a card.
+ */
+const isBinding = (rule: NeedsOperatorItem): boolean => Boolean(rule.hasDefault || rule.deadlineAt) || isDecisionItemSensitive(rule) ||
+  asksForPassword([rule]) || ACCESS.test(rule.ask);
 /** Words that stand in any ask, whatever it is about. */
 const FILLER = new Set(('shall should would could will must might does have been this that these those with your yours from into when what which where while then than they '
   + 'them their there here please want need only also just some more once still about after before like sure okay').split(' '));

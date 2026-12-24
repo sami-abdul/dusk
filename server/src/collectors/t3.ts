@@ -2404,6 +2404,22 @@ export function resolveDeicticAskText(
   return out;
 }
 
+/** Whether the lines that close a message say NEEDS YOU, in whatever form, and no bare nothing under `Needs operator:` takes it back. */
+export function saysItNeedsYou(text: string): boolean {
+  const lines = stripFencedCodeBlocks(text).split(/\r?\n/).map((line) => line.replaceAll('**', '').trim());
+  const state = lines.findLastIndex((line) => /^(?:NEEDS YOU|DONE|RUNNING|FAILED)$/.test(line));
+  if (lines[state] !== 'NEEDS YOU') return false;
+  let isNamed = false;
+  let isAsk = false;
+  for (const line of lines.slice(state + 1)) {
+    const ask = /^needs operator:\s*(.*)$/i.exec(line)?.[1];
+    if (ask !== undefined) isNamed = isAsk = true;
+    else if (/^default:/i.test(line)) isAsk = false;
+    if (isAsk && !isNoOpAsk(ask ?? line)) return true;
+  }
+  return !isNamed;
+}
+
 export function parseClosingBlock(
   text: string,
   anchorIso?: string,
@@ -3732,6 +3748,7 @@ export function classifyUserMessageDeliveryState(
 
 interface RawTimelineMsgRow extends RawMsgRow {
   run_id?: string | null;
+  msg_updated_at?: string | null;
   is_truncated?: number;
   is_streaming?: number;
   is_by_program?: number;
@@ -3742,7 +3759,7 @@ interface RawTimelineMsgRow extends RawMsgRow {
 
 const TIMELINE_COLUMNS = [
   'message_id', 'thread_id', 'run_id', 'role', 'created_by', 'created_at', 'msg_started_at', 'msg_queue_position',
-  'msg_input_intent', 'is_streaming', 'is_by_program', 'is_truncated', 'text',
+  'msg_input_intent', 'msg_updated_at', 'is_streaming', 'is_by_program', 'is_truncated', 'text',
 ] as const satisfies readonly (keyof RawTimelineMsgRow)[];
 
 export async function latestAssistantAt(config: RuntimeConfig, threadId: string): Promise<string | undefined> {
@@ -3943,6 +3960,7 @@ async function readTimelineBatch(
         json_extract(payload_json, '$.startedAt') AS msg_started_at,
         json_extract(payload_json, '$.queuePosition') AS msg_queue_position,
         json_extract(payload_json, '$.inputIntent') AS msg_input_intent,
+        json_extract(payload_json, '$.updatedAt') AS msg_updated_at,
         COALESCE(json_extract(payload_json, '$.streaming'), 0) AS is_streaming,
         COALESCE(json_extract(payload_json, '$.scheduledTaskId'), json_extract(payload_json, '$.senderThreadId'),
           json_extract(payload_json, '$.linkedSender'), json_extract(payload_json, '$.idleCompaction')) IS NOT NULL AS is_by_program,
@@ -4194,6 +4212,7 @@ async function readTimelineBatch(
       createdBy: m.created_by,
       ...(m.created_by === 'user' && (m.is_by_program || isScheduledPrompt(m.message_id)) ? { byProgram: true as const } : {}),
       createdAt: m.created_at,
+      ...(role === 'assistant' && m.msg_updated_at ? { finishedAt: m.msg_updated_at } : {}),
       text: (m.text ?? '').trim(),
       truncated: Boolean(m.is_truncated),
       ...(deliveryState ? { deliveryState } : {}),

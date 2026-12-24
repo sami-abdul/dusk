@@ -27,6 +27,7 @@ import type { LetInAs } from './own-devices.js';
 import { latestTime } from './person-time.js';
 import { closedByThread, linkedSource } from './t3-host/linked-source.js';
 import { TriedAnswers } from './t3-host/tried-answers.js';
+import { AskReadings } from './asks/readings.js';
 import {
   parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
 } from './collectors/tracker-ownership.js';
@@ -341,6 +342,8 @@ export class Store {
   readonly db: DatabaseSync;
   /** Answers to questions of T3 that set out, until T3 says what became of them. */
   readonly answers: TriedAnswers;
+  /** What the picked plan read in the conversations behind the cards. */
+  readonly asksRead: AskReadings;
   private txDepth = 0;
   private readonly keptCards: KeptRows<InboxCard>;
   private readonly keptComms: KeptRows<CommsItem>;
@@ -366,6 +369,7 @@ export class Store {
     this.db.exec('PRAGMA synchronous = NORMAL;');
     this.migrate();
     this.answers = new TriedAnswers(this.db);
+    this.asksRead = new AskReadings(this.db);
     keepStatements(this.db);
     this.keptCards = new KeptRows(this.db, 'cards', (row) => this.rowToCard(row));
     this.keptComms = new KeptRows(this.db, 'comms_items', (row) => this.rowToComms(row));
@@ -1052,6 +1056,7 @@ export class Store {
       )
       .run({ cutoff });
     this.answers.prune(retentionDays);
+    this.asksRead.prune(retentionDays);
     // The thread history remains pageable after card archival. Keep its attribution receipts.
     return Number(res.changes);
   }

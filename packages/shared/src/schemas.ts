@@ -198,6 +198,8 @@ export const threadMessageItemSchema = z.object({
   dispatchedAskMessageId: nullableText.optional(),
   dispatchedRequestId: nullableText.optional(),
   createdAt: z.string(),
+  writtenAt: z.string().optional(),
+  finishedAt: z.string().optional(),
   text: z.string(),
   truncated: z.boolean().optional(),
   textHash: z.string().optional(),

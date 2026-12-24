@@ -10,7 +10,7 @@ export interface ReadingNote {
   asks: string;
   /** The newest message that the plan got. */
   upTo: string;
-  /** When something had happened in the thread last, as its T3 said it, so that nothing is asked about a thread that stood still. */
+  /** When something had happened in the thread last, as its T3 said it, so that nothing is asked about a thread that stood still. Null when the agent was still writing. */
   activity: string | null;
   readAt: string;
   by: string;
@@ -22,7 +22,7 @@ const nameOf = (threadId: string, askMessageId: string) => `${threadId}\n${askMe
 /** The readings of asks. None is asked for twice while its conversation stands still, also after a restart. */
 export class AskReadings {
   /** All but the readings themselves, since every look at the inbox asks this of every open card. */
-  private readonly notes: Map<string, ReadingNote>;
+  private readonly notes = new Map<string, ReadingNote>();
 
   constructor(private readonly db: DatabaseSync) {
     db.exec(`CREATE TABLE IF NOT EXISTS ask_readings (
@@ -36,11 +36,11 @@ export class AskReadings {
       reading_json TEXT,
       PRIMARY KEY (thread_id, ask_message_id)
     )`);
-    this.prune();
-    const rows = db.prepare('SELECT thread_id, ask_message_id, asks, up_to, activity, read_at, by_plan FROM ask_readings').all() as Row[];
-    this.notes = new Map(rows.map((row) => [nameOf(row.thread_id, row.ask_message_id), {
-      threadId: row.thread_id, askMessageId: row.ask_message_id, asks: row.asks, upTo: row.up_to, activity: row.activity, readAt: row.read_at, by: row.by_plan,
-    }]));
+    for (const row of db.prepare('SELECT thread_id, ask_message_id, asks, up_to, activity, read_at, by_plan FROM ask_readings').all() as Row[]) {
+      this.notes.set(nameOf(row.thread_id, row.ask_message_id), {
+        threadId: row.thread_id, askMessageId: row.ask_message_id, asks: row.asks, upTo: row.up_to, activity: row.activity, readAt: row.read_at, by: row.by_plan,
+      });
+    }
   }
 
   get = (threadId: string, askMessageId: string): ReadingNote | undefined => this.notes.get(nameOf(threadId, askMessageId));
@@ -72,10 +72,18 @@ export class AskReadings {
     this.notes.clear();
   }
 
-  /** Forgets what is long past. While a card still shows the ask, its reading stays. */
-  private prune(days = 30): void {
-    this.db.prepare(`DELETE FROM ask_readings WHERE read_at < ? AND NOT EXISTS (SELECT 1 FROM cards
-      WHERE cards.thread_id = ask_readings.thread_id AND cards.ask_message_id = ask_readings.ask_message_id AND cards.status IN ('open', 'snoozed'))`)
-      .run(new Date(Date.now() - days * 86_400_000).toISOString());
+  /** Forgets every thread whose name begins with this, as all threads of a machine do. */
+  forgetThreads(prefix: string): void {
+    this.db.prepare('DELETE FROM ask_readings WHERE substr(thread_id, 1, length(?)) = ?').run(prefix, prefix);
+    for (const [name, { threadId }] of this.notes) if (threadId.startsWith(prefix)) this.notes.delete(name);
+  }
+
+  /** Forgets what is long past, together with its card. While that still waits, the reading stays. */
+  prune(days = 30): void {
+    const gone = this.db.prepare(`DELETE FROM ask_readings WHERE read_at < ? AND NOT EXISTS (SELECT 1 FROM cards
+      WHERE cards.thread_id = ask_readings.thread_id AND cards.ask_message_id = ask_readings.ask_message_id AND cards.status IN ('open', 'snoozed'))
+      RETURNING thread_id, ask_message_id`)
+      .all(new Date(Date.now() - days * 86_400_000).toISOString()) as Pick<Row, 'thread_id' | 'ask_message_id'>[];
+    for (const row of gone) this.notes.delete(nameOf(row.thread_id, row.ask_message_id));
   }
 }

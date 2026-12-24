@@ -17,6 +17,9 @@ const ASK = 'Merge the branch?';
 const TITLE = 'New shop';
 const TASK = [said('task', 'user', 'Do the page.', 0), said('begins', 'assistant', 'I begin with the page.', 1)];
 const ASKS = said('asks', 'assistant', NEEDS(ASK), 3);
+/** The same in plain words, and with a day. */
+const IN_WORDS = { ...ASKS, text: `The page is ready.\n\n${ASK}` };
+const FROM_TUESDAY = { ...ASKS, text: `You can do it from Tuesday on.\n\n${NEEDS(ASK)}` };
 /** What another agent sends to it, and what it says then. */
 const TOLD: Said = { ...said('told', 'user', 'Merge it, I looked at it.', 8), createdBy: 'agent', senderThreadId: 'the-other-one' };
 const MERGED = said('merged', 'assistant', 'The branch is merged, the build is green.', 9);
@@ -24,7 +27,7 @@ const MERGED = said('merged', 'assistant', 'The branch is merged, the build is g
 type Where = 'a paired machine' | 'this computer';
 
 /** T3 with one thread, whose agent asks once Dusk is there, and a plan that reads it. */
-async function shop(where: Where, withPlan = true) {
+async function shop(where: Where, withPlan = true, asks: Said = ASKS) {
   const t3 = where === 'a paired machine' ? await anotherMachine() : null;
   const own = t3 ? null : ownHistory();
   const dbPath = database();
@@ -83,7 +86,7 @@ async function shop(where: Where, withPlan = true) {
       await passes();
     },
   };
-  await d.writes(ASKS);
+  await d.writes(asks);
   return d;
 }
 
@@ -108,12 +111,13 @@ describe.each(['a paired machine', 'this computer'] as const)('an ask of %s that
     expect([d.asked.length, d.inbox.alerts]).toEqual([2, []]);
   });
 
-  it('closes without a sound when it was no ask at all', async () => {
+  it('stays and rings when the agent itself says that it needs the person, whatever the plan calls it', async () => {
     const d = await shop(where);
     d.says(() => ({ guesses: [{ guess: 1, is: 'no ask', line: 0 }] }));
-    await vi.waitFor(async () => expect(await d.card()).toMatchObject({ status: 'done', resolutionNote: 'no_operator_action_needed' }));
+    const { id } = await d.card();
+    await vi.waitFor(() => expect(d.inbox.alerts).toEqual([id]));
     await d.passes();
-    expect([(await d.card()).status, d.inbox.alerts]).toEqual(['done', []]);
+    expect((await d.card()).status).toBe('open');
   });
 
   it('stays open for who opens it again', async () => {
@@ -135,8 +139,8 @@ describe.each(['a paired machine', 'this computer'] as const)('an ask of %s that
   });
 
   it('shows the day that the conversation names, which every later pass leaves as it is', async () => {
-    const d = await shop(where);
-    d.says((say) => [item(say(ASK), { needed: when(say(ASK), 'Tue', '', 'from') })]);
+    const d = await shop(where, true, FROM_TUESDAY);
+    d.says((say) => [item(say(ASK), { needed: when(say('from Tuesday on'), 'Tue', '', 'from') })]);
     const needed = { is: 'from', saidBy: 'agent', messageId: 'asks' };
     await vi.waitFor(async () => expect(await d.card()).toMatchObject({ status: 'open', items: [{ needed }] }));
     const { items, dueAt } = await d.card();
@@ -186,10 +190,12 @@ describe.each(['a paired machine', 'this computer'] as const)('an ask of %s that
   });
 });
 
-it('sends what somebody typed while a plan closed the card, and lets nobody press a default there unseen', async () => {
-  const d = await shop('a paired machine');
+it('closes without a sound what was no ask at all, sends what somebody typed there meanwhile, and lets nobody press a default unseen', async () => {
+  const d = await shop('a paired machine', true, IN_WORDS);
   d.says(() => ({ guesses: [{ guess: 1, is: 'no ask', line: 0 }] }));
-  await vi.waitFor(async () => expect((await d.card()).status).toBe('done'));
+  await vi.waitFor(async () => expect(await d.card()).toMatchObject({ status: 'done', resolutionNote: 'no_operator_action_needed' }));
+  await d.passes();
+  expect(d.inbox.alerts).toEqual([]);
   const { id, askMessageId: expectedAskMessageId } = await d.card();
   const post = (what: string, body: object) => d.inbox.call('POST', `/cards/${encodeURIComponent(id)}/${what}`, { clientRequestId: randomUUID(), expectedAskMessageId, ...body });
   const decide = (...decisions: object[]) => post('decide', { decisions: decisions.map((one, index) => ({ index, expectedPriorAnsweredAt: null, ...one })) });
@@ -200,7 +206,8 @@ it('sends what somebody typed while a plan closed the card, and lets nobody pres
   expect(await post('reply', { message: 'Merge it after lunch.' })).toMatchObject({ status: 200, body: { ok: true, keptOpen: false, askSuperseded: false } });
   expect(await decide({ choice: 'override', overrideText: 'Not before three.' })).toMatchObject({ status: 200, body: { ok: true } });
   // The agent does not wait for it any more, so the words say what they are about.
-  expect(d.t3!.state.answers).toEqual([`shop: [Re: ${ASK}]\n\nMerge it after lunch.`, expect.stringMatching(/^shop: \[Re: Merge the branch\?\][^]*Not before three\./)]);
+  const about = `shop: [Re: The page is ready. ${ASK}]`;
+  expect(d.t3!.state.answers).toEqual([`${about}\n\nMerge it after lunch.`, `${about}\n\nNot before three.`]);
   expect((await d.card()).status).toBe('done');
 });
 
@@ -209,7 +216,7 @@ it('tells of all that a machine brings with one alert, once each ask of it is re
   const plan = askPlan();
   const pages = ['One', 'Two', 'Three'];
   for (const page of pages) {
-    t3.hold(listed(page, `Page ${page}`, { latestRunCompletedAt: at(3), updatedAt: at(3) }), [said(`task-${page}`, 'user', 'Do the page.', 0), said(`asks-${page}`, 'assistant', NEEDS(`Shall I publish page ${page}?`), 3)]);
+    t3.hold(listed(page, `Page ${page}`, { latestRunCompletedAt: at(3), updatedAt: at(3) }), [said(`task-${page}`, 'user', 'Do the page.', 0), said(`asks-${page}`, 'assistant', `It is ready.\n\nShall I publish page ${page}?`, 3)]);
   }
   const d = await dusk(t3, undefined, {}, undefined, { readAsk: plan.readAsk });
   const read = async (count: number) => vi.waitFor(() => expect(plan.asked).toHaveLength(count), { timeout: 5000 });

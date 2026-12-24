@@ -13,11 +13,11 @@ import type { Needed } from './needed.js';
 
 /**
  * What an answer sets off, as far as the plan can tell. `here`: work that can be taken back. `outside`: it reaches a
- * person, money or an access. `final`: it cannot be taken back. `unsure` counts as `outside`.
+ * person, money, an access or what is live. `final`: it cannot be taken back. `unsure` counts as `outside`.
  */
 export const ANSWER_EFFECTS = ['none', 'here', 'outside', 'final', 'unsure'] as const;
 export type AnswerEffect = (typeof ANSWER_EFFECTS)[number];
-/** Whether the press for it asks once more. Where a plan has read the ask, its word on what an answer sets off counts. */
+/** Whether the press for it asks once more by what the plan says. The plan can ask for that where the rules do not, and takes none of theirs away. */
 export const asksTwice = (effect: AnswerEffect): boolean => effect !== 'none' && effect !== 'here';
 
 /** What goes to the agent for an answer that needs no words of its own. */
@@ -154,6 +154,8 @@ export interface NeededItem extends Needed {
   itemHash: string;
   deadlinePkt: string | null;
   deadlineAt: string | null;
+  /** The person gave this day and took it back, so the item has it no more, and no later reading gives it that one again. */
+  takenBack?: true;
 }
 
 /** How long the buttons of a card wait for its reading. After that they show what the rules know. */

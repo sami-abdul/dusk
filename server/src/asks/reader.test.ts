@@ -1,8 +1,11 @@
 import type { AskRead, StoredAnsweredDecisionsState } from '@dusk/shared';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { isNonBlockingUndatedCard } from '@dusk/shared/when-needed';
 import { askPlan, conversation, item, when, type At, type Said } from '../__tests__/fixtures/asks.js';
+import { itemsOf } from '../answers/question.js';
 import { Store } from '../db.js';
 import { setPersonTimeZone } from '../person-time.js';
+import { isPressedAfter } from '../services/decisions.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
 import type { ThreadMessage } from './question.js';
 import { AskReader, type AskReaderDeps } from './reader.js';
@@ -17,6 +20,8 @@ const rule = (ask: string, more: Partial<NeedsOperatorItem> = {}): NeedsOperator
   ({ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null, deadlineAt: null, ...more });
 const TWO = [rule('Which colour for the menu, green or blue?'), rule('Can you look at the start page?')];
 const ASK = `NEEDS YOU\n1. ${TWO[0].ask}\n2. ${TWO[1].ask}`;
+/** The same two, where the agent does not say itself that it needs the person. */
+const IN_WORDS = { body: ASK.replace('NEEDS YOU', 'The page is up.') };
 
 const askCard = (over: Partial<InboxCard> = {}): never => ({
   fingerprint: `ask-${over.askMessageId ?? 'message-0'}-${over.threadId ?? 'shop'}`, kind: 'decision', workspace: 'general', priority: 'normal', basePriority: 'normal', score: 50, status: 'open',
@@ -25,6 +30,7 @@ const askCard = (over: Partial<InboxCard> = {}): never => ({
   snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {}, ...over,
 }) as never;
 
+const NO_ANSWERS: AskReaderDeps['answers'] = { hasRead: () => false, isPutOff: () => false, tookBack: () => false };
 /** The reader over an inbox of its own, with threads that the test writes. */
 function inbox(over: Partial<AskReaderDeps> = {}) {
   const store = new Store(':memory:');
@@ -34,7 +40,7 @@ function inbox(over: Partial<AskReaderDeps> = {}) {
   const changed = vi.fn<AskReaderDeps['changed']>();
   const deps: AskReaderDeps = {
     store, canRead: () => true, mayRead: () => () => true, read: plan.readAsk, conversation: conversations, activity: (ids) => new Map([...threads].filter(([id]) => ids.has(id))),
-    isBusy: () => false, isRead: () => false, changed, lookMs: 0, ...over,
+    isBusy: () => false, isForOther: () => false, answers: NO_ANSWERS, changed, lookMs: 0, ...over,
   };
   const asks = new AskReader(deps);
   open.push(store, asks);
@@ -63,7 +69,7 @@ const audits = (store: Store) => store.listRecentAudit(50).filter(({ action }) =
 
 /** The card of an ask, and what was written after it. */
 async function shop({ thread, file, look }: Inbox, after: Said[] = [], card: Partial<InboxCard> = {}) {
-  thread('shop', [ASK, ...after]);
+  thread('shop', [card.body ?? ASK, ...after]);
   const filed = file(card);
   await look();
   return filed;
@@ -167,7 +173,7 @@ it('closes a card once all of it is settled, and says by which words', async () 
 
 it('closes one that never asked for anything, and one that the person answered', async () => {
   const box = inbox();
-  const report = await shop(box);
+  const report = await shop(box, [], IN_WORDS);
   await box.says(() => ({ guesses: [{ guess: 1, is: 'no ask', line: 0 }, { guess: 2, is: 'no ask', line: 0 }] }));
   expect(box.now(report)).toMatchObject({ status: 'done', resolutionNote: 'no_operator_action_needed' });
   box.thread('menu', [ASK, ['person', 'Green, and the page is fine.']]);
@@ -243,7 +249,7 @@ it('leaves a card open while something waits there that the rules did not find',
 it('does not take back what the person did with an item because a plan says that nobody asked for anything', async () => {
   const box = inbox();
   // They answered it and took that back.
-  const card = await shop(box, [], { metadata: { answeredDecisions: { askMessageId: 'message-0', items: {}, revisions: { 1: '2026-12-24T14:05:00.000Z' } } } });
+  const card = await shop(box, [], { ...IN_WORDS, metadata: { answeredDecisions: { askMessageId: 'message-0', items: {}, revisions: { 1: '2026-12-24T14:05:00.000Z' } } } });
   await box.says(() => ({ guesses: [{ guess: 1, is: 'no ask', line: 0 }, { guess: 2, is: 'no ask', line: 0 }] }));
   expect(box.now(card).status).toBe('open');
 });
@@ -297,17 +303,130 @@ it.each<[what: string, shown: string, status: 'open' | 'done', expected: 'open' 
 });
 
 it('does not count words of the person that were read as an answer already', async () => {
-  const box = inbox({ isRead: (_card, messageId) => messageId === 'message-1' });
+  const box = inbox({ answers: { ...NO_ANSWERS, hasRead: (_card, messageId) => messageId === 'message-1' } });
   const card = await shop(box, [['person', 'Both are done.']]);
   await box.says(BOTH);
   expect(box.now(card).status).toBe('open');
 });
 
-it('never closes the card of a run that failed as something that asks for nothing', async () => {
+it('never closes the card of a run that failed as something that asks for nothing, and it still waits for the person', async () => {
   const box = inbox();
-  const card = await shop(box, [], { kind: 'failed_run' });
+  const card = await shop(box, [], { ...IN_WORDS, kind: 'failed_run' });
   await box.says(() => ({ guesses: [{ guess: 1, is: 'no ask', line: 0 }, { guess: 2, is: 'no ask', line: 0 }] }));
   expect(box.now(card).status).toBe('open');
+  expect(isNonBlockingUndatedCard(box.now(card))).toBe(false);
+});
+
+it.each<[what: string, card: Partial<InboxCard>, says: Parameters<Inbox['says']>[0]]>([
+  ['the agent writes that it needs nothing', {}, (at) => ({ guesses: [settled(1, at('Fine, nothing')), settled(2, at('Fine, nothing'))] })],
+  ['the plan calls it no ask', IN_WORDS, () => ({ guesses: [{ guess: 1, is: 'no ask', line: 0 }, { guess: 2, is: 'no ask', line: 0 }] })],
+  ['the card has no list', { items: [] }, (at) => ({ guesses: [settled(1, at('Fine, nothing'))] })],
+])('leaves what the person put off without a day as it is when %s', async (_what, given, says) => {
+  const box = inbox({ answers: { ...NO_ANSWERS, isPutOff: () => true, hasRead: (_card, messageId) => messageId === 'message-1' } });
+  const card = await shop(box, [['person', 'Not now, I come back to it.'], 'Fine, nothing is needed until then.'], given);
+  await box.says(says);
+  expect(box.now(card)).toMatchObject({ status: 'open' });
+  expect(progress(box.now(card))).toBeUndefined();
+});
+
+it.each(['in their words', 'with a press'])('leaves only the item that was put off %s, and folds the other one', async (how) => {
+  const [first] = itemsOf(askCard());
+  const box = inbox(how === 'with a press' ? {} : { answers: { ...NO_ANSWERS, isPutOff: (_card, mark) => mark === first.mark } });
+  const at = '2026-12-24T14:05:00.000Z';
+  const card = await shop(box, ['Both are done.'], how === 'with a press' ? { metadata: { answeredDecisions: { askMessageId: 'message-0', items: {}, revisions: { 0: at }, held: { 0: at } } } } : {});
+  await box.says(BOTH);
+  expect(box.now(card).status).toBe('open');
+  expect(Object.keys(progress(box.now(card))!.items)).toEqual(['1']);
+  // A press on the item that the agent settled since may come from a page that did not show it yet.
+  const { 1: fold } = progress(box.now(card))!.items;
+  expect([isPressedAfter(fold, Date.now()), isPressedAfter({ ...fold, whose: undefined }, Date.now())]).toEqual([false, true]);
+});
+
+it('closes and folds nothing while the agent writes on, and does it without another question once that is over', async () => {
+  const box = inbox();
+  const at = '2026-12-24T20:30:00.000Z';
+  box.thread('shop', [ASK, 'Both are done.'], false, at);
+  Object.assign(box.threads.get('shop')!, { isRunning: true, isCut: true });
+  const card = box.file();
+  await box.look();
+  await box.says(BOTH);
+  await box.look(new AskReader({ ...box.deps, activity: () => new Map([['shop', { at, isRunning: true }]]) }));
+  expect([box.now(card).status, box.changed.mock.calls.filter(([, closed]) => closed)]).toEqual(['open', []]);
+  Object.assign(box.threads.get('shop')!, { isRunning: false, isCut: false });
+  await box.look();
+  expect([box.now(card).status, box.asked.length]).toEqual(['done', 1]);
+});
+
+const day = (at: At, words: string, more: Parameters<typeof item>[1] = {}) => [item(at('Which colour')), item(at('Can you look'), { needed: when(at(words), 'Tue'), ...more })];
+
+it('gives an ask no day that the person gave another one', async () => {
+  const box = inbox({ isForOther: (_card, messageId) => messageId === 'message-1' });
+  const items = [TWO[0], { ...TWO[1], deadlinePkt: '26 Dec', deadlineAt: '2026-12-26T18:59:00.000Z' }];
+  const card = await shop(box, [['person', 'Move it to Tuesday.']], { items });
+  await box.says((at) => day(at, 'Move it to'));
+  expect(box.now(card).items).toEqual(card.items);
+});
+
+it('gives a day no more that the person took back, and gives the next one that they write', async () => {
+  const box = inbox();
+  const moved: Said = ['person', 'Move the page to Tuesday.'];
+  const card = await shop(box, [moved]);
+  await box.says((at) => day(at, 'Move the page'));
+  expect(box.now(card).items[1].needed).toMatchObject({ day: '2026-12-29', saidBy: 'person', messageId: 'message-1' });
+  box.asks.takeDayOff(card.id, 1);
+  expect(box.now(card).items).toEqual(card.items);
+  box.thread('shop', [ASK, moved, 'I look at the menu meanwhile.']);
+  await box.look();
+  await box.says((at) => day(at, 'Move the page'));
+  expect([box.now(card).items, box.asked.length]).toEqual([card.items, 2]);
+  box.thread('shop', [ASK, moved, 'I look at the menu meanwhile.', ['person', 'On Tuesday then.']]);
+  await box.look();
+  await box.says((at) => day(at, 'On Tuesday then'));
+  expect(box.now(card).items[1].needed).toMatchObject({ day: '2026-12-29', messageId: 'message-3' });
+});
+
+it('reads a new card before all that lay there', async () => {
+  const box = inbox();
+  for (const name of ['one', 'two', 'three', 'four']) {
+    box.thread(name, [ASK]);
+    box.file({ threadId: name });
+  }
+  await box.look();
+  box.thread('new', [ASK]);
+  box.file({ threadId: 'new', askCreatedAt: '2026-12-24T15:00:00.000Z' });
+  await box.look();
+  await box.says(() => [], 0);
+  expect(box.asked.at(-1)!.about.key).toContain('new');
+});
+
+it('lets the alert of a card go by itself when its reading takes too long, and holds none of a sign-in', async () => {
+  const box = inbox({ waitMs: 40 });
+  box.thread('shop', [ASK]);
+  const card = box.file();
+  expect(box.asks.isAwaited(card)).toBe(true);
+  expect(box.asks.isAwaited(box.file({ threadId: 'bank', kind: 'auth_grant' }))).toBe(false);
+  await new Promise((done) => setTimeout(done, 60));
+  expect(box.changed.mock.calls).toEqual([[expect.objectContaining({ id: card.id }), false]]);
+  expect(box.asks.isAwaited(card)).toBe(false);
+});
+
+it('forgets what was read with the card, and with the machine of its thread', async () => {
+  const box = inbox();
+  const kept = () => (box.store.db.prepare('SELECT thread_id AS id FROM ask_readings ORDER BY id').all() as { id: string }[]).map(({ id }) => id);
+  for (const threadId of ['shop', '@studio/shop', 'bakery']) {
+    box.thread(threadId, [ASK, 'Both are done.']);
+    box.file({ threadId });
+    await box.look();
+    await box.says(threadId === 'bakery' ? () => [] : BOTH);
+  }
+  expect(kept()).toEqual(['@studio/shop', 'bakery', 'shop']);
+  box.store.asksRead.forgetThreads('@studio/');
+  expect([kept(), box.store.asksRead.get('@studio/shop', 'message-0')]).toEqual([['bakery', 'shop'], undefined]);
+  // The one that still waits keeps its reading, however long ago that was.
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31 * 86_400_000);
+  box.store.pruneOldResolvedCards();
+  vi.restoreAllMocks();
+  expect([kept(), box.store.asksRead.get('shop', 'message-0')]).toEqual([['bakery'], undefined]);
 });
 
 /** Everything that is kept of the readings and of what they did. */

@@ -2,13 +2,14 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { AskRead, InboxCard } from '@dusk/shared/types';
 import { itemsOf } from '../answers/question.js';
+import type { AnswerReader } from '../answers/reader.js';
 import type { Store } from '../db.js';
 import type { AtOnceAnswer } from '../services/ask-at-once.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 import { asksOf, outcomeOf, type CardOutcome } from './outcome.js';
 import { askQuestion, givesAccess, QUESTION_VERSION, type AskQuestion, type PlanAnswer, type ThreadMessage } from './question.js';
 import { readAnswer, type ReadAsk } from './reading.js';
-import { AskReadings, type ReadingNote } from './readings.js';
+import type { AskReadings, ReadingNote } from './readings.js';
 import { short } from './words.js';
 
 /** What says whose text goes out, and whether anybody still needs the answer. */
@@ -38,8 +39,10 @@ export interface AskReaderDeps {
   activity: (threadIds: ReadonlySet<string>) => ReadonlyMap<string, ThreadActivity>;
   /** Whether the person acts on a card now, or a plan reads what they wrote to it. That comes first. */
   isBusy: (card: InboxCard) => boolean;
-  /** Whether this message of the person did all it does for a card: it is the answer to another ask, or a plan has read it as an answer to this one. */
-  isRead: (card: InboxCard, messageId: string) => boolean;
+  /** Whether this message of the person is the answer to another ask. It settles nothing of this card, and gives it no day. */
+  isForOther: (card: InboxCard, messageId: string) => boolean;
+  /** What the reader of the person's answers knows. A message that it has read for a card did all it does there. */
+  answers: Pick<AnswerReader, 'hasRead' | 'isPutOff' | 'tookBack'>;
   /** The first reading of a card is over, or the card has changed. `closed`: it is done. */
   changed: (card: InboxCard, closed: boolean) => void;
   /** Tests make these short. */
@@ -97,8 +100,8 @@ export class AskReader {
   private readonly going = new Set<string>();
   /** When an ask that could not be read is tried again, and how often that was so. */
   private readonly again = new Map<string, { at: number; times: number }>();
-  /** Since when an alert waits for the reading of its card. */
-  private readonly awaited = new Map<string, number>();
+  /** Since when an alert waits for the reading of its card, and what lets it go when that takes too long. */
+  private readonly awaited = new Map<string, { since: number; timer: NodeJS.Timeout }>();
   /** With which cards of its thread the reading of a card was looked at last. A newer one can hold what this one still waits for. */
   private readonly beside = new Map<string, string>();
   /** When a plan was asked about each thread in the last hour. */
@@ -109,12 +112,13 @@ export class AskReader {
   private asked = { can: false, until: 0 };
 
   constructor(private readonly deps: AskReaderDeps) {
-    this.readings = new AskReadings(deps.store.db);
+    this.readings = deps.store.asksRead;
   }
 
   close(): void {
     this.stop.abort();
     clearTimeout(this.timer);
+    for (const { timer } of this.awaited.values()) clearTimeout(timer);
     this.waiting.clear();
   }
 
@@ -141,6 +145,16 @@ export class AskReader {
     });
   }
 
+  /** The person takes back the day that their own words gave an item. */
+  takeDayOff(cardId: string, index: number): void {
+    const { store } = this.deps;
+    const card = store.getCardById(cardId);
+    const read = card && readOf(card);
+    const given = read?.needed[index];
+    if (given?.saidBy !== 'person') return;
+    store.updateCardMetadata(cardId, { ...card!.metadata, askRead: { ...read, needed: { ...read!.needed, [index]: { ...given, takenBack: true } } } });
+  }
+
   private get canRead(): boolean {
     if (performance.now() >= this.asked.until) this.asked = { can: this.deps.canRead(), until: performance.now() + 500 };
     return this.asked.can;
@@ -148,15 +162,24 @@ export class AskReader {
 
   /**
    * Whether an alert for this card waits: nobody has read yet whether it needs anything from the person. It waits for one
-   * reading, and no longer than `WAIT_MS`.
+   * reading, and no longer than `WAIT_MS`. A sign-in runs out while it waits, so its alert goes at once.
    */
   isAwaited(card: InboxCard): boolean {
-    if (this.stop.signal.aborted || !isReadable(card) || !this.canRead || this.again.has(nameOf(card)) ||
+    if (this.stop.signal.aborted || !isReadable(card) || card.kind === 'auth_grant' || !this.canRead || this.again.has(nameOf(card)) ||
       this.readings.get(card.threadId, card.askMessageId)?.asks === asksIn(card) || !this.deps.mayRead()(card)) return false;
-    const since = this.awaited.get(nameOf(card)) ?? Date.now();
-    this.awaited.set(nameOf(card), since);
+    const wait = this.deps.waitMs ?? WAIT_MS;
+    const name = nameOf(card);
+    const known = this.awaited.get(name);
+    if (known) return Date.now() - known.since < wait;
+    this.awaited.set(name, { since: Date.now(), timer: setTimeout(() => this.deps.changed(this.deps.store.getCardById(card.id) ?? card, false), wait + 1).unref() });
     this.noticed();
-    return Date.now() - since < (this.deps.waitMs ?? WAIT_MS);
+    return wait > 0;
+  }
+
+  /** Returns whether an alert waited. */
+  private letGo(name: string): boolean {
+    clearTimeout(this.awaited.get(name)?.timer);
+    return this.awaited.delete(name);
   }
 
   private look(): void {
@@ -164,12 +187,15 @@ export class AskReader {
     const cards = this.deps.store.listCards('open').filter(isReadable).filter(this.deps.mayRead());
     const activity = this.deps.activity(new Set(cards.map(({ threadId }) => threadId)));
     const names = new Set(cards.map(nameOf));
-    for (const map of [this.again, this.awaited, this.waiting, this.beside]) for (const name of map.keys()) if (!names.has(name)) map.delete(name);
+    for (const map of [this.again, this.beside]) for (const name of map.keys()) if (!names.has(name)) map.delete(name);
+    for (const name of this.awaited.keys()) if (!names.has(name)) this.letGo(name);
     const byThread = new Map<string, string>();
     for (const { id, threadId } of cards) byThread.set(threadId, `${byThread.get(threadId) ?? ''}${id}\n`);
     for (const [threadId, times] of this.askedAt) if (Date.now() - times.at(-1)! > 60 * MINUTE_MS) this.askedAt.delete(threadId);
     const due = cards.flatMap((card) => this.dueOf(card, activity.get(card.threadId), byThread.get(card.threadId)!) ?? []);
     due.sort((a, b) => Number(b.isFirst) - Number(a.isFirst) || Date.parse(b.card.askCreatedAt) - Date.parse(a.card.askCreatedAt));
+    // In this order from now on, so that a new card does not wait for all that lay there before.
+    this.waiting.clear();
     for (const one of due) this.waiting.set(nameOf(one.card), one);
     this.next();
   }
@@ -179,7 +205,7 @@ export class AskReader {
     if (this.going.has(name) || Date.now() < (this.again.get(name)?.at ?? 0)) return null;
     const last = this.readings.get(card.threadId, card.askMessageId);
     if (last?.asks !== asksIn(card)) return { card, activity, isFirst: true };
-    if (this.beside.get(name) !== beside && !this.deps.isBusy(card)) {
+    if (this.beside.get(name) !== beside && !this.deps.isBusy(card) && last.activity !== null) {
       this.beside.set(name, beside);
       const reading = this.readings.reading(card.threadId, card.askMessageId);
       if (reading && this.write(card, reading, last)) return null;
@@ -211,7 +237,7 @@ export class AskReader {
     if (ended === 'done') this.again.delete(name);
     else this.again.set(name, { at: Date.now() + MINUTE_MS * (ended === 'soon' ? 1 : AGAIN_AFTER[Math.min(times, AGAIN_AFTER.length - 1)]), times: ended === 'soon' ? times : times + 1 });
     // The alert that waited goes out now, whether anybody could read the card or not.
-    if (this.awaited.delete(name) && isFirst) this.deps.changed(card, false);
+    if (this.letGo(name) && isFirst) this.deps.changed(card, false);
   }
 
   /** Whether the card still shows the asks that were read, and nobody acts on it. */
@@ -241,6 +267,10 @@ export class AskReader {
       if (thread.isRunning) return 'later';
       if (last.upTo === upTo) {
         if (activity) this.readings.noteActivity(last, activity.at);
+        // It can have been read while the agent wrote on, and closed nothing then.
+        const read = this.readings.reading(threadId, askMessageId);
+        if (!this.isWanted(card)) return 'soon';
+        if (read) this.write(card, read, last);
         return 'done';
       }
     }
@@ -259,23 +289,32 @@ export class AskReader {
     const read = reading && 'items' in reading ? (isAccess ? withoutPersonsWords(reading, question) : reading) : null;
     const by = 'data' in answer ? answer.by : '';
     // What the agent writes now is read once it stops, also when T3 then names no later time.
-    this.readings.put({ threadId, askMessageId, asks, upTo, activity: thread.isCut ? null : activity?.at ?? null, readAt, by }, read);
-    if (read) this.write(card, read, { by, readAt });
+    this.readings.put({ threadId, askMessageId, asks, upTo, activity: thread.isCut ? null : activity?.at ?? '', readAt, by }, read);
+    // What the agent writes just now can ask the same once more, or take back what it wrote before.
+    if (read) this.write(card, read, { by, readAt }, !thread.isCut);
     return 'done';
   }
 
   // ---- What it does to the card ----
 
-  /** Returns whether it closed the card. */
-  private write({ id }: AskCard, reading: ReadAsk, { by, readAt }: Pick<ReadingNote, 'by' | 'readAt'>): boolean {
+  /** Returns whether it closed the card. `settles`: whether what is settled closes it or folds an item, and not only the days change. */
+  private write({ id }: AskCard, reading: ReadAsk, { by, readAt }: Pick<ReadingNote, 'by' | 'readAt'>, settles = true): boolean {
     const { store } = this.deps;
     const card = store.getCardById(id);
     if (!card || !isReadable(card)) return false;
+    const { answers, isForOther } = this.deps;
     const outcome = outcomeOf(card, reading, {
-      counts: ({ messageId }) => !this.deps.isRead(card, messageId),
+      counts: ({ messageId }) => !isForOther(card, messageId) && !answers.hasRead(card, messageId),
+      isPutOff: (mark) => answers.isPutOff(card, mark),
+      givesDay: (mark, messageId) => !isForOther(card, messageId) && !answers.tookBack(card, mark, messageId),
       cardOf: (messageId) => store.getCardByAsk(card.threadId, messageId),
     });
-    const { closes, folds, needed, needsYou } = outcome;
+    const { closes, folds, needsYou } = settles ? outcome : { closes: null, folds: [], needsYou: true };
+    const before = readOf(card);
+    const needed = { ...outcome.needed };
+    for (const [index, day] of Object.entries(before?.needed ?? {})) {
+      if (day.takenBack && (!needed[index] || needed[index].messageId === day.messageId)) needed[index] = day;
+    }
     const progress = extractDecisionProgress(card);
     for (const { index, by: words } of folds) {
       const { number, mark } = itemsOf(card)[index];
@@ -286,7 +325,6 @@ export class AskReader {
       };
       progress.revisions[index] = at;
     }
-    const before = readOf(card);
     const isSame = !closes && !folds.length && isDeepStrictEqual([before?.needed ?? {}, before?.needsYou ?? true], [needed, needsYou]);
     // Each change of a card makes an answer that is on its way look at it again.
     if (isSame) return false;

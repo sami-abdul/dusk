@@ -35,6 +35,10 @@ const isAfter = (words: SettlingWords, revision: string | undefined) => !revisio
 export interface Around {
   /** Whether these words of the person may settle something here. An answer to another ask does not, and one that a plan read as an answer to this ask did all it does. */
   counts?: (words: SettlingWords) => boolean;
+  /** Whether the person has put the item with this mark off to another day, also when nobody could read to which. Then only the reader of their answers settles it. */
+  isPutOff?: (mark: string) => boolean;
+  /** Whether a day that this message of the person names holds for the item with this mark. */
+  givesDay?: (mark: string, messageId: string) => boolean;
   /** The card of another message of its thread, where that has one. */
   cardOf?: (messageId: string) => OtherCard | null;
 }
@@ -52,18 +56,20 @@ function shows(card: OtherCard | null, quote: string): card is OtherCard {
 }
 
 /** `reading` was made with `asksOf` the same card. */
-export function outcomeOf(card: ReadCard, reading: ReadAsk, { counts = () => true, cardOf = () => null }: Around = {}): CardOutcome {
+export function outcomeOf(card: ReadCard, reading: ReadAsk, { counts = () => true, isPutOff = () => false, givesDay = () => true, cardOf = () => null }: Around = {}): CardOutcome {
   const progress = extractDecisionProgress(card);
   const asks = itemsOf(card);
   const isOpen = (index: number) => !progress.items[index];
+  // Pressed "Not now", moved, or said so in their own words.
+  const isMoved = (index: number) => Boolean(progress.moved?.[index] || progress.held?.[index]) || isPutOff(asks[index].mark);
   const newerCard = (place: number) => (reading.askedIn[place] === card.askMessageId ? null : cardOf(reading.askedIn[place]));
   // Who opened a card again wants to see it, so only what was written after that settles anything. The same goes for an item that
   // the person did something with, such as taking an answer back.
-  const over = reading.gone.filter(({ rule, settledBy }) => isOpen(rule) && !progress.moved?.[rule] && (settledBy
+  const over = reading.gone.filter(({ rule, settledBy }) => isOpen(rule) && !isMoved(rule) && (settledBy
     ? isAfter(settledBy, progress.revisions[rule]) && isAfter(settledBy, card.reopenedAt) && (settledBy.by === 'agent' || counts(settledBy))
     : !card.reopenedAt && !progress.revisions[rule]));
   // The agent asked for it once more, and the card of that message has it. A failure is told by the first one, and who opened that again wants to see it.
-  const isAskedAgain = (index: number) => !card.reopenedAt && card.kind !== 'failed_run' && !progress.moved?.[index] && reading.ofRules[index].length > 0 &&
+  const isAskedAgain = (index: number) => !card.reopenedAt && card.kind !== 'failed_run' && !isMoved(index) && reading.ofRules[index].length > 0 &&
     reading.ofRules[index].every((place) => waitsStill(newerCard(place)) && shows(newerCard(place), reading.items[place].reading!.quote));
   const again = asks.filter(({ index }) => isOpen(index) && !over.some(({ rule }) => rule === index) && isAskedAgain(index));
   const waits = asks.filter(({ index }) => isOpen(index) && !over.some(({ rule }) => rule === index) && !again.some((one) => one.index === index));
@@ -80,13 +86,15 @@ export function outcomeOf(card: ReadCard, reading: ReadAsk, { counts = () => tru
   const needed: CardOutcome['needed'] = {};
   for (const { index, mark } of card.items.length ? asks : []) {
     const parts = partsOf(index);
+    // A day that the person gave something else, or took back, is none here. The one that the rules found stays then.
+    const hasDay = ({ needed }: NeedsOperatorItem) => Boolean(needed && (needed.saidBy === 'agent' || !needed.messageId || givesDay(mark, needed.messageId)));
     // While a part of it has no day, it waits now.
-    const [first] = parts.every((part) => part.needed) ? [...parts].sort((a, b) => dueOf(a) - dueOf(b)) : [];
+    const [first] = parts.every(hasDay) ? [...parts].sort((a, b) => dueOf(a) - dueOf(b)) : [];
     if (first) needed[index] = { ...first.needed!, itemHash: mark, deadlinePkt: first.deadlinePkt, deadlineAt: first.deadlineAt ?? null };
   }
   return {
     closes, needed,
-    needsYou: !others.every(isOffer) || waits.some(({ index }) => !partsOf(index).length || !partsOf(index).every(isOffer)),
+    needsYou: card.kind === 'failed_run' || !others.every(isOffer) || waits.some(({ index }) => !partsOf(index).length || !partsOf(index).every(isOffer)),
     folds: closes || !waits.length || !card.items.length ? [] : over.flatMap(({ rule, settledBy }) => (settledBy ? [{ index: rule, by: settledBy }] : [])),
   };
 }

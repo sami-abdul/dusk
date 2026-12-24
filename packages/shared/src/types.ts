@@ -425,6 +425,10 @@ export interface ThreadMessageItem {
   dispatchedAskMessageId?: string | null;
   dispatchedRequestId?: string | null;
   createdAt: string;
+  /** When the person wrote it, where the agent began with it only later, at `createdAt`. */
+  writtenAt?: string;
+  /** When the agent had written it to its end, as far as T3 says so. */
+  finishedAt?: string;
   text: string;
   truncated?: boolean;
   /** Only for one message with its whole text: a hash of it, to tell whether a card's question has the same words. */
