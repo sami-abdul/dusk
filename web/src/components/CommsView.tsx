@@ -6,6 +6,7 @@ import { AboutPanel } from '@/components/comms/AboutPanel';
 import { CommsTitleBar, TAB_PREFIX } from '@/components/comms/CommsTitleBar';
 import { ConversationColumn } from '@/components/comms/ConversationColumn';
 import { PeopleColumn } from '@/components/comms/PeopleColumn';
+import { useSayWhose } from '@/components/comms/SenderName';
 import { LostConversationPane, Nobody, NoRows } from '@/components/comms/states';
 import { useArchive } from '@/components/comms/useArchive';
 import { useAskedConversation, type Asked, type CommsJump } from '@/components/comms/useAskedConversation';
@@ -32,6 +33,7 @@ import {
   isClosedDraft,
   listPeople,
   lostConversation,
+  onlyWriter,
   PEOPLE_TABS,
   placesOf,
   readDirectory,
@@ -389,6 +391,17 @@ export function CommsView({
   // ---- The panel ----
   const about = useShownAbout(lost ? null : view, stamp);
   useAgainWhenBack(about.state === 'failed', about.retry);
+  const { readAgain: readItemsAgain } = stored;
+  const { readAgain: readPeopleAgain } = whole;
+  const { retry: readAboutAgain } = about;
+  const sayWhose = useSayWhose(useCallback((after: DashboardSnapshot) => {
+    // No message is new, so nothing else tells the page that what it read by itself stands otherwise now
+    readItemsAgain();
+    readPeopleAgain();
+    readAboutAgain();
+    onSnapshot(after);
+  }, [readItemsAgain, readPeopleAgain, readAboutAgain, onSnapshot]));
+  const alone = useMemo(() => view && onlyWriter(view.person, view.thread), [view]);
   const facts = layout === 'wide' ? null : aboutLine(about.about);
   const groups = useMemo(() => shownGroups(snapshot), [snapshot]);
   const nameOf = useMemo(() => groupNamer(snapshot), [snapshot]);
@@ -401,6 +414,7 @@ export function CommsView({
         nowMs={nowMs}
         onRetry={about.retry}
         onOpen={askFor}
+        onThisIsMe={alone ? () => sayWhose(alone, true) : null}
         bare={layout !== 'wide'}
       />
     </motion.div>
@@ -556,6 +570,7 @@ export function CommsView({
                         ? () => setBack({ key: view.thread.key, count: reach + READ_AT_ONCE })
                         : null
                     }
+                    onSayWhose={sayWhose}
                     replies={repliesIn(view.thread.key)}
                     target={target}
                     onTargetDone={targetDone}

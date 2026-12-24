@@ -249,6 +249,92 @@ describe('a tool that appears while the server is running', () => {
   });
 });
 
+describe('the watch bridge', () => {
+  const ONE_FAILING = "console.log('running, 3 checks, 1 failing');";
+
+  it('is asked once in five minutes', async () => {
+    const config = t3OnlyConfig();
+    const { watch } = createSourceAdapters(config);
+    const { now } = Date;
+    let minutes = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + minutes * 60_000);
+    installWatch(config);
+    const first = await watch.readStatus();
+    expect(first).toMatchObject({ line: 'running, 3 checks, 0 failing', running: true });
+    installWatch(config, ONE_FAILING);
+    minutes = 4;
+    // With the time at which the bridge said it.
+    expect(await watch.readStatus()).toEqual(first);
+    minutes = 6;
+    expect(await watch.readStatus()).toMatchObject({ line: 'running, 3 checks, 1 failing' });
+    installWatch(config);
+    // Somebody set the clock back.
+    minutes = -60;
+    expect(await watch.readStatus()).toMatchObject({ line: 'running, 3 checks, 0 failing' });
+  });
+
+  it('is asked at once when a person presses Sync, and by no other sync', async () => {
+    const { app, store, sync, config } = await start();
+    const says = () => store.listHealthChecks().find(({ id }) => id === 'watch:t3-watch');
+    installWatch(config);
+    await sync.syncNow(false, { cached: true });
+    const first = says();
+    expect(first).toMatchObject({ state: 'ok', summary: 'running, 3 checks, 0 failing' });
+    installWatch(config, ONE_FAILING);
+    await sync.syncNow(false, { cached: true });
+    await sync.syncNow();
+    expect(says()).toEqual(first);
+    await app.inject({ method: 'POST', url: '/api/sync', payload: { everything: true } });
+    expect(says()).toMatchObject({ state: 'degraded', summary: 'running, 3 checks, 1 failing' });
+  });
+
+  it.each([
+    ['does not answer', 'process.exit(3);'],
+    ['says that it does not run', "console.log('stopped');"],
+  ])('is asked again by each sync while it %s', async (_what, script) => {
+    const { store, sync, config } = await start();
+    const state = async () => {
+      await sync.syncNow(false, { cached: true });
+      return store.listHealthChecks().find(({ id }) => id === 'watch:t3-watch')?.state;
+    };
+    installWatch(config, script);
+    expect(await state()).toBe('degraded');
+    installWatch(config);
+    expect(await state()).toBe('ok');
+  });
+
+  describe('while a question is still out', () => {
+    /** Asks a bridge that says what its start is told, however long that start takes. */
+    function bridge() {
+      const config = t3OnlyConfig();
+      const { watch } = createSourceAdapters(config);
+      installWatch(config, 'console.log(process.env.BRIDGE_SAYS);');
+      const ask = (line: string) => {
+        vi.stubEnv('BRIDGE_SAYS', line);
+        return watch.readStatus();
+      };
+      return { watch, ask };
+    }
+
+    it('gives a person who presses Sync a line of their own', async () => {
+      const { watch, ask } = bridge();
+      const older = ask('running, 3 checks, 1 failing');
+      watch.forgetStatus();
+      await older;
+      expect(await ask('running, 3 checks, 0 failing')).toMatchObject({ line: 'running, 3 checks, 0 failing' });
+    });
+
+    it('keeps the newer line, whatever comes of the older question', async () => {
+      const { watch, ask } = bridge();
+      const older = ask('stopped');
+      watch.forgetStatus();
+      const newer = ask('running, 3 checks, 0 failing');
+      expect([(await older)?.line, (await newer)?.line]).toEqual(['stopped', 'running, 3 checks, 0 failing']);
+      expect(await ask('running, 3 checks, 1 failing')).toEqual(await newer);
+    });
+  });
+});
+
 describe('a tool that is installed but broken', () => {
   it('throws from the adapter, so it is never mistaken for a missing one', async () => {
     const config = t3OnlyConfig({ vaultDir: inHome('notes') });

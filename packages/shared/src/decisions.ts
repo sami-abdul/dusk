@@ -365,12 +365,6 @@ export function computeQuestionsHash(questions: readonly RuntimeQuestion[]): str
   return sha256Hex(JSON.stringify(canonical));
 }
 
-/** The hash of a raw question list, or null when it holds no question. */
-export function computeNativeQuestionsHash(raw: unknown): string | null {
-  const questions = normalizeRuntimeQuestions(raw);
-  return questions.length > 0 ? computeQuestionsHash(questions) : null;
-}
-
 // ---- Words ----
 
 /**

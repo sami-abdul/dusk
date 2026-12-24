@@ -726,15 +726,12 @@ export async function collectHealthAndUsage(
 
   // 2. t3-watch status (informational watch monitor; does not emit connector_alert noise)
   try {
-    const line = await adapters.watch.readStatus();
-    if (line !== null) {
+    const status = await adapters.watch.readStatus();
+    if (status !== null) {
+      const { line, running, at } = status;
       const failingMatch = line.match(/(\d+)\s+failing/i);
       const failingCount = failingMatch ? Number(failingMatch[1]) : 0;
-      const state: HealthCheck['state'] = !line.toLowerCase().startsWith('running')
-        ? 'degraded'
-        : failingCount > 0
-          ? 'degraded'
-          : 'ok';
+      const state: HealthCheck['state'] = running && failingCount === 0 ? 'ok' : 'degraded';
       health.push({
         id: 'watch:t3-watch',
         category: 'watch',
@@ -746,8 +743,8 @@ export async function collectHealthAndUsage(
           state !== 'ok'
             ? 'Inspect t3-watch.service with systemctl --user status t3-watch.service'
             : null,
-        lastCheckedAt: now,
-        lastSuccessAt: state === 'ok' ? now : null,
+        lastCheckedAt: at,
+        lastSuccessAt: state === 'ok' ? at : null,
       });
     }
   } catch (err) {

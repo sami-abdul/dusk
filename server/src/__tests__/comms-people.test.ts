@@ -137,6 +137,15 @@ describe('people in the snapshot', () => {
       .toMatchObject({ kind: 'person', waitingSince: at(1), lastLine: { sender: 'no-reply@tracker.example' } });
   });
 
+  it('says anew what waits once it knows another name of the person', async () => {
+    const say = (minute: number, text: string) => ({ id: `n-${minute}`, sender: 'Dana Reyes', isOperator: false, sentAt: at(minute), text });
+    const item = stored({ state: 'needs_reply', waitReason: null, messages: [say(1, 'Thanks Robin Hale'), say(5, 'Can you send the plan?')] });
+    const since = async () => findCommsPerson(await people(), item.id)!.person.waitingSince;
+    expect(await since()).toBe(at(1));
+    running.config.me = { names: ['Robin Hale'], addresses: [], said: {} };
+    expect(await since()).toBe(at(5));
+  });
+
   it('sends the newest conversations of a person who has many, and all that wait', async () => {
     const slack = (patch: Partial<CommsItem> = {}) =>
       stored({ channel: 'Slack', conversationKey: 'D100', contact: 'dana', subject: 'Direct message', ...patch });
