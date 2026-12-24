@@ -2492,7 +2492,6 @@ export async function createApp(opts?: {
     if (earlier && earlier.state !== 'absent') return alreadySent(attempt, earlier.sent, message);
     if (card.status !== 'open') return refuse('This card is no longer open');
     if (isMessageCard(card)) return refuse('Nothing was sent. This is somebody\'s message, and you answer it in Comms.');
-    if (!takesRequest(card)) return refuse('No T3 thread is linked to this card', 400);
 
     const request = cardRequests.kept.of(card.id);
     const whereabouts = request && cardRequests.whereabouts(request);
@@ -2543,7 +2542,7 @@ export async function createApp(opts?: {
     const heldDraftConfirmKeys: string[] = [];
     try {
       const own = store.getCardById(id);
-      if (own && !own.threadId && !body.confirmSent) return await replyWithoutThread(req, reply, own, body, sentByPage.lane);
+      if (own && !body.confirmSent && (takesRequest(own) || isMessageCard(own))) return await replyWithoutThread(req, reply, own, body, sentByPage.lane);
       // A draft that Comms keeps too is confirmed the way Comms does it, by the record that both share.
       const linkOf = (one: InboxCard) => (body.confirmSent && cardDraft(one).id ? null : linkedSource(one));
       // One that only the link knows is confirmed once, in however many windows.
@@ -2617,7 +2616,7 @@ export async function createApp(opts?: {
           .send({ error: 'This card updated with a newer ask; refresh before replying.' });
       }
 
-      if (!card.threadId) return reply.code(400).send({ error: 'No T3 thread is linked to this card' });
+      if (!card.threadId) return reply.code(400).send({ error: 'No T3 thread is linked to this card', dispatchFailedBeforeDelivery: true });
       const { id: draftId, contact: cardDraftContact, channel: cardDraftChannel, body: cardDraftBody } = cardDraft(card);
       if (body.confirmSent && card.kind === 'outbound_draft') {
         const contactKey = draftContactKey(cardDraftContact);
