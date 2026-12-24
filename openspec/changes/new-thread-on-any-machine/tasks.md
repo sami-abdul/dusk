@@ -17,5 +17,5 @@
 ## 3. Checks
 
 - [x] 3.1 Tests that fail without each part
-- [ ] 3.2 With two real T3 servers: a start on each, a lost answer and a second press, a machine that goes offline, a project made and removed meanwhile, a worktree
-- [ ] 3.3 Three sizes, light and dark, by keyboard, with slow and failing answers, and after a reload
+- [x] 3.2 With two real T3 servers: a start on each, a lost answer and a second press, a machine that goes offline, a project made and removed meanwhile, a worktree
+- [x] 3.3 Three sizes, light and dark, by keyboard, with slow and failing answers, and after a reload
