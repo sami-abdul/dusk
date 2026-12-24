@@ -1977,7 +1977,7 @@ rl.on('line', (line) => {
         expect(lastDone()).toEqual(['Put 1 card back where it was', '1 had changed since and stayed as it was']);
         const [first] = (await post('/api/cards/batch-status', { ids: [c1.id], status: 'open' })).json().previousStates;
         await post('/api/cards/batch-restore', { entries: [first] });
-        expect(lastDone()).toEqual([`Put "${c1.title}" back in Closed`, null]);
+        expect(lastDone()).toEqual([`Back in Closed: ${c1.title}`, null]);
         expect(store.getCardById(c1.id)).toMatchObject({ status: 'done', resolutionNote: 'answered_in_t3' });
         expect(store.getCardById(c2.id)).toMatchObject({ status: 'open', askMessageId: 'message-newer-ask' });
       } finally {

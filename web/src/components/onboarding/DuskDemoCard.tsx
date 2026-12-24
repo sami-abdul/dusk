@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ArrowLeft, ArrowRight, Check, Circle, EyeOff, Mic, RotateCcw } from 'lucide-react';
 import { SignalMeter } from '@/components/SignalMeter';
@@ -5,12 +6,11 @@ import { spring } from '@/lib/springs';
 import {
   completedCount,
   nextTask,
+  SAMPLE_ASKS,
   SAMPLE_CARDS,
-  SAMPLE_DRAFT,
-  SAMPLE_INCOMING,
-  SAMPLE_QUESTION,
   SAMPLE_THREAD_COUNT,
-  SIMILAR_NOISE,
+  SAMPLE_TRANSCRIPT,
+  type SampleCard,
   type SampleInboxAction,
   type SampleInboxState,
 } from './sample-inbox';
@@ -91,19 +91,47 @@ function Confetti({ burst }: { burst: number }) {
   );
 }
 
-function BackToQueue({ dispatch }: { dispatch: (a: SampleInboxAction) => void }) {
+/** The top of a card, as in the app: how urgent, which thread, and what kind of card it is. */
+function CardHead({ card, pulse, dispatch }: { card: SampleCard; pulse?: boolean; dispatch: (a: SampleInboxAction) => void }) {
   return (
-    <button type="button" className="onb-link" data-demo-back onClick={() => dispatch({ type: 'back' })}>
-      <ArrowLeft className="size-3" aria-hidden="true" />
-      Queue
-    </button>
+    <div className="onb-float-head">
+      <span className="flex min-w-0 items-center gap-2.5">
+        <SignalMeter level={card.level} pulse={pulse} />
+        <span className="min-w-0">
+          <span className="block truncate text-[13.5px] leading-[18px] font-semibold">{card.thread}</span>
+          <span className="block text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
+            {card.kind} · Work · {card.age} ago
+          </span>
+        </span>
+      </span>
+      <button type="button" className="onb-link" data-demo-back onClick={() => dispatch({ type: 'back' })}>
+        <ArrowLeft className="size-3" aria-hidden="true" />
+        Back
+      </button>
+    </div>
+  );
+}
+
+/** The agent's message that waits for an answer, marked as the app marks it. */
+function Ask({ card, children }: { card: SampleCard; children?: ReactNode }) {
+  return (
+    <div className="onb-ask" data-tone={card.level}>
+      <div className="onb-ask-from">
+        <span className="onb-pill" data-tone={card.level}>
+          Needs you
+        </span>
+        Agent
+      </div>
+      {card.said}
+      {children}
+    </div>
   );
 }
 
 /**
- * The sample inbox card: a queue of three asks distilled from twelve threads, and one card each
- * for approving, replying by voice and teaching a rule. Presentational: state comes from
- * `useSampleInbox`.
+ * The sample inbox card: a list of three asks out of twelve threads, and one card each for
+ * approving, replying by voice and teaching a rule. Each is built as a card in the app is.
+ * Presentational: state comes from `useSampleInbox`.
  */
 export function DuskDemoCard({
   state,
@@ -117,29 +145,23 @@ export function DuskDemoCard({
   const reduceMotion = useReducedMotion();
   const enter = reduceMotion ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.985 };
   const shown = { opacity: 1, y: 0, scale: 1 };
-  const done = completedCount(state);
-  const hiddenCount = state.done.teach ? 1 + SIMILAR_NOISE : 0;
+  const left = SAMPLE_CARDS.length - completedCount(state);
+  const [approve, voice, teach] = SAMPLE_CARDS;
 
   return (
     <div className="onb-float" data-demo-view={state.view}>
       <AnimatePresence mode="wait" initial={false}>
         {state.view === 'list' && (
           <motion.div key="list" initial={enter} animate={shown} exit={{ opacity: 0 }} transition={spring.moderate}>
-            <div className="onb-float-head">
-              <span className="onb-float-serif">Needs you</span>
-              <span className="onb-pill" data-tone="brand">
-                {SAMPLE_THREAD_COUNT} running · {3 - done} open
-              </span>
-            </div>
-            <div className="onb-distill" aria-label={`${SAMPLE_THREAD_COUNT} threads, 3 need you`}>
+            <span className="onb-float-serif">Needs you</span>
+            <div className="onb-distill">
               <span className="onb-distill-dots" aria-hidden="true">
                 {Array.from({ length: SAMPLE_THREAD_COUNT }, (_, i) => {
-                  const tone = i === 0 ? 'urgent' : i === 4 ? 'high' : i === 9 ? 'low' : undefined;
-                  const hidden = state.done.teach && (i === 9 || (i >= 5 && i < 5 + SIMILAR_NOISE));
-                  return <span key={i} data-tone={tone} style={{ opacity: hidden ? 0.25 : 1 }} />;
+                  const card = SAMPLE_CARDS[[0, 4, 9].indexOf(i)];
+                  return <span key={i} data-tone={card && !state.done[card.id] ? card.level : undefined} />;
                 })}
               </span>
-              <span>{hiddenCount ? `${hiddenCount} noisy updates hidden` : 'Distilled from 12 threads'}</span>
+              <span>{`${left || 'None'} of ${SAMPLE_THREAD_COUNT} threads ${left > 1 ? 'need' : 'needs'} you`}</span>
             </div>
             <div className="onb-queue" role="list">
               {SAMPLE_CARDS.map((card, index) => (
@@ -156,7 +178,7 @@ export function DuskDemoCard({
                     <SignalMeter level={card.level} pulse={card.level === 'urgent' && !state.done.approve} className="mt-[3px]" />
                     <span className="onb-row-body">
                       <span className="onb-row-top">
-                        <span>{card.workspace}</span>
+                        <span>{card.thread}</span>
                         <span className="onb-row-time">{card.age}</span>
                       </span>
                       <span className="onb-row-title" style={{ display: 'block' }}>
@@ -174,8 +196,8 @@ export function DuskDemoCard({
               ))}
             </div>
             <div className="onb-float-foot">
-              <span className="onb-note">Nothing here gets sent</span>
-              {done === 3 ? (
+              <span className="onb-note">A sample. Nothing here is sent or saved.</span>
+              {!left ? (
                 <button type="button" className="onb-btn" data-size="xs" data-demo-reset onClick={() => dispatch({ type: 'reset' })}>
                   <RotateCcw aria-hidden="true" /> Start over
                 </button>
@@ -196,18 +218,22 @@ export function DuskDemoCard({
 
         {state.view === 'approve' && (
           <motion.div key="approve" initial={enter} animate={shown} exit={{ opacity: 0 }} transition={spring.moderate}>
-            <div className="onb-float-head">
-              <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold">
-                <SignalMeter level="urgent" pulse={!state.done.approve} /> Payments API
-              </span>
-              <BackToQueue dispatch={dispatch} />
-            </div>
-            <div className="mt-1.5 text-[14.5px] font-semibold leading-snug">{SAMPLE_QUESTION}</div>
-            <div className="onb-led-strip">
-              <Led tone="emerald" label="Tests" value="238" sub="All green" on={4} />
-              <Led tone="coral" label="Decisions" value={state.done.approve ? '3/3' : '2/3'} sub="Safe defaults" on={state.done.approve ? 4 : 3} />
-              <Led tone="sky" label="Risk" value="Low" sub="Reversible" on={1} />
-            </div>
+            <CardHead card={approve} pulse={!state.done.approve} dispatch={dispatch} />
+            <Ask card={approve}>
+              <ol className="onb-ask-list">
+                {SAMPLE_ASKS.map(({ ask, safe }, i) => (
+                  <li key={ask}>
+                    <span className="onb-ask-number" data-done={state.done.approve || undefined} aria-hidden="true">
+                      {state.done.approve ? <Check /> : i + 1}
+                    </span>
+                    <span>
+                      <strong>{ask}</strong>
+                      <span className="onb-ask-safe">Safe default: {safe}</span>
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </Ask>
             <div className="onb-float-foot">
               <button type="button" className="onb-btn" data-size="xs" onClick={() => dispatch({ type: 'open', view: 'voice' })}>
                 Try voice <ArrowRight aria-hidden="true" />
@@ -241,19 +267,11 @@ export function DuskDemoCard({
 
         {state.view === 'voice' && (
           <motion.div key="voice" initial={enter} animate={shown} exit={{ opacity: 0 }} transition={spring.moderate}>
-            <div className="onb-float-head mb-1.5">
-              <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold">
-                <SignalMeter level="high" /> Mobile Checkout
-              </span>
-              <BackToQueue dispatch={dispatch} />
-            </div>
-            <div className="onb-bubble" data-side="in">
-              <span className="onb-bubble-meta">QA lead · Slack</span>
-              {SAMPLE_INCOMING}
-            </div>
-            <div className="onb-bubble" data-side="out">
-              <span className="onb-bubble-meta">{state.voicePhase === 'queued' ? 'You · queued' : 'Agent draft'}</span>
-              {state.voicePhase === 'queued' ? state.transcript : SAMPLE_DRAFT}
+            <CardHead card={voice} dispatch={dispatch} />
+            <Ask card={voice} />
+            {/* The reply has its room from the start, so nothing jumps when it comes. */}
+            <div className="onb-bubble" data-side="out" data-demo-reply style={{ visibility: state.voicePhase === 'queued' ? 'visible' : 'hidden' }}>
+              {SAMPLE_TRANSCRIPT}
             </div>
             <div className="onb-composer">
               <div className="onb-composer-text" data-placeholder={state.voicePhase === 'idle' || undefined} aria-live="polite">
@@ -269,10 +287,10 @@ export function DuskDemoCard({
                     Listening
                   </>
                 ) : state.voicePhase === 'transcribing' ? (
-                  'Transcribing'
+                  'Writing it down'
                 ) : state.voicePhase === 'queued' ? (
                   <>
-                    <Check className="size-3.5 text-[var(--ok-ink)]" aria-hidden="true" /> Reply queued. Nothing was sent.
+                    <Check className="size-3.5 shrink-0 text-[var(--ok-ink)]" aria-hidden="true" /> This is a sample, so nothing was sent.
                   </>
                 ) : touch ? (
                   'Tap the mic to talk'
@@ -281,34 +299,24 @@ export function DuskDemoCard({
                 )}
               </div>
               <div className="onb-composer-bar">
-                <span className="onb-model-pill">
-                  <span className="onb-avatar" style={{ background: '#3F5F9A' }} aria-hidden="true">
-                    AG
-                  </span>
-                  Agent · Medium
-                </span>
-                <span className="flex gap-1.5">
-                  <button
-                    type="button"
-                    className="onb-btn"
-                    data-size="xs"
-                    data-variant={state.voicePhase === 'listening' ? 'ok' : 'glow'}
-                    data-demo-mic
-                    aria-pressed={state.voicePhase === 'listening'}
-                    disabled={state.voicePhase === 'transcribing'}
-                    onClick={() =>
-                      state.voicePhase === 'listening'
-                        ? dispatch({ type: 'voice-stop' })
-                        : dispatch({ type: 'voice-start', source: 'tap' })
-                    }
-                  >
-                    <Mic aria-hidden="true" />
-                    {state.voicePhase === 'listening' ? 'Stop' : 'Speak'}
-                  </button>
-                  <button type="button" className="onb-btn" data-size="xs" onClick={() => dispatch({ type: 'open', view: 'teach' })}>
-                    Next <ArrowRight aria-hidden="true" />
-                  </button>
-                </span>
+                <button
+                  type="button"
+                  className="onb-btn"
+                  data-size="xs"
+                  data-variant={state.voicePhase === 'listening' ? 'ok' : 'glow'}
+                  data-demo-mic
+                  aria-pressed={state.voicePhase === 'listening'}
+                  disabled={state.voicePhase === 'transcribing'}
+                  onClick={() =>
+                    state.voicePhase === 'listening' ? dispatch({ type: 'voice-stop' }) : dispatch({ type: 'voice-start', source: 'tap' })
+                  }
+                >
+                  <Mic aria-hidden="true" />
+                  {state.voicePhase === 'listening' ? 'Stop' : 'Speak'}
+                </button>
+                <button type="button" className="onb-btn" data-size="xs" onClick={() => dispatch({ type: 'open', view: 'teach' })}>
+                  Next <ArrowRight aria-hidden="true" />
+                </button>
               </div>
             </div>
           </motion.div>
@@ -316,52 +324,48 @@ export function DuskDemoCard({
 
         {state.view === 'teach' && (
           <motion.div key="teach" initial={enter} animate={shown} exit={{ opacity: 0 }} transition={spring.moderate}>
-            <div className="onb-float-head mb-1.5">
-              <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--ink-secondary)]">
-                <SignalMeter level="low" /> Nightly CI digest
-              </span>
-              <BackToQueue dispatch={dispatch} />
+            <CardHead card={teach} dispatch={dispatch} />
+            <div className="onb-bubble mt-2.5" data-side="in">
+              <span className="onb-bubble-meta">Agent</span>
+              {teach.said}
             </div>
             <div className="onb-teach">
-              <label htmlFor="onb-demo-rule" className="font-semibold">
-                Why didn&apos;t this need you?
-              </label>
-              <input
-                id="onb-demo-rule"
-                className="onb-input mt-1.5"
-                data-demo-rule
-                value={state.rule}
-                maxLength={160}
-                disabled={state.done.teach}
-                onChange={(e) => dispatch({ type: 'rule', text: e.target.value })}
-              />
-              {state.done.teach && (
+              {state.done.teach ? (
                 <motion.p
-                  className="onb-status mt-2"
-                  data-tone="ok"
+                  role="status"
                   initial={reduceMotion ? false : { opacity: 0, y: 4 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={spring.moderate}
                 >
-                  <Check aria-hidden="true" /> Hidden. {SIMILAR_NOISE} similar updates stay quiet from now on.
+                  In your own inbox, updates like this stay hidden from now on. This is a sample, so no rule was saved.
                 </motion.p>
+              ) : (
+                <>
+                  <label htmlFor="onb-demo-rule" className="font-semibold">
+                    Why didn&apos;t this need you?
+                  </label>
+                  <input
+                    id="onb-demo-rule"
+                    className="onb-input mt-1.5"
+                    data-demo-rule
+                    value={state.rule}
+                    maxLength={160}
+                    onChange={(e) => dispatch({ type: 'rule', text: e.target.value })}
+                  />
+                </>
               )}
             </div>
-            <div className="onb-dock">
-              <button type="button" className="onb-dock-btn" data-demo-dock-back onClick={() => dispatch({ type: 'back' })}>
-                <ArrowLeft aria-hidden="true" /> Queue
-              </button>
+            <div className="onb-float-foot">
               <button
                 type="button"
-                className="onb-dock-btn"
+                className="onb-btn ml-auto"
+                data-variant={state.done.teach ? 'ok' : 'glow'}
                 data-demo-teach
-                data-active={!state.done.teach || undefined}
-                data-ok={state.done.teach || undefined}
                 disabled={!state.rule.trim() || state.done.teach}
                 onClick={() => dispatch({ type: 'teach' })}
               >
                 {state.done.teach ? <Check aria-hidden="true" /> : <EyeOff aria-hidden="true" />}
-                {state.done.teach ? 'Rule saved' : 'Hide and remember'}
+                {state.done.teach ? 'Hidden' : 'Remember and hide'}
                 {!touch && !state.done.teach && <Cap>↵</Cap>}
               </button>
             </div>
