@@ -218,11 +218,8 @@ export async function steadily<T>(read: (moved: () => never) => Promise<T>): Pro
   }
 }
 
-/** Whether the service said no to one thing it was asked for. It may well answer the next one. */
-export const isRefusal = (error: unknown) => error instanceof ServiceError && ['tool_failed', 'forbidden', 'unexpected'].includes(error.problem);
-
-/** What the service says to something that Dusk can do without, or null when it says no. */
+/** What the service says to something that Dusk can do without, or null when it says no to that alone. */
 export const unlessRefused = <T>(read: Promise<T>): Promise<T | null> => read.catch((error: unknown) => {
-  if (isRefusal(error)) return null;
+  if (error instanceof ServiceError && ['tool_failed', 'forbidden', 'unexpected'].includes(error.problem)) return null;
   throw error;
 });
