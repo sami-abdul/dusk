@@ -1,5 +1,7 @@
 import { pullBuild } from '@dusk/shared/types';
 import { runGhApi } from '../adapters/gh-api.js';
+import { USUAL_WAIT_MS } from '../connectors/sign-in/http.js';
+import { LESS_OFTEN } from '../connectors/sign-in/words.js';
 import { ask, ReadStopped } from '../linked-accounts/ask.js';
 import type { GhApi, LinkedGitHub, LinkedHttpResponse } from '../linked-accounts/types.js';
 import { isNamedRepository, reviewerByRule, type OpenPulls } from '../workstreams/github.js';
@@ -158,7 +160,10 @@ export class KnownPulls implements PullSource {
       const one = this.entry(id);
       const before = one.t3.get(environmentId);
       // Each thread has a look of its own, and an old thread has an old one.
-      if (before && (before.seenAt > sight.seenAt || JSON.stringify(before) === JSON.stringify(sight))) continue;
+      if (before && (before.seenAt > sight.seenAt || JSON.stringify(before) === JSON.stringify(sight))) {
+        if (before.seenAt <= sight.seenAt && one.wanted && one.lookAt < Infinity && this.deps.follows(environmentId, id)) changed.push(one);
+        continue;
+      }
       one.t3.set(environmentId, sight);
       one.isKept = false;
       changed.push(one);
@@ -254,7 +259,8 @@ export class KnownPulls implements PullSource {
   /** Makes the answer again when something else was seen. Whether it is another one. */
   private renew(one: Entry, now: number): boolean {
     if (now < one.until) return false;
-    const made = putTogether(one.id, { t3: one.t3.values(), board: one.board && one.board.sight, told: one.told }, one.known,
+    const t3 = [...one.t3].map(([machine, sight]) => ({ sight, follows: this.deps.follows(machine, one.id) }));
+    const made = putTogether(one.id, { t3, board: one.board && one.board.sight, told: one.told },
       (repository, author) => reviewerByRule(repository, author, this.deps.config, this.logins), now);
     one.until = made?.until ?? Infinity;
     one.lookAt = made?.lookAt ?? Infinity;
@@ -344,7 +350,7 @@ export class KnownPulls implements PullSource {
     if (one.leftOutAt > told.seenAt) return soonest;
     // GitHub works out whether there is a conflict only once somebody asks, and says so to the next one who does.
     if (known.conflict === null && one.unsure > 0 && one.unsure <= MOST_UNSURE) return soonest;
-    if (one.lookAt < Infinity) return Math.max(soonest, one.lookAt);
+    if (one.lookAt < Infinity && Date.parse(told.seenAt) < one.lookAt) return Math.max(soonest, one.lookAt);
     // T3 says nothing when its own login at GitHub has ended, so its word is not taken for good.
     const isLookedAt = [...one.t3.keys()].some((machine) => this.deps.follows(machine, one.id)) || (one.board !== null && Date.parse(one.board.sight.seenAt) + LISTED_MS > this.now());
     const minutes = known.checks === 'running' ? (isLookedAt ? 15 : 2) : isLookedAt ? 60 : 15;
@@ -389,8 +395,11 @@ export class KnownPulls implements PullSource {
     const addresses = some.map(({ one }) => one.address!);
     this.isAsking = true;
     for (const { one } of some) one.askedAt = now;
+    let retryAfterMs = 0;
     try {
-      const { body, retryAfterMs = 0 } = await ask(() => way.ask(questionAbout(addresses, way.withTeams)));
+      const answer = await ask(() => way.ask(questionAbout(addresses, way.withTeams)));
+      retryAfterMs = answer.retryAfterMs ?? 0;
+      const { body } = answer;
       // What the account said goes with the account, also when that went meanwhile.
       this.accountChanged();
       if (this.isClosed || (way.by !== CLI && way.by !== this.accountName)) return;
@@ -422,11 +431,22 @@ export class KnownPulls implements PullSource {
       }
       const { message, kind = null, waitMs = 0 } = err as ReadStopped;
       // Without that program, or without its login, the connected account answers for its repositories too.
-      if (kind && way.by === CLI) this.noCliUntil = now + UNSEEN_MS;
+      if (kind && way.by === CLI) {
+        this.noCliUntil = now + UNSEEN_MS;
+        if (kind !== 'missing') this.deps.warn?.({ reason: message, pulls: some.length });
+        for (const { one } of some) one.askedAt = 0;
+        return;
+      }
       if (kind !== 'missing') this.deps.warn?.({ reason: err instanceof ReadStopped ? message : (err as Error).name, pulls: some.length });
+      const wait = Math.max(waitMs, retryAfterMs);
+      if (err instanceof ReadStopped && message === LESS_OFTEN) {
+        pace.until = now + Math.max(pace.wait, wait);
+        if (wait <= USUAL_WAIT_MS) pace.wait = Math.min(pace.wait * 2, MOST_WAIT_MS);
+        return;
+      }
       if (some.length === 1) this.failed(some[0].one, now);
       else for (const { one } of some) one.failed++;
-      pace.until = now + Math.max(pace.wait, waitMs);
+      pace.until = now + Math.max(pace.wait, wait);
       pace.wait = Math.min(pace.wait * 2, MOST_WAIT_MS);
       pace.size = Math.max(1, some.length >> 1);
     } finally {

@@ -139,22 +139,39 @@ describe('what is known of a pull request', () => {
     expect(of(7)?.checks).toBeNull();
     await settle(MINUTE_MS + 1_000);
     expect([of(7)?.checks, github.questions.length]).toEqual(['none', 2]);
-    // A comment starts none.
+    // A comment starts none, though Dusk says "not known" for the seconds until GitHub has answered.
     github.put(pullAtGitHub(7, { updatedAt: at('09:40'), tests: null }));
     await settle(8 * MINUTE_MS);
     t3Saw('09:40');
-    expect(of(7)?.checks).toBe('none');
+    expect(of(7)?.checks).toBeNull();
     await settle(MINUTE_MS);
     expect([of(7)?.checks, github.questions.length]).toEqual(['none', 3]);
-    // The next commit can.
+    // The next commit can, and is not counted as free of tests even before GitHub answers.
     github.put(pullAtGitHub(7, { updatedAt: at('09:43'), tests: null, headRefOid: 'second' }));
     await settle(MINUTE_MS);
     t3Saw('09:43');
+    expect(of(7)?.checks).toBeNull();
     await settle(MINUTE_MS);
     expect(of(7)?.checks).toBeNull();
     github.put(pullAtGitHub(7, { updatedAt: at('09:43'), tests: 'FAILURE', headRefOid: 'second' }));
     await settle(5 * MINUTE_MS);
     expect(of(7)?.checks).toBe('failing');
+  });
+
+  it('does not let a look that sees no tests hide tests that another look saw on the same commit', async () => {
+    const github = new StandInGitHub(pullAtGitHub(7, { updatedAt: at('09:00'), tests: 'FAILURE' }));
+    const { pulls, of, settle } = bench(github);
+    of(7);
+    await settle();
+    expect(of(7)?.checks).toBe('failing');
+    // A T3 whose login may not see tests looks later at the same commit and says "none".
+    pulls.hear('studio', sights(sight(7, { checks: 'none', movedAt: at('09:00'), seenAt: at('09:35') })));
+    expect(of(7)?.checks).toBe('failing');
+    // The next commit can genuinely have none, once looked at five minutes after it.
+    github.put(pullAtGitHub(7, { updatedAt: at('09:40'), tests: null, headRefOid: 'second' }));
+    pulls.hear('studio', sights(sight(7, { checks: 'none', movedAt: at('09:40'), seenAt: at('09:40') })));
+    await settle(16 * MINUTE_MS);
+    expect(of(7)?.checks).toBe('none');
   });
 
   it('does not take time that passed for a look at the tests', async () => {
@@ -174,6 +191,21 @@ describe('what is known of a pull request', () => {
     pulls.hear('studio', sights(sight(7, { checks: 'none', movedAt: at('09:28'), seenAt: at('09:29') })));
     expect(of(7)?.checks).toBeNull();
     await settle(3 * MINUTE_MS);
+    expect(of(7)?.checks).toBe('none');
+  });
+
+  it('does not take waiting alone for a look when the machine went away', async () => {
+    let online = true;
+    const { pulls, connect, of, settle } = bench(new StandInGitHub(), { follows: () => online });
+    connect(null);
+    pulls.hear('studio', sights(sight(7, { checks: 'none', movedAt: at('09:28'), seenAt: at('09:29') })));
+    expect(of(7)?.checks).toBeNull();
+    online = false;
+    await settle(10 * MINUTE_MS);
+    expect(of(7)?.checks).toBeNull();
+    // Once the machine is back and sends its list again, its word holds as of now.
+    online = true;
+    pulls.hear('studio', sights(sight(7, { checks: 'none', movedAt: at('09:28'), seenAt: at('09:29') })));
     expect(of(7)?.checks).toBe('none');
   });
 
@@ -292,6 +324,20 @@ describe('the reviewer of the settings file', () => {
     expect(askedOf(pulls)).toEqual([[], [['sam-o', 'me']]]);
     pulls.close();
     expect(askedOf(bench(new StandInGitHub(), { ...more, db }).pulls)).toEqual([[], [['sam-o', 'me']]]);
+  });
+
+  it('compares logins only once the person has one, also when the rule names them by display name', async () => {
+    const github = new StandInGitHub(
+      pullAtGitHub(7, { author: person('sam-o', 'Sam Ortiz') }),
+      pullAtGitHub(8, { author: person('sam-ortiz-2', 'Sam Ortiz') }),
+      pullAtGitHub(9, { author: person('other', 'sam-o') }),
+    );
+    github.viewer = 'sam-o';
+    const { pulls, settle } = bench(github, { config: rule('Sam Ortiz reviewer'), logins: () => ['sam-o'], ghApi: (_path, _signal, query) => github.ask(query!) });
+    const ids = [7, 8, 9].map((number) => idOf(number));
+    pulls.known(ids);
+    await settle();
+    expect([...pulls.known(ids).values()].map(({ asked }) => asked?.map(({ login, name }) => [login, name]))).toEqual([[], [['sam-o', 'Sam Ortiz']], [['sam-o', 'Sam Ortiz']]]);
   });
 });
 
@@ -441,6 +487,22 @@ describe('how often GitHub is asked', () => {
     expect([github.questions.map((one) => one.length), of(7)?.state]).toEqual([[2, 1], 'open']);
   });
 
+  it('does not ask every twenty seconds when the account cannot see tests and T3 looked before five minutes', async () => {
+    const github = new StandInGitHub(pullAtGitHub(7, { updatedAt: at('09:28'), tests: null }));
+    const blind: LinkedGitHub['ask'] = async (query) => {
+      const answer = (await github.ask(query))!;
+      return { ...answer, body: { ...(answer.body as Record<string, unknown>), errors: [{ type: 'FORBIDDEN', path: ['p0', 'pullRequest', 'commits', 'nodes', 0, 'commit', 'statusCheckRollup'], message: 'Resource not accessible' }] } };
+    };
+    const { pulls, of, settle } = bench(github, { follows: () => false, account: () => ({ generation: 1, route: {} as LinkedGitHub['route'], ask: blind }) });
+    pulls.hear('studio', sights(sight(7, { checks: 'none', movedAt: at('09:28'), seenAt: at('09:29') })));
+    of(7);
+    await settle(14 * MINUTE_MS);
+    expect([of(7)?.checks, github.questions.length]).toEqual([null, 2]);
+    // After the look at 09:33, the usual quarter-hour rule takes over.
+    await settle(5 * MINUTE_MS);
+    expect(github.questions).toHaveLength(3);
+  });
+
   it('asks nothing while no page is open', async () => {
     const github = new StandInGitHub(pullAtGitHub(7));
     const { pulls, isOpen, of, settle } = bench(github);
@@ -474,7 +536,7 @@ describe('whom GitHub answers', () => {
     const ghApi = vi.fn(async () => answer);
     const { pulls, of, settle } = bench(github, { config: named, ghApi });
     pulls.known([idOf(7)]);
-    await settle(30_000);
+    await settle(2_000);
     expect([ghApi.mock.calls.length, github.questions, of(7)?.state]).toEqual([1, [[7]], 'open']);
   });
 
@@ -574,6 +636,28 @@ describe('whom GitHub answers', () => {
     expect(github.questions).toHaveLength(2);
     await settle(2 * MINUTE_MS);
     expect(github.questions.at(-1)).toContain(8);
+  });
+
+  it('keeps the reset time when GraphQL says the questions are used up, and counts none as failed', async () => {
+    const all = upTo(50);
+    const github = new StandInGitHub(...all.map((number) => pullAtGitHub(number)));
+    const { pulls, settle } = bench(github);
+    github.instead = async () => ({ status: 200, body: { data: null, errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] }, retryAfterMs: 10 * MINUTE_MS });
+    pulls.known(all.map((number) => idOf(number)));
+    await settle(9 * MINUTE_MS);
+    expect(github.questions).toHaveLength(1);
+    await settle(2 * MINUTE_MS);
+    expect(github.questions.map((one) => one.length)).toEqual([50, 50]);
+    // A single pull request that hits the limit repeatedly is not held back past the reset time.
+    const single = new StandInGitHub(pullAtGitHub(7));
+    const one = bench(single);
+    one.pulls.known([idOf(7)]);
+    for (let i = 0; i < 5; i++) {
+      single.instead = async () => ({ status: 200, body: { data: null, errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] }, retryAfterMs: 2 * MINUTE_MS });
+      await one.settle(i === 0 ? 1_000 : 2 * MINUTE_MS);
+    }
+    await one.settle(2 * MINUTE_MS);
+    expect([single.questions.length, one.of(7)?.state]).toEqual([6, 'open']);
   });
 
   it('asks once an hour about one that GitHub does not show, and at once with another account', async () => {

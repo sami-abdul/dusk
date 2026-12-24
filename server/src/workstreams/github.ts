@@ -65,7 +65,10 @@ export function reviewerByRule(repo: string, author: { login: string | null; nam
   const isAuthor = (one: string) => [author?.login, author?.name].some((known) => known && normalize(known) === normalize(one));
   // Somebody else can have the name of the person, so the other names count only as long as nobody knows a login.
   const handles = [...logins, ...config.operatorNames.filter((one) => one.trim().startsWith('@'))];
-  if (isAuthor(name) || (isMe && (handles.length ? handles : config.operatorNames).some(isAuthor))) return null;
+  const isOwn = isMe
+    ? (handles.length ? Boolean(author?.login && handles.some((one) => normalize(one) === normalize(author.login!))) : [name, ...config.operatorNames].some(isAuthor))
+    : isAuthor(name);
+  if (isOwn) return null;
   return { login: (isMe && logins[0]) || null, name };
 }
 
