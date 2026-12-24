@@ -14,12 +14,13 @@ import {
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import type { DecisionSelection, ExpectedReplyItem, ReplyAttachment } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
+import { fileKey } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
-import { askOf, filesOf, send as keepMessage, take, useOutgoing, type Outgoing } from '@/lib/outgoing';
+import { askOf, filesOf, putBack, send as keepMessage, take, useOutgoing, type Outgoing } from '@/lib/outgoing';
 import { useCanReach } from '@/lib/reach';
 import type { InboxCard } from '@/lib/types';
 import { FILES_ONLY_MESSAGE } from './reply-matching';
-import type { CardReplyState } from './useCardReply';
+import { MAX_UPLOAD_FILES, type CardReplyState } from './useCardReply';
 
 /** What the person sends from the reply box of a card. */
 export interface Composed {
@@ -142,7 +143,7 @@ export function useOutboxBadges(): Map<string, CardOutboxBadge> {
  * Lets the reply box of a card send through `outgoing.ts`, and brings a message back into it. It gets the card as
  * the server has it, and `decision` knows of the answers on their way.
  */
-export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'draft' | 'pending' | 'replaceDraft'>) {
+export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'draft' | 'replaceDraft'>) {
   const source = card.metadata?.environment as Source | undefined;
 
   const send = ({ text, outgoingText, decisions, lane, attachments, files }: Composed) => {
@@ -162,24 +163,33 @@ export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'd
             options: {
               ...about,
               expectedItems: buildExpectedReplyItems(card),
-              // The server finds a question back by itself, and leaves the card open for it.
-              markDone: card.kind !== 'outbound_draft' && decision.pending.length < 2,
+              // The server leaves the card open for a question back, and while several questions wait.
+              markDone: card.kind !== 'outbound_draft',
             },
           },
     }, files);
   };
 
   /** Edit: a message goes back into the box, with what was written after it for the same ask. */
-  const edit = (id: string, box: Pick<CardReplyState, 'addFiles' | 'lane' | 'setLane'>) => {
+  const edit = (id: string, box: Pick<CardReplyState, 'addFiles' | 'files' | 'lane' | 'setLane'>) => {
     const taken = take(id, true);
     if (taken.length === 0) {
       cardToast.info('It is on its way right now', { ...cardToastRef(card), description: 'You can change it if it does not get through.' });
       return;
     }
+    const files = taken.flatMap(({ id }) => filesOf(id));
+    if (new Set([...box.files, ...files].map(fileKey)).size > MAX_UPLOAD_FILES) {
+      for (const message of taken) putBack(message);
+      cardToast.info('Too many files for one reply', {
+        ...cardToastRef(card),
+        description: `Up to ${MAX_UPLOAD_FILES} files go out at once. Take some out of the box, or edit the later messages first.`,
+      });
+      return;
+    }
     // From the last one to the first, so that in the box they stand in their order.
     decision.replaceDraft(taken.reduceRight((draft, message) => withMessage(draft, message, card), decision.draft));
     // Files for another ask come back with the line that says to look at them.
-    box.addFiles(taken.flatMap(({ id }) => filesOf(id)), taken.every((message) => isForThisAsk(message, card)) ? undefined : '');
+    box.addFiles(files, taken.every((message) => isForThisAsk(message, card)) ? undefined : '');
     const lane = taken.findLast(({ request }) => request.options.lane)?.request.options.lane;
     if (lane && !box.lane) box.setLane(lane);
     if (taken.some((message) => message.request.options.attachments?.length && filesOf(message.id).length === 0)) {

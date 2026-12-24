@@ -1697,12 +1697,14 @@ export async function createApp(opts?: {
 
   type CardReply = z.infer<typeof cardReplyRequestSchema>;
 
-  /** Whether a reply leaves its card open: its sender says so, or its words ask something back. */
+  /** Whether a reply leaves its card open: its sender says so, more than one question waits, or its words ask something back. */
   function leavesOpen(card: InboxCard, { message, markDone, confirmSent }: CardReply): boolean {
     // Native T3 runtime requests (secret_request / user_input_request / approval_request) stay
     // open across plain chat replies and resolve only when T3 records a terminal item state.
     if (card.metadata?.t3RuntimeRequest || !markDone) return true;
     const pending = card.items.length - Object.keys(extractValidAnsweredDecisions(card)).length;
+    // One reply in words does not settle several questions.
+    if (pending > 1 && !confirmSent) return true;
     const unresolved =
       card.kind === 'auth_grant' ||
       card.kind === 'outbound_draft' ||

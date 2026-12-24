@@ -105,6 +105,14 @@ A message SHALL carry the ask that was on the card when the person pressed Send,
 - **WHEN** a person answers "Not sure. What do you recommend?" to the one question of a card
 - **THEN** T3 has the words, and the card stays open, whichever version of the page sent them
 
+#### Scenario: One reply to several questions
+- **WHEN** a person defers the first of two questions and then sends "Use staging" in their own words, both while Dusk is away
+- **THEN** both messages reach T3 once Dusk is back, and the card stays open with its two questions
+
+#### Scenario: Edit of a message whose files do not fit
+- **WHEN** a message with five files waits, the box holds five others, and the person presses Edit
+- **THEN** the message stays where it is, and a notice says that up to eight files go out at once
+
 #### Scenario: Undo after the agent asked again
 - **WHEN** a person hides a card, the agent asks the same again, and the person presses Undo
 - **THEN** the card is back with the ask that T3 waits on now

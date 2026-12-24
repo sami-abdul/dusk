@@ -143,14 +143,14 @@ describe('Send', () => {
     await on(() => pane.reply.setFiles([]));
   });
 
-  it('leaves the card of a draft open, and one with two questions left', async () => {
+  it('leaves the card of a draft open, and lets the server say what becomes of the others', async () => {
     await show(here({ id: 'card-2', kind: 'outbound_draft' }));
     await write('Shorter, please');
     await press();
     await show(linked());
     await write('What do you mean?');
     await press();
-    expect(outgoing().map(({ request }) => request.options.markDone)).toEqual([false, false]);
+    expect(outgoing().map(({ request }) => request.options.markDone)).toEqual([false, true]);
   });
 
   it('sends one message for a double press', async () => {
@@ -169,7 +169,7 @@ describe('Send', () => {
     expect([await press(), pane.reply.maxChars, outgoing()]).toEqual([false, 8_000, []]);
     await on(() => pane.decision.setChoice(0, null));
     await press();
-    expect(outgoing()[0]).toMatchObject({ request: { message: 'a'.repeat(60_000), options: { markDone: false } } });
+    expect(outgoing()[0]).toMatchObject({ request: { message: 'a'.repeat(60_000) } });
   });
 
   it('sends nothing right after the agent asked something else', async () => {
@@ -206,10 +206,10 @@ describe('answers on their way', () => {
       ['default', '', true], ['override', 'Friday', true], null,
     ]);
     expect(pane.decision.pending.map(({ index }) => index)).toEqual([2]);
-    // One question is left, so a plain reply may close the card. It may ask something back too, so that one stays open.
+    // Words of their own may ask something back, so the last question stays open.
     await write('Who could?');
     await press();
-    expect(outgoing()[1]).toMatchObject({ request: { to: 'reply', options: { markDone: true } } });
+    expect(outgoing()[1]).toMatchObject({ request: { to: 'reply', message: 'Who could?' } });
     expect(pane.decision.pending.map(({ index }) => index)).toEqual([2]);
   });
 
@@ -316,6 +316,22 @@ describe('Edit of a message', () => {
     await edit(outgoing()[0]);
     expect([outgoing().length, box().note]).toEqual([1, '']);
     expect(vi.mocked(cardToast).info).toHaveBeenCalledWith('It is on its way right now', expect.objectContaining({ cardId: 'card-1' }));
+  });
+
+  it('stays where it is while the box has no room for its files', async () => {
+    vi.spyOn(api, 'uploadFile').mockResolvedValue({ path: '/uploads/plan.pdf' } as never);
+    const files = (...names: number[]) => names.map((name) => new File(['plan'], `${name}.pdf`));
+    await show(one());
+    await on(() => pane.reply.addFiles(files(1, 2, 3, 4, 5)));
+    await press();
+    await on(() => pane.reply.addFiles(files(6, 7, 8, 9)));
+    await edit(outgoing()[0]);
+    expect([outgoing().length, pane.reply.files.length]).toEqual([1, 4]);
+    expect(vi.mocked(cardToast).info).toHaveBeenCalledWith('Too many files for one reply', expect.objectContaining({ cardId: 'card-1' }));
+    await on(() => pane.reply.setFiles(pane.reply.files.slice(1)));
+    await edit(outgoing()[0]);
+    expect([outgoing().length, pane.reply.files.length]).toEqual([0, 8]);
+    await on(() => pane.reply.setFiles([]));
   });
 
   it('brings its files back while the page still has them, and says so when it does not', async () => {
