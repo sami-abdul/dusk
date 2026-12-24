@@ -27,17 +27,22 @@ function newRequestId() {
   return Array.from(bytes, (byte, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + byte.toString(16).padStart(2, '0')).join('');
 }
 
+/** The last answer that set out from a card and is not known to be in T3. `missed`: it surely is not. */
+interface Tried { id: string; ask: string | null; answer: string; missed?: boolean }
+const triedKey = (card: InboxCard) => scopedDraftKey('linked', 'request', card.id);
+const noteTried = (card: InboxCard, last: Tried) => writeScopedDraft(triedKey(card), JSON.stringify(last), '');
+const triedLast = (card: InboxCard) => JSON.parse(readScopedDraft(triedKey(card), '')?.value ?? 'null') as Tried | null;
+
 /**
- * The name a card's answer goes out under. The same words for the same ask keep it until they are through,
- * also after a reload, so sending them again never posts them twice.
+ * Notes the name a card's answer goes out under. The same words for the same ask keep it until they are
+ * through, also after a reload, so sending them again never posts them twice.
  */
-function requestFor(card: InboxCard, answer: string) {
-  const key = scopedDraftKey('linked', 'request', card.id);
-  const what = JSON.stringify([card.askMessageId, answer]);
-  const kept = readScopedDraft(key, what);
-  const id = kept && !kept.sourceChanged ? kept.value : newRequestId();
-  writeScopedDraft(key, id, what);
-  return { id, done: () => clearScopedDraft(key) };
+function requestFor(card: InboxCard, answer: string): Tried {
+  const last = triedLast(card);
+  const ask = card.askMessageId ?? null;
+  const request = { id: last?.ask === ask && last.answer === answer ? last.id : newRequestId(), ask, answer };
+  noteTried(card, request);
+  return request;
 }
 
 /** Why an answer did not go through, and what sending it again would do. */
@@ -137,8 +142,11 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
   const ask = askKey(source);
   const [reviewed, setReviewed] = useState<string | null>(null);
   const [reply, setReply] = useState<{ ask: string; state: 'sending' | 'sent' | 'stays open' } | null>(null);
-  // Its text is in the box, so it stands until that is edited or sent again, also when another ask comes.
-  const [failure, setFailure] = useState<ReplyFailure | null>(null);
+  // Its text is in the box, so it stands until that is edited or sent again, or another ask comes.
+  const [failed, setFailed] = useState<{ ask: string; failure: ReplyFailure } | null>(null);
+  const failure = failed?.ask === ask ? failed.failure : null;
+  const last = draft.askChanged ? triedLast(card) : null;
+  const mayHaveArrived = last && !last.missed && last.answer === answer && last.ask !== (card.askMessageId ?? null);
   const reviewing = reviewed === ask;
   const state = reply?.ask === ask ? reply.state : 'editing';
   // The buttons below the text come and go, so with each change the focus stays with the text and Tab leads on.
@@ -150,13 +158,13 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
   const send = async () => {
     if (!reviewing || state === 'sending') return;
     setReply({ ask, state: 'sending' });
-    setFailure(null);
+    setFailed(null);
     const request = requestFor(card, answer);
     try {
       const { keptOpen, snapshot } = await api.replyCard(card.id, answer, {
         expectedAskMessageId: card.askMessageId ?? null, clientRequestId: request.id, markDone: card.kind !== 'outbound_draft',
       });
-      request.done();
+      clearScopedDraft(triedKey(card));
       // Kept until now, so a reply that did not go out is there again.
       if (keptText(card) === text) clear();
       setReviewed(null);
@@ -166,7 +174,9 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
       onSnapshot(snapshot);
     } catch (e) {
       setReply(null);
-      setFailure(replyFailure(e));
+      const why = replyFailure(e);
+      noteTried(card, { ...request, missed: !why.mayHaveArrived });
+      setFailed({ ask, failure: why });
       // The button that was pressed took the focus with it, unless the person has gone on to something else.
       const at = box.current;
       if (at && at.ownerDocument.activeElement === at.ownerDocument.body) at.focus({ preventScroll: true });
@@ -188,7 +198,7 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
       {state === 'sent' ? <p role="status">Reply sent to {source.environmentName}.</p>
         : <div className="mt-auto space-y-3">
           {state === 'stays open' && <p role="status">Sent to {source.environmentName}. This card stays open.</p>}
-          {draft.askChanged && <AskChangedLine mark={draft.askChanged} />}
+          {draft.askChanged && <AskChangedLine mark={mayHaveArrived ? 'reply' : draft.askChanged} />}
           {failure && <NotSent failure={failure} />}
           <label className="block font-medium">Reply to {source.environmentName}
             <textarea ref={box} className="mt-2 block w-full rounded-xl border border-hairline-strong bg-surface p-3 font-normal"
@@ -196,7 +206,7 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
               onChange={(e) => {
                 replaceDraft(withTypedText(draft, e.target.value));
                 setReply(null);
-                setFailure(null);
+                setFailed(null);
               }} />
           </label>
           {over > 0 && <p role="alert" className="text-xs text-[var(--u-urgent-ink)]">

@@ -405,6 +405,7 @@ export function appendVoiceTranscriptToStoredCardDraft(
     writeCardDraft(
       key,
       JSON.stringify({
+        ...parsed,
         askMessageId: askMessageId ?? null,
         rows: parsed.rows ?? {},
         note: nextNote,

@@ -268,6 +268,19 @@ describe('An answer to a card of this device is one message in T3', () => {
     expect(t3.answers()).toHaveLength(1);
   });
 
+  it('sends a default again once the person has asked something back since', async () => {
+    const { t3, inbox, card, reply, status } = await laptop({ recommendedDefault: 'use blue', reversibleDefault: true });
+    const take = () => inbox.post(`/api/cards/${card.id}/take-default`, { expectedAskMessageId: card.askMessageId });
+    expect(await take()).toMatchObject({ status: 200, ok: true });
+    await inbox.post(`/api/cards/${card.id}/status`, { status: 'open' });
+    expect(await reply('Hold on, what does that cost?', 'r-1')).toMatchObject({ status: 200, ok: true, keptOpen: true });
+    expect(await take()).toMatchObject({ status: 200, ok: true });
+    expect(await take()).toMatchObject({ status: 200, ok: true });
+    const word = 'Go with your default: use blue';
+    expect(t3.answers()).toEqual([word, 'Hold on, what does that cost?', word]);
+    expect(status()).toBe('done');
+  });
+
   it('says that it may have arrived when the ask moved on before it could go out again, because a slow T3 can still write it', async () => {
     const { t3, inbox, card, reply } = await laptop();
     t3.state.next = 'slow';

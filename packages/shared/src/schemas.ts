@@ -561,6 +561,7 @@ export const takeDefaultRequestSchema = z.object({
 export const cardStatusRequestSchema = cardExpectations.extend({
   status: cardStatus,
   expectedResolutionNote: z.string().nullable().optional(),
+  expectedSnoozedUntil: z.string().max(128).nullable().optional(),
   snoozedUntil: z.string().datetime().nullable().optional(),
   note: z.string().max(1000).nullable().optional(),
   rememberRule: z

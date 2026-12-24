@@ -7,8 +7,8 @@ import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shar
 import {
   anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, inOrder, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
   notAnswers, noteHuman, noteMessage, noteWindow, onRun, openClosingAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
-  sameMomentBefore, stands, takenBackBy, time, withoutAsides, LEFT_LIST, NOT_PENDING, RECOVERED,
-  type AskContent, type AskInput, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
+  sameMomentBefore, stands, takenBackBy, time, withAsides, LEFT_LIST, NOT_PENDING, RECOVERED,
+  type AskContent, type AskInput, type Aside, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
 } from './asks.js';
 import { LinkedCards, scoped, shownAsk } from './linked-cards.js';
@@ -456,7 +456,7 @@ export class EnvironmentAggregator {
       }
       // What a person sent from this inbox without answering, such as a question back, closes nothing.
       const asides = this.asides(environmentId, threadId);
-      const state = asides.length ? { ...held, evidence: withoutAsides(held.evidence, asides) } : held;
+      const state = asides.length ? { ...held, evidence: withAsides(held.evidence, asides) } : held;
       const window = read && notAnswers(read, asides);
       const stored = this.asks.standing(environmentId, threadId);
       const runs = runList(state);
@@ -610,7 +610,7 @@ export class EnvironmentAggregator {
   }
 
   /** Our own messages on a thread that left their ask open, the newest first. */
-  private asides(environmentId: string, threadId: string): string[] {
+  private asides(environmentId: string, threadId: string): Aside[] {
     return this.store.repliesLeavingAskOpen(environmentId === this.config.t3EnvironmentId ? threadId : scoped(environmentId, threadId));
   }
 

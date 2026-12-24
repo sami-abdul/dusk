@@ -1661,6 +1661,21 @@ describe('card edits from two tabs', () => {
     })).statusCode).toBe(200);
   });
 
+  it('leaves a card snoozed when Undo comes for an earlier snooze than the one it has now', async () => {
+    const { app, store } = await open();
+    store.upsertCard(cardInput());
+    const post = async (payload: object) =>
+      (await app.inject({ method: 'POST', url: '/api/cards/card-one/status', payload })).statusCode;
+    const [today, tomorrow] = ['2026-12-20T09:00:00.000Z', '2026-12-21T09:00:00.000Z'];
+    expect(await post({ status: 'snoozed', snoozedUntil: today })).toBe(200);
+    // Another window snoozes it for longer before this one takes its own snooze back.
+    expect(await post({ status: 'snoozed', snoozedUntil: tomorrow })).toBe(200);
+    const undo = { status: 'open', expectedStatus: 'snoozed', expectedResolutionNote: null };
+    expect(await post({ ...undo, expectedSnoozedUntil: today })).toBe(409);
+    expect(store.getCardById('card-one')).toMatchObject({ status: 'snoozed', snoozedUntil: tomorrow });
+    expect(await post({ ...undo, expectedSnoozedUntil: tomorrow })).toBe(200);
+  });
+
   it('preserves a priority rule created in the first tab when the second submits its old timestamp', async () => {
     const { app, store } = await open();
     const { card } = store.upsertCard(cardInput());

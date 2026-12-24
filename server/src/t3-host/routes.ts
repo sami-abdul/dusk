@@ -729,6 +729,11 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const { adapter, id } = machineOf(key);
       return adapter?.paired ? holds(adapter, id, messageId) : null;
     },
+    /** The question an agent closed its last message in this thread with, while nothing shows that a person answered it. */
+    openAsk(key: string): string | null {
+      const { adapter, id } = machineOf(key);
+      return (adapter && asks.standing(adapter.host.id, id).findLast((ask) => ask.kind === 'closing')?.askId) ?? null;
+    },
     /** Whether T3's connection is what shows this thread: it is another machine's, or nothing reads this device's history. */
     shows: (key: string): boolean => key.startsWith('@') ||
       (localHistoryState(config) === 'unreadable' && localAdapter()?.paired === true),

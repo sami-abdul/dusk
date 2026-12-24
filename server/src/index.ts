@@ -969,7 +969,7 @@ export async function createApp(opts?: {
     };
     try {
       // Whatever a note says, the question of its thread waits until the agent has answered it.
-      store.leavesAskOpen(record, true);
+      store.leavesAskOpen(record, environments.openAsk(threadId));
       if (elsewhere || environments.namesReplies()) {
         const known = named ? null : await lookAgain();
         if (known) return known;
@@ -1518,14 +1518,15 @@ export async function createApp(opts?: {
   async function sayOutcome(req: FastifyRequest, reply: FastifyReply, payload: unknown) {
     if (reply.statusCode < 400 || !payload || typeof payload !== 'object') return payload;
     const failure = payload as ReplyFailure & { dispatchFailedBeforeDelivery?: boolean };
-    // That this try brought nothing to T3 says nothing about the one before it. A crash says nothing at all,
-    // and the same request sent again looks first.
+    // That this try brought nothing to T3 says nothing about the one before it. A crash says nothing at all.
+    // The same request sent again looks first, when it has a name to look for.
     const crashed = reply.statusCode === 500;
     const unclear = failure.dispatchFailedBeforeDelivery === false || crashed || unclearTries.has(req);
+    const named = req.routeOptions.url?.endsWith('/take-default') || Boolean((req.body as { clientRequestId?: string } | null)?.clientRequestId);
     return {
       ...failure,
       ...(crashed && { error: 'Something went wrong here before the result was saved.' }),
-      ...((crashed || reply.statusCode === 503) && { repeat: true }),
+      ...((crashed || reply.statusCode === 503) && (named || !unclear) && { repeat: true }),
       ...(unclear && { mayHaveArrived: true, dispatchFailedBeforeDelivery: false }),
     } satisfies ReplyFailure;
   }
@@ -1617,10 +1618,12 @@ export async function createApp(opts?: {
   /**
    * What the confirmation of a draft, or a default, is for: the ask the person saw, named by its message.
    * Two windows that give it send one message, and the same question asked again takes one of its own.
+   * So does the same question after they wrote something else to it, such as a question back.
    * A card with items sums up the defaults that are left, so its own default is gone once it is answered.
    */
-  const askOf = (card: InboxCard, seen = card.askMessageId) => JSON.stringify([seen ?? card.askCreatedAt,
-    card.items.length ? card.items.map((item) => hashDecisionItem(item)) : card.recommendedDefault, cardDraft(card).body]);
+  const askOf = (card: InboxCard, seen = card.askMessageId ?? null) => JSON.stringify([seen ?? card.askCreatedAt,
+    card.items.length ? card.items.map((item) => hashDecisionItem(item)) : card.recommendedDefault, cardDraft(card).body,
+    store.repliesInOwnWords(card.id, seen)]);
 
   /** Whether a card still shows an ask, as it was before its answer went out. The link may close it for that very answer. */
   function stillShows(fresh: InboxCard | null, asked: InboxCard): fresh is InboxCard {
@@ -1671,7 +1674,7 @@ export async function createApp(opts?: {
         const sentAt = same?.sentAt ?? new Date().toISOString();
         const id = same?.id ?? store.recordDispatchedReply(card.threadId!, cardId, hashReplyText(words), sentAt,
           ids.messageId, card.askMessageId ?? null, clientRequestId, ids.messageId);
-        store.leavesAskOpen(id, leavesOpen);
+        store.leavesAskOpen(id, leavesOpen ? source.askId : null);
         return { id, sentAt };
       });
     } catch {
@@ -3500,7 +3503,8 @@ export async function createApp(opts?: {
     // Undo and Reopen have nothing left to do for a card that is back by itself, such as with a newer ask.
     if (body.status === 'open' && card.status === 'open') return { ok: true, snapshot: sync.emitSnapshot() };
     if (!matchesCardExpectations(card, body) ||
-        (body.expectedResolutionNote !== undefined && card.resolutionNote !== body.expectedResolutionNote)) {
+        (body.expectedResolutionNote !== undefined && card.resolutionNote !== body.expectedResolutionNote) ||
+        (body.expectedSnoozedUntil !== undefined && card.snoozedUntil !== body.expectedSnoozedUntil)) {
       return reply.code(409).send({ error: 'This card changed. Refresh before updating its status.' });
     }
 
@@ -3759,6 +3763,12 @@ export async function createApp(opts?: {
       .parse(req.body);
 
     const project = await lookupActiveT3Project(config, body.projectId);
+    if (!project) {
+      return reply.code(503).send({
+        error: 'T3\'s projects cannot be read right now. Nothing was sent to T3; try again shortly.',
+        dispatchFailedBeforeDelivery: true,
+      });
+    }
     if (project.excluded) {
       return reply.code(403).send({ error: 'Project is excluded by policy' });
     }

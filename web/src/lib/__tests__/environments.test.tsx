@@ -334,7 +334,7 @@ describe('Connections', () => {
       await action.onAction();
       // It names no ask: the agent may have asked again by now, and the card then comes back with that ask.
       expect(sent[1]).toEqual(['/api/cards/@workstation-alpha/shared/first-ask/status', {
-        status: 'open', expectedStatus: 'done', expectedResolutionNote: 'marked_done_in_inbox' }]);
+        status: 'open', expectedStatus: 'done', expectedResolutionNote: 'marked_done_in_inbox', expectedSnoozedUntil: null }]);
     });
 
     /** A card on the page. The server gives the answers in turn, and `sent` holds what the page asked of it. */
@@ -522,15 +522,26 @@ describe('Connections', () => {
       expect(box(page).value).toBe('');
     });
 
-    it('keep a reply that may have arrived, and say so, when another ask takes over the card meanwhile', async () => {
-      const { page, now } = await opened([json({ error: 'T3 did not answer in time.', repeat: true, mayHaveArrived: true }, 503)]);
+    it.each([
+      ['may have arrived', true, 'The ask changed, and your last reply may already have reached the agent. Check the thread before you send it.'],
+      ['did not go out', false, 'The ask changed. Check your text before you send it.'],
+    ])('keep a reply that %s, and promise nothing of it, when another ask takes over the card meanwhile', async (_what, mayHaveArrived, says) => {
+      const { page, now, open, sent } = await opened([json({ error: 'T3 did not answer in time.', repeat: true, mayHaveArrived }, 503),
+        json(taken({ ...askCard(), status: 'done' }))]);
       await type(box(page), 'Blue');
       await send(page);
+      expect(page.markup()).toContain('It arrives only once.');
       now.card = askCard({ askId: 'third-ask' }, { askMessageId: 'third-ask' });
       await click(button(page, 'Edit'));
-      expect(box(page).value).toBe('Blue');
-      expect(page.markup()).toContain('The ask changed. Check your text before you send it.');
-      expect(page.markup()).toContain('Not known yet whether it arrived');
+      await unmountAll();
+      // The same once the person comes back to the card.
+      const again = await open();
+      expect(box(again).value).toBe('Blue');
+      expect(again.markup()).toContain(says);
+      expect(again.markup()).not.toMatch(/Not sent|Not known yet|only once/);
+      await send(again);
+      expect(sent[1]).toMatchObject({ message: 'Blue', expectedAskMessageId: 'third-ask' });
+      expect(sent[1].clientRequestId).not.toBe(sent[0].clientRequestId);
     });
   });
 });

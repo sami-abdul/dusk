@@ -515,6 +515,7 @@ export const api = {
       expectedUpdatedAt?: string | null;
       expectedAskMessageId?: string | null;
       expectedResolutionNote?: string | null;
+      expectedSnoozedUntil?: string | null;
       rememberRule?: {
         matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
         matchValue: string;
