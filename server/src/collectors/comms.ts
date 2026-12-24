@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { mailSender } from '@dusk/shared/comms-people';
+import { labelTellsApart, mailSender } from '@dusk/shared/comms-people';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
 import { markOwnMessages, namesOf, type Who } from '../comms/own-messages.js';
 import { classifyWorkspace } from '../config.js';
@@ -52,8 +52,10 @@ export function isOperatorSender(
     .trim().toLowerCase().replace(/\s+/g, ' ');
   const normDisplay = normalize(displayName);
   // Strip optional trailing parenthetical/bracket role labels (e.g. "Operator (Ops)") without ever
-  // matching a different person who shares only a first name or surname (e.g. "Jordan Kent").
-  const strippedRoleDisplay = normalize(normDisplay.replace(/\s*(?:\([^)]*\)|\[[^\]]*\])\s*$/g, ''));
+  // matching a different person who shares only a first name or surname (e.g. "Jordan Kent"), or one
+  // told apart by a number (e.g. "Operator (2)").
+  const strippedRoleDisplay = normalize(normDisplay.replace(/\s*(?:\([^)]*\)|\[[^\]]*\])\s*$/g,
+    (label) => (labelTellsApart(label) ? label : '')));
   return operatorNames.some((name) => {
     const normName = normalize(name);
     if (!normName) return false;
@@ -629,7 +631,8 @@ function mentionsOperatorDirectly(text: string, operatorNames: string[] = []): b
     if (clean.length >= 3 && !generic.has(clean)) {
       tokens.add(clean);
       for (const part of clean.split(/\s+/)) {
-        if (part.length >= 3 && !generic.has(part)) tokens.add(part);
+        // The number in "Building Site 120" speaks to nobody by itself.
+        if (part.length >= 3 && !generic.has(part) && /\p{L}/u.test(part)) tokens.add(part);
       }
     }
   }
