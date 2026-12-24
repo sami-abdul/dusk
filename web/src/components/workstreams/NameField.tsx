@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { cn } from '@/lib/utils';
 
 const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
@@ -10,13 +10,15 @@ export interface NameFieldProps {
   /** Stands there once the field is empty. */
   placeholder?: string;
   className?: string;
+  /** Keeps what was typed when the line of the name is drawn anew, for example in another group. */
+  typed?: RefObject<string | null>;
   /** Gets what was typed when the person leaves the field, or null when they gave it up. `byKey` when the focus has nowhere to go. */
   onDone: (name: string | null, byKey: boolean) => void;
 }
 
 /** A name that is typed where it stands. Enter and leaving the field keep it, Escape gives it up. */
-export function NameField({ value, label, max, placeholder, className, onDone }: NameFieldProps) {
-  const [text, setText] = useState(value);
+export function NameField({ value, label, max, placeholder, className, typed, onDone }: NameFieldProps) {
+  const [text, setText] = useState(typed?.current ?? value);
   const field = useRef<HTMLInputElement>(null);
   const over = useRef(false);
   const done = (name: string | null, byKey = true) => {
@@ -27,7 +29,10 @@ export function NameField({ value, label, max, placeholder, className, onDone }:
   // At once, while the tap still counts that brings up the keyboard of a phone
   useIsoLayoutEffect(() => {
     field.current?.focus();
-    field.current?.select();
+    // Somebody who was in the middle of it goes on at the end
+    if (typeof typed?.current === 'string') field.current?.setSelectionRange(text.length, text.length);
+    else field.current?.select();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) return;
@@ -49,7 +54,10 @@ export function NameField({ value, label, max, placeholder, className, onDone }:
       autoComplete="off"
       spellCheck={false}
       className={cn('min-w-0 rounded-[6px] border border-[var(--hairline-strong)] bg-[var(--surface)] text-[var(--ink)] outline-none placeholder:text-[var(--ink-tertiary)] focus:border-[var(--brand)] max-md:text-[16px]', className)}
-      onChange={(event) => setText(event.target.value)}
+      onChange={(event) => {
+        setText(event.target.value);
+        if (typed) typed.current = event.target.value;
+      }}
       onBlur={() => done(text, false)}
       onKeyDown={onKeyDown}
       onClick={(event) => event.stopPropagation()}

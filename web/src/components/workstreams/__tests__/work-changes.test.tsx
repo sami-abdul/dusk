@@ -122,6 +122,29 @@ it('takes back a change that is still on its way once it is done, and none in pl
   expect(undone).toHaveBeenCalledTimes(1);
 });
 
+it('takes a change back before the next one goes out, however fast the person is', async () => {
+  const asked: string[] = [];
+  const waiting: (() => void)[] = [];
+  const answers = (what: string, given: object) => new Promise<WorkstreamsChanged>((done) => {
+    asked.push(what);
+    waiting.push(() => done({ ...list, ...given }));
+  });
+  sent.mockImplementationOnce(() => answers('pin', { undo: 'pinned' })).mockImplementationOnce(() => answers('move', { ...inLumen, undo: 'moved' }));
+  undone.mockImplementationOnce(() => answers('undo', {}));
+  await act(async () => {
+    void view.now().make(pinWork(shop, 'Northwind'));
+    // Twice, as a finger that is too fast does
+    expect([view.now().undo(), view.now().undo()]).toEqual([true, true]);
+    void view.now().make(moveWork(shop, lumen));
+  });
+  for (const at of [0, 1, 2]) {
+    await act(async () => waiting[at]());
+    await settle();
+  }
+  expect([asked, undone.mock.calls, groupOfShop()]).toEqual([['pin', 'undo', 'move'], [['pinned']], 'lumen']);
+  expect(notes.map((note) => note?.title)).toEqual([undefined, '“Online shop” moved to Lumen']);
+});
+
 it('can take a change back later when the server did not answer the first time', async () => {
   sent.mockResolvedValue({ ...inLumen, undo: 'token' });
   await act(async () => void (await view.now().make(moveWork(shop, lumen))));

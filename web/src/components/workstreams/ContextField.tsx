@@ -15,6 +15,16 @@ const HINT = `What is this about, and what belongs to it? ${BRAND.name} reads th
 /** From here on the field says how much room is left. */
 const NEARLY_FULL = WORK_CONTEXT_MAX - 200;
 const SAVED_MS = 2_500;
+/** The texts on their way to the server, also of a field that was closed since. One that opens meanwhile waits for its own. */
+const underWay = new Map<string, Promise<Sent>>();
+
+interface Sent {
+  /** Null when it was saved. */
+  error: unknown;
+  /** What the server has, as far as this window knows. */
+  stored: string | null;
+}
+
 const TEXT = 'text-[13px] leading-[19px] max-md:text-[14px] max-md:leading-[20px]';
 
 export interface ContextFieldProps {
@@ -35,12 +45,14 @@ export interface ContextFieldProps {
 
 /** What the person says it is about. It saves when they leave the field, and what they typed is never lost. */
 export function ContextField({ kind, id, name, value, about = null, asked, onAsked, onSave, onDone }: ContextFieldProps) {
+  const own = `${kind}:${id}`;
   const [left] = useState(() => typedContext(kind, id));
+  const [joined] = useState(() => underWay.get(own));
   const [writing, setWriting] = useState(left !== null || asked);
   const [text, setText] = useState(left?.text ?? value ?? '');
   /** What stood there when they began, so that nobody writes over another window. */
   const [was, setWas] = useState(left ? left.was : value);
-  const [state, setState] = useState<'typing' | 'saving' | 'failed' | 'changed'>(left ? 'failed' : 'typing');
+  const [state, setState] = useState<'typing' | 'saving' | 'failed' | 'changed'>(!left ? 'typing' : joined ? 'saving' : 'failed');
   const [why, setWhy] = useState(left ? 'You typed this here, and it is not saved yet.' : '');
   const [saved, setSaved] = useState(false);
   const [whole, setWhole] = useState(false);
@@ -50,8 +62,6 @@ export function ContextField({ kind, id, name, value, about = null, asked, onAsk
   /** The caret goes into the field as soon as that is drawn. */
   const caret = useRef(false);
   const alive = useRef(true);
-  /** A text is on its way. What was typed since then goes out after it. */
-  const sending = useRef(false);
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; };
@@ -101,50 +111,64 @@ export function ContextField({ kind, id, name, value, about = null, asked, onAsk
     setWriting(false);
     onDone?.();
   };
-  const save = async (seen = was) => {
-    if (sending.current) return;
-    let before = seen;
-    let next = text.trim() || null;
-    if (next === before) {
-      forgetTypedContext(kind, id);
-      close();
-      return;
-    }
-    const inField = () => alive.current && document.activeElement === field.current;
-    sending.current = true;
-    setState('saving');
-    let error = await onSave(next, before);
-    while (!error) {
+  const inField = () => {
+    const at = document.activeElement as HTMLElement | null;
+    return (alive.current && at === field.current) || at?.dataset?.workContextField === own;
+  };
+  /** Sends it, and after it what was typed meanwhile. */
+  const send = async (before: string | null, next: string | null): Promise<Sent> => {
+    for (;;) {
+      const error = await onSave(next, before);
+      if (error) return { error, stored: before };
       const typed = typedContext(kind, id);
       const newer = typed && (typed.text.trim() || null);
       if (!typed || newer === next) {
         forgetTypedContext(kind, id);
-        break;
+        return { error: null, stored: next };
       }
       // Somebody who went back into the field has typed something else by now, on top of what the server has just taken
       keepTypedContext(kind, id, { text: typed.text, was: next });
-      if (inField()) break;
+      if (inField()) return { error: null, stored: next };
       if (alive.current) setState('saving');
       [before, next] = [next, newer];
-      error = await onSave(next, before);
     }
-    sending.current = false;
-    if (!error) {
-      if (!alive.current) return;
-      setWas(next);
-      setSaved(true);
-      setState('typing');
-      if (!inField()) close();
-      return;
-    }
-    if (!alive.current) {
-      toast.error(`The context of “${name}” is not saved`, { description: 'Open it again. What you typed is still there.' });
-      return;
-    }
-    setWas(before);
-    setWhy(errorWords(error));
-    setState(error instanceof ApiError && error.status === 409 ? 'changed' : 'failed');
   };
+  const settled = ({ error, stored }: Sent) => {
+    setWas(stored);
+    if (error) {
+      setWhy(errorWords(error));
+      setState(error instanceof ApiError && error.status === 409 ? 'changed' : 'failed');
+      return;
+    }
+    setSaved(true);
+    setState('typing');
+    if (!inField()) close();
+  };
+  const save = async (seen = was) => {
+    // What was typed since then goes out after the one that is on its way
+    if (underWay.has(own)) return;
+    const next = text.trim() || null;
+    if (next === seen) {
+      forgetTypedContext(kind, id);
+      close();
+      return;
+    }
+    setState('saving');
+    const turn = send(seen, next).finally(() => underWay.delete(own));
+    underWay.set(own, turn);
+    const sent = await turn;
+    if (alive.current) settled(sent);
+    else if (sent.error) toast.error(`The context of “${name}” is not saved`, { description: 'Open it again. What you typed is still there.' });
+  };
+  // Closed and opened again while its text was on its way
+  useEffect(() => {
+    let here = true;
+    void joined?.then((sent) => {
+      if (here) settled(sent);
+    });
+    return () => { here = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [joined]);
 
   const latest = useRef(save);
   latest.current = save;
@@ -177,7 +201,7 @@ export function ContextField({ kind, id, name, value, about = null, asked, onAsk
         </h3>
         <textarea
           ref={field}
-          data-work-context-field
+          data-work-context-field={own}
           aria-label={`Context of ${name}`}
           value={text}
           maxLength={WORK_CONTEXT_MAX}

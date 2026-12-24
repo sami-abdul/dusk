@@ -67,6 +67,15 @@ const UNDER_MOUSE = '[data-work-row]:hover, [data-work-group-line]:hover, [data-
 const REST_MS = 90;
 const lineOf = (list: HTMLElement | null, { kind, id }: Chosen) =>
   list?.querySelector<HTMLElement>(kind === 'work' ? `[data-work-row="${CSS.escape(id)}"]` : `[data-work-group-line="${CSS.escape(id)}"]`) ?? null;
+/** The room that the foot of the list got so that nothing moves under the mouse. */
+const roomUnder = (foot: HTMLElement) => parseFloat(foot.style.paddingBottom) || 0;
+/** Takes it away again as far as it is out of sight. */
+const giveBackRoom = (list: HTMLElement) => {
+  const foot = list.querySelector<HTMLElement>('[data-work-foot]');
+  if (!foot || roomUnder(foot) === 0) return;
+  const below = list.scrollHeight - list.clientHeight - list.scrollTop;
+  if (below > 0) foot.style.paddingBottom = `${Math.max(0, roomUnder(foot) - below)}px`;
+};
 /** The one whose line has the focus in it. */
 const focusedLine = (): Chosen | null => {
   const line = document.activeElement?.closest<HTMLElement>('[data-work-row], [data-work-group-line]')?.dataset;
@@ -121,6 +130,7 @@ export function WorkstreamsPage({
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   /** The one whose name is being typed, and whether in the list or in the panel. */
   const [naming, setNaming] = useState<(Chosen & Pick<OpenMenu, 'from'>) | null>(null);
+  const typedName = useRef<string | null>(null);
   /** The one whose context the menu or a key wants to have written. */
   const [writing, setWriting] = useState<Chosen | null>(null);
   const words = useDeferredValue(query);
@@ -208,7 +218,7 @@ export function WorkstreamsPage({
       list.scrollTop += off();
       // At its end the list can go no further, so the foot gets the room that is missing
       if (off() > 1 && line.matches('[data-work-foot]')) {
-        line.style.paddingBottom = `${parseFloat(getComputedStyle(line).paddingBottom) + off()}px`;
+        line.style.paddingBottom = `${roomUnder(line) + off()}px`;
         list.scrollTop += off();
       }
     };
@@ -378,6 +388,7 @@ export function WorkstreamsPage({
   const startNaming = (one: Chosen, from: OpenMenu['from']) => {
     const listed = !covered && lineOf(listRef.current, one) !== null;
     if (!listed && !wide) showSide();
+    typedName.current = null;
     setNaming({ ...one, from: listed ? from : 'panel' });
   };
   const write = (one: Chosen) => {
@@ -504,7 +515,9 @@ export function WorkstreamsPage({
     change: letter,
     undo: changes.undo,
   });
-  useWorkBack(answer.workstreams, nowMs);
+  // One in a hidden group is not in the list
+  const everyRow = useMemo(() => shownWork(answer).rows, [answer]);
+  useWorkBack(everyRow, nowMs);
 
   // ---- The parts ----
   const retry = () => current && ask(current);
@@ -655,7 +668,10 @@ export function WorkstreamsPage({
           role={nothing ? undefined : 'tabpanel'}
           aria-labelledby={nothing ? undefined : `${WORK_TAB_PREFIX}-tab-${WORK_TABS.indexOf(tab)}`}
           data-work-list
-          onScroll={(event) => { left = { ...left, scroll: event.currentTarget.scrollTop }; }}
+          onScroll={({ currentTarget: list }) => {
+            giveBackRoom(list);
+            left = { ...left, scroll: list.scrollTop };
+          }}
           className="work-list relative flex min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pt-1.5 pb-10 max-md:px-1.5"
         >
           {notes}
@@ -699,6 +715,7 @@ export function WorkstreamsPage({
               naming={naming?.from === 'row' ? naming : null}
               onMenu={onMenu}
               onNamed={onNamed}
+              typedName={typedName}
               onOpen={openWork}
               onOpenGroup={openGroup}
               onNear={near}

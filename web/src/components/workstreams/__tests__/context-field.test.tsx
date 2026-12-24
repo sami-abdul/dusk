@@ -144,3 +144,31 @@ it('opens when the menu or a key asks for it, and saves when the window goes out
   expect(onSave.mock.calls).toEqual([['Half a sent', null]]);
   expect(shown()).toBe('writing');
 });
+
+it('waits for its own text when it opens again while that is on its way', async () => {
+  const answers: ((error: unknown) => void)[] = [];
+  onSave.mockImplementation(() => new Promise((done) => { answers.push(done); }));
+  await press(button('Add context'));
+  await type('Mine');
+  await act(async () => void (textarea()!.onBlur as () => void)());
+  await view.unmount();
+  view = await mount(field({ value: 'Mine' }));
+  expect([shown(), find(view.now(), (props) => props.role === 'alert')]).toEqual(['writing', null]);
+  await act(async () => answers[0](null));
+  expect([shown(), typedContext('work', 'shop')]).toEqual(['written', null]);
+
+  // Somebody who types in it by then keeps the field, and saves on top of what the server took
+  await press(button('Edit context'));
+  await type('Mine too');
+  await act(async () => void (textarea()!.onBlur as () => void)());
+  await view.unmount();
+  view = await mount(field({ value: 'Mine too' }));
+  await type('Mine too, and');
+  Object.assign(document, { activeElement: { dataset: { workContextField: textarea()!['data-work-context-field'] } } });
+  await act(async () => answers[1](null));
+  expect([onSave.mock.calls.length, shown()]).toEqual([2, 'writing']);
+  Object.assign(document, { activeElement: {} });
+  await act(async () => void (textarea()!.onBlur as () => void)());
+  expect(onSave.mock.calls.at(-1)).toEqual(['Mine too, and', 'Mine too']);
+  await act(async () => answers[2](null));
+});

@@ -729,6 +729,8 @@ export function App() {
       if (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen || modalDialogOpen()) return;
       if (isOverlayTarget(target) || target?.closest('[role="slider"]')) return;
       if (undo) {
+        // The Workstreams page took its own last change back with this press
+        if (e.defaultPrevented) return;
         if (e.repeat || takeBackLast(view === 'inbox')) e.preventDefault();
         return;
       }
