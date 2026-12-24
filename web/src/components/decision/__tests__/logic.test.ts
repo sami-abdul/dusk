@@ -26,6 +26,7 @@ import {
   safeDefaultRows,
   selectSafeDefaults,
   sendSummary,
+  storedDraft,
   willResolve,
   type DecisionDraft,
 } from '../logic';
@@ -415,7 +416,7 @@ describe('reply preview', () => {
 });
 
 describe('stored drafts', () => {
-  it('restores a draft for the same ask, and keeps only the note, marked, for a newer ask', () => {
+  it('restores a draft for the same ask, and keeps what was typed as the note, marked, for a newer ask', () => {
     const stored = JSON.stringify({
       askMessageId: 'msg_1',
       rows: { '0': { choice: 'override', text: 'Five' }, bad: { choice: 'default' }, '1': { choice: 'nonsense', text: 7 } },
@@ -428,9 +429,45 @@ describe('stored drafts', () => {
       reopened: [0],
       note: 'half a thought',
     });
-    expect(parseStoredDraft(stored, 'msg_2')).toEqual({ ...emptyDraft('msg_2'), note: 'half a thought', askChanged: 'text' });
+    expect(parseStoredDraft(stored, 'msg_2')).toEqual({ ...emptyDraft('msg_2'), note: 'Five\nhalf a thought', askChanged: 'text' });
     expect(parseStoredDraft('{not json', 'msg_1')).toEqual(emptyDraft('msg_1'));
     expect(parseStoredDraft(null, null)).toEqual(emptyDraft(null));
+  });
+
+  describe('text typed for a question of an older ask', () => {
+    const draftOf = (rows: DecisionDraft['rows'], note = ''): DecisionDraft => ({ ...emptyDraft('msg_1'), rows, note });
+    const reopened = (draft: DecisionDraft, items: InboxCard['items']) => parseStoredDraft(storedDraft(draft, items), 'msg_2');
+
+    it('moves to the note with the number its question had in the message', () => {
+      // The second and third question of the message are left on the card.
+      const items = [item('Pick a colour', { itemNumber: 2 }), item('Pick a font', { itemNumber: 3 })];
+      expect(reopened(draftOf({ 0: { choice: 'override', text: 'Blue' }, 1: { choice: 'override', text: 'A plain one' } }, 'Thank you'), items))
+        .toEqual({ ...emptyDraft('msg_2'), note: '2. Blue\n3. A plain one\nThank you', askChanged: 'text' });
+    });
+
+    it('counts from one when the message numbered nothing, and needs no number for the only question', () => {
+      const typed = draftOf({ 1: { choice: 'override', text: 'A plain one' } });
+      expect(reopened(typed, [item('Pick a colour'), item('Pick a font')]).note).toBe('2. A plain one');
+      expect(reopened(draftOf({ 0: { choice: 'override', text: 'Blue' } }), [item('Pick a colour')]).note).toBe('Blue');
+    });
+
+    it('stays when no choice was made yet, and goes when another choice took its place', () => {
+      const items = [item('Pick a colour'), item('Pick a font')];
+      expect(reopened(draftOf({ 0: { choice: null, text: 'Bl' }, 1: { choice: 'default', text: 'Not this one' } }), items).note).toBe('1. Bl');
+      expect(reopened(draftOf({ 1: { choice: 'default', text: 'Not this one' } }), items)).toEqual(emptyDraft('msg_2'));
+    });
+
+    it('keeps the mark that an earlier reply may have arrived, through more than one newer ask', () => {
+      const first = parseStoredDraft(storedDraft({ ...draftOf({ 0: { choice: 'override', text: 'Blue' } }, 'And hurry'), askChanged: 'reply' },
+        [item('Pick a colour'), item('Pick a font')]), 'msg_2');
+      expect(first).toEqual({ ...emptyDraft('msg_2'), note: '1. Blue\nAnd hurry', askChanged: 'reply' });
+      expect(parseStoredDraft(storedDraft(first, [item('Something else')]), 'msg_3')).toEqual({ ...first, askMessageId: 'msg_3' });
+    });
+
+    it('is not lost to numbers that make no sense', () => {
+      const stored = JSON.stringify({ ...draftOf({ 1: { choice: 'override', text: 'Five' } }), numbers: ['x', null] });
+      expect(parseStoredDraft(stored, 'msg_2').note).toBe('2. Five');
+    });
   });
 
   it('knows an untouched draft from one worth keeping', () => {

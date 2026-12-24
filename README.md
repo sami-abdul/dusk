@@ -33,7 +33,7 @@ If somebody gave you Dusk as a file, use `tar -xzf ~/Downloads/dusk.tar.gz -C ~/
 
 ## What happens next
 
-The command fetches the packages Dusk needs, builds it and starts it. That takes a few minutes. It ends with the address of your Dusk, <http://127.0.0.1:8470>. Open it in your browser. From now on Dusk starts by itself whenever you log in.
+The command fetches the packages Dusk needs, builds it and starts it. That takes a few minutes. It ends with the address of your Dusk, <http://127.0.0.1:8470>. Open it in your browser. From now on Dusk starts by itself whenever you log in. A Mac tells you that `node` was added as a background item. That is Dusk.
 
 Dusk begins with a sample inbox to try. Then choose **Set up mine**. Dusk connects to T3 Code, shows what comes in, asks which plan may tidy up, offers to connect your tools, and asks when it may alert you. **Skip** leaves all of that for later. You find it again in **Settings** under **Run setup again**.
 
@@ -75,7 +75,7 @@ Dusk has no server of its own and counts nothing about you. Something leaves you
 |---|---|
 | You install or update Dusk | It fetches its code from GitHub and packages from npm. |
 | T3 Code links other computers | Their threads come to Dusk and your replies go to them, directly or through T3 Connect. |
-| You connect a tool such as GitHub, Slack or Gmail | Dusk asks that tool what waits on you. A message to a person leaves only after you confirm it. |
+| You connect a tool such as GitHub, Slack or Missive | Dusk asks that tool what waits on you. A message to a person leaves only after you confirm it. |
 | You pick a plan for tidying | Open questions, failed checks and conversations that wait on you go to that plan, for example Claude, with sender, channel, subject and day. When it cannot run, they go to another of your plans. |
 | You turn on alerts | The title and the first words go to your phone or browser, encrypted, through the service its maker runs for alerts. |
 | You set dictation up | It fetches packages from PyPI and a speech model from Hugging Face. What you say stays here. |

@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +7,7 @@ import { BRAND } from '@dusk/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const { command } = await import(path.join(REPO, 'scripts/lib/product.mjs'));
 
 const cleanup: string[] = [];
 afterEach(() => {
@@ -148,7 +149,7 @@ describe('Keeping Dusk running', () => {
     const plist = path.join(s.home, 'Library', 'LaunchAgents', 'second-copy.plist');
     const body = readFileSync(plist, 'utf8').replace(process.execPath, '/gone/R&amp;D/node');
     writeFileSync(plist, body);
-    const again = 'the Node.js of the second-copy service is gone from /gone/R&D/node. Run: scripts/keep-running.sh install --name second-copy';
+    const again = `the Node.js of the second-copy service is gone from /gone/R&D/node. Run: sh "${realpathSync(s.checkout)}/scripts/keep-running.sh" install --name second-copy`;
     // The process goes on without the file it was started from.
     expect(status()).toMatch(/ still runs, but it cannot start again: /);
     expect(status()).toContain(again);
@@ -270,7 +271,7 @@ describe('Keeping Dusk running', () => {
     const installed = s.run('Darwin', 'install', '--name', 'dusk-test');
     expect(installed.code).toBe(1);
     expect(installed.out).toContain('Bootstrap failed: 5: Input/output error');
-    expect(installed.out).toContain('scripts/keep-running.sh install --name dusk-test');
+    expect(installed.out).toContain('/scripts/keep-running.sh" install --name dusk-test');
     expect(installed.out).not.toContain('now runs as');
   });
 
@@ -346,11 +347,30 @@ describe('Keeping Dusk running', () => {
     expect(s.calls()).toEqual([]);
   });
 
+  it('names a command the way it works in the folder somebody is in', () => {
+    const s = scratch();
+    const home = realpathSync(s.home);
+    const next = (folder: string, cwd: string) => /Run: (.+)\n/.exec(execFileSync('sh', [path.join(folder, 'scripts', 'keep-running.sh'), 'status'], {
+      cwd, encoding: 'utf8', env: { HOME: home, PATH: '/usr/bin:/bin', KEEP_RUNNING_OS: 'Linux' },
+    }))![1];
+    const checkout = realpathSync(s.checkout);
+    expect(next(checkout, checkout)).toBe('sh scripts/keep-running.sh install');
+    expect(next(checkout, home)).toBe(`sh "${checkout}/scripts/keep-running.sh" install`);
+    renameSync(checkout, path.join(home, 'dusk'));
+    expect(next(path.join(home, 'dusk'), '/')).toBe('sh ~/dusk/scripts/keep-running.sh install');
+    // A shell reads the same folder in it, whatever its name, and the other scripts print it the same.
+    const odd = path.join(home, 'my $apps & "x"');
+    renameSync(path.join(home, 'dusk'), odd);
+    expect(next(odd, '/')).toBe(command(odd, 'keep-running.sh install'));
+    const typed = next(odd, '/')!.replace(/^sh (.+) install$/, 'printf %s $1');
+    expect(execFileSync('sh', ['-c', typed], { encoding: 'utf8' })).toBe(path.join(odd, 'scripts', 'keep-running.sh'));
+  });
+
   it('asks for a build first, and refuses a name that is not plain', () => {
     const s = scratch(false);
     const result = s.run('Linux', 'install');
     expect(result.code).toBe(1);
-    expect(result.out).toBe(`${BRAND.name} is not built yet. Run: sh scripts/install.sh\n`);
+    expect(result.out).toBe(`${BRAND.name} is not built yet. Run: sh "${realpathSync(s.checkout)}/scripts/install.sh"\n`);
     expect(s.run('Linux', 'install', '--name', '../evil').code).toBe(2);
     expect(s.run('Linux', 'install', '--name', '-evil').code).toBe(2);
     expect(s.calls()).toEqual([]);

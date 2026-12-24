@@ -1,18 +1,23 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ArrowLeft, CheckCheck, Clock, ExternalLink, EyeOff, RotateCcw, Send, SlidersHorizontal } from 'lucide-react';
+import { REPLY_MAX_CHARS } from '@dusk/shared';
+import { AskChangedLine } from '@/components/composer/AskChangedLine';
+import { buildExpectedReplyItems } from '@/components/composer/useCardReply';
 import { typedText, withTypedText } from '@/components/decision/logic';
 import { keptText, useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES } from '@/components/inbox/card-actions';
 import { buildCardStatusGuard, buildUndoCardStatusGuard } from '@/components/inbox/CardDetail';
+import { Banner, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
-import { api, ApiError, formatLocalTime } from '@/lib/api';
+import { api, ApiError, formatLocalTime, replyFailure } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { closedReason } from '@/lib/closed-reason';
-import { askKey, environmentsApi, openThread, type Source } from '@/lib/environments-api';
-import type { DashboardSnapshot, InboxCard, Priority } from '@/lib/types';
+import { readCardDraft, writeCardDraft } from '@/lib/draft-store';
+import { askKey, openThread, type Source } from '@/lib/environments-api';
+import type { DashboardSnapshot, InboxCard, Priority, ReplyFailure } from '@/lib/types';
 
 // crypto.randomUUID is unavailable on an HTTP LAN origin.
 function newRequestId() {
@@ -21,6 +26,41 @@ function newRequestId() {
   bytes[6] = (bytes[6] & 15) | 64;
   bytes[8] = (bytes[8] & 63) | 128;
   return Array.from(bytes, (byte, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + byte.toString(16).padStart(2, '0')).join('');
+}
+
+/** The last answer that set out from a card and is not known to be in T3. `missed`: it surely is not. */
+interface Tried { id: string; ask: string | null; answer: string; missed?: boolean }
+// Its key is no draft's: the text is one, and a reload of the page loses nothing here.
+const triedKey = (card: InboxCard) => 'ci.tried.' + card.id;
+const noteTried = (card: InboxCard, last: Tried | null) => writeCardDraft(triedKey(card), last && JSON.stringify(last));
+function triedLast(card: InboxCard): Tried | null {
+  try {
+    return JSON.parse(readCardDraft(triedKey(card)) ?? 'null') as Tried | null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Notes the name a card's answer goes out under. The same words for the same ask keep it until they are
+ * through, also after a reload, so sending them again never posts them twice.
+ */
+function requestFor(card: InboxCard, answer: string): Tried {
+  const last = triedLast(card);
+  const ask = card.askMessageId ?? null;
+  const request = { id: last?.ask === ask && last.answer === answer ? last.id : newRequestId(), ask, answer };
+  noteTried(card, request);
+  return request;
+}
+
+/** Why an answer did not go through, and what sending it again would do. */
+function NotSent({ failure: { error, repeat, mayHaveArrived } }: { failure: ReplyFailure }) {
+  return <Banner role="alert" status="warning" size="compact" data-reply-failed>
+    <BannerTitle>
+      {!mayHaveArrived ? 'Not sent' : repeat ? 'Not known yet whether it arrived' : 'It may have arrived. Look in T3 before you send it again.'}
+    </BannerTitle>
+    <BannerDescription>{error}{repeat && ' You can send it again. It arrives only once.'}</BannerDescription>
+  </Banner>;
 }
 
 export function MachineBadge({ item }: { item: object }) {
@@ -104,24 +144,54 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
   // computer's own card is shown there while its history can be read, and here while it cannot.
   const { draft, replaceDraft, clear } = useDecisionDraft(card);
   const text = typedText(draft, card.items);
-  // Another ask can take over this card. What was reviewed or sent was for the ask before, so both name theirs.
+  const answer = text.trim();
+  const over = answer.length - REPLY_MAX_CHARS;
+  // Another ask can take over this card, and the agent can change the words of the one it shows. What was reviewed
+  // or sent was for what stood here before, so both name it.
   const ask = askKey(source);
+  const read = JSON.stringify([ask, card.body]);
   const [reviewed, setReviewed] = useState<string | null>(null);
-  const [reply, setReply] = useState<{ ask: string; state: 'sending' | 'sent' | 'uncertain'; error?: string } | null>(null);
-  const reviewing = reviewed === ask;
-  const state = reply?.ask === ask ? reply.state : 'editing';
+  const [reply, setReply] = useState<{ read: string; state: 'sending' | 'sent' | 'stays open' } | null>(null);
+  // Its text is in the box, so it stands until that is edited or sent again, or another ask comes.
+  const [failed, setFailed] = useState<{ ask: string; failure: ReplyFailure } | null>(null);
+  const failure = failed?.ask === ask ? failed.failure : null;
+  const last = draft.askChanged ? triedLast(card) : null;
+  const mayHaveArrived = last && !last.missed && last.answer === answer && last.ask !== (card.askMessageId ?? null);
+  const reviewing = reviewed === read;
+  const askChanged = draft.askChanged ?? (reviewed !== null && !reviewing ? 'text' : undefined);
+  const state = reply?.read === read ? reply.state : 'editing';
+  // The buttons below the text come and go, so with each change the focus stays with the text and Tab leads on.
+  const box = useRef<HTMLTextAreaElement>(null);
+  const review = (of: string | null) => {
+    setReviewed(of);
+    box.current?.focus({ preventScroll: true });
+  };
   const send = async () => {
-    if (source.stale || !reviewing || state !== 'editing') return;
-    setReply({ ask, state: 'sending' });
+    if (!reviewing || state === 'sending') return;
+    setReply({ read, state: 'sending' });
+    setFailed(null);
+    const request = requestFor(card, answer);
     try {
-      await environmentsApi.reply(source, ask, text.trim(), newRequestId());
-      // Kept until now, so a reply that did not go out is there again. The server refuses a second one to an answered ask.
+      const { keptOpen, snapshot } = await api.replyCard(card.id, answer, {
+        expectedAskMessageId: card.askMessageId ?? null, expectedItems: buildExpectedReplyItems(card),
+        clientRequestId: request.id, markDone: card.kind !== 'outbound_draft',
+      });
+      noteTried(card, null);
+      // Kept until now, so a reply that did not go out is there again.
       if (keptText(card) === text) clear();
-      setReply({ ask, state: 'sent' });
+      setReviewed(null);
+      setReply({ read, state: keptOpen ? 'stays open' : 'sent' });
       // The answered card closes and the next one opens, so the page says it where it stays.
       cardToast.success('Reply sent to ' + source.environmentName, { ...cardToastRef(card), description: card.summary.slice(0, 80) });
+      onSnapshot(snapshot);
     } catch (e) {
-      setReply({ ask, state: 'uncertain', error: (e as Error).message });
+      setReply(null);
+      const why = replyFailure(e);
+      noteTried(card, { ...request, missed: !why.mayHaveArrived });
+      setFailed({ ask, failure: why });
+      // The button that was pressed took the focus with it, unless the person has gone on to something else.
+      const at = box.current;
+      if (at && at.ownerDocument.activeElement === at.ownerDocument.body) at.focus({ preventScroll: true });
     }
   };
   return <article className="flex flex-1 flex-col gap-5 overflow-y-auto p-6 text-sm text-ink">
@@ -137,22 +207,33 @@ export function EnvironmentCard({ card, onBack, onSnapshot }: {
     {source.signIn ? <a className="text-brand-ink" href="?view=settings&tab=connections">Manage connections</a>
       : <div className="max-w-prose whitespace-pre-wrap break-words leading-relaxed">{card.body}</div>}
     {!source.signIn && !source.request && card.status === 'open' && <>
-      {source.stale ? <p>Replies are paused until this machine reconnects.</p>
-        : source.readOnly ? <p data-read-only>{source.environmentName} can be read, but not answered from here.{' '}
+      {source.readOnly && !text ? <p data-read-only>{source.environmentName} can be read, but not answered from here.{' '}
           <a className="text-brand-ink" href="?view=settings&tab=connections">Allow replies in Connections</a></p>
         : state === 'sent' ? <p role="status">Reply sent to {source.environmentName}.</p>
-        : state === 'uncertain' ? <p role="alert">{reply?.error} Check the thread in T3 before sending again.</p>
         : <div className="mt-auto space-y-3">
+          {state === 'stays open' && <p role="status">Sent to {source.environmentName}. This card stays open.</p>}
+          {askChanged && <AskChangedLine mark={mayHaveArrived ? 'reply' : askChanged} />}
+          {failure && <NotSent failure={failure} />}
           <label className="block font-medium">Reply to {source.environmentName}
-            <textarea className="mt-2 block w-full rounded-xl border border-hairline-strong bg-surface p-3 font-normal"
-              rows={5} maxLength={64000} value={text} readOnly={reviewing}
-              onChange={(e) => replaceDraft(withTypedText(draft, e.target.value))} />
+            <textarea ref={box} className="mt-2 block w-full rounded-xl border border-hairline-strong bg-surface p-3 font-normal"
+              rows={5} value={text} readOnly={reviewing} aria-invalid={over > 0}
+              onChange={(e) => {
+                replaceDraft(withTypedText(draft, e.target.value));
+                setReviewed(null);
+                setReply(null);
+                setFailed(null);
+              }} />
           </label>
+          {over > 0 && <p role="alert" className="text-xs text-[var(--u-urgent-ink)]">
+            {over.toLocaleString()} {over === 1 ? 'character' : 'characters'} too long. Shorten it before you send it.
+          </p>}
           <div className="flex justify-end gap-2">
             {reviewing ? <>
-              <Button type="button" variant="tertiary" disabled={state === 'sending'} onClick={() => setReviewed(null)}>Edit</Button>
-              <Button type="button" leadingIcon={Send} loading={state === 'sending'} onClick={send}>Confirm and send</Button>
-            </> : <Button type="button" disabled={!text.trim()} onClick={() => setReviewed(ask)}>Review reply</Button>}
+              <Button type="button" variant="tertiary" disabled={state === 'sending'} onClick={() => review(null)}>Edit</Button>
+              <Button type="button" leadingIcon={Send} loading={state === 'sending'} onClick={send}>
+                {failure ? 'Send again' : 'Confirm and send'}
+              </Button>
+            </> : <Button type="button" disabled={!answer || over > 0} onClick={() => review(read)}>Review reply</Button>}
           </div>
         </div>}
     </>}
