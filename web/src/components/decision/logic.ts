@@ -15,6 +15,7 @@ import {
   requiresExplicitAnswer,
   stepAsksForWords,
   type DefaultNote,
+  type Needed,
   type OwnDefault,
 } from '@dusk/shared';
 import { plainWords } from '@dusk/shared/markdown';
@@ -24,6 +25,8 @@ export interface StoredAnswer {
   choice: DecisionChoice;
   text: string;
   answeredAt: string;
+  /** No button was pressed: something the person wrote to the agent settled it, and `text` holds those words. */
+  by?: 'words';
   /** Sent, but not known to have arrived. Until then it cannot be changed here. */
   onItsWay?: boolean;
 }
@@ -61,6 +64,10 @@ export interface RowModel {
   answered: StoredAnswer | null;
   /** Latest server revision timestamp for this item (advances on answers and defers), or null if untouched. */
   revision: string | null;
+  /** When the person said "Not now" to it, or told the agent to wait, unless something else has happened to it since. */
+  heldAt?: string;
+  /** The person moved it to another day in their own words. It is still open, and stands under that day. */
+  moved?: Needed;
   /** What the picked plan read of this item. */
   reading?: NeedsOperatorItem['reading'];
 }
@@ -178,6 +185,7 @@ export function readAnswered(card: Pick<InboxCard, 'askMessageId' | 'items' | 'm
       choice: entry.choice as DecisionChoice,
       text: typeof entry.text === 'string' ? entry.text : '',
       answeredAt: typeof entry.answeredAt === 'string' ? entry.answeredAt : '',
+      ...(entry.by === 'words' && { by: 'words' as const }),
       ...(entry.onItsWay && { onItsWay: entry.onItsWay }),
     };
   }
@@ -187,19 +195,21 @@ export function readAnswered(card: Pick<InboxCard, 'askMessageId' | 'items' | 'm
 /**
  * Per-item revision timestamps recorded by the server for this ask (advances on both answers and
  * defers so a deferred item still carries a newer revision even after `items[i]` is cleared).
+ * `held` has those of a defer alone.
  */
 export function readRevisions(
-  card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
+  card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>,
+  of: 'revisions' | 'held' = 'revisions'
 ): Record<number, string> {
   const raw = card.metadata?.answeredDecisions;
   if (!raw || typeof raw !== 'object') return {};
-  const state = raw as { askMessageId?: unknown; revisions?: unknown };
-  if (!state.revisions || typeof state.revisions !== 'object') return {};
+  const state = raw as { askMessageId?: unknown; revisions?: unknown; held?: unknown };
+  if (!state[of] || typeof state[of] !== 'object') return {};
   const storedAsk = typeof state.askMessageId === 'string' ? state.askMessageId : null;
   if (storedAsk !== (card.askMessageId ?? null)) return {};
 
   const out: Record<number, string> = {};
-  const entries = state.revisions as Record<string, unknown>;
+  const entries = state[of] as Record<string, unknown>;
   for (let i = 0; i < card.items.length; i++) {
     const rev = entries[String(i)];
     if (typeof rev === 'string' && rev.trim()) {
@@ -215,6 +225,9 @@ export function rowRevision(
 ): string | null {
   return row.revision !== undefined ? row.revision : (row.answered?.answeredAt ?? null);
 }
+
+/** Whether the person's own words settled it. What they choose or type for it here counts more, so the two are no conflict. */
+export const settledByWords = (row: Pick<RowModel, 'answered'>): boolean => row.answered?.by === 'words';
 
 /** What an answer says about the default of its row. */
 type RowDefault = Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'own' | 'sensitive'>>;
@@ -259,6 +272,7 @@ function describeItem(
   // Every ask that names something to do gets "Done", first before a bare "Approve" (or "Go ahead") without a concrete default.
   if (canDo) presses.push('done');
   if (yesNo && !hasDefault) presses.push('approve');
+  const moved = item.needed?.saidBy === 'person' ? item.needed : null;
   return {
     index,
     number: item.itemNumber ?? index + 1,
@@ -272,11 +286,12 @@ function describeItem(
     own,
     note: hasDefault || own ? null : readDefaultNote(item.defaultNote),
     presses: item.reading ? [] : presses,
-    safe: undoable && !item.reading,
+    safe: undoable && !item.reading && !moved,
     sensitive,
     deadline: { deadlineAt: item.deadlineAt ?? null, deadlinePkt: item.deadlinePkt ?? null, needed: item.needed ?? null },
     answered,
     revision,
+    ...(moved && { moved }),
     ...(item.reading && { reading: item.reading }),
   };
 }
@@ -285,10 +300,12 @@ function describeItem(
 export function buildRowModels(card: Pick<InboxCard, 'kind' | 'askMessageId' | 'items' | 'metadata'>): RowModel[] {
   const answered = readAnswered(card);
   const revisions = readRevisions(card);
+  const held = readRevisions(card, 'held');
   return card.items.map((item, index) => {
     const ans = answered[index] ?? null;
     const revision = revisions[index] ?? ans?.answeredAt ?? null;
-    return describeItem(card, item, index, ans, revision);
+    const row = describeItem(card, item, index, ans, revision);
+    return !ans && revision && held[index] === revision ? { ...row, heldAt: revision } : row;
   });
 }
 
@@ -345,6 +362,15 @@ export function rowDue(row: Pick<RowModel, 'deadline'>, nowMs = Date.now(), time
   if (!when) return null;
   const due = formatWhenChip(when, nowMs, timeZone);
   return due.ms === null ? null : due;
+}
+
+/** "Tue 29 Dec", or "Tue 29 Dec, 09:30" where they named a time. A day alone is a date on a calendar, the same in every zone. */
+export function dayWords({ day, at }: Pick<Needed, 'day' | 'at'>): string {
+  const when = new Date(at ?? day);
+  if (Number.isNaN(when.getTime())) return day;
+  const say = (part: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-GB', { ...part, ...(!at && { timeZone: 'UTC' }) }).format(when);
+  const date = `${say({ weekday: 'short' })} ${say({ day: 'numeric', month: 'short' })}`;
+  return at ? `${date}, ${say({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}` : date;
 }
 
 /**
@@ -409,7 +435,7 @@ export function rowDraftStaleReason(
   // Legacy drafts (saved before `baseAnsweredAt` existed) have unknown provenance (`null`),
   // so any server answer or revision triggers a conflict instead of silently adopting it.
   const baseRevision = entry?.baseAnsweredAt !== undefined ? entry.baseAnsweredAt : null;
-  if (currentRevision !== baseRevision) return 'revision';
+  if (currentRevision !== baseRevision && !settledByWords(row)) return 'revision';
   if (isRowDefaultStale(row, entry)) return 'default_changed';
   if (isRowAskStale(row, entry, isReopened)) return 'ask_changed';
   return null;
@@ -429,14 +455,34 @@ export function isRowDraftStale(
   return rowDraftStaleReason(row, entry, isReopened) !== null;
 }
 
-/** A row still needs the operator: not answered yet, opened again, or holding a stale staged edit. */
+/** A row still needs the operator: not answered yet, opened again, or holding an edit that is stale or newer than their words. */
 export function isPending(row: RowModel, draft: DecisionDraft): boolean {
   const reopened = draft.reopened.includes(row.index);
+  const entry = draft.rows[String(row.index)];
   return (
     row.answered === null ||
     reopened ||
-    isRowDraftStale(row, draft.rows[String(row.index)], reopened)
+    (settledByWords(row) && Boolean(entry && (entry.choice !== null || entry.text.trim()))) ||
+    isRowDraftStale(row, entry, reopened)
   );
+}
+
+/**
+ * The draft once later words of the person, or Undo, have opened items again that their words had settled. What was chosen or
+ * typed for such an item stands as it is, and one that was only opened by hand is open by itself now.
+ */
+export function openedByWords(draft: DecisionDraft, before: RowModel[], now: RowModel[]): DecisionDraft {
+  const opened = now.filter(({ index, ask, answered }) =>
+    answered === null && before.some((row) => row.index === index && row.ask === ask && settledByWords(row)) &&
+    (draft.rows[index] || draft.reopened.includes(index)));
+  if (opened.length === 0) return draft;
+  const rows = { ...draft.rows };
+  for (const row of opened) {
+    const entry = rows[row.index];
+    if (entry?.choice || entry?.text.trim()) rows[row.index] = { ...entry, baseAnsweredAt: rowRevision(row) };
+    else delete rows[row.index];
+  }
+  return { ...draft, rows, reopened: draft.reopened.filter((index) => !opened.some((row) => row.index === index)) };
 }
 
 export function pendingRows(rows: RowModel[], draft: DecisionDraft): RowModel[] {
@@ -570,8 +616,7 @@ export function buildSelections(rows: RowModel[], draft: DecisionDraft): BuiltSe
     const entry = draft.rows[String(row.index)];
     if (!entry?.choice) continue;
     if (!choicesFor(row).includes(entry.choice)) continue;
-    const expectedPriorAnsweredAt =
-      entry.baseAnsweredAt !== undefined ? entry.baseAnsweredAt : null;
+    const expectedPriorAnsweredAt = settledByWords(row) ? rowRevision(row) : (entry.baseAnsweredAt ?? null);
     const expectedAsk = entry.baseAsk !== undefined ? entry.baseAsk : rowAskText(row);
     const expectedContext =
       entry.baseContext !== undefined ? entry.baseContext : rowContextText(row);
@@ -667,7 +712,10 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
     return {};
   }
 
-  const latestAnswered = readAnswered(refreshedCard);
+  const answeredNow = readAnswered(refreshedCard);
+  const byWords = (idx: number) => answeredNow[idx]?.by === 'words';
+  // What the person's own words settled gives way to what they chose here.
+  const latestAnswered = (idx: number) => Boolean(answeredNow[idx]) && !byWords(idx);
   const latestRevisions = readRevisions(refreshedCard);
   const priorBaseFor = (idx: number): string | null | undefined => {
     const fromPrev =
@@ -680,7 +728,7 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
   };
   const revisionChanged = (idx: number): boolean => {
     const latestRev = latestRevisions[idx] ?? null;
-    if (!latestRev) return false;
+    if (!latestRev || byWords(idx)) return false;
     const prior = priorBaseFor(idx) ?? null;
     return latestRev !== prior;
   };
@@ -739,7 +787,7 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
     for (const [key, row] of Object.entries(previousDraft.rows)) {
       const idx = Number(key);
       if (!Number.isInteger(idx) || idx < 0 || idx >= refreshedCard.items.length) continue;
-      if (latestAnswered[idx] || revisionChanged(idx) || askChanged(idx) || defaultChanged(idx, row.choice)) continue;
+      if (latestAnswered(idx) || revisionChanged(idx) || askChanged(idx) || defaultChanged(idx, row.choice)) continue;
       if (row.choice === null && row.text.trim() === '') continue;
       const entry: RowDraft = {
         choice: row.choice,
@@ -760,7 +808,7 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
     // It belongs to a reading that the card may have no more, so it is chosen anew.
     if (sel.choice === 'offered') continue;
     if (!Number.isInteger(sel.index) || sel.index < 0 || sel.index >= refreshedCard.items.length) continue;
-    if (latestAnswered[sel.index] || revisionChanged(sel.index) || askChanged(sel.index) || defaultChanged(sel.index, sel.choice)) continue;
+    if (latestAnswered(sel.index) || revisionChanged(sel.index) || askChanged(sel.index) || defaultChanged(sel.index, sel.choice)) continue;
     const key = String(sel.index);
     if (nextRows[key]?.choice) continue;
     const entry: RowDraft = {
@@ -784,7 +832,7 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
     for (const [key, row] of Object.entries(currentDraft.rows)) {
       const idx = Number(key);
       if (!Number.isInteger(idx) || idx < 0 || idx >= refreshedCard.items.length) continue;
-      if (latestAnswered[idx]) continue;
+      if (latestAnswered(idx)) continue;
       if (row.choice === null && row.text.trim() === '') continue;
       const entry: RowDraft = {
         choice: row.choice,

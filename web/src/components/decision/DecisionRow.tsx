@@ -1,5 +1,6 @@
 import { forwardRef, useRef } from 'react';
-import { Check, Clock, RotateCcw } from 'lucide-react';
+import { CalendarClock, Check, Clock, RotateCcw } from 'lucide-react';
+import { plainWords } from '@dusk/shared/markdown';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { Button } from '@/components/ui/button';
@@ -18,7 +19,12 @@ import {
   type RowDraft,
   type RowModel,
   type RowStaleReason,
+  type StoredAnswer,
 } from './logic';
+import { MovedLine } from './MovedLine';
+
+/** The person's own words that settled an item, without the marks they wrote them with, or null when a button did. */
+const wordsOf = ({ by, text }: StoredAnswer): string | null => (by === 'words' && plainWords(text).trim()) || null;
 
 /** A text field that is as tall as what was typed into it, up to a cap. */
 function GrowingInput({
@@ -73,6 +79,14 @@ export interface DecisionRowProps {
   draft: RowDraft;
   /** False for an item that is answered, or its answer on its way, and not opened again: it shows as one closed line. */
   pending: boolean;
+  /** The person's words settled it while somebody is at the panel, so it keeps its size for now. */
+  waiting?: boolean;
+  /** Nothing is left to do for it. While it is still open, a tick in place of its number says so. */
+  settled?: boolean;
+  /** Later words of the person opened it again while somebody is at the panel, so it stands folded for now, and says so. */
+  openAgain?: boolean;
+  /** The person's words gave it another day while somebody is at the panel, so it still shows the one before. */
+  moves?: boolean;
   /** True when another tab updated this row's answer or the agent's proposed default changed after staging. */
   stale?: boolean;
   /** Why this row is stale (`'revision'` vs `'default_changed'`). */
@@ -86,9 +100,10 @@ export interface DecisionRowProps {
   disabled: boolean;
   /**
    * Sends the default, for the only question that is still open. "Approve default" then does it at one press, until
-   * something is chosen or typed for the question. Elsewhere it makes a choice, as every other button does.
+   * something is chosen or typed for the question. Elsewhere it makes a choice, as every other button does. Null while
+   * it has to stay as large as that button, below a hand, and only makes a choice by now.
    */
-  onTake?: () => Promise<void>;
+  onTake?: (() => Promise<void>) | null;
   /** The default is on its way out from that button right now. */
   taking?: boolean;
   /** What that button says when it was not sent. */
@@ -100,6 +115,10 @@ export interface DecisionRowProps {
   onReopen: () => void;
   onKeepAnswer: () => void;
   onReviewLatest?: () => void;
+  /** Gives it its old day back. */
+  onUndoMove?: () => void;
+  /** Its old day is on the way back. */
+  movingBack?: boolean;
   onActivate: () => void;
   registerInput: (el: HTMLTextAreaElement | null) => void;
 }
@@ -113,50 +132,69 @@ const TAKE_PLACE = { sm: 'h-8 min-w-38', md: 'h-10 min-w-44', lg: 'h-12 min-w-50
  * with a tick, and a click opens it again.
  */
 export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function DecisionRow(
-  { row, draft, pending, stale = false, staleReason = null, multi, roomy = false, active, disabled, onTake, taking = false, notSent = 'Not sent', resetKey, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
+  { row, draft, pending, waiting = false, settled = false, openAgain = false, moves = false, stale = false, staleReason = null, multi, roomy = false, active, disabled, onTake, taking = false, notSent = 'Not sent', resetKey, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onUndoMove, movingBack = false, onActivate, registerInput },
   ref
 ) {
   const touch = useFinger();
+  const words = row.answered && wordsOf(row.answered);
   if (!pending && row.answered) {
     const { onItsWay } = row.answered;
     return (
-      <div ref={ref} data-decision-row data-index={row.index} data-state={onItsWay ? 'on-its-way' : 'answered'} className="group/answered">
+      <div ref={ref} data-decision-row data-index={row.index} data-state={openAgain ? 'open-again' : onItsWay ? 'on-its-way' : 'answered'} className="group/answered">
         <button
           type="button"
           onClick={onReopen}
           disabled={disabled || Boolean(onItsWay)}
-          aria-label={`${multi ? `Question ${row.number}` : 'Question'} answered. ${answerWords(row.answered)}. ${onItsWay ? 'On its way' : 'Change the answer'}`}
+          aria-label={openAgain ? `${multi ? `Question ${row.number}` : 'The question'} is open again. Answer it`
+            : `${multi ? `Question ${row.number}` : 'Question'} answered. ${answerWords(row.answered)}. ${onItsWay ? 'On its way' : 'Change the answer'}`}
           className={cn(
-            'flex w-full items-center gap-2 rounded-lg px-2.5 text-left transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none',
+            'flex w-full gap-2 rounded-lg px-2.5 text-left transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none',
+            // The tick, the number and "Change" stay on the first line when the person's words stand below it
+            words ? 'items-start' : 'items-center',
             roomy ? 'min-h-11 py-2.5' : 'py-1.5'
           )}
         >
           {onItsWay ? (
             <Clock size={14} className="mx-px shrink-0 text-[var(--ink-tertiary)]" aria-hidden />
           ) : (
-            <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--ok-soft)] text-[var(--ok-ink)]">
-              <Check size={10} strokeWidth={3.2} aria-hidden />
+            <span
+              className={cn(
+                'flex h-4 w-4 shrink-0 items-center justify-center rounded-full',
+                openAgain ? 'border border-[var(--hairline-strong)]' : 'bg-[var(--ok-soft)] text-[var(--ok-ink)]',
+                words && 'mt-px'
+              )}
+            >
+              {!openAgain && <Check size={10} strokeWidth={3.2} aria-hidden />}
             </span>
           )}
           {multi && (
-            <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]">{row.number}</span>
+            <span className="shrink-0 font-mono text-[11px] leading-[18px] tabular-nums text-[var(--ink-tertiary)]">{row.number}</span>
           )}
-          <span className="min-w-0 flex-1 truncate text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
-            <InlineMarkdown plainLinks text={row.ask} />
+          <span className="min-w-0 flex-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
+            <span className="block truncate">
+              <InlineMarkdown plainLinks text={row.ask} />
+            </span>
+            {words && (
+              <span data-answer-words className="line-clamp-2 text-[12px] leading-[17px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">
+                “{words}”
+              </span>
+            )}
           </span>
-          <span className="max-w-[46%] shrink-0 truncate text-[12px] leading-[18px] text-[var(--ink-tertiary)]">
-            {answerWords(row.answered)}
-          </span>
+          {!words && (
+            <span className="max-w-[46%] shrink-0 truncate text-[12px] leading-[18px] text-[var(--ink-tertiary)]">
+              {answerWords(row.answered)}
+            </span>
+          )}
           <span
             className={cn(
-              'shrink-0',
+              'shrink-0 leading-[18px]',
               onItsWay ? 'text-[var(--ink-tertiary)]' : 'text-[var(--brand-ink)]',
               roomy ? 'text-[12px]' : 'text-[11px]',
               // A finger cannot hover, so on a phone the word is always there
-              !roomy && !onItsWay && 'opacity-0 transition-opacity group-hover/answered:opacity-100 group-focus-within/answered:opacity-100'
+              !roomy && !onItsWay && !openAgain && 'opacity-0 transition-opacity group-hover/answered:opacity-100 group-focus-within/answered:opacity-100'
             )}
           >
-            {onItsWay ? 'On its way' : 'Change'}
+            {onItsWay ? 'On its way' : openAgain ? 'Open again' : 'Change'}
           </span>
         </button>
       </div>
@@ -166,6 +204,8 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
   const choices = choicesFor(row);
   const proposal = proposalLine(row);
   const due = rowDue(row);
+  // The line of a moved item says its day already, until that day is near
+  const showsDue = due && !(row.moved && due.tone === 'later');
   const takeSize = roomy ? 'lg' : touch ? 'md' : 'sm';
   const takeNow = !stale && draft.choice === null && draft.text.trim() === '' ? onTake : undefined;
 
@@ -176,6 +216,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
       data-decision-row
       data-index={row.index}
       data-state="pending"
+      data-settled={(waiting && settled) || undefined}
       data-choice={draft.choice ?? 'none'}
       data-active={active ? 'true' : undefined}
       onPointerDown={onActivate}
@@ -192,9 +233,12 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
         {multi && (
           <span
             aria-hidden
-            className="mt-px flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md bg-[var(--surface-subtle)] px-1 font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]"
+            className={cn(
+              'mt-px flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md px-1 font-mono text-[11px] tabular-nums',
+              waiting && settled ? 'bg-[var(--ok-soft)] text-[var(--ok-ink)]' : 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)]'
+            )}
           >
-            {row.number}
+            {waiting && settled ? <Check size={11} strokeWidth={3} /> : moves ? <CalendarClock size={12} /> : row.number}
           </span>
         )}
         <div className="min-w-0 flex-1">
@@ -214,7 +258,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
             className="mt-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)] [overflow-wrap:anywhere]"
           >
             {/* The gap belongs to the words, so a time that goes on the next line starts at its edge */}
-            <span className={due ? 'mr-1' : undefined}>
+            <span className={showsDue ? 'mr-1' : undefined}>
               <span className="text-[var(--ink-tertiary)]">{proposal.lead}</span>
               {proposal.text && (
                 <>
@@ -223,7 +267,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                 </>
               )}
             </span>
-            {due && (
+            {showsDue && (
               <>
                 {' '}
                 <span
@@ -236,15 +280,18 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               </>
             )}
           </p>
-          {row.answered === null && row.revision && (
+          {row.answered === null && row.heldAt && (
             <p data-decision-put-off className="mt-1 text-[12px] leading-[17px] text-[var(--ink-secondary)]">
-              {row.sensitive ? 'You told the agent to wait' : 'You said “Not now”'} {whenWords(row.revision, Date.now())}.
+              {row.sensitive ? 'You told the agent to wait' : 'You said “Not now”'} {whenWords(row.heldAt, Date.now())}.
             </p>
           )}
           {row.context && (
             <p data-decision-context className="mt-1 whitespace-pre-line text-[12px] leading-[17px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">
               <InlineMarkdown text={row.context} />
             </p>
+          )}
+          {row.moved && onUndoMove && (
+            <MovedLine moved={row.moved} item={multi ? `question ${row.number}` : 'this question'} roomy={roomy} disabled={disabled || movingBack || taking} onUndo={onUndoMove} />
           )}
 
           </div>
@@ -291,7 +338,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               );
               return inPlace ? <span key={choice} className={cn('inline-flex items-center', TAKE_PLACE[takeSize])}>{button}</span> : button;
             })}
-            {row.answered && !stale && (
+            {row.answered && !stale && !waiting && (
               <Button type="button" size={roomy ? 'default' : 'compact'} className={roomy ? 'h-11' : undefined} variant="ghost" leadingIcon={RotateCcw} disabled={disabled} onClick={onKeepAnswer}>
                 Keep my answer
               </Button>
@@ -308,6 +355,11 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               label={multi ? `Your answer to question ${row.number}` : 'Your answer'}
               placeholder={choiceLabel('override', row) === 'Answer' ? 'Write your answer' : 'What should the agent do instead?'}
             />
+          )}
+          {words && !stale && !waiting && (
+            <p data-settled-by-words className="mt-2 line-clamp-2 text-[12px] leading-[17px] text-[var(--ink-secondary)] [overflow-wrap:anywhere]">
+              You settled this with “{words}”. What you send here takes its place.
+            </p>
           )}
           {stale && (
             <div

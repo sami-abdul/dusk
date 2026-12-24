@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fieldKeeper, partThatSays, placeKeeper, whatIsAsked } from '../place-keeper';
+import { fieldKeeper, partThatSays, placeKeeper, showSent, whatIsAsked } from '../place-keeper';
 
 /** A conversation of 3000px on a phone, read somewhere in the middle. */
 function phone() {
@@ -172,6 +172,31 @@ describe('the field that a person types in', () => {
     page.field += 700;
     expect(keeper.joined()).toBe(true);
     expect(grow(200)).toBe(2310);
+  });
+});
+
+describe('a message that was just sent on a phone', () => {
+  /** Where the message of 60px stands in the view after it was brought into sight, and how far the view went for it. */
+  const sent = (at: number, height = 676) => {
+    const view = { scrollTop: 1000, clientHeight: height, getBoundingClientRect: () => ({ top: 56 }) };
+    showSent(view as unknown as HTMLElement, { getBoundingClientRect: () => ({ top: 56 + at, height: 60 }) } as unknown as Element);
+    return { stands: at - (view.scrollTop - 1000), went: view.scrollTop - 1000 };
+  };
+
+  it('stays where it is when it is in sight with room below it', () => {
+    expect(sent(300)).toEqual({ stands: 300, went: 0 });
+  });
+
+  it('comes up from below, with room for the decisions under it', () => {
+    expect(sent(1200)).toEqual({ stands: 456, went: 744 });
+  });
+
+  it('comes down from above, clear of the day', () => {
+    expect(sent(-500)).toEqual({ stands: 40, went: -540 });
+  });
+
+  it('is in sight above a keyboard on a very small phone, from both sides', () => {
+    expect([sent(500, 187).stands, sent(-500, 187).stands]).toEqual([40, 40]);
   });
 });
 

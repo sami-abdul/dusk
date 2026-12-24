@@ -530,6 +530,10 @@ function deadlineInstant(token: DeadlineToken | null, anchorIso?: string): strin
   return new Date(instant()).toISOString();
 }
 
+const NAMES_DAY = new RegExp(`${DAY_TOKEN.source}|\\b(?:${Object.keys(MONTH_INDEX).join('|')})\\.? \\d{1,2}|\\b\\d{1,2}(?:st|nd|rd|th)\\b|\\bnext (?:week|month|year)\\b`, 'i');
+/** Whether a text names a day, such as "Tuesday", "31 Dec", "the 4th" or "next week". */
+export const namesDay = (text: string): boolean => NAMES_DAY.test(text);
+
 export function extractDeadlineLabel(text: string): string | null {
   return readDeadline(plainTimes(text), 'text')?.token.label ?? null;
 }

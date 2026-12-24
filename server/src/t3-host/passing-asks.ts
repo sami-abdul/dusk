@@ -5,11 +5,11 @@ import {
   answersAsk, asksAgent, canBeFor, isForAsk, quotesAsk, supersedesOpenAskInThread, type ComparedAsk, type ParsedClosingBlock,
 } from '../collectors/t3.js';
 import { collected } from '../collectors/thread-drafts.js';
-import { readableText } from '../long-texts.js';
+import { cutText, readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
 import {
-  asksForSomething, isDoneWith, isUndone, ledTo, plainAsks, settles, time, OVER, REPLACED,
-  type Closable, type Closed, type MessageMark, type ThreadEvidence,
+  asksForSomething, isDoneWith, isUndone, ledTo, plainAsks, settles, time, withAsides, OVER, REPLACED,
+  type Closable, type Closed, type MessageMark, type ThreadEvidence, type Weigh,
 } from './asks.js';
 
 /**
@@ -57,6 +57,8 @@ interface Waiting {
 }
 
 const isAsked = { since: -Infinity, isReopened: false, isCurrent: true, isHeard: false };
+/** No answer that somebody types is longer. */
+const LONGEST_ANSWER = 4_000;
 
 function waiting(mark: ClosingMark, kind: Waiting['kind']): Waiting {
   const { items, askText, kind: card, drafts } = askOf(mark);
@@ -144,7 +146,7 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
   for (const [at, mark] of marks.entries()) {
     const { closing } = mark;
     if (!mark.agent) {
-      if (mark.human && mark.words !== null) hear(mark, mark.words);
+      if (mark.human && mark.words !== null) hear(mark, cutText(mark.words, LONGEST_ANSWER));
       continue;
     }
     const isStored = mark.id === stored?.askId;
@@ -195,11 +197,21 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
   return { open, closed };
 }
 
-/** What the agent asked in passing that nobody answered, and no later message replaced or was done with. */
-export function openInPassing(evidence: ThreadEvidence): MessageMark[] {
+/**
+ * What the agent asked in passing that nobody answered, and no later message replaced or was done with. Of the newest, `weigh`
+ * says more. A draft is answered on its card.
+ */
+export function openInPassing(evidence: ThreadEvidence, weigh: Weigh = () => ({})): MessageMark[] {
   if (!evidence.marks.some((mark) => mark.passing)) return [];
-  const { open } = follow(evidence);
-  return evidence.marks.filter((mark) => open.some(({ id }) => id === mark.id));
+  const { open, closed } = follow(evidence);
+  const isOpen = (mark: MessageMark, asks: readonly Waiting[] = open) => asks.some(({ id }) => id === mark.id);
+  const newest = evidence.marks.findLast((mark) => mark.passing && !askOf(mark as ClosingMark).drafts.length);
+  const waits = () => {
+    const { asides = [], stays = false } = weigh(newest!);
+    return stays || Boolean(asides.length && closed.get(newest!.id)?.answered && isOpen(newest!, follow(withAsides(evidence, asides)).open));
+  };
+  const isLeftOpen = newest !== undefined && !isOpen(newest) && waits();
+  return evidence.marks.filter((mark) => isOpen(mark) || (isLeftOpen && mark === newest));
 }
 
 /** Why such a question that waits in the inbox is closed, and how, or null while nothing shows that it was dealt with. */
