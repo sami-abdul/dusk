@@ -2,7 +2,10 @@ import type { DecisionChoice, DecisionSelection } from '@/lib/api';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
 import { formatDueChip, type DueChipInfo } from '@/lib/urgency';
 import {
+  askedWords,
   isImplicitReferenceApproval,
+  itemPrefix,
+  offeredWords,
   proposedDefaultAction,
   readDefaultNote,
   requiresExplicitAnswer,
@@ -48,6 +51,8 @@ export interface RowModel {
   answered: StoredAnswer | null;
   /** Latest server revision timestamp for this item (advances on answers and defers), or null if untouched. */
   revision: string | null;
+  /** What the picked plan read of this item. */
+  reading?: NeedsOperatorItem['reading'];
 }
 
 export interface RowDraft {
@@ -241,7 +246,7 @@ function describeItem(
   const humanAction = card.kind === 'auth_grant' || card.kind === 'outbound_draft';
   const sensitive = Boolean(item.sensitive) || (humanAction && !card.items.some((row) => row.sensitive));
   const safe = reversible && !humanAction && !card.metadata?.t3RuntimeRequest;
-  const accept = sensitive || requiresAnswer ? null : safe ? 'default' : 'approve';
+  const takes = sensitive || requiresAnswer ? null : safe ? 'default' : 'approve';
   return {
     index,
     number: item.itemNumber ?? index + 1,
@@ -251,14 +256,15 @@ function describeItem(
     hasDefault,
     reversible,
     requiresAnswer,
-    proposal: !hasDefault ? 'none' : accept === 'default' ? 'will' : 'needs_approval',
+    proposal: !hasDefault ? 'none' : takes === 'default' ? 'will' : 'needs_approval',
     note: hasDefault ? null : readDefaultNote(item.defaultNote),
-    accept,
+    accept: item.reading ? null : takes,
     canDone: sensitive && card.kind === 'auth_grant' && !card.metadata?.t3RuntimeRequest,
     sensitive,
     deadline: { deadlineAt: item.deadlineAt ?? null, deadlinePkt: item.deadlinePkt ?? null },
     answered,
     revision,
+    ...(item.reading && { reading: item.reading }),
   };
 }
 
@@ -275,7 +281,8 @@ export function buildRowModels(card: Pick<InboxCard, 'kind' | 'askMessageId' | '
 
 /** The choices a row offers, in display order. Only what the server will accept. */
 export function choicesFor(row: RowModel): DecisionChoice[] {
-  if (row.requiresAnswer) return ['override', 'hold'];
+  // What was read of an item goes out as `offered`, and the server takes no other approval of it.
+  if (row.requiresAnswer || row.reading) return ['override', 'hold'];
   const choices: DecisionChoice[] = [row.accept ?? 'approve', 'override', 'hold'];
   if (row.canDone) choices.push('done');
   return choices;
@@ -287,6 +294,7 @@ export const CHOICE_LABELS: Record<DecisionChoice, string> = {
   override: 'Override',
   hold: 'Defer',
   done: 'Completed',
+  offered: 'Answer',
 };
 
 /** The line under an ask that says what the agent does next: a lead, and its own words after it. */
@@ -739,6 +747,8 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
 
   // 2. Include any still-unanswered items from the rejected payload (covers Take all defaults too).
   for (const sel of submittedDecisions) {
+    // It belongs to a reading that the card may have no more, so it is chosen anew.
+    if (sel.choice === 'offered') continue;
     if (!Number.isInteger(sel.index) || sel.index < 0 || sel.index >= refreshedCard.items.length) continue;
     if (latestAnswered(sel.index) || revisionChanged(sel.index) || askChanged(sel.index) || defaultChanged(sel.index, sel.choice)) continue;
     const key = String(sel.index);
@@ -798,14 +808,15 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
  * reopened overrides always reference the item being answered, never an unselected card summary.
  */
 export function selectedDecisionAsk(
-  rows: Pick<RowModel, 'index' | 'ask'>[],
+  rows: Pick<RowModel, 'index' | 'ask' | 'reading'>[],
   selections: Pick<DecisionSelection, 'index'>[]
 ): string | null {
   if (selections.length === 0) return null;
   const byIndex = new Map(rows.map((row) => [row.index, row]));
   const ordered = selections.slice().sort((a, b) => a.index - b.index);
   for (const selection of ordered) {
-    const ask = byIndex.get(selection.index)?.ask?.trim();
+    const row = byIndex.get(selection.index);
+    const ask = row && askedWords(row).trim();
     if (ask) return ask;
   }
   return null;
@@ -840,35 +851,41 @@ export function decisionContextCard<
   return ask ? { ...card, summary: ask } : card;
 }
 
+/** Whether an item stays open after this answer: it is deferred, waits for the person, or asks for what is missing. */
+const leavesItOpen = (s: DecisionSelection): boolean =>
+  s.choice === 'hold' || Boolean(s.awaitOperator) || (s.choice === 'offered' && s.offered === 'missing');
+
 /** Whether sending these selections answers every item and so closes the card. */
 export function willResolve(rows: RowModel[], selections: DecisionSelection[]): boolean {
   if (rows.length === 0) return false;
-  if (selections.some((s) => s.choice === 'hold' || s.awaitOperator)) return false;
+  if (selections.some(leavesItOpen)) return false;
   const sent = new Set(selections.map((s) => s.index));
   return rows.every((row) => sent.has(row.index) || row.answered !== null);
 }
 
 /** How many items stay open after sending these selections. */
 export function remainingAfter(rows: RowModel[], selections: DecisionSelection[]): number {
-  const closing = new Set(selections.filter((s) => s.choice !== 'hold' && !s.awaitOperator).map((s) => s.index));
-  const holding = new Set(selections.filter((s) => s.choice === 'hold' || s.awaitOperator).map((s) => s.index));
+  const closing = new Set(selections.filter((s) => !leavesItOpen(s)).map((s) => s.index));
+  const holding = new Set(selections.filter(leavesItOpen).map((s) => s.index));
   return rows.filter((row) => holding.has(row.index) || (!closing.has(row.index) && row.answered === null)).length;
 }
 
-function decisionLine(row: RowModel, selection: DecisionSelection, multi: boolean): string {
-  const prefix = multi ? `${row.number}. ` : '';
+function decisionLine(row: RowModel, selection: DecisionSelection, several: boolean): string {
+  const prefix = itemPrefix({ itemNumber: row.number, reading: row.reading }, row.index, several);
   if (selection.awaitOperator) return `${prefix}I approve the plan. Wait for me to complete this step.`;
   switch (selection.choice) {
     case 'default':
-      return multi ? `${prefix}Default: ${row.defaultAction}` : `Go with your default: ${row.defaultAction}`;
+      return prefix ? `${prefix}Default: ${row.defaultAction}` : `Go with your default: ${row.defaultAction}`;
     case 'approve':
       return row.hasDefault ? `${prefix}Approved: ${row.defaultAction}` : `${prefix}Approved. Please proceed.`;
     case 'override':
-      return multi ? `${prefix}Override: ${(selection.overrideText ?? '').trim()}` : (selection.overrideText ?? '').trim();
+      return prefix ? `${prefix}Override: ${(selection.overrideText ?? '').trim()}` : (selection.overrideText ?? '').trim();
     case 'done':
       return `${prefix}Completed.`;
     case 'hold':
       return `${prefix}Defer for now. Do not act on this yet.`;
+    case 'offered':
+      return `${prefix}${offeredWords(row, selection) ?? ''}`;
   }
 }
 
@@ -882,14 +899,13 @@ export function previewReply(
   selections: DecisionSelection[],
   opts: { note?: string; lane?: 'min' | 'max' | null; attachments?: string[] } = {}
 ): string {
-  const multi = rows.length > 1;
   const byIndex = new Map(rows.map((row) => [row.index, row]));
   const lines = selections
     .slice()
     .sort((a, b) => a.index - b.index)
     .map((selection) => {
       const row = byIndex.get(selection.index);
-      return row ? decisionLine(row, selection, multi) : '';
+      return row ? decisionLine(row, selection, rows.length > 1) : '';
     })
     .filter(Boolean);
 
