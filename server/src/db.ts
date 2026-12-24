@@ -60,11 +60,24 @@ function normalizeCommsEventText(value: string | null | undefined): string {
   return typeof value === 'string' ? value.normalize('NFKC').trim().replace(/\s+/g, ' ') : '';
 }
 
+const commsShownAt = (item: CommsItem) => item.lastInboundAt ?? item.lastActivityAt;
+/** When the newest message was written, by the time it has in keys. */
+const commsEventAt = (item: CommsItem) => item.keyAt ?? commsShownAt(item);
+
+/** Whether a conversation as its source has it now is an older copy of what is stored. */
+function isOlderCopy(item: CommsItem, stored: CommsItem): boolean {
+  const older = (at: typeof commsShownAt) => Date.parse(at(item) ?? '') < Date.parse(at(stored) ?? '');
+  if (older(commsEventAt) === older(commsShownAt)) return older(commsShownAt);
+  // The person's zone moved one of the times. The messages tell: an older copy ends with one that has others behind it.
+  return item.sourceMessageId !== stored.sourceMessageId &&
+    Boolean(stored.messages?.some((message) => message.id === item.sourceMessageId));
+}
+
 function legacyCommsEventKey(item: CommsItem): string {
   const message = item.messages?.findLast((m) => !m.isOperator);
   const id = item.sourceMessageId || message?.id;
   const latestId = message?.id && message.id !== id ? message.id : null;
-  const at = item.lastInboundAt ?? item.lastActivityAt ?? (item.sourceMessageId ? null : message?.sentAt);
+  const at = commsEventAt(item) ?? (item.sourceMessageId ? null : message?.sentAt);
   const identity = id || at ? [id, latestId, at] : [item.contact, item.fullText, item.state === 'waiting'];
   return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
@@ -77,7 +90,7 @@ export function commsEventKey(item: CommsItem, keepMediaNotes = false): string {
   const id = item.sourceMessageId || message?.id;
   // An appended transcript can be newer than the envelope copied from the previous snapshot.
   const latestId = message?.id && message.id !== id ? message.id : null;
-  const at = item.lastInboundAt ?? item.lastActivityAt ?? (item.sourceMessageId ? null : message?.sentAt);
+  const at = commsEventAt(item) ?? (item.sourceMessageId ? null : message?.sentAt);
   let inboundTexts: string[] | null = null;
   if (msgs.length > 0) {
     const allInbound = msgs.filter((m) => !m.isOperator);
@@ -189,7 +202,7 @@ const DRAFT_QUESTION_HOLD_MS = 30 * 60_000;
 const COMMS_COLUMNS = [
   'workspace', 'channel', 'direction', 'state', 'contact', 'subject', 'preview', 'full_text', 'messages_json', 'source_file',
   'thread_id', 'thread_link', 'updated_at', 'conversation_key', 'wait_reason', 'source_message_id', 'last_inbound_at',
-  'last_activity_at', 'event_key', 'linked_reply_json',
+  'last_activity_at', 'key_at', 'event_key', 'linked_reply_json',
 ];
 // Every pass lists all recent conversations, and nearly all are as they were. Those are not written again.
 const UPSERT_COMMS = `INSERT INTO comms_items (id, created_at, ${COMMS_COLUMNS.join(', ')})
@@ -457,6 +470,10 @@ export class Store {
         ask_message_id TEXT,
         client_request_id TEXT,
         resolve_on_echo INTEGER NOT NULL DEFAULT 0,
+        -- The ask of a paired link that still waits after this message, such as after a question back, and
+        -- when T3 wrote such a message, once T3 has shown it.
+        open_ask TEXT,
+        written_at TEXT,
         created_at TEXT NOT NULL,
         -- For a note about a draft: the draft, for a change request a hash of what was asked, and when
         -- the operator heard that it went out. Its reply_id names this record.
@@ -531,7 +548,7 @@ export class Store {
       this.db.exec('ALTER TABLE cards ADD COLUMN ask_message_id TEXT');
     }
     const commsCols = this.db.prepare('PRAGMA table_info(comms_items)').all() as { name: string }[];
-    for (const column of ['source_message_id', 'last_inbound_at', 'last_activity_at', 'event_key', 'linked_reply_json']) {
+    for (const column of ['source_message_id', 'last_inbound_at', 'last_activity_at', 'key_at', 'event_key', 'linked_reply_json']) {
       if (!commsCols.some((c) => c.name === column)) {
         this.db.exec('ALTER TABLE comms_items ADD COLUMN ' + column + ' TEXT');
       }
@@ -589,7 +606,9 @@ export class Store {
       this.db.exec('ALTER TABLE subscriptions ADD COLUMN quota_exhausted INTEGER NOT NULL DEFAULT 0');
     }
     const drCols = this.db.prepare('PRAGMA table_info(dispatched_replies)').all() as { name: string }[];
-    for (const column of ['message_id', 'reply_id', 'ask_message_id', 'client_request_id', 'draft_id', 'draft_change', 'draft_told_at', 'answered_draft_id']) {
+    const replyColumns = ['message_id', 'reply_id', 'ask_message_id', 'client_request_id', 'open_ask', 'written_at', 'draft_id', 'draft_change',
+      'draft_told_at', 'answered_draft_id'];
+    for (const column of replyColumns) {
       if (!drCols.some((c) => c.name === column)) {
         this.db.exec(`ALTER TABLE dispatched_replies ADD COLUMN ${column} TEXT`);
       }
@@ -969,6 +988,35 @@ export class Store {
 
   isDraftHeld(draftId: unknown): boolean {
     return typeof draftId === 'string' && (this.heldDrafts.get(draftId) ?? 0) > Date.now();
+  }
+
+  /**
+   * Notes, before a reply goes out, the ask that still waits after it, or none. To T3 every reply is a
+   * person's message, so a paired link would otherwise take a question back for the answer.
+   */
+  leavesAskOpen(id: string, askId: string | null): void {
+    this.db.prepare('UPDATE dispatched_replies SET open_ask = ? WHERE id = ?').run(askId, id);
+  }
+
+  /** The replies on a thread that left their ask open, by their ID in T3. */
+  repliesLeavingAskOpen(threadId: string): { id: string; writtenAt: string | null }[] {
+    return this.db.prepare(
+      `SELECT message_id AS id, written_at AS writtenAt FROM dispatched_replies
+       WHERE thread_id = ? AND open_ask IS NOT NULL AND message_id IS NOT NULL`
+    ).all(threadId) as { id: string; writtenAt: string | null }[];
+  }
+
+  /** Notes when T3 wrote one of them. */
+  noteReplyWritten(messageId: string, writtenAt: string): void {
+    this.db.prepare('UPDATE dispatched_replies SET written_at = ? WHERE message_id = ?').run(writtenAt, messageId);
+  }
+
+  /** How many answers in a person's own words or choices an ask had. A default and a confirmed draft name their own request. */
+  repliesInOwnWords(cardId: string, askMessageId: string | null): number {
+    const row = this.db.prepare(
+      'SELECT COUNT(*) AS n FROM dispatched_replies WHERE card_id = ? AND ask_message_id IS ? AND client_request_id IS NOT reply_id'
+    ).get(cardId, askMessageId) as { n: number };
+    return row.n;
   }
 
   /**
@@ -3252,9 +3300,7 @@ export class Store {
           : commsEventKey(existing))
       : null;
     const changed = Boolean(existing && existingEventKey !== eventKey);
-    const priorAt = existing?.lastInboundAt ?? existing?.lastActivityAt;
-    const incomingAt = item.lastInboundAt ?? item.lastActivityAt;
-    if (changed && priorAt && incomingAt && Date.parse(incomingAt) < Date.parse(priorAt)) return;
+    if (changed && existing && isOlderCopy(item, existing)) return;
 
     const suppression = suppressionKey({ ...item, channel: normalizedChannel, conversationKey });
     const storedSuppression = this.getMeta(suppression);
@@ -3310,6 +3356,7 @@ export class Store {
         item.sourceMessageId ?? null,
         item.lastInboundAt ?? null,
         item.lastActivityAt ?? null,
+        item.keyAt ?? null,
         eventKey,
         item.linkedReply ? JSON.stringify({
           ...item.linkedReply, draftSaved: existing?.linkedReply?.draftSaved || item.linkedReply.draftSaved,
@@ -3617,6 +3664,7 @@ export class Store {
       sourceMessageId: r.source_message_id ? String(r.source_message_id) : null,
       lastInboundAt: r.last_inbound_at ? String(r.last_inbound_at) : null,
       lastActivityAt: r.last_activity_at ? String(r.last_activity_at) : null,
+      ...(r.key_at ? { keyAt: String(r.key_at) } : {}),
       conversationKey: r.conversation_key ? String(r.conversation_key) : null,
       waitReason: r.wait_reason ? (String(r.wait_reason) as CommsWaitReason) : null,
       sourceFile: r.source_file ? String(r.source_file) : null,

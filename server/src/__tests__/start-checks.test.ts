@@ -4,7 +4,7 @@ import http from 'node:http';
 import net, { type AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRAND } from '@dusk/shared/brand';
 import { t3StartLine } from '../adapters/t3-install.js';
 import { loadConfig } from '../config.js';
@@ -47,14 +47,19 @@ describe('what stands in the way of a start', () => {
   it('names a free port when another program holds the one in the settings', async () => {
     const port = await listening(health({ ok: true }));
     const line = await startProblem(at(port), dataDir);
-    const free = Number(/env COMMAND_INBOX_PORT=(\d+) sh scripts\/start\.sh$/.exec(line!)?.[1]);
+    // The path is in quotes when this copy is in a folder with a space in its name.
+    const free = Number(/ sh '?\/.+\/scripts\/install\.sh'? --port (\d+)$/.exec(line!)?.[1]);
     expect(line).toMatch(new RegExp(`^Another program already uses port ${port}\\. `));
     expect(await startProblem(at(free), dataDir)).toBeNull();
+    // In a terminal it is about this one start.
+    vi.stubEnv('COMMAND_INBOX_PARENT', String(process.ppid));
+    expect(await startProblem(at(port), dataDir)).toMatch(new RegExp(`: env COMMAND_INBOX_PORT=${free} sh '?/.+/scripts/start\\.sh'?$`));
+    vi.unstubAllEnvs();
   });
 
   it.each([80, 65_535])('names a port anyone can use when port %i is taken', async (port) => {
     const taken = Object.assign(new Error('taken'), { code: 'EADDRINUSE', syscall: 'listen' });
-    const free = Number(/env COMMAND_INBOX_PORT=(\d+) sh scripts\/start\.sh$/.exec((await explainStartError(taken, at(port), dataDir))!)?.[1]);
+    const free = Number(/ --port (\d+)$/.exec((await explainStartError(taken, at(port), dataDir))!)?.[1]);
     expect(free).toBeGreaterThan(1023);
     expect(free).toBeLessThan(65_536);
   });
@@ -140,7 +145,7 @@ describe('what stands in the way of a start', () => {
         return err;
       }
     })();
-    expect(await explainStartError(error, at(0), dataDir)).toMatch(/^The inbox in .+ is damaged and cannot be opened\. .+ run: sh scripts\/start-over\.sh$/);
+    expect(await explainStartError(error, at(0), dataDir)).toMatch(/^The inbox in .+ is damaged and cannot be opened\. .+ run: sh '?\/.+\/scripts\/start-over\.sh'?$/);
   });
 
   it('keeps the words of a refusal, and leaves an unknown error to its stack trace', async () => {
