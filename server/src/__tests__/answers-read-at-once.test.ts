@@ -52,7 +52,10 @@ function about(inbox: Inbox, id: string) {
     const res = await inbox.app.inject({ method: 'POST', url: `${url}/undo-move`, payload: { index, day, messageId, ...over } });
     return { status: res.statusCode, ...res.json() };
   };
-  return { id, now, answered, reply, press, pressAll, defersAndTypes, shown, undo, closedBy, days, undoMove };
+  /** The words that keep the card open, as the page says them, and Undo beside them. */
+  const keptBy = async () => (await shown()).keptBy?.quote;
+  const movedNothing = async (messageId: unknown) => (await inbox.app.inject({ method: 'POST', url: `${url}/undo-move`, payload: { messageId } })).statusCode;
+  return { id, now, answered, reply, press, pressAll, defersAndTypes, shown, undo, closedBy, days, undoMove, keptBy, movedNothing };
 }
 const soon = (check: () => void) => vi.waitFor(check, { timeout: 3000 });
 
@@ -398,7 +401,7 @@ describe('Words that move something, beside a button', () => {
   });
 
   it.each([['the plan says so', true], ['there is no plan, and it says why', false]])('bring back an item that was answered before, when the last button is pressed and %s', async (_plan, withPlan) => {
-    const { t3, reads, pressAll, now, answered, days, shown, undoMove } = await laptop(TWO, withPlan);
+    const { t3, reads, pressAll, now, answered, days, keptBy, movedNothing } = await laptop(TWO, withPlan);
     await pressAll({ 1: { choice: 'done' } });
     const words = 'Move the first one to Tuesday after all.';
     expect(await pressAll({ 2: { choice: 'done' } }, words)).toMatchObject({ status: 200, allResolved: false });
@@ -411,10 +414,9 @@ describe('Words that move something, beside a button', () => {
       expect([now().status, byButton(answered())]).toEqual(['open', [[2, 'done']]]);
       return;
     }
-    expect((await shown()).keptBy).toEqual({ messageId: t3.answerIds()[1], quote: words });
+    expect(await keptBy()).toBe(words);
     // They moved nothing, so the card closes with the buttons.
-    expect(await undoMove(0, { index: undefined, messageId: 'another' })).toMatchObject({ status: 409 });
-    expect(await undoMove(0, { index: undefined, messageId: t3.answerIds()[1] })).toMatchObject({ status: 200 });
+    expect([await movedNothing('another'), await movedNothing(t3.answerIds()[1])]).toEqual([409, 200]);
     expect([now().status, byButton(answered())]).toEqual(['done', [[1, 'done'], [2, 'done']]]);
     expect(t3.answers()).toHaveLength(2);
   });
@@ -441,6 +443,51 @@ describe('Words that move something, beside a button', () => {
     await pressAll({ 2: types('Not this week.\nMove it to Tuesday next week.') });
     expect(t3.answers()[1]).toMatch(/^2\. Not this week\.\nMove it to Tuesday next week\.$/);
     expect([now().status, byButton(answered())]).toEqual(['open', [[1, 'override']]]);
+  });
+});
+
+describe('A card that stays open for words that move something', () => {
+  const FILE = "Move the file to tomorrow's folder.";
+  const ONE = { kind: 'decision' as const, items: [item(TASKS[0])] };
+
+  it('says which words they are where no plan can read them, and Undo takes them for the answer that they were', async () => {
+    const { t3, inbox, reply, now, closedBy, undo, keptBy, movedNothing } = await laptop(ONE, false);
+    expect(await reply(FILE)).toMatchObject({ status: 200, keptOpen: true });
+    await vi.waitFor(async () => expect([now().status, await keptBy()]).toEqual(['open', FILE]));
+    const [messageId] = t3.answerIds();
+    expect([await movedNothing('another'), await movedNothing(null), await movedNothing(messageId)]).toEqual([409, 409, 200]);
+    expect([now().status, closedBy()]).toEqual(['done', FILE]);
+    // Whoever brings it back has a card that nothing holds, without the line.
+    expect((await undo()).json()).toMatchObject({ restoredCount: 1 });
+    expect([now().status, await keptBy(), await movedNothing(messageId)]).toEqual(['open', undefined, 409]);
+    expect(t3.answers()).toHaveLength(1);
+    expect(inbox.answers.isPutOff(now())).toBe(false);
+  });
+
+  it('stays open after Undo when the plan found no answer in them, when they say no more than a move, and when they ask something', async () => {
+    for (const [words, withPlan, over] of [[FILE, true, {}], ['Move it to Tuesday next week.', false, {}], ['Move the hall to Friday, what does that cost?', false, {}], [FILE, false, { kind: 'auth_grant' }]] as const) {
+      const { t3, reads, reply, now, keptBy, movedNothing } = await laptop({ ...ONE, ...over }, withPlan);
+      await reply(words);
+      if (withPlan) reads.says({});
+      await vi.waitFor(async () => expect([words, await keptBy()]).toEqual([words, words]));
+      expect([await movedNothing(t3.answerIds()[0]), now().status, await keptBy()]).toEqual([200, 'open', undefined]);
+    }
+  });
+
+  it('says so for a day that the plan made up, and under a card without a list of items, and never beside a new day', async () => {
+    const { t3, reads, reply, days, keptBy, movedNothing } = await laptop({ kind: 'decision', items: TASKS.map((ask) => item(ask)) });
+    await reply(`2. later\n3. Move to ${LAST}.`);
+    expect(await keptBy()).toBeUndefined();
+    reads.says({}, { moved: { 2: { words: '2. later', day: dayIn(1) } } });
+    await vi.waitFor(async () => expect([await keptBy(), days()]).toEqual(['2. later', [null, null, LAST]]));
+    expect(await movedNothing(t3.answerIds()[0])).toBe(200);
+    expect([await keptBy(), days()]).toEqual([undefined, [null, null, LAST]]);
+
+    const bare = await laptop({ kind: 'decision', items: [] });
+    await bare.reply('Move it to Tuesday next week.');
+    bare.reads.says({}, { moved: { 1: { words: 'Move it to Tuesday next week', day: TUESDAY } } });
+    await vi.waitFor(async () => expect(await bare.keptBy()).toBe('Move it to Tuesday next week'));
+    expect(bare.now().status).toBe('open');
   });
 });
 

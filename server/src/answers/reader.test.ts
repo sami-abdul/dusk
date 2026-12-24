@@ -724,6 +724,8 @@ it('keeps an ask put off when this stops while a plan reads the words of its car
   const later = new AnswerReader({ store, canRead: () => true, read: reads.readAnswer, isBusy: () => false, asksBack: isQuestion, answered: () => {}, changed: () => {} });
   open.push(later);
   expect(later.isPutOff(card)).toBe(true);
+  // The last words say meanwhile why the card is still there.
+  expect(later.keptBy(card)).toEqual({ messageId: other.messageId, quote: other.text });
   // Nobody has read them, so a second try of the page has them read, and so has a reader of T3 that finds them.
   expect(later.hasRead(card, words.messageId)).toBe(false);
   expect(later.readFor('thread-1', 'ask-1').map(({ messageId }) => messageId)).toEqual([words.messageId, other.messageId]);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { movesAway, namesDay } from '../moves.js';
+import { lineThatMovesIt, movesAway, movesItem, movingWords, namesDay } from '../moves.js';
 
 describe('Moving an item to another day', () => {
   it('needs a word that moves at the start of a line, and a day in it', () => {
@@ -7,6 +7,19 @@ describe('Moving an item to another day', () => {
     expect(moves.filter((text) => !movesAway(text))).toEqual([]);
     const others = ['Move the folder to the archive', 'Push it.', 'On Tuesday', 'I move on Tuesday', '1. Answer: Move to Tuesday', ''];
     expect(others.filter(movesAway)).toEqual([]);
+  });
+
+  it('is told from an answer that moves something else', () => {
+    expect(lineThatMovesIt('Yes.\n2. Please move it to Tuesday next week.')).toBe('Please move it to Tuesday next week.');
+    expect(['Move the standup to Tuesday.', 'Move it to Tuesday, then tell Dana Reyes that the hall is free.', 'Move it to the archive.'].map(lineThatMovesIt)).toEqual([null, null, null]);
+    // What somebody types on an item is about that item from the first word on. Further down only "it" is.
+    expect(['Move the standup to Tuesday.', 'Not now.\nMove it to Tuesday.', 'Move to Tuesday\nI am away until then.'].filter((text) => !movesItem(text))).toEqual([]);
+    expect(['The blue one.\nMove the standup to Tuesday.', 'Tuesday', ''].filter(movesItem)).toEqual([]);
+  });
+
+  it('has words to show for it', () => {
+    expect(movingWords('All fine.\n3) reschedule to Friday\nThanks')).toBe('reschedule to Friday');
+    expect(movingWords(' Move it to Tuesday ')).toBe('Move it to Tuesday');
   });
 
   it('knows a day in each way that people write it', () => {
