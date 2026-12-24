@@ -28,4 +28,4 @@
 ## 4. Checks
 
 - [x] 4.1 Tests for each rule that fail without it
-- [ ] 4.2 Two real T3 servers: a question on each machine becomes a card, an offer stays quiet, an answer arrives once, an answer in T3 closes the card, at three sizes and in dark
+- [x] 4.2 Two real T3 servers: a question on each machine becomes a card, an offer stays quiet, an answer arrives once, an answer in T3 closes the card, at three sizes and in dark

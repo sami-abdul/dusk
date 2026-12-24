@@ -153,7 +153,7 @@ A message SHALL count whole only when it ended a run that got through. When the 
 ### Requirement: One Card for One Stop
 A question in plain words SHALL have no card while another card of its thread stands in front of it: that of something T3 itself asks, of closing lines, or of the run that asked it and then failed, whose card says both. Once that other card is closed, or the person has put it away, the question SHALL have its card, also when T3 no longer sends its message. A card that was there before SHALL come back as it was, without a second alert. In the same way, closing lines and a failed run SHALL wait behind what T3 itself asks, and SHALL have their card when the person puts that one away.
 
-An answer in the Inbox to closing lines or to a failed run is a message of the person, so it SHALL count for the question behind that card too, and the question SHALL NOT come up while the answer is on its way to T3. An approval says nothing to a question. An answer to one of T3's own forms SHALL close what the agent asked in its text before that form.
+An answer in the Inbox to closing lines or to a failed run is a message of the person, so it SHALL count for the question behind that card too, and the question SHALL NOT come up while the answer is on its way to T3. An approval says nothing to a question. An answer to one of T3's own forms SHALL close what the agent asked in its text before that form. When the person gives that answer in the Inbox, the form SHALL count as in front until T3 says that it has it, and neither a question nor closing lines SHALL come up in between.
 
 A run that fails after the question is a stop of its own, also when only its closing lines say that it failed. Its card SHALL stand next to that of the question and alert as always. An offer SHALL wait as long as that failure is the last word of the thread, also when the person puts the card of the failed run away. Which cards a thread has SHALL NOT depend on whether Dusk was running at the time, started since, or has just been connected.
 
@@ -193,6 +193,10 @@ A run that fails after the question is a stop of its own, also when only its clo
 - **WHEN** an agent writes a question, asks it with T3's form in the same run, and goes on once the person has answered the form
 - **THEN** the form was the only card, and none comes for the text
 
+#### Scenario: A form is answered in the Inbox
+- **WHEN** a question in plain words waits behind a form of T3, and the person answers that form in the Inbox
+- **THEN** no card comes up for the question, neither while T3 takes the answer nor after that
+
 ### Requirement: No Old Questions
 A question in plain words SHALL make a card only when it was written less than three days before its machine was connected for the first time, or later. After an update that brings this rule, the first start with it counts instead of an earlier connection.
 
@@ -205,7 +209,7 @@ A question in plain words SHALL make a card only when it was written less than t
 - **THEN** what its agents asked in that week is on the list
 
 ### Requirement: One Alert for a Machine That Is Back
-All cards that a machine brings as it connects SHALL make one alert, which says how many there are. It SHALL go out once every thread of the machine is read, and at the latest half a minute after the first of these cards. None of them SHALL alert by itself later, also when Dusk starts again before all of them are here. The alert SHALL reach every browser that was signed up when one of these cards was asked. While it cannot go out, such as in the quiet hours or while no browser can be reached, it SHALL wait as one alert, also over a restart, and then count the cards that are still open. Two machines with one name SHALL make two. What an agent asks after the machine sent its list SHALL alert by itself.
+All cards that a machine brings as it connects SHALL make one alert, which says how many there are. It SHALL go out once every thread of the machine is read and the words of T3's own forms are here, and at the latest half a minute after the first of these cards. None of them SHALL alert by itself later, also when Dusk starts again before all of them are here. The alert SHALL reach every browser that was signed up when one of these cards was asked. While it cannot go out, such as in the quiet hours or while no browser can be reached, it SHALL wait as one alert, also over a restart, and then count the cards that are still open. Two machines with one name SHALL make two. What an agent asks after the machine sent its list SHALL alert by itself.
 
 #### Scenario: A week away
 - **WHEN** a machine comes back whose agents asked sixty questions meanwhile
