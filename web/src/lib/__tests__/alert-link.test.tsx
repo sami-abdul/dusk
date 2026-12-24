@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
+import { CardDetail } from '@/components/inbox/CardDetail';
 import { InboxView } from '@/components/InboxView';
 import { findAll, mount, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
@@ -28,7 +28,7 @@ async function open(link: string, cards: InboxCard[]) {
     const [jumpRequest] = useState({ cardId: link, nonce: 1 });
     return InboxView({ snapshot, workspaceFilter: 'all', selectedCardId, jumpRequest, paletteOpen: false, onSelectCard, onSnapshot() {}, onOpenHealth() {} });
   });
-  const shown = findAll(view(), (el) => el.type === EnvironmentCard)[0]?.props.card as InboxCard | undefined;
+  const shown = findAll(view(), (el) => el.type === CardDetail)[0]?.props.card as InboxCard | undefined;
   return shown?.id ?? null;
 }
 

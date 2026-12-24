@@ -1,6 +1,6 @@
 import {
-  workGroupChangeSchema, workGroupMakeSchema, workPlaceMoveSchema, workstreamChangeSchema, workstreamMergeSchema,
-  workstreamsUndoSchema,
+  workGroupChangeSchema, workGroupMakeSchema, workPlaceMoveSchema, workstreamChangeSchema, workstreamDismissSchema,
+  workstreamMergeSchema, workstreamsUndoSchema,
 } from '@dusk/shared/schemas';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { FoundWorkstreams } from './service.js';
@@ -9,7 +9,8 @@ const url = '/api/workstreams';
 
 /**
  * What setup's workstreams step and the Workstreams page read and change. Each change answers with the
- * whole list. An ID that is gone answers 404, and a bad body 400, both in words for the person.
+ * whole list. An ID that is gone answers 404, a text that another window changed 409, and a bad body 400, all in words
+ * for the person.
  */
 export function registerFoundWorkstreamsRoutes(app: FastifyInstance, found: FoundWorkstreams): void {
   const idOf = (req: { params: unknown }) => (req.params as { id: string }).id;
@@ -29,6 +30,8 @@ export function registerFoundWorkstreamsRoutes(app: FastifyInstance, found: Foun
   });
   app.post(`${url}/find`, async () => found.find());
   app.patch(`${url}/:id`, async (req) => found.change(idOf(req), workstreamChangeSchema.parse(req.body)));
+  app.post(`${url}/:id/dismiss`, async (req) => found.dismiss(idOf(req), workstreamDismissSchema.parse(req.body)));
+  app.post(`${url}/:id/restore`, async (req) => found.restore(idOf(req)));
   app.post(`${url}/:id/merge`, async (req) => found.merge(idOf(req), workstreamMergeSchema.parse(req.body).into));
   app.patch(`${url}/places/:id`, async (req) => found.move(idOf(req), workPlaceMoveSchema.parse(req.body)));
   app.post(`${url}/undo`, async (req) => found.undo(workstreamsUndoSchema.parse(req.body).undo));
