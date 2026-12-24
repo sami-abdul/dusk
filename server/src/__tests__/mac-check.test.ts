@@ -14,6 +14,7 @@ const load = (file: string) => import(new URL(`../../../scripts/mac-check/lib/${
 const { commands, readme } = await load('readme.mjs');
 const { PARTS } = await load('machines.mjs');
 const { readResults, statusName } = await load('results.mjs');
+const { runWatched } = await load('watched.mjs');
 const plan = (...args: string[]) => execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), ...args], { encoding: 'utf8', env: {} });
 
 describe('the README the Mac check types', () => {
@@ -115,6 +116,22 @@ describe('the parts of the Mac check', () => {
     expect(/^parts=(.*)$/m.exec(plan())![1].split(',').sort()).toEqual(parts);
     const guide = fs.readFileSync(path.join(folder, 'README.md'), 'utf8');
     expect([...guide.matchAll(/^\| `([\w-]+)` \|/gm)].map((match) => match[1]).sort()).toEqual(parts);
+  });
+
+  it('end by themselves, or are stopped with what they started when they say nothing any more', async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-'));
+    const started = path.join(folder, 'started');
+    expect(await runWatched('/bin/sh', ['-c', 'exit 3'], { quietMs: 60_000 })).toEqual({ status: 3, hung: false });
+    expect(await runWatched('/bin/sh', ['-c', `sleep 60 & echo $! > '${started}'; wait`], { quietMs: 1500 })).toEqual({ status: null, hung: true });
+    const pid = Number(fs.readFileSync(started, 'utf8'));
+    fs.rmSync(folder, { recursive: true });
+    await expect.poll(() => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    }).toBe(false);
   });
 
   it('run on the kind of Mac that was asked for, and an unknown one is refused by name', () => {
