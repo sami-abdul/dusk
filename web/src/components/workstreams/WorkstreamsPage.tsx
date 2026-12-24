@@ -227,9 +227,9 @@ export function WorkstreamsPage({
   const workOf = (id: string | null | undefined) => answer.workstreams.find((one) => one.id === id);
   const groupOf = (id: string) => answer.groups.find((one) => one.id === id);
   const looking = lookingWords(answer.finding);
-  /** Nothing was found so far, in any group. Before the first look every question is in no workstream, and the way to that look matters more. */
+  /** Nothing was found so far, in any group. Until the first look is over every question is in no workstream, and that look matters more. */
   const nothing = answer.workstreams.length === 0
-    && answer.groups.every(({ loose, nextNeeded }) => loose.tasks + loose.pullRequests === 0 && (!nextNeeded || answer.finding.state === 'never'));
+    && answer.groups.every(({ loose, nextNeeded }) => loose.tasks + loose.pullRequests === 0 && (!nextNeeded || answer.finding.foundAt === null));
 
   const row = chosen?.kind === 'work' ? shown.rows.find(({ id }) => id === chosen.id) : undefined;
   const group = chosen?.kind === 'group' ? shown.groups.find(({ id }) => id === chosen.id) : undefined;

@@ -324,7 +324,7 @@ button.work-nextup:focus-visible { outline: 2px solid var(--brand); outline-offs
   .work-on-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   /* One line of words. What is done has two, because how to look at it is the thing to do there */
   .work-need, button.work-need { margin: 0; padding: 0; }
-  .work-need-words { overflow: hidden; font-size: 13px; line-height: 19px; text-overflow: ellipsis; white-space: nowrap; }
+  .work-need-words { overflow: hidden; color: var(--ink-secondary); font-size: 13px; line-height: 19px; text-overflow: ellipsis; white-space: nowrap; }
   [data-work-need="look"] > .work-need-words { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .work-need .work-need-when, .work-need .work-need-what { display: inline; font-size: inherit; line-height: inherit; white-space: inherit; }
   .work-need-colon { position: static; clip-path: none; }

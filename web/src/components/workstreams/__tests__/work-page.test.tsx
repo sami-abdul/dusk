@@ -188,10 +188,11 @@ describe('what stands above and in place of the list', () => {
     expect(told({}, { configured: [], syncedAt: null })).not.toMatch(/checked|Check now/);
   });
 
-  it('has a list where a question of a thread is all there is, unless nobody has looked for work yet', () => {
+  it('has a list where a question of a thread is all there is, once the first look for work is over', () => {
     const asked = answer([group('north', 'Northwind', { nextNeeded: need('Pick a colour', { now: true }) })], []);
     expect(text(page(asked))).toContain('|Not in a workstream|Needs you now|:|Pick a colour|');
-    expect(text(page({ ...asked, finding: { ...asked.finding, state: 'never', by: null, foundAt: null } }))).toContain('|No workstreams yet|');
+    const before = (state: 'never' | 'reading') => page({ ...asked, finding: { ...asked.finding, state, by: null, foundAt: null } });
+    expect([text(before('never')).includes('|No workstreams yet|'), before('reading').includes('data-work-first')]).toEqual([true, true]);
   });
 
   it('shows the first look, and what to do when it found nothing', () => {
