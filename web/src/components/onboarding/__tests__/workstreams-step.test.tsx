@@ -456,8 +456,34 @@ describe('putting the list right in setup', () => {
     await undo(screen);
     expect(refused(screen)).toBe('This could not be taken back. No such change.');
     // The button that was pressed is gone.
-    expect(went.at(-1)).toBe('look');
+    expect([went.at(-1), hasAttr(screen.view(), 'data-work-undo')]).toEqual(['look', false]);
     expect(rows(screen).map((one) => one.length)).toEqual([2, 4]);
+
+    // A server that only did not answer may do so the next time.
+    await pick(screen, 'menu work:w2', { do: 'move', groupId: 'g2' });
+    server.refusals.push(NO_ANSWER);
+    await undo(screen);
+    expect(refused(screen)).toBe('This could not be taken back. It did not answer.');
+    expect([byAttr(screen.view(), 'data-work-undo').children, rows(screen).length]).toEqual(['Try again', 1]);
+    await undo(screen);
+    expect([refused(screen), said(screen), rows(screen).map((one) => one.length)]).toEqual(['', '', [2, 4]]);
+  });
+
+  it('changes nothing in a new group until the server has given it an ID', async () => {
+    let answer: (() => void) | undefined;
+    const screen = await openStep();
+    http.mockImplementationOnce(() => new Promise((done) => {
+      const { body, status } = server.handle('/api/workstreams/w1', 'PATCH', '{"newGroup":"Harbour"}')!;
+      answer = () => done(reply(body, status));
+    }));
+    await pick(screen, 'menu work:w1', { do: 'newGroup', name: 'Harbour' });
+    expect(rows(screen).at(-1)?.[0]).toBe('Harbour');
+    expect(findAll(screen.view(), (el) => String(el.props['data-work-at']).endsWith('group:new-group'))).toEqual([]);
+    // Its workstream has one.
+    expect(has(screen, 'menu work:w1')).toBe(true);
+    await call(() => answer!());
+    await come();
+    expect([has(screen, 'name group:g-new'), has(screen, 'menu group:g-new')]).toEqual([true, true]);
   });
 
   it('leaves the keyboard with somebody who went on to something else meanwhile', async () => {

@@ -5,7 +5,7 @@ import { errorWords } from '@/lib/comms-words';
 import { findWorkstreams } from '@/lib/found-workstreams-api';
 import type { FoundWorkstream, WorkGroup, WorkstreamsAnswer } from '@/lib/types';
 import {
-  describeWork, dismissWork, hideGroup, mergeWork, moveWork, moveWorkToNewGroup, renameWork, restoreWork, type WorkChange,
+  describeWork, dismissWork, hideGroup, mergeWork, moveWork, moveWorkToNewGroup, NEW_GROUP, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
 import { counted, looseLine } from '@/lib/workstreams-words';
 import type { Saver } from '../whatsapp/WhatsAppSetupRow';
@@ -259,10 +259,12 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   };
 
   // ---- The parts ----
-  /** A name: a button that turns into a field, or plain words in a replay. */
+  /** Nothing changes in a replay, nor in a new group that the server has yet to answer for. */
+  const fixed = (one: One) => !live || one.id === NEW_GROUP;
+  /** A name: a button that turns into a field, or plain words where nothing changes. */
   const nameOf = (one: One) => {
     const key = keyOf(one);
-    if (!live) return <span className="onb-work-name">{one.name}</span>;
+    if (fixed(one)) return <span className="onb-work-name">{one.name}</span>;
     return naming === key ? (
       <NameField
         key={key}
@@ -282,7 +284,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   /** The cross opens the menu at the reasons to dismiss, the dots open all of it. */
   const menuButton = (one: One, page: 'all' | 'dismiss') => {
     const dismiss = page === 'dismiss';
-    return live && (
+    return !fixed(one) && (
       <button
         type="button"
         className="onb-icon-btn onb-work-btn"
@@ -462,7 +464,7 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
                   note.undo?.();
                 }}
               >
-                Undo
+                {note.refused ? 'Try again' : 'Undo'}
               </button>
             )}
           </div>
