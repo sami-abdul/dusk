@@ -149,20 +149,20 @@ describe('A question an agent asks in plain words', () => {
     const form = { id: 'form', kind: 'user_input', createdAt: at(4) };
     const day = 'Monday or Tuesday? Tell me which day you want.';
     /** Two threads, of which one asked in its text before this run. */
-    const holds = (request: object, last: Run) => {
-      for (const now of [ran('page', 'New start page', { ...last, says: [day, ...last.says ?? []] }), ran('logo', 'Logo', ASKED, { by: BY_ITSELF[0][1], ...last })]) {
-        t3.hold({ ...now[0], pendingRuntimeRequest: last.status === 'running' ? form : null }, now[1], [request]);
-        t3.state.runs.set(now[0].id, now[2]);
+    const goOn = (request: object, last: Run) => {
+      for (const [row, messages, runs] of [ran('page', 'New start page', { ...last, says: [day, ...last.says ?? []] }), ran('logo', 'Logo', ASKED, { by: BY_ITSELF[0][1], ...last })]) {
+        const now = { ...row, pendingRuntimeRequest: last.status === 'running' ? form : null };
+        t3.hold(now, messages, [request]);
+        t3.state.runs.set(row.id, runs);
+        t3.send(t3.updated(now));
       }
     };
     hold(t3, ran('logo', 'Logo', ASKED));
     const d = await dusk(t3);
     await open(d, 'logo');
-    holds({ ...form, status: 'pending' }, { status: 'running' });
-    t3.drop();
+    goOn({ ...form, status: 'pending' }, { status: 'running' });
     await vi.waitFor(() => expect(d.asks()).toEqual({ 'logo/logo-1-1': 'behind_another_ask', 'logo/form': 'open', 'page/form': 'open' }), { timeout: 5000 });
-    holds({ ...form, status, resolvedAt: at(5) }, { says: ['I noted it.'] });
-    t3.drop();
+    goOn({ ...form, status, resolvedAt: at(5) }, { says: ['I noted it.'] });
     await vi.waitFor(() => expect(d.asks()).toEqual({
       'logo/logo-1-1': left, 'logo/form': 't3_request_completed', 'page/form': 't3_request_completed', ...(left === 'open' && { 'page/page-1-1': left }),
     }), { timeout: 5000 });
@@ -260,6 +260,29 @@ describe('What an agent does after its question', () => {
     expect(await d.answer('page', 'Publish it now.')).toEqual([200, undefined]);
     expect(t3.state.answers).toHaveLength(1);
     expect(await d.cards()).toEqual([]);
+  });
+
+  it('leaves it on the list also when a read of T3 does not hold it any more, until the person goes back to before it', async () => {
+    const t3 = await anotherMachine();
+    hold(t3, ran('page', 'New start page', ASKED));
+    const d = await dusk(t3);
+    await open(d, 'page');
+    // T3 looks at the newest steps of a thread only, and does not say what it left out.
+    const [row, messages, runs] = ran('page', 'New start page', ASKED, { by: BY_ITSELF[0][1], says: ['All links work.'] });
+    const tellOf = async (now: object[], reads = t3.state.reads.length) => {
+      hold(t3, [row, messages.slice(-1), now]);
+      t3.send(t3.updated(row));
+      await vi.waitFor(() => expect(t3.state.reads.length).toBeGreaterThan(reads));
+      await later();
+    };
+    await tellOf(runs.slice(1));
+    t3.drop();
+    await vi.waitFor(() => expect(t3.state.sockets).toBe(2), { timeout: 5000 });
+    await later();
+    expect([await d.cards(), d.asks()]).toEqual([['page'], { 'page/page-1-1': 'open' }]);
+    // It deletes nothing either. The runs that are undone end at that moment, and it names the newest of them.
+    await tellOf([{ ...runs[1], status: 'rolled_back', completedAt: at(9) }]);
+    expect([await d.cards(), d.asks()]).toEqual([[], { 'page/page-1-1': 'superseded_in_t3' }]);
   });
 
   it('leaves a question on the list that the agent wrote on after in the same run', async () => {

@@ -71,6 +71,14 @@ What an agent, the system or a schedule puts into the thread SHALL NOT count as 
 - **WHEN** the agent later ends a message with `DONE`
 - **THEN** the card closes
 
+#### Scenario: T3 leaves the question out
+- **WHEN** the agent works so long after its question that what T3 sends of the thread does not hold the question any more
+- **THEN** the card stays
+
+#### Scenario: The person goes back in T3
+- **WHEN** the person goes back in T3 to before the run that asked
+- **THEN** the card closes
+
 ### Requirement: Only Questions for the Person
 A message SHALL count whole only when it ended a run that got through. When the agent went on after it in the same run, or the run failed or was stopped, it SHALL count only when its question speaks to the person or it says that the agent waits for them. A question in a run that another agent began SHALL NOT make a card, unless the person wrote into that run too. While a message of the person waits that the agent has not read, a question SHALL have no card.
 
