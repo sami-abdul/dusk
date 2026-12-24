@@ -1,7 +1,7 @@
 import { TRACKER_SCOPES, type TrackerScope } from '../../collectors/tracker-ownership.js';
 import type { ThreadOrigin } from '../../config.js';
 import { listContexts } from '../../contexts/service.js';
-import type { MachineWork, WorkRepository, WorkThread } from '../../t3-host/work-list.js';
+import type { MachineWork, WorkProject, WorkRepository, WorkThread } from '../../t3-host/work-list.js';
 import type { Tracker, TrackerIssue, TrackerPullRequest, WorkPlaceKind, WorkspaceDefinition } from '../../types.js';
 import type { SourceWorkstream } from '../sources.js';
 import { Groups } from './groups.js';
@@ -31,6 +31,8 @@ export interface WorkFacts {
   started: (thread: ThreadOrigin) => boolean;
   /** Whether the settings file keeps a title out of Dusk. */
   leftOut: (title: string) => boolean;
+  /** The keys of the groups that the person hid. */
+  hidden: ReadonlySet<string>;
   now: number;
 }
 
@@ -87,6 +89,8 @@ export interface Pull {
   review: boolean;
   /** The start of its branch, as a key of its repository's `starts`. */
   start: string | null;
+  /** When it last moved, as far as one of the threads knows. GitHub's own list has no time, and then it is 0. */
+  movedAt: number;
   tasks: Set<string>;
   threads: Set<string>;
 }
@@ -131,9 +135,12 @@ const DONE = new Set(['completed', 'cancelled']);
 const timeOf = (at: string | null | undefined) => (at ? Date.parse(at) || 0 : 0);
 const pullId = (url: string) => url.trim().toLowerCase().replace(/(?<![/?#])[/?#]+$/, '');
 export const repositoryId = (key: string) => `repository:${key.toLowerCase()}`;
+/** The place of a T3 project: its repository, or the project itself. */
+export const projectPlace = (environmentId: string, { id, repository }: Pick<WorkProject, 'id' | 'repository'>) =>
+  (repository ? repositoryId(repository.key) : `t3_project:${environmentId}:${id}`);
 const letters = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 /** Whether a text is the person's name or account, however it is written. */
-const isMe = (text: string, { logins, names }: WorkFacts['me']) => [...logins, ...names].some((one) => letters(one) === letters(text));
+export const isMe = (text: string, { logins, names }: WorkFacts['me']) => [...logins, ...names].some((one) => letters(one) === letters(text));
 /** The owner of a repository, unless it is the person's own account. */
 export function ownerOf({ name }: Pick<Place, 'name'>, me: WorkFacts['me']): string | null {
   const owner = name.split('/').slice(0, -1).join('/');
@@ -264,7 +271,7 @@ class Gathering {
 
   private pull(shown: TrackerPullRequest, at: Place, forMe = false): Pull {
     const id = pullId(shown.url);
-    const held: Pull = this.work.pulls.get(id) ?? { id, place: at.id, shown, forMe: false, review: false, start: null, tasks: new Set(), threads: new Set() };
+    const held: Pull = this.work.pulls.get(id) ?? { id, place: at.id, shown, forMe: false, review: false, start: null, movedAt: 0, tasks: new Set(), threads: new Set() };
     held.review ||= shown.pills.some(({ kind }) => kind === 'review_by_you');
     held.forMe ||= forMe || held.review;
     // GitHub's own list of what waits on the person holds open ones only, and no time.
@@ -322,7 +329,7 @@ class Gathering {
   private homesOf({ environmentId, projects }: MachineWork): Map<string, string> {
     return new Map(projects.map((project) => {
       const at = project.repository ? this.repository(project.repository)
-        : this.place(`t3_project:${environmentId}:${project.id}`, () => ({ kind: 't3_project', name: project.title }));
+        : this.place(projectPlace(environmentId, project), () => ({ kind: 't3_project', name: project.title }));
       if (project.named && project.title) at.given.add(project.title);
       return [project.id, at.id];
     }));
@@ -347,6 +354,7 @@ class Gathering {
       const held = this.pull({ repository: place.name, number: one.number, title: one.title ?? `#${one.number}`, url: one.url, reviewers: [], pills: [{ kind: 'open', label: 'PR open' }] }, place);
       held.threads.add(ref);
       held.start ??= begins;
+      held.movedAt = Math.max(held.movedAt, pulls[i].moved);
       kept.pulls.add(held.id);
       for (const task of named) held.tasks.add(task.id);
       for (const task of held.tasks) {
