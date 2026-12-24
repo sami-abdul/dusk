@@ -1,10 +1,14 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AlertInfo } from '@dusk/shared/alerts';
+import { BRAND } from '@dusk/shared/brand';
 import { createApp } from '../index.js';
+import { pushKey } from '../services/push.js';
 import { PlanChecks, type MachinePlans } from '../t3-host/plan-checks.js';
+import { EnvironmentStore } from '../t3-host/store.js';
 import type { Provider } from '../t3-host/types.js';
 import type { DashboardSnapshot, InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 import { catalog, standInT3, type StandIn } from './stand-in-t3.js';
@@ -71,9 +75,9 @@ describe('Which plans are signed out, by what T3 says', () => {
     ];
     gone.forEach(([what, providers], i) => {
       start(i * 100);
-      const { signedOut, off } = checks().read([machine('studio', providers)], [], START + (i * 100 + 4) * MINUTE);
+      const { signedOut, settled } = checks().read([machine('studio', providers)], [], START + (i * 100 + 4) * MINUTE);
       expect([what, signedOut]).toEqual([what, []]);
-      expect([what, off.has('codex')]).toEqual([what, what !== 'not there']);
+      expect([what, settled.has('codex')]).toEqual([what, what !== 'not there']);
       // Turned on again it is a plan nobody has signed in to since.
       expect([what, at(i * 100 + 6, [machine('studio', [plan('codex', 'unauthenticated')])])]).toEqual([what, {}]);
     });
@@ -112,6 +116,19 @@ describe('Which plans are signed out, by what T3 says', () => {
     expect(at(90, both('unauthenticated'), reading('can_serve', minute(20)))).toEqual(everywhere);
     expect(at(90, both('unauthenticated'), reading('unknown', minute(89)))).toEqual(everywhere);
   });
+
+  it('go by T3 again where it calls a plan signed in and nothing has read it for an hour', () => {
+    const settled = (auth: Auth, readAt: number, id = 'studio') => {
+      const readings = [{ providerId: 'codex', state: 'signed_out', updatedAt: minute(readAt) } as SubscriptionStatus];
+      return [...checks().read([machine(id, [plan('codex', auth)])], readings, START + 90 * MINUTE).settled];
+    };
+    expect(settled('authenticated', 20)).toEqual(['codex']);
+    // The readings know more than T3, which sees only that there is a sign-in.
+    expect(settled('authenticated', 80)).toEqual([]);
+    expect(settled('unauthenticated', 20)).toEqual([]);
+    expect(settled('unknown', 20)).toEqual([]);
+    expect(settled('authenticated', 20, 'laptop')).toEqual([]);
+  });
 });
 
 /* ---------- Over the link ---------- */
@@ -127,21 +144,29 @@ const CODEX = { ...catalog, instanceId: 'codex', driver: 'codex' };
 const CLAUDE = { ...catalog, instanceId: 'claudeAgent', driver: 'claudeAgent' };
 const SIGNED_OUT = { status: 'error', auth: { status: 'unauthenticated' } };
 
-/** The app beside the T3 of this computer, `studio`, with a clock that a test sets forward. */
-async function dusk(config: Partial<RuntimeConfig> = {}) {
+/** Dusk on the computer `studio`, connected to a T3 whose plans it knows, with a clock that a test sets forward. */
+async function dusk(t3: StandIn, config: Partial<RuntimeConfig> = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'plan-checks-'));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  writeFileSync(path.join(dir, 'environment-id'), 'studio');
   vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+  const dbPath = path.join(dir, 'inbox.sqlite');
+  const db = new DatabaseSync(dbPath);
+  new EnvironmentStore(db, dbPath).pair({
+    id: t3.id, name: t3.state.label, kind: 'desktop', preferredRoute: null, activeRoute: null, enabled: true, localFallback: false,
+    linkOut: 'app', addedAt: new Date().toISOString(), t3Version: null, switchedAt: 0, routes: [{ kind: 'local', origin: t3.origin,
+      latencyMs: null, mode: 'rpc', health: 'unknown', successes: 0, checkedAt: null, lastSuccessAt: null }],
+  }, 'local', t3.auth);
+  db.close();
   const none = path.join(dir, 'none');
-  const { app, store, sync } = await createApp({ dbPath: ':memory:', disableTimer: true, onboardingAutoStart: false, configOverride: {
-    t3EnvironmentId: 'studio', t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
+  const { app, store, sync } = await createApp({ dbPath, disableTimer: true, onboardingAutoStart: false, configOverride: {
+    t3EnvironmentId: 'studio', t3DataDir: none, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
     vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none, ...config,
   } });
   cleanup.push(() => app.close());
-  const pushed: string[] = [];
+  /** The alerts a phone gets. The real service sends one for each key. */
+  const sent = new Map<string, string>();
   vi.spyOn((sync as unknown as { push: { notifyForCard(card: InboxCard): Promise<boolean> } }).push, 'notifyForCard')
-    .mockImplementation(async (card) => { pushed.push(card.title); return true; });
+    .mockImplementation(async (card) => { if (card.source === 'health') sent.set(pushKey(card), card.title); return true; });
   const call = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: object) => {
     const res = await app.inject({ method, url: '/api' + url, payload });
     return { status: res.statusCode, body: res.json() };
@@ -151,25 +176,20 @@ async function dusk(config: Partial<RuntimeConfig> = {}) {
   const open = async () => (await alerts()).filter((card) => card.status === 'open').map((card) => card.title);
   /** What the 30-second timer does. */
   const tick = () => sync.syncNow(true, { cached: true });
+  type Told = { environmentId: string; instanceId: string; enabled: boolean; auth: object };
+  const plans = async () => ((await call('GET', '/environments/feed')).body.providers as Told[]).filter((one) => one.environmentId === t3.id);
+  await vi.waitFor(async () => expect(await plans()).toHaveLength(t3.state.plans.length));
+  await tick();
   return {
-    app, store, pushed, call, alerts, open, tick,
+    app, store, call, alerts, open, tick, pushed: () => [...sent.values()],
     /** Goes so many minutes on, with a pass at the end. */
     async later(minutes: number) { vi.setSystemTime(Date.now() + minutes * MINUTE); await tick(); },
-    /** Connects a machine, and waits until its plans are known. */
-    async connect(t3: StandIn) {
-      expect((await call('POST', '/environments/pair', { mode: 'direct', url: t3.origin, code: t3.code })).status).toBe(200);
-      await vi.waitFor(async () => expect((await call('GET', '/environments/feed')).body.providers
-        .some((one: { environmentId: string }) => one.environmentId === t3.id)).toBe(true));
-      await tick();
-    },
     /** T3 tells of its plans, and they have arrived. */
-    async tells(t3: StandIn, ...providers: object[]) {
+    async tells(...providers: object[]) {
+      t3.state.plans = providers as typeof t3.state.plans;
       t3.update(SETTINGS, { type: 'providerStatuses', payload: { providers } });
-      await vi.waitFor(async () => {
-        const known = (await call('GET', '/environments/feed')).body.providers as { environmentId: string; instanceId: string; enabled: boolean; auth: object }[];
-        const says = (one: { instanceId: string; enabled: boolean; auth: object }) => [one.instanceId, one.enabled, one.auth];
-        expect(known.filter((one) => one.environmentId === t3.id).map(says)).toEqual((providers as typeof known).map(says));
-      });
+      const says = (one: Told) => [one.instanceId, one.enabled, one.auth];
+      await vi.waitFor(async () => expect((await plans()).map(says)).toEqual((providers as Told[]).map(says)));
     },
   };
 }
@@ -183,10 +203,9 @@ const checkAgain = (d: Awaited<ReturnType<typeof dusk>>, { id }: InboxCard) => d
 
 describe('A plan that is signed out in T3, on a computer without other readings', () => {
   it('is one alert that says what to do, and closes when the person has signed in again', async () => {
-    const [d, studio] = [await dusk(), await t3('studio', 'Studio', CODEX, CLAUDE)];
-    await d.connect(studio);
+    const d = await dusk(await t3('studio', 'Studio', CODEX, CLAUDE));
     expect(await d.open()).toEqual([]);
-    await d.tells(studio, { ...CODEX, ...SIGNED_OUT }, CLAUDE);
+    await d.tells({ ...CODEX, ...SIGNED_OUT }, CLAUDE);
     await d.tick();
     expect(await d.open()).toEqual([]);
     const since = new Date().toISOString();
@@ -195,22 +214,22 @@ describe('A plan that is signed out in T3, on a computer without other readings'
     const alert = card('Sign in to Codex again', await d.alerts());
     expect(alert).toMatchObject({ kind: 'auth_grant', sender: 'Codex', metadata: { alert: { since, fix: null } } });
     expect(alert.body).toContain('In T3, open Settings, then Providers. If you no longer use this plan, turn it off there, and this card closes.');
-    expect(d.pushed).toEqual(['Sign in to Codex again']);
+    expect(d.pushed()).toEqual(['Sign in to Codex again']);
 
-    await d.tells(studio, CODEX, CLAUDE);
+    await d.tells(CODEX, CLAUDE);
     await d.tick();
     expect(d.store.getCardById(alert.id)).toMatchObject({ status: 'done', resolutionNote: 'recovered_automatically' });
     // The next time is news again.
-    await d.tells(studio, { ...CODEX, ...SIGNED_OUT }, CLAUDE);
+    await d.tells({ ...CODEX, ...SIGNED_OUT }, CLAUDE);
     await d.tick();
     await d.later(2);
-    expect(d.pushed).toEqual(['Sign in to Codex again', 'Sign in to Codex again']);
+    expect(d.pushed()).toEqual(['Sign in to Codex again', 'Sign in to Codex again']);
   });
 
   it('is looked at again on request: T3 asks the plan itself, and says when it is not connected', async () => {
-    const [d, laptop] = [await dusk(), await t3('laptop', 'Laptop', CODEX, CLAUDE)];
-    await d.connect(laptop);
-    await d.tells(laptop, { ...CODEX, ...SIGNED_OUT }, CLAUDE);
+    const laptop = await t3('laptop', 'Laptop', CODEX, CLAUDE);
+    const d = await dusk(laptop);
+    await d.tells({ ...CODEX, ...SIGNED_OUT }, CLAUDE);
     await d.tick();
     await d.later(2);
     const alert = card('Sign in to Codex on Laptop again', await d.alerts());
@@ -225,22 +244,21 @@ describe('A plan that is signed out in T3, on a computer without other readings'
     expect(d.store.getCardById(alert.id)!.status).toBe('done');
 
     laptop.state.program = {};
-    await d.tells(laptop, { ...CODEX, ...SIGNED_OUT }, CLAUDE);
+    await d.tells({ ...CODEX, ...SIGNED_OUT }, CLAUDE);
     await d.tick();
     await d.later(2);
     expect(await d.open()).toEqual(['Sign in to Codex on Laptop again']);
     await laptop.close();
     await vi.waitFor(async () => expect((await d.call('GET', '/environments')).body.environments[0].status).not.toBe('online'));
-    expect(await checkAgain(d, alert)).toEqual({ status: 503, body: { error: 'Laptop is not connected, so Dusk cannot check now.' } });
+    expect(await checkAgain(d, alert)).toEqual({ status: 503, body: { error: `Laptop is not connected, so ${BRAND.name} cannot check now.` } });
     // The card stays while nobody knows better.
     await d.later(30);
     expect(await d.open()).toEqual(['Sign in to Codex on Laptop again']);
   });
 
   it('leads to its page in T3 only while the threads of that machine open on the web', async () => {
-    const [d, laptop] = [await dusk(), await t3('laptop', 'Laptop', CODEX)];
-    await d.connect(laptop);
-    await d.tells(laptop, { ...CODEX, ...SIGNED_OUT });
+    const d = await dusk(await t3('laptop', 'Laptop', CODEX));
+    await d.tells({ ...CODEX, ...SIGNED_OUT });
     await d.tick();
     await d.later(2);
     const fix = async () => ((await d.alerts())[0].metadata.alert as AlertInfo).fix;
@@ -253,20 +271,20 @@ describe('A plan that is signed out in T3, on a computer without other readings'
   });
 
   it('is over when the plan is turned off, and when its machine is turned off or taken out of Connections', async () => {
-    const [d, laptop] = [await dusk(), await t3('laptop', 'Laptop', CODEX, CLAUDE)];
-    await d.connect(laptop);
+    const laptop = await t3('laptop', 'Laptop', CODEX, CLAUDE);
+    const d = await dusk(laptop);
     const signOut = async () => {
-      await d.tells(laptop, { ...CODEX, ...SIGNED_OUT }, CLAUDE);
+      await d.tells({ ...CODEX, ...SIGNED_OUT }, CLAUDE);
       await d.tick();
       await d.later(2);
       expect(await d.open()).toEqual(['Sign in to Codex on Laptop again']);
     };
     await signOut();
-    await d.tells(laptop, { ...CODEX, ...SIGNED_OUT, enabled: false, status: 'disabled' }, CLAUDE);
+    await d.tells({ ...CODEX, ...SIGNED_OUT, enabled: false, status: 'disabled' }, CLAUDE);
     await d.tick();
     expect(await d.open()).toEqual([]);
 
-    await d.tells(laptop, CODEX, CLAUDE);
+    await d.tells(CODEX, CLAUDE);
     await d.tick();
     await signOut();
     const turn = (enabled: boolean) => d.call('PATCH', '/environments/laptop', { enabled });
@@ -285,26 +303,41 @@ describe('A plan that is signed out in T3, on a computer without other readings'
 });
 
 describe('Beside the readings of this computer', () => {
-  it('has one alert for a plan both know, which is over once the plan is turned off in T3', async () => {
-    const kit = mkdtempSync(path.join(os.tmpdir(), 'plan-readings-'));
+  let kit: string;
+  beforeEach(() => {
+    kit = mkdtempSync(path.join(os.tmpdir(), 'plan-readings-'));
     cleanup.push(() => rmSync(kit, { recursive: true, force: true }));
-    const read = (state: 'ok' | 'signed_out') => {
-      mkdirSync(path.join(kit, 'usage'), { recursive: true });
-      writeFileSync(path.join(kit, 'usage', 'readings.jsonl'), JSON.stringify({ at: new Date().toISOString(), accounts: [{
-        name: 'work', provider: 'codex', provider_id: 'codex', state, can_serve: state === 'ok', five_hour: 10, seven_day: 20,
-        five_hour_resets: null, seven_day_resets: null,
-      }] }) + '\n');
-    };
-    const [d, studio] = [await dusk({ wattsonDir: kit }), await t3('studio', 'Studio', CODEX)];
+  });
+  const read = (state: 'ok' | 'signed_out') => {
+    mkdirSync(path.join(kit, 'usage'), { recursive: true });
+    writeFileSync(path.join(kit, 'usage', 'readings.jsonl'), JSON.stringify({ at: new Date().toISOString(), accounts: [{
+      name: 'work', provider: 'codex', provider_id: 'codex', state, can_serve: state === 'ok', five_hour: 10, seven_day: 20,
+      five_hour_resets: null, seven_day_resets: null,
+    }] }) + '\n');
+  };
+
+  it('closes the alert of a plan that T3 calls signed in, once nothing reads it any more', async () => {
+    read('signed_out');
+    const d = await dusk(await t3('studio', 'Studio', CODEX), { wattsonDir: kit });
+    expect(await d.open()).toEqual(['Sign in to Work again']);
+    await d.later(50);
+    expect(await d.open()).toEqual(['Sign in to Work again']);
+    for (let round = 0; round < 2; round++) await d.later(10);
+    expect(await d.open()).toEqual([]);
+    await d.later(10);
+    expect([await d.open(), d.pushed()]).toEqual([[], ['Sign in to Work again']]);
+  });
+
+  it('has one alert for a plan both know, which is over once the plan is turned off in T3', async () => {
     read('ok');
-    await d.connect(studio);
-    await d.tells(studio, { ...CODEX, ...SIGNED_OUT });
+    const d = await dusk(await t3('studio', 'Studio', CODEX), { wattsonDir: kit });
+    await d.tells({ ...CODEX, ...SIGNED_OUT });
     read('signed_out');
     await d.tick();
     await d.later(5);
     expect(await d.open()).toEqual(['Sign in to Work again']);
-    expect(d.pushed).toEqual(['Sign in to Work again']);
-    await d.tells(studio, { ...CODEX, ...SIGNED_OUT, enabled: false, status: 'disabled' });
+    expect(d.pushed()).toEqual(['Sign in to Work again']);
+    await d.tells({ ...CODEX, ...SIGNED_OUT, enabled: false, status: 'disabled' });
     read('signed_out');
     await d.tick();
     expect(await d.open()).toEqual([]);

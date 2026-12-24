@@ -3544,13 +3544,13 @@ export async function createApp(opts?: {
     if (!canCheckAgain(card)) return reply.code(409).send({ error: 'There is nothing to check again on this card.' });
 
     const checkId = String(card.metadata.checkId);
-    const looked = sync.checkAgain(checkId).then(() => true);
+    // A machine that is not connected says so in words for the person.
+    const looked = sync.checkAgain(checkId).then(() => true, (err) => (err instanceof HostError ? err : Promise.reject(err)));
     // A tool can take minutes to answer. The page then says that the check goes on, and hears how it ended.
     looked.catch((err) => console.warn(`[alerts] ${checkId} could not be checked:`, err));
     let timer: NodeJS.Timeout | undefined;
     const ended = await Promise.race([
-      // A machine that is not connected says so in words for the person.
-      looked.catch((err) => (err instanceof HostError ? err : Promise.reject(err))),
+      looked,
       new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), CHECK_WAIT_MS); }),
     ]).finally(() => clearTimeout(timer));
     if (ended instanceof HostError) return reply.code(ended.status).send({ error: ended.message });

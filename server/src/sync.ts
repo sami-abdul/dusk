@@ -127,7 +127,7 @@ export class SyncEngine {
   environmentAlerts?: () => InboxCard[];
   /** The workspace of a paired machine's thread key, such as `@machine/thread`, when it is known. */
   environmentThreadWorkspace?: (key: string) => string | null;
-  /** The plans that T3 calls signed out on a paired machine, and those turned off here. The kit's readings of this computer go first. */
+  /** The plans that T3 calls signed out on a paired machine, and those of this computer that nobody has to sign in to. The kit's readings go first. */
   environmentPlans?: (readings: readonly SubscriptionStatus[]) => PlanReport;
   /** Has a paired machine's T3 look again at one plan. */
   environmentCheckPlan?: (machine: string, plan: string) => Promise<void>;
@@ -1911,11 +1911,11 @@ export class SyncEngine {
     }
     this.store.setMeta('synthetic_sub_ids', JSON.stringify(Array.from(nextSyntheticSubIds)));
 
-    // T3 says over the link which plans are signed out there, and which of this computer are turned off.
-    // Nobody has to sign in to one that is off, so it is no plan here and its alert is over.
+    // T3 says over the link which plans are signed out there, and which of this computer nobody has to sign in to.
+    // Such a one is no signed-out plan here, whatever its last reading said, and its alert is over.
     const plans = this.environmentPlans?.(mergedSubs);
-    const turnedOff = (sub: SubscriptionStatus) => sub.state === 'signed_out' && Boolean(plans?.off.has(sub.providerId));
-    const offRows = new Set(mergedSubs.filter(turnedOff).map((sub) => `sub-auth:${sub.name}`));
+    const isSettled = (sub: SubscriptionStatus) => sub.state === 'signed_out' && Boolean(plans?.settled.has(sub.providerId));
+    const settledRows = new Set(mergedSubs.filter(isSettled).map((sub) => `sub-auth:${sub.name}`));
     extraHealth.push(...plans?.signedOut ?? []);
     extraAlertCards.push(...(plans?.signedOut ?? []).map((check) => alertCard(this.config, check)));
 
@@ -1976,7 +1976,7 @@ export class SyncEngine {
         : healthRes.health;
     const freshHealth = [...baseHealth, ...extraHealth].filter(
       (h) =>
-        !offRows.has(h.id) &&
+        !settledRows.has(h.id) &&
         !(
           h.id.startsWith('sub-auth:') &&
           ignoredStaleSignedOutNames.has(h.id.slice('sub-auth:'.length))
@@ -1986,7 +1986,7 @@ export class SyncEngine {
     const preservePrefixes = healthRes.preserveHealthPrefixes ?? [];
     const preservedHealth = storedHealth.filter((h) => {
       // What T3 says of its plans is whole in every pass.
-      if (freshHealthIds.has(h.id) || offRows.has(h.id) || planMachine(h.id)) return false;
+      if (freshHealthIds.has(h.id) || settledRows.has(h.id) || planMachine(h.id)) return false;
       // An account's row is written by that account's own read.
       if (this.accountReads.ownsHealthRow(h.id)) return true;
       if (preservePrefixes.some((prefix) => h.id.startsWith(prefix))) return true;
@@ -1998,7 +1998,7 @@ export class SyncEngine {
     const mergedHealth = [...freshHealth, ...preservedHealth];
     const preservedSubAuthSources = Array.from(retainedSignedOutNames).map((name) => `health:sub-auth:${name}`);
     this.store.replaceHealthChecks(mergedHealth);
-    this.store.replaceSubscriptions(mergedSubs.filter((sub) => !turnedOff(sub)));
+    this.store.replaceSubscriptions(mergedSubs.filter((sub) => !isSettled(sub)));
     const refreshedEvalByThread = await this.reconcileT3AnsweredAndDrafts(t3Res, initialDispatchIds);
     // Upsert comms (vault inbound + T3 outbound drafts) and retire superseded hourly snapshots & drafts
     // WhatsApp was read before the waits above: keep only chats the user still allows now.
@@ -2022,7 +2022,7 @@ export class SyncEngine {
     // An alert has no Done, so one whose cause is gone closes here, also while no new ones are raised.
     resolveRecoveredHealth(this.store);
     const storedIds = new Set(storedHealth.map((check) => check.id));
-    closeAlertsWithoutCheck(this.store, (id) => !clearedExcludedVaultCheckIds.has(id) && !offRows.has(id) && !planMachine(id) && (
+    closeAlertsWithoutCheck(this.store, (id) => !clearedExcludedVaultCheckIds.has(id) && !settledRows.has(id) && !planMachine(id) && (
       // A check missing from one pass alone can be a file that was just being written.
       storedIds.has(id) || this.accountReads.ownsHealthRow(id) ||
       healthRes.failedSourcePrefixes.some((prefix) => `health:${id}`.startsWith(prefix))

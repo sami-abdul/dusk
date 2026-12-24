@@ -23,8 +23,11 @@ export interface MachinePlans {
 export interface PlanReport {
   /** One check for each plan that is signed out. */
   signedOut: HealthCheck[];
-  /** The plans that are turned off in the T3 of this computer, by their ID there. Nobody has to sign in to one of them. */
-  off: ReadonlySet<string>;
+  /**
+   * The plans of this computer that nobody has to sign in to, by their ID in T3: those turned off there, and those
+   * it calls signed in while the readings of them stopped.
+   */
+  settled: ReadonlySet<string>;
 }
 
 /** What T3 calls a plan that got no name of its own. */
@@ -62,8 +65,12 @@ export class PlanChecks {
     const stored = this.store.getMeta(KEY);
     const before = this.parse(stored);
     const after: Known = {};
-    const off = new Set<string>();
-    for (const { environmentId, enabled, providers } of machines) {
+    const settled = new Set<string>();
+    const here = ({ environmentId }: MachinePlans) => environmentId === this.config.t3EnvironmentId;
+    const readOf = (plan: string) => subscriptions.find((sub) => sub.providerId === plan);
+    const isFresh = (sub: SubscriptionStatus) => now - Date.parse(sub.updatedAt) < READING_MS;
+    for (const machine of machines) {
+      const { environmentId, enabled, providers } = machine;
       const own = `${environmentId}/`;
       if (!enabled || !providers.length) {
         for (const [key, plan] of Object.entries(before)) if (key.startsWith(own)) after[key] = plan;
@@ -77,18 +84,21 @@ export class PlanChecks {
         const out = state === 'in' ? null : was.out ?? (state === 'out' ? new Date(now).toISOString() : null);
         after[own + plan.instanceId] = { name: nameOf(plan, used), out };
       }
-      if (environmentId === this.config.t3EnvironmentId) {
-        for (const plan of providers) if (!used.includes(plan)) off.add(plan.instanceId);
+      if (!here(machine)) continue;
+      for (const plan of providers) {
+        const read = readOf(plan.instanceId);
+        if (!used.includes(plan) || (standing(plan) === 'in' && read && !isFresh(read))) settled.add(plan.instanceId);
       }
     }
     const next = JSON.stringify(after);
     if (next !== (stored ?? '{}')) this.store.setMeta(KEY, next);
 
     const on = machines.filter((machine) => machine.enabled);
-    const here = ({ environmentId }: MachinePlans) => environmentId === this.config.t3EnvironmentId;
     /** Whether the kit's own reading decides about a plan of this computer. */
-    const kitSays = (machine: MachinePlans, plan: string) => here(machine) && subscriptions.some((sub) =>
-      sub.providerId === plan && (sub.state === 'signed_out' || (sub.state !== 'unknown' && now - Date.parse(sub.updatedAt) < READING_MS)));
+    const kitSays = (machine: MachinePlans, plan: string) => {
+      const read = here(machine) ? readOf(plan) : undefined;
+      return read !== undefined && (read.state === 'signed_out' || (read.state !== 'unknown' && isFresh(read)));
+    };
     const signedOut = on.flatMap((machine) => Object.entries(after).flatMap(([key, { name, out }]): HealthCheck[] => {
       const own = `${machine.environmentId}/`;
       if (!out || !key.startsWith(own) || now - Date.parse(out) < SIGNED_OUT_MS || kitSays(machine, key.slice(own.length))) return [];
@@ -98,7 +108,7 @@ export class PlanChecks {
         lastCheckedAt: machine.toldAt > 0 ? new Date(machine.toldAt).toISOString() : out, lastSuccessAt: out,
       }];
     }));
-    return { signedOut, off };
+    return { signedOut, settled };
   }
 
   private parse(stored: string | null | undefined): Known {

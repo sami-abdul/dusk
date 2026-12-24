@@ -93,7 +93,7 @@ describe('the card of an alert', () => {
     expect(words(html)).toMatch(/^Gemini\nSince Monday\n/);
     expect(html).toContain('>Sign in to Gemini again</h3>');
     expect(html).toContain('>Your agents cannot use this plan until then. Sign in to it in T3.</p>');
-    expect(html).toContain('>In T3, open Settings, then Providers.</p>');
+    expect(html).toContain('>In T3, open Settings, then Providers. If you no longer use this plan, turn it off there, and this card closes.</p>');
   });
 
   it('gives the time it was found when nobody knows when it last worked', async () => {
@@ -119,6 +119,17 @@ describe('the card of an alert', () => {
     await click(fixOf(page)!);
     expect(onOpenConnectors).toHaveBeenCalledWith('github');
     expect(hasAttr(page.view(), 'data-check-again')).toBe(false);
+  });
+
+  it("leads to T3's own page for the plans of a machine, in a new tab", async () => {
+    const card = plan();
+    const fix = { text: 'Open Providers in T3', to: 't3-plans', machine: 'laptop 2' };
+    const html = (await show({ ...card, metadata: { ...card.metadata, alert: { since: MONDAY, fix } } })).markup();
+    const link = /<a[^>]*data-alert-fix[^>]*>/.exec(html)![0];
+    expect(link).toContain('href="https://app.t3.codes/settings/providers?environmentId=laptop%202"');
+    expect(link).toMatch(/target="_blank"[^>]*rel="noopener noreferrer"/);
+    expect(html).toContain('Open Providers in T3');
+    expect(html).toContain('data-check-again');
   });
 
   it('leads to Connections for a machine, which can not be put off because it is no stored card', async () => {
