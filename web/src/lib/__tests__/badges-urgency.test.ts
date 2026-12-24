@@ -387,7 +387,8 @@ describe('live workspace and queue rendering', () => {
       resolvedAt: '2026-12-18T09:30:00Z', updatedAt: '2026-12-18T10:20:00Z', ...card,
     });
     const cards = [closed('by hand', { resolutionNote: 'marked_done_in_inbox' }), closed('in t3', { items, resolutionNote: 'answered_in_t3' }),
-      closed('words', { resolutionNote: 'Blue, please' }), closed('default', { resolutionNote: 'default: Keep the layout' }),
+      closed('words', { resolutionNote: 'Blue, please' }), closed('a word of the language', { resolutionNote: 'constructor' }),
+      closed('by an agent', { resolutionNote: 'non_user_thread_filtered' }), closed('default', { resolutionNote: 'default: Keep the layout' }),
       closed('hidden', { status: 'hidden', resolutionNote: 'hidden_by_operator' }),
       closed('rule', { status: 'hidden', resolutionNote: 'suppressed_by_rule' }), closed('no time', { resolvedAt: null }),
       closed('hidden as it came', { status: 'hidden', resolutionNote: 'suppressed_by_rule', resolvedAt: null }),
@@ -396,6 +397,8 @@ describe('live workspace and queue rendering', () => {
     expect(row('by hand')).toBe('Checkout page 1h Summary');
     expect(row('in t3')).toBe('Checkout page 1h Summary Answered in T3');
     expect(row('words')).toBe('Checkout page 1h Summary “Blue, please”');
+    expect(row('a word of the language')).toBe('Checkout page 1h Summary “constructor”');
+    expect(row('by an agent')).toBe('Checkout page 1h Summary An agent started its thread, not you');
     expect(row('default')).toBe('Checkout page 1h Summary Default: Keep the layout');
     expect(row('hidden')).toBe('Checkout page 1h Summary Hidden');
     expect(row('rule')).toBe('Checkout page 1h Summary Hidden by a rule');

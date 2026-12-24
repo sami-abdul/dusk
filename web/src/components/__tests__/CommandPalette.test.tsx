@@ -272,10 +272,13 @@ describe('what a card is found by', () => {
     const at = (day: number) => `2026-12-${day}T09:00:00.000Z`;
     const of = (id: string, status: InboxCard['status'], day: number, change: Partial<InboxCard> = {}) => card(id, status, { threadId: 't', updatedAt: at(day), ...change });
     // The old one has changed since it was closed.
-    const cards = [of('old', 'done', 21, { resolvedAt: at(10) }), of('newest', 'hidden', 20), of('later', 'snoozed', 11), of('waits', 'open', 12), card('other', 'open', { threadId: 'x' })];
+    const cards = [of('old', 'done', 21, { resolvedAt: at(10) }), of('newest', 'hidden', 20, { resolvedAt: at(20) }),
+      // A rule hid it as it came in, and another rule has written to it since.
+      of('ruled', 'hidden', 22, { askCreatedAt: at(12) }),
+      of('later', 'snoozed', 11, { snoozedUntil: at(27) }), of('sooner', 'snoozed', 10, { snoozedUntil: at(26) }), of('waits', 'open', 12), card('other', 'open', { threadId: 'x' })];
     const first = (...ids: string[]) => cardOfThread(cards.filter(({ id }) => ids.includes(id)), 't')?.id;
-    expect([first('old', 'newest', 'later', 'waits', 'other'), first('old', 'newest', 'later'), first('old', 'newest'), first('other')])
-      .toEqual(['waits', 'later', 'newest', undefined]);
+    expect([first('old', 'newest', 'later', 'waits', 'other'), first('old', 'newest', 'later'), first('later', 'sooner'), first('old', 'newest', 'ruled'), first('other')])
+      .toEqual(['waits', 'later', 'sooner', 'newest', undefined]);
   });
 
   it('leads from a thread to the card that waits at the top of the list, not to the first of the server or the one that changed last', () => {

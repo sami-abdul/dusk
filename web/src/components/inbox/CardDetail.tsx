@@ -1271,7 +1271,7 @@ export function CardDetail({
         )}
       </div>
 
-      {newer && onOpenCard && <NewerInThread key={newer.id} card={newer} onOpen={() => onOpenCard(newer.id)} />}
+      {newer && onOpenCard && <NewerInThread card={newer} onOpen={() => onOpenCard(newer.id)} />}
       {timeline.error && (
         <div
           role="alert"

@@ -12,18 +12,32 @@ export function newerInThread(cards: readonly InboxCard[], card: InboxCard): Inb
   return later.sort((a, b) => b.askCreatedAt.localeCompare(a.askCreatedAt))[0] ?? null;
 }
 
+/** The conversation, which scrolls under the strip. */
+const viewBelow = (strip: HTMLElement) => strip.parentElement?.querySelector<HTMLElement>('[role="region"]') ?? null;
+
 /** Stands over the conversation of a card whose agent has asked something newer since, and leads there. */
 export function NewerInThread({ card, onOpen }: { card: InboxCard; onOpen: () => void }) {
   const strip = useRef<HTMLDivElement>(null);
-  // It can come while a person reads. What they read stays where it is on the screen, and so it does when it goes.
+  /** The question the conversation has made room for, and how much. */
+  const room = useRef({ id: '', height: 0 });
+  // It can come while a person reads. What they read stays where it is on the screen, also when a still newer
+  // question takes its place. Measured every time: on a turned phone its words may stand on another number of lines.
   useLayoutEffect(() => {
     const el = strip.current;
-    const view = el?.parentElement?.querySelector<HTMLElement>('[role="region"]');
+    if (!el) return;
+    const height = el.offsetHeight;
+    const view = viewBelow(el);
+    if (view && room.current.id !== card.id) view.scrollTop += height - room.current.height;
+    room.current = { id: card.id, height };
+  });
+  // And so it does when the strip goes.
+  useLayoutEffect(() => {
+    const el = strip.current;
+    const view = el && viewBelow(el);
     if (!el || !view) return;
-    view.scrollTop += el.offsetHeight;
     return () => {
-      // Measured again: on a turned phone its words may stand on another number of lines by now.
       view.scrollTop -= el.offsetHeight;
+      room.current = { id: '', height: 0 };
     };
   }, []);
   return (

@@ -25,6 +25,9 @@ const REASONS: Record<string, string> = {
   operator_confirmed: 'you said that it is done',
   confirmed_sent_in_comms: 'you said that it was sent',
   comms_closed: 'closed in Comms',
+  draft_archived_in_comms: 'archived in Comms',
+  all_decisions_answered: 'every decision on it is answered',
+  non_user_thread_filtered: 'an agent started its thread, not you',
   no_operator_action_needed: 'it needed nothing from you',
   pr_merged: 'its pull request was merged',
   pr_closed: 'its pull request was closed',
@@ -34,7 +37,7 @@ const REASONS: Record<string, string> = {
   capped_by_per_thread_limit: 'newer cards of its thread took its place',
 };
 /** Ends that nobody here or in T3 brought about with an answer, so "Done" would be untrue. */
-const BY_ITSELF = /^(?:t3_request_|superseded_in_t3$|run_recovered$|archived_or_deleted$|settled_in_t3$|machine_removed$|superseded_duplicate$|capped_by_per_thread_limit$)/;
+const BY_ITSELF = /^(?:t3_request_|superseded_in_t3$|run_recovered$|archived_or_deleted$|settled_in_t3$|machine_removed$|superseded_duplicate$|capped_by_per_thread_limit$|non_user_thread_filtered$|no_operator_action_needed$)/;
 
 /** What a closed card says it is: "Done" for what a person did or answered, "Closed" for what ended without them. */
 export const doneLabel = (note: string | null): 'Done' | 'Closed' => (note && BY_ITSELF.test(note) ? 'Closed' : 'Done');
@@ -51,7 +54,8 @@ export const isOver = ({ resolutionNote }: Pick<InboxCard, 'resolutionNote'>) =>
 /** What to say after "Done" or "Hidden", or null when there is nothing to add. What a person answered stays as they wrote it. */
 export function closedReason(note: string | null): string | null {
   if (!note || OWN_DOING.includes(note)) return null;
-  const said = REASONS[note] ?? (note.startsWith('t3_request_') ? REASONS.t3_request_completed : undefined);
+  // An answer can be any word, also one that every object has, such as "constructor".
+  const said = Object.hasOwn(REASONS, note) ? REASONS[note] : (note.startsWith('t3_request_') ? REASONS.t3_request_completed : undefined);
   return said ?? (isCode(note) ? note.replaceAll('_', ' ') : note);
 }
 
@@ -66,3 +70,9 @@ export function howClosed({ status, resolutionNote: note }: Pick<InboxCard, 'sta
 /** When a card was closed. One that a rule hid as it came in has no such time, and any change of a rule writes to it again. */
 export const closedAt = (card: Pick<InboxCard, 'status' | 'resolvedAt' | 'updatedAt' | 'askCreatedAt'>): string =>
   card.resolvedAt ?? (card.status === 'hidden' ? card.askCreatedAt : card.updatedAt);
+
+/** The order of Closed: the card that was closed last is first. */
+export const byClosing = (a: InboxCard, b: InboxCard) => closedAt(b).localeCompare(closedAt(a));
+
+/** The order of Later: the card that comes back first is first, and one without a time is last. */
+export const byReturn = (a: InboxCard, b: InboxCard) => (a.snoozedUntil ?? '9').localeCompare(b.snoozedUntil ?? '9');

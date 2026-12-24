@@ -1,4 +1,5 @@
 import { isHostAlert, LIST_CUT, sortOpenCards, TEXT_GAP } from '@dusk/shared';
+import { byClosing, byReturn } from './closed-reason';
 import type { Source } from './environments-api';
 import type { InboxCard, TrackerItem } from './types';
 
@@ -23,14 +24,10 @@ export function cardText(card: InboxCard, issues: ReadonlyMap<string, TrackerIte
   ].filter(Boolean).join(' ').toLowerCase();
 }
 
-/** Empty for a card that is not closed. A closed one can change later on, for example with a new rule, and is no newer for that. */
-const closedAt = ({ status, resolvedAt, updatedAt }: InboxCard) => (status === 'done' || status === 'hidden' ? resolvedAt ?? updatedAt : '');
-
-const NEAREST: Record<InboxCard['status'], number> = { open: 0, snoozed: 1, done: 2, hidden: 2 };
-
-/** The card that stands for a thread: the first that waits, else the first in Later, both as the list has them, else the one closed last. */
+/** The card that stands for a thread: the first that waits, else the first in Later, else the one closed last, each as its list has them. */
 export function cardOfThread(cards: readonly InboxCard[], threadId: string): InboxCard | undefined {
   const own = cards.filter((card) => card.threadId === threadId);
   return sortOpenCards(own.filter(({ status }) => status === 'open'))[0]
-    ?? own.sort((a, b) => NEAREST[a.status] - NEAREST[b.status] || closedAt(b).localeCompare(closedAt(a)))[0];
+    ?? own.filter(({ status }) => status === 'snoozed').sort(byReturn)[0]
+    ?? own.sort(byClosing)[0];
 }

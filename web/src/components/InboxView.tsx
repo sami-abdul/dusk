@@ -27,7 +27,7 @@ import {
   persistChunkReloadCardId,
   setActiveChunkRecoveryCardId,
 } from '@/lib/chunk-recovery';
-import { closedAt, isOver } from '@/lib/closed-reason';
+import { byClosing, byReturn, isOver } from '@/lib/closed-reason';
 import type { Source } from '@/lib/environments-api';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
@@ -404,9 +404,7 @@ export function InboxView({
     });
     if (statusTab === 'open') return sortOpenCards(matches, nowMs);
     // By the time that a row shows: the one that comes back first, and the one that was closed last.
-    return statusTab === 'later'
-      ? matches.sort((a, b) => (a.snoozedUntil ?? '9').localeCompare(b.snoozedUntil ?? '9'))
-      : matches.sort((a, b) => closedAt(b).localeCompare(closedAt(a)));
+    return matches.sort(statusTab === 'later' ? byReturn : byClosing);
   }, [snapshot.cards, statusTab, workspaceFilter, nowMs]);
 
   const threadCardCounts = useMemo(() => {
