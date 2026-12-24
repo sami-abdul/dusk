@@ -85,14 +85,15 @@ export class PlanChecks {
     if (next !== (stored ?? '{}')) this.store.setMeta(KEY, next);
 
     const on = machines.filter((machine) => machine.enabled);
+    const here = ({ environmentId }: MachinePlans) => environmentId === this.config.t3EnvironmentId;
     /** Whether the kit's own reading decides about a plan of this computer. */
-    const kitSays = ({ environmentId }: MachinePlans, plan: string) => environmentId === this.config.t3EnvironmentId && subscriptions.some((sub) =>
+    const kitSays = (machine: MachinePlans, plan: string) => here(machine) && subscriptions.some((sub) =>
       sub.providerId === plan && (sub.state === 'signed_out' || (sub.state !== 'unknown' && now - Date.parse(sub.updatedAt) < READING_MS)));
     const signedOut = on.flatMap((machine) => Object.entries(after).flatMap(([key, { name, out }]): HealthCheck[] => {
       const own = `${machine.environmentId}/`;
       if (!out || !key.startsWith(own) || now - Date.parse(out) < SIGNED_OUT_MS || kitSays(machine, key.slice(own.length))) return [];
       return [{
-        id: `sub-auth:@${key}`, category: 't3', name: on.length > 1 ? `${name} on ${machine.name}` : name, state: 'broken',
+        id: `sub-auth:@${key}`, category: 't3', name: on.length > 1 || !here(machine) ? `${name} on ${machine.name}` : name, state: 'broken',
         summary: 'Signed out in T3.', detail: null, repairHint: 'Sign in to it in T3, under Settings, Providers.',
         lastCheckedAt: machine.toldAt > 0 ? new Date(machine.toldAt).toISOString() : out, lastSuccessAt: out,
       }];

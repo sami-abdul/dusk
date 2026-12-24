@@ -634,7 +634,10 @@ export class T3HostAdapter {
     if (!this.client?.ready || !this.connected) {
       throw new HostError(`${this.host.name} is not connected, so ${BRAND.name} cannot check now.`, 503);
     }
-    await this.client.refreshPlan(instanceId);
+    await this.client.refreshPlan(instanceId).catch((error: unknown) => {
+      // A T3 that cannot look again on request still says by itself what changed.
+      if (!(error instanceof HostError) || error.status !== 502) throw error;
+    });
   }
 
   async timeline(id: string) {
