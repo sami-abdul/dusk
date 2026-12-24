@@ -39,15 +39,14 @@ export function workServer(start: WorkstreamsAnswer = foundWork()) {
     /** What a look does. Nothing, unless told otherwise. */
     look: (list: WorkstreamsAnswer) => list,
   };
-  const only = (list: WorkstreamsAnswer): WorkstreamsAnswer => list;
   const changed = (next: WorkstreamsAnswer, undo = true): WorkstreamsChanged => {
     server.before = server.list;
-    server.list = only(next);
+    server.list = next;
     return { ...server.list, ...(undo ? { undo: 'back' } : {}) };
   };
   const answer = (method: string, path: string, body: Record<string, unknown>): { status: number; body: unknown } => {
     const { list } = server;
-    server.asked.push([method, path, ...(Object.keys(body).length ? [JSON.stringify(body)] : [])].join(' ').replace('  ', ' '));
+    server.asked.push([method, path, Object.keys(body).length ? JSON.stringify(body) : ''].filter(Boolean).join(' '));
     const refused = server.refusals.shift();
     if (refused) return { status: refused.status, body: { ok: false, error: refused.error } };
     const say = (next: WorkstreamsChanged | WorkstreamsAnswer) => ({ status: 200, body: next });
