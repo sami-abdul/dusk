@@ -9,6 +9,7 @@ import type { T3ProviderLimits } from './t3-host/provider-limits.js';
 import { asksTheSame, choicesFor, choseTheSame, howItEnded, maskIn, questionOf, told, type KeptQuestion } from './t3-host/questions.js';
 import { replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
 import { HostError, textHash, threadId as t3Id, UnknownOutcome } from './t3-host/types.js';
+import { withTypedAnswers } from './answers/numbered.js';
 import { AnswerReader, closedByWords, isClosedByWords, type WordsOnTheirWay } from './answers/reader.js';
 import { answerPrompt, answerSchema, answerValidator, type ReadAnswer } from './answers/question.js';
 import { PlanAtOnce } from './services/ask-at-once.js';
@@ -3185,8 +3186,8 @@ export async function createApp(opts?: {
   app.post('/api/cards/:id/decide', { preSerialization: sayOutcome }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const sentByPage = cardDecideRequestSchema.parse(req.body);
-    const body = withKnownLane(sentByPage);
-    const pressMs = pressedAt(body);
+    const pressed = withKnownLane(sentByPage);
+    const pressMs = pressedAt(pressed);
 
     const rejectNativeDecision = (current: InboxCard) => reply.code(409).send({
       error: 'Native T3 requests cannot be answered through /decide. Use the prompt controls above or open the thread in T3.',
@@ -3199,16 +3200,17 @@ export async function createApp(opts?: {
     }
     inFlightCardMutations.add(id);
     try {
-      const ids = replyIds('decide', id, body.clientRequestId ?? crypto.randomUUID(),
-        JSON.stringify([body.decisions, body.note, sentByPage.lane, body.attachments]));
+      const ids = replyIds('decide', id, pressed.clientRequestId ?? crypto.randomUUID(),
+        JSON.stringify([pressed.decisions, pressed.note, sentByPage.lane, pressed.attachments]));
       const attempt: Attempt = {
-        kind: 'decide', cardId: id, clientRequestId: body.clientRequestId, messageId: ids.messageId, looked: body.confirmNotDelivered,
+        kind: 'decide', cardId: id, clientRequestId: pressed.clientRequestId, messageId: ids.messageId, looked: pressed.confirmNotDelivered,
       };
       const earlier = await earlierTry(req, reply, attempt);
       if (earlier === 'answered') return reply;
       const card = store.getCardById(id);
       if (!card) return reply.code(404).send({ error: 'Card not found' });
       if (isHostAlert(card)) return reply.code(409).send(asksNothing);
+      const body = withTypedAnswers(card, pressed);
       const source = linkedSource(card);
       const expectedAskMsgId = card.askMessageId ?? null;
       const tried = earlier?.sent ?? null;

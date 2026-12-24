@@ -156,6 +156,9 @@ export const safeWords = (text: string, isPasswordAsked = false) => withoutPassw
   .replace(PIN, (all, before: string, word: string) => (PLAIN.has(bare(word)) ? all : before + LEFT_OUT))
   .replace(SECRET, (_all, before: string, word: string) => before + (/\d/.test(word) ? '[code]' : LEFT_OUT)).replace(CODE, '[code]').trim();
 
+/** Whether nothing that may be a password has to be left out of these words. */
+export const saysAll = (text: string) => !safeWords(text).includes(LEFT_OUT);
+
 /** The items of an ask as the plan sees them, by the numbers the person sees. An ask without a list of items is one item. */
 export function itemsOf({ items, summary, recommendedDefault }: Pick<InboxCard, 'items' | 'summary' | 'recommendedDefault'>) {
   if (!items.length) {

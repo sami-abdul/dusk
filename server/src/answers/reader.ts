@@ -4,6 +4,7 @@ import { keeping } from '../long-texts.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 import { closedByThread } from '../t3-host/linked-source.js';
 import type { InboxCard } from '../types.js';
+import { numberedAnswers } from './numbered.js';
 import { answerQuestion, beginning, checked, itemsOf, ownWords, safeWords, type AnswerQuestion, type AnswerReading, type AskItem } from './question.js';
 import { AnswerReadings, type Reading, type Verdict } from './readings.js';
 
@@ -98,9 +99,17 @@ const MOST_IN_HOUR = 30;
 const BUSY_MS = 50;
 /** What a message says of an item that it does not settle. */
 const NOTHING: Verdict = { settled: 'no', words: '' };
+/** What a line with a number says of the other items. */
+const UNSAID: Verdict = { settled: 'unsure', words: '' };
 
 /** An item as it is put to the plan. `settledBy`: earlier words of the person had settled it. */
 type AskedItem = AskItem & { settledBy: string | null };
+
+/** What the lines of a message with the numbers of the items say by themselves. `isWhole`: there is nothing else in it for a plan. */
+interface Numbered {
+  items: Reading['items'];
+  isWhole: boolean;
+}
 
 /** One message that a plan reads now, or once the messages before it are read. */
 interface Going {
@@ -116,6 +125,9 @@ interface Going {
   /** The ask it was written to, and all it is read for: that one, and a newer one that repeats its items. */
   ask: OpenAsk;
   asks: Map<string, OpenAsk>;
+  numbered: Numbered | null;
+  /** No plan gets it: its lines say all there is to say, or none can read the rest. */
+  isPlain: boolean;
   /** The plan has the question, after those about the messages before it. */
   isAsked: boolean;
   isLate: boolean;
@@ -261,10 +273,10 @@ export class AnswerReader {
   /**
    * Has a plan read words that go out for a card now, and that the person wrote at `writtenAt`. When none can, the word rules
    * decide at once. `rule` is what they say, and `close` closes the card their way. With at most one open item that has
-   * happened by the time the plan answers.
+   * happened by the time the plan answers. Lines with the numbers of the items need no plan.
    */
   begin(card: InboxCard, text: string, writtenAt: string, rule: WordRule): WordsOnTheirWay {
-    const one = this.isReadable(card) ? this.start(card, { messageId: null, text, at: writtenAt }, rule) : null;
+    const one = this.isAnswerable(card) ? this.start(card, { messageId: null, text, at: writtenAt }, rule) : null;
     const keepsOpen = one !== null && this.openCount(card) > 1;
     if (one) one.byRule!.waits = keepsOpen;
     return {
@@ -350,7 +362,7 @@ export class AnswerReader {
       const { messageId } = found;
       this.remember(ask, found);
       // What was read counts, also while no plan can be asked, such as right after a start.
-      const mayAsk = Date.parse(found.at) >= this.from && this.isReadable(ask);
+      const mayAsk = this.isAnswerable(ask) && Date.parse(found.at) >= this.from && (this.isReadable(ask) || this.numberedOf(ask, found, null) !== null);
       if (!this.isAnswerable(ask) || !(mayAsk || this.readings.has(ask.threadId!, messageId))) {
         if (ask.said) this.openByRule(ask, found);
         how.set(messageId, 'rules');
@@ -636,12 +648,16 @@ export class AnswerReader {
    */
   private start(ask: OpenAsk, { messageId, text, at }: { messageId: string | null; text: string; at: string }, rule: WordRule | null): Going | null {
     const threadId = ask.threadId!;
+    const numbered = this.numberedOf(ask, { text, at }, rule);
+    const mayAsk = !numbered?.isWhole && this.isReadable(ask);
+    if (!numbered && !mayAsk) return null;
     const one: Going = {
       threadId, messageId, text, wordsHash: hashOf(text), writtenAt: at, sentAt: at, since: new Date().toISOString(), ask, asks: new Map([[ask.askMessageId!, ask]]),
-      isAsked: false, isLate: false, isUndone: false, byRule: rule && { ...rule, done: false, waits: false }, stop: new AbortController(), timers: [], ended: null,
+      numbered, isPlain: false, isAsked: false, isLate: false, isUndone: false, byRule: rule && { ...rule, done: false, waits: false }, stop: new AbortController(), timers: [], ended: null,
     };
-    const asked = this.questionOf(one);
-    if (!asked || (asked !== 'nothing' && !this.hasRoom(threadId))) return null;
+    const asked = mayAsk ? this.questionOf(one) : null;
+    one.isPlain = !asked || (asked !== 'nothing' && !this.hasRoom(threadId));
+    if (one.isPlain && !numbered) return null;
     this.going.add(one);
     this.after(one, this.waitMs, () => this.late(one));
     this.askNext(threadId);
@@ -695,10 +711,11 @@ export class AnswerReader {
   }
 
   private ask(one: Going) {
-    const asked = one.isUndone ? 'nothing' : this.questionOf(one);
+    const asked = one.isUndone ? 'nothing' : one.isPlain ? null : this.questionOf(one);
     const over = (ended: Exclude<Going['ended'], null>) => {
       if (!this.going.has(one) || one.ended !== null) return;
-      one.ended = ended;
+      // What stands in lines with the numbers of the items counts also when no plan could read the rest.
+      one.ended = ended === 'none' && one.numbered ? { items: one.numbered.items, asksBack: false } : ended;
       this.settleIfRead(one);
     };
     one.isAsked = true;
@@ -771,6 +788,21 @@ export class AnswerReader {
     if (!(Date.parse(at) > Date.parse(card.resolvedAt ?? '')) || !this.deps.asksBack(card, ownWords(text))) return;
     const { items } = extractDecisionProgress(card);
     this.reopen(card, itemsOf(card).filter(({ index }) => (items[index]?.by ?? 'words') === 'words'), at);
+  }
+
+  /**
+   * What a message says in lines with the numbers of the items. In T3 the person can have meant what the agent asked last, so
+   * there it counts for nothing older.
+   */
+  private numberedOf(ask: OpenAsk, { text, at }: Pick<PersonsWords, 'text' | 'at'>, rule: WordRule | null): Numbered | null {
+    const said = numberedAnswers(ask, text);
+    if (!said || (!said.isWhole && !said.settled.size)) return null;
+    const card = rule ? null : this.cardOf(ask);
+    if (card && this.deps.store.asksAfter(card, at).length) return null;
+    return {
+      isWhole: said.isWhole,
+      items: Object.fromEntries(itemsOf(ask).map(({ index, mark }) => [mark, said.settled.has(index) ? { settled: 'yes', words: said.settled.get(index)! } : UNSAID])),
+    };
   }
 
   /** The cards that show an ask of this message now. */

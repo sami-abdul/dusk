@@ -28,6 +28,8 @@ export interface DecisionRequestPayload {
   attachments?: { path: string }[];
   markDone?: boolean;
   expectedAskMessageId?: string | null;
+  /** The items that the person answered in the note, so the message has their answers already. Never from a page. */
+  typed?: readonly number[];
 }
 
 type DecisionProgress = StoredAnsweredDecisionsState & { revisions: Record<string, string> };
@@ -491,7 +493,7 @@ export function validateAndComposeDecisions(
       line = d.expectedDefaultAction ? `${numPrefix}Approved: ${storedText}` : `${numPrefix}${storedText}`;
     } else if (d.choice === 'override') {
       storedText = (d.overrideText ?? '').trim();
-      line = numPrefix ? `${numPrefix}Override: ${storedText}` : storedText;
+      line = payload.typed?.includes(d.index) ? '' : numPrefix ? `${numPrefix}Override: ${storedText}` : storedText;
     } else if (d.choice === 'done') {
       storedText = 'Completed.';
       line = `${numPrefix}${storedText}`;
