@@ -20,6 +20,9 @@ describe('names of work', () => {
     ['S3 bucket cleanup', null, 'S3 bucket cleanup'],
     ['Standup at 10:30', null, 'Standup at 10:30'],
     ['New thread', null, ''],
+    ['Draft: Price list', null, 'Price list'],
+    ['New York trip', null, 'New York trip'],
+    ['Todo app', null, 'Todo app'],
   ])('reads %s', (title, area, name) => {
     expect(partsOf(title)).toMatchObject({ area, name });
   });
@@ -40,6 +43,11 @@ describe('names of work', () => {
       .toEqual(['Patient app', 'Patient app', 'Patient app', 'Patient app', 'QR menu', 'iOS client', 'GitHub tools', 'Shop']);
     expect(['patient-app', 'order api', 'iPhone app', 'E-mail', 'Sign-in', 'PayPal', 'Patient app', 'Acme-Web-App'].map(shown))
       .toEqual(['Patient app', 'Order API', 'iPhone app', 'E-mail', 'Sign-in', 'PayPal', 'Patient app', 'Acme web app']);
+  });
+
+  it('keeps the vowels of a word that writes them as marks', () => {
+    expect(shown('योजना')).toBe('योजना');
+    expect(nameKey('योजना सूची')).toBe('योजना सूची');
   });
 
   it('says what a task is about', () => {
@@ -76,6 +84,6 @@ describe('names of work', () => {
       expect(saysTime(title)).toBe(true);
       expect(withoutMoment(title)).toBe('morning check');
     }
-    expect(saysTime('Patient app 2')).toBe(false);
+    expect(['Patient app 2', 'Move to Python 3.12'].map(saysTime)).toEqual([false, false]);
   });
 });

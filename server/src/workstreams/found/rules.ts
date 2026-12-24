@@ -1,7 +1,7 @@
 import type { WorkPlacePart } from '../../types.js';
 import { DAY, gather, GONE_MS, mayHold, ownerOf, type Place, type Pull, type Task, type Thread, type Work, type WorkFacts } from './facts.js';
 import { Groups, type SortedGroup, type Speaker, type Votes } from './groups.js';
-import { inside, isFolder, isHead, isKind, isName, isPeriod, keyWords, nameKey, partsOf, says, shown, slugWords, spell, withoutVerb } from './names.js';
+import { headOf, inside, isFolder, isHead, isKind, isName, isPeriod, keyWords, nameKey, partsOf, says, shown, slugWords, spell, telling, withoutVerb } from './names.js';
 import { NAMED_BY, oneWork, PARTS, Piece, PLAIN, withoutPart, type About } from './piece.js';
 import { holdTasks, sharing, type PlaceShare } from './shares.js';
 import { atOnce, each, type Slices } from './slices.js';
@@ -227,7 +227,7 @@ class Sorter {
     const slug = slugWords(place.name.split('/').at(-1) ?? place.name);
     const group = this.groups.before(slug.map(nameKey));
     const words = slug.slice(group?.words.length ?? 0);
-    const about = { group: group?.key ?? null, text: spell(words), full: spell(slug), words: words.map(nameKey) };
+    const about = { group: group?.key ?? null, text: spell(words), full: spell(slug), words: telling(words).map(nameKey) };
     this.aboutPlace.set(place.id, about);
     return about;
   }
@@ -422,8 +422,11 @@ class Sorter {
       const isPart = starts.has(nameKey(area ?? ''));
       const isBig = (starts.get(nameKey(isPart ? area! : place.name)) ?? 0) > BIG_FAMILY;
       const isRow = isBig && isPart && openIn(place) >= OWN_TASKS;
-      const about = isRow ? { group: null, text: shown(name), full: `${shown(area!)} ${inside(name)}`, words: keyWords(name) } : this.about(isPart ? area! : place.name);
+      const said = isRow ? { group: null, text: shown(name), full: `${shown(area!)} ${inside(name)}`, words: keyWords(name) } : this.about(isPart ? area! : place.name);
       const group = this.groupOfPlace(place)?.[0] ?? null;
+      // "Acme Command Centre" is no name for all of Acme, but a project of its own there.
+      const head = this.isWholeGroup(said.words, group) ? headOf(place.name) : null;
+      const about = head ? { ...said, text: shown(head), full: shown(place.name), words: keyWords(head) } : said;
       const { tasks } = this.here.get(place.id)!;
       const isRest = isBig && !isRow;
       const family = families.find((one) => one.words.join(' ') === about.words.join(' ') && one.isRest === isRest && (!group || !one.group || group === one.group));
@@ -740,15 +743,26 @@ class Sorter {
       return group !== undefined && (group.made || sizes.get(group.key)! >= GROUP_SIZE + (group.said ? 0 : 1));
     };
     const rest = this.groups.rest([...sizes.keys()].some((key) => isShown(key) && this.groups.all.get(key)!.configured === null));
-    this.join(({ group }) => (isShown(group) ? group! : rest));
+    this.join((piece) => (isShown(piece.group) ? piece.group! : this.settingOf(piece.places.map(({ id }) => id)) ?? rest),
+      // Two owners can each have a "Website". They stay two rows, also when neither is a group of the list.
+      (piece, group) => (group === rest ? piece.group ?? rest : group));
   }
 
-  /** One name in one group is one piece of work. */
-  private join(groupOf: (piece: Piece) => string) {
+  /** The group that the settings file, or the person, gives the first of these places that has one. */
+  private settingOf(places: readonly (string | null)[]): string | null {
+    for (const id of places) {
+      const setting = this.work.places.get(id ?? '')?.setting;
+      if (setting) return setting;
+    }
+    return null;
+  }
+
+  /** One name in one group is one piece of work. `ownOf` is what else tells two of one name apart. */
+  private join(groupOf: (piece: Piece) => string, ownOf = (_piece: Piece, group: string) => group) {
     const kept = new Map<string, Piece>();
     for (const piece of this.pieces) {
       const group = groupOf(piece);
-      const id = `${group}\n${piece.key}`;
+      const id = `${group}\n${ownOf(piece, group)}\n${piece.key}`;
       const held = kept.get(id);
       if (held) held.take(piece);
       else kept.set(id, piece);
@@ -807,12 +821,12 @@ class Sorter {
       const group = this.groups.all.get(this.groupOf.get(piece)!)!;
       // Without its group in the list, the name has to say it.
       const isAway = piece.group !== null && piece.group !== group.key;
-      const names = [...new Set(piece.names.map(({ text, full }) => shown(isAway ? full : text)))];
-      return { piece, group, names: names.length ? names : [spell(piece.words)], name: '' };
+      const names = piece.names.map(({ text, full }) => shown(isAway ? full : text)).filter((name, i, all) => all.findIndex((one) => nameKey(one) === nameKey(name)) === i);
+      return { piece, group, names: names.length ? names : [spell(piece.words)], name: '', short: (isAway ? this.groups.all.get(piece.group!) ?? group : group).short };
     });
     // Where two groups share a name, the one keeps it that the person calls so. The other says its group, or has another name.
     for (const one of [...workstreams].sort((a, b) => (a.piece.names[0]?.by ?? 9) - (b.piece.names[0]?.by ?? 9))) {
-      one.name = one.names.find((name) => !taken.has(nameKey(name))) ?? `${one.group.short} ${inside(one.names[0])}`;
+      one.name = one.names.find((name) => !taken.has(nameKey(name))) ?? `${one.short} ${inside(one.names[0])}`;
       taken.add(nameKey(one.name));
     }
     const homes = this.homes();
@@ -820,8 +834,8 @@ class Sorter {
     const placed = this.byThread();
     const rest = this.groups.rest(workstreams.some(({ group }) => group.configured === null));
     // No open thread of the person's is lost. What nothing places stands under its group.
-    for (const { thread: { ref }, group } of this.unsure) {
-      const key = group !== null && (this.groups.all.get(group)!.configured !== null || workstreams.some((one) => one.group.key === group)) ? group : rest;
+    for (const { thread: { ref, place }, group } of this.unsure) {
+      const key = group !== null && (this.groups.all.get(group)!.configured !== null || workstreams.some((one) => one.group.key === group)) ? group : this.settingOf([place]) ?? rest;
       if (!placed.has(ref) && !this.heads.get(key)?.includes(ref)) this.heads.set(key, [...(this.heads.get(key) ?? []), ref]);
     }
     const used = new Set([...workstreams.map(({ group }) => group.key), ...homes.values(), ...this.heads.keys()]);
@@ -829,7 +843,7 @@ class Sorter {
       groups: [...this.groups.all.values()].filter(({ key, configured }) => configured || used.has(key))
         .map(({ key, name, configured }) => ({ key, name, configured, threads: this.heads.get(key) ?? [] })),
       workstreams: workstreams.map(({ piece, group, names, name }) => ({
-        name, namedBy: 'rule', others: names.filter((one) => one !== name), group: group.key,
+        name, namedBy: 'rule', others: names.filter((one) => nameKey(one) !== nameKey(name)), group: group.key,
         threads: [...piece.threads].sort((a, b) => Number(threads.get(b)!.own) - Number(threads.get(a)!.own)), places: piece.places,
       })),
       homes,

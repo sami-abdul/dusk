@@ -31,6 +31,8 @@ interface ThreadLine {
   root?: string;
   /** The thread on any machine that handed it its task, as `Studio:t1`. */
   from?: string;
+  /** A schedule wrote in it, and not the person. */
+  byClock?: boolean;
 }
 
 let count = 0;
@@ -49,7 +51,8 @@ export function thread(project: string, title: string, line: ThreadLine = {}): W
     issues: line.issues?.map((key) => ({ key, displayKey: key, title: key })),
     group: line.group ? { id: line.group, name: line.group } : null, pinnedAt: line.pinned ? ago(made) : null, status: 'idle', activeRunId: null,
     settledAt: line.settled ? ago(moved) : null, archivedAt: null, deletedAt: null,
-    createdAt: ago(made), latestRunCompletedAt: ago(moved), latestUserAuthoredMessageAt: by === 'user' || line.said !== undefined ? ago(said) : null,
+    createdAt: ago(made), latestRunCompletedAt: ago(moved), latestUserMessageAt: ago(said),
+    latestUserAuthoredMessageAt: !line.byClock && (by === 'user' || line.said !== undefined) ? ago(said) : null,
   })!;
 }
 

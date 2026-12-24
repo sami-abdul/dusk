@@ -617,7 +617,7 @@ export class T3HostAdapter {
       environmentId: this.host.id, target: this.address(route), session: { ...session, scopes: [...scopes] },
       accepts: (thread) => isOperatorRootThread(this.config, thread),
       held: this.held,
-      onList: (raw) => { if (client === this.client) this.work.take(raw); },
+      onList: (raw, first) => { if (client === this.client) this.work.take(raw, first); },
       onChange: (connected, unauthorized) => {
         if (client !== this.client || this.stopped) return;
         if (connected) this.tookNone = false;

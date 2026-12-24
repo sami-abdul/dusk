@@ -40,7 +40,9 @@ describe('what the lists say of one another', () => {
 
   it('leaves out what a clock starts, and keeps what somebody started again', () => {
     const titles = (threads: WorkThread[]) => [...read(threads).threads.values()].map(({ title }) => title);
-    expect(titles([thread('s', 'Check 09:00'), thread('s', 'Check 10:00'), thread('s', 'Standup'), thread('s', 'Standup'), thread('s', 'Standup')])).toEqual([]);
-    expect(titles([thread('s', 'Offer 1'), thread('s', 'Offer 2'), thread('s', 'Talk'), thread('s', 'Talk')])).toEqual(['Offer 1', 'Offer 2', 'Talk', 'Talk']);
+    const [byClock, all] = [{ byClock: true }, ['Check 09:00', 'Check 10:00', 'Standup', 'Standup', 'Standup']];
+    expect(titles(all.map((title) => thread('s', title, byClock)))).toEqual([]);
+    expect(titles(['Offer 1', 'Offer 2', 'Talk', 'Talk'].map((title) => thread('s', title, byClock)))).toEqual(['Offer 1', 'Offer 2', 'Talk', 'Talk']);
+    expect(titles([...all, 'Trip in May', 'Trip in June'].map((title) => thread('s', title)))).toEqual([...all, 'Trip in May', 'Trip in June']);
   });
 });

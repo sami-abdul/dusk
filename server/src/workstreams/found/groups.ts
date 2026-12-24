@@ -1,6 +1,7 @@
-import { claimedGroups } from '../../collectors/tracker-ownership.js';
+import { claimedGroups, isScoped, TRACKER_SCOPES } from '../../collectors/tracker-ownership.js';
 import { fallbackWorkspaceId, matchWorkspace } from '../../config.js';
 import { listContexts } from '../../contexts/service.js';
+import type { WorkspaceDefinition } from '../../types.js';
 import { repoOwner } from '../github.js';
 import type { Place, WorkFacts } from './facts.js';
 import { keyWords, nameKey, partsOf, says, shown, tidy } from './names.js';
@@ -103,9 +104,10 @@ export class Groups {
     this.all.set(key, { key, name, words: keyWords(name), first: area && nameKey(area), last: area && nameKey(end), short: area ? shown(end) : name, ...more });
   }
 
-  /** The group whose name a longer one begins with. */
+  /** The group whose name a longer one begins with. "Acme launch site" is of "Acme Launch", and not of "Acme". */
   before(words: readonly string[]): Group | undefined {
-    return [...this.all.values()].find((group) => group.firm && group.words.length < words.length && says(words.slice(0, group.words.length), group.words));
+    return [...this.all.values()].filter((group) => group.firm && group.words.length < words.length && says(words.slice(0, group.words.length), group.words))
+      .sort((a, b) => b.words.length - a.words.length)[0];
   }
 
   private like(text: string) {
@@ -173,10 +175,13 @@ export class Groups {
     if (!this.facts.ownWorkspaces || place.kind === 't3_project') return null;
     const { workspaces } = this.facts;
     if (place.kind === 'repository') return this.contexts.get(repoOwner(workspaces, place.name)?.id ?? '') ?? null;
-    const { scope, name } = place;
+    const { scope, name, kind } = place;
     const holding = workspaces.filter((ws) => place.workspaces.has(ws.id));
     const entity = { id: place.id.split(':').slice(2).join(':'), name };
     const claimed = scope && holding.find((ws) => claimedGroups(ws, [{ scope, entity }]).length > 0);
-    return this.contexts.get((claimed || holding[0])?.id ?? '') ?? null;
+    // The Inbox goes by the most specific claim too, and by a workspace that takes the whole tracker last.
+    const rank = (ws: WorkspaceDefinition) => (isScoped(ws, kind) ? place.workspaces.get(ws.id)! : TRACKER_SCOPES[kind].length);
+    const [best] = holding.sort((a, b) => rank(a) - rank(b));
+    return this.contexts.get((claimed || best)?.id ?? '') ?? null;
   }
 }

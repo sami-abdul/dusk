@@ -38,6 +38,13 @@ describe('what a machine says of the work on it', () => {
     expect(listOf(whole([project('p1')], [thread('t1')]), whole([project('p2')], [thread('t2')]))).toMatchObject({ projects: [{ id: 'p2' }], threads: [{ id: 't2' }] });
   });
 
+  it('starts over too when a new connection sends its list together with the repositories', () => {
+    const list = new WorkList();
+    list.take(whole([project('p1')], [thread('t1'), thread('t2')]), true);
+    list.take({ ...whole([project('p1')], [thread('t2')]), resolvedRepositoryIdentityRoots: ['/home/dana/shop'] }, true);
+    expect(list.all.threads.map(({ id }) => id)).toEqual(['t2']);
+  });
+
   it('follows changes, and drops what is put away or removed', () => {
     const { projects, threads } = listOf(
       whole([project('p1'), project('p2'), project('p3')], [thread('t1'), thread('t2'), thread('t3'), thread('t4')]),
@@ -67,9 +74,9 @@ describe('what a machine says of the work on it', () => {
 
   it('says when the person wrote, and never counts what an agent wrote', () => {
     const [own, other] = ['2026-12-23T09:00:00Z', '2026-12-24T08:00:00Z'];
-    expect(readWorkThread(thread('t1', { latestUserAuthoredMessageAt: own, latestUserMessageAt: other }))?.saidAt).toBe(own);
+    expect(readWorkThread(thread('t1', { latestUserAuthoredMessageAt: own, latestUserMessageAt: other }))).toMatchObject({ saidAt: own, wrote: true });
     // An older T3 names only the last message, whoever wrote it.
-    expect(readWorkThread(thread('t1', { latestUserMessageAt: other }))?.saidAt).toBe(other);
+    expect(readWorkThread(thread('t1', { latestUserMessageAt: other }))).toMatchObject({ saidAt: other, wrote: false });
     expect(readWorkThread(thread('t1', { createdBy: 'agent', latestUserMessageAt: other }))?.saidAt).toBeNull();
   });
 

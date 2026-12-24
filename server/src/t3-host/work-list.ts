@@ -64,6 +64,8 @@ export interface WorkThread extends ThreadOrigin {
   ranAt: string | null;
   /** When the person last wrote in it themself. Null when only agents and schedules did. */
   saidAt: string | null;
+  /** T3 says for sure that they did. An older T3 tells their messages from those of a schedule nowhere. */
+  wrote: boolean;
 }
 
 export interface MachineWork {
@@ -142,7 +144,7 @@ export function readWorkThread(raw: unknown): WorkThread | null {
     group: group?.name.trim() || null, pinned: more.pinnedAt !== null, settled: more.settledAt !== null,
     running: activeRunId !== null || status === 'queued',
     // An older T3 names only the last message, which can be an agent's in a thread that the person did not start.
-    saidAt: more.latestUserAuthoredMessageAt ?? (createdBy === 'user' ? more.latestUserMessageAt : null),
+    saidAt: more.latestUserAuthoredMessageAt ?? (createdBy === 'user' ? more.latestUserMessageAt : null), wrote: more.latestUserAuthoredMessageAt !== null,
   };
 }
 
@@ -151,14 +153,15 @@ export class WorkList {
   private readonly projects = new Map<string, WorkProject>();
   private readonly threads = new Map<string, WorkThread>();
 
-  /** Takes one message of that stream. What cannot be read changes nothing. */
-  take(raw: unknown): void {
+  /** Takes one message of that stream, the `first` of its connection or a later one. What cannot be read changes nothing. */
+  take(raw: unknown, first = false): void {
     const read = item.safeParse(raw);
     if (!read.success) return;
     const { kind, snapshot, location } = read.data;
     if (kind === 'snapshot' && snapshot) {
       // T3 sends its whole list once for each connection. Later it says what it learned of repositories, and names no threads.
-      if (read.data.resolvedRepositoryIdentityRoots === undefined) {
+      // The whole list can come with those details too, but only as the first message.
+      if (read.data.resolvedRepositoryIdentityRoots === undefined || (first && snapshot.threads.length > 0)) {
         this.projects.clear();
         this.threads.clear();
       }

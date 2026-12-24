@@ -21,12 +21,16 @@ function remembered<T>(read: (text: string) => T): (text: string) => T {
 const PICTURES = /[\p{Extended_Pictographic}\p{Regional_Indicator}\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\u200D\uFE0E\uFE0F\u20E3]/gu;
 /** What people put beside a name to say what kind of thread it is. It is no part of the name. */
 const MARKS = 'hq|headquarters|command (?:cent(?:er|re)|post)|control (?:cent(?:er|re)|room)|wip|todo|draft|misc|miscellaneous|main thread|thread|new|old|alt|neu|tmp|temp';
-const MARK_FIRST = new RegExp(`^(?:${MARKS})(?=[\\s:|/–—-])[\\s:|/–—-]*`, 'iu');
+/** These are a mark wherever they stand first. The others start names too, as in "New York trip" and "Todo app", unless a divider follows. */
+const ALWAYS = 'hq|headquarters|command (?:cent(?:er|re)|post)|control (?:cent(?:er|re)|room)|wip|misc|miscellaneous|main thread|tmp';
+const MARK_FIRST = new RegExp(`^(?:(?:${ALWAYS})(?=[\\s:|/–—-])|(?:${MARKS})(?=\\s*[:|–—]|\\s+[/-]\\s))[\\s:|/–—-]*`, 'iu');
 const MARK_LAST = new RegExp(`[\\s:|/–—-]+(?:${MARKS})$`, 'iu');
 const ONLY_MARK = new RegExp(`^(?:${MARKS})$`, 'iu');
 const HEAD = /(?<![\p{L}\p{N}])(?:hq|headquarters|command (?:cent(?:er|re)|post)|control (?:cent(?:er|re)|room))(?![\p{L}\p{N}])/iu;
 /** Whether the person steers a piece of work from a thread, as from "Orbit HQ" and "Shop command centre". */
 export const isHead = (title: string) => HEAD.test(title);
+/** That mark as a name, for a project whose name is only its group's beside it. "HQ" alone is none. */
+export const headOf = (title: string) => HEAD.exec(title)?.[0].replace(/^hq$/iu, '') || null;
 /** "W13: ", "2. " and "#4 - " number a thread, and "S3 bucket" does not. So does the end of "Shop W13". */
 const NUMBER_FIRST = /^(?:#?\d{1,3}[.)]\s+|#\d{1,4}[\s:–—-]+|\p{Lu}{1,2}\d{1,3}[a-z]?\s*[:.)–—-]\s+)(?=\S)/u;
 const NUMBER_LAST = /\s+(?:\p{Lu}{1,2}\d{1,3}[a-z]?|#\d+)$/u;
@@ -108,8 +112,12 @@ const FOLDERS = list(`projects project projekte code dev developer development s
 /** Short words that name a thing. "DE" and "v2" only tell two of the same name apart. */
 const SHORT = list('ai hr it pr qa ui ux');
 
+/** A letter, a digit, or a mark that is part of a letter, as the vowels of Hindi are. What only changes how an emoji looks is none. */
+const LETTER = String.raw`(?:[\p{L}\p{N}]|(?![\uFE00-\uFE0F\u20E3])\p{M})`;
+const WORDS = new RegExp(String.raw`[\p{L}\p{N}](?:${LETTER}|['’+&])*(?:[-.]${LETTER}+)*`, 'gu');
+const SLUG_WORDS = new RegExp(String.raw`[\p{L}\p{N}]${LETTER}*`, 'gu');
 function wordsIn(text: string): string[] {
-  return text.toLowerCase().normalize('NFC').match(/[\p{L}\p{N}][\p{L}\p{N}'’+&]*(?:[-.][\p{L}\p{N}]+)*/gu) ?? [];
+  return text.toLowerCase().normalize('NFC').match(WORDS) ?? [];
 }
 /** "fixing" and "updated" as "fix" and "update". */
 function plainVerb(word: string): string[] {
@@ -125,7 +133,7 @@ export const isName = remembered((text: string): boolean => {
   if (words.length === 1 && first.length < 3 && !SHORT.has(first)) return false;
   // A language without spaces says a whole sentence in one word.
   if (text.length > 14 && /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text)) return false;
-  if (words.every((word) => EMPTY.has(word) || /^\d+$/.test(word)) || EMPTY_TITLE.test(text) || isPeriod(text)) return false;
+  if (words.every((word) => EMPTY.has(word) || ONLY_MARK.test(word) || /^\d+$/.test(word)) || EMPTY_TITLE.test(text) || isPeriod(text)) return false;
   if (ASKING.has(first) || words.some((word) => TELLING.has(word))) return false;
   if (plainVerb(first).some((verb) => DO.has(verb)) || (words.length > 1 && DO_LAST.has(words.at(-1)!))) return false;
   return !(plainVerb(first).some((verb) => DO_OR_THING.has(verb)) && (words.length > 3 || POINTING.has(words[1] ?? '')));
@@ -155,7 +163,8 @@ const ONE_WORD = new RegExp([...SPELLED.values()].filter((word) => /\p{Ll}\p{Lu}
 
 /** The words of a slug: `acme-webApp_v2` is acme, web, app and v2. */
 export function slugWords(slug: string): string[] {
-  return slug.replace(/\.git$/iu, '').replace(ONE_WORD, (word) => word.toLowerCase()).replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, '$1 $2').split(/[^\p{L}\p{N}]+/u).filter(Boolean).map((word) => word.toLowerCase());
+  const parted = slug.replace(/\.git$/iu, '').replace(ONE_WORD, (word) => word.toLowerCase()).replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, '$1 $2');
+  return (parted.match(SLUG_WORDS) ?? []).map((word) => word.toLowerCase());
 }
 
 /** Words as a name: the first with a capital letter, and none with a hyphen between them. */
@@ -182,12 +191,16 @@ export function shown(text: string): string {
 
 const COUNTED = list('phase version part stage step sprint round week quarter level teil stufe woche quartal');
 const FILLING = list('the a an and of for in on to der die das und für von mit el la los las de del y le les du des et');
+/** Words without the small ones, unless there are no others. */
+export function telling(words: readonly string[]): readonly string[] {
+  const kept = words.filter((word) => !FILLING.has(word));
+  return kept.length ? kept : words;
+}
 /** The words that tell one name from another: without the small ones, and "invoices" as "invoice". */
 export const keyWords = remembered((text: string): readonly string[] => {
   const words = (isSlug(text.trim()) ? slugWords(text) : wordsIn(text).flatMap((word) => word.split(/[-.'’]/u)))
     .map((word) => word.normalize('NFD').replace(/(?<=\p{Script=Latin})\p{M}+/gu, '').normalize('NFC')).filter(Boolean);
-  const telling = words.filter((word) => !FILLING.has(word));
-  const all = (telling.length ? telling : words).map((word) => (word.length > 3 && /[^su]s$/u.test(word) ? word.slice(0, -1) : word));
+  const all = telling(words).map((word) => (word.length > 3 && /[^su]s$/u.test(word) ? word.slice(0, -1) : word));
   // "Patient app 2" goes on where "Patient app" stopped. "Phase 2" is another thing than "Phase 1".
   return all.length > 1 && /^\d$/.test(all.at(-1)!) && !COUNTED.has(all.at(-2)!) ? all.slice(0, -1) : all;
 });
@@ -208,9 +221,11 @@ const TIMES = new RegExp(TIME, 'iu');
 const MOMENTS = new RegExp(`${TIME}|\\d+`, 'giu');
 /** A title without the time, the date and the number in it. Runs by the clock differ in nothing else. */
 export const withoutMoment = remembered((title: string) =>
-  flat(title.normalize('NFC').replace(PICTURES, ' ').replace(MOMENTS, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ')).toLowerCase());
-/** Whether a title names a time or a date. A bare number is none. */
-export const saysTime = (title: string) => TIMES.test(title);
+  flat(title.normalize('NFC').replace(PICTURES, ' ').replace(MOMENTS, ' ').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')).toLowerCase());
+/** "3.12" is a version as often as a time. "24.12." and "9.30 am" are none. */
+const VERSION = /(?<![\d.])\d{1,2}\.\d{1,2}(?![\d.]|\s*(?:[ap]m|uhr))/giu;
+/** Whether a title names a time or a date. A bare number is none, and neither is a version. */
+export const saysTime = (title: string) => TIMES.test(title.replace(VERSION, ' '));
 
 const PERIODS = list('sprint iteration cycle month monat quarter quartal q year jahr phase milestone version v release');
 /** A name that only says when, such as "18 Nov 2026" and "Sprint 12". */

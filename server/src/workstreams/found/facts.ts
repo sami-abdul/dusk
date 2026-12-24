@@ -1,4 +1,4 @@
-import type { TrackerScope } from '../../collectors/tracker-ownership.js';
+import { TRACKER_SCOPES, type TrackerScope } from '../../collectors/tracker-ownership.js';
 import type { ThreadOrigin } from '../../config.js';
 import { listContexts } from '../../contexts/service.js';
 import type { MachineWork, WorkRepository, WorkThread } from '../../t3-host/work-list.js';
@@ -46,8 +46,8 @@ export interface Place {
   over: Set<string>;
   /** The names that the person gave to T3 projects of this repository. */
   given: Set<string>;
-  /** The workspaces whose rows it is in, and the context that the person picked for one of them. */
-  workspaces: Set<string>;
+  /** The workspaces whose rows it is in, each with the place of that kind of row in `TRACKER_SCOPES`, and the context that the person picked for one of them. */
+  workspaces: Map<string, number>;
   picked: string | null;
   /**
    * The group that this choice or the settings file gives it. Of a repository also the group that all the others of
@@ -217,8 +217,8 @@ class Gathering {
       });
       yield;
     }
-    // Agents get the same task again and again too, but somebody gave it to them.
-    const runs = clockMade(all.filter(({ ref }) => !over.has(ref)));
+    // Agents get the same task again and again too, but somebody gave it to them. Where the person wrote or put a pin, no clock did it.
+    const runs = clockMade(all.filter(({ ref, thread }) => !over.has(ref) && !thread.wrote && !thread.pinned));
     const kept = all.filter(({ ref }) => !runs.has(ref));
     yield* each(kept, (one) => this.readThread(one));
     yield* this.follow(kept, over);
@@ -247,7 +247,7 @@ class Gathering {
     const held = this.work.places.get(id);
     if (held) return held;
     const made: Place = {
-      id, url: null, scope: null, over: new Set(), given: new Set(), workspaces: new Set(), picked: null, setting: null, codes: new Set(), starts: new Map(), pulledAt: 0,
+      id, url: null, scope: null, over: new Set(), given: new Set(), workspaces: new Map(), picked: null, setting: null, codes: new Set(), starts: new Map(), pulledAt: 0,
       serves: new Map(), ...make(),
     };
     this.work.places.set(id, made);
@@ -276,16 +276,17 @@ class Gathering {
     const onHost = (one: TrackerPullRequest) => this.repository({ key: `${new URL(one.url).host}/${one.repository}`, name: one.repository, url: null });
     for (const one of row.unmatchedPrs) {
       const at = onHost(one);
-      at.workspaces.add(row.workspaceId);
+      at.workspaces.set(row.workspaceId, 0);
       this.pull(one, at, scope === 'repository');
     }
     if (row.tracker === 'github') return;
     const { tracker } = row;
+    const rank = TRACKER_SCOPES[tracker].indexOf(scope as TrackerScope);
     for (const { within, ...issue } of row.issues) {
       const [at, id, name] = within ? [within.scope, within.entity.id, within.entity.name] : [scope as TrackerScope, rest.join(':'), row.title];
       const home = this.place(`${tracker}:${at}:${id}`, () => ({ kind: tracker, name, scope: at }));
       for (const over of (within ? within.parent : row.parent)?.split(', ') ?? []) home.over.add(over);
-      home.workspaces.add(row.workspaceId);
+      home.workspaces.set(row.workspaceId, Math.min(rank, home.workspaces.get(row.workspaceId) ?? rank));
       home.codes.add(issue.issueKey.replace(/-\d+$/, '').toLowerCase());
       if (row.contextId !== context) home.picked = row.contextId;
       const task = this.task(tracker, home, issue);
@@ -306,7 +307,8 @@ class Gathering {
     const { mine, me } = this.facts;
     const task: Task = {
       id, tracker, place: home.id, issue, words: keyWords(issue.title), area: nameKey(partsOf(issue.title).area ?? ''), open: !DONE.has(issue.stateGroup), pulls: new Set(),
-      mine: mine.has(issue.issueKey) || (issue.assigneeName !== null && ['You', ...me.names].includes(issue.assigneeName)),
+      // Plane names everybody who works on it, with commas between them.
+      mine: mine.has(issue.issueKey) || (issue.assigneeName !== null && [issue.assigneeName, ...issue.assigneeName.split(', ')].some((name) => name === 'You' || me.names.includes(name))),
     };
     this.work.tasks.set(id, task);
     const key = issue.issueKey.toUpperCase();

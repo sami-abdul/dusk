@@ -47,7 +47,7 @@ const busy = () => facts({
       thread('home', '🧾 Taxes 2026', { made: 12 }), thread('home', 'Lisbon trip', { made: 6 }), thread('home', 'Wohnungssuche', { made: 50 }),
       thread('home', 'Compare health insurance offers', { made: 8 }), thread('home', 'Marathon training', { made: 90 }), thread('home', 'Birthday party', { made: 3 }),
       thread('home', 'test', { made: 1 }), thread('home', 'Why is my printer offline?', { made: 9 }),
-      ...many(5, (_, i) => thread('home', `Look at the plants 0${i + 4}:00`, { made: i })), ...many(4, () => thread('home', 'Standup', { made: 1 })),
+      ...many(5, (_, i) => thread('home', `Look at the plants 0${i + 4}:00`, { made: i, byClock: true })), ...many(4, () => thread('home', 'Standup', { made: 1, byClock: true })),
     ]),
     machine('Laptop', [project('ios', 'patient-app-ios', 'northwind/patient-app-ios'), project('none', 'No project')], [
       thread('ios', 'Patient app / iOS', { made: 14 }), thread('none', 'Hello', { made: 3 }),
@@ -239,6 +239,7 @@ const mixed = () => facts({
   ])],
   board: [
     row('plane:planeProjects', 'What Wiki knows', null, [['WIKI-1', 'Collect the pages'], ['WIKI-2', 'Ask the nurses']], 'abc'),
+    row('plane:planeProjects', 'ABC Command Centre', null, [['ABC-1', 'Plan the week', { by: 'Dana Reyes' }]], 'abc'),
     row('plane:planeProjects', 'Recorder', null, [['REC-1', 'Longer recordings'], ['REC-2', 'Intake: old import', { state: 'completed' }]], 'abc'),
     row('plane:planeProjects', 'Rollout', null, [['RO-1', 'Pick a date'], ['RO-2', 'Tell everyone']], 'abc'), row('plane:planeProjects', 'Rollout - Labels', null, [['LAB-1', 'Print them']], 'abc'),
     row('plane:planeProjects', 'Rollout - Training', null, many(4, (letter, i) => [`TRA-${i}`, `Lesson ${letter}`]), 'abc'),
@@ -252,7 +253,7 @@ const mixed = () => facts({
 describe('a life with a client that is kept apart', () => {
   it('has their work and nobody else\'s under each', () => {
     expect(list(mixed())).toEqual({
-      ABC: ['Checking the old exports', 'Consent', 'Devices', 'Insurance', 'Intake', 'Lab orders', 'Recorder', 'Training', 'Web', 'What Wiki knows'],
+      ABC: ['Checking the old exports', 'Command Centre', 'Consent', 'Devices', 'Insurance', 'Intake', 'Lab orders', 'Recorder', 'Training', 'Web', 'What Wiki knows'],
       Globex: ['Invoices', 'Orbit tools', 'Rocket'],
     });
   });
@@ -337,6 +338,17 @@ describe('groups', () => {
     }))).toEqual({ Fabrikam: ['Gift cards', 'Loyalty points'], Hobby: ['Podcast', 'Synth build'] });
   });
 
+  it('leave a thread with its repository when the area it names is no group of the list', () => {
+    const { groups } = sortByRules(facts({
+      ownWorkspaces: true,
+      workspaces: [workspace('acme', 'Acme', { githubOrgs: ['acme'], fallback: true }), workspace('home', 'Personal', { isolated: true })],
+      machines: [machine('Studio', [project('a', 'platform', 'acme/platform')], [
+        thread('a', 'Acme: Billing'), thread('a', 'Acme: Returns'), thread('a', 'Zebra: fix the list'), thread('a', 'Zebra: fix the form'),
+      ])],
+    }));
+    expect(groups.map(({ name, threads }) => [name, threads.length])).toEqual([['Acme', 2], ['Personal', 0]]);
+  });
+
   it('are none when one title alone speaks of an area', () => {
     expect(list(facts({
       machines: [machine('Studio', [project('a', 'projects')], [thread('a', 'Kitchen: tiles'), thread('a', 'Launch: Orbit'), thread('a', 'Website: fix the footer')])],
@@ -364,6 +376,21 @@ describe('repositories', () => {
   it('stay one piece of work when many threads in them look like names', () => {
     const crowd = ['Login page redesign', 'Dark mode toggle', 'Product image zoom', 'Order history pages', 'Search typo tolerance', 'Cart reducer'];
     expect(list(facts({ machines: [machine('Studio', [project('a', 'shop', 'northwind/shop')], crowd.map((title) => thread('a', title)))] }))).toEqual({ Work: ['Shop'] });
+  });
+
+  it('of one name stay two when they have two owners', () => {
+    const owners = ['acme', 'globex'];
+    expect(list(facts({
+      machines: [machine('Studio', owners.map((owner) => project(owner, 'website', `${owner}/website`)), owners.map((owner) => thread(owner, 'Fix the login', { made: 1 })))],
+    }))).toEqual({ Work: ['Globex website', 'Website'] });
+  });
+
+  it('add no other name that only differs in how it is written', () => {
+    const { workstreams } = sortByRules(facts({
+      machines: [machine('Studio', [project('a', 'patient-app', 'acme/patient-app')], [thread('a', 'Patient App HQ', { made: 9 }), thread('a', 'Patient app / Booking', { made: 9 })])],
+      board: [row('plane:planeProjects', 'patient app', null, [['PA-1', 'Push notices']])],
+    }));
+    expect(workstreams.map(({ name, others }) => [name, others])).toEqual([['Patient App', []]]);
   });
 
   it('join when they only hold different parts', () => {
