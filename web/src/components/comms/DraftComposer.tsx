@@ -152,7 +152,8 @@ export function DraftComposer({
         chip={offline ? { tone: 'high', icon: CloudOff, label: 'Offline' } : { tone: 'high', icon: PencilLine, label: over ? 'Draft, closed' : 'Draft, not sent' }}
         to={`For ${to} · ${item.channel}`}
         menu={menu}
-        hint={hint}
+        // Read aloud when it changes: a draft can close while the operator is in another field
+        hint={<span aria-live="polite">{hint}</span>}
         then={then}
         left={
           <>
@@ -167,12 +168,14 @@ export function DraftComposer({
             >
               {draft.copied ? 'Copy again' : 'Copy draft'}
             </Button>
+            {/* Two keys: a press that began on one of them never ends on the other */}
             {over ? (
-              <Button type="button" variant="ghost" data-not-sent disabled={busy} onClick={() => onLetGo(item.id)}>
+              <Button key="not-sent" type="button" variant="ghost" data-not-sent disabled={busy} onClick={() => onLetGo(item.id)}>
                 I did not send it
               </Button>
             ) : item.threadId && (
               <Button
+                key="changes"
                 type="button"
                 variant="ghost"
                 leadingIcon={MessageSquareReply}
