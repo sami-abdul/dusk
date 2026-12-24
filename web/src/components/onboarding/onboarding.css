@@ -1032,6 +1032,8 @@
   padding: 16px;
   background: rgb(var(--overlay) / 0.36);
 }
+/* The overlay colour is light in the dark theme, which would lie on the page like fog. */
+.dark .onb-modal-scrim { background: rgb(0 0 0 / 0.5); }
 .onb-modal {
   width: min(360px, 100%);
   max-height: 100%;
