@@ -423,7 +423,7 @@ export interface InboxQueueProps {
   sections: OpenCardSection[] | null;
   activeCardId: string | null;
   /** False where a finger works the list and it has the screen to itself: no card is open there. */
-  marksOpenCard: boolean;
+  marksOpenCard?: boolean;
   nowMs: number;
   workspaceLabelFor: ((card: InboxCard) => string | null) | null;
   selectMode: boolean;
@@ -451,7 +451,7 @@ export function InboxQueue({
   cards,
   sections,
   activeCardId,
-  marksOpenCard,
+  marksOpenCard = true,
   nowMs,
   workspaceLabelFor,
   selectMode,
