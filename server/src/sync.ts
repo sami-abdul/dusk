@@ -46,7 +46,7 @@ import { getTodayPkt } from './collectors/trackers.js';
 import { CommsPeople } from './comms/people.js';
 import { AccountReads, type FiledAccount } from './linked-accounts/account-reads.js';
 import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.js';
-import { classifyWorkspace, fallbackWorkspaceId, t3ProfileMismatch, t3ProfileState } from './config.js';
+import { classifyWorkspace, fallbackWorkspaceId, T3_PROFILE_MISMATCH, t3ProfileState } from './config.js';
 import type { Store } from './db.js';
 import { quietHoursToPkt } from './onboarding/quiet-hours.js';
 import { immediateHealthCards, resolveRecoveredHealth } from './services/automation.js';
@@ -1743,8 +1743,8 @@ export class SyncEngine {
     if (t3ProfileState(this.config) === 'mismatch') {
       extraHealth.push({
         id: 't3:profile', category: 't3', name: 'T3 profile', state: 'broken',
-        summary: t3ProfileMismatch(this.config.t3BoundEnvironmentId!), detail: null,
-        repairHint: 'Start T3 on the profile this data folder belongs to, or start with a fresh data folder.',
+        summary: T3_PROFILE_MISMATCH, detail: null,
+        repairHint: 'Open the T3 you used before.',
         lastCheckedAt: nowIso, lastSuccessAt: null,
       });
     } else reportRecovery('t3:profile', 'T3 profile', 't3');

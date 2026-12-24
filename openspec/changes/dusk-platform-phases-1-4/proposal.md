@@ -19,8 +19,8 @@ Two features ship with the phases. The Workstreams tab repeated the threads that
 
 **Phase 2: T3 connectivity**
 
-- Several T3 environments in one inbox, each reachable over Local, LAN, Tailscale or T3 Connect, with automatic failover between routes.
-- Pairing by T3 Connect sign-in or directly, with credentials sealed on the server, and threads read through T3's own stream so the kit's `t3-history` command is optional.
+- Several T3 environments in one inbox, each reachable over Local, Tailscale, LAN or T3 Connect, with automatic failover between routes.
+- Pairing through the links T3 holds or with a pairing link, with credentials sealed on the server, and threads read through T3's own stream so the kit's `t3-history` command is optional.
 - Settings, Connections shows each machine, its routes and its status.
 
 **Phase 3: onboarding**
@@ -46,7 +46,7 @@ Two features ship with the phases. The Workstreams tab repeated the threads that
 
 **Joining the phases**
 
-- Setup reads live machines, applies its choices when it is committed, and marks the accounts it picked in Connectors.
+- Setup reads live machines and tools, connects them as Settings does, and applies its other choices when it is committed.
 - A fresh host stays quiet: no alert for a missing `t3-history` command or an unconfigured tracker.
 
 Nothing else here is a breaking change. Storage keys, the database, environment variables, the service unit and the existing settings folder keep their names.
@@ -78,4 +78,4 @@ Nothing else here is a breaking change. Storage keys, the database, environment 
 - **Settings:** a workspace in `workspaces.json` may name a `context`, and the tracker projects, teams and repositories that belong to it. Existing files keep working.
 - **Storage:** new tables for environments, onboarding and connectors in the existing database, a key file next to the database for route credentials, and an encrypted vault under the data folder for connector tokens. Contexts add two tables, one for what is hidden and one for the context picked for a workstream.
 - **Dependencies:** Phase 2 adds `ws` for T3's WebSocket stream. `@dusk/shared` reuses the `zod` version the server already has.
-- **Deployment:** after merging, run `pnpm install` and `pnpm build` before restarting the service, because the server now loads a workspace package and `ws`. T3 Connect sign-in and each OAuth connector need their client IDs in the service environment.
+- **Deployment:** after merging, run `pnpm install` and `pnpm build` before restarting the service, because the server now loads a workspace package and `ws`. Each OAuth connector needs its client ID in the service environment.

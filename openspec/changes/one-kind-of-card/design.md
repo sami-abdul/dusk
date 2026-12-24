@@ -28,6 +28,7 @@ Rejected: a second table for what a person did to a linked ask. Every route, lis
 - An answered card counts as finished since its answer went out, by this computer's clock, and for a repeated try since the first one. The agent may ask the same again before Dusk has written the answer down.
 - A failed run without words is named by the run, so a later failure is a new card. A later run that fails in the same words as an open card is news too: that card gets the new time and alerts again. A snoozed or hidden one stays as the person left it.
 - One turn is one card. A run that failed and still ended with an ask gives the ask, and that card says that the run failed.
+- A report that says FAILED asks like any other closing block, by the history reader's rule, also when T3 says that its run ended well. It waits for the end of its run, since T3 may still call that run failed. Then the report is that failure's card, and it closes when a later run goes well.
 
 ## This computer, with and without the history reader
 

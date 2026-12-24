@@ -158,6 +158,7 @@
   padding: 6px 16px 16px 26px;
 }
 .onb-editorial {
+  position: relative;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -223,7 +224,8 @@
   color: var(--ink);
   border-bottom-color: var(--ink-tertiary);
 }
-.onb-link:disabled {
+.onb-link:disabled,
+.onb-link[aria-disabled="true"] {
   cursor: default;
   opacity: 0.6;
 }
@@ -309,7 +311,10 @@
 .onb-float[data-fit] > .onb-float-foot {
   flex: none;
 }
+/* It has a position, as every part that scrolls, so it holds the text for screen readers in it. Else that
+   text stays behind at the end of the list, and the wheel pushes the whole card up into empty space. */
 .onb-float-body {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -386,7 +391,8 @@
 }
 .onb-btn:hover { background: var(--surface-subtle); }
 .onb-btn:active { transform: scale(0.97); }
-.onb-btn:disabled { opacity: 0.55; cursor: default; transform: none; }
+.onb-btn:disabled,
+.onb-btn[aria-disabled="true"] { opacity: 0.55; cursor: default; transform: none; }
 .onb-btn svg { width: 14px; height: 14px; }
 .onb-btn[data-variant="glow"] {
   border-color: color-mix(in oklab, var(--brand) 45%, transparent);
@@ -652,35 +658,20 @@
 .onb-confetti { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
 .onb-confetti > span { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; border-radius: 2px; }
 
-/* Screen 2: route buttons on each paired machine */
-.onb-route {
-  appearance: none;
-  border: 1px solid var(--hairline-strong);
-  background: var(--surface-raised);
-  color: var(--ink-tertiary);
-  font: inherit;
-  font-size: 10px;
-  font-weight: 600;
-  padding: 2px 6px;
-  border-radius: 99px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
-}
-.onb-route[aria-pressed="true"] {
-  border-color: var(--ok);
-  background: color-mix(in oklab, var(--ok) 15%, var(--surface-raised));
-  color: var(--ok-ink);
-}
+/* Screen 2: how a machine stands, as a dot. The words beside it say the same. */
 .onb-live-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--ok);
-  box-shadow: 0 0 0 3px var(--ok-soft);
+  background: var(--u-low);
+  box-shadow: 0 0 0 3px var(--u-low-soft);
   flex-shrink: 0;
 }
-.onb-live-dot[data-off] { background: var(--u-low); box-shadow: 0 0 0 3px var(--u-low-soft); }
+.onb-live-dot[data-state="connected"] { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+.onb-live-dot[data-state="connecting"] { background: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
+.onb-live-dot[data-state="read_only"],
+.onb-live-dot[data-state="history"],
+.onb-live-dot[data-state="refused"] { background: var(--u-high); box-shadow: 0 0 0 3px var(--u-high-soft); }
 
 .onb-segment {
   display: inline-flex;
@@ -1107,35 +1098,43 @@ ol.onb-phone-how { list-style: decimal; padding-left: 17px; display: flex; flex-
   .onb-float-foot[data-has-plan] > .onb-btn { justify-content: center; min-height: 40px; }
 }
 
-/* Setup map: every T3 machine Dusk can see, with its routes and a way to pair it. */
-.onb-machines { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
-.onb-machines-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.onb-machines-tools { display: inline-flex; align-items: center; gap: 6px; }
-.onb-machine-toggle {
-  appearance: none;
-  width: 100%;
-  text-align: left;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  padding: 0;
-  cursor: pointer;
-  transition: opacity 150ms ease;
-}
-.onb-machine:has(> .onb-machine-toggle[aria-pressed="true"]) { border-color: var(--ok-edge); }
-.onb-machine-toggle[aria-pressed="false"] { opacity: 0.5; }
-.onb-machine-row > svg { width: 13px; height: 13px; color: var(--ok-ink); flex-shrink: 0; }
+/* Screen 2: the list of T3 machines, one row each, and the two ways on */
+.onb-machines { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 10px; }
+.onb-machines-list { display: flex; flex-direction: column; gap: 6px; width: 100%; margin: 0; padding: 0; list-style: none; }
 .onb-machine {
-  border: 1px solid var(--hairline-strong);
-  background: var(--surface-raised);
-  border-radius: 11px;
-  padding: 7px 9px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+  padding: 8px 9px 8px 12px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 11px;
+  background: var(--surface-raised);
 }
-.onb-machine-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
-.onb-machine strong { display: flex; align-items: center; gap: 5px; font-size: 11.5px; min-width: 0; }
-.onb-machine-sub { font-size: 10px; color: var(--ink-tertiary); }
-.onb-machine-routes { display: flex; flex-wrap: wrap; gap: 4px; }
+.onb-machine-row { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 28px; }
+.onb-machine-row > svg { width: 14px; height: 14px; color: var(--ink-tertiary); flex-shrink: 0; margin-right: 4px; }
+.onb-machine-row > .onb-machine-check { color: var(--ok-ink); }
+.onb-machine-row > .onb-btn { flex: none; }
+.onb-machine-name { flex: 1; min-width: 0; }
+.onb-machine-name > strong { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12.5px; font-weight: 600; }
+.onb-machine-tag {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 99px;
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-size: 10.5px;
+  font-weight: 560;
+  line-height: 16px;
+}
+.onb-machine-sub { display: block; font-size: 11.5px; line-height: 1.4; color: var(--ink-secondary); overflow-wrap: anywhere; }
+.onb-machine > .onb-pair-panel { max-width: none; }
+.onb-connect-foot { flex-wrap: wrap; }
+.onb-connect-foot > * { min-width: 0; max-width: 100%; }
+.onb-connect-foot > .onb-btn { margin-left: auto; }
+/* Every button is tall enough for a thumb, and a field does not zoom the page */
+@media (pointer: coarse) {
+  :is(.onb-machines, .onb-connect-foot) :is(.onb-btn, .onb-link), [data-onb-pair-toggle],
+  .onb-pair-panel :is(.onb-btn, .onb-input, .onb-segment > button) { min-height: 44px; }
+  .onb-pair-panel .onb-segment > button { padding-inline: 16px; }
+  .onb-pair-panel .onb-input { font-size: 16px; }
+}
