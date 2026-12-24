@@ -69,8 +69,8 @@ export async function gitlabTodos(ask: AskTool, service: SignInService): Promise
       });
     }
     const info = asRecord(answer.pageInfo);
-    if (!goesOn(info?.hasNextPage, rows.length, PAGE)) return done(false);
     const next: string | null = typeof info?.endCursor === 'string' ? info.endCursor : null;
+    if (!goesOn(info?.hasNextPage, rows.length, PAGE, next)) return done(false);
     if (page >= MOST_PAGES || !next || next === after) return done(true);
     after = next;
   }

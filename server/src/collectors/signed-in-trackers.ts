@@ -43,6 +43,8 @@ export function issueGroups(tracker: Tracker, { team, project }: SignedInIssue):
 }
 
 const itemId = (tracker: Tracker, issue: SignedInIssue) => (tracker === 'linear' ? `linear:${issue.id}` : `plane:${issue.project?.id}:${issue.id}`);
+/** The issue's own ID in a stored one. */
+const ownId = (tracker: Tracker, stored: string) => stored.split(':').slice(tracker === 'linear' ? 1 : 2).join(':');
 
 function trackerItem(config: RuntimeConfig, tracker: Tracker, issue: SignedInIssue, today: string): OwnedTrackerItem | null {
   const ownerScopes = issueGroups(tracker, issue);
@@ -82,13 +84,16 @@ export function signedInTracker(signIn: SignIn, tracker: Tracker, generation: nu
       }
       const today = getTodayPkt();
       const account = trackerAccountStamp(config, tracker, null, { generation, signedIn });
-      const odd = new Set(found.odd);
       return {
         items: found.issues.map((issue) => trackerItem(config, tracker, issue, today)).filter((item): item is OwnedTrackerItem => item !== null),
         error: null,
-        // A stored ID ends in the issue's own. A key names an issue only within its account.
-        keeps: (row) => odd.has(row.id.slice(row.id.lastIndexOf(':') + 1)) || (row.account === account && odd.has(row.issueKey)),
-        incomplete: found.incomplete,
+        // A key names an issue only within one account. And a row read as another person may name the
+        // wrong one, so it stays only when the issue is on this person's own list.
+        keeps: (row) => {
+          const came = found.odd.get(ownId(tracker, row.id));
+          return row.account === account ? came !== undefined || found.odd.has(row.issueKey) : came?.mine === true;
+        },
+        incomplete: found.incomplete && (found.missing > 0 || 'list'),
         note: missingWords(found.missing, 'open issue') ?? undefined,
         repair,
         account,

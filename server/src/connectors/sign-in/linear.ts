@@ -99,7 +99,7 @@ export async function linearIssues(ask: AskTool, service: SignInService, me: str
   const add = (raw: unknown, mine: boolean, asked: string | null = null) => {
     const row = asRecord(raw);
     const id = issueId(row);
-    found.add(issueName(row), row && id ? readIssue(row, id, service, me, mine, asked) : null);
+    found.add(issueName(row), row && id ? readIssue(row, id, service, me, mine, asked) : null, mine);
   };
 
   const newer = async (mine: boolean, most: number) => {
@@ -120,7 +120,7 @@ export async function linearIssues(ask: AskTool, service: SignInService, me: str
       read = skip + rows.length;
       const page = asRecord(answer.page);
       const total = Number(page?.totalCount ?? answer.totalCount);
-      const more = typeof page?.hasMore === 'boolean' ? page.hasMore : Number.isFinite(total) ? read < total : rows.length >= NEW_PAGE;
+      const more = typeof page?.hasMore === 'boolean' ? page.hasMore : Number.isFinite(total) ? read < total : read > before;
       if (!more) return;
       if (read + 1 >= most) {
         if (mine) throw new ServiceError('too_many');
@@ -141,8 +141,8 @@ export async function linearIssues(ask: AskTool, service: SignInService, me: str
         const rows = needList(answer.issues);
         rows.forEach((row) => add(row, mine, state));
         read += rows.length;
-        if (!mine || !goesOn(answer.hasNextPage, rows.length, OLD_PAGE)) break;
         const next: string | null = typeof answer.cursor === 'string' ? answer.cursor : null;
+        if (!mine || !goesOn(answer.hasNextPage, rows.length, OLD_PAGE, next)) break;
         if (!next || next === cursor || rows.length === 0) {
           if (answer.hasNextPage === true) throw new ServiceError('unexpected');
           // It may have been the last page after all, so what came is good.

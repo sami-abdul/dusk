@@ -47,6 +47,8 @@ export interface FakeOdd {
   toolAnswer?: (tool: string, args: Json) => Json | undefined;
   /** Fields that are missing from everything the tools answer. */
   without?: string[];
+  /** The most rows on a page, however many were asked for. */
+  pageOf?: number;
 }
 
 interface App { name: string; secret: string | null; method: string; redirects: string[] }
@@ -57,6 +59,8 @@ export interface FakeIssue {
   mine: boolean; assignee?: string | null; updated: string; project?: string; labels?: string[];
   /** The Jira site it is on. Without one it is on each. */
   site?: string;
+  /** What is different on the list of everyone's issues. */
+  forAll?: Partial<FakeIssue>;
 }
 
 const ME = { id: '11111111-1111-4111-8111-111111111111', name: 'Dana Reyes', email: 'dana@northwind.example' };
@@ -282,16 +286,19 @@ export class FakeCompany {
   }
 
   private toolData(name: string, args: Json): Json | Json[] {
+    const most = (asked: unknown) => Math.min(Number(asked), this.odd.pageOf ?? Infinity);
     const page = <T>(rows: T[], from: number, size: number) => ({ rows: rows.slice(from, from + size), more: from + size < rows.length });
     const byUpdate = [...this.issues].sort((a, b) => (a.updated < b.updated ? 1 : -1));
+    /** The person's own list, or everyone's. */
+    const listed = (own: boolean) => (own ? byUpdate.filter((i) => i.mine) : byUpdate.map((i) => ({ ...i, ...i.forAll })));
     const who = (issue: FakeIssue) => (issue.mine ? { id: this.me.id, name: this.me.name } : issue.assignee ? { id: fakeUuid(900), name: issue.assignee } : null);
     switch (name) {
       case 'GetCurrentUser': return { user: { id: this.me.id, name: this.me.name, displayName: 'dana', email: this.me.email, organization: { id: WORKSPACE.id, name: WORKSPACE.name, slug: WORKSPACE.slug } } };
       case 'ListIssues': {
         const filter = args.filter as { assignee?: Json; statusType?: { $is: string[] } };
         if ((args.view as Json)?.type !== 'All' || Number(args.limit) > 50) throw new Error('bad ListIssues arguments');
-        const rows = byUpdate.filter((i) => (!filter.assignee || i.mine) && filter.statusType!.$is.includes(i.stateType));
-        const { rows: list, more } = page(rows, Number(args.skip ?? 0), Number(args.limit));
+        const rows = listed(Boolean(filter.assignee)).filter((i) => filter.statusType!.$is.includes(i.stateType));
+        const { rows: list, more } = page(rows, Number(args.skip ?? 0), most(args.limit));
         const issues = list.map((i) => ({
           id: i.id, identifier: i.key, title: i.title, url: `https://linear.app/northwind/issue/${i.key}/slug`, updatedAt: i.updated, dueDate: i.due,
           priority: i.priority, status: i.state, statusType: i.stateType, ...(who(i) ? { assignee: who(i) } : {}), team: TEAM,
@@ -301,9 +308,9 @@ export class FakeCompany {
       }
       case 'get_workspace': return { id: WORKSPACE.id, name: WORKSPACE.name, urlKey: WORKSPACE.slug };
       case 'list_issues': {
-        const rows = byUpdate.filter((i) => (args.assignee !== 'me' || i.mine) && i.stateType === args.state);
+        const rows = listed(args.assignee === 'me').filter((i) => i.stateType === args.state);
         const from = Number(args.cursor ?? 0);
-        const { rows: list, more } = page(rows, from, Number(args.limit));
+        const { rows: list, more } = page(rows, from, most(args.limit));
         return {
           issues: list.map((i) => ({
             id: i.key, uuid: i.id, title: i.title, priority: { value: i.priority, name: PRIORITY_NAMES[i.priority] }, url: `https://linear.app/northwind/issue/${i.key}/slug`,
@@ -327,8 +334,8 @@ export class FakeCompany {
       case 'workitem': {
         const pql = String(args.pql ?? '');
         if (!/stateGroup IN openStates\(\)/.test(pql)) return { error: { pql: ['Invalid'] }, failed_pql: pql };
-        const rows = byUpdate.filter((i) => (!pql.includes('assignee = currentUser()') || i.mine) && !['completed', 'canceled'].includes(i.stateType));
-        const size = Number(args.per_page);
+        const rows = listed(pql.includes('assignee = currentUser()')).filter((i) => !['completed', 'canceled'].includes(i.stateType));
+        const size = most(args.per_page);
         const at = Number(String(args.cursor ?? `${size}:0:0`).split(':')[1]);
         const { rows: list, more } = page(rows, at * size, size);
         const fields = new Set(String(args.fields).split(','));
@@ -344,7 +351,7 @@ export class FakeCompany {
       }
       case 'list_todos': {
         const from = Number(args.after ?? 0);
-        const { rows: list, more } = page(this.todos, from, Number(args.first));
+        const { rows: list, more } = page(this.todos, from, most(args.first));
         return { pageInfo: { hasNextPage: more, endCursor: String(from + list.length) }, nodes: list };
       }
       default: throw new Error(`no tool ${name}`);

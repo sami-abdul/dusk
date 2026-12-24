@@ -175,7 +175,7 @@ Disconnect SHALL stop reading at once, SHALL delete the session from Dusk, and S
 - **THEN** the tool stays disconnected and the new session is ended
 
 ### Requirement: Items Read by Sign-In Are the Same Items
-Items read with a sign-in SHALL appear in the same places as those read with a key: Needs You and Workstreams. They SHALL have the same IDs, titles, states, due rules and links, and SHALL be filed in a workspace by the same rule. One account per service SHALL be read at a time. Items that came without what Dusk needs SHALL keep the row and the card they had, SHALL be counted in the tool's row and in Workstreams, and SHALL keep Health from calling that read a good one. A full page that does not say whether more follow SHALL NOT count as the last one. When items came and none can be read, the read SHALL count as failed. Several Jira sites SHALL share the cards an account may have. When the workspaces change after a sign-in so that a workspace needs something a sign-in does not show, the row and Health SHALL say so and what to do, and nothing SHALL be filed in the wrong workspace.
+Items read with a sign-in SHALL appear in the same places as those read with a key: Needs You and Workstreams. They SHALL have the same IDs, titles, states, due rules and links, and SHALL be filed in a workspace by the same rule. One account per service SHALL be read at a time. Items that came without what Dusk needs SHALL keep the row and the card they had, SHALL be counted in the tool's row and in Workstreams, and SHALL keep Health from calling that read a good one. One that came without its ID SHALL be known by its key as long as the sign-in is the same one. When a page leaves out whether more follow, and it is full or names a next page, it SHALL NOT count as the last one. When items came and none can be read, the read SHALL count as failed. Several Jira sites SHALL share the cards an account may have. When the workspaces change after a sign-in so that a workspace needs something a sign-in does not show, the row and Health SHALL say so and what to do, and nothing SHALL be filed in the wrong workspace.
 
 #### Scenario: From key to sign-in
 - **WHEN** the person used a key and then signs in as the same person
@@ -196,11 +196,15 @@ Items read with a sign-in SHALL appear in the same places as those read with a k
 #### Scenario: Some issues cannot be read
 - **WHEN** Linear lists five open issues and two of them lack a title or an ID
 - **THEN** three show, the row says "3 open issues are assigned to you. 2 open issues could not be read.", and Health says that the read was partial
-- **AND** Workstreams says "2 open issues from Linear could not be read and are missing here. Open Linear to see them."
+- **AND** Workstreams says "2 open issues from Linear could not be read. Open Linear to see them."
 
 #### Scenario: An issue keeps coming without a part
 - **WHEN** an open Plane item comes without its project in every read of an hour
 - **THEN** its row and its card stay as they were, and both go when Plane no longer lists the item
+
+#### Scenario: An issue without a part after another person signed in
+- **WHEN** another person signs in to Linear, and an issue of the person before comes without its title
+- **THEN** its earlier row stays only when the issue is on the new person's own list
 
 #### Scenario: A page does not say whether more follow
 - **WHEN** GitLab answers with a full page and leaves out whether there is another

@@ -238,25 +238,40 @@ describe('odd answers', () => {
   });
 
   it.each([
-    ['linear', 'old', 'hasNextPage', 'cursor', 300],
-    ['plane', 'new', 'next_page_results', 'next_cursor', 230],
-  ] as const)('%s with its %s tools: a full page that does not say whether more follow is not the last one', async (id, style, flag, cursor, count) => {
+    ['linear', 'new', 'hasMore', 120],
+    ['linear', 'old', 'hasNextPage', 300],
+    ['plane', 'new', 'next_page_results', 230],
+  ] as const)('%s with its %s tools: a page that does not say whether more follow is not the last one', async (id, style, flag, count) => {
     await start();
+    const company = dusk.companies[id];
     dusk.companies.linear.linearStyle = style;
-    dusk.companies[id].issues = Array.from({ length: count }, (_, at) => fakeIssue(at + 1));
+    company.issues = Array.from({ length: count }, (_, at) => fakeIssue(at + 1));
     await new Browser(dusk).signIn(id);
-    dusk.companies[id].odd = { without: [flag] };
-    await sync();
-    expect(items(id)).toHaveLength(count);
-    expect(health(`connector:${id}`)).toMatchObject({ state: 'ok' });
-    // Nor does it say how to go on. Issues that are not on it may still be open.
-    dusk.companies[id].odd = { without: [flag, cursor] };
-    await sync();
-    expect(items(id)).toHaveLength(count);
-    expect(health(`connector:${id}`)).toMatchObject({ state: 'degraded' });
+    // The second time each page is shorter than Dusk asked for too, so none of them looks full.
+    for (const odd of [{ without: [flag] }, { without: [flag], pageOf: 40 }]) {
+      company.odd = odd;
+      await sync();
+      expect(items(id)).toHaveLength(count);
+      expect(health(`connector:${id}`)).toMatchObject({ state: 'ok' });
+    }
   });
 
-  it('gitlab: a full page that does not say whether more follow is not the last one', async () => {
+  it.each([
+    ['linear', 'hasNextPage', 'cursor', 'Linear read partial: 250 open issues synced, and the list it sent may lack some'],
+    ['plane', 'next_page_results', 'next_cursor', 'Plane read partial: 100 open work items synced, and the list it sent may lack some'],
+  ] as const)('%s: a full page that does not say how to go on either closes nothing that is not on it', async (id, flag, cursor, summary) => {
+    await start();
+    dusk.companies.linear.linearStyle = 'old';
+    dusk.companies[id].issues = Array.from({ length: 300 }, (_, at) => fakeIssue(at + 1));
+    await new Browser(dusk).signIn(id);
+    await sync();
+    dusk.companies[id].odd = { without: [flag, cursor] };
+    await sync();
+    expect(items(id)).toHaveLength(300);
+    expect(health(`connector:${id}`)).toMatchObject({ state: 'degraded', summary });
+  });
+
+  it('gitlab: a page that does not say whether more follow is not the last one', async () => {
     await start();
     const { gitlab } = dusk.companies;
     await new Browser(dusk).signIn('gitlab');
@@ -266,8 +281,8 @@ describe('odd answers', () => {
     // Newer ones push the first to the second page.
     gitlab.todos.unshift(...Array.from({ length: 100 }, (_, at) => fakeTodo(at + 2)));
     const isOpen = () => cards().some((card) => card.fingerprint === first.fingerprint);
-    for (const without of [['hasNextPage'], ['hasNextPage', 'endCursor']]) {
-      gitlab.odd = { without };
+    for (const odd of [{ without: ['hasNextPage'] }, { without: ['hasNextPage'], pageOf: 40 }, { without: ['hasNextPage', 'endCursor'] }]) {
+      gitlab.odd = odd;
       await sync();
       expect(isOpen()).toBe(true);
     }
@@ -572,7 +587,8 @@ describe('items that come without what Dusk needs', () => {
   ] as const)('%s with its %s tools: one that keeps coming without its %s is still open, so its row and its place in Needs You stay', async (id, style, missing) => {
     await start();
     const company = dusk.companies[id];
-    company.issues = [fakeIssue(1, { due: dayFromNow(-1) }), fakeIssue(2), fakeIssue(3)];
+    // Dusk parts the pieces of a stored ID with colons, and this one brings its own.
+    company.issues = [fakeIssue(1, { id: 'item:1', due: dayFromNow(-1) }), fakeIssue(2), fakeIssue(3)];
     const { line } = await signIn(id, style);
     await sync();
     const before = cards();
@@ -612,17 +628,50 @@ describe('items that come without what Dusk needs', () => {
     expect(await board()).toEqual({ unreadable: undefined, issues: ['WEB-1', 'WEB-2'] });
   });
 
-  it('one that is known by its key alone keeps no row of the account before, which may hold another issue with that key', async () => {
+  it.each([['linear', 'new'], ['linear', 'old'], ['plane', 'new']] as const)('%s with its %s tools: one that is whole on one of its two lists is read, and none is missing', async (id, style) => {
+    await start();
+    const company = dusk.companies[id];
+    company.issues = [fakeIssue(1), fakeIssue(2)];
+    const { line } = await signIn(id, style);
+    await sync();
+    for (const odd of ['id', 'title'] as const) {
+      const title = `Whole without its ${odd}`;
+      const whole = fakeIssue(1, { title });
+      for (const issue of [{ ...whole, [odd]: '', forAll: { [odd]: whole[odd] } }, { ...whole, forAll: { [odd]: '' } }]) {
+        company.issues = [issue, fakeIssue(2)];
+        await sync();
+        expect(items(id).map((item) => item.title)).toEqual([title, 'Issue number 2']);
+        expect(await line()).toMatchObject({ line: '2 open issues are assigned to you' });
+        expect(check(id)).toMatchObject({ state: 'ok' });
+      }
+    }
+  });
+
+  it('one without an ID does not get in the way of another that had its key before', async () => {
     await start();
     const { linear } = dusk.companies;
-    const { browser } = await signIn('linear', 'new');
+    const { line } = await signIn('linear', 'new');
     await sync();
-    expect(keys('linear')).toEqual(['WEB-1', 'WEB-2']);
-    linear.me = { ...linear.me, id: fakeUuid(901), name: 'Robin Okafor' };
-    linear.issues = [fakeIssue(1, { id: '' }), fakeIssue(5)];
-    await browser.signIn('linear');
+    // The first moved to another team, which gave it a new key.
+    linear.issues = [fakeIssue(1, { key: 'APP-7', title: 'Moved' }), fakeIssue(5, { id: '', key: 'WEB-1' })];
     await sync();
-    expect(keys('linear')).toEqual(['WEB-5']);
+    expect(items('linear').map(({ issueKey, title }) => [issueKey, title])).toEqual([['APP-7', 'Moved']]);
+    expect(await line()).toMatchObject({ line: '1 open issue is assigned to you. 1 open issue could not be read.' });
+  });
+
+  it.each([['linear', 'title'], ['plane', 'title'], ['linear', 'id'], ['plane', 'id']] as const)('%s: when another person signs in, one without its %s keeps the earlier row only when it is known to be theirs', async (id, missing) => {
+    await start();
+    const company = dusk.companies[id];
+    company.issues = [1, 2, 3].map((n) => fakeIssue(n, { due: dayFromNow(-1) }));
+    const { browser } = await signIn(id, 'new');
+    await sync();
+    expect(cards()).toHaveLength(1);
+    company.me = { ...company.me, id: fakeUuid(901), name: 'Robin Okafor' };
+    // The first is still Dana's, the second is Robin's now, and a key alone may name another issue here.
+    company.issues = [fakeIssue(1, { mine: false, assignee: 'Dana', [missing]: '' }), fakeIssue(2, { [missing]: '' }), fakeIssue(5)];
+    await browser.signIn(id);
+    await sync();
+    expect(keys(id)).toEqual(missing === 'title' ? ['WEB-2', 'WEB-5'] : ['WEB-5']);
   });
 
   it('one without an ID between two pages counts once too', async () => {
