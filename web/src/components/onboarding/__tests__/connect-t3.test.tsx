@@ -763,17 +763,23 @@ describe('the list of machines', () => {
     await mount(() => { shown = useMachines(true, api); return null; });
     await settle();
     expect(shown.tailscale).toBe(true);
-    // Tailscale goes off while a look runs. The button that says so goes with the look.
+    const turn = async (tailscale: boolean) => {
+      state.map = { ...state.map, tailscale };
+      await act(async () => shown.reload());
+      await settle();
+    };
+    await turn(false);
+    expect(shown.tailscale).toBe(false);
+    await turn(true);
+    // Tailscale goes off while a look runs. The pressed button keeps the keyboard's place, then and after it.
     let found!: (map: SetupMap) => void;
     api.scanTailnet = () => new Promise((resolve) => { found = resolve; });
     await act(async () => shown.scan());
-    state.map = { ...state.map, tailscale: false };
-    await act(async () => shown.reload());
-    await settle();
+    await turn(false);
     expect(shown).toMatchObject({ tailscale: true, scanning: true });
     await act(async () => found(state.map));
     await settle();
-    expect(shown).toMatchObject({ tailscale: false, scanning: false });
+    expect(shown).toMatchObject({ tailscale: true, scanning: false });
   });
 });
 

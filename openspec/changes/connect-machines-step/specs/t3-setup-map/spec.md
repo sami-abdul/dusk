@@ -28,7 +28,7 @@ The server SHALL list, at `GET /api/environments/setup-map`, this device, every 
 - **THEN** the map says that it is no longer looking, and setup goes on with this device
 
 ### Requirement: Tailnet Scan On Request
-The server SHALL look for T3 servers on the tailnet only when the user asks, by reading `tailscale status --json` and asking each online peer for T3's public descriptor over https, over plain http on its Tailscale name while the connection leaves over this device's own Tailscale, and over plain http on its tailnet address when insecure LAN is allowed. The map SHALL say whether Tailscale is on this device with its command there, and the look SHALL be offered only then. Without the Tailscale command it SHALL find nothing and raise no error. A machine only the scan found SHALL be paired with a pairing link from its own T3.
+The server SHALL look for T3 servers on the tailnet only when the user asks, by reading `tailscale status --json` and asking each online peer for T3's public descriptor over https, over plain http on its Tailscale name while the connection leaves over this device's own Tailscale, and over plain http on its tailnet address when insecure LAN is allowed. The map SHALL say whether Tailscale is on this device with its command there, and the look SHALL be offered only then, or on a page that has made one. Without the Tailscale command it SHALL find nothing and raise no error. A machine only the scan found SHALL be paired with a pairing link from its own T3.
 
 #### Scenario: Peer runs T3
 - **WHEN** the user presses the scan button and an online peer answers T3's descriptor

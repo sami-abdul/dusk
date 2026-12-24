@@ -22,7 +22,7 @@ export interface Machines {
   machines: readonly SetupMapMachine[] | null;
   /** T3 is still being asked which machines it links to. */
   looking: boolean;
-  /** Tailscale is on where this app runs, so `scan` can find more, or that look is running. */
+  /** Tailscale is on where this app runs, so `scan` can find more, or this page has looked before. */
   tailscale: boolean;
   /** The server is there, and did not say how the machines stand when it was last asked. */
   lost: boolean;
@@ -50,6 +50,8 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
   const [lost, setLost] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
+  /** Looked through Tailscale here. That button stays when Tailscale goes off then, so it keeps the keyboard's place. */
+  const [looked, setLooked] = useState(false);
   /** Counts the answers, so the next question waits for the last one. */
   const [answers, setAnswers] = useState(0);
   const apiRef = useRef(api);
@@ -111,6 +113,7 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
 
   const scan = useCallback(() => {
     setNote(null);
+    setLooked(true);
     setScanning(true);
     void apiRef.current.scanTailnet().then((next) => {
       // A look takes a while, and its answer is as new as its end.
@@ -135,5 +138,5 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
   const machines = useMemo(() => (map && pressed.length
     ? map.machines.map((m) => (pressed.includes(m.environmentId) ? { ...m, connection: connecting } : m))
     : map?.machines ?? null), [map, pressed]);
-  return { machines, looking: map?.looking ?? false, tailscale: scanning || (map?.tailscale ?? false), lost, note, scanning, connect, scan, reload, pair };
+  return { machines, looking: map?.looking ?? false, tailscale: looked || (map?.tailscale ?? false), lost, note, scanning, connect, scan, reload, pair };
 }
