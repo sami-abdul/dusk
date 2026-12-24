@@ -289,6 +289,7 @@ export const workBuildChangeSchema = z.union([
 export const workMessageChangeSchema = z.union([
   z.object({ about: aboutId }).strict(),
   z.object({ link: z.enum(['confirmed', 'not_about_it']) }).strict(),
+  z.object({ asFound: z.literal(true) }).strict(),
 ]) satisfies z.ZodType<WorkMessageChange>;
 
 export const workReminderMakeSchema = z.object({ about: aboutId, to: id }).strict() satisfies z.ZodType<WorkReminderMake>;

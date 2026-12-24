@@ -45,7 +45,7 @@ let version: number;
 let began: number;
 
 const nameOf = (place: FiledPlace) =>
-  place.kind === 'repository' ? place.key : place.kind === 'task' ? `${place.tracker}:${place.key}` : `${place.environmentId}:${place.projectId}`;
+  place.kind === 'place' ? place.id : place.kind === 'repository' ? place.key : place.kind === 'task' ? `${place.tracker}:${place.key}` : `${place.environmentId}:${place.projectId}`;
 
 /** The list as it is from now on. */
 function listed({ groups = [ACME, STUDIO, NORTHWIND, HARBOR], threads = {}, places = {}, away = [], went = {} }: Listed): void {

@@ -381,8 +381,11 @@ export interface WorkMessagesAnswer {
   messages: WorkMessage[];
 }
 
-/** `PATCH /api/workstreams/messages/:id`. What the person says here is never asked again. */
-export type WorkMessageChange = { about: string } | { link: 'confirmed' | 'not_about_it' };
+/**
+ * `PATCH /api/workstreams/messages/:id`. What the person says here is never asked again. `asFound` takes it back, and
+ * the message stands where Dusk found it, also one that they took off a matter.
+ */
+export type WorkMessageChange = { about: string } | { link: 'confirmed' | 'not_about_it' } | { asFound: true };
 
 /** `POST /api/workstreams/:id/reminders`: writes a draft to one of those that a matter waits on. */
 export interface WorkReminderMake {

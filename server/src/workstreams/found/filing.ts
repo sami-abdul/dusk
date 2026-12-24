@@ -21,8 +21,12 @@ export interface FiledThread {
   workstreamId: string | null;
 }
 
-/** Something that has no thread: a repository such as `github.com/northwind/web`, a task such as `NW-131`, or a T3 project. */
+/**
+ * Something that has no thread: a repository such as `github.com/northwind/web`, a task such as `NW-131`, a T3 project, or a
+ * place of the list by its ID there.
+ */
 export type FiledPlace =
+  | { kind: 'place'; id: string }
   | { kind: 'repository'; key: string }
   | { kind: 'task'; tracker: 'linear' | 'plane'; key: string }
   /** `repository` is the one it is in now, as its machine says, for a project that was not looked at since the start. */
@@ -215,6 +219,7 @@ export class Filer {
     /** Of what the list does not know: nobody can say as long as one of those that could know it sent nothing. */
     const notKnown = (isAway: (list: FoundList) => boolean) => (!list || isAway(list) ? undefined : null);
     const groupAt = (place: FiledPlace): Maybe<string> => {
+      if (place.kind === 'place') return places.get(place.id);
       if (place.kind === 'task') return tasks.get(`${place.tracker}:${place.key.toUpperCase()}`) ?? notKnown(({ away }) => away.tools.has(place.tracker));
       if (place.kind === 't3_project') {
         const { environmentId, projectId: id, repository = null } = place;

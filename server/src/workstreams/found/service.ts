@@ -12,6 +12,7 @@ import { brought, dismissed, restored, sayOf } from './changes.js';
 import { Filer, type Filing } from './filing.js';
 import { Finder, type Stand } from './finder.js';
 import { newId, type KeptWorkstream } from './kept.js';
+import type { FoundList } from './look.js';
 import { plainKey } from './names.js';
 import { People } from './people.js';
 import type { Sorter } from './planning.js';
@@ -57,7 +58,7 @@ const goneGroup = () => new NotListedError('This group is no longer in the list.
 const nothingToUndo = () => new NotListedError('This can no longer be taken back.');
 
 /** What the person asked for cannot be done as things are. Nothing of it is kept. */
-class RefusedError extends Error {
+export class RefusedError extends Error {
   constructor(message: string, readonly statusCode: 400 | 409 = 409) {
     super(message);
   }
@@ -124,6 +125,12 @@ export class FoundWorkstreams {
   /** The group of each thread, repository and task, for the Inbox and every other place that shows one. */
   filing(): Filing {
     return this.filer.filing;
+  }
+
+  /** The list as it is now, for what is kept beside it about the things in it. There is none until the first look after a start. */
+  work(): { list: FoundList | null; kept: readonly KeptWorkstream[]; now: Now } {
+    const { list, kept } = this.finder.now;
+    return { list, kept, now: this.now() };
   }
 
   answer(): WorkstreamsAnswer {

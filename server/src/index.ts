@@ -99,6 +99,8 @@ import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { pickedSorter } from './workstreams/found/ask-plan.js';
 import { registerFoundWorkstreamsRoutes } from './workstreams/found/routes.js';
 import { FoundWorkstreams } from './workstreams/found/service.js';
+import { registerWorkMessagesRoutes } from './workstreams/messages/routes.js';
+import { WorkMessages } from './workstreams/messages/service.js';
 import { workSource } from './workstreams/found/source.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
@@ -178,7 +180,7 @@ import { CommsSummaries } from './comms/summaries.js';
 import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
 import type { GroupSources } from './contexts/grouping.js';
-import { ContextService } from './contexts/service.js';
+import { ContextService, listContexts } from './contexts/service.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -2181,13 +2183,27 @@ export async function createApp(opts?: {
       config, sorter: () => sortingPlan({ config, onboarding, automation }), planner: { candidates: (options) => maintenancePlanner.candidates(options) },
       byItself: () => automation.settings.intervalMinutes > 0,
     }),
-    announce: (event) => pages.send('workstreams_found', event),
+    announce: (event) => {
+      pages.send('workstreams_found', event);
+      workMessages.noticed();
+    },
     refiled: () => sync.announce(),
     visibilityChanged: () => sync.emitSnapshot(),
     warn: (err) => app.log.warn({ err }, 'The workstreams could not be sorted'),
   });
   registerFoundWorkstreamsRoutes(app, foundWorkstreams);
-  sync.subscribe(() => foundWorkstreams.noticed());
+  const workMessages = new WorkMessages({
+    store, found: foundWorkstreams, people: sync.people, device: () => config.t3EnvironmentId, hiddenGroups: () => contexts.hiddenGroups(),
+    workspaceOf: (group) => listContexts(config.workspaces).find(({ id }) => id === group)?.workspaceIds[0] ?? fallbackWorkspaceId(config),
+    changed: () => foundWorkstreams.announce(),
+    wrote: () => sync.emitSnapshot(),
+    warn: (err) => app.log.warn({ err }, 'The messages about the workstreams could not be read'),
+  });
+  registerWorkMessagesRoutes(app, workMessages);
+  sync.subscribe(() => {
+    foundWorkstreams.noticed();
+    workMessages.noticed();
+  });
 
   // Full live snapshot. `?includeHidden=1` returns the rows of hidden groups too.
   app.get('/api/snapshot', async (req, reply) => {
@@ -5517,6 +5533,7 @@ export async function createApp(opts?: {
     // The pass running ends after its T3 read, and every history reader this server started stops now.
     sync.halt();
     foundWorkstreams.stop();
+    workMessages.stop();
     stopReaders(config);
     pages.close({ updating: isBeingUpdated(folderOf(REPO_ROOT)) });
     // A press that waits for Tailscale holds its connection open.

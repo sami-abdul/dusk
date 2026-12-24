@@ -51,7 +51,7 @@ type Settings = Readonly<Record<string, string | null>>;
 const keyOf = ({ machine, id }: { machine: string; id: string }, thisDevice: string) => (machine === thisDevice ? id : `@${machine}/${id}`);
 
 /** A stored thread by its machine and its ID there. */
-function threadAt(key: string, link: string | null, thisDevice: string): [machine: string, id: string] {
+export function threadAt(key: string, link: string | null, thisDevice: string): [machine: string, id: string] {
   const [, machine, id] = /^@([^/]+)\/(.+)$/s.exec(key) ?? [];
   if (machine) return [machine, id];
   const named = /^t3-thread:\/\/v2\/([^/]+)\//.exec(link ?? '')?.[1];
@@ -180,6 +180,8 @@ export class Grouping {
         return ofThread(says[0]!, says[1]);
       case 'comms_items': {
         const [id, thread, link] = says;
+        // A reminder stays in the group of what it was written about.
+        if (id!.startsWith('reminder:')) return settle(undefined);
         return thread ? ofThread(thread, link) : this.ofAccount(list, id!, settle);
       }
       case 'cards': {
