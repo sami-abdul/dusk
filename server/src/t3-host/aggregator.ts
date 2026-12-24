@@ -40,6 +40,8 @@ type Thread = {
    * requests. T3 sends a row of its list a moment later, so one with a lower number is older news of both.
    */
   said: { run: number; requests: number };
+  /** Its row says that a run is over, and the last messages of that run may not be here yet: they come with the next read. */
+  behind: boolean;
   /** Another number each time T3 said something that the thread's conversation may show. */
   news: number;
 };
@@ -193,6 +195,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
     queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(),
     runStates: existing?.runStates ?? new Map(), said,
+    behind: !active.has(row.status) && !row.latestVisibleMessage && (!existing || existing.behind || !isDeepStrictEqual(runOf(existing.row), runOf(row))),
     news: existing && sequence < Infinity && sameConversation(existing.row, row) ? existing.news : ++lastNews,
   };
   noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt, status: row.status }]);
@@ -268,6 +271,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     }
     // When a run started does not change, so even a late read says it.
     noteRuns(state, projection.runs, late || (event.sequence ?? Infinity) < said.run);
+    state.behind = false;
     const { messages, marks } = noteRead(state.evidence, projection);
     const latest = messages.at(-1);
     if (latest && latest.updatedAt >= (row.latestVisibleMessage?.updatedAt ?? '')) row.latestVisibleMessage = latest;
@@ -287,6 +291,8 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     noteRuns(state, [event.run]);
   } else {
     queue.delete(event.run.id);
+    // The thread itself says so after all that was written in the run.
+    if (row.latestRunId === event.run.id) state.behind = false;
     if (active.has(event.run.status) || row.activeRunId === event.run.id) {
       setRun(row, event.run);
       said.run = event.sequence ?? said.run;
@@ -326,9 +332,12 @@ function leftToRun(state: Thread, report: MessageMark): boolean {
   return status === 'failed' || active.has(status ?? '');
 }
 
-/** What T3 says of how the run of a message goes, or how it ended. While the agent works, a run it says nothing of has only begun. */
+/**
+ * What T3 says of how the run of a message goes, or how it ended. While the agent works, a run it says nothing of has
+ * only begun. One whose last messages may still be on their way is not over yet.
+ */
 function runStatus(state: Thread, mark: MessageMark): string | undefined {
-  if (onRun(mark, latestRun(state))) return state.row.status;
+  if (onRun(mark, latestRun(state))) return state.behind ? 'running' : state.row.status;
   return state.runStates.get(runOfMark(state, mark).id ?? '') ?? (atWork(state) ? 'running' : undefined);
 }
 
@@ -820,7 +829,7 @@ export class EnvironmentAggregator {
             if (ask.status === 'open') this.asks.resolve(ask.id, BEHIND);
           } else if (ask.kind === 'plain' && ask.status === 'done') {
             // Only a full read says what became of a question while its thread was not in the list.
-            if (fresh || ask.resolutionNote === BEHIND) this.asks.restore(ask.id);
+            if (fresh || (ask.resolutionNote === BEHIND && !held.behind)) this.asks.restore(ask.id);
           }
           // A closing block that closed with its thread, and a full read shows nothing that dealt with
           // it. It stands, as it would had the thread stayed, unless a later one stored here replaced it.

@@ -86,6 +86,10 @@ A message SHALL count whole only when it ended a run that got through. When the 
 - **WHEN** an agent writes "I need the log first." or "Is the build through?" and goes on in the same run
 - **THEN** there is no card
 
+#### Scenario: The list is faster than the message
+- **WHEN** T3's list says that a run is over before its last message has reached Dusk
+- **THEN** a question in the middle of that run makes no card and no alert
+
 #### Scenario: Another agent asked something
 - **WHEN** another agent writes into a thread and its agent answers "Which branch do you mean?"
 - **THEN** there is no card

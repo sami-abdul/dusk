@@ -296,6 +296,25 @@ describe('What an agent does after its question', () => {
     expect(d.asks()).toEqual({ 'page/page-1-1': 'open' });
   });
 
+  it('takes a question in the middle of a run for no ask when T3 calls the run over before it sends its last message', async () => {
+    const t3 = await anotherMachine();
+    const asks = 'The log is long. How far is the build?';
+    hold(t3, ran('log', 'Read the log', { says: [asks], status: 'running' }));
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['log']));
+    const now = ran('log', 'Read the log', { says: [asks, 'The build is through, and all tests pass.'] });
+    hold(t3, now);
+    t3.state.readPieces = 2;
+    t3.send(t3.updated(now[0]));
+    await vi.waitFor(() => expect(t3.state.reads).toEqual(['log']));
+    await later();
+    expect([await d.cards(), d.asks()]).toEqual([[], {}]);
+    t3.piece();
+    t3.piece();
+    await later();
+    expect([await d.cards(), d.asks(), d.alerts]).toEqual([[], {}, []]);
+  });
+
   it('replaces it with a newer question, which alerts anew, but never with an offer', async () => {
     const t3 = await anotherMachine();
     const [by] = [BY_ITSELF[0][1]];

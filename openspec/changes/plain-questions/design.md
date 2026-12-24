@@ -34,6 +34,8 @@ A paired machine's threads come in over T3's own connection. `asks.ts` keeps wha
 
 **A schedule is not the person.** T3 names the person who made the schedule as the one who wrote its prompt. Dusk took that for an answer, which closed every kind of card of that thread. The prompt carries the ID of its task, so it no longer counts.
 
+**A run is over once its last message is here.** T3 says so in its list and in the thread's own stream, and the two do not wait for each other. When the list is first, the newest message that Dusk holds is one from the middle of the run, such as "Is the build through?" It would alert a second before the answer to it arrives. So a question counts only when the thread itself has said that the run is over, or has been read since.
+
 **What the agent has not heard yet.** A message that the person wrote while the agent worked waits until the run is over. The question at the end of that run may be answered by it, so there is no card until the agent has read the message and stopped again.
 
 **Put away and closed are two things.** While T3 asks something itself in the thread, or closing lines or a failed run have a card, the question has none: one card for one stop. It closes with a note of its own, `behind_another_ask`, and opens again by itself, without a second alert, when nothing else waits there. A question from an earlier run goes before the card of a failed run, as closing lines do, because the answer to it starts the agent again. An approval says nothing to a question. The answer to one of T3's forms does: agents write what they want to know and then ask it with the form. So it closes the text before the form, and a form that T3 took away without an answer closes nothing.
