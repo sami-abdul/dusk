@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { BRAND, type SetupMapMachine } from '@dusk/shared';
 import { Button } from '@/components/ui/button';
 import type { Machines } from '@/hooks/use-machines';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { pairingSteps } from '@/lib/machines';
 
 export interface PairOptions {
@@ -25,6 +26,7 @@ export function AddEnvironmentModal({ machine, several, pair, onClose }: PairOpt
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
+  useBackLayer(BACK.window, true, () => (busy ? false : onClose()));
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
@@ -70,7 +72,14 @@ export function AddEnvironmentModal({ machine, several, pair, onClose }: PairOpt
 
   return (
     <dialog ref={ref} className="env-dialog" aria-labelledby="env-dialog-title"
-      onCancel={(e) => { e.preventDefault(); if (!busy) onClose(); }}>
+      onCancel={(e) => { e.preventDefault(); if (!busy) onClose(); }}
+      // Chrome on Android closes a dialog by itself at the second back in a row, whatever `onCancel` says.
+      onClose={() => {
+        const dialog = ref.current;
+        if (!dialog || dialog.open) return;
+        if (busy) dialog.showModal();
+        else onClose();
+      }}>
       <header className="mb-4 flex items-center justify-between gap-4">
         <h2 id="env-dialog-title" className="break-words text-lg font-semibold">
           {several ? 'Add several machines' : !machine ? 'Add a machine'
