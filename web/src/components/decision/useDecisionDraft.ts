@@ -1,5 +1,5 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { getNativeUserInputQuestionsHash, readCardDraft, writeCardDraft } from '@/lib/draft-store';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { getNativeUserInputQuestionsHash, readCardDraft, subscribeDictatedDrafts, writeCardDraft } from '@/lib/draft-store';
 import type { DecisionChoice, DecisionSelection } from '@/lib/api';
 import type { InboxCard } from '@/lib/types';
 import {
@@ -87,6 +87,13 @@ export function useDecisionDraft(card: InboxCard | null) {
   const currentQuestionsHash = useMemo(() => getNativeUserInputQuestionsHash(card), [card]);
   const currentQuestionsHashRef = useRef<string | null>(currentQuestionsHash);
   currentQuestionsHashRef.current = currentQuestionsHash;
+  // Words spoken at an earlier look at this card can arrive now. The next letter would write over them.
+  useEffect(() => {
+    if (!cardId) return;
+    return subscribeDictatedDrafts((id) => {
+      if (id === cardId) setDraft(readStored(cardId, askRef.current, currentQuestionsHashRef.current));
+    });
+  }, [cardId]);
   const nativeQuestionStale = Boolean(
     currentQuestionsHash &&
       draft.note.trim().length > 0 &&

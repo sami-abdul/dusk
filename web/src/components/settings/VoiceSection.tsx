@@ -14,40 +14,40 @@ export function VoiceSection({ available }: Pick<DashboardSnapshot['voiceStatus'
     <section
       aria-labelledby="voice-title"
       data-settings-voice
-      className="flex items-start justify-between gap-4 rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] px-5 py-4"
+      className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] px-5 py-4"
     >
-      <div className="min-w-0">
+      <div className="flex items-start justify-between gap-4">
         <h2 id="voice-title" className="text-[14px] leading-[20px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>
           Speak your answers
         </h2>
-        <p className="mt-0.5 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
-          {available ? (
-            <>
-              Press the microphone beside an answer and speak. The computer {BRAND.name} runs on writes the words down.
-              Your voice goes to no other company.
-              {!here && <span data-voice-needs className="mt-1 block text-[var(--ink)]">{noRecordingWords()}</span>}
-            </>
-          ) : (
-            <>
-              To set this up, install{' '}
-              <a
-                href="https://docs.astral.sh/uv/getting-started/installation/" target="_blank" rel="noopener noreferrer"
-                className="font-mono text-[12px] text-[var(--ink)] underline underline-offset-2"
-              >
-                uv
-              </a>{' '}
-              on the computer {BRAND.name} runs on. Then run this there, in {BRAND.name}'s folder. It says when you can
-              speak, and needs no restart.
-            </>
-          )}
-        </p>
-        {!available && (
-          <div className="mt-2 flex flex-col items-start gap-1 text-[var(--ink)]">
-            <CommandToRun command={PREPARE_DICTATION} />
-          </div>
-        )}
+        <ToneBadge tone={here ? 'ok' : 'neutral'} className="shrink-0">{here ? 'Ready' : available ? 'Not here' : 'Not set up'}</ToneBadge>
       </div>
-      <ToneBadge tone={here ? 'ok' : 'neutral'} className="shrink-0">{here ? 'Ready' : available ? 'Not here' : 'Not set up'}</ToneBadge>
+      <p className="mt-0.5 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
+        {available ? (
+          <>
+            Press the microphone beside an answer and speak. The computer {BRAND.name} runs on writes the words down.
+            Your voice goes to no other company.
+            {!here && <span data-voice-needs className="mt-1 block text-[var(--ink)]">{noRecordingWords()}</span>}
+          </>
+        ) : (
+          <>
+            To set this up, install{' '}
+            <a
+              href="https://docs.astral.sh/uv/getting-started/installation/" target="_blank" rel="noopener noreferrer"
+              className="font-mono text-[12px] text-[var(--ink)] underline underline-offset-2"
+            >
+              uv
+            </a>{' '}
+            on the computer {BRAND.name} runs on. Then run this there, in {BRAND.name}'s folder. It says when you can
+            speak, and needs no restart.
+          </>
+        )}
+      </p>
+      {!available && (
+        <div className="mt-2 flex flex-col items-start gap-1 text-[var(--ink)]">
+          <CommandToRun command={PREPARE_DICTATION} />
+        </div>
+      )}
     </section>
   );
 }

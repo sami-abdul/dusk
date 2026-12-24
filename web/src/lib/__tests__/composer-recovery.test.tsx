@@ -46,8 +46,12 @@ describe('early boot recovery', () => {
       replaceChildren: (text: string) => { shown = text; },
       querySelector: () => (shown.includes('<button') ? button : null),
     };
+    let marked = true;
+    const root = { set innerHTML(next: string) { marked = next.includes('<div id="boot-words" role="status"></div>'); } };
     const document = {
-      getElementById: (key: string) => key === 'boot-words' ? words : { content: { cloneNode: () => message(key) } },
+      readyState: 'interactive',
+      getElementById: (key: string) =>
+        key === 'boot-words' ? (marked ? words : null) : key === 'root' ? root : { content: { cloneNode: () => message(key) } },
       removeEventListener: vi.fn(),
     };
     const events = new Map<string, (event: unknown) => void>();
@@ -58,7 +62,7 @@ describe('early boot recovery', () => {
       setTimeout, clearTimeout, location: { reload },
     };
     runInNewContext(script, { document, window });
-    return { html, window, events, shown: () => shown, button, reload };
+    return { html, window, events, shown: () => shown, button, reload, root };
   }
 
   it('has the mark and a place for its words before anything else has arrived', () => {
@@ -75,6 +79,22 @@ describe('early boot recovery', () => {
     expect(shown()).toContain('could not load');
     button.onclick();
     expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it('says so in place of an empty page when the program had taken the mark away', () => {
+    const { window, events, shown, button, reload, root } = boot();
+    root.innerHTML = '';
+    events.get('error')!({ target: window });
+    expect(shown()).toContain('could not load');
+    button.onclick();
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it('marks a stylesheet that got lost, for the program', () => {
+    const { events } = boot();
+    const looks = { tagName: 'LINK', rel: 'stylesheet', lost: false };
+    events.get('error')!({ target: looks });
+    expect(looks.lost).toBe(true);
   });
 
   it('says after eight seconds that it is still loading, not that it failed', () => {

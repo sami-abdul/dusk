@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installBrowser, mount } from '@/components/comms/__tests__/harness';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { ASK_EVERY_MS, watchDusk, type DuskWatch } from '@/lib/away';
+import { canAutoReloadOnChunkError } from '@/lib/chunk-recovery';
 import { BUSY_MS, microphoneWords, noRecordingWords, whyNoRecording, writeDown } from '@/lib/dictation';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -79,6 +80,47 @@ describe('a recording that is written down', () => {
     expect(await words).toBe('Yes, correct them.');
     expect(recordings).toBe(2);
     watch.stop();
+  });
+
+  it('gets more time when the recording itself fills a slow network, so that Dusk only seems away', async () => {
+    const watch: DuskWatch = watchDusk(() => undefined);
+    answer = (signal) => new Promise((done, reject) => {
+      signal!.addEventListener('abort', () => reject(new DOMException('', 'AbortError')));
+      setTimeout(() => done(json({ ok: true, text: 'Yes, correct them.' })), 20_000);
+    });
+    const { words } = start();
+    for (let times = 0; times < 2; times += 1) {
+      up = false;
+      watch.broken();
+      await pass(5_000);
+      up = true;
+      await pass(ASK_EVERY_MS * 2);
+    }
+    await pass(20_000);
+    expect(await words).toBe('Yes, correct them.');
+    expect(recordings).toBe(2);
+    watch.stop();
+  });
+
+  it('goes out again after the answer Dusk gives while it closes', async () => {
+    answer = async () => json({ error: 'Service Unavailable', message: 'Service Unavailable', statusCode: 503 }, 503);
+    const { words, end } = start();
+    await pass(ASK_EVERY_MS - 1);
+    expect([recordings, end.mock.calls]).toEqual([1, []]);
+    answer = written;
+    await pass(1);
+    expect(await words).toBe('Yes, correct them.');
+  });
+
+  it('keeps the page from loading itself anew until it is written down', async () => {
+    up = false;
+    const { words } = start();
+    await pass(10_000);
+    expect(canAutoReloadOnChunkError()).toBe(false);
+    up = true;
+    await pass(ASK_EVERY_MS);
+    await words;
+    expect(canAutoReloadOnChunkError()).toBe(true);
   });
 
   it('comes after the one Dusk is busy with', async () => {
@@ -189,7 +231,6 @@ describe('the microphone', () => {
   it('can be used again after the recording was thrown away', async () => {
     const { now } = await waiting();
     await act(async () => now().cancel());
-    await pass(ASK_EVERY_MS);
     expect(now()).toMatchObject({ transcribing: false, waiting: false, error: null });
     up = true;
     await pass(60_000);

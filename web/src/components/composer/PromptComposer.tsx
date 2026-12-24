@@ -220,15 +220,6 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
       const snap = voiceCardSnapshotRef.current;
       const [capturedCardId, capturedAskRaw] = capturedTargetKey ? capturedTargetKey.split('::') : [snap.cardId, snap.askMessageId ?? ''];
       const capturedAsk = capturedAskRaw ? capturedAskRaw : null;
-      // If still mounted on the same card after an ask change, do not overwrite ask B's draft.
-      if (capturedCardId === snap.cardId && capturedAsk !== snap.askMessageId) {
-        cardToast.warning('Voice note not applied to newer ask', {
-          cardId: snap.cardId,
-          cardTitle: snap.title || snap.summary,
-          description: 'This card updated with a newer ask while transcription finished.',
-        });
-        return;
-      }
       appendVoiceTranscriptToStoredCardDraft(
         capturedCardId,
         capturedAsk,

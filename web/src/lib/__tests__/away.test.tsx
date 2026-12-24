@@ -21,7 +21,7 @@ import { TidyingPlanSection } from '@/components/settings/TidyingPlanSection';
 import { useWhatsApp, type WhatsAppControl } from '@/components/whatsapp/useWhatsApp';
 import { TrackerBoardView } from '@/components/workstreams/TrackerBoard';
 import { WorkstreamsView } from '@/components/WorkstreamsView';
-import { ASK_EVERY_MS, awayNow, doubtDusk, lastAlive, OLD_MS, QUIET_MS, useAgainWhenBack, watchDusk, type DuskWatch } from '@/lib/away';
+import { ASK_EVERY_MS, awayNow, doubtDusk, FROZEN_MS, lastAlive, OLD_MS, QUIET_MS, useAgainWhenBack, watchDusk, type DuskWatch } from '@/lib/away';
 import { awayWords, OPENING, START_WITH, type Away } from '@/lib/away-words';
 import { createRetryableLazy, installChunkPreloadRecovery, lazyPart, loadAhead, registerUnsentWorkGuard, tryGuardedChunkReload } from '@/lib/chunk-recovery';
 import { ABOUT_KEY } from '@/lib/dusk-about';
@@ -164,6 +164,35 @@ describe('whether Dusk answers', () => {
     page.dispatchEvent(new Event('visibilitychange'));
     await pass(0);
     expect(connect).toHaveBeenCalledOnce();
+  });
+
+  it('connects anew when it was frozen, though it then reads signs of life from before', async () => {
+    const live = open(THERE);
+    page.hidden = true;
+    // No timer runs in a frozen page.
+    vi.setSystemTime(Date.now() + FROZEN_MS + ASK_EVERY_MS);
+    live.alive();
+    page.hidden = false;
+    page.dispatchEvent(new Event('visibilitychange'));
+    await pass(0);
+    expect(connect).toHaveBeenCalledOnce();
+    live.alive();
+    await pass(QUIET_MS);
+    expect(connect).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the connection of a hidden page that runs something once a minute', async () => {
+    const live = open(THERE);
+    page.hidden = true;
+    for (let minutes = 0; minutes < 5; minutes += 1) {
+      vi.setSystemTime(Date.now() + 60_000 - ASK_EVERY_MS);
+      await pass(ASK_EVERY_MS);
+      live.alive();
+    }
+    page.hidden = false;
+    page.dispatchEvent(new Event('visibilitychange'));
+    await pass(0);
+    expect(connect).not.toHaveBeenCalled();
   });
 
   it('says at once that nothing answers when what the page shows is old', async () => {

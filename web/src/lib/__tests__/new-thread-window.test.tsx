@@ -9,11 +9,11 @@ import { ApiError } from '@/lib/api';
 import { pr11Api } from '@/lib/pr11-api';
 import type { DashboardSnapshot } from '@/lib/types';
 
-const voice = vi.hoisted(() => ({ say: (_words: string) => {} }));
+const voice = vi.hoisted(() => ({ say: (_words: string) => {}, now: {} }));
 vi.mock('@/hooks/useVoiceRecorder', () => ({
   useVoiceRecorder: (onTranscript: (words: string) => void) => {
     voice.say = onTranscript;
-    return { recording: false, transcribing: false, error: null, start: async () => {}, stop: () => {} };
+    return { recording: false, transcribing: false, error: null, start: async () => {}, stop: () => {}, ...voice.now };
   },
 }));
 
@@ -258,6 +258,16 @@ describe('the new thread window', () => {
     await act(async () => setFilter('all'));
     await reopen();
     expect(field('nw-message')?.value).toBe('Use the blue banner. And a footer.');
+  });
+
+  it.each(['recording', 'transcribing'])('launches only when the words are in, not while it is %s', async (state) => {
+    const launch = () => find((p, tag) => tag === 'button' && p.type === 'submit');
+    voice.now = { [state]: true };
+    await type('nw-message', 'Build the winter');
+    expect(launch()?.disabled).toBe(true);
+    voice.now = {};
+    await type('nw-message', 'Build the winter sale page.');
+    expect(launch()?.disabled).toBe(false);
   });
 
   it('keeps the words of a recording that the closing of the window ended', async () => {

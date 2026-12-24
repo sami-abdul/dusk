@@ -14,6 +14,11 @@
         }
         function show() {
           var words = document.getElementById('boot-words');
+          if (!words && document.readyState !== 'loading') {
+            // The program took the mark away and then failed at its start.
+            document.getElementById('root').innerHTML = '<main id="boot"><div id="boot-words" role="status"></div></main>';
+            words = document.getElementById('boot-words');
+          }
           if (!words) {
             document.addEventListener('DOMContentLoaded', show, { once: true });
             return;
@@ -30,6 +35,8 @@
           var el = event.target;
           // The target is the window when a script came and then failed.
           if (el !== window && el.tagName !== 'SCRIPT' && !(el.tagName === 'LINK' && /^(modulepreload|stylesheet)$/.test(el.rel))) return;
+          // Some browsers give a stylesheet that got lost an empty sheet: see main.tsx.
+          if (el.rel === 'stylesheet') el.lost = true;
           stop();
           say('boot-failure');
         }

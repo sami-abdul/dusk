@@ -209,7 +209,9 @@ export function useVoiceRecorder(
         const writing = new AbortController();
         writingRef.current = writing;
         try {
-          const clean = await writeDown(blob, writing.signal, (waits) => { if (!unmountedRef.current) setWaiting(waits); });
+          const clean = await writeDown(blob, writing.signal, (waits) => {
+            if (writingRef.current === writing && !unmountedRef.current) setWaiting(waits);
+          });
           if (unmountedRef.current || (take.targetKey !== undefined && take.targetKey !== targetKeyRef.current)) {
             if (clean) onBackgroundTranscriptRef.current?.(clean, take.targetKey);
             return;
@@ -225,10 +227,13 @@ export function useVoiceRecorder(
           if (unmountedRef.current) onBackgroundErrorRef.current?.(message);
           else setError(message);
         } finally {
-          if (writingRef.current === writing) writingRef.current = null;
-          if (!unmountedRef.current) {
-            setTranscribing(false);
-            setWaiting(false);
+          // One that was thrown away may end after the next has begun.
+          if (writingRef.current === writing) {
+            writingRef.current = null;
+            if (!unmountedRef.current) {
+              setTranscribing(false);
+              setWaiting(false);
+            }
           }
         }
       };
@@ -277,7 +282,13 @@ export function useVoiceRecorder(
   const stop = useCallback(() => finish(false), [finish]);
   /** End the take and throw it away, also one that is written down right now. */
   const cancel = useCallback(() => {
-    writingRef.current?.abort();
+    const writing = writingRef.current;
+    if (writing) {
+      writingRef.current = null;
+      writing.abort();
+      setTranscribing(false);
+      setWaiting(false);
+    }
     finish(true);
   }, [finish]);
   const clearError = useCallback(() => setError(null), []);

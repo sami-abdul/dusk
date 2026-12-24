@@ -927,7 +927,10 @@ export function NewWorkstreamModal({
       session: openSessionRef.current,
     };
     // Only a launch in the same workspace shuts the words out: its text can no longer change.
-    if ((submitting || uncertainLaunch) && openingScope(draftScopeRef.current) === scope) return;
+    if ((submitting || uncertainLaunch) && openingScope(draftScopeRef.current) === scope) {
+      toast.warning('Your words came after the launch', { description: `They are not in the brief: ${transcript}` });
+      return;
+    }
     if (openRef.current && draftScopeRef.current === scope) {
       hasUnsentWorkRef.current = true;
       setMessage((prev) => (prev ? `${prev} ${transcript}` : transcript));
@@ -1169,7 +1172,8 @@ export function NewWorkstreamModal({
     (selectedSub === 'default' || model.trim().length > 0) &&
     (!useWorktree || worktreeRef.trim().length > 0);
 
-  const canSubmit = !submitting && !uncertainLaunch && hasValidFields;
+  // Words that are still on their way belong into the brief.
+  const canSubmit = !submitting && !uncertainLaunch && !voice.recording && !voice.transcribing && hasValidFields;
 
   const executeLaunch = async (
     reuseClientRequestId?: string,

@@ -343,3 +343,54 @@ describe('the line that says the ask changed', () => {
     await page.close();
   });
 });
+
+describe('dictated words that come after the person left the card or the agent asked again', () => {
+  const arrive = async (page: Page, askMessageId: string, words: string) => {
+    const { appendVoiceTranscriptToStoredCardDraft } = await import('@/lib/draft-store');
+    await act(page, () => appendVoiceTranscriptToStoredCardDraft('card-1', askMessageId, words));
+  };
+
+  it('join the text of the card that is open again, and the next letter does not write over them', async () => {
+    installSessionStorage();
+    const page = await loadPage();
+    await page.show(cardA());
+    await act(page, () => page.seen.reply!.setNote('Blue,'));
+    await page.show(other());
+    await page.show(cardA());
+    await arrive(page, askA, 'and make it bold');
+    expect(page.seen.reply!.note).toBe('Blue, and make it bold');
+    expect(page.seen.reply!.askChangedLine).toBeNull();
+    await act(page, () => page.seen.reply!.setNote(`${page.seen.reply!.note}.`));
+    await page.show(other());
+    await page.show(cardA());
+    expect(page.seen.reply!.note).toBe('Blue, and make it bold.');
+    await page.close();
+  });
+
+  it.each([['', 'Blue, and make it bold.'], ['Which size?', 'Which size? Blue, and make it bold.']])(
+    'stay with the newer ask beside %j, marked, and leave its choices alone', async (typed, both) => {
+      installSessionStorage();
+      const page = await loadPage();
+      await page.show(cardB());
+      if (typed) {
+        await act(page, () => page.seen.reply!.setNote(typed));
+        await act(page, () => page.seen.decision!.setChoice(0, 'approve'));
+      }
+      await arrive(page, askA, 'Blue, and make it bold.');
+      expect(page.seen.reply!.note).toBe(both);
+      expect(page.seen.reply!.askChangedLine).toBe('text');
+      expect(page.seen.decision!.draft.rows['0']?.choice).toBe(typed ? 'approve' : undefined);
+      await page.close();
+    });
+
+  it('of another card change nothing in the open one', async () => {
+    installSessionStorage();
+    const page = await loadPage();
+    await page.show(other());
+    await arrive(page, askA, 'Blue, and make it bold.');
+    expect(page.seen.reply!.note).toBe('');
+    await page.show(cardA());
+    expect(page.seen.reply!.note).toBe('Blue, and make it bold.');
+    await page.close();
+  });
+});

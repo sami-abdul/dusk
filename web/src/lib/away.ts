@@ -18,6 +18,8 @@ export const GRACE_MS = 3_000;
 export const QUIET_MS = 20_000;
 /** After this long what the page shows is old, and the connection is dead even if the browser has not noticed. */
 export const OLD_MS = 35_000;
+/** A page that ran nothing for this long was frozen, as in a pocket. A hidden one on a computer runs something each minute. */
+export const FROZEN_MS = 90_000;
 const ANSWER_LIMIT_MS = 5_000;
 
 let away: Away | null = null;
@@ -135,6 +137,8 @@ export function watchDusk(connect: (goneAt: number, askedAt: number) => void): D
   let slowOnes = 0;
   let asking = false;
   let stopped = false;
+  let lookedAt = Date.now();
+  let frozen = false;
 
   const lose = () => {
     due ||= connected;
@@ -175,7 +179,15 @@ export function watchDusk(connect: (goneAt: number, askedAt: number) => void): D
   };
 
   const look = () => {
-    if (away !== null || !connected || failingSince !== null || Date.now() - aliveAt > QUIET_MS) void step();
+    const now = Date.now();
+    frozen ||= now - lookedAt > FROZEN_MS;
+    lookedAt = now;
+    if (frozen && !document.hidden) {
+      // What came in before the page froze is read only now, so it is no sign that the connection still works.
+      frozen = due = connected = false;
+      connect(now, now);
+    }
+    if (away !== null || !connected || failingSince !== null || now - aliveAt > QUIET_MS) void step();
   };
   /** Somebody looks again. What the server sent meanwhile is here by then, so a silent connection is dead. */
   const looked = () => {

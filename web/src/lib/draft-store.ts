@@ -360,7 +360,21 @@ export function hasUnsentComposerInput(): boolean {
   }
 }
 
-/** Appends a voice transcript to a card's persisted decision/reply draft if the operator already switched away. */
+const dictatedListeners = new Set<(cardId: string) => void>();
+
+/** Calls `listener` when dictated words joined the stored draft of a card, which may be open again by then. */
+export function subscribeDictatedDrafts(listener: (cardId: string) => void): () => void {
+  dictatedListeners.add(listener);
+  return () => {
+    dictatedListeners.delete(listener);
+  };
+}
+
+/**
+ * Appends dictated words to the stored draft of a card, for a composer that is closed or has moved on.
+ * Words spoken to an ask that a newer one replaced join the text for the newer one, marked as text
+ * typed for the older one is. Its choices stay.
+ */
 export function appendVoiceTranscriptToStoredCardDraft(
   cardId: string,
   askMessageId: string | null,
@@ -378,6 +392,7 @@ export function appendVoiceTranscriptToStoredCardDraft(
       note?: string;
       reopened?: number[];
       baseQuestionsHash?: string | null;
+      askChanged?: string;
     } = {
       askMessageId: askMessageId ?? null,
       rows: {},
@@ -386,12 +401,9 @@ export function appendVoiceTranscriptToStoredCardDraft(
     };
     if (raw) {
       const existing = JSON.parse(raw) as typeof parsed;
-      if (existing && typeof existing === 'object') {
-        // Never let a late voice transcript from an older ask overwrite a newer ask's draft/choices.
-        if ((existing.askMessageId ?? null) !== (askMessageId ?? null)) return;
-        parsed = existing;
-      }
+      if (existing && typeof existing === 'object') parsed = existing;
     }
+    const otherAsk = (parsed.askMessageId ?? null) !== (askMessageId ?? null);
     const currentNote = typeof parsed.note === 'string' ? parsed.note : '';
     const nextNote = currentNote
       ? `${currentNote}${/\s$/.test(currentNote) ? '' : ' '}${clean}`
@@ -406,13 +418,15 @@ export function appendVoiceTranscriptToStoredCardDraft(
       key,
       JSON.stringify({
         ...parsed,
-        askMessageId: askMessageId ?? null,
+        askMessageId: parsed.askMessageId ?? null,
         rows: parsed.rows ?? {},
         note: nextNote,
         reopened: Array.isArray(parsed.reopened) ? parsed.reopened : [],
         ...(preservedHash !== undefined ? { baseQuestionsHash: preservedHash } : {}),
+        ...(otherAsk ? { askChanged: parsed.askChanged ?? 'text' } : {}),
       })
     );
+    for (const listener of dictatedListeners) listener(cardId);
   } catch {
     // ignore storage errors
   }
