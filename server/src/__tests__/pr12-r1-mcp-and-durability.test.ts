@@ -561,6 +561,20 @@ describe('free-text replies while T3 is waiting for input', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it("counts a thread as the person's from right before their word on a sign-in there leaves", async () => {
+    const { app, store } = await open();
+    fixtureProjection();
+    const answeredIn: string[][] = [];
+    vi.spyOn(dispatch, 'dispatchToT3Thread').mockImplementation(async () => {
+      answeredIn.push([...store.answeredThreads().keys()]);
+      return { ok: true, stdout: '', stderr: '' };
+    });
+    store.upsertCard({ ...cardInput(), metadata: { t3RuntimeRequest: { type: 'secret_request', turnItemId, status: 'waiting' } } });
+    const sent = await app.inject({ method: 'POST', url: '/api/cards/card-one/reply', payload: { message: 'I have signed in.', clientRequestId: 'one' } });
+    expect(sent.statusCode).toBe(200);
+    expect(answeredIn).toEqual([[threadId]]);
+  });
+
   it('checks again at dispatch when a native prompt appears during preflight', async () => {
     const { app, store } = await open();
     store.upsertCard(cardInput());

@@ -31,7 +31,9 @@ Point T3_RIG_PROGRAM at T3's program for Linux, or at a folder of versions, or g
   show <machine> <thread>     the messages T3 holds for one thread
   add <machine> "<title>" [--project <name>] [--say "<text>"] [--needs "<ask>"] [--default "<text>"]
      [--fail "<why>"] [--approve "<command>"] [--ask "<question>" --option <a> --option <b>]
-     [--work <seconds>] [--by agent] [--plan <name>]
+     [--work <seconds>] [--by command|agent] [--plan <name>]
+                              --by command starts it with T3's own command, and --by agent lets
+                              another agent start it; without either a person does
   say <machine> <thread> "<text>" [--needs "<ask>"] [--default "<text>"]
                               the agent of that thread posts a message
   write <machine> <thread> "<text>"

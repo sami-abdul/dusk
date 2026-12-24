@@ -432,7 +432,9 @@ export const dashboardSnapshotSchema = z.object({
   health: z.array(healthCheckSchema),
   t3: t3HealthSchema.optional(),
   tidyingFault: tidyingFaultSchema.optional(),
+  tidyingUpdatedAt: nullableText.optional(),
   tidying: z.literal(true).optional(),
+  workDone: count.optional(),
   subscriptions: z.array(subscriptionStatusSchema),
   trackers: z.array(trackerItemSchema),
   rules: z.array(preferenceRuleSchema),
@@ -561,6 +563,11 @@ export const cardReplyRequestSchema = z.object({
     .max(10)
     .optional()
     .default([]),
+});
+
+/** `POST /api/workstreams/finished/:id/reply`: what a reply to a card takes, without what is about its ask. */
+export const finishedReplyRequestSchema = cardReplyRequestSchema.pick({
+  message: true, clientRequestId: true, confirmNotDelivered: true, lane: true, attachments: true,
 });
 
 /** `POST /api/cards/:id/answer`: what a person chose in T3's own form, for the request and the words their page showed. */

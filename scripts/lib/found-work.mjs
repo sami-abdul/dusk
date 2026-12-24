@@ -26,8 +26,8 @@ const STATES = { Backlog: 'backlog', 'To do': 'unstarted', 'In progress': 'start
 
 /** What the server does not say yet of a workstream, of one that is open, and of a task. */
 const UNTOLD = {
-  row: { progress: null, stages: { running: 0, held: 0, review: 0, ready: 0, idle: 0, landed: 0 } },
-  detail: { modules: [], builds: [], older: null },
+  row: { finished: [], progress: null, stages: { running: 0, held: 0, review: 0, ready: 0, idle: 0, landed: 0 } },
+  detail: { modules: [], builds: [], older: null, finishedBefore: [] },
   task: { module: null, parent: null, createdAt: null, startedAt: null, doneAt: null },
 };
 
@@ -210,13 +210,13 @@ class Refused extends Error {
   }
 }
 
-const RANK = ['needs_you', 'moving', 'waiting', 'quiet'];
+const RANK = ['needs_you', 'done', 'moving', 'waiting', 'quiet'];
 /** A workstream that holds nothing yet. */
 const bare = () => ({
   namedBy: 'plan', about: null, context: null, backSince: null, pinned: false, standing: 'quiet', status: 'Nothing is open.', next: null, waitsOn: [],
   asks: 0, askCards: [], counts: { threads: 0, tasks: 0, pullRequests: 0 }, places: [], waits: [], tasks: [], pullRequests: [], ...UNTOLD.row, ...UNTOLD.detail,
 });
-const shortNote = ({ waits, tasks, pullRequests, modules, builds, older, ...row }) => row;
+const shortNote = ({ waits, tasks, pullRequests, modules, builds, older, finishedBefore, ...row }) => row;
 
 /**
  * Answers in place of the server's own finding, from the made-up work above, and changes it as the person
@@ -266,7 +266,7 @@ export function standInForFinding(Finding, work = foundWork()) {
   const away = new Map();
   /** Everything of one goes into the other. */
   const join = (from, to) => {
-    for (const key of ['places', 'tasks', 'pullRequests', 'waits', 'askCards']) to[key].push(...from[key]);
+    for (const key of ['places', 'tasks', 'pullRequests', 'waits', 'askCards', 'finished']) to[key].push(...from[key]);
     to.asks += from.asks;
     to.pinned ||= from.pinned;
     for (const key of ['threads', 'tasks', 'pullRequests']) to.counts[key] += from.counts[key];

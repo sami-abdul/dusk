@@ -8,7 +8,6 @@ import { fullMoment, shortAge, whenWords } from '@/lib/comms-words';
 import { whenCut } from '@/lib/cut-text';
 import type { FinishedReport, FinishedWork, FoundWorkstream, FoundWorkstreamDetail } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { pieceKey } from '@/lib/workstreams-list';
 import { lookWords } from '@/lib/workstreams-words';
 import { PanelFailed } from './PanelFailed';
 import { DoneMark } from './WorkMarks';
@@ -53,17 +52,17 @@ export interface WorkDoneProps {
   nowMs: number;
   /** The one of them that is open. */
   piece: FinishedWork;
-  onPiece: (piece: FinishedWork) => void;
+  onPiece: (id: string) => void;
 }
 
 /** What an agent has finished there: what it is, how to look at it, and what the agent wrote. The others wait under it. */
 export function WorkDone({ row, detail, failed, onRetry, nowMs, piece, onPiece }: WorkDoneProps) {
-  const read: FinishedReport | undefined = detail?.finished.find((one) => pieceKey(one) === pieceKey(piece));
+  const read: FinishedReport | undefined = detail?.finished.find(({ id }) => id === piece.id);
   const url = safeHttpUrl(piece.url);
-  const others = row.finished.filter((one) => pieceKey(one) !== pieceKey(piece));
+  const others = row.finished.filter(({ id }) => id !== piece.id);
   return (
     <>
-      <section data-work-finished={pieceKey(piece)} className="mt-2.5 rounded-xl bg-[var(--done-soft)] p-3 shadow-[inset_0_0_0_1px_var(--done-edge)]">
+      <section data-work-finished={piece.id} className="mt-2.5 rounded-xl bg-[var(--done-soft)] p-3 shadow-[inset_0_0_0_1px_var(--done-edge)]">
         <div className="flex items-start gap-2.5">
           <span className="mt-px"><DoneMark size={18} /></span>
           <div className="min-w-0 flex-1">
@@ -82,7 +81,7 @@ export function WorkDone({ row, detail, failed, onRetry, nowMs, piece, onPiece }
         <section className="pt-2">
           <h3 className="sr-only">Also done</h3>
           {others.map((one) => (
-            <button key={pieceKey(one)} type="button" className="work-also" onClick={() => onPiece(one)}>
+            <button key={one.id} type="button" className="work-also" onClick={() => onPiece(one.id)}>
               <DoneMark size={14} />
               <span className="min-w-0 flex-1 truncate" {...whenCut(one.what)}>{one.what}</span>
               <time className="work-when" dateTime={one.at} title={fullMoment(one.at)}>{shortAge(one.at, nowMs)}</time>
@@ -90,7 +89,7 @@ export function WorkDone({ row, detail, failed, onRetry, nowMs, piece, onPiece }
           ))}
         </section>
       )}
-      {read ? read.report && <Report key={pieceKey(read)} text={read.report} /> : !failed && (
+      {read ? read.report && <Report key={read.id} text={read.report} /> : !failed && (
         <div role="status" aria-label="Reading what the agent wrote" className="space-y-2.5 px-1 pt-5">
           <SkeletonBone className="h-3 w-11/12" />
           <SkeletonBone className="h-3 w-4/5" />

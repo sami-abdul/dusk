@@ -1,6 +1,6 @@
 import { WORKSTREAM_STANDINGS } from '@dusk/shared';
 import type {
-  FinishedWork, FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace,
+  FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace,
   WorkstreamsAnswer, WorkstreamStanding, WorkstreamWait,
 } from './types';
 
@@ -314,9 +314,6 @@ export function contentsOf({ tasks, pullRequests }: WorkInside, today: string, o
     pullRequests: [...pullRequests].sort((a, b) => rank(a) - rank(b)),
   };
 }
-
-/** A newer piece of the same conversation is another one. */
-export const pieceKey = ({ threadId, at }: Pick<FinishedWork, 'threadId' | 'at'>) => `${threadId} ${at}`;
 
 /** What the panel shows of a workstream, in the order of its switch. */
 export const PANEL_PARTS = ['needs', 'done', 'pulls', 'about'] as const;

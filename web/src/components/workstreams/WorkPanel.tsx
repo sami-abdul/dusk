@@ -10,7 +10,7 @@ import { fullMoment } from '@/lib/comms-words';
 import type { FinishedWork, FoundWorkstream, FoundWorkstreamDetail, WorkstreamWait } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { placeName } from '@/lib/workstreams-changes';
-import { needsIn, partShown, partsOf, pieceKey, placesInOrder, type PanelPart } from '@/lib/workstreams-list';
+import { needsIn, partShown, partsOf, placesInOrder, type PanelPart } from '@/lib/workstreams-list';
 import { PLACE_TOOLS, briefWaitWords, counted, movedWords, partWords, statusLine, waitLineWords } from '@/lib/workstreams-words';
 import { NameField, type NameFieldProps } from './NameField';
 import { MORE_IN_PANEL, PanelFailed } from './PanelFailed';
@@ -266,7 +266,7 @@ export function WorkPanel({ title, part, onPart, onOpenCard, onGood, changeField
   const shown = partShown(parts, part);
   /** The one of the finished pieces that was picked. The newest one is open until then. */
   const [picked, setPicked] = useState<string | null>(null);
-  const piece = shown === 'done' ? row.finished.find((one) => pieceKey(one) === picked) ?? row.finished[0] : undefined;
+  const piece = shown === 'done' ? row.finished.find(({ id }) => id === picked) ?? row.finished[0] : undefined;
   return (
     <PanelParts of={row} title={title} parts={parts} counts={{ needs, done: row.finished.length, pulls }} shown={shown} onPart={onPart} foot={piece && <WorkDoneFoot onGood={() => onGood?.(piece)}>{changeField?.(piece)}</WorkDoneFoot>}>
       {needed && !parts.includes('needs') && part !== 'pulls' && part !== 'about' && (
@@ -276,7 +276,7 @@ export function WorkPanel({ title, part, onPart, onOpenCard, onGood, changeField
         </p>
       )}
       {shown === 'needs' && <NeedsPart row={row} detail={detail} failed={failed} onRetry={onRetry} nowMs={nowMs} onOpenCard={onOpenCard} />}
-      {piece && <WorkDone row={row} detail={detail} failed={failed} onRetry={onRetry} nowMs={nowMs} piece={piece} onPiece={(one) => setPicked(pieceKey(one))} />}
+      {piece && <WorkDone row={row} detail={detail} failed={failed} onRetry={onRetry} nowMs={nowMs} piece={piece} onPiece={setPicked} />}
       {shown === 'pulls' && <WorkPulls detail={detail} count={pulls} failed={failed} onRetry={onRetry} nowMs={nowMs} beside={othersIn(detail)} />}
       {shown === 'about' && <AboutPart {...about} page={page} />}
     </PanelParts>

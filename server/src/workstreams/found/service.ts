@@ -142,7 +142,7 @@ export class FoundWorkstreams {
 
   detail(id: string): FoundWorkstreamDetail {
     const row = this.require(id);
-    return { ...row, ...detailOf(this.finder.now.rows.find(({ one }) => one.id === id)!.share, this.now()), modules: [], builds: [], older: null };
+    return { ...row, finished: [], finishedBefore: [], ...detailOf(this.finder.now.rows.find(({ one }) => one.id === id)!.share, this.now()), modules: [], builds: [], older: null };
   }
 
   /** What belongs to a group and to none of its workstreams. */

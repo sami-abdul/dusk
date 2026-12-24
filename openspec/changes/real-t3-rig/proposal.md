@@ -17,6 +17,7 @@ The tests use a stand-in T3 that allows more than the real one. Four faults pass
 - `real-t3-rig`: Dusk is checked against real, linked T3 servers.
 
 ### Modified Capabilities
+- `command-inbox`: which threads of T3 are the person's.
 
 ## Impact
 

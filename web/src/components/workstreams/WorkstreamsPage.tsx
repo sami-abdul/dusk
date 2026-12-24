@@ -22,7 +22,7 @@ import {
   describeWork, dismissWork, hideGroup, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
 import {
-  WORK_TABS, contentsOf, countWork, firstToShow, listWork, partShown, partsOf, pieceKey, rowsInOrder, shownWork, type PanelPart, type WorkTab,
+  WORK_TABS, contentsOf, countWork, firstToShow, listWork, partShown, partsOf, rowsInOrder, shownWork, type PanelPart, type WorkTab,
 } from '@/lib/workstreams-list';
 import { counted, lookingWords, todayKey } from '@/lib/workstreams-words';
 import { DismissedList, HiddenGroups } from './AwayList';
@@ -707,7 +707,7 @@ export function WorkstreamsPage({
       onPart={(next) => setAsked({ of: panelRow.id, part: next })}
       onOpenCard={onOpenCard}
       onGood={() => {}}
-      changeField={(piece) => <ChangeField key={pieceKey(piece)} onSend={() => {}} />}
+      changeField={(piece) => <ChangeField key={piece.id} onSend={() => {}} />}
       onPlaceMenu={(button, place) => openMenu({ kind: 'work', id: panelRow.id }, button, { from: 'panel', place, page: place ? 'place' : 'add', end: place !== undefined })}
       heldPlace={menu?.from === 'panel' ? menu.place : null}
       drags={drags}
