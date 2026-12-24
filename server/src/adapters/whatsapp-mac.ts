@@ -6,7 +6,7 @@ import { WHATSAPP_MEDIA_LABELS, type WhatsAppChat } from '@dusk/shared/whatsapp'
 import { isoTime, latestTime } from '../person-time.js';
 import { isNumber, mentionsIn, speaksTo, whatsappName, withNames } from '../whatsapp/names.js';
 import { createGuardedOpen, isRefusal } from './guarded-open.js';
-import { fileOf, idOf, NAMES_DB_NAMES, readUserIds, WhatsAppPeople, type Ids } from './whatsapp-mac-names.js';
+import { fileOf, idOf, isBusy, NAMES_DB_NAMES, readUserIds, resultCode, WhatsAppPeople, type Ids } from './whatsapp-mac-names.js';
 
 /**
  * Reads the WhatsApp desktop app's own database on the Mac, read-only.
@@ -25,9 +25,7 @@ const CORE_DATA_EPOCH_S = 978_307_200;
 
 /** Reads run on the main thread, so a file that WhatsApp has locked is left for the next try soon. */
 const BUSY_WAIT_MS = 250;
-/** SQLite's own result codes, in the low byte of `errcode`. */
-const SQLITE_BUSY = 5;
-const SQLITE_LOCKED = 6;
+/** SQLite's own result code when it may not read. */
 const SQLITE_AUTH = 23;
 
 export const WHATSAPP_CONTAINER = path.join('Library', 'Group Containers', 'group.net.whatsapp.WhatsApp.shared');
@@ -139,7 +137,7 @@ function phoneLabel(jid: string): string {
 }
 
 /** A chat with no name and no phone number. The end of its ID tells it from the next one. */
-function namelessLabel(jid: string, kind: WhatsAppChat['kind']): string {
+export function namelessLabel(jid: string, kind: WhatsAppChat['kind']): string {
   const end = jid.split('@')[0].slice(-4);
   return kind === 'group' ? `Unnamed group ${end}` : `Unknown contact ${end}`;
 }
@@ -348,6 +346,10 @@ export interface WhatsAppMacOptions {
 
 /** The user's own IDs change only with their account. */
 const USER_IDS_KEPT_MS = 3_600_000;
+/** How long a read counts in which something about the names could not be read. */
+const INCOMPLETE_KEPT_MS = 60_000;
+/** So many reads in a row wait for a name file that WhatsApp has locked. Then the chats are read without it. */
+const NAMES_WAIT_READS = 3;
 
 export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): WhatsAppMacAdapter {
   const platform = options.platform ?? process.platform;
@@ -355,12 +357,14 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
   const open = options.open ?? (async (file: string) => (await fs.promises.open(file, 'r')).close());
   const guardedOpen = createGuardedOpen(() => open(paths.dbPath));
   const nextTo = NAMES_DB_NAMES.map((name) => path.join(path.dirname(paths.dbPath), name));
-  let cache: { key: string; value: WhatsAppConversation[] } | null = null;
+  let cache: { key: string; value: WhatsAppConversation[]; until: number } | null = null;
   let user: { ids: Ids; until: number } | null = null;
+  let locked = 0;
 
   async function userIds(): Promise<Ids> {
     if (!user || Date.now() > user.until) {
-      user = { ids: await (options.userIds ?? readUserIds)(paths.settingsPath), until: Date.now() + USER_IDS_KEPT_MS };
+      const ids = await (options.userIds ?? readUserIds)(paths.settingsPath);
+      user = { ids, until: Date.now() + (ids.linked || ids.phone ? USER_IDS_KEPT_MS : INCOMPLETE_KEPT_MS) };
     }
     return user.ids;
   }
@@ -397,9 +401,8 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
       }
       return { ok: true, value: read(db, columns) };
     } catch (err) {
-      const code = ((err as { errcode?: number }).errcode ?? 0) & 0xff;
-      if (code === SQLITE_BUSY || code === SQLITE_LOCKED) return { ok: false, reason: 'busy' };
-      if (isRefusal(err) || code === SQLITE_AUTH || /not permitted/i.test((err as Error).message)) {
+      if (isBusy(err)) return { ok: false, reason: 'busy' };
+      if (isRefusal(err) || resultCode(err) === SQLITE_AUTH || /not permitted/i.test((err as Error).message)) {
         return { ok: false, reason: 'needs_full_disk_access' };
       }
       return { ok: false, reason: 'unreadable', error: (err as Error).message };
@@ -426,9 +429,10 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
         chatIds === null ? '*' : [...chatIds].sort().join(','), Math.floor(sinceMs / 3_600_000), perChat,
       ].join('|');
       // Before the first read nothing here looks at the file: macOS may still have to ask about it.
-      if (cache && cache.key === keyNow()) return { ok: true, value: cache.value };
+      if (cache && Date.now() < cache.until && cache.key === keyNow()) return { ok: true, value: cache.value };
       let key = '';
       let own: Ids = { linked: '', phone: '' };
+      let isComplete = true;
       const result = await withDatabase((db, columns) => {
         key = keyNow();
         const wanted = chatIds === null ? null : new Set(chatIds);
@@ -452,10 +456,14 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
           throw new Error('No message has a date that can be read');
         }
         const people = peopleOf(conversations, own);
-        people.lookUp(fileOf(db), nextTo, BUSY_WAIT_MS);
+        isComplete = people.lookUp(fileOf(db), nextTo, BUSY_WAIT_MS);
+        locked = isComplete ? 0 : locked + 1;
         return conversations.map((conversation) => withPeople(conversation, people));
       }, false, async () => { own = await userIds(); });
-      cache = result.ok ? { key, value: result.value } : null;
+      // The names that are stored are better than none, so this read waits like one of the chats themselves.
+      if (result.ok && !isComplete && locked < NAMES_WAIT_READS) return { ok: false, reason: 'busy' };
+      const until = isComplete && (own.linked || own.phone) ? Infinity : Date.now() + INCOMPLETE_KEPT_MS;
+      cache = result.ok ? { key, value: result.value, until } : null;
       return result;
     },
   };

@@ -1,18 +1,18 @@
 import crypto from 'node:crypto';
 import {
   WHATSAPP_MAC_KEY_PREFIX, whatsappMacConversationKey,
-  type WhatsAppChatsResponse, type WhatsAppSelection, type WhatsAppStatusResponse,
+  type WhatsAppChat, type WhatsAppChatsResponse, type WhatsAppSelection, type WhatsAppStatusResponse,
 } from '@dusk/shared/whatsapp';
 import { createMacOs, type MacOs } from '../adapters/macos.js';
 import {
-  type WhatsAppConversation, type WhatsAppMacAdapter, type WhatsAppReadFailure,
+  namelessLabel, type WhatsAppConversation, type WhatsAppMacAdapter, type WhatsAppReadFailure,
 } from '../adapters/whatsapp-mac.js';
 import { classifyCommsAttention, messagesForAttention } from '../collectors/comms.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import { readableText } from '../long-texts.js';
 import type { CommsItem, CommsMessage, HealthCheck, RuntimeConfig } from '../types.js';
-import { LINKED_ID_DIGITS, mentionsIn, unnamedMember, whatsappName } from './names.js';
+import { isNoName, LINKED_ID_DIGITS, mentionsIn, unnamedMember, whatsappName } from './names.js';
 
 const SETTINGS_KEY = 'whatsapp_mac_settings';
 const WINDOW_MS = 7 * 24 * 3600 * 1000;
@@ -30,14 +30,16 @@ function itemId(chatId: string): string {
   return `comm_wamac_${crypto.createHash('sha1').update(chatId).digest('hex').slice(0, 14)}`;
 }
 
+const subjectOf = (name: string, kind: WhatsAppChat['kind']): string => (kind === 'group' ? `${name} (group)` : name);
+
 const wordsOf = (messages: readonly CommsMessage[]): Pick<CommsItem, 'preview' | 'fullText'> => {
   const lines = messages.map(({ sender, text }) => `${sender}: ${text}`);
   return { preview: (lines.at(-1) ?? '').slice(0, 260), fullText: lines.join('\n') };
 };
 
-/** Whether a stored conversation calls somebody by a note or a number of WhatsApp's own. */
+/** Whether somebody in a stored conversation has no name, or one that is a note or a number of WhatsApp's own. */
 const hasUnnamed = ({ contact, messages = [] }: CommsItem): boolean => !whatsappName(contact) || messages.some(({ sender, text, keyText }) =>
-  !whatsappName(sender) || (keyText === undefined && mentionsIn(text).some(({ digits }) => digits.length >= LINKED_ID_DIGITS)));
+  isNoName(sender) || (keyText === undefined && mentionsIn(text).some(({ digits }) => digits.length >= LINKED_ID_DIGITS)));
 
 export interface WhatsAppCollectResult {
   items: CommsItem[];
@@ -198,13 +200,18 @@ export class WhatsAppIntake {
     // The user can have archived one or taken it out during the read, so they are taken from the store again.
     for (const item of this.store.commsByConversationPrefix(WHATSAPP_MAC_KEY_PREFIX).filter(isOlder)) {
       const now = named.get(item.id);
+      // What is gone from WhatsApp has nobody to ask any more.
+      const chatId = item.conversationKey!.slice(WHATSAPP_MAC_KEY_PREFIX.length);
+      const kind = chatId.endsWith('@g.us') ? 'group' : 'person';
+      const contact = now?.contact ?? (whatsappName(item.contact) || namelessLabel(chatId, kind));
+      const nobody = kind === 'group' ? unnamedMember('') : contact;
       const messages = (item.messages ?? []).map((message) => {
         const same = now?.messages?.find(({ id }) => id === message.id);
-        const sender = same?.sender ?? (whatsappName(message.sender) || unnamedMember(''));
+        const sender = same?.sender ?? (whatsappName(message.sender) || nobody);
         const isSameText = same && (same.keyText ?? same.text) === (message.keyText ?? message.text);
         return isSameText ? { ...message, sender, text: same.text, keyText: same.keyText, speaksTo: same.speaksTo } : { ...message, sender };
       });
-      this.store.renameCommsPeople({ ...item, contact: now?.contact ?? item.contact, subject: now?.subject ?? item.subject, messages, ...wordsOf(messages) });
+      this.store.renameCommsPeople({ id: item.id, contact, subject: subjectOf(contact, kind), messages, ...wordsOf(messages) });
     }
     return true;
   }
@@ -291,7 +298,7 @@ export class WhatsAppIntake {
       lastActivityAt: last.sentAt,
       waitReason: attention.waitReason,
       contact: chat.name,
-      subject: chat.kind === 'group' ? `${chat.name} (group)` : chat.name,
+      subject: subjectOf(chat.name, chat.kind),
       ...words,
       messages: commsMessages,
       sourceFile: null,

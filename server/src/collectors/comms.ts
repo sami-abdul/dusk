@@ -1242,6 +1242,8 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
         if (externalSender && !isInternalComment && !asks.length) statements.push(messageIndex);
         continue;
       }
+      // What a teammate tells the operator by a mention waits as well.
+      if (message.speaksTo === 'you') statements.push(messageIndex);
     }
 
     if (isOperator && !isInternalComment) {
@@ -2886,6 +2888,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         msg.syntheticId !== undefined
           ? msg.syntheticId
           : /^(?:wa|email|missive|call)_[a-f0-9]{12}$/i.test(msg.id) || /^missive_\d+$/i.test(msg.id);
+      const writtenText = (msg: CommsMessage) => (msg.keyText ?? msg.text).replace(/\s+/g, ' ').trim();
       const initialSeen = new Set<string>();
       let messages = parsed.messages
         .filter((m) => {
@@ -2912,12 +2915,12 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
           const seenSyntheticTimed = new Set(
             messages
               .filter((m) => isSyntheticCommsId(m) && m._hasExplicitSentAt && m.sentAt)
-              .map((m) => `${m.sender.toLowerCase()}|${m.sentAt}|${m.text.replace(/\s+/g, ' ').trim()}`)
+              .map((m) => `${m.sender.toLowerCase()}|${m.sentAt}|${writtenText(m)}`)
           );
           const seenUndatedBodies = new Set(
             messages
               .filter((m) => isSyntheticCommsId(m) && !m._hasExplicitSentAt)
-              .map((m) => `${m.sender.toLowerCase()}|${m.text.replace(/\s+/g, ' ').trim()}`)
+              .map((m) => `${m.sender.toLowerCase()}|${writtenText(m)}`)
           );
           const prevMessages = prevLoaded.parsed.messages
             .filter((m) => {
@@ -2926,7 +2929,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
                 seen.add(m.id);
                 return true;
               }
-              const normText = m.text.replace(/\s+/g, ' ').trim();
+              const normText = writtenText(m);
               if (m.sentAt) {
                 const key = `${m.sender.toLowerCase()}|${m.sentAt}|${normText}`;
                 if (seenSyntheticTimed.has(key)) return false;

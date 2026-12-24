@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readCommsRow } from '@dusk/shared/comms-people';
 import { createWhatsAppMacAdapter, defaultWhatsAppMacPaths, type WhatsAppMacOptions, type WhatsAppMacPaths } from '../adapters/whatsapp-mac.js';
 import { extractLastMessages, isClosingAcknowledgment, isTeammate } from '../collectors/comms.js';
 import { loadConfig } from '../config.js';
@@ -107,6 +108,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -140,7 +142,8 @@ describe('Whom a message in a group speaks to', () => {
   it.each([
     `${riley} can you print the posters?`, `Hi ${riley}, can you print them?`, `Good morning ${riley} are they ready?`, `Can you print them, ${riley}?`,
     `Thanks ${riley}`, `The deck is ready, ${riley} can you print it?`, `Done.\n${riley} please check`, `[Photo] ${riley} for you`, `${riley} ${lee} who is there?`,
-    `Can ${riley} bring them?`, `All good 👍 ${riley} go ahead`,
+    `All good 👍 ${riley} go ahead`, `The posters are ready\n${riley} bring them to the office`, `Thank you so much ${riley}`, `${riley} is it ready?`,
+    `Can you print these ${riley}?`, `Ok ${riley} did you print them?`,
   ])('to somebody else: %s', (text) => expect(to(text)).toBe('others'));
 
   it.each([`${user} can you print them?`, `I asked ${user} to print them`, `${riley} and ${user}, who is there?`])(
@@ -149,11 +152,19 @@ describe('Whom a message in a group speaks to', () => {
 
   it.each([
     `Can you ask ${riley}?`, `Who goes with ${riley}?`, `I think ${riley} will bring them. When do we start?`, `We need ${riley} to print them`,
-    `Write to info${riley}.example`, 'Who is there?', `The posters are from ${riley}`,
+    `Write to info${riley}.example`, 'Who is there?', `The posters are from ${riley}`, `Can ${riley} bring them?`, `Did ${riley} send you the file?`,
+    `If ${riley} is late, can you start without them?`, `Tomorrow ${riley} is away, can you drive?`, `${riley} is late, can you start?`,
+    `${riley}'s van broke down, can you drive?`, `${riley} and I are late, can you start?`, `${riley} won't come. Can you drive?`, `Have you paid ${riley}?`,
   ])('to everybody: %s', (text) => expect(to(text)).toBeUndefined());
 
   it('to nobody who is known, when an ID could be the user', () => {
     expect(speaksTo(`${riley} can you print them?`, () => null)).toBeUndefined();
+  });
+
+  it('to nobody by a number that is no ID', () => {
+    const isOwn = (digits: string) => (digits === '250000' ? undefined : false);
+    expect(speaksTo('@250000 is too much, can you ask again?', isOwn)).toBeUndefined();
+    expect(speaksTo(`${riley} can you ask again? @250000 is too much`, isOwn)).toBe('others');
   });
 });
 
@@ -225,6 +236,36 @@ describe('Names of people in a group', () => {
     expect(list.ok && list.value.map(({ name }) => name).some((name) => name.includes(CODE) || name.includes(linked(3)))).toBe(false);
   });
 
+  it('waits for the contacts while WhatsApp has them locked, and not for ever', async () => {
+    build({ members: [[linked(1) + LID, CODE]], said: [[1, 'Morning', 5]], contacts: [{ ZLID: linked(1) + LID, ZFULLNAME: 'Riley Chen' }] });
+    const whatsapp = new DatabaseSync(nextTo('ContactsV2.sqlite'));
+    whatsapp.exec('BEGIN EXCLUSIVE');
+    const reader = adapter();
+    const read = async () => {
+      const result = await reader.readConversations([GROUP], 0, 40);
+      return result.ok ? result.value[0].messages[0].sender : result.reason;
+    };
+    expect([await read(), await read(), await read()]).toEqual(['busy', 'busy', 'Group member 0001']);
+    whatsapp.close();
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
+    expect(await read()).toBe('Riley Chen');
+  });
+
+  it('looks for the IDs of the user again soon when they could not be read', async () => {
+    build({ members: [[linked(1) + LID, 'Riley']], said: [[1, `@${linked(9)} can you print them?`, 5]] });
+    const userIds = vi.fn(async () => USER).mockResolvedValueOnce({ linked: '', phone: '' });
+    const reader = adapter({ userIds });
+    const text = async () => {
+      const result = await reader.readConversations([GROUP], 0, 40);
+      return result.ok && result.value[0].messages[0].text;
+    };
+    expect(await text()).toBe(`@${linked(9)} can you print them?`);
+    expect(await text()).toBe(`@${linked(9)} can you print them?`);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
+    expect([await text(), await text()]).toEqual(['@You can you print them?', '@You can you print them?']);
+    expect(userIds).toHaveBeenCalledTimes(2);
+  });
+
   it('reads again when only the contacts changed', async () => {
     build({ members: [[linked(1) + LID, CODE]], said: [[1, 'Morning', 5]] });
     const reader = adapter();
@@ -251,6 +292,11 @@ describe('Mentions in a group', () => {
     build({ members: [[linked(1) + LID, 'Riley']], said: [[1, `@${linked(9)} can you print them?`, 5]], pairs: { rows: [[linked(9), phone(9)]] } });
     const [message] = (await messagesOf(GROUP, { userIds: async () => ({ linked: '', phone: phone(9) }) })).messages;
     expect(message).toMatchObject({ text: '@You can you print them?', speaksTo: 'you' });
+  });
+
+  it('takes no number for an ID that WhatsApp says nothing about', async () => {
+    build({ members: [[linked(1) + LID, 'Riley']], said: [[1, 'Yes @250000 per ton, can you confirm today?', 5], [1, `@${linked(8)} can you confirm today?`, 4]] });
+    expect((await messagesOf(GROUP)).messages.map((message) => message.speaksTo)).toEqual([undefined, 'others']);
   });
 
   it('says of a message whom it speaks to, and nothing of what the user wrote', async () => {
@@ -317,6 +363,7 @@ describe('Stored conversations of a group', () => {
     expect(await verdict(said, { team: ['Riley'] })).toBe('handled_by_team');
     // Their answer counts, and what they ask somebody else does not.
     expect(await verdict([[2, 'Can you send me the file?', 9], [1, `@${linked(2)} sent the file. Can you check it?`, 5]], { team: ['Riley'] })).toBe('for_someone_else');
+    expect(await verdict([[1, `@${linked(9)} the file is broken`, 9], [2, `@${linked(1)} can you print the posters?`, 5]], { team: ['Riley'] })).toBe('needs_reply');
     expect(isTeammate('~Riley', ['Riley'])).toBe(true);
     expect(isTeammate('~Riley Chen', ['Riley'])).toBe(false);
   });
@@ -375,6 +422,18 @@ describe('Stored conversations of a group', () => {
     expect(stored().messages!.map(({ sender }) => sender)).toEqual(['Lee Okafor', 'Group member']);
     expect(stored().fullText).not.toContain(CODE);
   });
+
+  it('calls no chat by a code that is gone from WhatsApp', async () => {
+    const chatId = linked(1) + LID;
+    build({ chats: [[chatId, 'Riley Chen']] });
+    await collect();
+    const item = store.commsByConversationPrefix(`whatsapp-mac:${chatId}`)[0];
+    store.renameCommsPeople({ ...item, contact: CODE, subject: CODE, messages: item.messages!.map((message) => ({ ...message, sender: CODE })) });
+    build({ chats: [[phone(2) + PHONE, 'Lee Okafor']] });
+    await collect();
+    const [now] = store.commsByConversationPrefix(`whatsapp-mac:${chatId}`);
+    expect([now.contact, now.subject, now.preview]).toEqual(['Unknown contact 0001', 'Unknown contact 0001', 'Unknown contact 0001: Good morning']);
+  });
 });
 
 describe('The logs of the WhatsApp bridge', () => {
@@ -395,6 +454,16 @@ describe('The logs of the WhatsApp bridge', () => {
     const question = `Dana Reyes: @${linked(1)} can you print them?`;
     expect(read(question).messages[0].speaksTo).toBeUndefined();
     expect(read(`Alex Example: Ask @${linked(1)}`, question).messages[1].speaksTo).toBe('others');
+  });
+
+  it('still tells a group from a chat with one person', () => {
+    const row = (...lines: string[]) => readCommsRow({
+      id: 'comm_1', workspace: 'work', channel: 'WhatsApp', direction: 'inbound', state: 'waiting', conversationKey: 'whatsapp:northwind', contact: 'Northwind', subject: '',
+      preview: '', fullText: '', messages: read(...lines).messages, sourceFile: 'a.md', threadId: null, threadLink: null, createdAt: '', updatedAt: '2026-12-20T10:00:00Z',
+    }, { isSomeoneElse: () => false });
+    expect(row(`${linked(1)}: Yes`, `${linked(2)}: No`).group).toBeTruthy();
+    expect(row(`${linked(1)}: Yes`, 'Dana Reyes: No').group).toBeNull();
+    expect(row('Lee Okafor: Yes', 'Dana Reyes: No').group).toBeTruthy();
   });
 
   it('leaves the numbers in the logs of other tools', () => {

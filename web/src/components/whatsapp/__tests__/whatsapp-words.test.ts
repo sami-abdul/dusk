@@ -60,7 +60,9 @@ describe('what the WhatsApp panel says', () => {
 
   it('says before anything is read that names come from the contacts, and of whom', () => {
     for (const here of [true, false]) {
-      expect(stateWords({ state: 'not_connected', selection: none }, here).lines[0]).toMatch(/only the chats you choose next, and the names of the people in them from WhatsApp's contacts/);
+      const said = stateWords({ state: 'not_connected', selection: none }, here).lines.join('\n');
+      expect(said).toContain('reads only the chats you choose next.');
+      expect(said).toContain("To name the people in them, it looks them up in WhatsApp's contacts, and reads your own number in its settings.");
     }
   });
 

@@ -66,6 +66,9 @@ export const isNumber = (name: string): boolean => NUMBER_RE.test(name);
 
 /** How somebody shows of whom only the ID is known. Its end tells them from the next one. */
 export const unnamedMember = (digits: string): string => (digits ? `Group member ${digits.slice(-4)}` : 'Group member');
+const isUnnamedMember = (name: string): boolean => /^Group member(?: \d{4})?$/.test(name);
+/** Whether a stored name may give way to a better one, since it is WhatsApp's or was made here for want of one. */
+export const isNoName = (name: string): boolean => !whatsappName(name) || isUnnamedMember(name);
 
 /** A mention as it stands in a text: the digits of an ID behind the sign. An address such as `info@123456.example` is none. */
 const MENTION_RE = /(?<![\p{L}\p{N}._%+-])@\u2068?\+?(\d{6,20})\u2069?(?![\p{L}\p{N}@])/gu;
@@ -77,30 +80,43 @@ export interface Mention {
   isAddressed: boolean;
 }
 
-// "Hi @Riley", "Thanks @Riley" and "Please @Riley" speak to Riley. "Ask @Riley", "with @Riley" and "for @Riley" do not.
-const SPEAKS_OF_RE = new RegExp(`(?<!\\p{L})(?:${('about ask asked asking add added and at before behind between by call called cc contact for from give gave given ' +
-  'has have in include invite is like meet message near of on or ping remind see send sent tell than that text to told towards via was what when where ' +
-  'who with without').split(' ').join('|')})$`, 'iu');
+const words = (list: string) => list.trim().split(/\s+/);
 
-const GREETING_RE = /^(?:good|thank|many|hi|hey|hello|ok|okay|yes|no|and|so|but|dear|guten|vielen|buenos|buenas|muchas|bom|boa|muito|buon)\s\S+$/i;
+/** "Hi @Riley", "Thank you so much @Riley" and "Ok, now @Riley" call Riley. "If @Riley" and "Tomorrow @Riley" do not. */
+const CALLING = new Set(words(`
+  hi hey hello hallo hej hoi moin servus hola ola olá oi ciao salut bonjour bonsoir coucou buongiorno buonasera salam salaam namaste merhaba selam привет
+  good morning afternoon evening night guten morgen tag abend buenos buenas días dias tardes noches bom boa dia tarde noite buon giorno bon
+  thanks thank thx ty tysm you so much very many a lot again danke dank vielen besten gracias muchas merci beaucoup grazie mille obrigado obrigada muito bedankt
+  please pls plz bitte dear all team everyone everybody folks guys there and but also now then
+  ok okay yes yeah yep yup no nope sure sorry great nice perfect awesome cool well done bravo congrats congratulations happy birthday welcome fyi attn`));
+
+/** "Can you ask @Riley?" and "Who goes with @Riley?" speak of Riley. */
+const SPEAKS_OF_RE = new RegExp(`(?<!\\p{L})(?:${words(`
+  about ask asked asking add added and at before behind between by call called cc contact contacted email emailed for from give gave given got has have heard help helped
+  if in include inform informed invite invited is know knows like meet message messaged met near of on or paid pay phone phoned ping reach reached remind reminded
+  see seen saw send sent tell than text texted that to told towards via was what when where who whether with without`).join('|')})$`, 'iu');
+/** "@Riley is late", "@Riley's van" and "@Riley and I" do too. "@Riley is it ready?" speaks to Riley. */
+const SPOKEN_OF_RE = new RegExp(`^(?:['’]s(?!\\p{L})|\\s+(?:(?:and|&|or)\\s+(?:i|me|my|you)|said|says|told|asked|asks|wants|needs|knows|sent\\s+(?:me|us)|` +
+  `(?:is|was|has|had|will|would|can|could|should|does|did)(?:n['’]?t)?(?!\\s+(?:you|u|it|this|that|these|those|there|the|your|my|our|we|he|she|they|i|any|anyone|all|everything|everyone)(?!\\p{L}))|` +
+  `won['’]?t|can['’]?t|may|might|must)(?!\\p{L}))`, 'iu');
 /** "The deck is ready, @Riley can you print it?" */
 const REQUEST_RE = /^[\s,&+-]*(?:please|pls|plz|(?:(?:when|what|where|why|how|which|who)\s+)?(?:can|could|would|will|are|were|do|did|have|should)\s+(?:you|u))(?!\p{L})/iu;
-const SENTENCE_END = '.!?\\n;:。！？؟\\p{Extended_Pictographic}';
+
+const SENTENCE_END = '.!?\\n;:\\]。！？؟\\p{Extended_Pictographic}';
 const LAST_SENTENCE_RE = new RegExp(`[^${SENTENCE_END}]*$`, 'u');
-const ENDS_SENTENCE_RE = new RegExp(`^[\\s,&+]*(?:[${SENTENCE_END}]|$)`, 'u');
+const ENDS_SENTENCE_RE = new RegExp(`^[ \\t,&+]*(?:[${SENTENCE_END}]|$)`, 'u');
 
 /**
- * Whether a mention at this place speaks to the one it names: it opens a sentence, or what stands before it
- * calls them, or a request follows it, or it closes a sentence.
+ * Whether a mention at this place speaks to the one it names. It does when it opens a sentence or closes one, when only
+ * words that call somebody stand before it, and when a request follows it.
  */
 function isAddressed(text: string, start: number, end: number): boolean {
   // Several in a row are one: "@Riley @Sam can you".
-  const before = text.slice(0, start).replace(MENTION_RE, ' ').replace(/[\s,&+]+$/, '');
-  if (SPEAKS_OF_RE.test(before)) return false;
-  const sentence = LAST_SENTENCE_RE.exec(before)![0].trim();
-  if (sentence.split(/\s+/).length === 1 || GREETING_RE.test(sentence)) return true;
+  const sentence = LAST_SENTENCE_RE.exec(text.slice(0, start).replace(MENTION_RE, ' '))![0].replace(/[\s,&+]+$/, '');
   const after = text.slice(end).replace(MENTION_RE, ' ');
-  return REQUEST_RE.test(after) || ENDS_SENTENCE_RE.test(after);
+  if (SPEAKS_OF_RE.test(sentence) || SPOKEN_OF_RE.test(after)) return false;
+  const before = sentence.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  return before.every((word) => CALLING.has(word)) || REQUEST_RE.test(after) || ENDS_SENTENCE_RE.test(after);
 }
 
 export function mentionsIn(text: string): Mention[] {
@@ -117,12 +133,12 @@ export const withNames = (text: string, nameOf: (digits: string) => string | nul
   });
 
 /**
- * Whom the mentions in a message speak to. `isOwn` says of an ID whether it is the person's own, and null when that
- * is not known. Undefined when the message speaks to everybody, or nobody can tell.
+ * Whom the mentions in a message speak to. `isOwn` says of an ID whether it is the person's own, null when nobody can
+ * tell, and undefined for a number that is no ID. Undefined when the message speaks to everybody, or nobody can tell.
  */
-export function speaksTo(text: string, isOwn: (digits: string) => boolean | null): 'you' | 'others' | undefined {
+export function speaksTo(text: string, isOwn: (digits: string) => boolean | null | undefined): 'you' | 'others' | undefined {
   const mentions = mentionsIn(text).map((mention) => ({ ...mention, own: isOwn(mention.digits) }));
   if (mentions.some(({ own }) => own)) return 'you';
   if (mentions.some(({ own }) => own === null)) return undefined;
-  return mentions.some((mention) => mention.isAddressed) ? 'others' : undefined;
+  return mentions.some((mention) => mention.own === false && mention.isAddressed) ? 'others' : undefined;
 }

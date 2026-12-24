@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
-import { isNumber, unnamedMember, whatsappName } from '../whatsapp/names.js';
+import { isNumber, LINKED_ID_DIGITS, unnamedMember, whatsappName } from '../whatsapp/names.js';
 
 /**
  * Who the people in the chats that are read are, from what WhatsApp keeps about them next to its chats.
@@ -127,16 +127,20 @@ export class WhatsAppPeople {
     }));
   }
 
-  /** Looks for everybody in the chats' own file and in the two of `NAMES_DB_NAMES`. */
-  lookUp(chats: File, [pairs, contacts]: readonly string[], busyWaitMs: number): void {
-    if (this.byId.size === 0) return;
-    withFile(pairs, busyWaitMs, (file) => this.readPairs(file));
+  /**
+   * Looks for everybody in the chats' own file and in the two of `NAMES_DB_NAMES`. Returns whether both could be asked,
+   * which is so also when one is missing. It is not while WhatsApp has one locked.
+   */
+  lookUp(chats: File, [pairs, contacts]: readonly string[], busyWaitMs: number): boolean {
+    if (this.byId.size === 0) return true;
+    let isComplete = withFile(pairs, busyWaitMs, (file) => this.readPairs(file));
     // A pair that a later file knows leads to more in the ones before it.
     for (let before = -1; before !== this.byId.size;) {
       before = this.byId.size;
-      withFile(contacts, busyWaitMs, (file) => this.readContacts(file));
+      isComplete = withFile(contacts, busyWaitMs, (file) => this.readContacts(file)) && isComplete;
       this.readChats(chats);
     }
+    return isComplete;
   }
 
   private readPairs({ has, rows }: File): void {
@@ -224,25 +228,41 @@ export class WhatsAppPeople {
     return person ? this.labelOf(person, digits) : null;
   }
 
-  /** Whether the digits of a mention mean the user. Null when that cannot be told. `wrote` holds the IDs of the others who wrote. */
-  isUser(digits: string, wrote: readonly unknown[]): boolean | null {
+  /**
+   * Whether the digits of a mention mean the user. Null when that cannot be told, and undefined when they are the ID of
+   * nobody WhatsApp knows: "@250000 per ton". `wrote` holds the IDs of the others who wrote.
+   */
+  isUser(digits: string, wrote: readonly unknown[]): boolean | null | undefined {
     const user = this.userAsPerson;
     if (user && (digits === user.linked || digits === user.phone)) return true;
     const person = this.mentioned(digits);
+    const isLinked = digits.length >= LINKED_ID_DIGITS;
+    if (!person && !isLinked) return user?.phone ? undefined : null;
     // The user has one ID of each kind, and this is another one.
-    if ((user?.linked && (user.phone || person?.linked)) || (user?.phone && person?.phone)) return false;
+    if (user?.linked && (user.phone || person?.linked || isLinked)) return false;
+    if (user?.phone && person?.phone) return false;
     return person && wrote.some((id) => this.find(idOf(id)) === person) ? false : null;
   }
 }
 
-/** Opens one of the files next to the chats for a moment. Without it, or when it is kept in another way, nothing is read. */
-function withFile(file: string, busyWaitMs: number, read: (file: File) => void): void {
+/** SQLite's own result codes, in the low byte of `errcode`. */
+const SQLITE_BUSY = 5;
+const SQLITE_LOCKED = 6;
+export const resultCode = (error: unknown): number => ((error as { errcode?: number }).errcode ?? 0) & 0xff;
+export const isBusy = (error: unknown): boolean => [SQLITE_BUSY, SQLITE_LOCKED].includes(resultCode(error));
+
+/**
+ * Opens one of the files next to the chats for a moment. Without it, or when it is kept in another way, nothing is
+ * read. Returns false when WhatsApp has it locked, so that a later read can find more.
+ */
+function withFile(file: string, busyWaitMs: number, read: (file: File) => void): boolean {
   let db: DatabaseSync | null = null;
   try {
     db = new DatabaseSync(file, { readOnly: true, timeout: busyWaitMs });
     read(fileOf(db));
-  } catch {
-    // The names come from the other places.
+    return true;
+  } catch (error) {
+    return !isBusy(error);
   } finally {
     try {
       db?.close();
