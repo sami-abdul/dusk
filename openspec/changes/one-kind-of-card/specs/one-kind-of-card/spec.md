@@ -271,6 +271,11 @@ When an agent waits for leave to do something, the card SHALL show all that T3 s
 - **WHEN** an agent asks for leave again under the request that was just answered, in other words or the same
 - **THEN** the card opens again with the words of now, and alerts again
 
+#### Scenario: Next step after the card was closed by hand
+- **WHEN** a person closed the card of an approval without an answer, and the agent then asks for leave to something else under the same request
+- **THEN** the card opens again with the new words, and alerts again
+- **AND** it stays closed while T3 only says once more that it waits for the one before
+
 #### Scenario: Not all of it can be shown
 - **WHEN** T3 has not all of the words, or says something of the approval that Dusk does not know
 - **THEN** the card says so, offers no answer, and opens the thread in T3
