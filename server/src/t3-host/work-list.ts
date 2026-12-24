@@ -1,5 +1,9 @@
+import { pullBuild } from '@dusk/shared/types';
 import { z } from 'zod';
 import type { ThreadOrigin } from '../config.js';
+import type { PullSight } from '../pulls/types.js';
+import { lineOf } from '../pulls/words.js';
+import { modelWords } from './model-words.js';
 import { threadId } from './types.js';
 
 /*
@@ -33,6 +37,16 @@ export interface WorkPull {
   open: boolean;
   /** When anything last happened on it, as far as T3 saw. */
   movedAt: string | null;
+  /**
+   * Why it is on the thread, as T3 says it. `created`: the thread opened it. `agent`: an agent named it, which one that leads
+   * or reviews does too. `manual`: the person put it there. `stack`: it belongs to the stack of another one, which says
+   * nothing of who built it. Null when only the thread's branch names it, and from an older T3.
+   */
+  source: string | null;
+  /** T3 found it by the branch of the thread. */
+  ofBranch: boolean;
+  /** The thread was started to review it. */
+  underReview: boolean;
 }
 
 export interface WorkIssue {
@@ -50,6 +64,8 @@ export interface WorkThread extends ThreadOrigin {
   /** Who made it: `web` and `mobile` are a person at T3, and the others are agents and schedules. */
   source: string | null;
   branch: string | null;
+  /** What the thread runs on, as a person says it, such as "Opus 5.6". */
+  model: string | null;
   pulls: WorkPull[];
   issues: WorkIssue[];
   /** The group the person put it in, in T3's own sidebar. */
@@ -95,14 +111,21 @@ const project = z.object({
 });
 const pull = z.object({
   host: maybe(text), repository: text, number: z.number().int().positive(), url: text, repositoryWebUrl: maybe(text),
-  source: maybe(text),
-  snapshot: maybe(z.object({ state: maybe(text), title: maybe(text), headBranch: maybe(text), updatedAt: maybe(text), mergedAt: maybe(text), closedAt: maybe(text) })),
+  source: maybe(text), reviewTarget: maybe(z.boolean()),
+  snapshot: maybe(z.object({
+    state: maybe(text), title: maybe(text), headBranch: maybe(text), updatedAt: maybe(text), mergedAt: maybe(text), closedAt: maybe(text), syncedAt: maybe(text),
+    isDraft: maybe(z.boolean()), author: maybe(z.object({ login: text, name: maybe(text), isBot: maybe(z.boolean()) })), mergeability: maybe(text),
+    // Null says that it has none, and an older T3 leaves them out.
+    checksState: z.unknown(), reviewDecision: z.unknown(),
+  })),
 });
+type LinkedPull = z.output<typeof pull>;
 const issue = z.object({ key: maybe(text), displayKey: maybe(text), title: maybe(text) });
 const lineage = z.object({ parentThreadId: maybe(text), relationshipToParent: maybe(text), rootThreadId: maybe(text) });
 const thread = z.object({
   id: threadId, title: z.string().max(2_000), projectId: maybe(text), createdBy: maybe(text), creationSource: maybe(text),
   parentThreadId: maybe(text), lineage: maybe(lineage), delegatedFrom: maybe(z.object({ environmentId: text, threadId: text })),
+  modelSelection: maybe(z.object({ model: text })),
   branch: maybe(text), linkedPullRequest: maybe(pull), branchPullRequest: maybe(pull), pullRequests: each(pull), issues: each(issue),
   group: maybe(z.object({ name: text })), pinnedAt: maybe(text), status: maybe(text), activeRunId: maybe(text),
   latestUserAuthoredMessageAt: maybe(text), latestUserMessageAt: maybe(text), latestRunRequestedAt: maybe(text), latestRunCompletedAt: maybe(text),
@@ -121,12 +144,32 @@ export function readWorkProject(raw: unknown): WorkProject | null {
   return { id, title: title.trim(), named: hasCustomTitle === true, repository: at && repositoryAt(at.canonicalKey, at.webUrl) };
 }
 
-/** A thread as T3 sends or stores it. Null for one that is put away or cannot be read. */
-export function readWorkThread(raw: unknown): WorkThread | null {
+const STATES = { open: 'open', merged: 'merged', closed: 'closed' } as const;
+const CHECKS = { passing: 'passing', failing: 'failing', pending: 'running' } as const;
+const DECISIONS = { approved: 'approved', 'changes-requested': 'changes', 'review-required': 'required' } as const;
+/** T3's word in ours. Null for one that it did not send, or that only a newer T3 knows. */
+const wordOf = <W extends string>(words: Readonly<Record<string, W>>, said: unknown): W | null => (typeof said === 'string' && Object.hasOwn(words, said) ? words[said] : null);
+
+/** How T3 saw a pull request when it last looked. Null when it never did. */
+function sightOf({ url, repository, number, snapshot }: LinkedPull): PullSight | null {
+  if (!snapshot?.syncedAt) return null;
+  const { author, checksState, reviewDecision, mergeability } = snapshot;
+  return {
+    url, repository, number, title: lineOf(snapshot.title), branch: snapshot.headBranch, state: wordOf(STATES, snapshot.state), draft: snapshot.isDraft,
+    author: author && { login: author.login, name: lineOf(author.name), kind: author.isBot ? 'agent' : 'person' },
+    checks: checksState === null ? 'none' : wordOf(CHECKS, checksState), decision: reviewDecision === null ? 'none' : wordOf(DECISIONS, reviewDecision),
+    conflict: mergeability === 'conflicting' ? true : mergeability === 'mergeable' ? false : null,
+    movedAt: snapshot.updatedAt, mergedAt: snapshot.mergedAt, closedAt: snapshot.closedAt, seenAt: snapshot.syncedAt,
+  };
+}
+
+/** What T3 says of a thread, with how it saw the pull requests on it, by their IDs. */
+function readThread(raw: unknown): { thread: WorkThread; sights: Map<string, PullSight> } | null {
   const read = thread.safeParse(raw);
   if (!read.success || read.data.archivedAt || read.data.deletedAt) return null;
-  const { id, title, projectId, createdBy, parentThreadId, creationSource, branch, group, status, activeRunId, createdAt, ...more } = read.data;
+  const { id, title, projectId, createdBy, parentThreadId, creationSource, branch, modelSelection, group, status, activeRunId, createdAt, ...more } = read.data;
   const pulls = new Map<string, WorkPull>();
+  const sights = new Map<string, PullSight>();
   // One that the person took off the thread stays in T3's list with this mark, and its branch can still name it.
   const dismissed = new Set(more.pullRequests.filter(({ source }) => source === 'stack-dismissed').map(({ url }) => url));
   for (const one of [...more.pullRequests, more.linkedPullRequest, more.branchPullRequest]) {
@@ -135,29 +178,53 @@ export function readWorkThread(raw: unknown): WorkThread | null {
     const { state = null, title: name = null, headBranch = null, updatedAt = null, mergedAt = null, closedAt = null } = one.snapshot ?? {};
     pulls.set(one.url, {
       repository, number: one.number, url: one.url, title: name, branch: headBranch, open: state === null || state === 'open', movedAt: updatedAt ?? mergedAt ?? closedAt,
+      source: one.source, ofBranch: one.url === more.branchPullRequest?.url, underReview: one.reviewTarget === true,
     });
+    const sight = sightOf(one);
+    if (sight) sights.set(pullBuild(one.url), sight);
   }
   return {
-    id, title: title.trim(), projectId, createdBy, parentThreadId, branch, createdAt, ranAt: more.latestRunCompletedAt ?? more.latestRunRequestedAt,
-    lineage: more.lineage, rootThreadId: more.lineage?.rootThreadId ?? null,
-    delegatedFrom: more.delegatedFrom ?? undefined, from: more.delegatedFrom, source: creationSource, pulls: [...pulls.values()],
-    issues: more.issues.flatMap(({ key, displayKey, title: name }) => (displayKey ?? key ? { key: (displayKey ?? key)!, title: name } : [])),
-    group: group?.name.trim() || null, pinned: more.pinnedAt !== null, settled: more.settledAt !== null,
-    running: activeRunId !== null || status === 'queued',
-    // An older T3 names only the last message, which can be an agent's in a thread that the person did not start.
-    saidAt: more.latestUserAuthoredMessageAt ?? (createdBy === 'user' ? more.latestUserMessageAt : null), wrote: more.latestUserAuthoredMessageAt !== null,
+    sights,
+    thread: {
+      id, title: title.trim(), projectId, createdBy, parentThreadId, branch, createdAt, ranAt: more.latestRunCompletedAt ?? more.latestRunRequestedAt,
+      lineage: more.lineage, rootThreadId: more.lineage?.rootThreadId ?? null, model: modelSelection && modelWords(modelSelection.model),
+      delegatedFrom: more.delegatedFrom ?? undefined, from: more.delegatedFrom, source: creationSource, pulls: [...pulls.values()],
+      issues: more.issues.flatMap(({ key, displayKey, title: name }) => (displayKey ?? key ? { key: (displayKey ?? key)!, title: name } : [])),
+      group: group?.name.trim() || null, pinned: more.pinnedAt !== null, settled: more.settledAt !== null,
+      running: activeRunId !== null || status === 'queued',
+      // An older T3 names only the last message, which can be an agent's in a thread that the person did not start.
+      saidAt: more.latestUserAuthoredMessageAt ?? (createdBy === 'user' ? more.latestUserMessageAt : null), wrote: more.latestUserAuthoredMessageAt !== null,
+    },
   };
 }
+
+/** A thread as T3 sends or stores it. Null for one that is put away or cannot be read. */
+export const readWorkThread = (raw: unknown): WorkThread | null => readThread(raw)?.thread ?? null;
 
 /** One machine's work, kept up to date by what its T3 sends to everybody who has the thread list open. */
 export class WorkList {
   /** Another number as soon as the list says something else. T3 sends a thread again for many things that nobody here asks about. */
   revision = 0;
+  /**
+   * Called with how T3 saw the pull requests of a message, by their IDs. It is no part of `revision`: their tests begin and
+   * end all day, and nothing is sorted by that.
+   */
+  onPulls?: (sights: ReadonlyMap<string, PullSight>) => void;
   private readonly projects = new Map<string, WorkProject>();
   private readonly threads = new Map<string, WorkThread>();
+  /** On how many threads that the person is not done with each pull request is. */
+  private readonly followed = new Map<string, number>();
+  /** How T3 saw those of the message that is read. */
+  private sights = new Map<string, PullSight>();
 
   /** Takes one message of that stream, the `first` of its connection or a later one. What cannot be read changes nothing. */
   take(raw: unknown, first = false): void {
+    this.sights = new Map();
+    this.read(raw, first);
+    if (this.sights.size) this.onPulls?.(this.sights);
+  }
+
+  private read(raw: unknown, first: boolean): void {
     const read = item.safeParse(raw);
     if (!read.success) return;
     const { kind, snapshot, location } = read.data;
@@ -167,6 +234,7 @@ export class WorkList {
       if (read.data.resolvedRepositoryIdentityRoots === undefined || (first && snapshot.threads.length > 0)) {
         this.projects.clear();
         this.threads.clear();
+        this.followed.clear();
         this.revision++;
       }
       for (const one of snapshot.projects) this.keepProject(one);
@@ -174,14 +242,24 @@ export class WorkList {
     } else if (kind === 'project.updated') this.keepProject(read.data.project);
     else if (kind === 'thread.updated') this.keepThread(read.data.thread, location === 'archive');
     else if (kind === 'project.removed' && read.data.projectId) this.drop(this.projects, read.data.projectId);
-    else if (kind === 'thread.removed' && read.data.threadId) this.drop(this.threads, read.data.threadId);
+    else if (kind === 'thread.removed' && read.data.threadId) this.dropThread(read.data.threadId);
   }
 
   /** Goes on from what an earlier connection to the same machine heard, until T3 sends its whole list again. */
   goOnFrom(earlier: WorkList): void {
     for (const [id, one] of earlier.projects) this.projects.set(id, one);
     for (const [id, one] of earlier.threads) this.threads.set(id, one);
+    for (const [id, times] of earlier.followed) this.followed.set(id, times);
     this.revision = earlier.revision;
+  }
+
+  /** Whether T3 looks at this pull request again and again. It does so for a thread that the person is not done with. */
+  follows(id: string): boolean {
+    return this.followed.has(id);
+  }
+
+  thread(id: string): WorkThread | null {
+    return this.threads.get(id) ?? null;
   }
 
   /** The repository that a project is in now. */
@@ -204,7 +282,34 @@ export class WorkList {
   }
 
   private keepThread(raw: unknown, gone = false) {
-    this.keep(this.threads, raw, gone ? null : readWorkThread(raw));
+    const read = gone ? null : readThread(raw);
+    for (const [id, sight] of read?.sights ?? []) {
+      // Each thread has a look of its own, and that of one the person is done with is an old one.
+      const other = this.sights.get(id);
+      if (!other || other.seenAt < sight.seenAt) this.sights.set(id, sight);
+    }
+    const id = read?.thread.id ?? idOf(raw);
+    const before = id === null ? undefined : this.threads.get(id);
+    this.keep(this.threads, raw, read && read.thread);
+    const now = id === null ? undefined : this.threads.get(id);
+    if (before !== now) this.follow(before, now);
+  }
+
+  private dropThread(id: string) {
+    this.follow(this.threads.get(id));
+    this.drop(this.threads, id);
+  }
+
+  /** Counts the pull requests of a thread anew after it changed. */
+  private follow(before?: WorkThread, now?: WorkThread) {
+    for (const [one, step] of [[now, 1], [before, -1]] as const) {
+      for (const { url } of !one || one.settled ? [] : one.pulls) {
+        const id = pullBuild(url);
+        const times = (this.followed.get(id) ?? 0) + step;
+        if (times > 0) this.followed.set(id, times);
+        else this.followed.delete(id);
+      }
+    }
   }
 
   private keep<T extends { id: string }>(all: Map<string, T>, raw: unknown, read: T | null) {
@@ -215,11 +320,17 @@ export class WorkList {
       this.revision++;
       return;
     }
-    const { id } = (raw ?? {}) as { id?: unknown };
-    if (typeof id === 'string') this.drop(all, id);
+    const id = idOf(raw);
+    if (id !== null) this.drop(all, id);
   }
 
   private drop(all: Map<string, unknown>, id: string) {
     if (all.delete(id)) this.revision++;
   }
+}
+
+/** The ID of something that T3 sent, also when nothing else of it can be read. */
+function idOf(raw: unknown): string | null {
+  const { id } = (raw ?? {}) as { id?: unknown };
+  return typeof id === 'string' ? id : null;
 }
