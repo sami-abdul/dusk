@@ -17,6 +17,10 @@ A workstream SHALL stay in a group that the person made or chose, that the setti
 - **WHEN** the person filed the threads of these workstreams in a group "Autumn" in T3
 - **THEN** they stand under "Autumn"
 
+#### Scenario: A product that most titles begin with
+- **WHEN** six titles begin with "Doorman:" and two with "Fabrikam:", all of them work for Fabrikam, and nobody filed the repository `fabrikam-labs/site`
+- **THEN** the repository's workstream stands under "Fabrikam", and those of the six titles under "Doorman"
+
 #### Scenario: The name of a group
 - **WHEN** the account is called `fabrikam-labs`, and the person's titles begin with "Fabrikam:"
 - **THEN** the group is called "Fabrikam"

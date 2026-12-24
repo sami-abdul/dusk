@@ -338,6 +338,12 @@ describe('two owners who call their things alike', () => {
     expect(loose(name, board, repository)).toEqual(['t3_project:Studio:misc']);
   });
 
+  it('leave a folder alone whose name goes on in the work of two owners, whichever of the works comes first', () => {
+    const [plane, linear] = [row('plane:planeProjects', 'Patient booking tablets', null, [['PB-1', 'Reminders']]), row('linear:linearProjects', 'Patient booking phones', null, [['DR-1', 'Ring back']])];
+    const machines = [machine('Studio', [project('misc', 'projects'), project('booking', 'Patient booking')], [thread('misc', 'Patient booking paper', { made: 20, pinned: true }), thread('booking', 'Look at it', { made: 2 })])];
+    for (const board of [[plane, linear], [linear, plane]]) expect(inside(facts({ machines, board }), 'Patient booking')).toMatchObject({ threads: 1, places: ['Patient booking'] });
+  });
+
   it('have the same names whichever tool answers first', () => {
     const [website, site] = [row('plane:planeProjects', 'Website', null, [['WEB-1', 'Start page'], ['WEB-2', 'Menu'], ['WEB-3', 'Footer']]), row('linear:linearProjects', 'Website', null, [['DR-1', 'Photos'], ['DR-2', 'Prices'], ['DR-3', 'Map']])];
     const machines = [machine('Studio', [project('n', 'app', 'northwind/app'), project('c', 'www', 'contoso/www')], [
@@ -428,6 +434,17 @@ describe('groups', () => {
 
   it('are one for all that one client has, whatever a folder of it is called', () => {
     expect(list(products())).toEqual({ Fabrikam: ['Bells', 'Booking', 'Hinges', 'Locks', 'Wiki'], Personal: ['Lamps'] });
+  });
+
+  it('have what nobody filed in the one called like the client, however many titles begin with a product of theirs', () => {
+    const parts = ['Bells', 'Locks', 'Hinges', 'Frames', 'Handles', 'Keys'];
+    const given = facts({ machines: [machine('Studio', [
+      project('app', 'app', 'fabrikam-labs/app'), project('wiki', 'wiki', 'fabrikam-labs/wiki'), project('site', 'site', 'fabrikam-labs/site'), project('shop', 'shop', 'contoso/shop'),
+    ], [
+      ...parts.map((name) => thread('app', `Doorman: ${name}`, { made: 20 })), thread('wiki', 'Fabrikam: Wiki', { made: 20 }), thread('wiki', 'Fabrikam: Photos', { made: 20 }), thread('shop', 'Lamps', { made: 20, pinned: true }),
+      thread('site', 'Fix the footer', { by: 'agent', moved: 1, pulls: [['fabrikam-labs/site', 3, 'Fix the footer']] }),
+    ])] });
+    expect(list(given)).toEqual({ Doorman: [...parts].sort(), Fabrikam: ['Photos', 'Site', 'Wiki'], Personal: ['Lamps'] });
   });
 
   it('are those that folders make as long as the person has one client only', () => {

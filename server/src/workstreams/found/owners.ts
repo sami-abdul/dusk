@@ -159,9 +159,10 @@ export class Owners {
     return owner === NOBODY ? null : owner ?? null;
   }
 
-  /** What an owner of `ownerOf` is called: as the person writes it before their titles, and as its account. */
+  /** What an owner of `ownerOf` is called: as the person writes it before their titles, and as its account. What is only called like a product of theirs comes after what is called like them. */
   namesOf(owner: string): string[] {
-    return [...[...this.labels.values()].filter(({ words, accounts }) => accounts.includes(owner) || words.join(' ') === owner).map(({ text }) => text), owner];
+    const isLike = ({ words }: Label) => Number(isOneOwner(words, keyWords(owner)));
+    return [...[...this.labels.values()].filter(({ words, accounts }) => accounts.includes(owner) || words.join(' ') === owner).sort((a, b) => isLike(b) - isLike(a)).map(({ text }) => text), owner];
   }
 
   /** The account that a repository is in, or that works on the tasks of a project. Null when it is the person's own, or when nobody knows. */
@@ -352,7 +353,7 @@ export class Owners {
     const [account] = its;
     return {
       accounts: words(its), labels: said.map((label) => label.words),
-      name: (said[0] ?? [...this.labels.values()].find((label) => account && label.accounts.includes(account)))?.text ?? (account ? spell(slugWords(account)) : null),
+      name: said[0]?.text ?? (account ? this.namesOf(account).find((name) => name !== account) ?? spell(slugWords(account)) : null),
       trackers: new Set(counted.filter(({ scope }) => scope !== null).map((place) => this.trackerOf(place))), homes: new Set(counted.flatMap((place) => this.teamsOf(place))),
       settings: new Set(places.flatMap(({ place }) => place.setting ?? [])), under: words(counted.flatMap(({ id, over }) => [...over, this.workspaceAt.get(id) ?? ''])),
       called: words([...threads.map(({ title }) => partsOf(title).name), ...counted.flatMap(({ kind, name, given }) => [kind === 'repository' ? name.split('/').at(-1)! : name, ...given])]),
