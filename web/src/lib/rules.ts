@@ -19,6 +19,10 @@ export function hideTarget({ kind, threadId, threadTitle, sender, workspace }: I
   return sender ? { matchField: 'sender', matchValue: sender, matchName: sender, workspace } : null;
 }
 
+/** Whether a card is one of those that a rule for this target goes by. */
+export const isOneOf = (card: InboxCard, { matchField, matchValue, workspace }: HideTarget): boolean =>
+  matchField === 'thread_id' ? card.threadId === matchValue : card.sender === matchValue && card.workspace === workspace;
+
 /** The rule that hides these, once there is one. */
 export const ruleThatHides = (rules: PreferenceRule[], { matchField, matchValue, workspace }: HideTarget): PreferenceRule | undefined =>
   rules.find((rule) => rule.active && rule.ruleType === 'suppress' && rule.matchField === matchField &&

@@ -2368,7 +2368,9 @@ export class SyncEngine {
     const workspaceOf = this.threadWorkspaces();
     const rules = this.store.listRules().filter((r) => {
       // A rule about a thread names it, so it stays out with the context of the thread, or with the last one known.
-      const workspace = (hidden.size > 0 && r.matchField === 'thread_id' && workspaceOf(r.matchValue)) || r.workspace;
+      // Closed cards keep a workspace that is gone from the settings, and the rule has moved on from it.
+      const now = hidden.size > 0 && r.matchField === 'thread_id' ? workspaceOf(r.matchValue) : null;
+      const workspace = this.config.workspaces.some((ws) => ws.id === now) ? now : r.workspace;
       return !workspace || !isWorkspaceHidden(workspace, hidden);
     });
     const recentAudit = this.store.listRecentAudit(30, hiddenIds);

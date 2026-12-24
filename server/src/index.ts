@@ -5140,7 +5140,8 @@ export async function createApp(opts?: {
         matchValue: z.string().trim().min(1).max(1000),
         matchName: z.string().max(1000).nullable().default(null),
         priorityOverride: z.enum(['urgent', 'high', 'normal', 'low']).nullable().default(null),
-        reason: z.string().max(300).default(''),
+        /** Earlier versions wrote the name of the thread or the sender into it, and such a rule has to come back too. */
+        reason: z.string().max(1100).default(''),
         active: z.boolean().default(true),
         /** Sent for a deleted rule that comes back, which keeps its place among the others. */
         createdAt: z.string().datetime().optional(),

@@ -95,6 +95,12 @@ describe('A deleted rule that comes back', () => {
     expect(server.store.listRules().map((r) => r.matchValue)).toEqual([THREAD, 'digest']);
   });
 
+  it('comes back also with the long reason that an earlier version wrote', async () => {
+    const reason = `Prioritized ${'Nightly digest '.repeat(30)}as low`;
+    const { code, rule } = await call('POST', '/api/rules', { ...hideThread, reason });
+    expect([code, rule.reason]).toEqual([200, reason]);
+  });
+
   it('does not turn off the same rule that was made meanwhile', async () => {
     const { rule } = await call('POST', '/api/rules', hideThread);
     expect((await call('POST', '/api/rules', { ...rule, active: false })).rule).toEqual(rule);

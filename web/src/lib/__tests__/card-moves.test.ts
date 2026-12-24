@@ -245,6 +245,31 @@ describe('the notice of a hidden card', () => {
     expect(notices()).toContain('Hidden from now on | Pick a colour for a | Later cards of this thread go to Closed. The rule is in Settings. | Undo');
   });
 
+  it('counts a card that went to Closed with the rule also when the page no longer has it', async () => {
+    const newer = Array.from({ length: 60 }, (_, i) => card(`hidden-${i}`, { status: 'hidden' }));
+    serve(card('a'), card('a2', { threadId: 'thread-a' }), card('b'), ...newer);
+    await moveCards([card('a')], 'hidden', { show });
+    await accept();
+    expect(shown.at(-1)?.cards.some((one) => one.id === 'a2')).toBe(false);
+    expect(notices()[0]).toContain('Another card of this thread went to Closed. Later ones will too.');
+  });
+
+  it('keeps a rule that two cards were hidden with until both are back', async () => {
+    const dusk = serve(card('a'), card('a2', { threadId: 'thread-a' }));
+    await moveCards([dusk.card('a')], 'hidden', { show });
+    const offer = extractCardToastData(toast.toasts()[0].data)!.offer!;
+    await moveCards([dusk.card('a2')], 'hidden', { show });
+    await offer.onPress();
+    await extractCardToastData(toast.toasts().find((one) => extractCardToastData(one.data)?.cardId === 'a2')!.data)!.offer!.onPress();
+    expect(dusk.rules).toHaveLength(1);
+
+    await pressZ();
+    expect([dusk.card('a2').status, dusk.rules.length]).toEqual(['open', 1]);
+    expect(notices()).toContain('Back in Open | Pick a colour for a2 | The rule stays, for another card that you hid with it.');
+    await pressZ();
+    expect([dusk.card('a').status, dusk.rules]).toEqual(['open', []]);
+  });
+
   it('goes by who a card without a thread is from, and names the workspace where there are several', async () => {
     const pull = card('a', { kind: 'pr_review', threadId: null, threadTitle: null, sender: 'GitHub' });
     const dusk = serve(pull);

@@ -2,7 +2,7 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { api, ApiError, type CardStateSnapshot, failureText } from './api';
 import { cardToastRef, type ToastOffer } from './cardToast';
 import { capital, plannedWords } from './comms-words';
-import { fromWhom, hideTarget, ruleThatHides, type HideTarget } from './rules';
+import { fromWhom, hideTarget, isOneOf, ruleThatHides, type HideTarget } from './rules';
 import type { CardStatus, DashboardSnapshot, InboxCard, PreferenceRule, Priority } from './types';
 
 /**
@@ -283,8 +283,13 @@ function hideLater(step: Step, card: InboxCard, { cards, rules, workspaces }: Da
       const { rule, snapshot } = await api.addRule({ ruleType: 'suppress', ...target });
       step.ruleId = rule.id;
       show(snapshot);
-      // Others may have been closed by hand since this card was.
-      const went = cards.filter((one) => one.status === 'open' && cardIn(snapshot, one.id)?.resolutionNote === 'suppressed_by_rule').length;
+      // Others may have been closed by hand since this card was. The page has only the newest closed ones, so
+      // one that it no longer has went with the rule if it is one of these.
+      const went = cards.filter((one) => {
+        if (one.status !== 'open') return false;
+        const after = cardIn(snapshot, one.id);
+        return after ? after.resolutionNote === 'suppressed_by_rule' : isOneOf(one, target);
+      }).length;
       const others = went === 1 ? 'Another card' : `${went} others`;
       say(id, 'Hidden from now on', {
         card,
@@ -370,8 +375,12 @@ async function restore(step: Step): Promise<void> {
     if (step.ruleId) {
       const { ruleId } = step;
       const before = step.rulesBefore?.find((rule) => rule.id === ruleId);
+      // Another card of the thread was hidden for good as well, and its notice still says so.
+      const shared = steps.some((one) => one !== step && one.ruleId === ruleId);
       // A rule that was there already is as it was, and only one that this step made goes.
-      if (!before) {
+      if (shared) {
+        alsoGone = 'The rule stays, for another card that you hid with it.';
+      } else if (!before) {
         show((await api.deleteRule(ruleId)).snapshot);
         alsoGone = 'The rule is gone.';
       } else if (!before.active) {

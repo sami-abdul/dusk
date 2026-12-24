@@ -404,6 +404,16 @@ describe('snapshot of a hidden context', () => {
     expect(names(await setHidden('Studio', true))).toEqual(['Launch in alpha']);
   });
 
+  it('leaves out a rule that has moved there, though the closed cards of its thread still name a workspace that is gone', async () => {
+    addCard('retired-done', 'retired', { status: 'done', resolvedAt: minutesAgo(1), threadId: 'split' });
+    server.store.addRule({
+      ruleType: 'suppress', workspace: 'services', matchField: 'thread_id', matchValue: 'split', matchName: 'Launch notes',
+      priorityOverride: null, reason: '', active: true,
+    });
+    expect((await snapshot()).rules).toHaveLength(1);
+    expect((await setHidden('Studio', true)).rules).toEqual([]);
+  });
+
   it('gives the rows it frees to visible contexts', async () => {
     addCard('alpha-done', 'alpha', { status: 'done', resolvedAt: minutesAgo(60) });
     addComms('alpha-quiet', 'alpha', { state: 'archived', updatedAt: minutesAgo(60) });
