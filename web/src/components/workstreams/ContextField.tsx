@@ -47,12 +47,11 @@ export interface ContextFieldProps {
 export function ContextField({ kind, id, name, value, about = null, asked, onAsked, onSave, onDone }: ContextFieldProps) {
   const own = `${kind}:${id}`;
   const [left] = useState(() => typedContext(kind, id));
-  const [joined] = useState(() => underWay.get(own));
   const [writing, setWriting] = useState(left !== null || asked);
   const [text, setText] = useState(left?.text ?? value ?? '');
   /** What stood there when they began, so that nobody writes over another window. */
   const [was, setWas] = useState(left ? left.was : value);
-  const [state, setState] = useState<'typing' | 'saving' | 'failed' | 'changed'>(!left ? 'typing' : joined ? 'saving' : 'failed');
+  const [state, setState] = useState<'typing' | 'saving' | 'failed' | 'changed'>(() => (!left ? 'typing' : underWay.has(own) ? 'saving' : 'failed'));
   const [why, setWhy] = useState(left ? 'You typed this here, and it is not saved yet.' : '');
   const [saved, setSaved] = useState(false);
   const [whole, setWhole] = useState(false);
@@ -160,18 +159,27 @@ export function ContextField({ kind, id, name, value, about = null, asked, onAsk
     if (alive.current) settled(sent);
     else if (sent.error) toast.error(`The context of “${name}” is not saved`, { description: 'Open it again. What you typed is still there.' });
   };
-  // Closed and opened again while its text was on its way
+  // Closed and opened again while its text was on its way. What another one sent as it went is on its way only now.
   useEffect(() => {
+    const turn = underWay.get(own);
+    if (!turn) return;
     let here = true;
-    void joined?.then((sent) => {
+    setState('saving');
+    void turn.then((sent) => {
       if (here) settled(sent);
     });
     return () => { here = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [joined]);
+  }, []);
 
   const latest = useRef(save);
   latest.current = save;
+  const unsent = useRef(false);
+  unsent.current = writing && state === 'typing' && (text.trim() || null) !== was;
+  // A press on Undo in a note takes the field away while the person is still in it
+  useEffect(() => () => {
+    if (unsent.current) void latest.current();
+  }, []);
   useEffect(() => {
     if (!writing) return;
     const away = () => {

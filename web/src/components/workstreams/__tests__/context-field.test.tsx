@@ -172,3 +172,22 @@ it('waits for its own text when it opens again while that is on its way', async 
   expect(onSave.mock.calls.at(-1)).toEqual(['Mine too, and', 'Mine too']);
   await act(async () => answers[2](null));
 });
+
+it('saves what the person was still typing when the field goes away', async () => {
+  const answers: ((error: unknown) => void)[] = [];
+  onSave.mockImplementation(() => new Promise((done) => { answers.push(done); }));
+  await press(button('Add context'));
+  await type('Half a sent');
+  // As a window gets narrow, the panel stands in another place at once
+  await view.again(field(), 'over the page');
+  expect(onSave.mock.calls).toEqual([['Half a sent', null]]);
+  expect([shown(), textarea()?.value, find(view.now(), (props) => props.role === 'alert')]).toEqual(['writing', 'Half a sent', null]);
+  await act(async () => answers[0](null));
+  await view.again(field({ value: 'Half a sent' }), 'over the page');
+  expect([shown(), typedContext('work', 'shop')]).toEqual(['written', null]);
+
+  // A field that nothing was typed in sends nothing
+  await press(button('Edit context'));
+  await view.unmount();
+  expect(onSave).toHaveBeenCalledTimes(1);
+});
