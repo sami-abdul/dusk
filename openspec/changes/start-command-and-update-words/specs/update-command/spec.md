@@ -15,6 +15,14 @@ The install command, the update command and About SHALL say that a version has c
 - **WHEN** a person puts a changed file back as it came, edits another one and installs again
 - **THEN** the command and About name only the other one
 
+#### Scenario: Gone from a checkout
+- **WHEN** a file that git follows is gone from a checkout, and a person installs it
+- **THEN** the command and About name that file, and the next update brings it back, also with the same version
+
+#### Scenario: Saved while the command asks
+- **WHEN** a person saves a file after the command has looked at it
+- **THEN** the next update stops at that file as at any other changed one
+
 #### Scenario: Only saved again
 - **WHEN** a file has another time and the same contents
 - **THEN** it does not count as changed

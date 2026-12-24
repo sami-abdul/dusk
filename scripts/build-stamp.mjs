@@ -15,8 +15,9 @@ const stamp = path.join(CODE, 'server', 'dist', 'build.json');
 async function version() {
   const found = await versionOf(CODE).catch(() => null);
   if (!found) return {};
-  const touched = await touchedFiles(CODE, sourceFiles(CODE, CODE === ROOT ? PARTS : undefined));
-  return { commit: found.commit, time: found.time, changes: someOf(touched ?? []) };
+  const touched = async () => (await touchedFiles(CODE, sourceFiles(CODE, CODE === ROOT ? PARTS : undefined))) ?? [];
+  // An install says which files are changed. In a build by hand the time of each has to tell.
+  return { commit: found.commit, time: found.time, changes: process.env.COMMAND_INBOX_CHANGES ?? someOf(await touched()) };
 }
 
 if (process.argv[2] === 'begin') {

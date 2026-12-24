@@ -112,8 +112,10 @@ export class SmallProduct {
   private web?: http.Server;
   /** What a person set in the terminal they type the commands in. */
   readonly terminal: NodeJS.ProcessEnv = {};
-  /** The archives that were fetched, by the branch or the commit they were asked for with. */
+  /** The archives that were asked for, by the branch or the commit they were asked for with. */
   readonly fetched: string[] = [];
+  /** The address of the repository takes each question and answers none. */
+  isSilent = false;
   port = 0;
   /** When the newest version was made, in seconds. Real ones are apart too. */
   private time = Math.floor(Date.now() / 1000) - 3600;
@@ -146,7 +148,7 @@ export class SmallProduct {
       const name = /^\/small\/archive\/(?:refs\/heads\/)?(\w+)\.tar\.gz$/.exec(pathname)?.[1];
       try {
         this.fetched.push(name!);
-        response.end(this.git('archive', '--format=tar.gz', `--prefix=small-${name}/`, name!));
+        if (!this.isSilent) response.end(this.git('archive', '--format=tar.gz', `--prefix=small-${name}/`, name!));
       } catch {
         response.writeHead(404).end();
       }

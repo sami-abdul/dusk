@@ -506,32 +506,54 @@ describe('What a person changed', () => {
     const four = 'docs/mine.md, server/src/config.js, voice/uv.lock and 1 more';
     expect(await product.works(folder, 'install', '--yes')).toContain(`in ${folder}, with changes in ${four}\n`);
     expect(built(folder).changes).toBe(four);
+    // Put back as it came, one no longer counts.
+    const config = path.join(folder, 'server/src/config.js');
+    fs.writeFileSync(config, read(config).slice(0, -1));
+    expect(await product.works(folder, 'install', '--yes')).toContain(`in ${folder}, with changes in docs/mine.md, voice/uv.lock and web/src/index.html\n`);
     // Without the original only the time of a file can tell.
     product.goOffline();
     expect(await product.works(folder, 'install', '--yes')).toContain(', with changes in README.md, docs/mine.md, server/src/config.js and 2 more\n');
   });
 
-  it('is looked for anew by each install, after a checkout with changes was brought in too', async (t) => {
+  it('is named when a file of a checkout is gone, which the same version brings back', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('git');
+    fs.rmSync(path.join(folder, 'voice/uv.lock'));
+    expect(await product.works(folder, 'install', '--yes')).toContain(`in ${folder}, with changes in voice/uv.lock\n`);
+    expect(built(folder).changes).toBe('voice/uv.lock');
+    git(folder, 'restore', 'voice/uv.lock');
+    await product.works(folder, 'update', '--yes');
+    expect(built(folder).changes).toBe('');
+    expect(read(folder, '.versions/current/voice/uv.lock')).toBe('one\n');
+  });
+
+  it('is known when a person saves a file after the command has looked at it', async (t) => {
     const product = await begin(t);
     const folder = product.get('archive');
-    const at = (name: string) => path.join(folder, name);
+    // The command asks pnpm which version it is right before it copies the files.
+    const pnpm = path.join(product.dir, 'bin/pnpm');
+    fs.writeFileSync(pnpm, read(pnpm).replace('\n', `\n[ "$1" = --version ] && echo 'My own words.' > '${folder}/README.md'\n`));
+    await product.works(folder, 'install', '--yes');
+    expect(read(folder, 'README.md')).toBe('My own words.\n');
+    product.release(2);
+    expect(await product.run(folder, 'update', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('would replace them:\n  README.md\nNothing was changed.') });
+  });
+
+  it('stays a file of the person in a copy that a checkout with changes was brought into', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('archive');
     await product.run(folder, 'install', '--yes');
     product.release(2);
     const checkout = product.get('git');
     fs.writeFileSync(path.join(checkout, 'README.md'), 'My own words.\n');
-    fs.rmSync(path.join(checkout, 'voice/uv.lock'));
-    expect(await product.works(checkout, 'update', '--folder', folder, '--yes')).toContain(', with changes in README.md and voice/uv.lock\n');
+    fs.writeFileSync(path.join(checkout, 'voice/notes.md'), 'Not in git.\n');
+    expect(await product.works(checkout, 'update', '--folder', folder, '--yes')).toContain(', with changes in README.md\n');
     expect(built(folder).changes).toBe('README.md');
-    expect(await product.works(folder, 'install', '--yes')).toContain(`in ${folder}, with changes in README.md\n`);
-
-    const config = read(folder, 'server/src/config.js');
-    fs.writeFileSync(at('README.md'), 'Version 2.\n');
-    fs.appendFileSync(at('server/src/config.js'), '\n');
-    expect(await product.works(folder, 'install', '--yes')).toContain(`in ${folder}, with changes in server/src/config.js\n`);
-    expect(built(folder).changes).toBe('server/src/config.js');
-    fs.writeFileSync(at('server/src/config.js'), config);
-    expect(await product.works(folder, 'install', '--yes')).toContain(`in ${folder}\n`);
-    expect(built(folder).changes).toBe('');
+    fs.writeFileSync(path.join(folder, 'README.md'), 'Version 2.\n');
+    await product.works(folder, 'install', '--yes');
+    product.release(3);
+    await product.works(folder, 'update', '--yes');
+    expect([read(folder, 'README.md'), read(folder, 'voice/notes.md')]).toEqual(['Version 3.\n', 'Not in git.\n']);
   });
 
   it('is known by the times of the files, and by the original only when a copy lost them', async (t) => {
@@ -747,5 +769,15 @@ describe('An update that is cut off', () => {
     expect(update.out()).toContain('Stopped. Nothing was changed.');
     expect(versions(folder)).toEqual(before);
     expect(fs.readdirSync(path.join(folder, '.versions'))).not.toContain('lock');
+
+    // Also while it waits for the internet, for something that it could do without.
+    product.isSilent = true;
+    fs.appendFileSync(path.join(folder, 'README.md'), '\n');
+    const install = product.open(folder, 'install', '--yes');
+    const asked = product.fetched.length;
+    await until(() => product.fetched.length > asked, () => `it asked for nothing, but said:\n${install.out()}`);
+    install.child.kill('SIGINT');
+    expect(await install.ended).toBe(130);
+    expect(install.out()).not.toContain('This installs');
   });
 });

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   changedInArchive, changedInCheckout, copyFiles, describe, differs, filesOfCommit, isCheckout, moveOn, nameOf, newestArchive,
-  newestOf, newsBetween, PARTS, removeFiles, sourceFiles, unpack, versionIn, versionOf,
+  newestOf, newsBetween, PARTS, removeFiles, sourceFiles, unpack, versionIn, versionOf, withChanges,
 } from './code.mjs';
 import { keepCopy, nameCopy, putBack, removeOldCopies } from './copies.mjs';
 import { makeVersion, placeProblem } from './make.mjs';
@@ -248,7 +248,7 @@ async function update(p, given) {
   const runner = await howItRuns(p);
 
   const news = now ? await newsBetween(p.root, now.commit, next.version.commit) : [];
-  say('', `This updates ${APP} in ${p.root}`, `  from ${now ? describe(now) : 'a version that does not say its date'}`, `  to   ${next.words}${next.changes}`, '');
+  say('', `This updates ${APP} in ${p.root}`, `  from ${now ? describe(now) : 'a version that does not say its date'}`, `  to   ${next.words}${withChanges(next.changes)}`, '');
   if (news.length) say('What is new:', ...news.map((line) => `  ${line}`), '');
   say(
     '  1. fetch and build the new version next to the old one, which takes a few minutes',

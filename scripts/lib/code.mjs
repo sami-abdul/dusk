@@ -67,17 +67,10 @@ export async function touchedFiles(folder, files) {
   return touched.length < came.length ? touched : null;
 }
 
-/** Those that are not as they came, or that are new. A file that was only saved again has another time too. */
-async function changedFiles(folder, files) {
-  const touched = await touchedFiles(folder, files);
-  if (!touched?.length || isCheckout(folder)) return touched;
-  const original = await originalOf(folder);
-  // Without the internet the time has to do.
-  return original ? touched.filter((name) => differs(path.join(folder, name), path.join(original, name))) : touched;
-}
-
 /** Files in a few words, at most three of them by their names. */
 export const someOf = (files) => inWords(files.length > 3 ? [...files.slice(0, 3), `${files.length - 3} more`] : files);
+/** What a version with changes says of them. */
+export const withChanges = (names) => names && `, with changes in ${names}`;
 
 const day = (time) => new Date(time * 1000).toISOString().slice(0, 10);
 export const describe = (version) => `${day(version.time)} (${version.commit.slice(0, 7)})`;
@@ -86,24 +79,25 @@ export const nameOf = (version) => `${day(version.time)}-${version.commit.slice(
 
 /** The version in a folder, the name its own folder gets, and how its files get there. */
 export async function versionIn(folder, only) {
+  const inGit = isCheckout(folder);
   const version = await versionOf(folder);
   const files = sourceFiles(folder, only);
-  const changed = await changedFiles(folder, files);
-  if (changed?.length === 0) {
-    const put = isCheckout(folder) ? (into) => filesOfCommit(folder, version.commit, into) : (into) => copyFiles(folder, into, files, version.time);
-    return { version, files, name: nameOf(version), words: describe(version), changes: '', put };
-  }
-  // Otherwise the files count as they are, under a name that only the same ones get.
+  const touched = await touchedFiles(folder, files);
+  // A file that was only saved again has another time too. Without the internet the time has to do.
+  const original = touched?.length && !inGit ? await originalOf(folder) : null;
+  const isAsItCame = (at, name) => original !== null && !differs(path.join(at, name), path.join(original, name));
+  const changed = touched && touched.filter((name) => !isAsItCame(folder, name));
+  const isPlain = changed?.length === 0;
   return {
-    version, files, name: `${version ? nameOf(version) : day(Date.now() / 1000)}-${hashOf(folder, files, changed)}`,
-    words: version ? describe(version) : 'as it is in this folder',
-    changes: changed ? `, with changes in ${someOf(changed)}` : '',
+    version, files, changes: someOf(changed ?? []), words: version ? describe(version) : 'as it is in this folder',
+    // With changes the files count as they are, under a name that only the same ones get.
+    name: isPlain ? nameOf(version) : `${version ? nameOf(version) : day(Date.now() / 1000)}-${hashOf(folder, files, changed)}`,
     put: (into) => {
-      const own = changed ?? files;
-      copyFiles(folder, into, files.filter((name) => own.includes(name)));
-      // All others get the time of the version, so that later too each file tells whether it is as it came.
-      copyFiles(folder, into, files.filter((name) => !own.includes(name)), version?.time);
-      if (version) fs.writeFileSync(path.join(into, VERSION_FILE), `commit ${version.commit}\ntime ${version.time}\n`);
+      if (isPlain && inGit) return filesOfCommit(folder, version.commit, into);
+      copyFiles(folder, into, files);
+      // The time of the version says later that a file is as it came. Looked at again, because it can have been saved since.
+      for (const name of touched ?? []) if (isAsItCame(into, name)) fs.utimesSync(path.join(into, name), version.time, version.time);
+      if (inGit) fs.writeFileSync(path.join(into, VERSION_FILE), `commit ${version.commit}\ntime ${version.time}\n`);
     },
   };
 }
@@ -258,7 +252,7 @@ async function titlesBetween(folder, from, to) {
 export async function newsBetween(folder, from, to) {
   if (from === to) return [];
   const all = `${repositoryOf(folder)}/compare/${from.slice(0, 7)}...${to.slice(0, 7)}`;
-  const titles = await titlesBetween(folder, from, to).catch(() => null);
+  const titles = await titlesBetween(folder, from, to).catch(nothing);
   if (!titles) return [all];
   const news = titles.slice(0, NAMED).map((title) => title.replace(/ \(#\d+\)$/, ''));
   return titles.length > NAMED ? [...news, `More: ${all}`] : news;
@@ -286,6 +280,12 @@ function scratch() {
   return folder;
 }
 
+/** For what a command can do without when nobody answers. Ctrl+C still ends it at once. */
+function nothing() {
+  stopped.throwIfAborted();
+  return null;
+}
+
 /** Fetches an archive from the public repository and gives back the folder it holds. */
 export async function download(address) {
   const answer = await fetch(address, { signal: AbortSignal.any([stopped, AbortSignal.timeout(120_000)]) }).catch(() => null);
@@ -302,7 +302,7 @@ export async function download(address) {
 
 export const newestArchive = (folder) => download(`${repositoryOf(folder)}/archive/refs/heads/main.tar.gz`);
 /** The version in a folder as it came, or null when it cannot be fetched. */
-const originalOf = async (folder) => download(`${repositoryOf(folder)}/archive/${(await versionOf(folder)).commit}.tar.gz`).catch(() => null);
+const originalOf = async (folder) => download(`${repositoryOf(folder)}/archive/${(await versionOf(folder)).commit}.tar.gz`).catch(nothing);
 
 /** The folder with a version in it: an archive is unpacked first, with or without a folder around its files. */
 export async function unpack(given) {
@@ -322,14 +322,14 @@ export async function unpack(given) {
   return found;
 }
 
-/** Copies files between folders, each one whole and with its time, which says with which version it came. Or with the `time` it should have. */
-export function copyFiles(from, to, files, time) {
+/** Copies files between folders, each one whole and with its time, which says with which version it came. */
+export function copyFiles(from, to, files) {
   for (const name of files) {
     const [source, target] = [path.join(from, name), path.join(to, name)];
-    const its = time ?? fs.statSync(source).mtime;
+    const { atime, mtime } = fs.statSync(source);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.copyFileSync(source, `${target}.new`);
-    fs.utimesSync(`${target}.new`, its, its);
+    fs.utimesSync(`${target}.new`, atime, mtime);
     fs.renameSync(`${target}.new`, target);
   }
 }

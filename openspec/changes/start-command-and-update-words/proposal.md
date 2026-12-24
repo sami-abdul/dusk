@@ -26,7 +26,7 @@ A copy from before the plans were left out of the archive still says "with chang
 ## Impact
 
 - `server/src/restart.ts`, `server/src/build-info.ts`, `server/src/start-checks.ts`, `server/src/index.ts`.
-- `scripts/lib/code.mjs`, `scripts/lib/update.mjs`, `scripts/lib/install.mjs`, `scripts/build-stamp.mjs`.
+- `scripts/lib/code.mjs`, `scripts/lib/update.mjs`, `scripts/lib/install.mjs`, `scripts/lib/make.mjs`, `scripts/build-stamp.mjs`.
 - `packages/shared/src/about.ts`, `web/src/components/settings/AboutSection.tsx`, `web/src/components/whatsapp/WhatsAppConnectPanel.tsx`, `web/src/components/whatsapp/whatsapp-words.ts`, `web/src/components/access/SignInPage.tsx`, `web/src/hooks/useAbout.ts` (new, taken out of `AboutSection.tsx`).
 - `.claude/rules/pull-requests.md`: the title of a pull request is what people read as news.
 - The tests of these parts: `server/src/__tests__/about.test.ts`, `server/src/__tests__/handed-out-files.test.ts`, `server/src/__tests__/restart.test.ts`, `server/src/__tests__/update-command.test.ts`, `server/src/__tests__/fixtures/small-product.ts`, `web/src/components/access/__tests__/sign-in.test.tsx`, `web/src/components/settings/__tests__/about-section.test.tsx`, `web/src/components/whatsapp/__tests__/WhatsAppConnectPanel.test.tsx`, `web/src/components/whatsapp/__tests__/whatsapp-words.test.ts`.

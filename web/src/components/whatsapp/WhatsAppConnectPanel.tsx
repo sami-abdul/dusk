@@ -120,11 +120,14 @@ export function WhatsAppPanel({
 /** What updates this copy, from any folder. The server knows where it is. */
 function UpdateCommand() {
   const { about, failed, tryAgain } = useAbout();
-  if (!about && !failed) return null;
-  return (
+  const [again, setAgain] = useState(false);
+  if (about) return <div className="wa-act"><CommandToRun command={about.updateCommand} /></div>;
+  // The first answer takes a moment. After that the button stays, so the keyboard does too.
+  return (failed || again) && (
     <div className="wa-act">
-      {about ? <CommandToRun command={about.updateCommand} />
-        : <Button type="button" size="compact" variant="secondary" onClick={tryAgain}>Show the command</Button>}
+      <Button type="button" size="compact" variant="secondary" onClick={() => { setAgain(true); tryAgain(); }}>
+        {failed ? 'Show the command' : 'Looking now'}
+      </Button>
     </div>
   );
 }

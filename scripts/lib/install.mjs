@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { PARTS, versionIn } from './code.mjs';
+import { PARTS, versionIn, withChanges } from './code.mjs';
 import { keepCopy, nameCopy } from './copies.mjs';
 import { makeVersion, placeProblem } from './make.mjs';
 import { again, APP, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
@@ -75,7 +75,7 @@ async function install(p, given) {
   const next = await step('Looking at what is here', () => versionIn(p.root, PARTS));
   const service = !given['no-service'] && await canServe();
   say(
-    `This installs ${APP} ${next.words} in ${p.root}${next.changes}`, '',
+    '', `This installs ${APP} ${next.words} in ${p.root}${withChanges(next.changes)}`, '',
     '  1. fetch its packages and build it, which takes a few minutes and about 400 MB',
     service ? '  2. start it now, and again whenever you log in' : '  2. say how to start it in this terminal', '',
     `Your inbox will be in ${p.data}.`,
