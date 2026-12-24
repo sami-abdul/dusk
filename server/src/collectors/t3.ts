@@ -170,9 +170,16 @@ function defaultNote(rawDef: string | null | undefined): Pick<NeedsOperatorItem,
   return { defaultNote: text.length > 500 ? `${text.slice(0, 499)}…` : text };
 }
 
+/** The words that say like "none" that there is no default. */
+const NO_DEFAULT = /^(?:no(?=\s*(?:[.,;:!]|$))|n\s*\/\s*a|not applicable|no default|tbd|to be (?:decided|determined)|undecided)(?![\w-])/i;
+/** A default without the marks around its words. */
+const plainDefault = (rawDef: string) => rawDef.replace(/[*_`"\u201c\u201d]/g, '').trim().replace(NO_DEFAULT, 'none');
+
 /** Whether the agent does something by this default. By "none", "-", "wait" and "none, because main is red" nothing happens. In doubt it does. */
-const namesStep = (rawDef: string): boolean => !/^(?:no\b)?[^\p{L}\p{N}]*$/iu.test(rawDef) &&
-  (Boolean(proposedDefaultAction(rawDef)) || ownDefault({ defaultAction: '', defaultNote: rawDef })?.rests === false);
+function namesStep(rawDef: string): boolean {
+  const line = plainDefault(rawDef);
+  return /[\p{L}\p{N}]/u.test(line) && (Boolean(proposedDefaultAction(line)) || !ownDefault({ defaultAction: '', defaultNote: line })?.rests);
+}
 
 function splitInlineNumbered(text: string): string[] | null {
   const trimmed = text.trim();
@@ -420,11 +427,11 @@ export function isNoOpAsk(ask: string): boolean {
   const remainder = trimmed.slice(leadMatch[0].length).trim();
   if (!remainder) return true;
 
-  // Never treat a trailing contrast, command, URL, or concrete operator action as a no-op
-  if (/`[^`]+`|https?:\/\//i.test(remainder)) return false;
+  // Never treat a trailing question, contrast, command, URL, or concrete operator action as a no-op
+  if (/[?\uff1f\u061f]|`[^`]+`|https?:\/\//i.test(remainder)) return false;
   if (/\b(?:but|except|however|unless|if|until|only)\b/i.test(remainder)) return false;
   if (
-    /\b(?:confirm|approve|override|reply|decide|choose|pick|select|press\s+\w+|run|login|log\s+in|sign\s+in|grant|auth(?:orize|enticate)?|reauth|oauth|sso|token|credential|send|review|merge|deploy|restart|fix|share|provide|upload|click|accept|enable|disable|rotate|revoke)\b/i.test(
+    /\b(?:confirm|approve|override|reply|decide|choose|pick|select|press\s+\w+|run|login|log\s+in|sign\s+in|grant|auth(?:orize|enticate)?|reauth|oauth|sso|token|credential|send|review|merge|deploy|restart|fix|share|provide|upload|click|accept|enable|disable|rotate|revoke|tell(?!\s+you\b)|say|want|prefer)\b/i.test(
       remainder
     )
   ) {
@@ -2405,6 +2412,33 @@ export function resolveDeicticAskText(
   return out;
 }
 
+/** The mark of a point in a list, such as "- ", "- [ ] ", "2. " or "(3) ". */
+const POINT = /^\s*(?:[-*+\u2022]\s+(?:\[ ?\]\s+)?|\(?(\d{1,2})[.)]\s+)/;
+
+/**
+ * What stands behind `Needs operator:` or `Default:`, from the words of that line and the lines below it as they are. Agents
+ * also leave the line empty and write below it, as one text or as a list. Each point of a list is a text of its own.
+ */
+function textsOf([first, ...below]: readonly string[]): string[] {
+  const top = first ? null : POINT.exec(below[0] ?? '');
+  if (!top) return [[first, ...below.map((line) => line.trim())].join(' ').trim()];
+  const depth = below[0].search(/\S/);
+  const texts: string[] = [];
+  for (const line of below) {
+    const mark = POINT.exec(line);
+    // What is set in further, or has a mark of the other kind, belongs to the point above it.
+    if (mark && Boolean(mark[1]) === Boolean(top[1]) && line.search(/\S/) <= depth + 1) texts.push(line.slice(mark[0].length).trim());
+    else texts.push(`${texts.pop()} ${line.trim()}`);
+  }
+  return texts;
+}
+
+/** A link or "#12" with a few words before it, or a path alone behind a colon: "PR: https://…, checks green", "Branch: feat/new-price". */
+const NAMES_PLACE = /^[^\p{L}\p{N}]*(?:[\p{L}\p{N}]+[^\p{L}\p{N}]+){0,6}?(?:https?:\/\/|#\d)|^[^:]{1,40}:\s*`?[\w.-]+\/[\w./-]+`?\.?$/iu;
+const NAMES_STEP = /\b(?:I|we|will|then|next|once|after|when|until|tonight|tomorrow|later|soon|at \d+)\b/i;
+/** Whether a line says where something is, and nothing that the agent does with it. */
+const isPlace = (line: string) => NAMES_PLACE.test(line) && !NAMES_STEP.test(line.replace(/https?:\/\/\S+/g, ' '));
+
 export function parseClosingBlock(
   text: string,
   anchorIso?: string,
@@ -2414,8 +2448,11 @@ export function parseClosingBlock(
   const cleaned = stripFencedCodeBlocks(text);
   const tailOffset = Math.max(0, cleaned.length - 3500);
   const tail = cleaned.slice(tailOffset);
-  const lines = tail.split(/\r?\n/).map((l) => l.trim()
+  const raw = tail.split(/\r?\n/);
+  const lines = raw.map((l) => l.trim()
     .replace(/^\*\*(NEEDS YOU|DONE|RUNNING|FAILED)\*\*$/, '$1')
+    .replace(/^(?:[-*\u2022]|#{1,6})\s+(?=(?:\*\*)?(?:Needs operator|Default)(?:\*\*)?:)/i, '')
+    .replace(/^\*\*((?:Needs operator|Default):(?:(?!\*\*).)+)\*\*$/i, '$1')
     .replace(/^\*\*(Needs operator|Default)(?::\*\*|\*\*:)\s*/i, '$1: '));
   let stateIdx = -1;
   let state: ParsedClosingBlock['state'] | null = null;
@@ -2431,8 +2468,10 @@ export function parseClosingBlock(
   if (!state || stateIdx === -1) return null;
 
   const items: NeedsOperatorItem[] = [];
-  let currentAsk: string | null = null;
-  let currentDef: string | null = null;
+  /** The words behind `Needs operator:` and behind its `Default:`, line by line, as `textsOf` takes them. */
+  let currentAsk: string[] | null = null;
+  let currentDef: string[] | null = null;
+  let askIsOver = false;
   let hadExplicitAskLine = false;
   let goesOn = false;
 
@@ -2452,46 +2491,57 @@ export function parseClosingBlock(
   };
 
   const flushCurrent = () => {
-    if (currentAsk && !isNoOpAsk(currentAsk)) {
-      pushAskWithDefault(currentAsk, currentDef);
-    } else if (currentDef) {
-      goesOn ||= namesStep(currentDef);
-    }
+    const before = items.length;
+    const asks = currentAsk ? textsOf(currentAsk) : [];
+    const defaults = currentDef ? textsOf(currentDef) : [];
+    const shared = defaults.join('; ') || null;
+    const own = defaults.length > 1 ? defaults : splitInlineNumbered(shared ?? '') ?? [];
+    hadExplicitAskLine ||= asks.some(Boolean);
+    asks.forEach((ask, at) => {
+      // One default is for every point of a list.
+      if (!isNoOpAsk(ask)) pushAskWithDefault(ask, asks.length > 1 && own.length === asks.length ? own[at] : shared);
+    });
+    if (shared && items.length === before) goesOn ||= namesStep(shared);
     currentAsk = null;
     currentDef = null;
+    askIsOver = false;
   };
+  const asksNothing = () => !currentAsk || textsOf(currentAsk).every(isNoOpAsk);
+  const saysNothing = (def: string[]) => /^(?:none|nothing|wait)?\W*$/i.test(plainDefault(textsOf(def).join(' ')));
 
   for (let i = stateIdx + 1; i < lines.length; i++) {
     const line = lines[i];
     if (!line) {
-      if (currentDef !== null) flushCurrent();
+      if (currentDef?.some(Boolean)) flushCurrent();
       continue;
     }
     if (/^---+$/.test(line) || line === 'NEEDS YOU' || line === 'DONE' || line === 'RUNNING' || line === 'FAILED') {
       flushCurrent();
       continue;
     }
-    const askMatch = line.match(/^Needs operator:\s*(.+)$/i);
+    const askMatch = line.match(/^Needs operator:\s*(.*)$/i);
     if (askMatch) {
-      hadExplicitAskLine = true;
       flushCurrent();
-      currentAsk = askMatch[1].trim();
+      currentAsk = [askMatch[1].trim()];
       continue;
     }
-    const defMatch = line.match(/^Default:\s*(.+)$/i);
+    const defMatch = line.match(/^Default:\s*(.*)$/i);
     if (defMatch) {
-      const defText = defMatch[1].trim();
-      currentDef = currentDef ? `${currentDef} ${defText}` : defText;
+      currentDef = [...(currentDef ?? []), defMatch[1].trim()];
       continue;
     }
     if (currentDef !== null) {
       // Preserve wrapped continuation lines of Default: (e.g. "Default: Save a draft\nand email the team when ready").
-      currentDef = `${currentDef} ${line}`.trim();
+      // Right under "Default: none" can stand where the work is, which is no part of it when nothing is asked.
+      if (!(asksNothing() && saysNothing(currentDef) && isPlace(line))) currentDef.push(raw[i]);
       continue;
     }
-    if (currentAsk) {
-      currentAsk = `${currentAsk} ${line}`.trim();
-      continue;
+    if (currentAsk !== null) {
+      // An ask that stands below its line ends with a blank one, unless its list goes on after that.
+      const top = currentAsk[0] ? undefined : currentAsk[1];
+      const isInList = top !== undefined && POINT.test(top) && (POINT.test(raw[i]) || raw[i].search(/\S/) > top.search(/\S/));
+      askIsOver ||= top !== undefined && !lines[i - 1] && !isInList;
+      if (!askIsOver) currentAsk.push(raw[i]);
     }
   }
   flushCurrent();
@@ -2583,6 +2633,16 @@ export function withoutClosingLines(draft: string, endsMessage = false): string 
     end = i;
   }
   return draft.split('\n').slice(0, end).join('\n').trim();
+}
+
+const CLOSING_LINE = /^\s*(?:(?:[-*\u2022]|#{1,6})\s+)?(?:\*\*)?(?:Needs operator|Default)(?:\*\*)?:/i;
+
+/** What the agent says above its closing lines, and what below them. */
+export function besideClosing(text: string): string[] {
+  const lines = text.split('\n');
+  const seen = text.replace(FENCED_CODE, (code) => code.replace(/[^\n]/g, 'x')).split('\n');
+  const at = seen.findLastIndex((line) => STATE_LINE.test(line));
+  return at < 0 ? [text] : [lines.slice(0, at), lines.slice(at + 1).filter((line) => !CLOSING_LINE.test(line))].map((part) => part.join('\n'));
 }
 
 /** A draft in an agent's message. `raw` still has the closing lines, as older versions stored it. One that was cut ends with the mark of that. */

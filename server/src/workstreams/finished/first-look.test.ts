@@ -29,6 +29,10 @@ describe('what the first look finds without a plan', () => {
     ['the agent goes on', { messages: [ORDER, report(closing('RUNNING'))] }],
     ['it needs the person', { messages: [ORDER, report(closing('NEEDS YOU', 'pick a colour'))] }],
     ['it says done and still needs something', { messages: [ORDER, report(closing('DONE', 'pick a colour'))] }],
+    ['it says so in a list', { messages: [ORDER, report('The new price is ready.\n\nDONE\n- Needs operator: approve the new price\n- Default: none')] }],
+    ['it says so on the lines below', { messages: [ORDER, report('The new price is ready.\n\nDONE\nNeeds operator:\n- Approve the new price\nDefault: none')] }],
+    ['it says so below a line in bold', { messages: [ORDER, report('The new price is ready.\n\nDONE\n**Needs operator:**\n\nApprove the new price.\n\n**Default:** none')] }],
+    ['it needs nothing and then asks', { messages: [ORDER, report(closing('DONE', 'Nothing now. Which of the two headlines do you prefer?'))] }],
     ['it only sounds done', { messages: [ORDER, report('All done, everything is finished!')] }],
     ['it wrote something after that', { messages: [ORDER, report(REPORT), wrote('more', 'assistant', 'One more look at the menu.', 11)] }],
     ['the person wrote since', { messages: [ORDER, report(REPORT), wrote('next', 'user', 'And the menu?', 12, { runId: 'run-2' })], runs: [RUN, { id: 'run-2', status: 'running' }] }],
@@ -89,7 +93,10 @@ describe('the default in the closing block', () => {
 
   it.each([
     'Needs operator: none\nDefault: none', 'Needs operator: Nothing.\nDefault: Nothing', 'Needs operator: none', '', '**Needs operator:** none\n**Default:** -',
-    'Needs operator: none\nDefault: none, all of it is merged.', 'Needs operator: none\nDefault: wait',
+    'Needs operator: none\nDefault: none, all of it is merged.', 'Needs operator: none\nDefault: wait', 'Needs operator: none\nDefault: `none`',
+    'Needs operator: none\nDefault: no default.', 'Needs operator: No decision needed.\nDefault: none', '- Needs operator: none\n- **Default:** none',
+    `Needs operator: none\nDefault: none\nPR ${PULL}, checks green`, 'Needs operator: none\nDefault: none\nPull request: #7', 'Needs operator: none\nDefault: none\nBranch: `feat/faster-start`',
+    'Needs operator:\nnone\nDefault:\nnone', `**Needs operator:**\n- none\n**Default:**\n\n${PULL}`, 'Needs operator: none\nDefault: none\nbecause it is live already',
   ])('leaves the work done when it names nothing that the agent does next: %j', (lines) => {
     expect(block(lines)).toMatchObject({ messageId: 'report' });
   });
@@ -98,8 +105,40 @@ describe('the default in the closing block', () => {
     'Needs operator: Nothing\nDefault: I look at the live page at 12:00 tomorrow, and open the next part if Dana agrees.', 'Needs operator: none\nDefault: merge it tonight',
     'Needs operator: none\nDefault: none until noon, then I look again', 'Default: I go on with the menu.', 'Needs operator: none\nDefault: I go on\nwith the menu.',
     'Needs operator: none\nDefault: wait for the tests\nand merge it then.', 'Needs operator: none\nDefault: stop the old preview', 'Needs operator: none\nDefault: merge it once the tests stay green',
+    'Needs operator: none\nDefault: n/a, I merge it tonight once main is green', 'Needs operator: none\nDefault: No default. I look at 12:00 and open the next part.',
+    'Needs operator: No decision needed\nDefault: wait until the tests are green, then merge it', '- Needs operator: none\n- Default: I publish it at 18:00',
+    'Needs operator: none\nDefault: none\nI merge it at 18:00 once main is green.', `Needs operator: none\nDefault: none\nPR ${PULL}, I merge it tonight`,
+    'Needs operator: none\nDefault: none\nPR: #7\nI look at the live page at 12:00.', '**Needs operator:** none\n**Default:**\n- I merge it at 18:00.', 'Needs operator: none\nDefault:\n\nmerge it tonight',
   ])('says that the agent goes on: %j', (lines) => {
     expect(block(lines)).toBeNull();
+  });
+});
+
+describe('a question beside the closing block', () => {
+  const said = (above: string, below = '') => look({ messages: [ORDER, report(`${above}\n\n${closing('DONE')}${below}`)] });
+
+  it.each([
+    'The new page is ready. Should I delete the old one, or keep it?', 'The new page is ready.\n\nWhich of the two headlines do you prefer?', 'The new page is ready. I need your VAT number for the footer.',
+    'The new page is ready. Shall I merge it?', 'The new page is ready. Can you have a look? And should the old one stay?', 'The new page is ready. Try both headlines and tell me which one you prefer.',
+    'The new page is ready. Once you have looked at it, I will merge it.', 'The new page is ready. Test it and tell me when I can merge it.',
+  ])('keeps the work from being done: %j', (text) => {
+    expect(said(text)).toBeNull();
+    expect(said('The new page is ready.', `\n\n${text}`)).toBeNull();
+  });
+
+  it.each([
+    'The new page is ready. I can also do the menu, if you like.', 'The new page is ready. Do you want me to do the menu too?', 'You asked whether the page can be faster. It is twice as fast now.',
+    'Why was it slow? Because it loaded every picture. That is over.', '```\nShould I delete it?\n```\nThat question is gone from the new page.',
+    // The look is what finished work waits for.
+    'The new page is ready. Can you have a look?', 'The new page is ready. Please review the pull request.', 'The new page is ready. Does it look right to you?', 'The new page is ready. What do you think?',
+    'The new page is ready. Try it on your phone and tell me what you think.', 'The new page is ready. I am waiting for your review.', 'The new page is ready. Is this what you had in mind?',
+  ])('leaves it done when that asks for nothing but a look: %j', (text) => {
+    expect(said(text)).toMatchObject({ messageId: 'report' });
+    expect(said('The new page is ready.', `\n\n${text}`)).toMatchObject({ messageId: 'report' });
+  });
+
+  it('counts for nothing in a draft for somebody else', () => {
+    expect(look({ messages: [ORDER, report(`The new page is ready.\n\n**Draft for Dana, email**\n\nHi Dana, which headline do you prefer?\n\n${closing('DONE')}`)] })).toMatchObject({ messageId: 'report' });
   });
 });
 
@@ -171,6 +210,17 @@ describe('an agent that went on in several runs', () => {
     const more = twoRuns(REPORT, THANKS, [FILES, { ...NO_FILES, runId: 'run-2' }]);
     expect(look(more, { wroteAt: Date.parse(minute(15)) })).toBeNull();
     expect(look({ ...more, messages: [THEIRS, second(THANKS)] }, { wroteAt: Date.parse(minute(15)) })).toBeNull();
+  });
+
+  it('counts nothing of a run that was at work when the person wrote, once their words began a run of their own', () => {
+    const asked = wrote('asked', 'user', 'How do I open the menu?', 5, { runId: 'run-2' });
+    const later = { ...RUN_2, userMessageId: 'asked' };
+    const answer = second(`With the button at the top.\n\n${closing('DONE')}`);
+    const more: Ending = { messages: [ORDER, asked, report('I am at the start page.'), answer], runs: [RUN, later], pullRequests: [pull('created', 3)] };
+    expect(look({ ...more, checkpoints: [FILES, { ...NO_FILES, runId: 'run-2' }] })).toBeNull();
+    // What their own run made counts, and so does a run that they only told something more.
+    expect(look({ ...more, checkpoints: [FILES, { ...FILES, runId: 'run-2' }] })).toMatchObject({ messageId: 'report-2', url: null });
+    expect(look({ ...more, messages: [ORDER, { ...asked, runId: 'run-1' }, report('I am at the start page.'), answer], checkpoints: [FILES, { ...NO_FILES, runId: 'run-2' }] })).toMatchObject({ messageId: 'report-2', url: PULL });
   });
 
   it('leaves to the plan what the plan has read', () => {

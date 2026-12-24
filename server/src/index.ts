@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { T3_ASKS } from './t3-host/adapter.js';
 import { ANOTHER_ON_ITS_WAY, NO_WORD } from './t3-host/answer-question.js';
-import { REWORDED } from './t3-host/asks.js';
+import { lastSaid, REWORDED } from './t3-host/asks.js';
 import { scoped, whyClosed } from './t3-host/linked-cards.js';
 import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linked-source.js';
 import { refusalOf, type NewThread } from './t3-host/new-thread.js';
@@ -3134,7 +3134,7 @@ export async function createApp(opts?: {
         end();
         return alreadySent(attempt, earlier.sent, message, { about });
       }
-      if (!found) return reply.code(404).send({ error: 'This finished work is no longer here, so nothing was sent. Reload to see what is.' });
+      if (!found) return reply.code(404).send({ error: unclearTries.has(req) ? MAY_BE_THERE : 'This finished work is no longer here, so nothing was sent. Reload to see what is.' });
       const { piece, thread } = found;
       if (attachments.length && piece.environmentId !== config.t3EnvironmentId) {
         return reply.code(409).send({ error: filesStayHere(piece.machine), dispatchFailedBeforeDelivery: true });
@@ -3153,9 +3153,11 @@ export async function createApp(opts?: {
       const sent = await sendByName(req, reply, {
         attempt, ids, earlier, words, openAsk, to: { threadId: thread, askMessageId: null },
         refused: environments.machineKeepsBack(piece.environmentId, piece.machine) ?? comesFirst,
-        send: () => environments.write(piece, words, ids, (said) => {
+        send: () => environments.write(piece, words, ids, (marks) => {
           finished.look();
-          return finished.hasNewer(piece, said) ? new HostError('The agent has finished something newer there. Nothing was sent. Look at that first.', 409) : null;
+          if (finished.hasNewer(piece, lastSaid(marks))) return new HostError('The agent has finished something newer there. Nothing was sent. Look at that first.', 409);
+          // What they wrote there ended this piece, also when it was these words from another device.
+          return marks.some(({ human, at }) => human && at > Date.parse(piece.at)) ? new HostError('You have written there since. Nothing was sent.', 409) : null;
         }),
       });
       if (!sent) return reply;
