@@ -209,7 +209,6 @@ export const commsMessageSchema = z.object({
   automatedEvidence: z.boolean().optional(),
   truncated: z.boolean().optional(),
   syntheticId: z.boolean().optional(),
-  keyAt: z.string().optional(),
 }) satisfies z.ZodType<CommsMessage>;
 
 export const commsItemSchema = z.object({
@@ -232,6 +231,7 @@ export const commsItemSchema = z.object({
   sourceMessageId: nullableText.optional(),
   lastInboundAt: nullableText.optional(),
   lastActivityAt: nullableText.optional(),
+  keyAt: z.string().optional(),
   waitReason: z.enum([
     'operator_replied', 'automated', 'acknowledged', 'call', 'unparsed',
     'archive_backfill', 'bridge_stub', 'handled_by_team', 'resolved_by_reconciler',

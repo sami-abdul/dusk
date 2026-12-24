@@ -1656,7 +1656,7 @@ export interface ParsedMessageBlock {
   tailBlock: string;
   isOperatorLast: boolean;
   subjectOverride?: string;
-  messages: CommsMessage[];
+  messages: (CommsMessage & WrittenAt)[];
   /** Email only: first `To:` recipient, used to tie an operator reply to the contact's thread. */
   recipient?: string;
   /** The newest message's own words, without a generated summary, for acknowledgment checks. */
@@ -1667,37 +1667,38 @@ export interface ParsedMessageBlock {
   lastSenderAddress?: string;
 }
 
-type WrittenAt = Pick<CommsMessage, 'sentAt' | 'keyAt'>;
+/** When a message was written, and the time it has in keys if that is another one. */
+interface WrittenAt {
+  sentAt: string | null;
+  keyAt?: string;
+}
 const isoOf = (ms: number): string | null => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
 
 /**
- * A clock without a zone is the person's own. `wall` is that clock written as if it were UTC, and
- * `earlier` the moment earlier versions took it for.
+ * A clock without a zone is the person's own. `wall` is that clock written as if it were UTC. Earlier
+ * versions took it for Pakistan's, and keys still do, so they stay when the person's zone changes.
  */
-function onPersonClock(wall: number, earlier: number): WrittenAt {
+function onPersonClock(wall: number): WrittenAt {
   const sentAt = isoOf(momentOf(wall));
-  const keyAt = isoOf(earlier);
+  const keyAt = isoOf(wall - 5 * 3600_000);
   return keyAt === null || keyAt === sentAt ? { sentAt } : { sentAt, keyAt };
 }
 
 function parseWaTimestamp(rawTs: string): WrittenAt {
   const m = rawTs.trim().match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(?::(\d{2}))?(?:\s+([+-]\d{2}:\d{2}))?$/);
   if (!m) return { sentAt: null };
-  const clock = `${m[1]}T${m[2]}:${m[3] ?? '00'}`;
-  return m[4]
-    ? { sentAt: isoOf(Date.parse(clock + m[4])) }
-    : onPersonClock(Date.parse(`${clock}Z`), Date.parse(`${clock}+05:00`));
+  const wall = `${m[1]}T${m[2]}:${m[3] ?? '00'}`;
+  return m[4] ? { sentAt: isoOf(Date.parse(wall + m[4])) } : onPersonClock(Date.parse(`${wall}Z`));
 }
 
-/** The text ends with a clock, or with the year behind it, so no zone is named. */
-const NO_ZONE_RE = /(?<![+\-\d])\d{1,2}:\d\d(?::\d\d(?:\.\d+)?)?(?:\s*[ap]m)?(?:\s+\d{4})?$/i;
+/** A clock with an offset or a word behind it, such as `10:22 +0500` or `10:22 am UTC`. */
+const NAMES_ZONE_RE = /\d:\d\d(?::\d\d(?:\.\d+)?)?(?:\s*[ap]m\b)?\s*(?![ap]m\b)(?:[a-z]|[+-]\d)/i;
 
 function parseMailTime(text: string): WrittenAt {
-  // This takes a clock without a zone for the server's own.
-  const read = Date.parse(text);
-  return NO_ZONE_RE.test(text)
-    ? onPersonClock(Date.parse(`${text} UTC`) || Date.parse(`${text}Z`), read)
-    : { sentAt: isoOf(read) };
+  if (NAMES_ZONE_RE.test(text)) return { sentAt: isoOf(Date.parse(text)) };
+  // A day alone always counted from midnight on UTC, which is five o'clock on the clock of the keys.
+  if (/^\d{4}-\d\d-\d\d$/.test(text)) return onPersonClock(Date.parse(`${text}T05:00Z`));
+  return onPersonClock(Date.parse(`${text} UTC`) || Date.parse(`${text}Z`));
 }
 
 const MAX_COMMS_MSG_CHARS = 4000;
@@ -2267,7 +2268,7 @@ export function extractLastMessages(
     .join('\n')
     .slice(0, 2400);
 
-  const structured: CommsMessage[] = messages.map((m) => {
+  const structured: ParsedMessageBlock['messages'] = messages.map((m) => {
     const truncated = m.text.length > MAX_COMMS_MSG_CHARS;
     const boundedText = truncated ? m.text.slice(0, MAX_COMMS_MSG_CHARS) : m.text;
     return {
@@ -2792,7 +2793,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
           messages = [...prevMessages, ...messages];
         }
       }
-      const cleanMessages = messages.map(({ _hasExplicitSentAt: _ignored, ...rest }) => rest);
+      const cleanMessages = messages.map(({ _hasExplicitSentAt: _ignored, keyAt: _key, ...rest }) => rest);
       const updatedIso = lastActivityIso(cleanMessages, entry.mtimeMs);
       for (const candidate of group) loadedCache.delete(candidate.f);
 
@@ -2840,8 +2841,9 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
       }
       const latest = channel === 'Calls' ? parsed.lastLine : `${parsed.lastSender}: ${parsed.lastLine}`;
       const inbound =
-        cleanMessages.findLast((message) => !message.isOperator && message.external !== false) ??
-        cleanMessages.findLast((message) => !message.isOperator);
+        messages.findLast((message) => !message.isOperator && message.external !== false) ??
+        messages.findLast((message) => !message.isOperator);
+      const keyAt = (inbound ?? messages.at(-1))?.keyAt;
       items.push({
         id,
         workspace,
@@ -2849,6 +2851,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         sourceMessageId: inbound?.id ?? null,
         lastInboundAt: inbound?.sentAt ?? null,
         lastActivityAt: cleanMessages.at(-1)?.sentAt ?? null,
+        ...(keyAt ? { keyAt } : {}),
         direction: attention.direction,
         state: attention.state,
         conversationKey,

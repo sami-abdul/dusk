@@ -58,11 +58,17 @@ function normalizeCommsEventText(value: string | null | undefined): string {
   return typeof value === 'string' ? value.normalize('NFKC').trim().replace(/\s+/g, ' ') : '';
 }
 
+const commsShownAt = (item: CommsItem) => item.lastInboundAt ?? item.lastActivityAt;
 /** When the newest message was written, by the time it has in keys. */
-function commsEventAt(item: CommsItem): string | null | undefined {
-  const messages = item.messages ?? [];
-  const newest = item.sourceMessageId ? messages.findLast((m) => m.id === item.sourceMessageId) : messages.at(-1);
-  return newest?.keyAt ?? item.lastInboundAt ?? item.lastActivityAt;
+const commsEventAt = (item: CommsItem) => item.keyAt ?? commsShownAt(item);
+
+/** Whether a conversation as its source has it now is an older copy of what is stored. */
+function isOlderCopy(item: CommsItem, stored: CommsItem): boolean {
+  const older = (at: typeof commsShownAt) => Date.parse(at(item) ?? '') < Date.parse(at(stored) ?? '');
+  if (older(commsEventAt) === older(commsShownAt)) return older(commsShownAt);
+  // The person's zone moved one of the times. The messages tell: an older copy ends with one that has others behind it.
+  return item.sourceMessageId !== stored.sourceMessageId &&
+    Boolean(stored.messages?.some((message) => message.id === item.sourceMessageId));
 }
 
 function legacyCommsEventKey(item: CommsItem): string {
@@ -194,7 +200,7 @@ const DRAFT_QUESTION_HOLD_MS = 30 * 60_000;
 const COMMS_COLUMNS = [
   'workspace', 'channel', 'direction', 'state', 'contact', 'subject', 'preview', 'full_text', 'messages_json', 'source_file',
   'thread_id', 'thread_link', 'updated_at', 'conversation_key', 'wait_reason', 'source_message_id', 'last_inbound_at',
-  'last_activity_at', 'event_key', 'linked_reply_json',
+  'last_activity_at', 'key_at', 'event_key', 'linked_reply_json',
 ];
 // Every pass lists all recent conversations, and nearly all are as they were. Those are not written again.
 const UPSERT_COMMS = `INSERT INTO comms_items (id, created_at, ${COMMS_COLUMNS.join(', ')})
@@ -532,7 +538,7 @@ export class Store {
       this.db.exec('ALTER TABLE cards ADD COLUMN ask_message_id TEXT');
     }
     const commsCols = this.db.prepare('PRAGMA table_info(comms_items)').all() as { name: string }[];
-    for (const column of ['source_message_id', 'last_inbound_at', 'last_activity_at', 'event_key', 'linked_reply_json']) {
+    for (const column of ['source_message_id', 'last_inbound_at', 'last_activity_at', 'key_at', 'event_key', 'linked_reply_json']) {
       if (!commsCols.some((c) => c.name === column)) {
         this.db.exec('ALTER TABLE comms_items ADD COLUMN ' + column + ' TEXT');
       }
@@ -3212,10 +3218,7 @@ export class Store {
           : commsEventKey(existing))
       : null;
     const changed = Boolean(existing && existingEventKey !== eventKey);
-    // A time without a zone may have been read on another clock before, so an older copy is older by both times.
-    const isOlder = (at: (of: CommsItem) => string | null | undefined) =>
-      Boolean(existing && Date.parse(at(item) ?? '') < Date.parse(at(existing) ?? ''));
-    if (changed && isOlder(commsEventAt) && isOlder((of) => of.lastInboundAt ?? of.lastActivityAt)) return;
+    if (changed && existing && isOlderCopy(item, existing)) return;
 
     const suppression = suppressionKey({ ...item, channel: normalizedChannel, conversationKey });
     const storedSuppression = this.getMeta(suppression);
@@ -3269,6 +3272,7 @@ export class Store {
         item.sourceMessageId ?? null,
         item.lastInboundAt ?? null,
         item.lastActivityAt ?? null,
+        item.keyAt ?? null,
         eventKey,
         item.linkedReply ? JSON.stringify({
           ...item.linkedReply, draftSaved: existing?.linkedReply?.draftSaved || item.linkedReply.draftSaved,
@@ -3557,6 +3561,7 @@ export class Store {
       sourceMessageId: r.source_message_id ? String(r.source_message_id) : null,
       lastInboundAt: r.last_inbound_at ? String(r.last_inbound_at) : null,
       lastActivityAt: r.last_activity_at ? String(r.last_activity_at) : null,
+      ...(r.key_at ? { keyAt: String(r.key_at) } : {}),
       conversationKey: r.conversation_key ? String(r.conversation_key) : null,
       waitReason: r.wait_reason ? (String(r.wait_reason) as CommsWaitReason) : null,
       sourceFile: r.source_file ? String(r.source_file) : null,

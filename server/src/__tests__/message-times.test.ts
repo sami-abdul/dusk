@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { collectVaultComms } from '../collectors/comms.js';
 import { Store } from '../db.js';
-import { setPersonTimeZone } from '../person-time.js';
+import { personToday, setPersonTimeZone } from '../person-time.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
 
 let vaultDir: string;
@@ -36,6 +36,11 @@ const write = (name: string, text: string) => {
 const CHAT = [
   '[2026-12-17 09:05:00] Dana Reyes: Can you send the menu?', '[2026-12-17 09:20] Operator: Here it is.',
   '[2026-12-17 18:30:10] Dana Reyes: Can you also send the price list?',
+];
+/** Still open, and so long that the message it is known by is no longer stored with it. */
+const LONG_CHAT = [
+  ...CHAT, '[2026-12-17 18:31:00] Dana Reyes: Thanks for the photos!',
+  ...Array.from({ length: 45 }, (_, i) => `[2026-12-17 18:32:${i + 10}] Operator: Photo ${i + 1} is up.`),
 ];
 const chat = (lines = CHAT) =>
   write('2026-12-17-dana-reyes-whatsapp.md', `---\ntitle: "Dana Reyes on WhatsApp, 17 December 2026"\n---\n# Dana Reyes on WhatsApp\n\n~~~text\n${lines.join('\n')}\n~~~\n`);
@@ -71,6 +76,9 @@ describe('the times of chats and mails', () => {
       id: 'email_14bc1cfbc5d3', sender: 'Omar Haddad <omar@lumen.example>', isOperator: false, sentAt: '2026-12-17T05:22:00.000Z', text: 'Can you approve the banner?', syntheticId: true,
     }]);
     expect(Missive.fullText).toBe('[00:05] Mina Park: Could you call me tomorrow?');
+    expect([WhatsApp.keyAt, Email.keyAt]).toEqual([undefined, undefined]);
+    mail('2026-12-17');
+    expect(times(read().Email)).toEqual(['2026-12-17T00:00:00.000Z']);
   });
 
   it.each([
@@ -102,6 +110,14 @@ describe('the times of chats and mails', () => {
       expect([own, times(read().Email)]).toEqual([own, ['2026-12-17T15:22:00.000Z']]);
     }
   });
+
+  it.each(['Pacific/Honolulu', 'America/New_York', 'Asia/Tokyo', 'Pacific/Auckland'])('stay on their day in %s when a mail names no more than that', (person) => {
+    runs('UTC', person);
+    for (const day of ['2026-12-17', '17 December 2026']) {
+      mail(day);
+      expect([day, personToday(new Date(times(read().Email)[0]!))]).toEqual([day, '2026-12-17']);
+    }
+  });
 });
 
 describe('a message whose time moves', () => {
@@ -110,17 +126,22 @@ describe('a message whose time moves', () => {
     return Object.fromEntries(store.listComms().map((item) => [item.channel, item]));
   };
 
-  it.each(['Europe/Berlin', 'Asia/Tokyo', 'America/New_York'])('does not come in again when the person turns out to live in %s', (person) => {
+  it.each([
+    ['Europe/Berlin', CHAT], ['Asia/Tokyo', CHAT], ['America/New_York', CHAT], ['America/New_York', LONG_CHAT],
+  ])('does not come in again when the person turns out to live in %s', (person, lines) => {
     // The clock on which earlier versions read chats and, on this computer, mails.
     runs('Asia/Karachi', 'Asia/Karachi');
-    chat();
+    chat(lines);
     mail();
     const before = pass();
+    expect([before.WhatsApp.state, before.Email.state]).toEqual(['needs_reply', 'needs_reply']);
+    expect(before.WhatsApp.messages!.some(({ id }) => id === before.WhatsApp.sourceMessageId)).toBe(lines === CHAT);
     store.updateCommsState(before.WhatsApp.id, 'archived');
     expect(store.resolveCommsEvent(before.Email, 'resolved_by_reconciler')).toBe(true);
 
-    for (const zone of [person, 'Asia/Karachi', 'Pacific/Auckland', person]) {
-      setPersonTimeZone(zone);
+    // A laptop takes the clock of the place it is in, whatever zone the person saved.
+    for (const [server, zone] of [['Asia/Karachi', person], ['UTC', 'Asia/Karachi'], ['Pacific/Auckland', 'Pacific/Auckland'], ['Europe/Berlin', person]]) {
+      runs(server, zone);
       pass();
       const now = pass();
       expect([zone, now.WhatsApp.state, now.Email.state]).toEqual([zone, 'archived', 'waiting']);
@@ -143,5 +164,25 @@ describe('a message whose time moves', () => {
     // An older copy of the log still changes nothing.
     chat();
     expect(pass().WhatsApp.messages).toHaveLength(4);
+  });
+
+  it('gives way to no older copy of its chat, on whichever clock it was stored', () => {
+    // As an earlier version stored it, before the person saved their zone.
+    runs('Asia/Karachi', 'Asia/Karachi');
+    chat();
+    pass();
+    setPersonTimeZone('America/New_York');
+    chat(CHAT.slice(0, 2));
+    expect(pass().WhatsApp.messages).toHaveLength(3);
+
+    // Only the newest line names its zone.
+    setPersonTimeZone('Asia/Tokyo');
+    chat();
+    pass();
+    const mixed = [...CHAT, '[2026-12-17 19:30:00] Dana Reyes: Where is the price list?', '[2026-12-17 19:45:00 +09:00] Dana Reyes: Found it. Which size is it?'];
+    chat(mixed);
+    expect(pass().WhatsApp.messages).toHaveLength(5);
+    chat(mixed.slice(0, 4));
+    expect(pass().WhatsApp.messages).toHaveLength(5);
   });
 });

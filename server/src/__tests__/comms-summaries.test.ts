@@ -11,6 +11,7 @@ import { loadConfig, t3ProfileOnDisk } from '../config.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { linkedItemCard } from '../linked-accounts/cards.js';
+import { serverTimeZone } from '../onboarding/quiet-hours.js';
 import { setPersonTimeZone } from '../person-time.js';
 import * as llm from '../services/automation-llm.js';
 import { AutomationService } from '../services/automation.js';
@@ -185,6 +186,21 @@ describe('what goes to a plan', () => {
     await summarize();
     // Shortly before noon on UTC is one in the morning of the next day there.
     expect(asked[0].conversations[0].messages.at(-1)!.day).toBe('Wednesday, 16 December 2026');
+  });
+
+  it('goes there again when the person saves another zone, because the days are others', async () => {
+    agree();
+    setPersonTimeZone(serverTimeZone());
+    const asked = plan();
+    chat('Dana Reyes', PRICE);
+    await summarize();
+    setPersonTimeZone(null);
+    await summarize();
+    expect(asked).toHaveLength(1);
+    setPersonTimeZone('Pacific/Auckland');
+    await summarize();
+    await summarize();
+    expect(asked).toHaveLength(2);
   });
 
   it('holds nothing of a context the person hid, also when they hide it meanwhile', async () => {

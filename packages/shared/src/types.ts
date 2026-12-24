@@ -179,11 +179,6 @@ export interface CommsMessage {
   truncated?: boolean;
   /** True when `id` was synthesized locally rather than read from an explicit source event ID. */
   syntheticId?: boolean;
-  /**
-   * The time this message has in keys. Set when its source names no zone and `sentAt` is not the time
-   * earlier versions read, so it stays the same message when the person's zone moves its time.
-   */
-  keyAt?: string;
 }
 
 /**
@@ -217,6 +212,11 @@ export interface CommsItem {
   sourceMessageId?: string | null;
   lastInboundAt?: string | null;
   lastActivityAt?: string | null;
+  /**
+   * The time the newest message has in keys. Set when the source names no zone and earlier versions
+   * read another time, so the conversation stays the same one when the person's zone moves its times.
+   */
+  keyAt?: string;
   waitReason?: CommsWaitReason | null;
   contact: string;
   subject: string;

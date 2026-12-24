@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { clipLine, commsDisplayName } from '@dusk/shared/comms-people';
 import { ownWords, teamBesides, teamOrMachine } from '../collectors/comms.js';
 import type { Store } from '../db.js';
-import { personOffsetMs } from '../person-time.js';
+import { serverTimeZone } from '../onboarding/quiet-hours.js';
+import { personOffsetMs, personTimeZone } from '../person-time.js';
 import {
   arrayOf, INTERRUPTED, objectSchema, prompt, stringSchema, withoutLinksAndKeys, type LlmResult, type SendCheck,
 } from '../services/automation-llm.js';
@@ -88,7 +89,9 @@ function coveredBy({ person, own }: PersonDetails, calls: readonly StoredRow[], 
   const newest = Math.max(...said.map(({ sentAt }) => ms(sentAt)));
   if ([...own, ...calls].some(({ row, lastContact }) => !mayLook.has(row.itemId) && lastContact > newest)) return null;
   const isGroup = person.kind === 'group';
-  return { state: createHash('sha256').update(JSON.stringify([VERSION, isGroup, seen])).digest('hex'), isGroup, chats };
+  // Days are counted where the person is, so in another zone the same messages are another question.
+  const zone = personTimeZone() === serverTimeZone() ? [] : [personTimeZone()];
+  return { state: createHash('sha256').update(JSON.stringify([VERSION, isGroup, seen, ...zone])).digest('hex'), isGroup, chats };
 }
 
 const INSTRUCTION = `You help someone answer their messages. "by" says who wrote each one: "you" is the reader of your words, so call them "you"; "them" is the other side; "team" is a colleague or a machine on the reader's side.
