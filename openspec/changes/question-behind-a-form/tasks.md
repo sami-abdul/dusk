@@ -10,4 +10,4 @@
 ## 2. Checks
 
 - [x] 2.1 Random histories of one thread keep every promise, also that a start changes no list.
-- [ ] 2.2 GitHub's tests pass.
+- [x] 2.2 GitHub's tests pass.
