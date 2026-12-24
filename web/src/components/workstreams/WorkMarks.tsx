@@ -53,7 +53,7 @@ export const PlaceMark = ({ kind }: Pick<WorkPlace, 'kind'>) => (
   </span>
 );
 
-const logoIcon = (id: 'github' | 'linear' | 'plane') => ({ size = 16 }: IconComponentProps) => <Logo id={id} size={size} />;
+const logoIcon = (id: 'github' | 'linear' | 'plane') => ({ size = 16, className }: IconComponentProps) => <Logo id={id} size={size} className={className} />;
 /** The same signs for the lines of a menu. */
 export const PLACE_ICONS: Record<WorkPlace['kind'], IconComponent> = {
   repository: logoIcon('github'), linear: logoIcon('linear'), plane: logoIcon('plane'), t3_project: Folder,
