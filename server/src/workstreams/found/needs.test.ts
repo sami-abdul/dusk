@@ -7,7 +7,7 @@ import { needOfCard, needsIn, notBefore } from './needs.js';
 import { People } from './people.js';
 import type { Now } from './standing.js';
 
-const question = (text: string, more: Partial<NeedsOperatorItem> = {}): NeedsOperatorItem => ({ ask: text, options: '', default: null, deadlinePkt: null, ...more });
+const question = (text: string, more: Partial<NeedsOperatorItem> = {}): NeedsOperatorItem => ({ ask: text, defaultAction: '', reversible: true, deadlinePkt: null, ...more });
 const needed = (day: string, more: Partial<Needed> = {}): Needed => ({ day, at: null, is: 'by', quote: '', messageId: null, saidBy: 'agent', ...more });
 const card = (items: NeedsOperatorItem[], more: Partial<InboxCard> = {}) => ({
   id: 'card-1', kind: 'decision', priority: 'high', status: 'open', title: 'App', summary: 'Which colour?', items, threadId: 'app', metadata: { closingState: 'NEEDS YOU' }, ...more,
