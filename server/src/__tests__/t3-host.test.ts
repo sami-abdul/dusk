@@ -248,7 +248,7 @@ describe('Setup preview right after pairing', () => {
     for (const refresh of [false, true]) {
       const preview = await scan(refresh);
       expect(preview.source, 'refresh ' + refresh).not.toBe('synthetic');
-      expect(preview, 'refresh ' + refresh).toMatchObject({ t3Connected: false, clusters: [], totals: { userThreads: 0 } });
+      expect(preview, 'refresh ' + refresh).toMatchObject({ t3Connected: false, totals: { userThreads: 0 } });
       expect(preview.machines, 'refresh ' + refresh).toMatchObject([{ name: 'dev-laptop', threads: 0, state: 'off' }]);
     }
     // The pairing stays stored.
@@ -659,7 +659,7 @@ describe('Paired-machine asks are stored and reconciled', () => {
     await pair();
     const preview = await scan();
     expect(preview).toMatchObject({ source: 'live', t3Connected: true, totals: { userThreads: 1 } });
-    expect(preview.clusters).toMatchObject([{ label: host.id, threadCount: 1 }]);
+    expect(preview.machines).toMatchObject([{ id: host.id, threads: 1, state: 'read' }]);
   });
 
   it('shows and accepts a reply to a newer ask on a thread whose older ask this device\'s store holds', async () => {

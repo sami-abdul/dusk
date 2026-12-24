@@ -337,8 +337,7 @@ export function OnboardingFlow({
       const id = ++scanSeq.current;
       if (!quiet) dispatch({ type: 'scan-start' });
       try {
-        // Raw clusters: renames and merges apply here, so they show at once and can be undone.
-        const result = await onboardingApi.scanPreview({ workspaceOverrides: [], refresh, ...(freshPlans ? { freshPlans } : {}) });
+        const result = await onboardingApi.scanPreview({ refresh, ...(freshPlans ? { freshPlans } : {}) });
         if (!mounted.current || id !== scanSeq.current) return;
         dispatch({ type: 'scan-done', result });
       } catch (err) {
@@ -596,8 +595,6 @@ export function OnboardingFlow({
       screen = (
         <ImportPreviewStep
           scan={flow.scan}
-          prefs={flow.prefs}
-          onPrefsChange={updatePrefs}
           onRescan={readAgain}
           touch={touch}
           onContinue={() => next(3)}

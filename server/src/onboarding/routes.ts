@@ -109,6 +109,16 @@ export function buildPairPayload(host: string, token: string): string {
 }
 
 /**
+ * What an earlier build's page sends, without the choices that are gone since: the tools to connect
+ * and the workspaces. So a tab that was open during an update still saves its other choices.
+ */
+function withoutRetired(body: unknown): unknown {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return body ?? {};
+  const { connectorIntents: _tools, workspaceOverrides: _workspaces, ...rest } = body as Record<string, unknown>;
+  return rest;
+}
+
+/**
  * Onboarding API. Only `PATCH /state`, `/complete`, `/reset`, `/mobile-pair-code` and
  * `/mobile-pair-redeem` write, and only to onboarding's own tables. `/scan-preview` reads T3 and the
  * inbox and writes nothing.
@@ -135,11 +145,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: OnboardingR
   });
 
   app.patch('/api/onboarding/state', async (req, reply) => {
-    // A tab still running the build before tool intents were removed sends `connectorIntents`.
-    // It is dropped here so that tab keeps saving until it reloads.
-    const raw = (req.body ?? {}) as Record<string, unknown>;
-    const { connectorIntents: _gone, ...rest } = raw && typeof raw === 'object' ? raw : {};
-    const body = onboardingStatePatchSchema.parse(rest);
+    const body = onboardingStatePatchSchema.parse(withoutRetired(req.body));
     try {
       return { ok: true, state: dto(deps.store.patch(body)) };
     } catch (err) {
@@ -152,19 +158,13 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: OnboardingR
 
   app.post('/api/onboarding/scan-preview', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
-    const body = scanPreviewRequestSchema.parse(req.body ?? {});
-    const overrides = body.workspaceOverrides ?? deps.store.read().preferences.workspaceOverrides;
-    const preview = await deps.scanner.preview({ overrides, refresh: body.refresh, freshPlans: body.freshPlans });
+    const preview = await deps.scanner.preview(scanPreviewRequestSchema.parse(withoutRetired(req.body)));
     return { ok: true, preview };
   });
 
   app.post('/api/onboarding/complete', async (req, reply) => {
-    const rawComplete = (req.body ?? {}) as { preferences?: Record<string, unknown> };
-    if (rawComplete.preferences && typeof rawComplete.preferences === 'object') {
-      const { connectorIntents: _old, ...prefs } = rawComplete.preferences;
-      rawComplete.preferences = prefs;
-    }
-    const body = onboardingCompleteSchema.parse(rawComplete);
+    const raw = (req.body ?? {}) as { preferences?: unknown };
+    const body = onboardingCompleteSchema.parse(raw.preferences ? { ...raw, preferences: withoutRetired(raw.preferences) } : raw);
     let result: ReturnType<OnboardingStore['complete']>;
     try {
       result = deps.store.complete(body);

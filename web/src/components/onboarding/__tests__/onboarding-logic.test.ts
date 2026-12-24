@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { machineClusterId, resolveClusterOverrides, SCAN_MACHINE_STATES, type ScanMachine, type WorkspaceCluster } from '@dusk/shared';
+import { BRAND, SCAN_MACHINE_STATES, type ScanMachine } from '@dusk/shared';
 import { LIST_NOT_READ_AGAIN } from '../../tidying/plans';
 import { clockValue } from '../clock-value';
 import {
@@ -21,122 +21,25 @@ import {
   withTimeZone,
   type FlowState,
 } from '../flow-state';
-import {
-  cleanClusterLabel,
-  clusterSummary,
-  idleScan,
-  machineHints,
-  machineText,
-  mergeCluster,
-  renameCluster,
-  showsMachines,
-  splitCluster,
-  waitsForThreads,
-  type ScanState,
-} from '../import-plan';
+import { idleScan, leftOutText, machineHints, machineText, waitsForThreads, type ScanState } from '../import-plan';
 import { isOnboardingState } from '../onboarding-api';
 import {
-  applyClusterOverrides,
   combinePatches,
   defaultOnboardingPreferences,
   mergePreferences,
   type MaintenanceModelConfig,
   type OnboardingPreferences,
   type OnboardingStatePatch,
-  type WorkspaceClusterOverride,
 } from '../onboarding-types';
 import { initialMode, previewRequested, withoutPreviewParam } from '../useOnboardingController';
 import { candidates, claudePick, codexPick, scanResult, stateDto } from './fixtures';
-
-const clusters = scanResult().clusters;
-
-describe('workspace renames and merges', () => {
-  it('cleans a name the way the server stores it', () => {
-    expect(cleanClusterLabel('  Payments   Core ')).toBe('Payments Core');
-    expect(cleanClusterLabel('ﬁnance')).toBe('finance');
-    expect(cleanClusterLabel('   ')).toBeNull();
-    expect(cleanClusterLabel('x'.repeat(60))).toHaveLength(40);
-    expect(cleanClusterLabel('bad\u0007name')).toBeNull();
-  });
-
-  it('renames, and drops the rename when the name goes back or goes blank', () => {
-    const renamed = renameCluster([], clusters[0], 'Payments');
-    expect(renamed).toEqual([{ clusterId: 'ws:payments-api', label: 'Payments' }]);
-    expect(renameCluster(renamed, clusters[0], 'Payments API')).toEqual([]);
-    expect(renameCluster(renamed, clusters[0], '  ')).toEqual([]);
-  });
-
-  it('keeps a merge when renaming, and a rename when merging', () => {
-    const merged = mergeCluster([], 'ws:design-system', 'ws:payments-api');
-    const both = renameCluster(merged, clusters[2], 'Design');
-    expect(both).toEqual([{ clusterId: 'ws:design-system', label: 'Design', mergeInto: 'ws:payments-api' }]);
-    expect(mergeCluster(renameCluster([], clusters[0], 'Pay'), 'ws:payments-api', 'ws:mobile-checkout')).toEqual([
-      { clusterId: 'ws:payments-api', label: 'Pay', mergeInto: 'ws:mobile-checkout' },
-    ]);
-  });
-
-  it('refuses a merge into itself or one that would loop', () => {
-    expect(mergeCluster([], 'ws:payments-api', 'ws:payments-api')).toEqual([]);
-    const chain: WorkspaceClusterOverride[] = [
-      { clusterId: 'ws:mobile-checkout', mergeInto: 'ws:design-system' },
-      { clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' },
-    ];
-    expect(mergeCluster(chain, 'ws:payments-api', 'ws:mobile-checkout')).toEqual(chain);
-  });
-
-  it('splits every merge that ends in a workspace and keeps renames', () => {
-    const overrides: WorkspaceClusterOverride[] = [
-      { clusterId: 'ws:mobile-checkout', mergeInto: 'ws:design-system', label: 'Checkout' },
-      { clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' },
-    ];
-    expect(splitCluster(overrides, 'ws:payments-api')).toEqual([{ clusterId: 'ws:mobile-checkout', label: 'Checkout' }]);
-    expect(splitCluster(overrides, 'ws:mobile-checkout')).toEqual(overrides);
-  });
-
-  it('applies overrides like the server: chains, sums, sorting and stale targets', () => {
-    const shown = applyClusterOverrides(clusters, [
-      { clusterId: 'ws:design-system', mergeInto: 'ws:mobile-checkout' },
-      { clusterId: 'ws:mobile-checkout', label: 'Checkout' },
-      { clusterId: 'ws:payments-api', mergeInto: 'ws:gone' },
-    ]);
-    expect(shown.map((c) => [c.id, c.label, c.threadCount, c.buriedAskCount, c.mergedFrom])).toEqual([
-      ['ws:mobile-checkout', 'Checkout', 9, 2, ['ws:design-system']],
-      ['ws:payments-api', 'Payments API', 6, 2, []],
-    ]);
-  });
-
-  it('says what the workspaces tile counts rather than squeezing in one name', () => {
-    expect(clusterSummary(clusters)).toBe('Rename or merge below');
-    expect(clusterSummary(clusters.slice(0, 1))).toBe('Rename it below');
-    expect(clusterSummary([])).toBe('None yet');
-  });
-});
-
-describe('machine workspace choices saved before the upgrade', () => {
-  const row = (id: string): WorkspaceCluster => ({ id, label: id, suggestedLabel: id, threadCount: 1, buriedAskCount: 0, projectCount: 0, mergedFrom: [] });
-  const lab = machineClusterId('ws:lab');
-  const build = machineClusterId('ws:build');
-  const rows = [row(lab), row(build)];
-  // Saved at f656823 by a scan without the history reader, under the machines' plain IDs.
-  const saved = [{ clusterId: 'ws:build', mergeInto: 'ws:lab' }, { clusterId: 'ws:lab', label: 'Old' }];
-
-  it('splits a merge and restores a suggested name, read through the same translation as the list', () => {
-    const read = resolveClusterOverrides(rows, saved);
-    expect(applyClusterOverrides(rows, read)).toHaveLength(1);
-    const split = splitCluster(read, lab);
-    expect(applyClusterOverrides(rows, split)).toHaveLength(2);
-    const restored = renameCluster(split, { id: lab, suggestedLabel: lab }, lab);
-    expect(restored).toEqual([]);
-    expect(applyClusterOverrides(rows, restored).map((c) => c.label)).toEqual([lab, build].sort());
-  });
-});
 
 describe('the machines of a scan', () => {
   const machine = (name: string, state: ScanMachine['state'], threads = 0): ScanMachine => ({ id: `env-${name}`, name, thisDevice: false, threads, state });
 
   it('says how many threads came from a machine, or why there are none', () => {
     expect(SCAN_MACHINE_STATES.map((state) => machineText(machine('Studio', state)))).toEqual([
-      'No threads yet', 'Still sending its threads', 'Offline', 'Needs connecting again', 'Turned off',
+      'No open threads', 'Still sending its threads', 'Offline', 'Needs connecting again', 'Turned off',
     ]);
     expect(SCAN_MACHINE_STATES.map((state) => machineText(machine('Studio', state, 12)))).toEqual([
       '12 threads', '12 threads so far', '12 threads, offline now', '12 threads, needs connecting again', '12 threads, turned off now',
@@ -144,7 +47,7 @@ describe('the machines of a scan', () => {
     expect(machineText(machine('Studio', 'read', 1))).toBe('1 thread');
     // Nobody looks any more, so nothing says that the threads are coming in.
     expect(SCAN_MACHINE_STATES.map((state) => machineText(machine('Studio', state), true))).toEqual([
-      'No threads yet', 'Threads not here yet', 'Offline', 'Needs connecting again', 'Turned off',
+      'No open threads', 'Threads not here yet', 'Offline', 'Needs connecting again', 'Turned off',
     ]);
     expect(machineText(machine('Studio', 'sending', 12), true)).toBe('12 threads, not all here yet');
   });
@@ -182,12 +85,11 @@ describe('the machines of a scan', () => {
     expect(flowReducer(waited, { type: 'scan-start' }).scan.waited).toBeUndefined();
   });
 
-  it('lists the machines when there is more than one, or when the only one was not read', () => {
-    expect(showsMachines([])).toBe(false);
-    expect(showsMachines([machine('Laptop', 'read', 3)])).toBe(false);
-    expect(showsMachines([machine('Laptop', 'read')])).toBe(false);
-    expect(showsMachines([machine('Laptop', 'read', 3), machine('Studio', 'read', 2)])).toBe(true);
-    for (const state of ['sending', 'offline', 'signed_out', 'off'] as const) expect(showsMachines([machine('Laptop', state)]), state).toBe(true);
+  it('says which threads are not in the number, and why, as far as there are any', () => {
+    const none = { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 };
+    expect(leftOutText(none)).toBeNull();
+    expect(leftOutText({ ...none, subagents: 31, total: 31 })).toBe('Left out: 31 that agents started.');
+    expect(leftOutText({ subagents: 0, settled: 5, archived: 2, filtered: 1, total: 8 })).toBe(`Left out: 5 settled, 2 archived, 1 that ${BRAND.name} skips.`);
   });
 
   it('says what brings in the threads of the machines that are away, once for each reason', () => {
@@ -272,7 +174,7 @@ describe('flow state', () => {
     expect(withTimeZone({ ...prefs, quietHours: { ...prefs.quietHours, timezone: 'UTC' } }, 'Asia/Karachi').quietHours.timezone).toBe('UTC');
     expect(withTimeZone(defaultOnboardingPreferences(), null).quietHours.timezone).toBeNull();
     const patch = preferencesPatch(prefs);
-    expect(Object.keys(patch).sort()).toEqual(['alerts', 'maintenanceConsent', 'maintenanceModel', 'quietHours', 'workspaceOverrides']);
+    expect(Object.keys(patch).sort()).toEqual(['alerts', 'maintenanceConsent', 'maintenanceModel', 'quietHours']);
     expect(mergePreferences(defaultOnboardingPreferences(), patch)).toEqual(prefs);
   });
 
@@ -464,20 +366,21 @@ describe('a draft save refused because another window saved first', () => {
   it('names only the choices the other window changed, key by key', () => {
     expect(newerChoices(base, current)).toEqual({ quietHours: { start: '21:00' }, alerts: { urgentFailures: false } });
     expect(newerChoices(base, base)).toEqual({});
-    const model = { ...current, preferences: { ...prefs, workspaceOverrides: [{ clusterId: 'a', label: 'Ops' }] } };
-    expect(newerChoices(base, model)).toEqual({ workspaceOverrides: [{ clusterId: 'a', label: 'Ops' }] });
     // Without the setup this window read, every saved choice counts as newer.
     expect(newerChoices(undefined, current)).toEqual(preferencesPatch(current.preferences));
   });
 
   it('takes the other window\'s choices out of the patch and keeps this window\'s own', () => {
     const patch: OnboardingStatePatch = {
-      expectedVersion: 4, currentStep: 4, mobileNudgeDismissed: true, workspaceOverrides: [],
+      expectedVersion: 4, currentStep: 4, mobileNudgeDismissed: true,
       quietHours: { start: '23:00', end: '06:00' }, alerts: { urgentFailures: true },
     };
     expect(rebasePatch(patch, base, current)).toEqual({
-      currentStep: 4, mobileNudgeDismissed: true, workspaceOverrides: [], quietHours: { end: '06:00' },
+      currentStep: 4, mobileNudgeDismissed: true, quietHours: { end: '06:00' },
     });
+    // Quiet hours are all the other window changed here, so what this one changed of the alerts goes through whole.
+    const quiet = { ...current, preferences: { ...prefs, quietHours: current.preferences.quietHours } };
+    expect(rebasePatch({ alerts: { urgentFailures: true } }, base, quiet)).toEqual({ alerts: { urgentFailures: true } });
   });
 
   it('drops the step when the other window moved it, and keeps nothing without the setup this window read', () => {

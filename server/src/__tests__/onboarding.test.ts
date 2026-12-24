@@ -15,12 +15,9 @@ import { quietHoursToPkt, timeZoneOffsetMinutes } from '../onboarding/quiet-hour
 import { encodeQr, qrRows, type QrMatrix } from '../onboarding/qr.js';
 import { buildPairPayload, installLinksFromEnv, toStateDto } from '../onboarding/routes.js';
 import {
-  applyClusterOverrides,
   assertReadOnlySql,
   buildMaintenanceCandidates,
-  clusterIdFor,
   OnboardingScanner,
-  syntheticClusters,
 } from '../onboarding/scanner.js';
 import {
   alertAllows,
@@ -29,7 +26,7 @@ import {
   OnboardingConflictError,
   OnboardingStore,
 } from '../onboarding/store.js';
-import { defaultOnboardingPreferences, onboardingStatePatchSchema, upgradeStoredMaintenance, type WorkspaceCluster } from '../onboarding/types.js';
+import { defaultOnboardingPreferences, onboardingStatePatchSchema, upgradeStoredMaintenance } from '../onboarding/types.js';
 import { rankPlans, T3_NO_ANSWER } from '../services/maintenance-plans.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
 import type { MachineThreadList } from '../t3-host/aggregator.js';
@@ -169,19 +166,22 @@ describe('onboarding store: install detection', () => {
 
   describe('a setup an earlier build saved in five steps', () => {
     const plan = { providerInstanceId: 'studio', model: 'small-haiku', effort: 'low' };
-    /** A database as that build left it: its own step number, the plan it had picked, and no marker. */
+    // The workspaces that build let one rename, merge and split. Nothing used them after setup.
+    const workspaces = JSON.stringify([{ clusterId: 'ws:a', label: 'Alpha' }, { clusterId: 'ws:b', mergeInto: 'ws:a' }]);
+    /** A database as that build left it: its own step number, the plan it had picked, its workspaces, and no marker. */
     const earlier = (name: string, save: (onboarding: OnboardingStore) => void, step: number) => {
       const dbPath = file(name);
       const store = new Store(dbPath);
       save(new OnboardingStore(store));
-      store.db.prepare('UPDATE onboarding_state SET current_step = ? WHERE id = 1').run(step);
+      store.db.prepare(`UPDATE onboarding_state SET current_step = ?, draft_json = json_set(draft_json, '$.workspaceOverrides', json(?)),
+        committed_json = json_set(committed_json, '$.workspaceOverrides', json(?)) WHERE id = 1`).run(step, workspaces, workspaces);
       store.deleteMeta('onboarding_tidying_step');
       store.close();
       return dbPath;
     };
     const progress = (onboarding: OnboardingStore) => void onboarding.patch({
       currentStep: 3, maintenanceModel: plan, maintenanceConsent: { plan, profile: 'A' },
-      quietHours: { start: '23:15' }, workspaceOverrides: [{ clusterId: 'ws:a', label: 'Alpha' }],
+      quietHours: { start: '23:15' }, alerts: { urgentFailures: false },
     });
 
     it.each([4, 5])('resumes on the tidying step once when it was left on screen %i, without the plan nobody picked', (step) => {
@@ -190,15 +190,18 @@ describe('onboarding store: install detection', () => {
       const onboarding = new OnboardingStore(store);
       const resumed = onboarding.read();
       expect(resumed).toMatchObject({ status: 'in_progress', currentStep: 4 });
-      expect(resumed.preferences).toMatchObject({
-        maintenanceModel: null, maintenanceConsent: null,
-        quietHours: { start: '23:15' }, workspaceOverrides: [{ clusterId: 'ws:a', label: 'Alpha' }],
-      });
+      // The other choices stay, and the workspaces are dropped.
+      const { quietHours, alerts, ...plans } = resumed.preferences;
+      expect({ start: quietHours.start, failures: alerts.urgentFailures, ...plans }).toEqual({ start: '23:15', failures: false, maintenanceModel: null, maintenanceConsent: null });
       // Only once: a choice made on this build and the step it reached stay after a restart.
       onboarding.patch({ currentStep: 6, maintenanceModel: plan, maintenanceConsent: { plan, profile: 'A' }, expectedVersion: resumed.version });
       store.close();
       const restarted = new Store(dbPath);
-      expect(new OnboardingStore(restarted).read()).toMatchObject({ currentStep: 6, preferences: { maintenanceConsent: { plan, profile: 'A' } } });
+      const again = new OnboardingStore(restarted);
+      const last = again.read();
+      expect(last).toMatchObject({ currentStep: 6, preferences: { maintenanceConsent: { plan, profile: 'A' } } });
+      // Setup can still be finished, with every choice it kept.
+      expect(again.complete({ expectedVersion: last.version }).record.committedPreferences).toEqual(last.preferences);
       restarted.close();
     });
 
@@ -216,7 +219,10 @@ describe('onboarding store: install detection', () => {
       const record = new OnboardingStore(store).read();
       expect(record).toMatchObject({ status, currentStep: status === 'completed' ? 6 : 5, autoStart: false });
       expect(toStateDto(record, { localT3Detected: true, hostLabel: 'x' }).shouldAutoStart).toBe(false);
-      if (status === 'completed') expect(record.committedPreferences?.maintenanceConsent).toEqual({ plan, profile: 'A' });
+      if (status === 'completed') {
+        expect(record.committedPreferences?.maintenanceConsent).toEqual({ plan, profile: 'A' });
+        expect(record.committedPreferences).not.toHaveProperty('workspaceOverrides');
+      }
       store.close();
     });
   });
@@ -344,7 +350,7 @@ describe('onboarding store: draft, commit, replay', () => {
         }[]).map(({ name }) => [name, store.db.prepare(`SELECT COUNT(*) AS n FROM ${name}`).get()])
       );
     const before = tables();
-    const draft = onboarding.patch({ currentStep: 3, workspaceOverrides: [{ clusterId: 'ws:a', label: 'Alpha' }] });
+    const draft = onboarding.patch({ currentStep: 3, quietHours: { start: '23:15' } });
     onboarding.complete({ expectedVersion: draft.version });
     onboarding.reset();
     onboarding.issuePairCode(600);
@@ -369,21 +375,11 @@ describe('onboarding store: draft, commit, replay', () => {
     store.close();
   });
 
-  it('validates patches: times, zones, workspace names and merge loops', () => {
+  it('validates patches: times, zones, plans, and nothing setup does not know', () => {
     const bad = [
       { quietHours: { start: '24:00' } },
       { quietHours: { timezone: 'Mars/Olympus' } },
       { currentStep: 7 },
-      { workspaceOverrides: [{ clusterId: 'ws:a', label: '   ' }] },
-      { workspaceOverrides: [{ clusterId: 'ws:a', label: 'x'.repeat(41) }] },
-      { workspaceOverrides: [{ clusterId: 'ws:a', label: 'bad\u0007name' }] },
-      { workspaceOverrides: [{ clusterId: 'ws:a', mergeInto: 'ws:a' }] },
-      {
-        workspaceOverrides: [
-          { clusterId: 'ws:a', mergeInto: 'ws:b' },
-          { clusterId: 'ws:b', mergeInto: 'ws:a' },
-        ],
-      },
       { maintenanceModel: { providerInstanceId: 'x y', model: 'm', effort: null } },
       { connectorIntents: { oauth: ['github'] } },
       { unknownField: true },
@@ -393,11 +389,7 @@ describe('onboarding store: draft, commit, replay', () => {
     expect(onboardingStatePatchSchema.parse({ maintenanceModel: { rulesOnly: true } }).maintenanceModel).toBeNull();
     expect(onboardingStatePatchSchema.parse({ maintenanceModel: { rulesOnly: false, providerInstanceId: 'slot', model: 'm', effort: null } }).maintenanceModel)
       .toEqual({ providerInstanceId: 'slot', model: 'm', effort: null });
-    const good = onboardingStatePatchSchema.parse({
-      quietHours: { timezone: 'Europe/London' },
-      workspaceOverrides: [{ clusterId: 'ws:a', label: '  Payments   API ' }],
-    });
-    expect(good.workspaceOverrides?.[0].label).toBe('Payments API');
+    expect(onboardingStatePatchSchema.parse({ quietHours: { timezone: 'Europe/London' } })).toEqual({ quietHours: { timezone: 'Europe/London' } });
   });
 });
 
@@ -580,7 +572,7 @@ function makeT3Db(dbFile: string): DatabaseSync {
 const emptyStore = { listCards: () => [] as InboxCard[], listSubscriptions: () => [] as SubscriptionStatus[], getMeta: () => null };
 
 describe('onboarding scan preview', () => {
-  it('summarises T3 without writing to it, and groups threads by project', async () => {
+  it('counts the threads of every project in T3 without writing to it', async () => {
     const t3File = file('t3.sqlite');
     const t3 = makeT3Db(t3File);
     const hash = () => crypto.createHash('sha256').update(fs.readFileSync(t3File)).digest('hex');
@@ -609,11 +601,7 @@ describe('onboarding scan preview', () => {
       buriedAsks: 1,
       excluded: { subagents: 4, settled: 1, archived: 1, filtered: 1, total: 7 },
     });
-    expect(preview.clusters.map((c) => [c.id, c.label, c.threadCount, c.buriedAskCount, c.projectCount])).toEqual([
-      ['ws:payments-api', 'Payments API', 4, 1, 2],
-      ['ws:mobile-checkout', 'Mobile Checkout', 2, 0, 1],
-      ['ws:unsorted', 'Unsorted', 1, 0, 0],
-    ]);
+    expect(preview.machines).toMatchObject([{ thisDevice: true, threads: 7, state: 'read' }]);
 
     // Nothing in T3 changed, and every statement was a plain SELECT.
     expect((t3.prepare('SELECT total_changes() AS n').get() as { n: number }).n).toBe(changesBefore);
@@ -623,7 +611,7 @@ describe('onboarding scan preview', () => {
     for (const q of queries) expect(() => assertReadOnlySql(q)).not.toThrow();
   });
 
-  it('serves a short-lived cache, applies overrides per request and refreshes on demand', async () => {
+  it('serves a short-lived cache and refreshes on demand', async () => {
     let calls = 0;
     let nowMs = NOW.getTime();
     const scanner = new OnboardingScanner({
@@ -636,8 +624,8 @@ describe('onboarding scan preview', () => {
         if (query.includes('GROUP BY bucket')) return { rows: [{ bucket: 'active', n: 2 }] as T[], error: null };
         return {
           rows: [
-            { thread_id: 'a', project_id: 'p1', title: 'A', project_title: 'Alpha' },
-            { thread_id: 'b', project_id: 'p2', title: 'B', project_title: 'Beta' },
+            { thread_id: 'a', title: 'A' },
+            { thread_id: 'b', title: 'B' },
           ] as T[],
           error: null,
         };
@@ -645,11 +633,7 @@ describe('onboarding scan preview', () => {
     });
     const first = await scanner.preview();
     expect(first.source).toBe('live');
-    const merged = await scanner.preview({ overrides: [{ clusterId: 'ws:beta', mergeInto: 'ws:alpha', label: 'Ignored' }] });
-    expect(merged.source).toBe('cached');
-    expect(merged.clusters).toEqual([
-      { id: 'ws:alpha', label: 'Alpha', suggestedLabel: 'Alpha', threadCount: 2, buriedAskCount: 0, projectCount: 2, mergedFrom: ['ws:beta'] },
-    ]);
+    expect(await scanner.preview()).toEqual({ ...first, source: 'cached' });
     expect(calls).toBe(2);
     await scanner.preview({ refresh: true });
     expect(calls).toBe(4);
@@ -658,7 +642,7 @@ describe('onboarding scan preview', () => {
     expect(calls).toBe(6);
   });
 
-  it('uses the synced inbox for buried asks once a sync has run', async () => {
+  it('takes the asks with newer messages after them from the inbox once a sync has run', async () => {
     const scanner = new OnboardingScanner({
       config: testConfig(),
       store: {
@@ -679,15 +663,35 @@ describe('onboarding scan preview', () => {
           ? { rows: [{ bucket: 'active', n: 2 }] as T[], error: null }
           : {
               rows: [
-                { thread_id: 'a', project_id: 'p1', title: 'A', project_title: 'Alpha', last_ask_at: null },
-                { thread_id: 'b', project_id: 'p1', title: 'B', project_title: 'Alpha' },
+                { thread_id: 'a', title: 'A', last_ask_at: null },
+                { thread_id: 'b', title: 'B' },
               ] as T[],
               error: null,
             },
     });
     const preview = await scanner.preview();
-    expect(preview.totals.buriedAsks).toBe(2);
-    expect(preview.clusters[0]).toMatchObject({ id: 'ws:alpha', threadCount: 2, buriedAskCount: 2 });
+    expect(preview.totals).toMatchObject({ userThreads: 2, buriedAsks: 2 });
+  });
+
+  it.each([
+    ['says so when it counts the asks in the most recent threads only', true, ['Asks are counted in the 1,000 most recent threads.']],
+    ['says nothing of the kind when nobody could count them', false, []],
+  ] as const)('with more threads than it reads, %s', async (_label, messages, notes) => {
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      now: () => NOW,
+      runSql: async <T>(query: string) => {
+        if (query.includes('GROUP BY bucket')) return { rows: [{ bucket: 'active', n: 1200 }] as T[], error: null };
+        if (!messages && query.includes('orchestration_v2_projection_messages')) return { rows: [] as T[], error: 'no such table' };
+        return { rows: Array.from({ length: 1000 }, (_, n) => ({ thread_id: 't' + n, title: 'Thread ' + n })) as T[], error: null };
+      },
+    });
+    const preview = await scanner.preview();
+    // Every thread is in the number, also the ones that were not read one by one.
+    expect(preview.totals).toMatchObject({ userThreads: 1200, buriedAsks: messages ? 0 : null });
+    expect(preview.notes).toEqual(notes);
   });
 
   it('adds every other paired machine to what the history reader reads on this device', async () => {
@@ -705,14 +709,10 @@ describe('onboarding scan preview', () => {
       runSql: async <T>(query: string) =>
         query.includes('GROUP BY bucket')
           ? { rows: [{ bucket: 'active', n: 1 }] as T[], error: null }
-          : { rows: [{ thread_id: 'a', project_id: 'p1', title: 'A', project_title: 'Alpha' }] as T[], error: null },
+          : { rows: [{ thread_id: 'a', title: 'A' }] as T[], error: null },
     });
     const preview = await scanner.preview();
     expect(preview.source).toBe('live');
-    expect(preview.clusters.map(({ id, threadCount }) => ({ id, threadCount }))).toEqual([
-      { id: 'ws:build-server:machine', threadCount: 2 },
-      { id: 'ws:alpha', threadCount: 1 },
-    ]);
     expect(preview.totals.userThreads).toBe(3);
     expect(preview.machines).toEqual([
       { id: 'env-here', name: 'This laptop', thisDevice: true, threads: 1, state: 'read' },
@@ -721,32 +721,6 @@ describe('onboarding scan preview', () => {
     ]);
     // What a machine brought, or why it brought nothing, is in its line, so no note says it again.
     expect(preview.notes).toEqual([]);
-  });
-
-  it('keeps a machine named like a project on this device as its own workspace', async () => {
-    const scanner = new OnboardingScanner({
-      config: testConfig(),
-      store: emptyStore,
-      getCatalog: async () => [],
-      now: () => NOW,
-      machineThreads: () => [
-        { environmentId: 'env-alpha', label: 'Alpha', state: 'read', threads: [{ id: 'x', title: 'Fix login' }, { id: 'y', title: 'Ship docs' }] },
-        { environmentId: 'env-build', label: 'Build server', state: 'read', threads: [{ id: 'z', title: 'Tune backups' }] },
-      ],
-      runSql: async <T>(query: string) =>
-        query.includes('GROUP BY bucket')
-          ? { rows: [{ bucket: 'active', n: 1 }] as T[], error: null }
-          : { rows: [{ thread_id: 'a', project_id: 'p1', title: 'A', project_title: 'Alpha' }] as T[], error: null },
-    });
-    // A name saved for the project still lands on the project, and one saved under a machine's old plain ID still finds it.
-    const preview = await scanner.preview({ overrides: [{ clusterId: 'ws:alpha', label: 'Alpha app' }, { clusterId: 'ws:build-server', label: 'Builds' }] });
-    expect(preview.clusters.map(({ id, label, threadCount }) => ({ id, label, threadCount }))).toEqual([
-      { id: 'ws:alpha:machine', label: 'Alpha machine', threadCount: 2 },
-      { id: 'ws:alpha', label: 'Alpha app', threadCount: 1 },
-      { id: 'ws:build-server:machine', label: 'Builds', threadCount: 1 },
-    ]);
-    expect(preview.totals.userThreads).toBe(4);
-    expect(preview.machines.map(({ name, threads }) => ({ name, threads })).slice(1)).toEqual([{ name: 'Alpha', threads: 2 }, { name: 'Build server', threads: 1 }]);
   });
 
   it('falls back to a plain thread list on an older T3, and to a sample without T3', async () => {
@@ -759,13 +733,13 @@ describe('onboarding scan preview', () => {
         seen.push(query);
         if (query.includes('GROUP BY bucket')) return { rows: [] as T[], error: null };
         if (query.includes('orchestration_v2_projection_messages')) return { rows: [] as T[], error: 'no such table' };
-        return { rows: [{ thread_id: 'a', project_id: 'p', title: 'A', project_title: 'Alpha' }] as T[], error: null };
+        return { rows: [{ thread_id: 'a', title: 'A' }] as T[], error: null };
       },
     });
     const partial = await older.preview();
     expect(partial.source).toBe('live');
     expect(partial.totals.userThreads).toBe(1);
-    // Its messages cannot be read, so nobody knows how many asks are buried.
+    // Its messages cannot be read, so nobody knows how many asks have newer messages after them.
     expect(partial.totals.buriedAsks).toBeNull();
     expect(partial.notes).toEqual([]);
     expect(seen).toHaveLength(3);
@@ -780,8 +754,7 @@ describe('onboarding scan preview', () => {
     });
     const sample = await offline.preview();
     expect(sample).toMatchObject({ source: 'synthetic', t3Connected: false, readOnly: true, machines: [] });
-    expect(sample.clusters.map((c) => c.label)).toEqual(['Payments API', 'Mobile Checkout', 'Design System']);
-    expect(sample.totals.userThreads).toBe(15);
+    expect(sample.totals).toEqual({ userThreads: 15, buriedAsks: 4, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } });
     // What went wrong with the plans is said on the tidying step, not among the threads.
     expect(sample.maintenance).toEqual({ candidates: [], inUse: null, profile: expect.any(String), notes: [T3_NO_ANSWER.none] });
     expect(sample.notes).toEqual([]);
@@ -803,10 +776,6 @@ describe('onboarding scan preview', () => {
     });
     const preview = await scanner.preview();
     expect(preview).toMatchObject({ source: 'live', t3Connected: true, readOnly: true });
-    expect(preview.clusters.map(({ id, label, threadCount, buriedAskCount }) => ({ id, label, threadCount, buriedAskCount }))).toEqual([
-      { id: 'ws:home-lab:machine', label: 'Home lab', threadCount: 2, buriedAskCount: 0 },
-      { id: 'ws:build-server:machine', label: 'Build server', threadCount: 1, buriedAskCount: 0 },
-    ]);
     expect(preview.totals).toEqual({
       userThreads: 3, buriedAsks: null, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 1, total: 1 },
     });
@@ -817,22 +786,18 @@ describe('onboarding scan preview', () => {
       { id: 'env-idle', name: 'Laptop', thisDevice: false, threads: 0, state: 'sending' },
     ]);
     expect(preview.notes).toEqual([]);
-    // Merges still apply to the machines' clusters.
-    const merged = await scanner.preview({ overrides: [{ clusterId: 'ws:build-server', mergeInto: 'ws:home-lab' }] });
-    expect(merged.clusters).toMatchObject([{ id: 'ws:home-lab:machine', threadCount: 3, mergedFrom: ['ws:build-server:machine'] }]);
-
     // The machine still sending holds none of the lists that arrived back.
     expect(preview.connecting).toBeUndefined();
 
     // A paired machine that has listed nothing yet, however long it takes: its threads are on the way, never the sample.
     lists = [{ environmentId: 'env-idle', label: 'Laptop', state: 'sending', threads: [] }];
-    expect(await scanner.preview({ refresh: true })).toMatchObject({ source: 'live', connecting: true, t3Connected: false, clusters: [] });
+    expect(await scanner.preview({ refresh: true })).toMatchObject({ source: 'live', connecting: true, t3Connected: false, totals: { userThreads: 0 } });
 
     // A connected T3 with no threads is an empty T3, not a reason to show the sample.
     lists = [{ environmentId: 'env-idle', label: 'Laptop', state: 'read', threads: [] }];
     const empty = await scanner.preview({ refresh: true });
-    expect(empty).toMatchObject({ source: 'live', t3Connected: true, clusters: [], totals: { userThreads: 0, buriedAsks: null } });
-    expect(empty.notes.join(' ')).toMatch(/no threads yet/);
+    expect(empty).toMatchObject({ source: 'live', t3Connected: true, totals: { userThreads: 0, buriedAsks: null }, machines: [{ name: 'Laptop', threads: 0, state: 'read' }] });
+    expect(empty.connecting).toBeUndefined();
   });
 
   it('Rule 3: never shows the sample once a machine is paired, whatever the reader does or how long the machine takes', async () => {
@@ -856,7 +821,7 @@ describe('onboarding scan preview', () => {
       environmentId: 'env-' + label, label, state, threads: threads.map((id) => ({ id, title: 'Thread ' + id })),
     });
     const states: Record<string, { lists: MachineThreadList[]; expect: object }> = {
-      'connecting, nothing listed yet': { lists: [machine('sending')], expect: { source: 'live', connecting: true, clusters: [] } },
+      'connecting, nothing listed yet': { lists: [machine('sending')], expect: { source: 'live', connecting: true, totals: { userThreads: 0 } } },
       'online and empty': { lists: [machine('read')], expect: { source: 'live', t3Connected: true, totals: { userThreads: 0 } } },
       'online with a thread': { lists: [machine('read', ['a'])], expect: { source: 'live', totals: { userThreads: 1 } } },
       'offline with a thread it sent before': { lists: [machine('offline', ['a'])], expect: { source: 'live', totals: { userThreads: 1 } } },
@@ -893,7 +858,7 @@ describe('onboarding scan preview', () => {
       cacheTtlMs: 60_000,
     });
     const waiting = await scanner.preview({ refresh: true });
-    expect(waiting).toMatchObject({ source: 'live', connecting: true, t3Connected: false, clusters: [], totals: { userThreads: 0 } });
+    expect(waiting).toMatchObject({ source: 'live', connecting: true, t3Connected: false, totals: { userThreads: 0 } });
     expect(waiting.machines).toEqual([{ id: 'env-new', name: 'Build server', thisDevice: false, threads: 0, state: 'sending' }]);
     expect(waiting.notes).toEqual([]);
 
@@ -981,7 +946,7 @@ describe('onboarding scan preview', () => {
     // Turned off in Connections: the kept scan, which listed its thread, is not reused.
     lists = [{ environmentId: 'env-new', label: 'Build server', state: 'off', threads: [] }];
     const off = await scanner.preview();
-    expect(off).toMatchObject({ source: 'live', t3Connected: false, clusters: [], totals: { userThreads: 0 } });
+    expect(off).toMatchObject({ source: 'live', t3Connected: false, totals: { userThreads: 0 } });
     expect(off.machines).toMatchObject([{ name: 'Build server', threads: 0, state: 'off' }]);
   });
 
@@ -1010,10 +975,10 @@ describe('onboarding scan preview', () => {
     expect((await scanner.preview()).source).toBe('cached');
     // Renamed in Connections: an ordinary read has the new name.
     lists = [machine(first, 'Rack')];
-    expect(await scanner.preview()).toMatchObject({ source: 'live', machines: [{ name: 'Rack' }], clusters: [{ label: 'Rack' }] });
+    expect(await scanner.preview()).toMatchObject({ source: 'live', machines: [{ name: 'Rack' }] });
   });
 
-  it('never names a workspace after a machine that brought no threads', async () => {
+  it('lists two machines of the same name apart, each with its own threads', async () => {
     const scanner = new OnboardingScanner({
       config: testConfig(),
       store: emptyStore,
@@ -1021,10 +986,10 @@ describe('onboarding scan preview', () => {
       runSql: async () => ({ rows: [], error: 't3-history sql failed' }),
       machineThreads: () => [
         { environmentId: 'env-old', label: 'Mac Mini', state: 'off', threads: [] },
-        { environmentId: 'env-new', label: 'mac-mini', state: 'read', threads: [{ id: 'a', title: 'Fix login' }] },
+        { environmentId: 'env-new', label: 'Mac Mini', state: 'read', threads: [{ id: 'a', title: 'Fix login' }] },
       ],
     });
-    expect((await scanner.preview()).clusters).toMatchObject([{ label: 'mac-mini', threadCount: 1 }]);
+    expect((await scanner.preview()).machines).toMatchObject([{ id: 'env-old', threads: 0, state: 'off' }, { id: 'env-new', threads: 1, state: 'read' }]);
   });
 
   it.each([['with', true], ['without', false]] as const)('tells a machine that is signed out from one that is turned off, %s the history reader', async (_label, reads) => {
@@ -1089,7 +1054,7 @@ describe('onboarding scan preview', () => {
     const runSql = async <T>(query: string) =>
       query.includes('GROUP BY bucket')
         ? { rows: [{ bucket: 'active', n: 1 }] as unknown as T[], error: null }
-        : { rows: [{ thread_id: 'a', project_id: 'p1', title: 'Fix login', project_title: 'Alpha' }] as unknown as T[], error: null };
+        : { rows: [{ thread_id: 'a', title: 'Fix login' }] as unknown as T[], error: null };
     const scanner = new OnboardingScanner({
       config: testConfig(),
       store: emptyStore,
@@ -1099,10 +1064,10 @@ describe('onboarding scan preview', () => {
       machinesSettled: async () => { lists = [device(then)]; },
       cacheTtlMs: 60_000,
     });
-    // On, its threads come from the history reader, by project. Off, none of them count.
+    // On, its threads come from the history reader, which also counts asks. Off, none of them count.
     const expected = then === 'off'
-      ? { totals: { userThreads: 0 }, machines: [{ state: 'off', threads: 0 }], clusters: [] }
-      : { totals: { userThreads: 1 }, machines: [{ state: 'read', threads: 1 }], clusters: [{ id: 'ws:alpha' }] };
+      ? { totals: { userThreads: 0, buriedAsks: null }, machines: [{ state: 'off', threads: 0 }] }
+      : { totals: { userThreads: 1, buriedAsks: 0 }, machines: [{ state: 'read', threads: 1 }] };
     expect(await scanner.preview()).toMatchObject({ source: 'live', ...expected });
     expect(await scanner.preview()).toMatchObject({ source: 'cached', ...expected });
   });
@@ -1120,32 +1085,6 @@ describe('onboarding scan preview', () => {
       expect(() => assertReadOnlySql(sql), sql).toThrow();
     }
     expect(() => assertReadOnlySql("SELECT 'DELETE; UPDATE', updated_at FROM t WHERE title LIKE '%DROP%'")).not.toThrow();
-  });
-
-  it('applies renames and merge chains, ignoring merges into clusters that are gone', () => {
-    const clusters: WorkspaceCluster[] = syntheticClusters();
-    const out = applyClusterOverrides(clusters, [
-      { clusterId: 'ws:design-system', label: 'Design', mergeInto: 'ws:mobile-checkout' },
-      { clusterId: 'ws:mobile-checkout', mergeInto: 'ws:payments-api' },
-      { clusterId: 'ws:payments-api', label: 'Payments' },
-      { clusterId: 'ws:missing', label: 'Nope' },
-    ]);
-    expect(out).toEqual([
-      {
-        id: 'ws:payments-api',
-        label: 'Payments',
-        suggestedLabel: 'Payments API',
-        threadCount: 15,
-        buriedAskCount: 4,
-        projectCount: 3,
-        mergedFrom: ['ws:design-system', 'ws:mobile-checkout'],
-      },
-    ]);
-    // The input is not mutated.
-    expect(clusters[0].label).toBe('Payments API');
-    expect(applyClusterOverrides(clusters, [{ clusterId: 'ws:design-system', mergeInto: 'ws:gone' }])).toHaveLength(3);
-    expect(clusterIdFor('  Payments API ')).toBe('ws:payments-api');
-    expect(clusterIdFor('日本語')).toMatch(/^ws:h-[0-9a-f]{12}$/);
   });
 });
 
@@ -1553,6 +1492,21 @@ describe('onboarding API', () => {
     expect((await inject('GET', '/api/onboarding/state')).json().state).toMatchObject({ version: 1, status: 'in_progress' });
   });
 
+  it('saves the other choices of a window that an earlier build left open, which still sends its workspaces and tools', async () => {
+    server = await start();
+    const retired = { workspaceOverrides: [{ clusterId: 'ws:a', label: 'Alpha' }], connectorIntents: { oauth: ['github'] } };
+    expect((await inject('POST', '/api/onboarding/scan-preview', { ...retired, refresh: true })).statusCode).toBe(200);
+    const saved = await inject('PATCH', '/api/onboarding/state', { ...retired, currentStep: 3, quietHours: { start: '23:15' }, expectedVersion: 0 });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().state).toMatchObject({ currentStep: 3, preferences: { quietHours: { start: '23:15' } } });
+    expect(saved.json().state.preferences).not.toHaveProperty('workspaceOverrides');
+    const done = await inject('POST', '/api/onboarding/complete', { preferences: { ...retired, alerts: { urgentFailures: false } }, expectedVersion: 1 });
+    expect(done.statusCode).toBe(200);
+    expect(done.json().state).toMatchObject({ status: 'completed', committedPreferences: { quietHours: { start: '23:15' }, alerts: { urgentFailures: false } } });
+    // Anything else setup does not know is still refused.
+    expect((await inject('PATCH', '/api/onboarding/state', { unknownField: true, expectedVersion: 2 })).statusCode).toBe(400);
+  });
+
   it('applies committed choices to automation and quiet hours, and replays without losing them', async () => {
     server = await start();
     const done = await inject('POST', '/api/onboarding/complete', {
@@ -1603,13 +1557,10 @@ describe('onboarding API', () => {
     const changes = () => (server!.store.db.prepare('SELECT total_changes() AS n').get() as { n: number }).n;
     const version = (await inject('GET', '/api/onboarding/state')).json().state.version;
     const before = changes();
-    const res = await inject('POST', '/api/onboarding/scan-preview', {
-      workspaceOverrides: [{ clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' }],
-    });
+    const res = await inject('POST', '/api/onboarding/scan-preview', {});
     expect(res.statusCode).toBe(200);
     const { preview } = res.json();
-    expect(preview).toMatchObject({ source: 'synthetic', readOnly: true, t3Connected: false });
-    expect(preview.clusters[0]).toMatchObject({ id: 'ws:payments-api', threadCount: 10, mergedFrom: ['ws:design-system'] });
+    expect(preview).toMatchObject({ source: 'synthetic', readOnly: true, t3Connected: false, totals: { userThreads: 15 } });
     expect(changes()).toBe(before);
     expect((await inject('GET', '/api/onboarding/state')).json().state.version).toBe(version);
     expect((await inject('POST', '/api/onboarding/scan-preview', { refresh: 'yes' })).statusCode).toBe(400);
