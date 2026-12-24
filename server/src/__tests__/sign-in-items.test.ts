@@ -188,6 +188,34 @@ describe('reading', () => {
     expect(calls.map((call) => call.tool)).toEqual(['ListIssues', 'ListIssues']);
   });
 
+  it.each([['linear', 'connector:linear', 503], ['gitlab', 'linked:gitlab', 429]] as const)(
+    '%s: is asked at once when the person checks again, also right after a read that failed', async (id, checkId, status) => {
+      await start();
+      await new Browser(dusk).signIn(id);
+      await sync();
+      const { calls } = dusk.companies[id];
+      dusk.companies[id].odd = { toolStatus: () => ({ status, headers: { 'retry-after': '600' } }) };
+      await sync();
+      expect(health(checkId)?.state).toBe('degraded');
+      dusk.companies[id].odd = {};
+      calls.length = 0;
+      await dusk.read();
+      expect([calls, health(checkId)?.state]).toEqual([[], 'degraded']);
+      await dusk.sync.checkAgain(checkId);
+      expect(calls.length).toBeGreaterThan(0);
+      expect(health(checkId)?.state).toBe('ok');
+    });
+
+  it('is an alert also when every tool the person signed in to answers with a fault', async () => {
+    await start();
+    const tools = ['linear', 'gitlab'] as const;
+    for (const id of tools) await new Browser(dusk).signIn(id);
+    await sync();
+    for (const id of tools) dusk.companies[id].odd = { status: { tools: { status: 503 } } };
+    await syncForLong();
+    expect(['connector:linear', 'linked:gitlab'].map((id) => dusk.store.getCardById(`auto-health:${id}`)?.status)).toEqual(['open', 'open']);
+  });
+
   describe('a slow service', () => {
     /** Signs in to a tool whose lists then stay out, and starts a read. Returns what lets it answer. */
     async function stall(id: SignInServiceId) {
