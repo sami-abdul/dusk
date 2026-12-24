@@ -24,7 +24,7 @@ The web app SHALL take the name of a card's kind, who asks, the name of its link
 - **THEN** its link reads "Open on GitHub", it names the person who asks, and it has no reply box
 
 ### Requirement: A Thread Opens Where The Person Can Read It
-A button that opens a thread in T3 SHALL lead to that thread on the device it is pressed on, or SHALL NOT be there. On the computer that runs the server it SHALL open T3's app when that is installed, and else T3's own page there. On another device it SHALL open T3's own page at an address on the network that device came over, when T3 answers at one, and else T3's page on the web. The page of the T3 on this computer SHALL be used for the threads of a machine it links to, and the page of that machine for all others. A person SHALL be able to choose T3's page on the web for a machine. A page SHALL open in a tab of its own. Where nothing would open the thread, the card SHALL say which computer it is on.
+A button that opens a thread in T3 SHALL lead to that thread on the device it is pressed on, or SHALL NOT be there. On the computer that runs the server it SHALL open T3's app when that is installed, and else T3's own page there. On another computer it SHALL open T3's own page at an address on the network that computer came over, when T3 answers at one, and else T3's page on the web. On a phone or a tablet it SHALL lead to T3's page on the web, from which T3's app takes the thread, and the card SHALL offer T3's own page beside it when T3 answers at such an address. The page of the T3 on this computer SHALL be used for the threads of a machine it links to, and the page of that machine for all others. A person SHALL be able to choose T3's page on the web for a machine. A page SHALL open in a tab of its own. Where nothing would open the thread, the card SHALL say which computer it is on.
 
 #### Scenario: T3 in the browser
 - **WHEN** T3 runs without its app, answers at `http://127.0.0.1:3773`, and the person presses "Open in T3" on that computer
@@ -38,10 +38,14 @@ A button that opens a thread in T3 SHALL lead to that thread on the device it is
 - **WHEN** the T3 on this computer links to Studio and the person opens a thread of Studio
 - **THEN** the page of the T3 on this computer shows it, and nobody has to sign in to Studio to read it
 
+#### Scenario: On another computer
+- **WHEN** the person opens a thread on a computer that came over Tailscale, and T3 answers at an address there
+- **THEN** the thread opens at that address, and never at `127.0.0.1`
+
 #### Scenario: On a phone
-- **WHEN** the person opens a thread on a phone that came over Tailscale, and T3 answers at an address there
-- **THEN** the thread opens at that address
-- **AND** when T3 answers only on its own computer, T3's page on the web opens, and T3's app on the phone takes the thread from there
+- **WHEN** the person opens the actions of a card on a phone that came over Tailscale, and T3 answers at an address there
+- **THEN** "Open in T3's app" leads to T3's page on the web, from which the app takes the thread, and "Open T3 in the browser" leads to that address
+- **AND** when T3 answers only on its own computer, there is one button, "Open in T3", and it leads to T3's page on the web
 
 #### Scenario: T3 is closed
 - **WHEN** the T3 on this computer has not answered for a minute and nothing else would open the thread

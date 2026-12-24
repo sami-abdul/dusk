@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CardDetail } from '@/components/inbox/CardDetail';
+import { ThreadRows } from '@/components/inbox/PhoneCardHead';
 import { waitsBelow } from '@/components/inbox/WaitsBelow';
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
 import { pages, t3State } from '@/lib/__tests__/t3-state';
@@ -33,11 +34,11 @@ const snapshot = (cards: InboxCard[]) =>
     voiceStatus: { available: false, model: 'none' },
   }) as unknown as DashboardSnapshot;
 
-const screen = (phone: boolean) => {
+const screen = (phone: boolean, hostname = '127.0.0.1') => {
   const entries = new Map<string, string>();
   vi.stubGlobal('window', {
     HTMLIFrameElement: class {},
-    location: { hostname: '127.0.0.1' },
+    location: { hostname },
     innerHeight: 844,
     matchMedia: (query: string) => ({ matches: phone && query === PHONE_QUERY, addEventListener() {}, removeEventListener() {} }),
     addEventListener() {},
@@ -140,6 +141,17 @@ describe('the way from a card to its thread', () => {
     const link = page.match(/<a [^>]*aria-label="Open in T3"[^>]*>/)?.[0];
     for (const part of ['href="http://127.0.0.1:3773/threads/laptop/th-1"', 'target="_blank"', 'rel="noopener noreferrer"']) expect(link).toContain(part);
     expect(page).not.toContain('In T3 on');
+  });
+
+  it('names T3\'s app and T3 in the browser on a phone or a tablet that reaches both', () => {
+    screen(false, 'laptop.example.ts.net');
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)', maxTouchPoints: 5 });
+    const page = html(card());
+    expect(page.match(/<a [^>]*aria-label="Open in T3&#x27;s app"[^>]*>/)?.[0]).toContain('href="https://app.t3.codes/threads/laptop/th-1"');
+    expect(page.match(/<a [^>]*aria-label="Open T3 in the browser"[^>]*>/)?.[0]).toContain('href="https://laptop.example.ts.net/threads/laptop/th-1"');
+    const rows = (inBrowser: { href: string } | null) => renderToStaticMarkup(<ThreadRows link={{ href: '#app' }} inBrowser={inBrowser} onPick={vi.fn()} />).replace(/<svg.*?<\/svg>/g, '');
+    expect(rows(null)).toMatch(/^<a href="#app"[^>]*>Open in T3<\/a>$/);
+    expect(rows({ href: '#browser' })).toMatch(/^<a href="#app"[^>]*>Open in T3&#x27;s app<\/a><a href="#browser"[^>]*>Open T3 in the browser<\/a>$/);
   });
 
   it('is not there when nothing would open the thread, and the card says where it is', () => {

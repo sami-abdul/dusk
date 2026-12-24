@@ -1,9 +1,9 @@
 import type { ReactNode, RefObject } from 'react';
-import { ArrowLeft, Check, Ellipsis, ExternalLink, EyeOff, Layers } from 'lucide-react';
+import { ArrowLeft, Check, Ellipsis, ExternalLink, EyeOff, Globe, Layers } from 'lucide-react';
 import { PhoneSheet } from '@/components/PhoneSheet';
 import { SignalMeter } from '@/components/SignalMeter';
 import { Button } from '@/components/ui/button';
-import type { ThreadLink } from '@/lib/open-in-t3';
+import { IN_THE_BROWSER, threadWords, type ThreadLink } from '@/lib/open-in-t3';
 import type { Priority } from '@/lib/types';
 import type { UrgencyLevel } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
@@ -23,6 +23,8 @@ export interface PhoneCardHeadProps {
   busy: boolean;
   finishing: boolean;
   threadLink: ThreadLink | null;
+  /** The thread on T3's own page, where `threadLink` leads to T3's app. */
+  threadInBrowser?: ThreadLink | null;
   /** The other cards of the same thread. Null when this is the only one. */
   thread: { count: number; filtered: boolean; onToggle: () => void } | null;
   /** The sheet with every action but Done. */
@@ -49,9 +51,29 @@ function Group({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/** The ways to the thread of a card. */
+export function ThreadRows({ link, inBrowser, onPick }: { link: ThreadLink | null; inBrowser: ThreadLink | null; onPick: () => void }) {
+  return (
+    <>
+      {link && (
+        <a {...link} className={ROW} onClick={onPick}>
+          <ExternalLink aria-hidden />
+          {threadWords(inBrowser)}
+        </a>
+      )}
+      {inBrowser && (
+        <a {...inBrowser} className={ROW} onClick={onPick}>
+          <Globe aria-hidden />
+          {IN_THE_BROWSER}
+        </a>
+      )}
+    </>
+  );
+}
+
 /** The head of a card on a phone: the way back, what it is, Done, and everything else behind More. */
 export function PhoneCardHead({
-  title, meta, headline, level, open, priority, busy, finishing, threadLink, thread, more, onMore, moreRef, onBack, onDone, onSnooze, onPriority, onHide,
+  title, meta, headline, level, open, priority, busy, finishing, threadLink, threadInBrowser = null, thread, more, onMore, moreRef, onBack, onDone, onSnooze, onPriority, onHide,
 }: PhoneCardHeadProps) {
   /** Closes the sheet first, so what the action brings up is not under it. */
   const pick = (act: () => void) => () => {
@@ -151,12 +173,7 @@ export function PhoneCardHead({
               {thread.filtered ? 'Show the cards of every thread' : `Show the ${thread.count} cards of this thread`}
             </button>
           )}
-          {threadLink && (
-            <a {...threadLink} className={ROW} onClick={() => onMore(false)}>
-              <ExternalLink aria-hidden />
-              Open in T3
-            </a>
-          )}
+          <ThreadRows link={threadLink} inBrowser={threadInBrowser} onPick={() => onMore(false)} />
           {open && onHide && (
             <button type="button" className={ROW} data-action="hide" disabled={busy} onClick={pick(onHide)}>
               <EyeOff aria-hidden />

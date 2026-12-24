@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Globe, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
 import { needsReplyContext, type DraftLaterActivity } from '@dusk/shared';
@@ -58,7 +58,7 @@ import {
   isShortcutSuppressedAfterInvoluntaryBlur,
   notifyEditableContainerUnmounting,
 } from '@/lib/shortcut-guard';
-import { useOpenInT3 } from '@/lib/open-in-t3';
+import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
@@ -1094,7 +1094,7 @@ export function CardDetail({
   }, [busy, onBusyChange]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
-  const { link: threadLink, place: threadPlace } = useOpenInT3()(card.threadLink);
+  const { link: threadLink, inBrowser: threadInBrowser, place: threadPlace } = useOpenInT3()(card.threadLink);
   const isRedundantTrackerDecisions = card.kind === 'tracker_triage' && linkedTrackers.length > 0;
   // A linked account's item is answered at its service, so it offers no decision here.
   const showDecisions =
@@ -1226,6 +1226,7 @@ export function CardDetail({
             busy={anyHeaderBusy}
             finishing={headerDoneBusy}
             threadLink={threadLink}
+            threadInBrowser={threadInBrowser}
             thread={
               threadCount > 1
                 ? {
@@ -1289,9 +1290,16 @@ export function CardDetail({
             {(threadLink || open) && (
               <div data-card-actions className="ml-auto flex max-w-full shrink-0 items-center gap-1.5">
                 {threadLink && (
-                  <Button asChild size="icon-compact" variant="ghost" aria-label="Open in T3" className="shrink-0">
+                  <Button asChild size="icon-compact" variant="ghost" aria-label={threadWords(threadInBrowser)} className="shrink-0">
                     <a {...threadLink}>
                       <ExternalLink />
+                    </a>
+                  </Button>
+                )}
+                {threadInBrowser && (
+                  <Button asChild size="icon-compact" variant="ghost" aria-label={IN_THE_BROWSER} className="shrink-0">
+                    <a {...threadInBrowser}>
+                      <Globe />
                     </a>
                   </Button>
                 )}

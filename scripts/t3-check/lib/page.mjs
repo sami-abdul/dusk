@@ -22,14 +22,17 @@ export class Page {
     return new Page(await openBrowser(options).catch(() => openBrowser(options)), url, out);
   }
 
-  /** Opens a card from the list. */
+  /** Opens a card from the list. A card that comes in can move the rows right under the mouse, so a press on another one counts as none. */
   async card(cardId) {
     const { cdp, navigate } = this.browser;
     const row = `[data-card-id="${cardId}"]`;
     await navigate(`${this.url}/?view=inbox`);
     await cdp.waitFor(find(row), 'the card in the list', 15_000);
-    await cdp.pointerClick(row);
-    await cdp.waitFor(find('[data-card-detail], article'), 'the open card', 15_000);
+    const open = `${find(`${row}[aria-current="true"]`)} && ${find('[data-card-detail], article')}`;
+    for (let tries = 1; ; tries++) {
+      await cdp.pointerClick(row);
+      if (await cdp.waitFor(open, 'the open card', 5000).then(() => true, (error) => { if (tries === 3) throw error; })) return;
+    }
   }
 
   /** Where a link on the page leads, or null when there is none with this name. */

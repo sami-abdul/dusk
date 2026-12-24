@@ -12,16 +12,18 @@ import { pages, t3State } from './t3-state';
 const HERE = 't3-thread://v2/laptop/one';
 const STUDIO = 't3-thread://v2/studio/two';
 const HERE_ON_T3 = 'http://127.0.0.1:3773/threads/laptop/one';
-const inATab = (href: string) => ({ link: { href, target: '_blank', rel: 'noopener noreferrer' }, place: null });
-const nowhere = (place: string | null) => ({ link: null, place });
+const tab = (href: string) => ({ href, target: '_blank', rel: 'noopener noreferrer' });
+const inATab = (href: string) => ({ link: tab(href), inBrowser: null, place: null });
+const inTheApp = (href: string) => ({ link: { href }, inBrowser: null, place: null });
+const nowhere = (place: string | null) => ({ link: null, inBrowser: null, place });
 /** The address that another device used to open the page. */
 const TAILSCALE = 'laptop.example.ts.net';
 
 describe('Opening a thread in T3 on the computer that runs the server', () => {
   it('opens it in the app when the app is installed, and leaves the page where it is', () => {
     const t3 = t3State({ app: true });
-    expect(openThread(HERE, t3, '127.0.0.1')).toEqual({ link: { href: 't3code://threads/laptop/one' }, place: null });
-    expect(openThread(STUDIO, t3, 'localhost')).toEqual({ link: { href: 't3code://threads/studio/two' }, place: null });
+    expect(openThread(HERE, t3, '127.0.0.1')).toEqual(inTheApp('t3code://threads/laptop/one'));
+    expect(openThread(STUDIO, t3, 'localhost')).toEqual(inTheApp('t3code://threads/studio/two'));
   });
 
   it('opens it on T3\'s own page without the app, in a tab of its own', () => {
@@ -45,7 +47,7 @@ describe('Opening a thread in T3 on the computer that runs the server', () => {
   });
 });
 
-describe('Opening a thread in T3 from another device', () => {
+describe('Opening a thread in T3 from another computer', () => {
   it('uses an address of T3 on the network over which the page was opened', () => {
     const t3 = t3State({ app: true });
     for (const hostname of [TAILSCALE, '100.101.102.103']) expect(openThread(HERE, t3, hostname), hostname).toEqual(inATab('https://laptop.example.ts.net/threads/laptop/one'));
@@ -64,6 +66,35 @@ describe('Opening a thread in T3 from another device', () => {
       expect(openThread(HERE, t3, hostname), hostname).toEqual(inATab('https://app.t3.codes/threads/laptop/one'));
       expect(openThread(STUDIO, t3, hostname), hostname).toEqual(inATab('https://app.t3.codes/threads/studio/two'));
     }
+  });
+});
+
+describe('Opening a thread in T3 on a phone', () => {
+  const PHONES = ['iphone', 'ipad', 'android'] as const;
+
+  it('leads to T3\'s app through T3 on the web, the only address the app takes', () => {
+    const t3 = t3State({ app: true, machines: { laptop: pages(['local', 'http://127.0.0.1:3773']) } });
+    for (const device of PHONES) expect(openThread(HERE, t3, TAILSCALE, device), device).toEqual(inATab('https://app.t3.codes/threads/laptop/one'));
+  });
+
+  it('offers T3\'s own page beside it, for a person who has T3 in the browser there', () => {
+    for (const device of PHONES) {
+      expect(openThread(HERE, t3State(), TAILSCALE, device), device)
+        .toEqual({ ...inATab('https://app.t3.codes/threads/laptop/one'), inBrowser: tab('https://laptop.example.ts.net/threads/laptop/one') });
+      expect(openThread(STUDIO, t3State(), '192.168.1.20', device), device)
+        .toEqual({ ...inATab('https://app.t3.codes/threads/studio/two'), inBrowser: tab('http://192.168.1.20:3773/linked/laptop/studio/two') });
+    }
+  });
+
+  it('has the one way that the person chose for a machine', () => {
+    const t3 = t3State();
+    t3.openIn!.machines.studio!.linkOut = 'web';
+    expect(openThread(STUDIO, t3, TAILSCALE, 'iphone')).toEqual(inATab('https://app.t3.codes/threads/studio/two'));
+  });
+
+  it('has none while nobody knows who T3 here is', () => {
+    const t3 = t3State({ here: 'local', machines: { local: pages(['tailscale', 'https://laptop.example.ts.net']) } });
+    expect(openThread('t3-thread://v2/local/one', t3, TAILSCALE, 'android')).toEqual(nowhere(`T3 on the computer that runs ${BRAND.name}`));
   });
 });
 
