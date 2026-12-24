@@ -5,6 +5,7 @@ import { AgentWorkingRow } from '@/components/chat/AgentWorkingRow';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
 import { needsReplyContext, type DraftLaterActivity } from '@dusk/shared';
+import { signInOf } from '@dusk/shared/t3-sign-ins';
 import { isOperatorTurn } from '@/components/composer/reply-matching';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';
@@ -23,8 +24,9 @@ import { fieldIn, fieldKeeper, footIn, placeKeeper } from '@/components/inbox/pl
 import { hasMultipleDecisionAsksInPlay } from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { InTheBrowser } from '@/components/inbox/InTheBrowser';
-import { parseT3RuntimeRequest, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
+import { ApprovalRequestBanner, parseT3Approval } from '@/components/inbox/ApprovalRequestBanner';
 import { AnswerInT3, asksInT3, questionOf, T3Question } from '@/components/inbox/T3Question';
+import { T3SignIn } from '@/components/inbox/T3SignIn';
 import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { TimelineSkeleton } from '@/components/LoadingSkeleton';
@@ -260,10 +262,8 @@ export function CardDetail({
   /** What T3 itself asks is no message of the agent. While it waits the agent does not work, and it takes no message. */
   const inT3 = asksInT3(card);
   const waits = open && inT3;
-  const runtimeRequest = useMemo(
-    () => (card.metadata.environment ? null : parseT3RuntimeRequest(card.metadata)),
-    [card.metadata]
-  );
+  const signIn = signInOf(card);
+  const approval = useMemo(() => (card.metadata.environment ? null : parseT3Approval(card.metadata)), [card.metadata]);
   const snapshotActiveRun = useMemo(() => {
     if (!card.threadId) return null;
     return (
@@ -1120,6 +1120,8 @@ export function CardDetail({
                 </div>
               ) : message.variant === 'ask' && question && (open || question.told?.length) ? (
                 <T3Question card={card} question={question} online={online} onSnapshot={onSnapshot} />
+              ) : message.variant === 'ask' && signIn && (open || signIn.words) ? (
+                <T3SignIn card={card} signIn={signIn} online={online} />
               ) : undefined
             }
             renderFooter={(message) => {
@@ -1134,10 +1136,10 @@ export function CardDetail({
                   </p>
                 );
               }
-              if (runtimeRequest) {
+              if (approval) {
                 blocks.push(
                   <div key="runtime-req" className="mt-3">
-                    <SecretRequestBanner request={runtimeRequest} threadLink={card.threadLink} />
+                    <ApprovalRequestBanner request={approval} threadLink={card.threadLink} />
                   </div>
                 );
               }
@@ -1442,10 +1444,10 @@ export function CardDetail({
             </div>
           )}
           {phone ? !waits && <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
-          {waits && !question && !runtimeRequest ? (
-            <AnswerInT3 why={source ? null : 'This question cannot be shown here.'} threadLink={card.threadLink} />
+          {waits && !question && !approval ? (
+            <AnswerInT3 why={source || signIn ? null : 'This question cannot be shown here.'} threadLink={card.threadLink} />
           ) : elsewhere ? open && !inT3 && <AnswerElsewhere source={elsewhere} />
-          : (!waits || runtimeRequest) && <div data-composer-dock className="shrink-0">
+          : (!waits || approval) && <div data-composer-dock className="shrink-0">
             <PromptComposer
               ref={composerRef}
               card={card}

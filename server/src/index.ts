@@ -167,7 +167,7 @@ import {
 import { createReplyDelivery } from './linked-accounts/reply.js';
 import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProblem } from './start-checks.js';
 import { SyncEngine } from './sync.js';
-import { isGitName, type AboutResponse } from '@dusk/shared';
+import { askedWords, isGitName, type AboutResponse } from '@dusk/shared';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, WorkstreamSource,
 } from './types.js';
@@ -1137,9 +1137,9 @@ export async function createApp(opts?: {
     const others = card.threadId ? store.listOtherOpenAskSummaries(card.threadId, card.id) : [];
     const first = selectedIndices.length ? Math.min(...selectedIndices) : -1;
     return {
-      ask: first >= 0 ? { ...card, summary: card.items[first].ask } : card,
+      ask: first >= 0 ? { ...card, summary: askedWords(card.items[first]) } : card,
       otherOpen: pending.size > 1 || others.length > 0,
-      siblings: [...others, ...card.items.filter((_, idx) => idx !== first).map((it) => it.ask)],
+      siblings: [...others, ...card.items.filter((_, idx) => idx !== first).map(askedWords)],
     };
   }
 
@@ -3068,7 +3068,7 @@ export async function createApp(opts?: {
         composed.message = words;
         const sent = await sendOverLink(req, reply, {
           card, source, attempt, ids, earlier, words, alike, leavesOpen: !composed.allResolved,
-          bare: bare || body.decisions.some(({ choice }) => choice === 'approve' || choice === 'default'),
+          bare: bare || body.decisions.some(({ choice }) => choice === 'approve' || choice === 'default' || choice === 'offered'),
         });
         if (!sent) return reply;
         ({ sentAt, messageId } = sent);
