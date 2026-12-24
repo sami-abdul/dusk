@@ -1,11 +1,12 @@
+import { readersStopped } from '../adapters/t3-history.js';
 import type { RuntimeConfig } from '../types.js';
 
 /** The reader prints at most this many rows in one start. */
 const MAX_ROWS = 1000;
 /** Linux takes 128 KB in one argument. This leaves room for what is written around each query. */
 const MAX_BYTES = 100_000;
-/** After a start for several reads failed, these reads start a reader each for this long. */
-const APART_MS = 60 * 60_000;
+/** After a start for several reads failed, these reads start a reader each for so many minutes, longer each time they fail again. */
+const APART_MINUTES = [1, 10, 60];
 
 export type Row = Record<string, unknown>;
 
@@ -21,8 +22,8 @@ type Waiting = Read & { answer: (rows: Row[] | null) => void };
 type Ask = (query: string, maxRows: number) => Promise<Row[] | null>;
 
 const waiting = new WeakMap<RuntimeConfig, Waiting[]>();
-/** Until when reads that failed in one start go apart, by the columns they ask for. */
-const apart = new WeakMap<RuntimeConfig, Map<string, number>>();
+/** Until when reads that failed in one start go apart, and how often they failed in a row, by the columns they ask for. */
+const apart = new WeakMap<RuntimeConfig, Map<string, { until: number; failures: number }>>();
 
 /**
  * The answer to a read that goes to T3's history with the others of the same moment, in one start of
@@ -61,13 +62,16 @@ function grouped(reads: readonly Waiting[]): Waiting[][] {
 async function answerAll(config: RuntimeConfig, reads: readonly Waiting[], ask: Ask): Promise<void> {
   let answers: Row[][] | null = null;
   const kind = reads.map(({ columns }) => columns.join()).join('; ');
-  const failed = apart.get(config) ?? new Map<string, number>();
-  if (reads.length > 1 && performance.now() >= (failed.get(kind) ?? 0)) {
+  const failed = apart.get(config) ?? new Map<string, { until: number; failures: number }>();
+  const { until, failures } = failed.get(kind) ?? { until: 0, failures: 0 };
+  if (reads.length > 1 && performance.now() >= until) {
     const rows = await ask(joined(reads), MAX_ROWS);
     answers = rows && divided(rows, reads);
-    if (!answers) {
-      apart.set(config, failed.set(kind, performance.now() + APART_MS));
-      console.warn(`[t3] The history reader did not answer ${reads.length} questions in one start. It is asked each one alone for an hour.`);
+    if (answers) failed.delete(kind);
+    else if (!readersStopped(config)) {
+      const minutes = APART_MINUTES[Math.min(failures, APART_MINUTES.length - 1)];
+      apart.set(config, failed.set(kind, { until: performance.now() + minutes * 60_000, failures: failures + 1 }));
+      console.warn(`[t3] The history reader did not answer ${reads.length} questions in one start. It is asked each one alone for ${minutes} min.`);
     }
   }
   reads.forEach(({ answer }, at) => answer(answers?.[at] ?? null));

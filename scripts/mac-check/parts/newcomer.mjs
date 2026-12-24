@@ -8,6 +8,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { APP } from '../../lib/product.mjs';
 import { api, BASE, job, listener, waitFor } from '../lib/app.mjs';
 import { answerCard, installBrowsers, openPage, realFaults, walkSetup } from '../lib/browsers.mjs';
@@ -30,17 +31,10 @@ export default async function run(report, { repo, out, home, temp }) {
   const text = readme(path.join(repo, 'README.md'));
   const more = readme(path.join(repo, 'docs', 'running.md'));
   const downloads = path.join(home, 'Downloads');
-  const archive = path.join(downloads, 'dusk.tar.gz');
   const source = path.join(temp, 'versions-to-hand-out');
   const git = (...args) => execFileSync('git', ['-C', source, '-c', 'user.name=Dana Reyes', '-c', 'user.email=dana@example.test', ...args], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
-  /** A command that stands in the middle of a text. */
-  const lineIn = (page, section, pattern) => {
-    const line = pattern.exec(page.all.find((one) => one.title === section)?.text ?? '')?.[1];
-    check(line, `The section "${section}" no longer names that command.`);
-    return line;
-  };
 
   let terminal;
   let windows = 0;
@@ -100,6 +94,13 @@ export default async function run(report, { repo, out, home, temp }) {
     change('broken', 'server/src/index.ts', (now) => now.replace(/^export async function startServer\(.*\{$/m, "$&\n  if (process.pid) throw new Error('This version is broken on purpose.');"));
     return `This version is ${head.slice(0, 7)}, the last one without the update command ${before.slice(0, 7)}.`;
   });
+
+  /** Somebody sent a version, and a browser saved it. Safari takes the .gz off, and the others leave it on. */
+  const receive = (name, { safari = false } = {}) => {
+    for (const file of ['dusk.tar', 'dusk.tar.gz']) fs.rmSync(path.join(downloads, file), { force: true });
+    const sent = fs.readFileSync(files[name]);
+    fs.writeFileSync(path.join(downloads, safari ? 'dusk.tar' : 'dusk.tar.gz'), safari ? gunzipSync(sent) : sent);
+  };
 
   let t3;
   let threads = {};
@@ -180,18 +181,18 @@ export default async function run(report, { repo, out, home, temp }) {
   const OTHER = 'More about updates';
   /** The README's commands name `~/dusk`. Whoever has it elsewhere puts that folder there. */
   const there = (command, place) => command.replace('~/dusk/', `${place.replace(home, '~')}/`);
-  const update = () => lineIn(more, OTHER, /`(sh scripts\/update\.sh ~[^`]+)`/);
+  const update = () => more.commandIn(OTHER, /`(sh scripts\/update\.sh ~[^`]+)`/);
   const back = (place) => there(text.commandsOf('Update')[1][0], place);
   /** The README's block, with the line for those who got a file in place of the one that downloads. */
   const installing = () => {
     const block = [...text.commandsOf('Install')[0]];
-    block[block.findIndex((command) => command.startsWith('curl'))] = lineIn(text, 'Install', /`(tar [^`]+)`/);
+    block[block.findIndex((command) => command.startsWith('curl'))] = text.unpackFile();
     return { unpack: block.slice(0, -1), install: block.at(-1) };
   };
 
   const unpacked = 'Unpack a file as the README says';
   await report.point(unpacked, async () => {
-    fs.copyFileSync(files.this, archive);
+    receive('this', { safari: true });
     await openWindow('newcomer');
     const lines = [];
     for (const command of installing().unpack) lines.push(`$ ${command}`, await type(command));
@@ -233,7 +234,8 @@ export default async function run(report, { repo, out, home, temp }) {
     first = await build();
     // What Finder leaves in each folder a person looked into. It is no change of theirs.
     for (const at of ['', 'scripts', 'server/src']) fs.writeFileSync(path.join(folder, at, '.DS_Store'), 'made up');
-    fs.copyFileSync(files.newer, archive);
+    // The guide's command names the file with its .gz.
+    receive('newer', { safari: true });
     await comeBack('update', folder);
     const silence = watchSilence();
     const answer = await agree(terminal, update());
@@ -261,7 +263,7 @@ export default async function run(report, { repo, out, home, temp }) {
 
   await report.point('A version that does not start goes back by itself', async () => {
     const running = await build();
-    fs.copyFileSync(files.broken, archive);
+    receive('broken');
     const silence = watchSilence();
     const answer = await agree(terminal, update());
     const away = await silence();
@@ -331,7 +333,7 @@ export default async function run(report, { repo, out, home, temp }) {
   }, { needs: ready });
 
   await report.point('Install it again, with that inbox', async () => {
-    fs.copyFileSync(files.this, archive);
+    receive('this');
     await comeBack('again');
     const { unpack, install } = installing();
     for (const command of unpack) await type(command);
@@ -407,14 +409,14 @@ export default async function run(report, { repo, out, home, temp }) {
     renew: async () => {
       git('push', '--quiet', origin, 'handed-out:refs/heads/main');
       await comeBack('11-checkout-update', checkout);
-      const command = lineIn(more, OTHER, /`(git pull[^`]+)`/);
+      const command = more.commandIn(OTHER, /`(git pull[^`]+)`/);
       return { command, answer: await agree(terminal, command) };
     },
   });
   await fromBefore('An unpacked archive', '12-archive', {
     place: folder,
     unpack: async () => {
-      fs.copyFileSync(files.old, archive);
+      receive('old');
       await type(readme(oldGuide).commandsOf('On a Mac').at(-1)[0]);
     },
     renew: async () => {
