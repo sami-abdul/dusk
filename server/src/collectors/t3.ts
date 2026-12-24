@@ -12,6 +12,7 @@ import { normalizeCommsChannel } from '../db.js';
 import { closingCard, draftLines, readClosingAsk } from './closing-card.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
+import { readTogether, type Row } from './t3-joined-reads.js';
 import { KeptThreads, T3_READ_ALL_MS } from './t3-kept-threads.js';
 import type {
   ActiveRunInfo,
@@ -3054,9 +3055,9 @@ export const T3_KEPT_READ_MAX_AGE_MS = 5 * 60_000;
  * holds and for `T3_KEPT_READ_MAX_AGE_MS` at most from the read that started them. While T3's files
  * did not change since that read, another one would say the same, and they are reused until the
  * oldest row they go with is an hour old. Both are timed on the monotonic clock, so a wall clock
- * moved back cannot keep them. Each answer is kept as the reader printed it and parsed again on every
- * use, so a caller that changes its rows changes only its own copy. A read that failed is never kept,
- * and drops the rest, so the next pass reads everything, also when the database file did not change since.
+ * moved back cannot keep them. Rows are copied on their way in and out, so a caller that changes its
+ * rows changes only its own. A read that failed is never kept, and drops the rest, so the next pass
+ * reads everything, also when the database file did not change since.
  */
 export class T3KeptReads {
   private mark: string | null = null;
@@ -3067,7 +3068,7 @@ export class T3KeptReads {
   /** When the first of these answers was read. */
   startedAt = 0;
   private oldest = 0;
-  private readonly answers = new Map<string, string>();
+  private readonly answers = new Map<string, Row[]>();
   /** How often a kept answer stood for a read. */
   reused = 0;
   /** Whether a read failed or a pass threw since the last pass that started from a fingerprint. */
@@ -3113,14 +3114,14 @@ export class T3KeptReads {
     this.reset();
   }
 
-  get(key: string): string | undefined {
+  get(key: string): Row[] | undefined {
     const answer = this.mark === null ? undefined : this.answers.get(key);
-    if (answer !== undefined) this.reused += 1;
-    return answer;
+    if (answer) this.reused += 1;
+    return answer?.map((row) => ({ ...row }));
   }
 
-  set(key: string, stdout: string): void {
-    if (this.mark !== null) this.answers.set(key, stdout);
+  set(key: string, rows: readonly Row[]): void {
+    if (this.mark !== null) this.answers.set(key, rows.map((row) => ({ ...row })));
   }
 }
 
@@ -3150,12 +3151,22 @@ export async function readT3ChangeMark(config: RuntimeConfig, watched?: T3Watche
   return worked ? `${profile}\0${JSON.stringify(parts)}` : null;
 }
 
+interface T3Answer<T> {
+  rows: T[];
+  error: string | null;
+  stderr: string;
+}
+
+/**
+ * Asks T3's history. A read that names the `columns` of its answer goes in one start of the reader with
+ * the others of the same moment.
+ */
 async function runT3SqlDetailed<T>(
   config: RuntimeConfig,
   query: string,
   maxRows = 400,
-  ms = READER_BOUNDS.runMs
-): Promise<{ rows: T[]; error: string | null; stderr: string }> {
+  { ms = READER_BOUNDS.runMs, columns }: { ms?: number; columns?: readonly (keyof T & string)[] } = {}
+): Promise<T3Answer<T>> {
   const clampedMaxRows = Math.max(1, Math.min(1000, Math.floor(maxRows)));
   // A host without the reader reads T3 through its own interface. Starting a missing program on
   // every sync only fails, and an error, never an empty answer, keeps every stored card as it is.
@@ -3164,39 +3175,45 @@ async function runT3SqlDetailed<T>(
   // The check of the reader always runs: it tests the reader, not T3.
   const kept = query === LOCAL_HISTORY_CHECK ? null : keptReadScope.getStore() ?? null;
   const keptKey = `${clampedMaxRows}\0${query}`;
-  const keptAnswer = kept?.get(keptKey);
-  if (keptAnswer !== undefined) return { rows: JSON.parse(keptAnswer) as T[], error: null, stderr: '' };
-  // Nothing this pass read is trusted next time, and the next check of the reader looks for itself.
-  const failed = (error: string, stderr = '') => {
+  const keptRows = kept?.get(keptKey);
+  if (keptRows) return { rows: keptRows as T[], error: null, stderr: '' };
+  const together = columns && await readTogether(config, { query, columns, maxRows: clampedMaxRows }, async (all, rows) => {
+    const answer = await startReader(config, all, rows, ms);
+    return answer.error === null ? answer.rows : null;
+  });
+  const answer = together ? { rows: together, error: null, stderr: '' } : await startReader(config, query, clampedMaxRows, ms);
+  if (answer.error === null) {
+    kept?.set(keptKey, answer.rows);
+  } else {
+    // Nothing this pass read is trusted next time, and the next check of the reader looks for itself.
     kept?.failed();
     noteHistoryRead(config, false);
-    return { rows: [], error, stderr };
-  };
+  }
+  return answer as T3Answer<T>;
+}
+
+async function startReader(config: RuntimeConfig, query: string, maxRows: number, ms: number): Promise<T3Answer<Row>> {
+  const failed = (error: string, stderr = '') => ({ rows: [], error, stderr });
   // The reader's own limit ends a slow query a few seconds inside the bound that kills it.
   const seconds = String(Math.max(1, Math.floor(ms / 1000) - 3));
   const run = await runReader(
     config,
-    ['sql', '--json', ...t3HistoryDbArgs(config), '--max-rows', String(clampedMaxRows), '--timeout', seconds, query],
+    ['sql', '--json', ...t3HistoryDbArgs(config), '--max-rows', String(maxRows), '--timeout', seconds, query],
     ms
   );
   if (run.failure) return failed(run.failure === 'timeout' ? 't3-history sql timed out' : 't3-history sql failed');
   const stderr = run.stderr.trim();
   if (run.code === 0) {
     try {
-      const parsed = JSON.parse(run.stdout);
-      if (!Array.isArray(parsed)) return failed('Invalid T3 history response');
-      kept?.set(keptKey, run.stdout);
-      return { rows: parsed as T[], error: null, stderr: '' };
+      const rows = JSON.parse(run.stdout);
+      return Array.isArray(rows) ? { rows, error: null, stderr: '' } : failed('Invalid T3 history response');
     } catch {
       return failed('t3-history sql failed');
     }
   }
   // t3-history sql --json exits with code 1, empty stderr, and explicit '[]' JSON stdout when a valid SELECT returns 0 rows.
   // A silent exit 1 with empty stdout ("") is an execution error, never zero rows.
-  if (run.code === 1 && !stderr && run.stdout.trim() === '[]') {
-    kept?.set(keptKey, '[]');
-    return { rows: [], error: null, stderr: '' };
-  }
+  if (run.code === 1 && !stderr && run.stdout.trim() === '[]') return { rows: [], error: null, stderr: '' };
   // Errors can include a CLI command or a fragment of the response.
   return failed('t3-history sql failed', stderr);
 }
@@ -3229,7 +3246,7 @@ function readsT3Tables(row: Record<string, unknown> | undefined): boolean {
  */
 export function checkLocalHistory(config: RuntimeConfig): Promise<boolean> {
   return recordLocalHistoryCheck(config, async () => {
-    const { rows, error } = await runT3SqlDetailed<Record<string, unknown>>(config, LOCAL_HISTORY_CHECK, 1, READER_BOUNDS.checkMs);
+    const { rows, error } = await runT3SqlDetailed<Row>(config, LOCAL_HISTORY_CHECK, 1, { ms: READER_BOUNDS.checkMs });
     return error === null && rows.length === 1 && readsT3Tables(rows[0]);
   });
 }
@@ -3237,9 +3254,10 @@ export function checkLocalHistory(config: RuntimeConfig): Promise<boolean> {
 export async function runT3Sql<T>(
   config: RuntimeConfig,
   query: string,
-  maxRows = 400
+  maxRows = 400,
+  columns?: readonly (keyof T & string)[]
 ): Promise<{ rows: T[]; error: string | null }> {
-  const res = await runT3SqlDetailed<T>(config, query, maxRows);
+  const res = await runT3SqlDetailed<T>(config, query, maxRows, { columns });
   return { rows: res.rows, error: res.error };
 }
 
@@ -3260,7 +3278,8 @@ export async function checkThreadExclusionStatus(
   const escaped = threadId.replace(/'/g, "''");
   const res = await runT3Sql<{ title: string }>(
     config,
-    `SELECT title FROM orchestration_v2_projection_threads WHERE thread_id = '${escaped}' LIMIT 1`
+    `SELECT title FROM orchestration_v2_projection_threads WHERE thread_id = '${escaped}' LIMIT 1`,
+    1, ['title']
   );
   // Fail closed when exclusion policy cannot be verified, while preserving the outage distinction
   if (res.error) return 'unavailable';
@@ -3308,6 +3327,10 @@ interface RawThreadRow {
   /** The number of the last change T3 made to its own tables, as an update of T3 brings. */
   tables_version?: number | null;
 }
+const THREAD_COLUMNS = [
+  'thread_id', 'project_id', 'title', 'provider_instance_id', 'default_provider', 'updated_at', 'payload_json', 'archived_at', 'deleted_at',
+  'total_threads', 'recent', 'has_active_run', 'has_window_ask', 'has_scoped_reply', 'has_unread', 'msg_count', 'last_event', 'tables_version',
+] as const satisfies readonly (keyof RawThreadRow)[];
 
 interface RawMsgRow {
   message_id: string;
@@ -3330,6 +3353,16 @@ interface RawCollectedMsgRow extends RawMsgRow {
   msg_canceled_at?: string | null;
   /** When an agent's message was finished. */
   msg_updated_at?: string | null;
+}
+const MESSAGE_COLUMNS = [
+  'message_id', 'thread_id', 'role', 'created_by', 'created_at', 'run_id', 'is_streaming', 'msg_started_at', 'msg_queue_position',
+  'msg_input_intent', 'msg_status', 'msg_deleted_at', 'msg_cancelled_at', 'msg_canceled_at', 'msg_updated_at', 'text',
+] as const satisfies readonly (keyof RawCollectedMsgRow)[];
+
+/** A thread whose steps T3 keeps, and whether an agent's messages are among them. */
+interface StepsOfThread {
+  thread_id: string;
+  has_assistant: number;
 }
 
 interface RawWorkerRow {
@@ -3548,6 +3581,11 @@ interface RawTimelineMsgRow extends RawMsgRow {
   msg_input_intent?: string | null;
 }
 
+const TIMELINE_COLUMNS = [
+  'message_id', 'thread_id', 'run_id', 'role', 'created_by', 'created_at', 'msg_started_at', 'msg_queue_position',
+  'msg_input_intent', 'is_streaming', 'is_truncated', 'text',
+] as const satisfies readonly (keyof RawTimelineMsgRow)[];
+
 export async function latestAssistantAt(config: RuntimeConfig, threadId: string): Promise<string | undefined> {
   if (!isValidThreadId(threadId)) return undefined;
   const { rows } = await runT3Sql<{ created_at: string }>(config,
@@ -3570,6 +3608,10 @@ interface RawRunMetaRow {
   queue_position: number | string | null;
   queue_held: number | boolean | null;
 }
+const RUN_COLUMNS = [
+  'run_id', 'thread_id', 'status', 'requested_at', 'completed_at', 'provider', 'user_message_id', 'started_at', 'work_started_at',
+  'payload_completed_at', 'queue_position', 'queue_held',
+] as const satisfies readonly (keyof RawRunMetaRow)[];
 
 interface RawTurnItemMetaRow {
   turn_item_id: string;
@@ -3587,6 +3629,10 @@ interface RawTurnItemMetaRow {
   promoted_to_steer: number | boolean | null;
   promoted_to_steering: number | boolean | null;
 }
+const STEP_COLUMNS = [
+  'turn_item_id', 'thread_id', 'type', 'status', 'updated_at', 'run_id', 'turn_id', 'message_id', 'input_intent', 'started_at',
+  'completed_at', 'queue_position', 'promoted_to_steer', 'promoted_to_steering',
+] as const satisfies readonly (keyof RawTurnItemMetaRow)[];
 
 const INACTIVE_TURN_STATUSES = new Set(['deleted', 'rolled_back', 'cancelled', 'canceled']);
 
@@ -3628,7 +3674,8 @@ export async function collectActiveRunsByThread(config: RuntimeConfig): Promise<
     ORDER BY
       CASE status WHEN 'running' THEN 0 WHEN 'starting' THEN 1 ELSE 2 END,
       requested_at DESC
-    LIMIT 250`
+    LIMIT 250`,
+    250, { columns: ['run_id', 'thread_id', 'status', 'requested_at', 'provider', 'started_at'] }
   );
   if (res.error) {
     return {
@@ -3702,51 +3749,39 @@ async function readTimelineBatch(
   const beforeClause = !time ? '' : beforeId
     ? `AND (created_at < '${time}' OR (created_at = '${time}' AND message_id < '${beforeId.replaceAll("'", "''")}'))`
     : `AND created_at < '${time}'`;
-  const res = await runT3Sql<RawTimelineMsgRow>(
-    config,
-    `SELECT
-      message_id,
-      thread_id,
-      json_extract(payload_json, '$.runId') AS run_id,
-      role,
-      json_extract(payload_json, '$.createdBy') AS created_by,
-      created_at,
-      json_extract(payload_json, '$.startedAt') AS msg_started_at,
-      json_extract(payload_json, '$.queuePosition') AS msg_queue_position,
-      json_extract(payload_json, '$.inputIntent') AS msg_input_intent,
-      COALESCE(json_extract(payload_json, '$.streaming'), 0) AS is_streaming,
-      CASE
-        WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000 THEN 1
-        ELSE 0
-      END AS is_truncated,
-      CASE
-        WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000
-        THEN substr(json_extract(payload_json, '$.text'), 1, 10000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(payload_json, '$.text'), -13500)
-        ELSE COALESCE(json_extract(payload_json, '$.text'), '')
-      END AS text
-    FROM orchestration_v2_projection_messages
-    WHERE thread_id = '${escaped}'
-      AND COALESCE(TRIM(json_extract(payload_json, '$.text')), '') != ''
-      ${beforeClause}
-    ORDER BY created_at DESC, message_id DESC
-    LIMIT ${fetchLimit}`
-  );
-  if (res.error) return null;
-
-  const msgIds = Array.from(
-    new Set(res.rows.map((m) => m.message_id).filter((id): id is string => typeof id === 'string' && id.length > 0))
-  );
-  const runIds = Array.from(
-    new Set(res.rows.map((m) => m.run_id).filter((id): id is string => typeof id === 'string' && id.length > 0))
-  );
-  const quotedMsgIds = msgIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
-  const quotedRunIds = runIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
-
-  const runPredicates = ['completed_at IS NULL'];
-  if (quotedRunIds) runPredicates.push(`run_id IN (${quotedRunIds})`);
-  if (quotedMsgIds) runPredicates.push(`json_extract(payload_json, '$.userMessageId') IN (${quotedMsgIds})`);
-
-  const [runsRes, turnItemsRes, presenceRes] = await Promise.all([
+  const rows = `FROM orchestration_v2_projection_messages
+      WHERE thread_id = '${escaped}'
+        AND COALESCE(TRIM(json_extract(payload_json, '$.text')), '') != ''
+        ${beforeClause}
+      ORDER BY created_at DESC, message_id DESC
+      LIMIT ${fetchLimit}`;
+  // The runs and steps are looked up by the same rows, so all of it goes to the reader in one start.
+  const [res, runsRes, turnItemsRes, presenceRes] = await Promise.all([
+    runT3Sql<RawTimelineMsgRow>(
+      config,
+      `SELECT
+        message_id,
+        thread_id,
+        json_extract(payload_json, '$.runId') AS run_id,
+        role,
+        json_extract(payload_json, '$.createdBy') AS created_by,
+        created_at,
+        json_extract(payload_json, '$.startedAt') AS msg_started_at,
+        json_extract(payload_json, '$.queuePosition') AS msg_queue_position,
+        json_extract(payload_json, '$.inputIntent') AS msg_input_intent,
+        COALESCE(json_extract(payload_json, '$.streaming'), 0) AS is_streaming,
+        CASE
+          WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000 THEN 1
+          ELSE 0
+        END AS is_truncated,
+        CASE
+          WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000
+          THEN substr(json_extract(payload_json, '$.text'), 1, 10000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(payload_json, '$.text'), -13500)
+          ELSE COALESCE(json_extract(payload_json, '$.text'), '')
+        END AS text
+      ${rows}`,
+      fetchLimit, TIMELINE_COLUMNS
+    ),
     runT3Sql<RawRunMetaRow>(
       config,
       `SELECT
@@ -3764,46 +3799,49 @@ async function readTimelineBatch(
         json_extract(payload_json, '$.queueHeld') AS queue_held
       FROM orchestration_v2_projection_runs
       WHERE thread_id = '${escaped}'
-        AND (${runPredicates.join(' OR ')})
+        AND (completed_at IS NULL
+          OR run_id IN (SELECT json_extract(payload_json, '$.runId') ${rows})
+          OR json_extract(payload_json, '$.userMessageId') IN (SELECT message_id ${rows}))
       ORDER BY requested_at DESC
-      LIMIT 120`
+      LIMIT 120`,
+      120, RUN_COLUMNS
     ),
-    quotedMsgIds
-      ? runT3Sql<RawTurnItemMetaRow>(
-          config,
-          `SELECT
-            turn_item_id,
-            type,
-            status,
-            updated_at,
-            json_extract(payload_json, '$.runId') AS run_id,
-            json_extract(payload_json, '$.turnId') AS turn_id,
-            json_extract(payload_json, '$.messageId') AS message_id,
-            json_extract(payload_json, '$.inputIntent') AS input_intent,
-            json_extract(payload_json, '$.startedAt') AS started_at,
-            json_extract(payload_json, '$.completedAt') AS completed_at,
-            json_extract(payload_json, '$.queuePosition') AS queue_position,
-            json_extract(payload_json, '$.promotedToSteer') AS promoted_to_steer,
-            json_extract(payload_json, '$.promotedToSteering') AS promoted_to_steering
-          FROM orchestration_v2_projection_turn_items
-          WHERE thread_id = '${escaped}'
-            AND type IN ('user_message', 'assistant_message')
-            AND (
-              json_extract(payload_json, '$.messageId') IN (${quotedMsgIds})
-              OR turn_item_id IN (${quotedMsgIds})
-            )
-          LIMIT 120`
-        )
-      : Promise.resolve({ rows: [] as RawTurnItemMetaRow[], error: null }),
+    runT3Sql<RawTurnItemMetaRow>(
+      config,
+      `SELECT
+        turn_item_id,
+        thread_id,
+        type,
+        status,
+        updated_at,
+        json_extract(payload_json, '$.runId') AS run_id,
+        json_extract(payload_json, '$.turnId') AS turn_id,
+        json_extract(payload_json, '$.messageId') AS message_id,
+        json_extract(payload_json, '$.inputIntent') AS input_intent,
+        json_extract(payload_json, '$.startedAt') AS started_at,
+        json_extract(payload_json, '$.completedAt') AS completed_at,
+        json_extract(payload_json, '$.queuePosition') AS queue_position,
+        json_extract(payload_json, '$.promotedToSteer') AS promoted_to_steer,
+        json_extract(payload_json, '$.promotedToSteering') AS promoted_to_steering
+      FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = '${escaped}'
+        AND type IN ('user_message', 'assistant_message')
+        AND (json_extract(payload_json, '$.messageId') IN (SELECT message_id ${rows})
+          OR turn_item_id IN (SELECT message_id ${rows}))
+      LIMIT 120`,
+      120, STEP_COLUMNS
+    ),
     runT3Sql<{ present?: number }>(
       config,
       `SELECT 1 AS present
       FROM orchestration_v2_projection_turn_items
       WHERE thread_id = '${escaped}'
         AND type IN ('user_message', 'assistant_message', 'reasoning', 'command_execution', 'checkpoint', 'dynamic_tool')
-      LIMIT 1`
+      LIMIT 1`,
+      1, ['present']
     ),
   ]);
+  if (res.error) return null;
 
   const runsByRunId = new Map<string, RawRunMetaRow>();
   const runsByUserMsgId = new Map<string, RawRunMetaRow[]>();
@@ -6381,6 +6419,7 @@ async function filterInactiveAndQueuedT3Messages(
   config: RuntimeConfig,
   msgsByThread: Map<string, RawCollectedMsgRow[]>,
   activeRunsByThread: ReadonlyMap<string, ActiveRunInfo>,
+  stepsOfThreads: readonly T3Answer<StepsOfThread>[],
   runsMetadataError: string | null = null
 ): Promise<FilterT3MetadataResult> {
   const threadIds = Array.from(msgsByThread.keys()).filter((tid) => (msgsByThread.get(tid)?.length ?? 0) > 0);
@@ -6399,21 +6438,7 @@ async function filterInactiveAndQueuedT3Messages(
   let turnItemsTableMissing = false;
   let firstMetadataError: string | null = runsMetadataError;
 
-  // Query 1: Single batched presence query across all scanned threads (1 row per thread via GROUP BY).
-  for (let i = 0; i < threadIds.length && turnItemsAvailable; i += 350) {
-    const chunk = threadIds.slice(i, i + 350);
-    const idList = chunk.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
-    const res = await runT3SqlDetailed<{ thread_id: string; has_assistant?: number; type?: string }>(
-      config,
-      `SELECT
-        thread_id,
-        MAX(CASE WHEN type = 'assistant_message' THEN 1 ELSE 0 END) AS has_assistant
-      FROM orchestration_v2_projection_turn_items
-      WHERE thread_id IN (${idList})
-        AND type IN ('user_message', 'assistant_message', 'reasoning', 'command_execution', 'checkpoint', 'dynamic_tool')
-      GROUP BY thread_id
-      LIMIT 400`
-    );
+  for (const res of stepsOfThreads) {
     if (res.error) {
       turnItemsAvailable = false;
       if (isMissingTurnItemsTableError(res.stderr)) {
@@ -6427,27 +6452,26 @@ async function filterInactiveAndQueuedT3Messages(
     for (const r of res.rows) {
       if (!r || typeof r.thread_id !== 'string') continue;
       threadsUsingTurnItems.add(r.thread_id);
-      if (Number(r.has_assistant) === 1 || r.type === 'assistant_message') {
-        threadsWithAssistantTurnItems.add(r.thread_id);
-      }
+      if (Number(r.has_assistant) === 1) threadsWithAssistantTurnItems.add(r.thread_id);
     }
   }
 
-  // Query 2: Batched flat turn_items detail lookup (never json_group_array/json_object so
-  // t3-history secret masking cannot corrupt nested JSON strings), grouped in TypeScript.
-  const turnItemByThreadAndMsg = new Map<string, RawTurnItemMetaRow>();
-  const turnItemsFailedThreads = new Set<string>();
+  // The steps and the runs of the messages are looked up in the same moment, so both go to the reader
+  // in one start. Both are flat rows (never json_group_array/json_object so t3-history secret masking
+  // cannot corrupt nested JSON strings), grouped in TypeScript. A full answer is asked again for as many
+  // rows as the reader prints, and one that is still full in halves.
+  const rowsFor = (keys: number) => Math.min(T3_SQL_FLAT_BATCH_MAX_ROWS, keys + 10);
+  interface TurnItemBatch {
+    threadIds: Set<string>;
+    msgIds: Set<string>;
+    msgIdChars: number;
+  }
+  const tiBatches: TurnItemBatch[] = [];
   if (turnItemsAvailable && threadsUsingTurnItems.size > 0) {
     // The IDs appear twice in the query, which must stay inside one argument's 128 KB on Linux with
     // up to 200 thread IDs beside them.
     const TI_MSG_IDS_CHAR_BUDGET = 50_000;
     const TI_MAX_MSG_IDS_PER_BATCH = 900;
-    interface TurnItemBatch {
-      threadIds: Set<string>;
-      msgIds: Set<string>;
-      msgIdChars: number;
-    }
-    const tiBatches: TurnItemBatch[] = [];
     let currentBatch: TurnItemBatch = { threadIds: new Set(), msgIds: new Set(), msgIdChars: 0 };
     for (const tid of threadsUsingTurnItems) {
       for (const m of msgsByThread.get(tid) ?? []) {
@@ -6470,150 +6494,101 @@ async function filterInactiveAndQueuedT3Messages(
       }
     }
     if (currentBatch.msgIds.size > 0) tiBatches.push(currentBatch);
-
-    const fetchTurnItemsFlat = async (
-      chunkThreadIds: string[],
-      chunkMsgIds: string[]
-    ): Promise<{ rows: RawTurnItemMetaRow[]; error: string | null }> => {
-      if (chunkThreadIds.length === 0 || chunkMsgIds.length === 0) {
-        return { rows: [], error: null };
-      }
-      const tIds = chunkThreadIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
-      const mIds = chunkMsgIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
-      const res = await runT3SqlDetailed<RawTurnItemMetaRow>(
-        config,
-        `SELECT
-          turn_item_id,
-          thread_id,
-          type,
-          status,
-          updated_at,
-          json_extract(payload_json, '$.runId') AS run_id,
-          json_extract(payload_json, '$.turnId') AS turn_id,
-          json_extract(payload_json, '$.messageId') AS message_id,
-          json_extract(payload_json, '$.inputIntent') AS input_intent,
-          json_extract(payload_json, '$.startedAt') AS started_at,
-          json_extract(payload_json, '$.completedAt') AS completed_at,
-          json_extract(payload_json, '$.queuePosition') AS queue_position,
-          json_extract(payload_json, '$.promotedToSteer') AS promoted_to_steer,
-          json_extract(payload_json, '$.promotedToSteering') AS promoted_to_steering
-        FROM orchestration_v2_projection_turn_items
-        WHERE thread_id IN (${tIds})
-          AND type IN ('user_message', 'assistant_message')
-          AND (
-            json_extract(payload_json, '$.messageId') IN (${mIds})
-            OR turn_item_id IN (${mIds})
-          )
-        LIMIT ${T3_SQL_FLAT_BATCH_MAX_ROWS}`,
-        T3_SQL_FLAT_BATCH_MAX_ROWS
-      );
-      if (res.error) return { rows: [], error: res.error };
-      if (res.rows.length >= T3_SQL_FLAT_BATCH_MAX_ROWS && chunkMsgIds.length > 1) {
-        const mid = Math.ceil(chunkMsgIds.length / 2);
-        const left = await fetchTurnItemsFlat(chunkThreadIds, chunkMsgIds.slice(0, mid));
-        const right = await fetchTurnItemsFlat(chunkThreadIds, chunkMsgIds.slice(mid));
-        if (left.error || right.error) {
-          return { rows: [], error: left.error ?? right.error };
-        }
-        return { rows: [...left.rows, ...right.rows], error: null };
-      }
-      return { rows: res.rows, error: null };
-    };
-
-    const tiResults = await runWithConcurrency(tiBatches, T3_SQL_BATCH_CONCURRENCY, async (batch) => {
-      const chunkThreadIds = Array.from(batch.threadIds);
-      const chunkMsgIds = Array.from(batch.msgIds);
-      const res = await fetchTurnItemsFlat(chunkThreadIds, chunkMsgIds);
-      return { chunkThreadIds, res };
-    });
-
-    for (const { chunkThreadIds, res } of tiResults) {
-      if (res.error) {
-        for (const tid of chunkThreadIds) turnItemsFailedThreads.add(tid);
-        firstMetadataError ??= res.error;
-        continue;
-      }
-      for (const ti of res.rows) {
-        if (
-          !ti ||
-          typeof ti.turn_item_id !== 'string' ||
-          typeof ti.thread_id !== 'string' ||
-          (ti.type !== 'user_message' && ti.type !== 'assistant_message')
-        ) {
-          continue;
-        }
-        const msgKey = nonEmptyString(ti.message_id) ?? ti.turn_item_id;
-        const primaryKey = `${ti.thread_id}\0${msgKey}`;
-        if (!turnItemByThreadAndMsg.has(primaryKey)) {
-          turnItemByThreadAndMsg.set(primaryKey, ti);
-        }
-        const idKey = `${ti.thread_id}\0${ti.turn_item_id}`;
-        if (!turnItemByThreadAndMsg.has(idKey)) {
-          turnItemByThreadAndMsg.set(idKey, ti);
-        }
-      }
-    }
   }
 
-  // Query 3: Batched flat projection_runs detail lookup (never json_group_array/json_object),
-  // grouped in TypeScript.
-  const RUNS_PRED_CHAR_BUDGET = 42_000;
-  const RUNS_MAX_KEYS_PER_BATCH = 600;
+  const fetchTurnItemsFlat = async (
+    chunkThreadIds: string[],
+    chunkMsgIds: string[],
+    maxRows = rowsFor(chunkMsgIds.length)
+  ): Promise<{ rows: RawTurnItemMetaRow[]; error: string | null }> => {
+    const tIds = chunkThreadIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+    const mIds = chunkMsgIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+    const res = await runT3Sql<RawTurnItemMetaRow>(
+      config,
+      `SELECT
+        turn_item_id,
+        thread_id,
+        type,
+        status,
+        updated_at,
+        json_extract(payload_json, '$.runId') AS run_id,
+        json_extract(payload_json, '$.turnId') AS turn_id,
+        json_extract(payload_json, '$.messageId') AS message_id,
+        json_extract(payload_json, '$.inputIntent') AS input_intent,
+        json_extract(payload_json, '$.startedAt') AS started_at,
+        json_extract(payload_json, '$.completedAt') AS completed_at,
+        json_extract(payload_json, '$.queuePosition') AS queue_position,
+        json_extract(payload_json, '$.promotedToSteer') AS promoted_to_steer,
+        json_extract(payload_json, '$.promotedToSteering') AS promoted_to_steering
+      FROM orchestration_v2_projection_turn_items
+      WHERE thread_id IN (${tIds})
+        AND type IN ('user_message', 'assistant_message')
+        AND (
+          json_extract(payload_json, '$.messageId') IN (${mIds})
+          OR turn_item_id IN (${mIds})
+        )
+      LIMIT ${maxRows}`,
+      maxRows, STEP_COLUMNS
+    );
+    if (res.error || res.rows.length < maxRows) return res;
+    if (maxRows < T3_SQL_FLAT_BATCH_MAX_ROWS) return fetchTurnItemsFlat(chunkThreadIds, chunkMsgIds, T3_SQL_FLAT_BATCH_MAX_ROWS);
+    if (chunkMsgIds.length <= 1) return res;
+    const mid = Math.ceil(chunkMsgIds.length / 2);
+    const left = await fetchTurnItemsFlat(chunkThreadIds, chunkMsgIds.slice(0, mid), maxRows);
+    const right = await fetchTurnItemsFlat(chunkThreadIds, chunkMsgIds.slice(mid), maxRows);
+    const error = left.error ?? right.error;
+    return { rows: error ? [] : [...left.rows, ...right.rows], error };
+  };
+
   interface RunLookupBatch {
     threadIds: Set<string>;
     runIds: Set<string>;
     userMsgIds: Set<string>;
     predChars: number;
   }
-  const runBatches: RunLookupBatch[] = [];
-  let currentRunBatch: RunLookupBatch = {
-    threadIds: new Set(),
-    runIds: new Set(),
-    userMsgIds: new Set(),
-    predChars: 0,
-  };
-  let hasRunLookupItems = false;
-
-  for (const tid of threadIds) {
-    for (const m of msgsByThread.get(tid) ?? []) {
-      const ti = turnItemByThreadAndMsg.get(`${tid}\0${m.message_id}`);
-      const rIds = [nonEmptyString(m.run_id), nonEmptyString(ti?.run_id), nonEmptyString(ti?.turn_id)].filter(
-        (id): id is string => id !== null
-      );
-      const userMsgId = m.role === 'user' && m.message_id ? m.message_id : null;
-      if (!userMsgId && rIds.length === 0) continue;
-      hasRunLookupItems = true;
-      const addedChars =
-        rIds.reduce((sum, id) => sum + (currentRunBatch.runIds.has(id) ? 0 : id.length + 4), 0) +
-        (userMsgId && !currentRunBatch.userMsgIds.has(userMsgId) ? userMsgId.length + 4 : 0);
-      const addedKeys =
-        rIds.filter((id) => !currentRunBatch.runIds.has(id)).length +
-        (userMsgId && !currentRunBatch.userMsgIds.has(userMsgId) ? 1 : 0);
-      if (
-        (currentRunBatch.runIds.size > 0 || currentRunBatch.userMsgIds.size > 0) &&
-        (currentRunBatch.predChars + addedChars > RUNS_PRED_CHAR_BUDGET ||
-          currentRunBatch.runIds.size + currentRunBatch.userMsgIds.size + addedKeys > RUNS_MAX_KEYS_PER_BATCH ||
-          (currentRunBatch.threadIds.size >= 200 && !currentRunBatch.threadIds.has(tid)))
-      ) {
-        runBatches.push(currentRunBatch);
-        currentRunBatch = { threadIds: new Set(), runIds: new Set(), userMsgIds: new Set(), predChars: 0 };
-      }
-      currentRunBatch.threadIds.add(tid);
-      for (const id of rIds) {
-        if (!currentRunBatch.runIds.has(id)) {
-          currentRunBatch.runIds.add(id);
-          currentRunBatch.predChars += id.length + 4;
+  /** The runs to look up, by their IDs and by the messages that started them, in batches that fit one query. */
+  const runBatchesFor = (keysOf: (tid: string, m: RawCollectedMsgRow) => { runIds: unknown[]; userMsgId?: string | null }): RunLookupBatch[] => {
+    const RUNS_PRED_CHAR_BUDGET = 42_000;
+    const RUNS_MAX_KEYS_PER_BATCH = 600;
+    const batches: RunLookupBatch[] = [];
+    let currentRunBatch: RunLookupBatch = { threadIds: new Set(), runIds: new Set(), userMsgIds: new Set(), predChars: 0 };
+    for (const tid of threadIds) {
+      for (const m of msgsByThread.get(tid) ?? []) {
+        const { runIds, userMsgId = null } = keysOf(tid, m);
+        const rIds = runIds.map(nonEmptyString).filter((id): id is string => id !== null);
+        if (!userMsgId && rIds.length === 0) continue;
+        const addedChars =
+          rIds.reduce((sum, id) => sum + (currentRunBatch.runIds.has(id) ? 0 : id.length + 4), 0) +
+          (userMsgId && !currentRunBatch.userMsgIds.has(userMsgId) ? userMsgId.length + 4 : 0);
+        const addedKeys =
+          rIds.filter((id) => !currentRunBatch.runIds.has(id)).length +
+          (userMsgId && !currentRunBatch.userMsgIds.has(userMsgId) ? 1 : 0);
+        if (
+          (currentRunBatch.runIds.size > 0 || currentRunBatch.userMsgIds.size > 0) &&
+          (currentRunBatch.predChars + addedChars > RUNS_PRED_CHAR_BUDGET ||
+            currentRunBatch.runIds.size + currentRunBatch.userMsgIds.size + addedKeys > RUNS_MAX_KEYS_PER_BATCH ||
+            (currentRunBatch.threadIds.size >= 200 && !currentRunBatch.threadIds.has(tid)))
+        ) {
+          batches.push(currentRunBatch);
+          currentRunBatch = { threadIds: new Set(), runIds: new Set(), userMsgIds: new Set(), predChars: 0 };
+        }
+        currentRunBatch.threadIds.add(tid);
+        for (const id of rIds) {
+          if (!currentRunBatch.runIds.has(id)) {
+            currentRunBatch.runIds.add(id);
+            currentRunBatch.predChars += id.length + 4;
+          }
+        }
+        if (userMsgId && !currentRunBatch.userMsgIds.has(userMsgId)) {
+          currentRunBatch.userMsgIds.add(userMsgId);
+          currentRunBatch.predChars += userMsgId.length + 4;
         }
       }
-      if (userMsgId && !currentRunBatch.userMsgIds.has(userMsgId)) {
-        currentRunBatch.userMsgIds.add(userMsgId);
-        currentRunBatch.predChars += userMsgId.length + 4;
-      }
     }
-  }
-  if (currentRunBatch.runIds.size > 0 || currentRunBatch.userMsgIds.size > 0) {
-    runBatches.push(currentRunBatch);
-  }
+    if (currentRunBatch.runIds.size > 0 || currentRunBatch.userMsgIds.size > 0) batches.push(currentRunBatch);
+    return batches;
+  };
+  const runBatches = runBatchesFor((_, m) => ({ runIds: [m.run_id], userMsgId: m.role === 'user' ? m.message_id : null }));
 
   const runsByRunId = new Map<string, RawRunMetaRow>();
   const runsByThreadAndUserMsgId = new Map<string, RawRunMetaRow[]>();
@@ -6623,8 +6598,9 @@ async function filterInactiveAndQueuedT3Messages(
   const fetchRunsFlat = async (
     chunkThreadIds: string[],
     chunkRunIds: string[],
-    chunkUserMsgIds: string[]
-  ): Promise<{ rows: RawRunMetaRow[]; error: string | null; stderr: string }> => {
+    chunkUserMsgIds: string[],
+    maxRows = rowsFor(chunkRunIds.length + chunkUserMsgIds.length)
+  ): Promise<T3Answer<RawRunMetaRow>> => {
     const predicates: string[] = [];
     if (chunkRunIds.length > 0) {
       predicates.push(`run_id IN (${chunkRunIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',')})`);
@@ -6657,25 +6633,27 @@ async function filterInactiveAndQueuedT3Messages(
       WHERE thread_id IN (${tIds})
         AND (${predicates.join(' OR ')})
       ORDER BY requested_at DESC
-      LIMIT ${T3_SQL_FLAT_BATCH_MAX_ROWS}`,
-      T3_SQL_FLAT_BATCH_MAX_ROWS
+      LIMIT ${maxRows}`,
+      maxRows, { columns: RUN_COLUMNS }
     );
-    if (res.error) return res;
-    if (
-      res.rows.length >= T3_SQL_FLAT_BATCH_MAX_ROWS &&
-      (chunkRunIds.length > 1 || chunkUserMsgIds.length > 1)
-    ) {
+    if (res.error || res.rows.length < maxRows) return res;
+    if (maxRows < T3_SQL_FLAT_BATCH_MAX_ROWS) {
+      return fetchRunsFlat(chunkThreadIds, chunkRunIds, chunkUserMsgIds, T3_SQL_FLAT_BATCH_MAX_ROWS);
+    }
+    if (chunkRunIds.length > 1 || chunkUserMsgIds.length > 1) {
       const midRun = Math.ceil(chunkRunIds.length / 2);
       const midMsg = Math.ceil(chunkUserMsgIds.length / 2);
       const left = await fetchRunsFlat(
         chunkThreadIds,
         chunkRunIds.slice(0, midRun),
-        chunkUserMsgIds.slice(0, midMsg)
+        chunkUserMsgIds.slice(0, midMsg),
+        maxRows
       );
       const right = await fetchRunsFlat(
         chunkThreadIds,
         chunkRunIds.slice(midRun),
-        chunkUserMsgIds.slice(midMsg)
+        chunkUserMsgIds.slice(midMsg),
+        maxRows
       );
       if (left.error || right.error) {
         return {
@@ -6689,9 +6667,53 @@ async function filterInactiveAndQueuedT3Messages(
     return res;
   };
 
-  const runResults = await runWithConcurrency(runBatches, T3_SQL_BATCH_CONCURRENCY, async (batch) =>
-    fetchRunsFlat(Array.from(batch.threadIds), Array.from(batch.runIds), Array.from(batch.userMsgIds))
-  );
+  const readRuns = (batch: RunLookupBatch) =>
+    fetchRunsFlat(Array.from(batch.threadIds), Array.from(batch.runIds), Array.from(batch.userMsgIds));
+  const tiResults: Awaited<ReturnType<typeof fetchTurnItemsFlat>>[] = [];
+  const runResults: T3Answer<RawRunMetaRow>[] = [];
+  await runWithConcurrency([
+    ...tiBatches.map((batch, at) => async () => {
+      tiResults[at] = await fetchTurnItemsFlat(Array.from(batch.threadIds), Array.from(batch.msgIds));
+    }),
+    ...runBatches.map((batch, at) => async () => { runResults[at] = await readRuns(batch); }),
+  ], T3_SQL_BATCH_CONCURRENCY, (read) => read());
+
+  const turnItemByThreadAndMsg = new Map<string, RawTurnItemMetaRow>();
+  const turnItemsFailedThreads = new Set<string>();
+  tiResults.forEach((res, at) => {
+    if (res.error) {
+      for (const tid of tiBatches[at].threadIds) turnItemsFailedThreads.add(tid);
+      firstMetadataError ??= res.error;
+      return;
+    }
+    for (const ti of res.rows) {
+      if (
+        !ti ||
+        typeof ti.turn_item_id !== 'string' ||
+        typeof ti.thread_id !== 'string' ||
+        (ti.type !== 'user_message' && ti.type !== 'assistant_message')
+      ) {
+        continue;
+      }
+      const msgKey = nonEmptyString(ti.message_id) ?? ti.turn_item_id;
+      const primaryKey = `${ti.thread_id}\0${msgKey}`;
+      if (!turnItemByThreadAndMsg.has(primaryKey)) {
+        turnItemByThreadAndMsg.set(primaryKey, ti);
+      }
+      const idKey = `${ti.thread_id}\0${ti.turn_item_id}`;
+      if (!turnItemByThreadAndMsg.has(idKey)) {
+        turnItemByThreadAndMsg.set(idKey, ti);
+      }
+    }
+  });
+
+  // A run that only a step names.
+  const askedRuns = new Set(runBatches.flatMap((batch) => [...batch.runIds]));
+  const namedBySteps = runBatchesFor((tid, m) => {
+    const ti = turnItemByThreadAndMsg.get(`${tid}\0${m.message_id}`);
+    return { runIds: [ti?.run_id, ti?.turn_id].filter((id) => !askedRuns.has(String(id))) };
+  });
+  runResults.push(...await runWithConcurrency(namedBySteps, T3_SQL_BATCH_CONCURRENCY, readRuns));
 
   for (const res of runResults) {
     if (res.error) {
@@ -6735,7 +6757,7 @@ async function filterInactiveAndQueuedT3Messages(
   // If turn_items table was absent on a modern v2 database (whose runs table has run_id/payload_json,
   // or whose runs lookup also failed), treat turn_items metadata as unavailable rather than empty.
   if (turnItemsTableMissing) {
-    if (!hasRunLookupItems && !runsQueryFailed && !legacyRunsSchema) {
+    if (runBatches.length === 0 && !runsQueryFailed && !legacyRunsSchema) {
       const probe = await runT3SqlDetailed<{ run_id: string }>(
         config,
         `SELECT run_id FROM orchestration_v2_projection_runs LIMIT 1`
@@ -6942,7 +6964,7 @@ const NO_T3_NUMBERS = 'NULL AS last_event, NULL AS tables_version';
 async function readT3History(
   config: RuntimeConfig,
   dispatchedRepliesByThread: DispatchedRepliesByThread = new Map(),
-  runtimeThreadIds: ReadonlySet<string> = new Set(),
+  requestedThreadIds: ReadonlySet<string> | Promise<ReadonlySet<string>> = new Set(),
   openThreadIds: readonly string[] = [],
   options?: CollectFromT3Options
 ): Promise<T3CollectionResult> {
@@ -6956,7 +6978,7 @@ async function readT3History(
   };
   const pullRequestsByThread = new Map<string, PullRequestState[]>();
   const openThreadSet = new Set(openThreadIds.filter(isValidThreadId));
-  const priorityIds = [...new Set([...openThreadSet, ...runtimeThreadIds])].filter(isValidThreadId)
+  const priorityIds = [...openThreadSet]
     // Sorted after the cut, so the same threads make the same query and a kept answer is reused.
     .slice(0, 200).sort().map((id) => "'" + id + "'").join(',') || 'NULL';
 
@@ -7019,33 +7041,18 @@ async function readT3History(
   const readThreads = async (numbers: string) => {
     threads.clear();
     for (let offset = 0; ; offset += pageSize) {
-      const page = await runT3SqlDetailed<RawThreadRow>(config, `${threadQuery(numbers)} OFFSET ${offset}`);
+      const page = await runT3SqlDetailed<RawThreadRow>(config, `${threadQuery(numbers)} OFFSET ${offset}`, pageSize, { columns: THREAD_COLUMNS });
       if (page.error) return { error: page.error, stderr: page.stderr };
       for (const row of page.rows) threads.set(row.thread_id, row);
       if (page.rows.length < pageSize || offset + pageSize >= page.rows[0].total_threads) return null;
     }
   };
   const numbered = await hasEventLog(config);
-  let failure = await readThreads(numbered ? T3_NUMBERS : NO_T3_NUMBERS);
-  if (failure) {
-    withEventLog.clear();
-    // T3 updated itself and has other tables now. The threads can still be read without the numbers.
-    if (numbered && /no such (?:table|column)/i.test(failure.stderr)) failure = await readThreads(NO_T3_NUMBERS);
-  }
-  if (failure) return failedRead(coverage, pullRequestsByThread, failure.error);
-  // What is read from here on is as new as the numbers in the list, unless a kept answer stands for it.
-  const keptReads = keptReadScope.getStore();
-  const reusedBefore = keptReads?.reused;
-  const readAfterList = () => keptReads?.reused === reusedBefore;
-
-  // 1b-3. Fetch projects, recent subagent workers, provider 24h runs & active/queued runs in parallel.
   const projectTitleExclSql = buildSqlExclusionClauses(config, 'p.title');
-  const [projectsRes, workersRes, runsRes, liveRuns] = await Promise.all([
-    runT3Sql<{
-      project_id: string;
-      title: string;
-      default_model_selection_json: string | null;
-    }>(
+  // All of these go to the reader in one start.
+  const [unread, projectsRes, workersRes, runsRes, liveRuns, runtimeThreadIds] = await Promise.all([
+    readThreads(numbered ? T3_NUMBERS : NO_T3_NUMBERS),
+    runT3Sql<{ project_id: string; title: string; default_model_selection_json: string | null }>(
       config,
       `SELECT
         p.project_id,
@@ -7056,7 +7063,8 @@ async function readT3History(
         AND p.archived_at IS NULL
         ${projectTitleExclSql}
       ORDER BY p.title COLLATE NOCASE ASC
-      LIMIT 100`
+      LIMIT 100`,
+      100, ['project_id', 'title', 'default_model_selection_json']
     ),
     runT3Sql<RawWorkerRow>(
       config,
@@ -7072,7 +7080,8 @@ async function readT3History(
         AND pt.archived_at IS NULL
         ${parentTitleExclSql}
       ORDER BY s.updated_at DESC
-      LIMIT 200`
+      LIMIT 200`,
+      200, ['parent_id', 'title', 'status', 'updated_at']
     ),
     runT3Sql<{ acct: string; runs: number; failed: number }>(
       config,
@@ -7082,10 +7091,24 @@ async function readT3History(
         SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
       FROM orchestration_v2_projection_runs
       WHERE requested_at >= '${since24h}'
-      GROUP BY 1`
+      GROUP BY 1
+      ORDER BY 2 DESC`,
+      50, ['acct', 'runs', 'failed']
     ),
     collectActiveRunsByThread(config),
+    requestedThreadIds,
   ]);
+  let failure = unread;
+  if (failure) {
+    withEventLog.clear();
+    // T3 updated itself and has other tables now. The threads can still be read without the numbers.
+    if (numbered && /no such (?:table|column)/i.test(failure.stderr)) failure = await readThreads(NO_T3_NUMBERS);
+  }
+  if (failure) return failedRead(coverage, pullRequestsByThread, failure.error);
+  // What is read from here on is as new as the numbers in the list, unless a kept answer stands for it.
+  const keptReads = keptReadScope.getStore();
+  const reusedBefore = keptReads?.reused;
+  const readAfterList = () => keptReads?.reused === reusedBefore;
 
   const projects: T3Project[] = projectsRes.rows
     .filter((p) => isValidProjectId(p.project_id) && !isExcludedThreadTitle(config, p.title))
@@ -7142,9 +7165,9 @@ async function readT3History(
     providerRuns24h.set(r.acct, { runs: Number(r.runs), failed: Number(r.failed) });
   }
 
-  // Six threads of 60 messages fit under the history reader's 400-row cap.
   const recentThreads = activeThreads.filter((thread) => thread.recent !== 0 && isValidThreadId(thread.thread_id));
-  const topThreads = recentThreads.slice(0, 200);
+  const requested = (thread: RawThreadRow) => Number(runtimeThreadIds.has(thread.thread_id));
+  const topThreads = recentThreads.sort((a, b) => requested(b) - requested(a)).slice(0, 200);
   const scannedIds = new Set(topThreads.map((thread) => thread.thread_id));
   const allowedThreadIds = new Set(activeThreads.filter((t) => isValidThreadId(t.thread_id)).map((t) => t.thread_id));
   const activeRunsByThread = new Map<string, ActiveRunInfo>();
@@ -7237,23 +7260,7 @@ async function readT3History(
             THEN substr(json_extract(m.payload_json, '$.text'), 1, 10000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(m.payload_json, '$.text'), -13500)
             ELSE COALESCE(json_extract(m.payload_json, '$.text'), '')
           END AS text`;
-  const msgFlatSelectList = `
-          message_id,
-          thread_id,
-          role,
-          created_by,
-          created_at,
-          run_id,
-          is_streaming,
-          msg_started_at,
-          msg_queue_position,
-          msg_input_intent,
-          msg_status,
-          msg_deleted_at,
-          msg_cancelled_at,
-          msg_canceled_at,
-          msg_updated_at,
-          text`;
+  const msgFlatSelectList = MESSAGE_COLUMNS.join(', ');
 
   const initialBatches: RawThreadRow[][] = [];
   for (let b = 0; b < withMessages.length; b += INITIAL_MSG_THREAD_BATCH_SIZE) {
@@ -7265,7 +7272,7 @@ async function readT3History(
     T3_SQL_BATCH_CONCURRENCY,
     async (batch) => {
       const idList = batch.map((t) => `'${t.thread_id.replace(/'/g, "''")}'`).join(',');
-      const batchRes = await runT3Sql<RawCollectedMsgRow>(
+      const messages = runT3Sql<RawCollectedMsgRow>(
         config,
         `WITH ranked AS (
           SELECT
@@ -7278,11 +7285,21 @@ async function readT3History(
           ${msgFlatSelectList}
         FROM ranked
         WHERE rn <= ${THREAD_MSG_WINDOW_SIZE}
-        ORDER BY thread_id, rn DESC
-        LIMIT ${T3_SQL_FLAT_BATCH_MAX_ROWS}`,
-        T3_SQL_FLAT_BATCH_MAX_ROWS
+        ORDER BY thread_id, rn DESC`,
+        batch.length * THREAD_MSG_WINDOW_SIZE, MESSAGE_COLUMNS
       );
-      return { batch, batchRes };
+      const steps = runT3SqlDetailed<StepsOfThread>(
+        config,
+        `SELECT
+          thread_id,
+          MAX(CASE WHEN type = 'assistant_message' THEN 1 ELSE 0 END) AS has_assistant
+        FROM orchestration_v2_projection_turn_items
+        WHERE thread_id IN (${idList})
+          AND type IN ('user_message', 'assistant_message', 'reasoning', 'command_execution', 'checkpoint', 'dynamic_tool')
+        GROUP BY thread_id`,
+        batch.length, { columns: ['thread_id', 'has_assistant'] }
+      );
+      return { batch, batchRes: await messages, stepsRes: await steps };
     }
   );
 
@@ -7474,6 +7491,7 @@ async function readT3History(
     config,
     msgsByThread,
     activeRunsByThread,
+    initialBatchResults.map(({ stepsRes }) => stepsRes),
     liveRuns.runsMetadataError
   );
   if (filterMeta.metadataUnavailable) {

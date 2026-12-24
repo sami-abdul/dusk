@@ -3839,23 +3839,26 @@ export async function createApp(opts?: {
   });
 
   /**
-   * Whether a thread is read over its paired link: every other machine's, and this one's while nothing here reads T3's
-   * history. A read is often the first to find that the reader stopped. The link has the same conversation, and its own check.
+   * What T3's history on this computer has of a thread, read in one start of its reader with whether Dusk may show the
+   * thread. Null when the paired link has to say it: for every other machine's thread, and for this one's while nothing
+   * here reads T3's history. A read is often the first to find that the reader stopped. The link has the same
+   * conversation, and its own check.
    */
-  const readOverLink = async (threadId: string): Promise<boolean> => {
-    if (threadId.startsWith('@') || (localHistoryState(config) === 'unreadable' && environments.localConnected())) return true;
+  const readHistory = async <T>(threadId: string, read: () => Promise<T | null>): Promise<T | null> => {
+    if (threadId.startsWith('@') || (localHistoryState(config) === 'unreadable' && environments.localConnected())) return null;
     if (!isValidThreadId(threadId)) throw new HostError('Invalid thread identifier', 400);
-    const policy = await checkThreadExclusionStatus(config, threadId);
+    const [policy, answer] = await Promise.all([checkThreadExclusionStatus(config, threadId), read()]);
     if (policy === 'excluded') throw new HostError('Thread is excluded by policy', 403);
-    if (policy === 'unavailable' && !environments.localConnected()) {
-      throw new HostError('Could not verify thread policy right now because T3 history is unavailable. Retry shortly.', 503);
-    }
-    return policy === 'unavailable';
+    if (policy === 'allowed' && answer !== null) return answer;
+    if (environments.localConnected()) return null;
+    throw policy === 'allowed'
+      // The CLI does not redact credentials. Never use its full text as a timeline fallback.
+      ? new HostError('Failed to load thread messages', 502)
+      : new HostError('Could not verify thread policy right now because T3 history is unavailable. Retry shortly.', 503);
   };
 
   app.get('/api/threads/:threadId/messages', async (req, reply) => {
     const { threadId } = req.params as { threadId: string };
-    const overLink = await readOverLink(threadId);
     const query = req.query as { limit?: string; before?: string; beforeId?: string } | undefined;
     const rawLimit = Number(query?.limit ?? 20);
     const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(40, Math.floor(rawLimit))) : 20;
@@ -3868,11 +3871,8 @@ export async function createApp(opts?: {
     if (beforeId !== undefined && (!beforeIso || typeof beforeId !== 'string' || !isValidMessageId(beforeId))) {
       return reply.code(400).send({ error: 'Invalid thread history cursor' });
     }
-    const timeline = overLink ? null : await getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId);
-    if (timeline === null && !overLink && !environments.localConnected()) {
-      // The CLI does not redact credentials. Never use its full text as a timeline fallback.
-      return reply.code(502).send({ error: 'Failed to load thread messages' });
-    }
+    const timeline = await readHistory(threadId, () =>
+      getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId));
     reply.header('Cache-Control', 'private, no-store');
     if (timeline === null) {
       const { messages, ...page } = await environments.conversation(threadId)
@@ -3895,12 +3895,8 @@ export async function createApp(opts?: {
 
   app.get('/api/threads/:threadId/messages/:messageId', async (req, reply) => {
     const { threadId, messageId } = req.params as { threadId: string; messageId: string };
-    const overLink = await readOverLink(threadId);
     if (!isValidMessageId(messageId)) return reply.code(400).send({ error: 'Invalid message identifier' });
-    const read = overLink ? null : await getThreadSingleMessage(config, threadId, messageId);
-    if (read === null && !overLink && !environments.localConnected()) {
-      return reply.code(502).send({ error: 'Failed to load this message' });
-    }
+    const read = await readHistory(threadId, () => getThreadSingleMessage(config, threadId, messageId));
     const message = read === null
       ? await environments.conversation(threadId).message(messageId)
       : read && (await restoreTimelineLinks(config, threadId, [read]))[0];
