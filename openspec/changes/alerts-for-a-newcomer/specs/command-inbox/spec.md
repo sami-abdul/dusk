@@ -22,13 +22,13 @@ In setup, in Settings and on a phone, one press SHALL lead to the browser's own 
 
 #### Scenario: No answer to the question
 - **WHEN** the person closes the browser's question without an answer
-- **THEN** alerts stay off, and the page says to turn them on again and choose Allow
+- **THEN** nothing comes while Dusk is closed, and the page says to ask again and choose Allow
 
 #### Scenario: A browser that asks quietly
 - **WHEN** Edge or Chrome asks with a crossed-out bell beside the address alone, tells the page within seconds that nobody answered, and takes the bell away after 18 seconds
 - **THEN** the page names that bell
 - **AND** when the person allows notifications there later, alerts turn on and the test alert comes with no further press
-- **AND** a person who comes back when the bell is gone reads that they turn alerts on again, which brings it back
+- **AND** a person who comes back when the bell is gone reads that the browser has not allowed notifications yet, beside "Ask again", which brings it back
 
 #### Scenario: A yes after the page
 - **WHEN** a person turns alerts on, goes on without an answer or chooses Block, and allows notifications later, beside the address or in the browser's settings
@@ -95,8 +95,8 @@ Where alerts cannot work, the page SHALL say why in plain words and what to do, 
 
 #### Scenario: A service nobody knows
 - **WHEN** the server refuses a browser because its push service is not on the list
-- **THEN** the page says that alerts are off, that this browser cannot get any, and which browsers on this device can
-- **AND** it does not say that alerts stopped, also on the next visit
+- **THEN** the page says that nothing comes to this browser while Dusk is closed, why, and which browsers on this device get notifications
+- **AND** it does not say that they stopped, also on the next visit
 
 #### Scenario: Brave as it comes
 - **WHEN** Brave refuses to sign up because its push service is off
@@ -121,11 +121,11 @@ Where alerts cannot work, the page SHALL say why in plain words and what to do, 
 
 #### Scenario: The browser does not let Dusk work in the background
 - **WHEN** the browser refuses that because it does not trust the certificate of the address, or keeps no data for it
-- **THEN** the page says that alerts are off, why, and what to do about each, and does not send the person to their internet connection
+- **THEN** the page says that this did not work, why, and what to do about each, and does not send the person to their internet connection
 
 #### Scenario: The browser does not say what it is signed up with
 - **WHEN** the browser gives no answer to that question
-- **THEN** a person who never allowed alerts reads after three seconds at most that they are off, beside the button that turns them on
+- **THEN** a person who never allowed alerts reads after three seconds at most that they are off, beside the choice that turns them on
 - **AND** any other person reads after ten seconds at most that the page could not check, beside a button to check again
 - **AND** each of the two takes twice as long at most where the page has just loaded
 
@@ -135,5 +135,5 @@ Where alerts cannot work, the page SHALL say why in plain words and what to do, 
 
 #### Scenario: Dusk stops in between
 - **WHEN** the browser signed up and Dusk gives no answer
-- **THEN** the page says that alerts could not be turned on and why, alerts are off, and the next press works
-- **AND** it calls them off, not stopped, also in a browser that does not let go of the sign-up
+- **THEN** the page says that this did not work and why, new cards show while Dusk is open, and the next press works
+- **AND** it does not say that notifications stopped, also in a browser that does not let go of the sign-up
