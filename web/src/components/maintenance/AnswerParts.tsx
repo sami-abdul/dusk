@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Bot, Check, ChevronRight, CircleAlert, Loader2, RotateCcw, Undo2, X, type LucideIcon } from 'lucide-react';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { RichContent } from '@/components/rich/RichContent';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
@@ -45,7 +46,8 @@ function ChangeLine({ change, busy, onUndo, onOpen }: { change: MaintenanceChang
   const line = useRef<HTMLLIElement>(null);
   const { state, why, to } = change;
   const { icon: Icon, plate, end } = CHANGE_LOOK[state];
-  const text = changeWords(change);
+  const head = changeWords({ ...change, name: null });
+  const text = change.name ? <>{head}: <InlineMarkdown plainLinks text={change.name} /></> : head;
   return (
     <li ref={line} tabIndex={-1} data-maintenance-change={state} className={cn('flex items-start gap-2 py-1 pointer-coarse:py-3', FOCUS)}>
       <span className={cn('mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full', plate)}>
@@ -192,7 +194,7 @@ export function Answer({ answer, onOpen, onAskAgain }: { answer: MaintenanceAnsw
       {question && <Question answer={answer} />}
       {opens.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
-          {opens.map(({ label, to }) => <Button key={label} type="button" size="compact" variant="tertiary" trailingIcon={ChevronRight} onClick={() => onOpen(to)}>{label}</Button>)}
+          {opens.map(({ label, to }) => <Button key={`${to.kind}:${to.id}:${label}`} type="button" size="compact" variant="tertiary" trailingIcon={ChevronRight} onClick={() => onOpen(to)}>{label}</Button>)}
         </div>
       )}
       {state === 'stopped' && <p className="text-[12px] leading-[17px] text-[var(--ink-secondary)]">{done.some(({ state: how }) => how !== 'refused') ? 'You stopped it here.' : 'You stopped it. Nothing was changed.'}</p>}

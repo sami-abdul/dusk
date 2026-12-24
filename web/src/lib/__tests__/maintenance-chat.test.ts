@@ -72,7 +72,13 @@ it('sends what is in the box with what is open, and keeps the words in sight unt
   expect(stateForTest()).toMatchObject({ text: '', unsent: [{ text: 'Merge this into the price list.', about: shop, since: expect.any(Number) }] });
   // A page that loads itself anew now would cut them off
   expect(hasUnsentWork()).toBe(true);
-  expect(sent()).toEqual([{ chat: 'one', id: expect.any(String), text: 'Merge this into the price list.', about: { kind: 'workstream', id: 'shop' }, timeZone: expect.any(String) }]);
+  expect(sent()).toEqual([{
+    chat: 'one',
+    id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+    text: 'Merge this into the price list.',
+    about: { kind: 'workstream', id: 'shop' },
+    timeZone: expect.any(String),
+  }]);
   through();
   await settled();
   expect(stateForTest()).toMatchObject({ unsent: [], chat: { revision: 2 } });

@@ -32,7 +32,8 @@ What the agent can do, how it asks the plan and what it may never do belongs to 
 - `web/src/lib/sending.ts`: the time between two tries, which words of the chat that wait for Dusk keep as well.
 - `web/src/lib/chunk-recovery.ts`: a part of the page that was loaded ahead opens without a placeholder.
 - `web/src/App.tsx`, `web/src/components/CommandPalette.tsx`, `web/src/components/ShortcutsModal.tsx`, `docs/shortcuts.md`: the button, the key, the entry in Search, and where a line of an answer leads.
-- `docs/features.md`: what the maintenance agent does and where it stands.
+- `docs/features.md`, `README.md`: what the maintenance agent does, where it stands, and what leaves the computer for the picked plan.
+- `scripts/e2e-smoke.mjs`: one browser smoke flow through the chat, its Undo and the remembered sentences in Settings.
 - `web/src/components/workstreams/WorkMenu.tsx`, `web/src/components/workstreams/WorkstreamsPage.tsx`, `web/src/components/workstreams/useWorkJump.ts`: the entry in the menus, what is open, the way to a group, and the place that the panel shares with the chat.
 - `web/src/components/inbox/CardDetail.tsx`, `web/src/components/inbox/AlertCard.tsx`, `web/src/components/inbox/PhoneCardHead.tsx`, `web/src/components/InboxView.tsx`: the same for cards.
 - `web/src/components/chat/ChatBubble.tsx`, `web/src/components/chat/ChatThread.tsx`, `web/src/components/chat/OutgoingRows.tsx`: parts that the chat shares with the cards.

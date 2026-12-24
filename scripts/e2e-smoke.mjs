@@ -59,7 +59,13 @@ const PAYMENTS_GROUP = `document.querySelector('${PAYMENTS}')?.closest('[data-wo
 async function main() {
   /** The made-up plan that reads what a person writes to an agent. Until a section gives it answers it can read nothing. */
   let readAnswer = async () => null;
-  const synthetic = await bootSyntheticApp({ createApp: { readAnswer: (question) => readAnswer(question) } });
+  let readMaintenance = async () => ({ data: { say: '', changes: [], look: [], options: [], agent: '', opens: [] } });
+  const synthetic = await bootSyntheticApp({
+    createApp: {
+      readAnswer: (question) => readAnswer(question),
+      readMaintenance: (prompt, signal) => readMaintenance(prompt, signal),
+    },
+  });
   const browser = await openBrowser();
   const { cdp } = browser;
   let checks = 0;
@@ -1954,6 +1960,59 @@ async function main() {
       check(button.free && button.inside && button.height >= 44 && button.words === `Open ${host}`, `a finger reaches the button, which shows the whole host (${q(button)})`);
       await noOverflow('a sign-in on a phone');
       synthetic.store.updateCardStatus(card.id, 'done', { resolutionNote: 'saved_in_t3' });
+    });
+
+    // ── 21. Maintenance agent: chat puts a card off, remembers a sentence, and Undo brings the card back ──
+    await section('maintenance agent: chat acts on the open card, remembers a sentence and takes it back', async () => {
+      const { card: target } = synthetic.store.upsertCard({
+        ...synthetic.store.listCards()[0], id: undefined, fingerprint: 'e2e_maintenance_chat', kind: 'decision', workspace: 'ws-alpha', priority: 'normal',
+        status: 'open', snoozedUntil: null, resolvedAt: null, resolutionNote: null,
+        title: 'Approve `spring-release` notes', summary: 'Approve spring-release notes', body: 'Ready for the spring release notes.',
+        items: [], recommendedDefault: null, threadId: 'thread-e2e-release', threadTitle: 'Spring release',
+        sourceRef: null, askMessageId: null, threadLink: null, askCreatedAt: new Date().toISOString(), metadata: {},
+      });
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await browser.navigate(synthetic.baseUrl);
+      await goTo('inbox');
+      await cdp.click(`[data-queue-row][data-card-id=${q(target.id)}]`, 'maintenance test card');
+      await until(`document.querySelector('[data-card-detail]')?.getAttribute('data-card-id') === ${q(target.id)}`, 'maintenance test card open');
+      const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+      const rule = "Plane is Northwind's, Linear is ours";
+      readMaintenance = async (prompt) => {
+        const asked = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1));
+        return {
+          data: {
+            say: '',
+            changes: [
+              { do: 'put_off', ids: [asked.open], to: '', text: '', at: `${tomorrow}T09:00`, because: 'put this off until tomorrow' },
+              { do: 'remember', ids: [], to: '', text: rule, at: '', because: rule },
+            ],
+            look: [], options: [], agent: '', opens: [],
+          },
+        };
+      };
+      await cdp.click('[data-maintenance-button]', 'Maintenance agent button');
+      await until(`Boolean(document.querySelector('[data-maintenance-chat] [data-maintenance-about="card"]'))`, 'the chat opens with the open card');
+      await cdp.pointerClick('[data-maintenance-box] textarea', 'chat box');
+      await cdp.type(`Please put this off until tomorrow and remember: ${rule}`);
+      await cdp.press('Enter');
+      await until(`document.querySelectorAll('[data-maintenance-change="done"]').length === 2`, 'both changes done in the chat');
+      await until(`!document.querySelector('[data-queue-row][data-card-id=${q(target.id)}]')`, 'the put-off card leaves the Inbox at once');
+      equal(synthetic.store.getCardById(target.id)?.status, 'snoozed', 'the server snoozed the card');
+      check(!(await text('[data-maintenance-done]')).includes('`spring-release`'), 'done line shows the card title without raw backticks');
+      await cdp.click('[data-maintenance-change="done"] [data-maintenance-undo]', 'Undo put-off');
+      await until(`Boolean(document.querySelector('[data-maintenance-change="undone"]')) && Boolean(document.querySelector('[data-queue-row][data-card-id=${q(target.id)}]'))`, 'Undo brings the card back at once');
+      equal(synthetic.store.getCardById(target.id)?.status, 'open', 'the server reopened the card');
+      // The remembered line opens Settings at "What your plan knows about your work".
+      await cdp.click('[data-maintenance-change="done"] button:not([data-maintenance-undo])', 'Remembered link');
+      await until(`document.querySelector('[data-settings-remembered]')?.innerText.includes(${q(rule)})`, 'Settings shows the remembered sentence');
+      await cdp.click('[data-settings-remembered] [data-remembered-remove]', 'Remove remembered sentence');
+      await until(`Boolean(document.querySelector('[data-nothing-remembered]'))`, 'the remembered sentence is removed');
+      await cdp.click('[data-maintenance-new]', 'New conversation');
+      await until(`Boolean(document.querySelector('[data-maintenance-empty]'))`, 'chat emptied');
+      await cdp.press('Escape');
+      await until(`!document.querySelector('[data-maintenance-chat]')`, 'chat closed');
+      synthetic.store.updateCardStatus(target.id, 'done', { resolutionNote: 'smoke_cleanup' });
     });
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');

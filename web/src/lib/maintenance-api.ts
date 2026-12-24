@@ -6,6 +6,15 @@ const at = (...parts: string[]) => [base, ...parts.map(encodeURIComponent)].join
 /** Longer than a slow network takes. Nothing here waits for the plan: what it answers comes live. */
 const WITHIN_MS = 20_000;
 
+/** A UUID v4 made on this device. Works on plain http too, where `crypto.randomUUID` is missing. */
+export function newMaintenanceId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 function whole(answer: MaintenanceChat): MaintenanceChat {
   if (!Array.isArray(answer?.messages) || !Array.isArray(answer.examples) || !answer.plan || typeof answer.revision !== 'number') {
     throw new Error('Incomplete answer from the server');

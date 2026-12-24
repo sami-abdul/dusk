@@ -19,10 +19,10 @@ export const plainName = (name: string): string => name.replace(/[`*]/g, '');
 
 /** A line of what was done: "Put off until tomorrow at 09:00: Review the checkout". The page knows the zone of the reader. */
 export const changeWords = ({ text, until, name }: MaintenanceChange): string =>
-  `${text}${until ? ` ${plannedWords(until, Date.now()).replace('today at ', '')}` : ''}${name ? `: ${name}` : ''}`;
+  `${text}${until ? ` ${plannedWords(until, Date.now()).replace('today at ', '')}` : ''}${name ? `: ${plainName(name)}` : ''}`;
 
 /** The notice for an answer that came while the chat was closed. */
-export function newsWords({ state, text, done, question }: MaintenanceAnswer): { title: string; line?: string; press: string; type: 'info' | 'success' | 'warning' } {
+export function newsWords({ state, text, done, question, opens }: MaintenanceAnswer): { title: string; line?: string; press: string; type: 'info' | 'success' | 'warning' } {
   const words = plainName(text).trim() || undefined;
   if (state === 'failed') return { title: 'No answer from the maintenance agent', line: words, press: 'Open', type: 'warning' };
   if (question?.open) return { title: 'The maintenance agent asks you something', line: words, press: 'Answer', type: 'info' };
@@ -31,7 +31,7 @@ export function newsWords({ state, text, done, question }: MaintenanceAnswer): {
     const [first, ...others] = changed.map(changeWords);
     return { title: 'The maintenance agent is done', line: others.length > 0 ? `${first}, and ${others.length} more` : first, press: 'Open', type: 'success' };
   }
-  return { title: 'The maintenance agent answered', line: words ?? done[0]?.why ?? undefined, press: 'Open', type: 'info' };
+  return { title: 'The maintenance agent answered', line: words ?? done[0]?.why ?? opens[0]?.label ?? undefined, press: 'Open', type: 'info' };
 }
 
 export const AGENT_STATE: Record<MaintenanceAgent['state'], { label: string; tone: Tone }> = {

@@ -78,7 +78,7 @@ When something in your list is wrong, say so. Press the speech bubble next to **
 
 The field names the card or the workstream that is open, so "this" is enough. **Tell the maintenance agent** opens the chat with one thing named: with a card from its head or from **More**, and with a workstream, a group, a repository or a project from its menu.
 
-Everything it did stands there line by line, each with Undo. When it cannot tell what you mean, it asks, and you press an answer. What only an agent with tools can do goes to a new one in T3, and a line shows how far that is and leads to its card. It never writes to a person, answers an agent for you, deletes anything or signs in. It opens the place where you do that.
+Everything it did stands there line by line, each with Undo. More than 25 changes at once need your yes first. When it cannot tell what you mean, it asks, and you press an answer. What only an agent with tools can do goes to a new one in T3, and a line shows how far that is and leads to its card. It never writes to a person, answers an agent for you, deletes anything or signs in. It opens the place where you do that.
 
 The conversation is the same on every device. What you write while Dusk does not answer waits there and goes out by itself, as a reply does. What you tell it about your work in general, such as "Plane is Northwind's, Linear is ours", it keeps word for word. **Settings** lists these sentences under Tidying, and there you change them, remove them or add one.
 

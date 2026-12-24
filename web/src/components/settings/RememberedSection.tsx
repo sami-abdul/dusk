@@ -5,12 +5,11 @@ import { SkeletonBone } from '@/components/LoadingSkeleton';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
-import { newTryId } from '@/lib/access-api';
 import { failureText } from '@/lib/api';
 import { useAgainWhenBack } from '@/lib/away';
 import { momentWords } from '@/lib/comms-words';
 import { subscribeMaintenance } from '@/lib/live-events';
-import { rememberedApi } from '@/lib/maintenance-api';
+import { newMaintenanceId, rememberedApi } from '@/lib/maintenance-api';
 import { fieldTouchClass } from '@/lib/type-scale';
 import type { RememberedSentence } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -127,7 +126,7 @@ export function RememberedSection() {
   const add = async (event: FormEvent) => {
     event.preventDefault();
     const text = words.trim();
-    if (text && (await change('new', 'The sentence was not added', () => rememberedApi.restore({ id: newTryId(), text })))) setWords('');
+    if (text && (await change('new', 'The sentence was not added', () => rememberedApi.restore({ id: newMaintenanceId(), text })))) setWords('');
   };
   const full = (sentences?.length ?? 0) >= REMEMBERED_AT_MOST;
 

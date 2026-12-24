@@ -5,6 +5,7 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { loadAhead } from '@/lib/chunk-recovery';
 import { closeChat, forgetChatForTest, openChat, say, showsNow, startSaying, stateForTest, write } from '@/lib/maintenance-chat';
 import type { MaintenanceAnswer, MaintenanceChat as Chat, MaintenanceMessage, MaintenancePlan } from '@/lib/types';
+import { Answer } from '../AnswerParts';
 import { ChatBox } from '../ChatBox';
 import { Conversation, type ConversationProps } from '../Conversation';
 import { MaintenanceChat, type MaintenanceChatProps } from '../MaintenanceChat';
@@ -262,6 +263,40 @@ describe('the chat with the maintenance agent', () => {
     expect(byAttr((await show({ phone: true })).view(), 'role', 'dialog')).toMatchObject({ 'aria-modal': true, 'data-maintenance-chat': 'page' });
     await call(closeChat);
     expect(hasAttr((await show()).view(), 'role', 'dialog')).toBe(false);
+  });
+
+  it('shows card titles in done lines without raw Markdown marks, and undoes more than 25 at once', async () => {
+    const thirty = Array.from({ length: 30 }, (_, index) => ({
+      id: `ch-${index + 1}`, text: 'Marked done', until: null, name: index === 0 ? 'Approve `prod-db-cutover`' : `Task ${index + 1}`,
+      to: { kind: 'card' as const, id: `c-${index + 1}` }, state: 'done' as const, why: null,
+    }));
+    gives(chat([mine('w1', 'Close all 30'), answer('w1', { done: thirty })]));
+    openChat();
+    const page = await show();
+    const html = page.markup();
+    expect(html).not.toContain('`prod-db-cutover`');
+    expect(html).toContain('<code');
+    expect(html).toContain('prod-db-cutover');
+    expect(words(html)).toContain('Undo all 30');
+    const ans = await mount(() => Answer({ answer: answer('w1', { done: thirty }), onOpen, onAskAgain: null }));
+    const changes = await partOf(ans.view(), 'Changes');
+    gives(chat([mine('w1', 'Close all 30'), answer('w1', { done: thirty.map((one) => ({ ...one, state: 'undone' })) })], { revision: 2 }));
+    await click(byAttr(changes.view(), 'data-maintenance-undo-all', 30));
+    await settle();
+    expect(http.mock.calls.at(-1)).toMatchObject(['/api/maintenance/undo', {
+      method: 'POST', body: JSON.stringify({ answer: 'a-w1', changes: thirty.map(({ id }) => id) }),
+    }]);
+  });
+
+  it('shows an answer that has only an open button, with empty text', async () => {
+    const opens = [{ label: 'Open Tidying', to: { kind: 'settings' as const, id: 'tidying' } }];
+    gives(chat([mine('w1', 'Open tidying settings'), answer('w1', { text: '', opens })]));
+    openChat();
+    const page = await show();
+    expect(words(page.markup())).toContain('Open Tidying');
+    const ans = await mount(() => Answer({ answer: answer('w1', { text: '', opens }), onOpen, onAskAgain: null }));
+    await click(findAll(ans.view(), ({ props }) => props.children === 'Open Tidying')[0].props);
+    expect(onOpen).toHaveBeenCalledWith({ kind: 'settings', id: 'tidying' });
   });
 });
 

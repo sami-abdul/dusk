@@ -1,11 +1,11 @@
 import { useSyncExternalStore } from 'react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { newsWords } from '@/components/maintenance/maintenance-words';
-import { isAnswer, newTryId } from './access-api';
+import { isAnswer } from './access-api';
 import { ApiError, replyFailure } from './api';
 import { registerUnsentWorkGuard } from './chunk-recovery';
 import { subscribeMaintenance } from './live-events';
-import { maintenanceApi } from './maintenance-api';
+import { maintenanceApi, newMaintenanceId } from './maintenance-api';
 import type { Outgoing } from './outgoing';
 import { canReach, subscribeReach } from './reach';
 import { waitAfter } from './sending';
@@ -232,7 +232,7 @@ export function say(text: string): void {
 export function sayAbout(text: string, about: MaintenanceAbout | null, picks?: MaintenanceSay['picks']): void {
   // A clock that was set back must not change the order.
   const at = Math.max(Date.now(), (now().unsent.at(-1)?.at ?? 0) + 1);
-  add({ id: newTryId(), at, text, about, ...(picks && { picks }) });
+  add({ id: newMaintenanceId(), at, text, about, ...(picks && { picks }) });
 }
 
 function add(words: Unsent): void {
