@@ -2,10 +2,10 @@ import { BRAND } from '@dusk/shared/brand';
 import { localDayKey } from '@/components/chat/grouping';
 import { capital, sinceWords, whenWords } from './comms-words';
 import type {
-  DismissedWorkstream, FoundPullRequest, FoundTask, FoundWorkstream, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace, WorkstreamsFinding, WorkstreamSource,
-  WorkstreamStanding, WorkstreamWait,
+  DismissedWorkstream, FoundPullRequest, FoundTask, FoundWorkstream, ReviewPill, WorkGroup, WorkPlace, WorkstreamsFinding, WorkstreamSource, WorkstreamStanding,
+  WorkstreamWait,
 } from './types';
-import { isLate, pillsInOrder } from './workstreams-list';
+import { isLate, pillsInOrder, reviewersOf } from './workstreams-list';
 
 /** The sentences of the Workstreams page. One place, so the row, the panel and the phone agree. */
 
@@ -77,24 +77,17 @@ export function taskState(task: Pick<FoundTask, 'dueDate' | 'stateGroup' | 'stat
 
 // ---- A pull request, and what waits ----
 
-/** The names in "PR open · Code review blocked on Theo Marchetti, Mira Olsen" */
-const reviewersIn = ({ label }: ReviewPill) =>
-  label.replace(/^PR open · /, '').replace(/^(Code review blocked on|Waits on|Blocked on)\s+/i, '').split(/,\s*/).filter(Boolean);
-type Waits = readonly WorkstreamWait[];
-/** Everybody else whose review it waits for, called as they are in the rest of the page and not as GitHub has them. */
-export function reviewersOf({ url, pills }: TrackerPullRequest, waits: Waits): string[] {
-  const named = waits.filter((wait) => wait.kind === 'review' && wait.url === url && wait.on !== 'you').map(({ on }) => on);
-  return named.length > 0 ? named : pills.filter(({ kind }) => kind === 'blocked_on_reviewer').flatMap(reviewersIn);
-}
-const PULL_WORDS: Record<Exclude<ReviewPill['kind'], 'blocked_on_reviewer'>, string> = {
-  review_by_you: 'waiting on your review', review_required: 'needs a review', changes_requested: 'changes asked for', checks_failing: 'tests failing',
-  conflicts: 'merge conflict', ready_to_merge: 'ready to merge', approved: 'approved', draft: 'draft', open: 'open',
+const PULL_WORDS: Record<ReviewPill['kind'], string> = {
+  review_by_you: 'waiting on your review', blocked_on_reviewer: 'needs a review', review_required: 'needs a review', changes_requested: 'changes asked for',
+  checks_failing: 'tests failing', conflicts: 'merge conflict', ready_to_merge: 'ready to merge', approved: 'approved', draft: 'draft', open: 'open',
 };
 /** How a pull request stands, what the person has to do first: "Waiting on your review, tests failing, last moved on Monday". */
-export function pullWords(pull: FoundPullRequest, waits: Waits, nowMs: number): string {
-  const people = reviewersOf(pull, waits);
-  const by = people.length === 1 ? `${people[0]}'s review` : `reviews by ${namesInShort(people)}`;
-  const stands = pillsInOrder(pull.pills).map(({ kind }) => (kind === 'blocked_on_reviewer' ? `waiting on ${by}` : PULL_WORDS[kind]));
+export function pullWords(pull: FoundPullRequest, waits: readonly WorkstreamWait[], nowMs: number): string {
+  const others = reviewersOf(pull, waits);
+  const kinds = pillsInOrder(pull.pills).map(({ kind }) => kind);
+  // GitHub can have the person under a name of theirs. What waits says who is meant, so then it waits on nobody else.
+  const stands = kinds.filter((kind) => kind !== 'blocked_on_reviewer' || others.length > 0 || !kinds.includes('review_by_you')).map((kind) =>
+    (kind !== 'blocked_on_reviewer' || others.length === 0 ? PULL_WORDS[kind] : `waiting on ${others.length === 1 ? `${others[0]}'s review` : `reviews by ${namesInShort(others)}`}`));
   return capital([...(stands.length > 0 ? stands : ['open']), ...(pull.movedAt ? [`last moved ${whenWords(pull.movedAt, nowMs)}`] : [])].join(', '));
 }
 

@@ -1078,20 +1078,26 @@ async function main() {
       await cdp.pointerClick('[data-work-row][aria-label="Accessibility"] .work-name', 'Accessibility');
       await until(`${CHOSEN_WORK} === 'Accessibility'`, 'another one is open while the text cannot be saved');
       await cdp.pointerClick(`${PAYMENTS} .work-name`, 'Payments again');
-      await until(`Boolean(document.querySelector('[data-work-panel] [data-work-context-field]')?.value.endsWith(' Taxes too.'))`, 'what could not be saved is the first thing to see once it is opened again');
+      const UNSAVED = `Boolean(document.querySelector('[data-work-panel] [data-work-context-field]')?.value.endsWith(' Taxes too.'))`;
+      await until(UNSAVED, 'what could not be saved is the first thing to see once it is opened again');
+      const dismissPayments = async () => {
+        await cdp.pointerClick(`${PAYMENTS} [data-work-dots]`, 'the menu of Payments');
+        await cdp.waitFor(`Boolean(document.querySelector('[data-work-menu="all"]'))`, 'its menu');
+        await cdp.clickText('Dismiss', '[data-work-menu]');
+        await cdp.waitFor(`Boolean(document.querySelector('[data-work-menu="dismiss"]'))`, 'the three reasons');
+        await cdp.clickText('Out of date', '[data-work-menu]');
+        await untilWork('Accessibility', 'a dismissed one leaves the list');
+        await until(`!document.querySelector('[data-work-menu]')`, 'the menu closes');
+        await until(`${CHOSEN_WORK} === 'Accessibility' && ${FOCUSED_WORK} === 'Accessibility'`, 'whoever dismisses one goes on to the next, without the mouse');
+      };
+      await dismissPayments();
+      await cdp.press('z', { ctrl: true });
+      await until(`${CHOSEN_WORK} === 'Payments' && ${UNSAVED}`, 'and so it is once Undo brings it back');
       await js('window.online()');
       await cdp.clickText('Save it', '[data-work-panel]');
       await until(`document.querySelector('[data-work-context="written"]')?.innerText.includes('Taxes too.')`, 'and it saves from there');
 
-      // Whoever dismisses one goes on to the next, without the mouse
-      await cdp.pointerClick(`${PAYMENTS} [data-work-dots]`, 'the menu of Payments');
-      await cdp.waitFor(`Boolean(document.querySelector('[data-work-menu="all"]'))`, 'its menu');
-      await cdp.clickText('Dismiss', '[data-work-menu]');
-      await cdp.waitFor(`Boolean(document.querySelector('[data-work-menu="dismiss"]'))`, 'the three reasons');
-      await cdp.clickText('Out of date', '[data-work-menu]');
-      await untilWork('Accessibility', 'a dismissed one leaves the list');
-      await until(`!document.querySelector('[data-work-menu]')`, 'the menu closes');
-      await until(`${CHOSEN_WORK} === 'Accessibility' && ${FOCUSED_WORK} === 'Accessibility'`, 'the next one has the mark and the focus');
+      await dismissPayments();
       await cdp.click('[data-work-away="dismissed"] .work-fold', 'the dismissed ones');
       await cdp.click('[data-work-gone] [data-work-back]', 'Bring back');
       await untilWork('Payments,Accessibility', 'the foot of the page brings it back');

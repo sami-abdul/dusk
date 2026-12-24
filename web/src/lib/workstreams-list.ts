@@ -1,7 +1,7 @@
 import { WORKSTREAM_STANDINGS } from '@dusk/shared';
 import type {
   FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace,
-  WorkstreamsAnswer, WorkstreamStanding,
+  WorkstreamsAnswer, WorkstreamStanding, WorkstreamWait,
 } from './types';
 
 /** Which workstreams the page shows, and in which order. No screen, no words. */
@@ -68,6 +68,8 @@ const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toL
 export const searchWords = (query: string): string[] => plain(query).split(/\s+/).filter(Boolean);
 /** "harbor" and "studio" of "Harbor-Studio". */
 const wordsIn = (text: string) => plain(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+/** Whether a word is the start of one in this name. */
+const begins = (name: string, word: string) => [...searchWords(name), ...wordsIn(name)].some((part) => part.startsWith(word));
 /** Whether every word stands in one of the texts. */
 const holds = (words: readonly string[], texts: readonly (string | null | undefined)[]) => {
   const all = texts.map((text) => plain(text ?? ''));
@@ -91,10 +93,17 @@ const taskTexts = (task: FoundTask) => [task.issueKey, task.title, task.assignee
 const pullTexts = ({ title, repository, number, reviewers }: TrackerPullRequest) => [title, repository, `#${number}`, ...reviewers];
 const taskFound = ({ issueKey, title }: FoundTask): WorkFound => ({ kind: 'task', ref: issueKey, text: title });
 const pullFound = ({ number, title }: TrackerPullRequest): WorkFound => ({ kind: 'pull_request', ref: `#${number}`, text: title });
+const waitFound = ({ on, kind, ref, text }: WorkstreamWait): WorkFound => ({ kind: kind === 'review' ? 'pull_request' : 'task', ref, text: `${on}: ${text}` });
+
+type Waits = readonly WorkstreamWait[];
+/** Everybody else whose review a pull request waits for, called as they are in the rest of the page and not as GitHub has them. */
+export const reviewersOf = ({ url }: Pick<TrackerPullRequest, 'url'>, waits: Waits): string[] =>
+  waits.filter((wait) => wait.kind === 'review' && wait.url === url && wait.on !== 'you').map(({ on }) => on);
 
 /** A search among the tasks and pull requests of one list. */
 export const tasksWith = (query: string, tasks: readonly FoundTask[]) => tasks.filter((task) => holds(searchWords(query), taskTexts(task)));
-export const pullsWith = (query: string, pulls: readonly FoundPullRequest[]) => pulls.filter((pull) => holds(searchWords(query), pullTexts(pull)));
+export const pullsWith = (query: string, pulls: readonly FoundPullRequest[], waits: Waits = []) =>
+  pulls.filter((pull) => holds(searchWords(query), [...pullTexts(pull), ...reviewersOf(pull, waits)]));
 
 /** What a workstream holds beyond its row, once it is read. */
 export type WorkInside = Pick<FoundWorkstreamDetail, 'tasks' | 'pullRequests'> & Partial<Pick<FoundWorkstreamDetail, 'waits'>>;
@@ -102,18 +111,17 @@ export type WorkInside = Pick<FoundWorkstreamDetail, 'tasks' | 'pullRequests'> &
 /** Null when the words stand nowhere in it. */
 function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[], inside: WorkInside | undefined): WorkHit | null {
   if (holds(words, [row.name, groupName])) return { row, found: null };
+  // Somebody's name finds what they have to do there: a thing with all the other words, or else one where the names on the row have those
+  const theirs = (inside?.waits ?? []).filter(({ on }) => on !== 'you' && words.some((word) => begins(on, word)));
+  const doing = (...more: string[]) => theirs.find(({ on, text, ref }) => holds(words.filter((word) => !begins(on, word)), [text, ref, ...more]));
+  const wait = doing() ?? doing(row.name, groupName, ...row.waitsOn);
+  if (wait) return { row, found: waitFound(wait) };
   const seen = [row.name, groupName, row.status, row.next?.text, ...row.waitsOn];
-  // Somebody's name finds what they have to do there. The row says at most that it waits on them.
-  const waits = (inside?.waits ?? []).filter(({ on }) => on !== 'you');
-  const people = waits.map(({ on }) => on);
-  const beside = words.filter((word) => !holds([word], [...seen, ...people]));
-  const wait = waits.find(({ on, text, ref }) => words.some((word) => holds([word], [on])) && holds(beside, [text, ref]));
-  if (wait) return { row, found: { kind: wait.kind === 'review' ? 'pull_request' : 'task', ref: wait.ref, text: `${wait.on}: ${wait.text}` } };
   if (holds(words, seen)) return { row, found: null };
   const behind = [row.context, row.about, ...row.places.map(({ name }) => name)];
   const tasks = inside?.tasks ?? [];
   const pulls = inside?.pullRequests ?? [];
-  if (!holds(words, [...seen, ...behind, ...people, ...tasks.flatMap(taskTexts), ...pulls.flatMap(pullTexts)])) return null;
+  if (!holds(words, [...seen, ...behind, ...theirs.map(({ on }) => on), ...tasks.flatMap(taskTexts), ...pulls.flatMap(pullTexts)])) return null;
   // The thing that explains it best: one that holds every word the row does not show
   const missing = words.filter((word) => !holds([word], seen));
   if (row.context && holds(missing, [row.context])) return { row, found: { kind: 'context', ref: null, text: partWith(missing, row.context) } };
@@ -122,16 +130,15 @@ function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[
   const pull = pulls.find((one) => holds(missing, pullTexts(one)));
   if (pull) return { row, found: pullFound(pull) };
   const place = row.places.find(({ name }) => holds(missing, [name]));
-  return { row, found: place ? { kind: 'place', ref: null, text: place.name } : null };
+  return { row, found: place ? { kind: 'place', ref: null, text: place.name } : theirs[0] ? waitFound(theirs[0]) : null };
 }
 
 /** What a search finds among the work of a group that belongs to no workstream. Beside other words, those of the group's name need not stand in it. */
 function looseWith(words: readonly string[], groupName: string, inside: WorkInside | undefined): Pick<WorkSection, 'loose' | 'looseFound'> {
-  const ofName = [...searchWords(groupName), ...wordsIn(groupName)];
-  const own = words.filter((word) => !ofName.some((part) => part.startsWith(word)));
+  const own = words.filter((word) => !begins(groupName, word));
   const rest = (own.length > 0 ? own : words).join(' ');
   const tasks = tasksWith(rest, inside?.tasks ?? []);
-  const pulls = pullsWith(rest, inside?.pullRequests ?? []);
+  const pulls = pullsWith(rest, inside?.pullRequests ?? [], inside?.waits);
   if (tasks.length + pulls.length === 0) return { loose: null, looseFound: null };
   return {
     loose: { tasks: tasks.length, pullRequests: pulls.length },

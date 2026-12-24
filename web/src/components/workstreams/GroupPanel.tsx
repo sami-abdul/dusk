@@ -85,7 +85,7 @@ export function GroupPanel({ group, title, context, detail, failed, onRetry, now
   /** Once the list got short its field is gone, and what was typed there narrows nothing any more. */
   const searched = few ? '' : words.trim();
   const both = !few && tasks.length > 0 && pulls.length > 0;
-  const [foundTasks, foundPulls] = [tasksWith(words, tasks), pullsWith(words, pulls)];
+  const [foundTasks, foundPulls] = [tasksWith(words, tasks), pullsWith(words, pulls, detail?.waits)];
   const side = (both && picked) || (foundTasks.length > 0 || foundPulls.length === 0 && tasks.length > 0 ? 'tasks' : 'pulls');
   const tabSize = useTabSize();
   const found: readonly (FoundTask | FoundPullRequest)[] = few ? [...tasks, ...pulls] : side === 'tasks' ? foundTasks : foundPulls;

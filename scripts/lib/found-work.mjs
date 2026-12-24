@@ -67,7 +67,7 @@ export function foundWork(nowMs = Date.now()) {
         context: 'The new shop, live since October. Everything about the checkout, the order emails and the product photos belongs here.\n\nPriya and Kofi build it, Theo reviews. The app for the baristas is a project of its own.',
         waits: [
           waits('you', 'review', checkout.title, '#214', ago(2 * HOUR), checkout.url),
-          waits('you', 'review', photos.title, '#206', ago(26 * HOUR), photos.url),
+          waits('you', 'review', photos.title, '#206', ago(DAY), photos.url),
           waits('you', 'late', 'Return policy page', 'NW-131', day(-2)),
           waits('Theo', 'review', cards.title, '#209', ago(3 * DAY), cards.url),
         ],
