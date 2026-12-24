@@ -19,7 +19,7 @@ import {
 /** What the command ends with when the old version could not be brought back either. */
 const DOWN = 3;
 /** A page that stays open shows the inbox of the version that runs, with the buttons of the one it came with. */
-const RELOAD = 'If its page is open in your browser, reload it.';
+const PAGE = 'If its page is open in your browser, it follows by itself.';
 
 // ---- The new version, and what a person changed in the files here ----
 
@@ -271,7 +271,7 @@ async function update(p, given) {
   const dropped = { changed: next.changed, inTheWay: next.inTheWay };
   const at = await toTheEnd(() => takeOver(p, { from, to: next.name, copy, runner, gone: next.gone, dropped, looked }, seconds));
 
-  say('', ...(at ? [`${APP} ${next.words} runs at ${at.url}`, RELOAD] : [`${APP} is now ${next.words}. ${await howToStart(p.root)}`]),
+  say('', ...(at ? [`${APP} ${next.words} runs at ${at.url}`, PAGE] : [`${APP} is now ${next.words}. ${await howToStart(p.root)}`]),
     `Your inbox and settings from before are in ${path.join(p.backups, copy)}`);
   if (kept) say(`Your own files are in ${kept}`);
   if (fs.existsSync(path.join(p.root, 'voice', '.venv')) && differs(path.join(folder, 'voice', 'uv.lock'), path.join(folderOf(p, from), 'voice', 'uv.lock'))) {
@@ -286,7 +286,7 @@ async function returnToPrevious(p, given) {
   // A return that was cut off after the switch has just been ended. Doing it again would delete the version in use.
   if (previous && previous.version === to) {
     writeState(p, { previous: null });
-    return say('The version before the last update is already back in place.', RELOAD);
+    return say('The version before the last update is already back in place.', PAGE);
   }
   if (!previous || !buildOf(folderOf(p, previous.version))) throw new Stop(`There is no version to go back to. ${APP} keeps the one before the last update.`);
   if (!fs.existsSync(path.join(p.backups, previous.copy))) {
@@ -299,7 +299,7 @@ async function returnToPrevious(p, given) {
   if (!(await agree('Go on?', given.yes))) return say('Nothing was changed.');
   const pending = { from: previous.version, to, copy: previous.copy, runner, reason: 'before-going-back' };
   const at = await toTheEnd(() => goBack(p, pending, 60));
-  say('', ...(at ? [`The version before runs again${at.url ? ` at ${at.url}` : '.'}`, RELOAD] : [`The version before is back. ${await howToStart(p.root)}`]));
+  say('', ...(at ? [`The version before runs again${at.url ? ` at ${at.url}` : '.'}`, PAGE] : [`The version before is back. ${await howToStart(p.root)}`]));
 }
 
 await main(async () => {

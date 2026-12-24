@@ -110,6 +110,19 @@ describe('the Comms screen', () => {
     await screen.unmount();
   });
 
+  it('says whether the list or a conversation is in front where one column has room, also in a narrow window', async () => {
+    installBrowser();
+    Object.assign(window, { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }), history: { state: null, pushState() {}, back() {} } });
+    const onList = vi.fn();
+    const show = (jumpRequest: ComponentProps<typeof CommsView>['jumpRequest']) => () =>
+      CommsView({ snapshot: snapshotOf([dana, mira]), workspaceFilter: 'all', jumpRequest, onList, onSnapshot: () => {}, nowMs: NOW });
+    const screen = await mount(show(null));
+    expect(onList).toHaveBeenLastCalledWith(true);
+    await screen.again(show({ commsId: 'mira', nonce: 1 }));
+    expect(onList).toHaveBeenLastCalledWith(false);
+    await screen.unmount();
+  });
+
   describe('with a draft that closed after it was copied', () => {
     const copied = draft({ id: 'copied', contact: 'Jonas Weber', minutesAgo: 20 });
     const after = [{ ...copied, state: 'archived' as const }, tom, dana];

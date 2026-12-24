@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AutomationSettingsView } from '@/components/AutomationSettingsView';
 import { FluidProvider } from '@/lib/fluid-provider';
-import { sectionFromLocation, viewFromLocation, withoutParams } from '@/lib/location-links';
+import { addressOf, commsFromLocation, sectionFromLocation, viewFromLocation, withoutParams } from '@/lib/location-links';
 import type { DashboardSnapshot } from '@/lib/types';
 
 afterEach(() => {
@@ -15,6 +15,17 @@ describe('links in the address', () => {
     expect(viewFromLocation('?view=admin')).toBe('inbox');
     expect(sectionFromLocation('?view=settings&tab=connections')).toBe('connections');
     expect(sectionFromLocation('?tab=secrets')).toBeNull();
+  });
+
+  it('gives the address of what is on the screen', () => {
+    const place = (...where: Parameters<typeof addressOf>) => {
+      const { search } = new URL(addressOf(...where), 'https://host.test');
+      return [viewFromLocation(search), sectionFromLocation(search), commsFromLocation(search)];
+    };
+    expect(addressOf('inbox', 'connectors', 'mail:a&b')).toBe('/');
+    expect(place('settings', 'connectors', 'mail:a&b')).toEqual(['settings', 'connectors', null]);
+    expect(place('comms', 'connectors', 'mail:a&b')).toEqual(['comms', null, 'mail:a&b']);
+    expect(place('comms', 'general', null)).toEqual(['comms', null, null]);
   });
 
   it('takes only the named parameters out of the address', () => {

@@ -1,5 +1,4 @@
-import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCheck } from 'lucide-react';
 import { isHostAlert, onlyClosesByItself } from '@dusk/shared';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
@@ -17,6 +16,8 @@ import {
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { Button } from '@/components/ui/button';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
+import { useFinger } from '@/hooks/useMediaQuery';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { ApiError, api, type CardStateSnapshot, type ExpectedCardState, formatLocalTime } from '@/lib/api';
@@ -30,7 +31,6 @@ import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
   isShortcutSuppressedAfterInvoluntaryBlur,
-  notifyEditableContainerUnmounting,
 } from '@/lib/shortcut-guard';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
@@ -59,6 +59,8 @@ interface InboxViewProps {
   onOpenConnectors?: (toolId: string | null) => void;
   /** On a phone an open card lies over the whole screen, so the bars behind it take no focus. */
   onCover?: (covered: boolean) => void;
+  /** Whether a card is on the screen, beside the list or in its place. */
+  onCardShown?: (shown: boolean) => void;
 }
 
 const BATCH_CHUNK = 200;
@@ -450,6 +452,7 @@ export function InboxView({
   onOpenComms,
   onOpenConnectors,
   onCover,
+  onCardShown,
 }: InboxViewProps) {
   // After a reload the card that was on the screen opens again, in its tab. Not when the workspace was
   // changed in another view since: a phone would then show a card nobody opened.
@@ -485,8 +488,20 @@ export function InboxView({
   );
   const rootRef = useRef<HTMLDivElement>(null);
   const phone = usePhoneLayout();
+  const touch = useFinger();
   const covering = phone && mobileDetailOpen;
   const area = useVisualViewport(covering);
+  useBackLayer(BACK.detail, mobileDetailOpen && !isLargeViewport, () => {
+    setMissingJumpCardId(null);
+    setMobileDetailOpen(false);
+  });
+  useBackLayer(BACK.detail, selectMode, () => {
+    // The ticks stay until the cards are saved: what could not be saved is tried again from them.
+    if (batchBusy) return false;
+    setSelectMode(false);
+    setSelectedIds(new Set());
+    return true;
+  });
   const cardRef = useRef<HTMLElement>(null);
   useEffect(() => onCover?.(covering), [covering, onCover]);
   useEffect(() => () => onCover?.(false), [onCover]);
@@ -700,6 +715,7 @@ export function InboxView({
 
   // A phone shows either the list or the card.
   const cardShown = isLargeViewport || mobileDetailOpen;
+  useEffect(() => onCardShown?.(cardShown), [cardShown, onCardShown]);
 
   // The tab follows the open card when something outside the queue leads to it, such as a link, a
   // notification, the command palette or Workstreams, and when the card comes back to Open in front
@@ -734,13 +750,6 @@ export function InboxView({
         replacementFor: (gone, place) =>
           linkedCard(statusScopedCards, gone.id) ?? findReplacementCard(gone, filteredCards, new Set(place.ids)),
       });
-
-  // A card can be answered elsewhere while a person types in it. `CardDetail` tells the guard so itself.
-  const linkedCardId = activeCard?.metadata.environment ? activeCard.id : null;
-  useLayoutEffect(() => {
-    const card = cardRef.current;
-    if (linkedCardId) return () => notifyEditableContainerUnmounting(card);
-  }, [linkedCardId]);
 
   useEffect(() => {
     if (activeCard) listPlaces.set(placeKey, { ids: statusScopedCards.map((c) => c.id), open: activeCard });
@@ -886,6 +895,7 @@ export function InboxView({
         cards={filteredCards}
         sections={openSections}
         activeCardId={activeCard?.id ?? null}
+        marksOpenCard={isLargeViewport || !touch}
         nowMs={nowMs}
         // An alert is about what every workspace runs on, so it names none.
         workspaceLabelFor={showWorkspace ? (card) => (isHostAlert(card) ? null : wsLabelMap.get(card.workspace) ?? card.workspace) : null}
@@ -958,8 +968,6 @@ export function InboxView({
             onOpenTidyingPlan={onOpenTidyingPlan}
             onBack={() => setMobileDetailOpen(false)}
           />
-        ) : activeCard?.metadata?.environment ? (
-          <EnvironmentCard key={activeCard.id} card={activeCard} onBack={() => setMobileDetailOpen(false)} onSnapshot={onSnapshot} />
         ) : activeCard ? (
           <CardDetail
             key={activeCard.id}

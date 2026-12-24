@@ -18,7 +18,7 @@ import { useShownAbout } from '@/components/comms/useShownAbout';
 import { useStoredItems } from '@/components/comms/useStoredItems';
 import { useWholePeople } from '@/components/comms/useWholePeople';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import { useBackLayer } from '@/hooks/useBackLayer';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { useAgainWhenBack } from '@/lib/away';
 import { isPendingDraft } from '@/lib/comms';
@@ -72,6 +72,8 @@ export interface CommsViewProps {
   onLeave?: () => void;
   /** On a phone the conversation covers the app's own bars. */
   onCover?: (covered: boolean) => void;
+  /** Hears whether there is room for one column only and the list is in it. */
+  onList?: (inFront: boolean) => void;
 }
 
 /** How many conversations of one flow are read when it opens, and with each step back. */
@@ -115,6 +117,7 @@ export function CommsView({
   onOpenConnectors,
   onLeave,
   onCover,
+  onList,
 }: CommsViewProps) {
   const layout = useCommsLayout();
   const twoColumns = hasTwoColumns(layout);
@@ -363,12 +366,14 @@ export function CommsView({
     },
   }), []);
   const aboutLayerOpen = aboutOpen && layout !== 'wide' && view !== null && !lost && (twoColumns || detailShown);
-  useBackLayer(0, !twoColumns && Boolean(onLeave), () => onLeave?.());
-  useBackLayer(1, detailShown, closeDetail);
-  useBackLayer(2, aboutLayerOpen, closeAbout);
+  useBackLayer(BACK.detail, detailShown, closeDetail);
+  // On a phone the panel is a sheet, which has an entry of its own.
+  useBackLayer(BACK.about, aboutLayerOpen && !phone, closeAbout);
   const covered = phone && detailShown;
   useEffect(() => onCover?.(covered), [covered, onCover]);
   useEffect(() => () => onCover?.(false), [onCover]);
+  const listInFront = !twoColumns && !detailShown;
+  useEffect(() => onList?.(listInFront), [listInFront, onList]);
   const area = useVisualViewport(covered);
   useEffect(() => {
     if (!detailShown) return;

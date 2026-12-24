@@ -138,3 +138,31 @@ describe('a draft that closed while the operator was in the middle of it', () =>
     expect([vi.mocked(props.onConfirmed).mock.calls.length, isHeld()]).toEqual([1, false]);
   });
 });
+
+describe('the note that asks the agent for a change', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** Whether Return reaches the field's own rule, which sends. */
+  const returnSends = async (finger: boolean, metaKey = false) => {
+    installBrowser();
+    Object.assign(window, { matchMedia: () => ({ matches: finger, addEventListener() {}, removeEventListener() {} }) });
+    vi.stubGlobal('requestAnimationFrame', vi.fn());
+    const item = draft({ id: 'asking', contact: 'Dana Reyes', threadId: 'thread-asking', text: 'Thursday works for us.' });
+    const { now, unmount } = await mount(() => DraftComposer({
+      item, closed: false, waiting: new Set([item.id]), to: 'Dana Reyes', account: null, offline: false, stamp: '1',
+      onSnapshot: vi.fn(), onConfirmed: vi.fn(), onUnsaved: vi.fn(),
+    }));
+    await press(withData(now(), 'data-ask-changes'));
+    const field = withData(now(), 'data-revision-composer')!.textareaProps as { onKeyDownCapture: (event: object) => void };
+    const stopPropagation = vi.fn();
+    field.onKeyDownCapture({ key: 'Enter', metaKey, ctrlKey: false, stopPropagation });
+    await unmount();
+    return stopPropagation.mock.calls.length === 0;
+  };
+
+  it('gets a new line from Return with a finger, and still goes out with Cmd', async () => {
+    expect(await returnSends(false)).toBe(true);
+    expect(await returnSends(true)).toBe(false);
+    expect(await returnSends(true, true)).toBe(true);
+  });
+});

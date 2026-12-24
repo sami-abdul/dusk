@@ -22,6 +22,19 @@ export function sectionFromLocation(search: string): SettingsSectionId | null {
   return SETTINGS_SECTIONS.find((id) => id === tab) ?? null;
 }
 
+/** The conversation a `?comms=` link names. */
+export const commsFromLocation = (search: string): string | null => new URLSearchParams(search).get('comms');
+
+/** The address that opens the app at this place. The Inbox finds back to its card by itself. */
+export function addressOf(view: ViewId, section: SettingsSectionId, commsId: string | null): string {
+  const params = new URLSearchParams();
+  if (view !== 'inbox') params.set('view', view);
+  if (view === 'settings') params.set('tab', section);
+  if (view === 'comms' && commsId) params.set('comms', commsId);
+  const query = params.toString();
+  return query ? `/?${query}` : '/';
+}
+
 /** The address without these query parameters, or null when it has none of them. */
 export function withoutParams(href: string, names: readonly string[]): string | null {
   const url = new URL(href);

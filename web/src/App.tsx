@@ -27,6 +27,7 @@ import { SignInPage } from '@/components/access/SignInPage';
 import { AwayStrip } from '@/components/away/AwayStrip';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
+import { commsLayout, hasTwoColumns } from '@/components/comms/useCommsLayout';
 import { DuskLogo } from '@/components/DuskLogo';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
@@ -45,6 +46,7 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useElementHeight } from '@/hooks/useElementHeight';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
@@ -66,10 +68,11 @@ import {
 import { FluidProvider } from '@/lib/fluid-provider';
 import { newestState, noteState } from '@/lib/known-state';
 import {
-  sectionFromLocation, viewFromLocation, withoutParams, type SettingsSectionId, type ViewId,
+  addressOf, commsFromLocation, sectionFromLocation, viewFromLocation, withoutParams, type SettingsSectionId, type ViewId,
 } from '@/lib/location-links';
 import { KeyCaps } from '@/lib/key-cap';
 import { decisionDigitsClaimed } from '@/lib/key-scope';
+import { useNewestPage } from '@/lib/newest-page';
 import {
   ensureShortcutGuardInstalled,
   isShortcutSuppressedAfterInvoluntaryBlur,
@@ -273,10 +276,11 @@ export function App() {
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(() =>
     viewFromLocation(window.location.search) === 'settings' ? sectionFromLocation(window.location.search) ?? 'general' : 'general'
   );
-  // A link's `?view=` and `?tab=` are read once. Left in the address, they would override every later
-  // choice, such as a connector suggestion opening Settings on Connectors.
+  const [shownSection, setShownSection] = useState<SettingsSectionId>('general');
+  // A link's `?view=`, `?tab=` and `?comms=` are read once. Left in the address, they would override every
+  // later choice, such as a connector suggestion opening Settings on Connectors.
   useEffect(() => {
-    const href = withoutParams(window.location.href, ['view', 'tab']);
+    const href = withoutParams(window.location.href, ['view', 'tab', 'comms']);
     if (href !== null) window.history.replaceState(window.history.state, '', href);
   }, []);
   // Set when a card asks Settings to open on the tidying plan picker; cleared on leaving Settings.
@@ -329,14 +333,17 @@ export function App() {
     const href = withoutParams(window.location.href, ['card']);
     if (href !== null) window.history.replaceState(window.history.state, '', href);
   }, [jumpRequest]);
-  const [selectedCommsId, setSelectedCommsId] = useState<string | null>(null);
-  const [commsJumpRequest, setCommsJumpRequest] = useState<{ commsId: string; nonce: number } | null>(
-    null
+  const [selectedCommsId, setSelectedCommsId] = useState<string | null>(() => commsFromLocation(window.location.search));
+  // With room for one column the list is in front of a conversation unless somebody asks for that one.
+  const [commsJumpRequest, setCommsJumpRequest] = useState<{ commsId: string; nonce: number } | null>(() =>
+    selectedCommsId && !hasTwoColumns(commsLayout()) ? { commsId: selectedCommsId, nonce: 1 } : null
   );
+  const [commsListInFront, setCommsListInFront] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
   // On a phone an open card or conversation lies over the top bar and the tab bar
   const [barsCovered, setBarsCovered] = useState(false);
+  const [cardShown, setCardShown] = useState(false);
   // Whether Dusk answers at all. When it does again, everything is loaded anew.
   const away = useAway();
   useRememberDusk(snapshot?.hostName, snapshot?.serverBootId);
@@ -464,15 +471,22 @@ export function App() {
     });
   }, []);
 
-  // Clear any pending overlays and toasts whenever authentication lock activates.
-  useEffect(() => {
-    if (!authRequired) return;
+  const closeWindows = useCallback(() => {
     setPaletteOpen(false);
     setActivityOpen(false);
     setShortcutsOpen(false);
     setNewWorkstreamOpen(false);
+  }, []);
+  // The back gesture, and the browser's back button, close what is open, then go to the inbox, and leave only from there.
+  useBackLayer(BACK.window, paletteOpen || activityOpen || shortcutsOpen || newWorkstreamOpen, closeWindows);
+  useBackLayer(BACK.view, view !== 'inbox' && !authRequired, () => setView('inbox'));
+
+  // Clear any pending overlays and toasts whenever authentication lock activates.
+  useEffect(() => {
+    if (!authRequired) return;
+    closeWindows();
     toast.dismiss();
-  }, [authRequired]);
+  }, [authRequired, closeWindows]);
 
   // Fetch dynamic T3 provider + model + effort catalog and refresh on SSE updates, sync, or picker open.
   const catalogReqSeqRef = useRef(0);
@@ -850,6 +864,7 @@ export function App() {
 
   const isDesktop = useIsDesktop();
   const phone = usePhoneLayout();
+  const takeNewest = useNewestPage(inboxBusy || commsBusy, addressOf(view, shownSection, commsListInFront ? null : selectedCommsId));
   const [sidebarFoot, sidebarFootHeight] = useElementHeight();
   const [notice, noticeHeight] = useElementHeight();
   // What a pile of notices takes up once a person opens it: 54 px for its two buttons, and 34 px of
@@ -864,7 +879,7 @@ export function App() {
     icon: typeof Inbox;
     badge?: keyof typeof railBadges;
   }[] = [
-    { id: 'inbox', label: 'Needs you', shortLabel: 'Inbox', icon: Inbox, badge: 'inbox' },
+    { id: 'inbox', label: 'Needs you', shortLabel: 'Needs you', icon: Inbox, badge: 'inbox' },
     { id: 'workstreams', label: 'Workstreams', shortLabel: 'Streams', icon: Activity },
     { id: 'comms', label: 'Comms', shortLabel: 'Comms', icon: MessageSquare, badge: 'comms' },
     { id: 'health', label: 'Health', shortLabel: 'Health', icon: Server, badge: 'health' },
@@ -958,6 +973,7 @@ export function App() {
             maxVisible={phone ? undefined : Math.min(3, Math.max(1, noticesThatFit))}
             frontRef={notice}
             onJumpToCard={handleJumpToCard}
+            openCardId={view === 'inbox' && cardShown ? selectedCardId : null}
           />
         )}
 
@@ -1171,6 +1187,7 @@ export function App() {
                   onOpenComms={handleJumpToComms}
                   onOpenConnectors={openConnectors}
                   onCover={setBarsCovered}
+                  onCardShown={setCardShown}
                 />
               </ChunkErrorBoundary>
             ) : view === 'workstreams' ? (
@@ -1187,7 +1204,6 @@ export function App() {
                     onOpenSettings={() => openSettingsAt('general')}
                     onWorkspaceFilter={setWorkspaceFilter}
                     onCover={setBarsCovered}
-                    onLeave={() => setView('inbox')}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1211,6 +1227,7 @@ export function App() {
                     onOpenConnectors={() => openConnectors(null)}
                     onLeave={() => setView('inbox')}
                     onCover={setBarsCovered}
+                    onList={setCommsListInFront}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1233,6 +1250,7 @@ export function App() {
                   <AutomationSettingsView
                     key={settingsSection}
                     initialSection={settingsSection}
+                    onSection={setShownSection}
                     focusTidyingPlan={settingsFocus === 'tidying-plan'}
                     openTool={toolToConnect}
                     snapshot={snapshot}
@@ -1417,6 +1435,7 @@ export function App() {
                 <Suspense fallback={<div className="onb onb-overlay" aria-hidden="true" />}>
                   <OnboardingFlow
                     mode={onboarding.mode}
+                    fromSettings={onboarding.fromSettings}
                     state={onboarding.state}
                     dark={dark}
                     onToggleTheme={toggleTheme}
@@ -1428,7 +1447,7 @@ export function App() {
           </>
         )}
       </div>
-      <AwayStrip hasState={Boolean(snapshot) && !authRequired} />
+      <AwayStrip hasState={Boolean(snapshot) && !authRequired} takeNewest={takeNewest} />
     </FluidProvider>
   );
 }
