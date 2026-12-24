@@ -52,6 +52,11 @@ export class AnswerReadings {
     this.threads = new Set((db.prepare('SELECT DISTINCT thread_id AS id FROM answer_readings').all() as { id: string }[]).map((row) => row.id));
   }
 
+  /** Whether any message of a thread was read. */
+  hasAny(threadId: string): boolean {
+    return this.threads.has(threadId);
+  }
+
   /** Whether a message was read for any ask. */
   has(threadId: string, messageId: string): boolean {
     return this.threads.has(threadId) &&

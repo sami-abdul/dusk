@@ -730,8 +730,9 @@ export async function createApp(opts?: {
     },
     changed: (threadId) => {
       sync.announce();
-      if (threadId.startsWith('@')) environments.heard(threadId);
-      else sync.weighAgain();
+      // On this computer the link files what the history reader leaves out.
+      environments.heard(threadId);
+      if (!threadId.startsWith('@')) sync.weighAgain();
     },
   });
   sync.answers = answers;
@@ -1711,10 +1712,11 @@ export async function createApp(opts?: {
    * Sends an answer to a card of a paired link, over that link alone and under our own ID, so T3 has it once
    * however often it goes out. `leavesOpen`: its ask still waits after it. `bare`: it approves or takes a default,
    * or its words do not say what they answer. `alike`: how another window may have worded it, which has an ID of its own.
+   * `late`: why it does not go out after what the person wrote meanwhile, by the card as it is then, or null.
    * Returns when it first went out and what T3 calls it, or null once `reply` says why it did not.
    */
-  async function sendOverLink(req: FastifyRequest, reply: FastifyReply, { card, source, attempt, ids, earlier, words, leavesOpen, bare, alike = [] }: {
-    card: InboxCard; source: LinkedSource; attempt: Attempt; ids: ReplyIds;
+  async function sendOverLink(req: FastifyRequest, reply: FastifyReply, { card, source, attempt, ids, earlier, words, leavesOpen, bare, late = () => null, alike = [] }: {
+    card: InboxCard; source: LinkedSource; attempt: Attempt; ids: ReplyIds; late?: (now: InboxCard) => { error: string } | null;
     earlier: { sent: SentReply | null } | null; words: string; leavesOpen: boolean; bare: boolean; alike?: string[];
   }): Promise<{ sentAt: string; messageId: string } | null> {
     const more = isClosedByWords(card);
@@ -1733,7 +1735,8 @@ export async function createApp(opts?: {
     if (!earlier) unclearTries.delete(req);
     let messageId: string;
     try {
-      messageId = await environments.answer(source, words, ids, { bare, alike, more });
+      messageId = await environments.answer(source, words, ids, { bare, alike, more,
+        overtaken: () => late(store.getCardById(card.id) ?? card)?.error ?? null });
       // Another window sent the same words, and the record of that message says all there is to say, unless T3
       // may still write an earlier try of this one.
       if (messageId !== ids.messageId && !earlier) store.deleteDispatchedReply(record.id);
@@ -2576,8 +2579,9 @@ export async function createApp(opts?: {
       if (!card) return reply.code(404).send({ error: 'Card not found' });
       if (!takesAnswer(card)) return reply.code(409).send({ error: 'This card is no longer open' });
       // That a message went out stays true, whatever the person wrote since.
+      const late = (now: InboxCard) => (body.confirmSent ? null : overtaken(now, body, pressMs, { presses: true }));
       const isOvertaken = (now: InboxCard) => {
-        const refusal = body.confirmSent ? null : overtaken(now, body, pressMs, { presses: true });
+        const refusal = late(now);
         if (refusal) reply.code(409).send(refusal);
         return refusal !== null;
       };
@@ -2650,7 +2654,7 @@ export async function createApp(opts?: {
         const keptOpen = !isMore && (!closes || Boolean(words?.keepsOpen));
         const answer = body.confirmSent ? { words: finalMessage, bare: finalMessage === unquotedMessage } : linkedAnswer(card, finalMessage);
         finalMessage = answer.words;
-        const sent = await sendOverLink(req, reply, { card, source, attempt, ids, earlier, ...answer, leavesOpen: keptOpen || isMore });
+        const sent = await sendOverLink(req, reply, { card, source, attempt, ids, earlier, ...answer, late, leavesOpen: keptOpen || isMore });
         if (!sent) return reply;
         const shown = keptOpen || isMore ? stillShows(store.getCardById(id), card) : finish(card, unquotedMessage, sent.sentAt);
         words?.sent(sent.messageId, sent.sentAt);
@@ -3170,6 +3174,7 @@ export async function createApp(opts?: {
         composed.message = words;
         const sent = await sendOverLink(req, reply, {
           card, source, attempt, ids, earlier, words, alike, leavesOpen: !composed.allResolved,
+          late: (now) => overtaken(now, body, pressMs, { presses: false }),
           bare: bare || body.decisions.some(({ choice }) => choice === 'approve' || choice === 'default' || choice === 'offered'),
         });
         if (!sent) return reply;

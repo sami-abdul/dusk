@@ -120,8 +120,10 @@ type Row = Record<string, unknown>;
  * full read from T3 that shows the ask still open undoes them, until a person is seen to answer the ask.
  */
 const REOPENABLE = new Set(['superseded_in_t3']);
-/** Closures that say a person dealt with a failed run, in T3 or through a reply from this inbox. */
+/** Closures that say a person dealt with an ask, in T3 or through a reply from this inbox. */
 const ANSWERED = ['answered_in_t3', 'answered_in_dusk'];
+export const wasAnswered = ({ status, resolutionNote }: Pick<StoredAsk, 'status' | 'resolutionNote'>) =>
+  status === 'done' && ANSWERED.includes(resolutionNote ?? '');
 /**
  * How an ask closes when its thread is missing from T3's list: archived, settled or deleted. An earlier
  * version took T3's repository details for a list with no threads, and closed every ask this way.
@@ -347,6 +349,14 @@ export class EnvironmentAskStore {
       AND (status = 'open' OR resolution_note = ?)`).all(environmentId, nativeThreadId, NOT_PENDING) as Row[]).map(rowToAsk);
   }
 
+  /** What was taken for an answer to an ask is none, so it is open again as if nobody had written anything. */
+  unanswer(id: string): boolean {
+    return Number(this.db.prepare(
+      `UPDATE environment_asks SET status = 'open', resolved_at = NULL, resolution_note = NULL, closure_json = NULL, updated_at = ?
+         WHERE id = ? AND status = 'done' AND resolution_note IN (?, ?)`
+    ).run(new Date().toISOString(), id, ...ANSWERED).changes) > 0;
+  }
+
   /** Opens again an ask that was only put away. */
   restore(id: string): boolean {
     return Number(this.db.prepare(
@@ -491,6 +501,11 @@ export class EnvironmentAskStore {
     return this.newest(environmentId, nativeThreadId, "kind = 'closing'");
   }
 
+  /** The newest question in plain words that was filed on a thread, open or closed. */
+  newestPlain(environmentId: string, nativeThreadId: string): StoredAsk | null {
+    return this.newest(environmentId, nativeThreadId, "kind = 'plain'");
+  }
+
   private newest(environmentId: string, nativeThreadId: string, kind: string): StoredAsk | null {
     const rows = this.db.prepare(
       `SELECT * FROM environment_asks WHERE environment_id = ? AND native_thread_id = ? AND ${kind} ORDER BY rowid`
@@ -534,6 +549,11 @@ export class EnvironmentAskStore {
   refile(environmentId?: string): void {
     this.db.prepare(`UPDATE environment_asks SET card_due = 1 WHERE status = 'open' AND environment_id = coalesce(?, environment_id)`)
       .run(environmentId ?? null);
+  }
+
+  /** Has the card of one open ask looked at again: what a person wrote settles more of it by now. */
+  fileAgain(id: string): void {
+    this.db.prepare("UPDATE environment_asks SET card_due = 1 WHERE id = ? AND status = 'open'").run(id);
   }
 
   /** The machines with an open ask. */
@@ -644,6 +664,8 @@ export interface MessageMark {
   forCards: boolean;
   /** The run that wrote it, when T3 says. */
   runId: string | null;
+  /** What a person wrote in it, so that a plan can read what that settles. Null for every other message. */
+  words: string | null;
 }
 
 export interface ThreadEvidence {
@@ -680,6 +702,8 @@ export interface Aside {
 const FOR_CARDS = /NEEDS YOU|RUNNING|FAILED|DONE|Draft for|\[Re: /;
 
 export const MAX_MARKS = 200;
+/** How much is kept of what a person wrote. No plan reads anything as long as this. */
+const MAX_WORDS = 20_000;
 export const time = (value: string | null | undefined) => {
   const ms = value ? Date.parse(value) : NaN;
   return Number.isFinite(ms) ? ms : -Infinity;
@@ -741,15 +765,16 @@ export function markOf(message: Message, threadId?: string, held?: MessageMark):
   const same = held && held.updatedAt === message.updatedAt && held.streaming === streaming && held.length === length;
   const { closing, plain, unread }: Pick<MessageMark, 'closing' | 'plain' | 'unread'> =
     same ? held : finished ? asksOf(message, writtenAt) : { closing: null, plain: null };
+  // An agent that goes on after its thread moved names itself as the sender.
+  const byAgent = sent && Boolean(message.linkedSender || (message.senderThreadId && message.senderThreadId !== threadId));
   // A person's message counts from when it was written; an ask from when it was finished.
   return {
     id: message.id, updatedAt: message.updatedAt, writtenAt, finishedAt: message.updatedAt,
     at: time(human ? writtenAt : message.updatedAt),
-    human, agent: message.role === 'assistant', sent, streaming, length, closing, plain, unread,
-    // An agent that goes on after its thread moved names itself as the sender.
-    byAgent: sent && Boolean(message.linkedSender || (message.senderThreadId && message.senderThreadId !== threadId)),
+    human, agent: message.role === 'assistant', sent, byAgent, streaming, length, closing, plain, unread,
     text: closing || plain || unread ? message.text : null,
     forCards: message.role !== 'assistant' || (finished && FOR_CARDS.test(message.text)), runId: message.runId ?? null,
+    words: human && !byAgent ? message.text.slice(0, MAX_WORDS) : null,
   };
 }
 
@@ -854,7 +879,7 @@ export function noteWindow(evidence: ThreadEvidence, messages: readonly Message[
 }
 
 /** What T3 says of a run once a person went back in the thread to before it. The agent knows nothing of it any more. */
-const UNDONE = 'rolled_back';
+export const UNDONE = 'rolled_back';
 const isUndone = ({ undone }: ThreadEvidence, at: string) => time(at) > undone.after && time(at) <= undone.until;
 
 /**
@@ -929,6 +954,10 @@ function settles({ marks, asides = [], doneRuleFrom = Infinity }: ThreadEvidence
   const failed = own ? own.state === 'FAILED' : ask.content?.cardKind === 'failed_run';
   return !answersPerson && isOver({ kind: failed ? 'failed_run' : 'decision', items: own?.items ?? ask.content?.items }, later.at);
 }
+
+/** The last closing block that asks for something, whatever came after it. */
+export const newestAsking = ({ marks }: ThreadEvidence): MessageMark | null =>
+  marks.findLast((m) => !m.streaming && asksForSomething(m.closing)) ?? null;
 
 /** The closing-block ask the thread waits on: the latest one, if nobody answered and nothing the agent wrote since settles it. */
 export function openClosingAsk(evidence: ThreadEvidence): MessageMark | null {
