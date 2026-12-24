@@ -911,6 +911,22 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
     expect((await confirm(em)).json().laterActivity.reason).toBe('done');
   });
 
+  it('leaves the older of two drafts with the same ask in Comms, where it can still be confirmed', async () => {
+    say('m-dana', 'assistant', draftText('Dana Reyes', 'WhatsApp', 'Hi Dana, the venue is booked for Friday.', 'Send the draft'));
+    say('m-lee', 'assistant', draftText('Lee Park', 'WhatsApp', 'Hi Lee, the venue is booked for Friday.', 'Send the draft'));
+    await start();
+    const [dana, lee] = ['Dana Reyes', 'Lee Park'].map((name) => drafts().find((d) => d.contact === name)!.id);
+    // One ask is one card, and it shows the newer draft.
+    expect((await confirmOnCard(lee)).statusCode).toBe(200);
+    say('m-done', 'assistant', DONE, { at: new Date(Date.now() + 1000).toISOString() });
+    await sync();
+    await sync();
+    expect([state(dana), state(lee), cardOf(dana)]).toEqual(['pending_review', 'approved', undefined]);
+    const asked = await confirm(dana);
+    expect((await confirm(dana, { sendAnyway: asked.json().laterActivity.messageId })).statusCode).toBe(200);
+    expect(inT3().at(-1)).toContain('Hi Dana');
+  });
+
   it('leaves it too when the note went over the connection after a try through the command, and its answer got lost', async () => {
     say('m-wa', 'assistant', DANA);
     say('m-em', 'assistant', MAIL);
