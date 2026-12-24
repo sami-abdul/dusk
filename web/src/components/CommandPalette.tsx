@@ -8,6 +8,7 @@ import {
   EyeOff,
   History,
   Inbox,
+  ListChecks,
   MessageCircle,
   MessageSquare,
   Plus,
@@ -32,10 +33,13 @@ import { formatRelativeTime } from '@/lib/api';
 import { cardHeadline, cardSource, URGENCY_TONE } from '@/lib/card-kinds';
 import { cardText, issuesOf } from '@/lib/card-search';
 import type { Source } from '@/lib/environments-api';
+import { readFoundWorkstreams } from '@/lib/found-workstreams-api';
 import { groupNamer } from '@/lib/groups';
 import { spring } from '@/lib/springs';
-import type { CardStatus, DashboardSnapshot, InboxCard, Workstream } from '@/lib/types';
+import type { CardStatus, DashboardSnapshot, InboxCard, Workstream, WorkstreamsAnswer } from '@/lib/types';
 import { getUrgencyLevel, getUrgencyStyle, type UrgencyLevel } from '@/lib/urgency';
+import { listWork, shownWork, type WorkHit } from '@/lib/workstreams-list';
+import { statusLine } from '@/lib/workstreams-words';
 
 const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -146,6 +150,7 @@ export function CommandPalette({
   onNavigate,
   onSelectCard,
   onSelectWorkstream,
+  onSelectWork,
   onSelectComms,
   onSyncNow,
   onOpenActivity,
@@ -158,7 +163,10 @@ export function CommandPalette({
   workspaceFilter?: string;
   onNavigate: (view: 'inbox' | 'workstreams' | 'comms' | 'health' | 'settings') => void;
   onSelectCard: (id: string) => void;
+  /** A thread. */
   onSelectWorkstream?: (ws: Workstream) => void;
+  /** One of the person's workstreams. */
+  onSelectWork?: (id: string) => void;
   onSelectComms: (id: string) => void;
   onSyncNow: () => void;
   onOpenActivity?: () => void;
@@ -178,6 +186,14 @@ export function CommandPalette({
   }, []);
   const hover = useFluidHover(listRef, { axis: 'y' });
   useFocusTrap(open, dialogRef, { autoFocus: false });
+  /** Read each time that this opens. Without it everything else is found as before. */
+  const [work, setWork] = useState<WorkstreamsAnswer | null>(null);
+  useEffect(() => {
+    if (!open || !onSelectWork) return;
+    const controller = new AbortController();
+    readFoundWorkstreams(controller.signal).then(setWork, () => {});
+    return () => controller.abort();
+  }, [open, onSelectWork]);
 
   useIsoLayoutEffect(() => {
     if (open) {
@@ -223,7 +239,7 @@ export function CommandPalette({
         id: 'nav_workstreams',
         group: 'Navigation',
         label: 'Workstreams',
-        sublabel: 'Browse issues from your trackers and pull request reviews',
+        sublabel: 'What you work on, where it stands and what comes next',
         icon: Activity,
         onSelect: () => {
           onNavigate('workstreams');
@@ -328,6 +344,25 @@ export function CommandPalette({
         });
     };
 
+    // The page's own search, without the tasks. Two may have the same name, so each has its group beside it.
+    // Without a word all of them would come, and leave no room for the threads and messages.
+    const groupNames = new Map(work?.groups.map(({ id, name }) => [id, name]));
+    const rankOf = ({ row }: WorkHit) => (workspaceFilter === 'all' || row.groupId === workspaceFilter ? 0 : 2) + (row.name.toLowerCase().includes(q) ? 0 : 1);
+    const workstreams = !q || !work || !onSelectWork ? [] : listWork(shownWork(work), { tab: 'all', query: q })
+      .flatMap(({ rows, quiet }) => [...rows, ...quiet])
+      .sort((a, b) => rankOf(a) - rankOf(b))
+      .map(({ row, found }): PaletteResult => ({
+        id: row.id,
+        group: 'Workstream',
+        label: row.name,
+        sublabel: `${groupNames.get(row.groupId)} · ${found?.text ?? statusLine(row, Date.now())}`,
+        icon: ListChecks,
+        onSelect: () => {
+          onSelectWork(row.id);
+          onClose();
+        },
+      }));
+
     const threads: PaletteResult[] = [];
     const orderedWorkstreams = [
       ...snapshot.workstreams.filter(here),
@@ -403,12 +438,12 @@ export function CommandPalette({
     // What waits comes first and what is over comes last. Cards in Later and Closed show once words are typed.
     const later = q ? cardsThatAre('snoozed') : [];
     const groups = [
-      out, hitsOf(sortOpenCards(cardsThatAre('open'))), hitsOf(later.filter(hasItInItsName)), threads, hitsOf(later.filter((c) => !hasItInItsName(c))),
+      out, hitsOf(sortOpenCards(cardsThatAre('open'))), hitsOf(later.filter(hasItInItsName)), workstreams, threads, hitsOf(later.filter((c) => !hasItInItsName(c))),
       messages, health, hitsOf(q ? cardsThatAre('done', 'hidden') : []),
     ];
     return [...firstOf(groups, 14 - mentioned.length, q ? 2 : 0), ...mentioned];
     // A start or a text is kept while this is closed.
-  }, [open, query, snapshot, workspaceFilter, onNavigate, onSelectCard, onSelectWorkstream, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onOpenChat, onClose]);
+  }, [open, query, snapshot, work, workspaceFilter, onNavigate, onSelectCard, onSelectWorkstream, onSelectWork, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onOpenChat, onClose]);
 
   const resolvedIndex = useMemo(() => {
     if (results.length === 0) return -1;
@@ -537,7 +572,7 @@ export function CommandPalette({
                   setQuery(e.target.value);
                   setSelectedId(null);
                 }}
-                placeholder="Search cards, threads and messages"
+                placeholder="Search cards, work, threads and messages"
                 className="flex-1 bg-transparent text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none"
               />
               {touch ? (

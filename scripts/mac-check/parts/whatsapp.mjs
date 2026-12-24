@@ -14,7 +14,7 @@ import { installNodeFromItsSite } from '../lib/node.mjs';
 import { check } from '../lib/report.mjs';
 import { clickOn, lookAtScreen, tryToLook } from '../lib/screen.mjs';
 import { sleep, Terminal } from '../lib/terminal.mjs';
-import { ANSWERED, chatsFile, OPEN, whatsappFolder, writeChats } from '../lib/whatsapp-file.mjs';
+import { ANSWERED, chatsFile, OPEN, UNREADABLE, whatsappFolder, writeChats } from '../lib/whatsapp-file.mjs';
 
 export const title = 'WhatsApp on the Mac';
 
@@ -193,13 +193,16 @@ export default async function run(report, { repo, out, home, temp }) {
     await shot('8-saved');
     const row = (await page.locator('[data-onb-service="whatsapp"], [data-tool-row="whatsapp"]').first().innerText().catch(() => 'no row was found')).replace(/\n+/g, ' / ');
     let comms = [];
+    let said = [];
     for (let i = 0; i < 40 && comms.length < 2; i++) {
       await sleep(1000);
-      const now = JSON.stringify((await api('/api/snapshot')).comms);
-      comms = [OPEN, ANSWERED].filter((one) => now.includes(one.question)).map((one) => `${one.chat}: ${one.question}`);
+      const now = (await api('/api/snapshot')).comms;
+      said = now.flatMap(({ messages = [] }) => messages.map(({ sender, text }) => `${sender}: ${text}`));
+      comms = [OPEN, ANSWERED].filter((one) => said.some((line) => line.includes(one.question))).map((one) => `${one.chat}: ${one.question}`);
     }
-    const story = `${listed.chats.map((chat) => `${chat.name} (${chat.kind})`).join(', ')}\n${words}\nthe row then: ${row}\nin Comms: ${comms.join(' / ') || 'nothing'}`;
+    const story = `${listed.chats.map((chat) => `${chat.name} (${chat.kind})`).join(', ')}\n${words}\nthe row then: ${row}\nin Comms: ${said.join(' / ') || 'nothing'}`;
     check(listed.chats.length === 2 && comms.length === 2, story);
+    check(said.includes(`${ANSWERED.by}: ${ANSWERED.answer}`) && !UNREADABLE.some((text) => said.join().includes(text)), `A name is not right.\n${story}`);
     await page.goto(`${BASE}/?view=comms`, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(2000);
     await shot('9-comms');

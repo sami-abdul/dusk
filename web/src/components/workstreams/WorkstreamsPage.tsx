@@ -8,7 +8,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { CenterState } from '@/components/center-state';
 import { Button, useFingers } from '@/components/comms/controls';
 import { useCommsLayout } from '@/components/comms/useCommsLayout';
-import { SkeletonBone } from '@/components/LoadingSkeleton';
+import { WorkRowBones } from '@/components/LoadingSkeleton';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import type { Point } from '@/hooks/useHold';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
@@ -20,8 +20,8 @@ import { cn } from '@/lib/utils';
 import {
   describeWork, dismissWork, hideGroup, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, placeName, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
-import { WORK_TABS, countWork, firstToShow, listWork, rowsInOrder, shownWork, type WorkTab } from '@/lib/workstreams-list';
-import { counted, lookingWords } from '@/lib/workstreams-words';
+import { WORK_TABS, contentsOf, countWork, firstToShow, listWork, rowsInOrder, shownWork, type WorkTab } from '@/lib/workstreams-list';
+import { counted, lookingWords, todayKey } from '@/lib/workstreams-words';
 import { DismissedList, HiddenGroups } from './AwayList';
 import { ContextField } from './ContextField';
 import { GroupPanel } from './GroupPanel';
@@ -38,6 +38,7 @@ import { useWorkBack } from './useWorkBack';
 import { useWorkChanges } from './useWorkChanges';
 import { useWorkDetails, type Chosen } from './useWorkDetails';
 import { useWorkDrag } from './useWorkDrag';
+import { groupIdOf, useWorkJump, type WorkJump } from './useWorkJump';
 import { useWorkKeys, type WorkLetter } from './useWorkKeys';
 import './work.css';
 
@@ -88,7 +89,7 @@ const focusedLine = (): Chosen | null => {
 const focusLine = (list: HTMLElement | null, one: Chosen) =>
   lineOf(list, one)?.querySelector<HTMLElement>('.work-name, .work-group-name')?.focus({ preventScroll: true });
 
-export interface WorkstreamsPageProps {
+export interface WorkstreamsPageProps extends WorkJump {
   work: Omit<FoundWork, 'answer'> & { answer: WorkstreamsAnswer };
   /** The page puts in here how a new answer is drawn. */
   commit: RefObject<Commit | null>;
@@ -108,7 +109,7 @@ export interface WorkstreamsPageProps {
 
 /** Everything the person works on, by group, the one that needs them first. */
 export function WorkstreamsPage({
-  work, commit, workspaceFilter, contexts, nowMs, offline = false, onOpenCard, onOpenConnectors, onOpenPlan, onWorkspaceFilter, onCover,
+  work, commit, workspaceFilter, contexts, nowMs, offline = false, onOpenCard, onOpenConnectors, onOpenPlan, onWorkspaceFilter, onCover, jump, onJumped,
 }: WorkstreamsPageProps) {
   const { round } = work;
   const changes = useWorkChanges(work, commit);
@@ -146,8 +147,12 @@ export function WorkstreamsPage({
   const counts = useMemo(() => countWork(shown.rows), [shown]);
   const searched = words.trim() !== '';
   const inside = searched ? details.work : undefined;
-  const sections = useMemo(() => listWork(shown, { tab, query: words, inside }), [shown, tab, words, inside]);
-  const ids = useMemo(() => shown.rows.map(({ id }) => id), [shown]);
+  const today = todayKey(nowMs);
+  const without = useMemo(() => (searched ? (id: string) => {
+    const held = details.group(id);
+    return held && contentsOf(held, today, 'newest');
+  } : undefined), [searched, details, today]);
+  const sections = useMemo(() => listWork(shown, { tab, query: words, inside, without }), [shown, tab, words, inside, without]);
   const names = useMemo(() => new Map(answer.groups.map(({ id, name }) => [id, name])), [answer]);
   const groupName = (id: string) => names.get(id) ?? '';
   const workOf = (id: string | null | undefined) => answer.workstreams.find((one) => one.id === id);
@@ -195,14 +200,21 @@ export function WorkstreamsPage({
   useEffect(() => {
     if (open && !phone) ask({ kind: 'work', id: open });
   }, [ask, open, phone, round]);
+  /** Everything that a search reads. */
+  const every = useMemo<Chosen[]>(() => [
+    ...shown.rows.map(({ id }) => ({ kind: 'work' as const, id })),
+    ...shown.groups.filter(({ loose }) => loose.tasks + loose.pullRequests > 0).map(({ id }) => ({ kind: 'group' as const, id })),
+  ], [shown]);
+  const toRead = useRef(every);
+  toRead.current = every;
   // Once as a search begins, and not with every answer that comes in meanwhile
-  const every = ids.join('\n');
+  const everyId = every.map(({ kind, id }) => `${kind}:${id}`).join();
   useEffect(() => {
-    if (searched) askAll(every ? every.split('\n') : []);
-  }, [askAll, every, searched]);
-  const unread = searched ? details.missing(ids) : 0;
+    if (searched) askAll(toRead.current);
+  }, [askAll, everyId, searched]);
+  const unread = searched ? details.missing(every) : 0;
   /** What a search knows nothing of, because it could not be read. */
-  const lost = searched ? ids.filter((id) => !details.work(id) && details.failed({ kind: 'work', id })).length : 0;
+  const lost = searched ? every.filter((one) => !details[one.kind](one.id) && details.failed(one)).length : 0;
 
   // ---- Nothing moves under the mouse ----
   const holding = useRef(0);
@@ -300,8 +312,12 @@ export function WorkstreamsPage({
       setOpen((now) => (now === id ? null : id));
     });
   }, [steady]);
-  const openGroup = (id: string) => {
+  /** What the search found in the group that was pressed there. */
+  const [sought, setSought] = useState<{ id: string; words: string } | null>(null);
+  useEffect(() => setSought(null), [query]);
+  const openGroup = (id: string, words?: string) => {
     setChosen({ kind: 'group', id });
+    setSought(words ? { id, words } : null);
     if (!wide) showSide();
   };
   const resting = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -356,6 +372,32 @@ export function WorkstreamsPage({
       setOpen(null);
     }
   };
+
+  /** One that was picked in another place still has to come into view. */
+  const [arriving, setArriving] = useState(false);
+  useWorkJump(work, { jump, onJumped }, (to) => {
+    const its = groupIdOf(to);
+    // Whatever would leave it out
+    if (groupId !== null && its !== groupId) onWorkspaceFilter?.('all');
+    setQuery('');
+    setTab('all');
+    setChosen({ kind: 'standing' in to ? 'work' : 'group', id: to.id });
+    if (phone) return showSide();
+    // Among the quiet ones it would stay behind their line
+    if ('standing' in to && to.standing === 'quiet') setQuiet((now) => (now.has(its) ? now : new Set(now).add(its)));
+    setArriving(true);
+  });
+  useEffect(() => {
+    // The list without the words of a search is drawn a moment later, and a group unfolds after that
+    if (!arriving || words !== query) return;
+    const line = current && lineOf(listRef.current, current);
+    if (!line) return;
+    setArriving(false);
+    focusLine(listRef.current, current);
+    line.scrollIntoView({ block: 'nearest' });
+    // From here its line stays where it is, while the one that was open before folds and its own tasks come out
+    if (current.kind === 'work') requestAnimationFrame(() => steady(current, () => setOpen(current.id)));
+  });
 
   // ---- By keyboard ----
   /** The one with the focus, or else the one that is chosen. */
@@ -618,6 +660,7 @@ export function WorkstreamsPage({
       failed={details.failed(current)}
       onRetry={retry}
       nowMs={nowMs}
+      sought={sought?.id === group.id ? sought : null}
     />
   ) : panelRow && (
     <WorkPanel
@@ -650,8 +693,8 @@ export function WorkstreamsPage({
       return unread > 0 ? (
         <CenterState data-work-empty="searching" icon={ListChecks} tone="quiet" title="Looking in every workstream" line="The tasks and pull requests are being read." />
       ) : lost > 0 ? (
-        <CenterState data-work-empty="search-lost" icon={ListChecks} tone="care" title={`Nothing found for “${words.trim()}” so far`} line={`The tasks of ${counted(lost, 'workstream')} could not be read.`}>
-          <Button type="button" size="default" variant="secondary" leadingIcon={RefreshCw} onClick={() => askAll(ids)}>Try again</Button>
+        <CenterState data-work-empty="search-lost" icon={ListChecks} tone="care" title={`Nothing found for “${words.trim()}” so far`} line="Some tasks and pull requests could not be read.">
+          <Button type="button" size="default" variant="secondary" leadingIcon={RefreshCw} onClick={() => askAll(every)}>Try again</Button>
           <Button type="button" size="default" variant="secondary" onClick={() => setQuery('')}>Clear the search</Button>
         </CenterState>
       ) : (
@@ -722,7 +765,7 @@ export function WorkstreamsPage({
         onQuery={search}
         onSearched={() => order[0] && goTo(order[0].id)}
         searchRef={searchRef}
-        checkedAt={answer.tools.syncedAt}
+        checkedAt={answer.tools.configured.length > 0 ? answer.tools.syncedAt : undefined}
         nowMs={nowMs}
         checking={work.checking}
         onCheck={offline || answer.tools.configured.length === 0 ? null : work.checkNow}
@@ -749,13 +792,7 @@ export function WorkstreamsPage({
           {notes}
           {nothing ? looking ? (
             <div data-work-first aria-hidden className="pt-9">
-              {Array.from({ length: 6 }, (_, at) => (
-                <div key={at} className="flex h-[53px] items-center gap-3 px-3">
-                  <SkeletonBone className="size-[15px] shrink-0 rounded-full" />
-                  <span className="w-[178px] shrink-0 space-y-[7px] max-md:w-28"><SkeletonBone className="h-[9px] w-3/5" /><SkeletonBone className="h-[9px] w-2/5" /></span>
-                  <span className="min-w-0 flex-1 space-y-[7px]"><SkeletonBone className="h-[9px] w-3/5" /><SkeletonBone className="h-[9px] w-1/3" /></span>
-                </div>
-              ))}
+              {Array.from({ length: 6 }, (_, at) => <WorkRowBones key={at} />)}
             </div>
           ) : (
             <CenterState
@@ -770,7 +807,7 @@ export function WorkstreamsPage({
               {answer.tools.configured.length === 0 && onOpenConnectors && (
                 <Button type="button" size="default" variant="primary" leadingIcon={Plug} onClick={() => onOpenConnectors(null)}>Connect a tool</Button>
               )}
-              <Button type="button" size="default" variant="secondary" leadingIcon={RefreshCw} loading={work.asking} disabled={work.asking || offline} onClick={work.sort}>Look again</Button>
+              <Button type="button" size="default" variant="secondary" leadingIcon={RefreshCw} loading={work.asking} disabled={work.asking || offline} onClick={work.sort}>{answer.finding.state === 'never' ? 'Look now' : 'Look again'}</Button>
             </CenterState>
           ) : sections.length === 0 ? empty() : (
             <WorkList
@@ -807,12 +844,12 @@ export function WorkstreamsPage({
             </WorkList>
           )}
           {!nothing && sections.length > 0 && unread > 0 && (
-            <p role="status" className="px-3 pt-3 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">{`Looking in the tasks of ${counted(unread, 'more workstream')}.`}</p>
+            <p role="status" className="px-3 pt-3 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">Looking in more tasks and pull requests.</p>
           )}
           {!nothing && sections.length > 0 && unread === 0 && lost > 0 && (
             <p role="status" data-work-search-lost={lost} className="px-3 pt-3 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">
-              {`The tasks of ${counted(lost, 'more workstream')} could not be read.`}
-              <Button type="button" variant="ghost" className="ml-0.5 text-[var(--brand-ink)]" onClick={() => askAll(ids)}>Try again</Button>
+              Some tasks and pull requests could not be read.
+              <Button type="button" variant="ghost" className="ml-0.5 text-[var(--brand-ink)]" onClick={() => askAll(every)}>Try again</Button>
             </p>
           )}
           {foot}

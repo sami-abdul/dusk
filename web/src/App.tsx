@@ -39,6 +39,7 @@ import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSetti
 import { PhoneReminder } from '@/components/onboarding/PhoneReminder';
 import { MaintenanceButton } from '@/components/maintenance/MaintenanceButton';
 import { TidyNowButton, type TidyNow } from '@/components/tidying/TidyNowButton';
+import type { WorkJump } from '@/components/workstreams/useWorkJump';
 import { useOnboardingController } from '@/components/onboarding/useOnboardingController';
 import { useConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { AllContextsHidden } from '@/components/settings/AllContextsHidden';
@@ -66,7 +67,6 @@ import {
   followDusk,
   notifyLiveSnapshot,
   notifyTimelineUpdated,
-  notifyWorkstreamsUpdated,
   SSE_HEARTBEAT_WATCHDOG_MS,
 } from '@/lib/live-events';
 import { FluidProvider } from '@/lib/fluid-provider';
@@ -263,10 +263,13 @@ function NavItem({
 
 export const BOOT_STALL_TIMEOUT_MS = 12_000;
 
-/** Whether a page has nothing to show because every group is hidden. What stands in no group is shown all the same. */
+/**
+ * Whether a page has nothing to show because every group is hidden. What stands in no group is shown all the same, and
+ * Workstreams lists the hidden groups itself.
+ */
 function hidesEverything(snapshot: DashboardSnapshot, view: ViewId): boolean {
   if (!areAllContextsHidden(snapshot)) return false;
-  return view === 'workstreams' || (view === 'inbox' && snapshot.cards.length === 0) || (view === 'comms' && snapshot.comms.length === 0);
+  return (view === 'inbox' && snapshot.cards.length === 0) || (view === 'comms' && snapshot.comms.length === 0);
 }
 
 export function App() {
@@ -361,6 +364,7 @@ export function App() {
   const [commsJumpRequest, setCommsJumpRequest] = useState<CommsJump | null>(() =>
     linkedComms.itemId ? { commsId: linkedComms.itemId, tab: linkedComms.tab, nonce: 1 } : null
   );
+  const [workJump, setWorkJump] = useState<WorkJump['jump']>(null);
   /** What Comms shows, for a page that is loaded anew. At first it is what the link names. */
   const commsPlace = useRef(linkedComms);
   const noteCommsPlace = useCallback((place: CommsPlace) => { commsPlace.current = place; }, []);
@@ -682,13 +686,6 @@ export function App() {
           // ignore parse glitch
         }
       },
-      onWorkstreamsUpdatedData: (rawData) => {
-        try {
-          if (active) notifyWorkstreamsUpdated(JSON.parse(rawData) as unknown);
-        } catch {
-          // ignore parse glitch
-        }
-      },
       onCatalogData: (rawData) => {
         try {
           const parsed = JSON.parse(rawData) as unknown;
@@ -889,16 +886,26 @@ export function App() {
     [snapshot, workspaceFilter, uncover]
   );
 
+  const handleJumpToWork = useCallback((id: string, kind?: 'group') => {
+    setWorkJump({ id, kind });
+    setView('workstreams');
+    uncover();
+  }, [uncover]);
+  const handleWorkJumped = useCallback(() => setWorkJump(null), []);
+  // Whoever left before the page was there does not land on it the next time
+  useEffect(() => {
+    if (view !== 'workstreams') setWorkJump(null);
+  }, [view]);
+
   /** Where a line or a button in the chat leads. */
   const openDoor = useCallback((to: MaintenanceDoor) => {
     if (to.kind === 'card') handleJumpToCard(to.id);
     else if (to.kind === 'comms') handleJumpToComms(to.id);
     else if (to.kind === 'settings') openSettingsAt(to.id as SettingsSectionId | TidyingPlace);
-    else {
-      setView('workstreams');
-      uncover();
-    }
-  }, [handleJumpToCard, handleJumpToComms, openSettingsAt, uncover]);
+    else if (to.kind === 'group') handleJumpToWork(to.id, 'group');
+    // A repository or project stands in the workstream that holds it
+    else handleJumpToWork(to.kind === 'place' ? to.within ?? to.id : to.id);
+  }, [handleJumpToCard, handleJumpToComms, handleJumpToWork, openSettingsAt]);
 
   const navRef = useRef<HTMLDivElement>(null);
   const navHover = useFluidHover(navRef, { axis: 'y' });
@@ -1294,6 +1301,8 @@ export function App() {
                     onOpenPlan={openTidyingPlan}
                     onWorkspaceFilter={setWorkspaceFilter}
                     onCover={setBarsCovered}
+                    jump={workJump}
+                    onJumped={handleWorkJumped}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1430,6 +1439,7 @@ export function App() {
                     onNavigate={setView}
                     onSelectCard={handleJumpToCard}
                     onSelectWorkstream={handleJumpToThread}
+                    onSelectWork={handleJumpToWork}
                     onSelectComms={handleJumpToComms}
                     onSyncNow={() => void handleSync()}
                     onOpenActivity={() => setActivityOpen(true)}

@@ -78,7 +78,8 @@ export interface WorkListProps extends LineActs {
   nowMs: number;
   hoverRef: RefObject<HTMLDivElement | null>;
   onOpen: (id: string) => void;
-  onOpenGroup: (groupId: string) => void;
+  /** `words` are what a search found among the work of the group that belongs to no workstream. */
+  onOpenGroup: (groupId: string, words?: string) => void;
   onNear: (id: string) => void;
   onUnfold: (groupId: string) => void;
   /** What the open workstream holds. */
@@ -92,9 +93,9 @@ export function WorkList({
   const hover = useFluidHover(hoverRef, { axis: 'y' });
   /** The line of a group that was pressed. Its name and what belongs to no workstream open the same panel, and one of them is marked. */
   const [pressed, setPressed] = useState<'name' | 'loose'>('name');
-  const openGroup = (line: typeof pressed) => (id: string) => {
+  const openGroup = (line: typeof pressed, words?: string) => (id: string) => {
     setPressed(line);
-    onOpenGroup(id);
+    onOpenGroup(id, words);
   };
   const is = (one: Chosen | null, kind: Chosen['kind'], id: string) => one?.kind === kind && one.id === id;
   let index = 0;
@@ -123,7 +124,7 @@ export function WorkList({
   return (
     <div ref={hoverRef} {...hover.handlers} className="relative">
       <FluidHoverHighlight hover={hover} hidden={moving} className="rounded-[11px]" />
-      {sections.map(({ id, name, pinned, count, rows, quiet, loose, found }) => {
+      {sections.map(({ id, name, pinned, count, rows, quiet, loose, looseFound, found }) => {
         const shown = unfolded.has(id);
         return (
           <section key={id} data-work-group={id} aria-label={name} className="pt-3.5 max-md:pt-3">
@@ -158,9 +159,9 @@ export function WorkList({
                 icon={CircleDashed as typeof ChevronRight}
                 data-work-loose={id}
                 data-work-chosen={is(chosen, 'group', id) && pressed === 'loose' ? '' : undefined}
-                onPress={() => openGroup('loose')(id)}
+                onPress={() => openGroup('loose', looseFound?.words)(id)}
               >
-                <b>{looseLine(loose)}</b>&ensp;without a workstream
+                <b>{looseLine(loose)}</b>&ensp;without a workstream{looseFound && <>&ensp;·&ensp;{looseFound.first.ref} {looseFound.first.text}</>}
               </FoldLine>
             )}
           </section>
