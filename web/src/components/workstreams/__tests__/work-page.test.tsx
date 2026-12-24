@@ -1,7 +1,7 @@
 import type { ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { NOW, ago, answer, detailOf, group, pill, place, pull, row, task, waitsOn } from '@/lib/__tests__/work-builders';
+import { NOW, ago, answer, detailOf, fromApp, group, pill, place, pull, question, row, task, waitsOn } from '@/lib/__tests__/work-builders';
 import type { WorkstreamsAnswer } from '@/lib/types';
 import { GroupPanel } from '../GroupPanel';
 import { WorkItems } from '../WorkItems';
@@ -213,20 +213,35 @@ describe('the panel', () => {
   ] as const;
 
   const busy = { ...shop, counts: { threads: 1, tasks: 2, pullRequests: 6 } };
+  const cards = [question('card-1', 'Which day should it go live?'), question('card-2', 'Delete the old photos?')];
   const tabsIn = (html: string) => [...html.matchAll(/data-work-part-tab="(\w+)"/g)].map(([, name]) => name);
   const shownIn = (html: string) => html.match(/data-work-part="(\w+)"/)?.[1];
 
   it('begins with what needs the person, and says what others have to do under About', () => {
     const detail = detailOf(busy, { waits: [...waits] });
-    const html = panelOf({ row: busy, detail, onOpenCard: nothing });
+    const html = panelOf({ row: busy, detail, cards, asks: fromApp(cards) });
     expect([tabsIn(html), shownIn(html)]).toEqual([['needs', 'pulls', 'about'], 'needs']);
     expect(text(html)).toContain('|Needs you 4|');
     expect(text(html)).toContain('|Pull requests 6|');
-    expect(text(html)).toContain('|2 questions in Needs you|Answer them there|Checkout in one step|#214|Your review, moved 2 hours ago|Return policy page|NW-131|Was due on Tuesday|');
+    expect(text(html)).toContain('|Which day should it go live?|since 11:00|Delete the old photos?|since 11:00|Checkout in one step|#214|Your review, moved 2 hours ago|Return policy page|NW-131|Was due on Tuesday|');
     expect(text(html)).not.toContain('Theo');
     const about = text(panelOf({ row: busy, detail, part: 'about' }));
     expect(about).toContain("|You wait for|2|Te|Checkout in one step|#214|Waiting on Theo's review, last moved 2 hours ago|To|Pictures|NW-133|Waiting on Thomas, last moved 2 hours ago|");
     expect(about).toContain('|Next step|Review the checkout|');
+  });
+
+  it('has the question itself in it, which is the card of Needs you, and no list where it is the only one', () => {
+    const [one] = cards;
+    const html = panelOf({ row: busy, cards: [one], asks: fromApp([one]) });
+    expect(html).toContain('data-work-asks="1"');
+    expect(html).toContain('data-work-ask-card="card-1"');
+    expect(html).toMatch(/data-card-detail[^>]*data-card-id="card-1"/);
+    expect(html).not.toContain('data-work-ask-list');
+    const both = panelOf({ row: busy, cards, asks: fromApp(cards) });
+    expect(both.match(/data-work-ask="/g)).toHaveLength(2);
+    expect(both.match(/data-card-detail/g)).toHaveLength(1);
+    // Where no card can be answered, such as in a test of the list alone, there is none
+    expect(panelOf({ row: busy, cards })).not.toContain('data-work-asks');
   });
 
   it('begins with the pull requests when nothing needs the person, has no switch where there is only one thing to see, and never shows an empty part', () => {
@@ -346,16 +361,33 @@ it('shows what belongs to no workstream in steps, in the order of the server, wi
     ...of, waits: [{ on: 'you', kind: 'review' as const, text: 'Build tools', ref: '#7', since: null, url: null, about: null }],
     tasks: Array.from({ length: 120 }, (_, at) => task(`NW-${at}`, `Task ${at}`)), pullRequests: Array.from({ length: 125 }, (_, at) => pull(at + 1, `Change ${at}`)),
   };
-  const html = renderToStaticMarkup(<GroupPanel group={of} detail={detail} failed={false} onRetry={vi.fn()} nowMs={NOW} />);
+  const panel = (more: Partial<ComponentProps<typeof GroupPanel>>) =>
+    renderToStaticMarkup(<GroupPanel group={of} detail={detail} failed={false} onRetry={nothing} nowMs={NOW} onPart={nothing} part="about" {...more} />);
+  const html = panel({});
   expect(html.match(/data-loose-task=/g)).toHaveLength(40);
   expect(html.indexOf('Task 0<')).toBeLessThan(html.indexOf('Task 1<'));
   expect(text(html)).toContain('|Show 80 more|');
   expect(text(html)).toMatch(/Tasks 120.*Pull requests 125/);
-  expect(text(html)).toContain('|Waits on you|1|Review: Build tools|');
   expect(html).toContain('Search what belongs to no workstream in Northwind');
 
   // What the page's search found goes on here, on the tab that has it
-  const sought = text(renderToStaticMarkup(<GroupPanel group={of} detail={detail} failed={false} onRetry={vi.fn()} nowMs={NOW} sought={{ words: 'change 124' }} />));
+  const sought = text(panel({ sought: { words: 'change 124' } }));
   expect(sought).toMatch(/\|Tasks 0\|.*\|Pull requests 2\|/);
   expect(sought).toContain('|Found|2|Change 123|');
+});
+
+it('begins the panel of a group with what needs the person in any of its workstreams, each with the name of its own', () => {
+  const of = group('north', 'Northwind', { loose: { tasks: 1, pullRequests: 0 } });
+  const detail = { ...of, waits: [{ on: 'you', kind: 'review' as const, text: 'Build tools', ref: '#7', since: null, url: null, about: null }], tasks: [task('NW-1', 'Renew the certificate')], pullRequests: [] };
+  const cards = [question('a', 'Which day?'), question('b', 'Which grind?'), question('c', 'Who pays?')];
+  const names: Record<string, string> = { a: 'Online shop', b: 'Subscriptions' };
+  const panel = (more: Partial<ComponentProps<typeof GroupPanel>>) =>
+    text(renderToStaticMarkup(<GroupPanel group={of} detail={detail} failed={false} onRetry={nothing} nowMs={NOW} onPart={nothing} {...more} />));
+  const all = panel({ cards, asks: fromApp(cards), nameOf: ({ id }) => names[id] ?? null });
+  expect(all).toContain('|Needs you 4|');
+  expect(all).toContain('|Which day?|Online shop|since 11:00|Which grind?|Subscriptions|since 11:00|Who pays?|since 11:00|Build tools|#7|Your review|');
+  expect(all).not.toContain('Renew the certificate');
+  // Without a question the review stands alone, and without anything the panel says what the group is about
+  expect(panel({})).toMatch(/\|Needs you 1\|.*\|About\|Build tools\|#7\|/);
+  expect(panel({ detail: { ...detail, waits: [] } })).toContain('|Without a workstream|These belong to Northwind and to none of its workstreams.|');
 });

@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { clipLine } from '@dusk/shared/comms-people';
+import { RUN_STOPPED, type RunFailure } from '@dusk/shared/types';
 import { ASKED_AGAIN } from '../activity.js';
 import { readPlainAsk, type PlainAsk } from '../collectors/plain-ask.js';
 import { asksAllOf } from '../collectors/reports.js';
@@ -70,6 +72,8 @@ export interface AskContent {
   buriedTurns?: number;
   /** For a closing block: the run that ended with it failed, so this one card says both. */
   runFailed?: boolean;
+  /** Why the run failed. An older T3 never says it, and then this is left out. */
+  failure?: RunFailure;
   /** For a request: it came in an agent's thread, which is here only while T3 waits for a person in it. */
   inAgents?: boolean;
   /** For a question in plain words: the agent is done and only offers more, so its card is quiet. */
@@ -78,6 +82,13 @@ export interface AskContent {
   question?: KeptQuestion | null;
   /** For a sign-in that T3 waits on: which one it is. Its words are never stored. Null while T3 has only named it. */
   signIn?: Omit<CardSignIn, 'words'> | null;
+}
+
+/** What a card says of a run that failed without a word of its agent. */
+export function stopped(failure?: RunFailure): Pick<AskContent, 'summary' | 'body'> {
+  const { reason } = failure ?? {};
+  if (reason) return { summary: `${RUN_STOPPED}: ${clipLine(reason.split('\n', 1)[0], 160)}`, body: `${RUN_STOPPED}: ${reason}` };
+  return { summary: RUN_STOPPED, body: failure ? `${RUN_STOPPED}. T3 does not say why.` : RUN_STOPPED };
 }
 
 /**

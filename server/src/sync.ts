@@ -271,7 +271,6 @@ export class SyncEngine {
       store, config,
       provider: () => this.linkedAccounts,
       healthAlertsOn: () => isAutomationTaskEnabled(store, 'triage_degraded_health'),
-      hiddenGroups: () => this.contexts.hiddenGroups(),
       onFiled: (filed) => this.accountFiled(filed),
     });
   }
@@ -1329,7 +1328,7 @@ export class SyncEngine {
         this.retireDrafts(t3Res, initialDispatchIds);
       }
 
-      // Before the rules are applied again
+      // Before the rules are applied again. Due tasks wait for the full pass, which puts them on the card of today.
       this.store.wakeSnoozedCards();
 
       const rules = this.store.listRules();
@@ -1681,11 +1680,12 @@ export class SyncEngine {
     reusedKeptReads: boolean
   ): Promise<void> {
     const todayPkt = getTodayPkt();
+    const alignedAt = new Date();
     // One transaction, so no read in between sees an item under its new workspace while a card, in any
     // state, still shows it under the old one.
     this.store.transaction(() => {
       this.store.remapRetiredWorkspaces(this.config, todayPkt);
-      this.accountReads.alignTriageCards(new Date().toISOString(), todayPkt);
+      this.accountReads.alignTriageCards(alignedAt.toISOString(), todayPkt);
     });
     this.settledDuringSync.clear();
     const prevActiveRuns = new Map(this.activeRunsByThread);
@@ -2102,8 +2102,9 @@ export class SyncEngine {
       );
     }
 
-    // Before the rules are applied again
-    this.store.wakeSnoozedCards();
+    // Before the rules are applied again. Due tasks whose time came during this pass wait for the next one, which puts
+    // them on the card of today.
+    this.store.wakeSnoozedCards(alignedAt);
 
     // Read fresh preference rules AFTER slow async collectors complete so mid-sync rule edits are never undone
     const rules = this.store.listRules();

@@ -104,8 +104,9 @@ function byHand(store = new Store(':memory:'), status = 'online', untold: readon
   const list = (...rows: Listed[]) => machines.update('studio', { type: 'snapshot', threads: rows as unknown as ShellThread[] });
   const row = (thread: Listed) => machines.update('studio', { type: 'thread.updated', thread: thread as unknown as ShellThread });
   /** T3 sends a thread whole, with what it asks itself and the words of that. */
-  const read = ([{ id }, messages, runs]: ReturnType<typeof ran>, runtimeRequests: object[] = [], turnItems: object[] = []) =>
-    machines.update('studio', { type: 'projection', threadId: id, projection: { messages, runs, runtimeRequests, turnItems } as unknown as Projection });
+  const read = ([{ id }, messages, runs]: ReturnType<typeof ran>, runtimeRequests: object[] = [], questions: object[] = []) =>
+    machines.update('studio', { type: 'projection', threadId: id,
+      projection: { messages, runs, runtimeRequests, turnItems: { questions, wrong: [] } } as unknown as Projection });
   const asks = () => Object.fromEntries((store.db.prepare(
     "SELECT native_thread_id || '/' || ask_id AS ask, coalesce(resolution_note, status) AS how FROM environment_asks ORDER BY ask_id",
   ).all() as { ask: string; how: string }[]).map(({ ask, how }) => [ask, how]));
@@ -500,7 +501,7 @@ describe('What an agent does after its question', () => {
     const both = { 'page/page-1-1': 'open', 'page/failed:run:page:2': 'open' };
     await vi.waitFor(() => expect(d.asks()).toEqual(both));
     await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
-    expect(alertWords()[1].title).toBe('[Urgent] New start page: Run failed');
+    expect(alertWords()[1].title).toBe('[Urgent] New start page: The run stopped');
     expect(d.store.getCardById(id)).toMatchObject({ status: 'open', resolutionNote: null });
     await d.close();
     // T3's list names the failed run before any message is read, and the question is no news after it.

@@ -277,7 +277,7 @@ export function findReplacementCard(
  * The card a link names. A failed run alerts once, maybe before the agent's own report on it arrives.
  * That report then has a card of its own in place of the one the alert names, so the link opens it.
  */
-function linkedCard(cards: readonly InboxCard[], id: string): InboxCard | undefined {
+export function linkedCard(cards: readonly InboxCard[], id: string): InboxCard | undefined {
   return cards.find((c) => c.id === id) ?? cards.find((c) => {
     const run = (c.metadata?.environment as Source | undefined)?.runId;
     return run !== undefined && id === `${c.threadId}/failed:${run}`;

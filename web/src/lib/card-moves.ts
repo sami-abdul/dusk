@@ -26,6 +26,8 @@ export interface Move {
 interface Step {
   /** Its notice has the same ID, so what becomes of it is said in the same place. */
   id: string;
+  /** When the person made it. */
+  at: number;
   /** The card, when it was only one. Undo opens it. */
   card?: InboxCard;
   /** Where the cards came from. */
@@ -230,7 +232,7 @@ export function moveCards(chosen: InboxCard[], to: CardStatus, move: Move, id = 
     return Promise.resolve();
   }
   const step: Step = {
-    id, card: cards.length === 1 ? cards[0] : undefined, from: cards[0].status, staying: chosen.length - cards.length, left: [], total: 0, back: 0,
+    id, at: Date.now(), card: cards.length === 1 ? cards[0] : undefined, from: cards[0].status, staying: chosen.length - cards.length, left: [], total: 0, back: 0,
     show: move.show,
   };
   // It counts from now on: Z right after Done means this one, also while the answer is still on its way.
@@ -336,7 +338,7 @@ function hideLater(step: Step, card: InboxCard, page: DashboardSnapshot): ToastO
 
 /** Says which cards tidying closed. They come back like those that a person closed. */
 export function sayTidied(left: CardStateSnapshot[], show: Show, { card, ...rest }: Pick<Notice, 'card' | 'line' | 'type' | 'cancel'>): void {
-  const step: Step = { id: newId(), card, from: left[0].status, staying: 0, left, total: left.length, back: 0, show };
+  const step: Step = { id: newId(), at: Date.now(), card, from: left[0].status, staying: 0, left, total: left.length, back: 0, show };
   steps = [...steps, step].slice(-KEPT);
   say(step.id, `${left.length} card${left.length === 1 ? '' : 's'} closed`, {
     ...rest, card, action: undo(step),
@@ -346,7 +348,7 @@ export function sayTidied(left: CardStateSnapshot[], show: Show, { card, ...rest
 /** Opens again what closed by itself, and says so. `left` says how each card was and how it stands now, `cards` are those of the page. */
 export function openAgain(left: CardStateSnapshot[], cards: readonly InboxCard[], show: Show): Promise<void> {
   const card = left.length === 1 ? cards.find(({ id }) => id === left[0].id) : undefined;
-  return takeBack({ id: newId(), card, from: left[0].status, staying: 0, left: [...left], total: left.length, back: 0, show });
+  return takeBack({ id: newId(), at: Date.now(), card, from: left[0].status, staying: 0, left: [...left], total: left.length, back: 0, show });
 }
 
 /** Gives a card another priority and says so. */
@@ -444,10 +446,16 @@ async function restore(step: Step): Promise<void> {
 /** Whether Z takes back what this notice is about. */
 export const takesBackNext = (noticeId: string): boolean => next()?.id === noticeId;
 
-/** Takes back the last move that still can be. Away from the Inbox only while its notice shows. */
-export function takeBackLast(inInbox: boolean): boolean {
+/** When the move was made that Z takes back next, or 0. A page with changes of its own takes back whichever was last. */
+export const lastMoveAt = (withCards = true): number => {
   const step = next();
-  if (!inInbox && !toast.toasts().some((shown) => shown.id === step?.id)) return false;
+  return step && (withCards || toast.toasts().some((shown) => shown.id === step.id)) ? step.at : 0;
+};
+
+/** Takes back the last move that still can be. Where no cards are answered, only while its notice shows. */
+export function takeBackLast(withCards: boolean): boolean {
+  const step = next();
+  if (!withCards && !toast.toasts().some((shown) => shown.id === step?.id)) return false;
   if (step) void takeBack(step);
   else if (steps.length === 0) say(`${OURS}none`, 'Nothing to undo');
   return true;
