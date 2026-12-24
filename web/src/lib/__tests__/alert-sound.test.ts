@@ -93,10 +93,11 @@ describe('the sound for a new card', () => {
     const [first, second] = tones.filter(({ volume }) => Math.max(...volume.map(({ value }) => value)) > 0.1);
     expect(second.hertz / first.hertz).toBeCloseTo(1.5, 1);
     expect(second.from).toBeGreaterThan(first.from);
-    // It starts a moment ahead, while the device wakes up, and is over within a second.
-    expect(first.from).toBeGreaterThan(made[0].currentTime);
-    expect(SOUND_MS).toBeLessThan(1000);
-    expect(Math.max(...tones.map(({ to }) => to)) - made[0].currentTime).toBeCloseTo(SOUND_MS / 1000, 2);
+    // It starts half a second after the audio, because a device can stay silent that long, and is over within a second.
+    expect(first.from - made[0].currentTime).toBeCloseTo(0.5, 2);
+    const ends = Math.max(...tones.map(({ to }) => to));
+    expect(ends - first.from).toBeLessThan(1);
+    expect(ends - made[0].currentTime).toBeCloseTo(SOUND_MS / 1000, 2);
     // Loud enough to be heard beside music, with room left to the loudest. Each tone comes from silence and goes back to it.
     expect(loudest()).toBeCloseTo(0.35, 2);
     for (const { volume, from, to } of tones) {

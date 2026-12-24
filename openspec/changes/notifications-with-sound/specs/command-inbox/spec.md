@@ -67,6 +67,10 @@ With "Notifications with sound" a card that alerts SHALL come with one short sou
 - **WHEN** a card needs the person and what plays the sound takes some seconds to wake up
 - **THEN** the page rings once it is awake, and where it does not start within five seconds the page says at the next look that it could not ring
 
+#### Scenario: An hour without a sound
+- **WHEN** a card needs the person, and the computer's sound starts a moment later than the page plays
+- **THEN** the sound is heard from its beginning
+
 #### Scenario: Answered on the phone
 - **WHEN** a person answers a card on their phone while their laptop sleeps, and the laptop wakes later
 - **THEN** the laptop does not ring for that card
