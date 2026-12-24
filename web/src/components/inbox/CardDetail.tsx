@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
-import { needsReplyContext, type DraftLaterActivity } from '@dusk/shared';
+import { clipLine, needsReplyContext, type DraftLaterActivity } from '@dusk/shared';
 import { isOperatorTurn } from '@/components/composer/reply-matching';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';
@@ -68,7 +68,7 @@ import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
 import { spring } from '@/lib/springs';
-import type { DashboardSnapshot, InboxCard, Priority, ThreadMessageItem, TrackerItem } from '@/lib/types';
+import type { DashboardSnapshot, InboxCard, Priority, RunFailure, ThreadMessageItem, TrackerItem } from '@/lib/types';
 import { getUrgencyLevel } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
 import { useThreadTimeline } from './useThreadTimeline';
@@ -105,8 +105,8 @@ function toChatMessage(item: ThreadMessageItem): ChatMessage {
  * dropped because the decision list below already carries it. On a draft card the draft has a
  * bubble of its own, so the ask does not repeat that text.
  *
- * The card of a paired machine (`linked`) has no decision list yet, so its closing block stays. It
- * names no message for what T3 asks by itself or a run that failed, and is then found by its words.
+ * The card of a paired machine (`linked`) has no decision list yet, so its closing block stays. It names
+ * no message for what T3 asks or says by itself, such as that a run failed, and those words stand on their own.
  * An answer to it is for the words of the card, so its ask says those, whatever the thread says by now.
  */
 export function buildCardChat(
@@ -125,11 +125,7 @@ export function buildCardChat(
     const fallback = raw.trim() || card.summary.trim();
     return showsDraft && opts.originalDraft ? stripDraftBlock(fallback, opts.originalDraft) : fallback;
   };
-  let askIndex = card.askMessageId
-    ? items.findIndex((m) => m.id === card.askMessageId)
-    : opts.linked
-      ? items.findLastIndex((m) => m.role === 'assistant' && m.text === card.body?.trim())
-      : -1;
+  let askIndex = card.askMessageId ? items.findIndex((m) => m.id === card.askMessageId) : -1;
   // Only fall back to timestamp proximity when the card has no known askMessageId. When an
   // askMessageId is known but pushed off the first history page by newer progress notes, never
   // hijack an unrelated progress note as the ask — fall through to the stored ask body instead.
@@ -155,12 +151,15 @@ export function buildCardChat(
       truncated: opts.askFullText ? false : source.truncated,
     };
   } else {
+    const text = askText(card.body?.trim() ? card.body : card.summary);
+    // Why a run failed is T3's own word, with each of its lines on a line.
+    const fromT3 = opts.linked && card.kind === 'failed_run' && !card.askMessageId;
     const ask: ChatMessage = {
       id: `ask:${card.id}`,
       side: 'in',
-      sender: 'Agent',
+      sender: fromT3 ? 'T3' : 'Agent',
       sentAt: card.askCreatedAt,
-      text: askText(card.body?.trim() ? card.body : card.summary),
+      text: fromT3 ? text.replace(/\n/g, '  \n') : text,
       variant: 'ask',
     };
     const askAt = Date.parse(card.askCreatedAt);
@@ -180,6 +179,14 @@ export function buildCardChat(
     });
   }
   return out;
+}
+
+/** When the limit that stopped a run ends, and whether the agent goes on by itself then. */
+function limitLine({ limitEndsAt, goesOn }: RunFailure, nowMs: number): string | null {
+  if (!limitEndsAt) return null;
+  const at = formatLocalTime(limitEndsAt);
+  if (Date.parse(limitEndsAt) <= nowMs) return `The limit ended on ${at}.`;
+  return goesOn ? `T3 has the agent go on by itself on ${at}, when the limit ends.` : `The limit ends on ${at}.`;
 }
 
 export interface CardDetailProps {
@@ -1558,14 +1565,19 @@ export function CardDetail({
             renderFooter={(message) => {
               if (message.variant !== 'ask') return undefined;
               const blocks: ReactNode[] = [];
-              // A failed run without a report has the agent's last words, and those do not tell of it.
-              const lastWords = source && card.kind === 'failed_run' && !card.askMessageId && card.body !== card.summary;
-              if (card.metadata.runFailed || lastWords) {
+              const failure = card.metadata.failure as RunFailure | undefined;
+              // The words of its agent do not say that T3 stopped the run after them, nor why.
+              const reason = card.askMessageId && failure?.reason ? clipLine(failure.reason.split('\n', 1)[0], 300) : null;
+              if (card.metadata.runFailed || reason) {
                 blocks.push(
-                  <p key="run-failed" data-run-failed className="mt-2 text-[12.5px] leading-[18px] text-[var(--u-urgent-ink)]">
-                    The run failed after this message.
+                  <p key="run-failed" data-run-failed className="mt-2 text-[12.5px] leading-[18px] text-[var(--u-urgent-ink)] [overflow-wrap:anywhere]">
+                    The run stopped after this message{reason ? `: ${reason}` : '.'}
                   </p>
                 );
+              }
+              const limit = failure && limitLine(failure, nowMs);
+              if (limit) {
+                blocks.push(<p key="run-limit" data-run-limit className="mt-2 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{limit}</p>);
               }
               if (runtimeRequest) {
                 blocks.push(

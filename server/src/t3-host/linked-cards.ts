@@ -8,15 +8,13 @@ import { personTimeZone } from '../person-time.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { askPushAlias, pushKey, runKey } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
-import { isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, LEFT_LIST, MAYBE_ASKED_SINCE, NOT_PENDING, OUT_OF_SIGHT, RECOVERED,
+import { isPlaceholder, onOneRun, sameFailure, stopped, tellsOfFailure, time, LEFT_LIST, MAYBE_ASKED_SINCE, NOT_PENDING, OUT_OF_SIGHT, RECOVERED,
   REWORDED, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
 import { textHash, type Environment } from './types.js';
 
 /** Why the open cards of a machine closed when a person took the machine out of Connections. */
 export const MACHINE_REMOVED = 'machine_removed';
-/** What a failed run's card says when T3 gives it no words of its own. */
-const FAILED_RUN = 'Run failed';
 /**
  * How the history reader closes a card without anybody having dealt with it: the thread left T3's
  * list, a request left T3 with its thread or its row, or the thread had more open asks than are shown
@@ -371,23 +369,24 @@ export class LinkedCards {
         priority: card.basePriority, status: 'open', metadata: { environment, closingState: 'NEEDS YOU' } };
     }
     const report = this.untiedReport(ask);
-    // Words that turned out to be another run's report are not this run's, which only failed.
-    const all = content.untiedReport && !report ? FAILED_RUN : content.body;
+    const messageId = ask.kind === 'request' ? null : isPlaceholder(ask) ? report : ask.askId;
+    // Without a report of its own a failed run says why it failed. Words stored for it can be another run's.
+    const { summary, body: all } = isPlaceholder(ask) && !report ? stopped(content.failure) : content;
     const text = asCollectedText(all);
     if (text !== all) environment.textHash = textHash(all);
-    const messageId = ask.kind === 'request' ? null : isPlaceholder(ask) ? report : ask.askId;
     const writtenAt = content.writtenAt ?? ask.askAt;
     const block = messageId ? parseClosingBlock(text, writtenAt) : null;
     const said = block?.state === 'NEEDS YOU' || block?.state === 'FAILED'
       ? readClosingAsk(threadId, content.threadTitle, text, block)
-      : unread(ask, text === FAILED_RUN ? FAILED_RUN : content.summary);
+      : unread(ask, summary);
     return {
       ...closingCard(said, {
         threadId, threadTitle: content.threadTitle, threadLink: 't3-thread://v2/' + ask.environmentId + '/' + ask.nativeThreadId,
         workspace: classifyWorkspace(this.config, content.threadTitle), text, messageId, createdAt: writtenAt,
         buriedTurns: content.buriedTurns ?? 0,
       }),
-      metadata: { environment, closingState: said.state, ...draftLines(said), ...(content.runFailed ? { runFailed: true } : {}) },
+      metadata: { environment, closingState: said.state, ...draftLines(said), ...(content.runFailed ? { runFailed: true } : {}),
+        ...(content.failure ? { failure: content.failure } : {}) },
     };
   }
 }
@@ -404,15 +403,17 @@ function shows(card: InboxCard, ask: StoredAsk): boolean {
 /** An ask without closing lines: a question or an approval T3 waits on, or a run that failed without a report. */
 function unread(ask: StoredAsk, summary: string): ClosingAsk {
   const failed = ask.kind === 'failed';
+  // An agent that goes on by itself once a limit is over waits for nobody.
+  const priority = !failed ? 'high' : ask.content.failure?.goesOn ? 'normal' : 'urgent';
   return {
-    state: failed ? 'FAILED' : 'NEEDS YOU', kind: failed ? 'failed_run' : 'decision', priority: failed ? 'urgent' : 'high',
+    state: failed ? 'FAILED' : 'NEEDS YOU', kind: failed ? 'failed_run' : 'decision', priority,
     summary, askText: summary, fingerprint: ask.id, items: [], drafts: [],
   };
 }
 
 /** What a card notes of its ask that the link does not know itself, such as what the history reader read. */
 function otherFacts(card: InboxCard): Record<string, unknown> {
-  const { environment, closingState, draftBody, draftContact, draftChannel, runFailed, answeredDecisions, changedItemIndices,
+  const { environment, closingState, draftBody, draftContact, draftChannel, runFailed, failure, answeredDecisions, changedItemIndices,
     remainingCount, closedByThread: before, ...facts } = card.metadata;
   return facts;
 }

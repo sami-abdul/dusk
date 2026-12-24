@@ -11,6 +11,7 @@ import { InboxView } from '@/components/InboxView';
 import * as toastModule from '@/components/liquid-glass/glass-toast';
 import { byAttr, call, click, findAll, json, mount, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
+import { formatLocalTime } from '@/lib/api';
 import { sha256Hex } from '@/lib/draft-store';
 import { FluidProvider } from '@/lib/fluid-provider';
 import type { Source } from '@/lib/environments-api';
@@ -121,18 +122,17 @@ describe('the card of a paired machine', () => {
     }
   });
 
-  it('marks the message it names, or the agent\'s message with its words, and otherwise says them by itself', () => {
-    const lines = [...TALK, said('message-later', 11, 'Import stopped.')];
-    const chat = (card: InboxCard) => buildCardChat(card, lines, { linked: true }).map(({ id, variant }) => (variant === 'ask' ? '* ' : '') + id);
-    expect(chat(linkedCard())).toEqual(['message-first', 'message-note', '* message-ask', 'message-later']);
-    // A run that failed without a report has the agent's last words.
-    const failed = linkedCard({ kind: 'failed_run', askMessageId: null, body: 'Import stopped.', askCreatedAt: at(20) });
-    expect(chat(failed)).toEqual(['message-first', 'message-note', 'message-ask', '* message-later']);
-    expect(chat({ ...failed, body: 'Find a blue for the shop.' })).toEqual(
-      ['message-first', 'message-note', 'message-ask', 'message-later', '* ask:card-1']);
-    // What T3 asks by itself is no message, and the nearest one is not it.
+  it('marks the message it names, and lets what T3 said by itself stand on its own', () => {
+    const lines = [...TALK, said('message-later', 11, 'The import stopped.')];
+    const chat = (card: InboxCard) => buildCardChat(card, lines, { linked: true })
+      .map(({ id, variant, sender }) => (variant === 'ask' ? `${sender}: ${id}` : id));
+    expect(chat(linkedCard())).toEqual(['message-first', 'message-note', 'Agent: message-ask', 'message-later']);
+    // That a run failed is no message, also when an agent has written the same.
+    const failed = linkedCard({ kind: 'failed_run', askMessageId: null, body: 'The import stopped.', askCreatedAt: at(20) });
+    expect(chat(failed)).toEqual(['message-first', 'message-note', 'message-ask', 'message-later', 'T3: ask:card-1']);
+    // What T3 asks by itself is no message either, and the nearest one is not it.
     const question = linkedCard({ askMessageId: null, body: 'Input requested in T3', askCreatedAt: at(10) });
-    expect(chat(question)).toEqual(['message-first', 'message-note', 'message-ask', '* ask:card-1', 'message-later']);
+    expect(chat(question)).toEqual(['message-first', 'message-note', 'message-ask', 'Agent: ask:card-1', 'message-later']);
   });
 
   it('shows a picture an agent made when that is on this computer, and else where it is', () => {
@@ -144,17 +144,34 @@ describe('the card of a paired machine', () => {
     expect(own).not.toContain('This file is on');
   });
 
-  it('says that a run failed after its ask, or after the last words of its agent', () => {
-    expect(markup(linkedCard())).not.toContain('data-run-failed');
-    expect(askOf(markup(linkedCard({}, {}, { runFailed: true })))[0]).toContain('The run failed after this message.');
-    // Without a report it has the agent's last words, or none at all.
-    const failed = (body: string, change: Partial<InboxCard> = {}) =>
-      markup({ ...linkedCard({ kind: 'failed_run', askMessageId: null, summary: 'Run failed', body }), ...change });
-    expect(askOf(failed('I start the import.'))[0]).toMatch(/I start the import\. .*The run failed after this message\./);
-    expect(failed('Run failed')).not.toContain('data-run-failed');
-    // Its own report tells of it, and so does what this computer's history reader found.
-    expect(failed('The import stopped.', { askMessageId: 'message-ask' })).not.toContain('data-run-failed');
-    expect(failed('The import stopped.', { metadata: {} })).not.toContain('data-run-failed');
+  const REASON = 'The signing certificate ran out on 20 December.';
+
+  it('says below the words of its agent that the run stopped after them, and why', () => {
+    const after = (metadata: object, kind: InboxCard['kind'] = 'decision') => askOf(markup(linkedCard({ kind }, {}, metadata)))[0];
+    expect(after({})).not.toContain('The run stopped');
+    expect(after({ runFailed: true })).toContain(' The run stopped after this message. ');
+    expect(after({ runFailed: true, failure: { reason: `${REASON}\nat upload (build.ts:12)` } })).toContain(` The run stopped after this message: ${REASON} `);
+    // A report that the agent wrote itself says enough when T3 says nothing.
+    expect(after({ failure: { reason: null } }, 'failed_run')).not.toContain('The run stopped');
+    expect(after({ failure: { reason: REASON } }, 'failed_run')).toContain(` The run stopped after this message: ${REASON} `);
+    expect(after({ failure: { reason: 'Again and again. '.repeat(40) } }, 'failed_run')).toMatch(/after this message: (Again and again\. )+Again[^.]*…/);
+  });
+
+  it('says once, as T3\'s own words, why a run without a word of its agent stopped', () => {
+    const html = markup(linkedCard({ kind: 'failed_run', askMessageId: null, items: [], summary: `The run stopped: ${REASON}`,
+      body: `The run stopped: ${REASON}\nat upload (build.ts:12)\nat main (build.ts:3)` }, {}, { failure: { reason: REASON } }));
+    expect(askOf(html)[0]).toContain(`T3 The run stopped: ${REASON} at upload (build.ts:12) at main (build.ts:3)`);
+    expect(html.split('at upload')[1].match(/<br\/>/g)).toHaveLength(1);
+    expect(html).not.toContain('data-run-failed');
+  });
+
+  it('says when the limit that stopped a run ends, and that the agent goes on by itself then', () => {
+    const line = (failure: object) => askOf(markup(linkedCard({ kind: 'failed_run', askMessageId: null }, {}, { failure: { reason: REASON, ...failure } })))[0]
+      .match(/(?:The limit|T3 has).*?\./)?.[0];
+    expect(line({})).toBeUndefined();
+    expect(line({ limitEndsAt: at(45) })).toBe(`The limit ends on ${formatLocalTime(at(45))}.`);
+    expect(line({ limitEndsAt: at(45), goesOn: true })).toBe(`T3 has the agent go on by itself on ${formatLocalTime(at(45))}, when the limit ends.`);
+    expect(line({ limitEndsAt: at(20), goesOn: true })).toBe(`The limit ended on ${formatLocalTime(at(20))}.`);
   });
 
   it('sends a question of T3 to T3, and offers no box for it', () => {

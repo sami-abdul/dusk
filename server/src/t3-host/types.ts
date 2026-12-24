@@ -86,6 +86,12 @@ export const hide = (text: string): string => text.replace(SECRETS, (found) => (
     `${to}${hide(name)}${password ? ':[masked:token]' : ''}@`)
   : '[masked:token]'));
 const spoken = z.string().transform(hide);
+/** Why something failed. Of a very long reason, such as a whole page that a service answered with, the start. */
+const reason = spoken.transform((text) => {
+  const all = text.trim();
+  const start = Array.from(all.slice(0, 8_000)).slice(0, 4_000).join('');
+  return start.length < all.length ? `${start.trimEnd()}…` : all;
+});
 /** Marks a text by its very words. The key is new with each start, so the mark tells nobody what is hidden in it. */
 const wordsKey = randomBytes(32);
 const wordsOf = (text: string) => createHmac('sha256', wordsKey).update(text).digest('hex');
@@ -121,6 +127,10 @@ export const shellThread = z.object({
   latestRunStartedAt: z.string().nullish(), latestRunCompletedAt: z.string().nullish(),
   latestVisibleMessage: message.nullish(), pendingRuntimeRequest: pending.nullish(),
   latestUserAuthoredMessageAt: z.string().nullish(),
+  /** Why its latest run failed, when that is so. An older T3 leaves this out. */
+  lastError: reason.nullish().catch(undefined), usageLimitResetAt: z.string().nullish().catch(undefined),
+  /** What T3 does by itself once the limit that stopped this run is over. */
+  limitRecovery: z.object({ runId: z.string(), resetAt: z.string(), autoResume: z.boolean() }).nullish().catch(undefined),
   itemCount: z.number().optional(), runningSubagentCount: z.number().optional(),
   archivedAt: z.string().nullish(), settledAt: z.string().nullish(), deletedAt: z.string().nullish(),
   snoozedUntil: z.string().nullish(),
@@ -141,11 +151,20 @@ export const run = z.object({
   id: threadId, status: z.string(), startedAt: z.string().nullish(), completedAt: z.string().nullish(),
   /** The message that started the run. T3 lists it after it stopped sending the message itself. */
   userMessageId: z.string().nullish(),
+  /** The run itself among all that belongs to it, such as each tool and each question. */
+  rootNodeId: z.string().nullish(),
   providerInstanceId: z.string().nullish(),
   /** T3 holds it back, as it does with all that waits when a run fails, until a person writes again. */
   queueHeld: z.boolean().nullish(),
 });
 export type Run = z.infer<typeof run>;
+/** What failed in a run and why. Only when it is the run itself, by `nodeId`, is that why the run failed. */
+export const failure = z.object({
+  type: z.literal('error'), status: z.literal('failed'), runId: z.string().nullish(), nodeId: z.string().nullish(),
+  failure: z.object({ class: z.string().nullish(), message: reason, resetAt: z.string().nullish() }),
+}).transform(({ runId = null, nodeId = null, failure: { class: kind, message, resetAt } }) => (
+  { runId, nodeId, reason: message, limitEndsAt: kind === 'usage_limit' ? resetAt ?? null : null }));
+export type Failure = z.infer<typeof failure>;
 export const projection = z.object({
   // The origin fields come along so a reply can check, on a fresh read, that a person started the thread.
   thread: shellThread.pick({
@@ -195,6 +214,7 @@ export const streamEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('runtime-request.updated'), threadId, request: runtimeRequest, sequence }),
   z.object({ type: z.literal('run.updated'), threadId, run, sequence }),
   z.object({ type: z.literal('queue.updated'), threadId, run }),
+  z.object({ type: z.literal('failure.updated'), threadId, failure }),
   z.object({ type: z.literal('projection'), threadId, projection, sequence }),
   // Something else of the thread that its conversation may show, such as that a message reached the agent.
   // Without a thread, T3 said something that cannot be read, which may be about any of them.

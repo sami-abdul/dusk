@@ -8,18 +8,18 @@ import type { T3HostAdapter } from './adapter.js';
 import { alertInfo, isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import { planMachine } from '@dusk/shared/sorting';
-import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
+import type { EnvironmentSource, HostStatus, RunFailure, ScanMachineState } from '@dusk/shared/types';
 import {
   anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, isHeld, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
   notAnswers, noteHuman, noteMessage, noteRead, onRun, openClosingAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
-  sameMomentBefore, stands, tellsOfFailure, time, withAsides, LEFT_LIST, NOT_PENDING, RECOVERED,
+  sameMomentBefore, stands, stopped, tellsOfFailure, time, withAsides, LEFT_LIST, NOT_PENDING, RECOVERED,
   type AskContent, type AskInput, type Aside, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
 } from './asks.js';
 import { LinkedCards, scoped, shownAsk } from './linked-cards.js';
 import { linkedSource, type LinkedSource } from './linked-source.js';
 import type { MachinePlans } from './plan-checks.js';
-import { says, type Projection, type Provider, type Run, type ShellThread, type StreamEvent } from './types.js';
+import { says, type Failure, type Projection, type Provider, type Run, type ShellThread, type StreamEvent } from './types.js';
 import type { MachineWork } from './work-list.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
@@ -37,6 +37,8 @@ type Thread = {
   runStarts: Map<string, string>;
   /** What T3 last said of how each of those runs goes, or how it ended. */
   runStates: Map<string, string>;
+  /** What T3 last said of why a run of it failed. The thread itself says it right before the run ends, and T3's list after. */
+  why: Failure | null;
   /**
    * T3's number of the last message in which the thread itself spoke of its latest run, and of its
    * requests. T3 sends a row of its list a moment later, so one with a lower number is older news of both.
@@ -156,13 +158,33 @@ const sameConversation = (before: ShellThread, now: ShellThread) =>
   Boolean(now.activeRunId) && before.title === now.title && before.latestUserAuthoredMessageAt === now.latestUserAuthoredMessageAt &&
   isDeepStrictEqual(runOf(before), runOf(now));
 
+/** Why the latest run failed, as a row of T3's list says it. One of a run that did not fail says nothing, nor does an older T3. */
+function whyIn({ status, latestRunId, lastError, usageLimitResetAt }: ShellThread, known: Failure | null = null): Failure | null {
+  if (status !== 'failed' || lastError === undefined) return known;
+  return lastError ? { runId: latestRunId ?? null, nodeId: null, reason: lastError, limitEndsAt: usageLimitResetAt ?? null } : null;
+}
+
+/**
+ * Why a thread's latest run failed and what T3 does about it, or nothing when this T3 never says why. T3 names a
+ * limit that is over by then too, which no longer says when the agent can go on.
+ */
+function failureOf({ row, why }: Thread): RunFailure | undefined {
+  const its = why?.runId === (row.latestRunId ?? null) ? why : null;
+  if (!its && row.lastError === undefined) return undefined;
+  const recovery = row.limitRecovery?.runId === row.latestRunId && row.limitRecovery?.autoResume ? row.limitRecovery : null;
+  const ends = recovery?.resetAt ?? its?.limitEndsAt;
+  return { reason: its?.reason || null,
+    ...(ends && time(ends) > time(row.latestRunCompletedAt) ? { limitEndsAt: ends, ...(recovery ? { goesOn: true } : {}) } : {}) };
+}
+
 /**
  * A thread as a row of T3's list leaves it. `sequence` is T3's number of a single row. A full list, which
  * starts every connection, comes without one and is the newest word on everything.
  */
 function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Thread {
   const said = sequence < Infinity && existing ? existing.said : { run: -Infinity, requests: -Infinity };
-  const row = existing && sequence < said.run ? { ...listed, ...runOf(existing.row) } : listed;
+  const late = existing && sequence < said.run;
+  const row = late ? { ...listed, ...runOf(existing.row) } : listed;
   // A request T3 said is no longer pending does not come back with a row from before that.
   const named = row.pendingRuntimeRequest;
   const pending = named && !existing?.finished.has(named.id) ? named : null;
@@ -180,7 +202,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const state: Thread = {
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
     queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(),
-    runStates: existing?.runStates ?? new Map(), said,
+    runStates: existing?.runStates ?? new Map(), why: late ? existing.why : whyIn(row, existing?.why), said,
     news: existing && sequence < Infinity && sameConversation(existing.row, row) ? existing.news : ++lastNews,
   };
   noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt, status: row.status }]);
@@ -214,6 +236,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
   const state = host.threads.get(event.threadId);
   if (!state) return touched([]);
   const { row, queue, said } = state;
+  if (event.type === 'failure.updated') { state.why = event.failure; return touched([event.threadId]); }
   state.news = ++lastNews;
   if (event.type === 'conversation.updated') return touched([]);
   if (event.type === 'projection') {
@@ -273,6 +296,8 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     noteRuns(state, [event.run]);
   } else {
     queue.delete(event.run.id);
+    // A step of a run can fail, such as a question whose answer got lost, and that is not why the run did.
+    if (state.why?.runId === event.run.id && state.why.nodeId && state.why.nodeId !== event.run.rootNodeId) state.why = null;
     if (active.has(event.run.status) || row.activeRunId === event.run.id) {
       setRun(row, event.run);
       said.run = event.sequence ?? said.run;
@@ -337,6 +362,7 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
     buriedTurns: state.evidence.marks.slice(state.evidence.marks.indexOf(mark) + 1).filter((m) => m.agent && !m.streaming).length
       || Number(begun > mark.at) });
   const saysFailed = closing?.closing?.state === 'FAILED';
+  const failure = row.status === 'failed' ? failureOf(state) : undefined;
   if (closing?.closing && !(saysFailed && leftToRun(state, closing))) {
     // Its run tells two failures in the same words apart.
     const itsRun = saysFailed ? runOfMark(state, closing) : null;
@@ -346,7 +372,7 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
       priority: 'high', ...wrote(closing),
       ...(itsRun ? { runId: itsRun.id, runStartedAt: itsRun.startedAt } : {}),
       // The run ended with this ask and failed. One card says both.
-      ...(row.status === 'failed' && onRun(closing, run) ? { runFailed: true, runId: run.id, runStartedAt: run.startedAt } : {}),
+      ...(row.status === 'failed' && onRun(closing, run) ? { runFailed: true, runId: run.id, runStartedAt: run.startedAt, failure } : {}),
     }));
   }
   // The agent went on after a question it left open, and a later run failed: that is news of its own.
@@ -370,18 +396,16 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
     const untied = !report && last?.closing?.state === 'FAILED' && !last.runId && run.id && !run.startedAt && latestWord(last.at)
       ? last.id : null;
     // The card's words come from a report that may be this run's: its own, or the untied one, which
-    // the store sets aside when another run holds it. A FAILED report of another run gives none, nor
-    // its text, even while it is the thread's latest message.
+    // the store sets aside when another run holds it. Without one the card says that the run stopped and
+    // why. Nothing else that was said in the thread is about that, such as the task a person gave.
     const words = report ?? (untied ? last : null);
-    const summary = words?.closing?.items[0]?.ask ?? 'Run failed';
-    const latest = row.latestVisibleMessage;
-    const otherReport = !words && last?.closing?.state === 'FAILED' && latest?.id === last.id;
+    const alone = stopped(failure);
     // A placeholder's ID keeps what the thread list named, so it stays one card while T3's run list
     // fills in the rest. Only its content names the run, and no code reads a run out of the ID.
     asks.push(make('failed', report ? report.id : 'failed:' + (row.latestRunId || row.latestRunStartedAt || 'run'),
       report ? report.finishedAt : row.latestRunCompletedAt ?? row.updatedAt, {
-        cardKind: 'failed_run', summary, body: words?.text ?? (otherReport ? null : latest?.text) ?? summary, items: [],
-        priority: 'urgent', runId: own.id, runStartedAt: own.startedAt, runEndedAt: row.latestRunCompletedAt ?? null,
+        cardKind: 'failed_run', summary: words?.closing?.items[0]?.ask ?? alone.summary, body: words?.text ?? alone.body, items: [],
+        priority: 'urgent', runId: own.id, runStartedAt: own.startedAt, runEndedAt: row.latestRunCompletedAt ?? null, failure,
         ...(untied ? { untiedReport: untied } : {}),
         ...(words ? wrote(words) : {}),
       }));
@@ -646,8 +670,9 @@ export class EnvironmentAggregator {
           return (!latest.id || !reported.id || reported.id === latest.id) && time(s.askAt) >= time(latest.startedAt);
         });
         if (own?.kind === 'closing') return [];
-        // T3 can try a failed run again, so its end is the one that this row names.
-        return [own ? { ...own, content: { ...own.content, runEndedAt: ask.content.runEndedAt } } : ask];
+        // T3 can try a failed run again, so its end is the one that this row names, and so is why it failed.
+        const { runEndedAt, failure } = ask.content;
+        return [own ? { ...own, content: { ...own.content, runEndedAt, failure } } : ask];
       });
 
       // A person who wrote after the failure answered it, as a reply check would find: the thread no

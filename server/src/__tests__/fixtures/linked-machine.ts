@@ -56,6 +56,7 @@ export const listed = (id: string, title: string, extra: Record<string, unknown>
   modelSelection: { instanceId: 'claudeAgent', model: 'model-1' }, runtimeMode: 'full-access', interactionMode: 'default',
   lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id }, forkedFrom: null,
   latestRunId: `run:${id}:1`, latestRunStartedAt: at(0), latestRunCompletedAt: at(1), activeRunId: null, status: 'completed',
+  lastError: null, lastErrorClass: null, lastErrorCode: null, usageLimitResetAt: null, limitRecovery: null,
   pendingRuntimeRequest: null, latestVisibleMessage: null, latestUserMessageAt: at(0), latestUserAuthoredMessageAt: at(0),
   itemCount: 2, createdAt: at(0), updatedAt: at(1), archivedAt: null, settledOverride: null, settledAt: null, unsettledAt: null,
   snoozedUntil: null, deletedAt: null, ...extra,

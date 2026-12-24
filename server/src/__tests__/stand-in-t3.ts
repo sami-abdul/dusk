@@ -54,7 +54,7 @@ function rowOf(held: Held): Fields {
   return {
     createdBy: 'user', creationSource: 'web', projectId: project.id, runtimeMode: 'full-access', interactionMode: 'default',
     forkedFrom: null, status: 'completed', latestRunId, latestRunStartedAt: latest?.startedAt ?? null, latestRunCompletedAt: latest?.completedAt ?? null,
-    activeRunId: null, pendingRuntimeRequest: null, latestUserMessageAt: null, latestUserAuthoredMessageAt: null,
+    lastError: null, usageLimitResetAt: null, limitRecovery: null, activeRunId: null, pendingRuntimeRequest: null, latestUserMessageAt: null, latestUserAuthoredMessageAt: null,
     itemCount: 2, createdAt: date, updatedAt: date, archivedAt: null, settledOverride: null, settledAt: null, unsettledAt: null,
     snoozedUntil: null, deletedAt: null, ...told, latestVisibleMessage: null,
     modelSelection: { instanceId: told.providerInstanceId, ...told.modelSelection },
@@ -75,7 +75,7 @@ function shortened(rows: Fields[], { omitIdleSubagents, omitOlderSettled }: Fiel
   return rows.filter((row) => shown.includes(row) || parents.has(row.id));
 }
 /** What only the list says of a thread. */
-const LIST_ONLY = ['status', 'latestRunId', 'latestRunStartedAt', 'latestRunCompletedAt', 'activeRunId', 'pendingRuntimeRequest',
+const LIST_ONLY = ['status', 'latestRunId', 'latestRunStartedAt', 'latestRunCompletedAt', 'lastError', 'usageLimitResetAt', 'activeRunId', 'pendingRuntimeRequest',
   'latestVisibleMessage', 'latestUserMessageAt', 'latestUserAuthoredMessageAt', 'itemCount'];
 /** When a message was begun. What a test gives without that was written in one go. */
 const begun = (message: Fields): string => message.createdAt ?? message.updatedAt;
@@ -96,7 +96,7 @@ const written = (threadId: string, message: Fields, runs: Fields[]): Fields => (
   creationSource: message.role === 'user' ? 'web' : 'provider', createdAt: begun(message), ...message,
 });
 const ran = (threadId: string, run: Fields): Fields => ({
-  threadId, userMessageId: 'asked', requestedAt: run.startedAt ?? date, startedAt: null, completedAt: null, ...run,
+  threadId, userMessageId: 'asked', rootNodeId: 'root:' + run.id, requestedAt: run.startedAt ?? date, startedAt: null, completedAt: null, ...run,
 });
 const requested = (request: Fields): Fields => ({ status: 'pending', resolvedAt: null, ...request });
 /** Everything T3 says when it is asked about one thread, all of it empty until something is there. */
@@ -557,7 +557,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     const run = { id: `run:${messageId}`, userMessageId: messageId, requestedAt: at };
     happened(held, 'run.created', { ...run, status: waits ? 'queued' : 'starting' });
     happened(held, 'message.updated', { id: messageId, role: 'user', text, updatedAt: at });
-    inList(held, at, { latestUserMessageAt: at, latestUserAuthoredMessageAt: at, settledAt: null, settledOverride: null, snoozedUntil: null });
+    inList(held, at, { lastError: null, latestUserMessageAt: at, latestUserAuthoredMessageAt: at, settledAt: null, settledOverride: null, snoozedUntil: null });
     if (!waits) void work(held, run.id);
   }
 
@@ -574,10 +574,14 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     const whole = (message: string | undefined) => {
       if (message) happened(held, 'message.updated', { id: message, streaming: false, updatedAt: next(held) });
     };
-    let status = 'completed';
+    let status = 'completed', lastError: string | null = null;
     for (let step = steps.shift(); step && status !== 'failed'; step = steps.shift()) {
       if ('wait' in step) await new Promise((resolve) => setTimeout(resolve, (step as { wait: number }).wait));
-      else if ('fail' in step) status = 'failed';
+      else if ('fail' in step) {
+        [status, lastError] = ['failed', step.fail];
+        happened(held, 'turn-item.updated', { id: 'turn-item:error:' + id, threadId: held.told.id, runId: id, nodeId: 'root:' + id, type: 'error', status,
+          title: 'Provider error', failure: { class: 'provider_error', message: lastError, code: null, retryable: false } });
+      }
       else if ('command' in step) {
         const before = held.messages.findLast((one) => turnOf(one, held.runs) === id)!;
         if (before.streaming) whole(before.id);
@@ -605,7 +609,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     whole(messages.at(-1));
     const completedAt = next(held);
     happened(held, 'run.updated', { id, status, completedAt });
-    inList(held, completedAt);
+    inList(held, completedAt, { lastError });
     // T3 says that a second time once it has kept the state of the files, which can be after the next turn began.
     const waiting = held.runs.find((one) => one.status === 'queued');
     if (waiting) void work(held, waiting.id);
