@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { TidyingPlans } from '@dusk/shared';
 import { planRoom, roomAgain } from '@/components/tidying/plans';
-import { formatLocalTime } from '@/lib/api';
 import { pr11Api } from '@/lib/pr11-api';
 
 /** What the list of plans says of one: how much is left, or why it cannot run now. */
@@ -19,10 +18,10 @@ export type PlanRooms = Readonly<Record<string, PlanRoomWords>>;
 
 const NOTHING_KNOWN: PlanRooms = {};
 
-/** The next time the clock says so, such as "03:18", or the day when that is more than a day away. */
+/** The time on the clock, such as "03:18", or the day when that is more than a day away. */
 function whenAgain(iso: string): string {
-  const [day, time] = formatLocalTime(iso).split(', ');
-  return Date.parse(iso) - Date.now() < 86_400_000 ? time : day;
+  const withinADay = Date.parse(iso) - Date.now() < 86_400_000;
+  return new Intl.DateTimeFormat('en-GB', withinADay ? { hour: '2-digit', minute: '2-digit' } : { day: '2-digit', month: 'short' }).format(new Date(iso));
 }
 
 /** The words of the tidying cards, for each plan. One whose room nobody knows has none. */
