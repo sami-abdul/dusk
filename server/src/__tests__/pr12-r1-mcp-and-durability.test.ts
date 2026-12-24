@@ -194,7 +194,7 @@ describe('pending request validation across MCP representations', () => {
     expect(denied.statusCode).toBe(409);
     expect(denied.json()).toEqual({
       error: `Multiple native T3 prompts are waiting on this thread, so ${BRAND.name} cannot target one safely via CLI. Open the thread in T3 to answer.`,
-      requiresT3Action: true, threadLink: 't3-thread://v2/test/thread-one',
+      requiresT3Action: true, threadLink: 't3-thread://v2/test/thread-one', dispatchFailedBeforeDelivery: true,
     });
     expect(send).not.toHaveBeenCalled();
     expect(state()).toBe('open');
@@ -216,7 +216,7 @@ describe('pending request validation across MCP representations', () => {
 
   const multiQuestionRefusal = {
     error: 'T3 requires answering multi-question prompts on full-access threads directly in T3. Open the thread in T3 to answer.',
-    requiresT3Action: true, threadLink: 't3-thread://v2/test/thread-one',
+    requiresT3Action: true, threadLink: 't3-thread://v2/test/thread-one', dispatchFailedBeforeDelivery: true,
   };
 
   it('leaves multiple questions for T3 after a scoped refusal and releases the ID for a targeted MCP answer', async () => {

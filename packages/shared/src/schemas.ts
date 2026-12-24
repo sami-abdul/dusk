@@ -544,7 +544,8 @@ export const cardReplyRequestSchema = z.object({
 export const cardAnswerRequestSchema = z.object({
   requestId: z.string().min(1).max(500),
   mark: z.string().regex(/^[a-f0-9]{64}$/),
-  answers: z.record(z.string().min(1).max(500), z.object({
+  // Some agents name a question by all its words.
+  answers: z.record(z.string().min(1).max(60_000), z.object({
     picks: z.array(z.number().int().min(0)).max(500),
     own: z.string().max(REPLY_MAX_CHARS).nullable(),
   }).strict()),

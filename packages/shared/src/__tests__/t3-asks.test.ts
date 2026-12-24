@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  answersFor, answersMark, pick, picksNeeded, questionsMark, questionsText, readQuestions, startDraft, stateOf, takesOwnWords, toldAnswers,
+  answersFor, answersMark, headingOf, pick, picksNeeded, questionsMark, questionsText, readQuestions, startDraft, stateOf, takesOwnWords, toldAnswers,
   writeOwn,
   type T3Draft, type T3Question,
 } from '../index.js';
@@ -35,6 +35,12 @@ describe('what T3 asks', () => {
       [{ ...whole, options: [{ label: '' }] }], [{ ...whole, options: ['Yes'] }], [{ ...whole, options: [{ label: 'Yes', value: 1 }] }],
       [{ ...whole, multiSelect: 'yes' }], [{ ...whole, minSelections: 1.5 }], [{ ...whole, required: 1 }], [{ ...whole, question: 'x'.repeat(70_000) }],
     ]) expect(readQuestions(wrong), JSON.stringify(wrong)?.slice(0, 80)).toBeNull();
+  });
+
+  it('gives a question a heading only where that says something of its own', () => {
+    expect(headingOf(question())).toBe('Colour');
+    for (const header of ['', ' ', 'Question', 'Question 12', 'Which colour? ']) expect(headingOf(question({ header })), header).toBe('');
+    expect(headingOf(question({ header: 'Question of taste' }))).toBe('Question of taste');
   });
 
   it('names a request by all that is shown or sent', () => {
@@ -153,8 +159,15 @@ describe('what T3 holds in the end', () => {
     ]);
   });
 
+  it('takes a choice that stands for an empty text as an answer', () => {
+    const q = question({ options: [choice('Nothing at all', { value: '' }), choice('Green')], required: false });
+    expect([stateOf(q, picked(0)), stateOf(q, picked()), sent(q, picked(0))]).toEqual(['answered', 'open', '']);
+    expect(toldAnswers([q], { colour: '' })).toEqual([{ question: 'Which colour?', answer: ['Nothing at all'] }]);
+    expect(toldAnswers([question()], { colour: '' })).toEqual([]);
+  });
+
   it('writes the form as text', () => {
-    expect(questionsText([question({ options: [choice('Blue', { description: 'Like the sea' }), choice('Green')] }), question({ id: 'b', header: '', options: [] })]))
+    expect(questionsText([question({ options: [choice('Blue', { description: 'Like the sea' }), choice('Green')] }), question({ id: 'b', header: 'Which colour?', options: [] })]))
       .toBe('Colour\nWhich colour?\n- Blue: Like the sea\n- Green\n\nWhich colour?');
   });
 });

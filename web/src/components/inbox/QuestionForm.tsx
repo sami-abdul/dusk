@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Send } from 'lucide-react';
 import { REPLY_MAX_CHARS } from '@dusk/shared';
 import {
-  answersFor, pick, picksNeeded, startDraft, stateOf, takesOwnWords, writeOwn,
+  answersFor, headingOf, pick, picksNeeded, startDraft, stateOf, takesOwnWords, writeOwn,
   type CardQuestion, type T3Draft, type T3Drafts, type T3Question, type ToldAnswer,
 } from '@dusk/shared/t3-asks';
 import { MarkdownText } from '@/components/MarkdownText';
@@ -49,6 +49,7 @@ function OwnWords({ q, value, locked, onWrite }: { q: T3Question; value: string;
 
 function Question({ q, draft, locked, onDraft }: { q: T3Question; draft: T3Draft; locked: boolean; onDraft(next: T3Draft): void }) {
   const id = useId();
+  const heading = headingOf(q);
   const least = q.multiSelect && q.options.length ? picksNeeded(q) : 1;
   const how = [
     q.multiSelect && q.options.length ? (least > 1 ? `Pick at least ${least}.` : 'Pick one or more.') : '',
@@ -56,7 +57,7 @@ function Question({ q, draft, locked, onDraft }: { q: T3Question; draft: T3Draft
   ].filter(Boolean).join(' ');
   return <div role={q.multiSelect ? 'group' : 'radiogroup'} aria-labelledby={id} data-question={q.id} data-state={stateOf(q, draft)} className="space-y-2">
     <div id={id}>
-      {q.header && <p dir="auto" className="text-[11.5px] leading-[16px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">{q.header}</p>}
+      {heading && <p dir="auto" className="text-[11.5px] leading-[16px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">{heading}</p>}
       <MarkdownText content={q.question} compact className="text-[var(--ink)]" />
     </div>
     {how && <p className="text-[12px] leading-[17px] text-[var(--ink-secondary)]">{how}</p>}

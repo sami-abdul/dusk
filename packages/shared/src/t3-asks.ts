@@ -58,6 +58,15 @@ const MOST_QUESTIONS = 50;
 const MOST_CHOICES = 200;
 const MOST_LETTERS = 60_000;
 
+/**
+ * The heading of a question where it says something of its own. T3 wants one from every agent, so one that has none
+ * repeats the question there or counts, as "Question 2".
+ */
+export const headingOf = ({ header, question }: Pick<T3Question, 'header' | 'question'>): string => {
+  const heading = header.trim();
+  return heading === question.trim() || /^Question(?: \d+)?$/.test(heading) ? '' : heading;
+};
+
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 /** A field T3 may leave out. Undefined when it holds something else. */
 const optional = <T>(value: unknown, is: (value: unknown) => value is T): T | null | undefined =>
@@ -150,12 +159,13 @@ function answerTo(q: T3Question, draft: T3Draft | undefined): string | string[] 
 
 /**
  * How far a question is. T3 lets some stay open. One with some picks but too few is missing the rest, since T3 would
- * drop those without a word.
+ * drop those without a word. A choice can stand for an empty text, and is an answer all the same.
  */
 export function stateOf(q: T3Question, draft: T3Draft | undefined): 'answered' | 'open' | 'missing' {
   const answer = answerTo(q, draft);
-  if (answer?.length) return 'answered';
-  return answer !== null || (q.required === false && !draft?.picks.length) ? 'open' : 'missing';
+  const picked = Boolean(draft?.picks.length);
+  if (answer?.length || (answer !== null && picked)) return 'answered';
+  return answer !== null || (q.required === false && !picked) ? 'open' : 'missing';
 }
 
 /** What T3 gets for the whole form, or null while an answer is missing. */
@@ -189,13 +199,13 @@ export interface ToldAnswer {
 /** What was answered, question by question. One without an answer is left out. */
 export function toldAnswers(questions: readonly T3Question[], answers: Readonly<Record<string, unknown>>): ToldAnswer[] {
   return questions.flatMap((q) => {
-    const values = Object.hasOwn(answers, q.id) ? listed(answers[q.id]).filter((value) => value.trim()) : [];
-    return values.length
-      ? [{ question: q.question, answer: values.map((value) => q.options.find((option) => valueOf(option) === value)?.label ?? value) }] : [];
+    const said = (Object.hasOwn(answers, q.id) ? listed(answers[q.id]) : [])
+      .map((value) => q.options.find((option) => valueOf(option) === value)?.label ?? value).filter((words) => words.trim());
+    return said.length ? [{ question: q.question, answer: said }] : [];
   });
 }
 
 /** The whole form as plain text, for a search and wherever a card has no room for the form. */
 export const questionsText = (questions: readonly T3Question[]): string => questions.map((q) => [
-  q.header, q.question, ...q.options.map(({ label, description }) => '- ' + (description ? `${label}: ${description}` : label)),
+  headingOf(q), q.question, ...q.options.map(({ label, description }) => '- ' + (description ? `${label}: ${description}` : label)),
 ].filter(Boolean).join('\n')).join('\n\n');
