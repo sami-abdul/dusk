@@ -9,7 +9,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal('fetch', http);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('window', Object.assign(new EventTarget(), { HTMLIFrameElement: class {}, atob }));
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { HTMLIFrameElement: class {}, atob, Notification: { permission: 'granted' } }));
   vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }));
 });
 afterEach(() => {
@@ -219,6 +219,20 @@ describe('A browser with alerts that opens the page', () => {
     await wait(HOUR);
     expect(page.alerts().renewing).toBe(false);
     expect(http).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['granted', 10_000],
+    ['default', 3_000],
+  ])('waits only so long for a browser that never says what it is signed up with and its permission is "%s"', async (permission, limit) => {
+    Object.assign(window.Notification, { permission });
+    vi.stubGlobal('navigator', { serviceWorker: { getRegistration: () => new Promise(() => {}) } });
+    const page = open();
+    await page(KEY);
+    await wait(limit - 1);
+    expect(page.alerts().renewing).toBe(true);
+    await wait(1);
+    expect(page.alerts().renewing).toBe(false);
   });
 
   it('asks the server nothing in a browser without alerts', async () => {
