@@ -27,6 +27,12 @@ const titles = (shown: unknown) => (shown as DashboardSnapshot).cards.map(({ tit
 beforeEach(forgetState);
 afterEach(() => { vi.unstubAllGlobals(); });
 
+/** What a page asks for. It also says for how long the person has had it open, in milliseconds. */
+const asked = (url: string) => {
+  expect(url).toMatch(/&open=\d+$/);
+  return url.replace(/&open=\d+$/, '');
+};
+
 describe('answers', () => {
   const http = vi.fn<typeof fetch>();
   beforeEach(() => {
@@ -162,7 +168,7 @@ describe('the live stream', () => {
     const [first, second, third] = [state(1, ['a', 'b']), state(2, ['a', 'x', 'b']), state(3, ['b'])];
     load = () => noteState(first);
     await open();
-    expect(sources[0].url).toBe('/api/events?changes=1&since=boot%3A1');
+    expect(asked(sources[0].url)).toBe('/api/events?changes=1&since=boot%3A1');
     sources[0].emit('changes', changes(first, second));
     sources[0].emit('changes', changes(shown[0], third));
     expect(shown.map(titles)).toEqual([['a', 'x', 'b'], ['b']]);
@@ -182,12 +188,12 @@ describe('the live stream', () => {
 
   it('asks for the whole state when the page has none, and when a change does not lead on from what it has', async () => {
     await open();
-    expect(sources[0].url).toBe('/api/events?changes=1');
+    expect(asked(sources[0].url)).toBe('/api/events?changes=1');
     sources[0].emit('snapshot', state(1, ['a']));
     sources[0].emit('changes', changes(state(7, ['x']), state(8, ['y'])));
     expect(sources).toHaveLength(2);
     expect(sources[0].readyState).toBe(2);
-    expect(sources[1].url).toBe('/api/events?changes=1');
+    expect(asked(sources[1].url)).toBe('/api/events?changes=1');
     sources[1].emit('snapshot', state(8, ['y']));
     expect(shown.map(titles)).toEqual([['a'], ['y']]);
   });
@@ -219,7 +225,7 @@ describe('the live stream', () => {
     noteState(state(1, ['a']));
     loaded();
     await vi.advanceTimersByTimeAsync(0);
-    expect(sources.map(({ url }) => url)).toEqual(['/api/events?changes=1&since=boot%3A1']);
+    expect(sources.map(({ url }) => asked(url))).toEqual(['/api/events?changes=1&since=boot%3A1']);
   });
 
   it('opens without a state that got stuck on its way, and calls that one off before it loads another', async () => {
@@ -249,7 +255,7 @@ describe('the live stream', () => {
     await vi.advanceTimersByTimeAsync(2_900);
     expect(sources).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(200);
-    expect(sources.map(({ url }) => url)).toEqual(['/api/events?changes=1']);
+    expect(sources.map(({ url }) => asked(url))).toEqual(['/api/events?changes=1']);
     noteState(state(1, ['a']));
     loaded();
     await vi.advanceTimersByTimeAsync(5_000);
@@ -298,7 +304,7 @@ describe('the live stream', () => {
     load = () => noteState(state(7, ['c']));
     await away();
     expect(disconnected.at(-1)).toBe(true);
-    expect(sources.map(({ url }) => url)).toEqual(['/api/events?changes=1&since=boot%3A1', '/api/events?changes=1&since=boot%3A7']);
+    expect(sources.map(({ url }) => asked(url))).toEqual(['/api/events?changes=1&since=boot%3A1', '/api/events?changes=1&since=boot%3A7']);
     sources[1].emit('changes', changes(state(7, ['c']), state(8, ['c', 'd'])));
     expect(titles(shown.at(-1)!)).toEqual(['c', 'd']);
     expect(disconnected.at(-1)).toBe(false);
