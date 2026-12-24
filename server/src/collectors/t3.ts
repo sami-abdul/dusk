@@ -3398,10 +3398,6 @@ export async function lookupActiveT3Project(
   };
 }
 
-export function isValidMessageId(id: string): boolean {
-  return /^[A-Za-z0-9][A-Za-z0-9:._-]{0,199}$/.test(id);
-}
-
 /** Whether a message can be looked up by this ID. T3's own ones carry `%3A` and run long, so no shape is asked for. */
 export const isMessageId = (id: string): boolean => id.length <= 1400 && sqlId(id) !== null;
 
@@ -5925,6 +5921,25 @@ export type LiveT3AskCheckResult =
   | { status: 'open'; ask: EvaluatedThreadAsk };
 
 /**
+ * IDs in parts that each fit one query, where every ID of a part stands `times` times. The reader takes a query as
+ * one argument, which Linux caps at 128 KiB, and answers with a thousand rows at most.
+ */
+function idsPerQuery(ids: readonly string[], times: number): string[][] {
+  const parts: string[][] = [];
+  let bytes = Infinity;
+  for (const id of ids) {
+    const size = (Buffer.byteLength(id) + 4) * times;
+    if (bytes + size > 100_000 || parts.at(-1)!.length >= 150) {
+      parts.push([]);
+      bytes = 0;
+    }
+    parts.at(-1)!.push(id);
+    bytes += size;
+  }
+  return parts;
+}
+
+/**
  * Single-thread live preflight check run right before `/decide`, `/take-default`, or `/reply`
  * dispatches to T3. Detects between-sync thread archival/deletion/settlement, human answers
  * already posted in T3, cancelled/deleted ask messages, and edited ask/default contents.
@@ -6007,7 +6022,7 @@ export async function checkLiveT3ThreadAskState(
   // and the newest 120 rows so we never miss an intervening answer, replacement, DONE, or
   // cancellation. If the intervening gap is too large to cover completely, fail closed.
   let fetchedOlderTargetAsk = false;
-  if (!chronological.some((m) => m.message_id === askMessageId) && isValidMessageId(askMessageId)) {
+  if (!chronological.some((m) => m.message_id === askMessageId) && isMessageId(askMessageId)) {
     const escAsk = askMessageId.replace(/'/g, "''");
     const selectCols = `SELECT
         m.message_id,
@@ -6108,10 +6123,8 @@ export async function checkLiveT3ThreadAskState(
     started_at: string | null;
     completed_at: string | null;
   }> = [];
-  const ID_CHUNK_SIZE = 150;
   let turnItemsHasTypeCol = true;
-  for (let start = 0; start < msgIdsInScope.length; start += ID_CHUNK_SIZE) {
-    const chunk = msgIdsInScope.slice(start, start + ID_CHUNK_SIZE);
+  for (const chunk of idsPerQuery(msgIdsInScope, 3)) {
     const idList = chunk.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
     const buildTurnItemsSql = (withTypeFilter: boolean) => `SELECT
         turn_item_id,
@@ -6165,13 +6178,11 @@ export async function checkLiveT3ThreadAskState(
     queue_position: number | string | null;
     queue_held: number | boolean | null;
   }> = [];
-  const totalChunks = Math.max(
-    Math.ceil(msgIdsInScope.length / ID_CHUNK_SIZE),
-    Math.ceil(runIdsInScope.length / ID_CHUNK_SIZE)
-  );
-  for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
-    const msgChunk = msgIdsInScope.slice(chunkIdx * ID_CHUNK_SIZE, (chunkIdx + 1) * ID_CHUNK_SIZE);
-    const runChunk = runIdsInScope.slice(chunkIdx * ID_CHUNK_SIZE, (chunkIdx + 1) * ID_CHUNK_SIZE);
+  const msgChunks = idsPerQuery(msgIdsInScope, 2);
+  const runChunks = idsPerQuery(runIdsInScope, 2);
+  for (let chunkIdx = 0; chunkIdx < Math.max(msgChunks.length, runChunks.length); chunkIdx++) {
+    const msgChunk = msgChunks[chunkIdx] ?? [];
+    const runChunk = runChunks[chunkIdx] ?? [];
     const clauses: string[] = [];
     if (runChunk.length > 0) {
       clauses.push(`run_id IN (${runChunk.map((id) => `'${id.replace(/'/g, "''")}'`).join(',')})`);
