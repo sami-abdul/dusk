@@ -144,8 +144,13 @@ describe('what a machine says of the work on it', () => {
       expect(sights).toEqual([new Map([[ID, {
         url: 'https://github.com/Northwind/Shop/pull/7', repository: 'Northwind/Shop', number: 7, title: 'Pay by card', branch: 'feat/card', state: 'open', draft: true,
         author: { login: 'dana', name: 'Dana Reyes', kind: 'person' }, checks: 'running', conflict: true, decision: 'changes',
-        movedAt: '2026-12-24T08:00:00Z', mergedAt: null, closedAt: null, seenAt: '2026-12-24T08:01:00Z',
+        movedAt: '2026-12-24T08:00:00.000Z', mergedAt: null, closedAt: null, seenAt: '2026-12-24T08:01:00.000Z',
       }]])]);
+    });
+
+    it('says nothing of one whose address may not open from here', () => {
+      const { list, sights } = told(whole([], [thread('t1', { pullRequests: [saw({}), saw({}, { number: 9, url: 'javascript:alert(9)//github.com/northwind/shop/pull/9' })] })]));
+      expect([list.all.threads[0].pulls.length, sights.map((all) => [...all.keys()])]).toEqual([2, [[ID]]]);
     });
 
     it('tells one without tests from one whose tests nobody knows', () => {

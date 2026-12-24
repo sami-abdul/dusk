@@ -18,12 +18,23 @@ export interface GitHubPr {
   url: string;
   headRefName?: string;
   body?: string;
+  updatedAt?: string;
+  author?: Reviewer & { __typename?: string } | null;
   isDraft?: boolean;
   reviewDecision?: string | null;
   mergeStateStatus?: string;
   reviewRequests?: Reviewer[];
   reviews?: Review[];
   statusCheckRollup?: Check[];
+}
+
+/** The open pull requests that one read of the board brought. */
+export interface OpenPulls {
+  /** Who read them: the GitHub CLI, or the account that is connected now. */
+  by: 'cli' | 'account';
+  prs: GitHubPr[];
+  /** Whether this one would be among them if it were open. */
+  wouldHave: (pull: { repository: string; author: string | null; movedAt: string | null }) => boolean;
 }
 
 type ReviewConfig = Pick<TrackerConfig, 'operatorNames' | 'prReviewerRules'>;
@@ -39,6 +50,23 @@ function ruleFor(repo: string, config: ReviewConfig) {
     }
   });
 }
+
+/** Who reviews a repository when nobody is asked, as the settings file says it. */
+const reviewerLabel = (repo: string, config: ReviewConfig) => ruleFor(repo, config)?.label.trim().replace(/\s+reviewer$/i, '') || null;
+
+/** The same for somebody's pull request. Null when that is their own, as nobody reviews that. A rule can mean the person themself, by one of their names or by "me". */
+export function reviewerByRule(repo: string, author: { login: string | null; name: string | null } | null, config: ReviewConfig, logins: readonly string[]): { login: string | null; name: string } | null {
+  const name = reviewerLabel(repo, config);
+  if (!name) return null;
+  const isMe = GENERIC_OPERATOR.test(name) || [...config.operatorNames, ...logins].some((one) => normalize(one) === normalize(name));
+  const isAuthor = (one: string) => [author?.login, author?.name].some((known) => known && normalize(known) === normalize(one));
+  if (isMe ? logins.some(isAuthor) : isAuthor(name)) return null;
+  return { login: (isMe && logins[0]) || null, name };
+}
+
+/** Whether the settings file names this repository, its organization or a rule for it. The GitHub CLI reads these and no others. */
+export const isNamedRepository = (repo: string, config: ReviewConfig & Pick<TrackerConfig, 'workspaces'>) => ruleFor(repo, config) !== undefined
+  || config.workspaces.some(({ githubRepos = [], githubOrgs = [] }) => githubRepos.some((one) => normalize(one) === normalize(repo)) || githubOrgs.some((one) => normalize(one) === normalize(repo).split('/')[0]));
 
 function aliases(user: Reviewer) {
   return [user.login, user.name, user.teamName, user.slug].filter((name): name is string => !!name?.trim());
@@ -92,7 +120,7 @@ export function describePr(pr: GitHubPr, config: ReviewConfig): TrackerPullReque
   } else {
     // An explicit re-request is current even if that reviewer approved an earlier revision.
     if (!requested.length && !changes && decision !== 'APPROVED') {
-      const label = ruleFor(pr.repository, config)?.label.trim().replace(/\s+reviewer$/i, '');
+      const label = reviewerLabel(pr.repository, config);
       // Nobody reviews their own.
       const wanted = label && !(pr.waitsFor === 'step' && isMe({ name: label }));
       if (wanted && !['APPROVED', 'CHANGES_REQUESTED'].includes(opinions.get(normalize(label)) ?? '')) {
@@ -128,7 +156,8 @@ const gh: Gh = async args => (await execute('gh', args, {
 
 const pullFields = (team: string) => `
   fragment pull on PullRequest {
-    title url number headRefName body isDraft reviewDecision mergeStateStatus
+    title url number headRefName body isDraft reviewDecision mergeStateStatus updatedAt
+    author { __typename login ... on User { name } }
     reviewRequests(first: 100) {
       nodes {
         requestedReviewer {
@@ -152,9 +181,10 @@ const pullRequestsQuery = `
       }
     }
   }` + pullFields('... on Team { teamName: name slug } ... on EnterpriseTeam { teamName: name slug }');
-/** The 50 that changed last. */
+const MOST_FOUND = 50;
+/** Those that changed last. */
 const searchFor = (who: string) =>
-  `search(type: ISSUE, first: 50, query: "is:pr is:open archived:false ${who} sort:updated-desc") {
+  `search(type: ISSUE, first: ${MOST_FOUND}, query: "is:pr is:open archived:false ${who} sort:updated-desc") {
       nodes { ... on PullRequest { repository { nameWithOwner } ...pull } }
     }`;
 /**
@@ -225,29 +255,39 @@ const YOUR_TURN: ReviewPill['kind'][] = ['changes_requested', 'checks_failing', 
 export const MERGE_STATE_MS = 3_000;
 const undecided = (pr: GitHubPr) => pr.waitsFor === 'step' && !pr.isDraft && pr.mergeStateStatus === 'UNKNOWN';
 
-/** The open pull requests that wait on the person whose GitHub account is connected. `previous` is the last such read. */
-export async function readWaiting(ask: NonNullable<LinkedGitHub['ask']>, config: ReviewConfig, previous: GitHubPr[] = []): Promise<GitHubPr[]> {
-  async function read(): Promise<GitHubPr[]> {
+/**
+ * The open pull requests that wait on the person whose GitHub account is connected, and `open`, all that GitHub named.
+ * `previous` is the last such read.
+ */
+export async function readWaiting(ask: NonNullable<LinkedGitHub['ask']>, config: ReviewConfig, previous: GitHubPr[] = []): Promise<{ prs: GitHubPr[]; open: OpenPulls }> {
+  async function read(): Promise<OpenPulls> {
     const answer = await ask(waitingQuery);
     // The account is the GitHub CLI's, and this computer has none any more.
-    if (!answer) return [];
+    if (!answer) return { by: 'account', prs: [], wouldHave: () => false };
     const { viewer, asked, own } = (answer.body as WaitingAnswer | null)?.data ?? {};
     if (!asked?.nodes || !own?.nodes) {
       throw new TrackerReadError('GitHub could not be read', 'github_unread', answer.status, answer.retryAfterMs);
     }
     const pulls = (nodes: (FoundNode | null)[], waitsFor: GitHubPr['waitsFor']): GitHubPr[] =>
       nodes.flatMap(node => node?.repository ? { ...fromNode(node, node.repository.nameWithOwner, viewer?.login), waitsFor } : []);
-    return [...pulls(asked.nodes, 'review'), ...pulls(own.nodes, 'step')];
+    const theirs = pulls(own.nodes, 'step');
+    // A list that is full ends at the one that changed longest ago, and nobody knows what comes after it.
+    const since = own.nodes.length < MOST_FOUND ? '' : theirs.at(-1)?.updatedAt ?? '~';
+    return {
+      by: 'account', prs: [...pulls(asked.nodes, 'review'), ...theirs],
+      wouldHave: ({ author, movedAt }) => Boolean(viewer && author && normalize(author) === normalize(viewer.login)) && (movedAt ?? '') >= since,
+    };
   }
-  let prs = await read();
-  if (prs.some(undecided)) {
+  let open = await read();
+  if (open.prs.some(undecided)) {
     await wait(MERGE_STATE_MS);
-    prs = await read().catch(() => prs);
+    open = await read().catch(() => open);
   }
   // One that GitHub is still undecided about stays as it was, so it does not leave the list and come back.
   const before = new Map(previous.map(pr => [pr.url, pr.mergeStateStatus]));
-  return prs.map(pr => undecided(pr) ? { ...pr, mergeStateStatus: before.get(pr.url) } : pr)
+  const prs = open.prs.map(pr => undecided(pr) ? { ...pr, mergeStateStatus: before.get(pr.url) } : pr)
     .filter(pr => pr.waitsFor === 'review' || describePr(pr, config).pills.some(({ kind }) => YOUR_TURN.includes(kind)));
+  return { prs, open };
 }
 
 const repoName = /^[\w.-]+\/[\w.-]+$/;
@@ -291,7 +331,10 @@ export async function readGitHub(config: TrackerConfig, run: Gh = gh, previous: 
       return previous.filter(pr => pr.repository === repo);
     }
   });
-  return { prs: results.flat(), partial, whole };
+  const prs = results.flat();
+  const isWhole = (repository: string) => whole.has(repoKey(repository));
+  const open: OpenPulls = { by: 'cli', prs: prs.filter(({ repository }) => isWhole(repository)), wouldHave: ({ repository }) => isWhole(repository) };
+  return { prs, partial, whole, open };
 }
 
 /** The workspace that names a repository or its organization in the settings file. */

@@ -55,6 +55,7 @@ type Dependencies = {
   autoRegister?: () => boolean;
   /** Whether the first setup is over, finished or not. Until then it shows itself which machines are not connected. */
   setupOver?: () => boolean;
+  pulls?: EnvironmentAggregator['pulls'];
 };
 
 /** Waits between automatic attempts to add this device while T3 is not ready. */
@@ -145,6 +146,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const asks = new EnvironmentAskStore(deps.store.db);
   const aggregate = new EnvironmentAggregator(config, asks, deps.store, () => sync.groupOf());
   aggregate.oldUntil = oldUntil;
+  aggregate.pulls = deps.pulls;
   const closing = new AbortController();
   const signal = (ms = 8000) => AbortSignal.any([closing.signal, AbortSignal.timeout(ms)]);
   sync.environmentFeed = (base, hiddenGroups) => aggregate.merge(base, hiddenGroups);
@@ -1125,6 +1127,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     workLists: () => aggregate.workLists(),
     workStamp: () => aggregate.workStamp(),
     threadNow: (environmentId: string, thread: string) => aggregate.threadNow(environmentId, thread),
+    workThread: (environmentId: string, thread: string) => aggregate.workThread(environmentId, thread),
+    followsPull: (environmentId: string, id: string) => aggregate.followsPull(environmentId, id),
     openAsks: () => aggregate.openAsks(),
     /** Those of their threads that pass, as they are now, for the panel about a person in Comms. */
     liveThreads: (passes: (thread: { id: string; title: string }) => boolean) => aggregate.liveThreads(passes),

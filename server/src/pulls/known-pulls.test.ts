@@ -1,0 +1,424 @@
+import { pullBuild } from '@dusk/shared/types';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { askedAt, person, pullAtGitHub, review, StandInGitHub } from '../__tests__/fixtures/github-pulls.js';
+import { Store } from '../db.js';
+import type { LinkedGitHub, LinkedHttpResponse } from '../linked-accounts/types.js';
+import type { GitHubPr, OpenPulls } from '../workstreams/github.js';
+import { KnownPulls, type KnownPullsDependencies } from './known-pulls.js';
+import { PullStore } from './store.js';
+import type { PullSight } from './types.js';
+
+const MINUTE_MS = 60_000;
+const at = (time: string) => `2026-12-24T${time}:00.000Z`;
+const urlOf = (number: number, repository = 'northwind/shop') => `https://github.com/${repository}/pull/${number}`;
+const idOf = (number: number, repository?: string) => pullBuild(urlOf(number, repository));
+const upTo = (count: number) => Array.from({ length: count }, (_, i) => i + 1);
+/** How T3 saw one: open, moved at 09:00 and looked at a minute later. */
+const sight = (number: number, more: Partial<PullSight> = {}): PullSight => ({
+  url: urlOf(number), repository: 'northwind/shop', number, title: `Change ${number}`, branch: `feat/change-${number}`, state: 'open', draft: false, author: { login: 'dana-reyes', name: 'Dana Reyes', kind: 'person' },
+  checks: 'passing', conflict: false, decision: 'none', movedAt: at('09:00'), mergedAt: null, closedAt: null, seenAt: at('09:01'), ...more,
+});
+const sights = (...all: PullSight[]) => new Map(all.map((one) => [pullBuild(one.url), one]));
+const MERGED = { state: 'merged', movedAt: at('09:20'), mergedAt: at('09:20'), closedAt: at('09:20'), seenAt: at('09:21') } as const;
+const mergedAtGitHub = (number: number) => pullAtGitHub(number, { state: 'MERGED', updatedAt: MERGED.movedAt, mergedAt: MERGED.mergedAt, closedAt: MERGED.closedAt });
+/** The board's list of a repository that was read whole. */
+const board = (...prs: Partial<GitHubPr>[]): OpenPulls => ({
+  by: 'cli', prs: prs.map((pr) => ({ repository: 'northwind/shop', number: 7, title: 'Change 7', url: urlOf(7), updatedAt: at('09:00'), isDraft: false, mergeStateStatus: 'CLEAN', statusCheckRollup: [{ state: 'SUCCESS' }], ...pr })),
+  wouldHave: ({ repository }) => repository === 'northwind/shop',
+});
+
+const stores: Store[] = [];
+const services: KnownPulls[] = [];
+beforeEach(() => void vi.useFakeTimers({ now: new Date(at('09:30')) }));
+afterEach(() => {
+  for (const one of services.splice(0)) one.close();
+  for (const one of stores.splice(0)) one.close();
+  vi.useRealTimers();
+});
+
+/** The one module with a GitHub account that is connected, and with a page open. */
+function bench(github: StandInGitHub, more: Partial<KnownPullsDependencies> & { db?: Store } = {}) {
+  const db = more.db ?? new Store(':memory:');
+  if (!more.db) stores.push(db);
+  let account: LinkedGitHub | null = { generation: 1, route: { mode: 'ask' } as unknown as LinkedGitHub['route'], ask: github.ask };
+  const isOpen = { page: true };
+  const warn = vi.fn();
+  const pulls = new KnownPulls({
+    config: { workspaces: [], operatorNames: [], prReviewerRules: [] }, store: new PullStore(db), follows: () => true, account: () => account, logins: () => ['dana-reyes'], listening: () => isOpen.page,
+    ghApi: async () => null, warn, ...more,
+  });
+  services.push(pulls);
+  const news = vi.fn<(ids: ReadonlySet<string>) => void>();
+  pulls.onNews = news;
+  return {
+    pulls, news, warn, db, isOpen,
+    /** What is known of one, as somebody who looks for it at a list. */
+    of: (number: number, repository?: string) => pulls.known([idOf(number, repository)]).get(idOf(number, repository)),
+    connect(next: LinkedGitHub | null) {
+      account = next;
+      pulls.accountChanged();
+    },
+    /** Lets GitHub answer, and the time pass that this takes. */
+    settle: (ms = 1_000) => vi.advanceTimersByTimeAsync(ms),
+  };
+}
+
+describe('what is known of a pull request', () => {
+  it('answers at once with what T3 said, and tells when GitHub has said the rest', async () => {
+    const lee = person('lee-park', 'Lee Park');
+    const { pulls, news, of, settle } = bench(new StandInGitHub(pullAtGitHub(7, { asked: [lee], events: [askedAt(lee, '08:30')] })));
+    pulls.hear('studio', sights(sight(7)));
+    const first = of(7);
+    expect(first).toMatchObject({ id: idOf(7), state: 'open', checks: 'passing', author: { name: 'Dana Reyes' }, asked: null, reviews: null, openedAt: null });
+    await settle();
+    expect(news.mock.calls).toEqual([[new Set([idOf(7)])]]);
+    const then = of(7);
+    expect(then).toMatchObject({ state: 'open', asked: [{ name: 'Lee Park', since: at('08:30') }], reviews: [], openedAt: at('08:00'), readyAt: at('08:00') });
+    // The same object as long as nothing changed.
+    await settle(MINUTE_MS);
+    expect([of(7) === then, news.mock.calls.length]).toEqual([true, 1]);
+  });
+
+  it('says nothing of one that nobody spoke of, and asks GitHub about it', async () => {
+    const { of, settle } = bench(new StandInGitHub(pullAtGitHub(7)));
+    expect(of(7)).toBeUndefined();
+    await settle();
+    expect([of(7)?.title, of(8)]).toEqual(['Change 7', undefined]);
+  });
+
+  it('goes by who saw the later change, and then by who looked later', async () => {
+    const github = new StandInGitHub(pullAtGitHub(7, { updatedAt: at('09:10'), tests: 'PENDING' }));
+    const { pulls, of, settle } = bench(github);
+    pulls.hear('studio', sights(sight(7, { checks: 'failing' })));
+    expect(of(7)?.checks).toBe('failing');
+    await settle();
+    expect(of(7)).toMatchObject({ checks: 'running', movedAt: at('09:10') });
+    // The end of a test moves nothing, and T3 sees it.
+    pulls.hear('studio', sights(sight(7, { movedAt: at('09:10'), seenAt: at('09:31') })));
+    expect(of(7)?.checks).toBe('passing');
+    pulls.takeBoard([board({ updatedAt: at('09:40'), statusCheckRollup: [{ state: 'FAILURE' }], mergeStateStatus: 'DIRTY' })]);
+    expect(of(7)).toMatchObject({ checks: 'failing', conflict: true });
+  });
+
+  it('knows that it landed as soon as anybody says so, and for good', async () => {
+    const { pulls, news, of, settle } = bench(new StandInGitHub(pullAtGitHub(7)));
+    pulls.hear('studio', sights(sight(7, { conflict: true })));
+    of(7);
+    await settle();
+    news.mockClear();
+    pulls.hear('studio', sights(sight(7, MERGED)));
+    await settle(150);
+    expect(news.mock.calls).toEqual([[new Set([idOf(7)])]]);
+    expect(of(7)).toMatchObject({ state: 'merged', mergedAt: at('09:20'), conflict: null, asked: [] });
+    // A machine that was away for a while still thinks that it is open.
+    pulls.hear('laptop', sights(sight(7, { seenAt: at('09:35') })));
+    expect(of(7)?.state).toBe('merged');
+    // And GitHub's own list of open ones is a little behind.
+    pulls.takeBoard([board({ updatedAt: at('09:21') })]);
+    expect(of(7)).toMatchObject({ state: 'merged', movedAt: at('09:21') });
+  });
+
+  it('believes that it has no tests only once they had time to start', async () => {
+    const { pulls, of, settle } = bench(new StandInGitHub(pullAtGitHub(7, { updatedAt: at('09:28'), tests: null })));
+    pulls.hear('studio', sights(sight(7, { checks: 'none', movedAt: at('09:28'), seenAt: at('09:29') })));
+    expect(of(7)?.checks).toBeNull();
+    await settle(3 * MINUTE_MS);
+    expect(of(7)?.checks).toBe('none');
+    // A comment starts none.
+    pulls.hear('studio', sights(sight(7, { checks: 'none', movedAt: at('09:33'), seenAt: at('09:33') })));
+    expect(of(7)?.checks).toBe('none');
+  });
+
+  it('waits for a review again once those who wanted changes were asked again', async () => {
+    const lee = person('lee-park', 'Lee Park');
+    const wanted = { reviewDecision: 'CHANGES_REQUESTED', opinions: [review('CHANGES_REQUESTED', lee, '08:40')] };
+    const github = new StandInGitHub(pullAtGitHub(7, wanted));
+    const { pulls, of, settle } = bench(github);
+    pulls.hear('studio', sights(sight(7, { decision: 'changes' })));
+    of(7);
+    await settle();
+    expect(of(7)?.decision).toBe('changes');
+    github.put(pullAtGitHub(7, { ...wanted, updatedAt: at('09:31'), asked: [lee], events: [askedAt(lee, '09:31')] }));
+    pulls.hear('studio', sights(sight(7, { decision: 'changes', movedAt: at('09:31'), seenAt: at('09:32') })));
+    await settle(MINUTE_MS);
+    expect(of(7)).toMatchObject({ decision: 'required', asked: [{ name: 'Lee Park', since: at('09:31') }] });
+  });
+
+  it('counts the reviewer of the settings file as asked when nobody else is', async () => {
+    const config = { workspaces: [], operatorNames: ['Sam Ortiz'], prReviewerRules: [{ repoPattern: 'northwind/', label: 'Sam Ortiz reviewer' }] };
+    const github = new StandInGitHub(
+      pullAtGitHub(1), pullAtGitHub(2, { asked: [person('lee-park')] }), pullAtGitHub(3, { isDraft: true }), pullAtGitHub(4, { author: person('sam', 'Sam Ortiz') }), pullAtGitHub(5, { opinions: [review('APPROVED', person('sam', 'Sam Ortiz'), '08:40')] }),
+    );
+    const { pulls, settle } = bench(github, { config, logins: () => ['sam'], ghApi: (_path, _signal, query) => github.ask(query!) });
+    pulls.takeBoard([]);
+    const ids = upTo(5).map((number) => idOf(number));
+    pulls.known(ids);
+    await settle();
+    expect([...pulls.known(ids).values()].map(({ asked }) => asked?.map(({ login, since }) => [login, since?.slice(11, 16)]))).toEqual([[['sam', '08:00']], [['lee-park', undefined]], [], [], []]);
+  });
+});
+
+describe('how often GitHub is asked', () => {
+  it('asks about fifty at once, one question after the other, and about none twice', async () => {
+    const all = upTo(120);
+    const github = new StandInGitHub(...all.map((number) => pullAtGitHub(number)));
+    const { pulls, settle } = bench(github);
+    pulls.hear('studio', sights(...all.map((number) => sight(number))));
+    const ids = all.map((number) => idOf(number));
+    pulls.known(ids);
+    await settle(200);
+    // Somebody who goes on looking holds nothing up.
+    pulls.known(ids);
+    await settle(200);
+    expect(github.questions).toHaveLength(1);
+    await settle(2_000);
+    expect(github.questions.map((one) => one.length)).toEqual([50, 50, 20]);
+    expect(new Set(github.questions.flat()).size).toBe(120);
+    pulls.known(ids);
+    await settle(10 * MINUTE_MS);
+    expect(github.questions).toHaveLength(3);
+  });
+
+  it('asks about what is over only when somebody looks at it, and then once, also after a restart', async () => {
+    const github = new StandInGitHub(mergedAtGitHub(7), pullAtGitHub(8, { state: 'CLOSED', closedAt: at('09:00') }));
+    const { pulls, db, settle } = bench(github);
+    const over = sights(sight(7, MERGED), sight(8, { state: 'closed', closedAt: at('09:00') }));
+    pulls.hear('studio', over);
+    pulls.known(over.keys());
+    await settle(MINUTE_MS);
+    expect(github.questions).toEqual([]);
+    pulls.known(over.keys(), { inFull: true });
+    await settle(MINUTE_MS);
+    expect(github.questions).toEqual([[7, 8]]);
+    pulls.close();
+    const later = bench(github, { db });
+    expect(later.pulls.known(over.keys(), { inFull: true }).get(idOf(7))).toMatchObject({ state: 'merged', openedAt: at('08:00') });
+    later.pulls.hear('studio', over);
+    await later.settle(24 * 60 * MINUTE_MS);
+    expect(github.questions).toHaveLength(1);
+  });
+
+  it('asks again once for each time it moved, and not because its tests ended', async () => {
+    const github = new StandInGitHub(pullAtGitHub(7));
+    const { pulls, of, settle } = bench(github);
+    pulls.hear('studio', sights(sight(7)));
+    of(7);
+    await settle(MINUTE_MS);
+    pulls.hear('studio', sights(sight(7, { checks: 'failing', seenAt: at('09:32') })));
+    await settle(MINUTE_MS);
+    expect(github.questions).toHaveLength(1);
+    // GitHub's own answer does not say that it moved, and is not asked for again and again.
+    pulls.hear('studio', sights(sight(7, { movedAt: at('09:33'), seenAt: at('09:33') })));
+    await settle(10 * MINUTE_MS);
+    expect(github.questions).toHaveLength(2);
+    // An agent that writes comment after comment is worth one question every twenty seconds.
+    for (const second of upTo(60)) {
+      pulls.hear('studio', sights(sight(7, { movedAt: `2026-12-24T09:45:${String(second - 1).padStart(2, '0')}.000Z`, seenAt: at('09:46') })));
+      await settle(1_000);
+    }
+    expect(github.questions.length).toBeLessThanOrEqual(6);
+  });
+
+  it('asks for the last word when one lands', async () => {
+    const github = new StandInGitHub(pullAtGitHub(7));
+    const { pulls, of, settle } = bench(github);
+    pulls.hear('studio', sights(sight(7)));
+    of(7);
+    await settle(MINUTE_MS);
+    github.put({ ...mergedAtGitHub(7), opinions: { nodes: [review('APPROVED', person('lee-park'), '09:19')] } });
+    pulls.hear('studio', sights(sight(7, MERGED)));
+    await settle(60 * MINUTE_MS);
+    expect([github.questions.length, of(7)?.reviews?.[0].said]).toEqual([2, 'approved']);
+  });
+
+  it('looks after a quarter of an hour at an open one that nobody else looks at, and sooner while its tests run', async () => {
+    const github = new StandInGitHub(pullAtGitHub(7), pullAtGitHub(8));
+    const { pulls, settle } = bench(github, { follows: (_machine, id) => id === idOf(8) });
+    // T3 looked at 7 when its thread was still open, and goes on looking at 8.
+    pulls.hear('studio', sights(sight(7), sight(8)));
+    pulls.known([idOf(7), idOf(8)]);
+    await settle(14 * MINUTE_MS);
+    expect(github.questions).toEqual([[7, 8]]);
+    github.put(pullAtGitHub(7, { tests: 'PENDING' }));
+    await settle(2 * MINUTE_MS);
+    expect(github.questions.slice(1)).toEqual([[7]]);
+    await settle(2 * MINUTE_MS);
+    expect(github.questions.slice(1)).toEqual([[7], [7]]);
+    github.put(pullAtGitHub(7));
+    await settle(40 * MINUTE_MS);
+    // Within an hour it looks at the other one too, in case that T3 has no login at GitHub any more.
+    expect(github.questions.flat().filter((number) => number === 8)).toHaveLength(1);
+    await settle(5 * MINUTE_MS);
+    expect(github.questions.flat().filter((number) => number === 8)).toHaveLength(2);
+  });
+
+  it('asks about one that has left the list of open ones', async () => {
+    const github = new StandInGitHub(pullAtGitHub(7));
+    const { pulls, of, settle } = bench(github);
+    pulls.takeBoard([board({})]);
+    expect(of(7)).toMatchObject({ state: 'open', checks: 'passing', conflict: false });
+    await settle(2 * MINUTE_MS);
+    pulls.takeBoard([board({})]);
+    await settle(2 * MINUTE_MS);
+    expect(github.questions).toHaveLength(1);
+    github.put(mergedAtGitHub(7));
+    pulls.takeBoard([board()]);
+    await settle(MINUTE_MS);
+    expect([github.questions.length, of(7)?.state]).toEqual([2, 'merged']);
+  });
+
+  it('asks once about an open one that the list lacks for another reason', async () => {
+    const github = new StandInGitHub(pullAtGitHub(7), pullAtGitHub(8, { repository: 'northwind/app' }));
+    const { pulls, of, settle } = bench(github);
+    pulls.hear('studio', sights(sight(7), sight(8, { url: urlOf(8, 'northwind/app'), repository: 'northwind/app' })));
+    pulls.known([idOf(7), idOf(8, 'northwind/app')]);
+    await settle();
+    // GitHub's list is a little behind, and the other repository was not read.
+    for (const _ of upTo(5)) {
+      pulls.takeBoard([board()]);
+      await settle(MINUTE_MS);
+    }
+    expect([github.questions.map((one) => one.length), of(7)?.state]).toEqual([[2, 1], 'open']);
+  });
+
+  it('asks nothing while no page is open', async () => {
+    const github = new StandInGitHub(pullAtGitHub(7));
+    const { pulls, isOpen, of, settle } = bench(github);
+    isOpen.page = false;
+    pulls.hear('studio', sights(sight(7)));
+    of(7);
+    await settle(60 * MINUTE_MS);
+    expect(github.questions).toEqual([]);
+    isOpen.page = true;
+    of(7);
+    await settle();
+    expect(github.questions).toEqual([[7]]);
+  });
+});
+
+describe('whom GitHub answers', () => {
+  const named = { workspaces: [{ id: 'northwind', label: 'Northwind', githubRepos: ['northwind/shop'] }], operatorNames: [], prReviewerRules: [] } as unknown as KnownPullsDependencies['config'];
+
+  it('asks through the GitHub CLI about what the settings file names, and through the account about the rest', async () => {
+    const [cli, account] = [new StandInGitHub(pullAtGitHub(7)), new StandInGitHub(pullAtGitHub(8, { repository: 'dana/notes' }))];
+    const { pulls, settle } = bench(account, { config: named, ghApi: (_path, _signal, query) => cli.ask(query!) });
+    pulls.known([idOf(7), idOf(8, 'dana/notes')]);
+    await settle();
+    expect([cli.questions, account.questions]).toEqual([[[7]], [[8]]]);
+    // Only that program has the right to say what a team is called.
+    expect([cli.queries[0].includes('on Team'), account.queries[0].includes('on Team')]).toEqual([true, false]);
+  });
+
+  it.each<[string, LinkedHttpResponse | null]>([['is not on this computer', null], ['has no login', { status: 401, body: null }]])('asks the account about everything while the GitHub CLI %s', async (_what, answer) => {
+    const github = new StandInGitHub(pullAtGitHub(7));
+    const ghApi = vi.fn(async () => answer);
+    const { pulls, of, settle } = bench(github, { config: named, ghApi });
+    pulls.known([idOf(7)]);
+    await settle(30_000);
+    expect([ghApi.mock.calls.length, github.questions, of(7)?.state]).toEqual([1, [[7]], 'open']);
+  });
+
+  it('forgets what an account said once it is disconnected, and drops what it says after that', async () => {
+    const github = new StandInGitHub(pullAtGitHub(7), pullAtGitHub(8));
+    const { pulls, news, db, connect, of, settle } = bench(github);
+    pulls.hear('studio', sights(sight(7)));
+    pulls.known([idOf(7), idOf(8)]);
+    await settle();
+    expect(of(8)?.state).toBe('open');
+    news.mockClear();
+    github.instead = () => new Promise((answer) => setTimeout(() => answer({ status: 200, body: { data: { p0: { pullRequest: pullAtGitHub(9) } } } }), 5_000));
+    pulls.known([idOf(9)]);
+    await settle();
+    connect(null);
+    expect([of(7)?.reviews, of(8)]).toEqual([null, undefined]);
+    await settle(MINUTE_MS);
+    expect([of(9), news.mock.calls[0][0]]).toEqual([undefined, new Set([idOf(7), idOf(8)])]);
+    expect(db.db.prepare('SELECT id, known FROM known_pulls').all()).toEqual([{ id: idOf(7), known: expect.stringContaining('"told":null') }]);
+  });
+
+  it('keeps it while the account waits for a new sign-in', async () => {
+    const github = new StandInGitHub(pullAtGitHub(7));
+    const { pulls, connect, of, settle } = bench(github);
+    pulls.known([idOf(7)]);
+    await settle();
+    connect({ generation: 1, route: {} as LinkedGitHub['route'] });
+    await settle(60 * MINUTE_MS);
+    expect([of(7)?.state, github.questions.length]).toEqual(['open', 1]);
+  });
+
+  it('asks about half as many after a while when GitHub does not answer', async () => {
+    const all = upTo(50);
+    const github = new StandInGitHub(...all.map((number) => pullAtGitHub(number)));
+    const { pulls, warn, settle } = bench(github);
+    github.instead = async () => ({ status: 502, body: null });
+    pulls.known(all.map((number) => idOf(number)));
+    await settle(10_000);
+    expect(github.questions.map((one) => one.length)).toEqual([50]);
+    expect(warn.mock.calls).toEqual([[{ reason: 'answered with HTTP 502', pulls: 50 }]]);
+    await settle(MINUTE_MS);
+    expect(github.questions.map((one) => one.length)).toEqual([50, 25, 25]);
+  });
+
+  it('leaves GitHub alone as long as it asks to be, and when few questions are left', async () => {
+    const github = new StandInGitHub(pullAtGitHub(7), pullAtGitHub(8));
+    const { pulls, settle } = bench(github);
+    github.instead = async () => ({ status: 429, body: null, retryAfterMs: 10 * MINUTE_MS });
+    pulls.known([idOf(7)]);
+    await settle(9 * MINUTE_MS);
+    expect(github.questions).toHaveLength(1);
+    // From 09:40 on it may, and then it has few left until 10:00.
+    github.remaining = 499;
+    await settle(2 * MINUTE_MS);
+    expect(github.questions).toHaveLength(2);
+    pulls.known([idOf(8)]);
+    await settle(18 * MINUTE_MS);
+    expect(github.questions).toHaveLength(2);
+    await settle(2 * MINUTE_MS);
+    expect(github.questions.at(-1)).toContain(8);
+  });
+
+  it('asks once an hour about one that GitHub does not show, and at once with another account', async () => {
+    const github = new StandInGitHub();
+    const { pulls, connect, settle } = bench(github);
+    pulls.known([idOf(7)]);
+    await settle(59 * MINUTE_MS);
+    expect(github.questions).toEqual([[7]]);
+    await settle(2 * MINUTE_MS);
+    expect(github.questions).toEqual([[7], [7]]);
+    connect({ generation: 2, route: {} as LinkedGitHub['route'], ask: github.ask });
+    pulls.known([idOf(7)]);
+    await settle(MINUTE_MS);
+    expect(github.questions).toHaveLength(3);
+  });
+});
+
+describe('what the T3 of each machine said', () => {
+  it('goes by the thread that it looked at last', () => {
+    const { pulls, of } = bench(new StandInGitHub());
+    pulls.hear('studio', sights(sight(7, { checks: 'failing', seenAt: at('09:20') })));
+    // An old thread that names the same pull request changes.
+    pulls.hear('studio', sights(sight(7, { seenAt: at('09:10') })));
+    expect(of(7)?.checks).toBe('failing');
+  });
+
+  it('stays when the machine is away, also after a restart, and goes with the machine', async () => {
+    const { pulls, db, of, settle, connect } = bench(new StandInGitHub());
+    connect(null);
+    pulls.hear('studio', sights(sight(7), sight(8)));
+    pulls.hear('laptop', sights(sight(8, { title: 'From the laptop', seenAt: at('09:20') })));
+    // Nobody asked for the one that is not kept.
+    of(7);
+    of(8);
+    pulls.hear('studio', sights(sight(9)));
+    await settle();
+    pulls.close();
+    const later = bench(new StandInGitHub(), { db, account: () => null });
+    expect([later.of(7)?.title, later.of(8)?.title, later.of(9)]).toEqual(['Change 7', 'From the laptop', undefined]);
+    later.pulls.forget('laptop');
+    expect([later.of(7)?.title, later.of(8)?.title]).toEqual(['Change 7', 'Change 8']);
+    later.pulls.forget('studio');
+    expect([later.of(7), later.of(8)]).toEqual([undefined, undefined]);
+    await later.settle();
+    expect(db.db.prepare('SELECT id FROM known_pulls').all()).toEqual([]);
+  });
+});

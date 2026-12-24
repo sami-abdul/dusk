@@ -6,7 +6,7 @@ import { classifyWorkspace, isExcludedThreadTitle } from '../config.js';
 import type { GroupOf } from '../contexts/grouping.js';
 import { cardsForView, isHidden, outsideHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
-import type { PullSight } from '../pulls/types.js';
+import type { KnownPulls } from '../pulls/known-pulls.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, T3Project, Workstream } from '../types.js';
 import type { T3HostAdapter } from './adapter.js';
 import { alertInfo, isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
@@ -607,8 +607,8 @@ export class EnvironmentAggregator {
   untold?: (environmentId: string) => readonly InboxCard[];
   /** Called when cards changed with no news from a machine, so the inbox is sent again. */
   onChanged?: () => void;
-  /** Called with how a machine's T3 saw the pull requests that it just spoke of, by their IDs. */
-  onPulls?: (environmentId: string, sights: ReadonlyMap<string, PullSight>) => void;
+  /** Hears how the T3 of each machine sees the pull requests on its threads. */
+  pulls?: Pick<KnownPulls, 'hear' | 'forget'>;
   /** Called when T3 no longer waits for an answer to a question and did not say how that ended. */
   onUnclear?: (environmentId: string, threadId: string, requestId: string, itemId: string | null) => void;
   /** Files again the asks that wait for the history reader. */
@@ -661,7 +661,7 @@ export class EnvironmentAggregator {
     const prior = this.hosts.get(adapter.host.id);
     // One that is paired again counts as heard, so its work has to stay until the new connection sends its list.
     if (prior && prior.adapter !== adapter) adapter.work.goOnFrom(prior.adapter.work);
-    adapter.work.onPulls = (sights) => this.onPulls?.(adapter.host.id, sights);
+    adapter.work.onPulls = (sights) => this.pulls?.hear(adapter.host.id, sights);
     this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
       projects: prior?.projects ?? new Map(), plans: prior?.plans ?? [], settings: prior?.settings ?? null,
       plansAt: prior?.plansAt ?? 0, heardAt: prior?.heardAt ?? -Infinity, listed: prior?.listed ?? false, back: prior?.back });
@@ -680,6 +680,7 @@ export class EnvironmentAggregator {
   /** A machine taken out of Connections takes its cards off the list. Closed says why. */
   remove(id: string) {
     this.cards.remove(id);
+    this.pulls?.forget(id);
     clearTimeout(this.hosts.get(id)?.back?.ends);
     this.hosts.delete(id);
   }
@@ -1363,9 +1364,10 @@ export class EnvironmentAggregator {
     return thread && { thread, machine: adapter!.host.name };
   }
 
-  /** Whether the T3 of a connected machine looks at this pull request again and again. */
-  followsPull(id: string): boolean {
-    return [...this.hosts.values()].some(({ adapter }) => adapter.host.enabled && adapter.connectedSince !== null && adapter.work.follows(id));
+  /** Whether this machine is connected and its T3 looks at this pull request again and again. */
+  followsPull(environmentId: string, id: string): boolean {
+    const adapter = this.hosts.get(environmentId)?.adapter;
+    return adapter !== undefined && adapter.host.enabled && adapter.connectedSince !== null && adapter.work.follows(id);
   }
 
   /** What a thread is called and the project that it is in, as its machine says now. */

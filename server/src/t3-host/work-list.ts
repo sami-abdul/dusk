@@ -2,7 +2,7 @@ import { pullBuild } from '@dusk/shared/types';
 import { z } from 'zod';
 import type { ThreadOrigin } from '../config.js';
 import type { PullSight } from '../pulls/types.js';
-import { lineOf } from '../pulls/words.js';
+import { lineOf, momentOf, webUrl } from '../pulls/words.js';
 import { modelWords } from './model-words.js';
 import { threadId } from './types.js';
 
@@ -150,16 +150,17 @@ const DECISIONS = { approved: 'approved', 'changes-requested': 'changes', 'revie
 /** T3's word in ours. Null for one that it did not send, or that only a newer T3 knows. */
 const wordOf = <W extends string>(words: Readonly<Record<string, W>>, said: unknown): W | null => (typeof said === 'string' && Object.hasOwn(words, said) ? words[said] : null);
 
-/** How T3 saw a pull request when it last looked. Null when it never did. */
+/** How T3 saw a pull request when it last looked. Null when it never did, and for an address that may not open from here. */
 function sightOf({ url, repository, number, snapshot }: LinkedPull): PullSight | null {
-  if (!snapshot?.syncedAt) return null;
+  const seenAt = momentOf(snapshot?.syncedAt);
+  if (!snapshot || !seenAt || !webUrl(url)) return null;
   const { author, checksState, reviewDecision, mergeability } = snapshot;
   return {
     url, repository, number, title: lineOf(snapshot.title), branch: snapshot.headBranch, state: wordOf(STATES, snapshot.state), draft: snapshot.isDraft,
     author: author && { login: author.login, name: lineOf(author.name), kind: author.isBot ? 'agent' : 'person' },
     checks: checksState === null ? 'none' : wordOf(CHECKS, checksState), decision: reviewDecision === null ? 'none' : wordOf(DECISIONS, reviewDecision),
     conflict: mergeability === 'conflicting' ? true : mergeability === 'mergeable' ? false : null,
-    movedAt: snapshot.updatedAt, mergedAt: snapshot.mergedAt, closedAt: snapshot.closedAt, seenAt: snapshot.syncedAt,
+    movedAt: momentOf(snapshot.updatedAt), mergedAt: momentOf(snapshot.mergedAt), closedAt: momentOf(snapshot.closedAt), seenAt,
   };
 }
 

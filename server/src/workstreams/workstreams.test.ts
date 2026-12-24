@@ -4,7 +4,7 @@ import { answerFor, SIGNED_OUT_UNSAVED } from '../access/asker.js';
 import type { LinkedGitHub } from '../linked-accounts/types.js';
 import { createApp } from '../index.js';
 import { describe, expect, it, vi } from 'vitest';
-import { attachReviews, describePr, MERGE_STATE_MS, readGitHub, type GitHubPr } from './github.js';
+import { attachReviews, describePr, MERGE_STATE_MS, readGitHub, type GitHubPr, type OpenPulls } from './github.js';
 import { registerTrackerWorkstreamsRoutes } from './routes.js';
 import { CACHE_MS, COLD_RETRY_MS, createTrackerWorkstreamsService, MAX_COLD_RETRY_MS } from './service.js';
 import {
@@ -515,6 +515,43 @@ describe('a connected GitHub account', () => {
     const gaps = { reviewRequests: { nodes: [null, { requestedReviewer: null }] }, reviews: { nodes: [null] }, commits: { nodes: [null] } };
     const { get } = connected(answers([found(1, gaps)], [found(2, { ...gaps, mergeStateStatus: 'DIRTY' })]));
     expect(listed((await get()).workstreams)).toEqual([['northwind/shop', [1, 2]]]);
+  });
+
+  it('hands on every open one that it read, also those that wait for nobody', async () => {
+    const onPulls = vi.fn<(open: OpenPulls[]) => void>();
+    const own = found(2, { updatedAt: timestamp, author: { __typename: 'User', login: 'dana-reyes', name: 'Dana Reyes' } });
+    const { get } = connected(answers([found(1)], [own, found(3, { isDraft: true })]), { onPulls });
+    await get();
+    const [[[account, cli]]] = onPulls.mock.calls;
+    expect([account.by, account.prs.map(({ number }) => number), cli.by, cli.prs]).toEqual(['account', [1, 2, 3], 'cli', []]);
+    expect(account.prs[1]).toMatchObject({ updatedAt: timestamp, author: { login: 'dana-reyes', name: 'Dana Reyes' } });
+    // Of somebody else's it names only those that wait for the person.
+    const has = (author: string | null) => account.wouldHave({ repository: 'northwind/shop', author, movedAt: timestamp });
+    expect([has('Dana-Reyes'), has('lee-park'), has(null)]).toEqual([true, false, false]);
+  });
+
+  it('does not know what comes after a list that is full', async () => {
+    const onPulls = vi.fn<(open: OpenPulls[]) => void>();
+    const fifty = Array.from({ length: 50 }, (_, i) => found(i + 1, { updatedAt: new Date(Date.parse(timestamp) - i * 60_000).toISOString() }));
+    const { get } = connected(answers([], fifty), { onPulls });
+    await get();
+    const has = (minutes: number) => onPulls.mock.calls[0][0][0].wouldHave({ repository: 'northwind/shop', author: 'dana-reyes', movedAt: new Date(Date.parse(timestamp) - minutes * 60_000).toISOString() });
+    expect([has(10), has(49), has(50)]).toEqual([true, true, false]);
+  });
+
+  it('hands on nothing of an account or a repository that did not answer', async () => {
+    const onPulls = vi.fn<(open: OpenPulls[]) => void>();
+    const nothing = async () => { throw new Error('no network'); };
+    const { get, access } = connected(nothing, { ...besideTrackers, readKey: () => null, onPulls, runGh: async () => githubPages() });
+    await get();
+    const [[cli]] = onPulls.mock.calls[0];
+    expect([onPulls.mock.calls[0][0].length, cli.by, cli.prs.map(({ number }) => number)]).toEqual([1, 'cli', [1]]);
+    const has = (repository: string) => cli.wouldHave({ repository, author: null, movedAt: null });
+    expect([has('Studio/Core'), has('studio/other')]).toEqual([true, false]);
+    // A Disconnect is a read as well.
+    access.github = null;
+    await get(true);
+    expect(onPulls.mock.calls.at(-1)).toEqual([[]]);
   });
 
   it('gives GitHub time to work out what can be merged, and keeps what it said last', async () => {
