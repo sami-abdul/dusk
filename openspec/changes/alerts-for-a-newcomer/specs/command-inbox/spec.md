@@ -40,10 +40,11 @@ In setup, in Settings and on a phone, one press SHALL lead to the browser's own 
 #### Scenario: Switched off while the browser signs up
 - **WHEN** the person switches alerts off while the browser still signs up or a test is on its way
 - **THEN** alerts go off as soon as that is over, and no test follows
+- **AND** a person who switches them on again before that has them on afterwards
 
 #### Scenario: Two windows
 - **WHEN** a press got no answer, and alerts are turned on and off again in another window
-- **THEN** the first window turns nothing on
+- **THEN** the first window says that they are on, no longer that nobody answered, and turns nothing on afterwards
 
 #### Scenario: The test does not come
 - **WHEN** the push service took the test and the browser does not show it within 20 seconds
@@ -98,6 +99,7 @@ Where alerts cannot work, the page SHALL say why in plain words and what to do, 
 #### Scenario: Blocked
 - **WHEN** the browser blocks notifications, by the person's choice or because the window is private
 - **THEN** the page says where this browser allows them, and that a private window may never allow them
+- **AND** in an app of its own the page says where its settings are: with the browser on Windows and Linux, with the device elsewhere
 
 #### Scenario: Another page of this computer in Safari
 - **WHEN** Safari blocks Dusk at `127.0.0.1` or `localhost`, which it also does after "Allow" when a page with the same name and another port has alerts already
@@ -110,6 +112,10 @@ Where alerts cannot work, the page SHALL say why in plain words and what to do, 
 #### Scenario: The browser does not reach its push service
 - **WHEN** the browser has not signed up a minute after the person allowed alerts, as behind a firewall
 - **THEN** the page says that the browser could not reach the service that brings its alerts and what to check, and the button works again
+
+#### Scenario: The browser does not let Dusk work in the background
+- **WHEN** the browser refuses that because it does not trust the certificate of the address, or keeps no data for it
+- **THEN** the page says so and what to do about each, and does not send the person to their internet connection
 
 #### Scenario: The browser does not say what it is signed up with
 - **WHEN** the browser gives no answer to that question

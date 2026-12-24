@@ -337,6 +337,32 @@ describe('alerts in this browser', () => {
     expect(text()).not.toContain('test alert');
   });
 
+  it('turns on after all when that is the last press while the browser signs up', async () => {
+    let goAhead!: () => void;
+    const real = subscribe.getMockImplementation()!;
+    subscribe.mockImplementationOnce(async (options) => { await new Promise<void>((resolve) => { goAhead = resolve; }); return real(options); });
+    await mount();
+    await flip('browser-alerts', true);
+    await flip('browser-alerts', false);
+    await flip('browser-alerts', true);
+    expect(isOn('browser-alerts')).toBe(true);
+    await act(async () => goAhead());
+    expect([isOn('browser-alerts'), browser.sub !== null, [...signedUp]]).toEqual([true, true, [HERE]]);
+    expect(sent('/api/push/test')).toEqual([{ endpoint: HERE }]);
+  });
+
+  it('leaves the sign-up alone that another window made while the test was on its way', async () => {
+    await mount();
+    await flip('browser-alerts', true);
+    const { unsubscribe } = browser.sub!;
+    answer.mockImplementationOnce(async () => {
+      browser.sub = signUpOf(KEY, `${HERE}-newer`);
+      return Response.json({ sent: 0, failed: 0, refusal: null });
+    });
+    await press('Send a test');
+    expect(unsubscribe).not.toHaveBeenCalled();
+  });
+
   it('goes on turning off when a test before it ends late', async () => {
     await mount();
     await flip('browser-alerts', true);
@@ -364,6 +390,7 @@ describe('alerts in this browser', () => {
     signedUp.add(HERE);
     await act(async () => receive(snapshot()));
     expect(isOn('browser-alerts')).toBe(true);
+    expect(text()).not.toContain('got no answer');
     browser.sub = null;
     signedUp.clear();
     await act(async () => receive(snapshot()));
@@ -418,9 +445,12 @@ describe('alerts in this browser', () => {
     ['Brave with its push service off', 'Registration failed - push service error', { brave: {} }, 'switch on “Use Google services for push messaging”, start Brave again'],
     ['a browser that has no push service', 'Registration failed - push service not available', {}, 'This browser has no service that brings alerts. Use Chrome'],
     ['a network that keeps it away', 'Registration failed - could not connect to push server', {}, 'could not reach the service that brings its alerts. Check your internet connection'],
-  ])('says what to do in %s', async (_case, message, more, words) => {
+    ['Brave on such a network', 'Registration failed - could not connect to push server', { brave: {} }, 'could not reach the service that brings its alerts. Check your internet connection'],
+    ['a browser that does not trust the address', 'An SSL certificate error occurred', {}, `open ${BRAND.name} at one with a certificate that it trusts`, 'SecurityError'],
+    ['a browser that keeps no data', 'Failed to register a ServiceWorker: The user denied permission to use Service Worker.', {}, "let this address keep data, in the browser's settings", 'NotSupportedError'],
+  ])('says what to do in %s', async (_case, message, more, words, name = 'AbortError') => {
     Object.assign(navigator, more);
-    subscribe.mockRejectedValueOnce(new DOMException(message, 'AbortError'));
+    subscribe.mockRejectedValueOnce(new DOMException(message, name));
     const said = await failedPress();
     expect(said).toContain(words);
     expect(said).not.toContain('Registration failed');
@@ -723,6 +753,7 @@ describe('alerts in this browser', () => {
     ['Chrome or Edge', 'windowsEdge', {}, 'Press the icon left of the address, allow them there and come back here. A private window may never allow them'],
     ['Safari on a Mac', 'mac', { location: { hostname: 'dusk.example.com', port: '' } }, "Allow them in Safari's settings, under Websites, then come back here. A private window may never allow them, so use a normal one. Questions, approvals"],
     ['Safari on the computer itself', 'mac', { location: { hostname: '127.0.0.1', port: '8470' } }, `If you chose Allow, another page at “127.0.0.1” has alerts already. Open ${BRAND.name} at http://localhost:8470 then.`],
+    ['an app that Edge installed', 'windowsEdge', home, 'Press the dots in the title bar, open the settings of this app, allow them there'],
     ['an iPhone that has it on the Home Screen', 'iphone', home, `This iPhone blocks notifications from ${BRAND.name}. Allow them in its settings, under Notifications`],
   ])('says where %s allows them again', async (_browser, agent, more, words) => {
     browser.permission = 'denied';

@@ -46,7 +46,10 @@ function nameTaken(): string {
 function blockedText(): string {
   const { device, browser } = thisDevice();
   if (browser === 'home') {
-    return `This ${deviceWord(device)} blocks notifications from ${BRAND.name}. Allow them in its settings, under Notifications, then come back here.`;
+    // On Windows and Linux the browser that installed this app decides, elsewhere the device.
+    return device === 'windows' || device === 'linux'
+      ? `Your browser blocks notifications from ${BRAND.name}. Press the dots in the title bar, open the settings of this app, allow them there and come back here.`
+      : `This ${deviceWord(device)} blocks notifications from ${BRAND.name}. Allow them in its settings, under Notifications, then come back here.`;
   }
   const allow = browser === 'safari'
     ? "Allow them in Safari's settings, under Websites, then come back here."
@@ -124,7 +127,12 @@ export function notTurnedOn(err: unknown): AlertMessage {
     // The server takes every sign-up but one whose push service is not on its list.
     if (err instanceof ApiError && err.status === 400 && err.isServerJsonError) return `${err.message} ${useAnother()}`;
     if (!(err instanceof DOMException)) return failureText(err);
-    if ('brave' in navigator && err.name !== 'TimeoutError') {
+    // It did not let the page's own worker in, before any push service was asked.
+    if (['SecurityError', 'NotSupportedError'].includes(err.name)) {
+      return `Your browser does not let ${BRAND.name} work in the background, which alerts need. If it warned you about this address, open ${BRAND.name} at one with a certificate that it trusts. If not, let this address keep data, in the browser's settings.`;
+    }
+    // With its service on, Brave fails like any other browser: too late, or without a connection.
+    if ('brave' in navigator && err.name !== 'TimeoutError' && !/could not connect/.test(err.message)) {
       return 'Brave comes with its service for alerts switched off. Open brave://settings/privacy, switch on “Use Google services for push messaging”, start Brave again and turn on alerts.';
     }
     if (/not available/.test(err.message)) return `This browser has no service that brings alerts. ${useAnother()}`;

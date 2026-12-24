@@ -60,8 +60,11 @@ async function testHere(sub: PushSubscription | null): Promise<Outcome> {
       return { ...TEST_SENT, later };
     }
     test.giveUp();
-    // The server does not know this browser, or not any more, so its sign-up is of no use.
-    if (!result?.refusal) await sub?.unsubscribe().catch(() => false);
+    // The server does not know this browser, or not any more, so its sign-up is of no use. Another window may
+    // have made a new one since, and a browser can end that one in place of the old.
+    if (sub && !result?.refusal && (await signUp().catch(() => null))?.endpoint === sub.endpoint) {
+      await sub.unsubscribe().catch(() => false);
+    }
     return testRefused(result?.refusal ?? null);
   } catch (err) {
     test.giveUp();
@@ -92,8 +95,11 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     // Only the newest read counts, and none while a change of ours is on its way.
     if (read !== reads.current || work.current) return;
     // Another window turned them on after a press here got no answer. That press is done with, or this
-    // window would turn alerts on again once they are off.
-    if (next.state === 'on') wanted.current = false;
+    // window would turn alerts on again once they are off. So is what the page says about it.
+    if (next.state === 'on' && wanted.current) {
+      wanted.current = false;
+      setMessage(null);
+    }
     setAlerts(next);
   }, [vapidPublicKey, renewing]);
   useAgainWhenBack(alerts.state === 'unknown', () => void check());
@@ -167,8 +173,18 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
     return true;
   };
 
+  /** Has a press wait for the change or test on its way, and says whether it is still the newest one after that. */
+  const itsTurn = async (what: 'on' | 'off') => {
+    const press = ++presses.current;
+    setBusy(what);
+    setMessage(null);
+    await work.current;
+    return press === presses.current;
+  };
+
   const turnOn = async () => {
-    if (work.current) return;
+    // Nothing to add to a sign-up or a test. But whoever switches back on while alerts go off wants them on.
+    if (work.current && (busy !== 'off' || !(await itsTurn('on')))) return;
     const press = ++presses.current;
     wanted.current = true;
     setBusy('asks');
@@ -186,12 +202,7 @@ export function useBrowserAlerts(pushStatus: DashboardSnapshot['pushStatus'], re
 
   const turnOff = async () => {
     // A sign-up or a test can take half a minute or longer. The press counts, and its turn comes after that.
-    if (work.current) {
-      presses.current += 1;
-      setBusy('off');
-      setMessage(null);
-      await work.current;
-    }
+    if (work.current && !(await itsTurn('off'))) return;
     return run('off', async () => {
       const sub = await signUp();
       // Nothing may sign this browser up again behind the person's back, also not on the next visit.
