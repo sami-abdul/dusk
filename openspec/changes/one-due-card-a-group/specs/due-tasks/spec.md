@@ -54,6 +54,12 @@ A task that the person closed, hid or put off with its card SHALL stay so for th
 ### Requirement: Due Tasks Follow Their Group
 When a task goes to another group, it SHALL go to the card there at once, and SHALL stay open, closed, hidden or put off as it was. That SHALL alert nothing and SHALL mark nothing as new. No card SHALL show a task under a group that it has left. The same SHALL hold when a group goes into another one, and for the first start after an update that finds a card with tasks of several trackers or groups.
 
+A task that is new since the groups were last looked for SHALL stand in the group of its tracker project, when all of that project stands in one group. Else it SHALL stand in no group until the next look.
+
+#### Scenario: A new task
+- **WHEN** a task that is due today is new in a project of "Northwind"
+- **THEN** it is on the card of "Northwind" with the read that brings it, or on one of its own there when the person closed that card today
+
 #### Scenario: A project moves
 - **WHEN** a project with a due task goes from "Acme" to "Northwind", and both groups have an open card of that tracker
 - **THEN** the task is on the card of "Northwind" and off the one of "Acme" with the next event, and no alert is sent

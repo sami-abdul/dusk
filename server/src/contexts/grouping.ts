@@ -18,7 +18,7 @@ export type GroupOf = (workspace: string, what?: { machine: string } & ({ id: st
 
 /** The stored rows that stand in a group, and what each says besides its workspace of where that is. */
 const FILED = {
-  tracker_items: ['source', 'issue_key'],
+  tracker_items: ['source', 'issue_key', 'project_name'],
   t3_projects: ['id'],
   workstreams: ['thread_id', 'thread_link'],
   comms_items: ['id', 'thread_id', 'thread_link'],
@@ -168,7 +168,7 @@ export class Grouping {
     };
     switch (table) {
       case 'tracker_items':
-        return settle(list.groupOfPlace({ kind: 'task', tracker: says[0] as 'linear' | 'plane', key: says[1]! }));
+        return settle(list.groupOfPlace({ kind: 'task', tracker: says[0] as 'linear' | 'plane', key: says[1]!, project: says[2] }));
       case 't3_projects':
         return settle(list.groupOfPlace({ kind: 't3_project', environmentId: t3EnvironmentId, projectId: says[0]! }));
       case 'workstreams':

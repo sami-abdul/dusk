@@ -9,6 +9,7 @@ There is one card a day for each workspace of the settings file. Without such a 
 - The tasks that are due stand on one card for each tracker and each group. Tasks in no group get one card for each tracker, in no group.
 - What the person does to one of these cards reaches only its own tasks. A remembered priority and "Always hide" keep to its tracker and its group, and go into no other group. Rules from before the update go on as they are.
 - A task that was closed, hidden or put off today stays so. What comes up after that comes up without it. Until now, one new task brought back all that was closed.
+- A task that is new in a project of a group is on the card there at once. Until now it stood in no group before the next look for groups, minutes later, which nobody saw as long as all shared one card.
 - When a project goes to another group, its due tasks go to the card there at once. They keep what the person did to them, nothing alerts and nothing looks new.
 - The first start after the update deals out the cards of before in the same way, closed ones and those that were put off too.
 - The list of a group for each task on a card, and what was built around it, goes: a card stands in one group, or in none.
@@ -35,6 +36,7 @@ Which card a task stands on:
 - `server/src/linked-accounts/account-reads.ts`: hands over what the trackers said, and no longer knows how the cards are kept
 - `server/src/db.ts`: a copy of a card for a part of its tasks, a card in its group, cards of a workspace that is gone, and the column with a group for each task, which goes
 - `server/src/contexts/`: a card stands in the group of its tasks, and nothing takes tasks of hidden groups off a card any more
+- `server/src/workstreams/found/filing.ts` and `server/src/workstreams/found/list.test.ts`: the group of a task that is new since the last look, by its tracker project
 - `server/src/sync.ts` and `server/src/index.ts`: use that
 
 What a rule reaches:

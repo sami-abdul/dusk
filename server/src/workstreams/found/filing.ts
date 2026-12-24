@@ -24,7 +24,8 @@ export interface FiledThread {
 /** Something that has no thread: a repository such as `github.com/northwind/web`, a task such as `NW-131`, or a T3 project. */
 export type FiledPlace =
   | { kind: 'repository'; key: string }
-  | { kind: 'task'; tracker: 'linear' | 'plane'; key: string }
+  /** `project` is what its tracker calls the project that it is in, for one that came after the last look. */
+  | { kind: 'task'; tracker: 'linear' | 'plane'; key: string; project?: string | null }
   /** `repository` is the one it is in now, as its machine says, for a project that was not looked at since the start. */
   | { kind: 't3_project'; environmentId: string; projectId: string; repository?: WorkRepository | null };
 
@@ -116,6 +117,13 @@ class Filed {
     const words = wordsOf(title);
     const group = this.names.find((one) => one.words.every((word, i) => word === words[i]));
     return group && mayHold(this.list!.work, group.key, place) ? group.id : undefined;
+  }
+
+  /** The group that a whole tracker project stands in, by its name there, or null when that is not exactly one. Plane says of each module which project it is in. */
+  ofProject(tracker: 'linear' | 'plane', name: string): string | null {
+    const here = [...this.list?.work.places.values() ?? []].filter((place) => place.kind === tracker && (place.name === name || (tracker === 'plane' && place.over.has(name))));
+    const groups = new Set(here.map(({ id }) => this.places.get(id) ?? null));
+    return groups.size === 1 ? [...groups][0] : null;
   }
 
   private fileTheRest({ facts, work, heads }: FoundList, rows: readonly Listed[]) {
@@ -215,7 +223,12 @@ export class Filer {
     /** Of what the list does not know: nobody can say as long as one of those that could know it sent nothing. */
     const notKnown = (isAway: (list: FoundList) => boolean) => (!list || isAway(list) ? undefined : null);
     const groupAt = (place: FiledPlace): Maybe<string> => {
-      if (place.kind === 'task') return tasks.get(`${place.tracker}:${place.key.toUpperCase()}`) ?? notKnown(({ away }) => away.tools.has(place.tracker));
+      if (place.kind === 'task') {
+        const { tracker, key, project } = place;
+        const id = `${tracker}:${key.toUpperCase()}`;
+        const group = project && !tasks.has(id) ? filed.ofProject(tracker, project) : tasks.get(id);
+        return group ?? notKnown(({ away }) => away.tools.has(tracker));
+      }
       if (place.kind === 't3_project') {
         const { environmentId, projectId: id, repository = null } = place;
         return places.get(projects.get(`${environmentId}:${id}`) ?? projectPlace(environmentId, { id, repository }));

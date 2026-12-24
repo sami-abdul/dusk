@@ -695,6 +695,22 @@ describe('the filing', () => {
     expect(filing.groups).toEqual(found.answer().groups.map(({ id, name, hidden }) => ({ id, name, hidden })));
   });
 
+  it('knows the group of a task that came after the look by the project that it is in, when all of that is in one', async () => {
+    const life = busy();
+    const module = (name: string, over: string, key: string) => row('plane:planeModules', name, over, [[key, 'Two shifts']]);
+    const more = [module('Northwind Rota', 'Services', 'SV-1'), module('Contoso Podcast', 'Services', 'SV-2'), module('Contoso Kitchen', 'House', 'HS-1')];
+    const found = start(source({ ...life, board: [...life.board, ...more] }));
+    await look(found);
+    const [northwind, contoso] = found.answer().groups.map(({ id }) => id);
+    const at = (tracker: 'linear' | 'plane', key: string, project?: string | null) => found.filing().groupOfPlace({ kind: 'task', tracker, key, project });
+    expect([at('linear', 'NW-99', 'Platform'), at('plane', 'HS-9', 'House')]).toEqual([northwind, contoso]);
+    // One project with a module of each client.
+    expect([at('plane', 'SV-1', 'Services'), at('plane', 'SV-2', 'Services'), at('plane', 'SV-9', 'Services')]).toEqual([northwind, contoso, null]);
+    expect([at('plane', 'NW-99', 'Platform'), at('linear', 'NW-99', 'Lab'), at('linear', 'NW-99', null), at('linear', 'NW-99')]).toEqual([null, null, null, null]);
+    // Of one that it knows, the list itself says it.
+    expect(at('linear', 'NW-31', 'House')).toBe(northwind);
+  });
+
   it('is the same one until an answer of it changes, and says so once for each new one', async () => {
     const life = busy();
     const refiled = vi.fn();
