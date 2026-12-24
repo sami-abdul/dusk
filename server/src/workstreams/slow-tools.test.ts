@@ -21,11 +21,13 @@ let access: Record<Tool, LinkedTrackerAccess | null>;
 let routes: ReturnType<typeof registerTrackerWorkstreamsRoutes>;
 const broadcast = vi.fn();
 const onRead = vi.fn();
-const runGh = vi.fn(async () => '[]');
+/** What the GitHub CLI says about a repository without an open pull request. */
+const noPulls = JSON.stringify([{ data: { viewer: { login: 'dana' }, repository: { pullRequests: { nodes: [], pageInfo: { hasNextPage: false } } } } }]);
+const runGh = vi.fn(async () => noPulls);
 
 const config = {
   planeBaseUrl: 'https://api.plane.so', planeWorkspaceSlug: 'northwind', planeEnvFile: '', linearEnvVar: 'NONE', linearEnvFile: '',
-  operatorNames: [], prReviewerRules: [], workspaces: [{ id: 'work', label: 'Work', trackerSources: ['linear', 'plane'] }],
+  operatorNames: [], prReviewerRules: [], workspaces: [{ id: 'work', label: 'Work', trackerSources: ['linear', 'plane'], githubRepos: ['northwind/app'] }],
 } as unknown as TrackerConfig;
 
 beforeEach(() => {
@@ -49,7 +51,7 @@ afterEach(async () => {
 
 const asked = (tool: Tool) => services.services[tool].requests.length;
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
-/** What the page gets when it opens, or after a press on Refresh. */
+/** What the page gets when it opens, or after a press on Check now. */
 async function page(press = false) {
   const res = app.inject(press ? { method: 'POST', url: '/api/workstreams/tracker/refresh' } : { url: '/api/workstreams/tracker' });
   let answer: TrackerSnapshot | undefined;
@@ -80,12 +82,11 @@ describe('a slow tool', () => {
     expect(await page()).toMatchObject({ shows: ['Issue 1'], tookMs: 100 });
     expect(asked('plane')).toBe(1);
 
-    broadcast.mockClear();
     onRead.mockClear();
     go();
     await pass(0);
-    expect(broadcast.mock.calls).toEqual([[{ changed: [], syncedAt: expect.any(String), reload: true }]]);
-    expect(onRead).toHaveBeenCalledTimes(1);
+    // Open windows hear of it in any case, as they still name it.
+    expect(onRead.mock.calls).toEqual([[true]]);
     expect(await page()).toEqual({ shows: ['Issue 1', 'Work item 1'], unavailable: [], tookMs: 100 });
     expect(routes.asked().get('plane')).toEqual({ account: 'linked:1', hasAnswered: true });
   });
@@ -96,23 +97,43 @@ describe('a slow tool', () => {
     services.linear.team = [make.linearIssue(2)];
     await pass(CACHE_MS + MOMENT_MS);
     expect(await page()).toEqual({ shows: ['Issue 2', 'Work item 1'], unavailable: [], tookMs: 100 });
-    // A press asks the others again and waits for them only.
+    // A press asks the others again and waits for them only. This one is named, or the press would seem to have done nothing.
     services.linear.team = [make.linearIssue(3)];
-    expect(await page(true)).toEqual({ shows: ['Issue 3', 'Work item 1'], unavailable: [], tookMs: 100 });
+    expect(await page(true)).toEqual({ shows: ['Issue 3', 'Work item 1'], unavailable: [], reading: ['plane'], tookMs: 100 });
     services.plane.projects = [make.planeProject(1, [make.planeIssue(4)])];
     go();
     await pass(0);
-    expect(await page()).toMatchObject({ shows: ['Issue 3', 'Work item 4'] });
+    expect(await page()).toEqual({ shows: ['Issue 3', 'Work item 4'], unavailable: [], tookMs: 100 });
+    // The next time that it is slow by itself, nobody asked.
+    hold('plane');
+    await pass(CACHE_MS + MOMENT_MS);
+    expect(await page()).toEqual({ shows: ['Issue 3', 'Work item 4'], unavailable: [], tookMs: 100 });
+  });
+
+  it('is named after a press that asks it, and also when that is the GitHub CLI', async () => {
+    await page();
+    const go = hold('plane');
+    const gh = Promise.withResolvers<string>();
+    runGh.mockReturnValueOnce(gh.promise);
+    const { tookMs, ...rest } = await page(true);
+    expect(rest).toEqual({ shows: ['Issue 1', 'Work item 1'], unavailable: [], reading: ['plane', 'github'] });
+    expect(tookMs).toBeLessThanOrEqual(MOMENT_MS + 100);
+    go();
+    await pass(0);
+    expect(await page()).toMatchObject({ reading: ['github'] });
+    gh.resolve(noPulls);
+    await pass(0);
+    expect(await page()).toEqual({ shows: ['Issue 1', 'Work item 1'], unavailable: [], tookMs: 100 });
   });
 
   it('shows nothing of an account that was taken away while it was read', async () => {
     const go = hold('plane');
     await page();
     access.plane = null;
-    broadcast.mockClear();
+    onRead.mockClear();
     go();
     await pass(0);
-    expect(broadcast).not.toHaveBeenCalled();
+    expect(onRead).not.toHaveBeenCalled();
     expect(await page()).toEqual({ shows: ['Issue 1'], unavailable: [], tookMs: 100 });
   });
 });
@@ -122,6 +143,7 @@ describe('a tool that fails', () => {
     answers('plane', { status: 503 });
     expect(await page()).toMatchObject({ shows: ['Issue 1'], unavailable: ['plane'] });
     const before = [asked('linear'), runGh.mock.calls.length];
+    expect(before).toEqual([1, 1]);
     await pass(COLD_RETRY_MS);
     expect(asked('plane')).toBe(2);
     answers('plane', null);

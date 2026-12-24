@@ -159,6 +159,8 @@ describe('what stands above and in place of the list', () => {
   it('names a tool that is still being read once the list is there, and not while everything is', () => {
     expect(told({}, { reading: ['plane'] })).toContain('|Plane is still being read. Its work here may be old or missing.|');
     expect(told({}, { reading: ['plane', 'linear'] })).toContain('|Plane and Linear are still being read. Their work here may be old or missing.|');
+    // One that could not be read before is said once.
+    expect(told({}, { reading: ['plane'], unavailable: ['plane'] })).not.toContain('could not be read');
     expect(told({ state: 'reading' }, { reading: ['plane'] })).not.toContain('still being read');
     expect(told({})).not.toContain('still being read');
   });

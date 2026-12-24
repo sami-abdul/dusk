@@ -804,6 +804,20 @@ describe('when it looks', () => {
     expect([facts.mock.calls.length, vi.getTimerCount()]).toEqual([4, 0]);
   });
 
+  it('tells the windows that a tool has been read, also when all is as they last heard', async () => {
+    const told: string[] = [];
+    const found = start(source(busy()), { announce: ({ state }) => told.push(state) });
+    found.start();
+    await pass(60_000);
+    told.length = 0;
+    found.noticed();
+    await pass(1_100);
+    expect(told).toEqual([]);
+    found.noticed(true);
+    await pass(1_100);
+    expect(told).toEqual(['done']);
+  });
+
   it('looks when somebody opens the list, since nobody said what the machines sent while no window was open', async () => {
     const from = source(busy());
     const facts = vi.fn(from.facts);

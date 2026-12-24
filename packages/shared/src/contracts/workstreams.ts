@@ -70,7 +70,7 @@ export interface TrackerReading {
   unavailable: WorkstreamSource[];
   /** Those of `unavailable` that stay so until the person connects them again. Left out when there are none. */
   signedOut?: WorkstreamSource[];
-  /** Those whose first read takes longer than the others, so nothing of them is here yet. Left out when there are none. */
+  /** Those that take longer than the others: at their first read, or when the person asked for one. Left out when there are none. */
   reading?: WorkstreamSource[];
   /** How many open issues of a tracker came without something the tab needs and are missing here. Left out when there are none. */
   unreadable?: Partial<Record<Tracker, number>>;
@@ -99,8 +99,8 @@ export interface WorkstreamsUpdatedEvent {
   /** When the trackers were last read, as `GET /api/workstreams/tracker` reports it. */
   syncedAt: string | null;
   /**
-   * True after every read, and after a tracker was disconnected: open windows read again even when `syncedAt` is the
-   * same. It names the oldest read of all, so it can stay while another tool has news.
+   * True after a tracker was disconnected, or began to wait for a new sign-in or key: open windows read
+   * again even when `syncedAt` is the same, as it is when nothing newer could be read.
    */
   reload?: boolean;
   /** What the person disconnected. Open windows take its rows off at once. */

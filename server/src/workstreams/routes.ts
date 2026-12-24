@@ -35,7 +35,6 @@ export function registerTrackerWorkstreamsRoutes(
       retry = setTimeout(() => { retry = undefined; scheduled?.(true); }, delayMs);
       retry.unref?.();
     },
-    onLate: (syncedAt) => broadcast?.({ changed: [], syncedAt, reload: true }),
   });
   const url = '/api/workstreams/tracker';
   /** A read that leaves no source waiting out a cold failure drops the early retry. */
@@ -90,11 +89,18 @@ export function registerTrackerWorkstreamsRoutes(
   // The server decides when the board is read again, so open windows only fetch what it holds.
   if (refreshMs && refreshMs > 0) {
     let running = false;
+    /** The trackers that waited for the person when the windows last heard of it. */
+    let told = '';
     scheduled = (due = false) => {
       if (running || !listening?.()) return;
       running = true;
       settled(due ? tracker.retry() : tracker.round())
-        .then(({ syncedAt }) => broadcast?.({ changed: [], syncedAt, reload: true }))
+        .then(({ syncedAt, signedOut = [] }) => {
+          // One that begins to wait leaves the read time as it was, so windows are asked to read again.
+          const waits = signedOut.join();
+          broadcast?.({ changed: [], syncedAt, ...(waits === told ? {} : { reload: true }) });
+          told = waits;
+        })
         .catch((err) => app.log.warn({ err }, 'scheduled tracker read failed'))
         .finally(() => { running = false; });
     };

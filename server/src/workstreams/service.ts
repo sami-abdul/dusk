@@ -30,10 +30,11 @@ export interface TrackerDependencies {
   warn?: (message: string, details: Record<string, unknown>) => void;
   /** Called when a source failed that has nothing to show yet, with the time until it should be read again. */
   retrySoon?: (delayMs: number) => void;
-  /** Called after each read, also one that gave up, and when more is known of the tasks of a project. */
-  onRead?: () => void;
-  /** Called when a source has been read that nobody waited for any longer. */
-  onLate?: (syncedAt: string | null) => void;
+  /**
+   * Called after each read, also one that gave up, and when more is known of the tasks of a project. `isOver`: a source
+   * has been read that nobody waited for any longer, and a page may still name it.
+   */
+  onRead?: (isOver?: boolean) => void;
   /** Whether a page is open. The tasks of whole projects are read only then. */
   isWatched?: () => boolean;
 }
@@ -101,6 +102,8 @@ interface Line {
   running?: Promise<void>;
   /** Whoever asked went on without the read that is running, so its end is told. */
   isLate?: boolean;
+  /** The person wants to know what is new there, so the page names it until it has been read, also when it shows what was there before. */
+  isPressed?: boolean;
   /** Whether the last try brought everything. Null before the first. */
   isWhole: boolean | null;
   /** It failed and has nothing to show, so the server asks it again soon. */
@@ -282,8 +285,10 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     const those = (which: (one: Source) => unknown) => all.flatMap(([name, one]) => (which(one) ? name : []));
     const signedOut = those(({ waits }) => waits);
     const unavailable = those(({ waits, isWhole }) => waits || isWhole === false);
-    const reading = those(({ isLate, kept }) => isLate && !kept);
     if (cli.isWhole === false && !unavailable.includes('github')) unavailable.push('github');
+    const isAwaited = ({ isLate, isWhole, isPressed }: Line) => isLate && (isWhole === null || isPressed);
+    const reading = those(isAwaited);
+    if (isAwaited(cli) && !reading.includes('github')) reading.push('github');
     const workstreams = all.flatMap(([, { kept }]) => structuredClone(kept?.rows ?? []));
     const unreadable = Object.fromEntries(all.flatMap(([name, { kept }]) => (kept?.unreadable ? [[name, kept.unreadable]] : [])));
     // One that both name is listed once, as the account knows it. Only the GitHub CLI has the names of its teams.
@@ -317,13 +322,12 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   function ask(one: Line): void {
     one.running ??= one.load().finally(() => {
       const wasLate = one.isLate;
-      Object.assign(one, { running: undefined, isLate: false });
+      Object.assign(one, { running: undefined, isLate: false, isPressed: false });
       if (!wasLate) return;
-      const { syncedAt } = current();
+      snapshot = undefined;
+      tune();
       // The account may be gone by now, and then there is no news.
-      if (!lines().includes(one)) return;
-      told();
-      deps.onLate?.(syncedAt);
+      if (lines().includes(one)) told(true);
     });
   }
 
@@ -341,8 +345,8 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   }
 
   /** Whoever goes by the rows looks again, and a source that has nothing to show yet is asked again soon. */
-  function told(): void {
-    deps.onRead?.();
+  function told(isOver = false): void {
+    deps.onRead?.(isOver);
     const soonest = Math.min(...lines().filter(({ isCold }) => isCold).map(({ restsUntil }) => restsUntil));
     if (Number.isFinite(soonest)) deps.retrySoon?.(Math.max(SOONEST_RETRY_MS, soonest - now()));
   }
@@ -365,11 +369,19 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     return current();
   }
 
+  /** Reads all of them, whether they rest or not, because the person wants to know what is new. */
+  function press(): Promise<SourceSnapshot> {
+    tune();
+    for (const one of lines()) one.isPressed = true;
+    snapshot = undefined;
+    return read(() => true);
+  }
+
   /** The tracker's own name for the account, without where it reads, which one that waits for a new key no longer says. */
   const nameOf = (account: string) => account.split(':').slice(0, 2).join(':');
   return {
     /** The last read of each source, read again where that is too old. A person's press reads them all. */
-    get: (force = false) => read(force ? () => true : one => now() >= Math.max(one.freshUntil, one.restsUntil)),
+    get: (force = false) => (force ? press() : read(one => now() >= Math.max(one.freshUntil, one.restsUntil))),
     /** The server's own round. It leaves out what still rests after a long read or a failure. */
     round: () => read(one => now() >= one.restsUntil),
     /** Asks the sources again that failed and have nothing to show yet. */

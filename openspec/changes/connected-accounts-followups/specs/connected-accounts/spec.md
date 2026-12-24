@@ -154,15 +154,19 @@ Workstreams SHALL show every item that Linear or Plane could give, whatever else
 - **THEN** the read asks for nothing more after three requests without an answer, and what came before shows
 
 ### Requirement: Each Tool Of Workstreams Is Read On Its Own
-Workstreams SHALL read Linear, Plane and GitHub each on its own, and never one of them twice at once. Whoever asks for the work of the tools SHALL wait five seconds at most and get what is there by then. The very first list after a start may still wait up to a minute for linked machines. A tool whose first read takes longer SHALL be named on the page until its work is there, and the work SHALL then show without a press. A tool that fails SHALL cost the others neither a row nor a request, and when it has nothing to show it SHALL be asked again within a minute. When one account is connected, changed or taken away, what the other tools brought SHALL stay.
+Workstreams SHALL read Linear, Plane and GitHub each on its own, and never one of them twice at once. Whoever asks for the work of the tools SHALL wait five seconds at most and get what is there by then. The very first list after a start may still wait up to a minute for linked machines. A tool that takes longer at its first read, or after a press on Check now, SHALL be named on the page until it has been read, and what is new there SHALL then show without another press. A tool that fails SHALL cost the others neither a row nor a request, and when it has nothing to show it SHALL be asked again within a minute. When one account is connected, changed or taken away, what the other tools brought SHALL stay.
 
-A tool that asks for a wait and has work to show SHALL be left alone for that long, but for an hour at most, also when another tool is connected meanwhile. After a read that took many requests, the server SHALL leave Linear and Plane alone for up to ten minutes, so that its reads stay well within what each of them allows. A press on Refresh SHALL ask at once in both cases.
+A tool that asks for a wait and has work to show SHALL be left alone for that long, but for an hour at most, also when another tool is connected meanwhile. After a read that took many requests, the server SHALL leave Linear and Plane alone for up to ten minutes, so that its reads stay well within what each of them allows. A press on Check now SHALL ask at once in both cases.
 
 Of Linear, the 1,000 issues that changed last SHALL be read and, when there are more, every open one up to 5,000. When there are more than that, what came SHALL show, and the page SHALL say that Linear could not be read whole. An issue that Linear calls a duplicate SHALL count as finished, in Workstreams and in the Inbox.
 
 #### Scenario: One slow tool in Workstreams
 - **WHEN** Linear answers at once and the first read of Plane takes two minutes
 - **THEN** the work of Linear waits five seconds at most for Plane, the page says that Plane is still being read, and the work of Plane comes by itself
+
+#### Scenario: A press while a tool is slow
+- **WHEN** the person presses Check now, Linear answers at once and Plane takes a minute
+- **THEN** what is new in Linear shows after five seconds at most, the page keeps the work of Plane from before and says that Plane is still being read, and what is new in Plane comes by itself
 
 #### Scenario: One tool fails in Workstreams
 - **WHEN** the first read of Plane fails and Linear answers
@@ -178,7 +182,7 @@ Of Linear, the 1,000 issues that changed last SHALL be read and, when there are 
 
 #### Scenario: A large Plane workspace in Workstreams
 - **WHEN** a read of Plane took 100 requests
-- **THEN** the server reads it again after five minutes, or at once when the person presses Refresh
+- **THEN** the server reads it again after five minutes, or at once when the person presses Check now
 
 #### Scenario: A duplicate in Linear
 - **WHEN** an issue is closed in Linear as a duplicate of another

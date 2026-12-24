@@ -44,7 +44,7 @@ export function WorkNotes({ answer: { finding, tools }, failed, listed, onReadAg
   const { state, by, reason, note, missing } = finding;
   const plan = finding.plan ?? 'Your plan';
   const signedOut = tools.signedOut ?? [];
-  const unread = tools.unavailable.filter((tool) => !signedOut.includes(tool));
+  const unread = tools.unavailable.filter((tool) => !signedOut.includes(tool) && !tools.reading?.includes(tool));
   const names = (list: readonly WorkstreamSource[]) => listWords(list.map((tool) => TOOL_NAMES[tool]));
   const looking = lookingWords(finding);
   // A plan that is full or silent may answer the next time. The others need a choice of the person first.

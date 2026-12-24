@@ -2180,7 +2180,7 @@ export async function createApp(opts?: {
     broadcast: (event) => pages.send('workstreams_updated', event),
     listening: () => pages.size > 0,
     refreshMs: opts?.disableTimer ? 0 : WORKSTREAMS_REFRESH_MS,
-    onRead: () => foundWorkstreams.noticed(),
+    onRead: (isOver) => foundWorkstreams.noticed(isOver),
     ...opts?.trackerDeps,
   });
   const foundWorkstreams = new FoundWorkstreams({

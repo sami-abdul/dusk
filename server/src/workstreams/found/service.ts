@@ -271,8 +271,12 @@ export class FoundWorkstreams {
     this.finder.sorterChanged();
   }
 
-  /** To call on any news from the machines, the Inbox or the tools. Open windows hear of it when it changed the list. */
-  noticed(): void {
+  /**
+   * To call on any news from the machines, the Inbox or the tools. Open windows hear of it when it changed the list, and
+   * in any case when a tool `isOver`: it has been read, and one of them may still say that it is being read.
+   */
+  noticed(isOver = false): void {
+    if (isOver) this.told = '';
     this.finder.noticed();
   }
 
