@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { draftIdsOf } from '@dusk/shared/drafts';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
 import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, type ThreadOrigin } from '../config.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
@@ -5186,11 +5187,12 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   const finishedDraftIds = new Set<string>();
   let answersDraftNote = false;
   let hadDoneToNote = false;
+  const draftIdsIn = (ask: EvaluatedThreadAsk): string[] => draftsOf(ask).map((d) => nameDraft(ask.messageId, d).id);
   const holdsUnansweredDraft = (ask: EvaluatedThreadAsk): boolean =>
-    draftsOf(ask).some((d) => {
-      const { id } = nameDraft(ask.messageId, d);
-      return !notedDraftIds.has(id) && !answeredDraftIds.has(id);
-    });
+    draftIdsIn(ask).some((id) => !notedDraftIds.has(id) && !answeredDraftIds.has(id));
+  /** This draft and the others of its message. A reply on their card answers them all. */
+  const withItsMessage = (draftId: string): string[] =>
+    [...openAsks, ...resolvedAsks].map(draftIdsIn).find((ids) => ids.includes(draftId)) ?? [draftId];
   /** Whether message `i` takes back the one draft that an ask is about, without asking the same again. */
   const endsWithDraft = (ask: EvaluatedThreadAsk, i: number, newer: NewerDrafts): boolean => {
     const draft = askedDraftOf(ask);
@@ -5235,7 +5237,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       // Keep-open / deferral replies never block a later cycle DONE.
       const dispatchRec = dispatches.get(i);
       if (dispatchRec?.draftId) notedDraftIds.add(dispatchRec.draftId);
-      if (dispatchRec?.answeredDraftId) answeredDraftIds.add(dispatchRec.answeredDraftId);
+      if (dispatchRec?.answeredDraftId) for (const id of withItsMessage(dispatchRec.answeredDraftId)) answeredDraftIds.add(id);
       answersDraftNote = Boolean(dispatchRec?.draftId);
       const rawMsgText = msg.text ?? '';
       const scopedHeaderMatch = rawMsgText.match(/^(?:(?:min|max)\s+lane\s+)?\[Re:\s*([^\n\]]+)\]\r?\n/i);
@@ -7676,7 +7678,7 @@ async function readT3History(
         // The same rule as in `upsertCard`: a later draft that still waits is an ask of its own.
         const isFreshEpisode =
           Number.isFinite(inputAskMs) &&
-          (meta.resolutionNote === 'pr_closed' || (card.metadata.draftId && !options?.isDraftClosed?.(card.metadata.draftId))
+          (meta.resolutionNote === 'pr_closed' || (card.metadata.draftId && draftIdsOf(card.metadata).some((id) => !options?.isDraftClosed?.(id)))
             ? Boolean(card.askMessageId) &&
               card.askMessageId !== (meta.askMessageId ?? null) &&
               Number.isFinite(existingAskMs) &&

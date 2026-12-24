@@ -177,6 +177,75 @@ describe('A draft in a thread', () => {
   });
 });
 
+describe('Two drafts for one person in one message', () => {
+  const WHICH = ASKS('Which one shall I send?');
+  const OPTIONS = ['Hi Dana, shall we meet on Monday?', 'Hi Dana, does Monday suit you?'];
+  const options = thread('options', 'Options',
+    ['assistant', `${draft('Dana Reyes', 'Hi Dana, an older one.')}\n\n${WHICH}`],
+    ['assistant', `Two ways to say it.\n\n${OPTIONS.map((one) => draft('Dana Reyes', one)).join('\n\n')}\n\n${WHICH}`]);
+  /** The drafts that wait, in the order of the page. */
+  const listed = async (d: Dusk) => ((await d.call('GET', '/snapshot')).body.comms as CommsItem[]).filter((item) => item.state === 'pending_review');
+  const start = async (way: 'link' | 'reader') => {
+    const history = ownHistory();
+    const studio = await anotherMachine();
+    for (const t3 of [history, studio]) t3.hold(...options);
+    const d = await here(studio, way === 'reader' ? history.config : {});
+    // The reader's drafts can be there before the connection, over which a note goes out.
+    await vi.waitFor(async () => {
+      expect((await d.feed()).environments[0].status).toBe('online');
+      expect(await listed(d)).toHaveLength(2);
+    }, { timeout: 5000 });
+    return { d, studio };
+  };
+
+  for (const way of ['link', 'reader'] as const) {
+    it(`wait side by side as they were written, on one card, in a thread that the ${way} read`, async () => {
+      const { d, studio } = await start(way);
+      const both = await listed(d);
+      expect(both.map((item) => item.fullText)).toEqual(OPTIONS);
+      const ids = both.map((item) => item.id);
+      const [card] = cards(d);
+      expect(card.metadata).toMatchObject({ draftIds: ids, draftId: ids[0], draftBody: OPTIONS[0] });
+
+      // The card asks about both, so it stays as long as one of them waits.
+      expect(await d.call('POST', `/comms/${ids[1]}/action`, { action: 'approved_sent' })).toMatchObject({ status: 200 });
+      expect(studio.state.answers).toHaveLength(1);
+      expect((await listed(d)).map((item) => item.fullText)).toEqual([OPTIONS[0]]);
+      expect(cards(d).map((one) => one.id)).toEqual([card.id]);
+      await d.call('POST', `/comms/${ids[0]}/action`, { action: 'archive' });
+      expect([await listed(d), cards(d)]).toEqual([[], []]);
+    });
+  }
+
+  it('are not confirmed by the button of the whole card, which names none of them', async () => {
+    const { d, studio } = await start('link');
+    const [card] = cards(d);
+    expect(await d.call('POST', `/cards/${encodeURIComponent(card.id)}/reply`, { message: 'Confirmed sent.', confirmSent: true })).toMatchObject({
+      status: 409, body: { error: 'This card has more than one draft. Confirm each of them by itself.', dispatchFailedBeforeDelivery: true } });
+    expect(studio.state.answers).toEqual([]);
+  });
+
+  it('close and come back with their card', async () => {
+    const { d } = await start('link');
+    const [card] = cards(d);
+    for (const [status, left] of [['done', 0], ['open', 2]] as const) {
+      expect(await d.call('POST', `/cards/${encodeURIComponent(card.id)}/status`, { status })).toMatchObject({ status: 200 });
+      expect(await listed(d)).toHaveLength(left);
+    }
+  });
+
+  it('are both done once the agent is, after an answer to their card', async () => {
+    const { d, studio } = await start('link');
+    const [card] = cards(d);
+    expect(await d.call('POST', `/cards/${encodeURIComponent(card.id)}/reply`, { message: 'Neither, I will call them.' })).toMatchObject({ status: 200 });
+    expect(await listed(d)).toHaveLength(2);
+    const [row, messages] = options;
+    studio.hold(row, [...messages, said('options-3', 'user', studio.state.answers[0], 3), said('options-4', 'assistant', DONE, 4)]);
+    studio.send(studio.updated(studio.rows.get('options')!));
+    await vi.waitFor(async () => expect(await listed(d)).toEqual([]), { timeout: 5000 });
+  });
+});
+
 describe('The thread of a draft', () => {
   it('is listed once in the panel about the person, whichever way it was read', async () => {
     const history = ownHistory();

@@ -70,12 +70,14 @@ export function draftNames(threadId: string, stored: (threadId: string) => reado
   };
 }
 
-/** What a card notes of the first draft in its message. Comms finds the card of a draft by it. */
+/** What a card notes of the drafts in its message: the first one, and the IDs of all when there are more. Comms finds the card of a draft by it. */
 export function draftFacts(messageId: string | null, drafts: readonly DraftBlock[], name: NameDraft) {
   const draft = drafts[0];
   if (!draft) return {};
   const { id, words } = name(messageId, draft);
-  return { draftId: id, draftBody: words, draftContact: draft.contact, draftChannel: normalizeCommsChannel(draft.channel) };
+  const all = new Set(drafts.map((one) => name(messageId, one).id));
+  return { draftId: id, draftBody: words, draftContact: draft.contact, draftChannel: normalizeCommsChannel(draft.channel),
+    ...(all.size > 1 ? { draftIds: [...all] } : {}) };
 }
 
 /** What an agent says when a newer draft is to be used in place of an older one. */
@@ -153,17 +155,24 @@ export function waitingDrafts(
   const { lastHumanIdx } = said;
   const latestDoneMs = said.latestDoneAt ? Date.parse(said.latestDoneAt) : NaN;
   const lastHumanMs = Date.parse(messages[lastHumanIdx]?.created_at ?? '');
-  /**
-   * By person, channel and what is asked, so that drafts which ask for different things stay side by side,
-   * and a newer version that asks the same takes the place of the older one. One that asks nothing is kept
-   * by its own name.
-   */
   const latest = new Map<string, CommsItem>();
+  /**
+   * The newest drafts for a person on a channel about one question, so that drafts which ask for different
+   * things stay side by side, and a newer version that asks the same takes the place of the older ones. All
+   * of one message stay: an agent can write two to choose from. One that asks nothing is kept by its own name.
+   */
+  const places = new Map<string, { from: string | null; ids: Set<string> }>();
   const put = (item: CommsItem) => {
     const place = `${item.contact.trim().toLowerCase()}::${item.channel.toLowerCase()}::${item.askKey ? `ask:${item.askKey}` : `id:${item.id}`}`;
+    const here = places.get(place);
+    if (here && here.from !== null && here.from === item.sourceMessageId) here.ids.add(item.id);
+    else {
+      for (const id of here?.ids ?? []) latest.delete(id);
+      places.set(place, { from: item.sourceMessageId ?? null, ids: new Set([item.id]) });
+    }
     // The one that was put last stands last, so the first is the oldest.
-    latest.delete(place);
-    latest.set(place, item);
+    latest.delete(item.id);
+    latest.set(item.id, item);
     if (latest.size > MAX_AT_ONCE) latest.delete(latest.keys().next().value!);
   };
   /** Those of `farBack` that still wait and have no place yet, newest first. */
@@ -189,7 +198,7 @@ export function waitingDrafts(
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     putUnread(Date.parse(msg.created_at));
     const newer = newerDrafts(msg.text, drafts);
-    for (const [place, older] of latest) if (takesBack(newer, older, noted)) latest.delete(place);
+    for (const [id, older] of latest) if (takesBack(newer, older, noted)) latest.delete(id);
     const askKey = askKeyOf(msg.text, msg.created_at);
     for (const dr of drafts) {
       const { id, words } = name(msg.message_id, dr);

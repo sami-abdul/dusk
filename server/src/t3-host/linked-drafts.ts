@@ -180,7 +180,7 @@ export class LinkedDrafts {
         said.finishedDraftIds, threadId);
       // To the link a question is open until a later one or a person's message. One about a draft ends with it.
       const ended = said.resolvedAsks.flatMap((ask) => (ask.endedWithDraft && ask.messageId ? cardOf(ask.messageId) : []))
-        .filter((card) => !this.store.isDraftHeld(card.metadata.draftId));
+        .filter((card) => !this.store.holdsDraftOf(card));
       for (const card of ended) this.store.updateCardStatus(card.id, 'done', { resolutionNote: 'superseded_in_t3' });
       if (ended.length) this.store.reconcileWorkstreamsFromOpenCards();
     });

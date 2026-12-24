@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { canCheckAgain, isHostAlert, onlyClosesByItself } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import { matchesDraftBodyHash, normalizeDraftReceiptBodyHash, sha256Hex } from '@dusk/shared/decisions';
+import { draftIdsOf } from '@dusk/shared/drafts';
 import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
 import { consentFor, KEEP_NOTHING_HEADER, type ReplyFailure } from '@dusk/shared/types';
 import {
@@ -2596,6 +2597,11 @@ export async function createApp(opts?: {
       };
       if (rejectStaleReply(card)) return reply;
       if (!card) return reply.code(404).send({ error: 'Card not found' });
+      if (body.confirmSent && draftIdsOf(card.metadata).length > 1) {
+        return reply.code(409).send({
+          error: 'This card has more than one draft. Confirm each of them by itself.', dispatchFailedBeforeDelivery: true,
+        });
+      }
       const inComms = asInComms(card);
       const confirmedInComms = (words: string) => ({
         ok: true, keptOpen: store.getCardById(id)?.status === 'open', askSuperseded: false, dispatchedMessage: words,

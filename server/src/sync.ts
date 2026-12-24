@@ -644,7 +644,7 @@ export class SyncEngine {
         // The paired link may have filed it after this pass read the thread, and closes it itself.
         linkedSource(c) ||
         this.settledDuringSync.has(c.threadId) ||
-        this.store.isDraftHeld(c.metadata.draftId)
+        this.store.holdsDraftOf(c)
       ) {
         continue;
       }

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
+import { draftIdsOf } from '@dusk/shared/drafts';
 import { isWhatsAppMacConversation, withoutWhatsAppMediaNote } from '@dusk/shared/whatsapp';
 import {
   dedupeKeyForVaultFilename,
@@ -1002,6 +1003,11 @@ export class Store {
     return typeof draftId === 'string' && (this.heldDrafts.get(draftId) ?? 0) > Date.now();
   }
 
+  /** Whether one of the drafts that a card shows is held. */
+  holdsDraftOf({ metadata }: Pick<InboxCard, 'metadata'>): boolean {
+    return draftIdsOf(metadata).some((id) => this.isDraftHeld(id));
+  }
+
   /**
    * Notes, before a reply goes out, the ask that still waits after it, or none. To T3 every reply is a
    * person's message, so a paired link would otherwise take a question back for the answer.
@@ -1054,6 +1060,10 @@ export class Store {
   isDraftClosed(draftId: unknown): boolean {
     return typeof draftId === 'string' &&
       this.db.prepare("SELECT 1 FROM comms_items WHERE id = ? AND state != 'pending_review'").get(draftId) !== undefined;
+  }
+
+  private isDraftWaiting(draftId: string): boolean {
+    return this.db.prepare("SELECT 1 FROM comms_items WHERE id = ? AND state = 'pending_review'").get(draftId) !== undefined;
   }
 
   /** Records a message this server wrote into a T3 thread outside a card reply. */
@@ -1469,7 +1479,7 @@ export class Store {
         Number.isFinite(inputAskMs) &&
         // PR closure is stamped at sync time. A later ask can predate that local stamp.
         // So can a later draft: while it waits it is an ask of its own, whatever was said about the one before.
-        (existing.resolutionNote === 'pr_closed' || (input.metadata.draftId && !this.isDraftClosed(input.metadata.draftId))
+        (existing.resolutionNote === 'pr_closed' || (input.metadata.draftId && draftIdsOf(input.metadata).some((draft) => !this.isDraftClosed(draft)))
           ? Boolean(input.askMessageId) && input.askMessageId !== existing.askMessageId && inputAskMs > existingAskMs
           : Number.isFinite(resolvedMs) && inputAskMs > resolvedMs &&
             (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs));
@@ -1941,18 +1951,8 @@ export class Store {
 
   hasPendingDraftCommsForCard(card: InboxCard): boolean {
     if (!card.threadId || card.kind !== 'outbound_draft') return false;
-    const draftId =
-      typeof card.metadata.draftId === 'string' && card.metadata.draftId
-        ? card.metadata.draftId
-        : typeof card.metadata.commsId === 'string' && card.metadata.commsId
-          ? card.metadata.commsId
-          : null;
-    if (draftId) {
-      const row = this.db
-        .prepare(`SELECT state FROM comms_items WHERE id = ? LIMIT 1`)
-        .get(draftId) as { state?: string } | undefined;
-      return row?.state === 'pending_review';
-    }
+    const draftIds = draftIdsOf(card.metadata);
+    if (draftIds.length) return draftIds.some((id) => this.isDraftWaiting(id));
     const contact =
       typeof card.metadata.draftContact === 'string'
         ? card.metadata.draftContact
@@ -2111,8 +2111,8 @@ export class Store {
   }
 
   /**
-   * Closes the Inbox card that shows this draft. With `onlyAsk`, a card that asks for more stays open.
-   * `resolvedAt` is when the agent was told, if that was before now.
+   * Closes the Inbox card that shows this draft, once none of the others on it waits. With `onlyAsk`, a card
+   * that asks for more stays open. `resolvedAt` is when the agent was told, if that was before now.
    */
   closeDraftCards(
     item: CommsItem, resolutionNote: string, { onlyAsk = false, resolvedAt }: { onlyAsk?: boolean; resolvedAt?: string } = {}
@@ -2126,7 +2126,7 @@ export class Store {
     const itemChannelNorm = item.channel.trim().toLowerCase();
     for (const row of rows) {
       const card = this.rowToCard(row);
-      const linkedId = card.metadata.commsId ?? card.metadata.draftId;
+      const draftIds = draftIdsOf(card.metadata);
       const recipient = normalizeContact(card.metadata.draftContact ?? card.metadata.recipient ?? card.metadata.contact);
       const cardBodyRaw =
         typeof card.metadata.draftBody === 'string'
@@ -2136,11 +2136,13 @@ export class Store {
             : null;
       const cardChannelRaw =
         typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel.trim().toLowerCase() : null;
-      if (linkedId) {
-        if (linkedId !== item.id) continue;
-        // One of the two can have masked words, when the history reader and the link both brought the draft.
-        if (cardBodyRaw && !sameWords(cardBodyRaw, item.fullText)) continue;
-        if (cardChannelRaw && cardChannelRaw !== itemChannelNorm) continue;
+      if (draftIds.length) {
+        if (!draftIds.includes(item.id) || draftIds.some((id) => id !== item.id && this.isDraftWaiting(id))) continue;
+        // The card keeps the words of the first. One of the two can have masked words, when the history reader and
+        // the link both brought the draft.
+        const first = draftIds[0] === item.id;
+        if (first && cardBodyRaw && !sameWords(cardBodyRaw, item.fullText)) continue;
+        if (first && cardChannelRaw && cardChannelRaw !== itemChannelNorm) continue;
       } else {
         if (!recipient || recipient !== normalizeContact(item.contact)) continue;
         if (cardChannelRaw && cardChannelRaw !== itemChannelNorm) continue;
@@ -2154,17 +2156,19 @@ export class Store {
   }
 
   /**
-   * The operator closed or reopened these cards by hand. The draft a card shows goes with it: closed
-   * with a closed card, waiting again with an open one, whatever answered it before. A confirmed draft
+   * The operator closed or reopened these cards by hand. The drafts a card shows go with it: closed
+   * with a closed card, waiting again with an open one, whatever answered them before. A confirmed draft
    * stays confirmed.
    */
   moveDraftsWithCards(cardIds: readonly string[]): void {
-    for (const id of cardIds) {
+    const shown = cardIds.flatMap((id) => {
       const card = this.getCardById(id);
-      const draftId = card?.kind === 'outbound_draft' ? (card.metadata.draftId ?? card.metadata.commsId) : null;
-      const draft = typeof draftId === 'string' ? this.getCommsById(draftId) : null;
+      return card?.kind === 'outbound_draft' ? draftIdsOf(card.metadata).map((draftId) => ({ card, draftId })) : [];
+    });
+    for (const { card, draftId } of shown) {
+      const draft = this.getCommsById(draftId);
       if (draft?.direction !== 'outbound_draft') continue;
-      const closed = card!.status === 'done' || card!.status === 'hidden';
+      const closed = card.status === 'done' || card.status === 'hidden';
       if (draft.state === (closed ? 'pending_review' : 'archived')) {
         this.updateCommsState(draft.id, closed ? 'archived' : 'pending_review');
       }
@@ -2201,17 +2205,11 @@ export class Store {
       } catch {
         meta = {};
       }
-      const metaDraftId =
-        typeof meta.draftId === 'string' && meta.draftId
-          ? meta.draftId
-          : typeof meta.commsId === 'string' && meta.commsId
-            ? meta.commsId
-            : null;
-      if (metaDraftId === item.id) {
-        ids.push(row.id);
+      const draftIds = draftIdsOf(meta);
+      if (draftIds.length) {
+        if (draftIds.includes(item.id)) ids.push(row.id);
         continue;
       }
-      if (metaDraftId && metaDraftId !== item.id) continue;
       if (item.sourceMessageId && row.ask_message_id && row.ask_message_id !== item.sourceMessageId) continue;
       const metaContact =
         typeof meta.draftContact === 'string'
@@ -2247,13 +2245,8 @@ export class Store {
     metadata: Record<string, unknown>;
   }): string[] {
     if (!card.threadId) return [];
-    const metaDraftId =
-      typeof card.metadata.draftId === 'string' && card.metadata.draftId
-        ? card.metadata.draftId
-        : typeof card.metadata.commsId === 'string' && card.metadata.commsId
-          ? card.metadata.commsId
-          : null;
-    if (metaDraftId) return [metaDraftId];
+    const draftIds = draftIdsOf(card.metadata);
+    if (draftIds.length) return draftIds;
     const metaContact =
       typeof card.metadata.draftContact === 'string'
         ? card.metadata.draftContact
@@ -2568,13 +2561,7 @@ export class Store {
         } catch {
           meta = {};
         }
-        const metaDraftId =
-          typeof meta.draftId === 'string' && meta.draftId
-            ? meta.draftId
-            : typeof meta.commsId === 'string' && meta.commsId
-              ? meta.commsId
-              : null;
-        if (metaDraftId && excludedComms.has(metaDraftId)) continue;
+        if (draftIdsOf(meta).some((id) => excludedComms.has(id))) continue;
         const metaContact =
           typeof meta.draftContact === 'string'
             ? meta.draftContact
@@ -3002,11 +2989,12 @@ export class Store {
     const rows = this.db
       .prepare(
         `SELECT id, kind, thread_id, ask_created_at, json_type(metadata_json, '$.t3RuntimeRequest') AS runtime,
-           json_extract(metadata_json, '$.draftId') AS draft_id
+           json_extract(metadata_json, '$.draftId') AS draft_id, json_extract(metadata_json, '$.draftIds') AS draft_ids
          FROM cards WHERE thread_id IS NOT NULL AND status IN ('open', 'snoozed')`
       )
       .all() as {
         id: string; kind: string; thread_id: string; ask_created_at: string; runtime: string | null; draft_id: string | null;
+        draft_ids: string | null;
       }[];
 
     const openCountByThread = new Map<string, number>();
@@ -3015,7 +3003,7 @@ export class Store {
     }
 
     for (const row of rows) {
-      if (row.runtime || this.isDraftHeld(row.draft_id)) continue;
+      if (row.runtime || this.holdsDraftOf({ metadata: { draftId: row.draft_id, draftIds: JSON.parse(row.draft_ids ?? '[]') } })) continue;
       if (options?.managedThreadIds?.has(row.thread_id)) {
         const perCardResolvedAt = options.resolvedCardIds?.get(row.id);
         if (perCardResolvedAt) {
