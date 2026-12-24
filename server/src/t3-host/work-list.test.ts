@@ -60,6 +60,20 @@ describe('what a machine says of the work on it', () => {
     expect(threads.map(({ title }) => title)).toEqual(['Returns']);
   });
 
+  it('counts only what says something new, and knows the project that a thread is in now', () => {
+    const list = new WorkList();
+    list.take(whole([project('p1'), project('p2')], [thread('t1')]));
+    const { revision } = list;
+    // T3 sends a thread again for each message in it.
+    list.take({ kind: 'thread.updated', thread: thread('t1', { updatedAt: '2026-12-24T10:00:00Z' }), location: 'active' });
+    list.take({ kind: 'thread.removed', threadId: 'gone' });
+    expect([list.revision, list.projectOf('t1')?.id, list.projectOf('gone')]).toEqual([revision, 'p1', null]);
+    list.take({ kind: 'thread.updated', thread: thread('t1', { projectId: 'p2' }), location: 'active' });
+    expect([list.revision, list.projectOf('t1')?.id]).toEqual([revision + 1, 'p2']);
+    list.take({ kind: 'thread.removed', threadId: 't1' });
+    expect([list.revision, list.projectOf('t1')]).toEqual([revision + 2, null]);
+  });
+
   it('says who started a thread, for whom it works, and what it works on', () => {
     expect(readWorkThread(thread('t1', {
       createdBy: 'agent', creationSource: 'mcp', branch: 'feat/nw-7-card', group: { id: 'g', name: 'Northwind ' }, pinnedAt: '2026-12-20T09:00:00Z', status: 'queued',
