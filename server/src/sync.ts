@@ -2414,6 +2414,9 @@ export class SyncEngine {
         evaluated.appliedRuleIds.join() !== card.appliedRuleIds.join()) {
         this.store.updateCardPriorityAndScore(card.id, priority, score, evaluated.appliedRuleIds, keepManual);
       }
+      // The person changed the rule, so what alerts only because of it is no news to them. What was due already still is.
+      const isDueByIt = card.status === 'open' ? card.priority === 'low' && priority !== 'low' : card.status === 'hidden' && evaluated.status === 'open';
+      if (isDueByIt) this.push.markTold?.(card);
       if (!isCapped && evaluated.status !== card.status) {
         this.store.updateCardStatus(card.id, evaluated.status, {
           resolutionNote: evaluated.status === 'hidden' ? 'suppressed_by_rule' : null,
