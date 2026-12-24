@@ -3,6 +3,7 @@ import { BRAND } from '@dusk/shared';
 import { CUT_SHORT_WORDS, missingWords } from '../connectors/sign-in/words.js';
 import { list, rec } from '../linked-accounts/ask.js';
 import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from './plane-pages.js';
+import { dropOddIssue, isEntity, isText, UNNAMED_MEMBER } from './tracker-answers.js';
 import { readTrackerFileKey, TrackerAccessChangedError, trackerAccessGuard, trackerDisconnected } from './tracker-credentials.js';
 import {
   planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, selectorsUse, trackerItemWorkspace,
@@ -146,11 +147,6 @@ const endsRead = (err: unknown) =>
 const whyUnread = (err: unknown): string =>
   err instanceof BadAnswer || err instanceof SyntaxError ? (err instanceof BadAnswer && err.status ? `HTTP ${err.status}` : 'malformed') : 'did not answer';
 
-const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
-/** A team, a project or the like, as the workspace rule reads it. */
-const isEntity = (value: unknown): value is TrackerEntity =>
-  typeof value === 'object' && value !== null && isText((value as TrackerEntity).id) && typeof (value as TrackerEntity).name === 'string';
-
 /** Stamps written before they were keyed have no prefix and count as no stamp at all. */
 const STAMP_VERSION = 'v2:';
 /** Used only when the app wired no install secret, so no stamp is ever a plain hash of a key. */
@@ -250,19 +246,6 @@ interface LinearNode {
   assignee: { id: string; name: string } | null;
   team?: TrackerEntity | null;
   project: (TrackerEntity & { initiatives?: LinearConnection<TrackerEntity> }) | null;
-}
-
-/**
- * Linear can send its lists and an error beside them, whose path says what it is about. When that is
- * one issue, all but its ID goes, so it counts as odd and never as an issue without a project. False
- * for an error about anything else.
- */
-function dropOddIssue(data: unknown, path: unknown): boolean {
-  const [name, key, index] = list(path);
-  const nodes = rec(rec(data)[String(name)]).nodes;
-  if (key !== 'nodes' || typeof index !== 'number' || !Array.isArray(nodes) || !(index in nodes)) return false;
-  nodes[index] = { id: rec(nodes[index]).id };
-  return true;
 }
 
 /** Whether an issue came with all that a stored row needs, and says whose it is and where it belongs. */
@@ -519,7 +502,6 @@ export async function collectLinearTrackers(
   }
 }
 
-const UNNAMED_MEMBER = 'Member';
 interface PlaneMemberRaw {
   member?: { id?: string; display_name?: string; first_name?: string; email?: string };
   id?: string;

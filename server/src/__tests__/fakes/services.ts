@@ -63,6 +63,8 @@ export interface PlaneProject {
   is_member?: boolean;
   states: Row[];
   issues: Row[];
+  labels?: Row[];
+  modules?: Row[];
 }
 
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
@@ -95,7 +97,9 @@ export const make = {
   }),
   planeProject: (n: number, issues: Row[]): PlaneProject => ({
     id: `project-${n}`, name: `Project ${n}`, identifier: `P${n}`, issues,
-    states: [{ id: 'state-todo', name: 'Todo', group: 'unstarted' }, { id: 'state-done', name: 'Done', group: 'completed' }],
+    states: [
+      { id: 'state-todo', name: 'Todo', group: 'unstarted', color: '#a3a3a3' }, { id: 'state-done', name: 'Done', group: 'completed', color: '#46a758' },
+    ],
   }),
   missiveConversation: (n: number, over: Row = {}): Row & { message: Row } => ({
     id: `conv-${n}`, messages_count: 1,
@@ -123,6 +127,8 @@ export class FakeServices {
   linear = { viewer: { id: 'linear-me', name: 'Dana Reyes' } as Row | null, mine: [] as unknown[], team: [] as unknown[] };
   plane = {
     me: 'plane-me',
+    /** Whether it sends a state, a person and a label whole when it is asked to. Older servers send their IDs. */
+    expands: true,
     members: [{ id: 'plane-me', display_name: 'Dana Reyes' }, { id: 'plane-2', display_name: 'Lee Park' }] as unknown[],
     projects: [] as PlaneProject[],
   };
@@ -243,11 +249,20 @@ export class FakeServices {
         .map((issue) => (issue.id === variables?.id ? { ...issue, ...fields } : issue));
       return { body: { data: { issueUpdate: { success: true } } } };
     }
-    const page = (all: unknown[], after?: string) => {
+    const page = (all: unknown[], after?: string, size = 100) => {
       const from = after ? Number(after) : 0;
-      const nodes = all.slice(from, from + 100);
-      return { nodes, pageInfo: { hasNextPage: from + 100 < all.length, endCursor: nodes.length ? String(from + nodes.length) : null } };
+      const nodes = all.slice(from, from + size);
+      return { nodes, pageInfo: { hasNextPage: from + size < all.length, endCursor: nodes.length ? String(from + nodes.length) : null } };
     };
+    // Workstreams asks for everybody's issues in one list, with their labels and what their project is for.
+    if (/\bquery TrackerIssues\b/.test(query)) {
+      const all = [...this.linear.mine, ...this.linear.team].map((one) => {
+        const issue = one as Row | null;
+        const project = issue?.project as Row | null | undefined;
+        return issue && { labels: page([]), ...issue, ...(typeof project?.id === 'string' ? { project: { initiatives: page([]), ...project } } : {}) };
+      });
+      return { body: { data: { issues: page(all, variables?.after, 50) } } };
+    }
     const data: Row = {};
     if (/\bviewer\b/.test(query)) data.viewer = this.linear.viewer;
     if (/\bmyIssues\b/.test(query)) data.myIssues = page(this.linear.mine, variables?.after);
@@ -271,7 +286,7 @@ export class FakeServices {
     };
     if (route === 'members/') return { body: this.plane.members };
     if (route === 'projects/') return pageOf(this.plane.projects.map(({ states: _states, issues: _issues, ...project }) => project));
-    const [, projectId, list, issueId] = /^projects\/([^/]+)\/(states|issues)\/(?:([^/]+)\/)?$/.exec(route) ?? [];
+    const [, projectId, list, issueId] = /^projects\/([^/]+)\/(states|issues|work-items|labels|modules)\/(?:([^/]+)\/)?$/.exec(route) ?? [];
     const project = this.plane.projects.find((p) => p.id === projectId);
     if (project && issueId && method === 'PATCH') {
       project.issues = project.issues.map((issue) => (issue.id === issueId ? { ...issue, ...(JSON.parse(body) as Row) } : issue));
@@ -279,7 +294,17 @@ export class FakeServices {
     }
     if (!project || !list) return { status: 404, body: { error: 'The required object does not exist.' } };
     if (project.is_member === false) return { status: 403, body: { detail: 'You do not have permission to perform this action.' } };
-    return pageOf(list === 'states' ? project.states : project.issues);
+    if (list !== 'work-items') return pageOf(project[list as 'states' | 'issues' | 'labels' | 'modules'] ?? []);
+    const whole = (field: string) => this.plane.expands && (url.searchParams.get('expand') ?? '').split(',').includes(field);
+    const inFull = (all: unknown[], id: unknown) => (all as Row[]).find((one) => one?.id === id) ?? id;
+    const allInFull = (all: unknown[], ids: unknown) => (Array.isArray(ids) ? ids.map((id) => inFull(all, id)) : ids);
+    return pageOf(project.issues.map((issue) => (issue && typeof issue === 'object' ? {
+      ...issue,
+      ...(whole('state') ? { state: inFull(project.states, issue.state) } : {}),
+      ...(whole('assignees') ? { assignees: allInFull(this.plane.members, issue.assignees) } : {}),
+      ...(whole('labels') ? { labels: allInFull(project.labels ?? [], issue.labels) } : {}),
+      ...(whole('module') ? { module: issue.module ?? null } : {}),
+    } : issue)));
   }
 
   private answerSlack({ url }: FakeRequest): FakeReply {

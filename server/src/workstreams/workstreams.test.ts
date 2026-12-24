@@ -8,15 +8,18 @@ import { attachReviews, describePr, MERGE_STATE_MS, readGitHub, type GitHubPr } 
 import { registerTrackerWorkstreamsRoutes } from './routes.js';
 import { CACHE_MS, COLD_RETRY_MS, createTrackerWorkstreamsService, MAX_COLD_RETRY_MS } from './service.js';
 import {
-  PAGE_LIMIT, PLANE_MAX_WAIT_MS, PLANE_PACE_MS, PLANE_RATE_RETRIES, PLANE_WAIT_BUDGET_MS, readLinear, readPlane as readPlaneSource,
+  PAGE_LIMIT, PLANE_MAX_WAIT_MS, PLANE_PACE_MS, PLANE_RATE_RETRIES, PLANE_WAIT_BUDGET_MS,
+  readLinear as readLinearSource, readPlane as readPlaneSource,
   retryAfterMs, streamFor,
   type PlaneReadOptions, type TrackerConfig,
 } from './sources.js';
 
 // Tests read Plane without the pause between requests, unless they test that pause.
 const quick: PlaneReadOptions = { paceMs: 0, warn: () => undefined };
-const readPlane = (config: TrackerConfig, key: string, request: typeof fetch, options: PlaneReadOptions = {}) =>
-  readPlaneSource(config, key, request, { ...quick, ...options });
+// Of what a read brings, these tests look at the rows.
+const readPlane = async (config: TrackerConfig, key: string, request: typeof fetch, options: PlaneReadOptions = {}) =>
+  (await readPlaneSource(config, key, request, { ...quick, ...options })).rows;
+const readLinear = async (config: TrackerConfig, key: string, request: typeof fetch) => (await readLinearSource(config, key, request)).rows;
 
 const config: TrackerConfig = {
   planeBaseUrl: 'https://plane.example.test/', planeWorkspaceSlug: 'studio', planeEnvFile: '',
@@ -1034,7 +1037,7 @@ describe('Linear pages that repeat under a new cursor', () => {
     expect(calls).toBe(2);
   });
 
-  it('stops when an issue’s labels repeat a page', async () => {
+  it('stops when an issue’s labels repeat a page, and shows it with those that came', async () => {
     let calls = 0;
     const request: typeof fetch = async (url, init) => {
       const { query } = JSON.parse(String(init?.body));
@@ -1048,7 +1051,8 @@ describe('Linear pages that repeat under a new cursor', () => {
         nodes: [{ id: 'l', name: 'UI' }], pageInfo: { hasNextPage: true, endCursor: 'l' + calls },
       } } } });
     };
-    await expect(readLinear(config, readKey(), request)).rejects.toThrow('Pagination repeated a page');
+    expect((await readLinear(config, readKey(), request)).map(row => row.issues.map(({ issueKey, labels }) => [issueKey, labels])))
+      .toEqual([[['APP-31', ['UI']]]]);
     expect(calls).toBe(1);
   });
 });

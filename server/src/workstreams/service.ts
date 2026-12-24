@@ -6,7 +6,8 @@ import type { LinkedGitHub } from '../linked-accounts/types.js';
 import type { Tracker, TrackerSnapshot, WorkstreamSource } from '../types.js';
 import { attachReviews, readGitHub, readWaiting, repoKey, type Gh, type GitHubPr } from './github.js';
 import {
-  readLinear, readPlane, readSignedIn, TrackerReadError, type PlaneReadOptions, type SourceWorkstream, type TrackerConfig,
+  readLinear, readPlane, readSignedIn, TrackerReadError,
+  type PlaneReadOptions, type SourceWorkstream, type TrackerConfig, type TrackerRead,
 } from './sources.js';
 
 export interface TrackerDependencies {
@@ -70,9 +71,8 @@ export type SourceSnapshot = Omit<TrackerSnapshot, 'workstreams'> & { workstream
 
 /**
  * One source's answer: rows of its own from a tracker, or pull requests still to be placed from GitHub.
- * `partial` when the tracker's list was cut short.
  */
-interface SourceRead { rows: SourceWorkstream[]; prs?: GitHubPr[]; unreadable?: number; partial?: boolean }
+interface SourceRead extends Partial<Omit<TrackerRead, 'rows'>> { rows: SourceWorkstream[]; prs?: GitHubPr[] }
 
 /**
  * The account that each source of the last read was asked with, by a name that holds no secret, and whether that read has
@@ -172,9 +172,9 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     const pinned = (tracker: Tracker) => trackerAccessGuard(config, tracker as 'linear' | 'plane', pins.get(tracker)!, readKey, request).fetch;
     if (plane) {
       const read = plane;
-      sources.set('plane', async () => ({ rows: await readPlane(read.config, read.key, pinned('plane'), deps.plane) }));
+      sources.set('plane', () => readPlane(read.config, read.key, pinned('plane'), deps.plane));
     }
-    if (linear) sources.set('linear', async () => ({ rows: await readLinear(config, linear, pinned('linear')) }));
+    if (linear) sources.set('linear', () => readLinear(config, linear, pinned('linear')));
     const ask = account?.ask;
     if (ask) {
       sources.set('github', async () => ({ rows: [], prs: await readWaiting(ask, config, previous.get('github')?.prs) }));
@@ -214,12 +214,14 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     results.forEach((result, index) => {
       const tracker = configured[index];
       if (result.status === 'fulfilled') {
-        const { partial } = result.value;
+        const { fault, ...read } = result.value;
+        const { partial } = read;
         const before = previous.get(tracker);
         if (partial) unavailable.push(tracker);
+        if (fault) warn('Tracker source read in part', { tracker, reason: reasonOf(fault) });
         // An issue that a list cut short leaves out may still be open, so the last whole list stands a while.
         if (!partial || !before || before.partial || now() - before.at >= WHOLE_LIST_MS) {
-          previous.set(tracker, { ...result.value, at: now(), account: accounts.get(tracker)! });
+          previous.set(tracker, { ...read, at: now(), account: accounts.get(tracker)! });
         }
       } else {
         unavailable.push(tracker);

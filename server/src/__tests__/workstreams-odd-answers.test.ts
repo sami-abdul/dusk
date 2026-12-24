@@ -1,0 +1,200 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { TrackerSnapshot, WorkspaceDefinition } from '../types.js';
+import { accountsBench, type AccountsBench } from './fakes/bench.js';
+import { make, type FakeReply, type FakeRequest, type ServiceId } from './fakes/services.js';
+
+/**
+ * What Workstreams shows of Linear and Plane, connected with a key, when one project, one issue or one list
+ * of them cannot be read. Every outside service is made up.
+ */
+
+type Row = Record<string, unknown>;
+
+let bench: AccountsBench;
+afterEach(async () => {
+  await bench?.close();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+/** What Dusk wrote into its log about a tool. */
+let log: unknown[][];
+/** The app before a tool is connected. Its Workstreams ask Plane without the pause between two requests. */
+async function open(workspaces?: WorkspaceDefinition[]) {
+  log = [];
+  bench = await accountsBench({
+    trackerDeps: { plane: { paceMs: 0 }, runGh: async () => '[]', warn: (...said) => { log.push(said); } }, ...(workspaces ? { configOverride: { workspaces } } : {}),
+  });
+}
+
+/** What the page gets after a press on Refresh. The number at the end of a title names the issue. */
+async function page(tool: ServiceId) {
+  if (!bench.services.services[tool].requests.length) await bench.connect(tool);
+  const res = await bench.app.inject({ method: 'POST', url: '/api/workstreams/tracker/refresh' });
+  const { workstreams, unavailable, unreadable } = res.json() as TrackerSnapshot;
+  const issues = workstreams.flatMap((row) => row.issues.map((issue) => ({ ...issue, row: row.title })));
+  return { issues, shows: issues.map(({ title }) => Number(/ (\d+)$/.exec(title)?.[1])).sort((a, b) => a - b), unavailable, unreadable };
+}
+
+/** Answers in place of a service for the requests that `when` picks. */
+function answers(id: ServiceId, when: (req: FakeRequest) => boolean, reply: FakeReply) {
+  bench.services.services[id].instead = (req) => (when(req) ? reply : undefined);
+}
+const asBefore = (id: ServiceId) => { bench.services.services[id].instead = undefined; };
+
+describe('the work items of Plane in Workstreams', () => {
+  const item = make.planeIssue;
+  const put = (...projects: unknown[][]) => {
+    bench.services.plane.projects = projects.map((issues, i) => make.planeProject(i + 1, issues as Row[]));
+  };
+  const inProject = (n: number, list = '') => ({ url }: FakeRequest) => url.pathname.includes(`/projects/project-${n}/${list}`);
+
+  it('leave out a public project that the person is not in, and ask nothing of it', async () => {
+    await open();
+    put([item(1)], [item(2)]);
+    bench.services.plane.projects[1].is_member = false;
+    expect(await page('plane')).toMatchObject({ shows: [1], unavailable: [] });
+    expect(bench.services.services.plane.requests.filter(inProject(2))).toEqual([]);
+  });
+
+  it('leave out a project that refuses, where an older Plane does not say that the person is not in it', async () => {
+    await open();
+    put([item(1)], [item(2)], [item(3)]);
+    answers('plane', inProject(2), { status: 403 });
+    expect(await page('plane')).toMatchObject({ shows: [1, 3], unavailable: [] });
+  });
+
+  it.each<[string, FakeReply, boolean?]>([
+    ['fails', { status: 500 }], ['refuses a person who is in it', { status: 403 }, true], ['is gone', { status: 404 }], ['sends half an answer', { body: { results: [] }, half: true }],
+  ])('come from every other project when one %s, and the page says so', async (_what, reply, isMember) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await open();
+    put([item(1)], [item(2)], [item(3)]);
+    if (isMember) for (const project of bench.services.plane.projects) project.is_member = true;
+    answers('plane', inProject(2), reply);
+    expect(await page('plane')).toMatchObject({ shows: [1, 3], unavailable: ['plane'] });
+    expect(log).toContainEqual(['Tracker source read in part', { tracker: 'plane', reason: expect.objectContaining({ error: expect.any(String) }) }]);
+    expect(JSON.stringify(log)).not.toMatch(/project-2|Project 2/);
+    asBefore('plane');
+    expect(await page('plane')).toMatchObject({ shows: [1, 2, 3], unavailable: [] });
+    // The last whole list stands in for a while, so nothing comes and goes with one bad answer.
+    put([item(4)], [item(2)], [item(3)]);
+    if (isMember) for (const project of bench.services.plane.projects) project.is_member = true;
+    answers('plane', inProject(2), reply);
+    expect(await page('plane')).toMatchObject({ shows: [1, 2, 3], unavailable: ['plane'] });
+    vi.setSystemTime(Date.now() + 16 * 60_000);
+    expect(await page('plane')).toMatchObject({ shows: [3, 4], unavailable: ['plane'] });
+  });
+
+  it.each([401, 403])('are not there when no project can be read, as with a key that Plane takes back with %d', async (status) => {
+    await open();
+    put([item(1)], [item(2)]);
+    answers('plane', inProject(1), { status });
+    bench.services.services.plane.instead = ({ url }) => (/\/projects\/project-/.test(url.pathname) ? { status } : undefined);
+    expect(await page('plane')).toMatchObject({ shows: [], unavailable: ['plane'] });
+    // A refused key ends the read at once. A project that refuses may be one of others.
+    expect(bench.services.services.plane.requests.filter(({ url }) => /\/work-items\//.test(url.pathname))).toHaveLength(status === 401 ? 1 : 2);
+  });
+
+  it('are not asked for much longer once Plane has stopped answering', async () => {
+    await open();
+    put(...Array.from({ length: 9 }, (_, i) => [item(i + 1)]));
+    bench.services.services.plane.instead = (req) => {
+      if (inProject(1)(req) || !/\/projects\/project-/.test(req.url.pathname)) return undefined;
+      throw new TypeError('fetch failed');
+    };
+    expect(await page('plane')).toMatchObject({ shows: [1], unavailable: ['plane'] });
+    const asked = new Set(bench.services.services.plane.requests.flatMap(({ url }) => /\/projects\/(project-\d)\/work-items/.exec(url.pathname)?.[1] ?? []));
+    expect(asked.size).toBeLessThan(6);
+  });
+
+  it.each<[string, unknown]>([
+    ['name', item(2, { name: null })], ['number', item(2, { sequence_id: null })], ['ID', item(2, { id: null })], ['people', item(2, { assignees: 'plane-me' })],
+    ['state', item(2, { state: 5 })], ['modules', item(2, { modules: [null] })], ['whole self', null],
+  ])('come but for one whose %s cannot be read, which is counted', async (_what, odd) => {
+    await open();
+    put([item(1), odd, item(3)]);
+    expect(await page('plane')).toMatchObject({ shows: [1, 3], unavailable: [], unreadable: { plane: 1 } });
+  });
+
+  it('do not count an odd one that is finished, and need no label, day, urgency or change to show', async () => {
+    await open();
+    put([item(1), item(2, { name: null, state: 'state-done' }), item(3, { labels: 'design', target_date: 20200101, priority: 5, updated_at: 7 })]);
+    const { issues, ...rest } = await page('plane');
+    expect(rest).toEqual({ shows: [1, 3], unavailable: [], unreadable: undefined });
+    expect(issues.find(({ title }) => title.endsWith('3'))).toMatchObject({ labels: [], dueDate: null, priority: 'none', updatedAt: null });
+  });
+
+  it('come for a guest, whom Plane does not show the members, and are not said to be nobody’s', async () => {
+    await open();
+    bench.services.plane.expands = false;
+    put([item(1), item(2, { assignees: [] })]);
+    answers('plane', ({ url }) => url.pathname.endsWith('/members/'), { status: 403 });
+    const { issues, ...rest } = await page('plane');
+    expect(rest).toEqual({ shows: [1, 2], unavailable: [], unreadable: undefined });
+    expect(issues.map(({ title, assigneeName }) => [title, assigneeName])).toEqual([['Work item 1', 'Member'], ['Work item 2', null]]);
+  });
+
+  it('come from the other projects when one in the list cannot be read', async () => {
+    await open();
+    put([item(1)], [item(2)]);
+    bench.services.plane.projects[1].identifier = null as unknown as string;
+    expect(await page('plane')).toMatchObject({ shows: [1], unavailable: ['plane'] });
+  });
+});
+
+describe('the issues of Linear in Workstreams', () => {
+  const issue = make.linearIssue;
+  const put = (rows: unknown[]) => { bench.services.linear.team = rows; };
+  const shop = { id: 'project-1', name: 'Shop' };
+
+  it.each<[string, unknown]>([
+    ['team', issue(2, { team: null })], ['project', issue(2, { project: { id: 5, name: 'Shop' } })], ['state', issue(2, { state: null })],
+    ['title', issue(2, { title: null })], ['number', issue(2, { identifier: undefined })], ['ID', issue(2, { id: null })], ['whole self', null],
+  ])('come but for one whose %s cannot be read, which is counted', async (_what, odd) => {
+    await open();
+    put([issue(1), odd, issue(3)]);
+    expect(await page('linear')).toMatchObject({ shows: [1, 3], unavailable: [], unreadable: { linear: 1 } });
+  });
+
+  it('do not count an odd one that is finished, and need no team where there is a project', async () => {
+    await open();
+    put([issue(1, { title: null, state: { name: 'Done', type: 'completed' } }), issue(2, { team: null, project: shop, labels: null, url: null, updatedAt: null, priority: 'High' })]);
+    const { issues, ...rest } = await page('linear');
+    expect(rest).toEqual({ shows: [2], unavailable: [], unreadable: undefined });
+    expect(issues[0]).toMatchObject({ row: 'Shop', labels: [], updatedAt: null, priority: 'None', url: 'https://linear.app/' });
+  });
+
+  it('come also when Linear itself could not say all of one', async () => {
+    await open();
+    put([issue(1), issue(2, { project: null })]);
+    bench.services.services.linear.instead = (req) => {
+      if (!req.body.includes('query TrackerIssues')) return undefined;
+      const { body } = bench.services.answer(req) as { body: Row };
+      return { body: { ...body, errors: [{ message: 'Entity not found: Project', path: ['issues', 'nodes', 1, 'project'] }] } };
+    };
+    // Without its project the issue would stand in a row it does not belong to.
+    expect(await page('linear')).toMatchObject({ shows: [1], unavailable: [], unreadable: { linear: 1 } });
+  });
+
+  it('come with the labels that could be read', async () => {
+    await open();
+    const more = { nodes: [{ id: 'l1', name: 'Design' }, null], pageInfo: { hasNextPage: true, endCursor: 'l1' } };
+    put([issue(1, { labels: more }), issue(2)]);
+    answers('linear', ({ body }) => body.includes('query Related'), { status: 500 });
+    const { issues, ...rest } = await page('linear');
+    expect(rest).toEqual({ shows: [1, 2], unavailable: [], unreadable: undefined });
+    expect(issues.find(({ title }) => title.endsWith('1'))?.labels).toEqual(['Design']);
+  });
+
+  it('go to no other workspace when it cannot be said what their project is for', async () => {
+    const workspace = (id: string, over: Partial<WorkspaceDefinition> & { linearInitiatives?: string[] }): WorkspaceDefinition =>
+      ({ id, label: id, threadTitlePatterns: [], commsFilePatterns: [], trackerSources: ['linear'], isolated: false, ...over }) as WorkspaceDefinition;
+    await open([workspace('launch', { linearInitiatives: ['Launch'] }), workspace('rest', { fallback: true })]);
+    put([issue(1), issue(2, { project: { ...shop, initiatives: { nodes: [], pageInfo: { hasNextPage: true, endCursor: 'more' } } } })]);
+    answers('linear', ({ body }) => body.includes('query Related'), { body: { data: { item: null } } });
+    expect(await page('linear')).toMatchObject({ shows: [1], unavailable: [], unreadable: { linear: 1 } });
+  });
+});
