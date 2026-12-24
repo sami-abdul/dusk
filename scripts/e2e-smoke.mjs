@@ -914,7 +914,7 @@ async function main() {
       for (const label of ['PR open · Review by you', 'PR open · Code review blocked on Morgan', 'Open PRs', 'PR open · Approved']) {
         check(await bodyHas(label), 'expanded workstream shows ' + label);
       }
-      equal(await count('[data-workstream-id] a[href^="t3-thread:"]'), 0, 'no thread links');
+      equal(await count('[data-workstream-id] :is(a[href^="t3code:"], a[href*="/threads/"])'), 0, 'no thread links');
       equal(await count('[data-workstream-id] a[href$="PAY-42"][rel="noopener noreferrer"]'), 1, 'issue has a safe tracker link');
       equal(await count('[data-workstream-id] a[href$="pull/87"][rel="noopener noreferrer"]'), 1, 'review links to the PR');
       check(!(await bodyHas('PAY-45')), 'completed issues start hidden');

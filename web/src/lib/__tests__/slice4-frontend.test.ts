@@ -1,4 +1,4 @@
-import { createElement } from 'react';
+import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { AutomationSettingsView } from '@/components/AutomationSettingsView';
@@ -10,15 +10,20 @@ import {
 import {
   buildUserInputAnswers,
   parseT3RuntimeRequest,
-  safeT3Link,
   SecretRequestBanner,
 } from '@/components/inbox/SecretRequestBanner';
 import { safeHttpUrl } from '@/lib/api';
 import { clearScopedDraft, scopedDraftKey, writeScopedDraft } from '@/lib/draft-store';
 import { FluidProvider } from '@/lib/fluid-provider';
+import { T3State } from '@/lib/open-in-t3';
 import { normalizeProviderCatalogPayload } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import type { DashboardSnapshot } from '@/lib/types';
+import { t3State } from './t3-state';
+
+/** As the app shows it once the server has said how threads open. */
+const inTheApp = (node: ReactNode) =>
+  renderToStaticMarkup(createElement(T3State.Provider, { value: t3State() }, createElement(FluidProvider, null, node)));
 
 function makeSnapshot(overrides: Partial<DashboardSnapshot> = {}): DashboardSnapshot {
   return {
@@ -313,13 +318,13 @@ describe('Slice 4: Native T3 user-input UI & capability boundaries', () => {
   it('shows a submitted question as read-only and resets immediately on hash rotation under the same ID', () => {
     const requestId = 'prompt-a';
     const key = scopedDraftKey('card-a', 't3-user-input', requestId);
-    const render = (questionsHash: string) => renderToStaticMarkup(
-      createElement(FluidProvider, null, createElement(SecretRequestBanner, {
+    const render = (questionsHash: string) => inTheApp(
+      createElement(SecretRequestBanner, {
         scopeKey: 'card-a', threadLink: 't3-thread://v2/example/thread-1',
         request: { kind: 'user_input_request', requestId, questionsHash,
           questions: [{ id: 'target', question: 'Which target?', allowCustom: true, options: [] }] },
         onSubmitAnswers: async () => ({ resolved: false, stillPending: true }),
-      }))
+      })
     );
     const first = 'a'.repeat(64);
     writeScopedDraft(key, JSON.stringify({ custom: { target: 'Blue' }, stillPending: true }), first);
@@ -386,26 +391,21 @@ describe('Slice 4: Native T3 user-input UI & capability boundaries', () => {
       notify_channels: 'Email, Chat, Ops',
     });
 
-    const html = renderToStaticMarkup(
-      createElement(
-        FluidProvider,
-        null,
-        createElement(SecretRequestBanner, {
-          request: req,
-          threadLink: 't3-thread://v2/env-test/thread-1',
-          onSubmitAnswers: async () => ({ resolved: true, stillPending: false }),
-        })
-      )
+    const html = inTheApp(
+      createElement(SecretRequestBanner, {
+        request: req,
+        threadLink: 't3-thread://v2/env-test/thread-1',
+        onSubmitAnswers: async () => ({ resolved: true, stillPending: false }),
+      })
     );
     expect(html).toContain('data-submit-user-input');
     expect(html).toContain(`data-questions-hash="${hash}"`);
     expect(html).toContain('Safe pre-prod cluster');
     expect(html).toContain('Submit answers');
-    expect(html).toContain('href="t3-thread://v2/env-test/thread-1"');
+    expect(html).toContain('href="https://app.t3.codes/threads/env-test/thread-1"');
   });
 
   it('keeps permission approvals and secret requests clearly bounded to Open in T3 without breaking safeHttpUrl', () => {
-    expect(safeT3Link('t3-thread://v2/env-test/thread-42')).toBe('t3-thread://v2/env-test/thread-42');
     expect(safeHttpUrl('t3-thread://v2/env-test/thread-42')).toBeNull();
     expect(safeHttpUrl('https://sso.example.test/device')).toBe('https://sso.example.test/device');
 
@@ -417,18 +417,9 @@ describe('Slice 4: Native T3 user-input UI & capability boundaries', () => {
         prompt: 'Approve shell command',
       },
     })!;
-    const approvalHtml = renderToStaticMarkup(
-      createElement(
-        FluidProvider,
-        null,
-        createElement(SecretRequestBanner, {
-          request: approval,
-          threadLink: 't3-thread://v2/env-test/thread-42',
-        })
-      )
-    );
+    const approvalHtml = inTheApp(createElement(SecretRequestBanner, { request: approval, threadLink: 't3-thread://v2/env-test/thread-42' }));
     expect(approvalHtml).toContain('Open in T3 to approve or deny');
-    expect(approvalHtml).toContain('href="t3-thread://v2/env-test/thread-42"');
+    expect(approvalHtml).toContain('href="https://app.t3.codes/threads/env-test/thread-42"');
     expect(approvalHtml).not.toContain('data-submit-user-input');
 
     const secret = parseT3RuntimeRequest({
@@ -440,19 +431,10 @@ describe('Slice 4: Native T3 user-input UI & capability boundaries', () => {
         deviceCode: 'ABCD-1234',
       },
     })!;
-    const secretHtml = renderToStaticMarkup(
-      createElement(
-        FluidProvider,
-        null,
-        createElement(SecretRequestBanner, {
-          request: secret,
-          threadLink: 't3-thread://v2/env-test/thread-42',
-        })
-      )
-    );
+    const secretHtml = inTheApp(createElement(SecretRequestBanner, { request: secret, threadLink: 't3-thread://v2/env-test/thread-42' }));
     expect(secretHtml).toContain('direct action in T3');
     expect(secretHtml).toContain('Open in T3 to save securely');
-    expect(secretHtml).toContain('href="t3-thread://v2/env-test/thread-42"');
+    expect(secretHtml).toContain('href="https://app.t3.codes/threads/env-test/thread-42"');
     expect(secretHtml).not.toContain('data-submit-user-input');
   });
 });
