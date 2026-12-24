@@ -34,7 +34,7 @@ export interface CommsRow {
   name: string;
   /** The same name in one spelling, when it is a person's full name. */
   fullName: string | null;
-  /** The words of the name, without labels such as "via Support". Empty for an address or a number. */
+  /** The words and numbers of the name, without labels such as "via Support". Empty for an address or a number alone. */
   nameWords: string[];
   /** Email addresses and phone numbers of the other side. */
   addresses: string[];
@@ -71,14 +71,16 @@ const RELAY_ADDRESS_RE =
 /** Whether an address belongs to a machine that writes for many people. */
 export const isRelayAddress = (address: string) => RELAY_ADDRESS_RE.test(address);
 
-// "Dana Reyes 0170 1234567" and "Dana Reyes (555) 010-0001". It is an address, and no part of the name. The 12 in
-// "Site 12 0170 1234567" is.
-const PHONE_NUMBER_RE = /(?:\+|(?<!\d)(?![1-9]\d?[\s)]))\d(?:[\s().\/-]*\d){6,}/g;
-// "Dana Reyes (Northwind)", "Dana via Support" and "Dana of Northwind" name Dana. The rest is a label, unless it is
-// a number alone: "Building Site (12)" and "Building Site - 14" are two.
-const NAME_LABEL_RE = /^(\S.*?)\s*(?:[([{|@•·:]|\s[-–—]\s|\s(?:via|from|at|of)\s)(?![^\p{L}\p{N}]*\p{N}+[^\p{L}\p{N}]*$).*$/iu;
+// "Dana Reyes 0170 0000001", "Dana Reyes (202) 555-0100" and "Dana Reyes 4917000001". It is an address, and no part of
+// the name. Digits that can be something else stay in it: "Building Site 12" and "Project North 2024-0012".
+const PHONE_NUMBER_RE =
+  /(?:\+|\b(?<!\d[.\/-])0)(?:[\s().\/-]*\d){6,}|(?:\b1[\s.-]*)?(?:\(\d{3}\)\s*|\b\d{3}[\s.-])\d{3}[\s.-]\d{4}\b|\b\d{9,}\b/g;
+// "Dana Reyes (Northwind)", "Dana via Support" and "Dana of Northwind" name Dana. The rest is a label.
+const LABEL_BEGINS = String.raw`[([{|@•·:]|\s[-–—]\s|\s(?:via|from|at|of)\s`;
+const NAME_LABEL_RE = new RegExp(String.raw`^([^\p{L}]*\p{L}.*?)\s*((?:${LABEL_BEGINS}).*)$`, 'iu');
+const LABEL_PARTS_RE = new RegExp(String.raw`${LABEL_BEGINS}|[)\]}]`, 'iu');
 // "[External] Dana".
-const LEADING_LABEL_RE = /^[([{](?!\s*\p{N}+\s*[)\]}])[^)\]}]*[)\]}]\s*/u;
+const LEADING_LABEL_RE = /^[([{][^)\]}]*[)\]}]\s*/;
 // Mail directories write "Reyes, Dana" and "de Vries, Anna". Elsewhere a comma starts a label or the next name.
 const LAST_FIRST_RE = /^((?:\p{Ll}+\s+)*[^\s,]+),\s*([^\s,]+(?:\s+[^\s,]+)?)$/u;
 // "Dana & Lee", "Dana UND Lee" and "Dana/Northwind". In "Maria E Lopez" the letter is an initial, in capitals nobody knows.
@@ -149,7 +151,7 @@ const FOLDED: Record<string, string> = { ß: 'ss', ø: 'o', ł: 'l', đ: 'd', æ
 const fold = (text: string) => text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').normalize('NFKC').toLowerCase()
   .replace(/[ßøłđæœı’]/g, (letter) => FOLDED[letter]);
 
-const isNumber = (word: string) => !/\p{L}/u.test(word);
+const isNumber = (text: string) => /\p{N}/u.test(text) && !/\p{L}/u.test(text);
 
 /** The words and numbers of a text already folded. An initial says little. One character of a script without capitals can be a name. */
 const wordsIn = (folded: string) => folded.split(/[^\p{L}\p{M}\p{N}']+/u)
@@ -157,24 +159,32 @@ const wordsIn = (folded: string) => folded.split(/[^\p{L}\p{M}\p{N}']+/u)
 
 /**
  * The names in a name, without a title, each in its words: "Jean-Pierre Dupont" has two, the first of two words.
- * A number next to them is one more. Alone it names nobody.
+ * A number beside them is one more. Alone it names nobody.
  */
 function nameParts(name: string): string[][] {
   const named = fold(name).split(/\s+/).map(wordsIn).filter((part) => part.length > 0);
-  const first = named.findIndex((part) => !part.every((word) => TITLES.has(word)));
-  return first < 0 || named.flat().every(isNumber) ? [] : named.slice(first);
+  const first = named.findIndex((part) => !part.every((word) => isNumber(word) || TITLES.has(word)));
+  return first < 0 ? [] : named.filter((part, index) => index >= first || part.every(isNumber));
 }
 
 const nameWords = (name: string) => nameParts(name).flat();
 
 /** The name without its label and without a phone number. Empty for an address. */
-const ownName = (name: string) =>
-  (emailAddressIn(name) ? '' : name.replace(PHONE_NUMBER_RE, ' ').trim().replace(LEADING_LABEL_RE, '').replace(NAME_LABEL_RE, '$1'));
+function ownName(name: string): string {
+  if (emailAddressIn(name)) return '';
+  const plain = name.replace(PHONE_NUMBER_RE, ' ').trim();
+  const [lead = ''] = LEADING_LABEL_RE.exec(plain) ?? [];
+  const rest = plain.slice(lead.length);
+  const [, own = rest, label = ''] = NAME_LABEL_RE.exec(rest) ?? [];
+  // A number alone is no label. "Building Site (12)" is not "Building Site (14)".
+  const numbers = (text: string) => text.split(LABEL_PARTS_RE).filter(isNumber).flatMap((part) => part.match(/\p{N}+/gu)!);
+  return [...numbers(lead), own, ...numbers(label)].join(' ');
+}
 
 /** The name in one spelling, or null when it is not one person's full name: two words or more. */
 export function commsFullName(name: string, channelGroup: CommsChannelGroup = 'Other'): string | null {
-  // The mark is WhatsApp's for a name people gave themselves. Anyone can call themselves Dana Reyes.
-  if (name.length > NAME_CHARS || name.trimStart().startsWith('~') || name.endsWith('…')) return null;
+  // WhatsApp's mark for a name people gave themselves. It can stand behind their number. Anyone can call themselves Dana Reyes.
+  if (name.length > NAME_CHARS || name.includes('~') || name.endsWith('…')) return null;
   const own = ownName(name);
   const turned = channelGroup === 'Email' || channelGroup === 'Missive' ? LAST_FIRST_RE.exec(own) : null;
   const plain = turned ? `${turned[2]} ${turned[1]}` : own;
@@ -194,8 +204,10 @@ const TITLE_PARTS_RE = /[,;:/|\\()[\]{}<>=@&+!?•·→–—]|\s-+\s/u;
  */
 export function spelledForNames(title: string): string {
   // "Dana Reyes's offer", "Dana Reyes' offer" and "'Dana Reyes' offer".
-  const parts = fold(title).split(TITLE_PARTS_RE).map((part) => wordsIn(part).map((word) => word.replace(/^'+|(?<!')'+s?$/g, '')).join(' '));
-  return ` ${parts.filter(Boolean).join(' / ')} `;
+  const parts = fold(title).split(TITLE_PARTS_RE).map((part) => wordsIn(part).map((word) => word.replace(/^'+|(?<!')'+s?$/g, '')).join(' ')).filter(Boolean);
+  // A number alone goes with what is beside it: "Building Site (12): roof" names "Building Site 12".
+  const isApart = (part: string, index: number) => index > 0 && !isNumber(part) && !isNumber(parts[index - 1]);
+  return ` ${parts.map((part, index) => (isApart(part, index) ? `/ ${part}` : part)).join(' ')} `;
 }
 
 /** Whether some of these names cannot be one person's. "Dana", "D. Reyes" and "Dana Reyes" can be. */
@@ -406,6 +418,9 @@ function joinRows(rows: readonly CommsRow[]): number[] {
   // nothing, and a full name that a person has on any channel means the person.
   const chatsNamed = new Map<string, Set<string | null>>();
   const people = new Set<string>();
+  // The number in the title of a call can be the meeting's own: "Sprint 12 Review", "Weekly Sync 17.12." and
+  // "Dana Reyes 1:1". It is a part of the name when a chat or a draft has exactly that name.
+  const contacts = new Set<string>();
   const chatName = (row: CommsRow) =>
     keyOf(row.workspace, row.channelGroup, row.name.normalize('NFKC').toLowerCase().replace(/^#/, ''));
   for (const row of rows) {
@@ -417,6 +432,7 @@ function joinRows(rows: readonly CommsRow[]): number[] {
       namesAt.set(mailbox, names.set(name, row.nameWords));
       if (tellsTwoPeople([...names.values()])) shared.add(mailbox);
     }
+    if (row.kind !== 'call' && row.fullName && !row.group) contacts.add(keyOf(row.workspace, row.fullName));
     if (row.kind === 'chat') {
       const named = chatsNamed.get(chatName(row));
       if (named) named.add(row.group);
@@ -425,12 +441,16 @@ function joinRows(rows: readonly CommsRow[]): number[] {
     }
   }
 
+  const nameOf = ({ workspace, kind, fullName }: CommsRow) => (kind !== 'call' || !fullName || contacts.has(keyOf(workspace, fullName))
+    ? fullName : fullName.split(' ').filter((word) => !isNumber(word)).join(' '));
+
   rows.forEach((row, index) => {
     const isPerson = row.fullName !== null && people.has(keyOf(row.workspace, row.fullName));
     const named = row.kind === 'draft' && !isPerson ? chatsNamed.get(chatName(row)) : undefined;
     const group = (named?.size === 1 ? [...named][0] : null) ?? row.group;
     if (group) return join(index, keyOf(row.workspace, 'group', group));
-    if (row.fullName) join(index, keyOf(row.workspace, 'name', row.fullName));
+    const name = nameOf(row);
+    if (name) join(index, keyOf(row.workspace, 'name', name));
     // Each call is a record of its own. Those of one regular meeting have the same title.
     if (row.kind === 'call') join(index, keyOf(row.workspace, 'call', row.name.toLowerCase()));
     if (row.directChat) join(index, keyOf(row.workspace, 'chat', row.directChat));

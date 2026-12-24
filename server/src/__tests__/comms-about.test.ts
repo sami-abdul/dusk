@@ -491,6 +491,17 @@ describe('facts, calls and work', () => {
     expect(about(people.list().find((person) => person.name === 'Dana')!.id).work).toEqual([]);
   });
 
+  it('keeps the work of two names apart that differ only by a number', () => {
+    const both = ['Building Site 12', 'Building Site 14'].map((name) => chat(name, ['Hello?']));
+    store.replaceWorkstreams([
+      thread('t1', 'Building Site 12: roof'), thread('t2', 'Offer for Building Site (14)', { lastActivityAt: at(5) }), thread('t3', 'Building Site: fence'),
+    ]);
+    store.replaceTrackerItems('linear', [issue('ST-1', 'Windows for Building Site 14')]);
+    expect(both.map((item) => about(item).work.map(({ title }) => title))).toEqual([
+      ['Building Site 12: roof'], ['Offer for Building Site (14)', 'ST-1 Windows for Building Site 14'],
+    ]);
+  });
+
   it('lists the threads of paired machines, and does not claim to know those of one that is away', () => {
     const live = new EnvironmentAggregator({ t3EnvironmentId: 'laptop', workspaces: [
       { ...config.workspaces[1], threadTitlePatterns: ['Northwind'] }, { ...config.workspaces[0], threadTitlePatterns: ['Dana'] },
