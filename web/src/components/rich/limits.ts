@@ -219,12 +219,8 @@ function weigh(tree: MdNode, spend: Spend): void {
     if (type === 'table') spend(200 * children.length * (children[0]?.children?.length ?? 0));
     // Each item of a list asks all the others whether there is a blank line between them.
     if (type === 'list') spend(children.length ** 2 / 2);
-    if (type === 'text') {
-      // A line ends in a break of its own.
-      spend(400 * (value.split('\n').length - 1));
-      // A mail address is looked for from each character of a word.
-      for (const word of value.split(/\s+/)) spend(word.length ** 2 / 100);
-    }
+    // A mail address is looked for from each character of a word.
+    if (type === 'text') for (const word of value.split(/\s+/)) spend(word.length ** 2 / 100);
     if (type === 'linkReference' || type === 'imageReference') uses++;
     if (type === 'definition') address = Math.max(address, (url?.length ?? 0) + (title?.length ?? 0));
     for (const child of children) open.push([child, depth + 1]);

@@ -2,7 +2,7 @@
 
 ### Requirement: One message never takes the page away
 
-The page draws texts that other people and their agents wrote. An error in the drawing of one message SHALL stay inside that message, which then SHALL show as it was written, and everything around it SHALL stay in use. A text SHALL show as it was written from the start when its marks stand deeper in each other than anybody writes them, when it is as long as a log, or when it holds more blocks of code than a message can. Of the files a message names, a hundred at most SHALL open as cards, and the others SHALL stay in their line of text. When a whole view fails, the page SHALL say so there and leave the other views to open.
+The page draws texts that other people and their agents wrote. An error in the drawing of one message SHALL stay inside that message, which then SHALL show as it was written, and everything around it SHALL stay in use. A text SHALL show as it was written from the start when its marks stand deeper in each other than anybody writes them, when it is as long as a log, or when reading its marks would keep the page busy for longer than a moment. The text alone SHALL decide that, so it shows the same way on every device and each time. Of the files a message names, a hundred at most SHALL open as cards, and the others SHALL stay in their line of text. When an open card fails, the page SHALL say so in its place and leave the list in use, and on a phone the way back to it. When a whole view fails, the page SHALL say so there and leave the other views to open.
 
 #### Scenario: Marks thousands deep
 
@@ -14,6 +14,17 @@ The page draws texts that other people and their agents wrote. An error in the d
 
 - **WHEN** the person opens the whole text of a message with half a million characters
 - **THEN** it shows as it was written, and the page answers again within a moment
+
+#### Scenario: Marks that take too long to read
+
+- **WHEN** a message is no longer than others, but reading its marks would hold up the page for seconds or minutes
+- **THEN** it shows as it was written, about a second later at most
+
+#### Scenario: A card that cannot be drawn
+
+- **WHEN** something in the open card ends its drawing in an error
+- **THEN** its place says so, and the list and every other card stay in use
+- **AND** on a phone, where the card covers the list, there is still a way back to it
 
 #### Scenario: An ordinary message
 

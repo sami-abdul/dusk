@@ -8,6 +8,12 @@ const draw = (content: string) => renderToStaticMarkup(<RichContent content={con
 const isAsWritten = (content: string) => draw(content).includes('data-as-written');
 /** A text of about this many characters, made of one piece. */
 const filled = (piece: string, chars: number) => piece.repeat(Math.ceil(chars / piece.length));
+/** The longest text that reaches the page by itself, line by line. */
+function lines(line: (at: number) => string): string {
+  let text = '';
+  for (let at = 0; text.length < 23_800; at++) text += line(at);
+  return text;
+}
 
 /** The processor time a call takes, in milliseconds. */
 function cost(run: () => unknown): number {
@@ -20,19 +26,19 @@ function cost(run: () => unknown): number {
 afterEach(() => vi.restoreAllMocks());
 
 describe('a message that is too much for Markdown', () => {
-  it('shows as it was written when its marks stand thousands deep', () => {
-    for (const piece of ['> ', '>', '- ', '+ ', '* ', '1. ', '12) ', '> - ', '- 1. > ', '[^a]: ']) {
-      const text = `${filled(piece, 20_000)}the end`;
-      const markup = draw(text);
-      expect(markup, piece).toContain('data-as-written');
-      expect(markup, piece).toContain('the end');
-      expect(markup, piece).not.toMatch(/<(?:blockquote|ul|ol)/);
-    }
-    // A line of inline code opens no block of code.
-    expect(draw(`\`\`\`a\`\`\`\n\n${'> '.repeat(300)}the end`)).toContain('data-as-written');
-    // One level more on each line, as far as a message goes.
+  it.each(['> ', '>', '- ', '+ ', '* ', '1. ', '12) ', '> - ', '- 1. > ', '[^a]: '])('shows as it was written when its marks stand thousands deep (%j)', (piece) => {
+    const markup = draw(`${filled(piece, 20_000)}the end`);
+    expect(markup).toContain('data-as-written');
+    expect(markup).toContain('the end');
+    expect(markup).not.toMatch(/<(?:blockquote|ul|ol)/);
+  });
+
+  it('shows as it was written when each line goes one level deeper', () => {
+    // As far as a message goes.
     const steps = Array.from({ length: 300 }, (_, level) => `${'  '.repeat(level)}- step`).join('\n');
-    expect(draw(steps)).toContain('data-as-written');
+    expect(isAsWritten(steps)).toBe(true);
+    // A line of inline code opens no block of code.
+    expect(isAsWritten(`\`\`\`a\`\`\`\n\n${'> '.repeat(300)}the end`)).toBe(true);
   });
 
   it('shows as it was written when it is very long, and at once', () => {
@@ -57,19 +63,25 @@ describe('a message that is too much for Markdown', () => {
     expect(listing).toContain('data-image-card');
   });
 
-  it('is not a message people and agents write', () => {
-    const nested = Array.from({ length: 12 }, (_, level) => `${'    '.repeat(level)}- step ${level}`).join('\n');
-    const quotes = Array.from({ length: 9 }, (_, level) => `${'> '.repeat(9 - level)}answer ${level}`).join('\n');
-    const rules = `${'-'.repeat(400)}\n${'='.repeat(400)}\n${'* '.repeat(140)}\n\n${'- '.repeat(140)}\n${'>'.repeat(60)}`;
-    for (const text of [nested, quotes, rules]) expect(draw(text)).not.toContain('data-as-written');
-    const table = `| a | b |\n|---|---|\n${filled('| 1 | 2 |\n', 5_000)}`;
-    const code = `\`\`\`json\n${filled('[[1, 2], [3]],\n', 9_000)}\`\`\``;
-    const inList = `- \`\`\`\n  ${'>'.repeat(120)}\n  ${'- '.repeat(120)}ready\n  \`\`\`\n\n[one] step`;
-    const log = `\`\`\`\n${'12:00:01] started\n'.repeat(1_100)}\`\`\``;
-    const aligned = `\`\`\`\n${' '.repeat(260)}right\n${' '.repeat(300)}\n${'\t'.repeat(210)}\n\`\`\``;
-    for (const text of [table, code, inList, log, aligned, filled('A sentence of a long report. ', 40_000)]) {
-      expect(isAsWritten(text), text.slice(0, 40)).toBe(false);
-    }
+  it.each(Object.entries({
+    'steps in steps': Array.from({ length: 12 }, (_, level) => `${'    '.repeat(level)}- step ${level}`).join('\n'),
+    'answers in answers': Array.from({ length: 9 }, (_, level) => `${'> '.repeat(9 - level)}answer ${level}`).join('\n'),
+    dividers: `${'-'.repeat(400)}\n${'='.repeat(400)}\n${'* '.repeat(140)}\n\n${'- '.repeat(140)}\n${'>'.repeat(60)}`,
+    'a table': `| a | b |\n|---|---|\n${filled('| 1 | 2 |\n', 5_000)}`,
+    'long code': `\`\`\`json\n${filled('[[1, 2], [3]],\n', 9_000)}\`\`\``,
+    'code in a list': `- \`\`\`\n  ${'>'.repeat(120)}\n  ${'- '.repeat(120)}ready\n  \`\`\`\n\n[one] step`,
+    'a log in code': `\`\`\`\n${'12:00:01] started\n'.repeat(1_100)}\`\`\``,
+    'aligned code': `\`\`\`\n${' '.repeat(260)}right\n${' '.repeat(300)}\n${'\t'.repeat(210)}\n\`\`\``,
+    'a long report': filled('A sentence of a long report. ', 40_000),
+    // As long as a message comes to the page by itself.
+    'a report with all kinds of marks': lines((i) =>
+      `## Part ${i}\n\n**Two** files were changed, see \`export.ts\` and [the change](https://a.example/pull/${i}).\n\n- one\n  - two *of them*\n- four\n\n| File | Lines |\n|---|---|\n| a.ts | 12 |\n\n`),
+    'a list of links': lines((i) => `- **Point ${i}**: \`file-${i}.ts\` was changed, see https://a.example/${i}\n`),
+    'a wide table': `| a | b | c | d | e | f |\n|---|---|---|---|---|---|\n${lines((i) => `| ${i} | \`x_${i}\` | **yes** | 12.5 | [a](https://a.example/${i}) | none |\n`)}`,
+    'a log of its own': lines((i) => `12:00:${10 + (i % 50)} worker ${i % 7} wrote ${i} rows to made_up_table_${i % 40}\n`),
+    'a conversation by mail': lines((i) => `${'> '.repeat(i % 12)}On Monday somebody wrote line ${i} of it\n`),
+  }))('is none that people and agents write: %s', (_what, text) => {
+    expect(isAsWritten(text)).toBe(false);
   });
 });
 

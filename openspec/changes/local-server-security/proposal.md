@@ -19,6 +19,7 @@ One small pull request for each fault, worst first. Each has a test that fails w
 - `server/src/index.ts`: the check in front of the API, and what every answer tells a browser.
 - `server/src/own-devices.ts` and `server/src/adapters/tailscale.ts`: whose device a request came from.
 - `web/src/App.tsx`: what somebody sees who is not let in, and an Inbox that fails.
+- `web/src/components/InboxView.tsx` and `web/src/components/ChunkErrorBoundary.tsx`: what shows in place of a card that fails.
 - `web/src/components/rich/`: how a message is drawn.
 - `server/src/long-texts.ts`: how much of a text from outside is read.
 - `server/src/collectors/`, `server/src/services/card-dedup.ts` and `packages/shared/src/`: the rules that look for a question, a time or a name in it.
