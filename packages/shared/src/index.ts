@@ -12,6 +12,7 @@ export * from './decision-policy.js';
 export * from './decisions.js';
 export * from './drafts.js';
 export * from './git-ref.js';
+export * from './groups.js';
 export * from './later-activity.js';
 export * from './long-text.js';
 export * from './reply-context.js';

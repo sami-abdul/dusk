@@ -25,7 +25,7 @@ const choicesOf = (items: CommsItem[]) => composerChoices(threadOf(items));
 const free = { picked: false, focused: false };
 /** What the composer gets for a person with these conversations and drafts, in the one on a channel or with a key. */
 function propsFor(items: CommsItem[], status: ComposerProps['status'], on: string | null = null): ComposerProps {
-  const { people, items: known } = withHeldDrafts(directoryOf(items), heldDrafts(readHolds()), 'all');
+  const { people, items: known } = withHeldDrafts(directoryOf(items), heldDrafts(readHolds()));
   const threads = buildThreads(people[0]!, known);
   const thread = on ? threads.find(({ channelGroup, key }) => on === channelGroup || on === key) : threads[0];
   if (!thread) throw new Error(`No conversation ${on}`);

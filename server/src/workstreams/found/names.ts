@@ -211,6 +211,8 @@ export const keyWords = remembered((text: string): readonly string[] => {
 });
 /** The same for two names that a person would take for one. */
 export const nameKey = remembered((text: string) => keyWords(text).join(' '));
+/** The same only for two names that differ in nothing but capital letters. The person can have a "Website" and a "Website 2". */
+export const plainKey = (text: string) => text.trim().toLowerCase();
 
 /** Whether the longer text says the name, as "Patient app for tablets" says "Patient app". */
 export function says(text: readonly string[], name: readonly string[]): boolean {

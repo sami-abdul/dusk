@@ -95,7 +95,7 @@ const issue = (issueKey: string, title: string, patch: Partial<TrackerItem> = {}
 });
 
 function about(id: string | { id: string }): CommsAbout {
-  const answer = aboutPerson(typeof id === 'string' ? id : id.id, { store, people, summaries: new CommsSummaries(store), linkedWork, config });
+  const answer = aboutPerson(typeof id === 'string' ? id : id.id, { store, people, summaries: new CommsSummaries(store), linkedWork, config, hiddenGroups: () => new Set() });
   // The page checks nothing, so the shape is held here.
   return commsAboutSchema.parse(answer);
 }

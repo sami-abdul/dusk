@@ -321,11 +321,11 @@ describe('a draft that closed while the operator was in the middle of it', () =>
   it('is there under the same person, also when the server has nothing else of them', () => {
     const before = only(directoryOf([asked, copied]).people);
     expect(only(closedMeanwhile(copied, [asked]).people).id).toBe(before.id);
-    expect(only(withHeldDrafts(directoryOf([]), [{ item: copied, person: before, unheard: false }], 'all').people)).toMatchObject({ id: before.id, name: 'Dana Reyes', next: 'draft' });
+    expect(only(withHeldDrafts(directoryOf([]), [{ item: copied, person: before, unheard: false }]).people)).toMatchObject({ id: before.id, name: 'Dana Reyes', next: 'draft' });
     // Their first message left the store, which gives them another ID. The one that is still there finds them
     const oldest = chat({ id: 'oldest', contact: 'Dana Reyes', channel: 'Outlook', lines: [[DAY, 'them', 'Hello']] });
     const whole = only(directoryOf([oldest, asked, copied]).people);
-    const found = only(withHeldDrafts(directoryOf([asked]), [{ item: copied, person: whole, unheard: false }], 'all').people);
+    const found = only(withHeldDrafts(directoryOf([asked]), [{ item: copied, person: whole, unheard: false }]).people);
     expect([whole.id, found.id, found.conversations.length]).toEqual(['person_oldest', 'person_asked', 2]);
   });
 
@@ -347,7 +347,7 @@ describe('a draft that closed while the operator was in the middle of it', () =>
     // The chat it stood in turned out to belong to somebody else, who keeps the ID that this made
     const before = only(directoryOf([asked, copied]).people);
     const now = directoryOf([{ ...asked, contact: 'Front desk' }, newer]);
-    const directory = withHeldDrafts(now, [{ item: copied, person: before, unheard: false }], 'all');
+    const directory = withHeldDrafts(now, [{ item: copied, person: before, unheard: false }]);
     for (const list of [directory.people, directory.everyone]) {
       expect(list.map(({ name, id, conversations }) => [name, id, conversations.map(({ itemId }) => itemId)]).sort()).toEqual([
         ['Dana Reyes', 'person_newer', ['newer', 'copied']], ['Front desk', before.id, ['asked']],
@@ -360,7 +360,7 @@ describe('a draft that closed while the operator was in the middle of it', () =>
     const before = only(directoryOf([asked, copied]).people);
     const now = directoryOf([{ ...asked, contact: 'Front desk' }, copied]);
     expect(now.people.map(({ id }) => id)).toContain(before.id);
-    expect(withHeldDrafts(now, [{ item: copied, person: before, unheard: false }], 'all')).toBe(now);
+    expect(withHeldDrafts(now, [{ item: copied, person: before, unheard: false }])).toBe(now);
   });
 
   it('shows in a row what was said last, or else its own words rather than those of the one that took its place', () => {
@@ -376,7 +376,7 @@ describe('a draft that closed while the operator was in the middle of it', () =>
   it('changes nothing while it waits, and is over once it was sent and the slide was answered', () => {
     const held = [{ item: copied, person: directoryOf([copied]).people[0]!, unheard: false }];
     const waits = directoryOf([copied]);
-    expect(withHeldDrafts(waits, held, 'all')).toBe(waits);
+    expect(withHeldDrafts(waits, held)).toBe(waits);
     const sent = (unheard: boolean) => only(closedMeanwhile(copied, [asked], { state: 'approved', unheard }).people).next;
     expect([sent(false), sent(true)]).toEqual(['them', 'draft']);
   });

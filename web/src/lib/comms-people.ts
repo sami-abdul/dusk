@@ -1,7 +1,9 @@
 import {
+  conversationsIn,
   countCommsPeople,
   findCommsPerson,
   groupCommsPeople,
+  inGroup,
   isPendingDraft,
   isPutAway,
   isWaitingOnOperator,
@@ -9,6 +11,7 @@ import {
   type CommsChannelGroup,
   type CommsPerson,
   type CommsPersonConversation,
+  type Grouped,
 } from '@dusk/shared';
 import { draftIdsOf } from '@dusk/shared/drafts';
 import { isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
@@ -31,9 +34,11 @@ export type ChannelFilter = 'all' | CommsChannelGroup;
 export const CHANNEL_ORDER: readonly CommsChannelGroup[] = ['WhatsApp', 'Missive', 'Email', 'Slack', 'Calls', 'Other'];
 
 export interface PeopleDirectory {
-  /** Everyone the server knows, in every workspace, also those whose conversations are all archived. */
+  /** The group whose people are listed, or `all`. */
+  group: string;
+  /** Everyone the server knows, in every group, also those whose conversations are all archived. */
   everyone: readonly CommsPerson[];
-  /** Everyone listed in the open workspace, newest first. */
+  /** Everyone listed in the open group, newest first. Someone stands in each group that one of their conversations is in. */
   people: CommsPerson[];
   /** The conversations the snapshot carries. Older ones are read by ID when they are opened. */
   items: ReadonlyMap<string, CommsItem>;
@@ -89,22 +94,16 @@ export function isArchived(conversation: CommsPersonConversation, items: Readonl
   return conversation.archived ?? (item ? isPutAway(item) : false);
 }
 
-/** Everyone the open workspace lists. Someone whose conversations are all put away is not listed. */
-export function readDirectory(
-  snapshot: Pick<DashboardSnapshot, 'cards' | 'comms' | 'people'>,
-  workspaceFilter: string
-): PeopleDirectory {
+/** Everyone the open group lists. Someone whose conversations there are all put away is not listed. */
+export function readDirectory(snapshot: Pick<DashboardSnapshot, 'cards' | 'comms' | 'people'>, group: string): PeopleDirectory {
   const items = new Map(snapshot.comms.map((item) => [item.id, item]));
   const everyone = snapshot.people ?? groupCommsPeople(snapshot.comms);
   return {
+    group,
     everyone,
     items,
     inNeedsYou: draftsInNeedsYou(snapshot),
-    people: everyone.filter(
-      (person) =>
-        (workspaceFilter === 'all' || person.workspace === workspaceFilter) &&
-        person.conversations.some((conversation) => !isArchived(conversation, items))
-    ),
+    people: everyone.filter((person) => conversationsIn(person, group).some((conversation) => !isArchived(conversation, items))),
   };
 }
 
@@ -134,7 +133,7 @@ export interface HeldDraft {
  * Keeps the drafts on the list that closed while the operator was in the middle of them, and their people
  * with them. One that still waits is there anyway, and one that was sent is over.
  */
-export function withHeldDrafts(directory: PeopleDirectory, held: readonly HeldDraft[], workspaceFilter: string): PeopleDirectory {
+export function withHeldDrafts(directory: PeopleDirectory, held: readonly HeldDraft[]): PeopleDirectory {
   let all = directory;
   for (const { item, person, unheard } of held) {
     const { everyone, people, items } = all;
@@ -167,7 +166,7 @@ export function withHeldDrafts(directory: PeopleDirectory, held: readonly HeldDr
       ...all,
       everyone: home ? everyone.map((other) => (other === home ? whole : other)) : [...everyone, whole],
       people: isListed ? people.map((other) => (other.id === home?.id ? joined(other) : other))
-        : workspaceFilter === 'all' || whole.workspace === workspaceFilter ? [...people, whole]
+        : inGroup(item, directory.group) ? [...people, whole]
         : people,
       items: new Map(items).set(item.id, item),
     };
@@ -178,9 +177,11 @@ export function withHeldDrafts(directory: PeopleDirectory, held: readonly HeldDr
 const onlyOn = <T extends { channelGroup: CommsChannelGroup }>(list: readonly T[], channel: ChannelFilter): readonly T[] =>
   channel === 'all' ? list : list.filter(({ channelGroup }) => channelGroup === channel);
 
-/** Whether a tab lists someone. With one channel picked, only what happened there counts. */
-export function inTab(person: CommsPerson, tab: PeopleTab, inNeedsYou: ReadonlySet<string>, channel: ChannelFilter = 'all'): boolean {
-  const seen = onlyOn(person.conversations, channel);
+/** Whether a tab lists someone. With one channel or one group picked, only what happened there counts. */
+export function inTab(
+  person: CommsPerson, tab: PeopleTab, inNeedsYou: ReadonlySet<string>, channel: ChannelFilter = 'all', group = 'all'
+): boolean {
+  const seen = onlyOn(conversationsIn(person, group), channel);
   if (tab === 'waiting_on_you') return seen.some(({ next }) => next === 'you');
   if (tab === 'drafts') return seen.some(({ next, itemId }) => next === 'draft' && !inNeedsYou.has(itemId));
   return seen.some(({ archived }) => !archived);
@@ -195,10 +196,10 @@ export const waitingDrafts = (person: CommsPerson): ReadonlySet<string> =>
   new Set(person.conversations.filter((entry) => entry.next === 'draft' && !isClosedDraft(entry)).map(({ itemId }) => itemId));
 
 /** People per tab. Search and the channel filter never change these: the badge counts the same people. */
-export function countTabs({ people, inNeedsYou }: PeopleDirectory): Record<PeopleTab, number> {
+export function countTabs({ people, inNeedsYou, group }: PeopleDirectory): Record<PeopleTab, number> {
   return {
-    waiting_on_you: countCommsPeople(people).waiting,
-    drafts: people.filter((person) => inTab(person, 'drafts', inNeedsYou)).length,
+    waiting_on_you: countCommsPeople(people, group).waiting,
+    drafts: people.filter((person) => inTab(person, 'drafts', inNeedsYou, 'all', group)).length,
     all: people.length,
   };
 }
@@ -315,7 +316,7 @@ export interface ListQuery {
 
 /** The rows of the left column. */
 export function listPeople(directory: PeopleDirectory, { tab, channel, query, sort }: ListQuery): PersonHit[] {
-  const people = directory.people.filter((person) => inTab(person, tab, directory.inNeedsYou, channel));
+  const people = directory.people.filter((person) => inTab(person, tab, directory.inNeedsYou, channel, directory.group));
   return sortHits(searchPeople(people, query, directory.items), sort);
 }
 
@@ -323,7 +324,7 @@ export function listPeople(directory: PeopleDirectory, { tab, channel, query, so
 export function countChannels(directory: PeopleDirectory, tab: PeopleTab): { channel: CommsChannelGroup; count: number }[] {
   return CHANNEL_ORDER.map((channel) => ({
     channel,
-    count: directory.people.filter((person) => inTab(person, tab, directory.inNeedsYou, channel)).length,
+    count: directory.people.filter((person) => inTab(person, tab, directory.inNeedsYou, channel, directory.group)).length,
   }));
 }
 
@@ -469,6 +470,20 @@ export const threadItemIds = (thread: CommsThread) =>
 
 export const threadWith = (threads: readonly CommsThread[], itemId: string) =>
   threads.find((thread) => threadItemIds(thread).includes(itemId)) ?? null;
+
+/** Where someone stands, or one conversation with them, as the names of the groups and the filter take it. */
+export function placesOf({ workspace, conversations }: CommsPerson, thread?: CommsThread): Grouped[] {
+  const shown = thread
+    ? [...thread.entries, ...thread.drafts, ...(thread.sent ? [thread.sent] : [])].map(({ conversation }) => conversation)
+    : conversations.filter(({ archived }) => !archived);
+  return shown.map(({ groupId }) => ({ workspace, groupId }));
+}
+
+/** The conversations of a person that put them on the list: those in the open group. */
+export function threadsIn(group: string, person: CommsPerson, threads: readonly CommsThread[]): readonly CommsThread[] {
+  const there = threads.filter((thread) => placesOf(person, thread).some((place) => inGroup(place, group)));
+  return there.length > 0 ? there : threads;
+}
 
 /**
  * The conversation a press on a person opens: the one that waits, then one with a draft, then the

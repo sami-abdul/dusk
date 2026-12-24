@@ -168,6 +168,8 @@ export interface AboutDeps {
   summaries: CommsSummaries;
   linkedWork: LinkedWork;
   config: Pick<RuntimeConfig, 'operatorNames'>;
+  /** The groups the person hid. Nothing that stands in one of those is said. */
+  hiddenGroups: () => ReadonlySet<string>;
 }
 
 /** The newest conversation. Without one, whatever there is. */
@@ -202,8 +204,9 @@ export function openWith({ person, own }: PersonDetails, { store, people, config
  * wrote before is shown while it is about their messages as they are. Takes a person's or a
  * conversation's ID. What it does not know is left out.
  */
-export function aboutPerson(id: string, { store, people, summaries, linkedWork, config }: AboutDeps): CommsAbout | null {
-  const found = people.detailsOf(id);
+export function aboutPerson(id: string, { store, people, summaries, linkedWork, config, hiddenGroups }: AboutDeps): CommsAbout | null {
+  const hidden = hiddenGroups();
+  const found = people.detailsOf(id, hidden);
   if (!found) return null;
   const { person, own } = found;
   const isGroup = person.kind === 'group';
@@ -240,7 +243,7 @@ export function aboutPerson(id: string, { store, people, summaries, linkedWork, 
     waitingOnThem: onThem.map(shown),
     draft,
     calls: { next: null, last: lastCall(store, calls) },
-    work: linkedWork.of(person.workspace, own, linkedWork.namesOf(isGroup ? [] : own, found.fullNames)),
+    work: linkedWork.of(person.workspace, own, linkedWork.namesOf(isGroup ? [] : own, found.fullNames), hidden),
     summary,
   };
 }
