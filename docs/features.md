@@ -20,6 +20,8 @@ Tables, code, pictures and small web pages that an agent sends look as they shou
 
 Dusk closes a card by itself once it no longer needs you, such as a question that a newer one in the same thread replaces, or a review whose pull request is merged. The clear cases close as soon as Dusk sees them. Tidying looks for the rest, with the plan you picked. It runs as often as you choose in **Settings**, and at once when you press **Tidy now** at the bottom of the sidebar, or the broom at the top of the page on a phone. Dusk then says how many cards it closed, and **Undo** brings them back.
 
+You can put a card off until a time you pick, and it comes back by itself then. Tasks that are due stay away until then too, also when that is days ahead.
+
 You can hide a card. The notice that follows offers to hide every later card of its thread too, or of its sender when it has no thread. A new priority for a card holds for later ones by itself. **Settings** lists these rules in plain words, and there you can switch one off, delete it or add one.
 
 ## Comms
@@ -42,7 +44,9 @@ Slack can miss a mention in a reply when the first message of that thread is not
 
 What you are working on, as Dusk finds it in your T3 threads, your repositories and your projects in Linear and Plane. One line for each piece of work says where it stands, what comes next, who it waits on and when it last moved. In each group the work that needs you stands first, and what has been quiet for a while is folded into one line.
 
-Press a line, and the panel at the side shows what needs you there: how many questions wait, the reviews, and the tasks that are late or due. The button at the end of a line has the number of its open pull requests and lists all of them in the panel, those that wait on you first, each with who reviews it and when it last moved. The arrow at the start of a line unfolds its tasks. **About** in the panel says what the work waits on, what comes next, and in which repositories and projects it lives. Pull the edge of the panel to make it wider.
+Press a line, and the panel at the side shows what needs you there. You answer its questions right in the panel. Each is the same card as in **Needs you**, and after an answer the next one opens. Below the list of questions stand the reviews that wait on you and the tasks that are late or due. Press the name of a group for the questions of all its work.
+
+The button at the end of a line has the number of its open pull requests and lists all of them in the panel, those that wait on you first, each with who reviews it and when it last moved. The arrow at the start of a line unfolds its tasks. **About** in the panel says what the work waits on, what comes next, and in which repositories and projects it lives. Pull the edge of the panel to make it wider.
 
 With GitHub connected, the pull requests that wait on you are here too, also without Linear or Plane. [Settings](settings.md#workstreams) says how to connect them.
 
