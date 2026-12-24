@@ -773,7 +773,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     if (session && id !== config.t3EnvironmentId) {
       // T3 on another machine keeps every session until it is over, so a disconnect also names those that are not used any more.
       const earlier = current?.entries(session.token) ?? {};
-      if (better && found.session) earlier[found.session.name ?? ''] = found.session.expiresAt;
+      if (better && found.session) {
+        const { name = '', expiresAt } = found.session;
+        earlier[name] = Math.max(expiresAt, earlier[name] ?? 0);
+      }
       session = { ...session, earlier };
     }
     const others = (prior?.routes ?? []).filter((r) => r.kind !== kind);

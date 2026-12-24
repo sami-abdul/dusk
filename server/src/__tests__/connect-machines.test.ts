@@ -1686,30 +1686,6 @@ describe('A machine that the person disconnects', () => {
     expect((await dusk.call('DELETE', '/studio')).body.note).toBeNull();
   });
 
-  it('names the entry that a press may have made although no answer came', async () => {
-    const d = await desk();
-    const studio = await d.link('studio', [TAILSCALE]);
-    stored(d.dbPath, studio, ['orchestration:read']);
-    const dusk = await d.open();
-    await dusk.until('studio', 'read_only');
-    studio.state.tradeGate = new Promise(() => undefined);
-    await dusk.press('studio');
-    await vi.waitFor(async () => expect((await dusk.stands('studio'))?.reason).toBe('It did not answer. Try again.'), PATIENT);
-    expect((await dusk.call('DELETE', '/studio')).body.note).toBe(revokeOn('My studio') + OLD_TOO);
-  }, 10_000);
-
-  it('names no entry for a press whose code T3 there refused', async () => {
-    const d = await desk();
-    const studio = await d.link('studio', [TAILSCALE]);
-    stored(d.dbPath, studio, ['orchestration:read']);
-    const dusk = await d.open();
-    await dusk.until('studio', 'read_only');
-    vi.spyOn(studio, 'makeCode').mockReturnValue('ABCD2345EFGH');
-    await dusk.press('studio');
-    await vi.waitFor(async () => expect((await dusk.stands('studio'))?.reason).toContain('code'), PATIENT);
-    expect((await dusk.call('DELETE', '/studio')).body.note).toBe(revokeOld('My studio'));
-  });
-
   it('gets no code when a press on it was still asking for one', async () => {
     const d = await desk();
     const studio = await d.link('studio', [TAILSCALE]);

@@ -821,8 +821,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     },
     /** Ends every session, as removing the clients in T3 does, or the one a person revokes there. */
     endSessions(one?: Pick<Session, 'token'>) {
-      if (one) sessions.splice(sessions.findIndex((s) => s.token === one.token), 1);
-      else sessions.splice(0, sessions.length, session());
+      sessions.splice(0, sessions.length, ...(one ? sessions.filter((s) => s.token !== one.token) : [session()]));
       hangUp();
     },
     /** Links to another stand-in at these addresses, with full access unless a test says otherwise. */
