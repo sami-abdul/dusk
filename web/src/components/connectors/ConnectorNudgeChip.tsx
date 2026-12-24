@@ -142,7 +142,7 @@ export function ConnectorNudgeChip({
       aria-label={`Connector suggestion for ${match.mentionLabel}`}
       data-connector-nudge={match.connectorId}
       className={cn(
-        'inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] py-1 pr-1.5 pl-2.5 text-[11.5px] leading-[16px] text-[var(--ink-secondary)]',
+        'inline-flex max-w-full items-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] py-1 pr-1.5 pl-2.5 pointer-coarse:gap-2 pointer-coarse:py-1.5 pointer-coarse:pr-3.5 pointer-coarse:pl-3 text-[11.5px] leading-[16px] text-[var(--ink-secondary)]',
         className
       )}
     >
@@ -158,7 +158,7 @@ export function ConnectorNudgeChip({
         disabled={busy}
         data-connector-nudge-connect={match.connectorId}
         onClick={() => onConnect(match.connectorId)}
-        className="cursor-pointer rounded-full bg-[var(--brand-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--brand-ink)] outline-none transition-colors hover:bg-[var(--selected)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:opacity-50"
+        className="relative cursor-pointer rounded-full bg-[var(--brand-soft)] px-2 py-0.5 pointer-coarse:px-2.5 pointer-coarse:py-1 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2.5 text-[11px] font-medium text-[var(--brand-ink)] outline-none transition-colors hover:bg-[var(--selected)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:opacity-50"
       >
         {match.ctaLabel}
       </button>
@@ -168,7 +168,7 @@ export function ConnectorNudgeChip({
         aria-label={`Dismiss ${match.mentionLabel} suggestion`}
         data-connector-nudge-dismiss={match.connectorId}
         onClick={() => onDismiss(match.connectorId)}
-        className="ml-0.5 inline-flex size-4 cursor-pointer items-center justify-center rounded-full text-[var(--ink-tertiary)] outline-none transition-colors hover:bg-[var(--hover)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)] disabled:opacity-50"
+        className="relative ml-0.5 inline-flex size-4 cursor-pointer pointer-coarse:ml-1.5 pointer-coarse:after:absolute pointer-coarse:after:-inset-3.5 items-center justify-center rounded-full text-[var(--ink-tertiary)] outline-none transition-colors hover:bg-[var(--hover)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)] disabled:opacity-50"
       >
         <X className="size-3" aria-hidden />
       </button>

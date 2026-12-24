@@ -1,0 +1,31 @@
+## Why
+
+The Workstreams page shows one row for each repository and each tracker project, with counts. It does not say where a piece of work stands, what comes next or whom it waits on, and it cannot be put in order: a row can only change its workspace. People think in work such as "Website relaunch", which lives in two repositories and a part of a tracker project at once.
+
+## What Changes
+
+- The page lists the workstreams that `find-workstreams` finds, in groups. Inside a group those that need the person come first, then moving ones, then those that wait on someone. Quiet ones are folded into one line with their count and names.
+- One row says the name, where it stands, the next step, whom it waits on and when it last moved.
+- A press opens a row for its tasks and pull requests, with the review labels "Review by you" and "Waits on <name>".
+- What belongs to a group and to none of its workstreams is one quiet line at the end of the group.
+- A panel at the right, as in Comms: what it is, where it stands, what waits on the person and on others, the next step, and where it lives. In a narrow window it opens over the page, on a phone a press on a row opens one page with all of it.
+- Rename, pin, hide, merge, move to a group, new group, and move a repository or a project. They are in one menu behind three dots, on a right-click, on keys, and by dragging. Every change can be taken back.
+- The page says who sorted the list, that it is being sorted, and what is missing: a plan, a machine, a tool that waits for a new sign-in.
+- No T3 threads on the page. Open asks are a number that leads to Needs you.
+- The older board stays until Dusk has looked for workstreams once, and leaves with its filters and its workspace menu when the finding is on every install.
+
+## Capabilities
+
+### New Capabilities
+- `workstreams-page`: the list, the row, the panel, the changes and what the page says about the finding.
+
+### Modified Capabilities
+- `tracker-workstreams`: the board of tracker projects and its filters make room for the page.
+- `contexts`: a workstream belongs to a group of the found list, not to a context picked on the older board.
+
+## Impact
+
+- `web/src/components/WorkstreamsView.tsx` picks between the page and the older board
+- `web/src/components/workstreams/`: the parts of the page. `web/src/lib/workstreams-list.ts`: its rules without a screen
+- Reads and changes through `web/src/lib/found-workstreams-api.ts` from `find-workstreams`
+- The loading skeleton, the shortcut guide with `docs/shortcuts.md`, the smoke test, the capture script, `docs/features.md` and `DESIGN.md`

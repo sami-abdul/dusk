@@ -10,7 +10,8 @@ import {
 } from '@/components/composer/ModelEffortPicker';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
-import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
+import { MenuContent } from '@/components/Menu';
+import { DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
 import { InputMessage } from '@/components/ui/input-message';
 import { MenuItem } from '@/components/ui/menu-item';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
@@ -35,9 +36,9 @@ import { formatElapsed } from '@/lib/voice-levels';
 import { fileKey, MAX_REPLY_CHARS, type CardReplyState } from './useCardReply';
 
 const PILL =
-  'inline-flex h-7 max-w-[168px] min-w-11 shrink items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
+  'relative inline-flex h-7 max-w-[168px] min-w-11 shrink items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 @max-[22rem]/composer:px-2 pointer-coarse:ml-1 pointer-coarse:h-9 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-1 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
 
-/** Words a pill drops when the reply field is as narrow as a phone, so the controls stay on one row. */
+/** What a pill drops when the reply field is as narrow as a phone, so the controls stay on one row. */
 const WIDE_ONLY = '@max-[26rem]/composer:hidden';
 
 const HOLD_TO_TALK_MS = 220;
@@ -66,7 +67,7 @@ function VoiceBar({
       transition={spring.fast}
       className="overflow-hidden"
     >
-      <div className="mb-2 flex h-10 items-center gap-2.5 rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)] px-3">
+      <div className="mb-2 flex h-10 items-center gap-2.5 rounded-xl border pointer-coarse:h-12 border-[var(--hairline)] bg-[var(--surface-subtle)] px-3">
         {recording ? (
           <>
             <span className="relative flex h-2 w-2 shrink-0">
@@ -613,7 +614,8 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         }}
         leftSlot={({ openFilePicker }) => (
           <TooltipGroup>
-            <span className="flex min-w-0 items-center gap-1">
+            {/* A finger's buttons bring their own room, so the names in the pills get the rest. */}
+            <span className="flex min-w-0 items-center gap-1 pointer-coarse:-ml-2 pointer-coarse:gap-0">
               <Tooltip content="Attach files">
                 <Button
                   type="button"
@@ -686,15 +688,15 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
                             'Lane'
                           )}
                         </span>
-                        <ChevronDown size={11} className="shrink-0 opacity-70" aria-hidden />
+                        <ChevronDown size={11} className={cn('shrink-0 opacity-70', WIDE_ONLY)} aria-hidden />
                       </button>
                     }
                   />
-                  <DropdownContent side="top" align="start" checkedIndex={shownLane === 'max' ? 1 : shownLane === 'min' ? 0 : undefined}>
+                  <MenuContent side="top" align="start" checkedIndex={shownLane === 'max' ? 1 : shownLane === 'min' ? 0 : undefined}>
                     <DropdownLabel>Lane, sent with your reply</DropdownLabel>
                     <MenuItem index={0} label="min lane" checked={shownLane === 'min'} onSelect={() => pickLane('min')} />
                     <MenuItem index={1} label="max lane" checked={shownLane === 'max'} onSelect={() => pickLane('max')} />
-                  </DropdownContent>
+                  </MenuContent>
                 </DropdownMenu>
               )}
             </span>
