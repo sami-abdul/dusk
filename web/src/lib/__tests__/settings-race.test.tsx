@@ -222,6 +222,30 @@ describe('settings request order', () => {
     expect(methods()).toEqual(['GET', 'POST']);
   });
 
+  it('reads the runs again once one has ended that it did not hear of', async () => {
+    let tidying = true;
+    let settings = initial;
+    http.mockImplementation(async () => Response.json({ settings }));
+    function Capture() {
+      view = AutomationSettingsView({ snapshot, onSnapshot, tidyNow: { ...button, tidying } });
+      return null;
+    }
+    root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
+    const runs = () => /Recent runs.*?\((\d+)\)/s.exec(markup())?.[1];
+    await act(async () => root!.render(<Capture />));
+    expect(runs()).toBe('0');
+    tidying = false;
+    settings = { ...initial, recentRuns: [run] };
+    await act(async () => root!.render(<Capture />));
+    expect(runs()).toBe('1');
+    expect(methods()).toEqual(['GET', 'GET']);
+  });
+
+  it('lets "Tidy now" be pressed with every part turned off, which then says so', async () => {
+    await mount(Response.json({ settings: { ...initial, tasks: initial.tasks.map((task) => ({ ...task, enabled: false })) } }));
+    expect(control('data-run-all-automation', true)?.disabled).toBe(false);
+  });
+
   it('names what ran and leaves the result to say what came of it', async () => {
     await mount();
     const nothing = { ...run, summary: 'No old asks to clear.' };

@@ -84,6 +84,15 @@ describe('what a run says of itself', () => {
     expect(server.store.getCardById('a-old')?.status).toBe('hidden');
   });
 
+  it('leaves out what it closed in a group that the person hid', async () => {
+    askedTwice('a');
+    await server.app.inject({ url: '/api/settings/contexts', method: 'PATCH', payload: { contextId: 'studio', hidden: true } });
+    const ran = await run();
+    expect(server.store.getCardById('a-old')?.status).toBe('done');
+    expect(ran.snapshot.cards.map(({ id }: InboxCard) => id)).not.toContain('a-old');
+    expect(ran.closed).toEqual([]);
+  });
+
   it('says what keeps it from more, in the order in which a person can change it', async () => {
     expect(await run()).toMatchObject({ closed: [], did: '', hold: 'pick' });
     await patch({ enabled: false });

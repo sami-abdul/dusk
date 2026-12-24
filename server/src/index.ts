@@ -178,7 +178,7 @@ import { CommsSummaries } from './comms/summaries.js';
 import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
 import type { GroupSources } from './contexts/grouping.js';
-import { ContextService } from './contexts/service.js';
+import { cardsForView, ContextService } from './contexts/service.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -2310,7 +2310,12 @@ export async function createApp(opts?: {
       taskId: z.string().refine(isAutomationTask, 'Unknown automation task').optional(),
     }).strict().parse(req.body ?? {});
     const result = await automation.run(taskId);
-    return { ...result, snapshot: sync.buildSnapshot() };
+    // Cards of hidden groups are tidied too, but the page has none of them, so it could neither show nor undo that.
+    const closed = result.closed.filter(({ id }) => {
+      const card = store.getCardById(id);
+      return card !== null && cardsForView([card], contexts.hiddenGroups()).length > 0;
+    });
+    return { ...result, closed, snapshot: sync.buildSnapshot() };
   });
 
   registerOnboardingRoutes(app, {

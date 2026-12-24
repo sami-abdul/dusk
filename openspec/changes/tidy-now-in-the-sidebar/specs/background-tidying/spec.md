@@ -16,7 +16,7 @@
 - **THEN** "Tidy now" is an icon at the top, next to the recent activity
 
 ### Requirement: One Run of Everything at a Time
-Dusk SHALL start no run of everything while tidying runs, whether that was started in this window, in another one or by itself. A page that is open SHALL show within a second that tidying runs, and that it has ended.
+Dusk SHALL start no run of everything while tidying runs, whether that was started in this window, in another one or by itself. A page that is open SHALL show within two seconds that tidying runs, and that it has ended.
 
 #### Scenario: Press in a second window
 - **WHEN** tidying runs and "Tidy now" is pressed in another window that does not know of it yet

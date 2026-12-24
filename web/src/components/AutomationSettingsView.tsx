@@ -1,6 +1,6 @@
 import { EnvironmentsMapView } from '@/components/environments/EnvironmentsMapView';
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/tabs';
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -219,7 +219,7 @@ function reconcileSupersededIfSettled(): void {
 
 async function loadAutomationSettings(
   pending?: PendingSave,
-  opts?: { keepExistingNotice?: boolean }
+  opts?: { keepExistingNotice?: boolean; quiet?: boolean }
 ): Promise<void> {
   const readSeq = ++nextSettingsSeq;
   latestReadSeq = readSeq;
@@ -276,7 +276,8 @@ async function loadAutomationSettings(
       return;
     }
     const view = activeView;
-    if (!view) return;
+    // What stands on the page is still good enough.
+    if (!view || opts?.quiet) return;
     const detail = err instanceof Error ? err.message : 'Server unavailable';
     if (pending) activePendingVerify = pending;
     view.setNotice({
@@ -504,9 +505,23 @@ export function AutomationSettingsView({
   const switchPlace = useRef<HTMLElement>(null);
   const partsPlace = useRef<HTMLElement>(null);
   const ready = settings !== null;
+  // The plans stand above the parts, and push them down once they are read.
+  const [plansSettled, setPlansSettled] = useState(false);
+  const onPlansSettled = useCallback(() => setPlansSettled(true), []);
+  const place = ready && !movedOn && (focusTidying !== 'parts' || plansSettled) ? focusTidying : null;
   useEffect(() => {
-    if (ready && focusTidying) (focusTidying === 'switch' ? switchPlace : partsPlace).current?.scrollIntoView?.({ block: 'start' });
-  }, [ready, focusTidying]);
+    if (place) (place === 'switch' ? switchPlace : partsPlace).current?.scrollIntoView?.({ block: 'start' });
+  }, [place]);
+
+  // A run that began in another window, by itself or before this page was there changes the list of runs too.
+  const tidying = tidyNow?.tidying ?? false;
+  const wasTidying = useRef(tidying);
+  useEffect(() => {
+    const ended = wasTidying.current && !tidying;
+    wasTidying.current = tidying;
+    if (!ended || !settingsRef.current || activeWrites.size > 0 || activePendingVerify || hasCurrentActiveRead()) return;
+    void loadAutomationSettings(undefined, { keepExistingNotice: true, quiet: true });
+  }, [tidying]);
 
   const actions = useActionFeedback();
   const { clearConfirmation, setConfirmation } = actions;
@@ -573,11 +588,6 @@ export function AutomationSettingsView({
   // another one.
   const savePlan = useCallback((change: PlanChange) => void savePatch('model-effort', { ...change }, 'Plan saved'), [savePatch]);
 
-  const enabledTaskCount = useMemo(
-    () => (settings ? settings.tasks.filter((t) => t.enabled).length : 0),
-    [settings]
-  );
-
   const intervalConfirm = actions.getConfirmation('interval');
   const narrow = useMediaQuery('(max-width: 480px)');
 
@@ -614,7 +624,7 @@ export function AutomationSettingsView({
                 <TidyNowButton
                   {...tidyNow}
                   variant="primary"
-                  disabled={loading || !settings || enabledTaskCount === 0}
+                  disabled={loading || !settings}
                   data-run-all-automation
                 />
               )}
@@ -772,6 +782,7 @@ export function AutomationSettingsView({
                 saving={busyKeys.has('model-effort')}
                 saved={actions.getConfirmation('model-effort')?.label}
                 focus={focusTidyingPlan && !movedOn}
+                onSettled={onPlansSettled}
                 onSave={savePlan}
                 onReload={reloadAutomationSettings}
               />

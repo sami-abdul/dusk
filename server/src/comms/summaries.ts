@@ -337,7 +337,10 @@ export async function summarizeWhoWaits(comms: AboutDeps, { name, ask, permit, m
     if (calls === CALLS_A_RUN || Date.now() - start > RUN_MS) break;
     const stop = permit();
     if (stop) return { summary: `${report()} ${stop}`, did: did(), stopped: stop };
-    if (summaries.isDayFull(Date.now())) return { summary: `${report()} No more for now: ${CALLS_A_DAY} a day is the limit.`, did: did() };
+    if (summaries.isDayFull(Date.now())) {
+      const full = `No more for now: ${CALLS_A_DAY} a day is the limit.`;
+      return { summary: `${report()} ${full}`, did: did(), stopped: full };
+    }
     // Null once they wrote again, were answered, hidden or taken out.
     const asBefore = () => {
       const now = mayRead(person) ? look(person.id, hiddenGroups()) : null;
