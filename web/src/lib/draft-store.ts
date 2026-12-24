@@ -231,6 +231,7 @@ export interface AttachmentReminder {
 }
 
 export interface StagedCardAttachments {
+  /** The ask they were chosen for. They stay when the agent asks again, and the box says so. */
   askMessageId: string | null;
   files: File[];
   uploads: Record<string, UploadState>;
@@ -248,35 +249,26 @@ export function subscribeStagedCards(listener: () => void): () => void {
 }
 
 /** After a reload a name is a reminder, never proof of a usable upload. */
-export function getStagedCardAttachments(
-  cardId: string,
-  askMessageId: string | null
-): StagedCardAttachments | null {
-  let existing = stagedAttachmentsByCard.get(cardId);
-  if (!existing) {
-    try {
-      const raw = window.sessionStorage.getItem(STAGED_PREFIX + cardId);
-      if (!raw) return null;
-      const saved = JSON.parse(raw);
-      if (!Array.isArray(saved.attachments)) return null;
-      existing = {
-        askMessageId: saved.askMessageId ?? null,
-        files: [],
-        uploads: {},
-        lane: saved.lane === 'min' || saved.lane === 'max' ? saved.lane : null,
-        missing: saved.attachments.filter((item: AttachmentReminder) => typeof item?.name === 'string'),
-      };
-      stagedAttachmentsByCard.set(cardId, existing);
-    } catch {
-      return null;
-    }
-  }
-  if (existing.askMessageId !== askMessageId) {
-    stagedAttachmentsByCard.delete(cardId);
-    try { window.sessionStorage.removeItem(STAGED_PREFIX + cardId); } catch { /* Storage blocked. */ }
+export function getStagedCardAttachments(cardId: string): StagedCardAttachments | null {
+  const existing = stagedAttachmentsByCard.get(cardId);
+  if (existing) return existing;
+  try {
+    const raw = window.sessionStorage.getItem(STAGED_PREFIX + cardId);
+    if (!raw) return null;
+    const saved = JSON.parse(raw);
+    if (!Array.isArray(saved.attachments)) return null;
+    const staged: StagedCardAttachments = {
+      askMessageId: saved.askMessageId ?? null,
+      files: [],
+      uploads: {},
+      lane: saved.lane === 'min' || saved.lane === 'max' ? saved.lane : null,
+      missing: saved.attachments.filter((item: AttachmentReminder) => typeof item?.name === 'string'),
+    };
+    stagedAttachmentsByCard.set(cardId, staged);
+    return staged;
+  } catch {
     return null;
   }
-  return existing;
 }
 
 export function setStagedCardAttachments(cardId: string, state: StagedCardAttachments | null): void {
@@ -304,10 +296,10 @@ export function setStagedCardAttachments(cardId: string, state: StagedCardAttach
   for (const listener of stagedListeners) listener();
 }
 
-/** Ignore completions from a removed file or from an earlier ask on this card. */
-export function updateStagedUpload(cardId: string, askMessageId: string | null, file: File, upload: UploadState) {
+/** The upload of a file that is no longer attached is ignored. */
+export function updateStagedUpload(cardId: string, file: File, upload: UploadState) {
   const current = stagedAttachmentsByCard.get(cardId);
-  if (!current || current.askMessageId !== askMessageId || !current.files.includes(file)) return;
+  if (!current?.files.includes(file)) return;
   setStagedCardAttachments(cardId, { ...current, uploads: { ...current.uploads, [fileKey(file)]: upload } });
 }
 
@@ -351,9 +343,7 @@ export function hasUnsentComposerInput(): boolean {
     const storage = window.sessionStorage;
     for (let i = 0; i < storage.length; i++) {
       const key = storage.key(i);
-      if (key && (isDraftKey(key) || key.startsWith('ci.unconfirmed.') || key === 'command-inbox:outbox:v1')) {
-        return true;
-      }
+      if (key && isDraftKey(key)) return true;
     }
     return false;
   } catch {

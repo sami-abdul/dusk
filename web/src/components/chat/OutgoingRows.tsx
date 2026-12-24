@@ -171,7 +171,7 @@ export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
   };
 
   const rowOf = (message: Outgoing) => {
-    const { id, at, text, stopped, ask: answers } = message;
+    const { id, at, text, stopped, later, ask: answers } = message;
     const before = mine.findLast((one) => one.at < at && (!one.stopped || one.ask === answers));
     const delivery = deliveryOf(message, before, now, online);
     const off = delivery.busy;
@@ -179,7 +179,8 @@ export function OutgoingRows({ card, shown, onEdit }: OutgoingRowsProps) {
       <Row key={id} id={id} at={at} text={text} delivery={delivery}>
         {delivery.state !== 'sending' && (
           <>
-            {stopped && answers === ask && (
+            {/* About a draft that something came after, the card itself asks first. */}
+            {stopped && !later && answers === ask && (
               <Button type="button" size="compact" variant="secondary" leadingIcon={RotateCw} data-retry-message={id} onClick={() => sendAgain(id)}>
                 Send again
               </Button>

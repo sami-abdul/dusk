@@ -55,8 +55,6 @@ export interface ComposerEdgeBannersProps {
   onSwitchProvider?: () => void;
   /** Navigates to Health view so the operator can inspect/re-authenticate a signed-out account. */
   onOpenHealth?: () => void;
-  /** What is sent now goes out by itself later. */
-  waits?: boolean;
 }
 
 /**
@@ -67,7 +65,6 @@ export function ComposerEdgeBanners({
   activeSub,
   onSwitchProvider,
   onOpenHealth,
-  waits = false,
 }: ComposerEdgeBannersProps) {
   const reachable = useCanReach();
   const sub = resolveActiveSubBannerState(activeSub);
@@ -90,11 +87,7 @@ export function ComposerEdgeBanners({
             className="overflow-hidden"
           >
             <Banner status="warning" contrast="high" size="compact" icon={WifiOff} data-edge-banner="away">
-              <BannerTitle>
-                {waits
-                  ? `What you send waits here, and goes out when ${BRAND.name} answers again.`
-                  : `What you type here is kept. You can send it when ${BRAND.name} answers again.`}
-              </BannerTitle>
+              <BannerTitle>What you send waits here, and goes out when {BRAND.name} answers again.</BannerTitle>
             </Banner>
           </motion.div>
         )}

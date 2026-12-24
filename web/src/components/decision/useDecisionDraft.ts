@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { askTextHash } from '@dusk/shared';
 import { getNativeUserInputQuestionsHash, readCardDraft, writeCardDraft } from '@/lib/draft-store';
-import type { DecisionChoice, DecisionSelection } from '@/lib/api';
+import type { DecisionChoice } from '@/lib/api';
 import type { InboxCard } from '@/lib/types';
 import {
   applyReviewLatestToDraft,
@@ -240,70 +240,6 @@ export function useDecisionDraft(card: InboxCard | null) {
     });
   }, []);
 
-  /**
-   * Restores queued or failed decision selections back into the draft for editing WITHOUT
-   * silently overwriting each item's original `baseDefaultAction` with a newer proposal.
-   */
-  const restoreSelections = useCallback(
-    (
-      selectionsToRestore: DecisionSelection[],
-      opts?: { replaceExisting?: boolean; baseDefaults?: Record<string, string> }
-    ) => {
-      const currentRows = rowsRef.current;
-      setDraft((current) => {
-        const nextRows: Record<string, RowDraft> = opts?.replaceExisting ? {} : { ...current.rows };
-        const nextReopened = opts?.replaceExisting ? [] : current.reopened.slice();
-        for (const sel of selectionsToRestore) {
-          const rowModel = currentRows.find((r) => r.index === sel.index);
-          if (rowModel?.answered) continue;
-          if (
-            sel.choice !== 'default' &&
-            sel.choice !== 'approve' &&
-            sel.choice !== 'override' &&
-            sel.choice !== 'hold' &&
-            sel.choice !== 'done'
-          ) {
-            continue;
-          }
-          const priorRevision = rowModel ? rowRevision(rowModel) : null;
-          const baseAnsweredAt =
-            sel.expectedPriorAnsweredAt !== undefined
-              ? sel.expectedPriorAnsweredAt
-              : priorRevision;
-          const restored: RowDraft = {
-            choice: sel.choice,
-            text:
-              sel.choice === 'override' && typeof sel.overrideText === 'string'
-                ? sel.overrideText
-                : '',
-            baseAnsweredAt,
-            ...(sel.expectedAsk !== undefined ? { baseAsk: sel.expectedAsk } : {}),
-            ...(typeof sel.expectedContext === 'string' ? { baseContext: sel.expectedContext } : {}),
-          };
-          if (sel.choice === 'approve' || sel.choice === 'default') {
-            const explicitBase = opts?.baseDefaults?.[String(sel.index)];
-            const baseDefault =
-              explicitBase !== undefined
-                ? explicitBase
-                : sel.awaitOperator
-                  ? (rowModel ? rowDefaultAction(rowModel) : undefined)
-                  : sel.expectedDefaultAction;
-            if (baseDefault !== undefined) {
-              restored.baseDefaultAction = baseDefault;
-            }
-          }
-          nextRows[String(sel.index)] = restored;
-        }
-        return {
-          ...current,
-          rows: nextRows,
-          reopened: nextReopened,
-        };
-      });
-    },
-    []
-  );
-
   const reopen = useCallback((index: number) => {
     const currentRow = rowsRef.current.find((r) => r.index === index);
     const prior = currentRow ? rowRevision(currentRow) : null;
@@ -417,7 +353,6 @@ export function useDecisionDraft(card: InboxCard | null) {
     setText,
     setNote,
     acknowledgeNativeQuestion,
-    restoreSelections,
     reopen,
     closeReopened,
     reviewLatest,

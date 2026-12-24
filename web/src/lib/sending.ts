@@ -1,5 +1,6 @@
 import { api, ApiError, replyFailure, type CardDecideResult, type CardReplyResult } from './api';
 import { cardToast } from './cardToast';
+import { takeOverOldOutbox } from './old-outbox';
 import { change, LIMIT_MS, nextOf, noteArrival, outgoing, subscribeOutgoing, TURN_MS, underWay, type Outgoing } from './outgoing';
 import { canReach, subscribeReach } from './reach';
 import type { DashboardSnapshot } from './types';
@@ -52,7 +53,7 @@ function sayStopped(message: Outgoing, status: number): void {
 
 /** One try. The card closes with the last message that waits for its ask, because a closed card takes no more. */
 async function bring(message: Outgoing): Promise<CardReplyResult | CardDecideResult> {
-  const { id, cardId, ask, at, request, sentAnyway } = message;
+  const { id, cardId, ask, at, request, sentAnyway, knows } = message;
   const more = outgoing().some((other) => other.cardId === cardId && other.ask === ask && other.at > at);
   const each = {
     clientRequestId: id,
@@ -61,7 +62,7 @@ async function bring(message: Outgoing): Promise<CardReplyResult | CardDecideRes
     ...(sentAnyway && { confirmNotDelivered: true }),
   };
   return request.to === 'reply'
-    ? api.replyCard(cardId, request.message, { ...request.options, ...each })
+    ? api.replyCard(cardId, request.message, { ...request.options, ...each, ...(knows && { sendAnyway: knows }) })
     : api.decideCard(cardId, { ...request.options, ...each });
 }
 
@@ -91,7 +92,7 @@ async function tryNext(cardId: string, alone: boolean): Promise<void> {
       nextAt: Date.now() + WAITS_MS[Math.min(one.tries, WAITS_MS.length - 1)],
       mayHaveArrived: one.mayHaveArrived || mayHaveArrived,
       // Whoever is not let in is asked to sign in, and that says nothing of the message.
-      ...(status !== 401 && { reason: error, stopped: !repeat }),
+      ...(status !== 401 && { reason: error, stopped: !repeat, later: err instanceof ApiError ? err.laterActivity : undefined }),
     }));
     if (failed?.stopped) sayStopped(failed, status);
     return;
@@ -162,6 +163,7 @@ function hurry(): void {
 
 /** Sends as long as the page is let in, whichever of its views is open. Returns how to stop. */
 export function startSending(take: (snapshot: DashboardSnapshot) => void): () => void {
+  takeOverOldOutbox();
   onSnapshot = take;
   let could = canReach();
   const leave = [

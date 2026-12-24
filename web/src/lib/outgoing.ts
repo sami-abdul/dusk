@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { askTextHash } from '@dusk/shared';
+import { askTextHash, type DraftLaterActivity } from '@dusk/shared';
 import { newTryId } from './access-api';
 import type { api } from './api';
 import type { InboxCard } from './types';
@@ -12,7 +12,7 @@ import type { InboxCard } from './types';
  */
 
 /** What the server gets of a message, without what each try adds. */
-type Fixed<Options> = Omit<Options, 'clientRequestId' | 'confirmNotDelivered' | 'signal'>;
+type Fixed<Options> = Omit<Options, 'clientRequestId' | 'confirmNotDelivered' | 'sendAnyway' | 'signal'>;
 
 export interface Outgoing {
   /** T3 takes each ID once, so a message can go out again until T3 has it. */
@@ -46,6 +46,10 @@ export interface Outgoing {
   sentAnyway?: boolean;
   /** Why the last try did not bring it to T3. */
   reason?: string;
+  /** What came after the draft that it is about. It stopped, so the card can ask whether it still goes out. */
+  later?: DraftLaterActivity;
+  /** The newest one of these that the person knows of, as T3 names it. */
+  knows?: string;
 }
 
 /** What an open card asks now. The words belong to it, because an agent can change them under one ID. */
@@ -160,10 +164,16 @@ export function send(message: Omit<Outgoing, 'id' | 'at' | 'tries' | 'nextAt'>):
   return id;
 }
 
-/** A stopped message goes out again, under the same ID. Whoever says so has looked whether T3 has it. */
+/**
+ * A stopped message goes out again, under the same ID. Whoever says so has looked whether T3 has it, and has seen
+ * what came after the draft that it is about.
+ */
 export const sendAgain = (id: string) =>
   change(id, (message) => (message.stopped
-    ? { ...message, stopped: false, reason: undefined, tries: 0, nextAt: 0, mayHaveArrived: false, sentAnyway: message.mayHaveArrived }
+    ? {
+        ...message, stopped: false, reason: undefined, tries: 0, nextAt: 0, mayHaveArrived: false, sentAnyway: message.mayHaveArrived,
+        later: undefined, knows: message.later?.messageId,
+      }
     : message));
 
 /** One try takes no longer than this. The server gives up on T3 long before. */
@@ -207,6 +217,8 @@ export function noteArrival({ id, cardId, at, text }: Outgoing, messageId: strin
 
 /** The conversation shows these messages now, so nothing has to stand in for them. */
 export function noteShown(messageIds: ReadonlySet<string>): void {
+  // One that stopped is through after all, so there is nothing left to decide about it.
+  for (const { id, stopped } of outgoing()) if (stopped && messageIds.has(id)) drop(id);
   const left = arrivals.filter(({ messageId }) => !messageIds.has(messageId));
   if (left.length === arrivals.length) return;
   arrivals = left;
