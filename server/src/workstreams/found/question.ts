@@ -2,7 +2,7 @@ import { NUMBER_RE, sendable } from '../../comms/summaries.js';
 import { arrayOf, MARKS_AS_NUMBERS, objectSchema, stringSchema } from '../../services/automation-llm.js';
 import { DAY, type Place, type Thread, type Work, type WorkFacts } from './facts.js';
 import { likeness } from './groups.js';
-import { placeKey } from './kept.js';
+import { keysOf } from './kept.js';
 import { keyWords } from './names.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import { sharing, type PlaceShare, type Share } from './shares.js';
@@ -302,6 +302,8 @@ class Asking {
       if (!place || !text) continue;
       const thing = ids.get(ref);
       if (!thing && this.isAway(ref, stream)) continue;
+      // Beside all of a project a part of it says nothing more.
+      if (part && stream.places.some((other) => other.id === ref && !other.part)) continue;
       const kind = KINDS[place.kind];
       if (thing) named[kind] = { ...named[kind], ...name([thing]) };
       else if (said && !part) named[kind] = [...(named[kind] as string[] ?? []), text];
@@ -321,7 +323,7 @@ class Asking {
       more.agents = few(telling.length ? telling : titles);
     }
     return {
-      row, isAlone: !own.length, isNew: [...stream.threads, ...stream.places.map(placeKey)].some((key) => this.asked.fresh?.has(key)),
+      row, isAlone: !own.length, isNew: keysOf(stream).some((key) => this.asked.fresh?.has(key)),
       worth: own.length * 100 + open.filter((task) => task.mine).length * 10 + pulls.filter(({ forMe }) => forMe).length * 10 + Math.min(9, open.length + pulls.length),
       base: {
         id, ...(called ? { name: called } : {}), group, ...(still ? { last: true } : {}), ...(said ? { settled: true } : {}), ...named, ...(workedIn.length ? { workedIn: [...new Set(workedIn)].slice(0, 6) } : {}),

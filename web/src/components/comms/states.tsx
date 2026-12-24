@@ -70,23 +70,23 @@ function useAccounts(ask: boolean): Accounts {
 export interface NobodyProps {
   tab: PeopleTab;
   counts: Record<PeopleTab, number>;
-  /** Whether people are stored in any workspace. */
+  /** Whether people are stored in any group. */
   anyone: boolean;
-  /** The open workspace, when only one is shown. */
-  workspaceLabel: string | null;
+  /** The open group, when only one is shown. */
+  groupLabel: string | null;
   /** Drafts that wait as a card in Needs you. */
   inNeedsYou: number;
   syncing: boolean;
   onSync?: () => void;
   onTab: (tab: PeopleTab) => void;
-  onEveryWorkspace?: () => void;
+  onEveryGroup?: () => void;
   onOpenConnectors?: () => void;
   onOpenNeedsYou?: () => void;
 }
 
 /** Fills the screen when a tab has nobody in it and nothing narrows it down. */
 export function Nobody({
-  tab, counts, anyone, workspaceLabel, inNeedsYou, syncing, onSync, onTab, onEveryWorkspace, onOpenConnectors, onOpenNeedsYou,
+  tab, counts, anyone, groupLabel, inNeedsYou, syncing, onSync, onTab, onEveryGroup, onOpenConnectors, onOpenNeedsYou,
 }: NobodyProps) {
   const { works, stuck, offered, known } = useAccounts(!anyone);
   const their = (names: string[]) => (names.length > 1 ? 'their' : 'its');
@@ -152,13 +152,13 @@ export function Nobody({
   if (counts.all === 0) {
     return (
       <State
-        data-comms-empty="workspace"
+        data-comms-empty="group"
         icon={MessagesSquare}
         tone="quiet"
-        title={workspaceLabel ? `Nobody wrote in ${workspaceLabel} yet` : 'No open conversations'}
-        line={workspaceLabel ? 'There are conversations in your other workspaces.' : 'Every conversation is archived. Each comes back with the next message.'}
+        title={groupLabel ? `Nobody wrote in ${groupLabel} yet` : 'No open conversations'}
+        line={groupLabel ? 'There are conversations outside this group.' : 'Every conversation is archived. Each comes back with the next message.'}
       >
-        {workspaceLabel && onEveryWorkspace && <Button type="button" size="default" variant="secondary" onClick={onEveryWorkspace}>Show all workspaces</Button>}
+        {groupLabel && onEveryGroup && <Button type="button" size="default" variant="secondary" onClick={onEveryGroup}>Show all groups</Button>}
       </State>
     );
   }
@@ -191,7 +191,7 @@ export function Nobody({
       data-comms-empty="waiting"
       icon={CheckCheck}
       tone="ok"
-      title={workspaceLabel ? `Nobody waits on you in ${workspaceLabel}` : 'Nobody waits on you'}
+      title={groupLabel ? `Nobody waits on you in ${groupLabel}` : 'Nobody waits on you'}
       line="Whoever writes and has no answer yet shows up here."
     >
       {counts.drafts > 0 && (

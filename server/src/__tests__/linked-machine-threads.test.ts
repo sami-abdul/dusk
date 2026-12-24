@@ -10,7 +10,7 @@ import { ROUTE_BOUNDS, RouteManager } from '../t3-host/route-manager.js';
 import { RpcClient } from '../t3-host/rpc-client.js';
 import type { EnvironmentStore } from '../t3-host/store.js';
 import { AuthError, HostError, type Environment, type Route, type StreamEvent } from '../t3-host/types.js';
-import type { RuntimeConfig } from '../types.js';
+import type { InboxCard, RuntimeConfig } from '../types.js';
 import {
   anotherMachine, at, cleanUp, cleanup, database, DONE, dusk, FAILED, later, listed, NEEDS, pair, project, said, type Listed,
   type Machine, type Said,
@@ -264,9 +264,8 @@ describe('Cards that closed because their thread was missing from T3\'s list', (
     // A failed run that worked the next time.
     t3.hold(listed('deploy', 'Deploy the site', { updatedAt: at(9) }), [said('u5', 'user', 'Again', 5), said('done-deploy', 'assistant', DONE, 9)]);
     // A question T3 still holds open, and one that was answered.
-    const pending = { id: 'request-access', kind: 'user_input', createdAt: at(3), status: 'pending' };
-    t3.hold(listed('access', 'Staging access', { status: 'waiting', activeRunId: 'run:access:1', pendingRuntimeRequest: pending }),
-      [said('u6', 'user', 'Set it up', 2)], [pending]);
+    t3.asks(listed('access', 'Staging access'), [{ id: 'who', question: 'Who may sign in?', options: [] }], { createdAt: at(3) },
+      [said('u6', 'user', 'Set it up', 2)]);
     t3.hold(listed('review', 'Review the copy'), [said('u7', 'user', 'Read it', 2), said('done-review', 'assistant', DONE, 9)],
       [{ id: 'request-review', kind: 'user_input', createdAt: at(3), status: 'resolved' }]);
     // Snoozed in T3, answered from Dusk, and never seen by the earlier version.
@@ -469,10 +468,13 @@ describe('A failed run on another machine', () => {
 
   it('alerts once when Dusk starts again before the report arrives', async () => {
     const t3 = await anotherMachine();
+    t3.hold(listed('other', 'Other'), []);
+    const inbox = await dusk(t3);
+    await inbox.shows('Other');
     const { row, report } = failedNow();
     t3.hold(listed('import', 'Nightly import', row), [report('report')]);
     t3.state.failReads = Infinity;
-    const inbox = await dusk(t3);
+    t3.send(t3.updated(t3.rows.get('import')!));
     await vi.waitFor(() => expect(inbox.alerts).toEqual(['@studio/import/failed:run:import:1']), { timeout: 5000 });
     await inbox.close();
     t3.state.failReads = 0;
@@ -850,8 +852,7 @@ describe('The first list of a machine', () => {
   it('brings a card for each thread that waits, and rings only for what came after the machine was connected', async () => {
     const t3 = await twoThreads();
     t3.hold(listed('labels', 'Order labels', { status: 'failed' }));
-    t3.hold(listed('import', 'Nightly import', { status: 'waiting', activeRunId: 'run:import:1', latestRunCompletedAt: null }), [],
-      [{ id: 'request-import', kind: 'user_input', status: 'pending', createdAt: at(1) }]);
+    t3.asks(listed('import', 'Nightly import', { latestRunCompletedAt: null }), [{ id: 'which', question: 'Which file?', options: [] }]);
     const dbPath = database();
     pair(dbPath, { local: t3 }, at(5));
     const inbox = await dusk(null, dbPath);
@@ -1202,9 +1203,9 @@ describe('The scan in setup', () => {
 
   it.each([['unknown', 'sending'], ['healthy', 'sending'], ['offline', 'signed_out']])(
     'counts a machine whose other route is %s as %s after one route refused the pairing', (health, state) => {
-      const machines = new EnvironmentAggregator({} as RuntimeConfig, {} as EnvironmentAskStore, {} as Store);
+      const machines = new EnvironmentAggregator({} as RuntimeConfig, {} as EnvironmentAskStore, { listCards: () => [] as InboxCard[] } as Store);
       const routes = [{ kind: 'lan', health: 'unauthorized' }, { kind: 'tailnet', health }];
       machines.attach({ status: 'sign_in', host: { id: 'studio', name: 'Studio', enabled: true, routes } } as unknown as T3HostAdapter);
-      expect(machines.threadLists()).toEqual([{ environmentId: 'studio', label: 'Studio', state, threads: [] }]);
+      expect(machines.threadLists()).toEqual([{ environmentId: 'studio', label: 'Studio', state, threads: [], waiting: 0, unread: 0 }]);
     });
 });

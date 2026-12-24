@@ -83,6 +83,8 @@ export const inboxCardSchema = z.object({
   fingerprint: z.string(),
   kind: cardKind,
   workspace: z.string(),
+  groupId: nullableText.optional(),
+  taskGroups: z.record(z.string(), nullableText).optional(),
   priority,
   basePriority: priority,
   manualPriorityOverride: z.boolean().optional(),
@@ -149,6 +151,7 @@ export const activeRunInfoSchema = z.object({
 export const workstreamSchema = z.object({
   id: z.string(),
   workspace: z.string(),
+  groupId: nullableText.optional(),
   title: z.string(),
   threadId: z.string(),
   threadLink: z.string(),
@@ -192,6 +195,7 @@ export const t3ProjectSchema = z.object({
   id: z.string(),
   title: z.string(),
   workspace: z.string(),
+  groupId: nullableText.optional(),
   defaultProvider: nullableText,
   defaultModel: nullableText,
   defaultOptions: z.record(z.string(), z.string()).optional(),
@@ -234,6 +238,7 @@ export const commsItemSchema = z.object({
   }).optional(),
   id: z.string(),
   workspace: z.string(),
+  groupId: nullableText.optional(),
   channel: z.string(),
   direction: z.enum(['inbound', 'outbound_draft', 'waiting_external']),
   state: z.enum(['needs_reply', 'pending_review', 'approved', 'waiting', 'archived']),
@@ -295,6 +300,7 @@ export const trackerItemSchema = z.object({
   id: z.string(),
   source: z.enum(['linear', 'plane']),
   workspace: z.string(),
+  groupId: nullableText.optional(),
   issueKey: z.string(),
   title: z.string(),
   stateName: z.string(),
@@ -314,6 +320,7 @@ export const trackerItemSchema = z.object({
 export const preferenceRuleSchema = z.object({
   id: z.string(),
   workspace: nullableText.optional(),
+  groupId: nullableText.optional(),
   ruleType: z.enum(['boost', 'demote', 'suppress']),
   matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
   matchValue: z.string(),
@@ -347,6 +354,7 @@ export const automationTaskConfigSchema = z.object({
   lastSummary: nullableText,
   lastError: nullableText,
   lastDurationMs: nullableNumber,
+  waitsFor: z.string().optional(),
 }) satisfies z.ZodType<AutomationTaskConfig>;
 
 export const automationRunRecordSchema = z.object({
@@ -545,6 +553,17 @@ export const cardReplyRequestSchema = z.object({
     .default([]),
 });
 
+/** `POST /api/cards/:id/answer`: what a person chose in T3's own form, for the request and the words their page showed. */
+export const cardAnswerRequestSchema = z.object({
+  requestId: z.string().min(1).max(500),
+  mark: z.string().regex(/^[a-f0-9]{64}$/),
+  // Some agents name a question by all its words.
+  answers: z.record(z.string().min(1).max(60_000), z.object({
+    picks: z.array(z.number().int().min(0)).max(500),
+    own: z.string().max(REPLY_MAX_CHARS).nullable(),
+  }).strict()),
+}).strict();
+
 /** `POST /api/cards/:id/decide`. */
 export const cardDecideRequestSchema = z.object({
   decisions: z
@@ -675,6 +694,7 @@ export const commsActionRequestSchema = z.object({
 export { LATER_ACTIVITY_CODE } from './later-activity.js';
 
 export type CardReplyRequest = z.output<typeof cardReplyRequestSchema>;
+export type CardAnswerRequest = z.output<typeof cardAnswerRequestSchema>;
 export type CardDecideRequest = z.output<typeof cardDecideRequestSchema>;
 export type TakeDefaultRequest = z.output<typeof takeDefaultRequestSchema>;
 export type CardStatusRequest = z.output<typeof cardStatusRequestSchema>;

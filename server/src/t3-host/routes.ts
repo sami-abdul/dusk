@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { BRAND } from '@dusk/shared/brand';
+import type { T3Drafts, ToldAnswer } from '@dusk/shared/t3-asks';
 import { askerStillIn, SIGNED_OUT_UNSAVED } from '../access/asker.js';
 import type {
   EnvironmentDisconnected, EnvironmentPaired, EnvironmentView, LinkedEnvironment, MachineKind, OpenInT3, ReplyFailure, RouteHint, SetupMap,
@@ -14,7 +15,8 @@ import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.j
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
 import { clientName, computerName } from '../this-computer.js';
-import type { RuntimeConfig } from '../types.js';
+import type { InboxCard, RuntimeConfig } from '../types.js';
+import { answerQuestion } from './answer-question.js';
 import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
 import { EnvironmentAggregator, listState, threadOf } from './aggregator.js';
 import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
@@ -22,11 +24,12 @@ import { ConnectOffers } from './connect-offers.js';
 import { Connector, hasTailscale, onTailscale } from './connector.js';
 import type { Conversation } from './conversation.js';
 import { scoped, shownAsk, whyClosed } from './linked-cards.js';
-import type { LinkedSource } from './linked-source.js';
+import { linkedSource, type LinkedSource } from './linked-source.js';
 import { SILENT_MS as AWAY_MS, t3Health } from './machine-health.js';
 import type { NewThread } from './new-thread.js';
 import { PlanChecks } from './plan-checks.js';
 import type { T3ProviderLimits } from './provider-limits.js';
+import type { KeptQuestion } from './questions.js';
 import type { ReplyIds, StartIds } from './reply-ids.js';
 import { MOST_LINKS, readPeerLinks } from './rpc-client.js';
 import { EnvironmentStore } from './store.js';
@@ -138,16 +141,16 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const profile = sessions.profile();
   if (profile) config.t3BoundEnvironmentId = config.t3EnvironmentId = profile;
   const hosts = new Map<string, T3HostAdapter>();
-  const oldUntil = { asks: oldAsksUntil(deps.store), reports: oldAsksUntil(deps.store, 'reports') };
+  const oldUntil = { asks: oldAsksUntil(deps.store), reports: oldAsksUntil(deps.store, 'reports'), plain: oldAsksUntil(deps.store, 'plain') };
   const asks = new EnvironmentAskStore(deps.store.db);
-  const aggregate = new EnvironmentAggregator(config, asks, deps.store);
+  const aggregate = new EnvironmentAggregator(config, asks, deps.store, () => sync.groupOf());
   aggregate.oldUntil = oldUntil;
   const closing = new AbortController();
   const signal = (ms = 8000) => AbortSignal.any([closing.signal, AbortSignal.timeout(ms)]);
-  sync.environmentFeed = (base, hiddenWorkspaceIds) => aggregate.merge(base, hiddenWorkspaceIds);
-  sync.environmentShows = (card) => aggregate.shows(card);
+  sync.environmentFeed = (base, hiddenGroups) => aggregate.merge(base, hiddenGroups);
+  sync.environmentShows = (card) => aggregate.shows(card) && !aggregate.holds(card);
   sync.environmentAlerts = () => aggregate.refused();
-  sync.environmentThreadWorkspace = (key) => aggregate.workspaceOf(key);
+  sync.environmentThreadGroup = (key) => aggregate.groupOfThread(key);
   const planChecks = new PlanChecks(deps.store, config);
   sync.environmentPlans = (subscriptions) => planChecks.read(aggregate.plans(), subscriptions);
   sync.environmentCheckPlan = async (machine, plan) => get({ id: machine }).refreshPlan(plan);
@@ -166,7 +169,16 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     openIn: openIn(),
   });
   aggregate.onOpened = (card) => sync.notifyCards([card]);
+  aggregate.onHeld = (card) => sync.bringTogether([card]);
+  aggregate.untold = (id) => sync.untold(id);
+  aggregate.onReturned = (cards) => (cards.length > 1 ? sync.notifyTogether(cards) : sync.notifyCards(cards));
   aggregate.onChanged = () => publish(config.t3EnvironmentId);
+  // T3 said no more than that a question is over, as its list does after a reconnect. One look says how.
+  aggregate.onUnclear = (id, threadId, requestId, itemId) => {
+    void hosts.get(id)?.question(threadId, requestId, itemId).then((now) => {
+      if (now && now.status !== 'pending') publish(id, { type: 'runtime-request.updated', threadId, request: now });
+    }, () => undefined);
+  };
 
   let flush: NodeJS.Timeout | undefined;
   const changed = new Set<string>();
@@ -794,6 +806,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       localFallback: !to || (prior?.localFallback ?? (kind === 'local' && localHistoryReadable(config))),
       // When the person last connected it. What an agent asked there before then alerts nobody.
       addedAt: prior && !found.operator ? prior.addedAt : now, t3Version: info?.serverVersion ?? prior?.t3Version ?? null,
+      firstAddedAt: prior?.firstAddedAt ?? prior?.addedAt ?? now,
       linkOut: prior?.linkOut ?? 'app', preferredRoute: prior?.preferredRoute ?? null,
       activeRoute: prior?.activeRoute ?? null, switchedAt: prior?.switchedAt ?? 0,
     });
@@ -1032,7 +1045,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       for (const id of ids) void connector.connect(id, seen.get(id));
       return setupMap();
     });
-    api.get('/feed', async () => aggregate.publicFeed(sync.hiddenWorkspaceIds()));
+    api.get('/feed', async () => aggregate.publicFeed(sync.hiddenGroups()));
     api.post('/discover-local', async () => {
       const result = await discover(signal(3500));
       return { detected: true, environmentId: result?.info.environmentId ?? config.t3EnvironmentId,
@@ -1111,7 +1124,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     /** What each machine's T3 says of its projects and threads, for the finding of workstreams, and a text that changes with it. */
     workLists: () => aggregate.workLists(),
     workStamp: () => aggregate.workStamp(),
-    projectOf: (environmentId: string, thread: string) => aggregate.projectOf(environmentId, thread),
+    threadNow: (environmentId: string, thread: string) => aggregate.threadNow(environmentId, thread),
     openAsks: () => aggregate.openAsks(),
     /** Those of their threads that pass, as they are now, for the panel about a person in Comms. */
     liveThreads: (passes: (thread: { id: string; title: string }) => boolean) => aggregate.liveThreads(passes),
@@ -1154,6 +1167,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
      * it goes through the `t3` command, which gives it an ID of T3's own.
      */
     namesReplies: () => localAdapter()?.takesReplies === true,
+    /** Whether this device is connected with its own T3, but only to read there. */
+    onlyReads: () => { const own = localAdapter(); return own?.paired === true && !own.canReply; },
     /**
      * Whether T3 has the message with this ID, or null when only the person can find out: the machine was
      * disconnected, turned off or signed out since. Fails while T3 cannot be asked. `key` names the thread as
@@ -1234,8 +1249,27 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     },
     /** A person closed or opened cards by hand, so the asks of linked ones follow. */
     cardsMoved: () => aggregate.check(),
-    /** An answer to the ask of a linked card is through, so its thread waits on it no longer. */
-    answered: (source: LinkedSource) => aggregate.answered(shownAsk(source)),
+    /**
+     * Sends what a person chose on the card of a question over the link to its machine, and returns what the agent got. It
+     * fails with an `UnknownOutcome` when that may have arrived. After any other error nothing went out.
+     */
+    async answerQuestion(card: InboxCard, question: KeptQuestion, chosen: T3Drafts): Promise<ToldAnswer[]> {
+      const source = linkedSource(card);
+      const { environmentId, threadId } = source ?? { environmentId: config.t3EnvironmentId, threadId: card.threadId! };
+      const adapter = hosts.get(environmentId);
+      const machine = adapter?.host.name ?? source?.environmentName ?? 'This device';
+      if (!adapter) throw unreachable(machine);
+      try {
+        return await answerQuestion({ adapter, machine, threadId, cardThreadId: card.threadId!, question, tried: deps.store.answers,
+          byReader: Boolean(card.metadata.t3RuntimeRequest), news: (event) => publish(environmentId, event) }, chosen);
+      } catch (error) {
+        if (error instanceof UnknownOutcome) throw error;
+        if (!(error instanceof HostError)) throw new HostError(`Could not send to ${machine}.`, 502);
+        throw error.status === 503 ? unreachable(machine) : error;
+      }
+    },
+    /** An answer to the ask of a card is through, so its thread waits on it no longer. */
+    answered: (source: Pick<LinkedSource, 'environmentId' | 'threadId' | 'askId'>) => aggregate.answered(shownAsk(source)),
     /**
      * Whether this device's T3 runs but does not answer. It takes later what it was sent before, and the
      * `t3` command would only wait for it.

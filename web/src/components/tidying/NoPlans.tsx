@@ -22,7 +22,7 @@ export function NoPlans({ offer, checks, children }: {
       <strong>{!none ? 'Your plans could not be read' : listed.length ? 'None of your plans can tidy yet' : 'No plan to pick yet'}</strong>
       <p>
         {none
-          ? `${BRAND.name} runs this on a Claude or Codex plan that is signed in on this computer. ${
+          ? `${BRAND.name} runs this on a Claude, Codex or Antigravity plan that is signed in on this computer. ${
             listed.some((plan) => plan.advice) ? 'See below what helps, then' : 'Set one up in T3, under Settings, Providers. Then'} press Check again.`
           : offer.why ?? 'The list did not arrive. Press Check again in a moment.'}
       </p>

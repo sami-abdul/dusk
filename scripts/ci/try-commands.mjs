@@ -149,14 +149,17 @@ try {
     await startsAgain(() => process.kill(pid, 'SIGKILL'));
     await startsAgain(restartFromPage);
   });
-  await step('stays off after a stop, until it is started', async () => {
+  await step('stays off after a stop, until the command from the open page starts it', async () => {
+    const { command } = await ask('/api/restart');
     await startsAgain(async () => {
       const update = heardOfUpdate();
       expect(await type('sh scripts/keep-running.sh stop'), /is stopped, and stays off when you log in/, 'The answer');
       expect(await update, false, 'Whether an open page hears of an update');
       expect(await build(), null, 'The build that answers');
-      await type('sh scripts/keep-running.sh start');
+      // A new terminal opens in the home folder.
+      await type(command, { cwd: home });
     });
+    expect(await type('sh scripts/keep-running.sh status'), /active \(running\)|is loaded/, 'The status');
   });
   await step('updates, and keeps what is in the inbox', async () => {
     await addRule('before');

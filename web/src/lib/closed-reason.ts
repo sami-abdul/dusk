@@ -5,7 +5,15 @@ const REASONS: Record<string, string> = {
   answered_in_dusk: 'answered here',
   answered_in_t3: 'answered in T3',
   superseded_in_t3: 'the agent went on',
+  behind_another_ask: 'the thread waits for something else first',
   t3_request_completed: 'no longer asked in T3',
+  t3_request_cancelled: 'the agent was stopped before it got an answer',
+  t3_request_canceled: 'the agent was stopped before it got an answer',
+  t3_request_interrupted: 'the agent was stopped before it got an answer',
+  t3_request_expired: "the agent's session ended before it got an answer",
+  t3_request_failed: "the agent's session ended before it got an answer",
+  t3_request_archived: 'its thread left the list in T3',
+  t3_request_removed: 'no longer asked in T3',
   run_recovered: 'a later run went through',
   recovered_automatically: 'the cause is gone',
   machine_connected: 'it is connected now',
@@ -14,7 +22,15 @@ const REASONS: Record<string, string> = {
   settled_in_t3: 'its thread left the list in T3',
   machine_removed: 'its machine was taken out of Connections',
   suppressed_by_rule: 'one of your rules hides it',
+  superseded_duplicate: 'another card has the same',
+  capped_by_per_thread_limit: 'newer cards of its thread took its place',
 };
+/** Ends that nobody here or in T3 brought about with an answer, so "Done" would be untrue. */
+const BY_ITSELF = /^(?:t3_request_|superseded_in_t3$|behind_another_ask$|run_recovered$|archived_or_deleted$|settled_in_t3$|machine_removed$|superseded_duplicate$|capped_by_per_thread_limit$)/;
+
+/** What a closed card says it is: "Done" for what a person did or answered, "Closed" for what ended without them. */
+export const doneLabel = (note: string | null): 'Done' | 'Closed' => (note && BY_ITSELF.test(note) ? 'Closed' : 'Done');
+
 /** Notes of a button a person pressed, which "Done" or "Hidden" says already. */
 const OWN_DOING = ['marked_done_in_inbox', 'batch_done_in_inbox', 'hidden_by_operator', 'batch_hidden_in_inbox'];
 
