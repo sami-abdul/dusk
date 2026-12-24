@@ -11,6 +11,7 @@ Types and rules that the server and the web app have to agree on.
 | `@dusk/shared/groups` | Under which groups of Workstreams a card, a thread or a message shows |
 | `@dusk/shared/comms-people` | Which conversations in Comms are one person, and who has the next move |
 | `@dusk/shared/sorting` | Queue order, deadlines and urgency |
+| `@dusk/shared/when-needed` | When the person is needed next: day headings, time-zone clocks, date-only chips, Today vs No date, and midnight rollover |
 | `@dusk/shared/alerts` | Which checks are alerts, what an alert says and offers, and when it closes |
 | `@dusk/shared/badges` | The counts in the sidebar |
 | `@dusk/shared/decisions` | Hashes that tie an answer to the exact question or draft it was given for |
@@ -36,7 +37,7 @@ Types and rules that the server and the web app have to agree on.
 - **Zod stays behind `/schemas`.** The web app does not import that path, so its bundle holds no validation library.
 - **The parser of Markdown stays behind `/markdown`.** The web app loads it with the part that draws a message.
 - **A type and its schema change together.** `pnpm typecheck` fails when they differ.
-- **Each feature edits its own contract files** in `src/contracts/`: `access`, `asks`, `environments`, `onboarding`, `page-alerts`, `connectors`, `sign-in`, `contexts`, `workstreams`, `found-workstreams` or `comms`. All but `connectors` and `sign-in` have a `.schema.ts` beside them.
+- **Each feature edits its own contract files** in `src/contracts/`: `access`, `asks`, `environments`, `needed`, `onboarding`, `page-alerts`, `connectors`, `sign-in`, `contexts`, `workstreams`, `found-workstreams` or `comms`. All but `connectors` and `sign-in` have a `.schema.ts` beside them.
 - **Never give a contract a credential field.** Schemas drop fields they do not know, which keeps a token that was attached by mistake out of a response. A request may carry one, such as a pairing code or what a person types for a sign-in that T3 asks for. The server never answers with it.
 
 `dist/` is built by `pnpm install` and by the root scripts. After an edit, run `pnpm build:shared` or keep `pnpm dev` running.

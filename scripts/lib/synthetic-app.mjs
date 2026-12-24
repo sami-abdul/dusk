@@ -901,6 +901,13 @@ function threadRows(nowMs, mediaPath) {
           'The package registry sign-in expired during the nightly build. I cannot publish until it is renewed.\n\nNEEDS YOU\nNeeds operator: Sign in to the package registry again.\nDefault: none, I wait for you.'
         ),
       ],
+      'thread-e2e-docs': [
+        agent(
+          'msg-doc-ask',
+          2 * HOUR,
+          'Please confirm the section layout for the docs refresh.\n\nNEEDS YOU\nNeeds operator: Confirm section layout when convenient.\nDefault: Keep current layout.'
+        ),
+      ],
       // More than a screen of a phone, so what stands at its end is out of sight from its beginning.
       'thread-e2e-banner': Array.from({ length: 24 }, (_, i) => agent(`msg-ban-${i + 1}`, (40 - i) * MINUTE, `Sketch ${i + 1} of the banner is ready.`)),
       'thread-e2e-packages': Array.from({ length: 24 }, (_, i) => agent(`msg-pac-${i + 1}`, (40 - i) * MINUTE, `Part ${i + 1} of the nightly build is done.`)),
@@ -914,6 +921,17 @@ function threadRows(nowMs, mediaPath) {
 function seedCards(store, nowMs, threads) {
   const iso = (agoMs) => new Date(nowMs - agoMs).toISOString();
   const inIso = (aheadMs) => new Date(nowMs + aheadMs).toISOString();
+  const localNow = new Date(nowMs);
+  const localToday = `${localNow.getFullYear()}-${String(localNow.getMonth() + 1).padStart(2, '0')}-${String(localNow.getDate()).padStart(2, '0')}`;
+  const localEndOfToday = new Date(
+    localNow.getFullYear(),
+    localNow.getMonth(),
+    localNow.getDate(),
+    23,
+    59,
+    59,
+    0
+  ).toISOString();
   const base = {
     recommendedDefault: null,
     defaultDeadlinePkt: null,
@@ -955,7 +973,7 @@ function seedCards(store, nowMs, threads) {
     body: threads.cutoverAsk,
     recommendedDefault: 'Run the production cutover at 22:00 PKT',
     defaultDeadlinePkt: '18:00 PKT',
-    dueAt: inIso(2 * HOUR),
+    dueAt: iso(30 * MINUTE),
     askMessageId: FIXTURE.cutoverAskId,
     askCreatedAt: iso(18 * MINUTE),
     items: [
@@ -967,7 +985,7 @@ function seedCards(store, nowMs, threads) {
         hasDefault: true,
         reversible: false,
         deadlinePkt: '18:00 PKT',
-        deadlineAt: inIso(2 * HOUR),
+        deadlineAt: iso(30 * MINUTE),
       },
       {
         itemNumber: 2,
@@ -1014,8 +1032,8 @@ function seedCards(store, nowMs, threads) {
     title: 'Client Thread: Confirm Thursday call',
     summary: 'Send draft confirmation to Partner One',
     body: threads.draftAsk,
-    defaultDeadlinePkt: '18:00 PKT',
-    dueAt: inIso(4 * HOUR),
+    defaultDeadlinePkt: localToday,
+    dueAt: localEndOfToday,
     askMessageId: 'msg-cli-ask',
     askCreatedAt: iso(64 * MINUTE),
     items: [
@@ -1024,8 +1042,8 @@ function seedCards(store, nowMs, threads) {
         defaultAction: '',
         hasDefault: false,
         reversible: false,
-        deadlinePkt: '18:00 PKT',
-        deadlineAt: inIso(4 * HOUR),
+        deadlinePkt: localToday,
+        deadlineAt: localEndOfToday,
       },
     ],
     metadata: {
@@ -1086,6 +1104,7 @@ function seedCards(store, nowMs, threads) {
         ask: 'Sign in to the package registry again',
         defaultAction: '',
         hasDefault: false,
+        defaultNote: 'none, I wait for you',
         reversible: false,
         deadlinePkt: null,
         deadlineAt: null,
@@ -1093,9 +1112,10 @@ function seedCards(store, nowMs, threads) {
     ],
   });
 
-  // Low stakes, one reversible default, no thread behind it
+  // Low stakes, one reversible default
   store.upsertCard({
     ...base,
+    ...thread('thread-e2e-docs', 'Docs Thread'),
     fingerprint: 'e2e_open_waiting',
     kind: 'decision',
     workspace: 'ws-alpha',
@@ -1105,11 +1125,10 @@ function seedCards(store, nowMs, threads) {
     status: 'open',
     title: 'Docs Thread: Review architecture notes',
     summary: 'Confirm section layout when convenient',
-    body: 'Please confirm the section layout for the docs refresh.',
+    body: 'Please confirm the section layout for the docs refresh.\n\nNEEDS YOU\nNeeds operator: Confirm section layout when convenient.\nDefault: Keep current layout.',
     recommendedDefault: 'Keep current layout',
     reversibleDefault: true,
-    sourceRef: 't3:docs',
-    sender: 'Docs Thread',
+    askMessageId: 'msg-doc-ask',
     askCreatedAt: iso(2 * HOUR),
     items: [
       {
