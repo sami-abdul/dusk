@@ -142,17 +142,21 @@ describe('A question an agent asks in plain words', () => {
     const thread = stopped('page', 'New start page');
     const pending = { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(2) };
     t3.hold({ ...thread[0], pendingRuntimeRequest: pending }, thread[1], [pending]);
+    // Closing lines wait too while T3 asks itself.
+    const [lamp, lampSaid] = stopped('lamp', 'Lamp', NEEDS('Choose the lamp'));
+    t3.hold({ ...lamp, pendingRuntimeRequest: pending }, lampSaid, [pending]);
     // The agent asked with its closing lines, and then wrote on in plain words. That ask stands.
     t3.hold(...wentOn(stopped('logo', 'Logo', NEEDS('Choose the logo')), 3, [said('logo-more', 'assistant', 'The two logos are in the folder. Which one do you like?', 3)]));
     const d = await dusk(t3);
-    await open(d, 'logo', 'page');
+    await open(d, 'lamp', 'logo', 'page');
+    await vi.waitFor(() => expect(d.environments.threadLists()).toMatchObject([{ unread: 0 }]));
     const cards = d.store.listCards().filter((card) => card.threadId);
-    expect(cards.map((card) => card.threadTitle).sort()).toEqual(['Logo', 'New start page']);
-    expect(d.asks()).toEqual({ 'logo/logo-ask': 'open', 'page/request-1': 'open' });
+    expect(cards.map((card) => card.threadTitle).sort()).toEqual(['Lamp', 'Logo', 'New start page']);
+    expect(d.asks()).toEqual({ 'lamp/request-1': 'open', 'logo/logo-ask': 'open', 'page/request-1': 'open' });
     // The person let the agent run its command, which says nothing to its question.
     tell(t3, ...thread);
     await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'page/request-1': 't3_request_completed', 'page/page-ask': 'open' }), { timeout: 5000 });
-    expect(await d.cards()).toEqual(['logo', 'page']);
+    expect(await d.cards()).toEqual(['lamp', 'logo', 'page']);
   });
 
   it.each(['started again', 'saw its thread settled'])('comes back as soon as an approval in front of it is decided, also when T3 does not send its message any more (Dusk %s)', async (since) => {
@@ -765,6 +769,7 @@ describe('What the messages of a thread say of a question in plain words', () =>
     ['a DONE to a schedule', true, [ASKS, ['schedule', 2], ['agent', 2, DONE]]],
     ['a DONE to each of two others', true, [ASKS, ['another agent', 2], ['agent', 2, DONE], ['schedule', 3], ['agent', 3, DONE]]],
     ['a DONE in one go with it', false, [ASKS, ['agent', 1, DONE]]],
+    ['a DONE after some work in one go with it', false, [ASKS, ['agent', 1, RUNNING], ['agent', 1, DONE]]],
     ['a DONE to a message that came in while it was asked', true, [ASKS, ['another agent', 1], ['agent', 1, DONE]]],
     ['a DONE to a question back', true, [ASKS, ['question back', 2], ['agent', 2, DONE]]],
     ['the work going on, in its run and in the next', true, [ASKS, ['agent', 1, RUNNING], ['schedule', 2], ['agent', 2, RUNNING]]],
@@ -785,7 +790,8 @@ describe('What the messages of a thread say of a question in plain words', () =>
     }
   });
 
-  it('reads a DONE from before the rule by the old one', () => {
+  it('reads a DONE from before the rule by the old one, and RUNNING never ended anything', () => {
+    expect(stands(messages([ASKS, ['schedule', 2], ['agent', 2, RUNNING]], true), { doneRuleFrom: Infinity })).toEqual(all(true));
     const read = messages([ASKS, ['schedule', 2], ['agent', 2, DONE]], true);
     expect(stands(read, { doneRuleFrom: Date.parse(at(2)) })).toEqual(all(true));
     expect(stands(read, { doneRuleFrom: Date.parse(at(2)) + 1 })).toEqual(all(false));

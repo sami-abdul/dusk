@@ -14,8 +14,8 @@ import type { Message } from './types.js';
  * Leaving the list says nothing of the ask itself, so such an ask opens again with its thread.
  *
  * A question in plain words is an ask too, and stands as long. An agent that asks one says nowhere when it is
- * over, and it can wake up by itself after it. So a newer question takes its place, and closing lines, which
- * speak for the whole thread, but nothing else that the agent does.
+ * over, and it can wake up by itself after it. So a newer question takes its place, also one with closing lines,
+ * and a DONE of the run that asked it ends it, but nothing else that the agent does.
  */
 
 export type AskKind = 'closing' | 'plain' | 'request' | 'failed';
