@@ -153,7 +153,14 @@ describe('A tidying run can only answer', () => {
   it('says nothing went out when the program would not even start', async () => {
     profile('claudeAgent');
     fs.writeFileSync(at('program.cjs'), '#!/no/such/program\n');
-    expect(await run()).toEqual({ ok: false, error: 'The plan gave no answer in time, or its program stopped with an error.' });
+    const couldNot = { ok: false, error: 'Tidying could not start this plan. Check it in T3, or pick another plan.' };
+    expect(await run()).toEqual(couldNot);
+    // Nor when the person's Codex settings or those of T3 cannot be read.
+    profile('codex');
+    fs.mkdirSync(at('profile/config.toml'));
+    expect(await run()).toEqual(couldNot);
+    fs.writeFileSync(at('settings.json'), '{');
+    expect(await run()).toEqual(couldNot);
   });
 });
 

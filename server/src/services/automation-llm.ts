@@ -22,6 +22,8 @@ export type LlmResult<T> = { ok: true; data: T } | { ok: false; error: string; r
 /** What the list of runs says of one that ended early. */
 export const INTERRUPTED = 'Tidying was stopped before it was done.';
 const NO_ANSWER = 'The plan gave no answer in time, or its program stopped with an error.';
+/** Nothing went out: T3 does not name a program for the plan, or it is not where T3 says. */
+const NOT_STARTED = 'Tidying could not start this plan. Check it in T3, or pick another plan.';
 
 /** Why a call may not go out now, or null when it may. Called right before the process starts. */
 export type SendCheck = () => string | null;
@@ -173,7 +175,7 @@ export async function runStructuredLlm<T>(
   if (refused) return { ok: false, error: refused, refused: true };
   const profile = resolveProviderHomePath(config, provider);
   if (!profile?.binaryPath || !['claudeAgent', 'claude', 'codex'].includes(profile.driver)) {
-    return { ok: false, error: 'T3 no longer has the plan you picked, or tidying cannot run on it. Pick another plan.' };
+    return { ok: false, error: NOT_STARTED };
   }
 
   const codex = profile.driver === 'codex';
@@ -214,7 +216,7 @@ export async function runStructuredLlm<T>(
     const run = await execute(profile.binaryPath, args, cwd, env, prompt, signal);
     if (!run.ok) {
       const why = signal?.aborted ? null : whyItRefused(run.stderr, codex ? 'Codex' : 'Claude Code');
-      const error = signal?.aborted ? INTERRUPTED : why ?? NO_ANSWER;
+      const error = signal?.aborted ? INTERRUPTED : why ?? (run.started ? NO_ANSWER : NOT_STARTED);
       return { ok: false, error, ...(run.started && !why ? { sent: true } : {}) };
     }
     let answered = false;
@@ -230,8 +232,8 @@ export async function runStructuredLlm<T>(
     }
     return { ok: false, error: 'The answer of the plan could not be read.', sent: true, ...(answered ? { unusable: true } : {}) };
   } catch {
-    if (signal?.aborted) return { ok: false, error: INTERRUPTED };
-    return { ok: false, error: NO_ANSWER };
+    // Only what comes before the start can throw to here.
+    return { ok: false, error: signal?.aborted ? INTERRUPTED : NOT_STARTED };
   } finally {
     if (directory) await rm(directory, { recursive: true, force: true });
   }

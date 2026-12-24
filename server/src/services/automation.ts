@@ -49,8 +49,21 @@ export const PICK_CARD_ID = 'auto-health:pick-tidying-plan';
 export const WAITING_NOTE = 'Tidying waits for you to pick a plan. Nothing is sent to a model until you do.';
 /** Settings' note while no plan can serve. */
 export const NONE_NOTE = `None of your plans can tidy right now. ${BRAND.name} shows a card in Needs You until one can.`;
-/** What an earlier version said in its notes. The next pass writes today's words. */
-const OLD_NOTE = /\bfixed rules\b/;
+const NO_PICK = 'The plan was no longer picked, so nothing more was sent to a model.';
+const NONE_CAN = 'None of your plans can tidy right now: ';
+const PUT_RIGHT = 'Fix one of them in T3, or wait until one has room again.';
+/** What earlier versions said of rules that nobody can choose, and what is said now. */
+const OLD_WORDS: readonly (readonly [string, string])[] = [
+  ['Tidying waits for you to pick a plan. Until then only the fixed rules run, and nothing is sent to a model.', WAITING_NOTE],
+  ['Tidying waits for you to pick a T3 plan. Until you do, only the fixed rules run and nothing is sent to a model.', WAITING_NOTE],
+  [`No T3 subscription can tidy right now, so only the fixed rules run. ${BRAND.name} shows a card in Needs You until a plan can.`, NONE_NOTE],
+  ['No T3 subscription can run background tidying: ', NONE_CAN],
+  [' The fixed rules still run.', ''],
+  ['Sign in to a subscription in T3 or wait for its room to come back.', PUT_RIGHT],
+  ['Give tidying a subscription', 'Give tidying a plan'],
+  ['No plan is picked for this T3 profile, so only the fixed rules ran.', NO_PICK],
+];
+const inTodaysWords = (text: string) => OLD_WORDS.reduce((said, [was, now]) => said.replace(was, now), text);
 const PAUSED = 'Tidying is paused. ';
 
 /** Whether a settings change sets the plan: its provider, model or effort, or clears it. */
@@ -146,7 +159,7 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
     return {
       id, label, description, enabled: previous?.enabled ?? true,
       lastRunAt: previous?.lastRunAt ?? null, lastStatus: interrupted ? 'error' : previous?.lastStatus ?? 'idle',
-      lastSummary: previous?.lastSummary ?? null,
+      lastSummary: previous?.lastSummary ? inTodaysWords(previous.lastSummary) : null,
       lastError: interrupted ? 'The server stopped during this run.' : previous?.lastError ?? null,
       lastDurationMs: previous?.lastDurationMs ?? null,
     };
@@ -168,7 +181,6 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
   const autoPicked = Boolean(options.provider || options.model) &&
     (chosen.provider !== options.provider || chosen.model !== options.model);
   if (autoPicked) Object.assign(options, NO_PLAN);
-  const note = typeof saved.providerNote === 'string' && !OLD_NOTE.test(saved.providerNote) ? saved.providerNote.slice(0, 400) : null;
   const plan: Plan = { provider: options.provider ?? '', model: options.model ?? '', effort: options.effort || null };
   const picks: Picks = { byProfile: storedPicks(store), newest: null };
   if (typeof chosen.profile === 'string') {
@@ -184,9 +196,10 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
   }
   const state: AutomationSettingsState = {
     enabled: options.enabled ?? true, ...plan, intervalMinutes: options.intervalMinutes ?? 15, tasks: defaults,
-    recentRuns: Array.isArray(saved.recentRuns) ? saved.recentRuns.slice(0, 20) : [],
+    recentRuns: Array.isArray(saved.recentRuns)
+      ? saved.recentRuns.slice(0, 20).map((run) => ({ ...run, summary: run.summary && inTodaysWords(run.summary) })) : [],
     updatedAt: saved.updatedAt ?? null,
-    providerNote: autoPicked ? WAITING_NOTE : note,
+    providerNote: autoPicked ? WAITING_NOTE : typeof saved.providerNote === 'string' ? inTodaysWords(saved.providerNote).slice(0, 400) : null,
     suggestedPlan: suggestedFrom(saved.suggestedPlan),
     // Filled in from the folder each time the settings are read.
     profile: '',
@@ -225,6 +238,8 @@ export class AutomationService {
     private readonly comms?: CommsAccess
   ) {
     ({ state: this.state, picks: this.picks } = initialSettings(store));
+    // Reworded in place: a card the person closed stays closed when the next pass writes it again.
+    for (const id of [PICK_CARD_ID, PLAN_CARD_ID]) store.rewordCard(id, inTodaysWords);
     this.save();
   }
 
@@ -351,11 +366,11 @@ export class AutomationService {
    * same pick, so the plan alone does not show a switch. The plan itself is that pick or a move from it.
    */
   private permit(basis: Basis | null, signal: AbortSignal): string | null {
-    if (signal.aborted || this.stopping) return 'Tidying was interrupted.';
+    if (signal.aborted || this.stopping) return INTERRUPTED;
     const refused = t3ProfileProblem(this.config);
     if (refused) return PAUSED + refused;
     const pick = this.currentPick();
-    if (!pick) return 'No plan is picked, so no model was asked.';
+    if (!pick) return NO_PICK;
     if (!basis || pick.provider !== basis.provider || pick.model !== basis.model) return STOPPED_CHANGED;
     // A pick made before T3 named its profile follows the first one it names, see `currentPick`.
     if (basis.profile !== 'local' && basis.profile !== profileOnDisk(this.config)) return STOPPED_CHANGED;
@@ -471,10 +486,9 @@ export class AutomationService {
   }
 
   private raisePlanCard(ranked: readonly MaintenanceModelCandidate[]) {
-    const reasons = ranked.slice(0, 4).map((c) => `${c.displayName} ${planProblem(c)}`);
-    const summary = `None of your plans can tidy right now: ${reasons.join('; ')}.`;
+    const summary = `${NONE_CAN}${ranked.map((c) => `${c.displayName} ${planProblem(c)}`).join('; ')}.`;
     this.upsertHealthCard(PLAN_CARD_ID, 'health:maintenance-plan', 'maintenance-plan', 'Give tidying a plan', summary,
-      summary + `\n\nSign in to one of them in T3, or wait until one has room again. Settings shows the plan ${BRAND.name} uses.`);
+      summary + `\n\n${PUT_RIGHT} Settings shows the plan ${BRAND.name} uses.`);
   }
 
   private upsertHealthCard(
