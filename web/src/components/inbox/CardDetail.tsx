@@ -34,7 +34,7 @@ import { AnswerInT3, asksInT3, questionOf, T3Question } from '@/components/inbox
 import { T3SignIn } from '@/components/inbox/T3SignIn';
 import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
-import { aboutCard, WrongHere } from '@/components/maintenance/WrongHere';
+import { aboutCard, TellAgent } from '@/components/maintenance/TellAgent';
 import { TimelineSkeleton } from '@/components/LoadingSkeleton';
 import { Menu, MenuContent } from '@/components/Menu';
 import { FilesOn } from '@/components/rich/RichContent';
@@ -1089,7 +1089,7 @@ export function CardDetail({
             onSnooze={(until) => void snooze(until)}
             onPriority={(priority) => void setPriority(priority)}
             onHide={() => void hide()}
-            onWrong={() => openChat(aboutCard(card))}
+            onTell={() => openChat(aboutCard(card))}
           />
         ) : (
           <header
@@ -1131,7 +1131,7 @@ export function CardDetail({
               </div>
             </div>
 
-            <WrongHere card={card} />
+            <TellAgent card={card} />
             {(threadLink || open) && (
               <div data-card-actions className="ml-auto flex max-w-full shrink-0 items-center gap-1.5">
                 {threadLink && (

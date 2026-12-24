@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The Chat Is One Press Away
-A button with a speech bubble SHALL stand in the row of "Tidy now" on every page. Where the page has no sidebar, as on a phone, it SHALL be an icon among those at the top. The key A SHALL open and close the chat while no field has the focus, and Search SHALL list it. When an answer comes to words from this page while the chat is closed, the button SHALL show a dot, and a notice SHALL say in one line what came of them and lead back.
+A button with a speech bubble SHALL stand in the row of "Tidy now" on every page. Where the page has no sidebar, as on a phone, it SHALL be an icon among those at the top. It SHALL give its name, "Maintenance agent", to a pointer that rests on it, to the keyboard and to a screen reader. The key A SHALL open and close the chat while no field has the focus, and Search SHALL list it. When an answer comes to words from this page while the chat is closed, the button SHALL show a dot, and a notice SHALL say in one line what came of them and lead back.
 
 #### Scenario: Press the button
 - **WHEN** the person presses the button with the speech bubble
@@ -33,19 +33,27 @@ The box SHALL name the card, the workstream or the group that is open on the pag
 - **WHEN** the person presses the cross
 - **THEN** the message is about nothing in particular, until something else is opened
 
-### Requirement: Something Is Wrong Here
-Each card SHALL have "Something is wrong here" at its head, and behind More on a phone. So SHALL the menu of each workstream, of each group, and of each repository and project in the panel of a workstream. It SHALL open the chat with that thing in the box, and the box SHALL keep it until the message is sent or the cross is pressed.
+### Requirement: Tell the Agent About One Thing
+Each card SHALL have "Tell the maintenance agent" at its head, and behind More on a phone. So SHALL the menu of each workstream, of each group, and of each repository and project in the panel of a workstream, also when a right click opens that menu. It SHALL open the chat with that thing in the box. The box SHALL keep it until the message is sent, the cross is pressed or the chat is opened again with nothing typed.
 
 #### Scenario: A project that belongs elsewhere
-- **WHEN** the person opens the menu of a project in a workstream and presses "Something is wrong here"
+- **WHEN** the person opens the menu of a project in a workstream and presses "Tell the maintenance agent"
 - **THEN** the chat opens, the box names the project, and the caret stands in it
 
+#### Scenario: Right click
+- **WHEN** the person presses the right mouse button on a row of Workstreams and picks "Tell the maintenance agent"
+- **THEN** the chat opens and the box names that workstream
+
 ### Requirement: Each Thing That Was Done Can Be Taken Back
-An answer SHALL list each thing that was done as a line with "Undo", and with two or more a button SHALL take all of them back. A line that was taken back SHALL say so. One that cannot be taken back SHALL say why.
+An answer SHALL list each thing that was done as a line with "Undo", and with two or more a button SHALL take all of them back. A line that was taken back SHALL say so. One that cannot be taken back SHALL say why. The page behind the chat SHALL show each thing that was done, and each that was taken back, in the same moment and without a reload.
 
 #### Scenario: One of three
 - **WHEN** the agent did three things and the person presses "Undo" on the second
 - **THEN** that line says that it was taken back, and the other two keep "Undo"
+
+#### Scenario: The list beside the chat
+- **WHEN** the agent merges a workstream into another one while the list of both stands beside the chat
+- **THEN** the list shows one row in place of the two, and "Undo" brings the second one back
 
 ### Requirement: An Answer Shows How Far It Is
 From the moment the words are sent the conversation SHALL show that they are read. A question back SHALL have a button for each answer, and own words SHALL do as well. An agent that was started in T3 SHALL be a line with its state that opens its card. When no answer comes, the conversation SHALL say why and offer to ask again.

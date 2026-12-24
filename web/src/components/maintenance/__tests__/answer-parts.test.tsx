@@ -1,13 +1,16 @@
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { byAttr, byType, call, click, findAll, hasAttr, mount, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
+import { byAttr, byType, call, click, findAll, hasAttr, mount, settle, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { ToneBadge } from '@/components/ToneBadge';
-import { sayAbout, undoChanges } from '@/lib/maintenance-chat';
+import { dropUnsent, forgetChatForTest, sayAbout, stateForTest, undoChanges } from '@/lib/maintenance-chat';
 import type { MaintenanceAnswer, MaintenanceChange } from '@/lib/types';
 import { Answer, Reading } from '../AnswerParts';
 
-vi.mock('@/lib/maintenance-chat', () => ({ sayAbout: vi.fn(), undoChanges: vi.fn(async () => undefined) }));
+vi.mock('@/lib/maintenance-chat', async (original) => {
+  const real = await original<typeof import('@/lib/maintenance-chat')>();
+  return { ...real, sayAbout: vi.fn(real.sayAbout), undoChanges: vi.fn(async () => undefined) };
+});
 vi.mock('@/lib/open-in-t3', () => ({ useOpenInT3: () => (link: string | null) => ({ link: link && { href: `t3code://${link}` } }) }));
 
 const NOW = '2026-12-24T09:00:00.000Z';
@@ -27,10 +30,13 @@ const words = (html: string) => html.replace(/<[^>]+>/g, '\n').replace(/\s*\n\s*
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  // A press goes out and has no answer yet
+  vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
   stubWindow();
 });
 afterEach(async () => {
   await unmountAll();
+  forgetChatForTest();
   vi.clearAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -55,7 +61,7 @@ describe('what was done', () => {
     expect((await show({ done: done.slice(1) })).markup()).not.toContain('data-maintenance-undo-all');
   });
 
-  it('is taken back one by one or all together, and nothing else is sent meanwhile', async () => {
+  it('is taken back one by one, two at the same time too, or all together', async () => {
     const changes = await partOf({ done }, 'Changes');
     const lines = () => findAll(changes.view(), ({ props }) => props.change !== undefined).map(({ props }) => props);
     let through = () => {};
@@ -63,9 +69,11 @@ describe('what was done', () => {
     await call(lines()[1].onUndo);
     expect([lines().map(({ busy }) => busy), byAttr(changes.view(), 'data-maintenance-undo-all').disabled]).toEqual([[false, true, false, false, false], true]);
     await call(lines()[0].onUndo);
+    // The other one is still on its way
+    expect(lines().map(({ busy }) => busy)).toEqual([false, true, false, false, false]);
     await call(through);
     await click(byAttr(changes.view(), 'data-maintenance-undo-all'));
-    expect(vi.mocked(undoChanges).mock.calls).toEqual([['a1', ['c2']], ['a1', ['c1', 'c2']]]);
+    expect(vi.mocked(undoChanges).mock.calls).toEqual([['a1', ['c2']], ['a1', ['c1']], ['a1', ['c1', 'c2']]]);
   });
 
   it('says so when it could not be taken back', async () => {
@@ -100,6 +108,19 @@ describe('a question back', () => {
     expect(optionsOf(page.view()).map((one) => [one['aria-pressed'], one.disabled])).toEqual([[false, true], [true, false]]);
     await click(optionsOf(page.view())[1]);
     expect(sayAbout).toHaveBeenCalledOnce();
+  });
+
+  it('can be answered again once a press that did not get through was taken away', async () => {
+    vi.mocked(fetch).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const page = await partOf({ question }, 'Question');
+    await click(optionsOf(page.view())[1]);
+    await settle();
+    // Its words stand below as not sent, with a way to send them again
+    expect(stateForTest().unsent).toMatchObject([{ text: 'Website', failed: expect.any(String) }]);
+    expect(optionsOf(page.view()).map((one) => one.disabled)).toEqual([true, false]);
+    await call(() => dropUnsent(stateForTest().unsent[0].id));
+    await click(optionsOf(page.view())[0]);
+    expect(vi.mocked(sayAbout).mock.calls.at(-1)).toEqual(['Online shop', null, { answer: 'a1', option: 'shop' }]);
   });
 
   it('shows what was picked on another device, and takes no press once the person wrote something else', async () => {

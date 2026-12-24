@@ -92,13 +92,29 @@ it('forgets with the cross what is open, until something else is opened', () => 
   expect(aboutOf(stateForTest())).toEqual(card);
 });
 
-it('names what "Something is wrong here" was pressed on, until that is sent', async () => {
+it('names what "Tell the maintenance agent" was pressed on, until that is sent', async () => {
   showsNow(shop);
   write('Halfway');
   openChat(card);
   expect(aboutOf(stateForTest())).toEqual(card);
+  // Closed, or loaded anew: these words stay about it
+  closeChat();
+  openChat();
+  expect(aboutOf(stateForTest())).toEqual(card);
+  forgetChatForTest();
+  showsNow(shop);
+  expect([stateForTest().text, aboutOf(stateForTest())]).toEqual(['Halfway', card]);
   say('It is closed long ago.');
   expect(sent()).toMatchObject([{ about: { kind: 'card', id: 'card-1' } }]);
+  expect(aboutOf(stateForTest())).toEqual(shop);
+  await settled();
+});
+
+it('names what is open when it is opened again with an empty box', async () => {
+  showsNow(shop);
+  openChat(card);
+  closeChat();
+  openChat();
   expect(aboutOf(stateForTest())).toEqual(shop);
   await settled();
 });
@@ -161,9 +177,25 @@ it('never lets an older answer replace a newer one', async () => {
   gives(chat([mine('old')], { revision: 4 }));
   await readChat();
   expect(stateForTest().chat).toMatchObject({ revision: 5, messages: [] });
-  gives(chat([], { id: 'two', revision: 1 }));
+  gives(chat([], { id: 'two', revision: 6 }));
   await startOver();
-  expect(stateForTest().chat).toMatchObject({ id: 'two' });
+  gives(chat([mine('old')], { revision: 5 }));
+  await readChat();
+  expect(stateForTest().chat).toMatchObject({ id: 'two', messages: [] });
+});
+
+it('lets go of words that reached a conversation which was emptied in the same moment', async () => {
+  openChat();
+  await settled();
+  let through = () => {};
+  http.mockImplementationOnce(() => new Promise((resolve) => { through = () => resolve(Response.json(chat([mine(sent()[0].id as string)], { revision: 2 }))); }));
+  say('Pin the price list.');
+  gives(chat([], { id: 'two', revision: 3 }));
+  await readChat();
+  through();
+  await settled();
+  expect(stateForTest()).toMatchObject({ chat: { id: 'two', messages: [] }, unsent: [] });
+  expect(hasUnsentWork()).toBe(false);
 });
 
 it('reads the conversation again whenever it changed anywhere, and says when it could not', async () => {
@@ -178,6 +210,15 @@ it('reads the conversation again whenever it changed anywhere, and says when it 
   await settled();
   // What was read stays in sight
   expect(stateForTest()).toMatchObject({ lost: true, chat: { messages: [{ id: 'w1' }] } });
+});
+
+it('reads once more for many changes that come while it reads', async () => {
+  openChat();
+  await settled();
+  http.mockClear();
+  for (let one = 0; one < 25; one++) notifyMaintenance();
+  await settled();
+  expect(http).toHaveBeenCalledTimes(2);
 });
 
 it('is as it was after a reload: open, with what was typed, what that is about and what did not get through', async () => {

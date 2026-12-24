@@ -34,12 +34,11 @@ function AboutChip({ about }: { about: MaintenanceAbout }) {
 }
 
 /** The box at the foot of the chat. It names what the words are about, and what is typed stays when the chat closes. */
-export const ChatBox = forwardRef<{ focus: () => void }, { reading: string | null; history: string[]; disabled?: boolean }>(function ChatBox({ reading, history, disabled = false }, ref) {
+export const ChatBox = forwardRef<{ focus: () => void }, { reading: string | null; history: string[] }>(function ChatBox({ reading, history }, ref) {
   const touch = useFinger();
   const box = useRef<HTMLDivElement>(null);
   const text = useMaintenanceChat((chat) => chat.text);
   const about = useMaintenanceChat(aboutOf);
-  const pressed = useMaintenanceChat((chat) => chat.pressed);
   const other = useMaintenanceChat(openedSince);
   useImperativeHandle(ref, () => ({
     focus: () => {
@@ -73,8 +72,7 @@ export const ChatBox = forwardRef<{ focus: () => void }, { reading: string | nul
       onKeyDownCapture={(event) => {
         if (touch && event.key === 'Enter' && !event.metaKey && !event.ctrlKey && event.target instanceof HTMLTextAreaElement) event.stopPropagation();
       }}
-      placeholder={pressed ? 'What is wrong with it?' : 'What should change?'}
-      disabled={disabled}
+      placeholder="What should change?"
       minRows={1}
       maxRows={7}
       sendLabel="Send"

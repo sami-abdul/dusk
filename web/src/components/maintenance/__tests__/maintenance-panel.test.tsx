@@ -211,14 +211,6 @@ describe('the box of the chat', () => {
     expect(hasAttr(page.view(), 'about')).toBe(false);
   });
 
-  it('asks what is wrong with the thing that was pressed', async () => {
-    const page = await box();
-    const field = () => byAttr(page.view(), 'data-maintenance-box');
-    expect(field().placeholder).toBe('What should change?');
-    await call(() => openChat(shop));
-    expect(field().placeholder).toBe('What is wrong with it?');
-  });
-
   it('keeps words that are too long, and says how long they may be', async () => {
     const said = vi.spyOn(toast, 'error').mockReturnValue('id');
     const page = await box();

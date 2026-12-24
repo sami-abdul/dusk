@@ -1,6 +1,6 @@
 import type { ReactNode, RefObject } from 'react';
-import { ArrowLeft, Check, Ellipsis, ExternalLink, EyeOff, Globe, Layers, MessageCircleWarning } from 'lucide-react';
-import { WRONG_HERE } from '@/components/maintenance/maintenance-words';
+import { ArrowLeft, Check, Ellipsis, ExternalLink, EyeOff, Globe, Layers, MessageCircle } from 'lucide-react';
+import { TELL_AGENT } from '@/components/maintenance/maintenance-words';
 import { PhoneSheet } from '@/components/PhoneSheet';
 import { SignalMeter } from '@/components/SignalMeter';
 import { Button } from '@/components/ui/button';
@@ -41,7 +41,7 @@ export interface PhoneCardHeadProps {
   onPriority?: (priority: Priority) => void;
   onHide?: () => void;
   /** Tells the maintenance agent what is wrong with the card. */
-  onWrong: () => void;
+  onTell: () => void;
 }
 
 const ROW =
@@ -78,7 +78,7 @@ export function ThreadRows({ link, inBrowser, onPick }: { link: ThreadLink | nul
 
 /** The head of a card on a phone: the way back, what it is, Done, and everything else behind More. */
 export function PhoneCardHead({
-  title, meta, stale = false, headline, level, open, priority, busy, finishing, threadLink, threadInBrowser = null, thread, more, onMore, moreRef, onBack, onDone, onSnooze, onPriority, onHide, onWrong,
+  title, meta, stale = false, headline, level, open, priority, busy, finishing, threadLink, threadInBrowser = null, thread, more, onMore, moreRef, onBack, onDone, onSnooze, onPriority, onHide, onTell,
 }: PhoneCardHeadProps) {
   /** Closes the sheet first, so what the action brings up is not under it. */
   const pick = (act: () => void) => () => {
@@ -178,9 +178,9 @@ export function PhoneCardHead({
             </button>
           )}
           <ThreadRows link={threadLink} inBrowser={threadInBrowser} onPick={() => onMore(false)} />
-          <button type="button" className={ROW} data-wrong-here onClick={pick(onWrong)}>
-            <MessageCircleWarning aria-hidden />
-            {WRONG_HERE}
+          <button type="button" className={ROW} data-tell-agent onClick={pick(onTell)}>
+            <MessageCircle aria-hidden />
+            {TELL_AGENT}
           </button>
           {open && onHide && (
             <button type="button" className={ROW} data-action="hide" disabled={busy} onClick={pick(onHide)}>

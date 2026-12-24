@@ -5,7 +5,7 @@ import type { MaintenanceAbout, MaintenanceAgent, MaintenanceAnswer, Maintenance
 
 /** What the chat, its button, Search and the menus call things. */
 export const AGENT = 'Maintenance agent';
-export const WRONG_HERE = 'Something is wrong here';
+export const TELL_AGENT = 'Tell the maintenance agent';
 export const EMPTY = 'Tell me what is wrong or what you want changed.';
 
 export const ABOUT_ICON: Record<MaintenanceAbout['kind'], LucideIcon> = { card: Inbox, workstream: ListChecks, group: Layers, place: FolderKanban };
@@ -39,7 +39,7 @@ export const AGENT_STATE: Record<MaintenanceAgent['state'], { label: string; ton
   working: { label: 'Working', tone: 'brand' },
   asks: { label: 'Needs you', tone: 'high' },
   answered: { label: 'Answered', tone: 'ok' },
-  failed: { label: 'Did not start', tone: 'urgent' },
+  failed: { label: 'Failed', tone: 'urgent' },
   away: { label: 'Its computer is away', tone: 'neutral' },
 };
 
@@ -47,5 +47,5 @@ export const AGENT_STATE: Record<MaintenanceAgent['state'], { label: string; ton
 export function planTrouble({ state, name, line }: MaintenancePlan): { title: string; line: string; press: string } | null {
   if (state === 'ready') return null;
   if (state === 'none') return { title: 'Pick a plan first', line: line ?? 'One of your plans reads what you write here, and does it.', press: 'Pick a plan' };
-  return { title: state === 'room' ? `${name ?? 'Your plan'} has no room now` : `${name ?? 'Your plan'} cannot answer now`, line: line ?? 'What you write waits here until then.', press: 'Pick another plan' };
+  return { title: state === 'room' ? `${name ?? 'Your plan'} has no room now` : `${name ?? 'Your plan'} cannot answer now`, line: line ?? 'Pick another one, or write again later.', press: 'Pick another plan' };
 }

@@ -5,7 +5,7 @@ import { RichContent } from '@/components/rich/RichContent';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { failedWords } from '@/lib/access-api';
-import { sayAbout, undoChanges } from '@/lib/maintenance-chat';
+import { sayAbout, undoChanges, useMaintenanceChat } from '@/lib/maintenance-chat';
 import { useOpenInT3 } from '@/lib/open-in-t3';
 import type { MaintenanceAgent, MaintenanceAnswer, MaintenanceChange, MaintenanceDoor } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -66,14 +66,13 @@ function Changes({ answer, onOpen }: { answer: MaintenanceAnswer; onOpen: (to: M
   const [busy, setBusy] = useState<readonly string[]>([]);
   const left = answer.done.filter(({ state }) => state === 'done').map(({ id }) => id);
   const undo = async (ids: string[]) => {
-    if (busy.length > 0) return;
-    setBusy(ids);
+    setBusy((now) => [...now, ...ids]);
     try {
       await undoChanges(answer.id, ids);
     } catch (err) {
       toast.error('Not taken back', { description: failedWords(err) });
     } finally {
-      setBusy([]);
+      setBusy((now) => now.filter((id) => !ids.includes(id)));
     }
   };
   return (
@@ -92,9 +91,10 @@ function Changes({ answer, onOpen }: { answer: MaintenanceAnswer; onOpen: (to: M
 
 /** A question back. One press answers it. */
 function Question({ answer }: { answer: MaintenanceAnswer }) {
-  const [pressed, setPressed] = useState<string | null>(null);
   const { options, picked, open } = answer.question!;
-  const chosen = picked ?? pressed;
+  // One that did not get through and was taken away again can be pressed once more
+  const onItsWay = useMaintenanceChat(({ unsent }) => unsent.find(({ picks }) => picks?.answer === answer.id)?.picks?.option);
+  const chosen = picked ?? onItsWay ?? null;
   const over = !open || chosen !== null;
   return (
     <div role="group" aria-label="Answers" data-maintenance-question={over ? 'answered' : 'open'} className="flex flex-wrap gap-1.5">
@@ -109,9 +109,7 @@ function Question({ answer }: { answer: MaintenanceAnswer }) {
           data-maintenance-option={id}
           className={cn('h-auto min-h-8 max-w-full py-1.5 text-left whitespace-normal [overflow-wrap:anywhere]', over && 'pointer-events-none')}
           onClick={() => {
-            if (over) return;
-            setPressed(id);
-            sayAbout(label, null, { answer: answer.id, option: id });
+            if (!over) sayAbout(label, null, { answer: answer.id, option: id });
           }}
         >
           {label}

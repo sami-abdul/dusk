@@ -1,10 +1,10 @@
 import { WORK_NAME_MAX } from '@dusk/shared';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import {
-  ArrowUpRight, CalendarX, ChevronLeft, CircleX, Copy, EyeOff, FolderInput, Info, Merge, MessageCircleWarning, NotebookPen, Pencil, Pin, PinOff, Plus, Split, Unlink, type LucideIcon,
+  ArrowUpRight, CalendarX, ChevronLeft, CircleX, Copy, EyeOff, FolderInput, Info, Merge, MessageCircle, NotebookPen, Pencil, Pin, PinOff, Plus, Split, Unlink, type LucideIcon,
 } from 'lucide-react';
 import { Menu, MenuItem, useFingers } from '@/components/comms/controls';
-import { WRONG_HERE } from '@/components/maintenance/maintenance-words';
+import { TELL_AGENT } from '@/components/maintenance/maintenance-words';
 import { MenuContent } from '@/components/Menu';
 import { DropdownEmpty, DropdownLabel, DropdownSearch, DropdownSeparator, DropdownTrigger } from '@/components/ui/dropdown';
 import { safeHttpUrl } from '@/lib/api';
@@ -46,7 +46,7 @@ export type WorkAct =
   /** A repository or project goes to another workstream, or becomes one of its own. */
   | { do: 'place'; place: WorkPlace; into: string }
   | { do: 'alone'; place: WorkPlace }
-  /** Something is wrong with it, or with this repository or project of it. The maintenance agent hears what. */
+  /** Tells the maintenance agent about it, or about this repository or project of it. */
   | { do: 'tell'; place?: WorkPlace };
 
 export interface WorkMenuProps {
@@ -167,7 +167,7 @@ export function MenuPages({ open, menu, groups, rows, without, onAct }: Required
           {line(Pencil, 'Rename the group', { do: 'rename' }, key('R'))}
           {!without.includes('context') && line(NotebookPen, group.context ? 'Edit context' : 'Add context', { do: 'context' }, key('C'))}
           <DropdownSeparator />
-          {line(MessageCircleWarning, WRONG_HERE, { do: 'tell' })}
+          {line(MessageCircle, TELL_AGENT, { do: 'tell' })}
           {line(EyeOff, 'Hide the group', { do: 'hide' })}
         </>
       );
@@ -181,7 +181,7 @@ export function MenuPages({ open, menu, groups, rows, without, onAct }: Required
           {title(placeName(place))}
           {line(FolderInput, 'Move to another workstream', 'place_to')}
           {row.places.length > 1 && line(Split, 'Make it a workstream of its own', { do: 'alone', place })}
-          {line(MessageCircleWarning, WRONG_HERE, { do: 'tell', place })}
+          {line(MessageCircle, TELL_AGENT, { do: 'tell', place })}
           {(url || shared) && <DropdownSeparator />}
           {url && <MenuItem index={index++} icon={ArrowUpRight} label={`Open in ${PLACE_TOOLS[place.kind]}`} data-work-pick="open" onSelect={() => window.open(url, '_blank', 'noopener')} />}
           {shared && <p className="px-2 pt-1 pb-1.5 text-[12px] leading-[16px] text-[var(--ink-tertiary)]">{SHARED_PLACE}</p>}
@@ -265,7 +265,7 @@ export function MenuPages({ open, menu, groups, rows, without, onAct }: Required
         {line(FolderInput, 'Move to a group', 'move', key('G'))}
         {line(Merge, 'Merge into another', 'merge', key('M'))}
         <DropdownSeparator />
-        {line(MessageCircleWarning, WRONG_HERE, { do: 'tell' })}
+        {line(MessageCircle, TELL_AGENT, { do: 'tell' })}
         {line(CircleX, 'Dismiss', 'dismiss', key('D'))}
       </>
     );

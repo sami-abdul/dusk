@@ -110,9 +110,9 @@ describe('a card on a phone', () => {
     const told: string[] = [];
     const head = PhoneCardHead({
       title: 'Checkout', meta: '2 hours ago', headline: 'Pick a provider', level: 'normal', open: false, priority: 'normal', busy: false, finishing: false, threadLink: null,
-      thread: null, more: true, onMore: (open) => told.push(open ? 'opened' : 'closed'), moreRef: { current: null }, onWrong: () => told.push('told'),
+      thread: null, more: true, onMore: (open) => told.push(open ? 'opened' : 'closed'), moreRef: { current: null }, onTell: () => told.push('told'),
     });
-    (find(head, (props) => props['data-wrong-here'] !== undefined)!.onClick as () => void)();
+    (find(head, (props) => props['data-tell-agent'] !== undefined)!.onClick as () => void)();
     // The sheet closes first, so that it does not lie over the chat
     expect(told).toEqual(['closed', 'told']);
   });

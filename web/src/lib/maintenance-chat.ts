@@ -32,7 +32,7 @@ export interface ChatState {
   unsent: readonly Unsent[];
   /** What stands in the box. */
   text: string;
-  /** What the card, workstream, repository or project is that the person pressed "Something is wrong here" on. */
+  /** The card, workstream, group, repository or project that "Tell the maintenance agent" was pressed on. */
   pressed: MaintenanceAbout | null;
   /** What is open on the page. */
   shown: MaintenanceAbout | null;
@@ -73,7 +73,7 @@ const watch = (reader: () => void) => {
 };
 
 function set(part: Partial<ChatState>): void {
-  const { open, text, held, unsent } = state;
+  const { open, text, held, pressed, unsent } = state;
   state = { ...state, ...part };
   if (open !== state.open) {
     try {
@@ -83,9 +83,9 @@ function set(part: Partial<ChatState>): void {
       // Storage can be blocked. A reload then finds it closed.
     }
   }
-  if (text !== state.text || held !== state.held || unsent !== state.unsent) {
+  if (text !== state.text || held !== state.held || pressed !== state.pressed || unsent !== state.unsent) {
     try {
-      if (state.text || state.unsent.length > 0) window.localStorage.setItem(KEPT, JSON.stringify({ text: state.text, held: state.held, unsent: state.unsent }));
+      if (state.text || state.unsent.length > 0) window.localStorage.setItem(KEPT, JSON.stringify({ text: state.text, held: aboutOf(state), unsent: state.unsent }));
       else window.localStorage.removeItem(KEPT);
     } catch {
       // Storage can be blocked. The words then last as long as the page.
@@ -118,9 +118,10 @@ export const openedSince = (one: ChatState): MaintenanceAbout | null =>
 
 // ---- The door ----
 
-/** Opens the chat. What the person pressed stands in the box then, until it is sent or taken away. */
+/** Opens the chat. What the person pressed stands in the box then, and an empty box that is opened again names what is open. */
 export function openChat(about?: MaintenanceAbout): void {
-  set({ open: true, calls: now().calls + 1, news: false, ...(about && { pressed: about }) });
+  const { calls, text, pressed } = now();
+  set({ open: true, calls: calls + 1, news: false, pressed: about ?? (text ? pressed : null) });
   toast.dismiss(NOTE);
   followChat();
 }
@@ -161,11 +162,9 @@ export function followChat(): void {
   void readChat();
 }
 
-/** An older answer can come after a newer one. */
-const isOlder = ({ id, revision }: MaintenanceChat): boolean => state.chat?.id === id && revision < state.chat.revision;
-
 function take(chat: MaintenanceChat): void {
-  if (isOlder(chat)) return;
+  // An older answer can come after a newer one, also after that of a new conversation
+  if (state.chat && chat.revision < state.chat.revision) return;
   const there = new Set(chat.messages.map(({ id }) => id));
   const unsent = state.unsent.filter(({ id }) => !there.has(id));
   set({ chat, lost: false, ...(unsent.length !== state.unsent.length && { unsent }) });
@@ -188,12 +187,24 @@ function tell({ messages }: MaintenanceChat): void {
   }
 }
 
-export async function readChat(): Promise<void> {
-  try {
-    take(await maintenanceApi.read());
-  } catch {
-    set({ lost: true });
-  }
+let reading: Promise<void> | null = null;
+/** It changed again while it was read. */
+let owed = false;
+/** Reads it as it is now. Many changes one after the other are one read more, not one each. */
+export function readChat(): Promise<void> {
+  owed = true;
+  const read = async () => {
+    while (owed) {
+      owed = false;
+      try {
+        take(await maintenanceApi.read());
+      } catch {
+        set({ lost: true });
+      }
+    }
+    reading = null;
+  };
+  return (reading ??= read());
 }
 
 /** Sends what stands in the box. The words stand in the conversation at once, and stay there until they are through. */
@@ -224,6 +235,8 @@ async function bring({ id, text, about, picks }: Unsent, again = true): Promise<
   try {
     const thing = about && { kind: about.kind, id: about.id, ...(about.within && { within: about.within }) };
     take(await maintenanceApi.say({ chat, id, text, about: thing, ...(picks && { picks }), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }));
+    // The server has them, also when a new conversation began in the same moment
+    dropUnsent(id);
   } catch (err) {
     // Another device began a new conversation. These words are the first of it then.
     if (again && err instanceof ApiError && err.status === 409) {
@@ -264,6 +277,8 @@ export function forgetChatForTest(): void {
   following?.();
   following = null;
   asked.clear();
+  reading = null;
+  owed = false;
   state = START;
   isRead = false;
   readers.clear();

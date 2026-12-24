@@ -5,7 +5,7 @@ import { SNOOZE_CHOICES } from '@/components/inbox/card-actions';
 import { ConnectMachine } from '@/components/inbox/ConnectMachine';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
-import { aboutCard, WrongHere } from '@/components/maintenance/WrongHere';
+import { aboutCard, TellAgent } from '@/components/maintenance/TellAgent';
 import { Menu, MenuContent } from '@/components/Menu';
 import { SignalMeter } from '@/components/SignalMeter';
 import { Button } from '@/components/ui/button';
@@ -114,7 +114,7 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
           onBack={onBack}
           onDone={canClose ? done : undefined}
           onSnooze={canSnooze ? snooze : undefined}
-          onWrong={() => openChat(aboutCard(card))}
+          onTell={() => openChat(aboutCard(card))}
         />
       ) : (
         <header
@@ -135,7 +135,7 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
               <time dateTime={shownAt} title={fullTime}>{time}</time>
             </p>
           </div>
-          <WrongHere card={card} />
+          <TellAgent card={card} />
           {open && (canClose || canSnooze) && (
             // The glass is white unless it is given a colour: the raised surface keeps it in the theme.
             <GlassButtonGroup aria-label="Card actions" size={touch ? 'lg' : 'sm'} className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
