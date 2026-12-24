@@ -44,4 +44,4 @@
 ## 7. A machine that must be connected again
 
 - [x] 7.1 It alerts once each time T3 ends the pairing, also over a restart
-- [ ] 7.2 The same against a real T3
+- [x] 7.2 The same against a real T3
