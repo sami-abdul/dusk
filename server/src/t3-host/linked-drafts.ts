@@ -170,7 +170,7 @@ export class LinkedDrafts {
     const reading = {
       doneRuleFrom: this.store.doneRuleFrom(),
       cardMarks: this.store.cardMarks(this.store.listClosedT3Asks(threadId)).get(threadId),
-      nameDraft: draftNames(threadId, () => stored),
+      nameDrafts: draftNames(threadId, () => stored),
     };
     const cardsOf = (messageId: string | null | undefined): readonly InboxCard[] => {
       const card = messageId ? this.store.getWaitingCard(threadId, messageId) : null;

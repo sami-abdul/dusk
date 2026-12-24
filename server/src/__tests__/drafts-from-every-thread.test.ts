@@ -1,6 +1,7 @@
 import { rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { CommsPerson } from '@dusk/shared';
+import { asCollectedText, beforeCut } from '@dusk/shared/long-text';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { READER_BOUNDS } from '../adapters/t3-history.js';
 import { extractDraftBlocks } from '../collectors/t3.js';
@@ -246,6 +247,58 @@ describe('Two drafts for one person in one message', () => {
     studio.hold(row, [...messages, said('options-3', 'user', studio.state.answers[0], 3), said('options-4', 'assistant', DONE, 4)]);
     studio.send(studio.updated(studio.rows.get('options')!));
     await vi.waitFor(async () => expect(await listed(d)).toEqual([]), { timeout: 5000 });
+  });
+});
+
+describe('The drafts of a very long message', () => {
+  const HOLE = '...[truncated]...';
+  const plan = (who: string, count: number) => Array.from({ length: count }, (_, n) => `${who}, this is point ${n + 1} of the plan.`).join('\n');
+  const [DANAS, OMARS, MIRAS] = [plan('Dana', 50), 'Hi Omar, the same for you.', plan('Mira', 380)];
+  /** What is left of it without its middle begins in Dana's draft and goes on in Mira's. All of Omar's and Mira's name are gone. */
+  const LONG = [
+    'The report of the week. '.repeat(395), draft('Dana Reyes', DANAS), draft('Omar Lindt', OMARS), draft('Mira Vale', MIRAS), ASKS('Send all three'),
+  ].join('\n\n');
+  const read = (text: string) => extractDraftBlocks(text).map((d) => [d.contact, d.body]);
+
+  it('hold no words of anybody else when its middle is missing', () => {
+    expect(read(LONG)).toEqual([['Dana Reyes', DANAS], ['Omar Lindt', OMARS], ['Mira Vale', MIRAS]]);
+    const [[who, words], ...others] = read(asCollectedText(LONG));
+    const start = beforeCut(words)!;
+    expect([who, words, others]).toEqual(['Dana Reyes', `${DANAS.slice(0, start.length)}\n${HOLE}`, []]);
+    expect(start.length).toBeGreaterThan(300);
+  });
+
+  it.each([
+    ['right under a name', `**Draft for Dana Reyes, WhatsApp**\n\n${HOLE}\nThe end for Mira.\n\n${ASKS('Send both')}`, [['Dana Reyes', HOLE]]],
+    ['before the lines that close it', `${HELLO}\n${HOLE}\n${ASKS('Send it')}`, [['Dana Reyes', `Hi Dana, the new header is live.\n${HOLE}`]]],
+    ['before another draft', `${HELLO}\n${HOLE}\nThe end for Mira.\n\n${draft('Omar Lindt', OMARS)}`,
+      [['Dana Reyes', `Hi Dana, the new header is live.\n${HOLE}`], ['Omar Lindt', OMARS]]],
+    ['before all of them', `The report.\n${HOLE}\nThe end for Mira.\n\n${draft('Omar Lindt', OMARS)}`, [['Omar Lindt', OMARS]]],
+  ])('end where the text does, with a hole %s', (_where, text, drafts) => expect(read(text)).toEqual(drafts));
+
+  it('keep their name and the most that was ever read of them', () => {
+    const [[whole], [longer], [shorter]] = [LONG, asCollectedText(LONG), `${LONG.slice(0, 9_700)}\n${HOLE}`].map((text) => extractDraftBlocks(text));
+    for (const [first, then, most] of [[whole, longer, whole], [longer, whole, whole], [shorter, longer, longer], [longer, shorter, longer]]) {
+      const [{ id, words: fullText }] = draftNames('plan')('one', [first]);
+      const row = { id, sourceMessageId: 'one', contact: 'Dana Reyes', channel: 'WhatsApp', fullText };
+      expect(draftNames('plan', () => [row])('one', [then])).toEqual([{ id, words: most.body }]);
+      // Another message or another person is another draft.
+      expect(draftNames('plan', () => [row])('two', [then])[0].id).not.toBe(id);
+      expect(draftNames('plan', () => [row])('one', [{ ...then, contact: 'Mira Vale' }])[0].id).not.toBe(id);
+    }
+  });
+
+  it('lose the words of somebody else that an older version took for theirs', () => {
+    const dbPath = database();
+    const older = new Store(dbPath);
+    const stored = `Hi Dana, this is point 1.\n${HOLE}\nMira, this is point 380 of the plan.`;
+    older.upsertCommsItem({ id: 'draft_1', workspace: 'other', channel: 'WhatsApp', direction: 'outbound_draft', state: 'pending_review',
+      sourceMessageId: 'one', contact: 'Dana Reyes', subject: '', preview: stored, fullText: stored, sourceFile: null,
+      threadId: 'plan', threadLink: null, createdAt: at(1), updatedAt: at(1) });
+    older.db.close();
+    const now = new Store(dbPath);
+    onTestFinished(() => now.db.close());
+    expect(now.getCommsById('draft_1')).toMatchObject({ fullText: `Hi Dana, this is point 1.\n${HOLE}`, preview: 'Hi Dana, this is point 1.' });
   });
 });
 
@@ -716,7 +769,7 @@ describe('A thread that is hard to read', () => {
     ['thousands of drafts that came with a masked part before', () => {
       const name = draftNames('hard', () => times(3_000, (n) =>
         ({ id: `row-${n}`, sourceMessageId: 'one', contact: `Guest ${2_999 - n}`, channel: 'WhatsApp', fullText: `Here: [masked:url] ${2_999 - n}` })));
-      return extractDraftBlocks(times(800, (n) => draft(`Guest ${n}`, `Here: https://example.com ${n}`)).join('\n\n')).map((d) => name('one', d));
+      return name('one', extractDraftBlocks(times(800, (n) => draft(`Guest ${n}`, `Here: https://example.com ${n}`)).join('\n\n')));
     }],
   ])('does not hold the server up: %s', (_, read) => {
     // Only the work of the processor counts, not what else the computer does meanwhile.

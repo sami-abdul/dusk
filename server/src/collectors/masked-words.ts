@@ -1,3 +1,5 @@
+import { beforeCut } from '@dusk/shared/long-text';
+
 /** What a history reader shows in place of a long link, or of what looks like a secret. */
 const MASK = /\[masked(?::[a-z0-9-]+)?\]/g;
 
@@ -27,4 +29,19 @@ function uncovers(masked: string, whole: string): boolean {
 export function sameWords(a: string, b: string): boolean {
   const [x, y] = [a, b].map((text) => text.trim().replace(/\s+/g, ' '));
   return x === y || uncovers(x, y) || uncovers(y, x);
+}
+
+/** The words of a text one by one. Of one that was cut those before that place, without the last, which may be half of one. */
+function wordsOf(text: string): { words: string[]; cut: boolean } {
+  const start = beforeCut(text);
+  const words = (start ?? text).trim().split(/\s+/);
+  return { words: start === null ? words : words.slice(0, -1), cut: start !== null };
+}
+
+/** Whether two copies of a text can be the same one, when one of them was cut or both: as far as that goes, they have the same words. */
+export function sameStart(a: string, b: string): boolean {
+  const copies = [a, b].map(wordsOf);
+  const count = Math.min(...copies.map(({ words, cut }) => (cut ? words.length : Infinity)));
+  const [x, y] = copies.map(({ words }) => words.slice(0, count).join(' '));
+  return count < Infinity && sameWords(x, y);
 }

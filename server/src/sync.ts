@@ -46,6 +46,7 @@ import {
   type RuntimeCard,
   withLiveRequest,
 } from './collectors/t3-runtime-requests.js';
+import { draftNames } from './collectors/thread-drafts.js';
 import { getTodayPkt } from './collectors/trackers.js';
 import { CommsPeople } from './comms/people.js';
 import { AccountReads, type FiledAccount } from './linked-accounts/account-reads.js';
@@ -1006,7 +1007,7 @@ export class SyncEngine {
             doneRuleFrom: evalInput.doneRuleFrom,
             cardMarks: evalInput.cardMarks,
             metadataUnavailable: evalInput.metadataUnavailable,
-            nameDraft: evalInput.nameDraft,
+            nameDrafts: draftNames(tid, (threadId) => this.store.threadDrafts(threadId)),
           });
           if (hasNewDispatches) {
             refreshedEvalByThread.set(tid, evalResult);

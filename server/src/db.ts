@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { draftIdsOf } from '@dusk/shared/drafts';
+import { asCut, beforeCut, CUT_MARK } from '@dusk/shared/long-text';
 import { isWhatsAppMacConversation, withoutWhatsAppMediaNote } from '@dusk/shared/whatsapp';
 import {
   dedupeKeyForVaultFilename,
@@ -11,7 +12,7 @@ import {
   extractSnapshotClock,
   extractVaultFileDate,
 } from './collectors/comms.js';
-import { sameWords } from './collectors/masked-words.js';
+import { sameStart, sameWords } from './collectors/masked-words.js';
 import {
   classifyDefaultAction, fingerprintAsk, inferCardKindAndPriority, withoutClosingLines, type CardMark, type DispatchedReplyRecord,
 } from './collectors/t3.js';
@@ -665,24 +666,30 @@ export class Store {
         summary = REPLACE(summary, 'Outlook / Zoho Mail', 'Outlook')
       WHERE id = 'linked:outlook-zoho';
     `);
-    this.cutClosingLinesFromDrafts();
+    this.keepDraftsToTheirWords();
   }
 
-  /** Older versions kept the lines that close the agent's message in a draft after RUNNING and FAILED. */
-  private cutClosingLinesFromDrafts(): void {
+  /**
+   * Older versions kept the lines that close the agent's message in a draft after RUNNING and FAILED. Of a very
+   * long message they took what came after the part that they left out for more of the draft before it, whoever
+   * that was for.
+   */
+  private keepDraftsToTheirWords(): void {
     const cut = (select: string, update: string) => {
       // Values with names, because Node before 24.7 refuses numbered ones such as ?1.
       const write = this.db.prepare(update);
       for (const { id, text } of this.db.prepare(select).all() as { id: string; text: string }[]) {
-        const words = withoutClosingLines(text);
+        const start = beforeCut(text);
+        const words = start === null ? withoutClosingLines(text) : asCut(withoutClosingLines(start));
         if (words && words !== text) write.run({ words, id });
       }
     };
-    const closed = (text: string) => `(${text} GLOB '*RUNNING*' OR ${text} GLOB '*FAILED*' OR ${text} LIKE '%Needs operator%')`;
-    cut(`SELECT id, full_text AS text FROM comms_items WHERE direction = 'outbound_draft' AND ${closed('full_text')}`,
-      'UPDATE comms_items SET full_text = $words, preview = substr($words, 1, 220) WHERE id = $id');
+    const older = (text: string) =>
+      `(${text} GLOB '*RUNNING*' OR ${text} GLOB '*FAILED*' OR ${text} LIKE '%Needs operator%' OR instr(${text}, '${CUT_MARK}') > 0)`;
+    cut(`SELECT id, full_text AS text FROM comms_items WHERE direction = 'outbound_draft' AND ${older('full_text')}`,
+      `UPDATE comms_items SET full_text = $words, preview = substr(rtrim(replace($words, '${CUT_MARK}', ''), char(10)), 1, 220) WHERE id = $id`);
     cut(`SELECT id, json_extract(metadata_json, '$.draftBody') AS text FROM cards
-      WHERE metadata_json LIKE '%"draftBody":"%' AND ${closed('metadata_json')}`,
+      WHERE metadata_json LIKE '%"draftBody":"%' AND ${older('metadata_json')}`,
       `UPDATE cards SET metadata_json = json_set(metadata_json, '$.draftBody', $words) WHERE id = $id`);
   }
 
@@ -2247,9 +2254,9 @@ export class Store {
       if (draftIds.length) {
         if (!draftIds.includes(item.id) || draftIds.some((id) => id !== item.id && this.isDraftWaiting(id))) continue;
         // The card keeps the words of the first. One of the two can have masked words, when the history reader and
-        // the link both brought the draft.
+        // the link both brought the draft, or only its beginning.
         const first = draftIds[0] === item.id;
-        if (first && cardBodyRaw && !sameWords(cardBodyRaw, item.fullText)) continue;
+        if (first && cardBodyRaw && !sameWords(cardBodyRaw, item.fullText) && !sameStart(cardBodyRaw, item.fullText)) continue;
         if (first && cardChannelRaw && cardChannelRaw !== itemChannelNorm) continue;
       } else {
         if (!recipient || recipient !== normalizeContact(item.contact)) continue;

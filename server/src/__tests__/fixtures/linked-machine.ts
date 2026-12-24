@@ -322,13 +322,14 @@ function folder(name: string) {
 /** A place for an inbox database, removed after the test. */
 export const database = () => path.join(folder('linked-threads-'), 'inbox.sqlite');
 
-/** A reader that runs each query on T3's database, read-only, as the real one does, until a file says it is broken. */
+/** A reader that runs each query on T3's database, read-only, as the real one does, until a file says that it is broken, or for which queries. */
 const READER = `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 fs.appendFileSync(path.join(__dirname, 'starts'), '.');
-if (fs.existsSync(path.join(__dirname, 'broken'))) {
+const broken = path.join(__dirname, 'broken');
+if (fs.existsSync(broken) && process.argv.at(-1).includes(fs.readFileSync(broken, 'utf8'))) {
   process.stderr.write('t3-history: SQLite: database is locked');
   process.exit(2);
 }
@@ -384,8 +385,8 @@ export function ownHistory(id = 'studio') {
     },
     /** Changes T3's database itself, as another version of T3 does. */
     change: (sql: string) => db.exec(sql),
-    /** The reader stops reading, or reads again. */
-    breaks: () => writeFileSync(path.join(dir, 'broken'), ''),
+    /** The reader stops reading, or only what `part` stands in, or reads again. */
+    breaks: (part = '') => writeFileSync(path.join(dir, 'broken'), part),
     works: () => rmSync(path.join(dir, 'broken'), { force: true }),
     /** How often the reader was started. */
     starts: () => statSync(path.join(dir, 'starts'), { throwIfNoEntry: false })?.size ?? 0,

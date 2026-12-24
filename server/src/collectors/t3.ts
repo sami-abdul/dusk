@@ -14,12 +14,12 @@ import { closingCard, readClosingAsk } from './closing-card.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import {
   asksAbout, draftFacts, draftNames, holdsDraft, judgeDraft, newerDrafts, notedBefore, takesBack, waitingDrafts, LATER_CANDIDATES,
-  type CheckedDraft, type DraftCheck, type LaterMessage, type NameDraft, type NewerDrafts,
+  type CheckedDraft, type DraftCheck, type LaterMessage, type NameDrafts, type NewerDrafts,
 } from './thread-drafts.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { readTogether, type Row } from './t3-joined-reads.js';
 import { KeptThreads, T3_READ_ALL_MS } from './t3-kept-threads.js';
-import { asCollectedText } from '@dusk/shared/long-text';
+import { asCollectedText, asCut, beforeCut, CUT_MARK } from '@dusk/shared/long-text';
 import type {
   ActiveRunInfo,
   CardKind,
@@ -2458,7 +2458,7 @@ export function withoutClosingLines(draft: string, endsMessage = false): string 
   return draft.split('\n').slice(0, end).join('\n').trim();
 }
 
-/** A draft in an agent's message. `raw` still has the closing lines, as older versions stored it. */
+/** A draft in an agent's message. `raw` still has the closing lines, as older versions stored it. One that was cut ends with the mark of that. */
 export interface DraftBlock {
   contact: string;
   channel: string;
@@ -2469,13 +2469,16 @@ export interface DraftBlock {
 export function extractDraftBlocks(text: string): DraftBlock[] {
   const results: DraftBlock[] = [];
   for (const m of text.matchAll(DRAFT_BLOCK)) {
-    const body = withoutClosingLines(m[3], m.index + m[0].length === text.length);
+    // What comes after a hole can be the end of another draft, whose name was in the hole.
+    const start = beforeCut(m[3]);
+    const upToHole = (words: string) => (start === null ? words : asCut(words));
+    const body = upToHole(withoutClosingLines(start ?? m[3], start === null && m.index + m[0].length === text.length));
     if (body.length > 5) {
       results.push({
         contact: m[1].trim(),
         channel: (m[2] ?? '').trim(),
         body,
-        raw: m[3].trim(),
+        raw: upToHole((start ?? m[3]).trim()),
       });
     }
   }
@@ -3705,7 +3708,7 @@ async function readTimelineBatch(
         END AS is_truncated,
         CASE
           WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000
-          THEN substr(json_extract(payload_json, '$.text'), 1, 10000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(payload_json, '$.text'), -13500)
+          THEN substr(json_extract(payload_json, '$.text'), 1, 10000) || char(10) || '${CUT_MARK}' || char(10) || substr(json_extract(payload_json, '$.text'), -13500)
           ELSE COALESCE(json_extract(payload_json, '$.text'), '')
         END AS text
       ${rows}`,
@@ -4115,7 +4118,7 @@ export interface ThreadReadingRules {
   /** T3's data on the runs could not be read, so nothing here tells what people wrote. */
   metadataUnavailable?: boolean;
   /** Names the thread's drafts as this inbox keeps them. */
-  nameDraft?: NameDraft;
+  nameDrafts?: NameDrafts;
 }
 
 export interface StoredCardForEval {
@@ -4157,7 +4160,7 @@ export interface EvaluatedThreadAsk {
   openedAtMs?: number;
 }
 
-export interface ThreadEvalInput extends ThreadReadingRules {
+export interface ThreadEvalInput extends Omit<ThreadReadingRules, 'nameDrafts'> {
   messages: ThreadEvalMessage[];
   dispatches: Map<number, DispatchedReplyRecord>;
   evalResult?: ThreadAskEvalResult;
@@ -5030,7 +5033,7 @@ interface EvaluateT3ThreadAsksArgs extends ThreadReadingRules {
 }
 
 function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<void, ThreadAskEvalResult, void> {
-  const { threadId, dispatches, storedCards, doneRuleFrom = Infinity, nameDraft = draftNames(args.threadId) } = args;
+  const { threadId, dispatches, storedCards, doneRuleFrom = Infinity, nameDrafts = draftNames(args.threadId) } = args;
   const messages = args.messages.map((m) => (m.text ? { ...m, text: forQuestions(m.text), whole: m.whole ?? m.text } : m));
   const threadTitle = args.threadTitle ?? threadId;
 
@@ -5241,7 +5244,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   const finishedDraftIds = new Set<string>();
   let answersDraftNote = false;
   let hadDoneToNote = false;
-  const draftIdsIn = (ask: EvaluatedThreadAsk): string[] => draftsOf(ask).map((d) => nameDraft(ask.messageId, d).id);
+  const draftIdsIn = (ask: EvaluatedThreadAsk): string[] => nameDrafts(ask.messageId, draftsOf(ask)).map(({ id }) => id);
   const holdsUnansweredDraft = (ask: EvaluatedThreadAsk): boolean =>
     draftIdsIn(ask).some((id) => !notedDraftIds.has(id) && !answeredDraftIds.has(id));
   /** This draft and the others of its message. A reply on their card answers them all. */
@@ -5251,7 +5254,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   const endsWithDraft = (ask: EvaluatedThreadAsk, i: number, newer: NewerDrafts): boolean => {
     const draft = askedDraftOf(ask);
     return draft !== null && timelineAskByIdx.get(i)?.dedupKey !== ask.dedupKey &&
-      takesBack(newer, { ...draft, id: nameDraft(ask.messageId, draft).id }, notedDraftIds);
+      takesBack(newer, { ...draft, id: nameDrafts(ask.messageId, [draft])[0].id }, notedDraftIds);
   };
   let latestResolvedProgressHumanIdx = -1;
   let latestResolvedProgressRunningIdx = -1;
@@ -7521,7 +7524,7 @@ async function readT3History(
           json_extract(m.payload_json, '$.updatedAt') AS msg_updated_at,
           CASE
             WHEN length(COALESCE(json_extract(m.payload_json, '$.text'), '')) > 24000
-            THEN substr(json_extract(m.payload_json, '$.text'), 1, 10000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(m.payload_json, '$.text'), -13500)
+            THEN substr(json_extract(m.payload_json, '$.text'), 1, 10000) || char(10) || '${CUT_MARK}' || char(10) || substr(json_extract(m.payload_json, '$.text'), -13500)
             ELSE COALESCE(json_extract(m.payload_json, '$.text'), '')
           END AS text`;
   const msgFlatSelectList = MESSAGE_COLUMNS.join(', ');
@@ -7846,18 +7849,18 @@ async function readT3History(
     await new Promise<void>((resolve) => setImmediate(resolve));
     // Evaluate per-ask resolution using the shared pure evaluator so cold import and warm sync
     // produce identical results for both single-ask and multi-ask threads.
-    const nameDraft = draftNames(th.thread_id, options?.storedDrafts);
+    const nameDrafts = draftNames(th.thread_id, options?.storedDrafts);
     const reading = {
       doneRuleFrom,
       cardMarks: options?.cardMarksByThread?.get(th.thread_id),
       metadataUnavailable: filterMeta.metadataUnavailable || filterMeta.metadataUnavailableThreads.has(th.thread_id),
-      nameDraft,
     };
     const evalResult = await evaluateT3ThreadAsksAsync({
       threadId: th.thread_id,
       threadTitle: th.title,
       messages: threadMsgs,
       dispatches,
+      nameDrafts,
       ...reading,
     });
     if (scannedIds.has(th.thread_id)) {
@@ -7893,7 +7896,7 @@ async function readT3History(
     const unresolvedAsks: { idx: number; block: ParsedClosingBlock }[] = evalResult.unresolvedAsks
       .filter((a): a is EvaluatedThreadAsk & { block: ParsedClosingBlock } => a.msgIdx >= 0 && Boolean(a.block))
       .map((a) => ({ idx: a.msgIdx, block: a.block }));
-    draftComms.push(...waitingDrafts({ threadId: th.thread_id, threadLink, workspace }, threadMsgs, dispatches, evalResult, reading, {
+    draftComms.push(...waitingDrafts({ threadId: th.thread_id, threadLink, workspace }, threadMsgs, dispatches, evalResult, { nameDrafts, doneRuleFrom }, {
       drafts: () => (hasOlderUnscanned ? options?.storedDrafts?.(th.thread_id) ?? [] : []).filter((draft) =>
         draft.state === 'pending_review' && draft.sourceMessageId && Date.parse(draft.createdAt) < Date.parse(threadMsgs[0].created_at)),
       isAsked: (messageId) => options?.isAsked?.(th.thread_id, messageId) ?? false,
@@ -7935,7 +7938,7 @@ async function readT3History(
           closingState: entry.block.state,
           openPrCount: openPrs.length,
           pullRequests: tracked,
-          ...draftFacts(askMsg.message_id, ask.drafts, nameDraft),
+          ...draftFacts(askMsg.message_id, ask.drafts, nameDrafts),
         },
       });
     }

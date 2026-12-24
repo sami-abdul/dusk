@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
 import type { DraftLaterActivity } from '@dusk/shared';
-import { asCollectedText } from '@dusk/shared/long-text';
+import { asCollectedText, beforeCut, isCut } from '@dusk/shared/long-text';
 import { normalizeCommsChannel } from '../db.js';
 import type { CommsItem } from '../types.js';
-import { maskCount, sameWords } from './masked-words.js';
+import { maskCount, sameStart, sameWords } from './masked-words.js';
 import {
   extractDraftBlocks, parseClosingBlock,
   type DispatchedReplyRecord, type DraftBlock, type ThreadAskEvalResult, type ThreadEvalMessage, type ThreadReadingRules,
@@ -18,8 +18,8 @@ import {
 /** A draft this inbox has already, as its row in Comms keeps it. */
 export type StoredDraft = Pick<CommsItem, 'id' | 'sourceMessageId' | 'contact' | 'channel' | 'fullText'>;
 
-/** The name and the words of a draft in a message. */
-export type NameDraft = (messageId: string | null | undefined, draft: DraftBlock) => { id: string; words: string };
+/** The names and the words of the drafts in a message, in their order. */
+export type NameDrafts = (messageId: string | null | undefined, drafts: readonly DraftBlock[]) => { id: string; words: string }[];
 
 type Addressed = { contact: string; channel: string };
 
@@ -42,18 +42,30 @@ function draftIdFor(threadId: string, messageId: string | null | undefined, { co
 /** Of one message, person and channel, so many stored drafts are held against the words of one. Nobody gets more in one message. */
 const MAX_COPIES = 50;
 
+/** Whether a draft has these words. `raw` is what an older version stored. */
+const saysThis = ({ body, raw }: DraftBlock, words: string): boolean => sameWords(words, body) || sameWords(words, raw);
+/** The same where one of the two was cut, as far as both go. */
+const beginsLike = ({ body }: DraftBlock, words: string): boolean => sameStart(words, body);
+export const hasWords = (draft: DraftBlock, words: string): boolean => saysThis(draft, words) || beginsLike(draft, words);
+
+/** Of two copies of a draft the one that shows more: a whole one before one that was cut, and then the one with less of it masked. */
+function fuller(a: string, b: string): string {
+  if (isCut(a) !== isCut(b)) return isCut(a) ? b : a;
+  if (isCut(a) && a.length !== b.length) return a.length > b.length ? a : b;
+  return maskCount(a) < maskCount(b) ? a : b;
+}
+
 /**
  * Names the drafts of one thread. A draft this inbox has already keeps its name when the words now come
- * with a part masked, or without the mask they had, and its words are those with less of them masked.
- * `stored` gives the thread's drafts, and is asked once, only when the thread has a draft at all.
+ * with a part masked or cut off, or without what was missing before, and its words are those that show more
+ * of it. `stored` gives the thread's drafts, and is asked once, only when the thread has a draft at all.
  */
-export function draftNames(threadId: string, stored: (threadId: string) => readonly StoredDraft[] = () => []): NameDraft {
+export function draftNames(threadId: string, stored: (threadId: string) => readonly StoredDraft[] = () => []): NameDrafts {
   let byId: Map<string, StoredDraft> | null = null;
   const copies = new Map<string, StoredDraft[]>();
   const place = (messageId: string | null | undefined, one: Addressed) => `${messageId}\n${whom(one)}`;
-  return (messageId, draft) => {
-    const id = draftIdFor(threadId, messageId, draft);
-    if (!byId) {
+  return (messageId, drafts) => {
+    if (!byId && drafts.length) {
       byId = new Map();
       for (const row of stored(threadId)) {
         byId.set(row.id, row);
@@ -63,21 +75,29 @@ export function draftNames(threadId: string, stored: (threadId: string) => reado
         else if (others.length < MAX_COPIES) others.push(row);
       }
     }
-    // `raw` is what an older version stored.
-    const row = byId.get(id) ?? copies.get(place(messageId, draft))?.find((r) =>
-      sameWords(r.fullText, draft.body) || sameWords(r.fullText, draft.raw));
-    if (!row) return { id, words: draft.body };
-    return { id: row.id, words: maskCount(row.fullText) < maskCount(draft.body) ? row.fullText : draft.body };
+    const named = drafts.map((draft) => {
+      const id = draftIdFor(threadId, messageId, draft);
+      return { id, draft, row: byId?.get(id) };
+    });
+    // A row is one draft of the message and no other. Those that only begin alike come last: several can.
+    const taken = new Set(named.map(({ row }) => row));
+    for (const isSame of [saysThis, beginsLike]) {
+      for (const one of named) {
+        one.row ??= copies.get(place(messageId, one.draft))?.find((row) => !taken.has(row) && isSame(one.draft, row.fullText));
+        taken.add(one.row);
+      }
+    }
+    return named.map(({ id, draft, row }) => (row ? { id: row.id, words: fuller(row.fullText, draft.body) } : { id, words: draft.body }));
   };
 }
 
 /** What a card notes of the drafts in its message: the first one, and the IDs of all when there are more. Comms finds the card of a draft by it. */
-export function draftFacts(messageId: string | null, drafts: readonly DraftBlock[], name: NameDraft) {
-  const draft = drafts[0];
+export function draftFacts(messageId: string | null, drafts: readonly DraftBlock[], name: NameDrafts) {
+  const [draft] = drafts;
   if (!draft) return {};
-  const { id, words } = name(messageId, draft);
-  const all = new Set(drafts.map((one) => name(messageId, one).id));
-  return { draftId: id, draftBody: words, draftContact: draft.contact, draftChannel: normalizeCommsChannel(draft.channel),
+  const names = name(messageId, drafts);
+  const all = new Set(names.map(({ id }) => id));
+  return { draftId: names[0].id, draftBody: names[0].words, draftContact: draft.contact, draftChannel: normalizeCommsChannel(draft.channel),
     ...(all.size > 1 ? { draftIds: [...all] } : {}) };
 }
 
@@ -157,7 +177,7 @@ export function waitingDrafts(
   messages: readonly DraftMessage[],
   notes: ReadonlyMap<number, Pick<DispatchedReplyRecord, 'draftId'>>,
   said: Pick<ThreadAskEvalResult, 'lastHumanIdx' | 'latestDoneAt' | 'finishedDraftIds' | 'unresolvedAsks'>,
-  { nameDraft: name = draftNames(thread.threadId), doneRuleFrom = Infinity }: Pick<ThreadReadingRules, 'nameDraft' | 'doneRuleFrom'>,
+  { nameDrafts: name = draftNames(thread.threadId), doneRuleFrom = Infinity }: Pick<ThreadReadingRules, 'nameDrafts' | 'doneRuleFrom'>,
   farBack: FarBack
 ): CommsItem[] {
   const { lastHumanIdx } = said;
@@ -210,8 +230,9 @@ export function waitingDrafts(
     const newer = newerDrafts(msg.text, drafts);
     for (const [id, older] of latest) if (takesBack(newer, older, noted)) latest.delete(id);
     const askKey = askKeyOf(msg.text, msg.created_at);
-    for (const dr of drafts) {
-      const { id, words } = name(msg.message_id, dr);
+    const names = name(msg.message_id, drafts);
+    for (const [n, dr] of drafts.entries()) {
+      const { id, words } = names[n];
       put({
         id,
         workspace: thread.workspace,
@@ -222,7 +243,7 @@ export function waitingDrafts(
         ...(askKey ? { askKey } : {}),
         contact: dr.contact,
         subject: `Draft reply for ${dr.contact}`,
-        preview: words.slice(0, 220),
+        preview: (beforeCut(words) ?? words).slice(0, 220),
         fullText: words,
         sourceFile: null,
         threadId: thread.threadId,
@@ -255,8 +276,7 @@ export type DraftCheck =
 
 /** Whether a message holds this draft, as T3 has it or as the collector shortens it. */
 export const holdsDraft = (text: string, draft: Omit<CheckedDraft, 'threadId' | 'sourceMessageId'>): boolean =>
-  [asCollectedText(text), text].some((t) => extractDraftBlocks(t).some((d) => forSame(d, draft) &&
-    [d.body, d.raw].some((words) => sameWords(words, String(draft.fullText ?? '')))));
+  [asCollectedText(text), text].some((t) => extractDraftBlocks(t).some((d) => forSame(d, draft) && hasWords(d, String(draft.fullText ?? ''))));
 
 /**
  * Candidate rows read per kind, newest first. One more is read to tell a full list from a short one:

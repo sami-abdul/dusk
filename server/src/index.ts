@@ -16,6 +16,7 @@ import { BRAND } from '@dusk/shared/brand';
 import { askTextHash, matchesDraftBodyHash, normalizeDraftReceiptBodyHash } from '@dusk/shared/decisions';
 import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import type { DraftCheckAnswer } from '@dusk/shared/later-activity';
+import { isCut } from '@dusk/shared/long-text';
 import { consentFor, KEEP_NOTHING_HEADER, type ReplyFailure } from '@dusk/shared/types';
 import {
   batchCardRestoreRequestSchema,
@@ -55,7 +56,6 @@ import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
 import { localHistoryState, stopReaders, t3HistoryAvailable } from './adapters/t3-history.js';
 import { t3InstallState, t3StartLine } from './adapters/t3-install.js';
-import { sameWords } from './collectors/masked-words.js';
 import {
   DISPATCH_MATCH_MS,
   checkLiveT3ThreadAskState,
@@ -92,7 +92,7 @@ import {
 } from './collectors/t3-runtime-requests.js';
 import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
 import { unsortable } from './collectors/signed-in-trackers.js';
-import { draftNames, type DraftCheck } from './collectors/thread-drafts.js';
+import { draftNames, hasWords, type DraftCheck } from './collectors/thread-drafts.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
 import { applyStartingWorkspaces, fallbackWorkspaceId, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
@@ -543,6 +543,11 @@ const uncertainConfirm = {
 
 const changedDraft = {
   error: 'This draft recipient, channel, or content changed. Review the latest version before confirming.',
+  dispatchFailedBeforeDelivery: true,
+};
+
+const cutDraft = {
+  error: 'Only the beginning of this draft is here, because its message is very long. Nothing was sent to T3. Open the thread in T3 to read all of it.',
   dispatchFailedBeforeDelivery: true,
 };
 
@@ -1169,7 +1174,7 @@ export async function createApp(opts?: {
     const live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches, {
       doneRuleFrom: store.doneRuleFrom(),
       cardMarks: store.cardMarks(store.listClosedT3Asks(card.threadId)).get(card.threadId),
-      nameDraft: draftNames(card.threadId, (threadId) => store.threadDrafts(threadId)),
+      nameDrafts: draftNames(card.threadId, (threadId) => store.threadDrafts(threadId)),
     });
     if (live.status === 'unavailable') {
       reply.code(503).send({
@@ -1215,7 +1220,7 @@ export async function createApp(opts?: {
         const liveDrafts = extractDraftBlocks(messageOf(live.ask));
         const matchingDraft = liveDrafts.find(
           (d) =>
-            [d.body, d.raw].some((words) => sameWords(words, expectedDraftBody)) &&
+            hasWords(d, expectedDraftBody) &&
             (!expectedDraftContact || d.contact.trim().toLowerCase() === expectedDraftContact) &&
             (!expectedDraftChannel || normalizeCommsChannel(d.channel).toLowerCase() === expectedDraftChannel)
         );
@@ -2622,6 +2627,7 @@ export async function createApp(opts?: {
           error: 'This card has more than one draft. Confirm each of them by itself.', dispatchFailedBeforeDelivery: true,
         });
       }
+      if (body.confirmSent && isCut(cardDraft(card).body ?? '')) return reply.code(409).send(cutDraft);
       const inComms = asInComms(card);
       const confirmedInComms = (words: string) => ({
         ok: true, keptOpen: store.getCardById(id)?.status === 'open', askSuperseded: false, dispatchedMessage: words,
@@ -4798,6 +4804,8 @@ export async function createApp(opts?: {
       }
 
       const draft = threadDraft(item);
+      // Nobody can have sent it from here, or say what should change in words that they do not see.
+      if (draft && body.action !== 'archive' && isCut(draft.fullText)) return reply.code(409).send(cutDraft);
       const inboundChanged = (current: CommsItem) =>
         body.expectedLastInboundAt !== undefined &&
         (current.lastInboundAt ?? current.lastActivityAt ?? current.createdAt ?? null) !== body.expectedLastInboundAt;
