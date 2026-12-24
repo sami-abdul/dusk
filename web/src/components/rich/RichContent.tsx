@@ -282,7 +282,7 @@ const COMPONENTS = {
 } as unknown as Components;
 
 /** The marks a text leaves open, closed as one line of it closes them. */
-const remarkSettledMarks = () => (tree: MarkNode) => { settleMarks(tree); };
+const remarkSettledMarks = () => (tree: MarkNode, file: { value: unknown }) => { settleMarks(tree, String(file.value)); };
 
 const REMARK_PLUGINS = [remarkGfm, remarkSettledMarks, remarkLocalMedia];
 

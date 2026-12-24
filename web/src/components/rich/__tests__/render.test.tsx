@@ -139,6 +139,12 @@ describe('RichContent rendering', () => {
     expect(html).toContain('<p>Screenshot:</p>');
   });
 
+  it('keeps the stars and underscores of a path, and shows the picture it leads to', () => {
+    const paths = 'Look at web/__tests__/a.ts, src/**/*.ts and lib/**/*.ts';
+    expect(render(paths)).toContain(paths);
+    expect(render('See /srv/__shots__/home.png')).toContain('path=%2Fsrv%2F__shots__%2Fhome.png');
+  });
+
   it('lays two or more images out as a grid and holds remote ones until asked', () => {
     const html = render('![one](/srv/shots/a.png)\n![two](/srv/shots/b.png)\n\n![remote](https://example.com/c.png)');
     expect(html).toContain('data-image-gallery="2"');

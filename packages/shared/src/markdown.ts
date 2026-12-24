@@ -14,6 +14,8 @@ export interface MarkNode {
   url?: string;
   alt?: string | null;
   children?: MarkNode[];
+  /** Where it stands in the text it was read from. */
+  position?: { start: { offset?: number }; end: { offset?: number } };
 }
 
 /** Some words of a line that are marked alike. */
@@ -89,16 +91,36 @@ export function isTooMuchMarkdown(text: string): boolean {
 /** The nodes that hold a line of words. */
 const LINES = new Set(['paragraph', 'heading', 'tableCell']);
 /** Nobody leaves more marks open in one line. */
-const MAX_OPEN_MARKS = 200;
+const MAX_OPEN_MARKS = 50;
 const KIND: Record<string, string> = { '**': 'strong', '~~': 'delete', '*': 'emphasis' };
 
 const text = (value: string): MarkNode => ({ type: 'text', value });
 const wordsIn = (nodes: readonly MarkNode[]): string =>
   nodes.map(({ value, alt, children }) => value ?? alt ?? wordsIn(children ?? [])).join('');
-const filled = (nodes: readonly MarkNode[]) => nodes.filter((node) => node.type !== 'text' || node.value);
+/** The nodes without empty words, and with words that stand side by side as one. */
+function filled(nodes: readonly MarkNode[]): MarkNode[] {
+  const out: MarkNode[] = [];
+  for (const node of nodes) {
+    const last = out.at(-1);
+    if (node.type !== 'text') out.push(node);
+    else if (last?.type === 'text') out[out.length - 1] = text(last.value! + node.value!);
+    else if (node.value) out.push(node);
+  }
+  return out;
+}
 
 /** What stands where the rest of a text was cut off. */
 const CUT = /^\*?(?:…|\.\.\.)?\s*$/u;
+/** Where the first such sign in some words ends, or 0 without one. A title that is made of two cut texts has one in the middle. */
+function endOfCut(words: string): number {
+  const [sign, dots] = [words.indexOf('…'), words.indexOf('...')];
+  if (sign < 0 && dots < 0) return 0;
+  return dots < 0 || (sign >= 0 && sign < dots) ? sign + 1 : dots + 3;
+}
+/** What follows a mark that begins something. `**kwargs` is Python. */
+const BEGINS = /^\*?["'“‘(]?(?!(?:kw)?args\b)[\p{L}\p{N}`]/u;
+/** A star, or the bracket of a link, that was cut from its other half. */
+const HALF_AT_CUT = /(?<=^|[\s("'“‘])(?:\*{1,3}(?!(?:kw)?args\b)(?=[\p{L}\p{N}])([^*…]*…)|!?\[(?=[\p{L}\p{N}])([^[\]…]*…))/gu;
 
 /** The line a text ends in, or null when it ends in a block of code or a rule. */
 function lastLine(node: MarkNode): MarkNode | null {
@@ -111,45 +133,96 @@ function lastLine(node: MarkNode): MarkNode | null {
 const canMark = (words: string) =>
   words.trim() !== '' && !(/^\s/u.test(words) && /\s$/u.test(words)) && !/[^\p{P}\s]\s+$/u.test(words);
 
+/** The nodes up to where the text was cut and those after it, or null when it was not. */
+function atCut(nodes: readonly MarkNode[]): [MarkNode[], MarkNode[]] | null {
+  const at = nodes.findIndex((node) => endOfCut(wordsIn([node])) > 0);
+  if (at < 0) return null;
+  const { type, value = '' } = nodes[at];
+  if (type !== 'text') return [nodes.slice(0, at + 1), nodes.slice(at + 1)];
+  const end = endOfCut(value);
+  return [[...nodes.slice(0, at), text(value.slice(0, end))], filled([text(value.slice(end)), ...nodes.slice(at + 1)])];
+}
+
+/**
+ * The mark of a node when it was meant as the signs it is made of: in a path or a name of a file, as in
+ * `src/__tests__/a.ts`, `__init__.py`, `src/**\/*.ts` and `*.env*`, and between numbers, as in `2*30 and 4*15`.
+ */
+function signsOf({ type, position }: MarkNode, source: string): string | null {
+  const from = position?.start.offset;
+  const to = position?.end.offset;
+  if (from === undefined || to === undefined || (type !== 'strong' && type !== 'emphasis')) return null;
+  const mark = source.slice(from, from + (type === 'strong' ? 2 : 1));
+  const inside = source.slice(from + mark.length, to - mark.length);
+  const [before, after] = [source.charAt(from - 1), source.slice(to, to + 2)];
+  const isSigns = mark.startsWith('_') ? before === '/' || /^(?:\/|\.\w)/.test(after)
+    : (inside.startsWith('/') && /[/\w.]/.test(before)) || (inside.endsWith('/') && /^[/\w.]/.test(after))
+      || (type === 'emphasis' && /^\.\w/.test(inside))
+      || (/[\p{L}\p{N}]/u.test(before) && /^[\p{L}\p{N}]/u.test(after) && /\s/u.test(inside));
+  return isSigns ? mark : null;
+}
+
 /**
  * The marks that the parser leaves as they are: a pair that it does not take for one, as in `**Note:**yes`,
- * and one that nothing closes. That one marks the rest of its line when it begins the line, or when the text
- * ends there. One that nothing opens goes: the text was cut out after its beginning.
+ * and one that nothing closes. That one goes on to where the text was cut. When it was not, it marks the rest
+ * of its line if it begins the line, or if the text ends there. One that nothing opens goes: the text was cut
+ * out after its beginning.
  */
-function settleLine(nodes: readonly MarkNode[], ends: boolean): MarkNode[] {
+function settleLine(nodes: readonly MarkNode[], ends: boolean, source: string, room = { marks: MAX_OPEN_MARKS }): MarkNode[] {
   const out: MarkNode[] = [];
   const rest = [...nodes];
-  let marks = 0;
   while (rest.length > 0) {
     const node = rest.shift()!;
+    const signs = signsOf(node, source);
+    if (signs) {
+      out.push(text(signs), ...node.children!, text(signs));
+      continue;
+    }
     const value = node.type === 'text' ? node.value ?? '' : '';
     const at = value.search(/\*\*|~~/u);
-    if (at < 0 || ++marks > MAX_OPEN_MARKS) {
+    if (at < 0 || room.marks-- <= 0) {
       out.push(node);
       continue;
     }
     const mark = value.slice(at, at + 2);
     const before = value.slice(0, at);
     const after = filled([text(value.slice(at + 2)), ...rest]);
+    const soFar = wordsIn(out) + before;
+    const next = wordsIn(after);
+    const begins = BEGINS.test(next) && !/[\p{L}\p{N}]$/u.test(soFar);
+    const cut = begins ? atCut(after) : null;
     const closer = after.findIndex((one) => one.type === 'text' && one.value!.includes(mark));
     if (closer >= 0) {
       const words = after[closer].value!;
       const inside = filled([...after.slice(0, closer), text(words.slice(0, words.indexOf(mark)))]);
-      if (canMark(wordsIn(inside))) out.push(text(before), { type: KIND[mark], children: inside });
-      else out.push(text(before + mark), ...inside, text(mark));
-      rest.splice(0, rest.length, text(words.slice(words.indexOf(mark) + 2)), ...after.slice(closer + 1));
+      if (canMark(wordsIn(inside))) {
+        out.push(text(before), { type: KIND[mark], children: inside });
+        rest.splice(0, rest.length, text(words.slice(words.indexOf(mark) + 2)), ...after.slice(closer + 1));
+        continue;
+      }
+    }
+    if (cut || (begins && (ends || !soFar.trim()))) {
+      const [marked, others] = cut ?? [after, []];
+      out.push(text(before), { type: KIND[mark], children: settleLine(marked, ends, source, room) });
+      rest.splice(0, rest.length, ...others);
       continue;
     }
-    if ((ends || !(wordsIn(out) + before).trim()) && /^\*?["'“‘(]?[\p{L}\p{N}`]/u.test(wordsIn(after))) {
-      out.push(text(before), { type: KIND[mark], children: settleLine(after, ends) });
-      break;
-    }
-    const next = wordsIn(after);
-    const alone = (/[\p{L}\p{N}.,:;!?)\]"'”’%…]$/u.test(wordsIn(out) + before) ? /^(?:$|[\s.,:;!?)…])/u : ends ? CUT : /$^/u).test(next);
+    const alone = (/[\p{L}\p{N}.,:;!?)\]"'”’%…]$/u.test(soFar) ? /^(?:$|[\s.,:;!?)…])/u : ends ? CUT : /$^/u).test(next);
     out.push(text(before + (alone ? '' : mark)));
     rest.splice(0, rest.length, ...after);
   }
-  return filled(out);
+  return filled(out.flatMap(settleHalves));
+}
+
+/** The words with what a cut left open in them, a star or the label of a link. */
+function settleHalves(node: MarkNode): MarkNode[] {
+  const out: MarkNode[] = [];
+  let at = 0;
+  for (const half of node.type === 'text' ? node.value!.matchAll(HALF_AT_CUT) : []) {
+    const [whole, marked, label] = half;
+    out.push(text(node.value!.slice(at, half.index)), marked ? { type: KIND['*'], children: [text(marked)] } : text(label));
+    at = half.index + whole.length;
+  }
+  return at === 0 ? [node] : [...out, text(node.value!.slice(at))];
 }
 
 /** What the end of the text cut through: code, a link, a picture, and a single star where the text says that it was cut. */
@@ -178,13 +251,13 @@ function settleEnd(nodes: MarkNode[]): MarkNode[] {
   return last?.children ? [...nodes.slice(0, -1), { ...last, children: settleEnd(last.children) }] : nodes;
 }
 
-/** Turns the marks that stand open into what they are meant as, and `<br>` into a new line. It changes the tree it gets. */
-export function settleMarks<T extends MarkNode>(root: T): T {
+/** Turns the marks that stand open into what they are meant as, and `<br>` into a new line. It changes the tree it gets, which was read from `source`. */
+export function settleMarks<T extends MarkNode>(root: T, source: string): T {
   const end = lastLine(root);
   const visit = (node: MarkNode) => {
     if (!node.children) return;
     if (!LINES.has(node.type)) return node.children.forEach(visit);
-    const nodes = settleLine(node.children.map((one) => (one.type === 'html' && /^<br\s*\/?>$/iu.test(one.value ?? '') ? { type: 'break' } : one)), node === end);
+    const nodes = settleLine(node.children.map((one) => (one.type === 'html' && /^<br\s*\/?>$/iu.test(one.value ?? '') ? { type: 'break' } : one)), node === end, source);
     node.children = node === end ? settleEnd(nodes) : nodes;
   };
   visit(root);
@@ -277,10 +350,13 @@ export function phrasesOf(markdown: string): Phrase[] {
         return apart(' ');
     }
   };
-  walk(settleMarks(fromMarkdown(normalizeTypedBullets(read.replace(/\r\n?/gu, '\n')), PARSER) as MarkNode), {});
+  const source = normalizeTypedBullets(read.replace(/\r\n?/gu, '\n'));
+  walk(settleMarks(fromMarkdown(source, PARSER) as MarkNode, source), {});
   say(markdown.slice(read.length), {});
   const last = out.at(-1);
-  if (last) last.text = last.text.trimEnd();
+  // Nothing but marks, such as `---`
+  if (!last) return flat(markdown).trim() ? [{ text: flat(markdown).trim() }] : [];
+  last.text = last.text.trimEnd();
   return out.filter((phrase) => phrase.text);
 }
 

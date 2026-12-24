@@ -41,6 +41,7 @@ describe('the words of a text in one line', () => {
       ['Approve **the new pri…', 'Approve the new pri…'],
       ['Approve **the new', 'Approve the new'],
       ['Approve **the `new.pri', 'Approve the new.pri'],
+      ['Approve **the new price list and **ship it', 'Approve the new price list and ship it'],
       ['Approve *the new pri…', 'Approve the new pri…'],
       ['Approve ~~the new', 'Approve the new'],
       ['Run `pnpm bui', 'Run pnpm bui'],
@@ -49,6 +50,11 @@ describe('the words of a text in one line', () => {
       ['Read [the pl', 'Read the pl'],
       ['See ![the new page](https://pic', 'See the new page'],
       [`Run this:\n${FENCE}sh\npnpm bui`, 'Run this: pnpm bui'],
+      // A line of two texts that were cut, as in the name of a thread and what it asks
+      ['Launch of **the sh…: approve the new price list, and **read the pla…', 'Launch of the sh…: approve the new price list, and read the pla…'],
+      ['Launch of ~~the sh…: approve *the new pri…: and `ship it', 'Launch of the sh…: approve the new pri…: and ship it'],
+      ['Launch of [the sh…: approve [the plan](https://plan.northwind.example)', 'Launch of the sh…: approve the plan'],
+      ['Look at src/**/*.ts and **the new pri…', 'Look at src/**/*.ts and the new pri…'],
       // A mark that begins the line, and one whose other half was cut off
       ['**Approve the new price list\n\nDefault: yes', 'Approve the new price list Default: yes'],
       ['approve the new price list**', 'approve the new price list'],
@@ -58,9 +64,10 @@ describe('the words of a text in one line', () => {
 
   it('leaves alone what is no mark', () => {
     for (const text of [
-      'Delete *.log', 'Look at src/**/*.ts', 'Set _id and snake_case_name to 5', 'Look at _app.tsx…', '2 * 3 * 4 and 2 ** 3 ** 4', 'pass **kwargs and **args on',
+      'Delete *.log', 'Look at src/**/*.ts', 'Delete src/**/*.old and test/**/*.old, *.env* and *.tmp, **/*.tmp', 'Look in src/__tests__/a.ts, src/__mocks__ and __init__.py', 'Set _id and snake_case_name to 5', 'Look at _app.tsx…', '2 * 3 * 4 and 2 ** 3 ** 4', '2*30 and 4*15 make 120', 'x**2 + y**2', 'Set x**2',
+      'pass **kwargs and **args on', 'def f(*args, **kwargs)', 'f(*args, …)',
       '~5 minutes, ~10 at most', 'Fix #107 for Dana, -5 degrees', 'Prices exclude tax *', 'A -> B, 3 > 2 and a < b', "It's 5 o'clock [Urgent]", 'Keep R&D and AT&T',
-      '3 options | 2 of them new', '2026-12-24 at 18:00', 'Blue • Green', 'Schreib an @dana', '24. December is free', '1. December is free',
+      '3 options | 2 of them new', '2026-12-24 at 18:00', 'Blue • Green', 'Schreib an @dana', '24. December is free', '1. December is free', '---', '***',
     ]) expect(plainWords(text), text).toBe(text);
   });
 
