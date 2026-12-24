@@ -34,6 +34,21 @@ const MARK = 'Written by scripts/keep-running.sh';
 /** Makes the login service of a copy and starts it, or stops it and takes it away. */
 export const keepRunning = (root, action, name = NAME) => run('bash', [path.join(root, 'scripts', 'keep-running.sh'), action, '--name', name]);
 
+/** Whether this computer starts a program at every login without an administrator. */
+export const canServe = () => MAC || run(SYSTEMCTL, ['--user', 'show-environment']).then(() => true, () => false);
+
+/** The option that names a login service to `keep-running.sh`, when it is not the usual one. */
+const nameOption = (service) => !service || service.name === NAME ? '' : ` --name ${service.name}`;
+
+/** How a person starts a copy that does not run: here, or at every login again after `keep-running.sh stop`. */
+export async function howToStart(root) {
+  const here = `Start it with: ${command(root, 'start.sh')}`;
+  // A service that is stopped still has its file, and a second one next to it would want the same inbox.
+  const [service] = servicesOf(root);
+  if ((service && !service.ours) || !(await canServe())) return here;
+  return `${here}\nTo start it whenever you log in, run: ${command(root, `keep-running.sh start${nameOption(service)}`)}`;
+}
+
 const serviceFolder = () => MAC
   ? path.join(HOME, 'Library', 'LaunchAgents')
   : path.join(process.env.XDG_CONFIG_HOME || path.join(HOME, '.config'), 'systemd', 'user');
@@ -176,7 +191,7 @@ function howToStop(folder) {
   const then = isInTerminal ? `\nThen ${inTerminal}` : '';
   // `keep-running.sh` leaves a service alone that it did not write.
   if (!service.ours) return `stop the login service ${service.name}, which someone made by hand. Its file is\n  ${service.file}${then}`;
-  return `run: ${command(folder, `keep-running.sh uninstall${service.name === NAME ? '' : ` --name ${service.name}`}`)}${then}`;
+  return `run: ${command(folder, `keep-running.sh uninstall${nameOption(service)}`)}${then}`;
 }
 
 /** What a person reads when a copy in another folder has the port, or null. Asked before anything is changed. */
