@@ -182,6 +182,20 @@ describe('saved keys and sign-ins that cannot be opened', () => {
   });
 });
 
+describe('files that opened', () => {
+  it('are not read again while they stay the same, and a damaged one is noticed at once', async () => {
+    await open();
+    await bench.connect('linear');
+    await bench.tick();
+    const why = () => bench.sync.linkedAccounts!.closed()?.error.reason ?? null;
+    const reads = vi.spyOn(fs, 'readFileSync');
+    expect([why(), why()]).toEqual([null, null]);
+    expect(reads).not.toHaveBeenCalled();
+    fs.writeFileSync(vault(), '{}');
+    expect([why(), why()]).toEqual(['damaged', 'damaged']);
+  });
+});
+
 describe('the way back', () => {
   it.each(REASONS)('is a new file on a press, with the old one kept beside it (%s)', async (reason) => {
     await open();
