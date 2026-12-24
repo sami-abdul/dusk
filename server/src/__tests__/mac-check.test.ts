@@ -21,6 +21,7 @@ const { download, insist, installWith, typeLines } = await load('outside.mjs');
 const { openPage, realFaults } = await load('browsers.mjs');
 const { allBack, closes, Report } = await load('report.mjs');
 const { lookAtScreen } = await load('screen.mjs');
+const { chatsFile, writeChats } = await load('whatsapp-file.mjs');
 const { runWatched } = await load('watched.mjs');
 const plan = (...args: string[]) => execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), ...args], { encoding: 'utf8', env: {} });
 
@@ -314,6 +315,22 @@ describe('the parts of the Mac check', () => {
     expect(lookAtScreen(kept, { temp: folder, pauseMs: 1 }).text).toBe('Allow\ndownloads?');
     expect(fs.readFileSync(kept, 'utf8')).toBe('a picture\n');
     expect(log.mock.calls).toEqual([[expect.stringContaining('could not create image from display')]]);
+  });
+
+  it('never leave the chats of WhatsApp open for a moment when nobody may read them yet', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-chats-'));
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      fs.rmSync(home, { recursive: true });
+    });
+    // Both programs of macOS take their time. Each notes whether the file is there while it works.
+    const note = `[ ! -e '${chatsFile(home)}' ] || touch '${home}/seen'`;
+    fs.writeFileSync(path.join(home, 'sqlite3'), `#!/bin/sh\n${note}\necho made-up >> "$1"\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(home, 'plutil'), `#!/bin/sh\n${note}\n`, { mode: 0o755 });
+    vi.stubEnv('PATH', `${home}:${process.env.PATH}`);
+    expect(writeChats(home, { locked: true })).toBe(false);
+    expect(fs.statSync(chatsFile(home)).mode & 0o777).toBe(0);
+    expect(fs.existsSync(path.join(home, 'seen'))).toBe(false);
   });
 
   it('go on when a program they ask goes away at that moment', () => {
