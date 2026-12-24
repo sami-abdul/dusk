@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { readQuestions } from '@dusk/shared/t3-asks';
-import type { CardSignIn, SignInField, SignInForm, SignInWords } from '@dusk/shared/t3-sign-ins';
+import { inOneDirection, type CardSignIn, type SignInField, type SignInForm, type SignInWords } from '@dusk/shared/t3-sign-ins';
 import {
   ROUTE_KINDS, type EnvironmentPatch, type EnvironmentRoute, type HostStatus, type PairRequest, type RouteHealth,
   type RouteKind, type T3Environment,
@@ -10,9 +10,9 @@ import {
   environmentIdSchema, environmentNameSchema, environmentPatchSchema, environmentRouteSchema, machineKindSchema,
   pairingCredentialSchema, pairRequestSchema, routeKindSchema, t3EnvironmentSchema,
 } from '@dusk/shared/schemas';
-import { cutText, readableText, shortTitle } from '../long-texts.js';
+import { cutText, readableText, shortTitle, withoutLongBlanks } from '../long-texts.js';
 import type { T3ProviderLimits } from './provider-limits.js';
-import { codeIn, inOrder, withoutCodes } from './sign-ins.js';
+import { codeIn, withoutCodes } from './sign-ins.js';
 
 // The records the browser sees are shared contracts (`@dusk/shared`). The rest of this file models
 // T3's own protocol, which only the server speaks.
@@ -205,9 +205,10 @@ export const questionItem = z.object({
 }).transform(({ id, requestId, questions, status, questionAnswer }) => ({
   id, requestId, questions, status: status ?? null, answers: questionAnswer?.answers ?? null }));
 export type QuestionItem = z.infer<typeof questionItem>;
-const signInWords = (text: string | null | undefined) => hide(inOrder(text ?? '').trim());
+const signInWords = (text: string | null | undefined) => hide(inOneDirection(text ?? '').trim());
 /** What stands beside a field. T3 sets no limit to it, and only its own card shows a longer one. */
-const besideField = z.string().max(300);
+const MAX_LABEL = 300;
+const besideField = z.string().max(MAX_LABEL);
 const signInField = z.object({
   // T3 names them like this. This server reads no request with `__proto__` in it.
   name: z.string().regex(/^[A-Za-z][\w.-]{0,99}$/), label: besideField, placeholder: besideField.nullish(), secret: z.boolean().nullish(), optional: z.boolean().nullish(),
@@ -247,15 +248,19 @@ export const signInItem = z.discriminatedUnion('type', [
     requestedAccess: maybeText }),
 ]).transform((item): SignIn => {
   const url = item.url ? pageOf(item.url.trim()) : null;
-  const reason = signInWords(readableText(item.reason));
+  const read = readableText(item.reason);
+  const reason = signInWords(read);
   const isSecret = item.type === 'secret_request';
-  const code = isSecret ? codeIn(`${reason}\n${item.label}`) : null;
-  const label = withoutCodes(cutText(signInWords(isSecret ? item.label : item.label ?? item.hint), 300), code, url);
+  const named = signInWords(isSecret ? item.label : item.label ?? item.hint);
+  const code = isSecret ? codeIn(`${reason}\n${named}`) : null;
+  const label = withoutCodes(cutText(named, MAX_LABEL), code, url);
+  // A person reads all of it before they answer. Only blanks can be fewer.
+  const isCut = named.length > MAX_LABEL || read !== withoutLongBlanks(item.reason);
   const fields = !isSecret ? [] : item.fields == null ? oneField(label, item.placeholder) : signInFields.safeParse(item.fields).data;
   const isHidden = [reason, label, ...(fields ?? []).flatMap((field) => [field.label, field.placeholder])].some((text) => text?.includes('[masked:'));
   // A person has to know who gets what they type. Of a way that is new here, only T3 can say it.
   const isKnown = isSecret ? item.delivery == null || item.delivery === 'file' : !item.requestedAccess;
-  const isWhole = (!item.url || url !== null) && fields !== undefined && !isHidden && isKnown;
+  const isWhole = (!item.url || url !== null) && fields !== undefined && !isHidden && !isCut && isKnown;
   const form = isSecret && isWhole ? { isReadable: item.delivery === 'file' || item.fields != null,
     mark: markOf([item.id, item.label, item.reason, item.url, item.placeholder, item.delivery, item.fields]) } : null;
   return {

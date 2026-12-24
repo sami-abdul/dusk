@@ -56,6 +56,9 @@ export interface CardSignIn {
   isAway?: true;
 }
 
+/** Words without the signs that turn the reading direction, so that they stand in the order they were written in. */
+export const inOneDirection = (text: string): string => text.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '');
+
 /** The line that a list, a title and an alert have for it. */
 export function signInLine({ kind, label }: Pick<CardSignIn, 'kind' | 'label'>): string {
   if (kind === 'machine') return label ? `Connect a machine: ${label}` : 'Connect a machine';

@@ -4843,7 +4843,7 @@ export async function createApp(opts?: {
       // Only the link says word for word what T3 asks for, and T3 has no command that takes the answer.
       if (!source && !environments.mayAnswer()) return refuse(409, onlyInT3(environments.onlyReads()));
       const kept = source && environments.keepsBack(source);
-      if (kept) return refuse(kept.status, kept.message);
+      if (kept) return refuse(kept.status, kept.message, { isOver: kept instanceof NoLongerAsked });
       try {
         await environments.answerSignIn(card, asked);
       } catch (error) {

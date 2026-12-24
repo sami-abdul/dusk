@@ -40,7 +40,7 @@ import { buildSetupMap, scanTailnet, tailnetOrigins, TAILNET_PROBE_MS, type Foun
 import { tailnetPeers } from '../adapters/tailscale.js';
 import { badCode, TAILSCALE_OFF } from './address.js';
 import { CODE_REFUSED, describe, directTarget, exchange, verifySession, type Target } from './transport.js';
-import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, UnknownOutcome, environment, environmentId,
+import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, NoLongerAsked, UnknownOutcome, environment, environmentId,
   pairRequest, patchRequest, routeOrder, threadId, type AuthSession, type Descriptor, type Environment, type PairRequest, type Route,
   type StreamEvent } from './types.js';
 
@@ -1279,14 +1279,14 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     },
     /**
      * Why an answer to a linked card cannot go out, as far as this inbox knows, or null. It passes by itself
-     * only with a 503, such as while the machine sleeps.
+     * only with a 503, such as while the machine sleeps, and never with a `NoLongerAsked`.
      */
     keepsBack(source: LinkedSource): HostError | null {
       const adapter = hosts.get(source.environmentId);
       const name = adapter?.host.name ?? source.environmentName;
       const closed = aggregate.closedAsk(source);
       if (!adapter) return new HostError(`${name} is no longer in Connections.`, 409);
-      return closed ? new HostError(whyClosed(closed, name), 409) : shutOff(adapter);
+      return closed ? new NoLongerAsked(whyClosed(closed, name), 409) : shutOff(adapter);
     },
     /**
      * Sends an answer over the link to the machine of a linked card, under IDs of ours. It goes out only while

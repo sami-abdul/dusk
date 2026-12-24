@@ -145,6 +145,10 @@ it('does the same while the T3 on this computer is away, whose card the history 
   const early = bubble(await page(signInCard('reader', { ...ASKED, isAway: true })));
   expect(words(early)).toMatch(/Sign-in: Paint samples T3 cannot be reached right now\. The rest shows here once it is back\. The shop needs the sample list .*T3 asks for Email/);
   expect(early).not.toContain('<input');
+  // What cannot be shown here at all does not come with it either.
+  const partly = words(bubble(await page(signInCard('reader', { ...ASKED, isAway: true, words: { ...WORDS, isWhole: false } }))));
+  expect(partly).toContain('T3 cannot be reached right now. The shop');
+  expect(partly).toContain('Not all of it can be shown here. T3 shows the rest.');
   expect(words(bubble(await page(signInCard('reader', { ...TAKES, isAway: true }, { status: 'snoozed', snoozedUntil: at(59) }))))).not.toContain('cannot be reached');
 });
 
@@ -236,13 +240,14 @@ describe('the words of a sign-in', () => {
     for (const [link] of html.matchAll(/<a [^>]*href="http[^>]*>/g)) expect(link).toMatch(/target="_blank" rel="noopener noreferrer"/);
   });
 
-  it('say of each page whether it is encrypted, and name it in one reading direction', () => {
+  it('say of each page whether it is encrypted, and keep a link and its address together', () => {
     const html = request(without({ url: 'http://signin.example.com/in', reason: 'See [the shop](http://pages.example/in), http://www.example.com/in, '
-      + '![a map](http://maps.example/map.png), [the &#x202E;list](https://lists.example/) and [mine](https://signin.example.com@pages.example/).' }));
+      + '![a map](http://maps.example/map.png), &#x202E;[the &rlm;list](https://lists.example/ "&#8238;") and [mine](https://signin.example.com@pages.example/).' }));
     expect(words(html)).toContain('Open http://signin.example.com');
-    expect(words(html)).toMatch(/See the shop \(http:\/\/pages\.example\) , http:\/\/www\.example\.com , a map \(http:\/\/maps\.example\) , the .list \(lists\.example\) and mine \./);
-    // What an agent writes as a name for the character comes back as the page is drawn. It ends with the words of the link.
-    expect(html).toContain('<bdi>the \u202elist</bdi> <bdi>(lists.example)</bdi></a>');
+    expect(words(html)).toMatch(/See the shop \(http:\/\/pages\.example\) , http:\/\/www\.example\.com , a map \(http:\/\/maps\.example\) , the list \(lists\.example\) and mine \./);
+    // Both stand in one element that is read from left to right, and no sign that turns the direction is left.
+    expect(html).toContain('dir="ltr" class="[unicode-bidi:isolate]"><bdi>the list</bdi> <bdi dir="ltr">(lists.example)</bdi></a>');
+    expect(html).not.toMatch(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/);
     expect([...html.matchAll(/ href="([^"]+)"/g)].map(([, href]) => href)).toEqual(
       ['http://pages.example/in', 'http://www.example.com/in', 'http://maps.example/map.png', 'https://lists.example/', 'http://signin.example.com/in']);
   });

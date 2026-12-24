@@ -40,7 +40,9 @@ export function T3SignIn({ card, signIn, online, onSnapshot }: {
       {signInLine(signIn)}
     </p>
     {(!words || (signIn.isAway && !signIn.form && card.status === 'open')) && <p data-sign-in-unread className="text-[var(--ink-secondary)]">
-      {away ? `${away} cannot be reached right now. The rest shows here once it is back.` : 'The rest of it is not here yet. T3 shows it.'}
+      {!away ? 'The rest of it is not here yet. T3 shows it.'
+        // What cannot be shown here at all does not come with it either.
+        : `${away} cannot be reached right now.${words?.isWhole === false ? '' : ' The rest shows here once it is back.'}`}
     </p>}
     {words?.reason && <PlainWords value={true}><MarkdownText content={words.reason} /></PlainWords>}
     {words?.code && <div data-sign-in-code className="flex flex-wrap items-center gap-x-2 gap-y-1">

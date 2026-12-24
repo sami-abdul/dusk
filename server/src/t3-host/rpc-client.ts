@@ -39,7 +39,7 @@ const envelope = z.object({
 });
 // Why T3 refused a request, in a sentence or in a name of its own such as `agent_stopped`. A fault of T3's own comes without
 // either, and can quote what was sent.
-const maybeWords = z.string().optional().catch(undefined);
+const maybeWords = z.string().trim().min(1).optional().catch(undefined);
 const refusal = z.array(z.object({ error: z.object({ message: maybeWords, reason: maybeWords }) }).nullable().catch(null));
 const reasonIn = (cause: unknown) => refusal.safeParse(cause).data?.map((part) => part?.error.message ?? part?.error.reason).find((said) => said !== undefined);
 // A message of T3's thread list stream. A `snapshot` is T3's full list, unless it carries

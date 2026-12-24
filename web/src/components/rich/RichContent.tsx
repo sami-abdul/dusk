@@ -12,7 +12,7 @@ import type HtmlPreviewComponent from './HtmlPreview';
 import { childElements, codeLanguage, hastText, isElement } from './hast';
 import { ImageGallery, resolveImage, type RichImage } from './ImageCard';
 import { MdTable, MdTbody, MdTd, MdTh, MdThead, MdTr } from './MdTable';
-import { localPathFromUrl, remarkLocalMedia } from './remarkLocalMedia';
+import { localPathFromUrl, remarkInOneDirection, remarkLocalMedia } from './remarkLocalMedia';
 import { TABLE_FRAME } from './tableStyles';
 import { fileNameOf, isTooMuchMarkdown, looksLikeHtmlDocument, normalizeTypedBullets } from './text';
 
@@ -280,15 +280,15 @@ function whereTo(href: string, words: string): { site: string; isAddress: boolea
 
 /**
  * A link that says whose page it opens. The address of a sign-in page is long, and what it goes on with after the host tells
- * a person nothing. Signs in the words that turn the reading direction end with them, so the site always reads as it is.
+ * a person nothing. The words and the site always stand together in this order, in whatever direction the text around them is read.
  */
 function NamedLink({ href, words = '', children }: { href: string; words?: string; children: ReactNode }) {
   const to = whereTo(href, words);
   if (!to) return <bdi>{children}</bdi>;
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer" title={href}>
+    <a href={href} target="_blank" rel="noopener noreferrer" title={href} dir="ltr" className="[unicode-bidi:isolate]">
       {!to.isAddress && <><bdi>{children}</bdi> </>}
-      <bdi>{to.isAddress ? to.site : `(${to.site})`}</bdi>
+      <bdi dir="ltr">{to.isAddress ? to.site : `(${to.site})`}</bdi>
     </a>
   );
 }
@@ -320,6 +320,7 @@ const COMPONENTS = {
 } as unknown as Components;
 
 const REMARK_PLUGINS = [remarkGfm, remarkLocalMedia];
+const PLAIN_PLUGINS = [remarkGfm, remarkInOneDirection, remarkLocalMedia];
 
 /** A text as it was written, line by line. */
 function AsWritten({ text }: { text: string }) {
@@ -370,6 +371,7 @@ export interface RichContentProps {
 export const RichContent = memo(function RichContent({ content, className, compact = false }: RichContentProps) {
   const text = content.replace(/\r\n?/g, '\n');
   const source = normalizeTypedBullets(text);
+  const isPlain = useContext(PlainWords);
   return (
     <div
       data-rich-content
@@ -379,7 +381,7 @@ export const RichContent = memo(function RichContent({ content, className, compa
         {isTooMuchMarkdown(source) ? (
           <AsWritten text={text} />
         ) : (
-          <Markdown remarkPlugins={REMARK_PLUGINS} components={COMPONENTS} urlTransform={urlTransform}>
+          <Markdown remarkPlugins={isPlain ? PLAIN_PLUGINS : REMARK_PLUGINS} components={COMPONENTS} urlTransform={urlTransform}>
             {source}
           </Markdown>
         )}

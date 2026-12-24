@@ -245,7 +245,7 @@ When an agent asks for a sign-in, a key or a password through T3's own card, the
 
 #### Scenario: Link under another name
 - **WHEN** the words of the agent hold a link whose text is not its address
-- **THEN** the host it leads to stands beside it, and reads from left to right whatever signs the words hold
+- **THEN** the host it leads to stands right after it, in whatever direction the words around them are read
 
 #### Scenario: Page that is not encrypted
 - **WHEN** a link leads to a page over plain http
@@ -268,7 +268,7 @@ When an agent asks for a sign-in, a key or a password through T3's own card, the
 - **THEN** the card stays open with its name, says that this T3 cannot be reached, and shows the rest again once it is back
 
 #### Scenario: Words that cannot be shown
-- **WHEN** a link is no web page, parts of it are hidden, or a field cannot be read
+- **WHEN** a link is no web page, parts of the request are hidden or cut, or a field cannot be read
 - **THEN** the card shows the rest, says that T3 has more, and opens the thread there
 
 #### Scenario: Machine to connect
@@ -302,12 +302,16 @@ While T3 waits for a sign-in, a key or a password, its card SHALL take what T3 a
 - **WHEN** it was saved or declined in T3, T3 stopped asking or knows of no such request, before the answer left or as T3 refuses it
 - **THEN** the card closes and says how the request ended, and what the person typed does not come back into the fields
 
+#### Scenario: Agent gone
+- **WHEN** T3 refuses the answer because the agent that asked has stopped
+- **THEN** the card says so, and what the person typed does not come back into the fields
+
 #### Scenario: T3 refuses it
 - **WHEN** T3 does not take the answer, or it never left, and T3 still waits
 - **THEN** the card stays open and says so in words that repeat nothing of it, and what the person typed is back in the fields if they are still there
 
 #### Scenario: Fate of it not known
-- **WHEN** the link breaks after the answer left
+- **WHEN** the link breaks after the answer left, or T3 breaks off without a reason and nobody can say whether it has this answer
 - **THEN** the card says that nobody knows yet whether it arrived, the fields stay empty, and what T3 says of the request closes the card
 
 #### Scenario: Person goes away

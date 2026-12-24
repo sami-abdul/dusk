@@ -155,6 +155,10 @@ describe('An answer to a sign-in, over the link', () => {
       expect(t3.state.given).toEqual([]);
       expect(await closed(d)).toMatchObject({ note });
       expect(await give(d, SAVE)).toMatchObject({ status: 409, error, isOver: true });
+      // Nor does it once somebody opened the card again.
+      d.store.updateCardStatus((await card(d)).id, 'open');
+      expect(await give(d, SAVE)).toMatchObject({ status: 409, error, isOver: true });
+      expect(t3.state.given).toEqual([]);
     });
 
   it.each([['before it goes out', 0], ['as T3 refuses it', 1]] as const)('closes the card when T3 has the request no more, %s', async (_when, count) => {
@@ -209,11 +213,13 @@ describe('An answer to a sign-in, over the link', () => {
     t3.state.refuses = 'store_failed';
     expect(await give(d, SAVE)).toEqual({ status: 409, error: NOT_TAKEN, mayHaveArrived: undefined, isOver: undefined });
     t3.state.refuses = 'agent_stopped';
-    expect(await give(d, SAVE)).toMatchObject({ status: 409, error: STOPPED });
+    expect(await give(d, SAVE)).toMatchObject({ status: 409, error: STOPPED, isOver: true });
     // T3 can name more than one thing that went wrong, and not say of each what it was.
     const wrong = (error: object) => ({ _tag: 'Fail', error });
-    t3.state.quotes = () => ({ _tag: 'Exit', exit: { _tag: 'Failure', cause: [wrong({}), wrong({ reason: 'agent_stopped' })] } });
-    expect(await give(d, SAVE)).toMatchObject({ status: 409, error: STOPPED });
+    for (const cause of [[wrong({}), wrong({ reason: 'agent_stopped' })], [wrong({ message: ' ', reason: 'agent_stopped' })], [wrong({ message: '' }), wrong({ reason: 'agent_stopped' })]]) {
+      t3.state.quotes = () => ({ _tag: 'Exit', exit: { _tag: 'Failure', cause } });
+      expect(await give(d, SAVE)).toMatchObject({ status: 409, error: STOPPED });
+    }
     t3.state.quotes = null;
     // Somebody answered in T3 at the same moment.
     t3.state.refuses = () => { t3.wantsNoMore('build', 'declined', { quietly: true }); return 'already_answered'; };
@@ -237,16 +243,26 @@ describe('An answer to a sign-in, over the link', () => {
     expect(t3.state.given).toHaveLength(1);
   }, 20_000);
 
-  it('counts as not known when T3 breaks off without a reason and cannot be asked again, as when it stops', async () => {
-    const now = signInItem.parse({ id: 'item-1', type: 'secret_request', secretStatus: 'pending', ...SIGN_IN });
-    const send = (said?: string) => answerSignIn({ machine: 'Studio', threadId: 'build', id: now.id, mark: now.form!.mark, news: () => {}, adapter: {
-      signIn: async () => { throw new HostError('Studio is away.', 503); },
-      answerSignIn: async (_threadId, _itemId, decide) => { decide(now); throw new HostError('T3 refused the request.', 502, said); },
-    } }, SAVE).catch((error: unknown) => error);
-    const lost = await send();
-    expect([lost instanceof UnknownOutcome, (lost as Error).message]).toEqual([true, UNKNOWN]);
-    const refused = await send('store_failed');
-    expect([refused instanceof UnknownOutcome, (refused as Error).message]).toEqual([false, NOT_TAKEN]);
+  it('counts as not known when T3 breaks off without a reason, unless T3 still waits or has another answer', async () => {
+    const asked = signInItem.parse({ id: 'item-1', type: 'secret_request', secretStatus: 'pending', ...SIGN_IN });
+    /** What the person reads, and what the card hears. `state` is what T3 says of the request afterwards, when it can be asked. */
+    const send = async (answer: SignInAnswer, state?: string, said?: string) => {
+      const heard: unknown[] = [];
+      const error = await answerSignIn({ machine: 'Studio', threadId: 'build', id: asked.id, mark: asked.form!.mark,
+        news: (event) => { heard.push(event.type === 'sign-in.updated' ? event.item.state : event.type); }, adapter: {
+          signIn: async () => { if (!state) throw new HostError('Studio is away.', 503); return { ...asked, state }; },
+          answerSignIn: async (_threadId, _itemId, decide) => { decide(asked); throw new HostError('T3 refused the request.', 502, said); },
+        } }, answer).catch((error: unknown) => error);
+      return [error instanceof UnknownOutcome, (error as Error).message, ...heard];
+    };
+    expect(await send(SAVE)).toEqual([true, UNKNOWN]);
+    expect(await send(SAVE, undefined, 'store_failed')).toEqual([false, NOT_TAKEN]);
+    expect(await send(SAVE, 'pending')).toEqual([false, NOT_TAKEN]);
+    // Nobody can say whose answer it is that T3 has.
+    expect(await send(SAVE, 'saved')).toEqual([true, UNKNOWN, 'saved']);
+    expect(await send(DECLINE, 'declined')).toEqual([true, UNKNOWN, 'declined']);
+    expect(await send(SAVE, 'declined')).toEqual([false, 'This was already declined in T3.', 'declined']);
+    expect(await send(SAVE, 'saved', 'already_answered')).toEqual([false, 'This was already saved in T3.', 'saved']);
   });
 
   it('is not kept for a machine that is away', async () => {
@@ -277,12 +293,18 @@ describe('What takes no answer to a sign-in from here', () => {
     ['a way to the agent that is new here', { delivery: 'letter' }], ['two fields of one name', { fields: [FIELDS[0], FIELDS[0]] }],
     ['a name that no request can have', { fields: [{ name: '__proto__', label: 'Name' }] }], ['a name without an end', { fields: [{ name: 'n'.repeat(101), label: 'Name' }] }],
     ['a label without an end', { fields: [{ name: 'user', label: 'Name '.repeat(61) }] }], ['a hint without an end', { placeholder: 'Paste it. '.repeat(31) }],
+    ['a name that is cut', { label: 'Northwind '.repeat(31) }], ['a reason whose middle is cut', { reason: 'The build needs it. '.repeat(1300) }],
   ])('is a request with %s, since not all of it can be shown', async (_what, change) => {
     const { t3, d } = await waiting({ ...SIGN_IN, ...change });
     const signIn = signInOf(await card(d));
     expect([signIn?.kept, signIn?.form, signIn?.words?.isWhole]).toEqual([undefined, undefined, false]);
     expect(await give(d, SAVE)).toMatchObject({ status: 409 });
     expect(t3.state.given).toEqual([]);
+  });
+
+  it('is no request of which only long runs of blanks are shortened', () => {
+    const { form, words } = signInItem.parse({ id: 'item-1', type: 'secret_request', secretStatus: 'pending', ...SIGN_IN, reason: `The build needs it.${' '.repeat(5000)}Thank you.` });
+    expect([words.isWhole, Boolean(form), words.reason.length]).toEqual([true, true, 229]);
   });
 
   it('is a machine to connect', async () => {

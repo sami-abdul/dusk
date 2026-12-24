@@ -1,6 +1,7 @@
 import { signInOf } from '@dusk/shared/t3-sign-ins';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { codeIn, withoutCodes } from '../t3-host/sign-ins.js';
+import { signInItem } from '../t3-host/types.js';
 import { anotherMachine, at, cleanUp, database, dusk, later, listed, said } from './fixtures/linked-machine.js';
 import { alerts, card, closed, CODE, FIELDS, here, online, PAGE, REASON, shown, SIGN_IN, stored, wants } from './fixtures/sign-ins.js';
 
@@ -91,6 +92,8 @@ describe('A sign-in that T3 asks for, over the link', () => {
     const d = await dusk(t3);
     await online(d);
     await vi.waitFor(() => expect(t3.state.failEntries).toBe(0));
+    // T3 refused it by now, and this server has to hear that before the news.
+    await later();
     t3.send(t3.updated({ ...t3.rows.get('build')!, itemCount: 3 }));
     expect((await shown(d)).summary).toBe('Sign-in: Northwind packages');
   });
@@ -251,6 +254,11 @@ describe('The code of a sign-in', () => {
     const began = performance.now();
     for (const text of [`The code${' '.repeat(50_000)}`, 'code ('.repeat(10_000), '1234-'.repeat(10_000)]) expect(codeIn(text)).toBeNull();
     expect(performance.now() - began).toBeLessThan(2000);
+  });
+
+  it('is on the card when only the label has it, also with a sign in it that turns the reading direction', () => {
+    const { label, words } = signInItem.parse({ id: 'item-1', type: 'secret_request', secretStatus: 'pending', label: 'Northwind, code ABCD-\u200e1234', reason: 'Enter it there.' });
+    expect([label, words.code]).toEqual(['Northwind, code [code redacted]', 'ABCD-1234']);
   });
 
   it('is not in a label, also when the words name another one', () => {

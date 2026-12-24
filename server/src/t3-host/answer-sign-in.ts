@@ -39,14 +39,16 @@ function toSend(fields: readonly SignInField[], given: SignInAnswer): SignInAnsw
  * Hands T3 what a person gives for a sign-in. It goes out only while T3 says just now that it waits for the very request
  * that their page showed. Nothing here keeps what they typed, sends it a second time or repeats it in an error. It fails
  * with an `UnknownOutcome` when it may have arrived, and with `NoLongerAsked` when T3 waits for something else by now or for
- * nothing. After any other error T3 did not take it and still waits for it.
+ * nothing, or its agent has stopped. After any other error T3 did not take it and still waits for it.
  */
 export async function answerSignIn({ adapter, machine, threadId, id, mark, news }: SignInWay, given: SignInAnswer): Promise<void> {
   /** Whether T3 waits for the very thing that the card showed. */
   const waits = (now: SignIn | null): now is SignIn => now?.state === 'pending' && now.form?.mark === mark;
-  /** It does not. That is news for the card too, which the person looks at next. */
+  /** The card goes by it, which the person looks at next. */
+  const tell = (now: SignIn | null) => news(now ? { type: 'sign-in.updated', threadId, item: now } : { type: 'sign-in.gone', threadId, id });
+  /** It does not wait for that any more. */
   const over = (now: SignIn | null) => {
-    news(now ? { type: 'sign-in.updated', threadId, item: now } : { type: 'sign-in.gone', threadId, id });
+    tell(now);
     return new NoLongerAsked(now?.state === 'pending' ? ASKS_ANEW : whyClosed(now ? signInEnd(now.state) : NOT_PENDING, machine), 409);
   };
   let isOut = false;
@@ -63,9 +65,14 @@ export async function answerSignIn({ adapter, machine, threadId, id, mark, news 
     if (!isOut || !(error instanceof HostError) || error instanceof UnknownOutcome || error.status !== 502) throw error;
     // T3 said no. How the request stands now says more than its reason, but for one.
     const now = await adapter.signIn(threadId, id).catch(() => undefined);
+    // A T3 that stops breaks off what it was doing without a reason, and may have taken the answer before. When it says that
+    // it has one like it, that can be this one or somebody else's.
+    if (error.said === undefined && (now === undefined || now?.state === (given.type === 'save' ? 'saved' : 'declined'))) {
+      if (now) tell(now);
+      throw new UnknownOutcome(NO_WORD, 503);
+    }
     if (now !== undefined && !waits(now)) throw over(now);
-    // A T3 that stops breaks off what it was doing without a reason, and may have saved the answer before.
-    if (now === undefined && error.said === undefined) throw new UnknownOutcome(NO_WORD, 503);
-    throw new HostError(error.said === 'agent_stopped' ? 'The agent that asked has stopped, so it takes no answer any more.' : notTaken(machine), 409);
+    if (error.said === 'agent_stopped') throw new NoLongerAsked('The agent that asked has stopped, so it takes no answer any more.', 409);
+    throw new HostError(notTaken(machine), 409);
   }
 }

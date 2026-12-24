@@ -1595,7 +1595,8 @@ async function main() {
       const host = 'signin.a-long-name-for-one-company.region-north-2.example.com';
       const page = `https://${host}/device?state=${'9f8e7d6c'.repeat(40)}`;
       const words = {
-        reason: `The build needs the **private packages**.\nOpen ${page} and enter the code.\n\nThe [help page](https://help.example.org/sign-in) says more.`,
+        reason: `The build needs the **private packages**.\nOpen ${page} and enter the code.\n\nThe [help page](https://help.example.org/sign-in) says more.`
+          + '\n\n\u05ea\u05d5\u05d3\u05d4 [Rules](https://rules.example.org/) [Prices](https://prices.example.org/) \u05ea\u05d5\u05d3\u05d4',
         url: page, code: 'KLMN-4821', isWhole: true,
         fields: [
           { name: 'user', label: 'Email', placeholder: 'you@example.com', isHidden: false, isOptional: false },
@@ -1624,6 +1625,10 @@ async function main() {
         'Email · you@example.com', 'Password', 'Team · optional']) check(read.includes(part), `the card says "${part}"`);
       check(!read.includes('9f8e7d6c'), 'and leaves out what follows the host in the address of a page');
       equal(await count(`${ASK} strong, ${ASK} br`), 2, 'the formatting and the line break of the agent are there');
+      equal(await js(`Array.from(document.querySelectorAll(${q(`${ASK} a[href*=".example.org"]`)}), (link) => {
+        const [words, site] = Array.from(link.querySelectorAll('bdi'), (part) => part.getBoundingClientRect());
+        return words.right <= site.left || words.bottom <= site.top;
+      })`), [true, true, true], 'each link stands before its address, also between words that are read from right to left');
       const elsewhere = '[data-prompt-composer], [data-decision-panel], [data-detail-dock] textarea';
       equal(await count(`${elsewhere}, ${ASK} input`), 0, 'nothing here takes an answer before this computer is connected to its T3');
       check((await text('[data-answer-in-t3]')).includes('Connect this computer in Connections to answer it here, or answer it in'), 'and the card says what to do');
