@@ -1,7 +1,7 @@
 import { act, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { REPLY_MAX_CHARS, type PairRequest, type SetupMapMachine } from '@dusk/shared';
+import { REPLY_MAX_CHARS, type MachineConnection, type PairRequest, type SetupMapMachine } from '@dusk/shared';
 import { AddEnvironmentModal } from '@/components/environments/AddEnvironmentModal';
 import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
 import { EnvironmentsListView, MachineButton, type Controls } from '@/components/environments/EnvironmentsListView';
@@ -219,6 +219,24 @@ describe('Connections', () => {
     const html = render(<EnvironmentsListView rows={[{ machine: { ...paired, connection }, view }]} controls={controls()} />);
     expect(html).toContain('Connected over Tailscale. T3 Connect takes over if that stops.');
     expect(html).toContain('T3 Connect · in reserve · 80 ms');
+  });
+
+  it('says how a machine is reached that can be read and not answered, beside that it cannot be', () => {
+    const connection: MachineConnection = { ...overTailscale, state: 'read_only', reason: 'It can be read, but not answered.', fix: 'press' };
+    const html = render(<EnvironmentsListView rows={[{ machine: { ...paired, connection }, view: { ...studio, connection } }]} controls={controls()} />);
+    expect(html).toContain('>It can be read, but not answered.<');
+    expect(html).toContain('<p>Read over Tailscale. Switches to LAN when that answers.</p>');
+  });
+
+  it('gives a machine as much room in the map as its line needs', async () => {
+    const rows = async (...machines: SetupMapMachine[]) => {
+      state = { machines, list: listOf() };
+      return Number(/--rows:([\d.]+)/.exec((await open()).markup())?.[1]);
+    };
+    const says = (length: number, fix: MachineConnection['fix']) => linkedMachine('Barn', { state: 'asleep', reason: 'x'.repeat(length), fix });
+    // Beside a button there is less room for it.
+    expect([await rows(says(45, 'press')), await rows(says(46, 'press')), await rows(says(101, 'press')), await rows(says(160, 'press'))]).toEqual([1, 1.5, 2, 2.5]);
+    expect([await rows(says(70, null)), await rows(says(71, null)), await rows(says(156, null))]).toEqual([1, 1.5, 2]);
   });
 
   it('says what the server says about this device, and when it does not say how the machines stand', async () => {

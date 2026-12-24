@@ -16,8 +16,8 @@ const curve = (x1: number, y1: number, x2: number, y2: number) =>
 
 /** The room each machine takes in the map, in a wide and in a narrow window. The stylesheet has the same two numbers. */
 const ROW_HEIGHT = { wide: 104, narrow: 136 };
-/** A machine whose line is longer than this takes half a row more, so all of it can be read. A button leaves it less room. */
-const LONG_TEXT = { withButton: 45, alone: 70 };
+/** How long a machine's line may be in one row, and how much longer for each half row more, so all of it can be read. A button leaves it less room. */
+const LINE_ROOM = { withButton: { row: 45, half: 55 }, alone: { row: 70, half: 85 } };
 const ROUTE_HEIGHT = 76;
 
 /** This device, the routes its machines have, and the machines. One that is not connected has no line. */
@@ -25,7 +25,10 @@ function Topology({ rows, controls, details }: { rows: Row[]; controls: Controls
   const kinds = ROUTE_KINDS.filter((kind) => rows.some(({ view }) => view?.routes.some((route) => route.kind === kind)));
   const inUse = ({ machine }: Row) => machine.connection.route;
   const active = new Set(rows.map(inUse));
-  const room = rows.map(({ machine }) => (machineText(machine).length > LONG_TEXT[machineButton(machine) ? 'withButton' : 'alone'] ? 1.5 : 1));
+  const room = rows.map(({ machine }) => {
+    const { row, half } = LINE_ROOM[machineButton(machine) ? 'withButton' : 'alone'];
+    return 1 + Math.max(0, Math.ceil((machineText(machine).length - row) / half)) / 2;
+  });
   const total = room.reduce((sum, own) => sum + own, 0);
   /** How far from the middle a route and a machine sit, in rows. */
   const routeAt = (index: number) => index - (kinds.length - 1) / 2;

@@ -106,8 +106,12 @@ describe('Tailscale on this device', () => {
     const at = (interfaces: Record<string, NetworkInterfaceInfo[]>) => [...tailscale.tailscaleAddresses(interfaces)];
     expect(at({ lo: [nic('127.0.0.1')], tailscale0: [nic('100.64.0.1'), nic('fd7a:115c:a1e0::1')] })).toEqual(['100.64.0.1', 'fd7a:115c:a1e0::1']);
     expect(at({ Tailscale: [nic('100.64.0.1')] })).toEqual(['100.64.0.1']);
+    // Turned off, Linux and Windows keep it with an address of their own.
+    expect(at({ tailscale0: [nic('fe80::5e2a:7f1c:93d4:b1', { scopeid: 5 })] })).toEqual([]);
+    expect(at({ Tailscale: [nic('fe80::1c6d'), nic('169.254.83.107')] })).toEqual([]);
     // A Mac calls every tunnel `utunN`.
-    expect(at({ utun3: [nic('100.64.0.1'), nic('fd7a:115c:a1e0::1')], utun4: [nic('10.8.0.2')] })).toEqual(['100.64.0.1', 'fd7a:115c:a1e0::1']);
+    expect(at({ utun3: [nic('100.64.0.1'), nic('fe80::9'), nic('fd7a:115c:a1e0::1')], utun4: [nic('10.8.0.2')], utun5: [nic('100.64.0.9')] }))
+      .toEqual(['100.64.0.1', 'fd7a:115c:a1e0::1']);
     // Anyone on the local network can give a network card an address of that range.
     expect(at({ en0: [nic('100.64.0.1', { mac: '02:00:00:00:00:01' }), nic('fd7a:115c:a1e0::1', { mac: '02:00:00:00:00:01' })] })).toEqual([]);
     expect(at({ eth0: [nic('192.168.1.5', { mac: '02:00:00:00:00:01' })] })).toEqual([]);

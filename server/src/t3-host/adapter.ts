@@ -190,7 +190,8 @@ export class T3HostAdapter {
   private linksAt = 0;
   /** Counts changes to what the server advertises, so an answer to an older question is dropped. */
   private linksGeneration = 0;
-  private linksLoading?: { generation: number; done: Promise<void> };
+  /** The question that is out, and the one that follows it. */
+  private linksLoading?: { generation: number; done: Promise<void>; next?: Promise<void> };
 
   constructor(readonly host: Environment, private readonly config: RuntimeConfig,
     private readonly store: EnvironmentStore, private readonly event: (event?: StreamEvent) => void,
@@ -235,13 +236,18 @@ export class T3HostAdapter {
 
   /**
    * Reads the environments this machine links to in T3, at most once in `everyMs` unless forced. A
-   * failure keeps the last list and never touches the connection.
+   * failure keeps the last list and never touches the connection. Forced while a question is out, it
+   * asks once more after that one, whose answer may be from before what just changed.
    */
   refreshLinks(force = false, everyMs = 60_000): Promise<void> {
     const client = this.client;
     if (!this.peerLinks || !client?.ready || !this.connected) return Promise.resolve();
     const generation = this.linksGeneration;
-    if (this.linksLoading?.generation === generation) return this.linksLoading.done;
+    const out = this.linksLoading;
+    if (out?.generation === generation) {
+      if (force) out.next ??= out.done.then(() => this.refreshLinks(true));
+      return out.next ?? out.done;
+    }
     if (!force && Date.now() - this.linksAt < everyMs) return Promise.resolve();
     const askedAt = this.linksAt = Date.now();
     const outdated = () => client !== this.client || this.stopped || generation !== this.linksGeneration || !this.peerLinks;

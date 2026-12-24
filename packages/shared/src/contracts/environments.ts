@@ -130,7 +130,7 @@ export interface MachineConnection {
   route: RouteKind | null;
   /** The routes that answer too and take over when the one in use stops, best first. Missing when none does. */
   reserve?: RouteKind[];
-  /** The better route it switches to by itself, once that answers steadily. Missing when none is better. */
+  /** The better route it switches to by itself, once that answers steadily. It may answer already. Missing when none is better. */
   better?: RouteKind;
   /** Why it is not connected, or what is missing, in words the person can act on. Null when nothing is. */
   reason: string | null;

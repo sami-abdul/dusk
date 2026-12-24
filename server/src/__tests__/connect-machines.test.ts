@@ -62,6 +62,13 @@ const held = () => {
   const until = new Promise<void>((resolve) => { settle = resolve; });
   return { until, settle };
 };
+/** Waits until T3 answered every question that a spy saw. */
+const answered = ({ mock }: { mock: { calls: unknown[]; settledResults: unknown[] } }) => vi.waitFor(() => {
+  expect(mock.calls).not.toHaveLength(0);
+  expect(mock.settledResults).toHaveLength(mock.calls.length);
+}, PATIENT);
+/** Moves the clock on, and stops it there. */
+const later = (ms: number) => { vi.setSystemTime(Date.now() + ms); };
 /** A card as the feed of paired machines carries it. */
 type MachineCard = InboxCard & { environmentId?: string };
 
@@ -243,7 +250,7 @@ describe('One press connects a machine', () => {
     answer(null);
     await vi.waitFor(async () => expect((await dusk.map()).looking).toBe(false), PATIENT);
     // The command runs again half a minute later. Setup's button stays as it is meanwhile.
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 31_000 });
+    later(31_000);
     expect((await dusk.map()).looking).toBe(false);
     expect(lists).toHaveBeenCalledTimes(2);
   });
@@ -267,7 +274,7 @@ describe('One press connects a machine', () => {
 
     Object.assign(t3Links.T3_COMMAND_BOUNDS, usual.command);
     writeFileSync(d.cli, command);
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 11_000 });
+    later(11_000);
     await vi.waitFor(async () => expect(await dusk.map()).toMatchObject({
       looking: false, machines: [{ environmentId: 'laptop' }, { environmentId: 'studio' }],
     }), PATIENT);
@@ -323,7 +330,7 @@ describe('One press connects a machine', () => {
 
     // After that it is gone.
     rmSync(d.cli);
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 31_000 });
+    later(31_000);
     await vi.waitFor(async () => {
       expect((await dusk.map()).looking).toBe(true);
       expect(lists.mock.settledResults.at(-1)).toMatchObject({ type: 'fulfilled', value: null });
@@ -357,7 +364,7 @@ describe('One press connects a machine', () => {
 
     // Once it said so, a later question that it does not answer takes nothing back.
     const asked = vi.spyOn(RpcClient.prototype, 'peerLinks').mockRejectedValue(offline());
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 11_000 });
+    later(11_000);
     await dusk.map();
     await vi.waitFor(() => expect(asked.mock.settledResults.at(-1)?.type).toBe('rejected'), PATIENT);
     expect(await dusk.map()).toMatchObject(both);
@@ -386,7 +393,7 @@ describe('One press connects a machine', () => {
     }
     // A later question that the command cannot answer takes nothing back.
     rmSync(d.cli);
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 31_000 });
+    later(31_000);
     await dusk.map();
     await vi.waitFor(() => expect(lists.mock.settledResults.at(-1)).toMatchObject({ type: 'fulfilled', value: null }), PATIENT);
     expect(await shown()).toEqual(known);
@@ -651,21 +658,19 @@ describe('A machine that cannot be connected says why', () => {
   describe('one that only Tailscale leads to, while Tailscale does not run here', () => {
     const says = (reason: string) => ({ state: 'asleep', route: null, reason, fix: 'press' });
     const ready = { state: 'ready', route: null, reason: null, fix: 'press' };
+    const connecting = { state: 'connecting', route: null, reason: null, fix: null };
+    const on = new Set(['100.64.0.1']);
     /** Connects this device without a press, whose end would ask T3 for its links as well. */
     const here = async (dusk: Awaited<ReturnType<Awaited<ReturnType<typeof desk>>['open']>>) => {
       expect((await dusk.call('POST', '/pair', { mode: 'local' })).status).toBe(200);
       await dusk.until('laptop', 'connected');
     };
-    /** Waits until T3 answered every question for its links. */
-    const answered = ({ mock }: { mock: { calls: unknown[]; settledResults: unknown[] } }) => vi.waitFor(() => {
-      expect(mock.calls).not.toHaveLength(0);
-      expect(mock.settledResults).toHaveLength(mock.calls.length);
-    }, PATIENT);
 
     it('says to turn it on once, before a press and after it, and no longer than it is off', async () => {
       const d = await desk();
       await d.link('studio', [TAILSCALE], { status: 'unreachable', refuses: 'unreachable' });
       d.onTailscale.mockReturnValue(new Set());
+      const asked = vi.spyOn(t3Links, 'listT3Links');
       const dusk = await d.open();
       await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
       const once = says('Turn on Tailscale once to connect Studio. After that, T3 Connect works too, if it is on there.');
@@ -673,8 +678,14 @@ describe('A machine that cannot be connected says why', () => {
       await dusk.press('studio');
       await vi.waitFor(async () => expect((await dusk.stands('studio'))?.state).not.toBe('connecting'), PATIENT);
       expect(await dusk.stands('studio')).toEqual(once);
-      // It is on now, and the machine sleeps all the same, as T3 finds when it looks again.
-      d.onTailscale.mockReturnValue(new Set(['100.64.0.1']));
+      await answered(asked);
+      // It is on now. T3 finds no answer at once, which says nothing yet: Tailscale still looks for its machines.
+      d.onTailscale.mockReturnValue(on);
+      expect(await dusk.stands('studio')).toEqual(ready);
+      await answered(asked);
+      expect(await dusk.stands('studio')).toEqual(ready);
+      // It sleeps all the same, as T3 finds when it looks again a little later.
+      later(20_000);
       await vi.waitFor(async () => expect(await dusk.stands('studio')).toEqual(says(ASLEEP)), PATIENT);
     });
 
@@ -717,11 +728,86 @@ describe('A machine that cannot be connected says why', () => {
       // T3 is asked again at once, and takes its time.
       const looks = held();
       d.laptop.state.linksGate = looks.until;
-      d.onTailscale.mockReturnValue(new Set(['100.64.0.1']));
+      d.onTailscale.mockReturnValue(on);
       expect(await dusk.stands('studio')).toEqual(ready);
       await dusk.press('studio');
       await dusk.until('studio', 'connected');
       looks.settle();
+    });
+
+    it('is asked for every few seconds until Tailscale has found its machines, and then as seldom as before', async () => {
+      const d = await desk();
+      await d.link('studio', [TAILSCALE], { status: 'unreachable' });
+      d.onTailscale.mockReturnValue(new Set());
+      const asked = vi.spyOn(RpcClient.prototype, 'peerLinks');
+      const dusk = await d.open();
+      await here(dusk);
+      await answered(asked);
+      d.onTailscale.mockReturnValue(on);
+      const times = asked.mock.calls.length;
+      for (const [ms, more] of [[0, 1], [4_000, 2], [4_000, 3], [20_000, 4], [4_000, 4], [7_000, 5]]) {
+        later(ms);
+        await dusk.map();
+        expect(asked).toHaveBeenCalledTimes(times + more);
+        await answered(asked);
+        expect(await dusk.stands('studio')).toEqual(more < 4 ? ready : says(ASLEEP));
+      }
+    });
+
+    it('is asked for once more when that happens while T3 still answers the last question', async () => {
+      const d = await desk();
+      await d.link('studio', [TAILSCALE]);
+      const asked = vi.spyOn(RpcClient.prototype, 'peerLinks');
+      const dusk = await d.open();
+      await here(dusk);
+      await answered(asked);
+      const looks = held();
+      d.laptop.state.linksGate = looks.until;
+      later(11_000);
+      await dusk.map();
+      const times = asked.mock.calls.length;
+      d.laptop.state.links = d.laptop.state.links.map((link) => ({ ...link, status: 'unreachable' }));
+      d.onTailscale.mockReturnValue(new Set());
+      for (let twice = 0; twice < 2; twice++) await dusk.map();
+      expect(asked).toHaveBeenCalledTimes(times);
+      looks.settle();
+      await dusk.until('studio', 'asleep');
+      expect(asked).toHaveBeenCalledTimes(times + 1);
+    });
+
+    describe('and that was connected before', () => {
+      /** Dusk with a machine that was connected over Tailscale, which has gone off here since. */
+      const before = async () => {
+        const d = await desk();
+        const studio = await d.link('studio', [TAILSCALE], { status: 'unreachable' });
+        stored(d.dbPath, studio, ['orchestration:read', 'orchestration:operate']);
+        d.net.shut(TAILSCALE);
+        d.onTailscale.mockReturnValue(new Set());
+        const dusk = await d.open();
+        await dusk.until('studio', 'asleep');
+        expect(await dusk.stands('studio')).toEqual(says('Tailscale is off on this device. Turn it on to connect again.'));
+        d.onTailscale.mockReturnValue(on);
+        return { d, dusk };
+      };
+
+      it('is tried again at once when it comes on, also with no page open', async () => {
+        const { d, dusk } = await before();
+        d.net.open(TAILSCALE);
+        await dusk.environments.watchRoutes();
+        await vi.waitFor(async () => expect((await dusk.environment('studio'))?.connection).toMatchObject({ state: 'connected', route: 'tailscale' }), PATIENT);
+      });
+
+      it('is not blamed before Tailscale had the time to find it', async () => {
+        const { d, dusk } = await before();
+        const tried = d.net.tried(TAILSCALE);
+        later(0);
+        expect(await dusk.stands('studio')).toEqual(connecting);
+        await vi.waitFor(() => expect(d.net.tried(TAILSCALE)).toBeGreaterThan(tried), PATIENT);
+        later(19_000);
+        expect(await dusk.stands('studio')).toEqual(connecting);
+        later(1_500);
+        expect(await dusk.stands('studio')).toEqual(says(ASLEEP));
+      });
     });
 
     it.each(['command', 'interface'])('is asked for anew at once when Tailscale comes on or goes off, over the %s of T3', async (over) => {
@@ -734,8 +820,8 @@ describe('A machine that cannot be connected says why', () => {
       const times = asked.mock.calls.length;
       await dusk.map();
       expect(asked).toHaveBeenCalledTimes(times);
-      for (const [turn, addresses] of [[], ['100.64.0.1']].entries()) {
-        d.onTailscale.mockReturnValue(new Set(addresses));
+      for (const [turn, addresses] of [new Set<string>(), on].entries()) {
+        d.onTailscale.mockReturnValue(addresses);
         await dusk.map();
         await dusk.map();
         expect(asked).toHaveBeenCalledTimes(times + turn + 1);
@@ -783,6 +869,35 @@ describe('A machine that cannot be connected says why', () => {
     await dusk.until('studio', 'ready');
     await dusk.press('studio');
     await dusk.until('studio', 'connected');
+  });
+
+  it('one that refused keeps its reason when T3 then finds that it answers, and not when T3 finds it asleep', async () => {
+    const d = await desk();
+    await d.link('studio', [TAILSCALE], { status: 'unreachable', refuses: 'version' });
+    const asked = vi.spyOn(t3Links, 'listT3Links');
+    const dusk = await d.open();
+    await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
+    const reason = 'Its T3 is too old for this. Update T3 on that machine, then try again.';
+    const press = async () => {
+      await dusk.press('studio');
+      await vi.waitFor(async () => expect((await dusk.stands('studio'))?.reason).toBe(reason), PATIENT);
+      await answered(asked);
+    };
+    /** What its row says once T3 looked again and found this. */
+    const found = async (status: Link['status']) => {
+      d.laptop.state.links = d.laptop.state.links.map((link) => ({ ...link, status }));
+      const times = asked.mock.calls.length;
+      later(31_000);
+      await dusk.map();
+      expect(asked).toHaveBeenCalledTimes(times + 1);
+      await answered(asked);
+      return (await dusk.stands('studio'))?.reason;
+    };
+    await press();
+    expect(await found('reachable')).toBe(reason);
+    await press();
+    expect(await found('reachable')).toBe(reason);
+    expect(await found('unreachable')).toBe(ASLEEP);
   });
 
   it('one that sleeps connects at the next press once it is awake, and the reason goes', async () => {
@@ -1468,14 +1583,18 @@ describe('Watching the route in use', () => {
     expect(alone.routes.map((r) => r.health)).toEqual(['healthy', 'offline']);
   });
 
-  it('counts as reserve only what answers and comes after the route in use, in the order the person wants', () => {
+  it('names what takes over and which better route it switches to, one that answers first, in the order the person wants', () => {
     const all = ['tailscale', 'lan', 't3_connect'] as const;
     const host = machine([...all], 'tailscale');
     const stands = (known: readonly RouteKind[] = all) => standby(host, new Set(known));
     expect(stands()).toEqual({ reserve: ['lan', 't3_connect'] });
+    // The one it switches to in a moment is also the first to take over until then.
     host.preferredRoute = 't3_connect';
-    expect(stands()).toEqual({ reserve: ['lan'], better: 't3_connect' });
+    expect(stands()).toEqual({ reserve: ['t3_connect', 'lan'], better: 't3_connect' });
     host.preferredRoute = null;
+    host.activeRoute = 't3_connect';
+    host.routes[0].health = 'offline';
+    expect(stands()).toEqual({ reserve: ['lan'], better: 'lan' });
     host.activeRoute = 'lan';
     expect(stands()).toEqual({ reserve: ['t3_connect'], better: 'tailscale' });
     host.routes[2].health = 'offline';

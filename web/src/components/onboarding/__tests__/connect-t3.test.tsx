@@ -166,6 +166,8 @@ describe('how a machine stands, in words', () => {
     expect(uses({ route: 't3_connect', better: 'tailscale' })).toBe('Connected over T3 Connect. Switches to Tailscale when that answers.');
     expect(uses({ route: 'lan', reserve: ['t3_connect'], better: 'tailscale' }))
       .toBe('Connected over LAN. T3 Connect takes over if that stops. Switches to Tailscale when that answers.');
+    // LAN answers already, so for the moment until it is in use it is also the one that would take over.
+    expect(uses({ route: 't3_connect', reserve: ['lan'], better: 'lan' })).toBe('Connected over T3 Connect. Switches to LAN when that answers.');
   });
 
   it('counts the connected ones, and finds a machine by its name or by the one that links to it', () => {
