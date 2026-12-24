@@ -555,7 +555,6 @@ function runStatus(state: Thread, mark: MessageMark): string | undefined {
 }
 
 /**
-/**
  * The asks a thread waits on now, from what T3 has sent. In an agent's thread only T3 itself asks a person.
  * `isPutAway` says of an ask whether the person put its card away, and `leftOpenBy` which of the person's messages do not
  * answer it, because a plan reads them.
@@ -1031,6 +1030,8 @@ export class EnvironmentAggregator {
         weighed.set(ask.id, known);
         return known;
       };
+      // First those that were here before: what the person wrote is for them, and an ask that says the same again goes by that.
+      for (const ask of stored) onWords(ask);
       // T3's order in a full read decides between messages of one moment: the people's messages it
       // lists before a message of the same moment answered something earlier. Nothing else decides.
       const first = (askId: string | null) => (fresh && window && askId ? sameMomentBefore(window, askId) : new Set<string>());
@@ -1411,8 +1412,8 @@ export class EnvironmentAggregator {
   }
 
   /**
-   * The person's messages that count for an ask: those written after it, and those that the agent had not read when it wrote
-   * the ask. An answer from a card is left out when that card showed this ask, or when this one had a card too by then.
+   * The person's messages that count for an ask, the first they wrote first: those written after it, and those that the agent
+   * had not read when it wrote the ask. An answer from a card is left out when that card showed this ask, or when this one had a card too by then.
    */
   private wordsFor(talk: Talk, { environmentId, nativeThreadId, askId, askAt, content }: AskInput, stored: StoredAsk | null,
     kept: ReadonlySet<string>, gone: readonly Aside[]): MessageMark[] {
@@ -1424,7 +1425,7 @@ export class EnvironmentAggregator {
       if (!isLater && !kept.has(mark.id) && !wasUnread(talk, mark, writtenAt)) return false;
       const sent = this.store.replyByMessage(key, mark.id);
       return !sent || (sent.askMessageId !== askId && (!isLater || !stored || time(sent.sentAt) < time(stored.createdAt)));
-    });
+    }).sort((a, b) => a.at - b.at);
   }
 
   /**

@@ -30,7 +30,8 @@ function thread(id = 'shop') {
   const runs: Run[] = [];
   let sequence = 1;
   const heard = new Set<(event: object) => void>();
-  const send = (event: object) => { for (const hear of heard) hear({ ...event, sequence: ++sequence }); };
+  let isAway = false;
+  const send = (event: object) => { for (const hear of isAway ? [] : heard) hear({ ...event, sequence: ++sequence }); };
   const isActive = (run: Run) => ['preparing', 'starting', 'running', 'waiting'].includes(run.status);
   const row = () => {
     const latest = runs.at(-1)!;
@@ -46,6 +47,8 @@ function thread(id = 'shop') {
   };
   const t3 = {
     id, messages, runs,
+    /** What happens while the machine has no connection. Dusk hears of it with the next list and the next read. */
+    away(happens: () => void) { isAway = true; happens(); isAway = false; },
     /** Sends the row of the list, as T3 does after each step. */
     lists: () => send({ type: 'thread.updated', thread: row() }),
     /** Sends the thread whole, as T3 does when Dusk reads it. */
@@ -215,6 +218,21 @@ describe('Words typed in the T3 of another machine', () => {
     await soon(() => expect(d.list()).toEqual([]));
     expect(d.card('ask-2')).toMatchObject({ status: 'done' });
     expect(d.asked).toHaveLength(3);
+  });
+
+  it('are read for the ask that was there first when both come at once, after the machine was away', async () => {
+    const { t3, d } = waiting(ASKS('Accept A, B and C', 'Pick a colour'));
+    t3.away(() => {
+      t3.queues('words-1', 'accept on all', 5, 'run-3');
+      t3.ends('ask-2', ASKS('Accept A, B and C', 'Pick a colour'), 15);
+    });
+    d.hears(t3.snapshot());
+    t3.shows();
+    expect(d.list()).toEqual([['ask-2', [1, 2]]]);
+    expect(d.answers.readingOf(d.card('ask-2')!)).toBeDefined();
+    d.says({ 1: 'accept on all' });
+    await soon(() => expect(d.list()).toEqual([['ask-2', [2]]]));
+    expect(d.asked).toHaveLength(1);
   });
 
   it('settle nothing any more once they are taken out of the queue', async () => {
