@@ -5,6 +5,7 @@ import {
   Copy,
   ExternalLink,
   HelpCircle,
+  Loader2,
   Lock,
   Send,
   ShieldAlert,
@@ -12,6 +13,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { ToneBadge } from '@/components/ToneBadge';
 import { ApiError, formatRelativeTime, safeHttpUrl } from '@/lib/api';
+import type { IconComponent } from '@/lib/icon-context';
 import {
   clearScopedDraft,
   readScopedDraft,
@@ -29,6 +31,8 @@ import type {
   T3UserInputRequest,
 } from '@/lib/pr11-types';
 import { cn } from '@/lib/utils';
+
+const Sending: IconComponent = (props) => <Loader2 {...props} className="motion-safe:animate-spin" />;
 
 /**
  * Validates a T3 deep-link: accepts `https:`, `http:`, and `t3-thread:` URLs only.
@@ -735,13 +739,13 @@ function UserInputRequestCard({
                       type="button"
                       size="compact"
                       variant="primary"
-                      leadingIcon={Send}
-                      loading={sending}
-                      disabled={disabled || !allQuestionsAnswered}
+                      leadingIcon={sending ? Sending : Send}
+                      aria-busy={sending || undefined}
+                      disabled={disabled || sending || !allQuestionsAnswered}
                       data-submit-user-input
                       onClick={() => void handleDirectSubmit()}
                     >
-                      {totalQuestions === 1 ? 'Submit answer' : 'Submit answers'}
+                      {sending ? 'Sending…' : totalQuestions === 1 ? 'Submit answer' : 'Submit answers'}
                     </Button>
                   )}
                   {t3OpenUrl && (
@@ -766,13 +770,13 @@ function UserInputRequestCard({
                       type="button"
                       size="compact"
                       variant={t3OpenUrl ? 'secondary' : 'primary'}
-                      leadingIcon={Send}
-                      loading={sending}
-                      disabled={disabled || !formattedReply}
+                      leadingIcon={sending ? Sending : Send}
+                      aria-busy={sending || undefined}
+                      disabled={disabled || sending || !formattedReply}
                       data-send-user-input
                       onClick={() => void handleFallbackAction()}
                     >
-                      {onInsertIntoComposer ? 'Use in reply' : 'Send thread note'}
+                      {sending ? 'Sending…' : onInsertIntoComposer ? 'Use in reply' : 'Send thread note'}
                     </Button>
                   )}
                 </>

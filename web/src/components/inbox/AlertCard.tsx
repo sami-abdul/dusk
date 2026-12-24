@@ -1,26 +1,25 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { ArrowLeft, CheckCheck, Clock, ExternalLink, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
 import { alertInfo, BRAND, canCheckAgain, closesByItself, onlyClosesByItself, type AlertFix } from '@dusk/shared';
 import { SNOOZE_CHOICES } from '@/components/inbox/card-actions';
-import { buildCardStatusGuard, buildUndoCardStatusGuard } from '@/components/inbox/CardDetail';
+import { ConnectMachine } from '@/components/inbox/ConnectMachine';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
+import { Menu, MenuContent } from '@/components/Menu';
 import { SignalMeter } from '@/components/SignalMeter';
 import { Button } from '@/components/ui/button';
-import { MenuContent } from '@/components/Menu';
-import { DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
+import { DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
+import { useCardKeys } from '@/hooks/useCardKeys';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { api, ApiError, formatLocalTime } from '@/lib/api';
 import { cardSource } from '@/lib/card-kinds';
-import { cardToast, cardToastRef } from '@/lib/cardToast';
-import { closedReason } from '@/lib/closed-reason';
+import { moveCards } from '@/lib/card-moves';
+import { closedReason, isOver } from '@/lib/closed-reason';
 import { capital, momentWords, plannedWords, sinceWords, whenWords } from '@/lib/comms-words';
 import { plansPage, saidByServer, type Source } from '@/lib/environments-api';
-import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
-import { isShortcutSuppressedAfterInvoluntaryBlur } from '@/lib/shortcut-guard';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 import { getUrgencyLevel } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
@@ -54,38 +53,18 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
 
   const { fix, since } = alertInfo(card);
   const open = card.status === 'open';
-  // Whoever wants no tidying, or no longer uses what brings nothing new, may be done with the card. Any other says that something is broken.
+  // Whoever wants no tidying or not that machine, or no longer uses what brings nothing new, may be done with the card. Any other says that something is broken.
   const canClose = !onlyClosesByItself(card);
   // A machine that has to be connected again is no stored card, so there is nothing to put off.
   const canSnooze = !(card.metadata.environment as Partial<Source> | undefined)?.signIn;
-  const over = card.resolutionNote === 'recovered_automatically';
+  const over = isOver(card);
   const moving = actions.busyAction('status');
   const checking = actions.isBusy('check');
 
-  const failed = (title: string, error: unknown) => {
-    const changed = error instanceof ApiError && error.status === 409;
-    cardToast.error(changed ? 'This card just changed' : title, { ...cardToastRef(card), description: saidByServer(error) });
-    if (changed) void api.getSnapshot().then(onSnapshot, () => undefined);
-  };
-  const move = (status: 'done' | 'snoozed' | 'open', title: string, opts: { note?: string; snoozedUntil?: string } = {}) =>
-    actions.runAction('status', status, async () => {
-      const { snapshot } = await api.setCardStatus(card.id, status, { ...opts, ...buildCardStatusGuard(card) });
-      const undo = buildUndoCardStatusGuard(card, status, snapshot);
-      onSnapshot(snapshot);
-      cardToast(title, {
-        ...cardToastRef(card),
-        description: opts.snoozedUntil ? `Back ${plannedWords(opts.snoozedUntil, Date.now())}` : card.title,
-        ...(status !== 'open' && {
-          action: {
-            label: 'Undo',
-            onAction: () => api.setCardStatus(card.id, 'open', undo)
-              .then((back) => onSnapshot(back.snapshot), (error: unknown) => failed('Could not undo', error)),
-          },
-        }),
-      });
-    }, { onError: (error) => failed('That did not work', error) });
-  const done = () => void move('done', 'Marked done', { note: 'marked_done_in_inbox' });
-  const snooze = (until: string) => void move('snoozed', 'Card snoozed', { snoozedUntil: until });
+  const move = (to: 'done' | 'snoozed' | 'open', snoozedUntil?: string) =>
+    void actions.runAction('status', to, () => moveCards([card], to, { show: onSnapshot, snoozedUntil }));
+  const done = () => move('done');
+  const snooze = (until: string) => move('snoozed', until);
 
   const checkAgain = () => void actions.runAction('check', 'check', async () => {
     setFound(null);
@@ -102,19 +81,7 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
   });
 
   // E is Done on every card that has it.
-  const doneRef = useRef(done);
-  doneRef.current = done;
-  useEffect(() => {
-    if (!keysEnabled || !open || !canClose) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.key.toLowerCase() !== 'e' || !isPlainKey(event) || event.shiftKey) return;
-      if (isShortcutSuppressedAfterInvoluntaryBlur() || isTypingTarget(event.target) || isOverlayTarget(event.target)) return;
-      event.preventDefault();
-      doneRef.current();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [keysEnabled, open, canClose]);
+  useCardKeys(keysEnabled && open && canClose, { e: done });
 
   const level = getUrgencyLevel(card, nowMs);
   // Since when it does not work, or when a card came that is about no fault or whose fault is over.
@@ -174,7 +141,7 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
                 </GlassButtonGroupItem>
               )}
               {canSnooze && (
-                <DropdownMenu size="compact">
+                <Menu size="compact">
                   <DropdownTrigger
                     render={
                       <GlassButtonGroupItem data-action="snooze" disabled={moving !== null}>
@@ -189,7 +156,7 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
                       <MenuItem key={choice.label} index={index} label={choice.label} onSelect={() => snooze(choice.until())} />
                     ))}
                   </MenuContent>
-                </DropdownMenu>
+                </Menu>
               )}
             </GlassButtonGroup>
           )}
@@ -217,7 +184,7 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
               </span>
               {!over && (
                 <Button type="button" size="compact" variant="secondary" leadingIcon={RotateCcw}
-                  loading={moving === 'open'} disabled={moving !== null} onClick={() => void move('open', 'Card reopened')}>
+                  loading={moving === 'open'} disabled={moving !== null} onClick={() => move('open')}>
                   {card.status === 'snoozed' ? 'Bring it back now' : 'Reopen'}
                 </Button>
               )}
@@ -245,10 +212,11 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
   );
 }
 
-/** The one button that leads to where the cause is put right. */
+/** The one button that puts the cause right, or leads to where that is done. */
 function FixButton({ fix, className, onOpenConnectors, onOpenTidyingPlan }: {
   fix: AlertFix; className?: string;
 } & Pick<AlertCardProps, 'onOpenConnectors' | 'onOpenTidyingPlan'>) {
+  if (fix.to === 'connect') return <ConnectMachine machine={fix.machine ?? ''} className={className} />;
   if (fix.to === 'connections') {
     return <Button asChild className={className}><a data-alert-fix href="?view=settings&tab=connections">{fix.text}</a></Button>;
   }
