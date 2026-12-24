@@ -1428,6 +1428,7 @@ export function App() {
                 <Suspense fallback={<div className="onb onb-overlay" aria-hidden="true" />}>
                   <OnboardingFlow
                     mode={onboarding.mode}
+                    fromSettings={onboarding.fromSettings}
                     state={onboarding.state}
                     dark={dark}
                     onToggleTheme={toggleTheme}

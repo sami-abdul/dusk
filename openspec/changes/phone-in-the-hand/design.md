@@ -10,7 +10,7 @@ Comms has layers for the back gesture since `comms-three-pane`: each open layer 
 
 **No pull to load again.** The page has a button for it, and the list keeps itself up to date. A list that loses its place and a half-written answer to a finger that went too far costs more.
 
-**One entry in the history for each open thing.** The hook of Comms is used for all of them, with one list of what lies on what: the view, the card or conversation, what lies over it, setup, a window, a menu, a picture. Setup has one entry for each screen, so back does what its Back button does. Menus have an entry only with a finger. With a mouse nobody goes back to close a menu, and each entry costs the browser's forward button its place.
+**One entry in the history for each open thing.** The hook of Comms is used for all of them, with one list of what lies on what: the view, the card or conversation, what lies over it, setup, a window, a menu, a picture. Setup has one entry for each screen, so back does what its Back button does. From the first screen it leads to Settings when setup was opened there, and leaves the page when it opened by itself. Menus have an entry only with a finger. With a mouse nobody goes back to close a menu, and each entry costs the browser's forward button its place.
 
 ## Risks
 

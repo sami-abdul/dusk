@@ -42,3 +42,22 @@ Where the main pointer is a finger and dictation is not set up, a reply SHALL ha
 #### Scenario: The next reminder of the open card
 - **WHEN** a person snoozes the card that is open
 - **THEN** the notice has no "Open card"
+
+### Requirement: Back Closes One Thing At A Time
+The back gesture SHALL close what lies on top and leave what is under it as it was: a picture, a menu, a window, what lies over a card or a conversation, the card or the conversation itself, and then the view. It SHALL leave Dusk only from the inbox. In setup it SHALL go to the screen before, and from the first one to Settings when setup was opened there.
+
+#### Scenario: A sheet over a card
+- **WHEN** a person on a phone opens a card and its More sheet, and goes back twice
+- **THEN** first the sheet closes and then the card
+
+#### Scenario: Another view
+- **WHEN** Settings is open and the person goes back twice
+- **THEN** the inbox comes first, and Dusk is left only after that
+
+#### Scenario: Setup
+- **WHEN** a person goes back from the third screen of setup
+- **THEN** the second screen is there with their choices
+
+#### Scenario: The page was loaded again
+- **WHEN** the page is loaded again with a card open, and the person goes back
+- **THEN** the card closes

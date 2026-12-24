@@ -95,6 +95,8 @@ function onPickedCard(target: EventTarget | null): boolean {
 
 export interface OnboardingFlowProps {
   mode: OnboardingMode;
+  /** Settings lies under it. Going back from the first screen leads there, and leaves the page otherwise. */
+  fromSettings?: boolean;
   /** The saved onboarding state, or null when it could not be read (a replay still works). */
   state: OnboardingStateDto | null;
   dark: boolean;
@@ -121,6 +123,7 @@ function ScreenInHistory({ onBack }: { onBack: () => void }) {
  */
 export function OnboardingFlow({
   mode,
+  fromSettings = false,
   state,
   dark,
   onToggleTheme,
@@ -665,8 +668,9 @@ export function OnboardingFlow({
         data-onboarding={mode}
         style={SCENIC_SKY_STYLE}
       >
-        {!firstRun && <ScreenInHistory onBack={skip} />}
+        {(fromSettings || !firstRun) && <ScreenInHistory onBack={skip} />}
         {ONBOARDING_STEPS.slice(1, flow.step).map((s, i) => <ScreenInHistory key={s.id} onBack={() => back(i + 2)} />)}
+        {flow.step === 1 && demo.state.view !== 'list' && <ScreenInHistory onBack={() => demo.dispatch({ type: 'back' })} />}
         <div className="onb-window">
           <header className="onb-chrome">
             <div className="onb-brand">

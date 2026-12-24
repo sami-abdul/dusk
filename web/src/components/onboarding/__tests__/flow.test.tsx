@@ -1455,13 +1455,14 @@ describe('when setup opens', () => {
     });
     await mountController();
     await settle();
-    expect(ctl.mode).toBeNull();
+    expect(ctl).toMatchObject({ mode: null, fromSettings: false });
     await call(ctl.openPreview);
-    expect(ctl.mode).toBe('preview');
+    expect(ctl).toMatchObject({ mode: 'preview', fromSettings: true });
     await call(ctl.finish, { outcome: 'closed', state: null });
+    expect(ctl).toMatchObject({ mode: null, fromSettings: false });
     await call(ctl.restart);
     expect(sent('POST /api/onboarding/reset')).toEqual([{}]);
-    expect(ctl.mode).toBe('first-run');
+    expect(ctl).toMatchObject({ mode: 'first-run', fromSettings: true });
     expect(ctl.state).toEqual(fresh);
   });
 });
