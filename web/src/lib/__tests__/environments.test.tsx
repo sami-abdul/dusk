@@ -51,7 +51,7 @@ const listOf = (...environments: Machine[]): MachineList => ({
 const render = (child: React.ReactNode) => renderToStaticMarkup(<FluidProvider>{child}</FluidProvider>);
 const controls = (over: Partial<Controls> = {}): Controls => ({ busy: false, add: vi.fn(), connect: vi.fn(), run: vi.fn(), say: vi.fn(), ...over });
 /** Where the person ends this app's access in the T3 of a machine they disconnected. */
-const REVOKE = "To end Dusk's access there too, open Settings, Sharing & access in T3 on Studio and revoke Dusk, or Inbox from an earlier version.";
+const REVOKE = "To end Dusk's access there too, open Settings, Sharing & access in T3 on Studio and revoke every entry that says Dusk on Laptop.";
 
 describe('Connections', () => {
   const http = vi.fn<typeof fetch>();

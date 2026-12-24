@@ -20,6 +20,7 @@ import { ROUTE_BOUNDS, RouteManager, standby } from '../t3-host/route-manager.js
 import { offline, RpcClient } from '../t3-host/rpc-client.js';
 import { EnvironmentStore } from '../t3-host/store.js';
 import { HostError, type AuthSession, type Environment, type Route, type RouteKind } from '../t3-host/types.js';
+import { clientName } from '../this-computer.js';
 import type { InboxCard } from '../types.js';
 import { date, installCommand, networks, row, standInT3, WORKING_READER, type Link, type StandIn } from './stand-in-t3.js';
 
@@ -51,9 +52,9 @@ const TAILSCALE = 'https://studio.example.ts.net';
 const CONNECT = 'https://prod-51d10a51d10a51d1.t3coderelay.com';
 const LAN = 'https://studio.local:3773';
 const PATIENT = { timeout: 8000, interval: 40 };
-/** What a disconnect says when only the person can end this app's access in T3. */
-const revokeOn = (where: string) =>
-  `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on ${where} and revoke ${BRAND.name}, or Inbox from an earlier version.`;
+/** What a disconnect says when only the person can end this app's access in T3, whose entry there has this name. */
+const revokeOn = (where: string, name = clientName()) =>
+  `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on ${where} and revoke every entry that says ${name}.`;
 /** What the row of a machine says that does not answer, and when only Tailscale leads there. */
 const NO_ANSWER = 'Asleep, offline, or T3 is closed there. Check it, then try again.';
 const ASLEEP = 'Asleep, offline, or T3 or Tailscale is off there. Check it, then try again.';
@@ -1530,6 +1531,68 @@ describe('A machine that the person disconnects', () => {
     // Its T3 was asked nothing it would refuse.
     expect(studio.state.paths.filter((asked) => asked.startsWith('/api/auth/clients'))).toEqual([]);
   }, 15_000);
+
+  it("stands in T3's list under this app's name and this computer's, however it was connected, and that is what a disconnect says to look for", async () => {
+    vi.spyOn(os, 'hostname').mockReturnValue('Danas-MacBook-Pro.local');
+    const name = `${BRAND.name} on Danas-MacBook-Pro`;
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE]);
+    // T3 here links to neither of these. One link was made on T3's page, without a label, the other with a command that gives it one.
+    const [mini, server] = [await standInT3('mini', cleanup), await standInT3('server', cleanup)];
+    const pasted = { mini: { host: mini, code: mini.code }, server: { host: server, code: server.makeCode(undefined, 't3 pair') } };
+    const dusk = await d.open();
+    await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
+    await dusk.press('laptop', 'studio');
+    for (const id of ['laptop', 'studio']) await dusk.until(id, 'connected');
+    for (const [id, { host, code }] of Object.entries(pasted)) {
+      host.state.label = id;
+      await d.net.lead(`https://${id}.example.ts.net`, host);
+      expect((await dusk.call('POST', '/pair', { mode: 'direct', link: `https://${id}.example.ts.net/pair#token=${code}` })).status).toBe(200);
+    }
+    // A name of the link wins over the one this app brings. Below it T3 shows what this app says it runs on.
+    expect([d.laptop, studio, mini, server].map(({ auth }) => [auth.client.label, auth.client.os])).toEqual([
+      [name, undefined], [`${name} · via Laptop`, undefined], [name, name], ['t3 pair', name],
+    ]);
+
+    // The computer got another name since. The entries keep the one they were made with.
+    vi.mocked(os.hostname).mockReturnValue('Workshop');
+    for (const [id, label] of [['studio', 'Studio'], ['mini', 'mini'], ['server', 'server']]) {
+      expect((await dusk.call('DELETE', '/' + id)).body).toEqual({ disconnected: true, note: revokeOn(label, name) });
+    }
+    writeFileSync(d.cli, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    expect((await dusk.call('DELETE', '/laptop')).body).toEqual({ disconnected: true, note: revokeOn('this device', name) });
+  });
+
+  it('names both entries when a press ran on it after this computer got another name', async () => {
+    vi.spyOn(os, 'hostname').mockReturnValue('Danas-MacBook-Pro');
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE]);
+    studio.state.codesAllow = ['orchestration:read'];
+    const dusk = await d.open();
+    await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
+    await dusk.press('studio');
+    await dusk.until('studio', 'read_only');
+    vi.mocked(os.hostname).mockReturnValue('Workshop');
+    const { until, settle: answer } = held();
+    studio.state.tradeGate = until;
+    await dusk.press('studio');
+    await vi.waitFor(() => expect(studio.state.codesTried).toHaveLength(2), PATIENT);
+    expect((await dusk.call('DELETE', '/studio')).body.note)
+      .toBe(revokeOn('Studio', `${BRAND.name} on Danas-MacBook-Pro or ${BRAND.name} on Workshop`));
+    answer();
+    await settle();
+  });
+
+  it('says which names an entry from an earlier version can have', async () => {
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE]);
+    stored(d.dbPath, studio, ['orchestration:read', 'orchestration:operate']);
+    const dusk = await d.open();
+    await dusk.until('studio', 'connected');
+    expect((await dusk.call('DELETE', '/studio')).body.note).toBe(
+      `To end ${BRAND.name}'s access there too, open Settings, Sharing & access in T3 on My studio and revoke ${BRAND.name}. ` +
+      'It may stand there as Inbox, or under the name of the link it was connected with, such as t3 pair.');
+  });
 
   it('gets no code when a press on it was still asking for one', async () => {
     const d = await desk();

@@ -56,3 +56,10 @@
 - [x] 8.4 This computer goes by the name its person gave it on every screen
 - [x] 8.5 A step opens at its top on a phone
 - [x] 8.6 The card and the refused link on two linked T3 servers
+
+## 9. The name in T3's list of clients
+
+- [x] 9.1 Every session says Dusk's name and this computer's in T3, whichever way it was made, and the server keeps that name with the connection
+- [x] 9.2 A disconnect and the removal name the entries to revoke as T3 lists them
+- [x] 9.3 The stand-in for T3 keeps a client's name as T3 does, and the checks that run on real T3 servers ask for it
+- [ ] 9.4 T3's own list on two linked T3 servers, connected with a press and with a link, before and after

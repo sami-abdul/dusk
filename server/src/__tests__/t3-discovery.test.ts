@@ -15,6 +15,7 @@ import { createDefaultT3McpTransport } from '../services/t3-mcp.js';
 import { MIN_NODE_MAJOR, nodeVersionProblem } from '../start.js';
 import { localCredential, t3BaseDir } from '../t3-host/adapter.js';
 import { HostError } from '../t3-host/types.js';
+import { clientName } from '../this-computer.js';
 import type { RuntimeConfig } from '../types.js';
 import { readFixturesAsProcesses } from './fixtures/in-process-reader.js';
 
@@ -367,6 +368,9 @@ else process.stdout.write('{}');
       expect(args[at + 1]).toBe(base);
     }
     expect(ran.at(-1)).toContain('revoke');
+    // T3 lists the session for its tools under the same name as every other one of this app.
+    const issued = ran.at(-2)!;
+    expect(issued[issued.indexOf('--label') + 1]).toBe(clientName());
   });
 });
 

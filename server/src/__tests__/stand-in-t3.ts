@@ -7,7 +7,7 @@ import { vi } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
 import * as address from '../t3-host/address.js';
 import type { ShellThread } from '../t3-host/types.js';
-import { COMMAND, LIVE_STATES, REFRESH, SCOPE_FOR, SETTINGS, SHELL, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow, settingsItem,
+import { CLIENTS, COMMAND, LIVE_STATES, REFRESH, SCOPE_FOR, SETTINGS, SHELL, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow, settingsItem,
   threadItem, threadRead, type AgentStep } from './t3-contract.js';
 
 /*
@@ -761,6 +761,10 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       streams.set(frame.id, stream);
       const first = (value: Fields) => chunk(client, frame.id, stream, [value]);
       if (tag === SETTINGS) return first({ type: 'snapshot', config });
+      if (tag === CLIENTS) {
+        const clientSessions = live().map(({ sessionId, scopes, client }) => ({ sessionId, scopes, client }));
+        return first({ version: 1, revision: 1, type: 'snapshot', payload: { pairingLinks: [], clientSessions } });
+      }
       if (tag === WATCH) {
         return first({ kind: 'snapshot', snapshotSequence: sequence, projection: read(threadId, undefined, true), historyCursor: null,
           hasMoreHistory: false, latestLocalTurnOrdinal: null });

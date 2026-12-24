@@ -2,6 +2,8 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it as test, type TestContext } from 'vitest';
+import { BRAND } from '@dusk/shared/brand';
+import { clientName } from '../this-computer.js';
 import { line, SmallProduct, until } from './fixtures/small-product.js';
 
 /** These start real programs and wait for them, so they run side by side and each gets a minute. */
@@ -252,6 +254,8 @@ describe('Removing', () => {
     const said = await product.works(folder, 'remove', '--yes');
     expect(said).toContain(`These files did not come with Small and are still in ${folder}:\n  dist\n  ${own.slice(1).join('\n  ')}\n`);
     expect(said).toContain(`\n  The packages it fetched, which your own projects share if you use pnpm: ${store}\n`);
+    // T3 lists the server under the name it gives itself, which is this one.
+    expect(said).toContain(`every entry that says ${clientName().replace(BRAND.name, 'Small')} under Settings, Sharing & access\n`);
     const copy = fs.readdirSync(product.home).find((name) => name.startsWith('small-copy-'))!;
     expect(files(product.home).filter((name) => !name.startsWith(`${copy}/`))).toEqual(own.map((name) => `my copy/${name}`));
     expect(await product.answers()).toBe(false);
