@@ -8,6 +8,7 @@
 import type { CommsPerson } from './contracts/comms.js';
 import type { ContextVisibilityState } from './contracts/contexts.js';
 import type { T3Health } from './contracts/environments.js';
+import type { WorkstreamsFoundEvent } from './contracts/found-workstreams.js';
 import type { AlertRefusal, AlertSettings, TidyingFault } from './contracts/onboarding.js';
 import type { WorkstreamsUpdatedEvent } from './contracts/workstreams.js';
 import type { StateChanges } from './state-changes.js';
@@ -16,6 +17,7 @@ export * from './contracts/access.js';
 export * from './contracts/comms.js';
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
+export * from './contracts/found-workstreams.js';
 export * from './contracts/onboarding.js';
 export * from './contracts/sign-in.js';
 export * from './contracts/contexts.js';
@@ -494,6 +496,7 @@ export interface LiveEventMap {
   changes: StateChanges;
   timeline_updated: TimelineUpdatedEvent;
   workstreams_updated: WorkstreamsUpdatedEvent;
+  workstreams_found: WorkstreamsFoundEvent;
   catalog: { providers: unknown[] };
   heartbeat: { ts: string };
 }
@@ -501,7 +504,7 @@ export interface LiveEventMap {
 export type LiveEventName = keyof LiveEventMap;
 
 export const LIVE_EVENT_NAMES = [
-  'snapshot', 'changes', 'timeline_updated', 'workstreams_updated', 'catalog', 'heartbeat',
+  'snapshot', 'changes', 'timeline_updated', 'workstreams_updated', 'workstreams_found', 'catalog', 'heartbeat',
 ] as const satisfies readonly LiveEventName[];
 
 // ---- Optional host integrations (GET /api/health) ----
