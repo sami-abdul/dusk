@@ -118,11 +118,11 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentAlerts = () => aggregate.refused();
   sync.environmentThreadWorkspace = (key) => aggregate.workspaceOf(key);
   /** The checks that a start or a finished setup asked for. While one runs, a T3 that is not there may still turn up. */
-  let looking = 0;
+  let searching = 0;
   sync.environmentHealth = () => t3Health({
     machines: [...hosts.values()].map((adapter) => (
       { view: { ...adapter.publicView(), connection: connector.paired(adapter) }, downMs: adapter.downMs, tookNone: adapter.tookNone })),
-    looking: looking > 0, readsHistory: t3HistoryAvailable(config), otherProfile: t3ProfileState(config) === 'mismatch',
+    looking: searching > 0, readsHistory: t3HistoryAvailable(config), otherProfile: t3ProfileState(config) === 'mismatch',
   });
   aggregate.onOpened = (card) => sync.notifyCards([card]);
   aggregate.onChanged = () => publish(config.t3EnvironmentId);
@@ -680,7 +680,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    * added. A pass that ends after the server began closing does nothing more.
    */
   async function checkPass(force: boolean) {
-    if (force) looking++;
+    if (force) searching++;
     try {
       const readerMatters = localAdapter() !== undefined || (Boolean(deps.autoRegister?.()) && !disconnected());
       // The syncs read through the same reader. While that works, a check of its own says nothing new.
@@ -692,7 +692,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       await registerLocal(force);
     } finally {
       if (force) {
-        looking--;
+        searching--;
         if (!closing.signal.aborted) sync.announce();
       }
     }
