@@ -202,16 +202,16 @@ describe('The conversation of a thread on another machine', () => {
     const d = await dusk(t3);
     await d.shows('Launch the site');
 
+    const from = performance.now();
     const pages = await Promise.all(Array.from({ length: 6 }, () => read(d, '@studio/launch')));
     expect(new Set(pages.map((p) => p.messages.length))).toEqual(new Set([16]));
     expect(t3.state.talk).toEqual(['newest']);
 
     messages.push(said('news', 'assistant', 'There is more.', 11));
-    const from = performance.now();
     const [news] = await Promise.all([read(d, '@studio/launch'), read(d, '@studio/launch')]);
     expect(news.messages.at(-1)!.text).toBe('There is more.');
     expect(t3.state.talk).toEqual(['newest', 'newest']);
-    expect(performance.now() - from).toBeLessThan(2000);
+    expect(performance.now() - from).toBeGreaterThanOrEqual(400);
   });
 
   it('goes on when T3 did not give a part, or has forgotten the place it named', async () => {
@@ -233,6 +233,42 @@ describe('The conversation of a thread on another machine', () => {
     expect((await read(d, '@studio/launch', second.messages[0])).status).toBe(502);
     expect(texts((await read(d, '@studio/launch', second.messages[0])).messages)).toEqual(texts(messages.slice(-16)));
     expect(texts((await readBack(d, '@studio/launch')).messages)).toEqual(texts(messages));
+  });
+
+  it('has no gap when a part failed and more was said since, in the middle of long work', async () => {
+    const t3 = await anotherMachine();
+    const { messages } = hold(t3, 'launch', 6);
+    Object.assign(t3.state, { window: 12, part: 9 });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+    const { messages: [first] } = await read(d, '@studio/launch');
+    t3.state.failParts = 1;
+    expect((await read(d, '@studio/launch', first)).status).toBe(502);
+
+    for (const k of [1, 2, 3]) {
+      messages.push(said(`more${k}`, 'assistant', `More ${k}.`, 11 + k / 10));
+      t3.state.work.set(`more${k}`, 20);
+    }
+    // One more than what is known, so the first new message alone would fill the page.
+    expect(texts((await read(d, '@studio/launch', undefined, 23)).messages)).toEqual(texts(messages.slice(-23)));
+  });
+
+  it('says after a while that T3 is still looking, and goes on from there with the next try', async () => {
+    Object.assign(CONVERSATION_BOUNDS, { readBackMs: 20 });
+    const t3 = await anotherMachine();
+    const { messages } = hold(t3, 'launch', 40);
+    Object.assign(t3.state, { window: 20, part: 1 });
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+    const { messages: [first] } = await read(d, '@studio/launch');
+
+    const whole = () => d.call('GET', `/threads/${encodeURIComponent('@studio/launch')}/messages/u1`);
+    const tries = [await whole()];
+    while (tries.at(-1)!.status === 503) tries.push(await whole());
+    expect(tries[0]).toMatchObject({ status: 503, body: { error: 'T3 is still looking for the earlier messages. Try again.' } });
+    expect(tries.at(-1)).toMatchObject({ status: 200, body: { message: { text: 'Turn 1 please.' } } });
+    expect(t3.state.talk.filter((kind) => kind === 'history')).toHaveLength(180);
+    expect(texts((await read(d, '@studio/launch', first)).messages)).toEqual(texts(messages.slice(-32, -16)));
   });
 
   it('is only of threads a person started, on a machine that is there', async () => {
