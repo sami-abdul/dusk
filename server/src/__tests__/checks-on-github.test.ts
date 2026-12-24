@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 /* The rules in scripts/ci and .github/workflows: what counts as a pass, and what a public repository must never do. */
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-const { faults, onEach, share, shortText, uiFaults, withSecondTry, ...rules } = await import(new URL('../../../scripts/ci/answer.mjs', import.meta.url).href);
+const { faults, newestResults, onEach, share, shortText, uiFaults, withSecondTry, ...rules } = await import(new URL('../../../scripts/ci/answer.mjs', import.meta.url).href);
 const decide = (results: object[]) => rules.decide(results, ['types', 'build', 'packages/shared', 'server', 'web']);
 
 const passed = (part: string, files?: string[]) => ({ part, ok: true, ...(files ? { tests: files.length, files: { all: files, ran: files } } : {}) });
@@ -116,6 +116,68 @@ describe('the answer for a commit', () => {
   it('fits in a commit status', () => {
     const parts = everything().map((result) => ({ ...result, ok: false, trouble: 'x'.repeat(50) }));
     expect(decide([...parts, { part: 'more', ok: false, failed: [fault('a', 'x'.repeat(300))] }]).line).toHaveLength(140);
+  });
+
+  it('is a failure when a job was cancelled, even if older results are present', () => {
+    const answer = rules.decide(everything(), ['types', 'build', 'packages/shared', 'server', 'web'], { cancelled: true });
+    expect(answer).toMatchObject({ ok: false, trouble: ['a job was cancelled'] });
+  });
+});
+
+describe('results across attempts of a run', () => {
+  it('takes the newest attempt of each part group and keeps passing groups from earlier attempts', () => {
+    const entries = [
+      'result-1-server-1',
+      'result-1-server-1/server-1-2.json',
+      'result-1-server-2',
+      'result-1-server-2/server-2-2.json',
+      'result-1-rest',
+      'result-1-rest/types.json',
+      'result-1-rest/ui.json',
+      'result-1-rest/screen-where-try-1-failed.png',
+      'result-2-rest',
+      'result-2-rest/types.json',
+      'result-2-rest/ui.json',
+      'result-2-rest/attempt',
+    ];
+    expect(newestResults(entries)).toEqual([
+      'result-1-server-1/server-1-2.json',
+      'result-1-server-2/server-2-2.json',
+      'result-2-rest/types.json',
+      'result-2-rest/ui.json',
+    ]);
+  });
+
+  it('drops all older files of a group when a newer attempt finished fewer parts or none', () => {
+    const partial = [
+      'result-1-rest/types.json',
+      'result-1-rest/ui.json',
+      'result-2-rest/types.json',
+    ];
+    expect(newestResults(partial)).toEqual(['result-2-rest/types.json']);
+
+    const failedEarly = [
+      'result-1-rest',
+      'result-1-rest/types.json',
+      'result-1-rest/ui.json',
+      'result-2-rest',
+      'result-2-rest/attempt',
+    ];
+    expect(newestResults(failedEarly)).toEqual([]);
+  });
+
+  it('compares attempt numbers numerically and keeps flat JSON files', () => {
+    const entries = [
+      'commands.json',
+      'versions-2-oldest-node/oldest-node-install.json',
+      'versions-10-oldest-node/oldest-node-install.json',
+      'result-1-server-1\\server-1-2.json',
+    ];
+    expect(newestResults(entries)).toEqual([
+      'commands.json',
+      'versions-10-oldest-node/oldest-node-install.json',
+      'result-1-server-1/server-1-2.json',
+    ]);
   });
 });
 
@@ -238,5 +300,15 @@ describe.skipIf(!fs.existsSync(workflowFolder))('the workflows of a public repos
       expect(job).toMatch(/^ {4}needs: (?:look|\[look, \w+\])$/m);
       expect(job).toMatch(/^ {4}if: \$\{\{ !cancelled\(\) && needs\.look\.outputs\.needed != 'no' && /m);
     }
+  });
+
+  it.each([
+    ['tests.yml', 'result-*', 'needs.part.result'],
+    ['versions.yml', 'versions-*', 'needs.try.result'],
+  ])('%s loads all attempts for its answer and passes the jobs result', (name, pattern, jobsResult) => {
+    const text = workflows.find(([file]) => file === name)?.[1] ?? '';
+    expect(text).toContain(`pattern: ${pattern}`);
+    expect(text).not.toContain(`pattern: ${pattern.replace('*', '${{ github.run_attempt }}-*')}`);
+    expect(text).toContain(`JOBS_RESULT: \${{ ${jobsResult} }}`);
   });
 });

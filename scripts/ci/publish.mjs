@@ -10,13 +10,13 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { decide, onEach } from './answer.mjs';
+import { decide, newestResults, onEach } from './answer.mjs';
 import { publish } from './status.mjs';
 
 const [folder, answerFile] = process.argv.slice(2);
-const { GITHUB_RUN_ID, GITHUB_SHA, GITHUB_STEP_SUMMARY, MACHINES = '', NEEDS = '' } = process.env;
+const { GITHUB_RUN_ID, GITHUB_SHA, GITHUB_STEP_SUMMARY, JOBS_RESULT = '', MACHINES = '', NEEDS = '' } = process.env;
 
-const files = fs.existsSync(folder) ? fs.readdirSync(folder, { recursive: true }).filter((name) => name.endsWith('.json')) : [];
+const files = fs.existsSync(folder) ? newestResults(fs.readdirSync(folder, { recursive: true })) : [];
 /** A file cut short by a time limit is no result, so its part counts as not finished. */
 const results = files.flatMap((name) => {
   try {
@@ -28,7 +28,7 @@ const results = files.flatMap((name) => {
 const answer = {
   commit: GITHUB_SHA,
   run: Number(GITHUB_RUN_ID),
-  ...decide(results, onEach(MACHINES.split(' ').filter(Boolean), NEEDS.split(' ').filter(Boolean))),
+  ...decide(results, onEach(MACHINES.split(' ').filter(Boolean), NEEDS.split(' ').filter(Boolean)), { cancelled: JOBS_RESULT === 'cancelled' }),
   parts: results.map(({ part, ok, seconds }) => ({ part, ok, seconds })),
 };
 fs.writeFileSync(answerFile, `${JSON.stringify(answer, null, 2)}\n`);

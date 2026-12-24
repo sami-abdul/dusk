@@ -64,6 +64,9 @@ jobs:
           MACHINE: ${{ matrix.id }}
         # An archive does not hold this script.
         run: node "$GITHUB_WORKSPACE/scripts/ci/run-part.mjs" "$RUNNER_TEMP/results" install types build start packages/shared web server
+      - name: Mark attempt
+        if: ${{ !cancelled() }}
+        run: mkdir -p "$RUNNER_TEMP/results" && printf '%s\n' "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/results/attempt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -85,11 +88,12 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts/ci
+      # Load all attempts so a re-run of one failed version keeps the others.
       # What does not arrive counts as not finished, so the answer goes out either way.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
-          pattern: versions-${{ github.run_attempt }}-*
+          pattern: versions-*
           path: results
       - name: Publish the answer
         env:
@@ -97,4 +101,5 @@ jobs:
           STATUS_NAME: dusk/versions
           MACHINES: oldest-node node-24 newest-node archive
           NEEDS: install types build start packages/shared web server
+          JOBS_RESULT: ${{ needs.try.result }}
         run: node scripts/ci/publish.mjs results answer.json
