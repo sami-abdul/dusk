@@ -1,0 +1,28 @@
+## 1. The contract
+
+- [x] 1.1 The standing, a finished piece, and the two calls, with their schemas. The server says that nothing is finished yet
+
+## 2. What is finished
+
+- [ ] 2.1 The facts from a linked machine and from the history of this computer, the same from both
+- [ ] 2.2 The first look: only facts, no rule about what words mean
+- [ ] 2.3 The word of the plan, which wins over the first look
+- [ ] 2.4 What ends a piece: the person writes, the agent asks, a newer piece, 14 days
+
+## 3. The answer
+
+- [ ] 3.1 The standing and its order, also beside an open ask and an agent at work
+- [ ] 3.2 "Looks good" with Undo, for that one piece, over a restart
+- [ ] 3.3 "Say what to change" to a thread on this computer and on a linked machine, once
+- [ ] 3.4 The number for the sidebar
+
+## 4. The page
+
+- [ ] 4.1 The tab, the sign and the row, in light and in dark, on a phone too
+- [ ] 4.2 The part in the panel, with the report of the agent
+- [ ] 4.3 The dot in the sidebar
+
+## 5. Before it is done
+
+- [ ] 5.1 A command that counts it on real lists and says by which fact each one is there
+- [ ] 5.2 Two linked T3 servers, and a phone

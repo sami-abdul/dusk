@@ -43,6 +43,7 @@ function joined(row: FoundWorkstream, gone: FoundWorkstream): FoundWorkstream {
     waitsOn: standing === 'waiting' ? [...new Set([...row.waitsOn, ...gone.waitsOn])] : [],
     asks: row.asks + gone.asks,
     askCards: [...row.askCards, ...gone.askCards],
+    finished: [...row.finished, ...gone.finished].sort((a, b) => b.at.localeCompare(a.at)),
     counts: {
       threads: row.counts.threads + gone.counts.threads,
       tasks: row.counts.tasks + gone.counts.tasks,

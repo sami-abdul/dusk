@@ -544,6 +544,11 @@ export interface DashboardSnapshot {
   tidyingUpdatedAt?: string | null;
   /** Set while tidying runs, whoever started it: this window, another one or the clock. */
   tidying?: true;
+  /**
+   * How many workstreams have finished work that the person has not looked at, without those of hidden groups. The sidebar
+   * has a dot for them. Missing on servers older than this field.
+   */
+  workDone?: number;
   subscriptions: SubscriptionStatus[];
   trackers: TrackerItem[];
   rules: PreferenceRule[];

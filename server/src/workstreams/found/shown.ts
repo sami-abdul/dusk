@@ -10,8 +10,8 @@ import { standingOf, waitsIn, type Now, type OpenAsk } from './standing.js';
 type Detail = Pick<FoundWorkstreamDetail, 'waits' | 'tasks' | 'pullRequests'>;
 const HOUR = 3_600_000;
 const NOTHING: Share = { threads: [], tasks: [], pulls: [] };
-/** A row that an earlier version put away has neither of them. */
-const UNTOLD = { progress: null, stages: NO_BUILDS } satisfies Partial<FoundWorkstream>;
+/** A row that an earlier version put away has none of them. */
+const UNTOLD = { finished: [], progress: null, stages: NO_BUILDS } satisfies Partial<FoundWorkstream>;
 
 /** The asks of a workstream's threads, the most urgent first. */
 function asksOf({ one, share }: Listed, asks: readonly OpenAsk[]): OpenAsk[] {
