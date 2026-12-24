@@ -51,7 +51,7 @@ describe('the Health page', () => {
     const html = page();
     expect(html).toContain('data-health-headline="ok"');
     expect(html).toContain('Everything works');
-    expect(html).toContain(`${BRAND.name} runs here`);
+    expect(html.replace(/<[^>]+>/g, '')).toContain(`Studio ${BRAND.name} runs here`);
     expect(html).toContain('7 issues assigned to you');
     expect(html).toContain('Checked just now');
   });
@@ -234,6 +234,24 @@ describe('what the page reads on its own', () => {
     expect(ask).toHaveBeenCalledTimes(2);
     await set({ at: 'three', lost: false });
     expect(ask).toHaveBeenCalledTimes(3);
+  });
+
+  it('reads the plans again when T3 on this computer comes back, also while another machine stayed connected', async () => {
+    const plansAsked: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (String(url).includes('/api/plans')) plansAsked.push(String(url));
+      return new Response(JSON.stringify({ services: [], plans: [], live: true }), { headers: { 'content-type': 'application/json' } });
+    });
+    let set!: (status: MachineHealth['status']) => void;
+    await mount(() => {
+      const [status, setStatus] = useState<MachineHealth['status']>('degraded');
+      set = setStatus;
+      const machines = [{ ...STUDIO, status }, machine('Laptop')];
+      return HealthView({ snapshot: snapshot({ t3: t3(machines) }), lostSince: null, offline: false, onCheckNow: () => {}, onOpenSettings: () => {} });
+    });
+    expect(plansAsked).toHaveLength(1);
+    await call(set, 'online');
+    expect(plansAsked).toHaveLength(2);
   });
 
   it('asks again every moment only while a tool is read for the first time', async () => {

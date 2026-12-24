@@ -48,8 +48,10 @@ export function HealthView({ lostSince, offline, ...props }: HealthViewProps) {
     const timer = window.setTimeout(() => setLong(true), LOST_FOR_LONG_MS);
     return () => window.clearTimeout(timer);
   }, [lost]);
-  // After every check of the server, and when T3 comes or goes, the tools and plans are read again.
-  const reads = useHealthReads({ at: `${snapshot.syncedAt} ${snapshot.t3?.state}`, lost });
+  // The plans are those of the T3 on this computer. So they are read again when it comes or goes, and
+  // with the tools after every check of the server.
+  const here = snapshot.t3?.machines.find((machine) => machine.thisDevice)?.status;
+  const reads = useHealthReads({ at: `${snapshot.syncedAt} ${here}`, lost });
   return <HealthPage {...props} lost={lost ? { since: lostSince, long: long && offline } : null} reads={reads} />;
 }
 
@@ -116,7 +118,8 @@ function Words({ title, tag, line }: { title: string; tag?: string; line?: strin
     <div className="min-w-0 flex-1 basis-40 [overflow-wrap:anywhere]">
       <p className="text-[13.5px] leading-[20px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 560' }}>
         {title}
-        {tag && <span className="ml-2 text-[12px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 420' }}>{tag}</span>}
+        {/* The space keeps a screen reader from joining the two. */}
+        {tag && <> <span className="ml-1 text-[12px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 420' }}>{tag}</span></>}
       </p>
       {line && <p className="text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{line}</p>}
     </div>
