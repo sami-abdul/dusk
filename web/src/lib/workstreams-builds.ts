@@ -174,14 +174,14 @@ const countsOf = (builds: readonly WorkBuild[]): WorkBuildCounts =>
 /** The modules with what is in each. What is in none of them stands at the end, apart from what has no task at all. */
 export function modulesOf({ modules, builds, tasks, progress }: Pick<FoundWorkstreamDetail, 'modules' | 'builds' | 'tasks' | 'progress'>): ModuleLine[] {
   if (modules.length === 0) return [];
-  const begun = new Set(builds.map(({ task }) => task));
-  const waiting = tasks.filter((task) => isOpenTask(task) && !begun.has(task.issueKey));
+  const begun = new Set(builds.map(({ taskId }) => taskId));
+  const waiting = tasks.filter((task) => isOpenTask(task) && !begun.has(task.id));
   const known = new Set<string | null>(modules.map(({ id }) => id));
   const lines: ModuleLine[] = modules.map(({ id, name, url, progress: far, stages }) => ({
     id, name, url, progress: far, stages, builds: buildsInOrder(builds.filter(({ module }) => module === id)), tasks: waiting.filter(({ module }) => module === id),
   }));
   const loose = builds.filter(({ module }) => !known.has(module));
-  const [named, unnamed] = [loose.filter(({ task }) => task), loose.filter(({ task }) => !task)];
+  const [named, unnamed] = [loose.filter(({ taskId }) => taskId !== null), loose.filter(({ taskId }) => taskId === null)];
   const others = waiting.filter(({ module }) => !known.has(module));
   const rest = progress && modules.reduce<WorkProgress>((left, { progress: far }) => ({
     all: left.all - (far?.all ?? 0), done: left.done - (far?.done ?? 0), review: left.review - (far?.review ?? 0), moving: left.moving - (far?.moving ?? 0),

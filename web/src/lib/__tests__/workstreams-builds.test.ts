@@ -16,7 +16,7 @@ const build = (number: number, stage: WorkBuild['stage'], more: Partial<WorkBuil
   const url = `https://example.com/northwind/shop/pull/${number}`;
   return {
     id: pullBuild(url), title: `Change ${number}`, stage, holds: [], pull: { repository: 'northwind/shop', number, url, draft: false, author: null }, checks: null,
-    reviews: [], reviewers: [], agents: [], task: null, taskBy: null, module: null, startedAt: null, movedAt: MONDAY, landedAt: stage === 'landed' ? MONDAY : null, ...more,
+    reviews: [], reviewers: [], agents: [], task: null, taskId: null, taskBy: null, module: null, startedAt: null, movedAt: MONDAY, landedAt: stage === 'landed' ? MONDAY : null, ...more,
   };
 };
 const waitOn = (on: string, number: number | null, more: Partial<WorkstreamWait> = {}): WorkstreamWait => ({
@@ -149,7 +149,7 @@ describe('the modules', () => {
   it('hold their builds in order and the tasks that nobody has begun', () => {
     const detail = detailOf(row('shop', 'north', { progress: { all: 5, done: 2, review: 0, moving: 0 } }), {
       modules: [module('pay', 5, 2)],
-      builds: [build(1, 'landed', { module: 'pay' }), build(2, 'running', { module: 'pay', task: 'NW-2' })],
+      builds: [build(1, 'landed', { module: 'pay' }), build(2, 'running', { module: 'pay', task: 'NW-2', taskId: 'nw-2' })],
       tasks: [task('NW-2', 'At work', { module: 'pay' }), task('NW-3', 'Not begun', { module: 'pay' }), task('NW-4', 'Done', { module: 'pay', stateGroup: 'completed' })],
     });
     const [pay, ...rest] = modulesOf(detail);
@@ -161,7 +161,7 @@ describe('the modules', () => {
   it('add up: what is in none of them stands at the end, and what has no task apart from that', () => {
     const detail = detailOf(row('shop', 'north', { progress: { all: 9, done: 4, review: 1, moving: 1 } }), {
       modules: [module('pay', 5, 3), module('mail', 2, 1)],
-      builds: [build(1, 'review', { task: 'NW-1' }), build(2, 'held')],
+      builds: [build(1, 'review', { task: 'NW-1', taskId: 'nw-1' }), build(2, 'held')],
       tasks: [task('NW-1', 'In none', {}), task('NW-5', 'In one that is gone', { module: 'old' })],
     });
     const [, , others, loose] = modulesOf(detail);

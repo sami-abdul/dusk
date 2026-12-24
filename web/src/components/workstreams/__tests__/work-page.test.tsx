@@ -195,8 +195,8 @@ describe('the panel', () => {
 
   it('puts the own review first and keeps the other person behind it', () => {
     const html = text(panelOf({ row: shop, detail: detailOf(shop, { waits: [...waits] }), onOpenCard: nothing }));
-    expect(html).toContain('|Waits on you|4|2 questions in Needs you|Answer them there|Review: Checkout in one step|#214 · last moved 2 hours ago|Return policy page|NW-131 · was due on Tuesday|');
-    expect(html).toContain('|You wait for|1|Th|Theo reviews: Checkout in one step|');
+    expect(html).toContain('|Waits on you|4|2 questions in Needs you|Answer them there|Checkout in one step|#214|Waiting on your review, last moved 2 hours ago|Return policy page|NW-131|Was due on Tuesday|');
+    expect(html).toContain("|You wait for|1|Th|Checkout in one step|#214|Waiting on Theo&#x27;s review, last moved 2 hours ago|");
     expect(html).toContain('|Next step|Review the checkout|');
   });
 

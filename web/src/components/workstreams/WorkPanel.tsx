@@ -126,7 +126,7 @@ export function WorkPanel({
   const left = Math.max(0, asks - asked);
   const own = lines.you.length + left;
   const parts = detail ? modulesOf(detail) : [];
-  const tasks = new Map(detail?.tasks.map((task) => [task.issueKey, task]));
+  const tasks = new Map(detail?.tasks.map((task) => [task.id, task]));
   /** The builds and modules that are unfolded, by where they stand. One stays open when it goes to another heading. */
   const [opened, setOpened] = useState<ReadonlySet<string>>(NONE);
   const toggle = (key: string) => setOpened((was) => {
@@ -157,7 +157,7 @@ export function WorkPanel({
     );
   };
   const build = (one: WorkBuild, place = 'list') => {
-    const task = one.task ? tasks.get(one.task) : undefined;
+    const ofTask = one.taskId === null ? null : aboutTask({ id: one.taskId });
     return (
       <BuildLine
         key={one.id}
@@ -167,8 +167,8 @@ export function WorkPanel({
         open={opened.has(`${place}:${one.id}`)}
         onToggle={() => toggle(`${place}:${one.id}`)}
         nowMs={nowMs}
-        task={task}
-        messages={messages?.filter(({ about }) => about === one.id || (task && about === aboutTask(task)))}
+        task={one.taskId === null ? undefined : tasks.get(one.taskId)}
+        messages={messages?.filter(({ about }) => about === one.id || about === ofTask)}
         beside={waitsOn}
         among={place !== 'list'}
         onOpenCard={onOpenCard}

@@ -29,9 +29,9 @@ export function addBuilds(workstreams, nowMs) {
     const [repository, number] = where.split('#');
     const { draft = false, author = null, ...rest } = more;
     return {
-      id: idOf(where), title, stage, holds: [], checks: number ? 'passing' : null, reviews: [], reviewers: [], agents: [], task: null, module: null,
+      id: idOf(where), title, stage, holds: [], checks: number ? 'passing' : null, reviews: [], reviewers: [], agents: [], task: null, taskId: null, module: null,
       pull: number ? { repository, number: Number(number), url: `${HOST}/${repository}/pull/${number}`, draft, author } : null,
-      startedAt: ago(moved + 2 * DAY), movedAt: ago(moved), landedAt: stage === 'landed' ? ago(moved) : null, ...rest, taskBy: rest.task ? 'name' : null,
+      startedAt: ago(moved + 2 * DAY), movedAt: ago(moved), landedAt: stage === 'landed' ? ago(moved) : null, ...rest, taskId: rest.task?.toLowerCase() ?? null, taskBy: rest.task ? 'name' : null,
     };
   };
   const landed = (repository, list) => list.map(([number, title, days, more]) => build(`${repository}#${number}`, title, 'landed', days * DAY, more));
