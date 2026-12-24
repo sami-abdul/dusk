@@ -675,12 +675,12 @@ describe('A machine that cannot be connected says why', () => {
       const dusk = await d.open();
       await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(2), PATIENT);
       expect(await dusk.stands('studio')).toEqual(says(
-        'To connect Studio, install Tailscale from tailscale.com/download and sign in with the same account as on Studio. After that, T3 Connect works too, if it is on there.'));
+        'To connect Studio, install Tailscale from tailscale.com and sign in with the same account as on Studio. After that, T3 Connect works too, if it is on there.'));
     });
 
     it.each([
       ['/usr/bin/tailscale', 'Tailscale is off on this device. Turn it on to connect again.'],
-      [null, 'Tailscale is not on this device. Install it from tailscale.com/download to connect again.'],
+      [null, 'Tailscale is not on this device. Install it from tailscale.com to connect again.'],
     ])('says the same of one that was connected before, and promises nothing more (%s)', async (command, reason) => {
       const d = await desk();
       const studio = await d.link('studio', [TAILSCALE], { status: 'unreachable' });

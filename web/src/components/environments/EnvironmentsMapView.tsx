@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/tabs';
 import { useMachines } from '@/hooks/use-machines';
 import { environmentsApi as api, saidByServer, type MachineList, type RouteKind } from '@/lib/environments-api';
-import { connectedCount, findMachines, machineText } from '@/lib/machines';
+import { connectedCount, findMachines, machineButton, machineText } from '@/lib/machines';
 import { EnvironmentsListView, MachineButton, MachineName, type Controls, type Row } from './EnvironmentsListView';
 import { AddEnvironmentModal, type PairOptions } from './AddEnvironmentModal';
 import './environments.css';
@@ -16,8 +16,8 @@ const curve = (x1: number, y1: number, x2: number, y2: number) =>
 
 /** The room each machine takes in the map, in a wide and in a narrow window. The stylesheet has the same two numbers. */
 const ROW_HEIGHT = { wide: 104, narrow: 136 };
-/** A machine whose line is longer than this takes half a row more, so all of its reason can be read. */
-const LONG_TEXT = 45;
+/** A machine whose line is longer than this takes half a row more, so all of it can be read. A button leaves it less room. */
+const LONG_TEXT = { withButton: 45, alone: 70 };
 const ROUTE_HEIGHT = 76;
 
 /** This device, the routes its machines have, and the machines. One that is not connected has no line. */
@@ -25,7 +25,7 @@ function Topology({ rows, controls, details }: { rows: Row[]; controls: Controls
   const kinds = ROUTE_KINDS.filter((kind) => rows.some(({ view }) => view?.routes.some((route) => route.kind === kind)));
   const inUse = ({ machine }: Row) => machine.connection.route;
   const active = new Set(rows.map(inUse));
-  const room = rows.map(({ machine }) => (machineText(machine).length > LONG_TEXT ? 1.5 : 1));
+  const room = rows.map(({ machine }) => (machineText(machine).length > LONG_TEXT[machineButton(machine) ? 'withButton' : 'alone'] ? 1.5 : 1));
   const total = room.reduce((sum, own) => sum + own, 0);
   /** How far from the middle a route and a machine sit, in rows. */
   const routeAt = (index: number) => index - (kinds.length - 1) / 2;
