@@ -69,7 +69,7 @@ export interface NeedsOperatorItem {
   context?: string | null;
   defaultAction: string;
   hasDefault?: boolean;
-  /** The agent's default line when it proposes no action but says more than "wait", such as why. */
+  /** The agent's default line when it proposes no step, such as "wait". */
   defaultNote?: string | null;
   reversible: boolean;
   /** Requires a human action. A plan approval must leave this item open. */
@@ -212,6 +212,10 @@ export interface CommsMessage {
   truncated?: boolean;
   /** True when `id` was synthesized locally rather than read from an explicit source event ID. */
   syntheticId?: boolean;
+  /** The text it has in keys. Set when names stand in `text` for the numbers that WhatsApp writes in a mention. */
+  keyText?: string;
+  /** Whom somebody else's message in a group speaks to by a mention. Not set when that is everybody, or nobody can tell. */
+  speaksTo?: 'you' | 'others';
 }
 
 /**
@@ -220,7 +224,7 @@ export interface CommsMessage {
  */
 export type CommsWaitReason =
   | 'operator_replied' | 'automated' | 'acknowledged' | 'call' | 'unparsed'
-  | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler';
+  | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler' | 'for_someone_else';
 
 export interface CommsItem {
   /** Set only for messages read from a linked account. The server owns the reply destination. */
@@ -536,6 +540,8 @@ export interface DashboardSnapshot {
   t3?: T3Health;
   /** Set while the plan picked for tidying cannot run. */
   tidyingFault?: TidyingFault;
+  /** When tidying last ran or was changed. A page with older settings of it reads them again. */
+  tidyingUpdatedAt?: string | null;
   /** Set while tidying runs, whoever started it: this window, another one or the clock. */
   tidying?: true;
   subscriptions: SubscriptionStatus[];

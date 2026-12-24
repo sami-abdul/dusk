@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import { fallbackWorkspaceId, t3ProfileOnDisk, t3ProfileProblem } from '../config.js';
-import { classifyStoredCommsItem, countsAsUserAnswer, isOperatorSender } from '../collectors/comms.js';
+import { classifyStoredCommsItem, countsAsUserAnswer, isTeammate } from '../collectors/comms.js';
 import type { Store } from '../db.js';
 import type {
   AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CardStateSnapshot, CommsItem, CommsMessage,
@@ -157,6 +157,8 @@ interface TaskContext {
   signal: AbortSignal;
   /** Why no model call may go out now, or null. Checked before each batch and right before it starts. */
   permit: SendCheck;
+  /** A person pressed for this run. */
+  byHand: boolean;
   comms?: AboutDeps;
   /**
    * Which rows a plan may read now: those of a workspace in the person's settings that stand in no group they hid.
@@ -352,16 +354,30 @@ export class AutomationService {
     ({ state: this.state, picks: this.picks } = initialSettings(store));
     // Reworded in place: a card the person closed stays closed when the next pass writes it again.
     for (const id of [PICK_CARD_ID, PLAN_CARD_ID]) store.rewordCard(id, (text) => inTodaysWords(text));
-    this.save();
+    // The time of the last change moves only when this start changed something, such as a run that the last stop cut off.
+    const saved = store.getMeta(SETTINGS_KEY);
+    if (saved === null) store.setMeta(SETTINGS_KEY, this.stored());
+    else if (saved !== this.stored()) this.save();
     // A mark that ended while an earlier build ran goes from the disk too, or it would count again as
     // soon as that build picks the first plan once more.
     this.saveSorting();
   }
 
-  private save() {
+  /** When something of it last changed. Open pages compare it with what they have. */
+  get updatedAt(): string | null {
+    return this.state.updatedAt;
+  }
+
+  private stored(): string {
     // Read anew each time the settings are read, so neither is stored here.
     const { profile: _profile, sorting: _sorting, ...stored } = this.state;
-    this.store.setMeta(SETTINGS_KEY, JSON.stringify(stored));
+    return JSON.stringify(stored);
+  }
+
+  private save() {
+    // Later than before in any case, so a page also sees two changes at once, and one after the clock was set back.
+    this.state.updatedAt = new Date(Math.max(Date.now(), Date.parse(this.state.updatedAt ?? '') + 1 || 0)).toISOString();
+    this.store.setMeta(SETTINGS_KEY, this.stored());
   }
 
   private saveSorting() {
@@ -469,7 +485,6 @@ export class AutomationService {
       if (enabled && Object.hasOwn(enabled, task.id)) task.enabled = enabled[task.id];
     }
     this.changes += 1;
-    this.state.updatedAt = new Date().toISOString();
     if (plan) this.savePicks();
     else this.save();
     const { settings } = this;
@@ -522,7 +537,6 @@ export class AutomationService {
   private note(text: string | null) {
     if (this.state.providerNote === text) return;
     this.state.providerNote = text;
-    this.state.updatedAt = new Date().toISOString();
     this.save();
   }
 
@@ -752,12 +766,13 @@ export class AutomationService {
       task.lastSummary = task.lastError = task.lastDurationMs = null;
       try {
         this.save();
+        this.announce();
         const definition = tasks.find((entry) => entry.id === task.id)!;
         const result: TaskResult = await definition.run({
           closed: outcome.closed,
           store: this.store, config: this.config, settings, signal: controller.signal,
           planName: this.planNames.get(settings.provider) ?? settings.provider,
-          permit: () => this.permit(basis, controller.signal), comms: this.comms,
+          permit: () => this.permit(basis, controller.signal), byHand: trigger !== 'scheduled', comms: this.comms,
           mayRead: () => {
             const hidden = this.comms?.hiddenGroups() ?? new Set<string>();
             return (row) => this.config.workspaces.some(({ id }) => id === row.workspace) && !isHidden(row, hidden);
@@ -1094,7 +1109,7 @@ async function reconcileComms({ store, config, settings, signal, permit, mayRead
       if (before) return ended(soFar(), '', before);
       // Of the colleagues in the settings, only those who are part of these conversations go along.
       const isPart = (member: string) => batch.some(({ item }) =>
-        item.messages?.some(({ sender }) => isOperatorSender(sender, [member])) || item.fullText?.toLowerCase().includes(member.toLowerCase()));
+        item.messages?.some(({ sender }) => isTeammate(sender, [member])) || item.fullText?.toLowerCase().includes(member.toLowerCase()));
       const result = await runStructuredLlm(config, settings,
         prompt('Return resolvedIds only when the operator or a teammate already answered every pending request publicly to the requester. Internal comments (visibility: "internal_comment") are private team notes NOT sent to the external contact and NEVER answer an external contact question. A question followed by thanks alone remains open.', {
           team: team.filter(isPart), conversations: batch.map(({ item, evidence }) => ({
@@ -1119,10 +1134,10 @@ async function reconcileComms({ store, config, settings, signal, permit, mayRead
 }
 
 /** Writes nothing without a plan. The panel then shows what is found without one. */
-async function summarizeComms({ config, settings, planName, signal, permit, mayRead, comms }: TaskContext): Promise<TaskResult> {
+async function summarizeComms({ config, settings, planName, signal, permit, byHand, mayRead, comms }: TaskContext): Promise<TaskResult> {
   if (!comms) return { summary: '' };
   return summarizeWhoWaits(comms, {
-    name: planName, permit, mayRead: (person) => mayRead()(person), signal,
+    name: planName, id: `${settings.provider} ${settings.model}`, permit, byHand, mayRead: (person) => mayRead()(person), signal,
     ask: (question, schema, validator, allow) => runStructuredLlm(config, settings, question, schema, validator, signal, allow),
   });
 }
