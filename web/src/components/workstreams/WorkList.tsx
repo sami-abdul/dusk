@@ -1,10 +1,14 @@
-import { Fragment, useRef, type ReactNode, type RefObject } from 'react';
-import { ChevronRight, CircleDashed } from 'lucide-react';
+import { WORK_NAME_MAX } from '@dusk/shared';
+import { Fragment, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { ChevronRight, CircleDashed, NotebookPen } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { useHold } from '@/hooks/useHold';
+import { isNewGroup } from '@/lib/workstreams-changes';
 import type { WorkHit, WorkSection } from '@/lib/workstreams-list';
 import { looseLine } from '@/lib/workstreams-words';
-import { WorkRow } from './WorkRow';
+import { NameField } from './NameField';
+import { DotsButton, WorkRow, type LineActs } from './WorkRow';
 import type { Chosen } from './useWorkDetails';
 
 type Register = (index: number, el: HTMLElement | null) => void;
@@ -23,11 +27,46 @@ function FoldLine({ index, register, icon: Icon = ChevronRight, onPress, childre
   );
 }
 
-export interface WorkListProps {
+/** The name of a group. A press shows what the group is about, and the menu changes it. */
+function GroupLine({ index, register, id, name, count, chosen, held, naming, onOpen, onMenu, onNamed, typedName }: LineActs & {
+  index: number; register: Register; id: string; name: string; count: number; chosen: boolean; held: boolean; naming: boolean; onOpen: (groupId: string) => void;
+}) {
+  const one: Chosen = { kind: 'group', id };
+  const ref = useRef<HTMLDivElement>(null);
+  useRegisterFluidHoverItem(register, index, ref);
+  const hold = useHold((at) => onMenu(one, at));
+  return (
+    <div
+      ref={ref}
+      className="work-group"
+      data-work-group-line={id}
+      data-work-chosen={chosen ? '' : undefined}
+      data-work-held={held ? '' : undefined}
+      {...hold}
+      onClick={() => onOpen(id)}
+    >
+      <h2 className="flex min-w-0">
+        {naming
+          ? <NameField value={name} label={`New name for ${name}`} max={WORK_NAME_MAX} className="work-name-field" typed={typedName} onDone={(next, byKey) => onNamed(one, next, byKey)} />
+          : <button type="button" className="work-group-name" title={name}>{name}</button>}
+      </h2>
+      {count > 0 && <span className="work-group-count">{count}</span>}
+      <DotsButton name={name} held={held} onPress={(button) => onMenu(one, button)} />
+    </div>
+  );
+}
+
+export interface WorkListProps extends LineActs {
   sections: readonly WorkSection[];
   /** The name of a workstream's group, for the pinned ones, which stand outside theirs. */
   groupName: (groupId: string) => string;
   chosen: Chosen | null;
+  /** The one whose menu is open. */
+  held: Chosen | null;
+  /** The one whose name is being typed in the list. */
+  naming: Chosen | null;
+  /** Whether the mouse can take a workstream to another group. */
+  drags: boolean;
   /** The workstream that shows its tasks. */
   open: string | null;
   /** On a phone a press opens a page and nothing unfolds. */
@@ -39,7 +78,7 @@ export interface WorkListProps {
   nowMs: number;
   hoverRef: RefObject<HTMLDivElement | null>;
   onOpen: (id: string) => void;
-  onOpenLoose: (groupId: string) => void;
+  onOpenGroup: (groupId: string) => void;
   onNear: (id: string) => void;
   onUnfold: (groupId: string) => void;
   /** What the open workstream holds. */
@@ -48,22 +87,35 @@ export interface WorkListProps {
 
 /** The groups with their workstreams. The quiet ones of a group stand behind one line. */
 export function WorkList({
-  sections, groupName, chosen, open, phone, unfolded, moving, nowMs, hoverRef, onOpen, onOpenLoose, onNear, onUnfold, children,
+  sections, groupName, chosen, held, naming, drags, open, phone, unfolded, moving, nowMs, hoverRef, onOpen, onOpenGroup, onNear, onUnfold, onMenu, onNamed, typedName, children,
 }: WorkListProps) {
   const hover = useFluidHover(hoverRef, { axis: 'y' });
+  /** The line of a group that was pressed. Its name and what belongs to no workstream open the same panel, and one of them is marked. */
+  const [pressed, setPressed] = useState<'name' | 'loose'>('name');
+  const openGroup = (line: typeof pressed) => (id: string) => {
+    setPressed(line);
+    onOpenGroup(id);
+  };
+  const is = (one: Chosen | null, kind: Chosen['kind'], id: string) => one?.kind === kind && one.id === id;
   let index = 0;
   const row = (hit: WorkHit, pinned = false) => (
     <WorkRow
       key={hit.row.id}
       hit={hit}
       index={index++}
-      chosen={chosen?.kind === 'work' && chosen.id === hit.row.id}
+      chosen={is(chosen, 'work', hit.row.id)}
       open={phone ? null : open === hit.row.id}
       groupName={pinned ? groupName(hit.row.groupId) : null}
+      held={is(held, 'work', hit.row.id)}
+      naming={is(naming, 'work', hit.row.id)}
+      drags={drags}
       nowMs={nowMs}
       registerItem={hover.registerItem}
       onOpen={onOpen}
       onNear={onNear}
+      onMenu={onMenu}
+      onNamed={onNamed}
+      typedName={typedName}
     >
       {open === hit.row.id ? children : undefined}
     </WorkRow>
@@ -71,14 +123,24 @@ export function WorkList({
   return (
     <div ref={hoverRef} {...hover.handlers} className="relative">
       <FluidHoverHighlight hover={hover} hidden={moving} className="rounded-[11px]" />
-      {sections.map(({ id, name, pinned, count, rows, quiet, loose }) => {
+      {sections.map(({ id, name, pinned, count, rows, quiet, loose, found }) => {
         const shown = unfolded.has(id);
         return (
           <section key={id} data-work-group={id} aria-label={name} className="pt-3.5 max-md:pt-3">
-            <div className="flex h-[30px] items-center gap-[7px] pr-1.5 pl-3 max-md:pl-2.5">
-              <h2 className="min-w-0 truncate text-[13px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>{name}</h2>
-              {count > 0 && <span className="text-[11.5px] tabular-nums text-[var(--ink-tertiary)]">{count}</span>}
-            </div>
+            {/* A new group has no ID until the server answers, so nothing can be done with it yet */}
+            {pinned || isNewGroup(id) ? (
+              <div className="work-group">
+                <h2 className="work-group-name">{name}</h2>
+                <span className="work-group-count">{count}</span>
+              </div>
+            ) : (
+              <GroupLine index={index++} register={hover.registerItem} id={id} name={name} count={count} chosen={is(chosen, 'group', id) && (pressed === 'name' || !loose)} held={is(held, 'group', id)} naming={is(naming, 'group', id)} onOpen={openGroup('name')} onMenu={onMenu} onNamed={onNamed} typedName={typedName} />
+            )}
+            {found && (
+              <FoldLine index={index++} register={hover.registerItem} icon={NotebookPen as typeof ChevronRight} data-work-group-found={id} onPress={() => openGroup('name')(id)}>
+                <b>Context</b>&ensp;{found}
+              </FoldLine>
+            )}
             {rows.map((hit) => row(hit, pinned))}
             {quiet.length > 0 && (
               <Fragment>
@@ -95,8 +157,8 @@ export function WorkList({
                 register={hover.registerItem}
                 icon={CircleDashed as typeof ChevronRight}
                 data-work-loose={id}
-                data-work-chosen={chosen?.kind === 'group' && chosen.id === id ? '' : undefined}
-                onPress={() => onOpenLoose(id)}
+                data-work-chosen={is(chosen, 'group', id) && pressed === 'loose' ? '' : undefined}
+                onPress={() => openGroup('loose')(id)}
               >
                 <b>{looseLine(loose)}</b>&ensp;without a workstream
               </FoldLine>

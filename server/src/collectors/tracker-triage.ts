@@ -1,5 +1,6 @@
-import type { NeedsOperatorItem, Priority, TrackerItem } from '../types.js';
+import type { InboxCard, NeedsOperatorItem, PreferenceRule, Priority, TrackerItem } from '../types.js';
 import { endOfPersonDay } from '../person-time.js';
+import { evaluateCardWithRules } from '../services/preferences.js';
 
 /**
  * What a tracker triage card says about a workspace's due items, in the order given. The sync builds
@@ -38,5 +39,40 @@ export function trackerTriageContent(list: readonly TrackerItem[]) {
     sender: tracker,
     channel: tracker,
     trackerItemIds: list.map((x) => x.id),
+  };
+}
+
+/**
+ * A triage card with only the items `keep` names, described from `rows`, what the store holds of them. Nothing it
+ * showed of its other items stays on it, its priority included: that comes from the items it keeps and the
+ * operator's rules, as a new card's would, unless the operator set it. An item the store no longer holds cannot be
+ * described; a card none of whose items can be shows only their count.
+ */
+export function withDueItems(
+  card: InboxCard, keep: readonly string[], rows: readonly TrackerItem[], rules: PreferenceRule[]
+): InboxCard {
+  const count = `${keep.length} tracker item${keep.length === 1 ? '' : 's'} due`;
+  const content = rows.length > 0 ? trackerTriageContent(rows) : null;
+  const shown = {
+    title: content?.title ?? count,
+    summary: content?.summary ?? count,
+    ...(content ? { sender: content.sender, channel: content.channel } : {}),
+  };
+  const basePriority: Priority = content?.priority ?? 'normal';
+  const evaluated = evaluateCardWithRules({ ...card, ...shown, basePriority, priority: basePriority }, rules);
+  // Positions in the old item list mean nothing in the new one.
+  const { changedItemIndices: _positions, ...metadata } = card.metadata;
+  return {
+    ...card,
+    ...shown,
+    body: content?.body ?? '',
+    items: content?.items ?? [],
+    defaultDeadlinePkt: content?.defaultDeadlinePkt ?? null,
+    dueAt: content?.dueAt ?? null,
+    basePriority,
+    ...(card.manualPriorityOverride ? {} : {
+      priority: evaluated.priority, score: evaluated.score, appliedRuleIds: evaluated.appliedRuleIds,
+    }),
+    metadata: { ...metadata, trackerItemIds: [...keep] },
   };
 }
