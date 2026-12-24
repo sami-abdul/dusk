@@ -367,7 +367,7 @@ export class Connector {
     return this.deps.machine(this.deps.config.t3EnvironmentId);
   }
 
-  /** What T3 here gives for a machine it links to: a code made for this one use, and where that machine is. */
+  /** What T3 here gives for a machine it links to: a code made for this one use, and where it may go, the best address first. */
   private async code(id: string, run: Run) {
     const { config } = this.deps;
     const problem = localCredentialProblem(config);
@@ -376,14 +376,16 @@ export class Connector {
       // Another profile's T3 says so itself. Anything else is a T3 that does not run here.
       throw error instanceof HostError && error.status === 409 ? error : new HostError(SAY.local, 503);
     });
-    return this.asker.code({ target: local.target, environmentId: local.info.environmentId }, id, this.limit(PRESS_BOUNDS.askMs, run));
+    const { credential, urls } = await this.asker.code(
+      { target: local.target, environmentId: local.info.environmentId }, id, this.limit(PRESS_BOUNDS.askMs, run));
+    const targets = usableTargets([...urls, ...this.deps.link(id)?.targets.map((to) => to.origin) ?? []], config.allowInsecureLan)
+      .sort((a, b) => routeOrder.indexOf(a.kind) - routeOrder.indexOf(b.kind) || Number(b.origin.startsWith('https:')) - Number(a.origin.startsWith('https:')));
+    return { credential, targets };
   }
 
   /** Pairs a machine through T3's link: a code made for this press alone, used once, where T3 said the machine is. */
   private async connectLinked(id: string, attempt: Attempt) {
-    const { credential, urls } = await this.code(id, attempt);
-    const targets = usableTargets([...urls, ...this.deps.link(id)?.targets.map((to) => to.origin) ?? []], this.deps.config.allowInsecureLan)
-      .sort((a, b) => routeOrder.indexOf(a.kind) - routeOrder.indexOf(b.kind) || Number(b.origin.startsWith('https:')) - Number(a.origin.startsWith('https:')));
+    const { credential, targets } = await this.code(id, attempt);
     if (!targets.length) throw new HostError(SAY.address, 409);
     const reached = await this.reach(targets, id);
     if (!reached.length) throw new LinkRefused('unreachable');
@@ -408,40 +410,43 @@ export class Connector {
   }
 
   /**
-   * Whether T3 here can give a code for this machine now, nothing else is about to connect it, and the last try is long
-   * enough ago. The code would go to `at`, so T3 here must know the machine there. What a machine says of itself is no proof:
-   * one that came with a pasted link can say that it is another.
+   * Whether one press could connect this machine now, nothing else is about to, and the last try is long enough ago. T3
+   * here says itself whether it reaches that machine: what its list says of that may be old.
    */
-  private mayRenew(id: string, at: Target): boolean {
-    const link = this.deps.link(id), attempt = this.attempts.get(id);
-    if (!link?.targets.some((to) => to.origin === at.origin)) return false;
+  private mayRenew(id: string): boolean {
+    const attempt = this.attempts.get(id);
     // The person who disconnected this device wants its T3 left alone.
     const here = this.deps.machine(this.deps.config.t3EnvironmentId)?.status === 'online';
-    return here && this.again(id, false) === 'press' && link.status !== 'unreachable' && link.status !== 'expired'
+    return here && this.again(id, false) === 'press' && this.deps.link(id)?.status !== 'expired'
       && (!attempt || attempt.failure !== null) && !this.renewals.has(id) && Date.now() >= (this.renewAgain.get(id) ?? 0);
   }
 
   /**
    * Gets a machine that is connected its next session in the last days of the one it has, so that nobody has to press
-   * again each month. It goes the way of a press, through T3's link, and over the address in use. What the person decided
-   * stands. The next session may do what this one may, and no more. T3 there must still take this one right before it is
-   * handed the code, and once more after, because one that was ended there comes back with a press alone. This one stays in
-   * use until T3 there takes the next, and until what is being sent has its answer. A try that fails leaves the connection
-   * as it is and says nothing on the screen, and another follows later.
+   * again each month. It goes the way of a press, through T3's link, and to an address that T3 here gives. The one in use
+   * may be another, which the machine named itself, and what a machine says of itself is no proof: one that came with a
+   * pasted link can say that it is another. What the person decided stands. The next session may do what this one may, and
+   * no more. T3 there must still take this one right before it is handed the code, and once more after, because one that
+   * was ended there comes back with a press alone. This one stays in use until T3 there takes the next, and until what is
+   * being sent has its answer. A try that fails leaves the connection as it is and says nothing on the screen, and another
+   * follows later.
    */
   async renew(machine: T3HostAdapter): Promise<void> {
     const { id } = machine.host;
     const inUse = machine.endingWithin(RENEWAL.lastMs);
-    if (!inUse || !this.mayRenew(id, inUse.to)) return;
-    const { to, session } = inUse;
+    if (!inUse || !this.mayRenew(id)) return;
+    const { session } = inUse;
     const run: Run = { cut: new AbortController() };
-    const allows = (one: AuthSession) => verifySession(to, one, this.limit(PRESS_BOUNDS.reachMs, run));
     let step: 'code' | 'check' | 'trade' = 'code', waitMs = RENEWAL.soonMs;
     this.renewals.set(id, run);
     try {
-      const { credential } = await this.code(id, run);
+      const { credential, targets } = await this.code(id, run);
       step = 'check';
-      await describe(to, this.limit(PRESS_BOUNDS.reachMs, run), id);
+      const own = targets.filter(({ origin }) => origin === inUse.to.origin);
+      const [reached] = await this.reach(own.length ? own : targets, id);
+      if (!reached) throw new LinkRefused('unreachable');
+      const { to } = reached;
+      const allows = (one: AuthSession) => verifySession(to, one, this.limit(PRESS_BOUNDS.reachMs, run));
       const now = await allows(session);
       const rights = MACHINE_SCOPES.filter((scope) => now.includes(scope));
       step = 'trade';
@@ -460,7 +465,7 @@ export class Connector {
         await allows(session);
       }
       run.cut.signal.throwIfAborted();
-      machine.renew(next, earlier);
+      machine.renew({ ...next, scopes: given }, earlier);
     } catch {
       // The machine goes on with the session it has. The log says how far this one came, and not for which machine.
       if (!run.cut.signal.aborted && !this.deps.closing.aborted) {

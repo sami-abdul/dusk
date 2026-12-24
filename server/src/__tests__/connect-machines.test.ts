@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRAND } from '@dusk/shared/brand';
+import { planCheckId } from '@dusk/shared/sorting';
 import type { EnvironmentView, MachineConnection, QuietHoursConfig, SetupMap, SetupMapMachine } from '@dusk/shared/types';
 import { SIGNED_OUT_UNSAVED } from '../access/asker.js';
 import { SignIns } from '../access/sign-ins.js';
@@ -24,7 +25,7 @@ import { HostError, type AuthSession, type Environment, type Route, type RouteKi
 import { clientName } from '../this-computer.js';
 import type { InboxCard } from '../types.js';
 import { date, installCommand, networks, row, standInT3, WORKING_READER, type Link, type StandIn } from './stand-in-t3.js';
-import { COMMAND, THREAD } from './t3-contract.js';
+import { COMMAND, REFRESH, THREAD } from './t3-contract.js';
 
 /*
  * One press connects a machine this device's T3 links to, over whichever route works. The stand-ins
@@ -114,7 +115,7 @@ async function desk() {
   };
 
   const open = async () => {
-    const { app, store, environments } = await createApp({ dbPath, disableTimer: true, uploadsDir: path.join(root, 'uploads'),
+    const { app, store, sync, environments } = await createApp({ dbPath, disableTimer: true, uploadsDir: path.join(root, 'uploads'),
       configOverride: { t3DataDir: dir, t3CliBin: cli, t3HistoryBin: reader, t3EnvironmentId: laptop.id, apiToken: null } });
     let closed = false;
     const close = async () => { if (!closed) { closed = true; await app.close(); } };
@@ -143,7 +144,7 @@ async function desk() {
       return ask('POST', `/api/cards/${encodeURIComponent(card.id)}/reply`,
         { message: 'Blue', expectedAskMessageId: card.askMessageId, clientRequestId: randomUUID(), markDone: true });
     };
-    return { app, store, environments, close, secrets, call, map, machine, stands, press, until, environment, reply };
+    return { app, store, sync, environments, close, secrets, call, map, machine, stands, press, until, environment, reply };
   };
   /** How often the command was asked for this, by its first words. */
   const ran = (what: string) => {
@@ -1834,11 +1835,14 @@ describe('The connection to another machine in its last days', () => {
   const REPLIES = ['orchestration:read', 'orchestration:operate'];
   /**
    * This device and Studio on Dusk, with this many days left of the session that Studio's T3 gave. It gives the next one a
-   * month. With `scopes` an earlier version paired Studio, for these rights. Else a press did.
+   * month. With `scopes` an earlier version paired Studio over Tailscale, for these rights. Else a press did. T3 here has
+   * it at `urls`.
    */
-  async function lastDays(days = 3, scopes?: string[], urls = [TAILSCALE]) {
+  async function lastDays(days = 3, scopes?: string[], urls = [TAILSCALE], first?: (d: Awaited<ReturnType<typeof desk>>) => void) {
     const d = await desk();
+    first?.(d);
     const studio = await d.link('studio', urls);
+    await d.net.lead(TAILSCALE, studio);
     studio.state.sessionSeconds = days * DAY;
     if (scopes) {
       studio.auth.expiresAt = Date.now() + days * DAY * 1000;
@@ -1969,6 +1973,7 @@ describe('The connection to another machine in its last days', () => {
       { requestId: 'request', itemId: 'item', mark: 'mark', questions: [] }, {}).then(() => 200, (error: HostError) => error.status), 409],
     ['a new thread', 'server.getConfig', async ({ dusk }) => (await dusk.app.inject({ method: 'POST', url: '/api/threads/start',
       payload: { environmentId: 'studio', projectId: 'project-1', message: 'Build the winter sale page.', clientRequestId: randomUUID() } })).statusCode, 200],
+    ['a look at a plan', REFRESH, ({ dusk }) => dusk.sync.checkAgain(planCheckId('studio', 'provider')).then(() => 200), 200],
   ])('lets %s get its answer first', async (_, request, send, status) => {
     const all = await lastDays();
     const { dusk, studio, first, pass, codes } = all;
@@ -2151,7 +2156,7 @@ describe('The connection to another machine in its last days', () => {
   it.each<[string, StandIn['state']['endpoints']]>([
     ['nobody names', []],
     ['only that machine itself names', [{ kind: 'lan', httpBaseUrl: LAN }]],
-  ])('is not asked for over an address that %s', async (_, endpoints) => {
+  ])('hands no code to an address that %s', async (_, endpoints) => {
     const d = await desk();
     const studio = await d.link('studio', ['https://sleeps.example.ts.net']);
     d.net.shut('https://sleeps.example.ts.net');
@@ -2165,7 +2170,52 @@ describe('The connection to another machine in its last days', () => {
     expect((await dusk.call('POST', '/pair', { mode: 'direct', link: LAN + '/pair#token=' + studio.code })).status).toBe(200);
     await dusk.until('studio', 'connected');
     await dusk.environments.checkLocal();
-    expect([d.laptop.state.pairClientAsked, studio.state.codesTried.length]).toEqual([[], 1]);
+    expect([d.laptop.state.pairClientAsked, studio.state.codesTried.length]).toEqual([['studio'], 1]);
+  });
+
+  it('goes over an address that T3 here has while the one in use is another', async () => {
+    const { dusk, studio, first, pass } = await lastDays(3, REPLIES, [LAN]);
+    const uses = () => vi.waitFor(async () => expect(await dusk.stands('studio')).toMatchObject({ state: 'connected', route: 'tailscale' }), PATIENT);
+    await uses();
+    const trade = vi.spyOn(transport, 'exchange');
+    await pass();
+    expect(trade.mock.calls.map(([to]) => to.origin)).toEqual([LAN]);
+    studio.endSessions(first);
+    await uses();
+  });
+
+  it('hands no code to anybody for a server that only says it is that machine', async () => {
+    const d = await desk();
+    const studio = await d.link('studio', [TAILSCALE]);
+    const other = await standInT3('studio', cleanup);
+    await d.net.lead(LAN, other);
+    other.auth.expiresAt = Date.now() + 3 * DAY * 1000;
+    stored(d.dbPath, other, REPLIES, { lan: LAN });
+    const dusk = await d.open();
+    await dusk.press('laptop');
+    await dusk.until('laptop', 'connected');
+    await dusk.until('studio', 'connected');
+    await dusk.environments.checkLocal();
+    expect([d.laptop.state.pairClientAsked, studio.state.codesTried, other.state.codesTried]).toEqual([['studio'], [], []]);
+    expect(await dusk.stands('studio')).toMatchObject({ state: 'connected', route: 'lan' });
+  });
+
+  it.each<[string, (all: LastDays) => unknown, (d: LastDays['d']) => void]>([
+    ['did not reach it when it last looked', async ({ d, dusk }) => {
+      d.laptop.state.links[0].status = 'unreachable';
+      await dusk.call('POST', '/probe-all');
+    }, () => undefined],
+    ['says no more than its name', () => undefined, (d) => {
+      d.laptop.state.withheld = ['access:read'];
+      writeFileSync(d.cli, readFileSync(d.cli, 'utf8').replace("'environment list --json')", '$& exit 1;'), { mode: 0o755 });
+    }],
+  ])('is asked for also when the list of T3 here %s', async (_, does, first) => {
+    const all = await lastDays(3, REPLIES, [TAILSCALE], first);
+    await does(all);
+    await all.pass();
+    expect(all.codes()).toBe(1);
+    all.studio.endSessions(all.first);
+    await all.dusk.until('studio', 'connected');
   });
 
   it('takes the place of the one before on every address', async () => {
@@ -2179,10 +2229,13 @@ describe('The connection to another machine in its last days', () => {
     expect(tokens()).toEqual([studio.auth.token, studio.auth.token]);
   });
 
-  it('leaves an address the one it was paired with by itself, which allows more', async () => {
+  it.each([
+    ['leaves an address the one it was paired with by itself, which allows more', 30, 'connected', 200],
+    ['takes the place of one that allowed more and is over', -1, 'read_only', 403],
+  ] as const)('%s', async (_, days, state, status) => {
     const d = await desk();
     const studio = await d.link('studio', [TAILSCALE, LAN]);
-    const lan = studio.signIn(REPLIES);
+    const lan = { ...studio.signIn(REPLIES), expiresAt: Date.now() + days * DAY * 1000 };
     studio.auth.expiresAt = Date.now() + 3 * DAY * 1000;
     stored(d.dbPath, studio, REPLIES.slice(0, 1), { tailscale: TAILSCALE, lan: LAN }, { lan });
     d.net.shut(LAN);
@@ -2194,8 +2247,18 @@ describe('The connection to another machine in its last days', () => {
     expect(studio.state.codesTried).toHaveLength(1);
     d.net.open(LAN);
     await dusk.call('POST', '/studio/probe');
+    await vi.waitFor(async () => expect((await dusk.environment('studio'))!.routes.map((route) => route.health)).toEqual(['healthy', 'healthy']), PATIENT);
+    await dusk.until('studio', state);
+    expect((await dusk.reply('studio')).status).toBe(status);
+  });
+
+  it('is used where the one before was, whatever T3 there first says that it may do', async () => {
+    const { dusk, studio, first, pass } = await lastDays();
+    const { exchange } = transport;
+    vi.spyOn(transport, 'exchange').mockImplementationOnce(async (...args) => ({ ...await exchange(...args), scopes: REPLIES.slice(0, 1) }));
+    await pass();
+    studio.endSessions(first);
     await dusk.until('studio', 'connected');
-    expect((await dusk.reply('studio')).status).toBe(200);
   });
 
   it('lets the first list of its threads arrive, which would start over', async () => {
@@ -2254,7 +2317,6 @@ describe('The connection to another machine in its last days', () => {
     ['T3 here links to it no more', async ({ d, dusk }) => { d.laptop.state.links = []; await dusk.call('POST', '/probe-all'); }],
     ['the link in T3 may do little', async ({ d, dusk }) => { d.laptop.state.links[0].access = 'read-only'; await dusk.call('POST', '/probe-all'); }],
     ['the link in T3 has ended', async ({ d, dusk }) => { d.laptop.state.links[0].status = 'expired'; await dusk.call('POST', '/probe-all'); }],
-    ['T3 here cannot reach it', async ({ d, dusk }) => { d.laptop.state.links[0].status = 'unreachable'; await dusk.call('POST', '/probe-all'); }],
   ])('asks T3 for nothing while %s', async (_, does) => {
     const all = await lastDays();
     await does(all);

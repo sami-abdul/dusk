@@ -193,22 +193,23 @@ T3 lists every client that may use it. Each session Dusk has in a T3 SHALL say t
 - **THEN** T3 on Studio lists `t3 pair`, as it does the person's browsers, and `Dusk on Laptop` in the line below
 
 ### Requirement: A Connection To Another Machine Is Renewed Before It Ends
-T3 lets the session of a machine live for 30 days. In the last seven of them the server SHALL get the next one by itself, the way a press does: this device's T3 gives a code for that machine, and that machine trades it for a session. It SHALL hand the code to the address in use alone, and only when this device's T3 has that address in its link, whatever the machine says of itself. Right before that, and once more before the next session is used, the machine SHALL say that it still takes the one in use, so one that the person revoked there never leads to another. The next one SHALL have exactly the permissions of the one in use, whatever the code allows, and SHALL be left unused when T3 gives others, or one that ends no later. The one in use SHALL stay in use until the machine takes the next, and until what the person is sending there, such as a reply, has its answer. The next SHALL then take its place at once, on every address of the machine except one that was paired by itself and may do more. A disconnect SHALL also name the entry that a renewal may have left there unused. The machine keeps its name, settings and cards.
+T3 lets the session of a machine live for 30 days. In the last seven of them the server SHALL get the next one by itself, the way a press does: this device's T3 gives a code for that machine, and that machine trades it for a session. It SHALL hand the code to one address alone, which this device's T3 gives for that machine: the one in use when T3 gives that one, else the best that answers as that machine, whatever the machine says of itself. Right before that, and once more before the next session is used, the T3 at that address SHALL say that it still takes the one in use. So one that the person revoked there never leads to another, and none leads from a server that only says it is that machine. The next one SHALL have exactly the permissions of the one in use, whatever the code allows, and SHALL be left unused when T3 gives others, or one that ends no later. The one in use SHALL stay in use until the machine takes the next, and until what the person is sending there, such as a reply, has its answer. The next SHALL then take its place at once, on every address of the machine except one that was paired by itself and may do more. A disconnect SHALL also name the entry that a renewal may have left there unused. The machine keeps its name, settings and cards.
 
 The server SHALL ask for nothing while the machine is asleep, and SHALL renew it once it is back, as long as its session holds. Nor SHALL it ask while this device is disconnected, turned off or closed, or where one press could not connect the machine. After a try that failed it SHALL wait an hour, or a day when that machine was handed the code, because T3 there lists each session it gave. A session that ended, was refused or was revoked SHALL come back with a press alone. A disconnect and a press on the machine SHALL cut a renewal off, which SHALL store nothing afterwards. A renewal SHALL say nothing, whether it works or fails: no row, card or alert. The server's log SHALL say of one that failed how far it came, without the name or the address of the machine.
 
 #### Scenario: A month later
 - **WHEN** Studio was connected 23 days ago and is awake
 - **THEN** it stays connected without a press, and nothing on the screen says so
-- **AND** T3 on Studio lists Dusk twice until the older entry is over, and the one it shows as connected is the one in use
+- **AND** T3 on Studio has two sessions of Dusk until the older one is over, and the one it shows as connected is the one in use
 
 #### Scenario: Connected for reading alone
 - **WHEN** Studio was connected for reading alone, and the link in this device's T3 allows everything
 - **THEN** Studio can be read after the renewal, and not answered
 
 #### Scenario: An address that only the machine itself names
-- **WHEN** Studio was connected with a pasted link, and this device's T3 links to Studio at another address
-- **THEN** the address in use gets no code, also when Studio itself says that this is its address
+- **WHEN** Dusk uses an address that Studio named itself, and this device's T3 links to Studio at another one
+- **THEN** the code goes to the one this device's T3 has, and the next session is used on both
+- **AND** when what answers there does not take the session in use, or nothing answers there, no address gets a code
 
 #### Scenario: Asleep in the last week
 - **WHEN** Studio sleeps as its last week begins and wakes up two days later

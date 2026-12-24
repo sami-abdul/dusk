@@ -388,12 +388,12 @@ export class T3HostAdapter {
     for (const route of refused) void this.manager.ask(route);
   }
 
-  /** Whether T3 takes the session of a route for something that it would not take this one for. */
+  /** Whether T3 still takes the session of a route, and for something that it would not take this one for. */
   private mayMore(route: Route, than: AuthSession) {
     if (route.health === 'unauthorized') return false;
     try {
-      const own = this.scopes.get(route.kind) ?? this.store.session(this.host, route.kind).scopes;
-      return MACHINE_SCOPES.some((scope) => own.includes(scope) && !than.scopes.includes(scope));
+      const own = this.store.session(this.host, route.kind), scopes = this.scopes.get(route.kind) ?? own.scopes;
+      return own.expiresAt > Date.now() && MACHINE_SCOPES.some((scope) => scopes.includes(scope) && !than.scopes.includes(scope));
     } catch {
       return false;
     }
