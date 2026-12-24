@@ -5237,7 +5237,7 @@ export async function createApp(opts?: {
         close: z.boolean().optional(),
         dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       })
-      .refine((v) => v.close !== undefined || v.dueDate !== undefined, {
+      .refine((v) => v.close || v.dueDate !== undefined, {
         message: 'Must provide close or dueDate',
       })
       .parse(req.body);

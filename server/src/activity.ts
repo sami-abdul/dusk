@@ -37,8 +37,8 @@ export const dayWords = (day: string) => DAY.format(new Date(day));
 const MOVED_CARDS = /^(?:batch_)?card_(?:done|hidden|snoozed|open)$/;
 /** How a version before this one told of such a press. */
 const BEFORE = /^(?:Marked "(.*)" as|Updated (\d+ cards?) to) (done|hidden|snoozed|open)$/s;
-/** A note that only the code gives, such as `marked_done_in_inbox`. */
-const CODE_NAME = /^[a-z0-9]+(?:_[a-z0-9]+)+$/;
+/** The notes that the page gives by itself. A person can write a reason that looks like one, so each is named. */
+const CODE_NAME = /^(?:marked_done_in_inbox|hidden_by_operator|batch_(?:done|hidden|snoozed|open)_in_inbox)$/;
 
 /** A stored entry as the page shows it: in the words above, and without names that only the code uses. */
 export function shownEntry(entry: AuditEntry): AuditEntry {
