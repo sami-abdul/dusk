@@ -10,7 +10,7 @@ import {
   type StoredAnsweredDecision,
   type StoredAnsweredDecisionsState,
 } from '@dusk/shared/decisions';
-import { ownWords } from '../collectors/closing-card.js';
+import { headingOfDefault, ownWords } from '../collectors/closing-card.js';
 import { classifyDefaultAction, inferCardKindAndPriority } from '../collectors/t3.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import { agreesToWait, isImplicitReferenceApproval, ownDefault, proposedDefaultAction, requiresExplicitAnswer } from './decision-policy.js';
@@ -126,11 +126,11 @@ export function extractValidAnsweredDecisions(
 }
 
 export function isDecisionItemSensitive(
-  item: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction'>
+  item: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'beside'>
 ): boolean {
   const classified = inferCardKindAndPriority(
     'NEEDS YOU',
-    [item.ask, item.context, item.defaultAction].filter(Boolean).join('\n'),
+    [item.ask, item.context, headingOfDefault(item), item.defaultAction].filter(Boolean).join('\n'),
     false
   );
   return classified.kind === 'auth_grant' || classified.kind === 'outbound_draft';
@@ -148,7 +148,7 @@ const withoutMerges = (text: string): string => text.replace(/\bmerg(?:e|es|ed|i
  * never takes away what the rules know. `sensitiveCard`: the whole card is a draft or an access.
  */
 export function asksOnceMore(
-  { ask, context, defaultAction, reading }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'reading'>,
+  { ask, context, defaultAction, beside, reading }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'beside' | 'reading'>,
   offered: DecisionSelectionInput['offered'],
   sensitiveCard = false
 ): boolean {
@@ -164,7 +164,7 @@ export function asksOnceMore(
     does = reading.default!.does;
     if (reading.default!.waits && !proposedDefaultAction(does)) return false;
   }
-  return sensitiveCard || isDecisionItemSensitive({ ask: `${ask}\n${reading.quote}`, context, defaultAction: `${defaultAction}\n${does}` }) ||
+  return sensitiveCard || isDecisionItemSensitive({ ask: `${ask}\n${reading.quote}`, context, beside, defaultAction: `${defaultAction}\n${does}` }) ||
     [ask, reading.quote].some((asked) => !classifyDefaultAction(withoutMerges(does), withoutMerges(asked)).reversible);
 }
 
@@ -307,7 +307,7 @@ export function validateAndComposeDecisions(
     if (olderPage || (d.choice === 'offered' && (!press || !card.askReading || d.reading !== card.askReading.id))) {
       return { ok: false, status: 409, error: `Item ${itemNum} offers other answers by now. Refresh and pick one again.` };
     }
-    const defaultInfo = classifyDefaultAction(item.defaultAction, item.ask + ' ' + (item.context ?? ''));
+    const defaultInfo = classifyDefaultAction(item.defaultAction, [item.ask, item.context, headingOfDefault(item)].filter(Boolean).join(' '));
     const hasRealDefault = Boolean(item.hasDefault && defaultInfo.hasDefault);
     // A default that names no step, such as "wait". Agreeing with one that rests grants nothing and sends nothing to
     // anybody, so it answers a sign-in too, and never says that it was done.

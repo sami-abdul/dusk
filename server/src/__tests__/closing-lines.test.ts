@@ -218,6 +218,12 @@ describe('closing lines with the words below them', () => {
     ['a list that begins on the line, with a default each', `Needs operator: Two things: 1. ${PRICE}\nDefault: the old price\n2. ${HEADLINE}\nDefault: the first one`, each],
     ['dashes that begin on the line', `Needs operator: - ${PRICE}\n- ${HEADLINE}\nDefault: none`, none],
     ['a question right below the default of the first', `Needs operator: ${PRICE}\nDefault: the old price\n${HEADLINE}\nDefault: the first one`, each],
+    ['the same below a long default without a full stop', `Needs operator: ${PRICE}\nDefault: I keep the old price on the page for now and write to the paper about it on Monday\nMay I also drop the old page?\nDefault: I keep it`,
+      [`${PRICE} | I keep the old price on the page for now and write to the paper about it on Monday`, 'May I also drop the old page? | I keep it']],
+    ['the same with no word on the line', `Needs operator:\n${PRICE}\nDefault: I keep the old price on the page for now and write to the paper about it on Monday\nMay I also drop the old page?\nDefault: I keep it`,
+      [`${PRICE} | I keep the old price on the page for now and write to the paper about it on Monday`, 'May I also drop the old page? | I keep it']],
+    ['an order above points that ask', `Needs operator: ${PRICE}.\n- check the March letter\n- Which headline do you like?\nDefault: none`, [`${PRICE}. | none`, 'check the March letter | none', 'Which headline do you like? | none']],
+    ['a need below a point that says "none"', 'Needs operator:\n- None.\n\nI still need your VAT number.', ['I still need your VAT number. | -']],
     ['a topic with a default of its own', `Needs operator: ${PRICE}\nDefault: the old price\n\nThe day of the letter\nDefault: Monday`, [each[0], 'The day of the letter | Monday']],
     ['a second question past a remark', `Needs operator: ${PRICE}\nDefault: the old price\n\nThe tests are green.\n\n${HEADLINE}\nDefault: the first one`, [`${each[0]} + The tests are green.`, each[1]]],
     ['topics below a line that only says that they follow', 'Needs operator: Decisions below\n- The new price\n- The headline\nDefault: none', ['The new price | none', 'The headline | none']],
@@ -282,6 +288,20 @@ describe('closing lines with the words below them', () => {
     for (const words of ['nothing new. Two things are still open.', 'Nothing beyond the two above', 'none until the import has ended', 'None. I tell you when it is live.', 'Nothing needed from you on these two points:\n- the price\n- the headline', 'none\n- tidied the tests\n- moved the logo']) {
       for (const state of ['RUNNING', 'DONE']) expect(asks(`Needs operator: ${words}\nDefault: none`, state).items, words).toEqual([]);
     }
+  });
+
+  it('ask under NEEDS YOU for what stands below "none" and its default, unless that is only a link', () => {
+    expect(asks('Needs operator: none\nDefault: none\n\nI still need your VAT number.').items).toEqual(['I still need your VAT number. | -']);
+    expect(asks(`Needs operator: none\nDefault: none\n\nPR: https://example.com/7\n\nTwo things:\n1. ${PRICE}\n2. ${HEADLINE}`).items).toEqual([`${PRICE} | - + PR: https://example.com/7`, `${HEADLINE} | -`]);
+    expect(asks('Needs operator: none\nDefault: none\n\nPR: https://example.com/7').items).toEqual([]);
+  });
+
+  it('ask about what they name after "nothing needs your approval"', () => {
+    for (const words of ['Nothing needs your approval except pricing.', 'Nothing needs your approval but pricing.', 'Nothing requires your input besides Dana.']) {
+      for (const state of ['NEEDS YOU', 'RUNNING', 'DONE']) expect(asks(`Needs operator: ${words}`, state).items, `${state} ${words}`).toEqual([`${words} | -`]);
+    }
+    expect(asks('Needs operator: Nothing needs your approval until Monday').items).toHaveLength(1);
+    expect(asks('Needs operator: Nothing needs your sign-off right now.').items).toEqual([]);
   });
 
   it('are read in no time when somebody builds a list that never ends', () => {

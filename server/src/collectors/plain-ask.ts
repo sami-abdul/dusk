@@ -374,10 +374,10 @@ const LOOK = any(...[
 ].map((wish) => `^(?:(?:and|so|but|then|now|please|just) )*(?:${wish})`));
 /** What can follow "and" in the wish for a look. Any other word can be something to do, such as "send it to the bank". */
 const LOOKS_ON = '(?:(?:then|also|please|just|maybe) )*(?:look|(?:have|take) an? (?:\\w+ )?look|test|try|check|see|tell me|let me know|say (?:what|how)|' +
-  'the|an?|this|that|these|those|it|its|they|them|their|your|my|our|all|both|every\\w*|any\\w*|if|whether|how|what|on|in|at|with|for|from|by)\\b';
+  'the|an?|this|that|these|those|it|its|they|them|their|your|my|our|all|both|every\\w*|any\\w*|whether|how|what)\\b';
 /** With a choice in it, something to do, send or say, or what the agent does next, that is more than a look. */
 const MORE_THAN_LOOK = any(
-  `\\b(?:and|then) (?!${LOOKS_ON})\\w`,
+  `\\b(?:and|then),? (?!${LOOKS_ON})\\w`,
   '\\b(?:which|or|should|(?:send|give|show) me|(?:and|so|then|before|when|until) (?:i|we)|(?:i|we) can|can (?:i|we))\\b',
   '\\b(?:approve|confirm|merge|sign|pay|fill in|choose|pick|decide|publish|deploy|delete|reply|answer)\\b',
   '\\b(?:tell me|let me know) (?!what you (?:think|like)|what (?:is|to|should)|how|if|whether|that|about|your (?:thoughts|opinion))',
