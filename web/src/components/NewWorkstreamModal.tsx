@@ -32,7 +32,7 @@ const LABEL = 'mb-1 block text-[12px] leading-[16px] font-medium text-[var(--ink
 const HINT = 'text-[12px] leading-[16px]';
 const FIELD = cn(
   'h-9 w-full min-w-0 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-raised)] px-2.5 text-[13px] text-[var(--ink)] outline-none',
-  'placeholder:text-[var(--ink-muted)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:opacity-60 pointer-coarse:h-11',
+  'placeholder:text-[var(--ink-muted)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:opacity-60',
   fieldTouchClass
 );
 
@@ -282,7 +282,7 @@ export function NewWorkstreamModal({
           // A drag that marks text may end beside the window. That is no press beside it.
           onPointerDown={(e) => { pressedBeside.current = e.target === e.currentTarget; }}
           onClick={(e) => { if (pressedBeside.current && e.target === e.currentTarget) onClose(); }}
-          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-black/30 p-3 backdrop-blur-[2px] sm:p-4"
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-black/30 [--gap:12px] pt-[max(var(--gap),var(--edge-top,env(safe-area-inset-top)))] pr-[max(var(--gap),env(safe-area-inset-right))] pb-[max(var(--gap),env(safe-area-inset-bottom))] pl-[max(var(--gap),env(safe-area-inset-left))] backdrop-blur-[2px] sm:[--gap:16px]"
         >
           <motion.div
             ref={dialogRef}
@@ -300,7 +300,7 @@ export function NewWorkstreamModal({
               <h2 id="nw-heading" className="text-[15px] leading-[20px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
                 Start a new thread
               </h2>
-              <Button type="button" variant="ghost" size="icon-compact" aria-label="Close" onClick={onClose} className="pointer-coarse:size-11">
+              <Button type="button" variant="ghost" size="icon-compact" aria-label="Close" onClick={onClose}>
                 <X />
               </Button>
             </div>
@@ -374,7 +374,7 @@ export function NewWorkstreamModal({
                     <label htmlFor="nw-message" className={cn(LABEL, 'mb-0')}>First message</label>
                     <div className="flex items-center gap-1">
                       {hasText(form) && !locked && (
-                        <Button type="button" variant="ghost" size="compact" data-clear-text onClick={clearText} className="pointer-coarse:h-11">
+                        <Button type="button" variant="ghost" size="compact" data-clear-text onClick={clearText}>
                           Clear text
                         </Button>
                       )}
@@ -385,7 +385,6 @@ export function NewWorkstreamModal({
                           size="compact"
                           leadingIcon={voice.recording ? MicOff : Mic}
                           disabled={voice.transcribing}
-                          className="pointer-coarse:h-11"
                           onClick={() => {
                             if (voice.recording) return voice.stop();
                             // The words belong to the project on the screen, as typed ones do.
@@ -412,7 +411,7 @@ export function NewWorkstreamModal({
                       start();
                     }}
                     placeholder="Say what the agent should do."
-                    className={cn(FIELD, 'h-auto min-h-28 resize-y py-2.5 text-[14px] leading-[21px] pointer-coarse:h-auto')}
+                    className={cn(FIELD, 'h-auto min-h-28 resize-y py-2.5 text-[14px] leading-[21px]')}
                   />
                   {voice.error && <p role="alert" className={cn(HINT, 'mt-1 text-[var(--u-urgent-ink)]')}>{voice.error}</p>}
                 </div>
@@ -510,14 +509,13 @@ export function NewWorkstreamModal({
                     </BannerDescription>
                     <BannerActions>
                       {!pending.twice && (
-                        <BannerAction variant="primary" data-retry-launch disabled={!canReach} onClick={tryAgain} className="pointer-coarse:h-11">
+                        <BannerAction variant="primary" data-retry-launch disabled={!canReach} onClick={tryAgain}>
                           Try again
                         </BannerAction>
                       )}
                       {!pending.environmentId && (
                         <BannerAction
                           data-start-is-there
-                          className="pointer-coarse:h-11"
                           onClick={() => {
                             finishStart(pending);
                             onClose();
@@ -529,7 +527,6 @@ export function NewWorkstreamModal({
                       <BannerAction
                         variant="ghost"
                         data-discard-uncertain-launch
-                        className="pointer-coarse:h-11"
                         onClick={() => show({ ...now.current, form: takeBack(pending, true), pending: null })}
                       >
                         Change the message
@@ -542,16 +539,16 @@ export function NewWorkstreamModal({
                     <BannerTitle>{BRAND.name} was updated</BannerTitle>
                     <BannerDescription>Your text stays when you reload.</BannerDescription>
                     <BannerActions>
-                      <BannerAction data-chunk-reload onClick={() => window.location.reload()} className="pointer-coarse:h-11">Reload</BannerAction>
-                      <BannerAction variant="ghost" onClick={() => setUpdated(false)} className="pointer-coarse:h-11">Later</BannerAction>
+                      <BannerAction data-chunk-reload onClick={() => window.location.reload()}>Reload</BannerAction>
+                      <BannerAction variant="ghost" onClick={() => setUpdated(false)}>Later</BannerAction>
                     </BannerActions>
                   </Banner>
                 )}
               </div>
 
               <div className="flex items-center justify-end gap-2 border-t border-[var(--hairline)] px-5 py-3">
-                <Button type="button" variant="ghost" onClick={onClose} className="pointer-coarse:h-11">Close</Button>
-                <Button type="submit" loading={Boolean(pending?.running)} disabled={!canStart} className="pointer-coarse:h-11">Start thread</Button>
+                <Button type="button" variant="ghost" onClick={onClose}>Close</Button>
+                <Button type="submit" loading={Boolean(pending?.running)} disabled={!canStart}>Start thread</Button>
               </div>
             </form>
           </motion.div>

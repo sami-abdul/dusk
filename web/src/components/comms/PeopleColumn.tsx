@@ -1,7 +1,8 @@
 import { useMemo, useRef, type ReactNode, type Ref } from 'react';
 import { ChevronDown, MessagesSquare, Search, X } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
-import { DropdownContent, DropdownLabel, DropdownSeparator, DropdownTrigger } from '@/components/ui/dropdown';
+import { MenuContent } from '@/components/Menu';
+import { DropdownLabel, DropdownSeparator, DropdownTrigger } from '@/components/ui/dropdown';
 import { useFluidHover } from '@/hooks/use-fluid-hover';
 import type { ChannelFilter, CommsChannelGroup, PeopleSort, PersonHit } from '@/lib/comms-people';
 import type { IconComponent } from '@/lib/icon-context';
@@ -132,7 +133,7 @@ export function PeopleColumn({
                 </Button>
               }
             />
-            <DropdownContent
+            <MenuContent
               align="start"
               className="w-60"
               collisionPadding={12}
@@ -169,7 +170,7 @@ export function PeopleColumn({
                   ))}
                 </>
               )}
-            </DropdownContent>
+            </MenuContent>
           </Menu>
 
           <Menu>
@@ -180,12 +181,12 @@ export function PeopleColumn({
                 </Button>
               }
             />
-            <DropdownContent align="end" className="w-48" collisionPadding={12} checkedIndex={SORTS.findIndex(({ value }) => value === sort)}>
+            <MenuContent align="end" className="w-48" collisionPadding={12} checkedIndex={SORTS.findIndex(({ value }) => value === sort)}>
               <DropdownLabel>Order</DropdownLabel>
               {SORTS.map(({ value, hint }, i) => (
                 <MenuItem key={value} index={i} label={hint} checked={value === sort} onSelect={() => onSort(value)} />
               ))}
-            </DropdownContent>
+            </MenuContent>
           </Menu>
         </div>
       </div>

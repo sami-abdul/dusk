@@ -1,0 +1,80 @@
+/* What a finger needs, on every page. With a mouse nothing here applies. */
+
+:root {
+  --least-text: 0px;
+}
+
+@media (pointer: coarse) {
+  /* No text under 12px. `vite/least-text.ts` gives every smaller size this floor. */
+  :root {
+    --least-text: 12px;
+    --fs-caption-compact: 12px;
+    --lh-caption-compact: 16px;
+    --fs-micro: 12px;
+    --lh-micro: 16px;
+    --fs-micro-compact: 12px;
+    --lh-micro-compact: 14px;
+  }
+
+  /* Letters that are part of a small drawing. */
+  :is(.onb-avatar, .wa-mac-icon) {
+    --least-text: 0px;
+  }
+
+  /* An iPhone zooms into a field with smaller letters and does not zoom back, whatever rule made them small. */
+  :is(input:not([type='checkbox'], [type='radio'], [type='file'], [type='range']), select, textarea) {
+    min-height: 44px;
+    font-size: 16px !important;
+  }
+
+  /* No button smaller than a fingertip, nor a link that looks like one (`Button asChild`). A control that
+     has to look small reaches past its own edge, with `after:absolute after:-inset-…`, and stays as it
+     is. The glass controls get a larger size where they are used. */
+  @layer base {
+    :is(button, summary, a.isolate, [role='option'], [role^='menuitem']):not(
+        [role='switch'],
+        [class*='after:absolute'],
+        [class*='before:absolute'],
+        [data-glass-host],
+        [data-glass-host] *
+      ) {
+      min-width: var(--least-width, auto);
+      min-height: 44px;
+    }
+
+    /* A button with a picture alone has its width from a class. One with words keeps the width of its
+       words, or a full row would cut into them. */
+    :is(button, a):is(
+        [class~='size-4'],
+        [class~='size-5'],
+        [class~='size-6'],
+        [class~='size-7'],
+        [class~='size-8'],
+        [class~='size-9'],
+        [class~='w-5'],
+        [class~='w-6'],
+        [class~='w-7'],
+        [class~='w-8'],
+        [class~='w-9'],
+        .onb-icon-btn
+      ) {
+      --least-width: 44px;
+    }
+
+    /* The bar over a block of code, which would cut its copy button. */
+    div:has(> [class*='group/copy']) {
+      min-height: 44px;
+    }
+  }
+
+  /* The small cross on a file reaches 6px past its edge by itself. */
+  button[class*='before:-inset-1.5']::before {
+    inset: -12px;
+  }
+
+  .onb-switch::before {
+    content: '';
+    position: absolute;
+    inset: -13px;
+  }
+}
