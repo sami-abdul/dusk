@@ -5,10 +5,13 @@ export const closing = (state, needs = 'none', fallback = 'none') => block(state
 
 export const PROJECTS = { laptop: ['Website', 'Mobile app', 'Invoices'], studio: ['Data pipeline', 'Docs'], office: ['Backups'], attic: ['Photos'] };
 
-/** What a rig starts with. `key` names a thread for the guide and the tests. */
+/**
+ * What a rig starts with. `key` names a thread for the guide and the tests. `shows` is what Dusk has to
+ * show of it: a `card`, the `thread` without one, or `nothing`.
+ */
 export const CONTENT = [
   {
-    key: 'one-ask', machine: 'laptop', project: 'Website', title: 'Pick the headline for the home page',
+    key: 'one-ask', shows: 'card', machine: 'laptop', project: 'Website', title: 'Pick the headline for the home page',
     text: 'Write two headlines for the home page and tell me which one you prefer.',
     steps: [
       { command: 'git log --oneline -3', output: 'a1b2c3d Start Website' },
@@ -16,55 +19,55 @@ export const CONTENT = [
     ],
   },
   {
-    key: 'three-asks', machine: 'studio', project: 'Data pipeline', title: 'Move the nightly import to the new server',
+    key: 'three-asks', shows: 'card', machine: 'studio', project: 'Data pipeline', title: 'Move the nightly import to the new server',
     text: 'Move the nightly import to the new server.',
     steps: [
       { say: `The import runs on the new server. Three things are yours.${block('NEEDS YOU', '\n1. Say how long to keep the old copies: 30 or 90 days\n2. Say who gets the mail when an import fails\n3. Choose the start time: 02:00 or 04:00', '\n1. 30 days\n2. Dana Reyes\n3. 02:00')}` },
     ],
   },
   {
-    key: 'done', machine: 'laptop', project: 'Website', title: 'Fix the broken links in the footer',
+    key: 'done', shows: 'thread', machine: 'laptop', project: 'Website', title: 'Fix the broken links in the footer',
     text: 'Fix the broken links in the footer.',
     steps: [{ command: 'npm test', output: '14 passed' }, { say: `All four footer links work again. The tests pass.${block('DONE', 'none', 'none')}` }],
   },
   {
-    key: 'failed-block', machine: 'studio', project: 'Docs', title: 'Publish the help pages',
+    key: 'failed-block', shows: 'card', machine: 'studio', project: 'Docs', title: 'Publish the help pages',
     text: 'Publish the help pages.',
     steps: [{ say: `The upload stopped because the disk of the test server is full. The old pages are still up.${block('FAILED', 'Free some space on the test server, then tell me to go on', 'I try again tomorrow at 09:00')}` }],
   },
   {
-    key: 'failed-run', machine: 'laptop', project: 'Mobile app', title: 'Build the app for the store',
+    key: 'failed-run', shows: 'card', machine: 'laptop', project: 'Mobile app', title: 'Build the app for the store',
     text: 'Build the app for the store.',
     steps: [{ say: 'Building now.' }, { fail: 'The build tool stopped with code 137.' }],
   },
   {
-    key: 'approval', machine: 'laptop', project: 'Mobile app', title: 'Clean up the old test files', approvals: true,
+    key: 'approval', shows: 'card', machine: 'laptop', project: 'Mobile app', title: 'Clean up the old test files', approvals: true,
     text: 'Clean up the old test files.',
     steps: [{ say: 'I found 212 old files. I want to delete them.' }, { approve: { command: 'rm -r build/old-tests' } }],
   },
   {
-    key: 'question', machine: 'studio', project: 'Data pipeline', title: 'Add a report for March',
+    key: 'question', shows: 'card', machine: 'studio', project: 'Data pipeline', title: 'Add a report for March',
     text: 'Add a report for March.',
     steps: [{ ask: { question: 'Which currency should the report use?', options: ['Euro', 'US dollar', 'Pound'] } }],
   },
   {
-    key: 'settled', machine: 'laptop', project: 'Invoices', title: 'Check the totals of the January invoices',
+    key: 'settled', shows: 'nothing', machine: 'laptop', project: 'Invoices', title: 'Check the totals of the January invoices',
     text: 'Check the totals of the January invoices.', state: 'settled',
     steps: [{ say: `All 41 totals are right.${block('DONE', 'none', 'none')}` }],
   },
   {
-    key: 'archived', machine: 'studio', project: 'Docs', title: 'Old notes about the first version', state: 'archived',
+    key: 'archived', shows: 'nothing', machine: 'studio', project: 'Docs', title: 'Old notes about the first version', state: 'archived',
     text: 'Collect the old notes about the first version.',
     steps: [{ say: `The notes are in one file.${block('DONE', 'none', 'none')}` }],
   },
   {
-    key: 'snoozed', machine: 'laptop', project: 'Invoices', title: 'Send the reminder for invoice 1042', state: 'snoozed',
+    key: 'snoozed', shows: 'thread', machine: 'laptop', project: 'Invoices', title: 'Send the reminder for invoice 1042', state: 'snoozed',
     text: 'Prepare the reminder for invoice 1042.',
     steps: [{ say: `The reminder is ready to send.${block('NEEDS YOU', 'Read the reminder and say if it can go out', 'it waits')}` }],
   },
   {
     // The agent starts a thread and hands work to a subagent with T3's own tools.
-    key: 'parent', machine: 'studio', project: 'Data pipeline', title: 'Speed up the search', text: 'Speed up the search. Get help if you need it.',
+    key: 'parent', shows: 'thread', machine: 'studio', project: 'Data pipeline', title: 'Speed up the search', text: 'Speed up the search. Get help if you need it.',
     steps: [
       {
         tool: 't3_thread_launch',
@@ -80,17 +83,17 @@ export const CONTENT = [
     ],
   },
   {
-    key: 'office-ask', machine: 'office', project: 'Backups', title: 'Sort the backups by date',
+    key: 'office-ask', shows: 'card', machine: 'office', project: 'Backups', title: 'Sort the backups by date',
     text: 'Sort the backups by date.',
     steps: [{ say: `The backups are sorted. The oldest ones take 40 GB.${block('NEEDS YOU', 'Say if backups older than a year may go', 'they stay')}` }],
   },
   {
-    key: 'attic-ask', machine: 'attic', project: 'Photos', title: 'Find the double photos',
+    key: 'attic-ask', shows: 'card', machine: 'attic', project: 'Photos', title: 'Find the double photos',
     text: 'Find the double photos.',
     steps: [{ say: `I found 312 double photos.${block('NEEDS YOU', 'Choose which copy to keep: the newest or the largest', 'the largest')}` }],
   },
   {
-    key: 'running', machine: 'studio', project: 'Docs', title: 'Translate the guide to Spanish', wait: false,
+    key: 'running', shows: 'thread', machine: 'studio', project: 'Docs', title: 'Translate the guide to Spanish', wait: false,
     text: 'Translate the guide to Spanish.',
     steps: [{ say: 'I am on page 3 of 40.' }, { wait: 24 * 3_600_000 }],
   },

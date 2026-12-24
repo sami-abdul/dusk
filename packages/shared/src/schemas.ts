@@ -8,6 +8,7 @@
 import { z } from 'zod';
 import { commsPersonSchema } from './contracts/comms.schema.js';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
+import { alertRefusalSchema, alertSettingsSchema } from './contracts/onboarding.schema.js';
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
 import {
   HOST_CAPABILITY_NAMES,
@@ -408,6 +409,8 @@ export const dashboardSnapshotSchema = z.object({
     subscriptionCount: count,
     vapidPublicKey: nullableText,
     quietHoursPkt: quietHours,
+    settings: alertSettingsSchema.optional(),
+    refusal: alertRefusalSchema.nullable().optional(),
   }),
   voiceStatus: z.object({
     available: z.boolean(),
@@ -454,11 +457,16 @@ export const healthResponseSchema = z.object({
 
 // ---- Requests that act on cards and drafts ----
 
+/** T3 names a message by the agent and the turn that wrote it, so its IDs are long. */
+const askMessageId = z.string().max(512).nullable();
+/** A paired machine's card is named by its machine, its thread and its ask, with T3's ID of each. */
+const cardId = z.string().min(1).max(1400);
+
 /** What the client last saw of a card. A mismatch is refused instead of overwriting newer state. */
 const expectedCardState = z.object({
   status: cardStatus.optional(),
   updatedAt: z.string().nullable().optional(),
-  askMessageId: z.string().max(200).nullable().optional(),
+  askMessageId: askMessageId.optional(),
 });
 const cardExpectations = z.object({
   expectedStatus: expectedCardState.shape.status,
@@ -477,7 +485,7 @@ export const cardReplyRequestSchema = z.object({
   /** After a `later_activity` answer: the ID of the newest later message the person saw. */
   sendAnyway: z.string().min(1).max(4096).optional(),
   lane: z.enum(['min', 'max']).nullable().optional(),
-  expectedAskMessageId: z.string().max(200).nullable().optional(),
+  expectedAskMessageId: askMessageId.optional(),
   expectedQuestionsHash: z.string().min(1).max(128).nullable().optional(),
   expectedBodyHash: z.string().min(1).max(128).optional(),
   expectedDraftBody: z.string().max(50_000).optional(),
@@ -519,7 +527,7 @@ export const cardDecideRequestSchema = z.object({
     .default([]),
   note: z.string().max(8000).optional(),
   lane: z.enum(['min', 'max']).nullable().optional(),
-  expectedAskMessageId: z.string().max(200).nullable().optional(),
+  expectedAskMessageId: askMessageId.optional(),
   attachments: z
     .array(z.object({ path: z.string().min(1).max(512) }))
     .max(10)
@@ -532,7 +540,7 @@ export const cardDecideRequestSchema = z.object({
 
 /** `POST /api/cards/:id/take-default`. The body is optional. */
 export const takeDefaultRequestSchema = z.object({
-  expectedAskMessageId: z.string().max(200).nullable().optional(),
+  expectedAskMessageId: askMessageId.optional(),
   expectedItems: z
     .array(
       z.object({
@@ -565,9 +573,9 @@ export const cardStatusRequestSchema = cardExpectations.extend({
 
 /** `POST /api/cards/batch-status`. */
 export const batchCardStatusRequestSchema = z.object({
-  ids: z.array(z.string().min(1).max(120)).min(1).max(200),
+  ids: z.array(cardId).min(1).max(200),
   expectedCardStates: z.record(expectedCardState).optional(),
-  expectedAskMessageIds: z.record(z.string().max(200).nullable()).optional(),
+  expectedAskMessageIds: z.record(askMessageId).optional(),
   status: cardStatus,
   expectedAskMessageId: expectedCardState.shape.askMessageId,
   snoozedUntil: z.string().datetime().nullable().optional(),
@@ -579,7 +587,7 @@ export const batchCardRestoreRequestSchema = z.object({
   entries: z
     .array(
       z.object({
-        id: z.string().min(1).max(120),
+        id: cardId,
         status: z.enum(['open', 'snoozed', 'done', 'hidden']),
         snoozedUntil: z.string().max(128).nullable().optional(),
         resolvedAt: z.string().max(128).nullable().optional(),

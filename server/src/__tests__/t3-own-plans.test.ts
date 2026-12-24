@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import type { MaintenanceModelConfig } from '@dusk/shared/types';
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
@@ -78,7 +79,7 @@ const noSubscriptions = { listSubscriptions: () => [] };
 const catalog = () => new ProviderCatalogService(config(), null);
 const canRun = (id: string) => Boolean(resolveProviderHomePath(config(), id)?.binaryPath);
 /** The plans as setup lists them, with the server's own lookup deciding which can run. */
-function plansWhile(inUse: string | null, ...providers: object[]) {
+function plansWhile(inUse: MaintenanceModelConfig | null, ...providers: object[]) {
   const t3 = t3Says(...providers);
   return buildMaintenanceCandidates({ providers: catalog().fromT3(noSubscriptions, t3), t3, subscriptions: [], canRun, inUse });
 }
@@ -89,8 +90,9 @@ const readCatalog = async (_fresh: boolean, answer: readonly T3ProviderLimits[] 
   : { providers: (await catalog().getCatalog(noSubscriptions)).providers, live: false };
 const studioSettings = (extra: object = {}) =>
   settings({ providerInstances: { studio: { driver: 'claudeAgent', displayName: 'Studio Max', config: { homePath: file('home', 'studio') }, ...extra } } });
-/** A plan that is off in T3, as T3 answers for it. */
+/** A plan that is off or signed out in T3, as T3 answers for it. */
 const off = { enabled: false, installed: false, status: 'disabled', auth: { status: 'unknown' }, usageLimits: undefined, models: [] };
+const signedOut = { status: 'error', auth: { status: 'unauthenticated' }, usageLimits: undefined, models: [] };
 
 describe('the plans T3 has by itself', () => {
   it('are listed with the name, models and room T3 reports, without the models T3 folds away', () => {
@@ -126,9 +128,36 @@ describe('the plans T3 has by itself', () => {
   });
 
   it('are listed while signed out, with a model to pick, though T3 then names none', () => {
-    const [plan] = plans({ ...codex, status: 'error', auth: { status: 'unauthenticated' }, usageLimits: undefined, models: [] });
+    const [plan] = plans({ ...codex, ...signedOut });
     expect(plan).toMatchObject({ providerInstanceId: 'codex', status: 'signed_out', quota: { healthy: false, note: 'Signed out in T3' } });
     expect(plan.recommendedModel).toBeTruthy();
+  });
+
+  it('keep the model tidying runs on while they are off or signed out, when T3 names none', () => {
+    const pick = { providerInstanceId: 'codex', model: 'gpt-5.6-mini', effort: 'low' };
+    for (const away of [off, signedOut]) {
+      const [plan] = plansWhile(pick, { ...codex, ...away });
+      expect(plan.models.find((m) => m.id === pick.model)).toEqual({
+        id: 'gpt-5.6-mini', label: 'gpt-5.6-mini', efforts: [{ value: 'low', label: 'Low' }], recommendedEffort: 'low',
+      });
+      // Picked without a level, and picked on another plan.
+      expect(plansWhile({ ...pick, effort: null }, { ...codex, ...away })[0].models.at(-1)).toMatchObject({ id: 'gpt-5.6-mini', efforts: [] });
+    }
+    expect(JSON.stringify(plansWhile({ ...pick, providerInstanceId: 'claudeAgent' }, { ...codex, ...signedOut }))).not.toContain('gpt-5.6-mini');
+    // A guessed model that only lacks the picked level keeps its name, its place and its other levels.
+    const [guess] = plans({ ...codex, ...signedOut })[0].models;
+    expect(guess.efforts.length).toBeGreaterThan(1);
+    expect(plansWhile({ ...pick, model: guess.id, effort: 'minimal' }, { ...codex, ...signedOut })[0].models[0]).toEqual({
+      ...guess, efforts: [...guess.efforts, { value: 'minimal', label: 'Minimal' }],
+    });
+    // A plan T3 names the models of has those and no other.
+    expect(plansWhile({ ...pick, model: 'gpt-older' }, codex)[0].models.map((m) => m.id)).toEqual(['gpt-5.6', 'gpt-5.6-mini']);
+    // Nor is it gone when the person hid every model there is to guess.
+    settings({ providerModelPreferences: { codex: { hiddenModels: plans({ ...codex, ...signedOut })[0].models.map((m) => m.id) } } });
+    expect(plans({ ...codex, ...signedOut })).toEqual([]);
+    expect(plansWhile(pick, { ...codex, ...signedOut })).toMatchObject([
+      { status: 'signed_out', recommendedModel: 'gpt-5.6-mini', models: [{ id: 'gpt-5.6-mini', efforts: [{ value: 'low', label: 'Low' }] }] },
+    ]);
   });
 
   it('are left out by the list T3 gives after setup too, while one the person set up says why it cannot run', async () => {
@@ -161,7 +190,7 @@ describe('the plans T3 has by itself', () => {
       studioSettings(written);
       const answer = [{ ...claude, instanceId: 'studio', ...said }, { ...codex, ...off }];
       expect(plans(...answer)).toEqual([]);
-      const [plan, ...more] = plansWhile('studio', ...answer);
+      const [plan, ...more] = plansWhile({ providerInstanceId: 'studio', model: 'claude-haiku-5-5', effort: 'low' }, ...answer);
       expect(more).toEqual([]);
       expect(plan).toMatchObject({ displayName: 'Studio Max', status: 'limited', quota: { healthy: false, note: 'Turned off in T3' } });
       expect(plan.recommendedModel).toBeTruthy();
@@ -372,6 +401,37 @@ describe('reading the plans', () => {
     expect(await read('2026-08-05T10:00:00.000Z', true)).toEqual({ rooms: { studio: 'No usage reading yet' }, notes: [], live: true });
   });
 
+  it('asks T3 about a plan added to its settings since its last answer, and once about one it never names', async () => {
+    let t3: T3ProviderLimits[] | null = t3Says(codex);
+    let asked = 0;
+    const start = () => new MaintenancePlanner({
+      getCatalog: readCatalog, t3Limits: async () => { asked += 1; return t3; }, t3Connected: () => true, canRun, listSubscriptions: () => [],
+    });
+    let planner = start();
+    const rooms = async () => Object.fromEntries((await planner.candidates()).candidates.map((c) => [c.providerInstanceId, c.quota.note ?? c.quota.headroomPct]));
+    expect(await rooms()).toEqual({ codex: 65 });
+    studioSettings();
+    t3 = t3Says({ ...claude, instanceId: 'studio', auth: { status: 'unauthenticated' } }, codex);
+    expect(await rooms()).toEqual({ studio: 'Signed out in T3', codex: 65 });
+    expect(await rooms()).toEqual({ studio: 'Signed out in T3', codex: 65 });
+    expect(asked).toBe(2);
+    const instance = { driver: 'claudeAgent', config: { homePath: file('home', 'studio') } };
+    settings({ providerInstances: { studio: instance, side: instance } });
+    for (let i = 0; i < 3; i += 1) expect(await rooms()).toMatchObject({ side: 'No usage reading yet' });
+    expect(asked).toBe(3);
+    // Not after a press of Check again that T3 left without an answer either.
+    const named = t3;
+    t3 = null;
+    await planner.candidates({ fresh: true });
+    await rooms();
+    expect(asked).toBe(4);
+    // An answer T3 gave in the same read needs no second one.
+    [t3, planner] = [named, start()];
+    await rooms();
+    await rooms();
+    expect(asked).toBe(5);
+  });
+
   it('takes a list T3 gives another way over what it said last, once it is no longer connected', async () => {
     let t3: T3ProviderLimits[] | null = t3Says(codex);
     let another = true;
@@ -435,7 +495,7 @@ describe('a run while T3 is not there to name its plans', () => {
     expect(automation.settings.providerNote).toBeNull();
     expect(store.getCardById(PLAN_CARD_ID)).toBeNull();
     // Once T3 answers, its word on the plan counts again.
-    answers(t3Says({ ...claude, instanceId: 'studio' }, { ...codex, auth: { status: 'unauthenticated' } }));
+    answers(t3Says({ ...claude, instanceId: 'studio' }, { ...codex, ...signedOut }));
     expect(await automation.choosePlan()).toMatchObject({ provider: 'studio' });
     expect(automation.settings.providerNote).toMatch(/^Codex is signed out in T3, so tidying used Studio Max this time\./);
   });

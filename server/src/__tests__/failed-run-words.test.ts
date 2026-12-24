@@ -13,13 +13,14 @@ const THREAD = 'same-thread';
 
 /** A paired machine's feed, whose thread failed twice. */
 function machine() {
-  const asks = new EnvironmentAskStore(new Store(':memory:').db);
+  const store = new Store(':memory:');
+  const asks = new EnvironmentAskStore(store.db);
   const config = { t3EnvironmentId: 'this-device', workspaces: [] } as unknown as RuntimeConfig;
   const adapter = {
     host: { id: ENV, name: 'Studio', kind: 'desktop', activeRoute: 'tailnet', linkOut: null, enabled: true, addedAt: at(0) },
     status: 'online',
   } as unknown as T3HostAdapter;
-  const aggregate = new EnvironmentAggregator(config, asks);
+  const aggregate = new EnvironmentAggregator(config, asks, store);
   aggregate.attach(adapter);
   return aggregate;
 }

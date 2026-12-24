@@ -396,7 +396,7 @@ export class AutomationService {
     if (this.state.providerNote?.startsWith(PAUSED)) this.note(null);
     if (!this.planner) return this.currentPick() ?? rulesOnly;
     const asked = profileOnDisk(this.config);
-    const { candidates, live } = await this.planner.candidates({ inUse: () => this.currentPick()?.provider ?? null });
+    const { candidates, live } = await this.planner.candidates({ inUse: () => this.planInUse() });
     // Read the saved plan after the wait: the operator may have picked one while T3 answered.
     const saved = this.currentPick() ?? rulesOnly;
     for (const { providerInstanceId, displayName } of candidates) this.planNames.set(providerInstanceId, displayName);

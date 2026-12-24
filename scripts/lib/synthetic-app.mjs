@@ -194,9 +194,29 @@ export class CdpClient {
     })()`, `a visible control containing "${text}" inside ${scopeSelector}`);
   }
 
+  /**
+   * Presses the mouse at the point that `find` gives on the page, once two looks in a row give the same one.
+   * What loads late moves the rest of the page, and a press at the old place hits something else.
+   */
+  async pressWhenStill(find, label) {
+    let point = await this.whenThere(find, label);
+    for (const deadline = Date.now() + 8000; ; ) {
+      // The mouse is there before the second look, because what opens under it can move the page too.
+      await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      await sleep(80);
+      const now = await this.whenThere(find, label);
+      if (now.x === point.x && now.y === point.y) break;
+      assert.ok(Date.now() < deadline, `Expected it to stand still: ${label}`);
+      point = now;
+    }
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await this.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+    }
+  }
+
   /** A real pointer click at the centre of the element, for controls that listen to pointer events. */
   async pointerClick(selector, label = selector) {
-    const point = await this.whenThere(`(() => {
+    await this.pressWhenStill(`(() => {
       const all = Array.from(document.querySelectorAll(${JSON.stringify(selector)}));
       const el = all.find((node) => node.getClientRects().length > 0) ?? null;
       if (!el) return null;
@@ -204,21 +224,6 @@ export class CdpClient {
       const r = el.getBoundingClientRect();
       return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     })()`, `a visible element to click: ${label}`);
-    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
-    await this.send('Input.dispatchMouseEvent', {
-      type: 'mousePressed',
-      x: point.x,
-      y: point.y,
-      button: 'left',
-      clickCount: 1,
-    });
-    await this.send('Input.dispatchMouseEvent', {
-      type: 'mouseReleased',
-      x: point.x,
-      y: point.y,
-      button: 'left',
-      clickCount: 1,
-    });
   }
 
   /**
@@ -226,7 +231,7 @@ export class CdpClient {
    * real pointer click. A tab draws its label once per weight, so its text can read doubled.
    */
   async selectTab(label, scopeSelector = 'body') {
-    const point = await this.whenThere(`(() => {
+    await this.pressWhenStill(`(() => {
       const needle = ${JSON.stringify(label.toLowerCase())};
       const scope = document.querySelector(${JSON.stringify(scopeSelector)});
       if (!scope) return null;
@@ -239,9 +244,6 @@ export class CdpClient {
       const r = el.getBoundingClientRect();
       return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     })()`, `a visible tab labelled "${label}" inside ${scopeSelector}`);
-    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
-    await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 });
-    await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 });
   }
 
   /** Presses one key. `text` is filled in for printable keys so the page also gets the character. */
@@ -1496,7 +1498,7 @@ export async function bootSyntheticApp(options = {}) {
 
   seedCards(store, nowMs, threads);
   seedEverythingElse(store, nowMs);
-  const vault = collectVaultComms({ ...config, metaThreadTitlePatterns: [], quietHoursPkt: { start: 22, end: 7 }, linearEnvVar: 'LINEAR_API_KEY' });
+  const vault = collectVaultComms({ ...config, metaThreadTitlePatterns: [], linearEnvVar: 'LINEAR_API_KEY' });
   assert.equal(vault.scannedOk, true, 'The synthetic vault should scan cleanly');
   for (const item of vault.items) store.upsertCommsItem(item);
 

@@ -2720,7 +2720,7 @@ const sameChannel = (a: string, b: string) =>
   normalizeCommsChannel(a).toLowerCase() === normalizeCommsChannel(b).toLowerCase();
 
 /** A message's text as the collector reads it: a very long one keeps its start and its end. */
-function asCollectedText(text: string): string {
+export function asCollectedText(text: string): string {
   const chars = Array.from(text);
   if (chars.length <= 24000) return text;
   return `${chars.slice(0, 10000).join('')}\n...[truncated]...\n${chars.slice(-13500).join('')}`;
@@ -3213,10 +3213,11 @@ interface RawWorkerRow {
   updated_at: string;
 }
 
+/** The project as T3 has it now, or null when T3's history cannot be read. */
 export async function lookupActiveT3Project(
   config: RuntimeConfig,
   projectId: string
-): Promise<{ exists: boolean; excluded: boolean; title: string | null }> {
+): Promise<{ exists: boolean; excluded: boolean; title: string | null } | null> {
   if (!isValidProjectId(projectId)) {
     return { exists: false, excluded: true, title: null };
   }
@@ -3225,8 +3226,7 @@ export async function lookupActiveT3Project(
     config,
     `SELECT project_id, title FROM projection_projects WHERE project_id = '${escaped}' AND deleted_at IS NULL AND archived_at IS NULL LIMIT 1`
   );
-  // Fail closed if T3 SQL cannot be read
-  if (res.error) return { exists: false, excluded: true, title: null };
+  if (res.error) return null;
   if (res.rows.length === 0) return { exists: false, excluded: false, title: null };
   const title = res.rows[0].title ?? '';
   return {

@@ -1,0 +1,46 @@
+/** What GitHub's machines do in one run: a job for each entry, all at the same time. */
+import { APP } from '../../lib/product.mjs';
+
+/** The status a run gives its commit. */
+export const STATUS = `${APP.toLowerCase()}/t3`;
+
+/**
+ * Every part runs twice: with the T3 its maker tries out next to Dusk and the one everybody has on the
+ * linked machine, and the other way round. One of the two computers has a history reader too.
+ */
+const SETUPS = {
+  'next T3 here': ['--laptop', 'nightly', '--studio', 'latest', '--reader'],
+  'next T3 there': ['--laptop', 'latest', '--studio', 'nightly'],
+};
+export const setups = Object.keys(SETUPS);
+/** Each part has a rig of its own, so the answer comes when the longest part is done. */
+const PARTS = ['connect', 'restarts', 'stay', 'update'];
+
+export const JOBS = setups.flatMap((setup) => PARTS.map((part) => ({ name: `${setup}, ${part}`, setup, args: [part, ...SETUPS[setup]].join(' ') })));
+
+/**
+ * Every point once, with its state in each setup. One that several jobs tried counts as failed when one
+ * of them failed. A job that left nothing, or broke off, is a failed point of its own.
+ */
+export function lines(results) {
+  const points = new Map();
+  const add = (title, setup, state) => {
+    if (!points.has(title)) points.set(title, {});
+    if (points.get(title)[setup] !== 'failed') points.get(title)[setup] = state;
+  };
+  for (const { name, setup } of JOBS) {
+    const { points: tried = [], finished } = results.get(name) ?? {};
+    for (const { title, state } of tried) add(title, setup, state);
+    if (!finished) add(`"${name}" ran to its end`, setup, 'failed');
+  }
+  return points;
+}
+
+/** How many of those points hold, in one line. One that a setup could not try is not ok. */
+export function verdict(results) {
+  const states = [...lines(results).values()].map((one) => Object.values(one));
+  const failed = states.filter((one) => one.includes('failed')).length;
+  const ok = states.filter((one) => one.every((state) => state === 'ok')).length;
+  if (failed) return `${failed} of ${states.length} points failed`;
+  return ok < states.length ? `${ok} points are ok, ${states.length - ok} could not be tried` : `All ${ok} points are ok`;
+}
