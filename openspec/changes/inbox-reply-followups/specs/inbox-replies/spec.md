@@ -168,7 +168,7 @@ An agent can ask for something and go on in the same run. An ask of a linked mac
 
 #### Scenario: A run that fails after a person wrote to it
 - **WHEN** the agent reports a failure or asks for something, a person writes to it while the run goes on, and then T3 calls that run failed
-- **THEN** a card tells of the failure, until somebody deals with it after that
+- **THEN** a card tells of the failure until somebody deals with it after that, and an answer goes out once, also while T3 holds what the person wrote
 
 #### Scenario: A card from before the update
 - **WHEN** an earlier version kept such a card open although a person had answered in the middle of the run

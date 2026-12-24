@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '../db.js';
 import { emptyEvidence, noteMessage, noteWindow, openClosingAsk } from '../t3-host/asks.js';
-import { anotherMachine, at, cleanUp, dusk, FAILED, later, listed, NEEDS, said, type Machine, type Said } from './fixtures/linked-machine.js';
+import { anotherMachine, at, cleanUp, DONE, dusk, FAILED, later, listed, NEEDS, said, type Machine, type Said } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
 
@@ -179,37 +179,47 @@ describe('An ask in the middle of a run that goes on', () => {
   }, 20_000);
 
   it.each([['first seen then', false], ['while Dusk looks on', true]])(
-    'stays when T3 calls its run failed after a person dealt with a report in the middle of it, %s', async (_when, watched) => {
+    'has a card when T3 calls its run failed after a person wrote in the middle of it, %s', async (_when, watched) => {
     const t3 = await anotherMachine();
-    // One agent's messages have the time of the run's end, the other's have their own. T3 holds what waited for a run that failed.
-    const ids = { steered: { over: true, answer: { ...sent('steered', 5), runId: 'run:1' } }, held: { over: false, answer: sent('held', 5) } };
-    const report = (id: string, over: boolean) => work(id, over).map((m) => (m.id === `ask-${id}` ? { ...m, text: FAILED('check the file') } : m));
-    const names = Object.keys(ids).sort();
-    if (watched) for (const id of names) t3.hold(row(id, 0, running), report(id, false));
-    const fails = () => {
-      for (const [id, { over, answer }] of Object.entries(ids)) {
-        t3.hold(row(id, 5, { status: 'failed', latestRunId: 'run:1', latestRunCompletedAt: at(9), updatedAt: at(9) }),
-          [...report(id, over).map((m) => ({ ...m, streaming: false })), answer]);
-      }
+    // What a person wrote went straight into the run, or it waited, and T3 holds what waits when a run fails. Or the agent went on
+    // from there and closed with something else. The messages of one agent have the time of the run's end.
+    const steered = (id: string): Said => ({ ...sent(id, 5), runId: 'run:1' });
+    const ids: Record<string, { over?: boolean; since: Said[]; held?: boolean }> = {
+      again: { since: [steered('again'), inRun(1, 'again-done', 'assistant', DONE, 6, 7)] },
+      held: { since: [sent('held', 5)], held: true },
+      steered: { over: true, since: [steered('steered')] },
     };
+    const names = Object.keys(ids);
+    const reported = (id: string, over: boolean) => work(id, over).map((m) => (m.id === `ask-${id}` ? { ...m, text: FAILED('check the file') } : m));
+    if (watched) for (const id of names) t3.hold(row(id, 0, running), reported(id, false));
+    const failed = { status: 'failed', latestRunId: 'run:1', latestRunCompletedAt: at(9), updatedAt: at(9) };
+    const fails = () => names.forEach((id) => {
+      const { over = false, since, held } = ids[id];
+      t3.state.runs.set(id, [{ id: 'run:1', status: 'failed', startedAt: at(0), completedAt: at(9) },
+        ...(held ? [{ id: 'run:2', status: 'queued', startedAt: null, queueHeld: true }] : [])]);
+      t3.hold(row(id, 5, failed), [...reported(id, over).map((m) => ({ ...m, streaming: false })), ...since]);
+    });
     if (!watched) fails();
     const inbox = await dusk(t3);
     if (watched) {
       await settle(async () => expect(t3.state.subscribed.slice().sort()).toEqual(names));
-      for (const [id, { answer }] of Object.entries(ids)) t3.live(id, 'message.updated', answer);
+      for (const id of names) for (const message of ids[id].since) t3.live(id, 'message.updated', message);
       await later();
       expect(await inbox.cards()).toEqual([]);
       fails();
       for (const id of names) t3.send(t3.updated(t3.rows.get(id)!));
     }
-    await settle(async () => expect(inbox.asks()).toMatchObject(open(...names)));
+    await settle(async () => expect(t3.state.reads).toEqual(expect.arrayContaining(names)));
     await later();
     expect(await inbox.cards()).toEqual(names);
-    // What a person writes after the failure deals with it.
-    t3.hold(row('steered', 10, { status: 'failed', latestRunId: 'run:1', latestRunCompletedAt: at(9), updatedAt: at(10) }),
-      [...t3.messages.get('steered')!, { ...sent('steered', 10), id: 'steered-again' }]);
-    t3.send(t3.updated(t3.rows.get('steered')!));
-    await settle(async () => expect(await inbox.cards()).toEqual(['held']));
+    // An answer from here goes out, and what a person writes in T3 after the failure deals with it too.
+    expect(await inbox.answer('held', 'Try it again.')).toEqual([200, undefined]);
+    for (const id of ['again', 'steered']) {
+      t3.hold(row(id, 10, { ...failed, updatedAt: at(10) }), [...t3.messages.get(id)!, { ...sent(id, 10), id: `${id}-answer` }]);
+      t3.send(t3.updated(t3.rows.get(id)!));
+    }
+    await settle(async () => expect(await inbox.cards()).toEqual([]));
+    expect(t3.state.answers).toEqual(['held: [Re: check the file]\n\nTry it again.']);
   }, 20_000);
 
   it('opens again when a read shows that what closed it came first, in the very same moment', async () => {

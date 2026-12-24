@@ -372,12 +372,11 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
     const otherReport = !words && last?.closing?.state === 'FAILED' && latest?.id === last.id;
     // A placeholder's ID keeps what the thread list named, so it stays one card while T3's run list
     // fills in the rest. Only its content names the run, and no code reads a run out of the ID.
-    // It failed when it ended. What a person wrote into the run before that dealt with the report at most.
-    const end = row.latestRunCompletedAt;
     asks.push(make('failed', report ? report.id : 'failed:' + (row.latestRunId || row.latestRunStartedAt || 'run'),
-      report && !(time(end) > report.at) ? report.finishedAt : end ?? row.updatedAt, {
+      report ? report.finishedAt : row.latestRunCompletedAt ?? row.updatedAt, {
         cardKind: 'failed_run', summary, body: words?.text ?? (otherReport ? null : latest?.text) ?? summary, items: [],
-        priority: 'urgent', runId: own.id, runStartedAt: own.startedAt, ...(untied ? { untiedReport: untied } : {}),
+        priority: 'urgent', runId: own.id, runStartedAt: own.startedAt, runEndedAt: row.latestRunCompletedAt ?? null,
+        ...(untied ? { untiedReport: untied } : {}),
         ...(words ? wrote(words) : {}),
       }));
   }
