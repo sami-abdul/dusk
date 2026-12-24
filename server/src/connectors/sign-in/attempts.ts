@@ -156,6 +156,7 @@ export class SignInAttempts {
     if (!this.deps.allowedOrigins.has(origin)) throw new SignInRequestError(400, 'Open this page at the address you use for it, and try again.');
     const reason = this.deps.noSignIn(id);
     if (reason) throw new SignInRequestError(409, `${reason}.`);
+    this.deps.tokenStore.assertOpen();
     this.dropOld();
     const attempt = this.underWay(id, origin) ?? this.begin(id, origin);
     if (attempt.state === 'ready') attempt.back = this.returnsHere(id, origin) ? 'here' : 'paste';
@@ -430,6 +431,8 @@ export class SignInAttempts {
     await this.deps.sessions.settled(id);
     // Signed out during those waits: no session is made that would only have to be ended again.
     if (this.ends !== ends) throw new SignInFailed('signed_out');
+    // The same for one that could not be saved.
+    this.deps.tokenStore.assertOpen();
     const generation = connectorStore.getGeneration(id);
     let grant: Grant;
     try {

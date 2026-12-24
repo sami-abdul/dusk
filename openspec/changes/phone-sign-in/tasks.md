@@ -27,5 +27,5 @@
 
 ## 4. One press for Tailscale, the second pull request
 
-- [ ] 4.1 A button that runs the shown command, takes a free https port, never replaces what is there and never uses Funnel
-- [ ] 4.2 Tailscale's own link when https is not allowed on the tailnet yet, and its words when it refuses
+- [x] 4.1 A button that runs the shown command, takes a free https port, never replaces what is there and never uses Funnel
+- [x] 4.2 Tailscale's own link when https is not allowed on the tailnet yet, and its words when it refuses

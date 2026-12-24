@@ -79,7 +79,8 @@ function checkWords(check: HealthCheck): Words {
   // One project that refuses says nothing about the key when the others were read.
   const missing = leftOut(check.summary);
   if (missing) return { title: `Not everything in ${tool} could be read`, line: `${missing} ${again}`, fix: broken ? OPEN_TOOL : null };
-  return { title: `${tool} could not be read`, line: `You see what it sent last. ${again}` };
+  // The read's own words can name what no new try puts right. Its alert has the same ones, and the same button.
+  return { title: `${tool} could not be read`, line: check.detail ?? `You see what it sent last. ${again}`, fix: alertWords(check, false).fix };
 }
 
 function tidyingWords({ plan, covered }: TidyingFault): Words {
@@ -241,13 +242,14 @@ export interface HealthTool extends StateWords {
   name: string;
 }
 
-/** The tools that are connected, or were and need a new sign-in. The others are in Settings. */
+/** The tools that are connected, with those that need a new sign-in or whose saved one cannot be opened. The others are in Settings. */
 export function toolRows(setup: ConnectorSetupResponse | null, whatsapp: WhatsAppStatusResponse | null): HealthTool[] {
   const rows = (setup?.services ?? []).flatMap((service): HealthTool[] => {
     const { id, intake } = service;
     const row = (state: string, tone: HealthTone, line: string | null): HealthTool[] => [{ id, name: service.name, state, tone, line }];
     const state = toolState(service);
     if (state === 'sign_in_again') return row('Connect again', 'high', null);
+    if (state === 'locked') return row('Not read now', 'high', null);
     if (state !== 'connected') return [];
     if (intake?.state === 'failed') return row('Cannot be read', 'high', intake.line);
     if (intake?.state === 'reading') return row('Reading', 'neutral', intake.line);
