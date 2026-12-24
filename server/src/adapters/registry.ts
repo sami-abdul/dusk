@@ -1,15 +1,16 @@
 import type { HostCapabilities } from '@dusk/shared/types';
 import type { VoiceService } from '../services/voice.js';
 import type { RuntimeConfig } from '../types.js';
+import { createLanesAdapter } from './lanes.js';
 import { createQuotaAdapter } from './quota.js';
 import type {
-  HostAdapter, QuotaAdapter, VaultAdapter, VoiceTranscriptionAdapter, WatchAdapter,
+  HostAdapter, LanesAdapter, QuotaAdapter, VaultAdapter, VoiceTranscriptionAdapter, WatchAdapter,
 } from './types.js';
 import { createVaultAdapter } from './vault.js';
 import { createVoiceAdapter } from './voice.js';
 import { createWatchAdapter } from './watch.js';
 
-/** The adapters a sync reads. Dictation is used only on request. */
+/** The adapters a sync reads. Dictation is used only on request, and lanes only in an answer. */
 export interface SourceAdapters {
   quota: QuotaAdapter;
   watch: WatchAdapter;
@@ -18,6 +19,7 @@ export interface SourceAdapters {
 
 export interface HostAdapterSet extends SourceAdapters {
   voice: VoiceTranscriptionAdapter;
+  lanes: LanesAdapter;
 }
 
 /** Every optional integration of this host, and which of them it really has. */
@@ -26,12 +28,14 @@ export class HostAdapterRegistry implements HostAdapterSet {
   readonly watch: WatchAdapter;
   readonly vault: VaultAdapter;
   readonly voice: VoiceTranscriptionAdapter;
+  readonly lanes: LanesAdapter;
 
   constructor(adapters: HostAdapterSet) {
     this.quota = adapters.quota;
     this.watch = adapters.watch;
     this.vault = adapters.vault;
     this.voice = adapters.voice;
+    this.lanes = adapters.lanes;
   }
 
   /**
@@ -44,6 +48,7 @@ export class HostAdapterRegistry implements HostAdapterSet {
       watch: isPresent(this.watch),
       vault: isPresent(this.vault),
       voice: isPresent(this.voice),
+      lanes: isPresent(this.lanes),
     };
   }
 }
@@ -65,5 +70,7 @@ export function createSourceAdapters(config: RuntimeConfig): SourceAdapters {
 }
 
 export function createHostAdapters(config: RuntimeConfig, voice: VoiceService): HostAdapterRegistry {
-  return new HostAdapterRegistry({ ...createSourceAdapters(config), voice: createVoiceAdapter(voice) });
+  return new HostAdapterRegistry({
+    ...createSourceAdapters(config), voice: createVoiceAdapter(voice), lanes: createLanesAdapter(config),
+  });
 }

@@ -2352,9 +2352,13 @@ export async function createApp(opts?: {
 
   // ---- Card Actions ----
 
+  /** An agent that knows no lanes is told none, also when a page from before an update still sends one. */
+  const withKnownLane = <T extends { lane?: 'min' | 'max' | null }>(body: T): T =>
+    hostAdapters.lanes.isAvailable() ? body : { ...body, lane: null };
+
   app.post('/api/cards/:id/reply', { preSerialization: sayOutcome }, async (req, reply) => {
     const { id } = req.params as { id: string };
-    const body = cardReplyRequestSchema.parse(req.body);
+    const body = withKnownLane(cardReplyRequestSchema.parse(req.body));
 
     if (inFlightCardMutations.has(id)) {
       return reply.code(409).send({ error: 'Another reply or decision is already in flight for this card', repeat: true });
@@ -2948,7 +2952,7 @@ export async function createApp(opts?: {
 
   app.post('/api/cards/:id/decide', { preSerialization: sayOutcome }, async (req, reply) => {
     const { id } = req.params as { id: string };
-    const body = cardDecideRequestSchema.parse(req.body);
+    const body = withKnownLane(cardDecideRequestSchema.parse(req.body));
 
     const rejectNativeDecision = (current: InboxCard) => reply.code(409).send({
       error: 'Native T3 requests cannot be answered through /decide. Use the prompt controls above or open the thread in T3.',

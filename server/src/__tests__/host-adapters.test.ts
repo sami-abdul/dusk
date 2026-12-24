@@ -9,8 +9,8 @@ import { createApp } from '../index.js';
 import { VoiceService, type VoiceServiceOptions } from '../services/voice.js';
 import type { RuntimeConfig } from '../types.js';
 
-const NONE = { quota: false, watch: false, vault: false, voice: false };
-const ALL = { quota: true, watch: true, vault: true, voice: true };
+const NONE = { quota: false, watch: false, vault: false, voice: false, lanes: false };
+const ALL = { quota: true, watch: true, vault: true, voice: true, lanes: true };
 /** Words that would tell an operator about a tool this host never had. */
 const OPTIONAL_TOOLS = /usage|quota|wattson|t3-watch|vault|whatsapp|whisper|dictation/i;
 
@@ -186,7 +186,7 @@ describe('a host that has only T3', () => {
 });
 
 describe('GET /api/health', () => {
-  it('keeps its earlier fields and adds four booleans', async () => {
+  it('keeps its earlier fields and adds one boolean for each tool', async () => {
     const { app } = await start();
     const response = await app.inject({ method: 'GET', url: '/api/health' });
     expect(response.statusCode).toBe(200);
@@ -213,7 +213,7 @@ describe('GET /api/health', () => {
   it('reports a tool whose check throws as missing', () => {
     const broken = { isAvailable: () => { throw new Error('disk error'); } };
     const registry = new HostAdapterRegistry({
-      quota: broken, watch: broken, vault: broken, voice: broken,
+      quota: broken, watch: broken, vault: broken, voice: broken, lanes: broken,
     } as unknown as HostAdapterSet);
     expect(registry.capabilities()).toEqual(NONE);
   });

@@ -670,7 +670,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
                 />
               )}
 
-              {workstream && (
+              {snapshot.lanes && workstream && (
                 <DropdownMenu size="compact">
                   <DropdownTrigger
                     render={
