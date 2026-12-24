@@ -191,15 +191,39 @@ const alike = (a: string, b: string) => {
   return one.includes(other) || other.includes(one) || tellingWords(a).some((word) => tellingWords(b).includes(word));
 };
 
-/** The ones that a workstream may be part of: those with a like name first, then those of its own group, then the others. */
-export function otherWork(row: FoundWorkstream, rows: readonly FoundWorkstream[], groups: readonly WorkGroup[], query = ''): OtherWork[] {
+/**
+ * The ones that a workstream may be part of: those with a like name first, then those of its own group, then the others.
+ * `name` is what they are compared with, for a repository or project that goes to one of them.
+ */
+export function otherWork(row: FoundWorkstream, rows: readonly FoundWorkstream[], groups: readonly WorkGroup[], query = '', name = row.name): OtherWork[] {
   const words = searchWords(query);
-  const names = new Map(groups.filter(({ hidden }) => !hidden).map(({ id, name }) => [id, name]));
-  const near = (other: FoundWorkstream) => (alike(row.name, other.name) ? 0 : other.groupId === row.groupId ? 1 : 2);
+  const names = new Map(groups.filter(({ hidden }) => !hidden).map(({ id, name: group }) => [id, group]));
+  const near = (other: FoundWorkstream) => (alike(name, other.name) ? 0 : other.groupId === row.groupId ? 1 : 2);
   return rows
     .filter((other) => other.id !== row.id && names.has(other.groupId) && holds(words, [other.name, names.get(other.groupId)]))
     .sort((a, b) => near(a) - near(b))
     .map((other) => ({ row: other, groupName: names.get(other.groupId)! }));
+}
+
+export interface OtherPlace {
+  place: WorkPlace;
+  /** The first of the workstreams that hold it. */
+  holder: FoundWorkstream;
+}
+
+/** The repositories and projects that a workstream does not have yet: those of its own group first, each once. */
+export function otherPlaces(row: FoundWorkstream, rows: readonly FoundWorkstream[], groups: readonly WorkGroup[], query = ''): OtherPlace[] {
+  const words = searchWords(query);
+  const names = new Map(groups.filter(({ hidden }) => !hidden).map(({ id, name }) => [id, name]));
+  const seen = new Set(row.places.map(({ id }) => id));
+  return rows
+    .filter((other) => other.id !== row.id && names.has(other.groupId))
+    .sort((a, b) => Number(a.groupId !== row.groupId) - Number(b.groupId !== row.groupId))
+    .flatMap((holder) => placesInOrder(holder.places).flatMap((place) => {
+      if (seen.has(place.id) || !holds(words, [place.name, place.part?.text, holder.name, names.get(holder.groupId)])) return [];
+      seen.add(place.id);
+      return [{ place, holder }];
+    }));
 }
 
 // ---- What one workstream holds ----

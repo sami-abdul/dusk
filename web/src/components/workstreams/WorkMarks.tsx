@@ -3,6 +3,7 @@ import { Folder, GitPullRequest, UserRound } from 'lucide-react';
 import { PersonAvatar } from '@/components/comms/PersonAvatar';
 import { Logo } from '@/components/logos/Logo';
 import { safeHttpUrl } from '@/lib/api';
+import type { IconComponent, IconComponentProps } from '@/lib/icon-context';
 import type { FoundTask, ReviewPill, TrackerPullRequest, WorkPlace, WorkstreamStanding } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { faceLetters, pillWords } from '@/lib/workstreams-words';
@@ -51,6 +52,12 @@ export const PlaceMark = ({ kind }: Pick<WorkPlace, 'kind'>) => (
       : <Logo id={kind === 'repository' ? 'github' : kind} size={15} />}
   </span>
 );
+
+const logoIcon = (id: 'github' | 'linear' | 'plane') => ({ size = 16 }: IconComponentProps) => <Logo id={id} size={size} />;
+/** The same signs for the lines of a menu. */
+export const PLACE_ICONS: Record<WorkPlace['kind'], IconComponent> = {
+  repository: logoIcon('github'), linear: logoIcon('linear'), plane: logoIcon('plane'), t3_project: Folder,
+};
 
 const firstOf = (name: string) => name.trim().split(/\s+/)[0] ?? '';
 
