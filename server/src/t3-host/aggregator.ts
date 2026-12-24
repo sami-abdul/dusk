@@ -185,8 +185,8 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const latestVisibleMessage = row.latestVisibleMessage ?? existing?.row.latestVisibleMessage;
   const state: Thread = {
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
-    ends: existing?.ends ?? new Map(), questions: existing?.questions ?? new Map(), queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(),
-    runStates: existing?.runStates ?? new Map(), said,
+    ends: existing?.ends ?? new Map(), questions: existing?.questions ?? new Map(), queue: existing?.queue ?? new Set<string>(), evidence,
+    runStarts: existing?.runStarts ?? new Map(), runStates: existing?.runStates ?? new Map(), said,
     news: existing && sequence < Infinity && sameConversation(existing.row, row) ? existing.news : ++lastNews,
   };
   noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt, status: row.status }]);
@@ -200,7 +200,7 @@ function hear(state: Thread, { id, requestId, questions }: QuestionItem) {
 }
 
 /** Takes in that a question or an approval no longer waits, and how it ended. */
-function end(state: Thread, request: RuntimeRequest) {
+function close(state: Thread, request: RuntimeRequest) {
   state.requests.delete(request.id);
   state.questions.delete(request.id);
   state.finished.add(request.id);
@@ -261,7 +261,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       }
     }
     for (const request of projection.runtimeRequests) {
-      if (request.status !== 'pending') end(state, request);
+      if (request.status !== 'pending') close(state, request);
       else if (!state.finished.has(request.id)) state.requests.set(request.id, request);
     }
     for (const item of projection.turnItems ?? []) hear(state, item);
@@ -274,7 +274,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
   } else if (event.type === 'runtime-request.updated') {
     said.requests = event.sequence ?? said.requests;
     if (event.request.status === 'pending') state.requests.set(event.request.id, event.request);
-    else end(state, event.request);
+    else close(state, event.request);
   } else if (event.type === 'question.updated') {
     hear(state, event.item);
   } else if (event.type === 'message.updated') {
