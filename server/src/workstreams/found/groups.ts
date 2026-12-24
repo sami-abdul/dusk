@@ -37,7 +37,7 @@ const PRIVATE = new Set('personal private privat home life me family'.split(' ')
 export const foundKey = (name: string) => `found:${nameKey(name).replaceAll(' ', '-')}`;
 
 /** How well two names say one group: 2 for the same, 1 for "Northwind" and "northwind-labs", 0 for two groups. */
-function likeness(a: readonly string[], b: readonly string[]): number {
+export function likeness(a: readonly string[], b: readonly string[]): number {
   const [short, long] = a.join('').length <= b.join('').length ? [a, b] : [b, a];
   const text = short.join('');
   if (!text) return 0;
