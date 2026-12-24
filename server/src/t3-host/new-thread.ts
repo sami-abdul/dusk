@@ -67,7 +67,7 @@ export function setupOf(settings: NewThreadSettings, providers: readonly T3Provi
 /** What T3 is set to for one project: what is set for it alone, then what its own row says, then what is set for all. */
 function choicesFor({ settings, plans }: MachineSetup, project: Project): NewThreadChoices {
   const own = settings.projectSettingsOverrides?.[project.id] ?? {};
-  const row = settings.projectSettingsFolded ? {} : project;
+  const row: Partial<Project> = settings.projectSettingsFolded ? {} : project;
   const plan = own.defaultModelSelection !== undefined ? own.defaultModelSelection : row.defaultModelSelection ?? undefined;
   return {
     // An empty choice for the project means none. One for a plan that is turned off does not count.
