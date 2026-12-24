@@ -2,9 +2,9 @@
 
 import { z } from 'zod';
 import {
-  WORK_NAME_MAX, WORK_PLACE_KINDS, WORKSTREAM_STANDINGS, WORKSTREAM_WAIT_KINDS, WORKSTREAMS_WITHOUT_PLAN,
-  type FoundTask, type FoundWorkstream, type FoundWorkstreamDetail, type WorkGroup, type WorkGroupChange,
-  type WorkGroupDetail, type WorkGroupMake, type WorkPlace, type WorkPlaceMove, type WorkstreamChange, type WorkstreamMerge,
+  WORK_CONTEXT_MAX, WORK_NAME_MAX, WORK_PLACE_KINDS, WORKSTREAM_DISMISSALS, WORKSTREAM_STANDINGS, WORKSTREAM_WAIT_KINDS, WORKSTREAMS_WITHOUT_PLAN,
+  type DismissedWorkstream, type FoundTask, type FoundWorkstream, type FoundWorkstreamDetail, type WorkGroup, type WorkGroupChange,
+  type WorkGroupDetail, type WorkGroupMake, type WorkPlace, type WorkPlaceMove, type WorkstreamChange, type WorkstreamDismiss, type WorkstreamMerge,
   type WorkstreamsAnswer, type WorkstreamsChanged, type WorkstreamsFoundEvent, type WorkstreamsUndo,
   type WorkstreamWait,
 } from './found-workstreams.js';
@@ -16,6 +16,7 @@ export const workGroupSchema = z.object({
   id: z.string(),
   name: z.string(),
   hidden: z.boolean(),
+  context: z.string().nullable(),
   loose: z.object({ tasks: count, pullRequests: count }),
 }) satisfies z.ZodType<WorkGroup>;
 
@@ -37,8 +38,9 @@ export const foundWorkstreamSchema = z.object({
   name: z.string(),
   namedBy: z.enum(['person', 'plan', 'rule']),
   about: z.string().nullable(),
+  context: z.string().nullable(),
   pinned: z.boolean(),
-  hidden: z.boolean(),
+  backSince: z.string().nullable(),
   standing: z.enum(WORKSTREAM_STANDINGS),
   status: z.string().nullable(),
   next: z.object({ text: z.string(), url: z.string().nullable() }).nullable(),
@@ -77,9 +79,19 @@ const state = z.enum(['never', 'reading', 'asking', 'done', 'failed']);
 
 export const workstreamsFoundEventSchema = z.object({ state }) satisfies z.ZodType<WorkstreamsFoundEvent>;
 
+export const dismissedWorkstreamSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  groupId: z.string(),
+  why: z.enum(WORKSTREAM_DISMISSALS),
+  of: z.string().nullable(),
+  at: z.string(),
+}) satisfies z.ZodType<DismissedWorkstream>;
+
 export const workstreamsAnswerSchema = z.object({
   groups: z.array(workGroupSchema),
   workstreams: z.array(foundWorkstreamSchema),
+  dismissed: z.array(dismissedWorkstreamSchema),
   finding: z.object({
     state,
     by: z.enum(['plan', 'rules']).nullable(),
@@ -104,24 +116,44 @@ export const workstreamsChangedSchema = workstreamsAnswerSchema.extend({
 const INVISIBLE = /[\u00AD\u200B\u200E\u200F\u2060\uFEFF]/gu;
 /** Shows nothing either, or turns the letters after it around. */
 const UNREADABLE = /[\p{Cc}\u202A-\u202E\u2066-\u2069]/u;
+/** At least one character that a person can see. */
+const READABLE = /[\p{L}\p{N}\p{P}\p{S}]/u;
 /** A name as it is kept: on one line, with single spaces, also when it was pasted with tabs or line breaks. */
 const name = z.string()
   .transform((value) => value.replace(INVISIBLE, '').replace(/\s+/gu, ' ').trim())
   .pipe(z.string()
-    .refine((value) => /[\p{L}\p{N}\p{P}\p{S}]/u.test(value), 'Type a name first.')
+    .refine((value) => READABLE.test(value), 'Type a name first.')
     .refine((value) => !UNREADABLE.test(value), 'This name holds characters that nobody can see. Type it instead of pasting it.')
     .refine((value) => value.length <= WORK_NAME_MAX, `Keep the name to ${WORK_NAME_MAX} characters.`));
 const id = z.string().min(1).max(200);
+/** Every way a program breaks a line, such as the soft break that slides paste as a vertical tab. */
+const LINE_BREAK = /\r\n?|[\v\f\u0085\u2028\u2029]/gu;
+/** A text as it is kept: with its lines, and without what nobody can see. One that shows nothing is no text. */
+const context = z.string()
+  .transform((value) => value.replace(LINE_BREAK, '\n').replace(INVISIBLE, '').replace(/[^\P{Cc}\n\t]|[\u202A-\u202E\u2066-\u2069]/gu, '').trim())
+  .transform((value) => (READABLE.test(value) ? value : null))
+  .refine((value) => (value?.length ?? 0) <= WORK_CONTEXT_MAX, `Keep it to ${WORK_CONTEXT_MAX.toLocaleString('en')} characters.`);
+const contextChange = { context: context.nullable().optional(), contextWas: context.nullable().optional() };
+/** Without the text that was there, one window could write over another and nobody would know. */
+const saysWhatWas = [
+  (change: Pick<WorkGroupChange, 'context' | 'contextWas'>) => change.context === undefined || change.contextWas !== undefined,
+  { message: 'Send the context that was there before too.', path: ['contextWas'] },
+] as const;
 
 export const workstreamChangeSchema = z.object({
   name: name.nullable().optional(),
   groupId: id.optional(),
   newGroup: name.optional(),
   pinned: z.boolean().optional(),
-  hidden: z.boolean().optional(),
+  ...contextChange,
 }).strict().refine(({ groupId, newGroup }) => groupId === undefined || newGroup === undefined, {
   message: 'Send a group or the name of a new one, not both.', path: ['newGroup'],
-}) satisfies z.ZodType<WorkstreamChange, z.ZodTypeDef, unknown>;
+}).refine(...saysWhatWas) satisfies z.ZodType<WorkstreamChange, z.ZodTypeDef, unknown>;
+
+export const workstreamDismissSchema = z.discriminatedUnion('why', [
+  z.object({ why: z.enum(['out_of_date', 'wrong']) }).strict(),
+  z.object({ why: z.literal('duplicate'), of: id }).strict(),
+]) satisfies z.ZodType<WorkstreamDismiss>;
 
 export const workstreamMergeSchema = z.object({ into: id }).strict() satisfies z.ZodType<WorkstreamMerge>;
 
@@ -136,6 +168,7 @@ export const workGroupMakeSchema = z.object({ name }).strict() satisfies z.ZodTy
 export const workGroupChangeSchema = z.object({
   name: name.optional(),
   hidden: z.boolean().optional(),
-}).strict() satisfies z.ZodType<WorkGroupChange, z.ZodTypeDef, unknown>;
+  ...contextChange,
+}).strict().refine(...saysWhatWas) satisfies z.ZodType<WorkGroupChange, z.ZodTypeDef, unknown>;
 
 export const workstreamsUndoSchema = z.object({ undo: id }).strict() satisfies z.ZodType<WorkstreamsUndo>;

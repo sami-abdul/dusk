@@ -12,7 +12,8 @@ import { FoundWorkstreams } from './service.js';
 
 const machine = (label: string, state: MachineThreadList['state'], arrived = false): MachineThreadList =>
   ({ environmentId: `env-${label.toLowerCase()}`, label, state, arrived, threads: [] });
-const loose = { tasks: 0, pullRequests: 0 };
+/** What a group has besides its name when nobody changed it and nothing is in it. */
+const plain = { hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 } };
 const noTools: SourceSnapshot = { configured: [], unavailable: [], workstreams: [], syncedAt: null };
 const without = { held: () => noTools, read: async () => noTools };
 
@@ -55,8 +56,9 @@ describe('the calls for found workstreams', () => {
       machine('Porch', 'offline', true),
     ];
     expect(await open()).toEqual({
-      groups: [{ id: 'work', name: 'Work', hidden: false, loose }, { id: 'personal', name: 'Personal', hidden: false, loose }],
+      groups: [{ id: 'work', name: 'Work', ...plain }, { id: 'personal', name: 'Personal', ...plain }],
       workstreams: [],
+      dismissed: [],
       finding: { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null, missing: ['Studio', 'Desk'] },
       tools: { configured: [], unavailable: [], syncedAt: null },
       unsorted: 0,
@@ -102,16 +104,16 @@ describe('the calls for found workstreams', () => {
 
   it('adds, renames and hides a group, keeps it over a restart and tells the other windows', async () => {
     const added = workstreamsChangedSchema.strict().parse((await send('POST', '/groups', { name: '  Northwind\t\n shop ' })).json());
-    expect(added.groups.at(-1)).toEqual({ id: added.made, name: 'Northwind shop', hidden: false, loose });
+    expect(added.groups.at(-1)).toEqual({ id: added.made, name: 'Northwind shop', ...plain });
     await send('PATCH', `/groups/${added.made}`, { name: 'Northwind', hidden: true });
     await send('PATCH', '/groups/personal', { name: 'Home' });
     expect(told).toHaveLength(3);
 
     const again = new FoundWorkstreams({ store, config: { workspaces: STARTING_WORKSPACES }, machines: () => [], tools: without });
     expect(again.answer().groups).toEqual([
-      { id: 'work', name: 'Work', hidden: false, loose },
-      { id: 'personal', name: 'Home', hidden: false, loose },
-      { id: added.made, name: 'Northwind', hidden: true, loose },
+      { id: 'work', name: 'Work', ...plain },
+      { id: 'personal', name: 'Home', ...plain },
+      { id: added.made, name: 'Northwind', ...plain, hidden: true },
     ]);
     // The settings file no longer has one that the person renamed. It goes, and its name comes back with it.
     const shorter = new FoundWorkstreams({
@@ -120,8 +122,32 @@ describe('the calls for found workstreams', () => {
     expect(shorter.answer().groups.map(({ name }) => name)).toEqual(['Work', 'Northwind']);
   });
 
+  it('keeps what the person writes about a group, and never lets one window write over another', async () => {
+    const write = async (payload: object) => {
+      const response = await send('PATCH', '/groups/work', payload);
+      return response.statusCode === 200 ? response.json().groups[0].context : [response.statusCode, response.json().message];
+    };
+    expect(await write({ context: ' All for\r\nNorthwind.\u200B ', contextWas: '' })).toBe('All for\nNorthwind.');
+    // The answer got lost, and the page sends it again.
+    expect(await write({ context: 'All for\nNorthwind.', contextWas: null })).toBe('All for\nNorthwind.');
+    const refused = [409, expect.stringMatching(/^Another window .+\.$/)];
+    expect(await write({ context: 'Mine', contextWas: null, name: 'Shop' })).toEqual(refused);
+    const again = new FoundWorkstreams({ store, config: { workspaces: STARTING_WORKSPACES }, machines: () => [], tools: without });
+    expect(again.answer().groups[0]).toEqual({ id: 'work', name: 'Work', ...plain, context: 'All for\nNorthwind.' });
+    expect(await write({ context: 'Mine', contextWas: 'All for\nNorthwind.' })).toBe('Mine');
+    expect(await write({ context: '  ', contextWas: 'Mine' })).toBeNull();
+  });
+
+  it('answers with the list when another window dismissed the same one a moment ago', async () => {
+    const response = await send('POST', '/gone/dismiss', { why: 'wrong' });
+    expect(response.statusCode).toBe(200);
+    expect(workstreamsChangedSchema.strict().parse(response.json())).toMatchObject({ workstreams: [], dismissed: [] });
+    expect(told).toEqual([]);
+  });
+
   it.each([
     ['PATCH', '/gone', { pinned: true }],
+    ['POST', '/gone/restore', {}],
     ['POST', '/gone/merge', { into: 'other' }],
     ['PATCH', '/places/gone', { workstreamId: 'other' }],
     ['PATCH', '/groups/gone', { hidden: true }],
@@ -137,7 +163,7 @@ describe('the calls for found workstreams', () => {
     expect((await app.inject('/api/workstreams/gone')).statusCode).toBe(404);
     expect((await app.inject('/api/workstreams/groups/gone')).statusCode).toBe(404);
     const detail = workGroupDetailSchema.strict().parse((await app.inject('/api/workstreams/groups/work')).json());
-    expect(detail).toEqual({ id: 'work', name: 'Work', hidden: false, loose, waits: [], tasks: [], pullRequests: [] });
+    expect(detail).toEqual({ id: 'work', name: 'Work', ...plain, waits: [], tasks: [], pullRequests: [] });
   });
 });
 
