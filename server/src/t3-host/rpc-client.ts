@@ -6,7 +6,7 @@ import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js
 import { socketOptions } from './address.js';
 import { authorization, requestJson, socketUrl, type Target } from './transport.js';
 import {
-  AuthError, HostError, UnknownOutcome, dispatchPayload, failure, message, notGiven, projection, provider, run, runtimeRequest, sequence, shellThread,
+  AuthError, HostError, UnknownOutcome, dispatchPayload, failure, followed, message, notGiven, projection, provider, run, runtimeRequest, sequence, shellThread,
   threadId, threadPart, type AuthSession, type Dispatch, type ShellThread, type StreamEvent,
 } from './types.js';
 
@@ -50,7 +50,7 @@ const config = z.object({
 }).catch({});
 const endpoint = z.object({ kind: z.enum(['lan', 'tailnet']), httpBaseUrl: z.string() });
 const detail = z.object({
-  kind: z.string(), projection: projection.optional(), snapshotSequence: sequence,
+  kind: z.string(), projection: followed.optional(), snapshotSequence: sequence,
   event: z.object({ type: z.string(), payload: z.unknown() }).optional(), sequence,
 });
 /** What a thread at work tells of itself that its conversation never shows. */
@@ -566,8 +566,8 @@ export class RpcClient {
       if (update) return { type: update.status === 'queued' ? 'queue.updated' : 'run.updated', threadId: id, run: update, sequence };
     }
     if (type === 'turn-item.updated') {
-      const failed = failure.safeParse(payload).data;
-      if (failed) return { type: 'failure.updated', threadId: id, failure: failed };
+      const wrong = failure.safeParse(payload).data;
+      if (wrong) return { type: 'failure.updated', threadId: id, failure: wrong };
       const update = step.safeParse(payload).data;
       // Of the agent's steps only its messages show, and the text of one that it still writes comes as the message itself.
       if (update && update.type !== 'user_message' && (update.type !== 'assistant_message' || update.status === 'running')) return null;

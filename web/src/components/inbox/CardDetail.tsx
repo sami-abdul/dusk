@@ -67,7 +67,7 @@ import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, InboxCard, Priority, RunFailure, ThreadMessageItem, TrackerItem } from '@/lib/types';
-import { getUrgencyLevel } from '@/lib/urgency';
+import { getUrgencyLevel, goesOnByItself } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
 import { useThreadTimeline } from './useThreadTimeline';
 
@@ -1347,7 +1347,7 @@ export function CardDetail({
             nowMs={nowMs}
             askRef={askRef}
             askTone={URGENCY_TONE[level]}
-            askBadge={open ? 'Needs you' : STATUS_LABELS[card.status]}
+            askBadge={!open ? STATUS_LABELS[card.status] : goesOnByItself(card, nowMs) ? 'Goes on by itself' : 'Needs you'}
             onLoadFull={card.threadId ? timeline.loadFull : undefined}
             renderBody={(message) =>
               message.variant === 'draft' ? (

@@ -159,12 +159,15 @@ export const run = z.object({
   queueHeld: z.boolean().nullish(),
 });
 export type Run = z.infer<typeof run>;
-/** What failed in a run and why. Only when it is the run itself, by `nodeId`, is that why the run failed. */
+/**
+ * What went wrong in a run and why. That is why the run failed when it is about the run itself, by `nodeId`. It stands
+ * until T3 tries that run again and calls it cancelled.
+ */
 export const failure = z.object({
-  type: z.literal('error'), status: z.literal('failed'), runId: z.string().nullish(), nodeId: z.string().nullish(),
+  id: z.string(), type: z.literal('error'), status: z.string(), runId: z.string().nullish(), nodeId: z.string().nullish(),
   failure: z.object({ class: z.string().nullish(), message: reason, resetAt: z.string().nullish() }),
-}).transform(({ runId = null, nodeId = null, failure: { class: kind, message, resetAt } }) => (
-  { runId, nodeId, reason: message, limitEndsAt: kind === 'usage_limit' ? resetAt ?? null : null }));
+}).transform(({ id, status, runId = null, nodeId = null, failure: { class: kind, message, resetAt } }) => (
+  { id, stands: status === 'failed', runId, nodeId, reason: message, limitEndsAt: kind === 'usage_limit' ? resetAt ?? null : null }));
 export type Failure = z.infer<typeof failure>;
 const failures = z.array(z.unknown()).transform((items) => items.flatMap((item) => failure.safeParse(item).data ?? []));
 export const projection = z.object({
@@ -175,10 +178,10 @@ export const projection = z.object({
   }).optional(),
   messages: z.array(message).default([]), runtimeRequests: z.array(runtimeRequest).default([]),
   runs: z.array(run).default([]),
-  /** What went wrong in its runs. T3 lists all that an agent did, and only for who follows the thread. */
-  turnItems: failures.optional().catch(undefined),
 });
 export type Projection = z.infer<typeof projection>;
+/** A thread for who begins to follow it. Of all that an agent did there, only what went wrong counts here. */
+export const followed = projection.extend({ turnItems: failures.optional().catch(undefined) });
 /**
  * One entry of a thread: something that was said, or a tool, a note or a checkpoint between that. A thread that was
  * forked begins with the entries of the thread before it, and in each the entries are numbered in order.
@@ -219,7 +222,7 @@ export const streamEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('run.updated'), threadId, run, sequence }),
   z.object({ type: z.literal('queue.updated'), threadId, run }),
   z.object({ type: z.literal('failure.updated'), threadId, failure }),
-  z.object({ type: z.literal('projection'), threadId, projection, sequence }),
+  z.object({ type: z.literal('projection'), threadId, projection: followed, sequence }),
   // Something else of the thread that its conversation may show, such as that a message reached the agent.
   // Without a thread, T3 said something that cannot be read, which may be about any of them.
   z.object({ type: z.literal('conversation.updated'), threadId: threadId.optional() }),

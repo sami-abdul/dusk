@@ -179,6 +179,7 @@ A run that failed SHALL make one card that says that the run stopped and the rea
 - **WHEN** a run stops because a plan is used up
 - **THEN** the card says when that limit ends
 - **AND** when T3 has the agent go on by itself then, the card says so and is not urgent
+- **AND** the card needs the person again when the agent did not go on soon after that time
 
 #### Scenario: Failed closing block
 - **WHEN** an agent on a paired machine ends with a closing block whose state is FAILED, whether T3 calls its run failed or says that it ended well

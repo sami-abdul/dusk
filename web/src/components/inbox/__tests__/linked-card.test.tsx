@@ -171,12 +171,15 @@ describe('the card of a paired machine', () => {
   });
 
   it('says when the limit that stopped a run ends, and that the agent goes on by itself then', () => {
-    const line = (failure: object) => askOf(markup(linkedCard({ kind: 'failed_run', askMessageId: null }, {}, { failure: { reason: REASON, ...failure } })))[0]
-      .match(/(?:The limit|T3 has).*?\./)?.[0];
+    const ask = (failure: object) => askOf(markup(linkedCard({ kind: 'failed_run', askMessageId: null }, {}, { failure: { reason: REASON, ...failure } })))[0];
+    const line = (failure: object) => ask(failure).match(/(?:The limit|T3 has).*?\./)?.[0];
     expect(line({})).toBeUndefined();
     expect(line({ limitEndsAt: at(45) })).toBe(`The limit ends on ${formatLocalTime(at(45))}.`);
     expect(line({ limitEndsAt: at(45), goesOn: true })).toBe(`T3 has the agent go on by itself on ${formatLocalTime(at(45))}, when the limit ends.`);
     expect(line({ limitEndsAt: at(20), goesOn: true })).toBe(`The limit ended on ${formatLocalTime(at(20))}.`);
+    // Until then it needs nobody.
+    const badge = (limitEndsAt: string, goesOn: boolean) => ask({ limitEndsAt, goesOn }).match(/Needs you|Goes on by itself/)?.[0];
+    expect([badge(at(45), false), badge(at(45), true), badge(at(20), true)]).toEqual(['Needs you', 'Goes on by itself', 'Needs you']);
   });
 
   it('sends a question of T3 to T3, and offers no box for it', () => {

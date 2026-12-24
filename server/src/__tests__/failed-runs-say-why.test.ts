@@ -68,13 +68,15 @@ describe('The card of a run that failed', () => {
     expect(alerted()).toEqual([`The run stopped: ${CERTIFICATE}`]);
   });
 
-  it('says why from the first moment too when the run was over before Dusk began to follow it', async () => {
+  it.each(['failed', 'running'])('says why from the first moment too when that is known before Dusk follows the thread, and its run is %s then', async (status) => {
     const t3 = await anotherMachine();
-    // T3's list says so only a moment later.
+    // T3's list says that it failed only a moment later.
     t3.hold(atWork(), [TASK]);
-    t3.state.runs.set('build', [run('failed')]);
+    t3.state.runs.set('build', [run(status)]);
     t3.state.wentWrong.set('build', [{ type: 'command_execution' }, step(CERTIFICATE), step('Your answer may not have reached the agent.', { node: 'question' })]);
     const d = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['build']), { timeout: 5000 });
+    if (status === 'running') t3.live('build', 'run.updated', run('failed'));
     await opens(d, `The run stopped: ${CERTIFICATE}`);
     t3.hold(failed(CERTIFICATE));
     t3.send(t3.updated(t3.rows.get('build')!));
@@ -157,8 +159,8 @@ describe('The card of a run that failed', () => {
     t3.hold(failed(DISK), [TASK]);
     const d = await dusk(t3);
     await opens(d, `The run stopped: ${DISK}`);
-    // What went wrong the first time is still among all that T3 lists.
-    t3.state.wentWrong.set('build', [step(DISK)]);
+    // T3 still lists what went wrong the first time, and says that it is over with.
+    t3.state.wentWrong.set('build', [{ ...step(DISK), status: 'cancelled' }]);
     t3.hold(atWork());
     t3.send(t3.updated(t3.rows.get('build')!));
     await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['build']), { timeout: 5000 });
@@ -179,6 +181,29 @@ describe('The card of a run that failed', () => {
     await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['build', 'build']), { timeout: 5000 });
     t3.live('build', 'run.updated', run('failed'));
     await vi.waitFor(async () => expect(await says(d)).toEqual(['open', 'The run stopped']), { timeout: 5000 });
+  });
+
+  it('keeps the reason after a restart when an older T3 says it only in the thread itself', async () => {
+    const t3 = await anotherMachine();
+    const older = { lastError: undefined, lastErrorClass: undefined };
+    t3.hold(atWork(older), [TASK]);
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['build']), { timeout: 5000 });
+    t3.live('build', 'turn-item.updated', step(DISK));
+    t3.live('build', 'run.updated', run('failed'));
+    await opens(d, `The run stopped: ${DISK}`);
+    t3.hold(failed(null, older));
+    t3.send(t3.updated(t3.rows.get('build')!));
+    await later();
+    await d.close();
+    const next = await dusk(t3, d.dbPath);
+    await next.sync.syncNow(true);
+    await later();
+    expect(await says(next)).toEqual(['open', `The run stopped: ${DISK}`]);
+    // A later try of that run ends at another time, and nothing says why it failed.
+    t3.hold(failed(null, { ...older, latestRunCompletedAt: at(6), updatedAt: at(6) }));
+    t3.send(t3.updated(t3.rows.get('build')!));
+    await opens(next, 'The run stopped');
   });
 
   it('has the start of a long reason in the list and all of it inside, with its tokens hidden', async () => {

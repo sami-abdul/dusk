@@ -96,6 +96,17 @@ export function getNearestDueMs(card: DueCard, nowMs = Date.now()): number | nul
   return effectiveDeadline(card, nowMs).ms;
 }
 
+/** How long T3 may take to have an agent go on once the limit that stopped it is over. */
+const GOES_ON_WITHIN_MS = 2 * 60_000;
+
+/** Whether a failed run waits for nobody, because T3 has its agent go on by itself once a limit is over. */
+export function goesOnByItself(
+  { kind, metadata }: Pick<InboxCard, 'kind'> & Partial<Pick<InboxCard, 'metadata'>>, nowMs = Date.now()
+): boolean {
+  const { goesOn, limitEndsAt } = (metadata?.failure ?? {}) as Partial<RunFailure>;
+  return kind === 'failed_run' && Boolean(goesOn && limitEndsAt && nowMs < Date.parse(limitEndsAt) + GOES_ON_WITHIN_MS);
+}
+
 export function getUrgencyLevel(
   card: Partial<Pick<InboxCard, 'askMessageId' | 'metadata'>> & Pick<InboxCard, 'priority' | 'kind' | 'dueAt' | 'items'>,
   nowMs = Date.now()
@@ -107,8 +118,7 @@ export function getUrgencyLevel(
   if (
     card.priority === 'high' ||
     card.kind === 'connector_alert' ||
-    // An agent that T3 has go on by itself waits for nobody.
-    (card.kind === 'failed_run' && !(card.metadata?.failure as RunFailure | undefined)?.goesOn) ||
+    (card.kind === 'failed_run' && !goesOnByItself(card, nowMs)) ||
     (dueMs !== null && dueMs - nowMs <= 6 * 3600 * 1000)
   ) {
     return 'high';
