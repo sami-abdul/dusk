@@ -2,12 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { findInactiveThreadIds } from '../collectors/t3.js';
 import { threadOwner, type ThreadOrigin } from '../config.js';
 import type { PushService } from '../services/push.js';
+import { questionOf } from '../t3-host/questions.js';
 import { RpcClient } from '../t3-host/rpc-client.js';
 import type { RuntimeConfig } from '../types.js';
 import { createHarness, minsAgo } from './fixtures/inbox-harness.js';
 import { cleanUp, cleanup, database, DONE, dusk, FAILED, later, pair } from './fixtures/linked-machine.js';
 import { row, standInT3, type StandIn } from './stand-in-t3.js';
-import { SHELL, STEP, WATCH, type AgentStep } from './t3-contract.js';
+import { ENTRY, SHELL, WATCH, type AgentStep } from './t3-contract.js';
 
 /*
  * Which threads a person's inbox shows, and what of them. Theirs are the ones they opened, in T3 or with its
@@ -258,7 +259,7 @@ describe('A linked T3', () => {
     // This T3 begins at the first of January. It was connected before that, and a phone signed up, so each new ask alerts.
     const before = '2025-12-31T00:00:00.000Z';
     pair(dbPath, { local: { id: t3.id, name: 'Studio', origin: t3.origin, session: t3.auth } }, before);
-    const { feed, answer, store, alerts, asks, environments } = await dusk(null, dbPath);
+    const { feed, call, answer, store, alerts, asks, environments } = await dusk(null, dbPath);
     store.db.prepare('UPDATE push_subscriptions SET created_at = ?').run(before);
     const shows = async () => {
       const { cards, threads } = await feed();
@@ -274,20 +275,29 @@ describe('A linked T3', () => {
       expect(await shows()).toEqual(wanted);
     };
     await shown({ cards: {}, threads: ['Plan the shop'] });
+    /** Presses the first choice of the question that a thread's card shows, as the page does. */
+    const press = async (title: string) => {
+      const card = (await feed()).cards.find(({ threadTitle }) => threadTitle === title)!;
+      const { requestId, mark } = questionOf(card)!;
+      return (await call('POST', `/cards/${encodeURIComponent(card.id)}/answer`, { requestId, mark, answers: { answer: { picks: [0], own: null } } })).status;
+    };
     return {
-      t3, answer, store, shown,
+      t3, answer, press, store, shown,
       /** Every ask of T3's, open or with why it closed. */
       closed: asks,
       /** The threads that setup counts. */
       counted: () => environments.threadLists().flatMap(({ threads }) => threads.map(({ title }) => title)).sort(),
       /** The threads whose asks alerted the phone, in order. */
       alerted: () => alerts.map((card) => card.split('/')[1]),
-      asked: () => t3.state.calls.filter((tag) => tag === STEP).length,
+      asked: () => t3.state.calls.filter((tag) => tag === ENTRY).length,
     };
   }
   const asks = (ask: string): AgentStep[] => [{ say: NEEDS(ask) }];
-  const question = (then: AgentStep[]): AgentStep[] => [{ ask: { question: 'Which size?', options: ['Small', 'Large'], then } }];
-  const IN_T3 = 'Input requested in T3';
+  const SIZE = 'Which size?';
+  const question = (then: AgentStep[]): AgentStep[] => [{ ask: { question: SIZE, options: ['Small', 'Large'], then } }];
+  /** A row of T3's list for a thread that an agent opened and that did only one turn. */
+  const ofAgent = (id: string, more: Fields): Fields => ({ ...row, id, title: 'Count the chairs', createdBy: 'agent', creationSource: 'mcp',
+    latestRunId: `run:${id}`, latestVisibleMessage: null, pendingRuntimeRequest: null, ...more });
 
   it("shows all of the threads its command opened, and of an agent's only what T3 itself waits for", async () => {
     const { t3, shown, asked, counted } = await linked();
@@ -298,7 +308,7 @@ describe('A linked T3', () => {
       t3.open(`${whose} stools`, [{ say: 'Twelve.' }], from);
     }
     const all = {
-      cards: { 'My chairs': 'Say how many', 'My tables': 'Run failed', 'My lamps': IN_T3, 'Their lamps': IN_T3 },
+      cards: { 'My chairs': 'Say how many', 'My tables': 'Run failed', 'My lamps': SIZE, 'Their lamps': SIZE },
       threads: ['My chairs', 'My lamps', 'My stools', 'My tables', 'Plan the shop', 'Their lamps'],
     };
     await shown(all);
@@ -330,12 +340,13 @@ describe('A linked T3', () => {
     expect(alerted()).toEqual([worker]);
   }, 20_000);
 
-  it("counts an answer to T3's question as the person's own word", async () => {
-    const { t3, shown } = await linked();
+  it.each(['in T3', 'from here'])("counts an answer to T3's question as the person's own word, given %s", async (where) => {
+    const { t3, shown, press } = await linked();
     const worker = t3.open('Count the chairs', question(asks('Say which colour')), row.id);
     const threads = ['Count the chairs', 'Plan the shop'];
-    await shown({ cards: { 'Count the chairs': IN_T3 }, threads });
-    t3.answer(worker, 'Small');
+    await shown({ cards: { 'Count the chairs': SIZE }, threads });
+    if (where === 'in T3') t3.answer(worker, 'Small');
+    else expect(await press('Count the chairs')).toBe(200);
     await shown({ cards: { 'Count the chairs': 'Say which colour' }, threads });
   }, 20_000);
 
@@ -346,21 +357,49 @@ describe('A linked T3', () => {
     t3.script(threadId, question([]));
     const run = `run:${t3.send(threadId, 'All of them.', row.id)}`;
     const threads = ['Count the chairs', 'Plan the shop'];
-    await shown({ cards: { 'Count the chairs': IN_T3 }, threads });
+    await shown({ cards: { 'Count the chairs': SIZE }, threads });
     const request = { id: `question:${run}`, kind: 'user_input', createdAt: row.updatedAt, status: 'cancelled' };
     t3.update(WATCH, { threadId, kind: 'event', event: { type: 'runtime-request.updated', payload: request } });
     await shown({ cards: {}, threads });
-    t3.update(SHELL, { kind: 'thread.updated', thread: { ...row, id: threadId, title: 'Count the chairs', createdBy: 'agent', creationSource: 'mcp',
-      status: 'interrupted', latestRunId: run, latestVisibleMessage: null, pendingRuntimeRequest: null } });
+    t3.update(SHELL, { kind: 'thread.updated', thread: ofAgent(threadId, { status: 'interrupted', latestRunId: run }) });
     await shown({ cards: {}, threads: ['Plan the shop'] });
     expect(alerted()).toEqual([threadId]);
   }, 20_000);
+
+  it("says how a question in an agent's thread ended when T3's list was first to leave it out", async () => {
+    const { t3, shown, closed } = await linked();
+    const threadId = t3.open('Count the chairs', question([]), row.id);
+    await shown({ cards: { 'Count the chairs': SIZE }, threads: ['Count the chairs', 'Plan the shop'] });
+    const request = { id: `question:run:${threadId}`, kind: 'user_input', createdAt: row.updatedAt, status: 'cancelled' };
+    t3.update(SHELL, { kind: 'thread.updated', thread: ofAgent(threadId, { status: 'interrupted' }) });
+    t3.update(WATCH, { threadId, kind: 'event', event: { type: 'runtime-request.updated', payload: request } });
+    await shown({ cards: {}, threads: ['Plan the shop'] });
+    expect(closed()).toEqual({ [`${threadId}/${request.id}`]: 't3_request_cancelled' });
+  }, 20_000);
+
+  it.each([['resolved', 't3_request_completed'], ['cancelled', 't3_request_cancelled']])(
+    "has the card of an approval that was %s in an agent's thread once more when T3 waits for it anew", async (status, note) => {
+      const { t3, shown, closed } = await linked();
+      const threadId = t3.open('Count the chairs', [], row.id);
+      const request = { id: 'delete', kind: 'command', createdAt: row.updatedAt };
+      const asked = { cards: { 'Count the chairs': 'Review command in T3' }, threads: ['Count the chairs', 'Plan the shop'] };
+      const waits = () => t3.update(SHELL, { kind: 'thread.updated', thread: ofAgent(threadId, { status: 'waiting', activeRunId: `run:${threadId}`, pendingRuntimeRequest: request }) });
+      waits();
+      await shown(asked);
+      t3.update(WATCH, { threadId, kind: 'event', event: { type: 'runtime-request.updated', payload: { ...request, status } } });
+      t3.update(SHELL, { kind: 'thread.updated', thread: ofAgent(threadId, { status: 'running', activeRunId: `run:${threadId}` }) });
+      await shown({ cards: {}, threads: ['Plan the shop'] });
+      expect(closed()).toEqual({ [`${threadId}/delete`]: note });
+      // The agent needs a yes to its next step, which T3 asks for under the name of the first.
+      waits();
+      await shown(asked);
+    }, 20_000);
 
   it("closes a question of T3's own with its thread, and says why", async () => {
     const { t3, shown, closed } = await linked();
     const mine = t3.open('My lamps', question([]));
     const theirs = t3.open('Their lamps', question([]), row.id);
-    await shown({ cards: { 'My lamps': IN_T3, 'Their lamps': IN_T3 }, threads: ['My lamps', 'Plan the shop', 'Their lamps'] });
+    await shown({ cards: { 'My lamps': SIZE, 'Their lamps': SIZE }, threads: ['My lamps', 'Plan the shop', 'Their lamps'] });
     for (const threadId of [mine, theirs]) t3.update(SHELL, { kind: 'thread.removed', threadId });
     await shown({ cards: {}, threads: ['Plan the shop'] });
     expect(closed()).toEqual({ [`${mine}/question:run:${mine}`]: 'archived_or_deleted', [`${theirs}/question:run:${theirs}`]: 't3_request_completed' });
@@ -409,7 +448,7 @@ describe('A linked T3', () => {
       } });
     cleanup.push(() => client.stop());
     client.start();
-    return { seen, asked: () => t3.state.calls.filter((tag) => tag === STEP).length };
+    return { seen, asked: () => t3.state.calls.filter((tag) => tag === ENTRY).length };
   }
 
   it('asks again who opened a thread when T3 could not look, and holds up none of the others', async () => {

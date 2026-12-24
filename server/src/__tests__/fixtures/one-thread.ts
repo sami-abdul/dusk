@@ -12,7 +12,7 @@ import { EnvironmentStore } from '../../t3-host/store.js';
 import type { Environment } from '../../t3-host/types.js';
 import type { InboxCard } from '../../types.js';
 import { AS_NEW, INTERRUPTED, asSent, fail, onlyWhatT3Sends, refusal, rowOf, speakingOf, stepOf, success, threadAsSent, told } from '../stand-in-t3.js';
-import { COMMAND, REFRESH, SETTINGS, SHELL, STEP, THREAD, UNDONE, WATCH } from '../t3-contract.js';
+import { COMMAND, ENTRY, REFRESH, SETTINGS, SHELL, THREAD, UNDONE, WATCH } from '../t3-contract.js';
 
 const cleanup: (() => void | Promise<void>)[] = [];
 /** Closes what a test opened, the last first. Each test file calls it after every test. */
@@ -121,9 +121,10 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
       latestUserMessageAt: wrote((m) => m.role === 'user'), latestUserAuthoredMessageAt: wrote((m) => m.createdBy === 'user' && !m.id.startsWith(SCHEDULED)),
       itemCount: messages.length, createdAt: at(0), updatedAt: state.updatedAt, archivedAt: state.archivedAt } });
   };
-  const ahead = new Set<string>();
+  /** The orders in which T3 listed the messages. */
+  const orders: string[][] = [];
   /** Everything that is in the thread, as far as a read or its stream tells of it. */
-  const done = () => ({ messages: state.hidesNewest ? messages.slice(0, -1) : messages, runs: present(), requests: requests(), tools, ahead });
+  const done = () => ({ messages: state.hidesNewest ? messages.slice(0, -1) : messages, runs: present(), requests: requests(), tools, orders });
   const environment = { environmentId: id, label: id, platform: { os: 'linux', arch: 'x64', machine: 'desktop' }, serverVersion: '0.1.17',
     orchestrationProtocolVersion: 2, capabilities: { peerLinks: true, linkClientPairing: true } };
 
@@ -192,7 +193,7 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
           projects: [{ id: 'project-1', title: 'website', workspaceRoot: '/work/website', createdAt: at(0), updatedAt: at(0) }] } });
       }
       const read = (asks: { watched?: boolean; whole?: boolean }) => threadAsSent(row(), done(), asks);
-      if (tag === STEP) return exit(success(asSent(tag, stepOf('thread-1', payload.itemId, done()))));
+      if (tag === ENTRY) return exit(success(asSent(tag, stepOf('thread-1', payload.itemId, done()))));
       if ((tag === THREAD || tag === WATCH) && state.gone) return exit(fail('OrchestrationV2GetThreadProjectionError', { threadId: payload.threadId }));
       if (tag === THREAD) return exit(success(read({ whole: payload.acceptPrunedOffWindowMessages !== true })));
       if (tag === WATCH) {

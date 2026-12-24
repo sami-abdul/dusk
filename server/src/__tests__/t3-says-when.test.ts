@@ -86,6 +86,8 @@ describe('What T3 says of a thread at work', () => {
     ['another thread is here', [{ type: 'thread.updated', thread: listed('form', 'form') }]],
     ['the whole list comes', [{ type: 'snapshot', threads: [pages] }]],
     ['its agent waits for a sign-in', [{ ...step, forCards: 'certain' }]],
+    ['its agent asks with the form of T3', [
+      { type: 'question.updated', threadId: 'pages', item: { id: 'item-1', requestId: 'request-1', questions: null, status: 'waiting', answers: null } }]],
   ])('may be about a card when %s', (_what, words) => {
     expect(told(words)).toEqual(words.map(() => 'certain'));
   });
@@ -268,6 +270,8 @@ describe('The history reader', () => {
       t3.hold(helper, [], [request]);
       t3.send(t3.updated(helper));
     }],
+    ['says what an agent asks with its form', 'reads everything', (t3) => t3.live('pages', 'turn-item.updated',
+      { id: 'item-1', type: 'user_input_request', requestId: 'request-1', status: 'waiting', questions: [{ id: 'colour', question: 'Which colour?' }] })],
     ['lists a new thread in a way that cannot be read here', 'asks only what changed',
       (t3) => t3.send(t3.updated({ id: 'new', title: 7 } as unknown as Listed))],
     ['lists one it knows in such a way', 'asks only what changed',

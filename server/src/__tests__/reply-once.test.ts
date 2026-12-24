@@ -400,11 +400,13 @@ describe('An answer to a card of this device is one message in T3', () => {
       await inbox.online();
       const holds = T3HostAdapter.prototype.holds;
       vi.spyOn(T3HostAdapter.prototype, 'holds').mockImplementationOnce(function (this: T3HostAdapter, ...args) {
-        inbox.store.upsertCard(filed(t3, { recommendedDefault: 'use green', reversibleDefault: true }));
+        inbox.store.upsertCard(filed(t3, { title: 'Pick a size', threadTitle: 'Header colour', recommendedDefault: 'use green', reversibleDefault: true }));
         return holds.apply(this, args);
       });
       expect(await take()).toMatchObject(answer);
       expect([t3.answers(), status()]).toEqual([said, 'open']);
+      // The default was taken for the ask before, so the entry does not name the one the card shows now.
+      expect(inbox.store.listRecentAudit().map(({ summary }) => summary)).toEqual(said.map(() => 'Replied to Header colour'));
     }
   });
 

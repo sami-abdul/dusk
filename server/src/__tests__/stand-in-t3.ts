@@ -8,8 +8,8 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import * as address from '../t3-host/address.js';
 import type { ShellThread } from '../t3-host/types.js';
 import {
-  CLIENTS, COMMAND, FOLDER, LAUNCH, LIVE_STATES, REFRESH, SCOPE_FOR, SETTINGS, SHELL, STEP, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow,
-  messageStep, newestPart, partBefore, settingsItem, threadItem, threadRead, type AgentStep,
+  CLIENTS, COMMAND, ENTRY, FOLDER, LAUNCH, LIVE_STATES, REFRESH, SCOPE_FOR, SETTINGS, SHELL, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow,
+  newestPart, partBefore, settingsItem, threadEntry, threadItem, threadRead, type AgentStep,
 } from './t3-contract.js';
 
 /*
@@ -37,13 +37,13 @@ export const catalog = { instanceId: 'provider', driver: 'test', enabled: true, 
 
 type Fields = Record<string, any>;
 /**
- * A thread as this T3 holds it: what a test said of its row, what was said and done in it, how many tools the agent
- * used after a message and before the next, and which message it listed ahead of which.
+ * A thread as this T3 holds it: what a test said of its row, what was said, done and asked in it, the words of what was
+ * asked, how many tools the agent used after a message and before the next, and the orders it listed its messages in.
  */
-interface Held { told: Fields; messages: Fields[]; runs: Fields[]; requests: Fields[]; tools: Map<string, number>;
-  place: 'list' | 'archived' | 'deleted'; ahead: Set<string> }
-/** What was said and done in a thread, wherever it is held. */
-type Done = Pick<Held, 'messages' | 'runs' | 'requests' | 'tools' | 'ahead'>;
+interface Held { told: Fields; messages: Fields[]; runs: Fields[]; requests: Fields[]; forms: Fields[]; tools: Map<string, number>;
+  place: 'list' | 'archived' | 'deleted'; orders: string[][] }
+/** What was said, done and asked in a thread, wherever it is held. */
+type Done = Pick<Held, 'messages' | 'runs' | 'requests' | 'tools' | 'orders'> & Partial<Pick<Held, 'forms'>>;
 
 const project = { id: 'project-1', title: 'website', workspaceRoot: '/work/website', createdAt: date, updatedAt: date };
 const isLive = (status: string) => (LIVE_STATES as readonly string[]).includes(status);
@@ -95,6 +95,8 @@ export function shortened(rows: Fields[], { omitIdleSubagents, omitOlderSettled 
   const parents = new Set(shown.filter(isSubagent).map(({ lineage }) => lineage.parentThreadId));
   return rows.filter((row) => shown.includes(row) || parents.has(row.id));
 }
+/** The command that answers what an agent asks. */
+export const RESPOND = 'runtime-request.respond';
 /** What only the list says of a thread. */
 const LIST_ONLY = ['status', 'latestRunId', 'latestRunStartedAt', 'latestRunCompletedAt', 'activeRunId', 'pendingRuntimeRequest',
   'latestVisibleMessage', 'latestUserMessageAt', 'latestUserAuthoredMessageAt', 'itemCount'];
@@ -119,7 +121,28 @@ const written = (threadId: string, message: Fields, runs: Fields[]): Fields => (
 const ran = (threadId: string, run: Fields): Fields => ({
   threadId, userMessageId: 'asked', requestedAt: run.startedAt ?? date, startedAt: null, completedAt: null, ...run,
 });
-const requested = (request: Fields): Fields => ({ status: 'pending', resolvedAt: null, ...request });
+const requested = (request: Fields): Fields => ({ status: 'pending', resolvedAt: null, responseCapability: { type: 'live', providerSessionId: 'session-1' }, ...request });
+/** The words of a question as T3 says them. It wants a heading, and something about each choice, also when the agent gave none. */
+const worded = (threadId: string, form: Fields): Fields => ({ threadId, ...form, ...(Array.isArray(form.questions) && {
+  questions: form.questions.map((one: Fields) => ({ header: 'Question', ...one,
+    options: (one.options ?? []).map((choice: Fields) => ({ description: choice.label, ...choice })) })),
+}) });
+/** Why T3 takes no answer to what an agent asked in a thread. Null when it takes this one. */
+export function noAnswer({ requests, forms = [] }: Pick<Done, 'requests' | 'forms'>, { requestId, answers }: Fields): string | null {
+  const request = requests.find(({ id }) => id === requestId);
+  if (!request) return `Runtime request ${requestId} was not found.`;
+  const { status, responseCapability } = requested(request);
+  if (status !== 'pending') return `Runtime request ${requestId} is ${status}.`;
+  if (responseCapability.type === 'not_resumable') return responseCapability.reason;
+  const form = forms.find((one) => one.requestId === requestId);
+  const other = form && Object.keys(answers).find((id) => !form.questions.some((one: Fields) => one.id === id));
+  return other ? `No question has the id "${other}". Key each answer by a question id.` : null;
+}
+/** The message that T3 makes of a person's answer to a question. */
+export const answerSaid = ({ requestId, questions, runId }: Fields, answers: Fields, updatedAt: string): Fields => ({
+  id: `async-answer:${requestId}`, role: 'user', createdBy: 'user', creationSource: 'server', ...(runId && { runId }), updatedAt,
+  text: questions.map(({ id, question }: Fields) => `${question}\n${answers[id]}`).join('\n\n'),
+});
 /** Everything T3 says when it is asked about one thread, all of it empty until something is there. */
 const NOTHING = Object.fromEntries(['runs', 'messages', 'runtimeRequests', 'attempts', 'nodes', 'subagents', 'providerSessions',
   'providerThreads', 'providerTurns', 'plans', 'turnItems', 'checkpointScopes', 'checkpoints', 'contextHandoffs', 'contextTransfers',
@@ -152,8 +175,13 @@ export function thingsOf(threadId: string, { messages, runs, tools }: Pick<Done,
 }
 /** What T3 gives of the parts before the newest one to a client that asks for the conversation. */
 export const isSaid = ({ item }: { item: Fields }) => 'messageId' in item;
-/** A message as one step of its thread, with who sent it. T3 answers null for a step or a thread that is not there, and until the message's turn begins. */
-export function stepOf(threadId: string, itemId: string, done?: Pick<Done, 'messages' | 'runs'>): Fields {
+/**
+ * One step of a thread: what the agent asks, or a message with who sent it. T3 answers null for a step or a thread that
+ * is not there, and until the message's turn begins.
+ */
+export function stepOf(threadId: string, itemId: string, done?: Pick<Done, 'messages' | 'runs' | 'forms'>): Fields {
+  const form = done?.forms?.find(({ id }) => id === itemId);
+  if (form) return { item: worded(threadId, form) };
   const message = done?.messages.find((one) => one.role === 'user' && itemId === `turn-item:message:${encodeURIComponent(one.id)}`);
   const itsRun = done?.runs.find((one) => one.userMessageId === message?.id);
   if (!done || !message || ['queued', 'preparing'].includes(itsRun?.status)) return { item: null };
@@ -164,17 +192,20 @@ export function stepOf(threadId: string, itemId: string, done?: Pick<Done, 'mess
  * What T3 says of a thread to somebody who asks about it once, or who begins to watch it: what a test told of it,
  * and the rest as T3 has it.
  */
-export function everything(row: Fields, { messages, runs, requests, tools }: Done, asks?: Asks): Fields {
+export function everything(row: Fields, { messages, runs, requests, forms = [], tools }: Done, { fields, ...asks }: Asks = {}): Fields {
   const turns = turnsOf({ messages, runs });
   const seen = inSight(messages.map((one) => written(row.id, one, turns)), turns, tools, asks);
+  const lists = { messages: seen.messages, runs: seen.runs.map((one) => ran(row.id, one)), runtimeRequests: requests.map(requested),
+    turnItems: forms.map((one) => worded(row.id, one)) };
   return { ...NOTHING, thread: Object.fromEntries(Object.entries(row).filter(([field]) => !LIST_ONLY.includes(field))), updatedAt: row.updatedAt,
-    messages: seen.messages, runs: seen.runs.map((one) => ran(row.id, one)), runtimeRequests: requests.map(requested) };
+    ...Object.fromEntries(Object.entries(lists).filter(([field]) => !fields || fields.includes(field))) };
 }
 /** What an event of a thread carries, from what a test tells of it. */
 export function told(row: Fields, done: Pick<Done, 'messages' | 'runs'>, type: string, payload: Fields): Fields {
   const turns = turnsOf(done);
   if (type === 'message.updated') return written(row.id, payload, turns);
   if (type === 'runtime-request.updated') return requested(payload);
+  if (type === 'turn-item.updated') return worded(row.id, payload);
   if (!['run.created', 'run.updated'].includes(type)) return payload;
   return ran(row.id, { ordinal: turns.find((one) => one.id === payload.id)?.ordinal ?? turns.length + 1, ...payload });
 }
@@ -191,9 +222,10 @@ function putMessage(held: Held, message: Fields) {
 const LOOKS_AT = { once: 75, watched: 500, turns: 10 };
 /**
  * How somebody asks about a thread: once, or to watch it. For the `whole`, when they do not say that fewer messages will do.
- * `newest`: how many of the newest items T3 looks at for one who asks once, so a test needs no long thread.
+ * `fields`: the lists they ask for, or all of them. `newest`: how many of the newest items T3 looks at for one who asks
+ * once, so a test needs no long thread.
  */
-interface Asks { watched?: boolean; whole?: boolean; newest?: number }
+interface Asks { watched?: boolean; whole?: boolean; fields?: readonly string[]; newest?: number }
 /**
  * What T3 sends of a thread. It looks at the newest items, where a message is one and so is each use of a tool.
  * - Somebody who asks once and says that fewer messages will do also gets, from before those, what each turn began with
@@ -229,11 +261,16 @@ export function inSight(messages: Fields[], runs: Fields[], tools: ReadonlyMap<s
     ...all.filter((one) => !looksAt.includes(one)).sort((a, b) => a.createdAt.localeCompare(b.createdAt))] };
 }
 /** T3 never changes the order of messages it has listed, also when a read in between held fewer of them. */
-function inOrder({ ahead }: Pick<Held, 'ahead'>, messages: Fields[]) {
-  messages.forEach(({ id: later }, i) => messages.slice(0, i).forEach(({ id: one }) => {
-    if (ahead.has(`${later} ${one}`)) throw new Error(`T3 listed ${later} ahead of ${one}, and never lists them the other way round after that`);
-    ahead.add(`${one} ${later}`);
-  }));
+function inOrder({ orders }: Pick<Held, 'orders'>, messages: Fields[]) {
+  const ids = messages.map(({ id }): string => id);
+  const places = new Map(ids.map((id, place) => [id, place]));
+  for (const before of orders) {
+    const both = before.filter((id) => places.has(id));
+    const at = both.findIndex((id, i) => i > 0 && places.get(id)! < places.get(both[i - 1])!);
+    if (at > 0) throw new Error(`T3 listed ${both[at - 1]} ahead of ${both[at]}, and never lists them the other way round after that`);
+  }
+  // An order with all the messages of an earlier one says the same and more.
+  orders.splice(0, orders.length, ...orders.filter((before) => !before.every((id) => places.has(id))), ids);
 }
 /** Looks at one value of a thread's stream. An agent's message in it names its turn, but in the thread of a subagent. */
 function watchedItem(value: Fields, row: Fields) {
@@ -244,7 +281,7 @@ function watchedItem(value: Fields, row: Fields) {
 const [NEWEST_PART, PART_BEFORE] = ['bounded', 'history'];
 /** Looks at what T3 sends when it is asked `tag`, of a thread with this row. Throws at what no T3 sends. */
 const CHECKS: Record<string, (value: Fields, row: Fields) => unknown> = { [SHELL]: listItem, [WATCH]: watchedItem, [SETTINGS]: settingsItem,
-  [THREAD]: (value) => fits(threadRead, value, 'a thread'), [STEP]: (value) => fits(messageStep, value, 'a step'),
+  [THREAD]: (value) => fits(threadRead, value, 'a thread'), [ENTRY]: threadEntry,
   [NEWEST_PART]: (value) => fits(newestPart, value, 'the newest part'), [PART_BEFORE]: (value) => fits(partBefore, value, 'a part before') };
 /** What the made-up T3s of `fixtures/` sent that no T3 sends. */
 const neverSent: unknown[] = [];
@@ -342,7 +379,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
   /** T3's number of the last thing that happened. */
   let sequence = 1;
   const isNew = (threadId: string): Held =>
-    ({ told: { ...row, id: threadId }, messages: [], runs: [], requests: [], tools: new Map(), place: 'list', ahead: new Set() });
+    ({ told: { ...row, id: threadId }, messages: [], runs: [], requests: [], forms: [], tools: new Map(), place: 'list', orders: [] });
   hold(row);
   const main = threads.get(row.id)!;
   let links: Link[] = [];
@@ -538,7 +575,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       if (kind === 'bounded') {
         const from = Math.max(0, all.length - NEWEST);
         return sent({ snapshotSequence: sequence, historyCursor: place(from), hasMoreHistory: from > 0,
-          projection: { ...read(held.told.id, []), visibleTurnItems: all.slice(from) } });
+          projection: { ...read(held.told.id, { fields: [] }), visibleTurnItems: all.slice(from) } });
       }
       const cursor = new URL(req.url!, 'http://localhost').searchParams.get('cursor');
       const to = cursor ? all.findIndex((_, at) => place(at) === cursor) : -1;
@@ -610,12 +647,11 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     return sent;
   }
   /** What T3 says of one thread to somebody who asks once, or who begins to watch it. */
-  function read(threadId: string, fields = ['messages', 'runs', 'runtimeRequests'], asks?: Asks): Fields {
+  function read(threadId: string, asks?: Asks): Fields {
     const held = threads.get(threadId)!;
     inOrder(held, held.messages);
     const all = everything(rowOf(held), held, asks);
     if (held === main) Object.assign(all.thread, state.thread);
-    for (const list of Object.keys(NOTHING)) if (!fields.includes(list)) all[list] = [];
     CHECKS[THREAD](all, held.told);
     return all;
   }
@@ -648,13 +684,14 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       inOrder(threads.get(threadId)!, messages);
       const turns = turnsOf({ ...threads.get(threadId)!, messages, ...(runs.length && { runs }) });
       return { ...value, snapshotSequence: ++sequence, historyCursor: null, hasMoreHistory: false, latestLocalTurnOrdinal: null, projection: {
-        ...read(threadId, []), messages: messages.map((one: Fields) => written(threadId, one, turns)),
+        ...read(threadId, { fields: [] }), messages: messages.map((one: Fields) => written(threadId, one, turns)),
         runs: turns.map((one) => ran(threadId, one)), runtimeRequests: runtimeRequests.map(requested),
       } };
     }
     const { type, payload } = value.event;
     const held = threads.get(threadId)!;
-    const kept = ({ 'message.updated': 'messages', 'run.created': 'runs', 'run.updated': 'runs', 'runtime-request.updated': 'requests' } as const)[type as string];
+    const kept = ({ 'message.updated': 'messages', 'run.created': 'runs', 'run.updated': 'runs', 'runtime-request.updated': 'requests',
+      'turn-item.updated': 'forms' } as const)[type as string];
     if (kept === 'messages') putMessage(held, payload);
     else if (kept) held[kept] = put(held[kept], payload);
     const known = kept ? held[kept].find((one) => one.id === payload.id)! : payload;
@@ -678,8 +715,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
 
   /** What the agent will do in the next turn of a thread. Until a test writes that down, it goes on working. */
   const scripts = new Map<string, AgentStep[]>();
-  /** Takes a person's answer to the question that a thread waits on. */
-  const questions = new Map<string, (answer: string) => void>();
+  /** Lets an agent go on that asked something, by the ID of what it asked. */
+  const goesOn = new Map<string, () => void>();
   /** A second after the last thing that happened in a thread. */
   const next = (held: Held) => new Date(1000 + Math.max(...[rowOf(held), ...held.messages].map((one) => Date.parse(one.updatedAt)))).toISOString();
   /** T3 tells who watches a thread what happened there. */
@@ -737,15 +774,13 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
         happened(held, 'message.updated', { id: messages.at(-1), role: 'assistant', text: step.say, streaming: true, createdAt: at, updatedAt: at });
         whole(before);
       } else {
-        const { question, then } = step.ask;
+        const { question, options, then } = step.ask;
         const request = { id: `question:${id}`, kind: 'user_input', createdAt: next(held) };
         happened(held, 'runtime-request.updated', { ...request, status: 'pending' });
+        happened(held, 'turn-item.updated', { id: `words:${id}`, type: 'user_input_request', runId: id, requestId: request.id, status: 'waiting',
+          questions: [{ id: 'answer', header: 'Question', question, options: options.map((label) => ({ label, description: label })) }] });
         inList(held, request.createdAt, { pendingRuntimeRequest: request });
-        const answer = await new Promise<string>((resolve) => { questions.set(held.told.id, resolve); });
-        const resolvedAt = next(held);
-        happened(held, 'message.updated', { id: `answer:${id}`, role: 'user', creationSource: 'server', runId: id, text: `${question}\n${answer}`, updatedAt: resolvedAt });
-        happened(held, 'runtime-request.updated', { ...request, status: 'resolved', resolvedAt });
-        inList(held, resolvedAt, { pendingRuntimeRequest: null, latestUserMessageAt: resolvedAt, latestUserAuthoredMessageAt: resolvedAt });
+        await new Promise<void>((resolve) => { goesOn.set(request.id, resolve); });
         steps.unshift(...then);
       }
     }
@@ -758,6 +793,20 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     if (waiting) void work(held, waiting.id);
     happened(held, 'run.updated', { id });
     inList(held, next(held));
+  }
+
+  /**
+   * A person answers what an agent asks. T3 keeps that with the question, with its words, and as a message of the person.
+   */
+  function respond({ threadId, requestId, answers }: Fields) {
+    const held = threads.get(threadId)!;
+    const form = held.forms.find((one) => one.requestId === requestId);
+    const resolvedAt = next(held);
+    if (form) happened(held, 'message.updated', answerSaid(form, answers, resolvedAt));
+    happened(held, 'runtime-request.updated', { id: requestId, status: 'resolved', resolvedAt, answers });
+    if (form) happened(held, 'turn-item.updated', { id: form.id, status: 'completed', questionAnswer: { requestId, answers } });
+    inList(held, resolvedAt, { pendingRuntimeRequest: null, ...(form && { latestUserMessageAt: resolvedAt, latestUserAuthoredMessageAt: resolvedAt }) });
+    goesOn.get(requestId)?.();
   }
 
   /** T3's answer to a request about its links, as the asking session may see them. */
@@ -785,18 +834,22 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
 
   /** What each command was answered. T3 takes a command's ID once. */
   const taken = new Map<string, number>();
-  /** The answer to a command, which is always somebody's message here. */
+  /** The answer to a command, which is always somebody's message or answer to a question here. */
   function take(command: Fields): object {
     const refused = (message: string) => fail('OrchestrationV2DispatchCommandError', { message });
     const before = taken.get(command.commandId);
     if (before !== undefined) return success({ sequence: before });
-    if (command.text.length > 120_000) return refused('A message can have at most 120,000 characters.');
+    const answers = command.type === RESPOND;
+    if (!answers && command.text.length > 120_000) return refused('A message can have at most 120,000 characters.');
     const { threadId } = command;
-    const place = threads.get(threadId)?.place;
-    if (!place) return refused(`No orchestration projection exists for thread ${threadId}.`);
-    if (place !== 'list') return refused(`Thread ${threadId} is ${place}.`);
+    const held = threads.get(threadId);
+    if (!held) return refused(`No orchestration projection exists for thread ${threadId}.`);
+    if (held.place !== 'list') return refused(`Thread ${threadId} is ${held.place}.`);
+    const why = answers && noAnswer(held, command);
+    if (why) return refused(why);
     state.sent.push(command);
-    write(command);
+    if (answers) respond(command);
+    else write(command);
     taken.set(command.commandId, ++sequence);
     return success({ sequence });
   }
@@ -886,9 +939,9 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       const { tag, payload } = frame;
       state.calls.push(tag);
       if (!knows(tag)) return exit(die('Unknown request tag: ' + tag));
-      for (const field of { [THREAD]: ['threadId'], [WATCH]: ['threadId'], [STEP]: ['threadId', 'itemId'], [FOLDER]: ['cwd'],
-        [COMMAND]: ['commandId', 'threadId', 'messageId', 'text'], [LAUNCH]: ['commandId', 'projectId', 'title', 'runtimeMode', 'interactionMode'],
-        'peerLinks.pairClient': ['environmentId'] }[tag as string] ?? []) {
+      for (const field of { [THREAD]: ['threadId'], [WATCH]: ['threadId'], [ENTRY]: ['threadId', 'itemId'], [FOLDER]: ['cwd'],
+        [COMMAND]: ['commandId', 'threadId', ...(payload.type === RESPOND ? ['requestId'] : ['messageId', 'text'])],
+        [LAUNCH]: ['commandId', 'projectId', 'title', 'runtimeMode', 'interactionMode'], 'peerLinks.pairClient': ['environmentId'] }[tag as string] ?? []) {
         if (typeof payload[field] === 'string') continue;
         return exit(die(`${field in payload ? `Expected string, got ${payload[field]}` : 'Missing key'}\n  at ["${field}"]`));
       }
@@ -925,11 +978,11 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
         const known = [...projects.values()].some((one) => one.workspaceRoot === payload.cwd);
         return exit(success({ isRepo: known, refName: (known && state.branches[0]) || null }));
       }
-      if (tag === STEP && state.failSteps) {
+      if (tag === ENTRY && state.failSteps) {
         state.failSteps--;
         return exit(fail('OrchestrationV2GetThreadProjectionError', { threadId, message: 'Failed to load turn item' }));
       }
-      if (tag === STEP) {
+      if (tag === ENTRY) {
         const found = stepOf(threadId, payload.itemId, threads.get(threadId));
         CHECKS[tag](found, {});
         return state.afterStep?.() === false ? undefined : exit(success(found));
@@ -947,7 +1000,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       if (tag === THREAD) {
         state.reads++;
         state.beforeRead?.();
-        return exit(success(read(threadId, payload.fields, { whole: payload.acceptPrunedOffWindowMessages !== true })));
+        return exit(success(read(threadId, { fields: payload.fields, whole: payload.acceptPrunedOffWindowMessages !== true })));
       }
       const stream: Stream = { tag, threadId, ahead: 0, held: [], options: payload, told: new Set() };
       streams.set(frame.id, stream);
@@ -958,7 +1011,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
         return first({ version: 1, revision: 1, type: 'snapshot', payload: { pairingLinks: [], clientSessions } });
       }
       if (tag === WATCH) {
-        return first({ kind: 'snapshot', snapshotSequence: sequence, projection: read(threadId, undefined, { watched: true }), historyCursor: null,
+        return first({ kind: 'snapshot', snapshotSequence: sequence, projection: read(threadId, { watched: true }), historyCursor: null,
           hasMoreHistory: false, latestLocalTurnOrdinal: null });
       }
       socket = client;
@@ -1003,7 +1056,10 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       return messageId;
     },
     /** A person answers the question that a thread waits on, in T3 itself. */
-    answer(threadId: string, text: string) { questions.get(threadId)!(text); },
+    answer(threadId: string, text: string) {
+      const { id: requestId } = threads.get(threadId)!.requests.find(({ status }) => status === 'pending')!;
+      respond({ threadId, requestId, answers: { answer: text } });
+    },
     /** A person changes something in T3's settings. */
     set(change: Fields) {
       const told = complete(SETTINGS, { type: 'settingsUpdated', payload: { settings: change } });

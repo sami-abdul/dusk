@@ -1,4 +1,3 @@
-import { useEffect, useState } from 'react';
 import { ChevronRight, RefreshCw } from 'lucide-react';
 import { BRAND, type AboutResponse } from '@dusk/shared';
 import { DuskLogo } from '@/components/DuskLogo';
@@ -6,20 +5,17 @@ import { InlineMarkdown, MarkdownText } from '@/components/MarkdownText';
 import { SectionLabel } from '@/components/SectionLabel';
 import { Button } from '@/components/ui/button';
 import { CodeBlock } from '@/components/ui/code-block';
-import { apiFetch } from '@/lib/api';
-import { useAgainWhenBack } from '@/lib/away';
+import { useAbout } from '@/hooks/useAbout';
 import { NOTICES, type Notice } from '@/lib/notices';
-
-const READ_TIMEOUT_MS = 10_000;
 
 const CARD = 'divide-y divide-[var(--hairline)] rounded-2xl border border-[var(--hairline)] bg-[var(--surface)]';
 const HEADING = 'text-[14px] leading-[20px] text-[var(--ink)]';
 const HEADING_WEIGHT = { fontVariationSettings: '"wght" 600' };
 const TEXT = 'text-[12.5px] leading-[18px] text-[var(--ink-secondary)]';
 
-function versionWords({ version }: AboutResponse): string {
+export function versionWords({ version }: AboutResponse): string {
   if (!version) return 'This copy does not say which version it is.';
-  return `Version ${version.name}${version.changed ? ', with changes of your own' : ''}`;
+  return `Version ${version.name}${version.changes ? `, with changes in ${version.changes}` : ''}`;
 }
 
 /** One piece of work by others. The browser opens and closes it, also by keyboard and when a search finds it. */
@@ -42,29 +38,6 @@ function NoticeRow({ notice }: { notice: Notice }) {
       </div>
     </details>
   );
-}
-
-/** What the server says of itself. `serverStart` names its last start, and an update brings a new one. */
-export function useAbout(serverStart?: string) {
-  const [about, setAbout] = useState<AboutResponse | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [tries, setTries] = useState(0);
-  useEffect(() => {
-    let isOver = false;
-    setFailed(false);
-    apiFetch<AboutResponse>('/api/about', { signal: AbortSignal.timeout(READ_TIMEOUT_MS) }).then(
-      (answer) => { if (!isOver) setAbout(answer); },
-      () => {
-        if (isOver) return;
-        setAbout(null);
-        setFailed(true);
-      },
-    );
-    return () => { isOver = true; };
-  }, [serverStart, tries]);
-  const tryAgain = () => setTries((count) => count + 1);
-  useAgainWhenBack(failed, tryAgain);
-  return { about, failed, tryAgain };
 }
 
 /** "About" in Settings: which version runs, how to update it, and the work of others in it. */

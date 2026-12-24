@@ -3,6 +3,7 @@
 For agents that change this repository. `CLAUDE.md` holds the rules for the code, and goes into the archive that people install Dusk from. This page and the rest of what `.gitattributes` names do not.
 
 - One OpenSpec change for each piece of work, in `openspec/changes/<name>`: a short proposal, the tasks and what the specs say after it.
+- The title of a pull request is news. `scripts/update.sh` shows the newest four to everybody who updates Dusk, so say in plain words what they will notice.
 - Push before you open a pull request and wait for a green `dusk/tests` on your commit. GitHub runs `pnpm typecheck`, `pnpm test`, `pnpm build` and `pnpm test:ui` there. Run them here only when GitHub is down.
 
 ## Merge Policy
