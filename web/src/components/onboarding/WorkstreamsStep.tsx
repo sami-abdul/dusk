@@ -63,8 +63,6 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   const [lit, setLit] = useState<Key | null>(null);
   const [unfolded, setUnfolded] = useState(false);
   const [starting, setStarting] = useState(false);
-  /** The press under way began on the button of the open menu. It closes that, so its click opens nothing. */
-  const closing = useRef(false);
   /** Where the keyboard goes on, the first of these places that is there. */
   const goesTo = useRef<string[]>([]);
   const menuNow = useRef(menu);
@@ -283,7 +281,6 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
   /** The cross opens the menu at the reasons to dismiss, the dots open all of it. */
   const menuButton = (one: One, page: 'all' | 'dismiss') => {
     const dismiss = page === 'dismiss';
-    const open = menu !== null && menu.page === page && `${menu.kind}:${menu.id}` === keyOf(one);
     return live && (
       <button
         type="button"
@@ -292,12 +289,8 @@ export function WorkstreamsStep({ live, planName, touch, saver, onPickPlan, onCo
         title={dismiss ? 'Dismiss' : 'Change'}
         aria-label={`${dismiss ? 'Dismiss' : 'Change'} ${one.name}`}
         aria-haspopup="menu"
-        aria-expanded={open}
-        onPointerDown={() => { closing.current = open; }}
-        onClick={(event) => {
-          if (!closing.current || event.detail === 0) openMenu(one, page, event.currentTarget);
-          closing.current = false;
-        }}
+        aria-expanded={menu?.page === page && `${menu.kind}:${menu.id}` === keyOf(one)}
+        onClick={(event) => openMenu(one, page, event.currentTarget)}
       >
         {dismiss ? <X aria-hidden="true" /> : <Ellipsis aria-hidden="true" />}
       </button>

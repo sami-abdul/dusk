@@ -482,26 +482,6 @@ describe('putting the list right in setup', () => {
     expect(went).toEqual(['menu work:w1']);
   });
 
-  it('closes the menu with a second press on its button, and opens it again with the next', async () => {
-    const screen = await openStep();
-    /** The press closes an open menu, as everywhere beside it, and the click comes after that. */
-    const pressButton = async (button: string, detail = 1) => {
-      if (detail) await call(at(screen, button).onPointerDown);
-      if (detail && menu(screen).menu) await call(menu(screen).onClose);
-      await call(at(screen, button).onClick, { detail, currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }) } });
-      return menu(screen).menu?.page ?? null;
-    };
-    expect([await pressButton('menu work:w1'), await pressButton('menu work:w1'), await pressButton('menu work:w1')]).toEqual(['all', null, 'all']);
-    // Another button opens its own at once
-    expect(await pressButton('dismiss work:w1')).toBe('dismiss');
-    expect(await pressButton('dismiss work:w1')).toBeNull();
-    // A finger that slid off the button leaves nothing behind for the keyboard, whose click has no press before it
-    await openMenu(screen, 'menu work:w2');
-    await call(at(screen, 'menu work:w2').onPointerDown);
-    await call(menu(screen).onClose);
-    expect(await pressButton('menu work:w2', 0)).toBe('all');
-  });
-
   it('holds a newer list back while a menu, a name or a context is open, and shows it after that', async () => {
     const screen = await openStep();
     const first = () => rows(screen)[0][0];
