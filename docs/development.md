@@ -30,6 +30,6 @@ They build `packages/shared` first. After a change there, run `pnpm build:shared
 
 ## Another name for the product
 
-Edit `BRAND` in `packages/shared/src/brand.ts` and run `pnpm build`. The title, the sidebar, the name on a Home Screen, the alerts and all messages follow. After a change of the logo or of the light background colour, also run `pnpm icons` and commit the two PNG files. The README, the pages in `docs/`, `DESIGN.md`, `PRODUCT.md` and `CLAUDE.md` name the product by hand.
+Edit `BRAND` in `packages/shared/src/brand.ts` and run `pnpm build`. The title, the sidebar, the name on a Home Screen, the alerts and all messages follow. After a change of the logo or of the light background colour, also run `pnpm icons` and commit the two PNG files. The README, the pages in `docs/`, `DESIGN.md`, `PRODUCT.md` and `CLAUDE.md` name the product by hand. So does the copyright line in `LICENSE`, and the licence asks everybody else who passes a copy on to keep that line as it is.
 
 The repository is called `dusk`. The login service, the settings folder and the database keep the name `command-inbox`, and a new name never touches them.
