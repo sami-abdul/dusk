@@ -51,7 +51,7 @@ function scratch(built = true, waitSeconds = 30) {
     '',
   ].join('\n'));
   chmodSync(systemctl, 0o755);
-  // Without this folder systemd does not run this computer.
+  // Without this folder systemd runs nothing for this account.
   const systemd = path.join(dir, 'systemd');
   mkdirSync(systemd);
   // A fake launchd with one label. The file \`loaded\` holds the plist the label was loaded from, and
@@ -170,7 +170,8 @@ describe('Keeping Dusk running', () => {
     });
     // Without its file no login starts it.
     expect(services()).toEqual([]);
-    expect(s.run(os, 'stop').out).toBe(`No command-inbox service is installed. If ${BRAND.name} runs in a terminal, press Ctrl+C there to stop it.\n`);
+    expect(s.run(os, 'status').out).toBe(`No command-inbox service is installed, so ${BRAND.name} does not start by itself. ` +
+      `To start it now and at every login, run: sh "${realpathSync(s.checkout)}/scripts/keep-running.sh" start\n`);
   });
 
   it('says on macOS when the Node.js the service starts with is gone', () => {
@@ -344,6 +345,7 @@ describe('Keeping Dusk running', () => {
     expect(stopped.code).toBe(0);
     expect(stopped.out).toContain(`${BRAND.name} no longer starts when you log in, but it still runs in a terminal now. Press Ctrl+C there to stop it.`);
     expect(stopped.out).not.toContain('is stopped');
+    expect(s.run(system, 'stop').out).toBe(`No command-inbox service is installed. If ${BRAND.name} runs in a terminal, press Ctrl+C there to stop it.\n`);
   });
 
   // Without a session of its own, as after su, systemctl reaches nothing and says no word on the service.

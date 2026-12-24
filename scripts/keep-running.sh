@@ -41,8 +41,8 @@ esac
 OS="${KEEP_RUNNING_OS:-$(uname -s)}"
 SYSTEMCTL="${KEEP_RUNNING_SYSTEMCTL:-systemctl}"
 LAUNCHCTL="${KEEP_RUNNING_LAUNCHCTL:-launchctl}"
-# This folder is there while systemd runs this computer. WSL and containers can be without it.
-SYSTEMD="${KEEP_RUNNING_SYSTEMD:-/run/systemd/system}"
+# This folder is there while systemd runs services for this account. WSL and containers can be without it.
+SYSTEMD="${KEEP_RUNNING_SYSTEMD:-/run/user/$(id -u)/systemd}"
 # How many seconds launchd gets to let a stopped job go, and then to take the new one.
 WAIT="${KEEP_RUNNING_WAIT:-30}"
 MARK="Written by scripts/keep-running.sh"
@@ -252,6 +252,8 @@ say_removed() {
   fi
 }
 
+say_off() { echo "No $NAME service is installed, so $APP does not start by itself. To start it now and at every login, run: $START"; }
+
 say_none() { echo "No $NAME service is installed. If $APP runs in a terminal, press Ctrl+C there to stop it."; }
 
 xml_escape() {
@@ -319,7 +321,7 @@ uninstall_linux() {
   fi
   check_ours "$unit"
   # Nothing here can stop a service whose file is gone, so the file stays until systemd says it is off.
-  # On a computer that systemd does not run, no service runs either, and the file only stands in the way.
+  # Where systemd runs nothing for this account, no service runs either, and the file only stands in the way.
   if ! "$SYSTEMCTL" --user disable --now "$NAME.service" && [ -d "$SYSTEMD" ]; then
     case "$("$SYSTEMCTL" --user is-active "$NAME.service" 2>/dev/null)" in
       inactive | failed | unknown) ;;
@@ -348,7 +350,7 @@ status_linux() {
   local unit why
   unit="$(linux_unit)"
   if [ ! -e "$unit" ]; then
-    echo "No $NAME service is installed. Run: $INSTALL"
+    say_off
     return 0
   fi
   "$SYSTEMCTL" --user --no-pager status "$NAME.service" || true
@@ -442,7 +444,7 @@ status_mac() {
   local plist why job="" code=0
   plist="$(mac_plist)"
   if [ ! -e "$plist" ]; then
-    echo "No $NAME service is installed. Run: $INSTALL"
+    say_off
     return 0
   fi
   # 113 says that launchd has no such job. Any other failure says nothing about it.

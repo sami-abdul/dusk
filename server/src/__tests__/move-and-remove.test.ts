@@ -446,10 +446,20 @@ describe('The address for other devices', () => {
   });
 
   it('is kept for the next start when nothing runs', async (t) => {
-    const product = await begin(t);
+    const product = await begin(t, 'Linux');
     const folder = product.get('git');
-    await product.works(folder, 'install', '--yes');
-    expect(await product.works(folder, 'address', 'https://laptop.example.ts.net')).toContain(`Start it with: ${line(folder, 'start.sh')}\n`);
+    await product.works(folder, 'install', '--yes', '--no-service');
+    const howToStart = async () => (await product.works(folder, 'address', 'https://laptop.example.ts.net')).split('as soon as it runs. ')[1];
+    const here = `Start it with: ${line(folder, 'start.sh')}\n`;
+    const atLogin = (words: string) => `${here}To start it whenever you log in, run: ${line(folder, words)}\n`;
+    expect(await howToStart()).toBe(atLogin('keep-running.sh start'));
     expect(read(product.home, SETTINGS)).toContain('"tailscaleUrl": "https://laptop.example.ts.net"');
+    // A second login service would want the same inbox, so it names the one that is there.
+    await product.works(folder, 'keep-running', 'start', '--name', 'mine');
+    execFileSync(path.join(product.dir, 'bin/systemctl'), ['--user', 'stop', 'mine.service'], { env: product.env });
+    expect(await howToStart()).toBe(atLogin('keep-running.sh start --name mine'));
+    const unit = path.join(product.home, '.config/systemd/user/mine.service');
+    fs.writeFileSync(unit, read(unit).replace('Written by scripts/keep-running.sh', 'Made by hand'));
+    expect(await howToStart()).toBe(here);
   });
 });
