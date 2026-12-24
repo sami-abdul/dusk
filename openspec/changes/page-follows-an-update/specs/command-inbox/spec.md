@@ -20,7 +20,7 @@ When the update command stops Dusk to start another version in its place, every 
 - **THEN** the page says "Dusk is not running", with the command
 
 ### Requirement: An open page takes the version that runs
-Each time Dusk answers again, an open page SHALL find out whether it is made of the files that Dusk gives out now. When it is not, it SHALL load itself anew without a press, as soon as that takes nothing from the person: no text that is typed and not sent, no attached file, no selection, no open window or menu, no text field in use, no dictation, no change on its way, and no press or key for thirty seconds. Until then one line on top SHALL say that Dusk runs another version, with one button that loads the page anew at once. The page SHALL come back to the screen, the card, the conversation or the section of Settings that was open, and SHALL say once which version runs. Text typed in a reply SHALL still be there. The page SHALL NOT load itself anew twice for the same version, and SHALL NOT do so after a start of the version it is from.
+Each time Dusk answers again, an open page SHALL find out whether it is made of the files that Dusk gives out now. When it is not, it SHALL load itself anew without a press, as soon as that takes nothing from the person: no text that is typed and not sent, no attached file, no selection, no pick that is not saved yet, no open window or menu, no text field in use, no dictation, no change on its way, and no press or key for thirty seconds. Until then one line on top SHALL say that Dusk runs another version, with one button that loads the page anew at once. The page SHALL come back to the screen, the card, the list and the conversation in Comms or the section of Settings that was open, and SHALL say once which version runs. Text typed in a reply SHALL still be there. The page SHALL NOT load itself anew twice for the same version, and SHALL NOT do so after a start of the version it is from.
 
 #### Scenario: Nothing is typed
 - **WHEN** Dusk is updated while a page shows a card and nobody touches it
@@ -33,6 +33,10 @@ Each time Dusk answers again, an open page SHALL find out whether it is made of 
 #### Scenario: The reply is sent
 - **WHEN** the person sends that reply instead, and touches nothing for thirty seconds
 - **THEN** the page loads itself anew by itself
+
+#### Scenario: Dusk refuses the page right after the update
+- **WHEN** the new version cannot say yet whose device the page is on, or somebody has to sign in first
+- **THEN** the page finds out about the new version as soon as it is let in
 
 #### Scenario: Dusk only starts again
 - **WHEN** Dusk is restarted without another version
