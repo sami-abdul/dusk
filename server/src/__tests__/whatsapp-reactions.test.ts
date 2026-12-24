@@ -5,10 +5,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FULL_DISK_ACCESS_SETTINGS_URL, type FullDiskAccessHelp } from '@dusk/shared/whatsapp';
 import { createWhatsAppMacAdapter, type WhatsAppMacOptions, type WhatsAppMacPaths } from '../adapters/whatsapp-mac.js';
-import { parseReceiptInfoReactions } from '../adapters/whatsapp-mac-reactions.js';
+import {
+  MAX_REACTIONS_PER_MESSAGE,
+  MAX_RECEIPT_INFO_BYTES,
+  parseReceiptInfoReactions,
+} from '../adapters/whatsapp-mac-reactions.js';
 import { classifyCommsAttention, openMessages } from '../collectors/comms.js';
 import { aboutPerson } from '../comms/about.js';
-import { dealtWithUpTo } from '../comms/first-look.js';
+import { dealtWithUpTo, unsettledByOwnReaction } from '../comms/first-look.js';
 import { LinkedWork } from '../comms/linked-work.js';
 import { CommsPeople } from '../comms/people.js';
 import { CommsSummaries } from '../comms/summaries.js';
@@ -73,151 +77,262 @@ function concatBytes(...chunks: Uint8Array[]): Uint8Array {
   return out;
 }
 
-function encodeFlatReaction(senderJid: string, emoji: string, opts: { emojiField?: 2 | 3; unixSeconds?: number } = {}): Uint8Array {
+/** Real WhatsApp 7.1 entry: reaction from another participant (1: keyId, 2: senderJid, 3: emoji, 4: tsMs). */
+function encodeOtherEntry(senderJid: string, emoji: string, opts: { keyId?: string; tsMs?: number } = {}): Uint8Array {
   const parts: Uint8Array[] = [];
-  if (senderJid !== '') parts.push(encodeStringField(1, senderJid));
-  parts.push(encodeStringField(opts.emojiField ?? 2, emoji));
-  if (opts.unixSeconds !== undefined) parts.push(encodeVarintField(opts.emojiField === 3 ? 2 : 3, opts.unixSeconds));
-  return encodeBytesField(7, concatBytes(...parts));
+  if (opts.keyId !== undefined) parts.push(encodeStringField(1, opts.keyId));
+  parts.push(encodeStringField(2, senderJid));
+  parts.push(encodeStringField(3, emoji));
+  if (opts.tsMs !== undefined) parts.push(encodeVarintField(4, opts.tsMs));
+  return encodeBytesField(1, concatBytes(...parts));
 }
 
-function encodeNestedReaction(senderJid: string, emoji: string, unixMs?: number): Uint8Array {
-  const valParts: Uint8Array[] = [encodeStringField(1, emoji)];
-  if (unixMs !== undefined) valParts.push(encodeVarintField(2, unixMs));
-  const entry = concatBytes(
-    ...(senderJid ? [encodeStringField(1, senderJid)] : []),
-    encodeBytesField(2, concatBytes(...valParts))
-  );
-  return encodeBytesField(7, entry);
+/** Real WhatsApp 7.2 entry: reaction from the account owner (1: optional non-JID keyId, 2: emoji, 3: tsMs). */
+function encodeOwnEntry(emoji: string, opts: { keyId?: string; tsMs?: number } = {}): Uint8Array {
+  const parts: Uint8Array[] = [];
+  if (opts.keyId !== undefined) parts.push(encodeStringField(1, opts.keyId));
+  parts.push(encodeStringField(2, emoji));
+  if (opts.tsMs !== undefined) parts.push(encodeVarintField(3, opts.tsMs));
+  return encodeBytesField(2, concatBytes(...parts));
 }
 
-describe('ZRECEIPTINFO protobuf reaction parser', () => {
-  it('parses flat and nested field 7 reactions, multi-byte varint payloads, VS16/ZWJ emojis, retractions, and oldest-first ordering', () => {
-    const t1 = Math.floor(Date.parse('2026-12-24T19:30:00Z') / 1000);
-    const t2 = Math.floor(Date.parse('2026-12-24T19:45:00Z') / 1000);
-    // Include receipt metadata in fields 1 & 3 plus scalar field 7 receipt offset
-    const receiptPrefix = concatBytes(
-      encodeStringField(1, DANA_JID),
-      encodeVarintField(3, t1 - 60),
-      encodeVarintField(7, 15)
-    );
+/** Wraps field 7.1 / 7.2 / 7.3 entries inside outer field 7 (ZRECEIPTINFO reactions container). */
+function encodeReceiptField7(...entries: Uint8Array[]): Uint8Array {
+  return encodeBytesField(7, concatBytes(...entries));
+}
+
+describe('parseReceiptInfoReactions (ZRECEIPTINFO field 7.1 and 7.2)', () => {
+  it('parses 7.1 (others) and 7.2 (owner) reactions oldest-first, allows U+2139, and ignores 7.3 tallies and scalar field 7', () => {
+    const t1 = Date.parse('2026-12-24T19:00:00.000Z');
+    const t2 = Date.parse('2026-12-24T19:05:00.000Z');
+    const t3 = Date.parse('2026-12-24T19:08:00.000Z');
+    const receiptMeta = encodeStringField(1, 'delivery-meta');
+    const scalar7 = encodeVarintField(7, 42);
+    const channelTally73 = encodeBytesField(3, encodeStringField(1, 'tally'));
     const blob = concatBytes(
-      receiptPrefix,
-      encodeFlatReaction(MIRA_JID, '❤️', { unixSeconds: t2 }),
-      encodeFlatReaction(`${OWN_PHONE}@s.whatsapp.net`, '👍🏽', { emojiField: 3, unixSeconds: t1 }),
-      // Retracted reaction from another user (added then cleared with empty emoji)
-      encodeFlatReaction('15550003333@s.whatsapp.net', '🎉', { unixSeconds: t1 }),
-      encodeFlatReaction('15550003333@s.whatsapp.net', '', { unixSeconds: t2 }),
-      // Nested map-value shape with ZWJ emoji and Unix ms timestamp
-      encodeNestedReaction('15550004444@s.whatsapp.net', '🧑‍💻', Date.parse('2026-12-24T19:35:00Z'))
+      receiptMeta,
+      scalar7,
+      encodeReceiptField7(
+        encodeOtherEntry(DANA_JID, 'ℹ️', { keyId: '3EB0A1', tsMs: t2 }),
+        encodeOwnEntry('🔥', { keyId: '3EB0A2', tsMs: t1 }),
+        encodeOtherEntry(MIRA_JID, '👍🏽', { keyId: '3EB0A3', tsMs: t3 }),
+        channelTally73
+      )
     );
-    const parsed = parseReceiptInfoReactions(blob);
-    expect(parsed).toEqual({
+    expect(parseReceiptInfoReactions(blob)).toEqual({
       ok: true,
       reactions: [
-        { senderJid: `${OWN_PHONE}@s.whatsapp.net`, emoji: '👍🏽', at: '2026-12-24T19:30:00.000Z' },
-        { senderJid: '15550004444@s.whatsapp.net', emoji: '🧑‍💻', at: '2026-12-24T19:35:00.000Z' },
-        { senderJid: MIRA_JID, emoji: '❤️', at: '2026-12-24T19:45:00.000Z' },
+        { fromOwner: true, senderJid: '', emoji: '🔥', at: '2026-12-24T19:00:00.000Z' },
+        { fromOwner: false, senderJid: DANA_JID, emoji: 'ℹ️', at: '2026-12-24T19:05:00.000Z' },
+        { fromOwner: false, senderJid: MIRA_JID, emoji: '👍🏽', at: '2026-12-24T19:08:00.000Z' },
       ],
     });
   });
 
-  it('handles multi-byte varint lengths (> 127 bytes) without truncating later reactions', () => {
-    const entries = Array.from({ length: 12 }, (_, i) =>
-      encodeFlatReaction(`1555000${String(1000 + i)}@s.whatsapp.net`, '🔥', {
-        unixSeconds: Math.floor(Date.parse('2026-12-24T19:00:00Z') / 1000) + i * 60,
-      })
+  it('removes retracted reactions (empty emoji) for both owner (7.2) and others (7.1)', () => {
+    const t1 = Date.parse('2026-12-24T19:00:00.000Z');
+    const blob = encodeReceiptField7(
+      encodeOwnEntry('🔥', { keyId: '3EB0A1', tsMs: t1 }),
+      encodeOtherEntry(DANA_JID, '👍', { keyId: '3EB0A2', tsMs: t1 + 1000 }),
+      encodeOwnEntry('', { keyId: '3EB0A3', tsMs: t1 + 2000 }),
+      encodeOtherEntry(DANA_JID, '', { keyId: '3EB0A4', tsMs: t1 + 3000 })
     );
-    const blob = concatBytes(...entries);
-    expect(blob.length).toBeGreaterThan(200);
-    const parsed = parseReceiptInfoReactions(blob);
-    expect(parsed.ok).toBe(true);
-    if (!parsed.ok) return;
-    expect(parsed.reactions).toHaveLength(12);
-    expect(parsed.reactions[11]!.senderJid).toBe('15550001011@s.whatsapp.net');
+    expect(parseReceiptInfoReactions(blob)).toEqual({ ok: true, reactions: [] });
   });
 
-  it('rejects bplist, truncated blobs, and unexpected field 7 shapes instead of guessing', () => {
-    expect(parseReceiptInfoReactions(utf8.encode('bplist00\x00\x01'))).toEqual({ ok: false, reason: 'bplist' });
-    expect(parseReceiptInfoReactions(new Uint8Array([0x3a, 0x20, 0x0a]))).toEqual({ ok: false, reason: 'invalid_protobuf' });
-    // Field 7 entry whose field 2 is plain prose, not an emoji
-    const badEntry = encodeBytesField(7, concatBytes(encodeStringField(1, DANA_JID), encodeStringField(2, 'hello world')));
-    expect(parseReceiptInfoReactions(badEntry)).toEqual({ ok: false, reason: 'unexpected_shape' });
+  it('rejects ambiguous ownership, unreadable 7.1 sender IDs, JID in 7.2 key id, extra fields, bplist, and corrupt bytes', () => {
+    // 7.1 with unreadable sender JID
+    const badSender71 = encodeReceiptField7(encodeOtherEntry('not-a-jid', '👍', { keyId: '3EB0A1' }));
+    expect(parseReceiptInfoReactions(badSender71)).toEqual({ ok: false, reason: 'unexpected_shape' });
+
+    // 7.2 carrying a JID in field 1 must NOT be accepted as an own reaction
+    const jidIn72 = encodeReceiptField7(encodeOwnEntry('👍', { keyId: DANA_JID }));
+    expect(parseReceiptInfoReactions(jidIn72)).toEqual({ ok: false, reason: 'unexpected_shape' });
+
+    // 7.2 carrying a bare phone number in field 1 must NOT be accepted as an own reaction
+    const phoneIn72 = encodeReceiptField7(encodeOwnEntry('👍', { keyId: '15550001111' }));
+    expect(parseReceiptInfoReactions(phoneIn72)).toEqual({ ok: false, reason: 'unexpected_shape' });
+
+    // 7.2 with an unexpected extra field 4 must NOT be accepted as own
+    const extraIn72 = encodeReceiptField7(
+      encodeBytesField(2, concatBytes(encodeStringField(2, '👍'), encodeStringField(4, 'extra')))
+    );
+    expect(parseReceiptInfoReactions(extraIn72)).toEqual({ ok: false, reason: 'unexpected_shape' });
+
+    // Legacy bplist header
+    expect(parseReceiptInfoReactions(utf8.encode('bplist00\x01\x02'))).toEqual({ ok: false, reason: 'bplist' });
+
+    // Truncated protobuf bytes
+    expect(parseReceiptInfoReactions(new Uint8Array([0x3a, 0x10, 0x0a, 0x02]))).toEqual({
+      ok: false,
+      reason: 'invalid_protobuf',
+    });
+
+    // Prose text instead of emoji
+    const prose72 = encodeReceiptField7(encodeOwnEntry('hello world'));
+    expect(parseReceiptInfoReactions(prose72)).toEqual({ ok: false, reason: 'unexpected_shape' });
+
+    // Oversized blob (>256 KB)
+    expect(parseReceiptInfoReactions(new Uint8Array(MAX_RECEIPT_INFO_BYTES + 1))).toEqual({
+      ok: false,
+      reason: 'too_large',
+    });
+  });
+
+  it('caps standing reactions per message at 200 while always keeping the owner reaction', () => {
+    const entries: Uint8Array[] = [encodeOwnEntry('🔥', { keyId: '3EB0OWN', tsMs: NOW - 300_000 })];
+    for (let i = 0; i < 240; i += 1) {
+      const phone = `1555000${String(1000 + i)}@s.whatsapp.net`;
+      entries.push(encodeOtherEntry(phone, '👍', { keyId: `3EB0K${i}`, tsMs: NOW - 240_000 + i * 1000 }));
+    }
+    const parsed = parseReceiptInfoReactions(encodeReceiptField7(...entries));
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.reactions).toHaveLength(MAX_REACTIONS_PER_MESSAGE);
+      expect(parsed.reactions.some((r) => r.fromOwner && r.emoji === '🔥')).toBe(true);
+    }
   });
 });
 
-describe('dealtWithUpTo and attention classification', () => {
-  const msg = (id: string, sender: string, isOperator: boolean, text: string, reactions?: CommsMessage['reactions']): CommsMessage => ({
+describe('first-look reaction rules (Finding 1: earlier questions stay open)', () => {
+  const msg = (
+    id: string, sender: string, isOperator: boolean, text: string, reactions?: CommsMessage['reactions']
+  ): CommsMessage => ({
     id, sender, isOperator, sentAt: '2026-12-24T19:00:00.000Z', text, ...(reactions ? { reactions } : {}),
   });
 
-  it('settles everything up to the last inbound message with an own reaction, even with earlier questions and ? links', () => {
+  it('settles a statement or sequence of non-question messages (including links with ?) when the operator reacts to the last one', () => {
     const messages: CommsMessage[] = [
-      msg('m1', 'Mira Holt', false, 'Can we publish the update today?'),
-      msg('m2', 'Operator', true, 'Go ahead.'),
-      msg('m3', 'Mira Holt', false, '@You the post went live https://northwind.example/search?q=launch', [
+      msg('m1', 'Mira Holt', false, 'The build finished cleanly.'),
+      msg('m2', 'Mira Holt', false, 'The release notes went live https://northwind.example/search?q=launch', [
         { emoji: '🔥', by: 'you', at: '2026-12-24T19:30:00.000Z' },
       ]),
     ];
-    expect(dealtWithUpTo(messages)).toBe(2);
+    expect(dealtWithUpTo(messages)).toBe(1);
+    expect(unsettledByOwnReaction(messages)).toEqual([]);
     const result = classifyCommsAttention({
       channel: 'WhatsApp',
       operatorNames: ['Operator'],
-      parsed: { lastSender: 'Mira Holt', lastLine: messages[2]!.text, tailBlock: '', isOperatorLast: false, messages },
+      parsed: { lastSender: 'Mira Holt', lastLine: messages[1]!.text, tailBlock: '', isOperatorLast: false, messages },
     });
     expect(result).toEqual({ direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted' });
   });
 
-  it('keeps messages after the reacted message waiting and omits settled earlier asks from openMessages', () => {
-    const messages: CommsMessage[] = [
-      msg('m1', 'Dana Reyes', false, 'Can you check the first draft?'),
-      msg('m2', 'Dana Reyes', false, 'Sent the updated draft.', [{ emoji: '👍', by: 'you', at: '2026-12-24T19:10:00.000Z' }]),
-      msg('m3', 'Dana Reyes', false, 'Also, what time works tomorrow?'),
-    ];
-    expect(dealtWithUpTo(messages)).toBe(1);
-    const result = classifyCommsAttention({
-      channel: 'WhatsApp',
-      operatorNames: ['Operator'],
-      parsed: { lastSender: 'Dana Reyes', lastLine: messages[2]!.text, tailBlock: '', isOperatorLast: false, messages },
-    });
-    expect(result).toEqual({ direction: 'inbound', state: 'needs_reply', waitReason: null });
-    const open = openMessages({
-      id: 'c1', workspace: 'studio', channel: 'WhatsApp', direction: 'inbound', state: 'needs_reply',
-      contact: 'Dana Reyes', subject: 'Dana Reyes', preview: '', fullText: '', messages,
-      sourceFile: null, threadId: null, threadLink: null, createdAt: '2026-12-24T19:00:00.000Z', updatedAt: '2026-12-24T19:20:00.000Z',
-    });
-    expect(open.map((o) => o.message.id)).toEqual(['m3']);
-  });
-
-  it('ignores others reactions and own reactions on operator messages', () => {
-    const messages: CommsMessage[] = [
-      msg('m1', 'Operator', true, 'Sending now.', [{ emoji: '🔥', by: 'you', at: null }]),
-      msg('m2', 'Dana Reyes', false, 'Can we shift Friday?', [{ emoji: '👀', by: 'other', name: 'Mira Holt', at: null }]),
-    ];
-    expect(dealtWithUpTo(messages)).toBe(-1);
-    const result = classifyCommsAttention({
-      channel: 'WhatsApp',
-      operatorNames: ['Operator'],
-      parsed: { lastSender: 'Dana Reyes', lastLine: messages[1]!.text, tailBlock: '', isOperatorLast: false, messages },
-    });
-    expect(result).toEqual({ direction: 'inbound', state: 'needs_reply', waitReason: null });
-  });
-
-  it('settles a group question asked by somebody else when the operator reacts to it or a later group message', () => {
-    const messages: CommsMessage[] = [
-      msg('m1', 'Mira Holt', false, 'Can you sign off on the launch checklist?'),
-      msg('m2', 'Dana Reyes', false, 'I uploaded the final screenshots too.', [
+  it('keeps an earlier open message with a question mark open when the operator reacts only to a later statement (group and 1:1)', () => {
+    // Group chat: Mira asks with ?, Dana posts a statement, operator reacts to Dana
+    const groupMsgs: CommsMessage[] = [
+      msg('g1', 'Mira Holt', false, 'Can you sign off on the checklist?'),
+      msg('g2', 'Dana Reyes', false, 'I uploaded the screenshots too.', [
         { emoji: '✅', by: 'you', at: '2026-12-24T19:40:00.000Z' },
       ]),
     ];
-    expect(dealtWithUpTo(messages)).toBe(1);
+    expect(dealtWithUpTo(groupMsgs)).toBe(-1);
+    expect(unsettledByOwnReaction(groupMsgs).map((m) => m.id)).toEqual(['g1']);
+    expect(
+      classifyCommsAttention({
+        channel: 'WhatsApp',
+        operatorNames: ['Operator'],
+        parsed: { lastSender: 'Dana Reyes', lastLine: groupMsgs[1]!.text, tailBlock: '', isOperatorLast: false, messages: groupMsgs },
+      })
+    ).toEqual({ direction: 'inbound', state: 'needs_reply', waitReason: null });
+
+    // 1:1 chat: "Can you send the contract?", "Lunch was great" with heart
+    const dmMsgs: CommsMessage[] = [
+      msg('d1', 'Dana Reyes', false, 'Can you send the contract?'),
+      msg('d2', 'Dana Reyes', false, 'Lunch was great.', [{ emoji: '❤️', by: 'you', at: '2026-12-24T19:45:00.000Z' }]),
+    ];
+    expect(
+      classifyCommsAttention({
+        channel: 'WhatsApp',
+        operatorNames: ['Operator'],
+        parsed: { lastSender: 'Dana Reyes', lastLine: dmMsgs[1]!.text, tailBlock: '', isOperatorLast: false, messages: dmMsgs },
+      })
+    ).toEqual({ direction: 'inbound', state: 'needs_reply', waitReason: null });
+
+    const open = openMessages({
+      id: 'c-dm', workspace: 'studio', channel: 'WhatsApp', direction: 'inbound', state: 'needs_reply',
+      contact: 'Dana Reyes', subject: 'Dana Reyes', preview: '', fullText: '', messages: dmMsgs,
+      sourceFile: null, threadId: null, threadLink: null, createdAt: '2026-12-24T19:00:00.000Z', updatedAt: '2026-12-24T19:45:00.000Z',
+    });
+    expect(open.map((o) => o.message.id)).toEqual(['d1']);
+
+    // Reacting directly to the earlier question as well settles the chat
+    const bothReacted: CommsMessage[] = [
+      { ...dmMsgs[0]!, reactions: [{ emoji: '👍', by: 'you', at: '2026-12-24T19:46:00.000Z' }] },
+      dmMsgs[1]!,
+    ];
+    expect(
+      classifyCommsAttention({
+        channel: 'WhatsApp',
+        operatorNames: ['Operator'],
+        parsed: { lastSender: 'Dana Reyes', lastLine: bothReacted[1]!.text, tailBlock: '', isOperatorLast: false, messages: bothReacted },
+      })
+    ).toEqual({ direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted' });
+  });
+
+  it('settles a later reacted message when an earlier question was already answered by an operator reply', () => {
+    const messages: CommsMessage[] = [
+      msg('m1', 'Mira Holt', false, 'Should we publish the release notes this afternoon?'),
+      msg('m2', 'Operator', true, 'Go ahead once the final build is green.'),
+      msg('m3', 'Mira Holt', false, 'The release notes went live https://northwind.example/search?q=release', [
+        { emoji: '🔥', by: 'you', at: '2026-12-24T19:30:00.000Z' },
+      ]),
+    ];
+    expect(dealtWithUpTo(messages)).toBe(2);
+    expect(
+      classifyCommsAttention({
+        channel: 'WhatsApp',
+        operatorNames: ['Operator'],
+        parsed: { lastSender: 'Mira Holt', lastLine: messages[2]!.text, tailBlock: '', isOperatorLast: false, messages },
+      })
+    ).toEqual({ direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted' });
+  });
+
+  it('keeps messages arriving after an old reaction waiting and omits settled earlier messages from openMessages', () => {
+    const messages: CommsMessage[] = [
+      msg('m1', 'Dana Reyes', false, 'Sent the updated draft.', [{ emoji: '👍', by: 'you', at: '2026-12-24T19:10:00.000Z' }]),
+      msg('m2', 'Dana Reyes', false, 'Also, what time works tomorrow?'),
+    ];
+    expect(dealtWithUpTo(messages)).toBe(0);
     expect(
       classifyCommsAttention({
         channel: 'WhatsApp',
         operatorNames: ['Operator'],
         parsed: { lastSender: 'Dana Reyes', lastLine: messages[1]!.text, tailBlock: '', isOperatorLast: false, messages },
       })
-    ).toEqual({ direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted' });
+    ).toEqual({ direction: 'inbound', state: 'needs_reply', waitReason: null });
+    const open = openMessages({
+      id: 'c1', workspace: 'studio', channel: 'WhatsApp', direction: 'inbound', state: 'needs_reply',
+      contact: 'Dana Reyes', subject: 'Dana Reyes', preview: '', fullText: '', messages,
+      sourceFile: null, threadId: null, threadLink: null, createdAt: '2026-12-24T19:00:00.000Z', updatedAt: '2026-12-24T19:20:00.000Z',
+    });
+    expect(open.map((o) => o.message.id)).toEqual(['m2']);
+  });
+
+  it('counts any emoji (including U+2139) from the operator as an answer and ignores others reactions or reactions on own messages', () => {
+    for (const emoji of ['👍', '❤️', '🔥', '😂', '🙏', '💯', '1️⃣', '🇩🇪', '👍🏽', '🫡', '🆗', '👀', 'ℹ️']) {
+      const m = msg('m1', 'Mira Holt', false, 'Can you approve the deck?', [{ emoji, by: 'you', at: '2026-12-24T19:05:00.000Z' }]);
+      expect(
+        classifyCommsAttention({
+          channel: 'WhatsApp',
+          parsed: { lastSender: 'Mira Holt', lastLine: m.text, tailBlock: m.text, isOperatorLast: false, messages: [m] },
+        }),
+        emoji
+      ).toEqual({ direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted' });
+    }
+
+    const ignored: CommsMessage[] = [
+      msg('m1', 'Operator', true, 'Sending now.', [{ emoji: '🔥', by: 'you', at: null }]),
+      msg('m2', 'Dana Reyes', false, 'Can we shift Friday?', [{ emoji: '👀', by: 'other', name: 'Mira Holt', at: null }]),
+    ];
+    expect(dealtWithUpTo(ignored)).toBe(-1);
+    expect(
+      classifyCommsAttention({
+        channel: 'WhatsApp',
+        operatorNames: ['Operator'],
+        parsed: { lastSender: 'Dana Reyes', lastLine: ignored[1]!.text, tailBlock: '', isOperatorLast: false, messages: ignored },
+      })
+    ).toEqual({ direction: 'inbound', state: 'needs_reply', waitReason: null });
   });
 });
 
@@ -308,13 +423,12 @@ describe('WhatsApp desktop reactions end-to-end', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it('settles a waiting chat when the operator reacts, updates without changing commsEventKey, and reopens if retracted', async () => {
+  it('settles a group question when the operator reacts (7.2), updates without changing commsEventKey, and reopens if retracted', async () => {
     createDb();
     const mac = makeIntake();
     await mac.connect();
     await mac.setSelection({ allChats: true, chatIds: [] });
 
-    // Initial read: both chats wait on the operator
     const first = await mac.collect(NOW);
     expect(first.ok).toBe(true);
     for (const item of first.items) store.upsertCommsItem(item);
@@ -324,17 +438,16 @@ describe('WhatsApp desktop reactions end-to-end', () => {
     const people = new CommsPeople(store, config);
     expect(people.list().find((p) => p.name === 'Launch Crew')?.next).toBe('you');
 
-    // Operator reacts 🔥 on WhatsApp (via LID) and Dana reacts 👏 on the same message; no message or chat date changes
-    const reactedAt = Math.floor((NOW - 120_000) / 1000);
+    // Operator reacts 🔥 (7.2) and Dana reacts 👏 (7.1) on Mira's group question; no message or chat date changes
+    const reactedAtMs = NOW - 120_000;
     const db = new DatabaseSync(paths.dbPath);
-    const blob = concatBytes(
-      encodeFlatReaction(`${OWN_LID}@lid`, '🔥', { unixSeconds: reactedAt }),
-      encodeFlatReaction(DANA_JID, '👏', { unixSeconds: reactedAt + 10 })
+    const blob = encodeReceiptField7(
+      encodeOwnEntry('🔥', { keyId: '3EB0OWN1', tsMs: reactedAtMs }),
+      encodeOtherEntry(DANA_JID, '👏', { keyId: '3EB0DANA1', tsMs: reactedAtMs + 10_000 })
     );
     db.prepare('INSERT INTO ZWAMESSAGEINFO VALUES (2, ?)').run(blob);
     db.prepare('UPDATE ZWAMESSAGE SET ZMESSAGEINFO = 2 WHERE Z_PK = 2').run();
     db.close();
-    // Bump mtime slightly so file signature changes even inside the same ms
     const future = new Date(Date.now() + 2000);
     fs.utimesSync(paths.dbPath, future, future);
 
@@ -344,10 +457,9 @@ describe('WhatsApp desktop reactions end-to-end', () => {
     expect(commsEventKey(groupRowAfter)).toBe(keyBefore);
     expect(groupRowAfter).toMatchObject({ state: 'waiting', waitReason: 'operator_reacted' });
     expect(groupRowAfter.messages?.[1]?.reactions).toEqual([
-      { emoji: '🔥', by: 'you', at: new Date(reactedAt * 1000).toISOString() },
-      { emoji: '👏', by: 'other', name: 'Dana Reyes', at: new Date((reactedAt + 10) * 1000).toISOString() },
+      { emoji: '🔥', by: 'you', at: new Date(reactedAtMs).toISOString() },
+      { emoji: '👏', by: 'other', name: 'Dana Reyes', at: new Date(reactedAtMs + 10_000).toISOString() },
     ]);
-    // CommsPeople sees the change via SQLite trigger and moves Launch Crew out of "Your turn"
     expect(people.list().find((p) => p.name === 'Launch Crew')?.next).toBe('none');
     const about = aboutPerson(groupRowAfter.id, {
       store, people, summaries: new CommsSummaries(store), linkedWork: new LinkedWork(store), config, hiddenGroups: () => new Set(),
@@ -356,11 +468,11 @@ describe('WhatsApp desktop reactions end-to-end', () => {
     expect(about?.waitingOnThem.some((p) => p.text.includes('studio lease'))).toBe(true);
     expect(mac.health()).toEqual([]);
 
-    // Operator takes back their 🔥 reaction (empty emoji) — chat returns to Waiting on you!
+    // Operator takes back their 🔥 reaction (empty emoji in 7.2) — chat returns to Waiting on you!
     const db2 = new DatabaseSync(paths.dbPath);
-    const retractedBlob = concatBytes(
-      encodeFlatReaction(`${OWN_LID}@lid`, '', { unixSeconds: reactedAt + 30 }),
-      encodeFlatReaction(DANA_JID, '👏', { unixSeconds: reactedAt + 10 })
+    const retractedBlob = encodeReceiptField7(
+      encodeOwnEntry('', { keyId: '3EB0OWN2', tsMs: reactedAtMs + 30_000 }),
+      encodeOtherEntry(DANA_JID, '👏', { keyId: '3EB0DANA1', tsMs: reactedAtMs + 10_000 })
     );
     db2.prepare('UPDATE ZWAMESSAGEINFO SET ZRECEIPTINFO = ? WHERE Z_PK = 2').run(retractedBlob);
     db2.close();
@@ -372,13 +484,13 @@ describe('WhatsApp desktop reactions end-to-end', () => {
     const groupRowReopened = store.getCommsById(groupRowBefore.id)!;
     expect(groupRowReopened).toMatchObject({ state: 'needs_reply', waitReason: null });
     expect(groupRowReopened.messages?.[1]?.reactions).toEqual([
-      { emoji: '👏', by: 'other', name: 'Dana Reyes', at: new Date((reactedAt + 10) * 1000).toISOString() },
+      { emoji: '👏', by: 'other', name: 'Dana Reyes', at: new Date(reactedAtMs + 10_000).toISOString() },
     ]);
     expect(people.list().find((p) => p.name === 'Launch Crew')?.next).toBe('you');
   });
 
-  it('reads no reactions and reports one plain Health line when the reaction schema or blob shape does not match', async () => {
-    // 1. Missing ZWAMESSAGEINFO table
+  it('isolates one odd or oversized row to itself, and raises Health only when info table is missing or zero reaction rows succeed', async () => {
+    // 1. Missing ZWAMESSAGEINFO table -> 0 reactions and 1 plain Health check
     createDb({ includeInfoTable: false });
     const mac = makeIntake();
     await mac.connect();
@@ -397,85 +509,103 @@ describe('WhatsApp desktop reactions end-to-end', () => {
     });
     expect(JSON.stringify(health1[0])).not.toMatch(/ZWA|ZRECEIPT/i);
 
-    // 2. One message has a valid reaction, another has a legacy bplist blob -> read NOTHING of reactions
+    // 2. One valid row + one bplist row -> valid row KEEPS its reaction, bplist row loses only its own, Health is empty
     createDb({
       receiptByMsgPk: {
-        2: encodeFlatReaction('', '🔥', { unixSeconds: Math.floor(NOW / 1000) }),
+        2: encodeReceiptField7(encodeOwnEntry('🔥', { keyId: '3EB0K1', tsMs: NOW - 60_000 })),
         3: utf8.encode('bplist00\x00\x01'),
       },
     });
-    const future = new Date(Date.now() + 6000);
-    fs.utimesSync(paths.dbPath, future, future);
+    const t2 = new Date(Date.now() + 6000);
+    fs.utimesSync(paths.dbPath, t2, t2);
     const res2 = await mac.collect(NOW + 60_000);
     expect(res2.ok).toBe(true);
-    expect(res2.items).toHaveLength(2);
-    expect(res2.items.every((item) => item.messages?.every((m) => m.reactions === undefined))).toBe(true);
+    expect(res2.items.find((i) => i.contact === 'Launch Crew')?.messages?.[1]?.reactions?.[0]?.emoji).toBe('🔥');
+    expect(res2.items.find((i) => i.contact === 'Dana Reyes')?.messages?.[0]?.reactions).toBeUndefined();
+    expect(mac.health()).toEqual([]);
+
+    // 3. Every non-empty reaction row fails (bplist + >256 KB blob) -> 0 reactions AND Health alerts
+    createDb({
+      receiptByMsgPk: {
+        2: new Uint8Array(MAX_RECEIPT_INFO_BYTES + 16),
+        3: utf8.encode('bplist00\x00\x01'),
+      },
+    });
+    const t3 = new Date(Date.now() + 10_000);
+    fs.utimesSync(paths.dbPath, t3, t3);
+    const res3 = await mac.collect(NOW + 120_000);
+    expect(res3.ok).toBe(true);
+    expect(res3.items.every((item) => item.messages?.every((m) => m.reactions === undefined))).toBe(true);
     expect(mac.health()).toHaveLength(1);
   });
 
-  it('re-reads a stored waiting chat older than 7 days so a late reaction still settles it', async () => {
+  it('retries without the ZWAMESSAGEINFO join if reading the info table throws an error (Finding 8)', async () => {
+    createDb({
+      receiptByMsgPk: {
+        2: encodeReceiptField7(encodeOwnEntry('🔥', { keyId: '3EB0K1', tsMs: NOW - 60_000 })),
+      },
+    });
+    // Corrupt ONLY ZWAMESSAGEINFO's B-tree page so selecting from ZWAMESSAGE works while joining ZWAMESSAGEINFO fails
+    const db = new DatabaseSync(paths.dbPath);
+    const pageSize = Number((db.prepare('PRAGMA page_size').get() as { page_size: number }).page_size);
+    const rootPage = Number(
+      (db.prepare("SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'ZWAMESSAGEINFO'").get() as { rootpage: number }).rootpage
+    );
+    db.close();
+    const raw = fs.readFileSync(paths.dbPath);
+    raw.fill(0xff, (rootPage - 1) * pageSize, rootPage * pageSize);
+    fs.writeFileSync(paths.dbPath, raw);
+
+    const mac = makeIntake();
+    await mac.connect();
+    await mac.setSelection({ allChats: true, chatIds: [] });
+    const res = await mac.collect(NOW);
+    expect(res.ok).toBe(true);
+    expect(res.items).toHaveLength(2);
+    expect(res.items.every((item) => item.messages?.every((m) => m.reactions === undefined))).toBe(true);
+    expect(mac.health()).toHaveLength(1);
+    expect(mac.health()[0]?.id).toBe('connector:whatsapp:reactions');
+  });
+
+  it('re-reads a stored waiting chat older than 7 days only for an own reaction, and reopens it if retracted', async () => {
     createDb({ oldChatDays: 10 });
     const mac = makeIntake();
     await mac.connect();
     await mac.setSelection({ allChats: true, chatIds: [] });
-    // Seed the older waiting chat into Store (as if read earlier while it was inside 7 days)
+    // Seed the older waiting chat into Store (as if read earlier while inside 7 days)
     const seeded = await mac.collect(NOW - 5 * 24 * 3600_000);
     for (const item of seeded.items) store.upsertCommsItem(item);
     const groupRow = store.listComms().find((c) => c.contact === 'Launch Crew')!;
     expect(groupRow.state).toBe('needs_reply');
 
-    // Now at NOW (10 days later), operator reacts with 👍 without changing ZLASTMESSAGEDATE
-    const db = new DatabaseSync(paths.dbPath);
-    db.prepare('INSERT INTO ZWAMESSAGEINFO VALUES (2, ?)').run(encodeFlatReaction('', '👍'));
-    db.prepare('UPDATE ZWAMESSAGE SET ZMESSAGEINFO = 2 WHERE Z_PK = 2').run();
-    db.close();
-    const future = new Date(Date.now() + 8000);
-    fs.utimesSync(paths.dbPath, future, future);
+    // Another member's reaction on the >7d chat does NOT emit or settle it
+    const db0 = new DatabaseSync(paths.dbPath);
+    db0.prepare('INSERT INTO ZWAMESSAGEINFO VALUES (2, ?)').run(encodeReceiptField7(encodeOtherEntry(DANA_JID, '👀', { keyId: '3EB0E0' })));
+    db0.prepare('UPDATE ZWAMESSAGE SET ZMESSAGEINFO = 2 WHERE Z_PK = 2').run();
+    db0.close();
+    const t0 = new Date(Date.now() + 6000);
+    fs.utimesSync(paths.dbPath, t0, t0);
+    const withOtherOnly = await mac.collect(NOW);
+    expect(withOtherOnly.items.some((i) => i.contact === 'Launch Crew')).toBe(false);
 
-    const after = await mac.collect(NOW);
+    // Now operator reacts with 👍 (7.2) without changing ZLASTMESSAGEDATE -> settles!
+    const db1 = new DatabaseSync(paths.dbPath);
+    db1.prepare('UPDATE ZWAMESSAGEINFO SET ZRECEIPTINFO = ? WHERE Z_PK = 2').run(encodeReceiptField7(encodeOwnEntry('👍', { keyId: '3EB0E1' })));
+    db1.close();
+    const t1 = new Date(Date.now() + 10_000);
+    fs.utimesSync(paths.dbPath, t1, t1);
+    const after = await mac.collect(NOW + 60_000);
     for (const item of after.items) store.upsertCommsItem(item);
     expect(store.getCommsById(groupRow.id)).toMatchObject({ state: 'waiting', waitReason: 'operator_reacted' });
 
-    // Retracting the reaction on that older (>7d) chat brings it back to needs_reply
+    // Retracting the reaction on that >7d chat brings it back to needs_reply
     const db2 = new DatabaseSync(paths.dbPath);
-    db2.prepare('UPDATE ZWAMESSAGEINFO SET ZRECEIPTINFO = ? WHERE Z_PK = 2').run(encodeFlatReaction('', ''));
+    db2.prepare('UPDATE ZWAMESSAGEINFO SET ZRECEIPTINFO = ? WHERE Z_PK = 2').run(encodeReceiptField7(encodeOwnEntry('', { keyId: '3EB0E2' })));
     db2.close();
-    const later = new Date(Date.now() + 12000);
-    fs.utimesSync(paths.dbPath, later, later);
-
-    const retracted = await mac.collect(NOW + 60_000);
+    const t2 = new Date(Date.now() + 14_000);
+    fs.utimesSync(paths.dbPath, t2, t2);
+    const retracted = await mac.collect(NOW + 120_000);
     for (const item of retracted.items) store.upsertCommsItem(item);
     expect(store.getCommsById(groupRow.id)).toMatchObject({ state: 'needs_reply', waitReason: null });
-  });
-
-  it('parses nested map-value reaction blobs without a timestamp cleanly without control bytes', () => {
-    // Nested protobuf { 1: '🔥' } starts with 0x0a 0x04 which is valid UTF-8 if not guarded against control chars.
-    const nestedValue = encodeStringField(1, '🔥');
-    const entry = concatBytes(encodeStringField(1, DANA_JID), encodeBytesField(2, nestedValue));
-    const blob = encodeBytesField(7, entry);
-    expect(parseReceiptInfoReactions(blob)).toEqual({
-      ok: true,
-      reactions: [{ senderJid: DANA_JID, emoji: '🔥', at: null }],
-    });
-  });
-
-  it('counts any emoji from the operator as an answer, including flags, keycaps, skin tones, and symbols', () => {
-    for (const emoji of ['👍', '❤️', '🔥', '😂', '🙏', '💯', '1️⃣', '🇩🇪', '👍🏽', '🫡', '🆗', '👀']) {
-      const msg: CommsMessage = {
-        id: 'm1',
-        sender: 'Mira Holt',
-        isOperator: false,
-        sentAt: '2026-12-24T19:00:00.000Z',
-        text: 'Can you approve the deck?',
-        reactions: [{ emoji, by: 'you', at: '2026-12-24T19:05:00.000Z' }],
-      };
-      expect(
-        classifyCommsAttention({
-          channel: 'WhatsApp',
-          parsed: { lastSender: 'Mira Holt', lastLine: msg.text, tailBlock: msg.text, isOperatorLast: false, messages: [msg] },
-        }),
-        emoji
-      ).toEqual({ direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted' });
-    }
   });
 });

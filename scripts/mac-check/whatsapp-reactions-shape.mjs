@@ -1,19 +1,19 @@
 #!/usr/bin/env node
 /**
- * Read-only diagnostic for WhatsApp desktop's reaction store on macOS (`ChatStorage.sqlite`).
+ * Read-only diagnostic for WhatsApp desktop's reaction storage on macOS (`ChatStorage.sqlite`).
  *
- * Prints ONLY table/column presence, blob format counts, protobuf field/wire-type shape signatures,
- * and parsed/unparsed reaction counts. Never prints message text, names, phone numbers, JIDs, or
- * emoji values so its output is safe to share.
+ * Prints ONLY schema presence, blob format counts, and structural protobuf field shapes (with
+ * field numbers above 15 collapsed to "other"). Never prints message text, chat names, contacts,
+ * phone numbers, JIDs, emoji characters, or file paths, including on errors.
  *
  * Usage:
- *   node scripts/mac-check/whatsapp-reactions-shape.mjs [--db /path/to/ChatStorage.sqlite] [--limit 500]
+ *   node scripts/mac-check/whatsapp-reactions-shape.mjs [path/to/ChatStorage.sqlite] [--limit 500]
  */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 
 const DEFAULT_DB = path.join(
   os.homedir(),
@@ -23,14 +23,32 @@ const DEFAULT_DB = path.join(
   'ChatStorage.sqlite'
 );
 
+const MAX_BLOB_BYTES = 256 * 1024;
+const MAX_PROTOBUF_FIELDS = 4096;
 const BPLIST_MAGIC = [0x62, 0x70, 0x6c, 0x69, 0x73, 0x74];
 const UTF8_STRICT = new TextDecoder('utf-8', { fatal: true });
-const SENDER_JID_RE = /^[\w+.:@-]{1,128}$/;
+const ID_RE = /^\+?(\d{5,20})(?:[.:]\d+)*(@[a-z.]+)?$/i;
 
 function isReactionEmoji(value) {
   if (!value || value.length > 32) return false;
-  if (/[\x00-\x1f\x7f-\x9f\p{L}\s]/u.test(value)) return false;
+  if (/[\x00-\x1f\x7f-\x9f\s]/u.test(value)) return false;
+  if (/(?!\u2139)\p{L}/u.test(value)) return false;
   return /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3/u.test(value);
+}
+
+function classifyId(raw) {
+  const m = ID_RE.exec(raw.trim());
+  if (!m) return null;
+  const server = (m[2] ?? '').toLowerCase();
+  if (server === '@lid') return 'lid';
+  if (server === '@s.whatsapp.net' || server === '@c.us') return 'phone_jid';
+  return server ? null : 'bare_digits';
+}
+
+function isNonJidKeyId(raw) {
+  if (!raw || raw.length > 128) return false;
+  if (/[\x00-\x20\x7f-\x9f@]/.test(raw)) return false;
+  return classifyId(raw) === null;
 }
 
 function startsWithBplist(buf) {
@@ -56,11 +74,12 @@ function readVarint(buf, offset) {
   return null;
 }
 
-function decodeProtobuf(buf) {
+function decodeProtobuf(buf, maxFields = MAX_PROTOBUF_FIELDS) {
   if (startsWithBplist(buf)) return null;
   const fields = [];
   let pos = 0;
   while (pos < buf.length) {
+    if (fields.length >= maxFields) return null;
     const tag = readVarint(buf, pos);
     if (!tag || tag.value === 0n) return null;
     pos = tag.next;
@@ -103,193 +122,233 @@ function decodeUtf8(bytes) {
   }
 }
 
+/** Collapse field numbers > 15 to "other" so raw bytes cannot spell out ASCII characters. */
 function shapeKey(fields) {
-  return fields.map((f) => `${f.fieldNumber}:w${f.wireType}`).join(',');
+  return fields.map((f) => `${f.fieldNumber <= 15 ? f.fieldNumber : 'other'}:w${f.wireType}`).join(',');
 }
 
-function classifyField7Entry(bytes) {
-  const inner = decodeProtobuf(bytes);
-  if (!inner || inner.length === 0) return { kind: 'invalid_protobuf', shape: 'invalid' };
-  const shape = shapeKey(inner);
-  const f1 = inner.find((f) => f.fieldNumber === 1);
-  let senderKind = 'empty';
-  if (f1) {
-    if (f1.wireType !== 2) return { kind: 'unexpected_sender', shape };
-    const text = decodeUtf8(f1.bytes);
-    if (text === null) return { kind: 'unexpected_sender', shape };
-    const trimmed = text.trim();
-    if (trimmed === '') senderKind = 'empty';
-    else if (!SENDER_JID_RE.test(trimmed)) return { kind: 'unexpected_sender', shape };
-    else if (trimmed.endsWith('@lid')) senderKind = 'lid';
-    else if (trimmed.endsWith('@s.whatsapp.net')) senderKind = 'phone_jid';
-    else senderKind = 'other_id';
-  }
-  for (const num of [2, 3]) {
-    const f = inner.find((x) => x.fieldNumber === num);
-    if (!f || f.wireType !== 2) continue;
-    const text = decodeUtf8(f.bytes);
-    if (text !== null && (text.trim() === '' || isReactionEmoji(text))) {
-      return {
-        kind: text.trim() === '' ? 'retracted_flat' : 'emoji_flat',
-        emojiField: num,
-        senderKind,
-        shape,
-      };
+function classifyOtherEntry(bytes) {
+  const inner = decodeProtobuf(bytes, 32);
+  if (!inner || inner.length === 0) return { kind: 'unexpected' };
+  const f2 = inner.find((f) => f.fieldNumber === 2);
+  const f3 = inner.find((f) => f.fieldNumber === 3);
+  if (!f2 || f2.wireType !== 2 || !f3 || f3.wireType !== 2) return { kind: 'unexpected' };
+  const senderText = decodeUtf8(f2.bytes);
+  const emojiText = decodeUtf8(f3.bytes);
+  if (senderText === null || emojiText === null) return { kind: 'unexpected' };
+  const senderKind = classifyId(senderText);
+  if (!senderKind) return { kind: 'unexpected' };
+  if (emojiText === '') return { kind: '7.1_retracted', senderKind, shape: shapeKey(inner) };
+  if (isReactionEmoji(emojiText)) return { kind: '7.1_other_emoji', senderKind, shape: shapeKey(inner) };
+  return { kind: 'unexpected' };
+}
+
+function classifyOwnEntry(bytes) {
+  const inner = decodeProtobuf(bytes, 16);
+  if (!inner || inner.length === 0) return { kind: 'unexpected' };
+  let emojiText = null;
+  let sawKeyId = false;
+  let sawTime = false;
+  for (const field of inner) {
+    if (field.fieldNumber === 1) {
+      if (field.wireType !== 2 || sawKeyId) return { kind: 'unexpected' };
+      const text = decodeUtf8(field.bytes);
+      if (text === null || !isNonJidKeyId(text.trim())) return { kind: 'unexpected' };
+      sawKeyId = true;
+    } else if (field.fieldNumber === 2) {
+      if (field.wireType !== 2 || emojiText !== null) return { kind: 'unexpected' };
+      const text = decodeUtf8(field.bytes);
+      if (text === null) return { kind: 'unexpected' };
+      emojiText = text;
+    } else if (field.fieldNumber === 3) {
+      if ((field.wireType !== 0 && field.wireType !== 1) || sawTime) return { kind: 'unexpected' };
+      sawTime = true;
+    } else {
+      return { kind: 'unexpected' };
     }
   }
-  const f2 = inner.find((x) => x.fieldNumber === 2);
-  if (f2?.wireType === 2 && f2.bytes.length > 0) {
-    const nested = decodeProtobuf(f2.bytes);
-    if (nested && nested.length > 0) {
-      for (const num of [1, 2]) {
-        const ef = nested.find((x) => x.fieldNumber === num);
-        if (!ef || ef.wireType !== 2) continue;
-        const text = decodeUtf8(ef.bytes);
-        if (text !== null && (text.trim() === '' || isReactionEmoji(text))) {
-          return {
-            kind: text.trim() === '' ? 'retracted_nested' : 'emoji_nested',
-            emojiField: `2.${num}`,
-            senderKind,
-            shape: `${shape}[2=>{${shapeKey(nested)}}]`,
-          };
-        }
-      }
-      return { kind: 'unexpected_nested', senderKind, shape: `${shape}[2=>{${shapeKey(nested)}}]` };
-    }
-  }
-  return { kind: 'unexpected_shape', senderKind, shape };
+  if (emojiText === '') return { kind: '7.2_retracted', shape: shapeKey(inner) };
+  if (emojiText !== null && isReactionEmoji(emojiText)) return { kind: '7.2_own_emoji', shape: shapeKey(inner) };
+  return { kind: 'unexpected' };
 }
 
-function parseArgs(argv) {
-  let dbPath = DEFAULT_DB;
-  let limit = 500;
-  for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--db' && argv[i + 1]) dbPath = argv[++i];
-    else if (argv[i] === '--limit' && argv[i + 1]) limit = Math.max(1, Math.min(5000, Number(argv[++i]) || 500));
-  }
-  return { dbPath, limit };
-}
-
-function inc(map, key) {
+function bump(map, key) {
   map[key] = (map[key] ?? 0) + 1;
 }
 
-export function inspectWhatsAppReactions(dbPath, limit = 500) {
-  if (!fs.existsSync(dbPath)) {
-    return { ok: false, error: 'database_not_found' };
-  }
-  const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 500 });
+export function inspectWhatsAppReactions(dbPath = DEFAULT_DB, limit = 500) {
+  let db = null;
   try {
+    if (!fs.existsSync(dbPath)) {
+      return { ok: false, reason: 'not_found' };
+    }
+    db = new DatabaseSync(dbPath, { readOnly: true, timeout: 1000 });
     const tables = db
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('ZWAMESSAGE', 'ZWAMESSAGEINFO')")
       .all()
       .map((r) => r.name);
-    const hasTable = (name) => tables.includes(name);
-    const columnsOf = (name) =>
-      hasTable(name) ? db.prepare(`PRAGMA table_info(${name})`).all().map((r) => r.name) : [];
-
-    const msgCols = columnsOf('ZWAMESSAGE');
-    const infoCols = columnsOf('ZWAMESSAGEINFO');
-    const reactionTables = tables.filter((t) => /REACTION|ADDON|RECEIPT|INFO/i.test(t)).sort();
-    const joinMode =
-      infoCols.includes('ZRECEIPTINFO') && msgCols.includes('ZMESSAGEINFO') && infoCols.includes('Z_PK')
+    const cols = {};
+    for (const table of tables) {
+      cols[table] = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((r) => r.name));
+    }
+    const hasReceiptInfo = Boolean(cols.ZWAMESSAGEINFO?.has('ZRECEIPTINFO'));
+    const joinMode = !hasReceiptInfo
+      ? null
+      : cols.ZWAMESSAGE?.has('ZMESSAGEINFO') && cols.ZWAMESSAGEINFO?.has('Z_PK')
         ? 'ZWAMESSAGE.ZMESSAGEINFO=ZWAMESSAGEINFO.Z_PK'
-        : infoCols.includes('ZRECEIPTINFO') && infoCols.includes('ZMESSAGE')
+        : cols.ZWAMESSAGEINFO?.has('ZMESSAGE')
           ? 'ZWAMESSAGEINFO.ZMESSAGE=ZWAMESSAGE.Z_PK'
-          : 'missing';
+          : null;
 
     const report = {
       ok: true,
       schema: {
-        hasMessageTable: hasTable('ZWAMESSAGE'),
-        hasMessageInfoTable: hasTable('ZWAMESSAGEINFO'),
-        hasMessageInfoFkOnMessage: msgCols.includes('ZMESSAGEINFO'),
-        hasMessageFkOnInfo: infoCols.includes('ZMESSAGE'),
-        hasReceiptInfoColumn: infoCols.includes('ZRECEIPTINFO'),
+        hasMessageTable: Boolean(cols.ZWAMESSAGE),
+        hasMessageInfoTable: Boolean(cols.ZWAMESSAGEINFO),
+        hasReceiptInfoColumn: hasReceiptInfo,
         joinMode,
-        relatedTableCount: reactionTables.length,
-        relatedTables: reactionTables,
       },
-      sampleLimit: limit,
       counts: {
         messagesScanned: 0,
+        nullBlobs: 0,
+        emptyBlobs: 0,
+        oversizedBlobs: 0,
         nonEmptyBlobs: 0,
         bplistBlobs: 0,
+        invalidProtobufBlobs: 0,
         validProtobufBlobs: 0,
-        invalidBlobs: 0,
         blobsWithField7Bytes: 0,
         blobsWithField7Scalar: 0,
         field7EntriesTotal: 0,
       },
-      outerFieldShapes: {},
+      outerFieldWireTypes: {},
+      field7SubfieldCounts: {},
       field7EntryKinds: {},
+      field7EntryShapes: {},
       field7SenderKinds: {},
-      field7Shapes: {},
     };
 
-    if (joinMode === 'missing') return report;
+    if (!joinMode) return report;
 
     const joinSql =
       joinMode === 'ZWAMESSAGE.ZMESSAGEINFO=ZWAMESSAGEINFO.Z_PK'
-        ? 'LEFT JOIN ZWAMESSAGEINFO mi ON mi.Z_PK = m.ZMESSAGEINFO'
-        : 'LEFT JOIN ZWAMESSAGEINFO mi ON mi.ZMESSAGE = m.Z_PK';
+        ? 'LEFT JOIN ZWAMESSAGEINFO mi ON mi.Z_PK = m.messageInfo'
+        : 'LEFT JOIN ZWAMESSAGEINFO mi ON mi.ZMESSAGE = m.pk';
+    const innerCols =
+      joinMode === 'ZWAMESSAGE.ZMESSAGEINFO=ZWAMESSAGEINFO.Z_PK'
+        ? 'Z_PK AS pk, ZMESSAGEINFO AS messageInfo'
+        : 'Z_PK AS pk';
     const stmt = db.prepare(
-      `SELECT mi.ZRECEIPTINFO AS blob FROM ZWAMESSAGE m ${joinSql} ORDER BY m.Z_PK DESC LIMIT ?`
+      `SELECT CASE WHEN length(mi.ZRECEIPTINFO) <= ${MAX_BLOB_BYTES} THEN mi.ZRECEIPTINFO ELSE NULL END AS receiptInfo,
+              length(mi.ZRECEIPTINFO) AS receiptInfoLen
+       FROM (
+         SELECT ${innerCols} FROM ZWAMESSAGE
+         ORDER BY Z_PK DESC
+         LIMIT ?
+       ) m
+       ${joinSql}`
     );
     stmt.setReadBigInts(true);
     const rows = stmt.all(limit);
     report.counts.messagesScanned = rows.length;
 
     for (const row of rows) {
-      const blob = row.blob;
-      if (blob === null || blob === undefined) continue;
-      if (!(blob instanceof Uint8Array)) {
-        report.counts.invalidBlobs += 1;
+      const len = typeof row.receiptInfoLen === 'bigint' ? Number(row.receiptInfoLen) : Number(row.receiptInfoLen ?? 0);
+      if (len > MAX_BLOB_BYTES) {
+        report.counts.oversizedBlobs += 1;
         continue;
       }
-      if (blob.length === 0) continue;
+      const blob = row.receiptInfo;
+      if (blob === null || blob === undefined) {
+        report.counts.nullBlobs += 1;
+        continue;
+      }
+      if (!(blob instanceof Uint8Array)) {
+        report.counts.invalidProtobufBlobs += 1;
+        continue;
+      }
+      if (blob.length === 0) {
+        report.counts.emptyBlobs += 1;
+        continue;
+      }
       report.counts.nonEmptyBlobs += 1;
       if (startsWithBplist(blob)) {
         report.counts.bplistBlobs += 1;
         continue;
       }
-      const outer = decodeProtobuf(blob);
+      const outer = decodeProtobuf(blob, MAX_PROTOBUF_FIELDS);
       if (!outer) {
-        report.counts.invalidBlobs += 1;
+        report.counts.invalidProtobufBlobs += 1;
         continue;
       }
       report.counts.validProtobufBlobs += 1;
-      const uniqueOuter = [...new Set(outer.map((f) => `${f.fieldNumber}:w${f.wireType}`))].sort().join(',');
-      inc(report.outerFieldShapes, uniqueOuter);
-
-      let hasF7Bytes = false;
-      let hasF7Scalar = false;
-      for (const field of outer) {
-        if (field.fieldNumber !== 7) continue;
-        if (field.wireType !== 2) {
-          hasF7Scalar = true;
-          continue;
+      let sawField7Bytes = false;
+      let sawField7Scalar = false;
+      for (const f of outer) {
+        bump(report.outerFieldWireTypes, `${f.fieldNumber <= 15 ? f.fieldNumber : 'other'}:w${f.wireType}`);
+        if (f.fieldNumber !== 7) continue;
+        if (f.wireType === 2) {
+          sawField7Bytes = true;
+          const container = decodeProtobuf(f.bytes, MAX_PROTOBUF_FIELDS);
+          if (!container) {
+            bump(report.field7EntryKinds, 'invalid_container');
+            continue;
+          }
+          for (const sub of container) {
+            const subTag = sub.fieldNumber <= 15 ? `7.${sub.fieldNumber}` : '7.other';
+            bump(report.field7SubfieldCounts, `${subTag}:w${sub.wireType}`);
+            if (sub.wireType !== 2) continue;
+            if (sub.fieldNumber === 1) {
+              report.counts.field7EntriesTotal += 1;
+              const info = classifyOtherEntry(sub.bytes);
+              bump(report.field7EntryKinds, info.kind);
+              if (info.shape) bump(report.field7EntryShapes, `7.1[${info.shape}]`);
+              if (info.senderKind) bump(report.field7SenderKinds, info.senderKind);
+            } else if (sub.fieldNumber === 2) {
+              report.counts.field7EntriesTotal += 1;
+              const info = classifyOwnEntry(sub.bytes);
+              bump(report.field7EntryKinds, info.kind);
+              if (info.shape) bump(report.field7EntryShapes, `7.2[${info.shape}]`);
+            }
+          }
+        } else {
+          sawField7Scalar = true;
         }
-        hasF7Bytes = true;
-        report.counts.field7EntriesTotal += 1;
-        const classified = classifyField7Entry(field.bytes);
-        inc(report.field7EntryKinds, classified.kind);
-        if (classified.senderKind) inc(report.field7SenderKinds, classified.senderKind);
-        inc(report.field7Shapes, classified.shape);
       }
-      if (hasF7Bytes) report.counts.blobsWithField7Bytes += 1;
-      if (hasF7Scalar) report.counts.blobsWithField7Scalar += 1;
+      if (sawField7Bytes) report.counts.blobsWithField7Bytes += 1;
+      if (sawField7Scalar) report.counts.blobsWithField7Scalar += 1;
     }
 
     return report;
+  } catch {
+    return { ok: false, reason: 'cannot_read' };
   } finally {
-    db.close();
+    try {
+      db?.close();
+    } catch {
+      // ignore close error
+    }
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const { dbPath, limit } = parseArgs(process.argv.slice(2));
-  const report = inspectWhatsAppReactions(dbPath, limit);
-  process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-  if (!report.ok) process.exitCode = 1;
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  try {
+    const args = process.argv.slice(2);
+    let dbPath = DEFAULT_DB;
+    let limit = 500;
+    for (let i = 0; i < args.length; i += 1) {
+      if (args[i] === '--limit' && args[i + 1]) {
+        limit = Math.max(1, Math.min(5000, Number(args[++i]) || 500));
+      } else if (!args[i].startsWith('-')) {
+        dbPath = args[i];
+      }
+    }
+    const result = inspectWhatsAppReactions(dbPath, limit);
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) process.exitCode = 1;
+  } catch {
+    console.log(JSON.stringify({ ok: false, reason: 'cannot_read' }));
+    process.exitCode = 1;
+  }
 }

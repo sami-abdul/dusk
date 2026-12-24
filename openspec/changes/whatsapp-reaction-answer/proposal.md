@@ -5,8 +5,8 @@ In WhatsApp conversations, reacting to somebody else's message with an emoji (fo
 ## What Changes
 
 - Add an optional `reactions` array (`{ emoji, by: 'you' | 'other', name?, at }[]`, oldest first, active reactions only) to `CommsMessage` and `'operator_reacted'` to `CommsWaitReason` in `@dusk/shared`.
-- Read WhatsApp desktop reactions defensively from `ZWAMESSAGEINFO.ZRECEIPTINFO` protobuf blobs (repeated field 7) in `server/src/adapters/whatsapp-mac.ts`, validating the schema and wire shape before trusting anything. When the table, column, or blob shape is missing or unrecognized, read no reactions, keep messages working, and surface one plain Health line that reactions cannot be read with this version of WhatsApp.
-- Add `dealtWithUpTo(messages)` in `server/src/comms/first-look.ts` returning the index of the last inbound message the operator reacted to (`-1` when none), and apply it in `classifyCommsAttention` and `openMessages` so only messages after that point can still wait on the operator. Retracting a reaction restores "Waiting on you".
+- Read WhatsApp desktop reactions defensively from `ZWAMESSAGEINFO.ZRECEIPTINFO` protobuf blobs (container field 7: sub-field 7.1 for others with an `idOf`-readable JID, sub-field 7.2 for the owner with only optional non-JID key id, emoji, and timestamp) in `server/src/adapters/whatsapp-mac.ts`, taking the newest 40 messages before joining, capping blobs at 256 KB and 200 reactions per message, falling back cleanly if the info table errors, isolating odd rows, and surfacing one plain Health line only when the table is missing/unreadable or zero reaction rows could be read.
+- Add `unsettledByOwnReaction` and `dealtWithUpTo` in `server/src/comms/first-look.ts` so an own emoji answers its own message and earlier inbound messages without a question mark, while earlier open messages with a question mark and messages after the reaction stay open. Retracting a reaction restores "Waiting on you".
 - Ensure a reaction-only change re-judges and writes the conversation row even though `commsEventKey` and the chat date do not change, so Comms updates immediately.
 - Render standing reactions as WhatsApp-style emoji pills under chat bubbles (own and others') and show `"You reacted with …"` (with the time when present) on the conversation status line and About panel.
 - Add a read-only diagnostic script `scripts/mac-check/whatsapp-reactions-shape.mjs` that prints only table/column presence, protobuf shapes, and counts (no message text, names, numbers, or JIDs).
@@ -25,6 +25,6 @@ In WhatsApp conversations, reacting to somebody else's message with an emoji (fo
 ## Impact
 
 - Shared: `packages/shared/src/types.ts`, `packages/shared/src/schemas.ts`
-- Server: `server/src/adapters/whatsapp-mac-reactions.ts`, `server/src/adapters/whatsapp-mac.ts`, `server/src/whatsapp/intake.ts`, `server/src/comms/first-look.ts`, `server/src/collectors/comms.ts`, `server/src/comms/about.ts`
-- Web: `web/src/components/chat/grouping.ts`, `web/src/components/chat/ChatBubble.tsx`, `web/src/lib/comms-people.ts`, `web/src/lib/comms-words.ts`
+- Server: `server/src/adapters/whatsapp-mac-reactions.ts`, `server/src/adapters/whatsapp-mac.ts`, `server/src/db.ts`, `server/src/whatsapp/intake.ts`, `server/src/comms/first-look.ts`, `server/src/collectors/comms.ts`, `server/src/comms/about.ts`
+- Web: `web/src/components/chat/grouping.ts`, `web/src/components/chat/ChatBubble.tsx`, `web/src/lib/comms-people.ts`, `web/src/lib/comms-about.ts`, `web/src/lib/comms-words.ts`
 - Scripts: `scripts/mac-check/whatsapp-reactions-shape.mjs`

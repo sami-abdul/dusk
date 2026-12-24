@@ -18,6 +18,8 @@ import { isNoName, LINKED_ID_DIGITS, mentionsIn, unnamedMember, whatsappName } f
 const SETTINGS_KEY = 'whatsapp_mac_settings';
 const WINDOW_MS = 7 * 24 * 3600 * 1000;
 const MESSAGES_PER_CHAT = 40;
+/** Cap on older (>7d) chats checked for added or retracted own reactions on each poll. */
+const MAX_OLDER_REACTION_CHATS = 30;
 
 interface StoredSettings {
   connectedAt: string | null;
@@ -177,18 +179,16 @@ export class WhatsAppIntake {
     const settings = this.settings();
     if (!this.adapter.isMac() || settings.connectedAt === null) return { items: [], ok: false };
     if (!settings.allChats && settings.chatIds.length === 0) return { items: [], ok: true };
-    // A reaction does not move a chat's last-message date, so also watch older stored chats that wait
-    // (only emitted when a reaction appears) or already hold reactions (re-read to notice retractions).
+    // A reaction does not move a chat's last-message date, so also watch up to MAX_OLDER_REACTION_CHATS
+    // older stored chats that wait (emitted only when an own reaction appears) or already hold an own
+    // reaction (re-read to notice retractions).
     const chosenSet = settings.allChats ? null : new Set(settings.chatIds);
     const always: string[] = [];
     const ifReacted: string[] = [];
-    for (const item of this.store.commsByConversationPrefix(WHATSAPP_MAC_KEY_PREFIX)) {
-      const chatId = item.conversationKey!.slice(WHATSAPP_MAC_KEY_PREFIX.length);
-      if (chosenSet && !chosenSet.has(chatId)) continue;
-      const hasStoredReactions = item.waitReason === 'operator_reacted' ||
-        Boolean(item.messages?.some((message) => message.reactions && message.reactions.length > 0));
-      if (hasStoredReactions) always.push(chatId);
-      else if (item.state === 'needs_reply') ifReacted.push(chatId);
+    for (const ref of this.store.listWhatsAppReactionWatch(WHATSAPP_MAC_KEY_PREFIX, MAX_OLDER_REACTION_CHATS)) {
+      if (chosenSet && !chosenSet.has(ref.chatId)) continue;
+      if (ref.hasOwnReaction) always.push(ref.chatId);
+      else if (ref.needsReply) ifReacted.push(ref.chatId);
     }
     const olderChecks = always.length > 0 || ifReacted.length > 0 ? { always, ifReacted } : undefined;
     const result = await this.adapter.readConversations(

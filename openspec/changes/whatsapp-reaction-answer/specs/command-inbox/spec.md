@@ -1,25 +1,29 @@
 ## ADDED Requirements
 
-### Requirement: Operator reaction settles waiting WhatsApp messages up to that point
-An operator's own active reaction on somebody else's message (any emoji) SHALL settle all messages up to and including that message. Messages arriving after that message SHALL still be evaluated normally. When the operator retracts their reaction, the conversation SHALL return to waiting if no other reply settled it.
+### Requirement: Operator reaction settles waiting WhatsApp messages safely
+An operator's own active reaction on somebody else's message (any emoji, including U+2139) SHALL answer its own message and earlier inbound messages that contain no question mark outside URLs. Any earlier open inbound message containing a question mark (without its own reaction from the operator), and any message arriving after the reacted message, SHALL stay open and keep the conversation waiting. When the operator retracts their reaction, the conversation SHALL return to waiting if no other reply settled it.
 
-#### Scenario: Operator reacts to the newest message
-- **WHEN** a WhatsApp conversation ends with somebody else's message and the operator adds an emoji reaction to it
-- **THEN** `dealtWithUpTo` returns that message's index, the conversation becomes `waiting` with `waitReason: 'operator_reacted'`, and it leaves "Waiting on you"
+#### Scenario: Operator reacts to the newest message with no earlier unanswered question
+- **WHEN** a WhatsApp conversation ends with one or more messages containing no earlier unanswered question mark and the operator adds an emoji reaction to the last message
+- **THEN** the conversation becomes `waiting` with `waitReason: 'operator_reacted'` and leaves "Waiting on you"
+
+#### Scenario: Earlier open message with a question mark stays open
+- **WHEN** an earlier open inbound message contains a question mark (without its own operator reaction) and the operator reacts only to a later statement
+- **THEN** the earlier question stays open in `openMessages`, `waitingSinceOf`, and `aboutFromPage`, and the conversation remains `needs_reply`
 
 #### Scenario: Somebody writes after the message the operator reacted to
 - **WHEN** the operator reacted to an earlier message and somebody else writes a new waiting message afterwards
-- **THEN** only messages after `dealtWithUpTo` are evaluated, and the conversation waits on the operator for the newer message
+- **THEN** the newer message stays open and the conversation waits on the operator for it
 
 #### Scenario: Operator retracts their reaction
 - **WHEN** a reaction that settled a conversation is removed in WhatsApp
 - **THEN** the next read omits the retracted reaction and the conversation returns to `needs_reply` even though no message text or chat date changed
 
 ### Requirement: Defensive reading of WhatsApp desktop reactions
-The macOS WhatsApp adapter SHALL read reactions from `ZWAMESSAGEINFO.ZRECEIPTINFO` protobuf field 7 only after validating the required table/columns and protobuf wire shape. If the schema or blob shape is missing or unexpected, it SHALL read no reactions, continue reading messages normally, and emit one plain Health check stating that reactions cannot be read with this version of WhatsApp.
+The macOS WhatsApp adapter SHALL read reactions from `ZWAMESSAGEINFO.ZRECEIPTINFO` protobuf field 7 (`7.1` from others with an `idOf`-readable sender JID; `7.2` from the owner with only optional non-JID key id, emoji, and timestamp), selecting the newest 40 messages before joining, capping `ZRECEIPTINFO` reads at 256 KB and 200 reactions per message, retrying without the join if `ZWAMESSAGEINFO` errors, isolating malformed rows to themselves, and emitting one plain Health check only when the info table/columns cannot be read or when zero reaction rows succeeded.
 
 #### Scenario: Schema or blob shape does not match
-- **WHEN** `ZWAMESSAGEINFO.ZRECEIPTINFO` is absent, uses a non-protobuf format, or has an unrecognized field 7 structure
+- **WHEN** `ZWAMESSAGEINFO.ZRECEIPTINFO` is absent, errors when queried, or every non-empty reaction blob fails validation
 - **THEN** messages are still read without error, no reactions are attached, and Health includes one degraded check for WhatsApp reactions without naming internal tables or columns
 
 ### Requirement: Reactions displayed on bubbles and status line

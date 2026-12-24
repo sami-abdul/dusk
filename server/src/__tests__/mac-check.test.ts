@@ -325,7 +325,7 @@ describe('the parts of the Mac check', () => {
     expect(wrong).toMatchObject({ status: 2, stderr: expect.stringContaining('no part named toaster') });
   });
 
-  it('whatsapp-reactions-shape prints schema shapes and counts only, with zero text, names, numbers, JIDs, or emojis', async () => {
+  it('whatsapp-reactions-shape prints schema shapes and counts only, collapses fields >15, and never prints paths on error', async () => {
     const { inspectWhatsAppReactions } = await import(new URL('../../../scripts/mac-check/whatsapp-reactions-shape.mjs', import.meta.url).href);
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-wa-reactions-'));
     try {
@@ -339,12 +339,18 @@ describe('the parts of the Mac check', () => {
       const field = (num: number, bytes: Uint8Array) => Uint8Array.from([(num << 3) | 2, bytes.length, ...bytes]);
       const lid = '123450000000099@lid';
       const phone = '15550001111@s.whatsapp.net';
-      const flat = field(7, Uint8Array.from([...field(1, utf8.encode(lid)), ...field(2, utf8.encode('🔥'))]));
-      const nested = field(7, Uint8Array.from([...field(1, utf8.encode(phone)), ...field(2, field(1, utf8.encode('👍')))]));
-      db.prepare('INSERT INTO ZWAMESSAGEINFO VALUES (1, ?)').run(flat);
-      db.prepare('INSERT INTO ZWAMESSAGEINFO VALUES (2, ?)').run(nested);
+      // 7.1 (other reaction: 1=key, 2=senderJid, 3=emoji) + 7.2 (own reaction: 1=key, 2=emoji)
+      const otherEntry = Uint8Array.from([...field(1, utf8.encode('3EB0A1')), ...field(2, utf8.encode(lid)), ...field(3, utf8.encode('🔥'))]);
+      const ownEntry = Uint8Array.from([...field(1, utf8.encode('3EB0A2')), ...field(2, utf8.encode('👍'))]);
+      // Extra outer field 20 must collapse to "other:w2" (never spelling out ASCII bytes)
+      const varintTag20 = Uint8Array.from([((20 << 3) | 2) & 0x7f | 0x80, (20 << 3) >> 7, 4, 0x30, 0x61, 0x30, 0x62]);
+      const blob1 = Uint8Array.from([...field(7, Uint8Array.from([...field(1, otherEntry), ...field(2, ownEntry)])), ...varintTag20]);
+      // Field 7.2 holding arbitrary ASCII text "0a0b" must NOT leak decoded inner bytes
+      const badOwn = field(7, field(2, Uint8Array.from([...field(2, utf8.encode('0a0b'))])));
+      db.prepare('INSERT INTO ZWAMESSAGEINFO VALUES (1, ?)').run(blob1);
+      db.prepare('INSERT INTO ZWAMESSAGEINFO VALUES (2, ?)').run(badOwn);
       db.prepare('INSERT INTO ZWAMESSAGE VALUES (1, ?, 1)').run('Secret project note');
-      db.prepare('INSERT INTO ZWAMESSAGE VALUES (2, ?, 2)').run('Dana Reyes private');
+      db.prepare('INSERT INTO ZWAMESSAGE VALUES (2, ?, 2)').run(`Dana Reyes ${phone}`);
       db.close();
 
       const report = inspectWhatsAppReactions(dbPath, 100);
@@ -356,16 +362,30 @@ describe('the parts of the Mac check', () => {
         nonEmptyBlobs: 2,
         validProtobufBlobs: 2,
         blobsWithField7Bytes: 2,
-        field7EntriesTotal: 2,
+        field7EntriesTotal: 3,
       });
-      expect(report.field7EntryKinds).toEqual({ emoji_flat: 1, emoji_nested: 1 });
-      expect(report.field7SenderKinds).toEqual({ lid: 1, phone_jid: 1 });
+      expect(report.outerFieldWireTypes['other:w2']).toBe(1);
+      expect(report.outerFieldWireTypes['20:w2']).toBeUndefined();
+      expect(report.field7EntryKinds).toEqual({ '7.1_other_emoji': 1, '7.2_own_emoji': 1, unexpected: 1 });
+      expect(report.field7SenderKinds).toEqual({ lid: 1 });
       expect(serialized).not.toContain('Secret');
       expect(serialized).not.toContain('Dana Reyes');
       expect(serialized).not.toContain('123450000000099');
       expect(serialized).not.toContain('15550001111');
       expect(serialized).not.toContain('🔥');
       expect(serialized).not.toContain('👍');
+      expect(serialized).not.toContain('0a0b');
+      expect(serialized).not.toContain('6:w0');
+
+      // On a corrupt/unreadable file, returns fixed { ok: false, reason: 'cannot_read' } with zero paths
+      const badFile = path.join(tmp, 'DanaPrivateFolder', 'broken.sqlite');
+      fs.mkdirSync(path.dirname(badFile), { recursive: true });
+      fs.writeFileSync(badFile, 'not a sqlite file');
+      const errOut = spawnSync(process.execPath, [path.join(folder, 'whatsapp-reactions-shape.mjs'), badFile], { encoding: 'utf8' });
+      expect(errOut.status).toBe(1);
+      expect(JSON.parse(errOut.stdout)).toEqual({ ok: false, reason: 'cannot_read' });
+      expect(errOut.stdout + errOut.stderr).not.toContain('DanaPrivateFolder');
+      expect(errOut.stdout + errOut.stderr).not.toContain(tmp);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

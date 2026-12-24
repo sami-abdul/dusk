@@ -8,7 +8,9 @@ import { isoTime, latestTime } from '../person-time.js';
 import { isNumber, mentionsIn, speaksTo, whatsappName, withNames } from '../whatsapp/names.js';
 import { createGuardedOpen, isRefusal } from './guarded-open.js';
 import { fileOf, idOf, isBusy, NAMES_DB_NAMES, readUserIds, resultCode, WhatsAppPeople, type Ids } from './whatsapp-mac-names.js';
-import { parseReceiptInfoReactions, type RawReceiptReaction } from './whatsapp-mac-reactions.js';
+import {
+  MAX_RECEIPT_INFO_BYTES, parseReceiptInfoReactions, type RawReceiptReaction,
+} from './whatsapp-mac-reactions.js';
 
 /**
  * Reads the WhatsApp desktop app's own database on the Mac, read-only.
@@ -254,14 +256,19 @@ interface RawMessage extends Omit<WhatsAppMessage, 'sender' | 'reactions'> {
   rawReactions?: RawReceiptReaction[];
 }
 
+interface ReceiptJoin {
+  join: string;
+  innerCol: string | null;
+}
+
 /** How `ZWAMESSAGE` joins to `ZWAMESSAGEINFO.ZRECEIPTINFO`, or null when this version lacks the columns. */
-function receiptInfoJoin(columns: Columns): string | null {
+function receiptInfoJoin(columns: Columns): ReceiptJoin | null {
   if (!has(columns, 'ZWAMESSAGEINFO', 'ZRECEIPTINFO')) return null;
   if (has(columns, 'ZWAMESSAGE', 'ZMESSAGEINFO') && has(columns, 'ZWAMESSAGEINFO', 'Z_PK')) {
-    return 'LEFT JOIN ZWAMESSAGEINFO mi ON mi.Z_PK = m.ZMESSAGEINFO';
+    return { join: 'LEFT JOIN ZWAMESSAGEINFO mi ON mi.Z_PK = m.messageInfo', innerCol: 'ZMESSAGEINFO AS messageInfo' };
   }
   if (has(columns, 'ZWAMESSAGEINFO', 'ZMESSAGE')) {
-    return 'LEFT JOIN ZWAMESSAGEINFO mi ON mi.ZMESSAGE = m.Z_PK';
+    return { join: 'LEFT JOIN ZWAMESSAGEINFO mi ON mi.ZMESSAGE = m.pk', innerCol: null };
   }
   return null;
 }
@@ -269,18 +276,21 @@ function receiptInfoJoin(columns: Columns): string | null {
 /**
  * The newest `limit` messages of a chat, with no date bound: a window that slid past an old message
  * with nothing new in the chat would change the stored conversation and bring back one the user
- * archived. Which chats are read at all is decided by their recent activity.
+ * archived. The newest `limit` rows are selected from `ZWAMESSAGE` first, then joined to
+ * `ZWAMESSAGEINFO` and `ZWAGROUPMEMBER` so SQLite only joins at most `limit` rows per chat.
  */
 function readMessages(
-  db: DatabaseSync, columns: Columns, chat: ChatRow, limit: number, receiptJoin: string | null
-): { messages: RawMessage[]; reactionsUnreadable: boolean } {
-  const select = ['m.Z_PK AS pk', 'm.ZISFROMME AS fromMe', 'm.ZTEXT AS text', 'm.ZMESSAGEDATE AS at', 'm.ZMESSAGEDATE > ? AS late'];
-  const joins: string[] = [];
-  if (has(columns, 'ZWAMESSAGE', 'ZMESSAGETYPE')) select.push('m.ZMESSAGETYPE AS type');
-  if (has(columns, 'ZWAMESSAGE', 'ZSTANZAID')) select.push('m.ZSTANZAID AS stanza');
-  if (receiptJoin) {
-    joins.push(receiptJoin);
-    select.push('mi.ZRECEIPTINFO AS receiptInfo');
+  db: DatabaseSync, columns: Columns, chat: ChatRow, limit: number, receiptJoin: ReceiptJoin | null
+): { messages: RawMessage[]; rowsWithReactions: number; rowsFailed: number; infoTableFailed: boolean } {
+  const innerSelect = ['Z_PK AS pk', 'ZISFROMME AS fromMe', 'ZTEXT AS text', 'ZMESSAGEDATE AS at', 'ZMESSAGEDATE > ? AS late'];
+  const outerSelect = ['m.pk AS pk', 'm.fromMe AS fromMe', 'm.text AS text', 'm.at AS at', 'm.late AS late'];
+  if (has(columns, 'ZWAMESSAGE', 'ZMESSAGETYPE')) {
+    innerSelect.push('ZMESSAGETYPE AS type');
+    outerSelect.push('m.type AS type');
+  }
+  if (has(columns, 'ZWAMESSAGE', 'ZSTANZAID')) {
+    innerSelect.push('ZSTANZAID AS stanza');
+    outerSelect.push('m.stanza AS stanza');
   }
   const members =
     chat.chat.kind === 'group' &&
@@ -288,13 +298,51 @@ function readMessages(
     has(columns, 'ZWAGROUPMEMBER', 'Z_PK') &&
     has(columns, 'ZWAGROUPMEMBER', 'ZMEMBERJID');
   if (members) {
-    joins.push('LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER');
-    select.push('gm.ZMEMBERJID AS memberJid');
+    innerSelect.push('ZGROUPMEMBER AS groupMember');
   }
-  const newest = rowsOf(db,
-    `SELECT ${select.join(', ')} FROM ZWAMESSAGE m ${joins.join(' ')}
-     WHERE m.ZCHATSESSION = ?
-     ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ?`, latestTime() / 1000 - CORE_DATA_EPOCH_S, chat.pk, limit);
+
+  const runQuery = (withInfo: ReceiptJoin | null): Row[] => {
+    const inner = [...innerSelect];
+    const outer = [...outerSelect];
+    const joins: string[] = [];
+    if (withInfo) {
+      if (withInfo.innerCol) inner.push(withInfo.innerCol);
+      joins.push(withInfo.join);
+      outer.push(`CASE WHEN length(mi.ZRECEIPTINFO) <= ${MAX_RECEIPT_INFO_BYTES} THEN mi.ZRECEIPTINFO ELSE NULL END AS receiptInfo`);
+      outer.push('length(mi.ZRECEIPTINFO) AS receiptInfoLen');
+    }
+    if (members) {
+      joins.push('LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.groupMember');
+      outer.push('gm.ZMEMBERJID AS memberJid');
+    }
+    return rowsOf(
+      db,
+      `SELECT ${outer.join(', ')}
+       FROM (
+         SELECT ${inner.join(', ')} FROM ZWAMESSAGE
+         WHERE ZCHATSESSION = ?
+         ORDER BY ZMESSAGEDATE DESC, Z_PK DESC LIMIT ?
+       ) m
+       ${joins.join(' ')}
+       ORDER BY m.at DESC, m.pk DESC`,
+      latestTime() / 1000 - CORE_DATA_EPOCH_S, chat.pk, limit
+    );
+  };
+
+  let infoTableFailed = false;
+  let newest: Row[];
+  if (receiptJoin) {
+    try {
+      newest = runQuery(receiptJoin);
+    } catch (err) {
+      if (isBusy(err) || isRefusal(err) || resultCode(err) === SQLITE_AUTH) throw err;
+      infoTableFailed = true;
+      newest = runQuery(null);
+    }
+  } else {
+    newest = runQuery(null);
+  }
+
   const rows = newest.filter((row) => !num(row.late)).reverse();
   // SQLite counts a broken date as later than every other, for good. Its message goes behind the one that was there before
   // it, and is left out when that one is too old to be among these.
@@ -305,7 +353,8 @@ function readMessages(
     if (at >= 0 || !olderExist) rows.splice(at + 1, 0, odd);
   }
 
-  let reactionsUnreadable = receiptJoin === null;
+  let rowsWithReactions = 0;
+  let rowsFailed = 0;
   const messages: RawMessage[] = [];
   for (const row of rows) {
     const type = num(row.type);
@@ -316,15 +365,21 @@ function readMessages(
     const text = label ? (caption ? `${label} ${caption}` : label) : caption;
     if (!text) continue;
     let rawReactions: RawReceiptReaction[] | undefined;
-    if (!reactionsUnreadable && row.receiptInfo instanceof Uint8Array && row.receiptInfo.length > 0) {
-      const parsed = parseReceiptInfoReactions(row.receiptInfo);
-      if (!parsed.ok) {
-        reactionsUnreadable = true;
-      } else if (parsed.reactions.length > 0) {
-        rawReactions = parsed.reactions;
+    if (receiptJoin && !infoTableFailed) {
+      const receiptLen = num(row.receiptInfoLen);
+      if (receiptLen > MAX_RECEIPT_INFO_BYTES) {
+        rowsFailed += 1;
+      } else if (row.receiptInfo instanceof Uint8Array && row.receiptInfo.length > 0) {
+        const parsed = parseReceiptInfoReactions(row.receiptInfo);
+        if (!parsed.ok) {
+          rowsFailed += 1;
+        } else if (parsed.reactions.length > 0) {
+          rawReactions = parsed.reactions;
+          rowsWithReactions += 1;
+        }
+      } else if (row.receiptInfo !== null && row.receiptInfo !== undefined && !(row.receiptInfo instanceof Uint8Array)) {
+        rowsFailed += 1;
       }
-    } else if (!reactionsUnreadable && row.receiptInfo !== null && row.receiptInfo !== undefined && !(row.receiptInfo instanceof Uint8Array)) {
-      reactionsUnreadable = true;
     }
     messages.push({
       id: `wa:${str(row.stanza) || String(row.pk)}`,
@@ -335,7 +390,7 @@ function readMessages(
       sentAt: coreDataToIso(row.at),
     });
   }
-  return { messages, reactionsUnreadable };
+  return { messages, rowsWithReactions, rowsFailed, infoTableFailed };
 }
 
 interface RawConversation extends ChatRow {
@@ -370,10 +425,7 @@ function resolveReactions(
   let ownIndex = -1;
   for (const entry of raw) {
     const id = entry.senderJid ? idOf(entry.senderJid) : null;
-    const isOwn =
-      entry.senderJid === '' ||
-      entry.senderJid.toLowerCase() === 'me' ||
-      (id !== null && people.isUser(id.digits, wrote) === true);
+    const isOwn = entry.fromOwner || (id !== null && people.isUser(id.digits, wrote) === true);
     if (isOwn) {
       const next: CommsReaction = { emoji: entry.emoji, by: 'you', at: entry.at };
       if (ownIndex >= 0) {
@@ -381,7 +433,7 @@ function resolveReactions(
       }
       ownIndex = resolved.length;
       resolved.push(next);
-    } else {
+    } else if (id !== null) {
       const name = otherName ?? people.memberName(entry.senderJid);
       resolved.push({ emoji: entry.emoji, by: 'other', ...(name ? { name } : {}), at: entry.at });
     }
@@ -537,51 +589,63 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
       const result = await withDatabase((db, columns) => {
         key = keyNow();
         const wanted = chatIds === null ? null : new Set(chatIds);
-        const receiptJoin = receiptInfoJoin(columns);
-        reactionsUnreadable = receiptJoin === null;
-        const conversations: (RawConversation & { fromOlderCheck?: boolean })[] = [];
+        let activeJoin = receiptInfoJoin(columns);
+        let schemaMissing = activeJoin === null;
+        let rowsWithReactions = 0;
+        let rowsFailed = 0;
+        const conversations: (RawConversation & { olderReason?: 'always' | 'ifReacted' })[] = [];
         const chats = readChats(db, columns);
         let undated = false;
         for (const chat of chats) {
           if (wanted && !wanted.has(chat.chat.id)) continue;
           const lastMs = chat.chat.lastMessageAt ? Date.parse(chat.chat.lastMessageAt) : NaN;
           const withinWindow = !Number.isFinite(lastMs) || lastMs >= sinceMs;
-          const olderReason = !withinWindow && !reactionsUnreadable
-            ? (alwaysSet?.has(chat.chat.id) ? 'always' : ifReactedSet?.has(chat.chat.id) ? 'ifReacted' : null)
-            : null;
+          const olderReason: 'always' | 'ifReacted' | undefined = !withinWindow && !schemaMissing
+            ? (alwaysSet?.has(chat.chat.id) ? 'always' : ifReactedSet?.has(chat.chat.id) ? 'ifReacted' : undefined)
+            : undefined;
           if (!withinWindow && !olderReason) continue;
-          const read = readMessages(db, columns, chat, perChat, reactionsUnreadable ? null : receiptJoin);
-          if (read.reactionsUnreadable) reactionsUnreadable = true;
+          const read = readMessages(db, columns, chat, perChat, activeJoin);
+          if (read.infoTableFailed) {
+            schemaMissing = true;
+            activeJoin = null;
+          }
+          rowsWithReactions += read.rowsWithReactions;
+          rowsFailed += read.rowsFailed;
           const { messages } = read;
           const last = messages.at(-1);
           if (!last) continue;
-          if (olderReason === 'ifReacted' && (reactionsUnreadable || !messages.some((m) => m.rawReactions && m.rawReactions.length > 0))) {
+          if (olderReason === 'ifReacted' && (schemaMissing || !messages.some((m) => m.rawReactions && m.rawReactions.length > 0))) {
             continue;
           }
-          if (olderReason === 'always' && reactionsUnreadable) continue;
+          if (olderReason === 'always' && schemaMissing) continue;
           // A broken date does not make the newest message old, as long as its chat or another message has one that can be read.
           const recent = Boolean(olderReason) || (last.sentAt ? Date.parse(last.sentAt) >= sinceMs : chat.chat.lastMessageAt ?? messages.some(({ sentAt }) => sentAt));
-          if (recent) conversations.push({ ...chat, messages, ...(olderReason ? { fromOlderCheck: true } : {}) });
+          if (recent) conversations.push({ ...chat, messages, ...(olderReason ? { olderReason } : {}) });
           else undated ||= !last.sentAt;
         }
         // When nothing in the file has a date, WhatsApp writes them in another way now. That is no quiet week.
         if (undated && conversations.length === 0 && !chats.some(({ chat }) => chat.lastMessageAt)) {
           throw new Error('No message has a date that can be read');
         }
-        // When any blob failed validation, read nothing of reactions rather than trusting partial parses,
-        // and leave older-only chats untouched so their stored state is not overwritten without reaction data.
-        const kept = reactionsUnreadable
-          ? conversations.filter((conversation) => !conversation.fromOlderCheck)
+        // Show reactionsUnreadable only when the info table/columns cannot be read or when zero rows with reactions succeeded.
+        reactionsUnreadable = schemaMissing || (rowsFailed > 0 && rowsWithReactions === 0);
+        const kept = schemaMissing
+          ? conversations.filter((conversation) => !conversation.olderReason)
           : conversations;
-        if (reactionsUnreadable) {
-          for (const conversation of kept) {
-            for (const message of conversation.messages) delete message.rawReactions;
-          }
-        }
         const people = peopleOf(kept, own);
         isComplete = people.lookUp(fileOf(db), nextTo, BUSY_WAIT_MS);
         locked = isComplete ? 0 : locked + 1;
-        return kept.map((conversation) => withPeople(conversation, people));
+        const resolved: WhatsAppConversation[] = [];
+        for (const conversation of kept) {
+          const withNames = withPeople(conversation, people);
+          // Older waiting chats are only emitted when an OWN reaction is now present on an inbound message.
+          if (conversation.olderReason === 'ifReacted') {
+            const hasOwn = withNames.messages.some((m) => !m.fromMe && m.reactions?.some((r) => r.by === 'you'));
+            if (!hasOwn) continue;
+          }
+          resolved.push(withNames);
+        }
+        return resolved;
       }, false, async () => { own = await userIds(); });
       // The names that are stored are better than none, so this read waits like one of the chats themselves.
       if (result.ok && !isComplete && locked < NAMES_WAIT_READS) return { ok: false, reason: 'busy' };

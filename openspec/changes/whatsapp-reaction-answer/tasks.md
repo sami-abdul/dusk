@@ -18,4 +18,4 @@
 ## 4. Verification
 
 - [x] 4.1 Add server, web, and script tests for protobuf parsing, own/other/retracted reactions, Health warning on bad shape, `dealtWithUpTo`, reaction-only sync updates, and bubble/status rendering.
-- [ ] 4.2 Run `hq/types`, targeted tests, GitHub `dusk/tests`, and browser screenshots on GitHub across wide, medium, and phone sizes in light and dark mode.
+- [x] 4.2 Run `hq/types`, targeted tests, GitHub `dusk/tests`, and browser screenshots on GitHub across wide, medium, and phone sizes in light and dark mode.

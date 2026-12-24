@@ -3967,6 +3967,32 @@ export class Store {
     return rows.map((row) => this.rowToComms(row));
   }
 
+  /**
+   * Lightweight list of up to `limit` newest stored WhatsApp chats that wait on the operator or carry
+   * an own reaction, avoiding full JSON parsing of every stored chat on each poll.
+   */
+  listWhatsAppReactionWatch(
+    prefix: string, limit = 30
+  ): { chatId: string; hasOwnReaction: boolean; needsReply: boolean }[] {
+    const escaped = prefix.replace(/[\\%_]/g, (m) => `\\${m}`);
+    const rows = this.db
+      .prepare(
+        `SELECT conversation_key, state, wait_reason,
+                (wait_reason = 'operator_reacted' OR messages_json LIKE '%"by":"you"%') AS has_own
+         FROM comms_items
+         WHERE conversation_key LIKE ? ESCAPE '\\'
+           AND (state = 'needs_reply' OR wait_reason = 'operator_reacted' OR messages_json LIKE '%"by":"you"%')
+         ORDER BY updated_at DESC
+         LIMIT ?`
+      )
+      .all(`${escaped}%`, limit) as { conversation_key: string; state: string; wait_reason: string | null; has_own: number }[];
+    return rows.map((row) => ({
+      chatId: row.conversation_key.slice(prefix.length),
+      hasOwnReaction: Boolean(row.has_own),
+      needsReply: row.state === 'needs_reply',
+    }));
+  }
+
   /** Gives a stored conversation the names that its people have now. Its state, its times and its key stay. */
   renameCommsPeople(item: Pick<CommsItem, 'id' | 'contact' | 'subject' | 'preview' | 'fullText' | 'messages'>): void {
     this.db.prepare('UPDATE comms_items SET contact = ?, subject = ?, preview = ?, full_text = ?, messages_json = ? WHERE id = ?')
