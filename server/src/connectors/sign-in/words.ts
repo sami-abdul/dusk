@@ -57,15 +57,17 @@ export const signedOutWords = (id: SignInServiceId) => `${toolName(id)} no longe
 /** A failed read, as the rest of a sentence that starts with the tool's name. */
 export function readProblemWords(id: SignInServiceId, error: ServiceError): string {
   switch (error.problem) {
-    case 'unreachable': return 'did not answer';
+    case 'unreachable':
+      if (!error.answered) return 'did not answer';
+      break;
     case 'busy': return 'asks to be read less often for a while';
     case 'forbidden':
       return id === 'gitlab' ? 'lets this sign-in read only when a group you are in allows it' : 'does not let this sign-in read';
     case 'no_site': return 'has no site this sign-in can reach';
     case 'too_many': return 'has more open issues of yours than can be read';
     case 'gone': return 'was disconnected or connected again during the read';
-    default: return 'sent an answer that could not be read';
   }
+  return 'sent an answer that could not be read';
 }
 
 /** What to do in the tool's own row when a key would do better. */

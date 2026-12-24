@@ -16,9 +16,10 @@
 
 ## 3. Alerts
 
-- [ ] 3.1 Words of every alert: since when, what it means, the one button
-- [ ] 3.2 No Done, Hide or Completed on an alert; Check again
-- [ ] 3.3 The red bar in plain words with the same button
+- [x] 3.1 Words of every alert: since when, what it means, the one button
+- [x] 3.2 No Done, Hide or Completed on an alert; Check again
+- [x] 3.3 The red bar and Health in the words of 3.1. Both were made in `health-tells-the-truth`
+- [ ] 3.4 A signed-out plan on a computer without the kit: T3 says it over the link, and the card leads to T3's own page
 
 ## 4. Tracker items
 
