@@ -318,9 +318,10 @@ describe('One draft', () => {
     const studio = await anotherMachine();
     const [row, messages] = thread('header', 'Header', ['assistant', HELLO]);
     studio.hold(row, messages);
-    vi.spyOn(Store.prototype, 'upsertCommsItem').mockImplementationOnce(() => { throw new Error('database is locked'); });
+    const stores = vi.spyOn(Store.prototype, 'upsertCommsItem').mockImplementationOnce(() => { throw new Error('database is locked'); });
     const d = await dusk(studio);
-    await d.shows('Header');
+    await vi.waitFor(() => expect(stores).toHaveBeenCalledOnce(), { timeout: 5000 });
+    expect(await words(d)).toEqual([]);
     await check(d);
     await shows(d, 'Dana Reyes: Hi Dana, the new header is live.');
   });
