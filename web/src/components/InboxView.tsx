@@ -52,7 +52,7 @@ interface InboxViewProps {
   /** In-card suggestions to connect a tool a card mentions. */
   connectorNudges?: ConnectorNudges | null;
   onOpenComms?: (id: string) => void;
-  onOpenConnectors?: () => void;
+  onOpenConnectors?: (toolId: string) => void;
   /** On a phone an open card lies over the whole screen, so the bars behind it take no focus. */
   onCover?: (covered: boolean) => void;
 }
