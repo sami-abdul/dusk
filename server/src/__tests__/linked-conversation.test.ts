@@ -153,6 +153,8 @@ describe('The conversation of a thread on another machine', () => {
       const inOrder = [...messages].sort((a, b) => (place(a) < place(b) ? -1 : 1));
       const anew = await dusk(null, d.dbPath);
       await anew.shows('Launch the site');
+      // Its first look, which needs no more than what T3 says of the runs that work or wait.
+      expect(texts((await read(anew, '@studio/launch', undefined, 28)).messages)).toEqual(texts(inOrder.slice(-28)));
       for (const one of [d, anew]) {
         const { messages: shown } = await readBack(one, '@studio/launch');
         expect(texts(shown)).toEqual(texts(inOrder));

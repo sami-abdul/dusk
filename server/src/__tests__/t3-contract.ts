@@ -96,16 +96,20 @@ export function inTurns(messages: { runId: string | null; createdAt: string }[],
     || (turn(known[i - 1]) === turn(one) && known[i - 1].createdAt <= one.createdAt));
 }
 const once = (all: { id: string }[]) => new Set(all.map((one) => one.id)).size === all.length;
-/** Everything T3 can say about a thread. What a read did not ask for is there as an empty list. */
-export const threadRead = z.object({
+/**
+ * Everything T3 can say about a thread. What a read did not ask for is there as an empty list. A turn that runs
+ * comes with all its messages, and those from before the thread's newest part stand after all others.
+ */
+const longThreadRead = z.object({
   thread, runtimeRequests: z.array(threadRequest),
   runs: z.array(threadRun).refine((all) => all.every((run, i) => i === 0 || all[i - 1].ordinal < run.ordinal), 'come in the order they were asked for'),
   messages: z.array(threadMessage).refine(once, 'come once each'),
   attempts: list, nodes: list, subagents: list, providerSessions: list, providerThreads: list, providerTurns: list, plans: list,
   turnItems: list, checkpointScopes: list, checkpoints: list, contextHandoffs: list, contextTransfers: list, visibleTurnItems: list,
   updatedAt: moment,
-}).refine((read) => inTurns(read.messages, read.runs), 'lists its messages turn by turn, and in a turn by when each was begun')
-  .refine((read) => read.thread.lineage.relationshipToParent === 'subagent' || namesTurns(read.messages), 'names the turn its agent wrote each message in');
+}).refine((read) => read.thread.lineage.relationshipToParent === 'subagent' || namesTurns(read.messages), 'names the turn its agent wrote each message in');
+export const threadRead = longThreadRead
+  .refine((read) => inTurns(read.messages, read.runs), 'lists its messages turn by turn, and in a turn by when each was begun');
 const threadSnapshot = z.object({
   kind: z.literal('snapshot'), snapshotSequence: count, projection: threadRead,
   historyCursor: id.nullable(), hasMoreHistory: z.boolean(), latestLocalTurnOrdinal: count.nullable(),
@@ -741,8 +745,8 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       const { open } = t3.threads;
       const { stream } = await follow(line, open);
       const heard = (text: string) => line.until(`"${text}"`, () => line.values(stream).some(({ event }) => event?.payload.text === text), 60_000);
-      /** What this app asks T3 for: messages without a hole between them. */
-      const newest = async () => fits(threadRead, await line.value(THREAD, { ...readOf(open), acceptPrunedOffWindowMessages: undefined }), 'the newest messages');
+      /** What this app asks T3 for: messages without a hole between them. It puts them in order by their times. */
+      const newest = async () => fits(longThreadRead, await line.value(THREAD, { ...readOf(open), acceptPrunedOffWindowMessages: undefined }), 'the newest messages');
 
       // More than the 500 things that T3 gives at once.
       const chairs = Array.from({ length: 520 }, (_, i) => `Chair ${i + 1}.`);
@@ -753,15 +757,16 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       const waits = message(open, 'And who sits on them?', { dispatchMode: { type: 'queue_after_active' } });
       await line.value(COMMAND, waits);
       await heard(chairs.at(-1)!);
-      const talk = ['Name each chair, please.', 'One by one.', ...chairs, 'And who sits on them?'];
+      const turn = ['Name each chair, please.', 'One by one.', ...chairs];
       const working = await newest();
       const [running, waiting] = working.runs.slice(-2);
-      const during = working.messages.slice(-talk.length);
-      assert.deepEqual(during.map((one) => one.text), talk);
-      assert.ok(during.slice(0, -1).every((one) => one.runId === running.id), 'each message names its turn');
-      assert.deepEqual([during.at(-1)!.id, during.at(-1)!.runId], [waits.messageId, waiting.id]);
+      const written = new Map(working.messages.filter((one) => one.runId === running.id).map((one) => [one.text, one.createdAt]));
+      assert.deepEqual([...written.keys()].sort(), [...turn].sort(), 'all that was said in the turn that runs');
+      assert.ok(turn.every((one, i) => i === 0 || written.get(turn[i - 1])! <= written.get(one)!), 'their times go up as they were said');
       assert.deepEqual([waiting.status, waiting.startedAt, waiting.userMessageId], ['queued', null, waits.messageId]);
-      assert.ok(during.at(-1)!.createdAt < during.at(-2)!.createdAt, 'the one that waits has the time it was written');
+      const queued = working.messages.find((one) => one.id === waits.messageId)!;
+      assert.equal(queued.runId, waiting.id);
+      assert.ok(queued.createdAt < written.get(chairs.at(-1)!)!, 'the one that waits has the time it was written');
       await over(line, stream, waits.messageId);
 
       const part = async (rest: string) => {
@@ -779,7 +784,7 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       }
       assert.ok(cursor === null && parts > 1, `a long thread comes in more than one part, and has a beginning: ${parts} parts`);
       const said = things.map(({ item }) => item).filter(isSaid);
-      assert.deepEqual(said.slice(-talk.length - 1).map((one) => one.text), [...talk, 'Nobody.']);
+      assert.deepEqual(said.slice(-turn.length - 2).map((one) => one.text), [...turn, 'And who sits on them?', 'Nobody.']);
       const ids = said.map((one) => one.messageId!);
       assert.deepEqual([...ids].sort(), (await line.value(THREAD, readOf(open))).messages.map((one: Json) => one.id).sort(), 'each message comes once');
       assert.ok(said.every((one, i) => i === 0 || said[i - 1].startedAt! <= one.startedAt!), 'they stand in the order of their time');

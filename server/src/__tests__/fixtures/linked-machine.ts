@@ -191,10 +191,14 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     const live = new Set(runs(threadId).filter((r) => LIVE.has(r.status)).map((r) => r.id));
     // A message that waits for its run, or was taken back before it, is no entry yet, but one of the messages.
     const older = whole ? [] : all.slice(0, -state.window).map(({ item }) => item.id);
+    // T3 goes by the entries of its newest part. What has none there stands after all others.
+    const places = new Map(all.slice(older.length).map(({ item }, place) => [item.id, place]));
+    const place = (m: { id: string }) => places.get('turn-item:message:' + m.id) ?? all.length;
     return {
       // Only the list says when a person last wrote.
       thread: { ...rows.get(threadId), latestUserMessageAt: undefined, latestUserAuthoredMessageAt: undefined },
-      messages: (messages.get(threadId) ?? []).filter((m) => live.has(String(m.runId)) || !older.includes('turn-item:message:' + m.id)),
+      messages: (messages.get(threadId) ?? []).filter((m) => live.has(String(m.runId)) || !older.includes('turn-item:message:' + m.id))
+        .sort((a, b) => (whole ? 0 : place(a) - place(b) || Date.parse(a.createdAt) - Date.parse(b.createdAt))),
       runtimeRequests: requests.get(threadId) ?? [], runs: runs(threadId),
     };
   };
