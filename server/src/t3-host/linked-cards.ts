@@ -14,7 +14,7 @@ import { isPlaceholder, onOneRun, sameFailure, stopped, tellsOfFailure, time, BE
   REWORDED, type AskInput, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
 import { questionOf, REQUEST_ENDS } from './questions.js';
-import { SIGN_IN_ENDS, withoutCodes } from './sign-ins.js';
+import { SIGN_IN_ANSWERS, SIGN_IN_ENDS, withoutCodes } from './sign-ins.js';
 import { textHash, type Environment } from './types.js';
 
 /** Why the open cards of a machine closed when a person took the machine out of Connections. */
@@ -45,6 +45,8 @@ export function whyClosed(note: string | null, machine: string): string {
     case 'answered_in_dusk': return 'This was already answered.';
     case LEFT_LIST: return 'This thread was archived, settled, deleted or moved to another machine in T3.';
     case NOT_PENDING: return 'T3 no longer waits for this.';
+    case SIGN_IN_ANSWERS.save: return 'This was already saved.';
+    case SIGN_IN_ANSWERS.decline: return 'This was already declined.';
     case SIGN_IN_ENDS.saved: return 'This was already saved in T3.';
     case SIGN_IN_ENDS.linked: return 'This machine was already connected in T3.';
     case SIGN_IN_ENDS.declined: return 'This was already declined in T3.';
@@ -189,6 +191,7 @@ export class LinkedCards {
       }
       this.asks.forget(environmentId);
       this.store.answers.forgetThreads(scoped(environmentId, ''));
+      this.store.asksRead.forgetThreads(scoped(environmentId, ''));
       // The threads of this computer have no machine in their names. From now on only the reader hears how its own questions end.
       for (const { threadId, requestId } of isLocal ? this.store.answers.typed() : []) {
         const card = threadId.startsWith('@') ? null : this.store.getCardByAsk(threadId, requestId);

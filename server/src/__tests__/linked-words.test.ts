@@ -1083,7 +1083,7 @@ describe('An answer that Dusk sends to another machine', () => {
     const store = new Store(dbPath);
     store.setMeta('answers_read_since', at(0));
     store.close();
-    const d = await server(t3, dbPath, {}, undefined, reads.readAnswer);
+    const d = await server(t3, dbPath, {}, undefined, { readAnswer: reads.readAnswer });
     const card = async () => (await d.board())['New shop'];
     await vi.waitFor(async () => expect(await card()).toMatchObject({ status: 'open', askMessageId: 'ask-1' }), { timeout: 5000 });
     await vi.waitFor(() => expect(t3.state.subscribed).toContain('shop'));

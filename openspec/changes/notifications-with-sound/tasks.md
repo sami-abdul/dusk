@@ -1,7 +1,7 @@
 ## 1. What browsers do with a sound
 
 - [x] 1.1 Read in the browsers' public sources what `silent` does on a Mac, an iPhone, Windows, Linux and Android
-- [ ] 1.2 Real browsers on GitHub's machines: Dusk an hour behind other tabs, and Dusk opened again by the browser after a restart
+- [x] 1.2 Real browsers on GitHub's machines: Dusk an hour behind other tabs, and Dusk opened again by the browser after a restart
 
 ## 2. Server
 

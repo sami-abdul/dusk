@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Every Card Follows One Table
-The web app SHALL take the name of a card's kind, who asks, the name of its link and the actions it offers from one table by kind of card. A card SHALL offer an action only when that action does what it says for that card. A card no agent can read an answer for SHALL have no answer rows and no reply box.
+The web app SHALL take the name of a card's kind, who asks, the name of its link and the actions it offers from one table by kind of card. A card SHALL offer an action only when that action does what it says for that card. A card no agent can read an answer for SHALL have no answer rows, and a reply box only when what is typed there starts an agent.
 
 #### Scenario: Open question
 - **WHEN** an agent asks a question without a default
@@ -40,7 +40,7 @@ The web app SHALL take the name of a card's kind, who asks, the name of its link
 
 #### Scenario: Item from GitHub
 - **WHEN** a card comes from a linked GitHub account
-- **THEN** its link reads "Open on GitHub", it names the person who asks, and it has no reply box
+- **THEN** its link reads "Open on GitHub", it names the person who asks, and it has no answer rows
 
 ### Requirement: A Machine That Does Not Answer Is Named
 While the server cannot reach the machine of an open card, the card SHALL say so by the name of that machine, since when it is out of reach, and what happens to an answer given now. It SHALL NOT use words that could mean that the question is too old to answer. The list SHALL say it only once the machine has been away for more than a minute, because a T3 that updates itself is gone for a moment. A machine that has to be connected again SHALL lead to where that is done.

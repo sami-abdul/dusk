@@ -4,6 +4,7 @@ import type { T3Health, TidyingFault } from '@dusk/shared/types';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
 import { localHistoryState, readerProfileKey, t3HistoryAvailable } from './adapters/t3-history.js';
 import type { AnswerReader } from './answers/reader.js';
+import type { AskReader } from './asks/reader.js';
 import { classifyStoredCommsItem, withOwnMessages } from './collectors/comms.js';
 import {
   buildVaultConnectorHealthAndAlerts,
@@ -69,6 +70,7 @@ import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
 import { linkedSource } from './t3-host/linked-source.js';
 import type { PlanReport } from './t3-host/plan-checks.js';
+import type { CardRequests } from './requests/service.js';
 import { questionOf } from './t3-host/questions.js';
 import { computerName } from './this-computer.js';
 import type { WhatsAppIntake } from './whatsapp/intake.js';
@@ -144,6 +146,8 @@ const T3_JOIN_MS = 250;
 export class SyncEngine {
   /** Adds paired machines' threads to a snapshot. It leaves out the same groups the snapshot did. */
   environmentFeed?: (base: DashboardSnapshot, hiddenGroups: ReadonlySet<string>) => DashboardSnapshot;
+  /** Joins each card that no thread waits behind with the agent that works on it. */
+  requests?: Pick<CardRequests, 'show' | 'follow'>;
   /**
    * Whether a card is on the list now and alerts by itself. One of a paired machine that is turned off does not,
    * nor one that `notifyTogether` is about to tell of.
@@ -178,6 +182,8 @@ export class SyncEngine {
   environmentHealth?: () => T3Health;
   /** Reads what the person writes to their agents, and folds what their words settle. */
   answers?: AnswerReader;
+  /** Has the picked plan read what agents ask, and closes what waits for nobody any more. */
+  asks?: Pick<AskReader, 'isAwaited'>;
   /** How far T3 is on this computer while no tool is connected, and null when one is. Asked only without a T3. */
   unconnected?: () => DashboardSnapshot['unconnected'] | null;
   /** Knows who the person is, for the messages in Comms. */
@@ -272,6 +278,7 @@ export class SyncEngine {
       store, config,
       provider: () => this.linkedAccounts,
       healthAlertsOn: () => isAutomationTaskEnabled(store, 'triage_degraded_health'),
+      onAligned: () => this.requests?.follow(),
       onFiled: (filed) => this.accountFiled(filed),
     });
   }
@@ -387,11 +394,24 @@ export class SyncEngine {
     };
   }
 
+  /** Whether a plan is about to say that nothing on this card waits for the person. Until then nobody is alerted about it. */
+  private isBeingRead(card: InboxCard): boolean {
+    return this.answers?.readingOf(card) !== undefined || this.asks?.isAwaited(card) === true;
+  }
+
+  /** A plan has read what the agent asks on this card, or none can. An alert that waited for that goes out now. */
+  askRead(read: InboxCard): void {
+    if (this.closing) return;
+    const machineOf = this.push.toldWith?.() ?? (() => null);
+    this.pushOpenCards((card) => card.id === read.id || (machineOf(card) !== null && machineOf(card) === machineOf(read)));
+    this.announce();
+  }
+
   /** Sends the alerts of cards that were just filed, such as a paired machine's, unless their group is hidden. */
   notifyCards(cards: readonly InboxCard[]): void {
     const mayAlert = this.contexts.pushFilter();
     // The list can be newer than the card. Then the stored one stands in its new group already.
-    const allowed = cards.filter((card) => mayAlert(this.store.getCardById(card.id) ?? card) && !this.answers?.readingOf(card));
+    const allowed = cards.filter((card) => mayAlert(this.store.getCardById(card.id) ?? card) && !this.isBeingRead(card));
     this.alert(allowed.map((card) => this.push.notifyForCard(card)));
   }
 
@@ -425,8 +445,13 @@ export class SyncEngine {
    */
   private pushOpenCards(only: (card: InboxCard) => boolean = () => true, decidedOnKeptReads = false): void {
     const filter = this.contexts.pushFilter();
-    // A card may be about to close with what the person wrote. It alerts once it is known that something is open.
-    const shown = this.store.listCards('open').filter((card) => (this.environmentShows?.(card) ?? true) && !this.answers?.readingOf(card));
+    // A card may be about to close with what the person wrote. It alerts once it is known that something is open, and one alert
+    // for several cards once that is known of each.
+    const open = this.store.listCards('open').filter((card) => this.environmentShows?.(card) ?? true);
+    const machineOf = this.push.toldWith?.() ?? (() => null);
+    const unclear = open.filter((card) => this.isBeingRead(card));
+    const machines = new Set(unclear.map(machineOf));
+    const shown = open.filter((card) => !unclear.includes(card) && (machineOf(card) === null || !machines.has(machineOf(card))));
     let stored = [...shown, ...(this.environmentAlerts?.() ?? [])].filter(filter).filter(only);
     // A card read from answers kept against the fingerprint may be stale: its thread renamed to an
     // excluded title, or its ask answered, in a way the fingerprint does not see. Such a card alerts
@@ -470,6 +495,13 @@ export class SyncEngine {
       if (now !== 'due') return false;
     }
     return this.push.notifyForCard(card);
+  }
+
+  /** A stored card as a page gets it. It says which items the decide endpoint treats as sensitive, by the same rule. */
+  asShown(card: InboxCard): InboxCard {
+    const reading = this.answers?.readingOf(card);
+    const shown = { ...this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests))), ...(reading ? { reading } : {}) };
+    return shown.items.length === 0 ? shown : { ...shown, items: shown.items.map((item) => ({ ...item, sensitive: isDecisionItemSensitive(item) })) };
   }
 
   /** Says that what the app shows may have changed. Nothing is built here: nobody may be looking. */
@@ -2491,22 +2523,7 @@ export class SyncEngine {
     const allRules = this.store.listRules();
     const shownCards = cardsForView(this.store.listSnapshotCards(60, hiddenIds), hidden).flatMap((card) =>
       card.kind === 'tracker_triage' ? dueCardForView(card, tasks, hidden, allRules) ?? [] : card);
-    // Tell the client which items the decide endpoint treats as sensitive, with the same rule.
-    const cards = shownCards.map((card) => {
-      const reading = this.answers?.readingOf(card);
-      const hydrated = {
-        ...this.withTriedAnswer(ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests))), ...(reading ? { reading } : {}),
-      };
-      return hydrated.items.length === 0
-        ? hydrated
-        : {
-            ...hydrated,
-            items: hydrated.items.map((item) => ({
-              ...item,
-              sensitive: isDecisionItemSensitive(item),
-            })),
-          };
-    });
+    const cards = shownCards.map((card) => this.asShown(card));
     const workstreams = outsideHidden(this.store.listWorkstreams(), hidden);
     // The page starts a new thread in one of these, and only T3's history reader can check a project for
     // that. So the ones kept from a time with the reader are not sent without it.
@@ -2591,6 +2608,7 @@ export class SyncEngine {
       voiceStatus: this.adapters.voice.getStatus(),
       ...(this.adapters.lanes.isAvailable() ? { lanes: true } : {}),
     };
-    return this.environmentFeed?.(snapshot, hidden) ?? snapshot;
+    const state = this.environmentFeed?.(snapshot, hidden) ?? snapshot;
+    return this.requests?.show(state) ?? state;
   }
 }

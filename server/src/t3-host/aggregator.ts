@@ -17,7 +17,7 @@ import { alertInfo, isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import { planMachine } from '@dusk/shared/sorting';
 import { questionsText } from '@dusk/shared/t3-asks';
-import { signInLine, signInOf } from '@dusk/shared/t3-sign-ins';
+import { signInLine, signInOf, type CardSignIn } from '@dusk/shared/t3-sign-ins';
 import type { EnvironmentSource, HostStatus, RunFailure, ScanMachineState } from '@dusk/shared/types';
 import {
   anchorOf, asksForSomething, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, isHeld, isPlaceholder, latestClosing, laterHuman, newestAsking,
@@ -311,7 +311,7 @@ function gotTo(state: Thread | undefined): string {
 function mayChangeCards(event: StreamEvent, before: string | null, state: Thread | undefined): ForCards {
   const certain = (is: unknown) => (is ? 'certain' : null);
   if (event.type === 'snapshot' || event.type === 'runtime-request.updated' || event.type === 'question.updated' ||
-      event.type === 'sign-in.updated') return 'certain';
+      event.type === 'sign-in.updated' || event.type === 'sign-in.gone') return 'certain';
   if (event.type === 'thread.removed') return certain(before !== null);
   if (event.type === 'run.updated' && !well.has(event.run.status)) return 'certain';
   // Something else than a message. Right after one, it can be the step by which the history reader takes that message
@@ -411,6 +411,9 @@ function hear(state: Thread, { id, requestId, questions }: QuestionItem) {
 /** A sign-in as T3's list names it, and how it stands. */
 const asRequest = ({ id, askedAt, state, endedAt }: SignIn): RuntimeRequest => (
   { id, kind: 'user_input', createdAt: askedAt, userOnly: true, status: state, resolvedAt: endedAt });
+
+/** The same for one that T3 has no more. */
+const asGone = (id: string): RuntimeRequest => ({ id, kind: 'user_input', createdAt: '', userOnly: true, status: 'gone', resolvedAt: null });
 
 /** Takes in what a sign-in asks for, or how it ended. T3 waits for one as long as the run is at work that asks for it. */
 function hearSignIn(state: Thread, signIn: SignIn) {
@@ -564,6 +567,8 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
   } else if (event.type === 'sign-in.updated') {
     said.requests = event.sequence ?? said.requests;
     hearSignIn(state, event.item);
+  } else if (event.type === 'sign-in.gone') {
+    close(state, asGone(event.id));
   } else if (event.type === 'message.updated') {
     noteMessage(state.evidence, event.message);
     if (event.message.updatedAt >= (row.latestVisibleMessage?.updatedAt ?? '')) {
@@ -602,6 +607,17 @@ function tags(adapter: T3HostAdapter): Omit<EnvironmentSource, 'threadId' | 'req
   return { environmentId: host.id, environmentName: host.name, environmentKind: host.kind,
     activeRoute: host.activeRoute, stale: status !== 'online' && status !== 'compatibility', linkOut: host.linkOut,
     ...(adapter.canReply ? {} : { readOnly: true }) };
+}
+
+/** How a thread stands that this app started on a machine. */
+export interface StartedThread {
+  machine: ReturnType<typeof tags>;
+  title: string | null;
+  /** Whether T3 has it. Null while nobody can say: the machine is away, or has not sent its list yet. */
+  there: boolean | null;
+  /** The last run of its agent, and what T3 calls it. */
+  run: 'none' | 'works' | 'failed' | 'over';
+  runId: string | null;
 }
 
 /** The run that wrote a message: the one it names, or else the last one that had started by then. */
@@ -929,7 +945,8 @@ export class EnvironmentAggregator {
     } else if (event.type === 'projection' || event.type === 'thread.removed') host.back?.left.delete(event.threadId);
     this.settle(host, ids, listed, fresh, window ?? null);
     // An agent's thread can have left by the time T3 says how its question or its sign-in ended.
-    const end = event.type === 'runtime-request.updated' ? event.request : event.type === 'sign-in.updated' ? asRequest(event.item) : null;
+    const end = event.type === 'runtime-request.updated' ? event.request : event.type === 'sign-in.updated' ? asRequest(event.item)
+      : event.type === 'sign-in.gone' ? asGone(event.id) : null;
     if (threadId && !state && end && end.status !== 'pending') this.closeRequests(id, threadId, new Map([[end.id, end]]));
     this.file();
     for (const threadId of ids) {
@@ -1066,7 +1083,7 @@ export class EnvironmentAggregator {
   lastPlans(id: string): readonly T3ProviderLimits[] { return this.hosts.get(id)?.plans ?? []; }
 
   /** The projects of every machine where threads start over the connection, by their title, with the plan T3 would pick now. */
-  private projects(): T3Project[] {
+  projects(): T3Project[] {
     const [now, groupOf] = [Date.now(), this.groups()];
     return [...this.hosts].filter(([, { adapter }]) => adapter.startsThreads).flatMap(([id, { adapter, projects, plans, settings, threads }]) => {
       const machine = settings && setupOf(settings, plans, [...threads.values()].map(({ row }) => row));
@@ -1084,6 +1101,20 @@ export class EnvironmentAggregator {
   threads(id: string): ReadonlyMap<string, Thread> { return this.hosts.get(id)?.threads ?? new Map(); }
 
   lookup(id: string, threadId: string) { return this.threads(id).get(threadId); }
+
+  /** How a thread stands that this app started. Null when its machine is no longer in Connections. */
+  startedThread(id: string, threadId: string): StartedThread | null {
+    const host = this.hosts.get(id);
+    if (!host) return null;
+    const state = host.threads.get(threadId);
+    const status = state && statusOf(state, false);
+    return {
+      machine: tags(host.adapter), title: state?.row.title ?? null,
+      there: state ? true : host.listed && host.adapter.status === 'online' ? false : null,
+      run: status === 'running' ? 'works' : !state?.row.latestRunId ? 'none' : status === 'failed' ? 'failed' : 'over',
+      runId: state?.row.latestRunId || null,
+    };
+  }
 
   /**
    * Records the asks each changed thread waits on, and closes stored ones that T3 shows were dealt
@@ -1766,12 +1797,12 @@ export class EnvironmentAggregator {
    * ask for a run T3 names, or one filed for a later moment, as `replyCovers` decides: either may be
    * a newer failure.
    */
-  answered(id: string) {
+  answered(id: string, note?: string) {
     const ask = this.asks.get(id);
     if (!ask) return;
     if (ask.kind !== 'failed') {
       const card = ask.cardId ? this.store.getCardById(ask.cardId) : null;
-      this.asks.answer(id, { answered: true, by: card && closedByWords(card)?.said });
+      this.asks.answer(id, { answered: true, by: card && closedByWords(card)?.said }, note);
       this.file();
       return;
     }
@@ -1899,6 +1930,17 @@ export class EnvironmentAggregator {
     return this.hosts.get(environmentId)?.adapter.work.threadNow(thread) ?? null;
   }
 
+  /** When something happened last in each of these threads and whether its agent works now, by the name that a card has for it. */
+  activityOf(names: Iterable<string>): Map<string, { at: string; isRunning: boolean }> {
+    const found = new Map<string, { at: string; isRunning: boolean }>();
+    for (const name of names) {
+      const [, environmentId = this.config.t3EnvironmentId, threadId = name] = /^@([^/]+)\/(.+)$/.exec(name) ?? [];
+      const thread = this.hosts.get(environmentId)?.threads.get(threadId);
+      if (thread) found.set(name, { at: thread.row.updatedAt, isRunning: statusOf(thread, false) === 'running' });
+    }
+    return found;
+  }
+
   /** The asks that the Inbox shows now, the most urgent first, each with the machine and the thread it came from. */
   openAsks(): { environmentId: string; threadId: string; card: InboxCard }[] {
     const localId = this.config.t3EnvironmentId;
@@ -1909,6 +1951,12 @@ export class EnvironmentAggregator {
       if (source) return [{ environmentId: source.environmentId, threadId: source.threadId, card }];
       return card.threadId && card.source !== 'health' && active && this.ownCard(card, localId) ? [{ environmentId: localId, threadId: card.threadId, card }] : [];
     });
+  }
+
+  /** A stored card as a page gets it. Only a linked one and one of a sign-in are different. */
+  asShown(card: InboxCard): InboxCard {
+    return linkedSource(card) ? this.tagged(card)
+      : card.threadId ? this.withWords(card, { environmentId: this.config.t3EnvironmentId, threadId: card.threadId }) : card;
   }
 
   /** A linked card as the page shows it: with the name and the connection its machine has now. */
@@ -1922,11 +1970,19 @@ export class EnvironmentAggregator {
         ...source, ...info, signIn: false, thisDevice: source.environmentId === this.config.t3EnvironmentId } } }, source);
   }
 
-  /** The card of a sign-in with what that asks for, while it waits. The history reader hides parts of it, so the link's words go first. */
+  /**
+   * The card of a sign-in with what that asks for, while it waits, and with how it is answered from here. The history
+   * reader hides parts of it, so the link's words go first, and only those take an answer.
+   */
   private withWords(card: InboxCard, { environmentId, threadId }: Pick<LinkedSource, 'environmentId' | 'threadId'>): InboxCard {
     const signIn = card.status === 'open' || card.status === 'snoozed' ? signInOf(card) : null;
-    const words = signIn && this.lookup(environmentId, threadId)?.signIns.get(signIn.id)?.words;
-    return words ? { ...card, metadata: { ...card.metadata, t3SignIn: { ...signIn, words } } } : card;
+    if (!signIn) return card;
+    const adapter = this.hosts.get(environmentId)?.adapter;
+    const now = this.lookup(environmentId, threadId)?.signIns.get(signIn.id);
+    const kept = signIn.kind === 'machine' ? null : !adapter?.paired ? 'not_connected' : adapter.canReply ? null : 'read_only';
+    const isAway = signIn.kind === 'secret' && !kept && !adapter?.spoke;
+    const t3SignIn: CardSignIn = { ...signIn, ...(now && { words: now.words }), ...(kept ? { kept } : now?.form && { form: now.form }), ...(isAway && { isAway }) };
+    return { ...card, metadata: { ...card.metadata, t3SignIn } };
   }
 
   /**
@@ -2047,7 +2103,7 @@ export class EnvironmentAggregator {
    */
   merge(base: DashboardSnapshot, hiddenGroups: ReadonlySet<string>): DashboardSnapshot {
     // The closed cards of machines that were removed still name them.
-    if (!this.hosts.size) return { ...base, cards: base.cards.map((c) => (linkedSource(c) ? this.tagged(c) : c)) };
+    if (!this.hosts.size) return { ...base, cards: base.cards.map((c) => this.asShown(c)) };
     const localId = this.config.t3EnvironmentId;
     const here = this.hosts.get(localId);
     const local = here?.adapter;

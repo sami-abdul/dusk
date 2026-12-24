@@ -910,6 +910,7 @@ function threadRows(nowMs, mediaPath) {
       ],
       // More than a screen of a phone, so what stands at its end is out of sight from its beginning.
       'thread-e2e-banner': Array.from({ length: 24 }, (_, i) => agent(`msg-ban-${i + 1}`, (40 - i) * MINUTE, `Sketch ${i + 1} of the banner is ready.`)),
+      'thread-e2e-packages': Array.from({ length: 24 }, (_, i) => agent(`msg-pac-${i + 1}`, (40 - i) * MINUTE, `Part ${i + 1} of the nightly build is done.`)),
     },
     cutoverAsk,
     reportAsk,
@@ -1582,6 +1583,7 @@ export async function bootSyntheticApp(options = {}) {
   return {
     app,
     store,
+    sync,
     environments,
     baseUrl,
     tmpRoot,

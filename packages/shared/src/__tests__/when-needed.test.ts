@@ -270,6 +270,8 @@ describe('when-needed schedule rules', () => {
       ['undated linked item', { kind: 'linked_item', items: [] }, 'no_date'],
       ['maintenance offer', { kind: 'connector_alert', metadata: { checkId: 'maintenance-plan' }, items: [] }, 'no_date'],
       ['report with needsYou false', { kind: 'decision', askReading: { id: 'r1', title: 'Done', needsYou: false, by: 'p', at: '2026-12-24T08:00:00Z' }, items: [item()] }, 'no_date'],
+      ['ask that a plan read as one that waits for nobody', { kind: 'decision', askMessageId: 'ask-1', metadata: { askRead: { askMessageId: 'ask-1', needsYou: false, needed: {} } }, items: [item()] }, 'no_date'],
+      ['newer ask than the one that a plan read', { kind: 'decision', askMessageId: 'ask-2', metadata: { askRead: { askMessageId: 'ask-1', needsYou: false, needed: {} } }, items: [item()] }, 'today'],
       ['offer-only reading items', {
         kind: 'decision',
         items: [item({
@@ -285,6 +287,21 @@ describe('when-needed schedule rules', () => {
     for (const [label, patch, expected] of cases) {
       expect(whenCardNeeded(card(patch), now, 'UTC').bucket, label).toBe(expected);
     }
+  });
+
+  it('places the card of a tool where its agent needs the person, when that comes first', () => {
+    const now = Date.parse('2026-12-24T09:00:00.000Z');
+    const at = (patch: Partial<InboxCard>, ask?: Partial<InboxCard>) => {
+      const { heading, countsToday } = whenCardNeeded(card({
+        items: [], threadId: 't1', request: { words: 'Read it', state: ask ? 'asks' : 'working', ask: ask && card({ threadId: 't1', ...ask }) } as InboxCard['request'], ...patch,
+      }), now, 'UTC');
+      return [heading.label, countsToday];
+    };
+    const later = { items: [item({ deadlineAt: '2026-12-29T10:00:00.000Z' })] };
+    expect(at({ kind: 'linked_item' })).toEqual(['No date', false]);
+    expect(at({ kind: 'linked_item' }, {})).toEqual(['Today', true]);
+    expect(at({ kind: 'linked_item' }, later)).toEqual(['Tue 29 Dec', false]);
+    expect(at({ kind: 'tracker_triage', dueAt: '2026-12-23T12:00:00.000Z' }, later)).toEqual(['Overdue', true]);
   });
 
   it('places a multi-item card under its earliest unanswered item and moves it when that item is answered', () => {
