@@ -108,7 +108,7 @@ export function notTurnedOn(err: unknown): AlertMessage {
     // The server takes every sign-up but one whose push service is not on its list.
     if (err instanceof ApiError && err.status === 400) return `${err.message} ${useAnother()}`;
     if (!(err instanceof DOMException)) return failureText(err);
-    if ('brave' in navigator) {
+    if ('brave' in navigator && err.name !== 'TimeoutError') {
       return 'Brave comes with its service for alerts switched off. Open brave://settings/privacy, switch on “Use Google services for push messaging”, start Brave again and turn on alerts.';
     }
     if (/not available/.test(err.message)) return `This browser has no service that brings alerts. ${useAnother()}`;

@@ -9,7 +9,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal('fetch', http);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('window', Object.assign(new EventTarget(), { HTMLIFrameElement: class {}, atob }));
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { HTMLIFrameElement: class {}, atob, Notification: { permission: 'granted' } }));
   vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }));
 });
 afterEach(() => {
@@ -219,6 +219,21 @@ describe('A browser with alerts that opens the page', () => {
     await wait(HOUR);
     expect(page.alerts().renewing).toBe(false);
     expect(http).not.toHaveBeenCalled();
+  });
+
+  it('waits for a browser that never says what it is signed up with ten seconds, and not at all before the person allowed alerts', async () => {
+    vi.stubGlobal('navigator', { serviceWorker: { getRegistration: () => new Promise(() => {}) } });
+    const allowed = open();
+    await allowed(KEY);
+    await wait(9_000);
+    expect(allowed.alerts().renewing).toBe(true);
+    await wait(1_000);
+    expect(allowed.alerts().renewing).toBe(false);
+
+    Object.assign(window.Notification, { permission: 'default' });
+    const newcomer = open();
+    await newcomer(KEY);
+    expect(newcomer.alerts().renewing).toBe(false);
   });
 
   it('asks the server nothing in a browser without alerts', async () => {

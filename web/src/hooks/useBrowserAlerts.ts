@@ -35,7 +35,7 @@ function hindrance(): BrowserAlertState | null {
 async function readState(publicKey: string | null): Promise<BrowserAlerts> {
   const reason = hindrance();
   if (reason) return { state: reason, stopped: false, refusal: null };
-  const sub = Notification.permission === 'granted' ? await signUp() : null;
+  const sub = await signUp();
   if (!sub || !publicKey) return { state: 'off', stopped: false, refusal: null };
   const { known, refusal } = madeWithKey(sub, publicKey)
     ? await alertsApi.status(sub.endpoint)

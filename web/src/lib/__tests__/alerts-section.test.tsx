@@ -334,6 +334,42 @@ describe('alerts in this browser', () => {
     expect(isOn('browser-alerts')).toBe(true);
   });
 
+  describe('in a browser that does not reach its push service', () => {
+    /** Each sign-up of the browser from now on, which ends when the test says so. */
+    let signUps: (() => void)[];
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    beforeEach(async () => {
+      signUps = [];
+      const real = subscribe.getMockImplementation()!;
+      onTestFinished(() => void subscribe.mockImplementation(real));
+      subscribe.mockImplementation((options) => new Promise((resolve) => signUps.push(() => resolve(real(options)))));
+      // Brave refuses at once while its service is switched off. So this one has it on.
+      Object.assign(navigator, { brave: {} });
+      vi.useFakeTimers();
+      await mount();
+      await flip('browser-alerts', true);
+      await pass(59_000);
+      expect(text()).toContain('Your browser signs up for alerts.');
+      await pass(1_000);
+      expect(text()).toContain('Could not turn alerts on. Your browser could not reach the service that brings its alerts.');
+      expect(isOn('browser-alerts')).toBe(false);
+    });
+
+    it('gives up after a minute, and keeps nothing of a sign-up that comes later', async () => {
+      await act(async () => signUps[0]());
+      expect(browser.sub).toBeNull();
+      expect([isOn('browser-alerts'), sent('/api/push/subscribe')]).toEqual([false, []]);
+    });
+
+    it('keeps it when the person has pressed again by then', async () => {
+      await flip('browser-alerts', true);
+      await act(async () => signUps[0]());
+      expect(browser.sub).not.toBeNull();
+      await act(async () => signUps[1]());
+      expect(isOn('browser-alerts')).toBe(true);
+    });
+  });
+
   it('is on when only the answer to the sign-up got lost', async () => {
     const real = answer.getMockImplementation()!;
     answer.mockImplementationOnce(async (url, body) => { await real(url, body); throw new TypeError('Failed to fetch'); });
@@ -512,6 +548,16 @@ describe('alerts in this browser', () => {
     expect(isOn('browser-alerts')).toBe(true);
   });
 
+  it('says so when the browser never says what it is signed up with', async () => {
+    browser.permission = 'granted';
+    Object.assign(navigator.serviceWorker, { getRegistration: () => new Promise(() => {}) });
+    vi.useFakeTimers();
+    await mount();
+    expect(text()).toContain('Checking this browser');
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(text()).toContain('Could not check whether alerts are on in this browser.');
+  });
+
   it('asks again by itself when the server is back', async () => {
     browser = { ...browser, sub: signUpOf(KEY), permission: 'granted' };
     signedUp.add(HERE);
@@ -627,6 +673,7 @@ describe('alerts on the last screen of setup', () => {
     const questions = askLater();
     await inSetup();
     await press('Turn on alerts');
+    expect(button()!['aria-disabled']).toBe(false);
     await press('Turn on alerts');
     expect(questions).toHaveLength(2);
     // A browser can answer both at once.

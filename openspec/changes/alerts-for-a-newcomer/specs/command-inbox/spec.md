@@ -83,6 +83,15 @@ Where alerts cannot work, the page SHALL say why in plain words and what to do, 
 - **WHEN** the page is open over plain http away from Dusk's own computer, or in Safari on an iPhone
 - **THEN** the page says to use an https address, or to put Dusk on the Home Screen first and turn alerts on there
 
+#### Scenario: The browser does not reach its push service
+- **WHEN** the browser has not signed up a minute after the person allowed alerts, as behind a firewall
+- **THEN** the page says that the browser could not reach the service that brings its alerts and what to check, and the button works again
+
+#### Scenario: The browser does not say what it is signed up with
+- **WHEN** the browser gives no answer to that question
+- **THEN** a person who never allowed alerts reads that they are off, beside the button that turns them on
+- **AND** any other person reads after some seconds that the page could not check, beside a button to check again
+
 #### Scenario: Dusk stops in between
 - **WHEN** the browser signed up and Dusk gives no answer
 - **THEN** the page says that alerts could not be turned on and why, alerts are off, and the next press works

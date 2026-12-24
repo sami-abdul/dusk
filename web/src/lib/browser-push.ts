@@ -4,6 +4,20 @@ import { ApiError } from './api';
 
 /** What this browser's push service signed up. The address in it is where its alerts go. */
 
+/** How long the browser may take to say what it is signed up with. */
+const ANSWER_LIMIT_MS = 10_000;
+/** How long it may take to sign up. The first time with Google took up to half a minute, and with no way there it never ends. */
+const SIGN_UP_LIMIT_MS = 60_000;
+
+/** The browser's answer, or a failure when it takes longer than this. */
+function inTime<T>(answer: Promise<T>, limitMs: number): Promise<T> {
+  let limit: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, fail) => {
+    limit = setTimeout(() => fail(new DOMException('Your browser did not answer.', 'TimeoutError')), limitMs);
+  });
+  return Promise.race([answer, late]).finally(() => clearTimeout(limit));
+}
+
 /** The bytes of a key as the server names it. */
 export function keyBytes(base64Url: string): Uint8Array<ArrayBuffer> {
   const base64 = (base64Url + '='.repeat((4 - (base64Url.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/');
@@ -44,9 +58,14 @@ export function rememberTurnedOff(off: boolean): void {
   }
 }
 
+/** What this browser is signed up with. Before the person allows alerts that is nothing, so nobody waits for its answer. */
 export async function signUp(): Promise<PushSubscription | null> {
-  const registration = await navigator.serviceWorker?.getRegistration();
-  return (await registration?.pushManager?.getSubscription()) ?? null;
+  if (window.Notification?.permission !== 'granted') return null;
+  const ask = async () => {
+    const registration = await navigator.serviceWorker?.getRegistration();
+    return (await registration?.pushManager?.getSubscription()) ?? null;
+  };
+  return inTime(ask(), ANSWER_LIMIT_MS);
 }
 
 const drop = (sub: PushSubscription) => sub.unsubscribe().catch(() => false);
@@ -63,8 +82,8 @@ export async function giveSignUp(sub: PushSubscription, signal?: AbortSignal): P
   }
 }
 
-/** Signs this browser up and tells the server. When that does not work, the browser keeps nothing of it. */
-export async function signUpAnew(publicKey: string): Promise<PushSubscription> {
+/** The browser's part of a sign-up. */
+async function browserSignsUp(publicKey: string): Promise<PushSubscription> {
   const registration = await navigator.serviceWorker.register('/sw.js');
   await navigator.serviceWorker.ready;
   // A sign-up that is still here gets no alerts, so a new one takes its place, also on the server.
@@ -73,9 +92,19 @@ export async function signUpAnew(publicKey: string): Promise<PushSubscription> {
     await alertsApi.unsubscribe(earlier.endpoint).catch(() => null);
     await drop(earlier);
   }
-  const sub = await registration.pushManager.subscribe({
-    userVisibleOnly: true,
-    applicationServerKey: keyBytes(publicKey),
+  return registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
+}
+
+let tries = 0;
+
+/** Signs this browser up and tells the server. When that does not work, the browser keeps nothing of it. */
+export async function signUpAnew(publicKey: string): Promise<PushSubscription> {
+  const own = ++tries;
+  const made = browserSignsUp(publicKey);
+  const sub = await inTime(made, SIGN_UP_LIMIT_MS).catch((err) => {
+    // One that comes after all is of no use, unless a newer try got the same.
+    made.then((late) => own === tries && drop(late), () => null);
+    throw err;
   });
   rememberTurnedOff(false);
   try {
