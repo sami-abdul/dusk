@@ -116,7 +116,8 @@ export function safeLookup(kind: RouteKind): LookupFunction {
   };
 }
 
-const TAILSCALE_OFF = 'Tailscale is off on this device. Turn it on, then try again.';
+/** Tailscale does not run on this device, and the address is on it. */
+export const TAILSCALE_OFF = 'That address is on Tailscale, which does not run on this device. Turn it on or install it, then try again.';
 
 /**
  * A plain http connection to a Tailscale address. It is private only inside Tailscale: with
