@@ -14,7 +14,7 @@
 - [x] 3.2 The rules close no card with several open items while a plan can read the words
 - [x] 3.3 A repeated ask that the agent wrote before it had the answer stays closed
 - [x] 3.4 It comes back when the agent asks again after it had read it, and when the message never reaches the agent
-- [ ] 3.5 The same for words written in T3 itself, on this computer and on a linked one, and for several messages in a row
+- [x] 3.5 The same for words written in T3 itself, on this computer and on a linked one, and for several messages in a row
 - [x] 3.6 "Reading your answer" for about ten seconds at most, and the rules when no plan can read
 - [x] 3.7 More words on a card that words closed go out, and an answer that waited does not go out after newer words
 - [x] 3.8 The words that a person agrees to name their answers
@@ -22,6 +22,8 @@
 - [x] 3.10 Several messages to one ask count in the order they were written, and a question opens the item it is about
 - [x] 3.11 A press, also Hold, counts more than words from before it, and opens a card that they had closed
 - [x] 3.12 Lines with the numbers of the items settle them without a plan, and count more than a button for the same item
+- [x] 3.13 An item that the person moves to another day stays, whatever the agent does, until it asks for the same anew
+- [x] 3.14 Words count for the ask whose card or name they come with, and otherwise for what the agent asked last
 
 ## 4. The page
 

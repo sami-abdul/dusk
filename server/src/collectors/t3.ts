@@ -5269,8 +5269,10 @@ export function theirAsk(words: PersonsWords, { at, ask }: AskedAt, others: read
   const writtenAt = Date.parse(words.at);
   const known = others.filter((one) => one.at <= writtenAt).sort((a, b) => a.at - b.at);
   const line = /^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?([^\n\]]+)\]\r?\n/i.exec(words.text)?.[1];
-  const asksFor = (one: OpenAsk) => [one.summary, ...one.items.map((item) => item.ask)];
-  const isNamed = (one: OpenAsk) => (sentFor ? one.askMessageId === sentFor : line !== undefined && doesHeaderName(line, asksFor(one)));
+  const says = (...asks: string[]) => line !== undefined && doesHeaderName(line, asks);
+  // It has the summary of the card, or one item of it.
+  const isBySummary = [ask, ...known.map((one) => one.ask)].some((one) => says(one.summary));
+  const isNamed = (one: OpenAsk) => (sentFor ? one.askMessageId === sentFor : isBySummary ? says(one.summary) : says(...one.items.map((item) => item.ask)));
   const named = known.filter((one) => isNamed(one.ask));
   if (writtenAt < at) {
     const before = (sentFor || named.length || isNamed(ask) ? named : known).at(-1);
@@ -5278,7 +5280,8 @@ export function theirAsk(words: PersonsWords, { at, ask }: AskedAt, others: read
   }
   if (isNamed(ask)) {
     // An agent can ask the same once more. Of two asks that only begin alike, the later one is meant.
-    const later = named.filter((one) => one.at > at && asksFor(one.ask).join('\n') !== asksFor(ask).join('\n')).at(-1);
+    const asksFor = (one: OpenAsk) => [one.summary, ...one.items.map((item) => item.ask)].join('\n');
+    const later = named.filter((one) => one.at > at && asksFor(one.ask) !== asksFor(ask)).at(-1);
     return later ? { ...words, after: later.ask } : { ...words, isForIt: true };
   }
   if (named.length || sentFor) return { ...words, to: named.at(-1)?.ask, isElsewhere: true };
@@ -5634,7 +5637,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   const takeOut = (ask: EvaluatedThreadAsk): boolean =>
     [openAsks, leftOpen, resolvedAsks].some((list) => list.includes(ask) && list.splice(list.indexOf(ask), 1));
 
-  /** The asks that the rules leave open at the message at hand, because a plan has read it for them, or reads it now. */
+  /** The asks that the rules leave open at the message at hand: a plan has read it for them or reads it now, or the person moved them to another day. */
   const noAsks: ReadonlySet<EvaluatedThreadAsk> = new Set();
   let leftToPlan = noAsks;
   const resolveAsk = (ask: EvaluatedThreadAsk, resolvedAt: string): void => {
@@ -5833,6 +5836,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   };
   /** Whether the person moved this ask, or an item of it, to another day. It waits for that day then, whatever the agent does until it asks anew. */
   const isPutOff = (ask: EvaluatedThreadAsk): boolean => answers?.isPutOff({ threadId, askMessageId: ask.messageId }) === true;
+  /** The same for one with several items: what the agent says of one of them is nothing about the others. */
+  const waitsForItsDay = (ask: EvaluatedThreadAsk): boolean => isPutOff(ask) && asShown(ask).items.length > 1;
   /** Whether a plan has read what the person typed for this ask, or reads it now. The rules on words pass over it then. */
   const isLeftToPlan = (ask: EvaluatedThreadAsk, i: number): boolean => {
     if (!answers || dispatches.has(i) || !messages[i].text?.trim()) return false;
@@ -5937,7 +5942,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         scopedReply = false;
       }
       if (!operatorTurn(i) || dispatches.has(i)) continue;
-      leftToPlan = new Set([...leftOpen, ...openAsks].filter((ask) => canResolve(ask, i, msgMs) && isLeftToPlan(ask, i)));
+      leftToPlan = new Set([...leftOpen, ...openAsks].filter((ask) => canResolve(ask, i, msgMs) && (isLeftToPlan(ask, i) || isPutOff(ask))));
       const msgText = rawMsgText;
       if (OPERATOR_INVENTORY_QUESTION_RE.test(scopedHeaderMatch ? strippedReplyBody : msgText)) {
         pendingInventoryQuestionIdx = i;
@@ -6234,7 +6239,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const newer = newerDrafts(msg.text, waiting.length > 0 ? msg.drafts ?? extractDraftBlocks(msg.text) : []);
     if (cancelled.length > 0 || newer.whom.size > 0) {
       for (const prev of waiting) {
-        const isCancelled = cancelled.includes(prev);
+        const isCancelled = cancelled.includes(prev) && !isPutOff(prev);
         if (prev.msgIdx < i && (isCancelled || endsWithDraft(prev, i, newer))) {
           if (!isCancelled) prev.endedWithDraft = true;
           resolveAsk(prev, msg.created_at);
@@ -6279,7 +6284,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
 
     if (openAsks.length + leftOpen.length > 0) {
       // 1. Explicit assistant auth verification (e.g., "Copper login complete. I verified the connection.")
-      const eligibleAuth = [...leftOpen, ...openAsks].filter((a) => a.isAuthAsk && canResolve(a, i, msgMs));
+      const eligibleAuth = [...leftOpen, ...openAsks].filter((a) => a.isAuthAsk && canResolve(a, i, msgMs) && !waitsForItsDay(a));
       if (eligibleAuth.length > 0) {
         const allAsks = [...leftOpen.filter((a) => a.isAuthAsk), ...cycleAsks];
         const confirmedKeys = evaluateAssistantAuthConfirmation(
@@ -6343,7 +6348,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
           }
           const priorMs = Date.parse(messages[priorHumanIdx].created_at);
           const priorText = operatorText(priorHumanIdx);
-          const openAuth = openAsks.filter((a) => a.isAuthAsk && canResolve(a, priorHumanIdx, priorMs) && !isLeftToPlan(a, priorHumanIdx));
+          const openAuth = openAsks.filter((a) => a.isAuthAsk && canResolve(a, priorHumanIdx, priorMs) && !isLeftToPlan(a, priorHumanIdx) && !isPutOff(a));
           if (cycleAsks.length <= 1) {
             for (const ask of openAuth) {
               resolveAsk(ask, messages[priorHumanIdx].created_at);
@@ -6432,9 +6437,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         // Retire any open ask on the same thread that this newer message directly restates/supersedes
         // (same grant permission set, same quoted choice, same draft target, or same-issue restatement).
         for (const prev of [...leftOpen, ...openAsks]) {
-          // Its other items still wait for the day that the person moved them to. Once all are asked again, `card-dedup.ts` closes it.
-          const waitsForItsDay = isPutOff(prev) && asShown(prev).items.length > 1;
-          if (!waitsForItsDay && supersedesOpenAskInThread(prev, newAsk)) {
+          // Once all of one that waits for its day is asked again, `card-dedup.ts` closes it.
+          if (!waitsForItsDay(prev) && supersedesOpenAskInThread(prev, newAsk)) {
             resolveAsk(prev, newAsk.createdAt);
             const prevCycleIdx = cycleAsks.indexOf(prev);
             if (prevCycleIdx !== -1) {
