@@ -468,21 +468,21 @@ describe('Keeping Dusk running', () => {
   it('names a command the way it works in every folder', () => {
     const s = scratch();
     const home = realpathSync(s.home);
-    const next = (folder: string, cwd: string) => /Run: (.+)\n/.exec(execFileSync('sh', [path.join(folder, 'scripts', 'keep-running.sh'), 'status'], {
+    const next = (folder: string, cwd: string) => / run: (.+)\n/.exec(execFileSync('sh', [path.join(folder, 'scripts', 'keep-running.sh'), 'status'], {
       cwd, encoding: 'utf8', env: { HOME: home, PATH: '/usr/bin:/bin', KEEP_RUNNING_OS: 'Linux' },
     }))![1];
     const checkout = realpathSync(s.checkout);
-    expect(next(checkout, checkout)).toBe(`sh "${checkout}/scripts/keep-running.sh" install`);
+    expect(next(checkout, checkout)).toBe(`sh "${checkout}/scripts/keep-running.sh" start`);
     renameSync(checkout, path.join(home, 'dusk'));
-    expect(next(path.join(home, 'dusk'), '/')).toBe('sh ~/dusk/scripts/keep-running.sh install');
+    expect(next(path.join(home, 'dusk'), '/')).toBe('sh ~/dusk/scripts/keep-running.sh start');
     // A shell reads the same folder in it, whatever its name, and the other scripts print it the same.
     let folder = path.join(home, 'dusk');
     for (const name of ['my $apps & "x"', `it's $mine, "x" \\ and new!`]) {
       const odd = path.join(home, name);
       renameSync(folder, odd);
       folder = odd;
-      expect(next(odd, '/')).toBe(command(odd, 'keep-running.sh install'));
-      const typed = next(odd, '/')!.replace(/^sh (.+) install$/, 'printf %s $1');
+      expect(next(odd, '/')).toBe(command(odd, 'keep-running.sh start'));
+      const typed = next(odd, '/')!.replace(/^sh (.+) start$/, 'printf %s $1');
       expect(execFileSync('sh', ['-c', typed], { encoding: 'utf8' })).toBe(path.join(odd, 'scripts', 'keep-running.sh'));
     }
     // A terminal takes ! for an earlier command, also in double quotes.
