@@ -113,6 +113,8 @@ describe('A tidying run can only answer', () => {
     const { input } = started();
     expect(input).not.toMatch(/[@$]/);
     expect(JSON.parse(input.slice(input.indexOf('\n')))).toEqual(evidence);
+    // The plan is told what the numbers of the marks mean, so it reads an amount right.
+    expect(input.slice(0, input.indexOf('\n'))).toContain(String.raw`\u0024 is a dollar sign and \u0040 an at sign`);
   });
 
   /** A program that gives this answer. Claude Code may give it as data or as a text that holds it. */
