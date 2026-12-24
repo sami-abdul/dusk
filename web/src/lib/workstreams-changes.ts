@@ -1,5 +1,6 @@
 import { BRAND, WORK_NAME_MAX, WORKSTREAM_STANDINGS } from '@dusk/shared';
 import { capital } from './comms-words';
+import { quoted } from './finished-card';
 import { changeWorkGroup, changeWorkstream, dismissWorkstream, mergeWorkstream, movePlace, restoreWorkstream, seenFinished } from './found-workstreams-api';
 import type {
   DismissedWorkstream, FinishedWork, FoundWorkstream, WorkGroup, WorkPlace, WorkstreamDismiss, WorkstreamsAnswer, WorkstreamsChanged,
@@ -234,7 +235,7 @@ export const dismissWork = ({ id, name }: FoundWorkstream, how: WorkstreamDismis
 export const looksGood = ({ id, what }: FinishedWork): WorkChange => ({
   send: () => seenFinished(id),
   edit: lookedAt(id),
-  said: { title: 'Looks good', description: `“${what}” is off the list. Nothing was sent.` },
+  said: { title: 'Looks good', description: `${quoted(what)} is off the list. Nothing was sent.` },
   refused: 'This is still on the list',
 });
 

@@ -1,6 +1,7 @@
 import { BRAND } from '@dusk/shared/brand';
 import { localDayKey } from '@/components/chat/grouping';
 import { capital, sinceWords, whenWords } from './comms-words';
+import { quoted } from './finished-card';
 import type {
   DismissedWorkstream, FoundPullRequest, FoundTask, FoundWorkstream, ReviewPill, WorkGroup, WorkPlace, WorkstreamsFinding, WorkstreamSource, WorkstreamStanding,
   WorkstreamWait,
@@ -55,7 +56,7 @@ export const TOLD_WORDS: Record<'sending' | 'queued' | 'failed' | 'unconfirmed',
 
 /** What became of words about something finished that is off the list by now. */
 export function leftWords({ what, sent }: { what: string | null; sent: 'no' | 'refused' | 'maybe' }): string {
-  const about = what ? `about “${what}”` : 'about something finished';
+  const about = what ? `about ${quoted(what)}` : 'about something finished';
   if (sent === 'maybe') return `What you wrote ${about} may have reached the agent. Look in its thread before you use it again.`;
   const wrote = sent === 'no' ? `You began to write ${about}.` : `What you wrote ${about} did not reach the agent.`;
   return `${wrote} That is off the list by now, so it cannot go out from here.`;

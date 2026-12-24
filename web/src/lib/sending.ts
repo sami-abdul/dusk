@@ -1,7 +1,7 @@
 import { api, ApiError, replyFailure, type CardDecideResult, type CardReplyResult } from './api';
 import { cardToast } from './cardToast';
 import type { Source } from './environments-api';
-import { isFinishedCard } from './finished-card';
+import { isFinishedCard, quoted } from './finished-card';
 import { replyToFinished } from './found-workstreams-api';
 import { takeOverOldOutbox } from './old-outbox';
 import { change, LIMIT_MS, nextOf, noteArrival, outgoing, subscribeOutgoing, TURN_MS, underWay, unheard, type Outgoing } from './outgoing';
@@ -25,7 +25,7 @@ const busy = new Set<string>();
 
 /** What an agent finished has no card to open, so its name stands in the words. */
 const about = ({ cardId, title }: Outgoing, words?: string) => (isFinishedCard(cardId)
-  ? { cardId: '', description: [`“${title}”`, words].filter(Boolean).join(': ') }
+  ? { cardId: '', description: [quoted(title), words].filter(Boolean).join(': ') }
   : { cardId, cardTitle: title, description: words });
 
 /** What stays to do on a card after an answer. Without anything it closes, and the next one opens. */

@@ -13,6 +13,9 @@ export const isFinishedCard = (cardId: string) => cardId.startsWith(FINISHED_CAR
 /** The conversation that such a card stands for. */
 export const threadOfFinished = (cardId: string) => cardId.slice(FINISHED_CARDS.length);
 
+/** The name of what is finished in a sentence, which has a full stop of its own. */
+export const quoted = (what: string) => `“${what.trim().replace(/\.+$/, '')}”`;
+
 const machineIn = (link: string) => /^t3-thread:\/\/v2\/([^/]+)\//.exec(link)?.[1];
 
 /** `here` is T3's ID of this computer. Only an agent on it can open a file that goes along. */

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkstreamWait } from '@/lib/types';
 import {
-  briefWaitWords, dismissedWords, faceLetters, lookWords, lookingWords, looseLine, movedWords, namesInShort, partWords, pullWords, statusLine, taskState, waitLineWords,
+  briefWaitWords, dismissedWords, faceLetters, leftWords, lookWords, lookingWords, looseLine, movedWords, namesInShort, partWords, pullWords, statusLine, taskState, waitLineWords,
   waitWords,
 } from '@/lib/workstreams-words';
 import { NOW, ago, piece, pill, place, pull, row, task, waitsOn } from './work-builders';
@@ -26,6 +26,13 @@ describe('the words of a workstream', () => {
   it('names what a press opens to look at something finished', () => {
     const at = ['https://github.com/northwind/shop-web/pull/209/files', 'https://git.example.com/web/-/merge_requests/7', 'https://www.shop.example.com/gifts?step=2'];
     expect(at.map(lookWords)).toEqual(['Open pull request #209', 'Open pull request #7', 'Open shop.example.com']);
+  });
+
+  it('says what became of words whose box is gone, with one full stop where the name of the work brings its own', () => {
+    const what = 'Invoices can be exported.';
+    expect(leftWords({ what, sent: 'no' })).toBe('You began to write about “Invoices can be exported”. That is off the list by now, so it cannot go out from here.');
+    expect(leftWords({ what, sent: 'refused' })).toBe('What you wrote about “Invoices can be exported” did not reach the agent. That is off the list by now, so it cannot go out from here.');
+    expect(leftWords({ what: null, sent: 'maybe' })).toBe('What you wrote about something finished may have reached the agent. Look in its thread before you use it again.');
   });
 
   it('says when one without a place, a task or a pull request last moved', () => {
