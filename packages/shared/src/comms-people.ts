@@ -231,8 +231,10 @@ export function commsSendWay(
 
 // What a log says when it does not know who wrote.
 const NO_NAME_RE = /^(?:contact|email|missive|system|teammate|unknown|whatsapp)$/i;
-/** Whether a sender is such a word, or somebody in a WhatsApp group of whom no name is known. It is nobody's name. */
-export const namesNobody = (sender: string): boolean => NO_NAME_RE.test(sender) || /^Group member(?: \d{4})?$/.test(sender);
+/** Somebody of whom only the end of their ID is known. The words say nothing about who it is. */
+const UNNAMED_MEMBER_RE = /^Group member(?: (\d{4}))?$/;
+/** Whether a sender is one of these words. Many people can stand behind them, so they are nobody's name. */
+export const namesNobody = (sender: string): boolean => NO_NAME_RE.test(sender) || UNNAMED_MEMBER_RE.test(sender);
 
 function groupOf(item: CommsItem, channelGroup: CommsChannelGroup, isSomeoneElse: (sender: string) => boolean): string | null {
   const key = item.conversationKey ?? '';
@@ -246,8 +248,9 @@ function groupOf(item: CommsItem, channelGroup: CommsChannelGroup, isSomeoneElse
     .filter((message) => !message.isOperator && message.external !== false && !message.automatedEvidence)
     .map((message) => message.sender));
   const senders = [...wrote].filter((sender) => !NO_NAME_RE.test(sender) && !isSomeoneElse(sender)).map(commsDisplayName);
-  const unnamed = new Set(senders.map((sender) => phoneNumberIn(sender) ?? emailAddressIn(sender)).filter(Boolean));
-  return unnamed.size > 1 || tellsTwoPeople(senders.map((sender) => nameWords(ownName(sender)))) ? key || item.id : null;
+  const unnamed = new Set(senders.map((sender) => UNNAMED_MEMBER_RE.exec(sender)?.[1] ?? phoneNumberIn(sender) ?? emailAddressIn(sender)).filter(Boolean));
+  const named = senders.filter((sender) => !UNNAMED_MEMBER_RE.test(sender));
+  return unnamed.size > 1 || tellsTwoPeople(named.map((sender) => nameWords(ownName(sender)))) ? key || item.id : null;
 }
 
 /** The other side in a mail thread's key, `email:<account>:<subject>:<address or name>`. A subject can hold colons. */

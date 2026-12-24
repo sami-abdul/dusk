@@ -2,10 +2,9 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { useAgainWhenBack } from '@/lib/away';
 import { errorWords } from '@/lib/comms-words';
-import { findWorkstreams, readFoundWorkstreams } from '@/lib/found-workstreams-api';
+import { findWorkstreams, readFoundWorkstreams, readToolsNow } from '@/lib/found-workstreams-api';
 import { subscribeWorkstreamsFound } from '@/lib/live-events';
 import type { WorkstreamsAnswer, WorkstreamsChanged } from '@/lib/types';
-import { fetchWorkstreams } from '@/lib/workstreams-api';
 
 /** Draws a change of the list. The page keeps the row under the mouse where it is while it does. */
 export type Commit = (change: () => void) => void;
@@ -24,6 +23,7 @@ export interface FoundWork {
   round: number;
   /** The last read did not work. What stands on the page is from before. */
   failed: boolean;
+  /** Also from the start: what stands there then is from before. */
   reading: boolean;
   again: () => void;
   /** Reads GitHub, Linear and Plane now. */
@@ -40,7 +40,7 @@ export interface FoundWork {
 export function useFoundWork(commit: RefObject<Commit | null>): FoundWork {
   const [{ answer, round }, setShown] = useState(kept);
   const [failed, setFailed] = useState(false);
-  const [reading, setReading] = useState(kept.answer === null);
+  const [reading, setReading] = useState(true);
   const [checking, setChecking] = useState(false);
   const [asking, setAsking] = useState(false);
   const mounted = useRef(false);
@@ -109,7 +109,7 @@ export function useFoundWork(commit: RefObject<Commit | null>): FoundWork {
   const checkNow = useCallback(async () => {
     setChecking(true);
     try {
-      await fetchWorkstreams(true);
+      await readToolsNow();
       read.current();
     } catch (error) {
       if (mounted.current) toast.error('Your tools could not be read', { description: errorWords(error) });

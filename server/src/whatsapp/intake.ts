@@ -1,11 +1,11 @@
 import crypto from 'node:crypto';
 import {
   WHATSAPP_MAC_KEY_PREFIX, whatsappMacConversationKey,
-  type WhatsAppChatsResponse, type WhatsAppSelection, type WhatsAppStatusResponse,
+  type WhatsAppChat, type WhatsAppChatsResponse, type WhatsAppSelection, type WhatsAppStatusResponse,
 } from '@dusk/shared/whatsapp';
 import { createMacOs, type MacOs } from '../adapters/macos.js';
 import {
-  type WhatsAppConversation, type WhatsAppMacAdapter, type WhatsAppReadFailure,
+  namelessLabel, type WhatsAppConversation, type WhatsAppMacAdapter, type WhatsAppReadFailure,
 } from '../adapters/whatsapp-mac.js';
 import { classifyCommsAttention, messagesForAttention } from '../collectors/comms.js';
 import { namesOf } from '../comms/own-messages.js';
@@ -13,6 +13,7 @@ import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import { readableText } from '../long-texts.js';
 import type { CommsItem, CommsMessage, HealthCheck, RuntimeConfig } from '../types.js';
+import { isNoName, LINKED_ID_DIGITS, mentionsIn, unnamedMember, whatsappName } from './names.js';
 
 const SETTINGS_KEY = 'whatsapp_mac_settings';
 const WINDOW_MS = 7 * 24 * 3600 * 1000;
@@ -30,6 +31,17 @@ function itemId(chatId: string): string {
   return `comm_wamac_${crypto.createHash('sha1').update(chatId).digest('hex').slice(0, 14)}`;
 }
 
+const subjectOf = (name: string, kind: WhatsAppChat['kind']): string => (kind === 'group' ? `${name} (group)` : name);
+
+const wordsOf = (messages: readonly CommsMessage[]): Pick<CommsItem, 'preview' | 'fullText'> => {
+  const lines = messages.map(({ sender, text }) => `${sender}: ${text}`);
+  return { preview: (lines.at(-1) ?? '').slice(0, 260), fullText: lines.join('\n') };
+};
+
+/** Whether somebody in a stored conversation has no name, or one that is a note or a number of WhatsApp's own. */
+const hasUnnamed = ({ contact, messages = [] }: CommsItem): boolean => !whatsappName(contact) || messages.some(({ sender, text, keyText }) =>
+  isNoName(sender) || (keyText === undefined && mentionsIn(text).some(({ digits }) => digits.length >= LINKED_ID_DIGITS)));
+
 export interface WhatsAppCollectResult {
   items: CommsItem[];
   ok: boolean;
@@ -40,6 +52,8 @@ export class WhatsAppIntake {
   private lastFailure: WhatsAppReadFailure | null = null;
   private lastFailureAt: string | null = null;
   private lastReadAt: string | null = null;
+  /** Reads that are left to name the older conversations. */
+  private olderReads = 5;
 
   constructor(
     private readonly store: Store,
@@ -168,7 +182,58 @@ export class WhatsAppIntake {
     }
     this.lastFailure = null;
     this.lastReadAt = new Date(nowMs).toISOString();
-    return { items: result.value.map((conversation) => this.toItem(conversation)), ok: true };
+    const items = result.value.map((conversation) => this.toItem(result.namesLocked ? this.withStoredNames(conversation) : conversation));
+    if (this.olderReads > 0) this.olderReads = (await this.nameOlder(new Set(items.map(({ id }) => id)))) ? 0 : this.olderReads - 1;
+    return { items, ok: true };
+  }
+
+  /** Without the contacts somebody can have a lesser name than before. Then everybody keeps the one that is stored. */
+  private withStoredNames({ chat, messages }: WhatsAppConversation): WhatsAppConversation {
+    const stored = new Map((this.store.getCommsById(itemId(chat.id))?.messages ?? []).map((message) => [message.id, message]));
+    const names = new Map(messages.flatMap(({ id, sender }) => {
+      const before = stored.get(id)?.sender;
+      return before && !isNoName(before) ? [[sender, before] as const] : [];
+    }));
+    return {
+      chat: { ...chat, name: names.get(chat.name) ?? chat.name },
+      messages: messages.map((message) => {
+        const before = stored.get(message.id);
+        const written = message.keyText ?? message.text;
+        const hadNames = before && !before.truncated && before.keyText === written;
+        return { ...message, sender: names.get(message.sender) ?? message.sender, ...(hadNames ? { text: before.text, keyText: written } : {}) };
+      }),
+    };
+  }
+
+  /**
+   * Earlier versions took WhatsApp's own notes and numbers for names. The conversations of the last week get the right
+   * ones as they are read. This gives them to the older ones, once after each start. False when they could not be read yet.
+   */
+  private async nameOlder(read: ReadonlySet<string>): Promise<boolean> {
+    const isOlder = (item: CommsItem) => !read.has(item.id) && hasUnnamed(item);
+    const chatIds = this.store.commsByConversationPrefix(WHATSAPP_MAC_KEY_PREFIX).filter(isOlder)
+      .map(({ conversationKey }) => conversationKey!.slice(WHATSAPP_MAC_KEY_PREFIX.length));
+    if (chatIds.length === 0) return true;
+    const result = await this.adapter.readConversations(chatIds, 0, MESSAGES_PER_CHAT);
+    if (!result.ok || result.namesLocked) return false;
+    const named = new Map(result.value.map((conversation) => [itemId(conversation.chat.id), this.toItem(conversation)]));
+    // The user can have archived one or taken it out during the read, so they are taken from the store again.
+    for (const item of this.store.commsByConversationPrefix(WHATSAPP_MAC_KEY_PREFIX).filter(isOlder)) {
+      const now = named.get(item.id);
+      // What is gone from WhatsApp has nobody to ask any more.
+      const chatId = item.conversationKey!.slice(WHATSAPP_MAC_KEY_PREFIX.length);
+      const kind = chatId.endsWith('@g.us') ? 'group' : 'person';
+      const contact = now?.contact ?? (whatsappName(item.contact) || namelessLabel(chatId, kind));
+      const nobody = kind === 'group' ? unnamedMember('') : contact;
+      const messages = (item.messages ?? []).map((message) => {
+        const same = now?.messages?.find(({ id }) => id === message.id);
+        const sender = same?.sender ?? (whatsappName(message.sender) || nobody);
+        const isSameText = same && (same.keyText ?? same.text) === (message.keyText ?? message.text);
+        return isSameText ? { ...message, sender, text: same.text, keyText: same.keyText, speaksTo: same.speaksTo } : { ...message, sender };
+      });
+      this.store.renameCommsPeople({ id: item.id, contact, subject: subjectOf(contact, kind), messages, ...wordsOf(messages) });
+    }
+    return true;
   }
 
   /**
@@ -211,6 +276,8 @@ export class WhatsAppIntake {
         sentAt: message.sentAt,
         text,
         ...(text === message.text ? {} : { truncated: true }),
+        ...(message.keyText === undefined ? {} : { keyText: readableText(message.keyText) }),
+        ...(message.speaksTo ? { speaksTo: message.speaksTo } : {}),
       };
     });
     const last = commsMessages.at(-1)!;
@@ -221,13 +288,13 @@ export class WhatsAppIntake {
     const attentionLast = forAttention.at(-1)!;
     const workspace = classifyWorkspace(this.config, chat.name, 'comms');
     // The tidy-up reads the stored full text as its tail block, so the first read does too.
-    const fullText = commsMessages.map((message) => `${message.sender}: ${message.text}`).join('\n');
+    const words = wordsOf(commsMessages);
     const attention = classifyCommsAttention({
       channel: 'WhatsApp',
       parsed: {
         lastSender: attentionLast.sender,
         lastLine: attentionLast.text,
-        tailBlock: fullText,
+        tailBlock: words.fullText,
         isOperatorLast: attentionLast.isOperator,
         messages: forAttention,
       },
@@ -251,9 +318,8 @@ export class WhatsAppIntake {
       lastActivityAt: last.sentAt,
       waitReason: attention.waitReason,
       contact: chat.name,
-      subject: chat.kind === 'group' ? `${chat.name} (group)` : chat.name,
-      preview: `${last.sender}: ${last.text}`.slice(0, 260),
-      fullText,
+      subject: subjectOf(chat.name, chat.kind),
+      ...words,
       messages: commsMessages,
       sourceFile: null,
       threadId: null,

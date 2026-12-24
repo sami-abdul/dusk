@@ -150,6 +150,7 @@ function restingLine(item: CommsItem | undefined): string {
   switch (item.waitReason) {
     case 'acknowledged': return 'Their last message needs no answer.';
     case 'handled_by_team': return 'Your team answered. Nobody waits for you.';
+    case 'for_someone_else': return 'The last message was for somebody else. Nobody waits for you.';
     case 'automated': return 'The last message came from a machine. It needs no answer.';
     case 'call': return 'You had a call. There are no messages.';
     case 'archive_backfill': return 'These are old messages. Nobody waits for an answer.';
@@ -266,10 +267,10 @@ function askedOfThem(
     const item = kind === 'chat' ? items.get(itemId) : undefined;
     if (!item) continue;
     const key = `${channelGroup}:${item.conversationKey ?? itemId}`;
-    // Newest first, so the first one says whether the thread is over. "Thanks" and a sticker answer nothing.
+    // Newest first, so the first one says whether the thread is over. "Thanks", a sticker and a word to somebody else answer nothing.
     // An answer in a Slack channel may not have reached Dusk.
     const open = !isSlackChannel(item) &&
-      (next === 'you' || next === 'them' || item.waitReason === 'acknowledged' || item.waitReason === 'bridge_stub');
+      (next === 'you' || next === 'them' || ['acknowledged', 'bridge_stub', 'for_someone_else'].includes(item.waitReason ?? ''));
     const thread = threads.get(key) ?? { messages: [], key: item.conversationKey ?? null, channelGroup, open };
     threads.set(key, thread);
     const answer = item.linkedReply?.answer;

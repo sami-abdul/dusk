@@ -217,6 +217,9 @@ export const restoreWork = ({ id, name }: DismissedWorkstream, hiddenIn?: string
 export const hideGroup = ({ id, name }: WorkGroup, hidden: boolean): WorkChange => ({
   send: () => changeWorkGroup(id, { hidden }),
   edit: withGroup(id, { hidden }),
-  said: hidden ? { title: `${name} is hidden`, description: 'The work in it goes on.' } : { title: `${name} shows again` },
+  // The other screens leave a hidden group out as well
+  said: hidden
+    ? { title: `${name} is hidden`, description: 'So are its cards and conversations. The work in it goes on.' }
+    : { title: `${name} shows again` },
   refused: `${name} could not be ${hidden ? 'hidden' : 'shown'}`,
 });
