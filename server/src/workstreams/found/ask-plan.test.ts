@@ -4,11 +4,12 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NO_ANSWER, NOT_STARTED, UNREADABLE, type LlmResult, type runStructuredLlm } from '../../services/automation-llm.js';
 import { MaintenancePlanner } from '../../services/maintenance-plans.js';
+import type { SortingPlan } from '../../services/sorting-plan.js';
 import type { T3ProviderLimits } from '../../t3-host/provider-limits.js';
 import { answerSchema } from './answer.js';
-import { askPickedPlan, type PlanAsking, type Sorter } from './ask-plan.js';
+import { askPickedPlan, type PlanAsking } from './ask-plan.js';
 
-const picked = (providerInstanceId: string, more: object = {}): Sorter => ({ plan: { providerInstanceId, model: 'opus', effort: 'medium', ...more }, profile: 'A' });
+const picked = (providerInstanceId: string, more: object = {}): SortingPlan => ({ plan: { providerInstanceId, model: 'opus', effort: 'medium', ...more }, profile: 'A' });
 const NAMES: Record<string, string> = { studio: 'Studio Max', dana: 'Dana Plus' };
 
 /** What T3 says of a plan: how much of its week is used, or more. */
@@ -86,7 +87,7 @@ describe('asking the plan that the person picked', () => {
   });
 
   it('asks the new plan when the person picks another one in the last moment, and none when they turn tidying off', async () => {
-    const after = (next: Sorter) => { let looks = 0; return { sorter: () => (looks++ ? next : picked('studio')) }; };
+    const after = (next: SortingPlan) => { let looks = 0; return { sorter: () => (looks++ ? next : picked('studio')) }; };
     const changed = asker(undefined, after(picked('dana')));
     expect(await changed.ask()).toMatchObject({ ok: true, plan: 'Dana Plus' });
     expect([changed.sent, changed.told]).toEqual([['Sort to dana, opus, medium'], ['Dana Plus']]);

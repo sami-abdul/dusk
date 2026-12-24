@@ -4,16 +4,14 @@ import { t3ProfileProblem } from '../../config.js';
 import { INTERRUPTED, runStructuredLlm, UNREADABLE } from '../../services/automation-llm.js';
 import { planProblem } from '../../services/automation.js';
 import type { MaintenancePlanner } from '../../services/maintenance-plans.js';
+import type { SortingPlan } from '../../services/sorting-plan.js';
 import type { RuntimeConfig } from '../../types.js';
 import type { Ask, WhyNot } from './plan.js';
 
-/** The plan that may sort the person's work, or why none may. It is what `sortingPlan()` says. */
-export type Sorter = { plan: MaintenanceModelConfig; profile: string } | { plan: null; why: 'no_plan' | 'not_agreed' | 'off' };
-
 export interface PlanAsking {
   config: Pick<RuntimeConfig, 't3DataDir' | 't3BoundEnvironmentId'>;
-  /** Asked again right before each send, since any window can change it. */
-  sorter: () => Sorter;
+  /** What `sortingPlan` says. It is asked again right before each send, since any window can change it. */
+  sorter: () => SortingPlan;
   planner: Pick<MaintenancePlanner, 'candidates'>;
   /** Hears the name of the plan as soon as the question goes out to it. */
   onAsk?: (plan: string) => void;
@@ -26,7 +24,7 @@ const PICKS = 3;
 const UNNAMED = 'Your plan';
 
 /** Why nobody was asked. */
-function unasked(why: 'no_plan' | 'not_agreed' | 'off', config: PlanAsking['config']): WhyNot {
+function unasked(why: Extract<SortingPlan, { plan: null }>['why'], config: PlanAsking['config']): WhyNot {
   if (why === 'no_plan') return { reason: why, note: 'No plan is picked to sort your work.' };
   if (why === 'not_agreed') return { reason: why, note: 'Your plan sorts your work as soon as you agree to it in Settings.' };
   const problem = t3ProfileProblem(config);

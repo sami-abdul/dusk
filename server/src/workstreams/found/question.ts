@@ -270,7 +270,9 @@ class Asking {
   private fit(entries: readonly Entry[], limit: number): Record<string, unknown>[] {
     let room = limit;
     const takes = (size: number) => { const fits = size <= room; if (fits) room -= size; return fits; };
-    const kept = new Set([...entries].sort((a, b) => b.worth - a.worth).filter(({ base }) => takes(JSON.stringify(base).length + 1)));
+    const first = [...entries].sort((a, b) => b.worth - a.worth);
+    const full = first.findIndex(({ base }) => !takes(JSON.stringify(base).length + 1));
+    const kept = new Set(full < 0 ? first : first.slice(0, full));
     const said = new Map([...kept].map((entry) => [entry, {} as Titles]));
     const titles = [...kept].flatMap((entry) => (['tasks', 'pulls', 'agents'] as const).flatMap((kind) => (entry.more[kind] ?? []).map((text, i) => ({ entry, kind, text, rank: i + (entry.isAlone ? 0 : 2) }))));
     for (const { entry, kind, text } of titles.sort((a, b) => a.rank - b.rank || b.entry.worth - a.entry.worth)) {
