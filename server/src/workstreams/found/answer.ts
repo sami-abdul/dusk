@@ -6,7 +6,8 @@ import { joinPlaces, keysOf } from './kept.js';
 import { namedInSettings } from './named.js';
 import { after, areAlike, inside, isFolder, isPeriod, nameKey, partsOf, plainKey, shown, tidy } from './names.js';
 import { Owners, type Things } from './owners.js';
-import { areShared, isChanged, isOpen, LATELY, owning, singly, type AskedRow, type AskedThing, type Numbered, type Side } from './question.js';
+import { areShared, follows, isChanged, isOpen, LATELY, linked, owning, partsOfThing, sidesOf, type AskedRow, type AskedThing, type Numbered, type Side } from './question.js';
+export { follows } from './question.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import type { PlaceShare } from './shares.js';
 import type { Slices } from './slices.js';
@@ -100,20 +101,6 @@ const heaviest = <T>(all: Iterable<readonly [T, number]>): T | undefined => {
   return [...sums].sort((a, b) => b[1] - a[1])[0]?.[0];
 };
 const mostOf = <T>(all: Iterable<T>) => heaviest([...all].map((one) => [one, 1] as const));
-/** These in parts that hang together, by what links two of them. */
-function linked<T>(all: Iterable<T>, isLink: (one: T, other: T) => boolean): T[][] {
-  let parts: T[][] = [];
-  for (const one of all) {
-    const near = parts.filter((part) => part.some((other) => isLink(one, other)));
-    parts = [...parts.filter((part) => !near.includes(part)), [...near.flat(), one]];
-  }
-  return parts;
-}
-
-/** What a thread goes along with when its row is divided: one of the person's with itself, and an agent's with the thread it works for, or else with its place. */
-export const follows = ({ threads, places }: Pick<SortedWorkstream, 'threads' | 'places'>, { own, ref, leader, place }: Thread): string | null =>
-  (own ? ref : leader !== null && threads.includes(leader) ? leader : places.some(({ id }) => id === place) ? place : null);
-
 /** The plan's name in the spelling that the row had, when both have the same words. "PX mobile" is better than "Px mobile". */
 function respell(said: string, names: readonly string[]): string {
   const old = names.find((name) => name.toLowerCase() === said.toLowerCase())?.split(' ');
@@ -430,20 +417,14 @@ export class Answering {
       const { threads, places } = this.was(one.stream) ?? one.stream;
       return { threads, places: places.filter(this.isOwn) };
     }
-    const { kind, ref, row } = one;
-    const its = row ? row.stream.threads.filter((key) => { const thread = this.work.threads.get(key); return thread && follows(row.stream, thread) === ref; }) : [];
-    return { threads: kind === 'thread' ? [...new Set([ref, ...its])] : its, places: kind === 'place' ? [{ id: ref, part: null }] : [] };
+    return partsOfThing(this.work, one);
   }
 
   /** The same, by its owners. A row that has things of two owners is several, and what nobody can be named for says nothing then. */
   private sidesOf(one: Asked): Side[] {
     const all = this.partsOf(one);
     // A thread can work for a place and stay where it is when that leaves.
-    const by = isRow(one) || !one.row ? all.threads : one.row.stream.threads;
-    const known = singly(this.work, { threads: [...all.threads], places: [...all.places] as PlaceShare[] }).filter((single) => this.owners.of(single).size > 0);
-    const sides = linked(known, (a, b) => this.owners.areOne(a, b));
-    const agents = [...all.threads].filter((ref) => !isOpen(this.work.threads.get(ref)));
-    return sides.length < 2 ? [{ ...all, by }] : sides.map((side) => ({ threads: [...side.flatMap(({ threads }) => [...threads]), ...agents], places: side.flatMap(({ places }) => [...places]), by }));
+    return sidesOf(this.owners, this.work, all, isRow(one) || !one.row ? all.threads : one.row.stream.threads);
   }
 
   /**

@@ -64,7 +64,7 @@ export async function sortByPlan(
   // A group that has the name of a hidden one now is that one to the person, although Dusk found it by itself. One that they named so is not.
   const names = new Set([...first.sorted.groups, ...groups, ...last?.groups ?? []].filter(({ key }) => hidden.has(key)).map(({ name }) => plainKey(name)));
   const away = new Set([...hidden, ...first.sorted.groups.filter(({ key, name }) => !called.has(key) && names.has(plainKey(name))).map(({ key }) => key)]);
-  const question = await inTurns(asking(facts, work, { ...first, still, hidden: away }));
+  const question = await inTurns(asking(facts, work, { ...first, still, hidden: away, was }));
   if (!question.rows.size && !question.things.size) return { sorted: first.sorted, plan: null, why: null, last };
   const answer = await ask(question.text, question.schema, answerSchema, signal);
   if (!answer.ok) return { sorted: first.sorted, plan: null, why: { reason: answer.reason, note: answer.note }, last };
