@@ -52,8 +52,8 @@ export interface WorkChanges {
   answer: WorkstreamsAnswer;
   /** Resolves with the error when the server refused it, or else with null. */
   make: (change: WorkChange) => Promise<unknown>;
-  /** Takes the last change back. False when there is none. */
-  undo: () => boolean;
+  /** Takes the last change back. False when there is none, or when it is older than `since`. */
+  undo: (since?: number) => boolean;
 }
 
 /**
@@ -70,6 +70,8 @@ export function useWorkChanges(
   const line = useRef<Promise<unknown>>(Promise.resolve());
   const last = useRef<Done | null>(null);
   const newest = useRef<Going | null>(null);
+  /** When the person made the last one. */
+  const madeAt = useRef(0);
   const say = useRef(onNote);
   say.current = onNote;
   /** The note on screen is of a change that can be taken back after a newer one too. */
@@ -106,6 +108,7 @@ export function useWorkChanges(
 
   const make = useCallback(async ({ send, edit, also, said, refused, arrived, undoing, undone, instead }: WorkChange) => {
     const key = ++serial.current;
+    madeAt.current = Date.now();
     const draw = (change: () => void) => (commit.current ? commit.current(change) : change());
     const settle = () => setPending((now) => now.filter((one) => one.key !== key));
     if (edit || also) {
@@ -144,7 +147,8 @@ export function useWorkChanges(
     }
   }, [again, commit, post, takeBack, tell]);
 
-  const undo = useCallback(() => {
+  const undo = useCallback((since = 0) => {
+    if (madeAt.current < since) return false;
     const going = newest.current;
     going?.undoing?.();
     if (going?.taken) return true;

@@ -1,6 +1,8 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { Check } from 'lucide-react';
 import { TabsItem, useTabSize } from '@/components/comms/controls';
 import { Tabs } from '@/components/ui/tabs';
+import { cn } from '@/lib/utils';
 import type { PanelPart } from '@/lib/workstreams-list';
 
 const WORDS: Record<PanelPart, string> = { needs: 'Needs you', done: 'Done', pulls: 'Pull requests', about: 'About' };
@@ -11,7 +13,7 @@ export const tabLabel = (word: string, count: number, green: boolean) =>
   (green && count > 0 ? { label: word, 'aria-label': `${word} ${count}`, 'data-done': count } : { label: `${word} ${count}` });
 
 export interface PanelPartsProps {
-  /** The workstream that the panel is about. */
+  /** The workstream or the group that the panel is about. */
   of: { id: string; name: string };
   /** Its name and its group, where the page has no title of its own for them. */
   title?: ReactNode;
@@ -20,14 +22,30 @@ export interface PanelPartsProps {
   counts: Partial<Record<PanelPart, number>>;
   shown: PanelPart;
   onPart: (part: PanelPart) => void;
+  /** The part reaches from edge to edge and scrolls inside, as a card does. */
+  fills?: boolean;
   /** The part that shows. */
   children: ReactNode;
   /** What stays in sight under it while it scrolls. */
   foot?: ReactNode;
 }
 
+/** Whether something here has needed the person since the panel opened. If so, it says when nothing is left. */
+export function useNeeded(needs: number): boolean {
+  const [needed, setNeeded] = useState(false);
+  if (needs > 0 && !needed) setNeeded(true);
+  return needed;
+}
+
+export const NoneLeft = () => (
+  <p role="status" data-work-none-left className="flex items-center gap-2 px-2 pt-3 pb-1 text-[13px] leading-[18px] text-[var(--ink-secondary)]">
+    <Check className="size-3.5 shrink-0 text-[var(--ink-tertiary)]" strokeWidth={2.2} aria-hidden />
+    Nothing waits on you here.
+  </p>
+);
+
 /** The panel in parts: its title, the switch between them, and the one that shows, which scrolls by itself. */
-export function PanelParts({ of, title, parts, counts, shown, onPart, children, foot }: PanelPartsProps) {
+export function PanelParts({ of, title, parts, counts, shown, onPart, fills = false, children, foot }: PanelPartsProps) {
   const size = useTabSize();
   const at = parts.indexOf(shown);
   const several = parts.length > 1;
@@ -49,7 +67,7 @@ export function PanelParts({ of, title, parts, counts, shown, onPart, children, 
         role={several ? 'tabpanel' : undefined}
         id={`${PREFIX}-panel-${at}`}
         aria-labelledby={several ? `${PREFIX}-tab-${at}` : undefined}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-[max(32px,env(safe-area-inset-bottom))] max-md:px-2.5"
+        className={cn('min-h-0 flex-1', fills ? 'flex flex-col' : 'overflow-y-auto overscroll-contain px-3 pb-[max(32px,env(safe-area-inset-bottom))] max-md:px-2.5')}
       >
         {children}
       </div>

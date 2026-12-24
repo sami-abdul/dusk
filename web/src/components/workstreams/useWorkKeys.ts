@@ -1,12 +1,12 @@
 import { useEffect, useRef } from 'react';
-import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
+import { cardKeysClaimed, isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import { ensureShortcutGuardInstalled, isShortcutSuppressedAfterInvoluntaryBlur, modalDialogOpen } from '@/lib/shortcut-guard';
 
 /** Where the arrow keys scroll or move something of their own. */
 const OWN_ARROWS = '[role="tablist"], [role="slider"], [data-work-side]';
 
-/** What a letter does with the workstream or the group that is chosen. */
-const LETTERS = { r: 'rename', c: 'context', p: 'pin', g: 'move', m: 'merge', d: 'dismiss' } as const;
+/** What a letter does with the workstream or the group that is chosen. A goes into the first question that waits there. */
+const LETTERS = { a: 'answer', r: 'rename', c: 'context', p: 'pin', g: 'move', m: 'merge', d: 'dismiss' } as const;
 export type WorkLetter = (typeof LETTERS)[keyof typeof LETTERS];
 
 export interface WorkKeys {
@@ -25,7 +25,8 @@ export interface WorkKeys {
 
 /**
  * J and K or the arrows walk through the list, → unfolds a row and ← folds it, / goes to the search, Escape closes
- * what is open. A letter changes the chosen one, and ⌘Z takes the last change back.
+ * what is open. A letter changes the chosen one, and ⌘Z takes the last change back. While the person is in a question
+ * that is answered here, its own keys count, and Escape leaves it.
  */
 export function useWorkKeys(keys: WorkKeys): void {
   const latest = useRef(keys);
@@ -49,7 +50,12 @@ export function useWorkKeys(keys: WorkKeys): void {
         if (escape()) event.preventDefault();
         return;
       }
-      if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
+      if (cardKeysClaimed() || isShortcutSuppressedAfterInvoluntaryBlur()) return;
+      // Enter on a name shows it, and where a question waits it goes right into that
+      if (event.key === 'Enter' && event.target instanceof Element && event.target.closest('.work-name, .work-group-name')) {
+        if (!event.repeat && change('answer')) event.preventDefault();
+        return;
+      }
       const key = event.key.toLowerCase();
       if (key === '/') {
         event.preventDefault();

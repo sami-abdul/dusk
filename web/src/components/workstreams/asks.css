@@ -1,0 +1,22 @@
+/* What waits on the person in a workstream: a list on top, and the open one under it. It goes by its own room, and not
+   by that of the window. The card has no notch over it. */
+.work-asks { --edge-top: 0px; container: work-asks / size; }
+/* The conversation needs the room more than the list, which scrolls */
+.work-ask-list { --one: 30px; --scroll-fade-size: 20px; max-height: 34%; }
+.work-ask-list + .work-ask-card { border-top: 1px solid var(--hairline); }
+.work-ask-list[data-named] { --one: 47px; }
+@media (pointer: coarse), (max-width: 767px) {
+  .work-ask-list { --one: 46px; }
+  .work-ask-list[data-named] { --one: 64px; }
+}
+/* In a low window only the open one and those beside it, so that the question and its buttons are in sight */
+@container work-asks (max-height: 620px) {
+  .work-ask-list { max-height: calc(3 * var(--one) + 16px); }
+}
+/* Whose keys count now. A ring around all of the conversation would be too much */
+.work-ask-card:focus-visible [data-card-header] { outline: 2px solid var(--brand); outline-offset: -3px; border-radius: 10px; }
+
+/* A phone with its keyboard up has room for the answer alone. The head still says which of them it is */
+@container work-asks (max-height: 460px) {
+  .work-ask-list:has(+ .work-ask-card :is(input, textarea):focus) { display: none; }
+}
