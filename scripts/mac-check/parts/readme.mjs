@@ -172,6 +172,7 @@ export default async function run(report, { repo, out, home, temp }) {
     check(!(await answers()) && job() === null, `It still runs.\n${said}`);
     const left = [
       ...['dusk', '.config/command-inbox', ...packages].filter((name) => fs.existsSync(path.join(home, name))),
+      ...list(path.join(home, '.npm/_npx')).map((name) => `.npm/_npx/${name}/node_modules/pnpm`).filter((name) => fs.existsSync(path.join(home, name))),
       ...['Library/LaunchAgents', 'Library/Logs'].flatMap((folder) => list(path.join(home, folder)).filter((name) => name.includes('command-inbox'))),
     ];
     check(left.length === 0, `This is still there: ${left.join(', ')}\n${said}`);

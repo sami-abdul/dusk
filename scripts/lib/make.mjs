@@ -25,7 +25,7 @@ function buildEnv(...folders) {
 }
 
 /** The pnpm to build with. A missing or old one is no reason to stop: npm, which comes with Node.js, fetches one for these builds. */
-async function findPnpm(p) {
+export async function findPnpm(p) {
   const pnpm = find('pnpm', FOLDERS);
   // Asked outside the project, where pnpm would fetch the version a project names.
   const version = pnpm && await run(pnpm, ['--version'], { cwd: os.tmpdir(), env: buildEnv() }).catch(() => '');

@@ -4,11 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { changedInArchive, copyFiles, followedFiles, isCheckout, MADE, onlyHere, PARTS, removeAllEmpty, removeEmpty, removeFiles } from './code.mjs';
 import { holdsInbox, isCopy, keepCopy, sizeOf, stamp } from './copies.mjs';
-import { megabytes, PNPM, rightsProblem, roomProblem, storesOutside } from './make.mjs';
+import { findPnpm, megabytes, PNPM, rightsProblem, roomProblem, storesOutside } from './make.mjs';
 import { again, APP, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
 import { howItRuns, keepRunning, LOG, logOf, MAC, otherCopy, quit, refuseServiceByHand, servicesOf } from './running.mjs';
 import { SETTINGS, settingsFolders } from './settings.mjs';
-import { find, run, tail } from './shell.mjs';
+import { run, tail } from './shell.mjs';
 import { agree, helpOf, inWords, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
 import { alone, currentVersion, folderOf, places, readJson } from './versions.mjs';
 
@@ -100,21 +100,22 @@ function sizeInWords(...folders) {
 }
 
 /** The packages of a copy that has them outside its folder, and the pnpm that npm fetched for it there. */
-function packagesOutside(p) {
+async function packagesOutside(p) {
   const stores = storesOutside(p);
   if (!stores.length) return [];
   const isPnpm = (folder) => String(readJson(path.join(folder, 'package.json'))?._npx?.packages) === PNPM;
   const folders = [...stores, ...pathsIn(path.join(HOME, '.npm', '_npx')).filter(isPnpm)];
-  // With a pnpm of their own most of it can be a person's, and counting it takes long.
-  const size = find('pnpm') ? '' : sizeInWords(...folders);
+  // When the builds use a pnpm of the person's own, most of it can be theirs, and counting it takes long.
+  const isShared = await findPnpm(p).then((found) => found.length === 1, () => false);
+  const size = isShared ? '' : sizeInWords(...folders);
   return [`  The folders with the packages it fetched${size}: ${inWords(folders.map(typed))}`, `    ${APP} cannot tell whether other projects here use them too.`];
 }
 
 /** What other programs fetched for this one and may use elsewhere too. */
-function sharedFolders(p) {
+async function sharedFolders(p) {
   const [models, packages] = [path.join(HOME, '.cache/huggingface/hub'), path.join(HOME, '.cache/uv')];
   return [
-    ...packagesOutside(p),
+    ...await packagesOutside(p),
     ...(fs.existsSync(path.join(p.root, 'voice', '.venv')) && fs.existsSync(packages) ? [`  The packages that uv keeps for every project: ${packages}`] : []),
     ...pathsIn(models).filter((folder) => /faster-whisper/.test(path.basename(folder))).map((folder) => `  The speech model of dictation${sizeInWords(folder)}: ${folder}`),
   ];
@@ -128,7 +129,7 @@ async function remove(p, given) {
   const runner = await howItRuns(p);
   // Going back to an older version was cut off, and its inbox waits under this name.
   if (!fs.existsSync(p.data) && fs.existsSync(`${p.data}.restoring`)) fs.renameSync(`${p.data}.restoring`, p.data);
-  const [code, fetched] = await step('Looking at what is here', async () => [await codeOf(p), sharedFolders(p)]);
+  const [code, fetched] = await step('Looking at what is here', async () => [await codeOf(p), await sharedFolders(p)]);
   const shared = otherCopy(p.root);
   const settings = shared ? [] : settingsFiles();
   const logs = [...new Set([...services.map(logOf), ...(shared ? [] : [LOG])])].filter((file) => file && fs.existsSync(file));

@@ -324,7 +324,6 @@ describe('Removing', () => {
     product.release(2);
     await product.works(folder, 'update', '--yes');
     expect(read(store, 'files')).toBe('installed\n');
-    fs.rmSync(path.join(product.dir, 'bin/pnpm'));
     const said = await product.works(folder, 'remove', '--yes', '--keep-nothing');
     expect(said).toContain(`\n  The folders with the packages it fetched, 2 MB: "${store}" and ~/.npm/_npx/a1a38f5f0f780954\n` +
       '    Small cannot tell whether other projects here use them too.\n');
