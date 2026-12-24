@@ -1068,9 +1068,9 @@ export function closedIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { co
   if (own) return ask.content?.body === undefined || own.text === ask.content.body ? null : REWORDED;
   if (ask.kind === 'failed') return null;
   if (bare) return MAYBE_ASKED_SINCE;
-  const sent = said.findLast((m) => m.role === 'user');
-  if (!sent) return OUT_OF_SIGHT;
-  const last = markOf(sent);
+  // One that waits for its run stands last in the list, however old it is.
+  const last = said.filter((m) => m.role === 'user').map(markOf).sort((a, b) => time(a.writtenAt) - time(b.writtenAt)).at(-1);
+  if (!last) return OUT_OF_SIGHT;
   if (last.human) return null;
   if (known.listedAt < time(last.writtenAt)) return OUT_OF_SIGHT;
   const wrote = known.humanAt > time(ask.askAt) ? wroteAt(withAsides(known, asides)) : known.humanAt;

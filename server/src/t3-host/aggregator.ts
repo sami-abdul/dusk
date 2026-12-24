@@ -322,10 +322,12 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
   if (asks.length) return asks;
   const closing = openClosingAsk(state.evidence);
   const run = latestRun(state);
+  // The run that began last. While a message waits, the latest run is the one it will begin.
+  const begun = Math.max(...[run, ...runList(state)].map(({ startedAt }) => time(startedAt)));
   /** How far the agent went on after a message, also in a run begun since in which it says nothing, and when it wrote it. */
   const wrote = (mark: MessageMark) => ({ writtenAt: mark.writtenAt,
     buriedTurns: state.evidence.marks.slice(state.evidence.marks.indexOf(mark) + 1).filter((m) => m.agent && !m.streaming).length
-      || Number(time(run.startedAt) > mark.at) });
+      || Number(begun > mark.at) });
   const saysFailed = closing?.closing?.state === 'FAILED';
   if (closing?.closing && !(saysFailed && leftToRun(state, closing))) {
     // Its run tells two failures in the same words apart.
@@ -366,8 +368,10 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
     const otherReport = !words && last?.closing?.state === 'FAILED' && latest?.id === last.id;
     // A placeholder's ID keeps what the thread list named, so it stays one card while T3's run list
     // fills in the rest. Only its content names the run, and no code reads a run out of the ID.
+    // It failed when it ended. What a person wrote into the run before that dealt with the report at most.
+    const end = row.latestRunCompletedAt;
     asks.push(make('failed', report ? report.id : 'failed:' + (row.latestRunId || row.latestRunStartedAt || 'run'),
-      report ? report.finishedAt : row.latestRunCompletedAt ?? row.updatedAt, {
+      report && !(time(end) > report.at) ? report.finishedAt : end ?? row.updatedAt, {
         cardKind: 'failed_run', summary, body: words?.text ?? (otherReport ? null : latest?.text) ?? summary, items: [],
         priority: 'urgent', runId: own.id, runStartedAt: own.startedAt, ...(untied ? { untiedReport: untied } : {}),
         ...(words ? wrote(words) : {}),

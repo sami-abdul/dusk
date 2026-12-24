@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '../db.js';
 import { emptyEvidence, noteMessage, noteWindow, openClosingAsk } from '../t3-host/asks.js';
-import { anotherMachine, at, cleanUp, dusk, later, listed, NEEDS, said, type Machine, type Said } from './fixtures/linked-machine.js';
+import { anotherMachine, at, cleanUp, dusk, FAILED, later, listed, NEEDS, said, type Machine, type Said } from './fixtures/linked-machine.js';
 
 afterEach(cleanUp);
 
@@ -155,8 +155,8 @@ describe('An ask in the middle of a run that goes on', () => {
     expect(t3.state.answers).toEqual(ids.map((id) => `${id}: [Re: pick a colour]\n\nTake red.`));
   }, 20_000);
 
-  it.each([['while Dusk looks on', false], ['after Dusk started again', true]])(
-    'takes an answer that quotes it while the agent only uses tools for somebody else, %s', async (_when, restart) => {
+  it.each([['while Dusk looks on', false, false], ['while Dusk looks on and one more message waits', false, true], ['after Dusk started again', true, false]])(
+    'takes an answer that quotes it while the agent only uses tools for somebody else, %s', async (_when, restart, waits) => {
     const t3 = await anotherMachine();
     // It ended its run with the ask.
     t3.hold(row('colour', 0, { latestRunCompletedAt: at(3), updatedAt: at(3) }), work('colour', false).slice(0, 3));
@@ -164,8 +164,11 @@ describe('An ask in the middle of a run that goes on', () => {
     await settle(async () => expect(await inbox.cards()).toEqual(['colour']));
     if (restart) await inbox.close();
     // Of a run without a word of the agent, T3 sends only what it began with.
-    t3.state.runs.set('colour', [{ id: 'run:2', status: 'running', startedAt: at(10) }]);
-    t3.hold(row('colour', 0, { ...running, activeRunId: 'run:2', latestRunId: 'run:2', latestRunStartedAt: at(10), updatedAt: at(11) }), [sent('colour', 10, 'agent')]);
+    // The list names the run that the last message will begin, also while that one waits.
+    t3.state.runs.set('colour', [{ id: 'run:2', status: 'running', startedAt: at(10) }, ...(waits ? [{ id: 'run:3', status: 'queued', startedAt: null }] : [])]);
+    t3.hold(row('colour', 0, { ...running, activeRunId: 'run:2', latestRunId: 'run:2', latestRunStartedAt: at(10), updatedAt: at(11),
+      ...(waits ? { status: 'queued', latestRunId: 'run:3', latestRunStartedAt: null } : {}) }),
+    [sent('colour', 10, 'agent'), ...(waits ? [{ ...sent('colour', 10.5, 'agent'), id: 'colour-waits', runId: 'run:3' }] : [])]);
     if (!restart) t3.send(t3.updated(t3.rows.get('colour')!));
     const now = restart ? await dusk(t3, inbox.dbPath) : inbox;
     await settle(async () => expect(t3.state.subscribed).toEqual(['colour']));
@@ -173,6 +176,40 @@ describe('An ask in the middle of a run that goes on', () => {
     expect([await now.cards(), now.asks()]).toEqual([['colour'], open('colour')]);
     expect(await now.answer('colour', 'Take red.')).toEqual([200, undefined]);
     expect(t3.state.answers).toEqual(['colour: [Re: pick a colour]\n\nTake red.']);
+  }, 20_000);
+
+  it.each([['first seen then', false], ['while Dusk looks on', true]])(
+    'stays when T3 calls its run failed after a person dealt with a report in the middle of it, %s', async (_when, watched) => {
+    const t3 = await anotherMachine();
+    // One agent's messages have the time of the run's end, the other's have their own. T3 holds what waited for a run that failed.
+    const ids = { steered: { over: true, answer: { ...sent('steered', 5), runId: 'run:1' } }, held: { over: false, answer: sent('held', 5) } };
+    const report = (id: string, over: boolean) => work(id, over).map((m) => (m.id === `ask-${id}` ? { ...m, text: FAILED('check the file') } : m));
+    const names = Object.keys(ids).sort();
+    if (watched) for (const id of names) t3.hold(row(id, 0, running), report(id, false));
+    const fails = () => {
+      for (const [id, { over, answer }] of Object.entries(ids)) {
+        t3.hold(row(id, 5, { status: 'failed', latestRunId: 'run:1', latestRunCompletedAt: at(9), updatedAt: at(9) }),
+          [...report(id, over).map((m) => ({ ...m, streaming: false })), answer]);
+      }
+    };
+    if (!watched) fails();
+    const inbox = await dusk(t3);
+    if (watched) {
+      await settle(async () => expect(t3.state.subscribed.slice().sort()).toEqual(names));
+      for (const [id, { answer }] of Object.entries(ids)) t3.live(id, 'message.updated', answer);
+      await later();
+      expect(await inbox.cards()).toEqual([]);
+      fails();
+      for (const id of names) t3.send(t3.updated(t3.rows.get(id)!));
+    }
+    await settle(async () => expect(inbox.asks()).toMatchObject(open(...names)));
+    await later();
+    expect(await inbox.cards()).toEqual(names);
+    // What a person writes after the failure deals with it.
+    t3.hold(row('steered', 10, { status: 'failed', latestRunId: 'run:1', latestRunCompletedAt: at(9), updatedAt: at(10) }),
+      [...t3.messages.get('steered')!, { ...sent('steered', 10), id: 'steered-again' }]);
+    t3.send(t3.updated(t3.rows.get('steered')!));
+    await settle(async () => expect(await inbox.cards()).toEqual(['held']));
   }, 20_000);
 
   it('opens again when a read shows that what closed it came first, in the very same moment', async () => {

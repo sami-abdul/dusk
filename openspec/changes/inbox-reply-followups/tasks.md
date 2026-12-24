@@ -24,6 +24,7 @@
 - [x] 2.16 A refused choice comes back with the number of its question after a reload too
 - [x] 2.17 An ask counts from when the agent finished it, so one answered in the middle of its run closes, and one that still waits stays
 - [x] 2.18 Own words go out, with a quote, also while the agent only uses tools in a later run
+- [x] 2.19 A run that T3 calls failed has a card, also when a person wrote to it before it failed
 
 ## 3. One place, in the browser
 

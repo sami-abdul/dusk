@@ -868,6 +868,7 @@ describe('A read of a thread that does not hold the ask', () => {
     ['is out of sight while T3 has not shown the question back that it may speak of', OUT_OF_SIGHT, [...newest, note], held(12), [aside('back', null)]],
     ['waits when it speaks of one that T3 has shown, whatever became of another', null, [...newest, note], held(12), [aside('lost', null), aside('back', 12)]],
     ['waits when nobody wrote since, whatever became of a question back', null, [...newest, note], held(9), [aside('lost', null)]],
+    ['is answered when a person did after it, whatever from before it still waits behind the rest', 'answered_in_t3', [...newest, note, begin], held(12)],
     ['is out of sight when the read names nothing the agent was sent', OUT_OF_SIGHT, newest, held(1)],
   ])('%s', (_what, result, read, before, asides) => {
     expect(closedIn({ kind: 'closing', askId: 'ask', askAt: at(10) }, read, [], before, asides)).toBe(result);
