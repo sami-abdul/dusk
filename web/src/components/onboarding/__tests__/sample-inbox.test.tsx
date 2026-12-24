@@ -117,7 +117,7 @@ describe('the sample inbox card', () => {
     });
   const spaceEvent = () => ({ key: ' ', code: 'Space', repeat: false, metaKey: false, ctrlKey: false, altKey: false, target: null, preventDefault: vi.fn() });
 
-  it('approves with a celebration, then moves on to the voice card', async () => {
+  it('takes the defaults with a celebration, then moves on to the voice card', async () => {
     vi.useFakeTimers();
     const card = await mountDemo();
     await click(byAttr(card.view(), 'data-demo-card', 'approve'));
@@ -125,7 +125,7 @@ describe('the sample inbox card', () => {
     await click(byAttr(card.view(), 'data-demo-approve', true));
     expect(demo.state).toMatchObject({ celebrate: 1, done: { approve: true } });
     const html = card.markup();
-    expect(html).toContain('Approved');
+    expect(html).toContain('Answered');
     expect(html).toContain('onb-confetti');
     expect(html).toContain('3/3</div>');
     await act(async () => vi.advanceTimersByTime(APPROVE_ADVANCE_MS));

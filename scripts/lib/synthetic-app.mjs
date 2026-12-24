@@ -867,6 +867,13 @@ function threadRows(nowMs, mediaPath) {
           'The package registry sign-in expired during the nightly build. I cannot publish until it is renewed.\n\nNEEDS YOU\nNeeds operator: Sign in to the package registry again.\nDefault: none, I wait for you.'
         ),
       ],
+      'thread-e2e-docs': [
+        agent(
+          'msg-doc-ask',
+          2 * HOUR,
+          'Please confirm the section layout for the docs refresh.\n\nNEEDS YOU\nNeeds operator: Confirm section layout when convenient.\nDefault: Keep current layout.'
+        ),
+      ],
     },
     cutoverAsk,
     reportAsk,
@@ -1056,9 +1063,10 @@ function seedCards(store, nowMs, threads) {
     ],
   });
 
-  // Low stakes, one reversible default, no thread behind it
+  // Low stakes, one reversible default
   store.upsertCard({
     ...base,
+    ...thread('thread-e2e-docs', 'Docs Thread'),
     fingerprint: 'e2e_open_waiting',
     kind: 'decision',
     workspace: 'ws-alpha',
@@ -1068,11 +1076,10 @@ function seedCards(store, nowMs, threads) {
     status: 'open',
     title: 'Docs Thread: Review architecture notes',
     summary: 'Confirm section layout when convenient',
-    body: 'Please confirm the section layout for the docs refresh.',
+    body: 'Please confirm the section layout for the docs refresh.\n\nNEEDS YOU\nNeeds operator: Confirm section layout when convenient.\nDefault: Keep current layout.',
     recommendedDefault: 'Keep current layout',
     reversibleDefault: true,
-    sourceRef: 't3:docs',
-    sender: 'Docs Thread',
+    askMessageId: 'msg-doc-ask',
     askCreatedAt: iso(2 * HOUR),
     items: [
       {
