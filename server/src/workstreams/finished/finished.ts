@@ -154,7 +154,7 @@ export class Finished {
   hasNewer(piece: StoredPiece, said: MessageMark | null): boolean {
     const ref = refOfPiece(piece);
     if (this.store.of([ref])[0]?.id !== piece.id) return true;
-    if (!said || !saysDone(said) || time(said.finishedAt) <= time(piece.at)) return false;
+    if (!said || !saysDone(said) || said.id === piece.messageId || time(said.finishedAt) <= time(piece.at)) return false;
     const asked = this.asked.get(ref);
     const isJudged = this.deps.told?.(piece.environmentId, piece.threadId)?.upTo === said.id || (asked?.messageId === said.id && asked.again === Infinity);
     return !isJudged;

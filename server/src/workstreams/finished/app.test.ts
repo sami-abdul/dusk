@@ -113,14 +113,15 @@ describe('"Say what to change"', () => {
     t3.state.says = null;
     expect(await reply(id, 'Make it blue, please.', { clientRequestId })).toMatchObject({ status: 503, body: { mayHaveArrived: true } });
     expect((await row()).finished).toHaveLength(1);
-    // It did.
+    // It did, and the finished work itself has gone meanwhile.
     const [{ messageId }] = t3.state.commands;
     t3.hold(t3.rows.get('shop')!, [...t3.messages.get('shop')!, { ...said(messageId, 'user', 'Make it blue, please.', 6), runId: 'run-2' }]);
+    inbox.store.db.exec('DELETE FROM work_finished');
     t3.state.says = Promise.resolve();
     await vi.waitFor(async () => expect((await reply(id, 'Make it blue, please.', { clientRequestId })).status).toBe(200), { timeout: 10_000 });
     expect(t3.state.answers).toHaveLength(1);
     expect((await row()).finished).toEqual([]);
-    expect(inbox.store.db.prepare(`SELECT count(*) AS n FROM audit_log WHERE action = 't3_reply'`).get()).toEqual({ n: 1 });
+    expect(inbox.store.db.prepare(`SELECT target_id AS target, summary FROM audit_log WHERE action = 't3_reply'`).all()).toEqual([{ target: '@studio/shop', summary: 'Replied to a thread' }]);
   }, 30_000);
 
   it('is refused in words when the agent has finished something newer, and that is there to look at', async () => {

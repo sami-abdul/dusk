@@ -3122,19 +3122,20 @@ export async function createApp(opts?: {
       const earlier = await earlierTry(req, reply, attempt);
       if (earlier === 'answered') return reply;
       const found = finished.find(id);
-      // Its machine can have been disconnected since the agent got this.
-      if (!found && earlier?.state === 'recorded') return alreadySent(attempt, earlier.sent, message);
-      if (!found) return reply.code(404).send({ error: 'This finished work is no longer here, so nothing was sent. Reload to see what is.' });
-      const { piece, thread } = found;
-      const about = { targetType: 'thread', targetId: thread, summary: sentFrom.reply({ threadTitle: piece.thread, title: piece.what }) } as const;
+      const about = {
+        targetType: 'thread', targetId: found?.thread ?? earlier?.sent?.threadId ?? id, summary: sentFrom.reply(found && { threadTitle: found.piece.thread, title: found.piece.what }),
+      } as const;
       const end = () => {
         finished.end(id);
         foundWorkstreams.announce();
       };
+      // The agent has it, also when its machine was disconnected since and took the finished work along.
       if (earlier && earlier.state !== 'absent') {
         end();
         return alreadySent(attempt, earlier.sent, message, { about });
       }
+      if (!found) return reply.code(404).send({ error: 'This finished work is no longer here, so nothing was sent. Reload to see what is.' });
+      const { piece, thread } = found;
       if (attachments.length && piece.environmentId !== config.t3EnvironmentId) {
         return reply.code(409).send({ error: filesStayHere(piece.machine), dispatchFailedBeforeDelivery: true });
       }

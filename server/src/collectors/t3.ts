@@ -9,7 +9,7 @@ import {
 } from '../config.js';
 import { cutText, keeping, readableText, shortTitle, withoutLongBlanks } from '../long-texts.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
-import { goesOnBy, isImplicitReferenceApproval, ownDefault, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
+import { isImplicitReferenceApproval, ownDefault, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
@@ -131,6 +131,10 @@ function defaultNote(rawDef: string | null | undefined): Pick<NeedsOperatorItem,
   // The mark tells `ownDefault` that a part is missing, which can hold a step.
   return { defaultNote: text.length > 500 ? `${text.slice(0, 499)}…` : text };
 }
+
+/** Whether the agent does something by this default. By "none", "-", "wait" and "none, because main is red" nothing happens. In doubt it does. */
+const namesStep = (rawDef: string): boolean => !/^(?:no\b)?[^\p{L}\p{N}]*$/iu.test(rawDef) &&
+  (Boolean(proposedDefaultAction(rawDef)) || ownDefault({ defaultAction: '', defaultNote: rawDef })?.rests === false);
 
 function splitInlineNumbered(text: string): string[] | null {
   const trimmed = text.trim();
@@ -2410,6 +2414,8 @@ export function parseClosingBlock(
   const flushCurrent = () => {
     if (currentAsk && !isNoOpAsk(currentAsk)) {
       pushAskWithDefault(currentAsk, currentDef);
+    } else if (currentDef) {
+      goesOn ||= namesStep(currentDef);
     }
     currentAsk = null;
     currentDef = null;
@@ -2435,10 +2441,7 @@ export function parseClosingBlock(
     const defMatch = line.match(/^Default:\s*(.+)$/i);
     if (defMatch) {
       const defText = defMatch[1].trim();
-      goesOn ||= goesOnBy(defText);
-      if (currentAsk) {
-        currentDef = currentDef ? `${currentDef} ${defText}` : defText;
-      }
+      currentDef = currentDef ? `${currentDef} ${defText}` : defText;
       continue;
     }
     if (currentDef !== null) {

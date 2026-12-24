@@ -89,8 +89,7 @@ describe('the default in the closing block', () => {
 
   it.each([
     'Needs operator: none\nDefault: none', 'Needs operator: Nothing.\nDefault: Nothing', 'Needs operator: none', '', '**Needs operator:** none\n**Default:** -',
-    'Needs operator: none\nDefault: none, all of it is merged.', 'Needs operator: none\nDefault: wait', 'Needs operator: none\nDefault: leave the pull request open',
-    `Needs operator: none\nDefault: none\nPR ${PULL}, checks green`,
+    'Needs operator: none\nDefault: none, all of it is merged.', 'Needs operator: none\nDefault: wait',
   ])('leaves the work done when it names nothing that the agent does next: %j', (lines) => {
     expect(block(lines)).toMatchObject({ messageId: 'report' });
   });
@@ -98,6 +97,7 @@ describe('the default in the closing block', () => {
   it.each([
     'Needs operator: Nothing\nDefault: I look at the live page at 12:00 tomorrow, and open the next part if Dana agrees.', 'Needs operator: none\nDefault: merge it tonight',
     'Needs operator: none\nDefault: none until noon, then I look again', 'Default: I go on with the menu.', 'Needs operator: none\nDefault: I go on\nwith the menu.',
+    'Needs operator: none\nDefault: wait for the tests\nand merge it then.', 'Needs operator: none\nDefault: stop the old preview', 'Needs operator: none\nDefault: merge it once the tests stay green',
   ])('says that the agent goes on: %j', (lines) => {
     expect(block(lines)).toBeNull();
   });

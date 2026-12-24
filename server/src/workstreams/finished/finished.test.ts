@@ -236,6 +236,10 @@ describe('what the person writes about a piece while the agent goes on', () => {
     const all = start();
     await all.look();
     expect([newest(all, said('Looking at the menu.')), newest(all, said(closing('DONE'), 5))]).toEqual([false, false]);
+    // The report of the piece itself is nothing newer, also when T3 touched it since. After a restart nobody was asked about it.
+    const again = start([done()], { db: all.db });
+    await again.look();
+    expect(newest(again, { ...said(REPORT, 40), id: 'report' })).toBe(false);
     all.t3.plan.set('app', { upTo: 'report-2', finished: null });
     expect(newest(all, said(closing('DONE')))).toBe(false);
   });
