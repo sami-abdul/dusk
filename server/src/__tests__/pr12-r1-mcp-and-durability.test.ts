@@ -486,7 +486,7 @@ describe('free-text replies while T3 is waiting for input', () => {
       const stale = await reply(change === 'count' ? [] : original);
       expect(stale.statusCode).toBe(409);
       expect(stale.json()).toEqual({
-        error: 'The ask or proposed action changed. Refresh and review before replying.',
+        error: 'This question changed meanwhile. Look at it again before you send.',
         dispatchFailedBeforeDelivery: true,
       });
       expect(send).not.toHaveBeenCalled();
@@ -559,6 +559,20 @@ describe('free-text replies while T3 is waiting for input', () => {
     db.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed'");
     expect((await reply('card-one')).statusCode).toBe(200);
     expect(send).toHaveBeenCalledOnce();
+  });
+
+  it("counts a thread as the person's from right before their word on a sign-in there leaves", async () => {
+    const { app, store } = await open();
+    fixtureProjection();
+    const answeredIn: string[][] = [];
+    vi.spyOn(dispatch, 'dispatchToT3Thread').mockImplementation(async () => {
+      answeredIn.push([...store.answeredThreads().keys()]);
+      return { ok: true, stdout: '', stderr: '' };
+    });
+    store.upsertCard({ ...cardInput(), metadata: { t3RuntimeRequest: { type: 'secret_request', turnItemId, status: 'waiting' } } });
+    const sent = await app.inject({ method: 'POST', url: '/api/cards/card-one/reply', payload: { message: 'I have signed in.', clientRequestId: 'one' } });
+    expect(sent.statusCode).toBe(200);
+    expect(answeredIn).toEqual([[threadId]]);
   });
 
   it('checks again at dispatch when a native prompt appears during preflight', async () => {
@@ -737,13 +751,14 @@ if (args[0] === 'mcp' && args.includes('--json')) {
   });
 
   it.each(['SIGTERM', 'SIGINT', 'SIGHUP'] as const)('revokes the issued session before exiting on %s', async (signal) => {
-    // An install already in use may ask T3 for the catalog. Its T3 folder is empty and it has no t3
-    // command, so starting it reaches no real T3.
+    // An install already in use may ask T3 for the catalog. Its T3 folder holds nothing but T3's name for
+    // it and it has no t3 command, so starting it reaches no real T3.
     const dbPath = file('in-use.sqlite');
     const db = new DatabaseSync(dbPath);
     db.exec("CREATE TABLE kv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO kv_meta VALUES ('last_synced_at', '2026-12-20T00:00:00.000Z')");
     db.close();
     fs.mkdirSync(file('t3-empty'), { recursive: true });
+    fs.writeFileSync(path.join(file('t3-empty'), 'environment-id'), 'fixture');
     const configOverride = { apiToken: null, t3DataDir: file('t3-empty'), t3CliBin: file('no-t3'), t3HistoryBin: file('no-reader') };
     // Signal only the child. It uses the real Fastify lifecycle and a synthetic MCP session.
     const code = `
@@ -1145,7 +1160,7 @@ describe('individual decisions from two tabs', () => {
   });
   const override = { ...approve(0), choice: 'override' as const, overrideText: 'Do not run the cutover.' };
   const legacyApproval = { index: 0, choice: 'approve', expectedDefaultAction: '' };
-  const conflict = 'Item 1 was already answered or updated. Refresh to review the latest decision before sending.';
+  const conflict = 'Question 1 was answered or changed meanwhile. Look at it again before you send.';
 
   async function decisionsFixture() {
     stubEmptyHistory();
@@ -1295,9 +1310,63 @@ describe('individual decisions from two tabs', () => {
     expect(current().remainingCount).toBe(1);
     const change = { ...fourth, overrideText: 'Check the rota.', expectedPriorAnsweredAt: answers()[3].answeredAt };
     expect((await post([change])).statusCode).toBe(200);
-    expect(send.mock.calls[1][2]).toBe('[Re: ' + asks[3] + ']\n\n4. Override: Check the rota.');
+    expect(send.mock.calls[1][2]).toBe('[Re: ' + asks[3] + ']\n\n4. Answer: Check the rota.');
     expect((await post([approve(2)])).statusCode).toBe(200);
     expect(send.mock.calls[2][2]).toBe('3. Approved. Please proceed.');
+  });
+
+  it('agrees with a default of the agent\'s own words only while they are the same, and never for all at once by the older route', async () => {
+    const { card, store, post, send } = await decisionsFixture();
+    const [merge, signIn] = ['Merge pull request 214?', 'Sign in to the package registry again.'];
+    const later = 'wait until 18:00, then I use the old token';
+    const items = (first: string, second: string) => [[merge, first], [signIn, second]].map(([ask, defaultNote], i) => ({ ...card.items[0], itemNumber: i + 1, ask, defaultNote }));
+    store.upsertCard({ ...card, sourceRef: `t3:${card.threadId}`, items: items('wait', later) });
+    const live = vi.spyOn(t3, 'checkLiveT3ThreadAskState');
+    const agentSays = (...lines: [string, string]) => live.mockResolvedValue({ status: 'open', ask: { bodyText: '', block: { items: items(...lines) } } } as never);
+    const agree = { index: 0, choice: 'default', expectedAsk: merge, expectedDefaultAction: 'wait', expectedPriorAnsweredAt: null };
+    const plan = { index: 1, choice: 'approve', awaitOperator: true, expectedAsk: signIn, expectedDefaultAction: later, expectedPriorAnsweredAt: null };
+    const all = await server!.app.inject({ method: 'POST', url: '/api/cards/card-one/take-default', payload: { expectedAskMessageId: card.askMessageId } });
+    expect([all.statusCode, all.json().error]).toEqual([400, 'Item 1 needs a press of its own. Open the card to answer it.']);
+
+    agentSays('wait until 18:00, then I close it', 'wait until 18:00, then I delete the account');
+    for (const answer of [agree, plan]) expect((await post([answer])).statusCode).toBe(409);
+    expect(send).not.toHaveBeenCalled();
+
+    agentSays('wait', later);
+    expect((await post([plan])).statusCode).toBe(200);
+    expect((await post([agree])).statusCode).toBe(200);
+    expect(send.mock.calls.map((call) => call[2].split('\n').at(-1))).toEqual([
+      '2. I approve the plan. Wait for me to complete this step.',
+      'Item 1: your default is fine: wait. Leave it so and ask again only when something changes.',
+    ]);
+    expect(store.getCardById(card.id)).toMatchObject({ status: 'open', remainingCount: 1 });
+  });
+
+  it('asks again when the default to wait becomes another one, on its way out and also later', async () => {
+    const { card, store, post, send, current, answers } = await decisionsFixture();
+    const ask = 'Merge pull request 214?';
+    const asked = (defaultNote: string) => ({ ...card, sourceRef: `t3:${card.threadId}`, items: [{ ...card.items[0], itemNumber: 1, ask, defaultNote }] });
+    const agentSays = (words: string) => {
+      vi.spyOn(t3, 'checkLiveT3ThreadAskState').mockResolvedValue({ status: 'open', ask: { bodyText: '', block: { items: asked(words).items } } } as never);
+      return store.upsertCard(asked(words)).card;
+    };
+    const agree = (expectedDefaultAction: string) => post([{ index: 0, choice: 'default', expectedAsk: ask, expectedDefaultAction, expectedPriorAnsweredAt: null }]);
+    const later = 'wait until 18:00, then I close it';
+
+    agentSays('wait');
+    send.mockImplementationOnce(async () => {
+      agentSays(later);
+      return { ok: true, stdout: '', stderr: '' };
+    });
+    expect((await agree('wait')).json()).toMatchObject({ allResolved: false, askSuperseded: true });
+    expect([current().status, answers()]).toEqual(['open', {}]);
+
+    expect((await agree(later)).json()).toMatchObject({ allResolved: true, askSuperseded: false });
+    expect([agentSays(later).status, agentSays('wait until Friday').status]).toEqual(['done', 'open']);
+
+    // Another answer than its default stands, whatever becomes of the default.
+    expect((await post([{ index: 0, choice: 'override', overrideText: 'Not today.', expectedAsk: ask, expectedPriorAnsweredAt: null }])).json()).toMatchObject({ allResolved: true });
+    expect(agentSays('wait').status).toBe('done');
   });
 
   it.each(['preflight', 'dispatch'])('keeps a hold that arrives during take-default %s', async (stage) => {
@@ -1342,7 +1411,7 @@ describe('individual decisions from two tabs', () => {
     const { post, send, answers, current } = await decisionsFixture();
     const fourth = { ...approve(3), choice: 'override', overrideText: 'Use the duty roster.' };
     expect((await post([fourth])).statusCode).toBe(200);
-    expect(send.mock.calls[0][2]).toBe('[Re: ' + asks[3] + ']\n\n4. Override: Use the duty roster.');
+    expect(send.mock.calls[0][2]).toBe('[Re: ' + asks[3] + ']\n\n4. Answer: Use the duty roster.');
     expect((await post([override])).statusCode).toBe(200);
     expect(current().summary).toBe(asks[1]);
     const prior = answers()[0].answeredAt;

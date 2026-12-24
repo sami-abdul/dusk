@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { commsDisplayName, readCommsRow, withoutCodeMarks } from '@dusk/shared/comms-people';
+import { commsDisplayName, draftWords, readCommsRow } from '@dusk/shared/comms-people';
 import { isAutomatedContent, ownWords, teamOrMachine } from '../../collectors/comms.js';
 import { withoutSlackMarks } from '../../comms/people.js';
 import type { CommsItem } from '../../types.js';
@@ -54,7 +54,7 @@ export function talkOf(stored: CommsItem): Talk {
   const { kind, name, channelGroup, group: several } = readCommsRow(item, { isSomeoneElse: isMachine });
   const talk: Talk = { id, chat: item.conversationKey ?? null, channel, group, subject: null, said: [], draft: null };
   if (kind === 'draft') {
-    const text = withoutSubject(withoutCodeMarks(item.fullText)).trim();
+    const text = withoutSubject(draftWords(item.fullText)).trim();
     talk.draft = { thread: item.threadId, link: item.threadLink, words: wordsOnly(text), at: item.createdAt };
     if (item.state === 'approved') talk.said.push({ key: `draft:${id}`, at: item.updatedAt, out: true, who: name, text });
     return talk;

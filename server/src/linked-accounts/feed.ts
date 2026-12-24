@@ -1,6 +1,7 @@
 import { BRAND } from '@dusk/shared/brand';
 import type { HealthCheck } from '@dusk/shared/types';
-import { classifyStoredCommsItem } from '../collectors/comms.js';
+import { classifyStoredCommsItem, withOwnMessages } from '../collectors/comms.js';
+import { namesOf } from '../comms/own-messages.js';
 import { alertCard } from '../services/alert-cards.js';
 import type { RuntimeConfig } from '../types.js';
 import {
@@ -31,7 +32,7 @@ import { timedRead } from './timed-read.js';
 
 export const MAX_ITEMS_PER_ACCOUNT = 30;
 /** The longest one request may take, and the longest every request of one account together. */
-const REQUEST_TIMEOUT_MS = 20_000;
+export const REQUEST_TIMEOUT_MS = 20_000;
 const ACCOUNT_TIMEOUT_MS = 60_000;
 const SLACK_BUDGET_MS = 4_000;
 export { runGhApi };
@@ -110,6 +111,8 @@ export const fetchLinkedHttp: LinkedHttp = async (req) => {
   try {
     body = await res.json();
   } catch {
+    if (limit.aborted) throw limit.reason;
+    if (req.signal?.aborted) throw req.signal.reason;
     body = null;
   }
   const total = res.headers.get('x-total');
@@ -164,7 +167,7 @@ export interface LinkedCollectOptions {
  * account's failure never touches another's cards. Nothing here logs a credential or an answer.
  */
 export async function collectLinkedAccounts(
-  config: Pick<RuntimeConfig, 'workspaces'> & Partial<Pick<RuntimeConfig, 'operatorNames'>>,
+  config: Pick<RuntimeConfig, 'workspaces'> & Partial<Pick<RuntimeConfig, 'operatorNames' | 'operatorEmail' | 'me'>>,
   deps: LinkedFeedDeps,
   nowIso = new Date().toISOString(),
   { only, signal, limitMs, onRead }: LinkedCollectOptions = {}
@@ -249,8 +252,9 @@ export async function collectLinkedAccounts(
       const card = linkedItemCard(item, workspace, nowIso, account);
       if (item.comms) {
         const team = config.workspaces.find(ws => ws.id === workspace)?.teamMemberNames;
-        const row = { ...item.comms, workspace };
-        if (classifyStoredCommsItem(row, config.operatorNames, team).state !== 'needs_reply') continue;
+        const who = { ...config, operatorNames: config.operatorNames ?? [] };
+        const row = withOwnMessages({ ...item.comms, workspace }, who);
+        if (classifyStoredCommsItem(row, namesOf(who), team).state !== 'needs_reply') continue;
         seen.add(card.fingerprint);
         comms.push(row);
         card.metadata.commsId = item.comms.id;

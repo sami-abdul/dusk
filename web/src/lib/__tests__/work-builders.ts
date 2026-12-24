@@ -1,6 +1,7 @@
 import { NO_BUILDS } from '@dusk/shared';
 import type {
-  FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, WorkGroup, WorkMatter, WorkMessage, WorkPlace, WorkstreamsAnswer, WorkstreamWait,
+  DashboardSnapshot, FinishedWork, FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, InboxCard, ReviewPill, WorkGroup, WorkMatter, WorkMessage, WorkPlace, WorkstreamNeed,
+  WorkstreamsAnswer, WorkstreamStanding, WorkstreamWait,
 } from '@/lib/types';
 
 /** Made-up workstreams for the tests of the Workstreams page. */
@@ -23,14 +24,21 @@ export const task = (issueKey: string, title: string, more: Partial<FoundTask> =
 export const place = (id: string, name: string, more: Partial<WorkPlace> = {}): WorkPlace => ({
   id, kind: 'repository', name, url: `https://example.com/${id}`, part: null, shared: false, ...more,
 });
-export const row = (id: string, groupId: string, more: Partial<FoundWorkstream> = {}): FoundWorkstream => ({
-  id, groupId, name: id, namedBy: 'plan', about: null, context: null, backSince: null, pinned: false, standing: 'moving', status: 'It goes on.', next: null,
-  waitsOn: [], asks: 0, askCards: [], counts: { threads: 1, tasks: 0, pullRequests: 0 }, progress: null, stages: NO_BUILDS, places: [place(`${id}-place`, `northwind/${id}`)], movedAt: ago(1), ...more,
+/** What a workstream or a group needs the person for next. */
+export const need = (what: string, more: Partial<WorkstreamNeed> = {}): WorkstreamNeed => ({ what, now: false, day: null, at: null, is: 'by', card: null, about: null, url: null, ...more });
+const told = (standing: WorkstreamStanding): Pick<FoundWorkstream, 'standing' | 'apart' | 'nextNeeded'> =>
+  (standing === 'needs_you' ? { standing, apart: 'moving', nextNeeded: need('Answer it', { now: true }) } : { standing, apart: standing, nextNeeded: null });
+/** The same one, once it stands like that. */
+export const stands = (one: FoundWorkstream, standing: WorkstreamStanding): FoundWorkstream => ({ ...one, ...told(standing) });
+/** One that needs the person needs them now, unless `nextNeeded` says something else. */
+export const row = (id: string, groupId: string, { standing = 'moving', ...more }: Partial<FoundWorkstream> = {}): FoundWorkstream => ({
+  id, groupId, name: id, namedBy: 'plan', about: null, context: null, backSince: null, pinned: false, ...told(standing), status: 'It goes on.', next: null,
+  waitsOn: [], asks: 0, askCards: [], finished: [], counts: { threads: 1, tasks: 0, pullRequests: 0 }, progress: null, stages: NO_BUILDS, places: [place(`${id}-place`, `northwind/${id}`)], movedAt: ago(1), ...more,
 });
 export const detailOf = (of: FoundWorkstream, more: Partial<FoundWorkstreamDetail> = {}): FoundWorkstreamDetail => ({
-  ...of, waits: [], tasks: [], pullRequests: [], modules: [], builds: [], older: null, ...more,
+  ...of, finished: [], finishedBefore: [], waits: [], tasks: [], pullRequests: [], modules: [], builds: [], older: null, ...more,
 });
-export const group = (id: string, name = id, more: Partial<WorkGroup> = {}): WorkGroup => ({ id, name, hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 }, ...more });
+export const group = (id: string, name = id, more: Partial<WorkGroup> = {}): WorkGroup => ({ id, name, hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 }, nextNeeded: null, ...more });
 export const answer = (groups: WorkGroup[], workstreams: FoundWorkstream[], more: Partial<WorkstreamsAnswer> = {}): WorkstreamsAnswer => ({
   groups, workstreams, dismissed: [], unsorted: 0,
   finding: { state: 'done', by: 'plan', plan: 'Studio Max', reason: null, note: null, foundAt: ago(1), missing: [] },
@@ -46,3 +54,21 @@ export const matter = (about: string, title: string, more: Partial<WorkMatter> =
 export const message = (id: string, about: string, text: string, more: Partial<WorkMessage> = {}): WorkMessage => ({
   id, about, channel: 'Slack', direction: 'in', person: 'Theo', text, at: ago(3), conversation: 'talk-theo', url: null, link: 'certain', why: 'Names #214 in northwind/shop-web', ...more,
 });
+/** Something that an agent finished for the person. */
+export const piece = (id: string, what: string, more: Partial<FinishedWork> = {}): FinishedWork => ({
+  id, threadId: `thread-${id}`, thread: `Thread ${id}`, link: `t3-thread://v2/local/thread-${id}`, machine: 'Studio', what, look: null, url: null, at: ago(1), by: 'plan', ...more,
+});
+
+/** A question of an agent that waits on the person. */
+export const question = (id: string, words: string, more: Partial<InboxCard> = {}): InboxCard => ({
+  id, fingerprint: id, kind: 'decision', workspace: 'north', groupId: 'north', priority: 'normal', basePriority: 'normal', score: 50, status: 'open',
+  title: `${id}: ${words}`, summary: words, body: words, recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: `ask-${id}`, reversibleDefault: false,
+  items: [{ ask: words, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }], threadId: `thread-${id}`, threadTitle: `Thread ${id}`, threadLink: null, sourceRef: `t3:${id}`,
+  sender: null, channel: 'T3 Thread', buriedTurns: 0, askCreatedAt: ago(1), snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {}, updatedAt: ago(1), ...more,
+});
+export const snapshotOf = (cards: readonly InboxCard[]) => ({
+  syncedAt: ago(0), workspaces: [], counts: {}, pushStatus: {}, voiceStatus: { available: false, model: 'none' }, cards, workstreams: [], projects: [], comms: [], health: [], subscriptions: [],
+  trackers: [], rules: [], recentAudit: [],
+}) as unknown as DashboardSnapshot;
+/** What a card in the panel takes from the app. */
+export const fromApp = (cards: readonly InboxCard[]) => ({ snapshot: snapshotOf(cards), onSnapshot() {}, onOpenHealth() {}, keysEnabled: true });

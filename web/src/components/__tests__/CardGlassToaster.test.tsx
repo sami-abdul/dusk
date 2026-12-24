@@ -53,7 +53,7 @@ describe('the notices of the app', () => {
     // Only what stands in the title and the description is read out.
     const name = byAttr(words.children, 'data-toast-open-card', 'a');
     expect(findAll(name.children, (el) => el.props.text === 'Pick a colour')).toHaveLength(1);
-    // Under "Reply sent to Laptop" a bare "Run failed" reads as the end of that reply.
+    // Under "Reply sent to Laptop" a bare "The run stopped" reads as the end of that reply.
     expect(JSON.stringify(name.children)).toMatch(/"“".*"”"/);
     expect(findAll(words.children, (el) => el.props.children === 'Remembered.')).toHaveLength(1);
     await call(name.onClick, { currentTarget: { matches: () => false } });

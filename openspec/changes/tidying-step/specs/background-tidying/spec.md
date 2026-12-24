@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Setup And Settings Ask The Same Way
-Settings, Automation & Rules SHALL ask for the tidying plan with the same sentence, cards, "Change model", sentence on what tidying sends, and button as setup's tidying step. The plan in use SHALL be picked and marked as in use. A change SHALL be saved only by the button, which names the plan, together with the T3 profile its list was read under. A plan in use that no card shows SHALL be named as missing in words, and stays until the person picks another. A list that could not be read again SHALL keep its cards and say so. When a change could not be saved, the note about it and its Retry SHALL stay in sight at the top of the window for as long as the person is below the place where it stands on the page.
+Settings, General SHALL ask for the tidying plan with the same sentence, cards, "Change model", sentence on what tidying sends, and button as setup's tidying step. The plan in use SHALL be picked and marked as in use. A change SHALL be saved only by the button, which names the plan, together with the T3 profile its list was read under. A plan in use that no card shows SHALL be named as missing in words, and stays until the person picks another. A list that could not be read again SHALL keep its cards and say so. When a change could not be saved, the note about it and its Retry SHALL stay in sight at the top of the window for as long as the person is below the place where it stands on the page.
 
 #### Scenario: Another plan in Settings
 - **WHEN** the person picks another plan's card in Settings
@@ -67,7 +67,7 @@ The tidying step SHALL show the sentence on what tidying sends in its fixed foot
 
 #### Scenario: Setup finishes without a pick
 - **WHEN** the person finishes setup with no plan agreed to
-- **THEN** the pick card appears in Needs You right away and names Settings, then Automation & Rules
+- **THEN** the pick card appears in Needs You right away and names Settings, then General
 
 #### Scenario: Enter while the foot is off screen
 - **WHEN** a plan is picked and the person presses Enter on the tidying step while the sentence or the button is not fully on screen, as in a short window at a high zoom

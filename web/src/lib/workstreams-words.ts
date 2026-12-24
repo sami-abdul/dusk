@@ -1,16 +1,17 @@
 import { BRAND } from '@dusk/shared/brand';
 import { localDayKey } from '@/components/chat/grouping';
 import { capital, sinceWords, whenWords } from './comms-words';
+import { quoted } from './finished-card';
 import type {
-  DismissedWorkstream, FoundPullRequest, FoundTask, FoundWorkstream, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace, WorkstreamsFinding, WorkstreamSource,
-  WorkstreamStanding, WorkstreamWait,
+  DismissedWorkstream, FoundPullRequest, FoundTask, FoundWorkstream, ReviewPill, WorkGroup, WorkPlace, WorkstreamsFinding, WorkstreamSource, WorkstreamStanding,
+  WorkstreamWait,
 } from './types';
-import { isLate, pillsInOrder } from './workstreams-list';
+import { doneIn, isLate, pillsInOrder, reviewersOf } from './workstreams-list';
 
 /** The sentences of the Workstreams page. One place, so the row, the panel and the phone agree. */
 
 export const STANDING_WORDS: Record<WorkstreamStanding, string> = {
-  needs_you: 'Needs you', moving: 'Moving', waiting: 'Waiting', quiet: 'Quiet',
+  needs_you: 'Needs you', done: 'Done', moving: 'Moving', waiting: 'Waiting', quiet: 'Quiet',
 };
 export const TOOL_NAMES: Record<WorkstreamSource, string> = { github: 'GitHub', linear: 'Linear', plane: 'Plane' };
 export const PLACE_TOOLS: Record<WorkPlace['kind'], string> = { repository: 'GitHub', linear: 'Linear', plane: 'Plane', t3_project: 'T3' };
@@ -23,6 +24,9 @@ export const DISMISS_WORDS: Record<DismissedWorkstream['why'], { label: string; 
 };
 /** No question is lost with one that is dismissed. */
 export const GOES_ON = 'Its threads go on, and their questions still come to Needs you.';
+
+/** Where a workstream stands once its agent has the person's words, until the agent is at work. */
+export const AGENT_HAS_IT = 'The agent has it.';
 
 /** Why one is not in the list any more, for the line that brings it back. */
 export const dismissedWords = ({ why, of }: Pick<DismissedWorkstream, 'why' | 'of'>, nameOf: (id: string) => string | undefined) => {
@@ -42,8 +46,27 @@ export const namesInShort = (names: readonly string[]) =>
 
 export const todayKey = (nowMs: number) => localDayKey(new Date(nowMs).toISOString()) ?? '';
 
-/** Where it stands. The server's words, or else what is open in it. */
-export function statusLine({ status, counts, places, movedAt }: FoundWorkstream, nowMs: number): string {
+/** What became of the person's words about something finished, while T3 does not have them. */
+export const TOLD_WORDS: Record<'sending' | 'queued' | 'failed' | 'unconfirmed', string> = {
+  sending: 'Your words are on their way to the agent.',
+  queued: 'Your words to the agent wait. They go out by themselves.',
+  failed: 'Your words to the agent did not go out.',
+  unconfirmed: 'Your words may have reached the agent.',
+};
+
+/** What became of words about something finished that is off the list by now. */
+export function leftWords({ what, sent }: { what: string | null; sent: 'no' | 'refused' | 'maybe' }): string {
+  const about = what ? `about ${quoted(what)}` : 'about something finished';
+  if (sent === 'maybe') return `What you wrote ${about} may have reached the agent. Look in its thread before you use it again.`;
+  const wrote = sent === 'no' ? `You began to write ${about}.` : `What you wrote ${about} did not reach the agent.`;
+  return `${wrote} That is off the list by now, so it cannot go out from here.`;
+}
+
+/** Where it stands: what is finished, or the server's words, or else what is open in it. */
+export function statusLine(row: FoundWorkstream, nowMs: number): string {
+  const { status, counts, places, movedAt } = row;
+  const done = doneIn(row);
+  if (done) return done.what;
   if (status) return status;
   const open = [counts.tasks && spelled(counts.tasks, 'task'), counts.pullRequests && spelled(counts.pullRequests, 'pull request')].filter(Boolean);
   if (open.length > 0) return `${capital(open.join(' and '))} ${counts.tasks + counts.pullRequests === 1 ? 'is' : 'are'} open.`;
@@ -77,24 +100,17 @@ export function taskState(task: Pick<FoundTask, 'dueDate' | 'stateGroup' | 'stat
 
 // ---- A pull request, and what waits ----
 
-/** The names in "PR open · Code review blocked on Theo Marchetti, Mira Olsen" */
-const reviewersIn = ({ label }: ReviewPill) =>
-  label.replace(/^PR open · /, '').replace(/^(Code review blocked on|Waits on|Blocked on)\s+/i, '').split(/,\s*/).filter(Boolean);
-type Waits = readonly WorkstreamWait[];
-/** Everybody else whose review it waits for, called as they are in the rest of the page and not as GitHub has them. */
-export function reviewersOf({ url, pills }: TrackerPullRequest, waits: Waits): string[] {
-  const named = waits.filter((wait) => wait.kind === 'review' && wait.url === url && wait.on !== 'you').map(({ on }) => on);
-  return named.length > 0 ? named : pills.filter(({ kind }) => kind === 'blocked_on_reviewer').flatMap(reviewersIn);
-}
-const PULL_WORDS: Record<Exclude<ReviewPill['kind'], 'blocked_on_reviewer'>, string> = {
-  review_by_you: 'waiting on your review', review_required: 'needs a review', changes_requested: 'changes asked for', checks_failing: 'tests failing',
-  conflicts: 'merge conflict', ready_to_merge: 'ready to merge', approved: 'approved', draft: 'draft', open: 'open',
+const PULL_WORDS: Record<ReviewPill['kind'], string> = {
+  review_by_you: 'waiting on your review', blocked_on_reviewer: 'needs a review', review_required: 'needs a review', changes_requested: 'changes asked for',
+  checks_failing: 'tests failing', conflicts: 'merge conflict', ready_to_merge: 'ready to merge', approved: 'approved', draft: 'draft', open: 'open',
 };
 /** How a pull request stands, what the person has to do first: "Waiting on your review, tests failing, last moved on Monday". */
-export function pullWords(pull: FoundPullRequest, waits: Waits, nowMs: number): string {
-  const people = reviewersOf(pull, waits);
-  const by = people.length === 1 ? `${people[0]}'s review` : `reviews by ${namesInShort(people)}`;
-  const stands = pillsInOrder(pull.pills).map(({ kind }) => (kind === 'blocked_on_reviewer' ? `waiting on ${by}` : PULL_WORDS[kind]));
+export function pullWords(pull: FoundPullRequest, waits: readonly WorkstreamWait[], nowMs: number): string {
+  const others = reviewersOf(pull, waits);
+  const kinds = pillsInOrder(pull.pills).map(({ kind }) => kind);
+  // GitHub can have the person under a name of theirs. What waits says who is meant, so then it waits on nobody else.
+  const stands = kinds.filter((kind) => kind !== 'blocked_on_reviewer' || others.length > 0 || !kinds.includes('review_by_you')).map((kind) =>
+    (kind !== 'blocked_on_reviewer' || others.length === 0 ? PULL_WORDS[kind] : `waiting on ${others.length === 1 ? `${others[0]}'s review` : `reviews by ${namesInShort(others)}`}`));
   return capital([...(stands.length > 0 ? stands : ['open']), ...(pull.movedAt ? [`last moved ${whenWords(pull.movedAt, nowMs)}`] : [])].join(', '));
 }
 
@@ -135,6 +151,13 @@ export function lookingWords({ state, plan }: Pick<WorkstreamsFinding, 'state' |
   if (state === 'reading') return { short: 'Looking again', long: 'Looking through your threads, repositories and projects.' };
   if (state === 'asking') return { short: 'Sorting', long: `${plan ?? 'Your plan'} is sorting your work. Go on, the list changes when it is done.` };
   return null;
+}
+
+/** The way to what is finished: "Open pull request #209", or "Open shop.example.com". */
+export function lookWords(url: string): string {
+  const { hostname, pathname } = new URL(url);
+  const pull = /\/(?:pull|merge_requests)\/(\d+)/.exec(pathname)?.[1];
+  return pull ? `Open pull request #${pull}` : `Open ${hostname.replace(/^www\./, '')}`;
 }
 
 /** "Last moved 12 minutes ago", under where a workstream stands. */

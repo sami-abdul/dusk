@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { closingCard, readClosingAsk } from '../collectors/closing-card.js';
 import { parseClosingBlock } from '../collectors/t3.js';
+import { isDecisionItemSensitive, remainingDecisionSummary } from '../services/decisions.js';
+import type { InboxCard } from '../types.js';
 
 const AT = '2026-12-21T10:00:00.000Z';
 
@@ -38,8 +40,62 @@ describe('The card of an agent\'s closing lines', () => {
     expect(made.items.map((item) => item.reversible)).toEqual([true, false]);
   });
 
+  it('goes by its asks alone, and not by what stands beside them', () => {
+    const text = 'NEEDS YOU\nNeeds operator: Pick layout A or B\nDefault: use layout A';
+    for (const words of ['I log in to the shop tomorrow and look at it.', 'Next I send the email to Alex.', 'The token expires on Friday.', 'Production was deleted and set up again at 18:00.']) {
+      const made = card(`${text}\n\n${words}`);
+      expect(made, words).toMatchObject({ kind: 'decision', priority: 'normal', reversibleDefault: true, items: [{ ask: 'Pick layout A or B', deadlineAt: null, beside: words }] });
+      expect(made.fingerprint).toBe(card(text).fingerprint);
+    }
+  });
+
+  it('goes by its asks alone when one default stands for them all, also once one of them is answered', () => {
+    const asks = '1. Pick a colour.\n2. Pick a font.';
+    for (const all of ['Default: sign in to the shop on Friday', 'Default: this is urgent, so I send the email to the client.', 'Default: Sign in to the shop on Friday, then:\n1. blue\n2. the old font']) {
+      const made = card(`NEEDS YOU\nNeeds operator:\n${asks}\n${all}`);
+      expect(made, all).toMatchObject({ kind: 'decision', priority: 'normal', items: [{ ask: 'Pick a colour.' }, { ask: 'Pick a font.' }] });
+      const answered = { items: { 0: { choice: 'answer', text: 'green', answeredAt: AT } } };
+      expect(remainingDecisionSummary({ ...made, metadata: { answeredDecisions: { askMessageId: made.askMessageId, ...answered } } } as unknown as InboxCard), all).toMatchObject({ remainingCount: 1, priority: 'normal' });
+    }
+    // One press would send it, so it is never offered with one.
+    expect(card(`NEEDS YOU\nNeeds operator:\n${asks}\nDefault: sign in to the shop on Friday`)).toMatchObject({ reversibleDefault: false });
+    // The default of a single ask is a part of it.
+    expect(card('NEEDS YOU\nNeeds operator: Pick a colour.\nDefault: sign in to the shop on Friday')).toMatchObject({ kind: 'auth_grant', priority: 'urgent' });
+    expect(card('NEEDS YOU\nNeeds operator:\n1. Send the email to Ann.\n2. Send the email to Ben.\nDefault: sign in to the shop on Friday')).toMatchObject({ kind: 'outbound_draft', priority: 'high' });
+  });
+
+  it('goes out with no single press when the words above its defaults say that they are sent', () => {
+    const heading = 'Default: I send these by email to the customer:';
+    for (const lines of [
+      `\n1. Approve the letter to Anna\n2. Approve the letter to Ben\n${heading}\n1. the short one\n2. the long one`,
+      ` (1) Approve the letter to Anna (2) Approve the letter to Ben\n${heading} (1) the short one (2) the long one`,
+    ]) {
+      const made = card(`NEEDS YOU\nNeeds operator:${lines}`);
+      expect(made, lines).toMatchObject({ kind: 'decision', priority: 'normal', reversibleDefault: false, items: [{ defaultAction: 'the short one', reversible: false }, { defaultAction: 'the long one', reversible: false }] });
+      expect(made.items.map(isDecisionItemSensitive), lines).toEqual([true, true]);
+    }
+  });
+
+  it('is not urgent because it says that nothing is', () => {
+    expect(card('NEEDS YOU\nNeeds operator: Nothing urgent. Pick a colour when you have a minute.')).toMatchObject({ kind: 'decision', priority: 'normal' });
+    expect(card('NEEDS YOU\nNeeds operator: Nothing urgent.')).toMatchObject({ kind: 'decision', priority: 'normal' });
+    expect(card('NEEDS YOU\nNeeds operator: Pick a colour, it is urgent.')).toMatchObject({ kind: 'decision', priority: 'urgent' });
+  });
+
   it('calls a failed run by its name', () => {
     expect(card('FAILED\nNeeds operator: Check the build\nDefault: retry')).toMatchObject({ kind: 'failed_run', priority: 'high' });
+  });
+
+  it('never offers a sign-in or a message with one tap when the run failed', () => {
+    for (const ask of ['Sign in to the cloud console', 'Send the draft to the client']) {
+      expect(card(`FAILED\nNeeds operator: ${ask}\nDefault: try again`)).toMatchObject({
+        kind: 'failed_run', reversibleDefault: false, items: [{ ask, reversible: false }],
+      });
+    }
+    expect(card('FAILED\nNeeds operator: Check the build\nDefault: try again')).toMatchObject({ reversibleDefault: true, items: [{ reversible: true }] });
+    // Nor when the message to somebody is a draft that stands above the closing lines.
+    const draft = '**Draft for Alex, WhatsApp**\n\nThe build is late, sorry.\n\nFAILED\nNeeds operator: Pick version A or B\nDefault: use version A';
+    expect(card(draft)).toMatchObject({ kind: 'failed_run', reversibleDefault: false, items: [{ reversible: false }] });
   });
 
   it('gives the same words the same fingerprint in one thread only', () => {

@@ -29,6 +29,9 @@ export function DraftEditor({
         ref={ref}
         value={value}
         onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && !event.nativeEvent.isComposing) event.currentTarget.blur();
+        }}
         aria-label={label}
         data-draft-editor
         rows={3}

@@ -231,6 +231,32 @@ describe('a thread on a linked machine', () => {
     await shows(answered);
   });
 
+  it('keeps a draft in it until every message there can be read, whatever the agent said of it', async () => {
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const t3 = await anotherMachine();
+    const inbox = await dusk(t3);
+    /** T3 lists the thread as changed, and Dusk reads its messages again. */
+    const says = async (minute: number, ...messages: ReturnType<typeof said>[]) => {
+      t3.hold(listed('odd', 'Alpha odd', { updatedAt: at(minute) }), messages);
+      await vi.waitFor(() => expect(t3.send(t3.updated(t3.rows.get('odd')!))).toBe(true));
+    };
+    /** What became of the draft, and how many threads the inbox calls read in part. */
+    const shows = (state: string, unread?: number) => vi.waitFor(async () => expect([inbox.store.listComms().map((row) => row.state),
+      (await inbox.call('GET', '/snapshot')).body.t3Coverage?.threadsUnread]).toEqual([[state], unread]), { timeout: 3000 });
+    const draft = said('draft-odd', 'assistant', '**Draft for Dana Reyes, email**\n\nThe page is ready.', 1);
+    const odd = said('ask-odd', 'assistant', asks(`Pick a font for the draft ${UNREADABLE}`), 4);
+    const done = said('done-odd', 'assistant', DONE, 6);
+    await says(1, draft);
+    await shows('pending_review');
+    await says(6, draft, odd, done);
+    await shows('pending_review', 1);
+    // It is looked at again and again, and named once.
+    for (let i = 0; i < 2; i++) await inbox.environments.checkLocal();
+    expect(log.mock.calls).toEqual([['[t3] message ask-odd could not be read:', 'RangeError']]);
+    await says(7, draft, { ...odd, text: asks('Pick a font for the draft'), updatedAt: at(5) }, done);
+    await shows('archived');
+  });
+
   it('brings up no earlier question for one that cannot be read any more', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const t3 = await anotherMachine();
@@ -261,6 +287,19 @@ describe('a thread on a linked machine', () => {
     expect([localHistoryState(history.config), await unread()]).toEqual(['readable', 1]);
     history.replaces();
     expect([localHistoryState(history.config), await unread()]).toEqual(['unknown', 1]);
+  });
+
+  it('does not count what an agent says in a thread of its own, where only T3 itself waits for the person', async () => {
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const t3 = await anotherMachine();
+    const approval = { id: 'approve', kind: 'command', status: 'pending', createdAt: at(5) };
+    t3.hold({ ...listed('odd', 'Alpha odd', { createdBy: 'agent', latestUserAuthoredMessageAt: null }), status: 'waiting', activeRunId: 'run:odd:1',
+      latestRunCompletedAt: null, pendingRuntimeRequest: approval }, [
+      { ...said('task', 'user', 'Look at the fonts.', 0), createdBy: 'agent' }, said('report', 'assistant', asks(`Pick a font ${UNREADABLE}`), 5),
+    ], [approval]);
+    const inbox = await dusk(t3);
+    await vi.waitFor(() => expect([inbox.asks(), log.mock.calls.flat()]).toEqual([{ 'odd/approve': 'open' }, ['[t3] message report could not be read:', 'RangeError']]), { timeout: 3000 });
+    expect((await inbox.call('GET', '/snapshot')).body.t3Coverage).toBeUndefined();
   });
 
   it('keeps a question in plain words whose message cannot be read any more, and closes one that asks nothing any more', () => {

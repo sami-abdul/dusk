@@ -335,6 +335,8 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
     });
 
     it('loads live 8 Antigravity models & thought_level options from orchestrator_capabilities and overrides stale model-manifest.json', async () => {
+      // T3 was opened on this computer.
+      fs.writeFileSync(file('environment-id'), 'env-test');
       writeJson('settings.json', {
         providerInstances: {
           antigravity_primary: {
@@ -640,6 +642,8 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
       requestIds = [];
       expect((await press()).statusCode).toBe(200);
       expect(theCard()).toMatchObject({ status: 'done', resolutionNote: 'Staging' });
+      // T3 notes the answer as an agent's, so Dusk remembers in which thread a person gave one.
+      expect([...server!.store.answeredThreads().keys()]).toEqual(['thread-native-1']);
       // Recent activity has one entry for each press that went out, and says that T3 was not done with the first.
       const { id, title } = theCard();
       expect(server!.store.listRecentAudit().map(({ targetId, summary, detail }) => [targetId, summary, detail])).toEqual([
@@ -657,6 +661,7 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
       expect((await press()).statusCode).toBe(409);
       expect(actions(toolCalls)).toEqual(['read', 'read']);
       expect(theCard().status).toBe('open');
+      expect(server!.store.answeredThreads().size).toBe(0);
     });
 
     it('checks every explicit read threadId before reserving an answer or closing the card', async () => {
@@ -722,6 +727,8 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
       const first = await press();
       expect(first.statusCode).toBe(503);
       expect(first.json().dispatchFailedBeforeDelivery).not.toBe(true);
+      // T3 may have the answer, so the thread counts as one the person answered in.
+      expect([...store.answeredThreads().keys()]).toEqual(['thread-native-1']);
       expect((await press('Production')).statusCode).toBe(409);
       expect(theCard().status).toBe('open');
       // Ordinary draft receipt churn must not evict an unanswered delivery check.

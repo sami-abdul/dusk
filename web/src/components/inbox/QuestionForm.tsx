@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Loader2, Send } from 'lucide-react';
 import { REPLY_MAX_CHARS } from '@dusk/shared';
+import { plainWords } from '@dusk/shared/markdown';
 import {
   answersFor, explanationOf, headingOf, pick, picksNeeded, startDraft, stateOf, takesOwnWords, writeOwn,
   type CardQuestion, type T3Draft, type T3Drafts, type T3Question, type ToldAnswer,
 } from '@dusk/shared/t3-asks';
-import { MarkdownText } from '@/components/MarkdownText';
+import { InlineMarkdown, MarkdownText } from '@/components/MarkdownText';
 import { Banner, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
@@ -16,14 +17,28 @@ import { fieldTouchClass } from '@/lib/type-scale';
 import type { ReplyFailure } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
-const Sending: IconComponent = (props) => <Loader2 {...props} className="motion-safe:animate-spin" />;
+export const Sending: IconComponent = (props) => <Loader2 {...props} className="motion-safe:animate-spin" />;
+
+/** The look of a field that a person types into on a card. */
+export const FIELD = cn('block w-full rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)] px-3 py-2 text-[13px] leading-[19px] text-[var(--ink)] outline-none',
+  'placeholder:text-[var(--ink-tertiary)] focus:border-[var(--brand)] focus:shadow-[0_0_0_3px_var(--brand-soft)] disabled:opacity-60 pointer-coarse:py-2.5', fieldTouchClass);
+
+/** Says that an answer did not go out, and why. */
+export function NotSent({ error }: { error: string }) {
+  return <Banner role="alert" status="warning" size="compact" className="mb-4" data-answer-failed>
+    <BannerTitle>Not sent</BannerTitle>
+    <BannerDescription>{error}</BannerDescription>
+  </Banner>;
+}
 
 /** What was answered, question by question. */
 export function ToldAnswers({ told }: { told: readonly ToldAnswer[] }) {
   return <dl data-told-answers className="space-y-2 text-[13px] leading-[19px]">
     {told.map(({ question, answer }, index) => <div key={index}>
-      <dt className="text-[12px] leading-[17px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]" dir="auto">{question}</dt>
-      <dd className="whitespace-pre-wrap text-[var(--ink)] [overflow-wrap:anywhere]" dir="auto">{answer.join('\n')}</dd>
+      <dt className="[overflow-wrap:anywhere]" dir="auto">
+        <MarkdownText content={question} compact className="text-[12px] leading-[17px] text-[var(--ink-tertiary)]" />
+      </dt>
+      <dd className="[overflow-wrap:anywhere]" dir="auto">{answer.map((one, at) => <MarkdownText key={at} content={one} compact />)}</dd>
     </div>)}
   </dl>;
 }
@@ -45,10 +60,10 @@ function OwnWords({ q, value, locked, onWrite }: { q: T3Question; value: string;
   const field = useRef<HTMLTextAreaElement | null>(null);
   useAutoHeight(field, value, 168);
   const label = q.options.length ? 'Your own answer' : 'Your answer';
-  return <textarea ref={field} rows={1} value={value} disabled={locked} dir="auto" placeholder={label} aria-label={`${label}: ${q.question}`}
+  return <textarea ref={field} rows={1} value={value} disabled={locked} dir="auto" placeholder={label} aria-label={`${label}: ${plainWords(q.question)}`}
     onChange={(event) => onWrite(event.target.value)}
-    className={cn('block w-full resize-none rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)] px-3 py-2 text-[13px] leading-[19px] text-[var(--ink)] outline-none',
-      'placeholder:text-[var(--ink-tertiary)] focus:border-[var(--brand)] focus:shadow-[0_0_0_3px_var(--brand-soft)] disabled:opacity-60 pointer-coarse:py-2.5', fieldTouchClass)} />;
+    onKeyDown={(event) => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) event.currentTarget.blur(); }}
+    className={cn(FIELD, 'resize-none')} />;
 }
 
 function Question({ q, draft, locked, onDraft }: { q: T3Question; draft: T3Draft; locked: boolean; onDraft(next: T3Draft): void }) {
@@ -61,7 +76,7 @@ function Question({ q, draft, locked, onDraft }: { q: T3Question; draft: T3Draft
   ].filter(Boolean).join(' ');
   return <div role={q.multiSelect ? 'group' : 'radiogroup'} aria-labelledby={id} data-question={q.id} data-state={stateOf(q, draft)} className="space-y-2">
     <div id={id}>
-      {heading && <p dir="auto" className="text-[11.5px] leading-[16px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">{heading}</p>}
+      {heading && <p dir="auto" className="text-[11.5px] leading-[16px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]"><InlineMarkdown text={heading} /></p>}
       <MarkdownText content={q.question} compact className="text-[var(--ink)]" />
     </div>
     {how && <p className="text-[12px] leading-[17px] text-[var(--ink-secondary)]">{how}</p>}
@@ -76,12 +91,12 @@ function Question({ q, draft, locked, onDraft }: { q: T3Question; draft: T3Draft
             onChange={() => onDraft(pick(q, draft, index))}
             // A radio that is picked does not change when it is pressed, and this takes the pick back.
             onClick={() => { if (picked && !q.multiSelect) onDraft(pick(q, draft, index)); }} />
-          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-            <span dir="auto" className="block text-[13px] leading-[19px] text-[var(--ink)]">{option.label}</span>
-            {explanationOf(option) && (
-              <span dir="auto" className="mt-0.5 block whitespace-pre-line text-[12px] leading-[17px] text-[var(--ink-secondary)]">{explanationOf(option)}</span>
-            )}
-          </span>
+          <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+            <p dir="auto" className="text-[13px] leading-[19px] text-[var(--ink)]"><InlineMarkdown plainLinks text={option.label} /></p>
+            {explanationOf(option) && <div dir="auto" className="mt-0.5">
+              <MarkdownText content={explanationOf(option)} compact className="text-[12px] leading-[17px] text-[var(--ink-secondary)]" />
+            </div>}
+          </div>
         </label>
         {option.preview && <div className="mt-1 ml-9 max-h-56 overflow-auto rounded-lg border border-[var(--hairline)] bg-[var(--surface-subtle)] px-2.5 py-2">
           <MarkdownText content={option.preview} compact />
@@ -169,10 +184,7 @@ function Form({ question, draftKey, blocked, waits = false, onSend }: QuestionFo
       <BannerDescription>{failure ? failure.error + ' ' : ''}{isTaken
         ? 'This card closes once T3 is done with the question. If it stays, you can send the same answer again.'
         : 'You can send the same answer again. It arrives only once.'}</BannerDescription>
-    </Banner> : failure && <Banner role="alert" status="warning" size="compact" className="mb-4" data-answer-failed>
-      <BannerTitle>Not sent</BannerTitle>
-      <BannerDescription>{failure.error}</BannerDescription>
-    </Banner>}
+    </Banner> : failure && <NotSent error={failure.error} />}
     {blocked && <div data-answer-blocked className="text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{blocked}</div>}
     {!(blocked && !waits) && <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
       {left && <p role="status" className="text-[12px] leading-[17px] text-[var(--ink-secondary)]">{left}</p>}

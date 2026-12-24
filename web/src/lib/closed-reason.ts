@@ -1,3 +1,4 @@
+import { plainWords } from '@dusk/shared/markdown';
 import { capital } from '@/lib/comms-words';
 import type { InboxCard } from '@/lib/types';
 
@@ -7,6 +8,8 @@ const REASONS: Record<string, string> = {
   answered_in_t3: 'answered in T3',
   superseded_in_t3: 'the agent went on',
   behind_another_ask: 'the thread waits for something else first',
+  saved_in_dusk: 'answered here, saved in T3',
+  declined_in_dusk: 'declined here',
   saved_in_t3: 'saved in T3',
   declined_in_t3: 'declined in T3',
   connected_in_t3: 'connected in T3',
@@ -45,6 +48,9 @@ const REASONS: Record<string, string> = {
 /** Ends that nobody here or in T3 brought about with an answer, so "Done" would be untrue. */
 const BY_ITSELF = /^(?:t3_request_|not_connected_in_t3$|superseded_in_t3$|behind_another_ask$|run_recovered$|archived_or_deleted$|settled_in_t3$|machine_removed$|superseded_duplicate$|capped_by_per_thread_limit$|non_user_thread_filtered$|no_operator_action_needed$)/;
 
+/** Whether T3 is done with what it asked for on a card, by the note that closed it. It takes no other answer then. */
+export const isOverInT3 = (note: string | null) => /^(?:t3_request_|(?:answered|saved|declined|connected|not_connected)_in_)/.test(note ?? '');
+
 /** What a closed card says it is: "Done" for what a person did or answered, "Closed" for what ended without them. */
 export const doneLabel = (note: string | null): 'Done' | 'Closed' => (note && BY_ITSELF.test(note) ? 'Closed' : 'Done');
 
@@ -57,12 +63,12 @@ const isCode = (note: string) => /^[a-z0-9]+(_[a-z0-9]+)+$/.test(note);
 export const isOver = ({ resolutionNote }: Pick<InboxCard, 'resolutionNote'>) =>
   ['recovered_automatically', 'machine_connected', 'no_longer_linked', 'machine_removed'].includes(resolutionNote ?? '');
 
-/** What to say after "Done" or "Hidden", or null when there is nothing to add. What a person answered stays as they wrote it. */
+/** What to say after "Done" or "Hidden", or null when there is nothing to add. What a person answered stays in their words. */
 export function closedReason(note: string | null): string | null {
   if (!note || OWN_DOING.includes(note)) return null;
   // An answer can be any word, also one that every object has, such as "constructor".
   const said = Object.hasOwn(REASONS, note) ? REASONS[note] : (note.startsWith('t3_request_') ? REASONS.t3_request_completed : undefined);
-  return said ?? (isCode(note) ? note.replaceAll('_', ' ') : note);
+  return said ?? (isCode(note) ? note.replaceAll('_', ' ') : plainWords(note));
 }
 
 /** What a person wrote, without what the app sends the agent around it: the lane before it, and the paths of the files after it. */
@@ -76,7 +82,7 @@ export function howClosed({ status, resolutionNote: note }: Pick<InboxCard, 'sta
   if (isCode(note) || note.startsWith('default: ')) return capital(reason);
   // The app's own words, after a person slid to say that they sent a draft.
   if (note === 'Confirmed sent.') return capital(REASONS.confirmed_sent_in_comms);
-  const words = ownWords(note);
+  const words = plainWords(ownWords(note));
   return words ? `“${words}”` : capital(REASONS.answered_in_dusk);
 }
 

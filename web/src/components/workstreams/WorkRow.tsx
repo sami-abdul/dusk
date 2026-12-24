@@ -1,16 +1,21 @@
 import { BRAND, WORK_NAME_MAX } from '@dusk/shared';
 import { memo, useRef, type ReactNode, type RefObject } from 'react';
 import { ChevronRight, Ellipsis, GitPullRequest, Pin } from 'lucide-react';
+import type { CardOutboxBadge } from '@/components/composer/useOutbox';
 import { useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useHold, type Point } from '@/hooks/useHold';
 import { fullMoment, shortAge } from '@/lib/comms-words';
 import { whenCut } from '@/lib/cut-text';
-import type { WorkHit } from '@/lib/workstreams-list';
-import { STANDING_WORDS, counted, namesInShort, statusLine } from '@/lib/workstreams-words';
+import { doneIn, type WorkFound, type WorkHit } from '@/lib/workstreams-list';
+import { rowNeed, whatOf, type NeedWords } from '@/lib/workstreams-need';
+import { STANDING_WORDS, TOLD_WORDS, counted, namesInShort, statusLine } from '@/lib/workstreams-words';
 import { Fold } from './Fold';
 import { NameField } from './NameField';
 import { StandingMark, WorkFace } from './WorkMarks';
 import type { Chosen } from './useWorkDetails';
+
+/** What a search found, where nothing has a number of its own. */
+const FOUND_WORDS: Partial<Record<WorkFound['kind'], string>> = { context: 'Context', finished: 'Done' };
 
 /** Stands in the field of a name that the person emptied. */
 export const FOUND_NAME = `The name that ${BRAND.name} finds`;
@@ -41,6 +46,8 @@ export interface WorkRowProps extends LineActs {
   naming: boolean;
   /** Whether the mouse can take it to another group. */
   drags: boolean;
+  /** How far the person's words about something finished there are, as long as T3 does not have them. */
+  told?: CardOutboxBadge['status'] | null;
   nowMs: number;
   registerItem: (index: number, el: HTMLElement | null) => void;
   /** Shows in the panel what needs the person there. */
@@ -49,6 +56,8 @@ export interface WorkRowProps extends LineActs {
   onFold: (id: string) => void;
   /** Shows its pull requests in the panel. */
   onPulls: (id: string) => void;
+  /** Opens in the panel what the person is needed for next, or what waits for their look. */
+  onNeed: (one: Chosen) => void;
   /** The mouse or the focus came near it, so what it holds can be read already. */
   onNear: (id: string) => void;
   /** What it holds, given while it is open. */
@@ -75,9 +84,33 @@ export function DotsButton({ name, held, onPress }: { name: string; held: boolea
   );
 }
 
-/** One workstream: how it stands, where it stands, what comes next and who it waits on. */
+/** When the person is needed there next, and for what. It stands at the same place in every line, and a press opens it. */
+export function NeedCell({ need: { tone, when, what }, onPress }: { need: NeedWords; onPress: () => void }) {
+  const words = (
+    <span className="work-need-words">
+      <span className="work-need-when" {...whenCut(when)}>{when}</span>
+      {what && <><span className="work-need-colon">: </span><span className="work-need-what" {...whenCut(what)}>{what}</span></>}
+    </span>
+  );
+  if (tone === 'none') return <div className="work-need" data-work-need={tone}>{words}</div>;
+  return (
+    <button
+      type="button"
+      className="work-need"
+      data-work-need={tone}
+      onClick={(event) => {
+        event.stopPropagation();
+        onPress();
+      }}
+    >
+      {words}
+    </button>
+  );
+}
+
+/** One workstream: how it stands, where it stands, what comes next, and when it needs the person. */
 export const WorkRow = memo(function WorkRow({
-  hit: { row, found }, index, chosen, open: unfolded, pulls, groupName, held, naming, drags, nowMs, registerItem, onOpen, onFold, onPulls, onNear, onMenu, onNamed, typedName, children,
+  hit: { row, found }, index, chosen, open: unfolded, pulls, groupName, held, naming, drags, told = null, nowMs, registerItem, onOpen, onFold, onPulls, onNeed, onNear, onMenu, onNamed, typedName, children,
 }: WorkRowProps) {
   const open = unfolded === true;
   const one: Chosen = { kind: 'work', id: row.id };
@@ -86,6 +119,13 @@ export const WorkRow = memo(function WorkRow({
   useRegisterFluidHoverItem(registerItem, index, ref);
 
   const status = statusLine(row, nowMs);
+  const done = doneIn(row);
+  const need = rowNeed(row, nowMs);
+  /** How to look at what is done, where the day of a later ask has the place for that. */
+  const look = done && need.tone !== 'look' ? done.look : null;
+  /** Left out where it says once more what the person is needed for. */
+  const next = done ? look : row.next && whatOf({ what: row.next.text.replace(/^Answer: /, '') }) !== need.what ? row.next.text : null;
+  const [moved, movedWord] = done ? [done.at, 'Done'] : [row.movedAt, 'Last moved'];
   const { waitsOn } = row;
   const pullCount = row.counts.pullRequests;
   /** A press beside the name puts the focus on it too, so that the next key means this row. */
@@ -110,7 +150,7 @@ export const WorkRow = memo(function WorkRow({
             type="button"
             className="work-arrow"
             aria-expanded={open}
-            aria-label={`${counted(row.counts.tasks, 'task')} of ${row.name}`}
+            aria-label={`${row.counts.tasks > 0 ? counted(row.counts.tasks, 'task') : 'Tasks'} of ${row.name}`}
             title={open ? 'Fold the tasks' : `Show ${counted(row.counts.tasks, 'task')}`}
             onClick={(event) => {
               event.stopPropagation();
@@ -131,26 +171,30 @@ export const WorkRow = memo(function WorkRow({
             {row.pinned && !groupName && <Pin className="size-3 shrink-0 text-[var(--ink-tertiary)]" strokeWidth={1.8} aria-label="Pinned" />}
           </div>
           <span className="work-word">
-            <span className="work-standing-line"><span className="work-standing">{STANDING_WORDS[row.standing]}</span>{groupName && ' · '}</span>
+            {/* That it needs the person stands in a place of its own, and there it says when */}
+            {row.standing !== 'needs_you' && (
+              <span className="work-standing-line">
+                {waitsOn.length > 0 ? (
+                  <span className="work-on" title={waitsOn.length > 2 ? `Waits on ${waitsOn.join(', ')}` : undefined}>
+                    <span className="work-faces">{waitsOn.slice(0, 2).map((name) => <WorkFace key={name} name={name} beside={waitsOn} small />)}</span>
+                    <span className="work-on-words">Waits on {namesInShort(waitsOn)}</span>
+                  </span>
+                ) : <span className="work-standing">{STANDING_WORDS[row.standing]}</span>}
+                {groupName && ' · '}
+              </span>
+            )}
             {groupName}
           </span>
         </div>
-        <div className="work-say">
-          <div className="work-lines">
-            <p className="work-status" {...whenCut(status)}>{status}</p>
-            {found ? (
-              <p className="work-next" data-work-found={found.kind} {...whenCut(found.text)}><span>{found.kind === 'context' ? 'Context' : found.ref ?? 'In'}</span>{found.text}</p>
-            ) : row.next && (
-              <p className="work-next" {...whenCut(row.next.text)}><span>Next</span>{row.next.text}</p>
-            )}
-          </div>
-          {waitsOn.length > 0 && (
-            <div className="work-on" title={waitsOn.length > 2 ? `Waits on ${waitsOn.join(', ')}` : undefined}>
-              <span className="work-faces">{waitsOn.slice(0, 2).map((name) => <WorkFace key={name} name={name} beside={waitsOn} />)}</span>
-              <span className="work-on-words">Waits on {namesInShort(waitsOn)}</span>
-            </div>
+        <div className="work-lines">
+          <p className="work-status" {...whenCut(status)}>{status}</p>
+          {found ? (
+            <p className="work-next" data-work-found={found.kind} {...whenCut(found.text)}><span>{FOUND_WORDS[found.kind] ?? found.ref ?? 'In'}</span>{found.text}</p>
+          ) : told ? <p className="work-next" data-work-told={told}>{TOLD_WORDS[told]}</p> : next && (
+            <p className="work-next" data-work-how={look ? '' : undefined} {...whenCut(next)}><span>Next</span>{next}</p>
           )}
         </div>
+        <NeedCell need={need} onPress={() => onNeed(one)} />
         <span className="work-pulls">
           {pullCount > 0 && (
             <button
@@ -170,7 +214,7 @@ export const WorkRow = memo(function WorkRow({
           )}
         </span>
         <div className="work-end">
-          <time className="work-when" dateTime={row.movedAt ?? undefined} title={row.movedAt ? `Last moved ${fullMoment(row.movedAt)}` : undefined}>{shortAge(row.movedAt, nowMs)}</time>
+          <time className="work-when" dateTime={moved ?? undefined} title={moved ? `${movedWord} ${fullMoment(moved)}` : undefined}>{shortAge(moved, nowMs)}</time>
           <DotsButton name={row.name} held={held} onPress={(button) => onMenu(one, button)} />
         </div>
       </div>

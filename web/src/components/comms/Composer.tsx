@@ -1,18 +1,20 @@
+import { draftWords, isCut } from '@dusk/shared';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ChevronDown, Eye } from 'lucide-react';
 import { MenuContent } from '@/components/Menu';
 import { DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { dropLeftText, leftFromDrafts, leftReply } from '@/lib/comms-begun-replies';
 import { isDraftHeld, openedAt, rememberDraft } from '@/lib/comms-held-drafts';
-import { readReplyLock, subscribeReplyLocks } from '@/lib/comms-reply-lock';
+import { isTakenBack, readReplyLock, sentWordsMark, subscribeReplyLocks } from '@/lib/comms-reply-lock';
+import { forgetReply } from '@/lib/comms-sending';
 import {
   closedDrafts, composerChoices, standingDrafts, waitingDrafts, type CommsPerson, type CommsThread, type ComposerChoice, type SentReply,
 } from '@/lib/comms-people';
-import { readDraftText, readReply, replyOpenedWith, writeReply } from '@/lib/comms-typed';
+import { isReplyByAgent, markReplyByAgent, readDraftText, readReply, replyOpenedWith, writeReply } from '@/lib/comms-typed';
 import { excerptOf, onChannel, plainLine, shortName, whenWords } from '@/lib/comms-words';
 import { typedSlotOf } from '@/lib/draft-store';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
-import { ComposerFrame, ComposerWords } from './ComposerFrame';
+import { ComposerFrame, ComposerWords, QUIET_FRAME } from './ComposerFrame';
 import { Button, Menu, MenuItem, useFingers } from './controls';
 import { DraftComposer } from './DraftComposer';
 import { copyWords, LeftTextNotice } from './LeftTextNotice';
@@ -28,9 +30,15 @@ export const choiceKey = ({ kind, item }: ComposerChoice) => `${kind}:${item.id}
 const lastWords = (item: CommsItem) =>
   plainLine(item.messages?.filter((message) => !message.isOperator).at(-1)?.text ?? item.preview);
 
-/** Whether the operator is in the middle of this draft, began an answer of their own there, or has one on its way. */
+/** Whether an answer from here is on its way, or nobody is sure of it, or it did not go out. */
+const isUnsettled = ({ id, linkedReply }: CommsItem) =>
+  readReplyLock(id) !== null ||
+  sentWordsMark(id) !== '' ||
+  (linkedReply?.outgoing !== undefined && linkedReply.outgoing.state !== 'sent' && !isTakenBack(linkedReply.outgoing.id));
+
+/** Whether the operator is in the middle of this draft, began an answer of their own there, or has one that is not settled. */
 const isStarted = ({ kind, item }: ComposerChoice) =>
-  kind === 'draft' ? isDraftHeld(item.id) : readReply(item).trim() !== '' || readReplyLock(item.id) !== null;
+  kind === 'draft' ? isDraftHeld(item.id) : readReply(item).trim() !== '' || isUnsettled(item);
 
 /** The way to answer that opens: the first one, unless the operator started another. */
 export function firstChoice(choices: readonly ComposerChoice[]): ComposerChoice | null {
@@ -71,9 +79,8 @@ function opensWith(choices: readonly ComposerChoice[], closed: ReadonlySet<strin
 
 const NO_DRAFTS: ReadonlySet<string> = new Set();
 
-/** Whether the words in a field may be with the person already: a send without an answer, or a reply opened in WhatsApp. */
-const mayBeOut = ({ kind, item }: ComposerChoice) =>
-  readReplyLock(item.id) !== null || (kind === 'whatsapp' && replyOpenedWith(item) !== null);
+/** Whether the words in a field may be with the person already: a reply that is not settled, or one opened in WhatsApp. */
+const mayBeOut = ({ kind, item }: ComposerChoice) => isUnsettled(item) || (kind === 'whatsapp' && replyOpenedWith(item) !== null);
 
 export interface ComposerProps {
   person: CommsPerson;
@@ -93,7 +100,7 @@ export interface ComposerProps {
   thenNext: boolean;
   onThenNext: (on: boolean) => void;
   onSnapshot: (snapshot: DashboardSnapshot) => void;
-  /** A draft was confirmed. */
+  /** A draft was confirmed, or a reply is on its way. */
   onConfirmed: () => void;
   onSentReply: (reply: SentReply) => void;
   onUnsaved: (unsaved: boolean) => void;
@@ -144,17 +151,42 @@ export function Composer({
   /** Changes with every text that is put into the field from outside, so the field reads it. */
   const [filled, setFilled] = useState(0);
   const [, setDropped] = useState(0);
-  const drop = () => {
-    if (left) dropLeftText(left);
+  const [dropping, setDropping] = useState(false);
+  const atLeft = useRef(false);
+  const drop = async () => {
+    if (!left || atLeft.current) return;
+    if (left.back) {
+      atLeft.current = true;
+      setDropping(true);
+      try {
+        if (!(await forgetReply(left.item, left.back.id))) return;
+      } finally {
+        atLeft.current = false;
+        setDropping(false);
+      }
+    } else {
+      dropLeftText(left);
+    }
     setDropped((n) => n + 1);
   };
-  const takeLeft = () => {
-    if (!left || !field) return;
+  const takeLeft = async () => {
+    if (!left || !field || atLeft.current) return;
     // It was opened in WhatsApp since this was drawn: draw it again, without the button
     if (mayBeOut(field)) return setDropped((n) => n + 1);
+    if (left.back) {
+      atLeft.current = true;
+      setDropping(true);
+      try {
+        if (!(await forgetReply(left.item, left.back.id))) return;
+      } finally {
+        atLeft.current = false;
+        setDropping(false);
+      }
+    }
     const own = readReply(field.item);
     writeReply(field.item, own.trim() ? `${left.text.trimEnd()}\n\n${own}` : left.text);
-    dropLeftText(left);
+    if (left.back ? left.back.byAgent : left.kind === 'draft' || isReplyByAgent(left.item)) markReplyByAgent(field.item);
+    if (!left.back) dropLeftText(left);
     setHeld({ chosen: choiceKey(field), picked: true, after: null });
     setFilled((n) => n + 1);
   };
@@ -176,7 +208,7 @@ export function Composer({
   const replies = choices.filter(({ kind }) => kind === 'reply');
   const labelOf = (entry: ComposerChoice): string => {
     if (entry.kind === 'draft') {
-      return `${closed.has(entry.item.id) ? 'Closed draft' : 'Draft'} from ${whenWords(entry.item.updatedAt, nowMs)}: “${excerptOf(entry.item.fullText, 40)}”`;
+      return `${closed.has(entry.item.id) ? 'Closed draft' : 'Draft'} from ${whenWords(entry.item.updatedAt, nowMs)}: “${excerptOf(draftWords(entry.item.fullText), 40)}”`;
     }
     if (entry.kind === 'whatsapp') return 'Write your own in WhatsApp';
     return replies.length > 1 ? `Answer “${excerptOf(lastWords(entry.item), 40)}”` : `Write your own ${onChannel(entry.item.channel)}`;
@@ -231,6 +263,7 @@ export function Composer({
         offline={offline}
         nowMs={nowMs}
         onSnapshot={onSnapshot}
+        onTaken={onConfirmed}
         onSent={onSentReply}
         onUnsaved={onUnsaved}
       />
@@ -242,7 +275,8 @@ export function Composer({
   } else {
     // The words of a draft that closed while it was open, with what the operator changed in it
     const closedDraft = status === 'gone' ? thread.drafts[0]?.item : null;
-    const closedWords = closedDraft ? readDraftText(closedDraft).text : '';
+    const closedCut = closedDraft ? isCut(closedDraft.fullText) : false;
+    const closedWords = !closedDraft ? '' : closedCut ? draftWords(closedDraft.fullText) : readDraftText(closedDraft).text;
     composer = (
       <ComposerFrame
         data-comms-next
@@ -250,8 +284,8 @@ export function Composer({
         chip={{ tone: 'neutral', icon: Eye, label: 'Read only here' }}
         to={`${person.name} · ${thread.channel}`}
         hint={readOnlyLine({ person, thread, status, name, answered: answeredAt !== null })}
-        className="border-[var(--hairline)] bg-[var(--surface-subtle)] shadow-none"
-        left={closedWords && <Button type="button" variant="secondary" data-copy-closed onClick={() => void copyWords(closedWords)}>Copy the text</Button>}
+        className={QUIET_FRAME}
+        left={closedWords && !closedCut && <Button type="button" variant="secondary" data-copy-closed onClick={() => void copyWords(closedWords)}>Copy the text</Button>}
       >
         {closedWords && <ComposerWords data-closed-draft>{closedWords}</ComposerWords>}
       </ComposerFrame>
@@ -263,6 +297,7 @@ export function Composer({
         <LeftTextNotice
           left={left}
           status={choices.length > closed.size ? 'answerable' : status}
+          busy={dropping}
           onUse={field && !fieldMayBeOut && !left.lockedAt && left.kind !== 'note' ? takeLeft : null}
           onDrop={drop}
         />

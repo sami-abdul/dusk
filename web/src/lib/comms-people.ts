@@ -1,22 +1,28 @@
 import {
+  answerFromHere,
+  commsDisplayName,
+  commsFullName,
   conversationsIn,
   countCommsPeople,
   findCommsPerson,
   groupCommsPeople,
   inGroup,
+  isOnItsWay,
   isPendingDraft,
   isPutAway,
   isWaitingOnOperator,
+  namesNobody,
   normalizeChannelGroup,
   type CommsChannelGroup,
   type CommsPerson,
   type CommsPersonConversation,
   type Grouped,
 } from '@dusk/shared';
+import { draftIdsOf } from '@dusk/shared/drafts';
 import { isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { typedSlotOf } from './draft-store';
-import type { CommsItem, CommsMessage, DashboardSnapshot } from './types';
+import type { CommsItem, CommsMessage, DashboardSnapshot, InboxCard } from './types';
 
 /**
  * What the Comms screen shows, worked out from the snapshot and nothing else: who is listed, in
@@ -46,33 +52,42 @@ export interface PeopleDirectory {
 }
 
 const flat = (value: string) => value.trim().replace(/\s+/g, ' ');
+const text = (value: unknown) => (typeof value === 'string' ? value : null);
 
 /**
- * Drafts with an open card in Needs you. A card names its draft by ID, or else by thread, contact,
- * channel and body, so two asks in one thread stay apart.
+ * Whether a card is about this draft. A card names its drafts by ID, or else one by thread, contact,
+ * channel and body, so two asks in one thread stay apart. With the ID the two may name the thread
+ * differently, as they do for a thread of a linked machine.
  */
+function isAbout(card: InboxCard, item: CommsItem): boolean {
+  const named = draftIdsOf(card.metadata);
+  if (named.length > 0) return named.includes(item.id);
+  if (card.threadId !== item.threadId) return false;
+  const contact = text(card.metadata?.draftContact) ?? card.sender ?? '';
+  if (flat(contact).toLowerCase() !== flat(item.contact).toLowerCase()) return false;
+  const channel = text(card.metadata?.draftChannel)?.trim().toLowerCase();
+  if (channel && channel !== item.channel.trim().toLowerCase()) return false;
+  const body = text(card.metadata?.draftBody) ?? text(card.metadata?.draftText);
+  if (body && flat(body) !== flat(item.fullText)) return false;
+  return !(item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId);
+}
+
+/** The drafts in Comms that a card asks a person to send, while they wait, in the order they were written. */
+export function draftsOfCard(card: InboxCard, comms: readonly CommsItem[]): CommsItem[] {
+  if (card.kind !== 'outbound_draft' || !card.threadId) return [];
+  const waiting = comms.filter((item) => isPendingDraft(item) && item.threadId && isAbout(card, item));
+  const named = draftIdsOf(card.metadata);
+  // Without an ID the first one that fits is meant
+  return named.length > 0 ? waiting.sort((a, b) => named.indexOf(a.id) - named.indexOf(b.id)) : waiting.slice(0, 1);
+}
+
+/** Drafts with an open card in Needs you. */
 export function draftsInNeedsYou(snapshot: Pick<DashboardSnapshot, 'cards' | 'comms'>): ReadonlySet<string> {
   const cards = snapshot.cards.filter((card) => card.status === 'open' && card.kind === 'outbound_draft' && card.threadId);
-  const found = new Set<string>();
-  if (cards.length === 0) return found;
-  const text = (value: unknown) => (typeof value === 'string' ? value : null);
-  for (const item of snapshot.comms) {
-    if (!isPendingDraft(item) || !item.threadId) continue;
-    const handled = cards.some((card) => {
-      if (card.threadId !== item.threadId) return false;
-      const linkedId = text(card.metadata?.commsId) ?? text(card.metadata?.draftId);
-      if (linkedId) return linkedId === item.id;
-      const contact = text(card.metadata?.draftContact) ?? card.sender ?? '';
-      if (flat(contact).toLowerCase() !== flat(item.contact).toLowerCase()) return false;
-      const channel = text(card.metadata?.draftChannel)?.trim().toLowerCase();
-      if (channel && channel !== item.channel.trim().toLowerCase()) return false;
-      const body = text(card.metadata?.draftBody) ?? text(card.metadata?.draftText);
-      if (body && flat(body) !== flat(item.fullText)) return false;
-      return !(item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId);
-    });
-    if (handled) found.add(item.id);
-  }
-  return found;
+  if (cards.length === 0) return new Set();
+  return new Set(snapshot.comms
+    .filter((item) => isPendingDraft(item) && item.threadId && cards.some((card) => isAbout(card, item)))
+    .map((item) => item.id));
 }
 
 /**
@@ -519,7 +534,8 @@ export function buildCommsChat(item: CommsItem): ChatMessage[] {
     return {
       id: m.id,
       side: m.isOperator ? 'out' : 'in',
-      sender: m.isOperator ? 'You' : m.sender,
+      sender: m.isOperator ? 'You' : commsDisplayName(m.sender),
+      ...(m.knownBy === 'name' ? { signed: commsDisplayName(m.sender) } : {}),
       sentAt: m.sentAt,
       text: m.text,
       variant: comment ? 'note' : undefined,
@@ -538,9 +554,10 @@ export function buildCommsChat(item: CommsItem): ChatMessage[] {
       delivery: outbound ? 'sent' : undefined,
     });
   }
-  const answer = item.linkedReply?.answer;
+  const answer = answerFromHere(item);
   if (answer?.text.trim() && !out.some((message) => isOwn(message) && timeOf(message.sentAt) >= timeOf(answer.at) - CLOCK_SLACK_MS)) {
-    placeByTime(out, { id: answerId(item.id), side: 'out', sender: 'You', sentAt: answer.at, text: answer.text, delivery: 'sent' });
+    const delivery = isOnItsWay(item.linkedReply?.outgoing) ? 'pending' : 'sent';
+    placeByTime(out, { id: answerId(item.id), side: 'out', sender: 'You', sentAt: answer.at, text: answer.text, delivery });
   }
   return out;
 }
@@ -554,7 +571,7 @@ function placeByTime(messages: ChatMessage[], message: ChatMessage): void {
 /** The message a point leads to when it names only the conversation: what was answered there, or else its first one. */
 export function firstShown(item: CommsItem): string | null {
   const said = buildCommsChat(item);
-  return ((item.linkedReply?.answer && said.findLast(isOwn)) || said[0])?.id ?? null;
+  return ((answerFromHere(item) && said.findLast(isOwn)) || said[0])?.id ?? null;
 }
 
 /**
@@ -587,6 +604,33 @@ export function threadMessages(thread: CommsThread): ChatMessage[] {
     if (body) placeByTime(messages, body);
   }
   return messages;
+}
+
+/** "Lee Park (Studio)" is Lee Park. Of a name with one word only the same word is one. */
+function isSameName(a: string, b: string): boolean {
+  const [one, other] = [commsFullName(a), commsFullName(b)];
+  return one || other ? one === other : a.toLowerCase() === b.toLowerCase();
+}
+
+/**
+ * Whether the messages on the left need a name: several people write there, or another one than the page names above.
+ * The record of a call is no message of somebody.
+ */
+export function needsNames(person: Pick<CommsPerson, 'kind' | 'name'>, { channelGroup }: Pick<CommsThread, 'channelGroup'>, messages: readonly ChatMessage[]): boolean {
+  if (channelGroup === 'Calls') return false;
+  const senders = [...new Set(messages.filter(({ side }) => side === 'in').map(({ sender }) => sender))];
+  return person.kind === 'group' || senders.length > 1 || senders.some((sender) => !namesNobody(sender) && !isSameName(sender, person.name));
+}
+
+/**
+ * The one name in a conversation that nobody answered, when no message shows it. The operator may
+ * have written there under a name that no tool knows as theirs.
+ */
+export function onlyWriter(person: Pick<CommsPerson, 'kind' | 'name'>, thread: CommsThread): string | null {
+  if (thread.channelGroup === 'Calls' || !thread.entries.some(({ item }) => item?.messages?.length)) return null;
+  const messages = threadMessages(thread);
+  if (messages.some(({ side }) => side !== 'in') || needsNames(person, thread, messages)) return null;
+  return namesNobody(messages[0].sender) ? null : messages[0].sender;
 }
 
 /** A reply that went out from this page. */
@@ -633,7 +677,7 @@ export function answeredFromHereAt(thread: CommsThread, replies: readonly SentRe
   const at = new Map(replies.map((reply) => [reply.itemId, reply.at]));
   let lastInbound = 0;
   for (const { conversation, item } of thread.entries) {
-    const answer = item?.linkedReply?.answer;
+    const answer = item && answerFromHere(item);
     if (answer) at.set(conversation.itemId, answer.at);
     else if (conversation.next === 'you' && !at.has(conversation.itemId)) return null;
     lastInbound = Math.max(lastInbound, timeOf(item?.lastInboundAt));
@@ -659,6 +703,60 @@ export function itemsToArchive(thread: CommsThread): { messages: CommsItem[]; dr
   };
 }
 
+/** Waiting conversations in a thread that Dismiss clears. Drafts stay where they are. */
+export function itemsToDismiss(thread: CommsThread): CommsItem[] {
+  return thread.entries.flatMap(({ conversation, item }) =>
+    item && conversation.next === 'you' && isWaitingOnOperator(item) ? [item] : []
+  );
+}
+
+/** Waiting conversations of a person in the open list that Dismiss on a row clears. Drafts stay where they are. */
+export function personItemsToDismiss(
+  person: CommsPerson,
+  items: ReadonlyMap<string, CommsItem>,
+  group = 'all',
+  channel: ChannelFilter = 'all'
+): CommsItem[] {
+  return onlyOn(conversationsIn(person, group), channel).flatMap((conversation) => {
+    if (conversation.kind === 'draft' || conversation.next !== 'you') return [];
+    const item = items.get(conversation.itemId);
+    return item && isWaitingOnOperator(item) ? [item] : [];
+  });
+}
+
+/**
+ * The person as the open group and channel filter show them: only matching conversations decide
+ * whose turn it is and since when, so a filtered row never says "Your turn" when what waits is hidden.
+ */
+export function personInFilter(
+  person: CommsPerson,
+  group = 'all',
+  channel: ChannelFilter = 'all',
+  items?: ReadonlyMap<string, CommsItem>
+): CommsPerson {
+  if (group === 'all' && channel === 'all') return person;
+  const matching = onlyOn(conversationsIn(person, group), channel);
+  if (matching.length === 0 || matching.length === person.conversations.length) return person;
+  const open = matching.filter(({ archived }) => !archived);
+  const active = open.length > 0 ? open : matching;
+  const waiting = active.filter(({ next }) => next === 'you');
+  const talk = active.filter(({ kind, next }) => kind !== 'call' && next !== 'draft');
+  const newest = talk[0] ?? active[0];
+  const next: CommsPerson['next'] = waiting.length > 0 ? 'you'
+    : active.some(({ next: n }) => n === 'draft') ? 'draft'
+    : newest.next;
+  const waitingSince = next === 'you'
+    ? waiting
+        .map((conversation) => {
+          const item = items?.get(conversation.itemId);
+          return (item ? waitingSinceOf(item) : null) ?? conversation.lastActivityAt;
+        })
+        .filter((at): at is string => Boolean(at))
+        .sort((a, b) => timeOf(a) - timeOf(b))[0] ?? null
+    : null;
+  return { ...person, conversations: [...active], next, waitingSince };
+}
+
 /** When the oldest message without an answer came. */
 export function waitingSinceOf(item: CommsItem): string | null {
   if (!isWaitingOnOperator(item)) return null;
@@ -671,7 +769,7 @@ export function waitingSinceOf(item: CommsItem): string | null {
 export type ComposerChoice =
   /** An agent's draft: change it, copy it, send it by hand, confirm. */
   | { kind: 'draft'; item: CommsItem }
-  /** A linked account sends the reply, or saves it as a draft in Outlook. */
+  /** A linked account sends the reply, or saves it as a draft in Outlook. Also while one is on its way. */
   | { kind: 'reply'; item: CommsItem }
   /** WhatsApp on this Mac opens with the reply. */
   | { kind: 'whatsapp'; item: CommsItem };
@@ -684,7 +782,7 @@ export function composerChoices(thread: CommsThread): ComposerChoice[] {
   return [
     ...present(thread.drafts).filter(isPendingDraft).map((item) => ({ kind: 'draft' as const, item })),
     ...newestFirst
-      .filter((item) => item.linkedReply && !item.linkedReply.draftSaved && isWaitingOnOperator(item))
+      .filter((item) => item.linkedReply && !item.linkedReply.draftSaved && (isWaitingOnOperator(item) || isOnItsWay(item.linkedReply.outgoing)))
       .map((item) => ({ kind: 'reply' as const, item })),
     ...(whatsapp ? [{ kind: 'whatsapp' as const, item: whatsapp }] : []),
   ];

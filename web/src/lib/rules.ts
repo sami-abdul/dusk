@@ -1,5 +1,5 @@
 import { groupsOf } from '@dusk/shared/groups';
-import { KIND_META } from './card-kinds';
+import { KIND_WORDS } from './card-kinds';
 import { groupNamer } from './groups';
 import type { DashboardSnapshot, InboxCard, PreferenceRule } from './types';
 
@@ -54,7 +54,7 @@ export function ruleSentence(rule: PreferenceRule, page: Page & Pick<DashboardSn
     sender: rule.matchName ? `from ${value}` : `from senders like “${value}”`,
     source: `from the source “${value}”`,
     keyword: `with the ${/\s/.test(value) ? 'words' : 'word'} “${value}”`,
-    kind: `of the kind “${KIND_META[value as InboxCard['kind']]?.label ?? value}”`,
+    kind: `of the kind “${KIND_WORDS[value as InboxCard['kind']] ?? value}”`,
   }[matchField];
   const what = ruleType === 'suppress' ? 'are hidden'
     : priorityOverride ? `get ${priorityOverride} priority`

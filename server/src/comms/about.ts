@@ -1,5 +1,5 @@
 import { BRAND } from '@dusk/shared/brand';
-import { clipLine, commsDisplayName, isRelayAddress, isSlackChannel, withoutCodeMarks } from '@dusk/shared/comms-people';
+import { clipLine, commsDisplayName, draftWords, isRelayAddress, isSlackChannel } from '@dusk/shared/comms-people';
 import {
   askingParts, openQuestions, speaksAbout, teamBesides, teamOrMachine, withoutLinkMarks, withoutSmallTalk,
 } from '../collectors/comms.js';
@@ -8,6 +8,7 @@ import type {
   CommsAbout, CommsCall, CommsFact, CommsItem, CommsMessage, CommsOpenPoint, CommsPerson, CommsSummary, RuntimeConfig,
 } from '../types.js';
 import type { LinkedWork } from './linked-work.js';
+import { namesOf } from './own-messages.js';
 import { withoutSlackMarks, type CommsPeople, type PersonDetails, type StoredRow } from './people.js';
 import type { CommsSummaries, KeptSummary } from './summaries.js';
 
@@ -156,6 +157,7 @@ function restingLine(item: CommsItem | undefined): string {
     case 'bridge_stub': return `${BRAND.name} cannot show the last message, such as a photo or a voice note. Open the app to see it.`;
     case 'unparsed': return `${BRAND.name} cannot tell who wrote last.`;
     case 'resolved_by_reconciler': return 'This was answered already. Nobody waits for you.';
+    case 'dismissed': return 'You dismissed this. Nobody waits for you.';
     default: return 'Nobody waits for an answer.';
   }
 }
@@ -168,7 +170,7 @@ export interface AboutDeps {
   people: CommsPeople;
   summaries: CommsSummaries;
   linkedWork: LinkedWork;
-  config: Pick<RuntimeConfig, 'operatorNames'>;
+  config: Pick<RuntimeConfig, 'operatorNames' | 'me'>;
   /** The groups the person hid. Nothing that stands in one of those is said. */
   hiddenGroups: () => ReadonlySet<string>;
 }
@@ -196,7 +198,7 @@ export function openWith({ person, own }: PersonDetails, { store, people, config
   const senderOf = (message: CommsMessage) => (isGroup || !isTheirs(message) ? commsDisplayName(message.sender) || null : null);
   const openIn = new Map(own.map(({ row, open }) => [row.itemId, open]));
   const waitingOnYou = waiting.flatMap(({ itemId }) => toPoints(itemId, openIn.get(itemId) ?? [], senderOf)).sort(oldestFirst);
-  const waitingOnThem = askedOfThem(person, own, items, isTheirs, [person.name, ...config.operatorNames], team);
+  const waitingOnThem = askedOfThem(person, own, items, isTheirs, [person.name, ...namesOf(config)], team);
   return { items, isTheirs, waitingOnYou, waitingOnThem };
 }
 
@@ -219,7 +221,7 @@ export function aboutPerson(id: string, { store, people, summaries, linkedWork, 
     itemId: draftItem.id,
     state: wasSentBack(store, draftItem.id) ? DRAFT_SENT_BACK : DRAFT_READY,
     madeAt: draftItem.updatedAt,
-    line: clipLine(withoutCodeMarks(draftItem.fullText || draftItem.preview), LINE_CHARS),
+    line: clipLine(draftWords(draftItem.fullText || draftItem.preview), LINE_CHARS),
   } : null;
   const calls = linkedWork.callsOf(found);
   const kept = summaries.about(found, calls, (itemId) => items.get(itemId));
@@ -269,7 +271,7 @@ function askedOfThem(
     // Newest first, so the first one says whether the thread is over. "Thanks", a sticker and a word to somebody else answer nothing.
     // An answer in a Slack channel may not have reached Dusk.
     const open = !isSlackChannel(item) &&
-      (next === 'you' || next === 'them' || ['acknowledged', 'bridge_stub', 'for_someone_else'].includes(item.waitReason ?? ''));
+      (next === 'you' || next === 'them' || ['acknowledged', 'bridge_stub', 'for_someone_else', 'dismissed'].includes(item.waitReason ?? ''));
     const thread = threads.get(key) ?? { messages: [], key: item.conversationKey ?? null, channelGroup, open };
     threads.set(key, thread);
     const answer = item.linkedReply?.answer;
@@ -293,7 +295,7 @@ function askedOfThem(
   for (const { itemId, next, channelGroup, kind } of person.conversations) {
     const item = kind === 'draft' && next === 'them' ? items.get(itemId) : undefined;
     if (!item) continue;
-    const message = { id: '', sender: '', isOperator: true, sentAt: item.updatedAt, text: withoutCodeMarks(item.fullText).trim() };
+    const message = { id: '', sender: '', isOperator: true, sentAt: item.updatedAt, text: draftWords(item.fullText).trim() };
     const said = all.flatMap(({ messages }) => messages);
     const yours = said.filter(({ isOperator }) => isOperator).map(({ text }) => clipLine(text, Infinity));
     const since = all.filter((thread) => thread.channelGroup === channelGroup).flatMap(({ messages }) => messages).filter(({ sentAt }) => ms(sentAt) > ms(message.sentAt));

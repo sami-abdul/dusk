@@ -115,7 +115,7 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
       'Wait.',
     ];
 
-    it.each(waitDefaults)('rejects wait/no-op default "%s" across policy, parser, store, and /decide', (rawDefault) => {
+    it.each(waitDefaults)('takes wait/no-op default "%s" for no step across policy, parser, store, and /decide', (rawDefault) => {
       expect(proposedDefaultAction(rawDefault)).toBe('');
       expect(classifyDefaultAction(rawDefault, 'Which region should I use?')).toEqual({
         hasDefault: false,
@@ -137,6 +137,7 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
           deadlinePkt: null,
         },
       ]);
+      const none = /^(?:no default|tbd|to be decided)/i.test(rawDefault);
       for (const choice of ['default', 'approve'] as const) {
         const res = validateAndComposeDecisions(
           cachedCard,
@@ -146,7 +147,8 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
           },
           ''
         );
-        expect(res).toMatchObject({ ok: false, status: 400 });
+        // The person can agree with it, and that is no approval of the ask.
+        expect(res).toMatchObject(choice === 'default' && !none ? { ok: true, allResolved: true } : { ok: false, status: 400 });
       }
     });
 
@@ -212,7 +214,7 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
       expect(approveRes).toMatchObject({
         ok: false,
         status: 400,
-        error: expect.stringMatching(/explicit answer.*override.*defer/i),
+        error: expect.stringMatching(/needs an answer in words/),
       });
 
       const overrideRes = validateAndComposeDecisions(
@@ -315,7 +317,7 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
         ]),
       });
 
-      // Bare Approve on item 2 must return 400 with Override/Defer guidance
+      // Bare Approve on item 2 must return 400 and name the two ways on
       const bad = await app.inject({
         method: 'POST',
         url: `/api/cards/${card.id}/decide`,
@@ -328,9 +330,9 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
         },
       });
       expect(bad.statusCode).toBe(400);
-      expect(bad.json().error).toMatch(/Item 2.*explicit answer.*Override.*Defer/i);
+      expect(bad.json().error).toBe('Question 2 needs an answer in words. Write one, or say Not now to leave it open.');
 
-      // Approve item 1 + Defer item 2 -> 200, kept open
+      // Approve item 1 + Not now on item 2 -> 200, kept open
       const partial = await app.inject({
         method: 'POST',
         url: `/api/cards/${card.id}/decide`,
@@ -345,7 +347,7 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
       expect(partial.statusCode).toBe(200);
       expect(partial.json().allResolved).toBe(false);
 
-      // Override item 2 -> 200, resolved
+      // An answer to item 2 -> 200, resolved
       const finalRes = await app.inject({
         method: 'POST',
         url: `/api/cards/${card.id}/decide`,
@@ -664,7 +666,7 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
           await h.syncEngine.syncNow(false);
         }
         const copperCard = h.store.listCards('open').find((c) => c.askMessageId === 'dko__Copper');
-        const keepOpenText = '[Re: May I deploy Copper?]\n\nDefer for now. Do not act on this yet.';
+        const keepOpenText = '[Re: May I deploy Copper?]\n\nNot now. Do not act on this yet.';
         h.store.recordDispatchedReply(
           'done-after-keep-open',
           copperCard?.id ?? 'card-dko-copper',
@@ -4156,7 +4158,7 @@ if (args[0] === 'sql') {
     });
 
     it('implicit-approve.mjs & dated-actions.mjs: blocks blind approval of unshown/earlier defaults, parses ### numbered body decisions, filters FYI items, and handles dated grants cleanly', () => {
-      // 1. Reference-only defaults and implicit earlier-message approval asks MUST require explicit answer on server
+      // 1. An ask that only points at earlier defaults takes no bare yes. Its own default can be taken, in the words that stand on the card.
       expect(proposedDefaultAction('Use the defaults above.')).toBe('');
       expect(proposedDefaultAction('Use the two proposed options.')).toBe('');
       expect(proposedDefaultAction('Use the blue preview layout.')).toBe('Use the blue preview layout.');
@@ -4198,7 +4200,9 @@ if (args[0] === 'sql') {
           },
           '/tmp'
         );
-        expect(defaultRes.ok, `default should be blocked for: ${askText}`).toBe(false);
+        // A login is a step of the person, and its default keeps the extra step.
+        expect(defaultRes, askText).toMatchObject(askText.includes('login') ? { ok: false, status: 400 }
+          : { ok: true, message: 'Go with your default: Use the defaults above.' });
       }
 
       // Explicit concrete proposal stays approvable
@@ -4232,7 +4236,7 @@ if (args[0] === 'sql') {
         `NEEDS YOU\n${fyiLine}\n${choiceA}\n${choiceB}`,
         `NEEDS YOU\n${choiceA}\n${fyiLine}\n${choiceB}`,
         `NEEDS YOU\n${choiceA}\n${choiceB}\n${fyiLine}`,
-        `NEEDS YOU\n${choiceA}\n${askLine('No action needed for the billing changes.')}\n${choiceB}`,
+        `NEEDS YOU\n${choiceA}\n${askLine('No action needed.')}\n${choiceB}`,
       ]) {
         const p = parseClosingBlock(mixedText, '2026-12-20T06:00:00.000Z');
         expect(p?.items.map((i) => i.ask)).toEqual([
@@ -4240,6 +4244,9 @@ if (args[0] === 'sql') {
           'Choose a format for the export.',
         ]);
       }
+      // "For the billing changes" says more than "none", and no rule can tell what that leaves open.
+      const partOnly = `NEEDS YOU\n${choiceA}\n${askLine('No action needed for the billing changes.')}\n${choiceB}`;
+      expect(parseClosingBlock(partOnly, '2026-12-20T06:00:00.000Z')?.items).toHaveLength(3);
 
       for (const infoOnly of [
         `NEEDS YOU\n${fyiLine}`,
@@ -5409,7 +5416,7 @@ console.log(JSON.stringify(rows));
         metadata: {},
         items: [{ ask: 'Approve the plan I outlined above.', defaultAction: 'Proceed', hasDefault: true, reversible: true, deadlinePkt: null }],
       };
-      expect(validateAndComposeDecisions(blindCard, { decisions: [{ index: 0, choice: 'default', expectedAsk: 'Approve the plan I outlined above.', expectedDefaultAction: 'Proceed' }] }, os.tmpdir()).ok).toBe(false);
+      expect(validateAndComposeDecisions(blindCard, { decisions: [{ index: 0, choice: 'default', expectedAsk: 'Approve the plan I outlined above.', expectedDefaultAction: 'Proceed' }] }, os.tmpdir()).ok).toBe(true);
 
       // 3. R8 H9: cancellation prose AFTER Amber and BEFORE Birch marks Amber obsolete and selects active Birch; ordinal rejects obsolete
       const blockA = '```\nAccount: Amber\nPermission set: ReleaseMaintenance\nLength: 2 hours\n```';

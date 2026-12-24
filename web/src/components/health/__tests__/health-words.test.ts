@@ -247,6 +247,17 @@ describe('the headline', () => {
     expect(never).toMatchObject({ kind: 'connecting', title: 'Checking for the first time' });
   });
 
+  it('says that everything works on a computer that never had a T3 too, and only then without one', () => {
+    const absent = t3([], { state: 'absent' });
+    expect(say({ t3: absent })).toEqual({
+      kind: 'ok', title: 'Everything works', line: `${BRAND.name} runs without T3 Code. Connect it, and your agents show up too.`,
+    });
+    // What the page and the last check know comes first, as ever.
+    expect(say({ t3: absent, lostSince: heard })?.kind).toBe('lost');
+    expect(say({ t3: absent, stale: true, syncedAt: at(7) })?.kind).toBe('stale');
+    expect(entriesOf({ t3: absent })).toEqual([]);
+  });
+
   it('says from when the page is while it does not hear the server, whatever was known before', () => {
     const then = { kind: 'lost', title: 'This is how it was at 14:05', line: `The page looks again as soon as ${BRAND.name} answers.` };
     expect(say({ lostSince: heard })).toEqual(then);

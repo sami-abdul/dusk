@@ -1,9 +1,11 @@
 import { useMemo } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { SteadyBox } from '@/components/SteadyBox';
+import { Tooltip } from '@/components/ui/tooltip';
 import {
   answeredFromHereAt,
   hasClosedDraft,
+  needsNames,
   ownMessageIds,
   threadMessages,
   withSentReplies,
@@ -18,8 +20,9 @@ import { cn } from '@/lib/utils';
 import { channelIcon } from './channels';
 import { Composer } from './Composer';
 import { Button, useFingers } from './controls';
-import { ChannelTabs, ConversationHeader, StatusLine, type ArchiveAction } from './ConversationHeader';
+import { ChannelTabs, ConversationHeader, StatusLine, type ArchiveAction, type DismissAction } from './ConversationHeader';
 import { ConversationHistory, type MessageTarget } from './ConversationHistory';
+import type { SayWhose } from './SenderName';
 import type { CommsLayout } from './useCommsLayout';
 import type { OpenView } from './useOpenConversation';
 import type { ReadState } from './useStoredItems';
@@ -39,6 +42,7 @@ export interface ConversationColumnProps {
   aboutOpen: boolean;
   onOpenThread: (thread: CommsThread) => void;
   archive: ArchiveAction | null;
+  dismiss?: DismissAction | null;
   nowMs: number;
   offline: boolean;
   /** Changes with every sync. */
@@ -46,6 +50,7 @@ export interface ConversationColumnProps {
   read: ReadState;
   onReadAgain: () => void;
   onReadEarlier: (() => void) | null;
+  onSayWhose: SayWhose;
   /** Replies that went out from this page into this conversation. */
   replies: readonly KeptReply[];
   target: MessageTarget | null;
@@ -66,8 +71,8 @@ const EMPTY: ReadonlySet<string> = new Set();
 
 /** The middle column: who, where things stand, what was said, and the way to answer. */
 export function ConversationColumn({
-  view, layout, groupLabel, facts, place, total, canStep, onStep, onBack, onAbout, aboutOpen, onOpenThread, archive,
-  nowMs, offline, stamp, read, onReadAgain, onReadEarlier, replies, target, onTargetDone, wanted,
+  view, layout, groupLabel, facts, place, total, canStep, onStep, onBack, onAbout, aboutOpen, onOpenThread, archive, dismiss,
+  nowMs, offline, stamp, read, onReadAgain, onReadEarlier, onSayWhose, replies, target, onTargetDone, wanted,
   next, thenNext, onThenNext, onOpenPerson, onSnapshot, onConfirmed, onSentReply, onUnsaved,
 }: ConversationColumnProps) {
   const { person, thread, threads, status } = view;
@@ -75,6 +80,7 @@ export function ConversationColumn({
   const name = shortName(person);
   const stored = useMemo(() => threadMessages(thread), [thread]);
   const messages = useMemo(() => withSentReplies(stored, replies), [stored, replies]);
+  const named = useMemo(() => needsNames(person, thread, stored), [person, thread, stored]);
   const { shortened, olderElsewhere } = useMemo(() => {
     const own = thread.entries.flatMap(({ item }) => item?.messages ?? []);
     const cut = own.filter((message) => message.truncated).map((message) => message.id);
@@ -87,9 +93,25 @@ export function ConversationColumn({
   const answeredAt = useMemo(() => answeredFromHereAt(thread, replies), [thread, replies]);
   const standing = standingOf(person, thread, nowMs, { status, answeredAt });
   const elsewhere = standing.turn === 'you' ? undefined : threads.find((other) => other.key !== thread.key && other.next === 'you');
+  const fingers = useFingers();
   // The button is taller than the line it stands beside
-  const aside = useFingers() ? '-my-2.5 -mr-2' : undefined;
-  const action = elsewhere ? (
+  const aside = fingers ? '-my-2.5 -mr-2' : undefined;
+  const dismissButton = standing.turn === 'you' && dismiss ? (
+    <Tooltip content="Dismiss from Waiting on you" shortcut="E">
+      <Button
+        type="button"
+        variant="secondary"
+        data-comms-dismiss="conversation"
+        loading={dismiss.busy}
+        disabled={dismiss.busy}
+        className={cn('shrink-0', !fingers && '-my-1')}
+        onClick={dismiss.onDismiss}
+      >
+        Dismiss
+      </Button>
+    </Tooltip>
+  ) : null;
+  const action = dismissButton ?? (elsewhere ? (
     <Button type="button" variant="ghost" trailingIcon={ArrowRight} data-waits-elsewhere className={aside} onClick={() => onOpenThread(elsewhere)}>
       {`${name} waits ${onChannel(elsewhere.channel)}`}
     </Button>
@@ -97,7 +119,7 @@ export function ConversationColumn({
     <Button type="button" variant="ghost" trailingIcon={ArrowRight} data-open-next className={aside} onClick={() => onOpenPerson(next)}>
       {`Next: ${shortName(next)}`}
     </Button>
-  ) : null;
+  ) : null);
 
   const threadLink = thread.drafts[0]?.item?.threadLink ?? [...thread.entries].reverse().find(({ item }) => item?.threadLink)?.item?.threadLink ?? null;
 
@@ -126,6 +148,8 @@ export function ConversationColumn({
       <ConversationHistory
         key={thread.key}
         messages={messages}
+        named={named}
+        onSayWhose={onSayWhose}
         shortened={shortened}
         olderElsewhere={olderElsewhere}
         onReadEarlier={onReadEarlier}

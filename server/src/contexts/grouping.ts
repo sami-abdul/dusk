@@ -203,7 +203,8 @@ export class Grouping {
     const rows = this.store.db
       .prepare(
         `SELECT group_id, workspace FROM cards WHERE thread_id = $thread AND group_id IS NOT NULL
-         UNION SELECT group_id, workspace FROM workstreams WHERE thread_id = $thread AND group_id IS NOT NULL`
+         UNION SELECT group_id, workspace FROM workstreams WHERE thread_id = $thread AND group_id IS NOT NULL
+         UNION SELECT group_id, workspace FROM comms_items WHERE thread_id = $thread AND direction = 'outbound_draft' AND group_id IS NOT NULL`
       )
       .all({ thread }) as { group_id: string; workspace: string }[];
     return rows.find((row) => row.group_id !== this.contextOf(row.workspace))?.group_id ?? null;

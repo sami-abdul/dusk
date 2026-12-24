@@ -7,7 +7,8 @@ import * as history from '../adapters/t3-history.js';
 import { collectFromT3, forgetKeptThreads, readT3ChangeMark, T3KeptReads, withT3KeptReads } from '../collectors/t3.js';
 import { collectT3RuntimeRequests } from '../collectors/t3-runtime-requests.js';
 import { loadConfig } from '../config.js';
-import type { RuntimeConfig } from '../types.js';
+import { createApp } from '../index.js';
+import type { CommsItem, RuntimeConfig } from '../types.js';
 import { readFixturesInProcess } from './fixtures/in-process-reader.js';
 
 /*
@@ -109,6 +110,25 @@ describe('messages of threads T3 did not change', () => {
     expect(after!.cards.find((card) => card.threadId === id)).not.toEqual(before.cards.find((card) => card.threadId === id));
   });
 
+  it('still tell that a person went back over a draft, so the next one goes on in its place', async () => {
+    const id = waiting()[3];
+    const { id: first } = newest(id, 'assistant');
+    const draft = (about: string) => `**Draft for Dana Reyes, WhatsApp**\n\nHi Dana, about the ${about}.`;
+    const drafts = async (stored: CommsItem[] = []) => (await collectFromT3(warm, new Map(), new Set(), [], {
+      storedDrafts: (threadId) => (threadId === id ? stored : []) })).draftComms.filter(({ threadId }) => threadId === id);
+    change(id, "UPDATE orchestration_v2_projection_messages SET payload_json = json_set(payload_json, '$.text', ?) WHERE message_id = ?", draft('photo'), first);
+    const stored = await drafts();
+    expect(stored).toMatchObject([{ sourceMessageId: first }]);
+    change(id, "UPDATE orchestration_v2_projection_turn_items SET status = 'rolled_back' WHERE json_extract(payload_json, '$.messageId') = ?", first);
+    const now = new Date().toISOString();
+    change(id, `INSERT INTO orchestration_v2_projection_messages (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+      VALUES ('next', ?, 'assistant', 0, ?, ?, ?)`, id, now, now, JSON.stringify({ createdBy: 'agent', text: draft('price') }));
+    change(id, `INSERT INTO orchestration_v2_projection_turn_items (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+      VALUES ('step-next', ?, 1000, 'assistant_message', 'completed', ?, '{"messageId":"next"}')`, id, now);
+    expect(await drafts(stored)).toMatchObject([{ sourceMessageId: 'next' }]);
+    expect(await threadsReadBy(async () => expect(await drafts(stored)).toMatchObject([{ sourceMessageId: 'next' }]))).toEqual([]);
+  });
+
   it('come with all their steps in one more start, also where one message has many', async () => {
     const id = waiting()[3];
     const last = newest(id, 'assistant').id;
@@ -134,10 +154,14 @@ describe('messages of threads T3 did not change', () => {
     expect(after).toEqual(await read(server()));
   });
 
-  it('are read again when a person presses Sync', async () => {
-    forgetKeptThreads(warm);
-    expect((await threadsReadBy(() => read(warm))).length).toBeGreaterThan(12);
-    expect(await threadsReadBy(() => read(warm))).toEqual([]);
+  it('are read again when a person presses Sync, and for no other sync', async () => {
+    const { app } = await createApp({ dbPath: ':memory:', disableTimer: true, configOverride: warm, uploadsDir: dir });
+    const sync = (payload: { everything?: boolean }) => threadsReadBy(() => app.inject({ method: 'POST', url: '/api/sync', payload }));
+    // The first one makes the cards, and the next one looks into their threads for what was said since.
+    await sync({});
+    expect((await sync({})).length).toBeLessThanOrEqual(12);
+    expect((await sync({ everything: true })).length).toBeGreaterThan(12);
+    await app.close();
   });
 
   // The threads read in a busy time are of many ages. Each on its own would grow too old at another

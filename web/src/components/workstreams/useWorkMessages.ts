@@ -131,7 +131,7 @@ export function useWorkMessages(id: string | undefined): WorkSaid {
       }
     };
     const tell = async (): Promise<boolean> => {
-      beside.undo = undo;
+      Object.assign(beside, { undo, at: Date.now() });
       isTaken = false;
       setSaying((now) => new Map(now).set(message.id, link));
       try {

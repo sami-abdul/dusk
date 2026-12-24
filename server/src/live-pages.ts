@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { stateName } from '@dusk/shared/state-changes';
 import { KnownStates } from './known-states.js';
-import type { DashboardSnapshot, TimelineUpdatedEvent, WorkstreamsFoundEvent, WorkstreamsUpdatedEvent } from './types.js';
+import type { DashboardSnapshot, PageAlert, TimelineUpdatedEvent, WorkstreamsFoundEvent, WorkstreamsUpdatedEvent } from './types.js';
 
 /** A change waits this long for others to join it. */
 const JOIN_MS = 80;
@@ -18,6 +18,7 @@ interface LiveEvents {
   timeline_updated: TimelineUpdatedEvent;
   workstreams_updated: WorkstreamsUpdatedEvent;
   workstreams_found: WorkstreamsFoundEvent;
+  alert: PageAlert;
   catalog: unknown;
 }
 
@@ -26,7 +27,7 @@ const asMessage = (event: string, payload: unknown) => Buffer.from(`event: ${eve
 /** Without thread IDs, `dbChanged` means any thread may have changed. */
 const anyThread = (event: TimelineUpdatedEvent) => event.dbChanged && event.threadIds.length === 0;
 
-/** Two events of one kind as the one that says both. Of the last two kinds, the newest says everything the older one did. */
+/** Two events of one kind as the one that says both. Of the last three kinds, the newest says all that still counts. */
 const JOIN: { [K in keyof LiveEvents]: (older: LiveEvents[K], newer: LiveEvents[K]) => LiveEvents[K] } = {
   timeline_updated: (older, newer) => ({
     threadIds: anyThread(older) || anyThread(newer) ? [] : [...new Set([...older.threadIds, ...newer.threadIds])],
@@ -41,6 +42,7 @@ const JOIN: { [K in keyof LiveEvents]: (older: LiveEvents[K], newer: LiveEvents[
       ? { disconnected: [...new Set([...older.disconnected ?? [], ...newer.disconnected ?? []])] } : {}),
   }),
   workstreams_found: (_older, newer) => newer,
+  alert: (_older, newer) => newer,
   catalog: (_older, newer) => newer,
 };
 
@@ -56,6 +58,8 @@ export interface PageKnows {
   changes?: boolean;
   /** The name of the state it has. */
   since?: unknown;
+  /** For how many milliseconds the person has had it open. It connects again and again meanwhile. */
+  open?: unknown;
 }
 
 /**
@@ -77,7 +81,8 @@ class Page {
     private has: string | null,
     private readonly state: (has: string | null) => StateMessage | null,
     /** Whether whoever opened the page would still be let in. */
-    readonly mayStay: () => boolean
+    readonly mayStay: () => boolean,
+    readonly openedAt: number
   ) {}
 
   /** The state as it is now, or for a busy connection, as it is once it takes more. */
@@ -161,16 +166,22 @@ export class LivePages {
     return this.pages.size;
   }
 
+  /** Whether a page was open at this time that still is. */
+  openSince(time: number): boolean {
+    return [...this.pages].some((page) => page.openedAt <= time);
+  }
+
   /** `mayStay` is the rule in front of the API, asked again about whoever opened the page. */
   open(
-    req: IncomingMessage, raw: ServerResponse, { changes = false, since }: PageKnows = {}, mayStay: () => boolean = () => true
+    req: IncomingMessage, raw: ServerResponse, { changes = false, since, open }: PageKnows = {}, mayStay: () => boolean = () => true
   ): void {
     raw.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
     });
-    const page = new Page(raw, changes, changes && typeof since === 'string' ? since : null, this.state, mayStay);
+    const openedAt = Date.now() - Math.max(0, Number(open) || 0);
+    const page = new Page(raw, changes, changes && typeof since === 'string' ? since : null, this.state, mayStay, openedAt);
     const heartbeat = setInterval(() => (page.mayStay() ? page.heartbeat() : page.end()), HEARTBEAT_MS);
     const left = () => {
       clearInterval(heartbeat);

@@ -1,3 +1,4 @@
+import type { Needed } from './needed.js';
 import type { TrackerIssue, TrackerPullRequest, TrackerReading } from './workstreams.js';
 
 /**
@@ -18,14 +19,43 @@ export interface WorkGroup {
    * an issue in a repository that several of them share. It stands under the group, never under a guess.
    */
   loose: { tasks: number; pullRequests: number };
+  /** The open asks of its threads that are in none of its workstreams, by the IDs of their cards. One without any group is in the first. */
+  askCards: string[];
+  /** When the person is needed next for what is in the group and in none of its workstreams, an ask of a thread too. */
+  nextNeeded: WorkstreamNeed | null;
+  /** As in `FoundWorkstream`. */
+  thenNeeded: WorkstreamNeed | null;
 }
 
 /**
- * How a workstream stands, the one that needs the person first. `waiting` is one that stands still until somebody else does
- * something. One thing that waits for somebody does not make it that, as long as anything else there goes on.
+ * How a workstream stands, the one that needs the person first. `done` is one in which an agent has finished something that
+ * the person has not looked at yet, also while others are at work there. `waiting` is one that stands still until somebody
+ * else does something. One thing that waits for somebody does not make it that, as long as anything else there goes on.
  */
-export const WORKSTREAM_STANDINGS = ['needs_you', 'moving', 'waiting', 'quiet'] as const;
+export const WORKSTREAM_STANDINGS = ['needs_you', 'done', 'moving', 'waiting', 'quiet'] as const;
 export type WorkstreamStanding = (typeof WORKSTREAM_STANDINGS)[number];
+
+/**
+ * When the person is needed next, and for what. It is a `WhenPoint` as it stands, so `when-needed.ts` says under which day
+ * it belongs and in which words.
+ */
+export interface WorkstreamNeed {
+  /** For what, in one short line. */
+  what: string;
+  /** An agent has stopped or a run has failed, and nobody gave a day, so it waits today. */
+  now: boolean;
+  /** The day, such as "2026-12-29". Null without one: it waits `now`, or it holds nobody up. */
+  day: string | null;
+  /** The moment. Null when only the day is known, and then no page shows a time. */
+  at: string | null;
+  /** `by`: until then at the latest. `from`: not before it. */
+  is: Needed['is'];
+  /** The card of the ask, which opens in the panel. Null when it is none. It can be one that the person put off. */
+  card: string | null;
+  /** The task or the pull request, as in `WorkstreamWait`. Null for an ask. */
+  about: string | null;
+  url: string | null;
+}
 
 /** `t3_project` is a T3 project that has no repository. One that has a repository is shown as that repository. */
 export const WORK_PLACE_KINDS = ['repository', 'linear', 'plane', 't3_project'] as const;
@@ -103,6 +133,38 @@ export type WorkBuildStage = (typeof WORK_BUILD_STAGES)[number];
 export type WorkBuildCounts = Record<WorkBuildStage, number>;
 export const NO_BUILDS: Readonly<WorkBuildCounts> = { running: 0, held: 0, review: 0, ready: 0, idle: 0, landed: 0 };
 
+/**
+ * A piece of work that an agent has finished in a conversation of the person's, and that they have not looked at yet. A
+ * conversation has one at most: a newer one takes the place of the older one.
+ */
+export interface FinishedWork {
+  /** Of this one piece. The next one of the same conversation has another. */
+  id: string;
+  /** Its conversation, as the calls under `/api/threads` take it, on whichever machine it is. */
+  threadId: string;
+  /** The title of that conversation. */
+  thread: string;
+  /** `t3-thread://v2/<environmentId>/<threadId>`, as of a `WorkAgent`. */
+  link: string;
+  machine: string;
+  /** What is finished, in one line. */
+  what: string;
+  /** How to look at it or try it, in one line. */
+  look: string | null;
+  /** Where to look, such as the pull request or the page. */
+  url: string | null;
+  /** When the agent said so. */
+  at: string;
+  /** Who says that it is finished: the plan, or the first look, which goes by what T3 knows for sure. */
+  by: 'plan' | 'rule';
+}
+
+/** The same in the detail, with what the agent wrote. */
+export interface FinishedReport extends FinishedWork {
+  /** The whole message in which it says that it is done, as Markdown. Null when T3 no longer has it. */
+  report: string | null;
+}
+
 /** One thing the person is working on. */
 export interface FoundWorkstream {
   /** Stays the same for good. It is never made from the name. */
@@ -122,10 +184,20 @@ export interface FoundWorkstream {
    * says so once for each time. Null for every other one.
    */
   backSince: string | null;
+  /** `needs_you` only when the person is needed there by today, on their clock as the server knows it, and else the same as `apart`. */
   standing: WorkstreamStanding;
-  /** Where it stands, in one line. Null when there is nothing to say. */
+  /** How it stands apart from what needs the person. A page that shows a need for a later day calmly says this beside it. */
+  apart: Exclude<WorkstreamStanding, 'needs_you'>;
+  /** The first of all that needs the person there, whenever that is: overdue, then what waits now, then by its time. Null when nothing does. */
+  nextNeeded: WorkstreamNeed | null;
+  /**
+   * The first after that one that is not overdue, so that what is long overdue does not hide what is still ahead. After one
+   * that waits now it is the first with another time. Null when there is none.
+   */
+  thenNeeded: WorkstreamNeed | null;
+  /** Where it stands, in one line. What needs the person on a later day is in `nextNeeded` alone. Null when there is nothing to say. */
   status: string | null;
-  /** Null when no task, pull request or ask names a next step. */
+  /** Null when no task, pull request or ask names a next step. An ask or a review that holds nobody up today is none. */
   next: WorkstreamStep | null;
   /** Who holds it up while it is `waiting`, by first name, each once. Any other one has nobody here, and what waits for others in it is in its detail. */
   waitsOn: string[];
@@ -133,6 +205,8 @@ export interface FoundWorkstream {
   asks: number;
   /** The cards of those asks, the most urgent first, so that a press on the number can open them there. */
   askCards: string[];
+  /** The newest first, also when it needs the person first. */
+  finished: FinishedWork[];
   counts: { threads: number; tasks: number; pullRequests: number };
   /** Null without a tracker, and when one was read only in part: then no number would be right. */
   progress: WorkProgress | null;
@@ -143,10 +217,11 @@ export interface FoundWorkstream {
 }
 
 /**
- * Why the plan did not sort the list on screen. `not_agreed`: one is picked, and the person has not said
- * yet that it may read the names. `off`: tidying is off or paused, so nothing goes to a plan.
+ * Why the plan did not sort the list on screen. `no_t3`: there is no T3 on this computer to have a plan, which no
+ * page speaks of. `not_agreed`: one is picked, and the person has not said yet that it may read the names. `off`:
+ * tidying is off or paused, so nothing goes to a plan.
  */
-export const WORKSTREAMS_WITHOUT_PLAN = ['no_plan', 'not_agreed', 'off', 'no_room', 'no_answer'] as const;
+export const WORKSTREAMS_WITHOUT_PLAN = ['no_t3', 'no_plan', 'not_agreed', 'off', 'no_room', 'no_answer'] as const;
 
 /**
  * Why the person took one out of the list. `out_of_date`: it is over, and comes back only when they write there again.
@@ -181,6 +256,8 @@ export interface WorkstreamsFinding {
   /** The same in words for the person, with what they can do about it. */
   note: string | null;
   foundAt: string | null;
+  /** No look has been through since the start, also after one that failed. What the list then says of tasks and reviews is from before, or is not there yet. */
+  unread: boolean;
   /** Machines whose threads have not arrived since the start, by name. Their work stands as it was last seen. */
   missing: string[];
 }
@@ -235,6 +312,9 @@ export interface FoundPullRequest extends TrackerPullRequest {
 
 /** `GET /api/workstreams/:id`, read when one is opened. */
 export interface FoundWorkstreamDetail extends FoundWorkstream, WorkBuildsAnswer {
+  finished: FinishedReport[];
+  /** What was finished there and no longer waits for a look: looked at, answered, or 14 days old. The newest first, ten at most. */
+  finishedBefore: FinishedWork[];
   /** What waits, the person's own first. */
   waits: WorkstreamWait[];
   tasks: FoundTask[];
@@ -460,6 +540,16 @@ export interface WorkstreamChange extends ContextChange {
 
 /** `POST /api/workstreams/:id/dismiss`. One that is gone already answers with the list, and with no error. */
 export type WorkstreamDismiss = { why: 'out_of_date' | 'wrong' } | { why: 'duplicate'; of: string };
+
+/**
+ * Two calls about a finished piece have no shape of their own.
+ *
+ * `POST /api/workstreams/finished/:id/seen`: it looks good. That sends nothing to anybody. It answers as every change does,
+ * with the `undo` that takes it back, and for a piece that is gone already with the list and no error.
+ *
+ * `POST /api/workstreams/finished/:id/reply`: what to change about it, for the agent. It takes a `finishedReplyRequestSchema`
+ * and answers as the reply to a card does. Once T3 has the message, the piece ends.
+ */
 
 /** `POST /api/workstreams/:id/merge`. Everything of that workstream goes into this one, as with a duplicate. */
 export interface WorkstreamMerge {

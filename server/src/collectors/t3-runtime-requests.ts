@@ -4,13 +4,13 @@ import { signInLine, type CardSignIn } from '@dusk/shared/t3-sign-ins';
 import { isValidThreadId } from '../actions/t3-dispatch.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
-import { withoutLongRuns } from '../long-texts.js';
+import { lineOf, withoutLongRuns } from '../long-texts.js';
 import { NOT_PENDING } from '../t3-host/asks.js';
 import { headline, howItEnded, keep, questionOf, signInEnd, told, UNREAD_QUESTION, type KeptQuestion } from '../t3-host/questions.js';
 import { withoutCodes } from '../t3-host/sign-ins.js';
 import { signInItem, type SignIn } from '../t3-host/types.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
-import { buildSqlExclusionClauses, cardDeadline, itemDeadline, listedThreadSql, runT3Sql, SETTLED_THREAD_SQL, withT3KeptReads } from './t3.js';
+import { buildSqlExclusionClauses, cardDeadline, itemDeadline, runT3Sql, SETTLED_THREAD_SQL, TOP_THREAD_SQL, withT3KeptReads } from './t3.js';
 import { eligibleThread, restoreThreadLinks, safeRequestUrl } from './t3-sign-in-links.js';
 
 export { unmaskThreadLinksViaCli } from './t3-sign-in-links.js';
@@ -129,7 +129,7 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
     kind: decision ? 'decision' : 'auth_grant',
     workspace: classifyWorkspace(config, threadTitle),
     priority, basePriority: priority, score: decision ? 85 : 116, status: 'open',
-    title: `${threadTitle}: ${summary}`, summary, body,
+    title: `${threadTitle}: ${lineOf(summary, 300)}`, summary, body,
     recommendedDefault: null,
     ...cardDeadline(request.type === 'approval_request'
       ? [itemDeadline(text(request.prompt || request.reason), null, row.created_at)] : items),
@@ -195,6 +195,7 @@ async function restoreRequestLinks(config: RuntimeConfig, rows: RuntimeRow[]): P
   }
 }
 
+/** Every question, approval and sign-in T3 itself waits for a person in, also in a thread that an agent opened. */
 export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<RuntimeCollection> {
   const rows = new Map<string, RuntimeRow>();
   const exclusions = buildSqlExclusionClauses(config, 't.title');
@@ -220,10 +221,7 @@ export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<R
       CROSS JOIN orchestration_v2_projection_turn_items i ON i.thread_id = t.thread_id
       WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
         AND NOT ${SETTLED_THREAD_SQL}
-        AND json_extract(t.payload_json, '$.createdBy') = 'user'
-        AND json_extract(t.payload_json, '$.parentThreadId') IS NULL
-        AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
-        AND ${listedThreadSql('t.thread_id')}
+        AND ${TOP_THREAD_SQL}
         ${exclusions}
         AND i.type IN ${REQUEST_TYPES}
         AND i.status IN ${ACTIVE_STATES}

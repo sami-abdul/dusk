@@ -208,6 +208,7 @@ function restingLine(item: CommsItem | null, name: string, nowMs: number): strin
     case 'handled_by_team': return `A teammate answered. The last message came ${when}.`;
     case 'for_someone_else': return `The last message came ${when}. It was for somebody else.`;
     case 'resolved_by_reconciler': return `It was answered already. The last message came ${when}.`;
+    case 'dismissed': return `You dismissed it. The last message came ${when}.`;
     default: return `The last message came ${when}.`;
   }
 }
