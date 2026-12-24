@@ -15,17 +15,17 @@ import {
 } from '@/components/InboxView';
 import { revealQueueRow } from '@/components/inbox/queue-place';
 import {
-  buildWorkstreamLaunchPayload,
-  clearNewWorkstreamDraft,
-  clearPendingWorkstreamLaunch,
-  isWorkstreamLaunchInFlight,
-  NEW_WORKSTREAM_PENDING_LAUNCH_KEY,
-  NewWorkstreamModal,
-  readNewWorkstreamDraft,
-  readPendingWorkstreamLaunch,
-  resetNewWorkstreamLaunchTrackerForTest,
-  writeNewWorkstreamDraft,
-} from '@/components/NewWorkstreamModal';
+  clearDraft,
+  EMPTY_FORM,
+  forgetPendingStart,
+  forgetRunningForTest,
+  PENDING_START_KEY,
+  pendingStart,
+  readDraft,
+  startRequest,
+  writeDraft,
+} from '@/components/new-thread/starts';
+import { NewWorkstreamModal } from '@/components/NewWorkstreamModal';
 import {
   buildExpectedReplyItems,
   clearAllSentHistory,
@@ -73,7 +73,7 @@ import {
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { CardDetail } from '@/components/inbox/CardDetail';
-import { parseT3RuntimeRequest, safeT3Link, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
+import { parseT3RuntimeRequest, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import {
   clearThreadTimelineCache,
   createThreadTimelineController,
@@ -333,7 +333,7 @@ afterEach(() => {
   clearAllCardOutboxes();
   clearAllSentHistory();
   clearThreadTimelineCache();
-  resetNewWorkstreamLaunchTrackerForTest();
+  forgetRunningForTest();
   resetShortcutGuardForTest();
   setActiveChunkRecoveryCardId(null);
   vi.useRealTimers();
@@ -433,14 +433,11 @@ describe('PR #12 Round 1 — Fix 2: Chunk preload recovery preserves unsent New 
 
     try {
       // 1. Persisted New Workstream modal draft blocks auto-reload (both vite:preloadError and ChunkErrorBoundary)
-      writeNewWorkstreamDraft({
+      writeDraft('all', {
+        ...EMPTY_FORM,
         projectId: 'proj-alpha',
         title: 'Synthetic rollout task',
         message: 'Verify the synthetic staging plan without discarding this draft.',
-        useWorktree: false,
-        worktreeRef: 'main',
-        branchName: '',
-        uncertainLaunch: null,
       });
 
       expect(hasUnsentWork()).toBe(true);
@@ -469,7 +466,7 @@ describe('PR #12 Round 1 — Fix 2: Chunk preload recovery preserves unsent New 
       expect(reload).not.toHaveBeenCalled();
 
       // 2. Rendering NewWorkstreamModal restores the persisted prompt & title across reloads
-      const restored = readNewWorkstreamDraft();
+      const restored = readDraft('all');
       expect(restored?.message).toBe(
         'Verify the synthetic staging plan without discarding this draft.'
       );
@@ -488,7 +485,7 @@ describe('PR #12 Round 1 — Fix 2: Chunk preload recovery preserves unsent New 
       );
 
       // 3. Registered guard callback alone blocks auto-reload even if sessionStorage draft is empty
-      clearNewWorkstreamDraft();
+      clearDraft('all');
       expect(canAutoReloadOnChunkError()).toBe(true);
 
       let modalDirty = true;
@@ -3053,8 +3050,6 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
     await expect(api.settleThread('th-full-1')).rejects.toMatchObject({ status: 403, message: 'Settle directly in T3' });
     await expect(api.settleThread('th-full-1')).resolves.toMatchObject({ ok: true, snapshot: next });
     await expect(api.settleThread('th-full-1')).rejects.toMatchObject({ status: 502, message: 'T3 RPC unavailable' });
-    expect(safeT3Link('javascript:alert(1)')).toBeNull();
-    expect(safeT3Link('https://t3.example.test/threads/th-full-1')).toBe('https://t3.example.test/threads/th-full-1');
   });
 
   it('8. qualifies empty open Inbox state when T3 coverage is partial instead of claiming "You\'re caught up"', () => {
@@ -3161,13 +3156,6 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       clientRequestId: 'rev-1',
       confirmNotDelivered: true,
     });
-    await api.startThread({ projectId: 'proj-alpha', message: 'Start', clientRequestId: 'ws-1' });
-    await api.startThread({
-      projectId: 'proj-alpha',
-      message: 'Start',
-      clientRequestId: 'ws-1',
-      confirmNotDelivered: true,
-    });
     await pr11Api.startThreadWithEffort({
       projectId: 'proj-alpha',
       message: 'Start effort',
@@ -3188,8 +3176,6 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
     expect(sentBodies[5].body.confirmNotDelivered).toBe(true);
     expect(sentBodies[6].body.confirmNotDelivered).toBeUndefined();
     expect(sentBodies[7].body.confirmNotDelivered).toBe(true);
-    expect(sentBodies[8].body.confirmNotDelivered).toBeUndefined();
-    expect(sentBodies[9].body.confirmNotDelivered).toBe(true);
 
     // 2. useCardReply: initial reply & decide omit confirmNotDelivered; explicit retryUnconfirmed after Verify sends confirmNotDelivered: true
     for (const mode of ['reply', 'decide'] as const) {
@@ -3307,41 +3293,13 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
     const commsSrc = readFileSync(new URL('../../components/comms/DraftComposer.tsx', import.meta.url), 'utf8');
     expect(commsSrc).toMatch(/data-retry-revision[\s\S]{0,400}confirmNotDelivered:\s*true/);
 
-    // 4. NewWorkstreamModal: initial launch payload omits confirmNotDelivered; explicit Retry launch sets confirmNotDelivered: true
-    const initialLaunchPayload = buildWorkstreamLaunchPayload({
-      projectId: 'proj-alpha',
-      message: 'Audit rollout',
-      selectedSub: 'default',
-      model: '',
-      effort: null,
-      effortOptionId: null,
-      useWorktree: false,
-      worktreeRef: 'main',
-      branchName: '',
-      clientRequestId: 'ws-cnd-1',
-    });
-    expect(initialLaunchPayload.confirmNotDelivered).toBeUndefined();
-    const retryLaunchPayload = buildWorkstreamLaunchPayload({
-      projectId: 'proj-alpha',
-      message: 'Audit rollout',
-      selectedSub: 'default',
-      model: '',
-      effort: null,
-      effortOptionId: null,
-      useWorktree: false,
-      worktreeRef: 'main',
-      branchName: '',
-      clientRequestId: 'ws-cnd-1',
-      confirmNotDelivered: true,
-    });
-    expect(retryLaunchPayload.confirmNotDelivered).toBe(true);
-    expect(retryLaunchPayload.clientRequestId).toBe('ws-cnd-1');
-
-    const modalSrc = readFileSync(
-      new URL('../../components/NewWorkstreamModal.tsx', import.meta.url),
-      'utf8'
-    );
-    expect(modalSrc).toMatch(/data-retry-launch[\s\S]{0,300}confirmNotDelivered:\s*true/);
+    // 4. A new thread through the `t3` command: the first request omits confirmNotDelivered, a further try sets it
+    const start = {
+      id: 'ws-cnd-1', scope: 'all', project: 'Alpha', machine: null, running: true, inWorktree: false,
+      form: { ...EMPTY_FORM, projectId: 'proj-alpha', message: 'Audit rollout' },
+    };
+    expect(startRequest(start).confirmNotDelivered).toBeUndefined();
+    expect(startRequest(start, true)).toMatchObject({ clientRequestId: 'ws-cnd-1', confirmNotDelivered: true });
   });
 });
 
@@ -4633,7 +4591,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     expect(appSrc).toContain('inert={anyOverlayOpen || undefined}');
     expect(appSrc).toContain('label="Command Palette"');
     expect(appSrc).toContain('label="Activity Drawer"');
-    expect(appSrc).toContain('label="New Workstream"');
+    expect(appSrc).toContain('label="Start a new thread"');
     expect(appSrc).toContain('label="Keyboard shortcuts"');
     const paletteSrc = readFileSync(new URL('../../components/CommandPalette.tsx', import.meta.url), 'utf8');
     expect(paletteSrc).toContain('useLayoutEffect');
@@ -5516,7 +5474,6 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     const onClose = vi.fn(() => {
       isOpen = false;
     });
-    const onStarted = vi.fn();
     let modalTree: ReactNode;
 
     function ModalHarness() {
@@ -5526,7 +5483,6 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
         snapshot,
         workspaceFilter: 'ws-alpha',
         onSnapshot,
-        onStarted,
       });
       return null;
     }
@@ -5563,31 +5519,27 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     expect(startSpy).toHaveBeenCalledTimes(1);
     const firstClientRequestId = startSpy.mock.calls[0][0].clientRequestId!;
     expect(firstClientRequestId).toBeTruthy();
-    expect(entries.has(NEW_WORKSTREAM_PENDING_LAUNCH_KEY)).toBe(true);
-    const persisted = readPendingWorkstreamLaunch();
-    expect(persisted?.status).toBe('pending');
-    expect(persisted?.clientRequestId).toBe(firstClientRequestId);
-    expect(persisted?.payload.projectId).toBe('proj-alpha');
-    expect(persisted?.payload.title).toBe('Ship launch guard');
-    expect(persisted?.payload.prompt).toBe('Run staging smoke checks before rollout.');
-    expect(isWorkstreamLaunchInFlight(firstClientRequestId)).toBe(true);
+    expect(entries.has(PENDING_START_KEY)).toBe(true);
+    expect(pendingStart()).toMatchObject({
+      id: firstClientRequestId,
+      running: true,
+      form: { projectId: 'proj-alpha', title: 'Ship launch guard', message: 'Run staging smoke checks before rollout.' },
+    });
 
     // 2. Escape closes modal while POST is still in flight -> pending launch is NOT cleared!
-    const closeBtn = findElementByProp(modalTree, (p) => p['aria-label'] === 'Close modal');
+    const closeBtn = findElementByProp(modalTree, (p) => p['aria-label'] === 'Close');
     await act(async () => {
       (closeBtn!.onClick as () => void)();
     });
     expect(isOpen).toBe(false);
     await act(async () => root.render(<ModalHarness />));
-    expect(readPendingWorkstreamLaunch()?.clientRequestId).toBe(firstClientRequestId);
+    expect(pendingStart()?.id).toBe(firstClientRequestId);
 
-    // 3. Reopen while STILL in flight -> Launch button stays disabled ("Launching...") and cannot dispatch a second job
+    // 3. Reopen while STILL in flight -> the button stays disabled and shows that it works, and cannot dispatch a second job
     isOpen = true;
     await act(async () => root.render(<ModalHarness />));
     const submitBtnWhileInFlight = findElementByProp(modalTree, (p) => p.type === 'submit');
-    expect(submitBtnWhileInFlight?.disabled).toBe(true);
-    const pendingNotice = findElementByProp(modalTree, (p) => p['data-pending-launch'] === true);
-    expect(pendingNotice).toBeDefined();
+    expect(submitBtnWhileInFlight).toMatchObject({ disabled: true, loading: true });
 
     // 4. Close again via Escape, then let POST resolve 200 WHILE CLOSED -> clears storage, updates snapshot, reopen is cleanly blank!
     isOpen = false;
@@ -5596,9 +5548,8 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
       resolveStart({ ok: true, threadId: 'th-new-1', threadLink: null, snapshot: nextSnapshot });
       await Promise.resolve();
     });
-    expect(isWorkstreamLaunchInFlight(firstClientRequestId)).toBe(false);
-    expect(readPendingWorkstreamLaunch()).toBeNull();
-    expect(readNewWorkstreamDraft()).toBeNull();
+    expect(pendingStart()).toBeNull();
+    expect(readDraft('ws-alpha')).toBeNull();
     expect(onSnapshot).toHaveBeenCalledWith(nextSnapshot);
 
     isOpen = true;
@@ -5651,10 +5602,10 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     const reloadedClientRequestId = startSpy.mock.calls[0][0].clientRequestId!;
     await act(async () => root2.unmount());
 
-    // Simulate reload: JS memory cleared (inFlightLaunchesByRequestId empty), sessionStorage preserved!
-    resetNewWorkstreamLaunchTrackerForTest();
-    expect(readPendingWorkstreamLaunch()?.status).toBe('pending');
-    expect(readPendingWorkstreamLaunch()?.clientRequestId).toBe(reloadedClientRequestId);
+    // Simulate reload: JS memory cleared, sessionStorage preserved!
+    expect(pendingStart()?.running).toBe(true);
+    forgetRunningForTest();
+    expect(pendingStart()).toMatchObject({ id: reloadedClientRequestId, running: false });
 
     const root3 = createRoot({
       nodeType: 1,
@@ -5670,7 +5621,6 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     expect(uncertainBanner).toBeDefined();
     const blindSubmitBtn = findElementByProp(modalTree, (p) => p.type === 'submit');
     expect(blindSubmitBtn?.disabled).toBe(true);
-    expect(readPendingWorkstreamLaunch()?.status).toBe('uncertain');
 
     // Explicit Retry reuses the EXACT clientRequestId + confirmNotDelivered: true
     const retryBtn = findElementByProp(modalTree, (p) => p['data-retry-launch'] === true);
@@ -5687,7 +5637,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
       resolveSecond({ ok: true, threadId: 'th-retried', threadLink: null, snapshot: nextSnapshot });
       await Promise.resolve();
     });
-    clearPendingWorkstreamLaunch();
+    forgetPendingStart();
     await act(async () => root3.unmount());
   });
 
@@ -5774,8 +5724,8 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     expect(startSpy).toHaveBeenCalledTimes(1);
     expect(startSpy.mock.calls[0][0].projectId).toBe('proj-beta');
     expect(isOpen).toBe(false);
-    expect(readNewWorkstreamDraft()).toBeNull();
-    expect(readPendingWorkstreamLaunch()).toBeNull();
+    expect(readDraft('ws-beta')).toBeNull();
+    expect(pendingStart()).toBeNull();
 
     // Commit closed state (mimicking App.tsx keeping NewWorkstreamModal mounted with open={false})
     await act(async () => root.render(<ScopedHarness />));
@@ -5813,7 +5763,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
   it('11. launch-archived & workspace-scoped unsent drafts: isolates unsent drafts per workspace and never silently pairs a disappeared project with defaultProjectId', async () => {
     installSessionStorage();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    resetNewWorkstreamLaunchTrackerForTest();
+    forgetRunningForTest();
 
     const fullSnapshot = makeSnapshot({
       workspaces: [
@@ -5833,19 +5783,12 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     });
 
     // 1. User writes an unsent Beta brief under ws-beta (saved to sessionStorage, no launch yet)
-    writeNewWorkstreamDraft(
-      {
-        workspace: 'ws-beta',
-        projectId: 'proj-beta',
-        title: 'Beta only title',
-        message: 'Beta-only confidential brief.',
-        useWorktree: false,
-        worktreeRef: 'main',
-        branchName: '',
-        uncertainLaunch: null,
-      },
-      'ws-beta'
-    );
+    writeDraft('ws-beta', {
+      ...EMPTY_FORM,
+      projectId: 'proj-beta',
+      title: 'Beta only title',
+      message: 'Beta-only confidential brief.',
+    });
 
     const mountModal = async (snap: DashboardSnapshot, ws: string) => {
       let modalTree: ReactNode;
@@ -5893,40 +5836,33 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     );
     expect(findElementByProp(betaAfterArchived.tree(), (p) => p.id === 'nw-project')?.value).toBe('');
     expect(
-      findElementByProp(betaAfterArchived.tree(), (p) => p['data-missing-project-warning'] === 'true')
+      findElementByProp(betaAfterArchived.tree(), (p) => p['data-start-problem'] === 'gone')
     ).toBeTruthy();
     const launchBtn = findElementByProp(betaAfterArchived.tree(), (p) => p.type === 'submit');
     expect(launchBtn?.disabled).toBe(true);
     await betaAfterArchived.unmount();
 
     // Also verify the 'all' scope draft when saved project disappears
-    writeNewWorkstreamDraft(
-      {
-        workspace: 'all',
-        projectId: 'proj-beta',
-        title: 'All-scope Beta brief',
-        message: 'Beta brief started from All view.',
-        useWorktree: false,
-        worktreeRef: 'main',
-        branchName: '',
-        uncertainLaunch: null,
-      },
-      'all'
-    );
+    writeDraft('all', {
+      ...EMPTY_FORM,
+      projectId: 'proj-beta',
+      title: 'All-scope Beta brief',
+      message: 'Beta brief started from All view.',
+    });
     const allAfterArchived = await mountModal(betaArchivedSnapshot, 'all');
     expect(findElementByProp(allAfterArchived.tree(), (p) => p.id === 'nw-project')?.value).toBe('');
     expect(findElementByProp(allAfterArchived.tree(), (p) => p.type === 'submit')?.disabled).toBe(true);
     await allAfterArchived.unmount();
   });
 
-  it('13. launch-two-drafts: launching or discarding in a scoped workspace preserves an unrelated All-workspaces draft', async () => {
+  it('13. launch-two-drafts: launching or taking back in a scoped workspace preserves an unrelated All-workspaces draft', async () => {
     installSessionStorage();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    clearNewWorkstreamDraft('all');
-    clearNewWorkstreamDraft('ws-alpha');
-    clearNewWorkstreamDraft('ws-beta');
-    clearPendingWorkstreamLaunch();
-    resetNewWorkstreamLaunchTrackerForTest();
+    clearDraft('all');
+    clearDraft('ws-alpha');
+    clearDraft('ws-beta');
+    forgetPendingStart();
+    forgetRunningForTest();
 
     const fullSnapshot: DashboardSnapshot = makeSnapshot({
       workspaces: [
@@ -5940,19 +5876,12 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     });
 
     // 1. User saves an unsent Beta brief under 'all' scope (e.g. before reload)
-    writeNewWorkstreamDraft(
-      {
-        workspace: 'all',
-        projectId: 'proj-beta',
-        title: 'Beta all-scope title',
-        message: 'Unrelated Beta brief saved under All.',
-        useWorktree: false,
-        worktreeRef: 'main',
-        branchName: '',
-        uncertainLaunch: null,
-      },
-      'all'
-    );
+    writeDraft('all', {
+      ...EMPTY_FORM,
+      projectId: 'proj-beta',
+      title: 'Beta all-scope title',
+      message: 'Unrelated Beta brief saved under All.',
+    });
 
     const startSpy = vi.spyOn(pr11Api, 'startThreadWithEffort').mockResolvedValueOnce({
       ok: true,
@@ -6002,9 +5931,9 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     await act(async () => root.render(<Harness />));
 
     expect(startSpy).toHaveBeenCalledTimes(1);
-    expect(readNewWorkstreamDraft('ws-alpha')).toBeNull();
+    expect(readDraft('ws-alpha')).toBeNull();
     // Unrelated 'all' draft MUST survive the successful Alpha launch!
-    expect(readNewWorkstreamDraft('all')).toMatchObject({
+    expect(readDraft('all')).toMatchObject({
       projectId: 'proj-beta',
       title: 'Beta all-scope title',
       message: 'Unrelated Beta brief saved under All.',
@@ -6020,7 +5949,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     );
     await act(async () => root.unmount());
 
-    // 3. Discarding an uncertain Alpha launch (even while opened from 'all') MUST NOT wipe 'all''s Beta draft
+    // 3. Taking back an uncertain Alpha launch (even while opened from 'all') MUST NOT touch 'all''s Beta draft
     startSpy.mockRejectedValueOnce(new Error('Failed to fetch'));
     openProp = true;
     wsProp = 'ws-alpha';
@@ -6049,28 +5978,24 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
         preventDefault() {},
       });
     });
-    // Switch to 'all' while Alpha's uncertain launch is active, then click Discard
+    // Switch to 'all' while Alpha's uncertain launch is active, then take its text back
     wsProp = 'all';
     await act(async () => root2.render(<Harness />));
-    const discardBtn = findElementByProp(
-      modalTree,
-      (p) => p.type === 'button' && typeof p.onClick === 'function' && String(p.children).includes('Discard')
-    );
-    expect(discardBtn).toBeTruthy();
+    const takeBackBtn = findElementByProp(modalTree, (p) => p['data-discard-uncertain-launch'] === true);
+    expect(takeBackBtn).toBeTruthy();
     await act(async () => {
-      (discardBtn?.onClick as (() => void) | undefined)?.();
+      (takeBackBtn?.onClick as (() => void) | undefined)?.();
     });
 
-    expect(readNewWorkstreamDraft('ws-alpha')).toBeNull();
-    expect(readNewWorkstreamDraft('all')).toMatchObject({
+    // The text goes back to the workspace it was typed for, and stays on the screen to be changed
+    expect(pendingStart()).toBeNull();
+    expect(readDraft('ws-alpha')?.message).toBe('Uncertain Alpha task.');
+    expect(findElementByProp(modalTree, (p) => p.id === 'nw-message')?.value).toBe('Uncertain Alpha task.');
+    expect(readDraft('all')).toMatchObject({
       projectId: 'proj-beta',
       title: 'Beta all-scope title',
       message: 'Unrelated Beta brief saved under All.',
     });
-    // Modal in 'all' restores the preserved 'all' Beta brief rather than wiping it
-    expect(findElementByProp(modalTree, (p) => p.id === 'nw-message')?.value).toBe(
-      'Unrelated Beta brief saved under All.'
-    );
 
     await act(async () => root2.unmount());
     startSpy.mockRestore();
@@ -6141,10 +6066,10 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
   it('16. restore-target.mjs & HealthView with nothing checked: preserves saved Beta target+fields across Alpha Close->All reopen->Launch, and never says that everything works', async () => {
     installSessionStorage();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    clearPendingWorkstreamLaunch();
-    clearNewWorkstreamDraft('all');
-    clearNewWorkstreamDraft('ws-alpha');
-    resetNewWorkstreamLaunchTrackerForTest();
+    forgetPendingStart();
+    clearDraft('all');
+    clearDraft('ws-alpha');
+    forgetRunningForTest();
 
     const snap = makeSnapshot({
       workspaces: [
@@ -6190,23 +6115,16 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     });
 
     // Seed saved 'all' Beta draft with custom fields (as if persisted before reload)
-    writeNewWorkstreamDraft(
-      {
-        workspace: 'all',
-        projectId: 'proj-beta',
-        title: 'Beta branding title',
-        message: 'Only Beta, review the sample branding for the Beta project.',
-        selectedSub: 'codex_primary',
-        model: 'gpt-6-codex',
-        effort: 'max',
-        effortOptionId: 'reasoningEffort',
-        useWorktree: true,
-        worktreeRef: 'release-v2',
-        branchName: 'feat/beta-branding',
-        uncertainLaunch: null,
-      },
-      'all'
-    );
+    writeDraft('all', {
+      machineId: '',
+      projectId: 'proj-beta',
+      title: 'Beta branding title',
+      message: 'Only Beta, review the sample branding for the Beta project.',
+      plan: { providerId: 'codex_primary', model: 'gpt-6-codex', effort: 'max', effortOptionId: 'reasoningEffort' },
+      useWorktree: true,
+      worktreeRef: 'release-v2',
+      branchName: 'feat/beta-branding',
+    });
 
     const root = createRoot({
       nodeType: 1,
@@ -6252,8 +6170,8 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
       (closeBtn?.onClick as (() => void) | undefined)?.();
     });
     expect(findElementByProp(modalTree, (p) => p.id === 'nw-message')).toBeUndefined();
-    expect(readNewWorkstreamDraft('ws-alpha')).toMatchObject({ message: 'A separate Alpha brief.' });
-    expect(readNewWorkstreamDraft('all')).toMatchObject({ projectId: 'proj-beta' });
+    expect(readDraft('ws-alpha')).toMatchObject({ message: 'A separate Alpha brief.' });
+    expect(readDraft('all')).toMatchObject({ projectId: 'proj-beta' });
 
     // 2. Return to 'all', reopen modal, and immediately submit Launch
     await act(async () => {
@@ -6264,7 +6182,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     expect({
       proj: findElementByProp(modalTree, (p) => p.id === 'nw-project')?.value,
       msg: findElementByProp(modalTree, (p) => p.id === 'nw-message')?.value,
-      draftAll: readNewWorkstreamDraft('all'),
+      draftAll: readDraft('all'),
     }).toMatchObject({
       proj: 'proj-beta',
       msg: 'Only Beta, review the sample branding for the Beta project.',
@@ -6285,6 +6203,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
       message: 'Only Beta, review the sample branding for the Beta project.',
       provider: 'codex_primary',
       model: 'gpt-6-codex',
+      effort: 'max',
       worktree: 'release-v2',
       branch: 'feat/beta-branding',
     });
@@ -6381,26 +6300,10 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     });
 
     // 2. notify-drafts: background workspaceFilter switch while modal is open MUST NOT overwrite or erase 'all' Beta draft
-    resetNewWorkstreamLaunchTrackerForTest();
-    clearNewWorkstreamDraft('all');
-    clearNewWorkstreamDraft('ws-alpha');
-    writeNewWorkstreamDraft(
-      {
-        workspace: 'all',
-        projectId: 'proj-beta',
-        title: 'Beta all title',
-        message: 'Saved Beta brief under All.',
-        selectedSub: 'default',
-        model: '',
-        effort: null,
-        effortOptionId: null,
-        useWorktree: false,
-        worktreeRef: 'main',
-        branchName: '',
-        uncertainLaunch: null,
-      },
-      'all'
-    );
+    forgetRunningForTest();
+    clearDraft('all');
+    clearDraft('ws-alpha');
+    writeDraft('all', { ...EMPTY_FORM, projectId: 'proj-beta', title: 'Beta all title', message: 'Saved Beta brief under All.' });
     const modalSnap = makeSnapshot({
       projects: [
         { id: 'proj-alpha', title: 'Alpha QA', workspace: 'ws-alpha', defaultProvider: null, defaultModel: null },
@@ -6439,12 +6342,12 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     });
     await act(async () => setWs('all'));
     // 'all' Beta draft MUST remain completely untouched!
-    expect(readNewWorkstreamDraft('all')).toMatchObject({
+    expect(readDraft('all')).toMatchObject({
       projectId: 'proj-beta',
       title: 'Beta all title',
       message: 'Saved Beta brief under All.',
     });
-    expect(readNewWorkstreamDraft('ws-alpha')?.message).toBe('In-progress Alpha note.');
+    expect(readDraft('ws-alpha')?.message).toBe('In-progress Alpha note.');
     await act(async () => root.unmount());
 
     // 3. Missive internal comments render with Internal comment label and NO delivered double-ticks

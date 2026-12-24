@@ -70,6 +70,14 @@ describe('queue order', () => {
     expect(getUrgencyLevel(answered, NOW)).toBe('normal');
   });
 
+  it('shows a fault as high whatever a rule made of it, and an offer as what it is', () => {
+    const level = (checkId: string, patch: Partial<InboxCard>) => getUrgencyLevel(card({ kind: 'connector_alert', metadata: { checkId }, ...patch }), NOW);
+    const priorities = ['low', 'normal', 'high'] as const;
+    expect(priorities.map((priority) => level('connector:github', { priority }))).toEqual(['high', 'high', 'high']);
+    expect(priorities.map((priority) => level('connect-machine', { priority }))).toEqual(['low', 'normal', 'high']);
+    expect(level('connect-machine', { priority: 'low', dueAt: at(1) })).toBe('high');
+  });
+
   it('counts answers again once the ask itself changes', () => {
     const reasked = card({
       askMessageId: 'ask-2', metadata: { answeredDecisions: { askMessageId: 'ask-1', items: { 0: {} } } },
