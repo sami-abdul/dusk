@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import { askerStillIn, SIGNED_OUT } from '../access/asker.js';
 import { t3CliBaseArgs, t3CliProblem } from '../adapters/t3-cli.js';
 import { type T3McpClient, t3MutationStatus } from '../services/t3-mcp.js';
 import type { RuntimeConfig } from '../types.js';
@@ -124,6 +125,7 @@ export async function dispatchToT3Thread(
   }
   const base = t3CliBaseArgs(config);
   if (!base) return { ok: false, stdout: '', stderr: t3CliProblem(config, true), failedBeforeDelivery: true };
+  if (!askerStillIn()) return { ok: false, stdout: '', stderr: SIGNED_OUT, failedBeforeDelivery: true, refused: true };
 
   return new Promise((resolve) => {
     const child = spawn(config.t3CliBin, ['thread', 'send', ...base, '--json', threadId, '-'], {
@@ -235,6 +237,7 @@ export async function configureT3Thread(
   }
   const base = t3CliBaseArgs(config);
   if (!base) return { ok: false, stdout: '', stderr: t3CliProblem(config) };
+  if (!askerStillIn()) return { ok: false, stdout: '', stderr: SIGNED_OUT };
 
   try {
     const { stdout, stderr } = await execFileAsync(
@@ -462,6 +465,7 @@ export async function startT3Thread(
 
   const base = t3CliBaseArgs(config);
   if (!base) return { ok: false, threadId: null, stdout: '', stderr: t3CliProblem(config), failedBeforeDelivery: true };
+  if (!askerStillIn()) return { ok: false, threadId: null, stdout: '', stderr: SIGNED_OUT, failedBeforeDelivery: true };
   const args: string[] = ['thread', 'start', ...base, '--json'];
   const cleanTitle = opts.title?.replace(/[\r\n\0\t]+/g, ' ').trim();
   if (cleanTitle) {

@@ -517,6 +517,11 @@ describe('when onboarding opens', () => {
     expect(initialMode(stateDto({ shouldAutoStart: false }), true)).toBe('preview');
   });
 
+  it('leaves setup to the computer when a phone got in with a code meanwhile', () => {
+    expect(initialMode(stateDto(), false, true)).toBeNull();
+    expect(initialMode(stateDto(), true, true)).toBe('preview');
+  });
+
   it('reads and removes the preview flag', () => {
     expect(previewRequested('?onboarding=1')).toBe(true);
     expect(previewRequested('?view=inbox&onboarding=preview')).toBe(true);

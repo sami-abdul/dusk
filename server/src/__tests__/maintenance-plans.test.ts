@@ -9,8 +9,8 @@ import { OnboardingStore } from '../onboarding/store.js';
 import { AutomationService, NONE_NOTE, PICK_CARD_ID, PLAN_CARD_ID, WAITING_NOTE } from '../services/automation.js';
 import { listTidyingPlans, MaintenancePlanner } from '../services/maintenance-plans.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
-import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
-import type { RuntimeConfig } from '../types.js';
+import { parseProviderLimits, type T3ProviderLimits } from '../t3-host/provider-limits.js';
+import type { RuntimeConfig, SubscriptionStatus } from '../types.js';
 
 let directory: string;
 const file = (name: string) => path.join(directory, name);
@@ -329,6 +329,95 @@ describe('the list of plans setup and Settings show', () => {
     // An answer over a minute old says nothing about now.
     now = 90_000;
     expect(await room()).toBeNull();
+  });
+});
+
+describe('the room in every plan', () => {
+  const rooms = (t3Limits: () => Promise<T3ProviderLimits[] | null>, extra: object = {}) => new MaintenancePlanner({
+    getCatalog: async () => ({ live: false, providers: [] }), canRun: () => false, t3Limits,
+    listSubscriptions: () => [{ providerId: 'opencode', fiveHourPct: 100, sevenDayPct: 40, quotaExhausted: true } as SubscriptionStatus],
+    ...extra,
+  });
+
+  it('is what T3 says of each, those tidying cannot run on too, and nothing the kit read', async () => {
+    const planner = rooms(async () => [
+      limits('claude-main', 30),
+      limits('antigravity', 100, { driver: 'antigravity' }),
+      limits('cursor', null, { driver: 'cursor', auth: 'unauthenticated' }),
+      limits('opencode', null, { driver: 'opencode' }),
+    ]);
+    expect(await planner.rooms()).toMatchObject({
+      'claude-main': { headroomPct: 70, healthy: true, source: 't3' },
+      antigravity: { headroomPct: 0, exhausted: true, healthy: false },
+      cursor: { healthy: false, note: 'Signed out in T3' },
+      opencode: { headroomPct: null, exhausted: false, healthy: true, source: null },
+    });
+  });
+
+  /** One plan at 10:00 with the windows T3 gives it: their names, how much is used, and when they reset. */
+  const plan = async (driver: string, windows: Record<string, [number, string?] | [number, string | undefined, object]>) => {
+    const answer = parseProviderLimits({ providers: [{ instanceId: 'plan', driver, enabled: true, installed: true, status: 'ready', auth: { status: 'authenticated' }, usageLimits: {
+      windows: Object.entries(windows).map(([id, [usedPercent, at, more]]) => ({ id, kind: 'other', label: id, usedPercent, ...(at ? { resetsAt: `2026-08-01T${at}:00.000Z` } : {}), ...more })),
+    } }] });
+    const { headroomPct, someLess, resetsAt } = (await rooms(async () => answer, { now: () => Date.parse('2026-08-01T10:00:00.000Z') }).rooms()).plan;
+    return [headroomPct, someLess, resetsAt?.slice(11, 16) ?? null];
+  };
+  const models = { modelIds: ['one/model'] };
+
+  it.each<[string, string, Parameters<typeof plan>[1], [number | null, boolean, string | null]]>([
+    ['goes by the fullest window', 'claudeAgent', { five_hour: [20], seven_day: [30] }, [70, false, null]],
+    ['leaves out the week for one model, and says that some have less', 'claudeAgent', { five_hour: [20], seven_day: [30], seven_day_opus: [100, '18:00'] }, [70, true, null]],
+    ['says nothing of a model that has as much or more', 'claudeAgent', { seven_day: [30], seven_day_opus: [30.2], seven_day_haiku: [5] }, [70, false, null]],
+    ['leaves out a used-up limit for spending beside the plan', 'claudeAgent', { five_hour: [20], monthly_spend: [100] }, [80, false, null]],
+    ['goes by that limit where the plan has nothing else', 'claudeAgent', { monthly_spend: [100] }, [0, false, null]],
+    ['leaves out what one person of a workspace may spend', 'codex', { primary: [10], secondary: [25], individual: [100] }, [75, false, null]],
+    ['has the room of the kind of models with more of it', 'cursor', { totalPercentUsed: [60], autoPercentUsed: [5], apiPercentUsed: [100] }, [95, true, null]],
+    ['goes by the whole where Cursor counts one kind', 'cursor', { totalPercentUsed: [60], autoPercentUsed: [60] }, [40, false, null]],
+    ['has the room of the family of models with more of it', 'antigravity', { 'gemini-5h': [10], 'gemini-weekly': [40], '3p-5h': [100, '14:00'] }, [60, true, null]],
+    ['is full once both families are, until the first has room', 'antigravity', { 'gemini-5h': [100, '12:00'], 'gemini-weekly': [100, '16:00'], '3p-5h': [100, '14:00'] }, [0, false, '14:00']],
+    ['is full until a family has room, though the first does not say when', 'antigravity', { 'gemini-weekly': [100], '3p-5h': [100, '14:00'] }, [0, false, '14:00']],
+    ['is full until a family has room, though the second does not say when', 'antigravity', { 'gemini-weekly': [100, '16:00'], '3p-5h': [100] }, [0, false, '16:00']],
+    ['leaves out a budget for chosen models', 'opencode', { go_weekly: [20], budget_a: [100, undefined, models], budget_b: [90, undefined, { providerIds: ['one'] }] }, [80, true, null]],
+    ['leaves out a budget whose list of models is empty, as T3 does', 'opencode', { go_weekly: [20], budget_a: [100, undefined, { modelIds: [] }] }, [80, true, null]],
+    ['is not known where only such budgets are', 'opencode', { budget_a: [100, undefined, models] }, [null, false, null]],
+    ['counts a window whose name or list T3 sends in another shape', 'opencode', { go_5h: [20], go_weekly: [90, undefined, { id: 7, modelIds: null, providerIds: 'one' }] }, [10, false, null]],
+    ['counts a window that has reset since T3 read it as unused', 'codex', { primary: [100, '09:59'], secondary: [35, '18:00'] }, [65, false, null]],
+    ['is all there once every window has', 'claudeAgent', { five_hour: [100, '09:00'], seven_day: [80, '10:00'], monthly_spend: [100] }, [100, false, null]],
+    ['is all there for one family once its windows have, though the other is full', 'antigravity', { 'gemini-weekly': [100, '16:00'], '3p-5h': [100, '09:00'] }, [100, true, null]],
+  ])('%s, on %s', async (_, driver, windows, room) => {
+    expect(await plan(driver, windows)).toEqual(room);
+  });
+
+  it('asks T3 once for lists that open while it is slow to answer', async () => {
+    const waiting: ((answer: T3ProviderLimits[] | null) => void)[] = [];
+    const planner = rooms(() => new Promise((resolve) => { waiting.push(resolve); }));
+    const both = Promise.all([planner.rooms(), planner.rooms()]);
+    expect(waiting).toHaveLength(1);
+    waiting[0](null);
+    expect(await both).toEqual([{}, {}]);
+    const next = planner.rooms();
+    expect(waiting).toHaveLength(2);
+    waiting[1]([limits('claude-main', 30)]);
+    expect(await next).toHaveProperty('claude-main');
+  });
+
+  it('is an answer of the last minute, and nothing once T3 is silent, though tidying still lists the plans', async () => {
+    let now = 0;
+    const t3Limits = vi.fn(async (): Promise<T3ProviderLimits[] | null> => [limits('claude-main', 30)]);
+    const planner = rooms(t3Limits, { now: () => now });
+    expect(await planner.rooms()).toHaveProperty('claude-main');
+    now = 50_000;
+    expect(await planner.rooms()).toHaveProperty('claude-main');
+    expect(t3Limits).toHaveBeenCalledOnce();
+    now = 90_000;
+    t3Limits.mockResolvedValue(null);
+    expect(await planner.rooms()).toEqual({});
+  });
+
+  it('is nothing while T3 runs under another profile', async () => {
+    const t3Limits = vi.fn(async () => [limits('claude-main', 30)]);
+    expect(await rooms(t3Limits, { profileProblem: () => 'another profile' }).rooms()).toEqual({});
+    expect(t3Limits).not.toHaveBeenCalled();
   });
 });
 
