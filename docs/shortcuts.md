@@ -47,6 +47,7 @@ C and R work on a group too, once a press on its name has chosen it.
 |---|---|
 | `J` `↓` | Next person |
 | `K` `↑` | Previous person |
+| `E` | Dismiss from Waiting on you |
 
 ## Decisions
 

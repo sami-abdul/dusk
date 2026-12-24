@@ -1,4 +1,5 @@
 import { memo, useRef } from 'react';
+import { Loader2 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { isClosedDraft, rowTimes, type CommsPerson, type PeopleSort, type PersonHit } from '@/lib/comms-people';
@@ -50,13 +51,16 @@ export interface PersonRowProps {
   groupLabel: string | null;
   registerItem: (index: number, el: HTMLElement | null) => void;
   onOpen: (hit: PersonHit) => void;
+  /** Clears waiting conversations of this person from "Waiting on you". Omitted on touch rows. */
+  onDismiss?: (person: CommsPerson) => void;
+  dismissing?: boolean;
 }
 
 /** One person: who they are, whose turn it is and since when, and the last line. */
 export const PersonRow = memo(function PersonRow({
-  hit, index, selected, nowMs, query, sort, inNeedsYou, groupLabel, registerItem, onOpen,
+  hit, index, selected, nowMs, query, sort, inNeedsYou, groupLabel, registerItem, onOpen, onDismiss, dismissing = false,
 }: PersonRowProps) {
-  const ref = useRef<HTMLButtonElement>(null);
+  const ref = useRef<HTMLDivElement>(null);
   useRegisterFluidHoverItem(registerItem, index, ref);
   const { person, found } = hit;
   const closed = person.conversations.some(isClosedDraft);
@@ -68,20 +72,10 @@ export const PersonRow = memo(function PersonRow({
   const sender = !found && person.lastLine?.sender ? `${shortName({ kind: 'person', name: person.lastLine.sender })}: ` : '';
   const heavy = selected || turn === 'you';
   const moment = turn === 'you' ? `Your turn since ${fullMoment(person.waitingSince ?? at)}` : fullMoment(at);
+  const canDismiss = turn === 'you' && Boolean(onDismiss);
 
   return (
-    <button
-      ref={ref}
-      type="button"
-      onClick={() => onOpen(hit)}
-      aria-current={selected ? 'true' : undefined}
-      data-comms-row
-      data-person-id={person.id}
-      data-comms-id={found?.itemId ?? person.conversations[0]?.itemId}
-      data-next={person.next}
-      data-attention={person.next === 'you' ? 'waiting_on_you' : person.next === 'draft' ? 'draft' : 'quiet'}
-      className="relative flex h-[54px] w-full shrink-0 items-center gap-2.5 rounded-xl pr-2.5 pl-2 text-left focus-ring-on-top"
-    >
+    <div ref={ref} className="group relative flex h-[54px] w-full shrink-0 items-center rounded-xl">
       {selected && (
         <motion.span
           layoutId="comms-selected"
@@ -89,48 +83,85 @@ export const PersonRow = memo(function PersonRow({
           className="pointer-events-none absolute inset-0 rounded-xl bg-[var(--selected)]"
         />
       )}
-      <PersonAvatar
-        name={person.name}
-        group={person.kind === 'group'}
-        icon={spoken ? channelIcon(spoken.channel) : undefined}
-        className="z-10"
-      />
-      <span className="relative z-10 flex min-w-0 flex-1 flex-col">
-        <span className="flex items-baseline gap-2">
-          <span
-            className="min-w-0 flex-1 truncate text-[13px] leading-[20px] text-[var(--ink)] transition-[font-variation-settings] duration-100"
-            style={{ fontVariationSettings: heavy ? '"wght" 590' : '"wght" 440' }}
-          >
-            <Marked text={person.name} query={query} />
-            {groupLabel && <span className="text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 400' }}>{` · ${groupLabel}`}</span>}
+      <button
+        type="button"
+        onClick={() => onOpen(hit)}
+        aria-current={selected ? 'true' : undefined}
+        data-comms-row
+        data-person-id={person.id}
+        data-comms-id={found?.itemId ?? person.conversations[0]?.itemId}
+        data-next={person.next}
+        data-attention={person.next === 'you' ? 'waiting_on_you' : person.next === 'draft' ? 'draft' : 'quiet'}
+        className="relative flex h-full w-full items-center gap-2.5 rounded-xl pr-2.5 pl-2 text-left focus-ring-on-top"
+      >
+        <PersonAvatar
+          name={person.name}
+          group={person.kind === 'group'}
+          icon={spoken ? channelIcon(spoken.channel) : undefined}
+          className="z-10"
+        />
+        <span className="relative z-10 flex min-w-0 flex-1 flex-col">
+          <span className="flex items-baseline gap-2">
+            <span
+              className="min-w-0 flex-1 truncate text-[13px] leading-[20px] text-[var(--ink)] transition-[font-variation-settings] duration-100"
+              style={{ fontVariationSettings: heavy ? '"wght" 590' : '"wght" 440' }}
+            >
+              <Marked text={person.name} query={query} />
+              {groupLabel && <span className="text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 400' }}>{` · ${groupLabel}`}</span>}
+            </span>
+            <span
+              className={cn(
+                'flex shrink-0 items-baseline gap-1.5 text-[11px] leading-[16px]',
+                canDismiss && (dismissing ? 'opacity-0' : 'transition-opacity duration-100 group-hover:opacity-0 group-focus-within:opacity-0')
+              )}
+              title={moment || undefined}
+            >
+              {word && (
+                <span data-turn={turn} className={TURN_INK[turn]} style={{ fontVariationSettings: turn === 'you' ? '"wght" 560' : '"wght" 460' }}>
+                  {word}
+                </span>
+              )}
+              <time dateTime={at ?? undefined} className="tabular-nums text-[var(--ink-tertiary)]">{shortAge(at, nowMs)}</time>
+            </span>
           </span>
-          <span className="flex shrink-0 items-baseline gap-1.5 text-[11px] leading-[16px]" title={moment || undefined}>
-            {word && (
-              <span data-turn={turn} className={TURN_INK[turn]} style={{ fontVariationSettings: turn === 'you' ? '"wght" 560' : '"wght" 460' }}>
-                {word}
+          <span className="flex items-baseline gap-2 text-[12px] leading-[17px] text-[var(--ink-secondary)]">
+            <span className="min-w-0 flex-1 truncate">
+              {line ? (
+                <>
+                  {unsent ?? (line.fromYou ? 'You: ' : sender)}
+                  <Marked text={plainLine(line.text)} query={query} />
+                </>
+              ) : (
+                'No messages yet'
+              )}
+            </span>
+            {waitingSince && (
+              <span data-row-waits className="shrink-0 text-[11px] leading-[16px] tabular-nums text-[var(--ink-tertiary)]">
+                waiting {shortAge(waitingSince, nowMs)}
               </span>
             )}
-            <time dateTime={at ?? undefined} className="tabular-nums text-[var(--ink-tertiary)]">{shortAge(at, nowMs)}</time>
           </span>
         </span>
-        <span className="flex items-baseline gap-2 text-[12px] leading-[17px] text-[var(--ink-secondary)]">
-          <span className="min-w-0 flex-1 truncate">
-            {line ? (
-              <>
-                {unsent ?? (line.fromYou ? 'You: ' : sender)}
-                <Marked text={plainLine(line.text)} query={query} />
-              </>
-            ) : (
-              'No messages yet'
-            )}
-          </span>
-          {waitingSince && (
-            <span data-row-waits className="shrink-0 text-[11px] leading-[16px] tabular-nums text-[var(--ink-tertiary)]">
-              waiting {shortAge(waitingSince, nowMs)}
-            </span>
+      </button>
+      {canDismiss && (
+        <button
+          type="button"
+          data-comms-dismiss="row"
+          aria-label={`Dismiss ${person.name}`}
+          disabled={dismissing}
+          onClick={() => onDismiss!(person)}
+          className={cn(
+            'absolute top-[6px] right-2 z-20 inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-[var(--hairline-strong)] bg-[var(--surface-raised)] px-2 text-[11px] leading-[16px] font-medium text-[var(--ink-secondary)] shadow-xs outline-none transition-[opacity,color,border-color,background-color] duration-100',
+            'hover:border-[var(--ink-tertiary)] hover:bg-[var(--surface)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-60',
+            dismissing
+              ? 'opacity-100'
+              : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100'
           )}
-        </span>
-      </span>
-    </button>
+        >
+          {dismissing && <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />}
+          Dismiss
+        </button>
+      )}
+    </div>
   );
 });

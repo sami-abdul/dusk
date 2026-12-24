@@ -1,16 +1,34 @@
-import { useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api } from '@/lib/api';
 import { isPendingDraft } from '@/lib/comms';
 import { endDraft, keptDrafts } from '@/lib/comms-held-drafts';
-import { hasClosedDraft, itemsToArchive, waitingDrafts } from '@/lib/comms-people';
+import {
+  hasClosedDraft,
+  inTab,
+  itemsToArchive,
+  itemsToDismiss,
+  personItemsToDismiss,
+  waitingDrafts,
+  type ChannelFilter,
+  type CommsPerson,
+  type PeopleDirectory,
+} from '@/lib/comms-people';
 import { clearUncertainCommsRevision } from '@/lib/comms-revision';
 import { forgetTyped } from '@/lib/comms-typed';
 import { errorWords, shortName } from '@/lib/comms-words';
 import { sha256Hex } from '@/lib/draft-store';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
-import type { ArchiveAction } from './ConversationHeader';
+import type { ArchiveAction, DismissAction } from './ConversationHeader';
 import type { OpenView } from './useOpenConversation';
+
+function expectedOf(item: CommsItem) {
+  return {
+    expectedBodyHash: sha256Hex(item.fullText),
+    expectedEventId: item.sourceMessageId ?? null,
+    expectedLastInboundAt: item.lastInboundAt ?? item.lastActivityAt ?? item.createdAt ?? null,
+  };
+}
 
 /**
  * Puts the open conversation away, with the drafts in it or only those. The server gets what stood
@@ -34,11 +52,7 @@ export function useArchive({ view, onSnapshot, onArchived }: {
     let after: DashboardSnapshot | undefined;
     try {
       for (const item of items) {
-        const res = await api.confirmComms(item.id, 'archive', undefined, {
-          expectedBodyHash: sha256Hex(item.fullText),
-          expectedEventId: item.sourceMessageId ?? null,
-          expectedLastInboundAt: item.lastInboundAt ?? item.lastActivityAt ?? item.createdAt ?? null,
-        });
+        const res = await api.confirmComms(item.id, 'archive', undefined, expectedOf(item));
         clearUncertainCommsRevision(item.workspace, item.id);
         if (isPendingDraft(item)) forgetTyped(item, keptDrafts(waitingDrafts(view.person)));
         endDraft(item.id);
@@ -63,4 +77,107 @@ export function useArchive({ view, onSnapshot, onArchived }: {
     onAll: () => void putAway([...messages, ...drafts]),
     onDrafts: messages.length > 0 && drafts.length > 0 ? () => void putAway(drafts) : null,
   };
+}
+
+/**
+ * Dismisses waiting conversations from "Waiting on you" while keeping them under All and leaving
+ * drafts alone. Sends the last seen event so a newly arrived message is never dismissed unseen,
+ * and offers Undo on the toast.
+ */
+export function useDismiss({ view, directory, group, channel, onSnapshot, onDismissed }: {
+  view: OpenView | null;
+  directory: PeopleDirectory;
+  group: string;
+  channel: ChannelFilter;
+  onSnapshot: (snapshot: DashboardSnapshot) => void;
+  onDismissed: () => void;
+}): {
+  conversation: DismissAction | null;
+  dismissPerson: (person: CommsPerson) => void;
+  isBusy: (personId: string) => boolean;
+} {
+  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
+  const busyRef = useRef(new Set<string>());
+  const setBusy = useCallback((personId: string, on: boolean) => {
+    if (on) busyRef.current.add(personId);
+    else busyRef.current.delete(personId);
+    setBusyIds(new Set(busyRef.current));
+  }, []);
+
+  const restore = useCallback(async (items: readonly CommsItem[]) => {
+    let putBack = 0;
+    try {
+      for (const item of items) {
+        const res = await api.confirmComms(item.id, 'undismiss', undefined, {
+          expectedEventId: item.sourceMessageId ?? null,
+          expectedLastInboundAt: item.lastInboundAt ?? item.lastActivityAt ?? item.createdAt ?? null,
+        });
+        putBack += 1;
+        onSnapshot(res.snapshot);
+      }
+    } catch (error) {
+      toast.error(putBack > 0 ? 'Only a part was put back' : 'Could not undo', { description: errorWords(error) });
+    }
+  }, [onSnapshot]);
+
+  const dismissItems = useCallback(async (person: CommsPerson, items: readonly CommsItem[], isOpenPerson: boolean) => {
+    if (items.length === 0 || busyRef.current.has(person.id)) return;
+    setBusy(person.id, true);
+    const done: CommsItem[] = [];
+    let after: DashboardSnapshot | undefined;
+    const name = shortName(person);
+    let undoStarted = false;
+    const undo = () => {
+      if (undoStarted) return;
+      undoStarted = true;
+      void restore(done);
+    };
+    try {
+      for (const item of items) {
+        const res = await api.confirmComms(item.id, 'dismiss', undefined, expectedOf(item));
+        done.push(item);
+        after = res.snapshot;
+        onSnapshot(after);
+      }
+      const afterPerson = after?.people?.find(({ id }) => id === person.id) ??
+        after?.people?.find(({ conversations }) => conversations.some(({ itemId }) => done.some((d) => d.id === itemId)));
+      const stillWaitsElsewhere = Boolean(afterPerson && afterPerson.next === 'you');
+      const stillWaitsHere = Boolean(afterPerson && inTab(afterPerson, 'waiting_on_you', directory.inNeedsYou, channel, group));
+      toast('Dismissed', {
+        description: stillWaitsElsewhere
+          ? `${name} still waits on another channel.`
+          : `${name} stays under All and comes back with the next message.`,
+        action: { label: 'Undo', onAction: undo },
+      });
+      if (isOpenPerson && !stillWaitsHere) onDismissed();
+    } catch (error) {
+      if (done.length > 0) {
+        toast.error('Only a part was dismissed', {
+          description: errorWords(error),
+          action: { label: 'Undo', onAction: undo },
+        });
+      } else {
+        toast.error('Not dismissed', { description: errorWords(error) });
+      }
+    } finally {
+      setBusy(person.id, false);
+    }
+  }, [setBusy, onSnapshot, restore, directory.inNeedsYou, channel, group, onDismissed]);
+
+  const openItems = view && view.status === 'open' ? itemsToDismiss(view.thread) : [];
+  const conversation: DismissAction | null = view && openItems.length > 0
+    ? {
+        busy: busyIds.has(view.person.id),
+        onDismiss: () => void dismissItems(view.person, openItems, true),
+      }
+    : null;
+
+  const dismissPerson = useCallback((person: CommsPerson) => {
+    const items = personItemsToDismiss(person, directory.items, group, channel);
+    void dismissItems(person, items, view?.person.id === person.id);
+  }, [directory.items, group, channel, dismissItems, view?.person.id]);
+
+  const isBusy = useCallback((personId: string) => busyIds.has(personId), [busyIds]);
+
+  return { conversation, dismissPerson, isBusy };
 }

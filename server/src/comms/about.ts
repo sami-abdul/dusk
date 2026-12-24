@@ -157,6 +157,7 @@ function restingLine(item: CommsItem | undefined): string {
     case 'bridge_stub': return `${BRAND.name} cannot show the last message, such as a photo or a voice note. Open the app to see it.`;
     case 'unparsed': return `${BRAND.name} cannot tell who wrote last.`;
     case 'resolved_by_reconciler': return 'This was answered already. Nobody waits for you.';
+    case 'dismissed': return 'You dismissed this. Nobody waits for you.';
     default: return 'Nobody waits for an answer.';
   }
 }

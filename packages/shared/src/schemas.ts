@@ -265,6 +265,7 @@ export const commsItemSchema = z.object({
   waitReason: z.enum([
     'operator_replied', 'automated', 'acknowledged', 'call', 'unparsed',
     'archive_backfill', 'bridge_stub', 'handled_by_team', 'resolved_by_reconciler', 'for_someone_else',
+    'dismissed',
   ]).nullable().optional(),
   contact: z.string(),
   subject: z.string(),
@@ -688,7 +689,7 @@ export const cardPriorityRequestSchema = cardExpectations.extend({
 
 /** `POST /api/comms/:id/action`. Records what the operator did. It never sends anything. */
 export const commsActionRequestSchema = z.object({
-  action: z.enum(['approved_sent', 'archive', 'request_revision']),
+  action: z.enum(['approved_sent', 'archive', 'request_revision', 'dismiss', 'undismiss']),
   revisionNote: z.string().max(4000).optional(),
   expectedBodyHash: z.string().min(1).max(128).optional(),
   expectedContact: z.string().max(256).nullable().optional(),

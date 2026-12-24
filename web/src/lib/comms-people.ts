@@ -700,6 +700,27 @@ export function itemsToArchive(thread: CommsThread): { messages: CommsItem[]; dr
   };
 }
 
+/** Waiting conversations in a thread that Dismiss clears. Drafts stay where they are. */
+export function itemsToDismiss(thread: CommsThread): CommsItem[] {
+  return thread.entries.flatMap(({ conversation, item }) =>
+    item && conversation.next === 'you' && isWaitingOnOperator(item) ? [item] : []
+  );
+}
+
+/** Waiting conversations of a person in the open list that Dismiss on a row clears. Drafts stay where they are. */
+export function personItemsToDismiss(
+  person: CommsPerson,
+  items: ReadonlyMap<string, CommsItem>,
+  group = 'all',
+  channel: ChannelFilter = 'all'
+): CommsItem[] {
+  return onlyOn(conversationsIn(person, group), channel).flatMap((conversation) => {
+    if (conversation.kind === 'draft' || conversation.next !== 'you') return [];
+    const item = items.get(conversation.itemId);
+    return item && isWaitingOnOperator(item) ? [item] : [];
+  });
+}
+
 /** When the oldest message without an answer came. */
 export function waitingSinceOf(item: CommsItem): string | null {
   if (!isWaitingOnOperator(item)) return null;

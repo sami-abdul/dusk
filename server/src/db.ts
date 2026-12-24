@@ -155,6 +155,22 @@ function suppressionKey(item: CommsItem): string {
   return 'comms_suppression:' + crypto.createHash('sha256').update(key).digest('hex');
 }
 
+type SuppressedWaitReason = 'resolved_by_reconciler' | 'dismissed';
+const DISMISSED_SUPPRESSION_PREFIX = 'dismissed:';
+
+/** Encodes a suppressed event key and its wait reason; plain hex remains `resolved_by_reconciler` for existing rows. */
+function encodeSuppression(eventKey: string, reason: SuppressedWaitReason): string {
+  return reason === 'dismissed' ? `${DISMISSED_SUPPRESSION_PREFIX}${eventKey}` : eventKey;
+}
+
+function decodeSuppression(raw: string | null): { key: string; reason: SuppressedWaitReason } | null {
+  if (raw === null) return null;
+  if (raw.startsWith(DISMISSED_SUPPRESSION_PREFIX)) {
+    return { key: raw.slice(DISMISSED_SUPPRESSION_PREFIX.length), reason: 'dismissed' };
+  }
+  return { key: raw, reason: 'resolved_by_reconciler' };
+}
+
 export function normalizeCommsChannel(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return 'Unknown';
@@ -3723,18 +3739,18 @@ export class Store {
     if (compared?.older ?? (changed && existing && isOlderCopy(item, existing))) return;
 
     const suppression = suppressionKey({ ...item, channel: normalizedChannel, conversationKey });
-    let storedSuppression = this.getMeta(suppression);
-    if (!changed && storedSuppression !== null && storedSuppression === existingEventKey && storedSuppression !== eventKey) {
+    let storedSuppression = decodeSuppression(this.getMeta(suppression));
+    if (!changed && storedSuppression !== null && storedSuppression.key === existingEventKey && storedSuppression.key !== eventKey) {
       // The same messages under another key: what was settled stays settled.
-      this.setMeta(suppression, eventKey);
-      storedSuppression = eventKey;
+      this.setMeta(suppression, encodeSuppression(eventKey, storedSuppression.reason));
+      storedSuppression = { key: eventKey, reason: storedSuppression.reason };
     }
     const suppressed = Boolean(
       inbound &&
-      (storedSuppression === eventKey ||
-        (storedSuppression !== null &&
-          existing &&
-          (storedSuppression === legacyCommsEventKey(existing) || storedSuppression === notedKey) &&
+      storedSuppression !== null &&
+      (storedSuppression.key === eventKey ||
+        (existing &&
+          (storedSuppression.key === legacyCommsEventKey(existing) || storedSuppression.key === notedKey) &&
           commsEventKey(existing) === eventKey))
     );
     if (changed && !suppressed) this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppression);
@@ -3745,7 +3761,7 @@ export class Store {
       ? existing.state
       : suppressed ? 'waiting' : item.state;
     const waitReason: CommsWaitReason | null = state !== 'waiting' ? null
-      : suppressed ? 'resolved_by_reconciler' : item.waitReason ?? null;
+      : suppressed ? storedSuppression!.reason : item.waitReason ?? null;
     const effectiveUpdatedAt =
       existing &&
       (existing.state === 'approved' || existing.state === 'archived') &&
@@ -3847,12 +3863,32 @@ export class Store {
     if (!current || current.direction !== 'inbound' || current.state !== 'needs_reply' ||
         current.workspace !== item.workspace || commsEventKey(current) !== commsEventKey(item)) return false;
     this.runInTransaction(() => {
-      if (reason === 'resolved_by_reconciler') {
-        this.setMeta(suppressionKey(current), commsEventKey(current));
+      if (reason === 'resolved_by_reconciler' || reason === 'dismissed') {
+        this.setMeta(suppressionKey(current), encodeSuppression(commsEventKey(current), reason));
       }
       this.db.prepare("UPDATE comms_items SET state = 'waiting', wait_reason = ? WHERE id = ?")
         .run(reason, item.id);
       if (current.linkedReply) this.closeLinkedCommsCard(item.id);
+    });
+    return true;
+  }
+
+  /** Puts a dismissed conversation back under "Waiting on you" when nothing newer has arrived. */
+  restoreDismissedCommsEvent(item: CommsItem): boolean {
+    const current = this.getCommsById(item.id);
+    if (!current || current.direction !== 'inbound' || current.state !== 'waiting' ||
+        current.waitReason !== 'dismissed' || current.workspace !== item.workspace ||
+        commsEventKey(current) !== commsEventKey(item)) return false;
+    this.runInTransaction(() => {
+      this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppressionKey(current));
+      this.db.prepare("UPDATE comms_items SET state = 'needs_reply', wait_reason = NULL WHERE id = ?")
+        .run(item.id);
+      if (current.linkedReply) {
+        const card = this.getCardByFingerprint(item.id);
+        if (card?.kind === 'linked_item' && card.status === 'done' && card.resolutionNote === 'comms_closed') {
+          this.updateCardStatus(card.id, 'open');
+        }
+      }
     });
     return true;
   }
@@ -3999,13 +4035,17 @@ export class Store {
       const item = repaired(before);
       if (item === before) continue;
       // A message from an account that it no longer lists waits for nothing, and gives no reason.
-      const settled = before.state === 'archived' || before.state === 'approved' || before.waitReason === 'resolved_by_reconciler' ||
+      const settled = before.state === 'archived' || before.state === 'approved' ||
+        before.waitReason === 'resolved_by_reconciler' || before.waitReason === 'dismissed' ||
         Boolean(before.linkedReply && before.state === 'waiting' && !before.waitReason);
       const { direction, state, waitReason } = settled ? before : item;
       // Without this the next read would take it for a new message, and bring back what was put away.
       const key = commsEventKey(item);
       const suppression = suppressionKey(before);
-      if (this.getMeta(suppression) === commsEventKey(before)) this.setMeta(suppression, key);
+      const priorSuppression = decodeSuppression(this.getMeta(suppression));
+      if (priorSuppression?.key === commsEventKey(before)) {
+        this.setMeta(suppression, encodeSuppression(key, priorSuppression.reason));
+      }
       write.run(JSON.stringify(item.messages), direction, state, waitReason ?? null, item.sourceMessageId ?? null, item.lastInboundAt ?? null,
         item.keyAt ?? null, key, id);
       if (!item.linkedReply || state === before.state) continue;

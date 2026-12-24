@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CommandPalette } from '@/components/CommandPalette';
 import { CommsView } from '@/components/CommsView';
+import { useCommsKeys } from '@/components/comms/useCommsKeys';
 import { AboutPanel } from '@/components/comms/AboutPanel';
 import { ConversationColumn, type ConversationColumnProps } from '@/components/comms/ConversationColumn';
 import { PeopleColumn, type PeopleColumnProps } from '@/components/comms/PeopleColumn';
@@ -262,6 +263,55 @@ describe('the Comms screen', () => {
       await screen.unmount();
       vi.useRealTimers();
     });
+  });
+
+  it('shows Dismiss on waiting rows on pointer screens and on the Your turn line everywhere, without crowding phone rows', () => {
+    const desktop = drawn([dana, mira], { initialTab: 'all' });
+    const rowButtons = desktop.markup.match(/data-comms-dismiss="row"/g) ?? [];
+    expect(rowButtons).toHaveLength(1);
+    expect(desktop.markup).toContain('aria-label="Dismiss Dana Reyes"');
+    expect(desktop.markup).not.toContain('aria-label="Dismiss Mira Holt"');
+    expect(desktop.markup).toContain('data-comms-dismiss="conversation"');
+
+    // On a phone, rows stay uncrowded while the open conversation's "Your turn" line keeps Dismiss
+    const phoneList = drawn([dana, mira], { phone: true });
+    expect(phoneList.markup).not.toContain('data-comms-dismiss="row"');
+    const phoneDetail = drawn([dana, mira], { phone: true, jumpRequest: { commsId: 'dana', nonce: 1 }, selectedId: 'dana' });
+    expect(phoneDetail.markup).toContain('data-comms-dismiss="conversation"');
+  });
+
+  it('binds E in Comms to dismiss what waits, ignoring repeat presses', async () => {
+    installBrowser();
+    vi.stubGlobal('Element', class {});
+    vi.stubGlobal('HTMLElement', class {});
+    vi.stubGlobal('document', { querySelector: () => null, addEventListener() {}, removeEventListener() {} });
+    const onDismiss = vi.fn(() => true);
+    const listRef = { current: null };
+    const detailRef = { current: null };
+    const hook = await mount(() => {
+      useCommsKeys({ step: null, dismiss: onDismiss, listRef, detailRef });
+      return null;
+    });
+    const fire = (init: Partial<KeyboardEvent>) => {
+      const event = Object.assign(new Event('keydown', { cancelable: true }), {
+        key: '',
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        repeat: false,
+        ...init,
+      });
+      window.dispatchEvent(event);
+      return event;
+    };
+    expect(fire({ key: 'e' }).defaultPrevented).toBe(true);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(fire({ key: 'e', repeat: true }).defaultPrevented).toBe(true);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(fire({ key: 'e', shiftKey: true }).defaultPrevented).toBe(false);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    await hook.unmount();
   });
 
   it('draws three hundred people at once in little markup', () => {
