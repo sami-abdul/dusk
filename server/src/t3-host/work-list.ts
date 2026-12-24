@@ -127,10 +127,11 @@ export function readWorkThread(raw: unknown): WorkThread | null {
   if (!read.success || read.data.archivedAt || read.data.deletedAt) return null;
   const { id, title, projectId, createdBy, parentThreadId, creationSource, branch, group, status, activeRunId, createdAt, ...more } = read.data;
   const pulls = new Map<string, WorkPull>();
+  // One that the person took off the thread stays in T3's list with this mark, and its branch can still name it.
+  const dismissed = new Set(more.pullRequests.filter(({ source }) => source === 'stack-dismissed').map(({ url }) => url));
   for (const one of [...more.pullRequests, more.linkedPullRequest, more.branchPullRequest]) {
     const repository = one && URL.canParse(one.url) ? repositoryAt(`${one.host ?? new URL(one.url).host}/${one.repository}`, one.repositoryWebUrl) : null;
-    // One that the person took off the thread stays in T3's list with this mark.
-    if (!one || !repository || one.source === 'stack-dismissed' || pulls.has(one.url)) continue;
+    if (!one || !repository || dismissed.has(one.url) || pulls.has(one.url)) continue;
     const { state = null, title: name = null, headBranch = null, updatedAt = null, mergedAt = null, closedAt = null } = one.snapshot ?? {};
     pulls.set(one.url, {
       repository, number: one.number, url: one.url, title: name, branch: headBranch, open: state === null || state === 'open', movedAt: updatedAt ?? mergedAt ?? closedAt,

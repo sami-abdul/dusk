@@ -1,7 +1,7 @@
 import type { WorkPlacePart } from '../../types.js';
 import { DAY, gather, GONE_MS, mayHold, ownerOf, type Place, type Pull, type Task, type Thread, type Work, type WorkFacts } from './facts.js';
 import { Groups, type SortedGroup, type Speaker, type Votes } from './groups.js';
-import { headOf, inside, isFolder, isHead, isKind, isName, isPeriod, keyWords, nameKey, partsOf, says, shown, slugWords, spell, telling, withoutVerb } from './names.js';
+import { after, headOf, inside, isFolder, isHead, isKind, isName, isPeriod, keyWords, nameKey, partsOf, says, shown, slugWords, spell, telling, withoutVerb } from './names.js';
 import { NAMED_BY, oneWork, PARTS, Piece, PLAIN, withoutPart, type About } from './piece.js';
 import { holdTasks, sharing, type PlaceShare } from './shares.js';
 import { atOnce, each, type Slices } from './slices.js';
@@ -226,7 +226,7 @@ class Sorter {
     if (known) return known;
     const slug = slugWords(place.name.split('/').at(-1) ?? place.name);
     const group = this.groups.before(slug.map(nameKey));
-    const words = slug.slice(group?.words.length ?? 0);
+    const words = after(slug, group?.words.length ?? 0);
     const about = { group: group?.key ?? null, text: spell(words), full: spell(slug), words: telling(words).map(nameKey) };
     this.aboutPlace.set(place.id, about);
     return about;
@@ -241,7 +241,7 @@ class Sorter {
     // One start alone is no group. "Kitchen: tiles" is about the kitchen tiles, and "Launch: Orbit" about Orbit.
     const said = shown(area && !isGroup && !isKind(area) ? `${area} ${inside(name)}` : name);
     const before = this.groups.before(said.split(' ').map(nameKey));
-    const text = before ? said.split(' ').slice(before.words.length).join(' ').replace(/^[^\p{L}\p{N}]+/u, '') : said;
+    const text = before ? after(said.split(' '), before.words.length).join(' ').replace(/^[^\p{L}\p{N}]+/u, '') : said;
     const group = (isGroup ? this.groups.named(area)?.key : null) ?? before?.key ?? null;
     return { group, text, full: isGroup ? `${shown(area)} ${inside(text)}` : said, words: keyWords(text) };
   }
@@ -364,7 +364,10 @@ class Sorter {
     const piece = held ?? this.make(saying.words);
     piece.join(saying.thread);
     piece.votes.add(saying.group, saying.by, saying.thread.ref);
-    if (saying.clear || isName(saying.text)) piece.call(saying, saying.coded ? NAMED_BY.tracker : NAMED_BY.thread);
+    // A thread that only goes into detail about this work never names it before the name that it has.
+    const isDetail = held !== undefined && saying.words.join(' ') !== held.key;
+    const by = saying.coded ? NAMED_BY.tracker : (isDetail ? held.names[0]?.by : undefined) ?? NAMED_BY.thread;
+    if (saying.clear || isName(saying.text)) piece.call(saying, by);
     if (saying.coded) piece.call({ text: shown(partsOf(saying.thread.title).name), full: saying.full }, NAMED_BY.slug);
   }
 
@@ -602,7 +605,8 @@ class Sorter {
       }
       const like = this.ofRepository(about.words, group) ?? this.ofOwner(place);
       if (like) count([like], 'named');
-      const weights = [...signs].map(([piece, { own, agents, opened, named }]) =>
+      // Who has to leave this repository again, since a border is between them, keeps nobody else out of it.
+      const weights = [...signs].filter(([piece]) => mayHold(this.work, piece.group, place.id)).map(([piece, { own, agents, opened, named }]) =>
         ({ piece, own, weight: Math.min(6, own * 3) + Math.min(5, agents) + Math.min(6, opened * 2) + Math.min(6, named * 2) + (like === piece ? 3 : 0) }));
       const total = weights.reduce((sum, { weight }) => sum + weight, 0);
       // Whoever has a thread there works there, however much more another one does.
@@ -719,6 +723,7 @@ class Sorter {
     /** The groups of the settings file that the person put before a title, or filed the thread in. Those outweigh the place. */
     const said = new Map(this.unsure.flatMap(({ thread, group, by }) =>
       (group && (by === 'area' || by === 'filed') && this.groups.all.get(group)!.configured !== null ? [[thread.ref, group] as const] : [])));
+    const late = new Map<string, Piece>();
     const at = new Map<string, Piece[]>();
     for (const piece of this.pieces) for (const { id } of piece.places) at.set(id, [...(at.get(id) ?? []), piece]);
     yield* each(this.work.threads.values(), (thread) => {
@@ -734,7 +739,14 @@ class Sorter {
         // That two threads lie in one folder says nothing.
         this.isRepository(thread.place) ? here.filter((piece) => !piece.at(thread.place)!.starts) : [],
       ].map((all) => all.filter((piece) => mayHold(this.work, piece.group, thread.place) && piece.fits(said.get(thread.ref) ?? null))).find(({ length }) => length);
-      if (found?.length === 1) found[0].join(thread);
+      if (found?.length !== 1) return;
+      found[0].join(thread);
+      late.set(thread.ref, found[0]);
+    });
+    // What works for a thread that has its place only now goes with it, unless it has one of its own.
+    yield* each(this.work.threads.values(), (thread) => {
+      const piece = late.get(thread.leader ?? '');
+      if (piece && !placed.has(thread.ref) && !late.has(thread.ref) && mayHold(this.work, piece.group, thread.place)) piece.join(thread);
     });
   }
 
@@ -864,7 +876,8 @@ class Sorter {
         .map(({ key, name, configured }) => ({ key, name, configured, threads: this.heads.get(key) ?? [] })),
       workstreams: workstreams.map(({ piece, group, names, name }) => ({
         name, namedBy: 'rule', others: names.filter((one) => nameKey(one) !== nameKey(name)), group: group.key,
-        threads: [...piece.threads].sort((a, b) => Number(threads.get(b)!.own) - Number(threads.get(a)!.own)), places: piece.places,
+        // The group is known only now, and an agent's thread in a place that is kept apart from it is none of its own.
+        threads: [...piece.threads].filter((ref) => threads.get(ref)!.own || mayHold(this.work, group.key, threads.get(ref)!.place)).sort((a, b) => Number(threads.get(b)!.own) - Number(threads.get(a)!.own)), places: piece.places,
       })),
       homes,
     };

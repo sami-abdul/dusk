@@ -158,8 +158,8 @@ const SPELLED = new Map(`AI API APIs AWS B2B B2C CI CLI CMS CRM CSS CSV DNS ERP 
   JSON LinkedIn LLM macOS MCP MVP NFC OCR OS PDF PHP POS PR QA QR RAG SaaS SDK SEO SMS SQL SSO SVG UI UK URL US USA UX VAT VIP VoIP VPN WhatsApp
   WordPress XML YouTube`.split(/\s+/).map((word) => [word.toLowerCase(), word]));
 
-/** Of those, the ones with a capital letter inside, which begins no new word there. */
-const ONE_WORD = new RegExp([...SPELLED.values()].filter((word) => /\p{Ll}\p{Lu}/u.test(word)).join('|'), 'gu');
+/** Of those, the ones with a capital letter inside, as "GitHub" and "B2B", which begins no new word there. */
+const ONE_WORD = new RegExp([...SPELLED.values()].filter((word) => /[\p{Ll}\p{N}]\p{Lu}/u.test(word)).join('|'), 'gu');
 
 /** The words of a slug: `acme-webApp_v2` is acme, web, app and v2. */
 export function slugWords(slug: string): string[] {
@@ -174,8 +174,8 @@ export function spell(words: readonly string[]): string {
   return SPELLED.has(words[0] ?? '') ? said : said.charAt(0).toUpperCase() + said.slice(1);
 }
 
-/** Whether a text is written like the name of a folder or a repository. "E-mail", "Sign-in" and "iPhone" are words. */
-const isSlug = (text: string) => !/\s|:\/\//u.test(text) && (/[_/]|-.*-|^\p{Ll}{2,}\p{N}*\p{Lu}/u.test(text) || text === text.toLowerCase());
+/** Whether a text is written like the name of a folder or a repository. "E-mail", "Sign-in", "iPhone" and "CI/CD" are words. */
+const isSlug = (text: string) => !/\s|:\/\//u.test(text) && (/_|(?<!\p{Lu})\/|\/(?!\p{Lu})|-.*-|^\p{Ll}{2,}\p{N}*\p{Lu}/u.test(text) || text === text.toLowerCase());
 
 /** The first letter small, for a word that is no longer the first. A name such as "iOS" or "CRM" stays. */
 export const inside = (text: string) => text.replace(/^\p{Lu}(?=\p{Ll}+(?:\s|$))/u, (first) => first.toLowerCase());
@@ -191,6 +191,11 @@ export function shown(text: string): string {
 
 const COUNTED = list('phase version part stage step sprint round week quarter level teil stufe woche quartal');
 const FILLING = list('the a an and of for in on to der die das und für von mit el la los las de del y le les du des et');
+/** What is left of a name without its first words, such as its group. "Bakery and shop check" stays whole, since "and shop check" is no name. */
+export function after(words: readonly string[], count: number): readonly string[] {
+  const left = words.slice(count);
+  return left[0] === '&' || left[0] === '+' || FILLING.has(left[0]?.toLowerCase() ?? '') ? words : left;
+}
 /** Words without the small ones, unless there are no others. */
 export function telling(words: readonly string[]): readonly string[] {
   const kept = words.filter((word) => !FILLING.has(word));

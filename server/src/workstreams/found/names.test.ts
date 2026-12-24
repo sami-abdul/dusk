@@ -39,10 +39,10 @@ describe('names of work', () => {
   });
 
   it('spells out what a computer calls it', () => {
-    expect(['patient-app', 'patient_app', 'patientApp', 'PatientApp', 'qr-menu', 'ios-client', 'GitHub-tools', 'shop.git'].map((slug) => spell(slugWords(slug))))
-      .toEqual(['Patient app', 'Patient app', 'Patient app', 'Patient app', 'QR menu', 'iOS client', 'GitHub tools', 'Shop']);
-    expect(['patient-app', 'order api', 'iPhone app', 'E-mail', 'Sign-in', 'PayPal', 'Patient app', 'Acme-Web-App'].map(shown))
-      .toEqual(['Patient app', 'Order API', 'iPhone app', 'E-mail', 'Sign-in', 'PayPal', 'Patient app', 'Acme web app']);
+    expect(['patient-app', 'patient_app', 'patientApp', 'PatientApp', 'qr-menu', 'ios-client', 'GitHub-tools', 'B2B-Shop', 'shop.git'].map((slug) => spell(slugWords(slug))))
+      .toEqual(['Patient app', 'Patient app', 'Patient app', 'Patient app', 'QR menu', 'iOS client', 'GitHub tools', 'B2B shop', 'Shop']);
+    expect(['patient-app', 'order api', 'iPhone app', 'E-mail', 'Sign-in', 'PayPal', 'CI/CD', 'Patient app', 'Acme-Web-App', 'acme/shop'].map(shown))
+      .toEqual(['Patient app', 'Order API', 'iPhone app', 'E-mail', 'Sign-in', 'PayPal', 'CI/CD', 'Patient app', 'Acme web app', 'Acme shop']);
   });
 
   it('keeps the vowels of a word that writes them as marks', () => {

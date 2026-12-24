@@ -71,7 +71,8 @@ export function* holdTasks<H extends Holder>(work: Work, holders: readonly H[], 
       else if (how && how === sure) named.push(holder);
     }
     const picking = named.length ? [] : here.filter(({ picked }) => picked.has(task.id));
-    held.set(task.id, named.length ? named : (picking.length ? picking : here.filter(({ place }) => !place.part)).map(({ holder }) => holder));
+    // One can live in two parts of a project, and has a task once.
+    held.set(task.id, [...new Set(named.length ? named : (picking.length ? picking : here.filter(({ place }) => !place.part)).map(({ holder }) => holder))]);
   });
   return held;
 }

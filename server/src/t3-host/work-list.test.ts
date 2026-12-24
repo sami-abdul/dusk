@@ -82,8 +82,9 @@ describe('what a machine says of the work on it', () => {
 
   it('takes a pull request once, and none that the person took off the thread', () => {
     const merged = pull({ number: 8, url: 'https://github.com/northwind/shop/pull/8', snapshot: { state: 'merged' } });
+    const dismissed = pull({ number: 9, url: 'https://github.com/northwind/shop/pull/9', source: 'stack-dismissed' });
     const read = readWorkThread(thread('t1', {
-      pullRequests: [pull(), merged, pull({ number: 9, url: 'https://github.com/northwind/shop/pull/9', source: 'stack-dismissed' })], linkedPullRequest: pull(), branchPullRequest: pull({ host: undefined }),
+      pullRequests: [pull(), merged, dismissed], linkedPullRequest: pull(), branchPullRequest: { ...dismissed, host: undefined, source: undefined },
     }));
     expect(read?.pulls.map(({ number, open }) => [number, open])).toEqual([[7, true], [8, false]]);
   });

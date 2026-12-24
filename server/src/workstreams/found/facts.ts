@@ -341,7 +341,7 @@ class Gathering {
       const place = this.repository(one.repository);
       place.pulledAt = Math.max(place.pulledAt, pulls[i].moved);
       const begins = this.keepStart(place, pulls[i].start, pulls[i].moved);
-      const named = this.tasksOf(pulls[i].keys);
+      const named = this.tasksOf(pulls[i].keys, place);
       this.serve(place, named);
       if (!one.open && !this.work.pulls.has(pulls[i].id)) continue;
       const held = this.pull({ repository: place.name, number: one.number, title: one.title ?? `#${one.number}`, url: one.url, reviewers: [], pills: [{ kind: 'open', label: 'PR open' }] }, place);
@@ -354,7 +354,7 @@ class Gathering {
         this.work.tasks.get(task)?.pulls.add(held.id);
       }
     }
-    const named = this.tasksOf(keys);
+    const named = this.tasksOf(keys, at);
     for (const task of named) kept.tasks.add(task.id);
     if (at?.kind === 'repository') this.serve(at, named);
     this.work.threads.set(ref, kept);
@@ -364,8 +364,17 @@ class Gathering {
     for (const { place } of tasks) at.serves.set(place, (at.serves.get(place) ?? 0) + 1);
   }
 
-  private tasksOf(keys: readonly string[]): Task[] {
-    return keys.flatMap((key) => this.byKey.get(key) ?? []);
+  /**
+   * The tasks that these keys name in a repository. Two trackers can each have an `APP-12`. Then it is the one of the
+   * repository's group, and none when the settings file does not say whose the repository is.
+   */
+  private tasksOf(keys: readonly string[], at: Place | undefined): Task[] {
+    return keys.flatMap((key) => {
+      const all = this.byKey.get(key) ?? [];
+      if (all.length < 2) return all;
+      const group = at ? this.groups.setting(at) : null;
+      return group ? all.filter(({ place }) => this.groups.setting(this.work.places.get(place)!) === group) : [];
+    });
   }
 
   /** Keeps the start of a branch that somebody worked in lately. Trackers put the person's name there, and that says nothing of the work. */
@@ -388,8 +397,9 @@ class Gathering {
       // T3 leaves out idle subagents. Those that they started still name the thread at the top.
       return [at, `${environmentId}:${thread.rootThreadId}`].map((one) => threads.get(one ?? '')).find((one) => one?.own && one.ref !== ref);
     };
-    // A thread that an agent started is the person's too once they write in it, unless it works for one of theirs.
-    const wrote = all.filter((one) => !threads.get(one.ref)!.own && lineOf(one.thread).said > this.facts.now - GONE_MS && !leaderOf(one));
+    // A thread that an agent started is the person's too once they write in it, unless it works for one of theirs. One that
+    // is closed leads nothing any more, so where they went on after it, as in a fork, is their own.
+    const wrote = all.filter((one) => !threads.get(one.ref)!.own && lineOf(one.thread).said > this.facts.now - GONE_MS && leaderOf(one)?.settled !== false);
     for (const { ref } of wrote) Object.assign(threads.get(ref)!, { own: true, handed: true });
     yield* each(all, (one) => {
       const thread = threads.get(one.ref)!;

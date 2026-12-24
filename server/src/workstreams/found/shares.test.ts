@@ -48,6 +48,13 @@ describe('sharing a place out', () => {
     expect(owners([...several, holder('Platform', [{ id: PLATFORM, part: null }])]).tasks).toMatchObject({ 'NW-4': ['Returns'], 'NW-5': ['Platform'] });
   });
 
+  it('gives a task once to the one that lives in two parts of its project', () => {
+    const both = holder('Bills & portal', [{ id: PLATFORM, part: part('start', 'Billing') }, { id: PLATFORM, part: part('name', 'Bill') }, { id: PLATFORM, part: null }, { id: PLATFORM, part: null }]);
+    expect(owners([both]).tasks).toMatchObject({ 'NW-1': ['Bills & portal'], 'NW-5': ['Bills & portal'] });
+    const { of } = shareOut(gather(facts({ board: [row('linear:linearProjects', 'Platform', null, [['NW-1', 'Billing: send the bill'], ['NW-5', 'Move the servers']])] })), [both], new Map());
+    expect(of.get(both)!.tasks).toHaveLength(2);
+  });
+
   it('gives a pull request to its task, then to its branch, then to the thread that opened it', () => {
     expect(owners(several).pulls).toEqual({ 1: ['Billing'], 2: ['Boiler shop'], 3: ['Returns'], 9: ['Group'] });
   });

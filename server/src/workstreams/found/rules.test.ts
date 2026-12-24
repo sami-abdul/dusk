@@ -250,6 +250,14 @@ const mixed = () => facts({
   ],
 });
 
+/** The settings of somebody with a client that is kept apart, and nothing in them yet. */
+const apart = {
+  ownWorkspaces: true,
+  workspaces: [
+    workspace('abc', 'ABC', { githubOrgs: ['abc'], trackerSources: ['plane'], isolated: true }), workspace('globex', 'Globex', { githubOrgs: ['globex'], trackerSources: ['linear'], fallback: true }),
+  ],
+};
+
 describe('a life with a client that is kept apart', () => {
   it('has their work and nobody else\'s under each', () => {
     expect(list(mixed())).toEqual({
@@ -285,6 +293,36 @@ describe('a life with a client that is kept apart', () => {
     const { workstreams } = sortByRules(mixed());
     expect(workstreams.find(({ name }) => name === 'Invoices')).toMatchObject({ others: ['Money flows'], namedBy: 'rule' });
     expect(inside(mixed(), 'Invoices').tasks).toEqual(['GLO-1', 'GLO-2', 'GLO-3', 'GLO-4']);
+  });
+
+  it('gives a workstream no thread from over the border, also when its group is known late', () => {
+    expect(sortByRules(facts({
+      ...apart,
+      machines: [machine('Studio', [project('n', 'notes'), project('a', 'api', 'abc/api')], [
+        thread('n', 'Invoices', { id: 'invoices', made: 30 }), thread('a', 'Copy the login', { by: 'agent', from: 'Studio:invoices' }),
+      ])],
+      board: [row('linear:linearProjects', 'Invoices', null, [['GLO-1', 'Try again']], 'globex')],
+    })).workstreams).toMatchObject([{ name: 'Invoices', group: 'globex', threads: ['Studio:invoices'] }]);
+  });
+
+  it('makes a row of a repository in which the person only has a thread from over the border', () => {
+    expect(list(facts({
+      ...apart,
+      machines: [machine('Studio', [project('e', 'engine', 'globex/engine')], [
+        thread('e', 'ABC: Consent', { made: 20 }), thread('e', 'Tidy the core', { by: 'agent', pulls: [['globex/engine', 8, 'Tidy the core']] }),
+      ])],
+    }))).toEqual({ ABC: ['Consent'], Globex: ['Engine'] });
+  });
+
+  it('ties a number that two trackers have to the task in the group of the repository', () => {
+    const given = facts({
+      ...apart,
+      machines: [machine('Studio', [project('a', 'api', 'abc/api'), project('n', 'notes')], [
+        thread('a', 'Consent', { made: 20, branch: 'fix/app-12' }), thread('n', 'Look at APP-12', { made: 1 }),
+      ])],
+      board: [row('plane:planeProjects', 'Clinic app', null, [['APP-12', 'Ask again']], 'abc'), row('linear:linearProjects', 'Shop app', null, [['APP-12', 'Pay by card']], 'globex')],
+    });
+    expect([...gather(given).threads.values()].map(({ tasks }) => [...tasks])).toEqual([['plane:APP-12'], []]);
   });
 
   it('loses no open thread of the person\'s', () => {
@@ -391,6 +429,15 @@ describe('repositories', () => {
     ])] }))).toEqual({ Work: ['Blog', 'Shop'] });
   });
 
+  it('keep the name of their group where the rest is no name without it', () => {
+    expect(list(facts({
+      ownWorkspaces: true, workspaces: [workspace('bakery', 'Bakery', { githubOrgs: ['bakery'], fallback: true })],
+      machines: [machine('Studio', ['bakery-and-shop-check', 'bakery-oven'].map((name) => project(name, name, `bakery/${name}`)), [
+        thread('bakery-and-shop-check', 'Fix the login', { made: 1 }), thread('bakery-oven', 'Fix the timer', { made: 1 }),
+      ])],
+    }))).toEqual({ Bakery: ['Bakery and shop check', 'Oven'] });
+  });
+
   it('are not named after the person whose name stands before their branches', () => {
     expect(list(facts({ machines: [machine('Studio', [project('a', 'shop', 'acme/shop')], many(3, (letter, i) =>
       thread('a', `Step ${letter}`, { by: 'agent', branch: `dana-reyes/step-${letter}`, pulls: [['acme/shop', i + 1, `Step ${letter}`, `dana-reyes/step-${letter}`]] })))] }))).toEqual({ Work: ['Shop'] });
@@ -399,6 +446,16 @@ describe('repositories', () => {
   it('stay one piece of work when many threads in them look like names', () => {
     const crowd = ['Login page redesign', 'Dark mode toggle', 'Product image zoom', 'Order history pages', 'Search typo tolerance', 'Cart reducer'];
     expect(list(facts({ machines: [machine('Studio', [project('a', 'shop', 'northwind/shop')], crowd.map((title) => thread('a', title)))] }))).toEqual({ Work: ['Shop'] });
+  });
+
+  it('have the agents of a thread that names nothing, wherever these work', () => {
+    const given = facts({
+      machines: [machine('Studio', [project('s', 'shop', 'danareyes/shop'), project('m', 'monorepo', 'danareyes/monorepo')], [
+        thread('s', 'Shop', { made: 20 }), thread('s', 'Fix the login', { id: 'login', made: 1 }), thread('m', 'Loyalty points', { made: 20 }), thread('m', 'Gift cards', { made: 20 }),
+        thread('m', 'Look at the tokens', { by: 'agent', from: 'Studio:login' }),
+      ])],
+    });
+    expect(inside(given, 'Shop').threads).toBe(3);
   });
 
   it('of one name stay two when they have two owners', () => {
@@ -473,6 +530,13 @@ describe('trackers', () => {
     expect(list(facts({ board: [
       at('Open for weeks', 'started', 50), at('Open for months', 'started', 70), at('Yours for months', 'started', 70, 'Dana Reyes'), at('Done last week', 'completed', 10), at('Done long ago', 'completed', 40, 'Dana Reyes'),
     ] }))).toEqual({ Work: ['Open for weeks', 'Yours for months'] });
+  });
+
+  it('keep the name of a project when a second thread goes into detail about it', () => {
+    expect(list(facts({
+      machines: [machine('Studio', [project('a', 'platform', 'acme/platform')], [thread('a', 'KNOW HQ', { made: 25 }), thread('a', 'Knowledge base hiring', { made: 9 })])],
+      board: [row('plane:planeProjects', 'Knowledge base', null, [['KNOW-1', 'How we hire']])],
+    }))).toEqual({ Work: ['Knowledge base'] });
   });
 
   it('find the project of an issue when a workspace claims its whole team', () => {

@@ -27,6 +27,12 @@ describe('who a thread works for', () => {
       thread('s', 'Shop', { id: 'shop' }), thread('s', 'Taken up', { by: 'agent', said: 3 }), thread('s', 'Long ago', { by: 'agent', made: 60, said: 40 }), thread('s', 'Step', { by: 'agent', under: 'shop', said: 1 }),
     ])).toEqual({ Shop: 'their own', 'Taken up': 'their own', 'Long ago': null, Step: 'Studio:shop' });
   });
+
+  it('is the person where they go on after they closed the thread over it', () => {
+    expect(leaders([
+      thread('s', 'Shop', { id: 'shop', settled: true }), thread('s', 'Shop returns', { by: 'agent', under: 'shop', said: 1 }), thread('s', 'Step', { by: 'agent', under: 'shop' }),
+    ])).toEqual({ Shop: 'their own', 'Shop returns': 'their own', Step: 'Studio:shop' });
+  });
 });
 
 describe('what the lists say of one another', () => {
