@@ -5,6 +5,7 @@ import type { WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { CommandToRun } from '@/components/restart/StartByHand';
 import { Button } from '@/components/ui/button';
+import { useAbout } from '@/hooks/useAbout';
 import { ChatPicker } from './ChatPicker';
 import { QuestionDrawing } from './mac-drawings';
 import { LOOKING_MS, PermissionSteps } from './PermissionSteps';
@@ -68,7 +69,7 @@ export function WhatsAppPanel({
         <h3 ref={head} tabIndex={-1}>{title}</h3>
         {words?.lines.map((line) => <p key={line}><Words>{line}</Words></p>)}
       </div>
-      {words?.command && <div className="wa-act"><CommandToRun command={words.command} /></div>}
+      {words?.update && <UpdateCommand />}
 
       {wa.problem && <p role="alert" className="wa-problem" data-whatsapp-problem>{wa.problem}</p>}
 
@@ -112,6 +113,21 @@ export function WhatsAppPanel({
       )}
 
       {status?.connected && <Disconnect wa={wa} />}
+    </div>
+  );
+}
+
+/** What updates this copy, from any folder. The server knows where it is. */
+function UpdateCommand() {
+  const { about, failed, tryAgain } = useAbout();
+  const [again, setAgain] = useState(false);
+  if (about) return <div className="wa-act"><CommandToRun command={about.updateCommand} /></div>;
+  // The first answer takes a moment. After that the button stays, so the keyboard does too.
+  return (failed || again) && (
+    <div className="wa-act">
+      <Button type="button" size="compact" variant="secondary" onClick={() => { setAgain(true); tryAgain(); }}>
+        {failed ? 'Show the command' : 'Looking now'}
+      </Button>
     </div>
   );
 }

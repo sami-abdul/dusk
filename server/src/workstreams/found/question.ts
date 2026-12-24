@@ -2,6 +2,7 @@ import { NUMBER_RE, sendable } from '../../comms/summaries.js';
 import { arrayOf, MARKS_AS_NUMBERS, objectSchema, stringSchema } from '../../services/automation-llm.js';
 import { DAY, type Place, type Thread, type Work, type WorkFacts } from './facts.js';
 import { likeness } from './groups.js';
+import { placeKey } from './kept.js';
 import { keyWords } from './names.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import { sharing, type PlaceShare, type Share } from './shares.js';
@@ -27,6 +28,8 @@ export interface Asked {
   settled: (row: SortedWorkstream) => Settled | undefined;
   /** The rows that stood like that in the last answer. */
   still?: ReadonlySet<SortedWorkstream>;
+  /** The threads and places that no plan has placed. Where there is no room for all, they go out first. */
+  fresh?: Pick<ReadonlySet<string>, 'has'>;
   /** The groups that the person hid. Nothing of them goes out. */
   hidden: ReadonlySet<string>;
 }
@@ -158,7 +161,7 @@ const KINDS = { repository: 'repositories', linear: 'projects', plane: 'projects
 type Named = Record<string, string>;
 type Titles = Partial<Record<'tasks' | 'pulls' | 'agents', string[]>>;
 /** A row as it goes out, and the titles that go along while there is room. */
-interface Entry { row: AskedRow; base: Record<string, unknown>; more: Titles; worth: number; isAlone: boolean }
+interface Entry { row: AskedRow; base: Record<string, unknown>; more: Titles; isNew: boolean; worth: number; isAlone: boolean }
 
 /** Puts the question together. */
 class Asking {
@@ -240,7 +243,8 @@ class Asking {
       things.delete(thing.id);
       return [];
     }));
-    const newest = (its: readonly AskedThing[]) => [...its].sort((a, b) => (this.work.threads.get(b.ref)?.movedAt ?? 0) - (this.work.threads.get(a.ref)?.movedAt ?? 0));
+    const isNew = ({ ref }: AskedThing) => Number(this.asked.fresh?.has(ref) ?? false);
+    const newest = (its: readonly AskedThing[]) => [...its].sort((a, b) => isNew(b) - isNew(a) || (this.work.threads.get(b.ref)?.movedAt ?? 0) - (this.work.threads.get(a.ref)?.movedAt ?? 0));
 
     const entries: Entry[] = [];
     for (const row of rows.values()) {
@@ -317,7 +321,7 @@ class Asking {
       more.agents = few(telling.length ? telling : titles);
     }
     return {
-      row, isAlone: !own.length,
+      row, isAlone: !own.length, isNew: [...stream.threads, ...stream.places.map(placeKey)].some((key) => this.asked.fresh?.has(key)),
       worth: own.length * 100 + open.filter((task) => task.mine).length * 10 + pulls.filter(({ forMe }) => forMe).length * 10 + Math.min(9, open.length + pulls.length),
       base: {
         id, ...(called ? { name: called } : {}), group, ...(still ? { last: true } : {}), ...(said ? { settled: true } : {}), ...named, ...(workedIn.length ? { workedIn: [...new Set(workedIn)].slice(0, 6) } : {}),
@@ -327,11 +331,11 @@ class Asking {
     };
   }
 
-  /** The rows that there is room for, those of the person's first, and then one title for each before a second one for any. */
+  /** The rows that there is room for, new ones and then those of the person's first, and one title for each before a second one for any. */
   private fit(entries: readonly Entry[], limit: number): Record<string, unknown>[] {
     let room = limit;
     const takes = (size: number) => { const fits = size <= room; if (fits) room -= size; return fits; };
-    const first = [...entries].sort((a, b) => b.worth - a.worth);
+    const first = [...entries].sort((a, b) => Number(b.isNew) - Number(a.isNew) || b.worth - a.worth);
     const full = first.findIndex(({ base }) => !takes(JSON.stringify(base).length + 1));
     const kept = new Set(full < 0 ? first : first.slice(0, full));
     const said = new Map([...kept].map((entry) => [entry, {} as Titles]));
