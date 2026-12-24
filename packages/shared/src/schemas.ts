@@ -13,7 +13,7 @@ import { alertRefusalSchema, alertSettingsSchema, tidyingFaultSchema } from './c
 import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
 import type { StateChanges } from './state-changes.js';
 import {
-  HOST_CAPABILITY_NAMES,
+  HOST_CAPABILITY_NAMES, REPLY_MAX_CHARS,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState,
   type AutomationTaskConfig, type CommsItem, type CommsMessage, type DashboardSnapshot, type HealthCheck,
   type HealthResponse, type HostCapabilities, type InboxCard, type LiveEventMap, type LiveEventName,
@@ -497,7 +497,7 @@ export type CardExpectations = z.output<typeof cardExpectations>;
 
 /** `POST /api/cards/:id/reply`. */
 export const cardReplyRequestSchema = z.object({
-  message: z.string().max(8000).trim().min(1),
+  message: z.string().max(REPLY_MAX_CHARS).trim().min(1),
   clientRequestId: z.string().trim().min(1).max(200).optional(),
   markDone: z.boolean().optional().default(true),
   confirmSent: z.boolean().optional().default(false),
@@ -560,6 +560,8 @@ export const cardDecideRequestSchema = z.object({
 
 /** `POST /api/cards/:id/take-default`. The body is optional. */
 export const takeDefaultRequestSchema = z.object({
+  /** The person looked in the thread and did not find an earlier try. */
+  confirmNotDelivered: z.boolean().optional(),
   expectedAskMessageId: askMessageId.optional(),
   expectedItems: z
     .array(
@@ -580,6 +582,7 @@ export const takeDefaultRequestSchema = z.object({
 export const cardStatusRequestSchema = cardExpectations.extend({
   status: cardStatus,
   expectedResolutionNote: z.string().nullable().optional(),
+  expectedSnoozedUntil: z.string().max(128).nullable().optional(),
   snoozedUntil: z.string().datetime().nullable().optional(),
   note: z.string().max(1000).nullable().optional(),
   rememberRule: z

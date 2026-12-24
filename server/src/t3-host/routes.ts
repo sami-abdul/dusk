@@ -14,20 +14,21 @@ import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.j
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
 import type { RuntimeConfig } from '../types.js';
-import { T3HostAdapter, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
+import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, sentAlready, type Linked } from './adapter.js';
 import { EnvironmentAggregator, listState } from './aggregator.js';
 import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { Connector } from './connector.js';
-import { scoped } from './linked-cards.js';
+import { scoped, shownAsk, whyClosed } from './linked-cards.js';
+import type { LinkedSource } from './linked-source.js';
 import { t3Health } from './machine-health.js';
-import { replyIds, type ReplyIds } from './reply-ids.js';
+import type { ReplyIds } from './reply-ids.js';
 import { MOST_LINKS, readPeerLinks } from './rpc-client.js';
 import { EnvironmentStore } from './store.js';
 import { buildSetupMap, scanTailnet, tailnetOrigins, TAILNET_PROBE_MS, type FoundServer } from './setup-map.js';
 import { tailnetPeers } from '../adapters/tailscale.js';
 import { badCode } from './address.js';
 import { describe, directTarget, exchange, verifySession, type Target } from './transport.js';
-import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, UnknownOutcome, dispatchPayload, environment, environmentId,
+import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, MACHINE_SCOPES, UnknownOutcome, environment, environmentId,
   pairRequest, patchRequest, routeOrder, threadId, type AuthSession, type Descriptor, type Environment, type PairRequest, type Route,
   type StreamEvent } from './types.js';
 
@@ -43,8 +44,6 @@ type Dependencies = {
    * is completed. A fresh install waits for the operator.
    */
   autoRegister?: () => boolean;
-  /** The cards with an answer on its way, which the cards' own routes keep too. */
-  answering: Set<string>;
 };
 
 /** Waits between automatic attempts to add this device while T3 is not ready. */
@@ -70,6 +69,9 @@ function deviceName() {
   const name = os.hostname().replace(/[\u0000-\u001f\u007f]+/g, '').trim().replace(/\.local$/i, '').slice(0, 64);
   return name || 'This device';
 }
+
+/** The machine sleeps, or its network is away. An answer to it goes out once it is back. */
+const unreachable = (name: string) => new HostError(`${name} cannot be reached right now.`, 503);
 
 /** How long a pairing may take. The history reader's check inside it is bounded well below this. */
 export const PAIRING_MS = 30_000;
@@ -109,7 +111,6 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const asks = new EnvironmentAskStore(deps.store.db);
   const aggregate = new EnvironmentAggregator(config, asks, deps.store);
   aggregate.oldUntil = oldUntil;
-  const sending = new Set<string>();
   const closing = new AbortController();
   const signal = (ms = 8000) => AbortSignal.any([closing.signal, AbortSignal.timeout(ms)]);
   sync.environmentFeed = (base, hiddenWorkspaceIds) => aggregate.merge(base, hiddenWorkspaceIds);
@@ -833,52 +834,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const messages = await adapter.timeline(params.threadId);
       return { messages: messages.slice(-20).map((m) => ({ ...m, createdAt: 'updatedAt' in m ? m.createdAt ?? m.updatedAt : m.createdAt })) };
     });
-    api.post('/:id/reply', async (req) => {
-      const adapter = get(req.params);
-      const { cardId, ...data } = dispatchPayload.extend({ cardId: z.string().max(1400) }).parse(req.body);
-      const key = scoped(adapter.host.id, data.threadId);
-      const { commandId, messageId } = replyIds('reply', cardId, data.requestId, data.text);
-      const reservation = 'environment-reply:' + commandId;
-      const busy = () => new HostError('Another answer is on its way to this thread.', 503);
-      // The page names the ask. Once the history reader is back, the same card is answered by its own ID.
-      const card = asks.get(cardId)?.cardId ?? cardId;
-      if (sending.has(key) || deps.answering.has(card)) throw busy();
-      sending.add(key);
-      deps.answering.add(card);
-      let triedBefore = false;
-      try {
-        if (deps.store.isClientRequestConfirmed(reservation)) return { ok: true, messageId };
-        const sent = (result: { messageId: string }) => {
-          deps.store.finishClientRequest(reservation, 'confirmed');
-          aggregate.answered(cardId);
-          publish(adapter.host.id);
-          return { ok: true, ...result };
-        };
-        // An earlier try comes before everything about the ask: the agent may have answered it since.
-        triedBefore = !deps.store.reserveClientRequest(reservation);
-        if (triedBefore) {
-          if (!deps.store.reserveClientRequest(reservation, 'uncertain')) throw busy();
-          if (await holds(adapter, data.threadId, messageId)) return sent({ messageId });
-        }
-        const state = aggregate.lookup(adapter.host.id, data.threadId);
-        // The same stored, reconciled asks the inbox shows: a card this device already holds in any
-        // state, a closed ask or another thread's card cannot carry a reply.
-        const ask = data.environmentId === adapter.host.id ? aggregate.replyTarget(adapter.host.id, data.threadId, cardId) : null;
-        if (!ask || !state || state.requests.size) {
-          throw new HostError('The request changed. Refresh the thread.', 409);
-        }
-        // The stored ask names its run in its content alone, never through its own ID.
-        return sent(await adapter.dispatch({ ...data, requestId: commandId }, messageId, ask));
-      } catch (error) {
-        // Only a try that went out has to be looked for. T3 may still write one that it did not show.
-        const wentOut = triedBefore || error instanceof UnknownOutcome;
-        if (wentOut) deps.store.finishClientRequest(reservation, 'uncertain');
-        else deps.store.releaseClientRequest(reservation);
-        throw wentOut && error instanceof HostError ? new UnknownOutcome(error.message, error.status) : error;
-      } finally {
-        sending.delete(key);
-        deps.answering.delete(card);
-      }
+    // Where a page that was opened before the update still sends its replies. What it holds is kept for the reload.
+    api.post('/:id/reply', async () => {
+      throw new HostError('Nothing was sent. This page is from before the last update. Reload this page, then send your reply again.', 410);
     });
   }, { prefix: '/api/environments' });
 
@@ -921,13 +879,60 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
      */
     namesReplies: () => localAdapter()?.takesReplies === true,
     /**
-     * Whether this device's T3 has the message with this ID, or null when only the person can find out:
-     * the device was disconnected, turned off or signed out since. Fails while T3 cannot be asked.
+     * Whether T3 has the message with this ID, or null when only the person can find out: the machine was
+     * disconnected, turned off or signed out since. Fails while T3 cannot be asked. `key` names the thread as
+     * its card does: with its machine, or by T3's ID alone on this device.
      */
-    async holds(id: string, messageId: string): Promise<boolean | null> {
-      const adapter = localAdapter();
-      return adapter?.paired ? holds(adapter, id, messageId) : null;
+    async holds(key: string, messageId: string): Promise<boolean | null> {
+      const linked = [...hosts.values()].find((one) => key.startsWith(scoped(one.host.id, '')));
+      const adapter = linked ?? (key.startsWith('@') ? undefined : localAdapter());
+      return adapter?.paired ? holds(adapter, linked ? key.slice(scoped(linked.host.id, '').length) : key, messageId) : null;
     },
+    /**
+     * Why an answer to a linked card cannot go out, as far as this inbox knows, or null. It passes by itself
+     * only with a 503, such as while the machine sleeps.
+     */
+    keepsBack(source: LinkedSource): HostError | null {
+      const adapter = hosts.get(source.environmentId);
+      const name = adapter?.host.name ?? source.environmentName;
+      const closed = aggregate.closedAsk(source);
+      if (!adapter) return new HostError(`${name} is no longer in Connections.`, 409);
+      if (closed) return new HostError(whyClosed(closed, name), 409);
+      if (!adapter.host.enabled) return new HostError(`${name} is turned off in Connections. Turn it on there, then send again.`, 409);
+      if (adapter.status === 'sign_in') return new HostError(`Pair ${name} again in Connections, then send again.`, 409);
+      if (!adapter.canReply) return cannotAnswer(name);
+      return adapter.status === 'online' ? null : unreachable(name);
+    },
+    /**
+     * Sends an answer over the link to the machine of a linked card, under IDs of ours. It goes out only while
+     * T3 says just now that the thread still waits on the ask of that card, in the words the card shows. It fails
+     * with an `UnknownOutcome` when the answer may have arrived. After any other error nothing went out. `bare`: the
+     * answer does not say itself what it is for, such as an approval. Returns what the message is called in T3,
+     * which is another window's name for it when that one sent the same words and the agent has not answered yet.
+     */
+    async answer(source: LinkedSource, text: string, { commandId, messageId }: ReplyIds, bare: boolean): Promise<string> {
+      const { environmentId, environmentName, threadId } = source;
+      const adapter = hosts.get(environmentId);
+      const name = adapter?.host.name ?? environmentName;
+      const closedBy = aggregate.closedBy(source, messageId, bare);
+      try {
+        if (!adapter) throw unreachable(name);
+        const sent = await adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, (live) => {
+          const closed = closedBy(live);
+          if (!closed) return sentAlready(live, text);
+          // What keeps the answer back is news for the card too, which the person looks at next.
+          publish(environmentId, { type: 'projection', threadId, projection: live });
+          return new HostError(whyClosed(closed, name), 409);
+        });
+        return sent.messageId;
+      } catch (error) {
+        if (error instanceof UnknownOutcome) throw error;
+        if (!(error instanceof HostError)) throw new HostError(`Could not send to ${name}.`, 502);
+        throw error.status === 503 ? unreachable(name) : error;
+      }
+    },
+    /** An answer to the ask of a linked card is through, so its thread waits on it no longer. */
+    answered: (source: LinkedSource) => aggregate.answered(shownAsk(source)),
     /**
      * Whether this device's T3 runs but does not answer. It takes later what it was sent before, and the
      * `t3` command would only wait for it.

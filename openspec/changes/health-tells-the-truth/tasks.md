@@ -22,4 +22,4 @@
 ## 4. Checks
 
 - [x] 4.1 Tests that fail without each fix
-- [ ] 4.2 In a browser on made-up data and on the rig with two real T3 servers: a machine that goes offline and comes back, another profile, no T3, a refused key, a machine that ended the connection or can only be read, Dusk stopped; three sizes, light and dark, keyboard only
+- [x] 4.2 In a browser on made-up data and on the rig with two real T3 servers: a machine that goes offline and comes back, another profile, no T3, a refused key, a machine that ended the connection or can only be read, Dusk stopped; three sizes, light and dark, keyboard only

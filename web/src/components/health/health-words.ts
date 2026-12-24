@@ -279,7 +279,7 @@ export function machineWords(machine: MachineHealth, { otherProfile = false, now
   if (thisDevice && otherProfile) return words('Another T3 runs here', 'high');
   // T3 on this computer lets the server in again by itself, so only one that stays out needs the person.
   if (state === 'refused' && (silent || !thisDevice)) return words('Connect again', 'high', reason);
-  if (state === 'connecting' || !silent) return words('Connecting');
+  if (!silent) return words('Connecting');
   if (thisDevice) return words('Does not answer', 'high', state === 'history' ? 'Its threads show, but cannot be answered.' : null);
   return words(lastSuccessAt ? `Offline since ${clockWords(lastSuccessAt, nowMs)}` : 'Offline', 'neutral', reason);
 }

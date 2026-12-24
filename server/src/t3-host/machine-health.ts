@@ -31,7 +31,8 @@ function machineHealth({ view, downMs }: MachineInput): MachineHealth {
     state: thisDevice && status === 'degraded' && state === 'refused' ? 'asleep' : state,
     // That it is asleep is what its state says.
     reason: reason === SAY.asleep ? null : reason,
-    silent: (down || status === 'compatibility') && downMs >= SILENT_MS, lastSuccessAt: answered || null,
+    // One that answers again is on its way, however long it was away.
+    silent: (down || status === 'compatibility') && state !== 'connecting' && downMs >= SILENT_MS, lastSuccessAt: answered || null,
   };
 }
 
