@@ -65,12 +65,16 @@ A recording SHALL be kept until it is written down, until Dusk refuses it with a
 - **THEN** the words are in the reply field, under a line that says the ask changed
 
 ### Requirement: Back From The Pocket
-When somebody looks at a page that ran nothing for more than 35 seconds, the page SHALL connect anew at once. It SHALL NOT take what came in before it froze for a sign that its connection works. A hidden page on a computer, which still hears from Dusk, SHALL keep its connection. When the page asks whether Dusk is there and no answer comes within a moment, it SHALL ask again over another connection, because the first one can be dead.
+When somebody looks at a page that ran nothing for more than 35 seconds, the page SHALL connect anew at once. It SHALL NOT take what came in before it froze for a sign that its connection works. A hidden page on a computer, which still hears from Dusk, SHALL keep its connection. When the page asks whether Dusk is there and no answer comes within a moment, it SHALL ask again, because the connection the question went out on can be dead: at a plain address the browser takes another one for that. Where all requests share one connection, as at an address of Tailscale Serve, only the browser can give up a dead one. Until then the page SHALL say that Dusk does not answer, and SHALL connect by itself as soon as an answer comes.
 
 #### Scenario: A card was answered elsewhere
 - **WHEN** a phone was in the pocket for some minutes, its connection died without a sign, and a card was closed on the computer meanwhile
 - **THEN** the card is gone from the list within seconds after the person looks
 
 #### Scenario: Every connection from before is dead
-- **WHEN** a phone was in the pocket for half a minute and none of the connections it had open works any more
+- **WHEN** Dusk is open at a plain address, the phone was in the pocket for half a minute, and none of the connections it had open works any more
 - **THEN** the page finds a new one and shows the newest state within a few seconds
+
+#### Scenario: One connection for everything, and it is dead
+- **WHEN** Dusk is open at an `https` address where all requests share one connection, and that one died without a sign
+- **THEN** the page says that Dusk does not answer, and shows the newest state without a press as soon as the browser has given up the dead connection

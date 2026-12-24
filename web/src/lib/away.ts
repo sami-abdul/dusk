@@ -22,7 +22,11 @@ export const QUIET_MS = 20_000;
  */
 export const OLD_MS = 35_000;
 const ANSWER_LIMIT_MS = 5_000;
-/** The connection that a question goes out on can be dead. Each time this long passes the page puts it over another one. */
+/**
+ * The connection that a question goes out on can be dead, so each time this long passes the page puts it again. At a
+ * plain address the browser takes another connection for that. At an https one all requests can share a connection,
+ * and only the browser can give up a dead one.
+ */
 export const REPEAT_MS = 1_500;
 
 let away: Away | null = null;
