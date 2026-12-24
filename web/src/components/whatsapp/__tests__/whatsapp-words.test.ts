@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { WHATSAPP_MAC_STATES, type FullDiskAccessHelp, type WhatsAppMacState, type WhatsAppSelection } from '@dusk/shared/whatsapp';
 import { afterRestartWords, onDuskMac, permissionSteps, restartWords, rowWords, stateWords, stillNoWords, type StepWords } from '../whatsapp-words';
@@ -74,12 +73,11 @@ describe('what the WhatsApp panel says', () => {
     }
   });
 
-  it('gives the command that updates Dusk when WhatsApp keeps its chats in a new way', () => {
+  it('says how to update Dusk when WhatsApp keeps its chats in a new way', () => {
     const words = (here: boolean) => stateWords({ state: 'schema_mismatch', selection: three }, here);
-    expect(words(true)).toMatchObject({ command: 'sh scripts/update.sh', next: { text: 'Check now' } });
-    expect(words(true).lines.at(-1)).toBe('To update Dusk, open a terminal in its folder and run this:');
-    expect(words(false).lines.at(-1)).toBe('To update Dusk, open a terminal in its folder on the Mac that runs it and run this:');
-    expect(existsSync(new URL('../../../../../scripts/update.sh', import.meta.url))).toBe(true);
+    expect(words(true)).toMatchObject({ update: true, next: { text: 'Check now' } });
+    expect(words(true).lines.at(-1)).toBe('To update Dusk, open a terminal and run this:');
+    expect(words(false).lines.at(-1)).toBe('To update Dusk, open a terminal on the Mac that runs it and run this:');
   });
 
   it('tells a permission taken away from one never given', () => {

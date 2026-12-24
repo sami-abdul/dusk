@@ -1,6 +1,7 @@
 import { computeNativeQuestionsHash } from '@dusk/shared';
+import type { CardQuestion } from '@dusk/shared/t3-asks';
 import { holdsUnstored } from './outgoing';
-import type { CommsItem, DashboardSnapshot } from './types';
+import type { CommsItem, DashboardSnapshot, InboxCard } from './types';
 
 // The hashes have to equal the server's, so both sides use the shared ones.
 export { computeNativeQuestionsHash, sha256Hex, simpleTextHash } from '@dusk/shared';
@@ -175,6 +176,28 @@ export function collectScopedDraftKeys(prefix = DRAFT_PREFIX): string[] {
     // ignore storage errors
   }
   return [...keys];
+}
+
+/** Where the page keeps what a person chose for a question of T3 and has not sent. */
+export const answerDraftKey = ({ workspace, id }: Pick<InboxCard, 'workspace' | 'id'>, requestId: string): string =>
+  scopedDraftKey(`${workspace}::${id}`, 't3-user-input', requestId);
+
+/** Notes of a question of T3 that takes no answer any more. */
+const QUESTION_OVER = /^(?:answered_in_(?:t3|dusk)|t3_request_(?:cancell?ed|interrupted|expired|failed))$/;
+
+/**
+ * Forgets what was chosen here for a question that was answered elsewhere or ended without an answer. Nobody sees its
+ * form again, and what is left of one would keep the page from taking a new version.
+ */
+export function forgetEndedAnswers({ cards }: Pick<DashboardSnapshot, 'cards'>): void {
+  const kept = new Set(collectScopedDraftKeys().filter((key) => key.includes('::t3-user-input::')));
+  if (!kept.size) return;
+  for (const card of cards) {
+    const question = card.metadata.t3Question as CardQuestion | undefined;
+    if (card.status !== 'done' || !question || !(question.told?.length || QUESTION_OVER.test(card.resolutionNote ?? ''))) continue;
+    const key = answerDraftKey(card, question.requestId);
+    if (kept.has(key)) clearScopedDraft(key);
+  }
 }
 
 /** A changed draft gets a new ID. This one stays the same over all drafts for one person on one channel. */

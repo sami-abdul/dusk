@@ -57,7 +57,7 @@ import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api'
 import { useAgainWhenBack, useAway } from '@/lib/away';
 import { noticesWithRoom, openCardsWith, takeBackLast } from '@/lib/card-moves';
 import { cardOfThread } from '@/lib/card-search';
-import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
+import { forgetEndedAnswers, preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { useRememberDusk } from '@/lib/dusk-about';
 import {
   followDusk,
@@ -318,6 +318,7 @@ export function App() {
   const previousSnapshot = useRef<DashboardSnapshot | null>(null);
   useLayoutEffect(() => {
     if (snapshot && previousSnapshot.current) preserveRetiredWorkspaceDrafts(previousSnapshot.current, snapshot);
+    if (snapshot) forgetEndedAnswers(snapshot);
     previousSnapshot.current = snapshot;
     if (selectedWorkspace !== workspaceFilter) setWorkspaceFilter('all');
   }, [snapshot, selectedWorkspace, workspaceFilter]);
