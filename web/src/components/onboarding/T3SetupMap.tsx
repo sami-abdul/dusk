@@ -18,7 +18,7 @@ export function T3SetupMap({ machines, examples = [], live }: {
 }) {
   // The machine whose pairing link is being entered.
   const [linkFor, setLinkFor] = useState<string | null>(null);
-  const { machines: list, looking, lost, note, scanning, connect, scan, pair } = machines;
+  const { machines: list, looking, tailscale, lost, note, scanning, connect, scan, pair } = machines;
   const warning = lost ? `${BRAND.name} does not answer. It is asked again every few seconds.` : note;
 
   const press = (machine: SetupMapMachine) => (event: MouseEvent<HTMLButtonElement>) => {
@@ -82,10 +82,10 @@ export function T3SetupMap({ machines, examples = [], live }: {
             <span>{warning}</span>
           </p>
         )}
-        {live && list && (
+        {live && list && tailscale && (
           <button type="button" className="onb-link" data-onb-scan-tailnet aria-disabled={scanning || undefined} onClick={() => !scanning && scan()}>
             {scanning ? <LoaderCircle className="size-3 animate-spin" aria-hidden="true" /> : <Radar className="size-3" aria-hidden="true" />}
-            {scanning ? 'Looking on your tailnet…' : 'Look for more on my tailnet'}
+            {scanning ? 'Looking through Tailscale…' : 'Look for more through Tailscale'}
           </button>
         )}
       </div>

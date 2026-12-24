@@ -9,7 +9,7 @@ import { T3SetupMap } from './T3SetupMap';
 
 /** The line under the title: what connecting does for the person. */
 export const CONNECT_COPY =
-  `${BRAND.name} reads your threads and sends your replies through T3. Connect this device and the machines your T3 links to.`;
+  `${BRAND.name} pairs with the T3 on this machine so it can read your threads and send your replies. Machines your T3 links to show up here too.`;
 
 /**
  * Screen 2: the person's T3 machines, each with how it stands. The main button connects all that can
