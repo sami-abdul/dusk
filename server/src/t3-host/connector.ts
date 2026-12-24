@@ -358,7 +358,7 @@ export class Connector {
   /** How a paired machine stands. */
   paired(machine: T3HostAdapter): MachineConnection {
     const { id, activeRoute: route } = machine.host;
-    const inUse = { route, ...standby(machine.host) };
+    const inUse = { route, ...standby(machine.host, machine.kinds) };
     const here = this.key(id) === '';
     const state = this.state(machine);
     if (state === 'off') return { state, route: null, reason: SAY.off, fix: null };

@@ -56,7 +56,7 @@ Step 2's main button SHALL connect this device and every listed machine that thi
 ### Requirement: The Way To A Machine Is Said Before And After The Press
 Before a machine that this device's T3 links to is connected, its row SHALL say over which routes the press goes, from the addresses T3 has for it. When T3 Connect is not among them, it SHALL also say that T3 Connect works too after that, if it is on there, because T3 does not say whether it is. When only Tailscale leads to a machine that does not answer and Tailscale does not run on this device, the row SHALL say to turn it on, or where to get it when it is not on this device, and nothing else. It SHALL say that Tailscale is needed once for a machine that was not connected before. For one that was, it SHALL say the same words for every such machine, so Health can name the cause once. No row SHALL tell the person to turn on T3 Connect. When Tailscale comes on or goes off on this device while machines are on screen, T3 SHALL be asked for them again at once, and a press that got no answer before SHALL say nothing any more. An address on Tailscale that the person enters while Tailscale does not run here and nothing answers SHALL be answered with that reason within five seconds.
 
-A connected machine SHALL say which routes take over when the one in use stops, which are those that answer and come after it in the order of use, and which better one it goes back to. Setup and Connections SHALL say so in the same words, and Connections SHALL mark each address as in use or in reserve.
+A connected machine SHALL say which routes take over when the one in use stops, which are those that answer and come after it in the order of use, and which better one it switches to, also when that never answered so far. Setup and Connections SHALL say so in the same words, and Connections SHALL mark each address as in use or in reserve.
 
 #### Scenario: Only Tailscale is known
 - **WHEN** T3 has only a Tailscale address for Studio and Studio is not connected yet
@@ -64,7 +64,8 @@ A connected machine SHALL say which routes take over when the one in use stops, 
 
 #### Scenario: T3 Connect is known
 - **WHEN** T3 has a Tailscale and a T3 Connect address for Studio
-- **THEN** its row says `Connects over Tailscale or T3 Connect.`, and it connects with Tailscale off
+- **THEN** its row says `Connects over Tailscale or T3 Connect.`
+- **AND** it connects with Tailscale off, and then says `Connected over T3 Connect. Switches to Tailscale when that answers.`
 
 #### Scenario: Tailscale off on this device
 - **WHEN** T3 has only a Tailscale address for Studio and Tailscale is off on this device
@@ -84,7 +85,7 @@ A connected machine SHALL say which routes take over when the one in use stops, 
 
 #### Scenario: The route in reserve takes over
 - **WHEN** Tailscale stops
-- **THEN** they say `Connected over T3 Connect. Goes back to Tailscale when that answers.`
+- **THEN** they say `Connected over T3 Connect. Switches to Tailscale when that answers.`
 
 ### Requirement: A Machine Connected With One Press Can Be Answered
 The server SHALL ask this device's T3 for a machine's pairing code on a session that may read threads, send replies, pair clients and read T3 Connect's state, and SHALL end that session in T3 when the code came or failed to. It SHALL then ask the machine for reading, replies and `relay:read` only. A second press while one runs SHALL join it, and a press on a connected machine SHALL make nothing new in T3.

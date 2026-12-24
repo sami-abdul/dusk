@@ -11,7 +11,7 @@ Step 2 of setup moves on although a machine it lists is not connected. A machine
 - A disconnect ends this device's session in T3, stops a press that runs, and says where the person ends the access on another machine.
 - LAN, Tailscale and T3 Connect are routes of one machine. The server finds them from the addresses T3 gives, uses the best that answers, moves within seconds when it stops and moves back later. Tailscale comes first, then LAN, then T3 Connect.
 - T3 Connect works from the address T3 holds, or from the one the machine's own T3 reports.
-- Each row says before the press over which routes it goes, and what a person needs for the first connection. A connected machine names the route in use, the ones in reserve and the better one it goes back to.
+- Each row says before the press over which routes it goes, and what a person needs for the first connection. A connected machine names the route in use, the ones in reserve and the better one it switches to.
 - Addresses are checked in full, and no code or session goes to an address T3 did not give. Plain http over Tailscale is used only while the connection leaves over this device's own Tailscale.
 - Connections shows the same machines, states and one press. Its dialog takes a pairing link first and asks for nothing it can read itself.
 - The texts for a wrong link, a wrong code and another T3 on this computer say what to do next.

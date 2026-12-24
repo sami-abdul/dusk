@@ -1127,7 +1127,7 @@
   font-weight: 560;
   line-height: 16px;
 }
-.onb-machine-sub { display: block; font-size: 11.5px; line-height: 1.4; color: var(--ink-secondary); overflow-wrap: anywhere; }
+.onb-machine-sub { display: block; font-size: 11.5px; line-height: 1.4; color: var(--ink-secondary); overflow-wrap: anywhere; text-wrap: pretty; }
 .onb-machine > .onb-pair-panel { max-width: none; }
 .onb-connect-foot { flex-wrap: wrap; }
 .onb-connect-foot > * { min-width: 0; max-width: 100%; }

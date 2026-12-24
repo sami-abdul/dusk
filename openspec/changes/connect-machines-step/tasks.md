@@ -45,5 +45,5 @@
 
 - [ ] 7.1 Each row says before the press over which routes it goes, and what T3 Connect does afterwards
 - [ ] 7.2 With Tailscale off or missing here, the row says only that, and the words change as soon as it is on
-- [ ] 7.3 A connected machine names the route in use, those in reserve and the better one it goes back to, in setup and in Connections
+- [ ] 7.3 A connected machine names the route in use, those in reserve and the better one it switches to, in setup and in Connections
 - [ ] 7.4 The same on two linked T3 servers: Tailscale off before the press, on, connected, cut, and T3 Connect takes over on the screen

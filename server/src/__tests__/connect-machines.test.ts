@@ -541,7 +541,8 @@ describe('Where a code goes', () => {
       { kind: 'tailscale', origin: 'http://studio.example.ts.net:3773' }, { kind: 't3_connect', origin: CONNECT }]), PATIENT);
     await dusk.press('studio');
     await dusk.until('studio', 'connected');
-    expect(await dusk.stands('studio')).toMatchObject({ route: 't3_connect' });
+    // Its Tailscale address never answered so far, and is taken once it does.
+    expect(await dusk.stands('studio')).toEqual({ state: 'connected', route: 't3_connect', better: 'tailscale', reason: null, fix: null });
     expect((await dusk.reply('studio')).status).toBe(200);
     expect(studio.state.sent).toHaveLength(1);
   });
@@ -1293,7 +1294,7 @@ describe('The routes of one machine', () => {
     await vi.waitFor(async () => expect((await dusk.environment('studio'))?.routes.map((r) => r.health)).toEqual(['healthy', 'healthy', 'healthy']), PATIENT);
     const cards = async () => (await dusk.call('GET', '/feed')).body.cards.filter((c: MachineCard) => c.environmentId === 'studio').length;
     await vi.waitFor(async () => expect(await cards()).toBe(1), PATIENT);
-    /** What its row says: the route in use, those that would take over, and the one it goes back to. */
+    /** What its row says: the route in use, those that would take over, and the one it switches to. */
     const shows = (route: RouteKind, more: Pick<MachineConnection, 'reserve' | 'better'>) => vi.waitFor(async () =>
       expect(await dusk.stands('studio')).toEqual({ state: 'connected', route, ...more, reason: null, fix: null }), PATIENT);
     await shows('tailscale', { reserve: ['lan', 't3_connect'] });
@@ -1408,21 +1409,26 @@ describe('Watching the route in use', () => {
   });
 
   it('counts as reserve only what answers and comes after the route in use, in the order the person wants', () => {
-    const host = machine(['tailscale', 'lan', 't3_connect'], 'tailscale');
-    expect(standby(host)).toEqual({ reserve: ['lan', 't3_connect'] });
+    const all = ['tailscale', 'lan', 't3_connect'] as const;
+    const host = machine([...all], 'tailscale');
+    const stands = (known: readonly RouteKind[] = all) => standby(host, new Set(known));
+    expect(stands()).toEqual({ reserve: ['lan', 't3_connect'] });
     host.preferredRoute = 't3_connect';
-    expect(standby(host)).toEqual({ reserve: ['lan'], better: 't3_connect' });
+    expect(stands()).toEqual({ reserve: ['lan'], better: 't3_connect' });
     host.preferredRoute = null;
     host.activeRoute = 'lan';
-    expect(standby(host)).toEqual({ reserve: ['t3_connect'], better: 'tailscale' });
+    expect(stands()).toEqual({ reserve: ['t3_connect'], better: 'tailscale' });
     host.routes[2].health = 'offline';
-    expect(standby(host)).toEqual({ better: 'tailscale' });
-    // T3 takes the pairing no more there, so it goes back to nothing.
+    expect(stands()).toEqual({ better: 'tailscale' });
+    // T3 takes the pairing no more there, so it switches to nothing.
     host.routes[0].health = 'unauthorized';
-    expect(standby(host)).toEqual({});
+    expect(stands()).toEqual({});
+    // An address that never answered is no route yet. It is the better one all the same, and nothing in reserve.
+    host.routes = host.routes.slice(1, 2);
+    expect(stands()).toEqual({ better: 'tailscale' });
+    expect(stands(['lan', 't3_connect'])).toEqual({});
     host.activeRoute = null;
-    for (const route of host.routes) route.health = 'healthy';
-    expect(standby(host)).toEqual({});
+    expect(stands()).toEqual({});
   });
 
   it('leaves T3 Connect in reserve alone for a minute at a time, and asks nothing of a machine with one route', async () => {

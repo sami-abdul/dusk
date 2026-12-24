@@ -196,7 +196,7 @@ describe('Connections', () => {
 
   it('shows the routes, the settings and what each does in the list', async () => {
     const html = (await open('list')).markup();
-    for (const text of ['Connected over Tailscale. Goes back to LAN when that answers.', 'Tailscale · in use · 12 ms', 'LAN · no answer', 'The best that answers',
+    for (const text of ['Connected over Tailscale. Switches to LAN when that answers.', 'Tailscale · in use · 12 ms', 'LAN · no answer', 'The best that answers',
       'Use this machine. Turned off, its threads leave the inbox and nothing is sent to it.', 'Test replies', 'Check now',
       'Add another address', 'aria-label="Disconnect Studio"']) {
       expect(html).toContain(text);

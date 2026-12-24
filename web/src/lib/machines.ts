@@ -13,11 +13,11 @@ const STATE_TEXT: Record<MachineState, string> = {
 
 const routeNames = (kinds: readonly RouteKind[]) => kinds.map((kind) => ROUTE_LABELS[kind]).join(' or ');
 
-/** The route in use, and what happens when it stops or a better one comes back. */
+/** The route in use, and what happens when it stops or a better one answers. */
 function connectedOver(route: RouteKind, { reserve = [], better }: SetupMapMachine['connection']): string {
   const then = [
     ...reserve.length ? [`${routeNames(reserve)} takes over if that stops.`] : [],
-    ...better ? [`Goes back to ${ROUTE_LABELS[better]} when that answers.`] : [],
+    ...better ? [`Switches to ${ROUTE_LABELS[better]} when that answers.`] : [],
   ];
   return `Connected over ${ROUTE_LABELS[route]}${then.length ? `. ${then.join(' ')}` : ''}`;
 }
