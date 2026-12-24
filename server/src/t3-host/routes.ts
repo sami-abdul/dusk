@@ -738,6 +738,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         return null;
       }
     },
+    /** The same as that T3 sent it last by itself, without asking. */
+    localLimitsSent: () => hosts.get(config.t3EnvironmentId)?.sentLimits ?? null,
     /** Adds this device now if this install may, such as right after setup is completed. */
     registerLocal: () => checkPass(true),
     /** The check the 15-second refresh runs for this device, which keeps to the waits between tries. */

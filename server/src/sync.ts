@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { t3Faults } from '@dusk/shared/sorting';
-import type { T3Health } from '@dusk/shared/types';
+import type { T3Health, TidyingFault } from '@dusk/shared/types';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
 import { localHistoryState, readerProfileKey, t3HistoryAvailable } from './adapters/t3-history.js';
 import { classifyStoredCommsItem } from './collectors/comms.js';
@@ -126,6 +126,8 @@ export class SyncEngine {
   environmentThreadWorkspace?: (key: string) => string | null;
   /** How T3 and each machine in Connections stand now. */
   environmentHealth?: () => T3Health;
+  /** The plan picked for tidying while it cannot run. */
+  tidyingFault?: (subscriptions: readonly SubscriptionStatus[]) => TidyingFault | null;
   /** WhatsApp on the Mac: the chats the user chose, as Comms conversations. */
   whatsapp?: Pick<WhatsAppIntake, 'collect' | 'keepChosen'> & Partial<Pick<WhatsAppIntake, 'health'>>;
   /** Accounts linked in Settings, Connectors. Their items and sign-in alerts reach Needs You. */
@@ -2208,6 +2210,7 @@ export class SyncEngine {
     const health = [...this.store.listHealthChecks(), ...(this.whatsapp?.health?.() ?? [])];
     const t3 = this.environmentHealth?.();
     const subscriptions = this.store.listSubscriptions();
+    const tidyingFault = this.tidyingFault?.(subscriptions);
     const trackers = filterItemsByVisibleWorkspaces(this.store.listTrackerItems(), hidden);
     const rules = this.store.listRules().filter((r) => !r.workspace || !isWorkspaceHidden(r.workspace, hidden));
     const recentAudit = this.store.listRecentAudit(30, hiddenIds);
@@ -2261,6 +2264,7 @@ export class SyncEngine {
       people: this.people.list(hiddenIds),
       health,
       ...(t3 ? { t3 } : {}),
+      ...(tidyingFault ? { tidyingFault } : {}),
       subscriptions,
       trackers,
       rules,

@@ -466,8 +466,7 @@ describe('Slice 4: Move alerts, spoken answers and Priority & Noise Rules from H
         null,
         createElement(HealthView, {
           snapshot,
-          lostSince: null,
-          offline: false,
+          lost: false,
           onOpenSettings: () => undefined,
           onCheckNow: () => undefined,
         })

@@ -3,6 +3,7 @@
 - [x] 1.1 How T3 stands and every machine with its state, in the state every page gets
 - [x] 1.2 The plans of the T3 on this computer, with the room left
 - [x] 1.3 The host row in plain words, and a row when the chosen WhatsApp chats cannot be read
+- [x] 1.4 Whether the plan picked for tidying can run, from the list T3 sends by itself
 
 ## 2. Shared
 
@@ -15,6 +16,8 @@
 - [x] 3.3 Machines, tools and plans with their state, and one line about this computer
 - [x] 3.4 The strip and the T3 coverage notice in the same words
 - [x] 3.5 On the map of machines, a button that says "Pair again" on a machine that lets nobody in
+- [x] 3.6 The plan picked for tidying on the list while it cannot run, with a button to the plans
+- [x] 3.7 Nothing good and no second message while the line on top says that Dusk is away
 
 ## 4. Checks
 

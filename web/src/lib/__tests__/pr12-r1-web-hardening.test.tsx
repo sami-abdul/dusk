@@ -1343,7 +1343,7 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
     expect(SSE_HEARTBEAT_WATCHDOG_MS).toBeGreaterThanOrEqual(30_000);
     expect(SSE_HEARTBEAT_WATCHDOG_MS).toBeLessThanOrEqual(40_000);
 
-    const stop = startManagedSseStream({
+    const { stop } = startManagedSseStream({
       url: '/api/events',
       watchdogMs: SSE_HEARTBEAT_WATCHDOG_MS,
       closedReadyState: 2,
@@ -6531,7 +6531,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     for (const health of [[], [hostRow]]) {
       const html = renderToStaticMarkup(
         <FluidProvider>
-          <HealthView snapshot={makeSnapshot({ health })} lostSince={null} offline={false} onCheckNow={() => {}} onOpenSettings={() => {}} />
+          <HealthView snapshot={makeSnapshot({ health })} lost={false} onCheckNow={() => {}} onOpenSettings={() => {}} />
         </FluidProvider>
       );
       expect(html).toContain('Connecting to T3');

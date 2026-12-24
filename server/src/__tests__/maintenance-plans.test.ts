@@ -8,10 +8,10 @@ import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { OnboardingStore } from '../onboarding/store.js';
 import { AutomationService, PICK_CARD_ID, PLAN_CARD_ID, WAITING_NOTE } from '../services/automation.js';
-import { listTidyingPlans, MaintenancePlanner } from '../services/maintenance-plans.js';
+import { listTidyingPlans, MaintenancePlanner, tidyingFault } from '../services/maintenance-plans.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
-import type { RuntimeConfig } from '../types.js';
+import type { AutomationTaskConfig, RuntimeConfig } from '../types.js';
 
 let directory: string;
 const file = (name: string) => path.join(directory, name);
@@ -247,6 +247,26 @@ describe('the plans Health shows', () => {
     }
   });
 
+  it('takes the list T3 sent by itself, and asks T3 only for a fresh one', async () => {
+    let sent: T3ProviderLimits[] | null = [limits('claude-main', 70)];
+    const ask = vi.fn(async () => [limits('claude-main', 10)]);
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }),
+      t3Limits: ask, t3Sent: () => sent, listSubscriptions: () => [], canRun: () => true,
+    });
+    const room = async (fresh = false) => (await planner.plans({ fresh })).plans[0].quota.headroomPct;
+    expect(await room()).toBe(30);
+    // A change shows at once, not after the minute an answer is kept.
+    sent = [limits('claude-main', 60)];
+    expect(await room()).toBe(40);
+    expect(ask).not.toHaveBeenCalled();
+    expect(await room(true)).toBe(90);
+    // The link went away a moment ago, so what came over it last still holds.
+    sent = null;
+    ask.mockRejectedValue(new Error('offline'));
+    expect(await room()).toBe(90);
+  });
+
   it('gives no plans for a T3 of another profile, and says when T3 did not answer', async () => {
     const deps = {
       getCatalog: async () => ({ live: false, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }),
@@ -270,6 +290,41 @@ describe('the plans Health shows', () => {
     } finally {
       asked.mockRestore();
       await app.close();
+    }
+  });
+});
+
+describe('the plan picked for tidying, on Health', () => {
+  const picked = { enabled: true, intervalMinutes: 15, provider: 'claude-main', model: 'small-haiku', tasks: [{ enabled: true }] as AutomationTaskConfig[] };
+  const fault = (t3: T3ProviderLimits[] | null, { settings = {}, canRun = () => true }: { settings?: Partial<typeof picked>; canRun?: () => boolean } = {}) =>
+    tidyingFault({ settings: { ...picked, ...settings }, t3, subscriptions: [], canRun });
+  const full = limits('claude-main', 100, { displayName: 'Work' });
+  const codex = (extra: Partial<T3ProviderLimits> = {}) => limits('codex-main', 20, { driver: 'codex', ...extra });
+
+  it('is a fault while T3 says that it cannot run, with the reason and whether another plan can', () => {
+    expect(fault([full, codex()])).toMatchObject({ plan: { providerInstanceId: 'claude-main', displayName: 'Work', driver: 'claudeAgent', quota: { exhausted: true } }, covered: true });
+    for (const [extra, note] of [
+      [{ auth: 'unauthenticated' }, 'Signed out in T3'], [{ enabled: false }, 'Turned off in T3'], [{ status: 'error' }, 'T3 reports an error'],
+    ] as const) {
+      expect(fault([limits('claude-main', 10, extra)])).toMatchObject({ plan: { quota: { note, healthy: false } }, covered: false });
+    }
+    expect(fault([codex()])).toEqual({ plan: null, covered: true });
+  });
+
+  it('is covered only by a plan that tidying can run on now', () => {
+    expect(fault([full, codex({ auth: 'unauthenticated' })])).toMatchObject({ covered: false });
+    expect(fault([full, limits('cursor-main', 20, { driver: 'cursor' })])).toMatchObject({ covered: false });
+    expect(fault([full, codex()], { canRun: () => false })).toMatchObject({ covered: false });
+  });
+
+  it('is no fault while it can run, while T3 is not there to say, or while nothing runs on a schedule', () => {
+    expect(fault([limits('claude-main', 99), codex()])).toBeNull();
+    // Nobody knows its room, and that is no reason.
+    expect(fault([limits('claude-main', null)])).toBeNull();
+    expect(fault(null)).toBeNull();
+    expect(fault([])).toBeNull();
+    for (const settings of [{ enabled: false }, { intervalMinutes: 0 }, { provider: '', model: '' }, { tasks: [{ enabled: false }] as AutomationTaskConfig[] }]) {
+      expect(fault([full], { settings }), JSON.stringify(settings)).toBeNull();
     }
   });
 });

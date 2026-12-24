@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BRAND, getActionableHealthSummary,
   type ConnectorSetupResponse, type ConnectorSetupService, type HealthCheck, type MachineHealth, type SubscriptionStatus, type T3Health,
-  type T3Plan, type WhatsAppStatusResponse,
+  type T3Plan, type TidyingFault, type WhatsAppStatusResponse,
 } from '@dusk/shared';
 import {
   agoWords, clockWords, computerRows, healthEntries, healthHeadline, machineWords, planRows, toolRows,
@@ -25,7 +25,8 @@ const subscription = (patch: Partial<SubscriptionStatus>): SubscriptionStatus =>
   id: 'plan', name: 'Claude', provider: 'claudeAgent', providerId: 'claudeAgent', state: 'can_serve', canServe: true, fiveHourPct: null, sevenDayPct: null,
   fiveHourResetsAt: null, sevenDayResetsAt: null, runs24h: 0, failedRuns24h: 0, routingOrder: 1, isLastResort: false, updatedAt: at(1), ...patch,
 });
-const entriesOf = (state: { health?: HealthCheck[]; subscriptions?: SubscriptionStatus[]; t3?: T3Health }) => {
+const ROOM: T3Plan['quota'] = { headroomPct: null, fiveHourUsedPct: null, sevenDayUsedPct: null, exhausted: false, healthy: true, source: null, note: null, resetsAt: null };
+const entriesOf = (state: { health?: HealthCheck[]; subscriptions?: SubscriptionStatus[]; t3?: T3Health; tidyingFault?: TidyingFault }) => {
   const summary = getActionableHealthSummary({ health: [], subscriptions: [], ...state });
   const entries = healthEntries(summary);
   // The number on the badge is the number of entries, whatever is wrong.
@@ -94,6 +95,31 @@ describe('what needs a look', () => {
     expect(signedOut).toMatchObject([{ title: 'Sign in to Codex again', tone: 'urgent' }]);
   });
 
+  it('names the plan picked for tidying while it cannot run, what tidying does meanwhile, and leads to the plans', () => {
+    const fault = (quota: Partial<T3Plan['quota']>, covered = true): TidyingFault => ({
+      plan: { providerInstanceId: 'work', displayName: 'Work', driver: 'codex', quota: { ...ROOM, healthy: false, ...quota } }, covered,
+    });
+    const said = (tidyingFault: TidyingFault) => {
+      const [{ title, line }] = entriesOf({ tidyingFault });
+      return [title, line];
+    };
+    expect(entriesOf({ tidyingFault: fault({ note: 'Signed out in T3' }) })).toEqual([{
+      id: 'tidying', tone: 'high', picture: { plan: 'codex', name: 'Work' }, title: 'Work is signed out in T3',
+      line: 'Until you sign in to it in T3, tidying uses another of your plans.', fix: { text: 'Pick another plan', to: 'tidying-plan' },
+    }]);
+    expect(said(fault({ headroomPct: 0, exhausted: true }, false))).toEqual(['Work is out of room', 'Tidying waits until it has room.']);
+    expect(said(fault({ note: 'Turned off in T3' }))).toEqual(['Work is turned off in T3', 'Until you turn it on in T3, tidying uses another of your plans.']);
+    expect(said(fault({ note: 'T3 reports an error' }, false))).toEqual(['T3 cannot use Work', 'Tidying waits until T3 can use it.']);
+    expect(said({ plan: null, covered: false })).toEqual([
+      'The plan for tidying is gone', 'T3 no longer has the one you picked. Tidying waits until you pick another one.',
+    ]);
+    // The kit of this computer lists the account too, and one fault is listed once.
+    const account = subscription({ name: 'Work', providerId: 'work', state: 'signed_out' });
+    const listed = { tidyingFault: fault({ note: 'Signed out in T3' }), subscriptions: [account] };
+    expect(entriesOf(listed).map((entry) => entry.title)).toEqual(['Sign in to Work again']);
+    expect(entriesOf({ ...listed, health: [check({ id: 'sub-auth:Work', category: 'host', name: 'Work', state: 'broken' })] })).toHaveLength(1);
+  });
+
   it('counts neither another machine that sleeps nor a plan without room', () => {
     expect(entriesOf({
       t3: t3([studio(), machine('Laptop', { status: 'degraded', silent: true })]),
@@ -104,7 +130,7 @@ describe('what needs a look', () => {
 
 describe('the headline', () => {
   const say = (patch: Partial<Parameters<typeof healthHeadline>[0]>) =>
-    healthHeadline({ t3: t3([studio()]), entries: 0, lost: null, syncedAt: at(0), stale: false, nowMs: NOW, ...patch });
+    healthHeadline({ t3: t3([studio()]), entries: 0, lostSince: null, syncedAt: at(0), stale: false, nowMs: NOW, ...patch });
   const heard = new Date(2026, 11, 23, 14, 5).getTime();
 
   it('says that everything works only with T3 connected, nothing on the list and a recent check', () => {
@@ -112,22 +138,20 @@ describe('the headline', () => {
     expect(say({ entries: 1 })).toBeNull();
     const others = [
       say({ t3: undefined }), say({ t3: t3([], { state: 'connecting' }) }), say({ t3: t3([machine('Laptop', { status: 'degraded' })], { state: 'offline' }) }),
-      say({ stale: true, syncedAt: at(7) }), say({ lost: { since: heard, long: false } }), say({ lost: { since: heard, long: true } }),
+      say({ stale: true, syncedAt: at(7) }), say({ lostSince: heard }),
     ];
-    expect(others.map((headline) => headline?.kind)).toEqual(['connecting', 'connecting', 'offline', 'stale', 'connecting', 'lost']);
+    expect(others.map((headline) => headline?.kind)).toEqual(['connecting', 'connecting', 'offline', 'stale', 'lost']);
     expect(JSON.stringify(others)).not.toContain('Everything works');
     const never = say({ stale: true, syncedAt: new Date(0).toISOString() });
     expect(never).toMatchObject({ kind: 'connecting', title: 'Checking for the first time' });
   });
 
-  it('says from when the page is while the server is gone, and names the server only once that lasts', () => {
-    expect(say({ lost: { since: heard, long: false } })).toMatchObject({ title: 'Reconnecting', line: 'What you see is from 14:05.' });
-    const lasting = say({ lost: { since: heard, long: true } });
-    expect(lasting).toMatchObject({ title: `${BRAND.name} does not answer` });
-    expect(lasting?.line).toMatch(/^What you see is from 14:05\. This page comes back by itself/);
-    // A short break puts no box above a list that stands, and one that lasts does.
-    expect(say({ entries: 2, lost: { since: heard, long: false } })).toBeNull();
-    expect(say({ entries: 2, lost: { since: heard, long: true } })).toMatchObject({ kind: 'lost' });
+  it('says from when the page is while it does not hear the server, whatever was known before', () => {
+    const then = { kind: 'lost', title: 'This is how it was at 14:05', line: `The page looks again as soon as ${BRAND.name} answers.` };
+    expect(say({ lostSince: heard })).toEqual(then);
+    expect(say({ lostSince: heard, t3: t3([machine('Laptop', { status: 'degraded' })], { state: 'offline' }) })).toEqual(then);
+    // A list that stands needs no second box above it.
+    expect(say({ entries: 2, lostSince: heard })).toBeNull();
   });
 
   it('tells machines that are asleep from machines that were turned off', () => {
@@ -221,7 +245,7 @@ describe('machines, tools and plans', () => {
 
   const plan = (id: string, quota: Partial<T3Plan['quota']>): T3Plan => ({
     providerInstanceId: id, displayName: id, shortBadge: id.slice(0, 2), accentColor: null, driver: id,
-    quota: { headroomPct: null, fiveHourUsedPct: null, sevenDayUsedPct: null, exhausted: false, healthy: true, source: 't3', note: null, resetsAt: null, ...quota } as T3Plan['quota'],
+    quota: { ...ROOM, source: 't3', ...quota },
   });
 
   it('gives a plan a tick only for room that T3 named just now', () => {

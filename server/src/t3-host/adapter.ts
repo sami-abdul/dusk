@@ -333,6 +333,11 @@ export class T3HostAdapter {
     return this.client.providerLimits();
   }
 
+  /** The same as T3 sent it last by itself, without asking. */
+  get sentLimits(): readonly T3ProviderLimits[] | null {
+    return this.client?.ready && this.connected ? this.client.sentLimits : null;
+  }
+
   async timeline(id: string) {
     if (this.status === 'compatibility' && await checkThreadExclusionStatus(this.config, id) === 'allowed') {
       return (await getThreadTimelineMessagesWithMeta(this.config, id))?.messages ?? [];

@@ -1,4 +1,6 @@
-import type { MaintenanceModelCandidate, MaintenanceModelConfig, T3Plan, T3Plans, TidyingModel, TidyingPlans } from '@dusk/shared/types';
+import type {
+  AutomationSettingsState, MaintenanceModelCandidate, MaintenanceModelConfig, T3Plan, T3Plans, TidyingFault, TidyingModel, TidyingPlans,
+} from '@dusk/shared/types';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
 import type { SubscriptionStatus } from '../types.js';
 import { formatOptionValueLabel, type ProviderCatalogEntry } from './provider-catalog.js';
@@ -45,11 +47,11 @@ function pickModel(models: ProviderCatalogEntry['models']): ProviderCatalogEntry
 const finite = (v: number | null | undefined): v is number => typeof v === 'number' && Number.isFinite(v);
 
 /** Off in T3, by its settings or by its own word. */
-const isOff = (entry: ProviderCatalogEntry, t3: T3ProviderLimits | undefined) =>
+const isOff = (entry: Pick<ProviderCatalogEntry, 'enabled'>, t3: T3ProviderLimits | undefined) =>
   !entry.enabled || t3?.enabled === false || t3?.status === 'disabled';
 
 function quotaFor(
-  entry: ProviderCatalogEntry,
+  entry: Pick<ProviderCatalogEntry, 'driver' | 'enabled' | 'status'>,
   t3: T3ProviderLimits | undefined,
   t3Connected: boolean,
   sub: SubscriptionStatus | undefined
@@ -116,6 +118,29 @@ export function buildT3Plans(inputs: Pick<PlanInputs, 'providers' | 't3' | 'conn
     const quota = quotaFor(entry, t3.get(providerInstanceId), inputs.connected ?? inputs.t3 !== null, subs.get(providerInstanceId));
     return { providerInstanceId, displayName, shortBadge, accentColor, driver, quota };
   });
+}
+
+/**
+ * The plan picked for tidying while T3 says that it cannot run, and whether another one can. Null
+ * while it can, while nothing runs on a schedule, and while T3 is not there to say.
+ */
+export function tidyingFault({ settings, t3, subscriptions, canRun }: Pick<PlanInputs, 't3' | 'subscriptions' | 'canRun'> & {
+  settings: Pick<AutomationSettingsState, 'enabled' | 'intervalMinutes' | 'provider' | 'model' | 'tasks'>;
+}): TidyingFault | null {
+  const { enabled, intervalMinutes, provider, model, tasks } = settings;
+  if (!t3?.length || !enabled || !intervalMinutes || !provider || !model || !tasks.some((task) => task.enabled)) return null;
+  const quotaOf = (plan: T3ProviderLimits) => quotaFor(
+    { driver: plan.driver, enabled: true, status: 'unknown' }, plan, true, subscriptions.find((s) => s.providerId === plan.instanceId)
+  );
+  const picked = t3.find((plan) => plan.instanceId === provider);
+  const quota = picked && quotaOf(picked);
+  if (quota?.healthy) return null;
+  return {
+    plan: picked && quota
+      ? { providerInstanceId: provider, displayName: picked.displayName ?? provider, driver: picked.driver, quota } : null,
+    covered: t3.some((plan) =>
+      plan !== picked && MAINTENANCE_DRIVERS.has(plan.driver) && quotaOf(plan).healthy && canRun(plan.instanceId, plan.driver)),
+  };
 }
 
 const effortOption = (model: ProviderCatalogEntry['models'][number]) =>
@@ -247,6 +272,8 @@ export interface PlannerDeps {
   getCatalog: (fresh: boolean, t3: readonly T3ProviderLimits[] | null) => Promise<PlanCatalog>;
   /** This device's T3 providers with health and quota, or null when T3 is not connected over RPC. */
   t3Limits?: () => Promise<readonly T3ProviderLimits[] | null>;
+  /** The same as T3 sent it last by itself. While T3 is connected it sends its list again with each change. */
+  t3Sent?: () => readonly T3ProviderLimits[] | null;
   /** Whether this device's T3 is connected here, so nothing asks to connect one that is only offline. */
   t3Connected?: () => boolean;
   /** Whether T3's settings file is there and cannot be read, which keeps every plan from running. */
@@ -287,6 +314,11 @@ export class MaintenancePlanner {
   private async t3(fresh: boolean): Promise<{ answer: readonly T3ProviderLimits[] | null; last: readonly T3ProviderLimits[] | null; reused?: true }> {
     const now = (this.deps.now ?? Date.now)();
     const profile = this.deps.profile?.() ?? null;
+    const sent = fresh ? null : this.deps.t3Sent?.();
+    if (sent?.length) {
+      this.t3Cache = { at: now, profile, value: sent };
+      return { answer: sent, last: null, reused: true };
+    }
     const kept = this.t3Cache?.profile === profile ? this.t3Cache : null;
     const recent = kept !== null && now - kept.at < (this.deps.t3TtlMs ?? 60_000);
     if (kept && recent && !fresh) return { answer: kept.value, last: null, reused: true };

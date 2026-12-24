@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Health Lists What Needs A Look
-Health SHALL start with one list of everything that does not work: a tool, an account or a plan that needs a new sign-in or cannot be read, a machine that must be paired again, and T3 when it is missing, stopped on this computer or on another profile than this inbox's. Each entry SHALL say in plain words what is wrong and what it means, SHALL NOT show an error code, a program's error text or an address, and SHALL have one button to where it is fixed when there is such a place. One fault SHALL be listed once. The number of entries SHALL be the number on Health's badge.
+Health SHALL start with one list of everything that does not work: a tool, an account or a plan that needs a new sign-in or cannot be read, a machine that must be paired again, the plan picked for tidying when T3 says that it cannot run, and T3 when it is missing, stopped on this computer or on another profile than this inbox's. Each entry SHALL say in plain words what is wrong and what it means, SHALL NOT show an error code, a program's error text or an address, and SHALL have one button to where it is fixed when there is such a place. One fault SHALL be listed once. The number of entries SHALL be the number on Health's badge.
 
 #### Scenario: A key that is refused
 - **WHEN** Linear answers a read with 401
@@ -12,16 +12,21 @@ Health SHALL start with one list of everything that does not work: a tool, an ac
 - **WHEN** a tool cannot be reached
 - **THEN** Health says that it does not answer and that Dusk tries again by itself
 
+#### Scenario: The plan that tidies cannot run
+- **WHEN** tidying runs on a schedule and T3 says that the plan picked for it is signed out, turned off, out of room or gone
+- **THEN** the list names that plan, says whether tidying waits or uses another plan until then, and has a button that opens the plans for tidying
+- **AND** another plan in the same state is named only among the plans
+
 #### Scenario: The badge and the page agree
 - **WHEN** one tool is refused and another does not answer
 - **THEN** the list has two entries and the badge says 2
 
 ### Requirement: Health Is Green Only When It Is True
-Health SHALL say that everything works only while T3 is connected on every machine that is turned on, the list is empty and the page is in touch with Dusk. While a machine is away it SHALL name that machine and say that nothing new comes in from it. When the page does not hear from Dusk, Health SHALL say so and from when its facts are, and SHALL name a longer silence as Dusk not answering. While T3 connects after a start, Health SHALL say that it is connecting.
+Health SHALL say that everything works only while T3 is connected on every machine that is turned on, the list is empty and the page is in touch with Dusk. While a machine is away it SHALL name that machine and say that nothing new comes in from it. While the page does not hear from Dusk, Health SHALL show nothing as good and say from when its facts are. That Dusk does not answer is said by the line on top of every screen, and not a second time by Health. While T3 connects after a start, Health SHALL say that it is connecting.
 
 #### Scenario: Dusk is stopped
 - **WHEN** the server stops while Health is open
-- **THEN** the page says within seconds that Dusk does not answer and from when its facts are, and nothing on it says that everything works
+- **THEN** within seconds nothing on the page is shown as good, and it says from when its facts are
 - **AND** after the server is back it shows the state of then, without a reload
 
 #### Scenario: T3 is not connected
@@ -54,7 +59,7 @@ Health SHALL list each paired machine by its name and state: connected and throu
 - **THEN** Health says that no machine is connected, in neutral colours, and the badge stays as it is
 
 ### Requirement: Health Shows Tools And Plans As They Are
-Health SHALL show for each connected tool what came in from it, or that it could not be read. It SHALL list every plan that the T3 on this computer has turned on, and for each how much is left, that it is out of room and until when, that it is signed out, or that its room is not known. Only a state that was read SHALL be shown as good. A plan that is out of room or signed out in T3 SHALL NOT count as something that needs a look.
+Health SHALL show for each connected tool what came in from it, or that it could not be read. It SHALL list every plan that the T3 on this computer has turned on, and for each how much is left, that it is out of room and until when, that it is signed out, or that its room is not known. Only a state that was read SHALL be shown as good. A plan that is out of room or signed out in T3 SHALL NOT count as something that needs a look, unless it is the one picked for tidying.
 
 #### Scenario: A plan that ran out
 - **WHEN** a plan has nothing left until 18:40

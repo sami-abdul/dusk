@@ -1,11 +1,11 @@
 import {
   BRAND, isActionableHealthCheck, isNonOkConnectorCheck, isTrackerAuthError, toolState,
   type ActionableHealthSummary, type ConnectorSetupResponse, type HealthCheck, type MachineHealth, type RouteKind, type T3Fault,
-  type T3Health, type T3Plans, type WhatsAppStatusResponse,
+  type T3Health, type T3Plans, type TidyingFault, type WhatsAppStatusResponse,
 } from '@dusk/shared';
 import { formatLocalTime, localDateOffset } from '@/lib/api';
 import { WHATSAPP_MAC_STATES } from '@dusk/shared/whatsapp';
-import { planRoom, roomAgain } from '../tidying/plans';
+import { planRoom, roomAgain, untilItRuns } from '../tidying/plans';
 import { hasPicks, onDuskMac, rowWords, stateWords } from '../whatsapp/whatsapp-words';
 
 /**
@@ -19,14 +19,14 @@ const { name } = BRAND;
 export type HealthTone = 'ok' | 'high' | 'neutral';
 
 /** The part of Settings where something is fixed. */
-export type FixPlace = 'connections' | 'connectors';
+export type FixPlace = 'connections' | 'connectors' | 'tidying-plan';
 
 /** One thing that needs a look, with the one place where it is fixed, when there is one. */
 export interface HealthEntry {
   id: string;
   tone: 'urgent' | 'high';
-  /** What stands before the title: a tool's logo, the icon of the machine as in its row, or another icon. */
-  picture: { tool: string; name: string } | { machine: MachineHealth['kind'] } | { icon: 't3' | 'account' };
+  /** What stands before the title: the logo of a tool or a plan's driver, the icon of the machine as in its row, or another icon. */
+  picture: { tool: string; name: string } | { plan: string; name: string } | { machine: MachineHealth['kind'] } | { icon: 't3' | 'account' };
   title: string;
   line: string;
   fix: { text: string; to: FixPlace } | null;
@@ -114,6 +114,20 @@ function checkWords(check: HealthCheck): Words {
   return { title: `${tool} does not work`, line: again };
 }
 
+function tidyingWords({ plan, covered }: TidyingFault): Words {
+  const fix = { text: 'Pick another plan', to: 'tidying-plan' } as const;
+  if (!plan) {
+    const until = covered ? 'Until you pick another one, tidying uses one of the others.' : 'Tidying waits until you pick another one.';
+    return { title: 'The plan for tidying is gone', line: `T3 no longer has the one you picked. ${until}`, fix };
+  }
+  const { displayName, quota } = plan;
+  const title = quota.note === 'Signed out in T3' ? `${displayName} is signed out in T3`
+    : quota.note === 'Turned off in T3' ? `${displayName} is turned off in T3`
+    : quota.exhausted ? `${displayName} is out of room`
+    : `T3 cannot use ${displayName}`;
+  return { title, line: untilItRuns(plan, covered), fix };
+}
+
 /**
  * Everything that needs a look, the worst first. It holds one entry for each thing the badge of Health
  * counts, so the two never disagree.
@@ -125,6 +139,7 @@ export function healthEntries(summary: ActionableHealthSummary): HealthEntry[] {
       : row.id.startsWith('t3:') ? { icon: 't3' as const } : { icon: 'account' as const };
     return { id: row.id, tone, picture, fix: null, ...checkWords(row) };
   };
+  const { tidyingFault } = summary;
   return [
     ...summary.t3Faults.map((fault): HealthEntry => ({
       id: 'machine' in fault ? `machine:${fault.machine.id}` : `t3:${fault.kind}`, tone: 'urgent',
@@ -136,6 +151,10 @@ export function healthEntries(summary: ActionableHealthSummary): HealthEntry[] {
     })),
     ...summary.faultyConnectors.map((row) => check(row, 'urgent')),
     ...summary.nonOkConnectors.map((row) => check(row, 'high')),
+    ...(tidyingFault ? [{
+      id: 'tidying', tone: 'high' as const, fix: null, ...tidyingWords(tidyingFault),
+      picture: tidyingFault.plan ? { plan: tidyingFault.plan.driver, name: tidyingFault.plan.displayName } : { icon: 'account' as const },
+    }] : []),
   ];
 }
 
@@ -186,33 +205,25 @@ function machinesHeadline({ machines }: T3Health): HealthHeadline {
   return { kind: 'ok', title: 'Everything works', line: on.length === 0 ? `${name} reads T3 through its history.` : where };
 }
 
-/** The page does not hear the server: from when its facts are, and whether the server is away for more than a moment. */
-export interface LostContact {
-  since: number;
-  long: boolean;
-}
-
 /**
  * How things stand, in one sentence. Null while something needs a look, because the list says it then.
  * That everything works is said only when T3 is connected on every machine, the page hears the
- * server and the last check is recent.
+ * server and the last check is recent. Why it does not hear the server is for the line on top of the app.
  */
-export function healthHeadline({ t3, entries, lost, syncedAt, stale, nowMs = Date.now() }: {
+export function healthHeadline({ t3, entries, lostSince, syncedAt, stale, nowMs = Date.now() }: {
   t3: T3Health | undefined;
   entries: number;
-  lost: LostContact | null;
+  /** From when the facts are while the page does not hear the server. */
+  lostSince: number | null;
   syncedAt: string;
   /** The last check is minutes old although the page hears the server. */
   stale: boolean;
   nowMs?: number;
 }): HealthHeadline | null {
-  if (lost && (lost.long || entries === 0)) {
-    const line = `What you see is from ${clockWords(lost.since, nowMs)}.`;
-    return lost.long
-      ? { kind: 'lost', title: `${name} does not answer`, line: `${line} This page comes back by itself once ${name} runs again.` }
-      : { kind: 'connecting', title: 'Reconnecting', line };
-  }
   if (entries > 0) return null;
+  if (lostSince !== null) {
+    return { kind: 'lost', title: `This is how it was at ${clockWords(lostSince, nowMs)}`, line: `The page looks again as soon as ${name} answers.` };
+  }
   if (!t3 || t3.state === 'connecting') return { kind: 'connecting', title: 'Connecting to T3', line: 'This can take up to a minute.' };
   if (t3.state !== 'connected') {
     return t3.machines.every((machine) => machine.status === 'disabled')

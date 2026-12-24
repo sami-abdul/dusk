@@ -1,37 +1,33 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  Check, ChevronRight, CircleCheck, Clock, Cloud, KeyRound, Laptop, LoaderCircle, MonitorOff, RefreshCw, Server, Unplug, Waypoints,
+  Check, ChevronRight, CircleCheck, Clock, Cloud, KeyRound, Laptop, LoaderCircle, MonitorOff, RefreshCw, Server, Waypoints,
   type LucideIcon,
 } from 'lucide-react';
 import { BRAND, type HealthCheck, type MachineHealth, type T3Health } from '@dusk/shared';
 import {
   agoWords, computerRows, healthEntries, healthHeadline, machineWords, planRows, toolRows,
-  type FixPlace, type HealthEntry, type HealthHeadline, type LostContact, type StateWords,
+  type FixPlace, type HealthEntry, type HealthHeadline, type StateWords,
 } from '@/components/health/health-words';
 import { useHealthReads, type HealthReads } from '@/components/health/useHealthReads';
 import { PlanLogo, ToolLogo } from '@/components/logos/Logo';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
+import { lastAlive } from '@/lib/away';
 import { getActionableHealthSummary, isSnapshotStale } from '@/lib/badges';
-import { SSE_HEARTBEAT_WATCHDOG_MS } from '@/lib/live-events';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 const SLOW_CHECK_MS = 12_000;
-/** A stream that a proxy closes, or a computer that wakes up, is back within this. */
-const LOST_FOR_LONG_MS = 5_000;
 /** A finger needs more room than a pointer. */
 const TOUCH = 'pointer-coarse:h-11 pointer-coarse:px-4';
 
 export interface HealthViewProps {
   snapshot: DashboardSnapshot;
-  /** When the page last heard from the server, while it does not hear it now. */
-  lostSince: number | null;
-  /** The server was asked and gave no answer. Only the live stream can be down while it still runs. */
-  offline: boolean;
+  /** The page does not hear the server now. */
+  lost: boolean;
   syncing?: boolean;
   /** Reads every source again. Resolves once the state is new, or once the person was told that it failed. */
   onCheckNow: () => Promise<void> | void;
@@ -39,24 +35,17 @@ export interface HealthViewProps {
   nowMs?: number;
 }
 
-export function HealthView({ lostSince, offline, ...props }: HealthViewProps) {
+export function HealthView({ lost, ...props }: HealthViewProps) {
   const { snapshot } = props;
-  const lost = lostSince !== null;
-  const [long, setLong] = useState(lost && Date.now() - lostSince > SSE_HEARTBEAT_WATCHDOG_MS);
-  useEffect(() => {
-    if (!lost) return setLong(false);
-    const timer = window.setTimeout(() => setLong(true), LOST_FOR_LONG_MS);
-    return () => window.clearTimeout(timer);
-  }, [lost]);
-  // The plans are those of the T3 on this computer. So they are read again when it comes or goes, and
-  // with the tools after every check of the server.
+  // The plans are those of the T3 on this computer. So they are read again when it comes or goes, when
+  // the one for tidying stops or starts to work, and with the tools after every check of the server.
   const here = snapshot.t3?.machines.find((machine) => machine.thisDevice)?.status;
-  const reads = useHealthReads({ at: `${snapshot.syncedAt} ${here}`, lost });
-  return <HealthPage {...props} lost={lost ? { since: lostSince, long: long && offline } : null} reads={reads} />;
+  const reads = useHealthReads({ at: `${snapshot.syncedAt} ${here} ${JSON.stringify(snapshot.tidyingFault)}`, lost });
+  return <HealthPage {...props} lostSince={lost ? lastAlive() : null} reads={reads} />;
 }
 
 const HEADLINES: Record<HealthHeadline['kind'], { icon: LucideIcon; spin?: boolean }> = {
-  ok: { icon: CircleCheck }, connecting: { icon: LoaderCircle, spin: true }, offline: { icon: MonitorOff }, lost: { icon: Unplug }, stale: { icon: Clock },
+  ok: { icon: CircleCheck }, connecting: { icon: LoaderCircle, spin: true }, offline: { icon: MonitorOff }, lost: { icon: Clock }, stale: { icon: Clock },
 };
 const ENTRY_ICONS: Record<'t3' | 'account', LucideIcon> = { t3: Waypoints, account: KeyRound };
 const MACHINE_ICONS: Record<MachineHealth['kind'], LucideIcon> = { desktop: Laptop, server: Server, cloud: Cloud };
@@ -97,6 +86,8 @@ function EntryRow({ entry, onFix }: { entry: HealthEntry; onFix: HealthViewProps
     <li data-health-entry={entry.id} data-tone={entry.tone} className="grid grid-cols-[2rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5 px-5 py-3.5 sm:grid-cols-[2rem_minmax(0,1fr)_auto]">
       {'tool' in picture ? (
         <ToolLogo id={picture.tool} name={picture.name} />
+      ) : 'plan' in picture ? (
+        <PlanLogo driver={picture.plan} name={picture.name} />
       ) : (
         <Tile
           icon={'machine' in picture ? MACHINE_ICONS[picture.machine] : ENTRY_ICONS[picture.icon]}
@@ -228,14 +219,15 @@ function MoreChecks({ rows, nowMs }: { rows: HealthCheck[]; nowMs: number }) {
 }
 
 /** The page itself. `reads` holds the tools and plans, which the page asks for on its own. */
-export function HealthPage({ snapshot, lost: contact, syncing = false, onCheckNow, onOpenSettings, nowMs = Date.now(), reads }: Omit<HealthViewProps, 'lostSince' | 'offline'> & {
-  lost: LostContact | null;
+export function HealthPage({ snapshot, lostSince, syncing = false, onCheckNow, onOpenSettings, nowMs = Date.now(), reads }: Omit<HealthViewProps, 'lost'> & {
+  /** When the page last heard the server, while it does not hear it now. */
+  lostSince: number | null;
   reads: HealthReads;
 }) {
-  const lost = contact !== null;
+  const lost = lostSince !== null;
   const { t3, syncedAt } = snapshot;
   const entries = useMemo(() => healthEntries(getActionableHealthSummary(snapshot)), [snapshot]);
-  const headline = healthHeadline({ t3, entries: entries.length, lost: contact, syncedAt, stale: isSnapshotStale(syncedAt, nowMs), nowMs });
+  const headline = healthHeadline({ t3, entries: entries.length, lostSince, syncedAt, stale: isSnapshotStale(syncedAt, nowMs), nowMs });
   const tools = toolRows(reads.tools, reads.whatsapp);
   const plans = reads.plans ? planRows(reads.plans, nowMs) : [];
   const { line, more } = computerRows(snapshot.health, t3);

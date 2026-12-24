@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from 'react';
+import { useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -10,7 +10,6 @@ import { call, mount, stubWindow, unmountAll } from '@/components/onboarding/__t
 import { coverageWords } from '@/components/T3CoverageBanner';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { HealthStrip } from '../HealthStrip';
-import type { LostContact } from '../health-words';
 import { FIRST_ANSWERS_MS, READING_MS, useHealthReads, type HealthReads, type HealthReadsApi } from '../useHealthReads';
 
 const NOW = new Date(2026, 11, 23, 14, 30).getTime();
@@ -37,10 +36,10 @@ const NO_PLANS: T3Plans = { plans: [], live: true };
 const reads = (patch: Partial<HealthReads> = {}): HealthReads => ({
   tools: tools(GITHUB), whatsapp: null, plans: NO_PLANS, toolsFailed: false, ready: true, refresh: async () => {}, ...patch,
 });
-const page = (patch: Partial<DashboardSnapshot> = {}, extra: { lost?: LostContact | null; reads?: HealthReads } = {}) =>
+const page = (patch: Partial<DashboardSnapshot> = {}, extra: { lostSince?: number; reads?: HealthReads } = {}) =>
   renderToStaticMarkup(
     <FluidProvider>
-      <HealthPage snapshot={snapshot(patch)} lost={extra.lost ?? null} reads={extra.reads ?? reads()} nowMs={NOW} onCheckNow={() => {}} onOpenSettings={() => {}} />
+      <HealthPage snapshot={snapshot(patch)} lostSince={extra.lostSince ?? null} reads={extra.reads ?? reads()} nowMs={NOW} onCheckNow={() => {}} onOpenSettings={() => {}} />
     </FluidProvider>
   );
 /** The tone of every badge on the page. */
@@ -71,11 +70,10 @@ describe('the Health page', () => {
     expect(html).not.toMatch(/\d+ days ago|Everything works/);
   });
 
-  it('shows nothing as good while the server does not answer', () => {
-    const html = page({}, { lost: { since: new Date(2026, 11, 23, 14, 5).getTime(), long: true } });
-    expect(html).toContain(`${BRAND.name} does not answer`);
-    expect(html).toContain('What you see is from 14:05.');
-    expect(html).not.toContain('Everything works');
+  it('shows nothing as good while it does not hear the server, and leaves the reason to the line on top', () => {
+    const html = page({}, { lostSince: new Date(2026, 11, 23, 14, 5).getTime() });
+    expect(html).toContain('This is how it was at 14:05');
+    expect(html).not.toMatch(/Everything works|does not answer|not running/);
     expect(tones(html)).not.toContain('ok');
     expect(html).toMatch(/<button[^>]*(?:disabled=""[^>]*data-health-sync|data-health-sync[^>]*disabled="")/);
   });
@@ -254,7 +252,7 @@ describe('what the page reads on its own', () => {
       const [status, setStatus] = useState<MachineHealth['status']>('degraded');
       set = setStatus;
       const machines = [{ ...STUDIO, status }, machine('Laptop')];
-      return HealthView({ snapshot: snapshot({ t3: t3(machines) }), lostSince: null, offline: false, onCheckNow: () => {}, onOpenSettings: () => {} });
+      return HealthView({ snapshot: snapshot({ t3: t3(machines) }), lost: false, onCheckNow: () => {}, onOpenSettings: () => {} });
     });
     expect(plansAsked).toHaveLength(1);
     await call(set, 'online');
@@ -273,21 +271,5 @@ describe('what the page reads on its own', () => {
     expect(ask).toHaveBeenCalledTimes(3);
     await call(() => vi.advanceTimersByTimeAsync(READING_MS * 5));
     expect(ask).toHaveBeenCalledTimes(3);
-  });
-
-  it('names the server only once a break lasts and it gives no answer, and at once when the page opens long after', async () => {
-    vi.setSystemTime(NOW);
-    vi.stubGlobal('fetch', async () => { throw new TypeError('Failed to fetch'); });
-    const open = async (lostSince: number, offline = true) => {
-      const mounted = await mount(() => HealthView({ snapshot: snapshot(), lostSince, offline, onCheckNow: () => {}, onOpenSettings: () => {} }));
-      return () => (mounted.view() as ReactElement<{ lost: LostContact }>).props.lost;
-    };
-    const short = await open(NOW - 10_000);
-    expect(short()).toEqual({ since: NOW - 10_000, long: false });
-    await call(() => vi.advanceTimersByTimeAsync(5_000));
-    expect(short()).toMatchObject({ long: true });
-    expect((await open(NOW - 120_000))()).toMatchObject({ long: true });
-    // Something on the way cuts the live stream, and the server still answers.
-    expect((await open(NOW - 120_000, false))()).toMatchObject({ long: false });
   });
 });

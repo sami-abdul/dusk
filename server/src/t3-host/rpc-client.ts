@@ -91,6 +91,8 @@ export class RpcClient {
   /** Threads whose last read failed: how many tries that makes, and the timer of the next one. */
   private failed = new Map<string, { tries: number; timer: NodeJS.Timeout }>();
   private requests = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
+  /** Each provider's health and quota as T3 sent them last. It sends them again with each change. */
+  sentLimits: readonly T3ProviderLimits[] = [];
   /** The server refused `peerLinks.list` on this socket, so only names are asked for. */
   private linkListRefused = false;
 
@@ -239,6 +241,7 @@ export class RpcClient {
     const data = config.parse(event.type === 'snapshot' ? event.config : event.payload);
     if (data.environment && data.environment.environmentId !== this.options.environmentId) throw offline();
     if (event.type === 'snapshot') this.configReady = true;
+    this.sentLimits = parseProviderLimits(data);
     this.options.onEvent({ type: 'catalog', providers: data.providers.flatMap((p) => {
       const parsed = provider.safeParse(p);
       return parsed.success ? [parsed.data] : [];

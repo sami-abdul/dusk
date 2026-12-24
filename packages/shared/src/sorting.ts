@@ -4,7 +4,7 @@
  */
 
 import type {
-  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, MachineHealth, SubscriptionStatus, T3Health, Workstream,
+  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, MachineHealth, SubscriptionStatus, T3Health, TidyingFault, Workstream,
 } from './types.js';
 
 export type UrgencyLevel = 'urgent' | 'high' | 'normal' | 'low';
@@ -345,9 +345,11 @@ export interface ActionableHealthSummary {
   reauthChecks: HealthCheck[];
   /** Signed-out subscriptions not already represented by a specific `sub-auth:*` check. */
   signedOutSubscriptions: SubscriptionStatus[];
+  /** The plan picked for tidying while it cannot run (warning), unless its account is among the signed-out ones. */
+  tidyingFault: TidyingFault | null;
   /** Severe issue count: T3 faults + broken connectors + re-auth checks + uncovered signed-out accounts. */
   criticalCount: number;
-  /** Warning issue count: degraded connectors + unknown connectors. */
+  /** Warning issue count: degraded connectors + unknown connectors + the plan for tidying. */
   warningCount: number;
   /** Exact total count of issues visible on the Health view banner and Health left-rail badge. */
   count: number;
@@ -391,12 +393,13 @@ export function isTrackerAuthError(errorMsg: string | null | undefined): boolean
  * Single source of truth shared by the list on Health, its left-rail badge and the strip:
  * - Critical (`urgent` / crimson): what is wrong with T3 + broken connectors + signed-out accounts
  *   (deduplicated against `sub-auth:*` and aggregate `wattson:logins`).
- * - Warning (`high` / amber): degraded connectors + unknown/unchecked connectors.
- * - Quota-limited subscriptions (`state === 'limited'`) and host/fleet notes never raise Health.
+ * - Warning (`high` / amber): degraded connectors + unknown/unchecked connectors + the plan picked for
+ *   tidying while it cannot run.
+ * - Other quota-limited subscriptions (`state === 'limited'`) and host/fleet notes never raise Health.
  * - Count is 0 (badge hidden) only when every connector is confirmed `ok` and all accounts signed in.
  */
 export function getActionableHealthSummary(
-  snapshot: Pick<DashboardSnapshot, 'health' | 'subscriptions' | 't3'> | null
+  snapshot: Pick<DashboardSnapshot, 'health' | 'subscriptions' | 't3' | 'tidyingFault'> | null
 ): ActionableHealthSummary {
   if (!snapshot) {
     return {
@@ -407,6 +410,7 @@ export function getActionableHealthSummary(
       nonOkConnectors: [],
       reauthChecks: [],
       signedOutSubscriptions: [],
+      tidyingFault: null,
       criticalCount: 0,
       warningCount: 0,
       count: 0,
@@ -455,9 +459,14 @@ export function getActionableHealthSummary(
 
   const faults = t3Faults(snapshot.t3);
   const nonOkConnectors = [...degradedConnectors, ...unknownConnectors];
+  const { tidyingFault = null } = snapshot;
+  const account = snapshot.subscriptions.find((s) => s.providerId === tidyingFault?.plan?.providerInstanceId);
+  const accountListed = account !== undefined &&
+    (signedOutSubscriptions.includes(account) || effectiveReauthChecks.some((h) => h.id === `sub-auth:${account.name}`));
+  const tidying = accountListed ? null : tidyingFault;
   const criticalCount =
     faults.length + effectiveReauthChecks.length + faultyConnectors.length + signedOutSubscriptions.length;
-  const warningCount = nonOkConnectors.length;
+  const warningCount = nonOkConnectors.length + (tidying ? 1 : 0);
   const count = criticalCount + warningCount;
   const severity: HealthSeverity =
     criticalCount > 0 ? 'urgent' : warningCount > 0 ? 'high' : 'ok';
@@ -473,6 +482,7 @@ export function getActionableHealthSummary(
     ...criticalLabels,
     ...degradedConnectors.map((h) => `${h.name} (degraded)`),
     ...unknownConnectors.map((h) => `${h.name} (unchecked)`),
+    ...(tidying ? ['Tidying'] : []),
   ];
 
   return {
@@ -483,6 +493,7 @@ export function getActionableHealthSummary(
     nonOkConnectors,
     reauthChecks: effectiveReauthChecks,
     signedOutSubscriptions,
+    tidyingFault: tidying,
     criticalCount,
     warningCount,
     count,

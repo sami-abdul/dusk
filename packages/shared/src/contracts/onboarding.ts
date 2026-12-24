@@ -211,6 +211,14 @@ export interface T3Plans {
   live: boolean;
 }
 
+/** The plan picked for tidying while T3 says that it cannot run, on an install whose tidying runs on a schedule. */
+export interface TidyingFault {
+  /** The plan, whose quota says why, or null when T3 no longer has it. */
+  plan: Pick<T3Plan, 'providerInstanceId' | 'displayName' | 'driver' | 'quota'> | null;
+  /** Another plan does the tidying meanwhile. */
+  covered: boolean;
+}
+
 /** The plans tidying can run on, as setup and Settings list them. */
 export interface TidyingPlans {
   /** Best first: the order tidying tries them in. */

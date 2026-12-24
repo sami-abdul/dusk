@@ -551,6 +551,30 @@ describe('Authenticated RPC and environment routes', () => {
     await vi.waitFor(async () => expect((await feed()).threads).toEqual([]));
   });
 
+  it('says that the plan picked for tidying cannot run as soon as T3 sends it, and asks T3 nothing for that', async () => {
+    const { app, host, pair, sync } = await fixture();
+    await pair();
+    const work = { instanceId: 'claudeAgent', driver: 'claudeAgent', displayName: 'Work', enabled: true, status: 'ready', auth: { status: 'authenticated' } };
+    const send = (provider: object) => host.update('subscribeServerConfig', { type: 'providerStatuses', payload: { providers: [provider] } });
+    const fault = () => sync.buildSnapshot().tidyingFault;
+    const pick = { provider: 'claudeAgent', model: 'small-haiku', effort: null, profile: host.id };
+    const told = vi.fn();
+    sync.subscribe(told);
+    expect((await app.inject({ method: 'PATCH', url: '/api/automation/settings', payload: pick })).statusCode).toBe(200);
+    // T3 has not named this plan, so an open page hears of it with the pick.
+    expect(told).toHaveBeenCalled();
+    expect(fault()).toEqual({ plan: null, covered: false });
+    send(work);
+    await vi.waitFor(() => expect(fault()).toBeUndefined());
+    send({ ...work, auth: { status: 'unauthenticated' } });
+    await vi.waitFor(() => expect(fault()).toMatchObject({ plan: { displayName: 'Work', quota: { note: 'Signed out in T3' } }, covered: false }));
+    const { plans } = (await app.inject({ method: 'GET', url: '/api/plans' })).json();
+    expect(plans).toMatchObject([{ displayName: 'Work', quota: { note: 'Signed out in T3' } }]);
+    expect(host.state.calls).not.toContain('server.getConfig');
+    host.drop();
+    await vi.waitFor(() => expect(fault()).toBeUndefined());
+  });
+
   it('verifies access without writes, routes only a confirmed owned card and never replays a write after reconnect', async () => {
     const { call, pair, host } = await fixture();
     await pair();

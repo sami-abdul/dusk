@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError } from '@/lib/api';
+import { useAgainWhenBack } from '@/lib/away';
 import { commsApi } from '@/lib/comms-api';
 import { withOlder, type CommsPerson } from '@/lib/comms-people';
 import type { CommsItem } from '@/lib/types';
@@ -88,6 +89,7 @@ export function useWholePeople(listed: readonly CommsPerson[]): {
     [failed, whole]
   );
   const retry = useCallback(() => setFailed(new Set()), []);
+  useAgainWhenBack([...failed], retry);
 
   return { everyone, readAll, stateOf, retry, ask };
 }

@@ -6,6 +6,7 @@ Health is green when things are broken. With no T3 connected, with a machine off
 
 - The page starts with one list: what needs a look, each with what it means and one button to the fix. The number is the same as on the sidebar's badge. "Everything works" shows only when T3 is connected on every machine, nothing is on that list, and the page is still in touch with Dusk. A machine that is away is named there instead.
 - Health names every machine with its state: connected and through what, connecting, offline since when, to be paired again, or turned off. T3 missing, stopped on this computer or on another profile, and a machine to be paired again, count as things that need a look. Another machine that is only offline does not.
+- The plan picked for tidying is on that list while T3 says that it is signed out, turned off, out of room or gone, with a button to pick another one. Dusk knows it from the list T3 sends by itself, so nothing more is asked of T3.
 - Every connected tool shows what came in from it, or that it could not be read.
 - Each plan that T3 has shows its real state in the words of the tidying cards: how much is left, out of room and until when, signed out, or not known.
 - The computer Dusk runs on gets one line in plain words at the end. What its agents check on their own is in a closed part above it.
