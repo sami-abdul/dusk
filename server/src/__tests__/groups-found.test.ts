@@ -146,6 +146,19 @@ describe('a card of a thread that is in no workstream', () => {
     });
   });
 
+  it('tells a group from one that has a number after the same name', async () => {
+    const workspaces = [own('second', 'Acme 2', { fallback: true }), own('first', 'Acme')];
+    const studio = machine('Studio', [project('desk', 'Desk')], [
+      thread('desk', 'Sort the desk', { id: 'desk' }), done('desk', 'Acme: Old prices', 'prices'), done('desk', 'Acme', 'main'),
+      done('desk', 'Acme 2: Old prices', 'prices-2'), done('desk', 'Acme 2', 'main-2'), done('desk', 'Acme 3: Old prices', 'prices-3'),
+    ]);
+    const { look, shows } = inbox({ workspaces, machines: [studio] }, { 'Studio:prices': 'gone', 'Studio:main': 'gone', 'Studio:prices-2': 'gone', 'Studio:main-2': 'gone', 'Studio:prices-3': 'gone' });
+    await look();
+    expect(shows().cards).toEqual({
+      'Studio:prices': 'Acme', 'Studio:main': 'Acme', 'Studio:prices-2': 'Acme 2', 'Studio:main-2': 'Acme 2', 'Studio:prices-3': 'Acme',
+    });
+  });
+
   it('stays there when the person calls the group otherwise, and a new one is there before the next look', async () => {
     const studio = machine('Studio', [project('tools', 'tools', 'dana/tools')], [
       thread('tools', 'Harbor: Stock', { id: 'stock' }), thread('tools', 'Harbor: Rota', { id: 'rota' }),

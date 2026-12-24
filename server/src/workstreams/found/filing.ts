@@ -53,6 +53,13 @@ function onlyOne(groups: Iterable<string>): string | null | undefined {
 
 type Maybe<T> = T | null | undefined;
 
+/** The words of a name or a title, also the number at its end, which `keyWords` leaves out. "Acme 2" is not "Acme". */
+function wordsOf(text: string): readonly string[] {
+  const words = keyWords(text);
+  const number = /(?<![\p{L}\p{N}])\d(?=[^\p{L}\p{N}]*$)/u.exec(text)?.[0];
+  return number && words.at(-1) !== number ? [...words, number] : words;
+}
+
 /** What each group is called, in words, with the longest name first. `key` is what the look calls it. */
 type Names = readonly { id: string; key: string; words: readonly string[] }[];
 
@@ -63,7 +70,7 @@ function namesOf(groups: Filing['groups'], list: FoundList | null): Names {
   const keys = new Map(Array.from(list.ids, ([key, id]) => [id, key]));
   const labels = listContexts(list.facts.workspaces).map(({ id, label }) => ({ id, name: label }));
   return [...groups, ...list.groups, ...labels].filter(({ id }) => there.has(id))
-    .map(({ id, name }) => ({ id, key: keys.get(id) ?? id, words: keyWords(name) }))
+    .map(({ id, name }) => ({ id, key: keys.get(id) ?? id, words: wordsOf(name) }))
     .filter(({ words }) => words.length > 0).sort((a, b) => b.words.length - a.words.length);
 }
 
@@ -106,7 +113,7 @@ class Filed {
    * "Acme", since the longest name wins. No title takes a thread over the border of a group that the settings file keeps apart.
    */
   named(title: string, place: string | null): string | undefined {
-    const words = keyWords(title);
+    const words = wordsOf(title);
     const group = this.names.find((one) => one.words.every((word, i) => word === words[i]));
     return group && mayHold(this.list!.work, group.key, place) ? group.id : undefined;
   }
