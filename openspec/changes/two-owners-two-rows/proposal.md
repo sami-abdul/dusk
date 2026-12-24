@@ -9,6 +9,7 @@ Every client has a website, an API and agents. Without a settings file, the find
 - A repository goes to the piece of work that is called like its account before it goes to one that is only called like the repository.
 - One task of another owner's that a thread names by the way brings that task, and not the whole project.
 - Of two rows with one name, the second one says whose it is, such as "Launch security".
+- A task stays in the workstream of the project that the person put it into. "Core: …" at the start of its title only says where in the software the work happens. A thread elsewhere that names the task still brings it there, and a project without a workstream of its own is still shared out by its titles.
 
 ## Capabilities
 
