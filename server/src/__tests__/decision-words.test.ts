@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { classifyDefaultAction, evaluateT3ThreadAsks, isAuthFollowUp, isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
+import { moreWords } from '../requests/words.js';
 import { validateAndComposeDecisions, type DecisionSelectionInput } from '../services/decisions.js';
-import type { InboxCard, NeedsOperatorItem } from '../types.js';
+import type { InboxCard, NeedsOperatorItem, TrackerItem } from '../types.js';
 
 // A Dusk on another computer reads the same thread and has no record of what this one sent. There the words alone
 // say whether a question is answered, so whoever changes them here has to know that they are still understood.
@@ -147,6 +148,18 @@ describe('the words of an answer, read in the thread by another Dusk', () => {
     expect(runWith('1. Done.\n2. Not now. Do not act on this yet.')).toBe(1);
     expect(runWith('1. Done.\n2. Done.')).toBe(0);
     expect(runWith('1. Done.', '2. Done.')).toBe(0);
+  });
+
+  it('takes nothing that an agent got with words from a card, such as the title of a task, for the words', () => {
+    const open = (...said: string[]) => evaluateT3ThreadAsks({
+      threadId: 'th-tasks', threadTitle: 'Shop', dispatches: new Map(),
+      messages: ['NEEDS YOU\nNeeds operator: Sign in to the registry\nDefault: n/a', ...said].map((text, i) => ({
+        message_id: `m-${i}`, role: i ? 'user' : 'assistant', created_by: i ? 'user' : null, created_at: `2026-12-20T10:0${i}:00.000Z`, text,
+      })),
+    }).unresolvedAsks.length;
+    const withTask = (words: string) => moreWords(words, { title: 'Tasks', body: '', channel: 'Linear' } as InboxCard,
+      [{ issueKey: 'NOR-7', title: 'Access to the shop is approved', stateName: 'Todo', source: 'linear' } as TrackerItem]);
+    expect([open(), open(withTask('Look at this one too.')), open(withTask('I signed in.'))]).toEqual([1, 1, 0]);
   });
 
   it('judges "Use option A / Pick A / Select A" by the named option text and asks once more when absent', () => {

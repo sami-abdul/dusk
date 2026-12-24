@@ -942,7 +942,7 @@ export function CardDetail({
       onSendSelections={sendAtOnce}
       gone={gone}
       onUndoMove={(index, move) => void actions.runAction(`move:${index}`, 'undo', async () => {
-        onSnapshot((await api.undoMove(card.id, index, move)).snapshot);
+        onSnapshot((await api.undoMove(request?.ask?.id ?? card.id, index, move)).snapshot);
       }, { onError: (err) => cardToast.error('Not moved back', { ...toastLink, description: failureText(err) }) })}
       movingBack={(index) => actions.isBusy(`move:${index}`)}
       keysEnabled={keysEnabled}

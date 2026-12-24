@@ -3,6 +3,8 @@ import { isAnsweredInWords, takesRequest } from '@dusk/shared/card-requests';
 import { priorityOf } from '@dusk/shared/sorting';
 import { isHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
+import { personToday } from '../person-time.js';
+import { extractDecisionProgress } from '../services/decisions.js';
 import type { StartedThread } from '../t3-host/aggregator.js';
 import { scoped } from '../t3-host/linked-cards.js';
 import { linkedSource } from '../t3-host/linked-source.js';
@@ -32,12 +34,21 @@ const idsOn = ({ metadata: { trackerItemIds: ids } }: InboxCard): string[] => (A
 const wentWith = (ask: InboxCard, card: InboxCard): boolean =>
   ask.status === card.status && ask.snoozedUntil === card.snoozedUntil && ask.resolvedAt === card.resolvedAt;
 
+/** Whether the person has moved all that a question still asks to a later day. It stands under that day by itself until then. */
+function waitsForItsDay(ask: InboxCard): boolean {
+  const { items } = extractDecisionProgress(ask);
+  const open = ask.items.filter((_, index) => !items[index]);
+  return open.length > 0 && open.every(({ needed }) => needed?.saidBy === 'person' && needed.day > personToday());
+}
+
 /** The agent of a card, with what its machine says of its thread now. */
 interface Agent { request: KeptRequest; now: StartedThread }
 
 /** Why nothing goes out. With `needsEdit` the same words would be refused again. */
 export interface Refused { refused: string; needsEdit?: true }
 
+const HIDDEN = 'This card is in a hidden group now. Show that group first.';
+const NO_PROJECT = 'That project is no longer there. Edit your words and pick another one.';
 /** Words about tasks that are gone are no order for those that came later. */
 export const TASKS_CHANGED = 'The tasks on this card changed meanwhile. Look at them, then edit your words and send them again.';
 
@@ -94,9 +105,9 @@ export class CardRequests {
   begin(card: InboxCard, press: string, { words, all, appDoes }: { words: string; all: string; appDoes?: boolean },
     { environmentId, projectId, plan }: { environmentId: string; projectId: string; plan?: NewThread['plan'] }, seen?: readonly string[]): KeptRequest | Refused {
     const hidden = this.deps.hiddenGroups();
-    if (isHidden(card, hidden)) return { refused: 'This card is in a hidden group now. Show that group first.' };
+    if (isHidden(card, hidden)) return { refused: HIDDEN };
     const place = this.deps.machines.startsIn(environmentId, projectId);
-    if (!place || isHidden(place.project, hidden)) return { refused: 'That project is no longer there. Edit your words and pick another one.', needsEdit: true };
+    if (!place || isHidden(place.project, hidden)) return { refused: NO_PROJECT, needsEdit: true };
     if (this.areGone(card, seen)) return { refused: TASKS_CHANGED, needsEdit: true };
     const tasks = this.tasksOn(card, seen);
     const { threadId, messageId } = startIds(environmentId, projectId, press, words);
@@ -107,6 +118,19 @@ export class CardRequests {
     };
     this.kept.keep(request);
     return request;
+  }
+
+  /**
+   * Why a further try of a press starts nothing, or null: the person has hidden the card, its project or one of its tasks
+   * since. T3 may have the words by now. Then the try only finds that out, and no agent starts with it.
+   */
+  outOfSight(card: InboxCard, request: KeptRequest): Refused | null {
+    if (this.whereabouts(request, this.lookUp(request)) === 'there') return null;
+    const hidden = this.deps.hiddenGroups();
+    const place = this.deps.machines.startsIn(request.environmentId, request.projectId);
+    if (isHidden(card, hidden)) return { refused: HIDDEN };
+    if (place && isHidden(place.project, hidden)) return { refused: NO_PROJECT, needsEdit: true };
+    return request.told.some((id) => isHidden({ groupId: card.taskGroups?.[id] }, hidden)) ? { refused: TASKS_CHANGED, needsEdit: true } : null;
   }
 
   /** Whether T3 gives a new thread there a worktree of its own. A folder without a repository has none to give. */
@@ -203,11 +227,16 @@ export class CardRequests {
     }).sort((a, b) => b.askCreatedAt.localeCompare(a.askCreatedAt));
   }
 
+  /** What stands in the card of a request, and words there answer: the newest that its thread asks now and not on a later day. */
+  askIn(request: KeptRequest, cards?: readonly InboxCard[]): InboxCard | undefined {
+    return this.asksOf(request, cards).find((ask) => !waitsForItsDay(ask));
+  }
+
   /** These cards without each that stands in another one of them, as what its agent asks. */
   asSeen(cards: readonly InboxCard[]): InboxCard[] {
     const inside = new Set(cards.map((card) => {
       const request = takesRequest(card) ? this.lastOf(card) : null;
-      return request && this.asksOf(request, cards)[0];
+      return request && this.askIn(request, cards);
     }));
     return cards.filter((card) => !inside.has(card));
   }
@@ -236,7 +265,7 @@ export class CardRequests {
       // An older ask keeps the card of its own, or nobody would find it before the newest is answered. The list leaves out
       // an ask when its thread is in a hidden group or snoozed in T3. Here it stands all the same, or this card would take
       // no words and not say why.
-      const [newest] = card.status === 'open' ? this.asksOf(request, stored) : this.asksOf(request, state.cards).filter((ask) => wentWith(ask, card));
+      const newest = card.status === 'open' ? this.askIn(request, stored) : this.asksOf(request, state.cards).find((ask) => wentWith(ask, card));
       if (newest) folded.add(newest.id);
       return this.joined(card, request, now, newest && (state.cards.find(({ id }) => id === newest.id) ?? this.deps.asShown(newest)), state);
     });

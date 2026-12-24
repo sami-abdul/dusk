@@ -292,6 +292,17 @@ describe('The card of an agent', () => {
     expect(sent[0].body).not.toHaveProperty('tasks');
   });
 
+  it('takes a day off the question again that the words of the person gave it', async () => {
+    const needed = { day: '2026-12-04', at: null, is: 'from' as const, quote: '2. move to Friday', messageId: 'message-2', saidBy: 'person' as const };
+    const [first] = ownAsk().items;
+    const page = await open(cardAtWork({ state: 'asks', ask: ownAsk({ items: [first, { ...first, ask: 'Which colour?', needed }] }) }, { askMessageId: 'message-ask' }));
+    answer = () => taken(cardAtWork());
+    const { onUndoMove } = byType(page.view(), DecisionPanel) as unknown as ComponentProps<typeof DecisionPanel>;
+    await act(async () => onUndoMove!(1, needed));
+    await settle();
+    expect(sent).toEqual([{ to: '/api/cards/card-ask/undo-move', body: { index: 1, day: '2026-12-04', messageId: 'message-2' } }]);
+  });
+
   it('sends the answer to a question of T3 to the ask too, and its notice leads to the card', async () => {
     const question = { requestId: 'request-1', mark: 'mark-1', questions: [{ id: 'q', question: 'Which branch?', options: [{ label: 'main' }], picksMany: false }] } as unknown as CardQuestion;
     const page = await open(cardAtWork({ state: 'asks', ask: ownAsk({ items: [], askMessageId: null, metadata: { t3Question: question } }) }));

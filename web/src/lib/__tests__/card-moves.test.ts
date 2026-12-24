@@ -577,6 +577,18 @@ describe('a card that the words of the person closed', () => {
     expect(opened).toHaveBeenCalledExactlyOnceWith('a');
   });
 
+  it('is called a question when it stood in the card of its agent, and comes back into that card', async () => {
+    const { card: question, now, words } = closed('q', 'accept on all');
+    const outer = card('a', { summary: 'Two tasks are due', request: { ask: now } as unknown as InboxCard['request'] });
+    const dusk = serve(outer);
+    sayAnswered([{ card: question, now, words, inside: { ...outer, request: { ask: question } as unknown as InboxCard['request'] } }], show);
+    expect(notices()).toEqual(['Your answer closed this question | Two tasks are due | You wrote “accept on all”. | Undo']);
+    await press();
+    expect(dusk.asked[0].entries).toMatchObject([{ id: 'q', status: 'open', expectedStatus: 'done' }]);
+    expect(notices()).toEqual(['Back in Open | Two tasks are due']);
+    expect(opened).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
   it('is told with those words also when the card keeps something else, as one about a sign-in does, and with the first of many', () => {
     sayAnswered([closed('a', 'I am **signed in**', 'operator_confirmed')], show);
     sayAnswered([closed('b', 'ja '.repeat(80))], show);

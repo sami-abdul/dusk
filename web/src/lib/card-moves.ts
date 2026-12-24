@@ -364,21 +364,22 @@ function sayClosed(title: string, left: CardStateSnapshot[], show: Show, { card,
 export const sayTidied = (left: CardStateSnapshot[], show: Show, told: Told): void =>
   sayClosed(`${left.length} card${left.length === 1 ? '' : 's'} closed`, left, show, told);
 
-/** A card as it was, as it is now, and what the person wrote that closed it. */
+/** A card as it was, as it is now, and what the person wrote that closed it. `inside`: the card in which it stood as what its agent asked. */
 export interface Answered {
   card: InboxCard;
   now: InboxCard;
   words: string;
+  inside?: InboxCard;
 }
 
 /** Says which cards closed because of what the person wrote to them. `unsent`: they had begun to write more there. */
 export function sayAnswered(closed: Answered[], show: Show, unsent = false): void {
-  const [{ card, words }] = closed;
+  const [{ card, words, inside }] = closed;
   const left = closed.map((one) => wayBack(one.card, one.now));
   const said = excerptOf(plainWords(words), 140);
   const line = unsent ? 'What you had begun to write is still there.' : undefined;
   if (closed.length > 1) sayClosed(`Your answers closed ${closed.length} cards`, left, show, { line });
-  else sayClosed('Your answer closed this card', left, show, { card, line: line ?? (said && `You wrote “${said}”.`) });
+  else sayClosed(`Your answer closed this ${inside ? 'question' : 'card'}`, left, show, { card: inside ?? card, line: line ?? (said && `You wrote “${said}”.`) });
 }
 
 /**

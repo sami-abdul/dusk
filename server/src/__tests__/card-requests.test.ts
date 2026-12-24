@@ -395,6 +395,19 @@ describe('What the agent of a card asks', () => {
     expect(cards().map((one) => [one.id, one.request?.ask?.id])).toEqual([[card().id, older.id]]);
   });
 
+  it('has a card of its own for as long as the person has moved all of it to a later day', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 23, 12) });
+    await dusk([]);
+    const request = { environmentId: 'laptop', threadId: 'thread-1' } as KeptRequest;
+    const requests = requestsWith();
+    const item = (day?: string, saidBy = 'person') => ({ ask: 'Pick one', ...(day && { needed: { day, saidBy } }) });
+    const asks = (...items: object[]) => ({ id: 'ask', kind: 'decision', status: 'open', threadId: 'thread-1', askMessageId: 'ask', askCreatedAt: '2026-12-23T00:00:00.000Z', items, metadata: {} }) as unknown as InboxCard;
+    const isIn = (...items: object[]) => requests.askIn(request, [asks(...items)]) !== undefined;
+    expect([isIn(item('2026-12-24')), isIn(item('2026-12-24'), item('2027-01-04'))]).toEqual([false, false]);
+    // One of them waits now, the day is here, or the agent itself named it.
+    expect([isIn(), isIn(item()), isIn(item('2026-12-24'), item()), isIn(item('2026-12-23')), isIn(item('2026-12-24', 'agent'))]).toEqual([true, true, true, true, true]);
+  });
+
   it('is answered with words on the card, once', async () => {
     const studio = await asks();
     await stands('asks');
@@ -509,6 +522,32 @@ describe('One press on a card starts one agent', () => {
     expect(await send(ORDER, { press, on })).toMatchObject({ status: 409, mayHaveArrived: true, needsEdit: true,
       error: 'Another agent works on this card by now. Edit your words to send them to that one.' });
     expect([studio.state.started.length, said(studio)]).toEqual([1, []]);
+  });
+
+  it.each(['the project', 'one of the tasks'])('and none once the person hid %s, also when the first try may have arrived', async (what) => {
+    const studio = await machine('studio');
+    studio.project({ id: 'garden', title: 'Garden shop', workspaceRoot: '/work/garden' });
+    await dusk([studio], 1, TWO_GROUPS);
+    bench.services.linear.mine.push(make.linearIssue(2, { title: 'Water the garden' }));
+    await bench.tick();
+    const [press, on] = [randomUUID(), card()];
+    const start = { environmentId: 'studio', projectId: what === 'the project' ? 'garden' : 'project-1' };
+    const again = () => send(ORDER, { press, on, start });
+    studio.state.loses = 'command';
+    expect(await again()).toMatchObject({ status: 503, mayHaveArrived: true });
+    await online(studio);
+    expect((await hide('garden')).status).toBe(200);
+    expect(await again()).toMatchObject({ status: 409, mayHaveArrived: true, needsEdit: true });
+    expect(studio.state.started).toEqual([]);
+    expect((await ask('PATCH', '/api/settings/contexts', { contextId: 'garden', hidden: false })).status).toBe(200);
+    studio.state.loses = 'answer';
+    expect(await again()).toMatchObject({ mayHaveArrived: true });
+    await online(studio);
+    await stands('working');
+    // T3 has the words by now, so the next try only finds that out.
+    expect((await hide('garden')).status).toBe(200);
+    expect(await again()).toMatchObject({ status: 200, messageId: studio.state.started[0].initialMessage.messageId });
+    expect(studio.state.started).toHaveLength(1);
   });
 
   it('when it goes out twice at once', async () => {

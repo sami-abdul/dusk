@@ -152,7 +152,7 @@ import { draftNote, namesItsAsk, needsReplyContext, withReplyContext } from './s
 import { PRIORITY_RANK, ruleTargets } from './services/preferences.js';
 import { cardOrderPrompt, cardOrderSchema, cardOrderValidator, type ReadCardWords } from './requests/card-order.js';
 import { CardOrders, type KeptOrder } from './requests/orders.js';
-import { CardRequests, TASKS_CHANGED } from './requests/service.js';
+import { CardRequests, TASKS_CHANGED, type Refused } from './requests/service.js';
 import type { KeptRequest } from './requests/store.js';
 import {
   machineCatalog,
@@ -2707,10 +2707,13 @@ export async function createApp(opts?: {
     const same = cardRequests.kept.pressed(press, words);
     if (same?.startedAt) return withOrder(sent(same.messageId));
     if (same) {
-      if ((cardRequests.agentOf(card) ?? same).threadId === same.threadId) return withOrder(await begin(same));
-      // T3 may have them, and then the other agent would do again what they ask for.
+      const isOthers = (cardRequests.agentOf(card) ?? same).threadId !== same.threadId;
+      const kept: Refused | null = isOthers ? { refused: 'Another agent works on this card by now. Edit your words to send them to that one.', needsEdit: true }
+        : cardRequests.outOfSight(card, same);
+      if (!kept) return withOrder(await begin(same));
+      // T3 may have them, and then another agent would do again what they ask for.
       unclearTries.add(req);
-      return refuse('Another agent works on this card by now. Edit your words to send them to that one.', { needsEdit: true });
+      return refuse(kept.refused, kept);
     }
     const ids = replyIds('reply', card.id, press, message, sentLane ?? '', ...body.attachments.map((att) => att.path));
     const attempt: Attempt = { kind: 'reply', cardId: card.id, clientRequestId: press, messageId: ids.messageId, looked: body.confirmNotDelivered };
@@ -2746,7 +2749,7 @@ export async function createApp(opts?: {
     if (agent) {
       if (cardRequests.isUnclear(agent)) return refuse(`${agent.machine} has not said yet whether the words before these started an agent.`, { code: 503 });
       // What it asks has a card of its own here, and the page sends an answer to that one.
-      if (cardRequests.asksOf(agent).length) return refuse('The agent asked something meanwhile. Look at it, then send again.');
+      if (cardRequests.askIn(agent)) return refuse('The agent asked something meanwhile. Look at it, then send again.');
       const text = cardRequests.more(agent, card, { words: all, appDoes }, tasks);
       const threadId = cardRequests.keyOf(agent);
       const done = await sendNamed(req, reply, { card: { ...card, threadId }, attempt, ids, earlier, words: text, openAsk: null },
