@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { WHATSAPP_MEDIA_LABELS, type WhatsAppChat } from '@dusk/shared/whatsapp';
-import { isoTime } from '../person-time.js';
+import { isoTime, latestTime } from '../person-time.js';
 import { createGuardedOpen, isRefusal } from './guarded-open.js';
 
 /**
@@ -222,6 +222,8 @@ function readChats(db: DatabaseSync, columns: Columns): ChatRow[] {
   return chats;
 }
 
+const DATED = 'm.ZMESSAGEDATE > 0 AND m.ZMESSAGEDATE < ?';
+
 /**
  * The newest `limit` messages of a chat, with no date bound: a window that slid past an old message
  * with nothing new in the chat would change the stored conversation and bring back one the user
@@ -247,13 +249,18 @@ function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: 
       select.push('pn.ZPUSHNAME AS pushName');
     }
   }
-  const rows = rowsOf(db,
+  const newest = (which: string, order: string) => rowsOf(db,
     `SELECT ${select.join(', ')} FROM ZWAMESSAGE m ${joins.join(' ')}
-     WHERE m.ZCHATSESSION = ?
-     ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ?`, chat.pk, limit);
+     WHERE m.ZCHATSESSION = ? AND (${which})
+     ORDER BY ${order} LIMIT ?`, chat.pk, latestTime() / 1000 - CORE_DATA_EPOCH_S, limit).reverse();
+  const rows = newest(DATED, 'm.ZMESSAGEDATE DESC, m.Z_PK DESC');
+  // One without a date that can be read goes behind the message that was there before it.
+  for (const odd of newest(`(${DATED}) IS NOT TRUE`, 'm.Z_PK DESC')) {
+    rows.splice(rows.findLastIndex((row) => (row.pk as bigint) < (odd.pk as bigint)) + 1, 0, odd);
+  }
 
   const messages: WhatsAppMessage[] = [];
-  for (const row of rows.reverse()) {
+  for (const row of rows) {
     const type = num(row.type);
     if (SKIPPED_TYPES.has(type)) continue;
     // Media keeps its note in front of a caption, so a reader knows a photo or voice note came with it.
@@ -276,7 +283,7 @@ function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: 
       sentAt: coreDataToIso(row.at),
     });
   }
-  return messages;
+  return messages.slice(-limit);
 }
 
 export interface WhatsAppMacOptions {
@@ -354,13 +361,21 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
         key = keyNow();
         const wanted = chatIds === null ? null : new Set(chatIds);
         const conversations: WhatsAppConversation[] = [];
-        for (const chat of readChats(db, columns)) {
+        const chats = readChats(db, columns);
+        let undated = false;
+        for (const chat of chats) {
           if (wanted && !wanted.has(chat.chat.id)) continue;
           const lastMs = chat.chat.lastMessageAt ? Date.parse(chat.chat.lastMessageAt) : NaN;
           if (Number.isFinite(lastMs) && lastMs < sinceMs) continue;
           const messages = readMessages(db, columns, chat, perChat);
-          const recent = messages.some((message) => message.sentAt !== null && Date.parse(message.sentAt) >= sinceMs);
-          if (recent) conversations.push({ chat: chat.chat, messages });
+          // A message without a date goes by the one of its chat.
+          const dates = messages.map((message) => Date.parse(message.sentAt ?? chat.chat.lastMessageAt ?? ''));
+          if (dates.some((date) => date >= sinceMs)) conversations.push({ chat: chat.chat, messages });
+          undated ||= dates.length > 0 && dates.every(Number.isNaN);
+        }
+        // When nothing in the file has a date, WhatsApp writes them in another way now. That is no quiet week.
+        if (undated && conversations.length === 0 && !chats.some(({ chat }) => chat.lastMessageAt)) {
+          throw new Error('No message has a date that can be read');
         }
         return conversations;
       });

@@ -47,7 +47,7 @@ const chat = (lines = CHAT) =>
 const mail = (received = '2026-12-17 10:22', text = 'Can you approve the banner?', file = '0900') =>
   write(`2026-12-17-studio-inbox-${file}.md`, '---\nsource: zoho-mail\naccount: studio@northwind.example\n' +
     `title: Team Inbox\n---\n- Sender: Omar Haddad <omar@lumen.example>\n- Subject: Banner\n- Received: ${received}\n\n${text}\n`);
-const teamMail = (at: string, ...more: object[]) => write('2026-12-17-northwind-missive.md', `---\ntitle: "Northwind Missive comments"\n---\n# Northwind\n\n~~~json\n${JSON.stringify({
+const teamMail = (at: string, ...more: (object | null)[]) => write('2026-12-17-northwind-missive.md', `---\ntitle: "Northwind Missive comments"\n---\n# Northwind\n\n~~~json\n${JSON.stringify({
   external_messages: [{ id: 'm1', delivered_at: Date.parse(at) / 1000, from_field: { name: 'Mina Park' }, preview: 'Could you call me tomorrow?' }, ...more],
 })}\n~~~\n`);
 
@@ -100,13 +100,33 @@ describe('the times of chats and mails', () => {
     expect(times(Missive)).toEqual(['2026-12-17T19:05:00.000Z']);
   });
 
-  it.each([1e300, 1e12, 253_402_300_800, 'some day'])('are left out for a mail that Missive dates %s, and the others are read', (odd) => {
+  it.each([1e300, 1e12, 253_402_300_800, Date.parse('2036-12-17') / 1000, 'some day'])('are left out for a mail that Missive dates %s, and the others are read', (odd) => {
     runs('UTC', 'Europe/Berlin');
-    teamMail('2026-12-17T19:05:00.000Z', { id: 'm2', delivered_at: odd, from_field: { name: 'Omar Haddad' }, preview: 'Is the hall free on Monday?' });
+    teamMail('2026-12-17T19:05:00.000Z',
+      { id: 'm2', delivered_at: odd, from_field: { name: 'Omar Haddad' }, preview: 'Is the hall free on Monday?' },
+      { id: 'm3', delivered_at: Date.parse('2026-12-17T19:10:00.000Z') / 1000, from_field: { name: 'Operator' }, preview: 'I will.' });
     const { Missive } = read();
-    expect(Missive.fullText).toBe('Omar Haddad: Is the hall free on Monday?\n[20:05] Mina Park: Could you call me tomorrow?');
-    // A mail without a time gets the one of its file.
-    expect(times(Missive)).toEqual(['2026-12-17T19:30:00.000Z', '2026-12-17T19:05:00.000Z']);
+    // A mail without a time gets the one of its file, which is the newest. No answer before it closes it.
+    expect(Missive.fullText).toBe('[20:05] Mina Park: Could you call me tomorrow?\n[20:10] Operator: I will.\nOmar Haddad: Is the hall free on Monday?');
+    expect(times(Missive)).toEqual(['2026-12-17T19:05:00.000Z', '2026-12-17T19:10:00.000Z', '2026-12-17T19:30:00.000Z']);
+    expect(Missive.state).toBe('needs_reply');
+  });
+
+  it('are read when a mail or a comment beside them is none, or has a number for a name', () => {
+    runs('UTC', 'Europe/Berlin');
+    const at = Date.parse('2026-12-17T19:10:00.000Z') / 1000;
+    teamMail('2026-12-17T19:05:00.000Z', null, { id: 'm2', delivered_at: at, from_field: { name: 42 }, preview: 'Is the hall free on Monday?' });
+    expect(read().Missive.fullText).toBe('[20:05] Mina Park: Could you call me tomorrow?\n[20:10] Contact: Is the hall free on Monday?');
+  });
+
+  it('are the one of the file for a message that is dated years ahead', () => {
+    runs('UTC', 'UTC');
+    chat(['[2036-12-17 09:05:00] Dana Reyes: Can you send the menu?']);
+    expect(times(read().WhatsApp)).toEqual(['2026-12-17T19:30:00.000Z']);
+    for (const ahead of ['17 Dec 20266 10:22 UTC', '2036-12-17 10:22', '2036-12-17']) {
+      mail(ahead);
+      expect([ahead, times(read().Email)]).toEqual([ahead, ['2026-12-17T19:30:00.000Z']]);
+    }
   });
 
   it('are read as they say when they name a zone', () => {
@@ -181,6 +201,14 @@ describe('a message whose time moves', () => {
     // An older copy of the log still changes nothing.
     chat();
     expect(pass().WhatsApp.messages).toHaveLength(4);
+  });
+
+  it('does not hold up the next one when it was stored with a time years ahead', () => {
+    runs('UTC', 'UTC');
+    mail();
+    store.upsertCommsItem({ ...read().Email, lastInboundAt: '2036-12-17T10:22:00.000Z' });
+    mail('2026-12-17 10:40', 'Is the banner fine?', '1100');
+    expect(pass().Email).toMatchObject({ state: 'needs_reply', lastInboundAt: '2026-12-17T10:40:00.000Z', messages: { length: 2 } });
   });
 
   it('does not hold up a next one that names its own zone', () => {

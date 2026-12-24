@@ -22,7 +22,7 @@ One small pull request for each fault, worst first. Each has a test that fails w
 - `web/src/components/rich/`: how a message is drawn.
 - `server/src/long-texts.ts`: how much of a text from outside is read.
 - `server/src/collectors/`, `server/src/services/card-dedup.ts` and `packages/shared/src/`: the rules that look for a question, a time or a name in it.
-- `server/src/adapters/whatsapp-mac.ts`, `server/src/whatsapp/intake.ts` and `server/src/person-time.ts`: what a date or a number in a file from outside may be.
+- `server/src/adapters/whatsapp-mac.ts`, `server/src/whatsapp/intake.ts`, `server/src/person-time.ts` and `server/src/db.ts`: what a date or a number in a file from outside may be.
 - `server/src/services/push.ts` and `server/src/db.ts`: which browsers an alert goes to.
 - `web/src/hooks/usePushNotifications.ts` and `web/src/components/AutomationSettingsView.tsx`: how a browser keeps its alerts, and what Settings says when they may not come.
 - A new setting `tailscaleUsers`, for people the owner lets in by their Tailscale login.

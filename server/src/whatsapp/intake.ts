@@ -234,8 +234,8 @@ export class WhatsAppIntake {
       teamMemberNames: this.config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames ?? [],
     });
     const inbound = commsMessages.findLast((message) => !message.isOperator);
-    // A message can have a date that cannot be read. The one before it says when the chat last moved.
-    const updatedAt = commsMessages.findLast((message) => message.sentAt)?.sentAt ?? chat.lastMessageAt ?? new Date().toISOString();
+    // A message can have a date that cannot be read. Then its chat says when it came, or the message before it.
+    const updatedAt = last.sentAt ?? chat.lastMessageAt ?? commsMessages.findLast((message) => message.sentAt)?.sentAt ?? new Date().toISOString();
     return {
       id: itemId(chat.id),
       workspace,
