@@ -5,7 +5,7 @@ import path from 'node:path';
 import { changedInArchive, copyFiles, followedFiles, isCheckout, MADE, onlyHere, PARTS } from './code.mjs';
 import { holdsInbox, isCopy, keepCopy, sizeOf, stamp } from './copies.mjs';
 import { rightsProblem, roomProblem } from './make.mjs';
-import { APP, ROOT, systemProblem, userProblem } from './product.mjs';
+import { APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
 import { howItRuns, keepRunning, LOG, logOf, MAC, otherCopy, quit, refuseServiceByHand, servicesOf } from './running.mjs';
 import { SETTINGS, settingsFolders } from './settings.mjs';
 import { run, tail } from './shell.mjs';
@@ -126,7 +126,7 @@ async function remove(p, given) {
   const copy = !given['keep-nothing'] && mine.length ? path.join(HOME, `${APP.toLowerCase()}-copy-${stamp()}`) : null;
   const otherDisk = fs.statSync(p.root).dev !== fs.statSync(HOME).dev;
   const full = copy && roomProblem(HOME, sizeOf(p.data) + (otherDisk ? sizeOf(p.backups) : 0));
-  if (full) throw new Stop(`${full} To remove it without a copy of your inbox, run: sh scripts/remove.sh --keep-nothing`);
+  if (full) throw new Stop(`${full} To remove it without a copy of your inbox, run: ${command(p.root, 'remove.sh --keep-nothing')}`);
 
   const here = code.stays ? `${inWords([inbox, 'what was built'].filter(Boolean))} in ${p.root}` : p.root;
   say('', `This takes ${APP} off this computer. It deletes`, ...[here, ...settings, ...services.map(({ file }) => file), ...logs].map((name) => `  ${name}`), '',
@@ -151,7 +151,7 @@ async function remove(p, given) {
     } catch (err) {
       throw new Stop(`This went wrong, and nothing of yours was deleted:\n${tail(err.output ?? err.message)}\n` +
         `${copy && fs.existsSync(copy) ? `What was copied until then is in ${copy}\n` : ''}` +
-        `Run it again when that is mended.${runner ? ` To use ${APP} again instead, run: sh scripts/install.sh` : ''}`);
+        `Run it again when that is mended.${runner ? ` To use ${APP} again instead, run: ${command(p.root, 'install.sh')}` : ''}`);
     }
     await step(`Deleting ${APP}`, async () => {
       [...settings, ...logs].forEach((file) => drop(file));

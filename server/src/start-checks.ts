@@ -9,6 +9,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BRAND } from '@dusk/shared/brand';
+import { folderOf, quote } from './build-info.js';
 import type { RuntimeConfig } from './types.js';
 
 /**
@@ -102,6 +103,9 @@ function isAlive(pid: number): boolean {
 
 // ---- What stands in the way of a start ----
 
+/** One of this copy's commands with its whole path, because these lines are read in a log too, from any folder. */
+const command = (name: string) => `sh ${quote(path.join(folderOf(fileURLToPath(new URL('../..', import.meta.url))), 'scripts', name))}`;
+
 /** Why the server cannot start here, as one line, or null when nothing known stands in the way. */
 export async function startProblem(config: Address, dataDir = DATA_DIR): Promise<string | null> {
   const running = readRunning(dataDir);
@@ -141,7 +145,7 @@ export async function explainStartError(err: unknown, config: Address, dataDir =
     return `${BRAND.name} cannot write to its data folder. If another user owns it, run: sudo chown -R "$(id -un)" "${folder}"`;
   }
   if (sqlite === 11 || sqlite === 26) {
-    return `The inbox in ${dataDir} is damaged and cannot be opened. To begin with an empty one, or with a kept copy, run: sh scripts/start-over.sh`;
+    return `The inbox in ${dataDir} is damaged and cannot be opened. To begin with an empty one, or with a kept copy, run: ${command('start-over.sh')}`;
   }
   if (code === 'ERR_MODULE_NOT_FOUND') {
     return `A part of ${BRAND.name} is missing. Run pnpm install and pnpm build, then start it again.`;
@@ -166,7 +170,10 @@ async function portInUse(config: Address): Promise<string> {
   const first = config.port < 1023 || config.port > 65_515 ? 8480 : config.port + 1;
   let free = first;
   while (free < first + 20 && (await listenError({ ...config, port: free }))) free++;
-  return `Another program already uses port ${config.port}. Stop it, or use another port: env COMMAND_INBOX_PORT=${free} sh scripts/start.sh`;
+  const inTerminal = startParent() !== null || process.stdout.isTTY;
+  // The install command keeps the port for the login service, which knows nothing of a terminal.
+  const other = inTerminal ? `env COMMAND_INBOX_PORT=${free} ${command('start.sh')}` : `${command('install.sh')} --port ${free}`;
+  return `Another program already uses port ${config.port}. Stop it, or use another port: ${other}`;
 }
 
 /** The error from listening there, or null when the port is free. */

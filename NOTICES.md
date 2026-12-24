@@ -151,6 +151,12 @@ An install fetches them from npm, and the command that sets dictation up fetches
 
 - Files: `web/public/icon-192.png`, `web/public/icon-512.png`
 
+### The picture in the README
+
+`node scripts/readme-picture.mjs` takes it, with made-up people and projects.
+
+- Files: `docs/inbox.webp`
+
 ## Licence texts
 
 ### MIT License
