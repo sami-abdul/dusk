@@ -26,6 +26,7 @@ The list of keys shows `⌘` on every computer, and calls things by words from i
 
 - `server/src/services/automation.ts`, `server/src/sync.ts` and `packages/shared`: the live state names the time tidying last ran or was changed
 - `web/src/components/AutomationSettingsView.tsx`, `web/src/App.tsx`, `web/src/lib/location-links.ts`, `web/src/hooks/useBringIntoView.ts`
+- `web/src/components/connectors/ConnectorsView.tsx`, `web/src/components/whatsapp/WhatsAppSetupRow.tsx`, `web/src/components/settings/TidyingPlanSection.tsx`: the page itself goes to a tool and to the plans
 - `web/src/components/CommandPalette.tsx`, and the names of the tools in `packages/shared`, which a test holds against the server's list
 - `web/src/components/ShortcutsModal.tsx`, `web/src/components/decision/DecisionPanel.tsx`, `web/src/lib/keys.ts`, `docs/shortcuts.md`
 - `scripts/e2e-smoke.mjs`: the browser check reads the list of keys and opens a part of Settings from Search

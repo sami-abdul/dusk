@@ -12,7 +12,7 @@ While Settings is open it SHALL show tidying as it is now: a run that began or e
 - **THEN** the other window shows it as off
 
 ### Requirement: Search Leads To Every Place
-Search SHALL find each screen, each part of Settings, each machine and each tool by the words a person would type for it, and SHALL switch between dark and light mode and open the list of keys. A part of Settings SHALL open at that part, also when Settings is open already, and what the person began on that tab SHALL stay. A place SHALL NOT stand before a card, a thread or a message unless the typed words begin its name. When more matches than Search shows, it SHALL say how many are left out.
+Search SHALL find each screen, each part of Settings, each machine and each tool by the words a person would type for it, and SHALL switch between dark and light mode and open the list of keys. A part of Settings SHALL open at that part, also when Settings is open already, and what the person began on that tab SHALL stay. Once the person does something, the page SHALL NOT move by itself any more. A place SHALL NOT stand before a card, a thread or a message unless the typed words begin its name. When more matches than Search shows, it SHALL say how many are left out.
 
 #### Scenario: A part of Settings
 - **WHEN** the person types "quiet hours" and presses Enter
@@ -21,6 +21,10 @@ Search SHALL find each screen, each part of Settings, each machine and each tool
 #### Scenario: Settings is open already
 - **WHEN** the person picked another plan in Settings without saving it, and opens the alerts from Search
 - **THEN** Settings goes to the alerts, and that plan is still picked
+
+#### Scenario: A row that comes late
+- **WHEN** the person opens a tool from Search, and opens Search again before the row of that tool is on the page
+- **THEN** Search keeps the keyboard, and the page stays where it is
 
 #### Scenario: A word that cards say too
 - **WHEN** a card is named "Update the billing docs" and the person types "update"

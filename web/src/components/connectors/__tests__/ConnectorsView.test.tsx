@@ -58,7 +58,6 @@ const setupOf = (services: ConnectorSetupService[], mac = true): ConnectorSetupR
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('requestAnimationFrame', vi.fn());
   stubWindow({ location: { search: '', href: 'http://localhost/', origin: 'http://localhost', hostname: 'localhost' } });
 });
 afterEach(async () => {
@@ -121,7 +120,8 @@ describe('Connectors in Settings', () => {
 
   it('says where WhatsApp can be connected on a computer that is no Mac, which has no row for it', async () => {
     const words = 'WhatsApp needs Dusk on a Mac. Run Dusk on the Mac where you use WhatsApp, and connect it there.';
-    expect((await open({ mac: false })).screen.markup()).toContain(words);
+    // Search leads to this note where it would lead to the row.
+    expect((await open({ mac: false })).screen.markup()).toContain(` data-no-whatsapp="true">${words}`);
     expect((await open()).screen.markup()).not.toContain('WhatsApp needs');
   });
 
@@ -133,7 +133,6 @@ describe('Connectors in Settings', () => {
   it('opens at the tool a suggestion named, ready to connect', async () => {
     const jira = await open({ openTool: 'jira' });
     expect(jira.tools().row('jira').open).toBe(true);
-    expect(requestAnimationFrame).toHaveBeenCalledTimes(1);
     // It opens once. After that the page is the person's.
     await act(async () => jira.tools().toggle('jira'));
     expect(jira.tools().row('jira').open).toBe(false);
@@ -141,20 +140,7 @@ describe('Connectors in Settings', () => {
     expect((await open({ openTool: 'github' })).tools().row('github').open).toBe(false);
   });
 
-  it('puts the keyboard on the button of that tool, or on its row while the row has none', async () => {
-    const button = { focus: vi.fn() };
-    const row = { scrollIntoView: vi.fn(), focus: vi.fn(), querySelector: vi.fn((): unknown => button) };
-    vi.stubGlobal('document', Object.assign(new EventTarget(), { querySelector: (selector: string) => (selector.includes('jira') ? row : null) }));
-    vi.stubGlobal('requestAnimationFrame', (run: () => void) => run());
-    await open({ openTool: 'jira' });
-    expect([button.focus.mock.calls.length, row.focus.mock.calls.length]).toEqual([1, 0]);
-    // After a sign-in that ran out, the way back is a link that comes with the answer of the company.
-    row.querySelector.mockReturnValue(null);
-    await open({ openTool: 'jira' });
-    expect([button.focus.mock.calls.length, row.focus.mock.calls.length]).toEqual([1, 1]);
-  });
-
-  it('goes to a tool each time one is asked for while the page is open, and closes none that is open already', async () => {
+  it('opens a tool each time one is asked for while the page is open, and closes none that is open already', async () => {
     const page = await open({ openTool: 'jira', visit: 1 });
     const opened = () => ['plane', 'jira'].filter((id) => page.tools().row(id).open);
     await call(page.tools().type, 'jira', { apiKey: 'half a k' });
@@ -164,36 +150,10 @@ describe('Connectors in Settings', () => {
     expect(opened()).toEqual(['plane']);
     await page.change({ openTool: 'jira', visit: 4 });
     expect([opened(), page.tools().row('jira').values]).toEqual([['jira'], { apiKey: 'half a k' }]);
-    // Each time it came into view.
-    expect(requestAnimationFrame).toHaveBeenCalledTimes(4);
     // The row of WhatsApp opens itself, and is the same row all the time.
     const row = (page.slot() as ReactElement).key;
     await page.change({ openTool: 'whatsapp', visit: 5 });
-    expect([hasAttr(page.slot(), 'visit', 5), (page.slot() as ReactElement).key]).toEqual([true, row]);
-  });
-
-  it('leads to the note about WhatsApp on a computer that is no Mac', async () => {
-    const note = { scrollIntoView: vi.fn(), focus: vi.fn(), querySelector: vi.fn(() => null) };
-    vi.stubGlobal('document', Object.assign(new EventTarget(), { querySelector: (selector: string) => (selector.includes('data-no-whatsapp') ? note : null) }));
-    vi.stubGlobal('requestAnimationFrame', (run: () => void) => run());
-    const { screen } = await open({ openTool: 'whatsapp', mac: false });
-    expect([note.scrollIntoView.mock.calls.length, note.focus.mock.calls.length]).toEqual([1, 1]);
-    expect(screen.markup()).toMatch(/<p[^>]*tabindex="-1"[^>]*data-no-whatsapp|<p[^>]*data-no-whatsapp[^>]*tabindex="-1"/i);
-  });
-
-  it('waits for the row of WhatsApp, which comes after the others, and opens it', async () => {
-    const row = { scrollIntoView: vi.fn(), focus: vi.fn(), querySelector: vi.fn(() => null) };
-    let there = false;
-    const frames: (() => void)[] = [];
-    vi.stubGlobal('document', Object.assign(new EventTarget(), { querySelector: () => (there ? row : null) }));
-    vi.stubGlobal('requestAnimationFrame', (run: () => void) => frames.push(run));
-    const { slot } = await open({ openTool: 'whatsapp' });
-    expect(hasAttr(slot(), 'initiallyOpen', true)).toBe(true);
-    frames.shift()!();
-    expect(row.focus).not.toHaveBeenCalled();
-    there = true;
-    frames.shift()!();
-    expect([row.focus.mock.calls.length, frames.length]).toEqual([1, 0]);
+    expect([hasAttr(page.slot(), 'initiallyOpen', true), hasAttr(page.slot(), 'visit', 5), (page.slot() as ReactElement).key]).toEqual([true, true, row]);
   });
 
   it('is what the Connectors tab of Settings shows, and opens at that tool once, not again after another tab', async () => {

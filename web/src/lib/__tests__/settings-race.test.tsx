@@ -9,10 +9,17 @@ import {
   SETTINGS_SLOW_READ_MS,
 } from '@/components/AutomationSettingsView';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
+import { TidyingPlanSection } from '@/components/settings/TidyingPlanSection';
+import { useBringIntoView } from '@/hooks/useBringIntoView';
 import { FluidProvider } from '@/lib/fluid-provider';
+import { SETTINGS_PARTS } from '@/lib/location-links';
 import { pr11Api } from '@/lib/pr11-api';
 import type { AutomationSettingsState } from '@/lib/pr11-types';
 import type { DashboardSnapshot } from '@/lib/types';
+
+// It needs a page in a browser. Here counts where it is sent.
+vi.mock('@/hooks/useBringIntoView', () => ({ useBringIntoView: vi.fn() }));
 
 const snapshot: DashboardSnapshot = {
   syncedAt: '2026-01-01T00:00:00Z', hostName: '', tailscaleUrl: '',
@@ -103,6 +110,13 @@ function control(key: string, value: unknown, node: ReactNode = view): Props | u
       if (found) return found;
     }
   }
+}
+
+/** What the part with the plans is given. */
+function planSection(node: ReactNode = view): Props {
+  const inside = (at: ReactNode): Props[] => Children.toArray(at).filter(isValidElement<Props>)
+    .flatMap(({ type, props }) => (type === TidyingPlanSection ? [props] : inside(props.children)));
+  return inside(node)[0];
 }
 
 async function press(key: string, value: unknown) {
@@ -319,7 +333,7 @@ describe('uncertain settings saves', () => {
     http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     const release = holdResponse();
     await interval();
-    const reload = () => act(async () => (control('focus', false)!.onReload as () => void)());
+    const reload = () => act(async () => (planSection().onReload as () => void)());
     // Overtakes the check, and answers for it.
     http.mockResolvedValueOnce(Response.json({ settings: initial }));
     await reload();
@@ -752,6 +766,19 @@ describe('tidying that ran or was changed elsewhere', () => {
     expect(methods()).toEqual(['GET', 'GET', 'PATCH', 'GET']);
   });
 
+  it('is on the page also while a run that was started here goes on, and the result of that run then counts', async () => {
+    await mount(answer(known));
+    const finish = holdResponse();
+    await press('data-run-all-automation', true);
+    http.mockResolvedValueOnce(answer({ ...known, intervalMinutes: 60, updatedAt: at(2) }));
+    await state(at(2));
+    expectSettings(true, 60);
+    expect(methods()).toEqual(['GET', 'POST', 'GET']);
+    await finish({ ...ran, settings: { ...paused, intervalMinutes: 60, recentRuns: [run], updatedAt: at(3) } });
+    expectSettings(false, 60);
+    expect(methods()).toEqual(['GET', 'POST', 'GET']);
+  });
+
   it('keeps the Retry of a change that is not saved, and drops it once the server has the change', async () => {
     await mount(answer(known));
     http.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(answer(known));
@@ -772,7 +799,7 @@ describe('tidying that ran or was changed elsewhere', () => {
   it('takes back that the settings could not be read, once they were', async () => {
     await mount(answer(known));
     http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-    await act(async () => (control('focus', false)!.onReload as () => void)());
+    await act(async () => (planSection().onReload as () => void)());
     expect(markup()).toContain('Could not load these settings.');
     http.mockResolvedValueOnce(answer({ ...paused, updatedAt: at(2) }));
     await state(at(2));
@@ -782,7 +809,7 @@ describe('tidying that ran or was changed elsewhere', () => {
 });
 
 describe('a place that Search opens while Settings is open', () => {
-  type Place = Pick<AutomationSettingsViewProps, 'initialSection' | 'part' | 'openTool' | 'visit'>;
+  type Place = Partial<AutomationSettingsViewProps>;
   function Capture({ to }: { to: Place }) {
     view = AutomationSettingsView({ snapshot, onSnapshot, ...to });
     return null;
@@ -805,24 +832,43 @@ describe('a place that Search opens while Settings is open', () => {
     expect(methods()).toEqual(['GET', 'PATCH', 'GET']);
   });
 
-  it('opens its tab, and a part or a tool there, also after the person went to another tab', async () => {
+  it('is on the page under its mark, whichever part it is', async () => {
+    await go({
+      snapshot: { ...snapshot, contextVisibility: {
+        contexts: [{ contextId: 'work', label: 'Work', description: null, workspaceIds: [], hidden: false, backgroundSyncActive: true, activeItemCount: 0, updatedAt: null }],
+        hiddenContextIds: [], hiddenWorkspaceIds: [],
+      } },
+      intro: <OnboardingSettingsEntry onReplay={() => {}} onRestart={() => {}} />,
+    });
+    for (const mark of Object.values(SETTINGS_PARTS)) expect(markup().split(` ${mark}`).length - 1, mark).toBe(1);
+  });
+
+  it('opens its tab, and goes to a part, the plans or a tool there, once, also after the person went to another tab', async () => {
     http.mockImplementation(async () => Response.json({}));
     const press = (index: number) => act(async () => (control('aria-label', 'Settings sections')!.onSelect as (index: number) => void)(index));
+    const sentTo = () => vi.mocked(useBringIntoView).mock.lastCall!.slice(1);
+    expect(sentTo()).toEqual(['[data-settings-voice]', 1]);
     await go({ initialSection: 'connectors', openTool: 'jira', visit: 2 });
     expect([tab(), control('openTool', 'jira')?.visit]).toEqual(['connectors', 2]);
+    expect(sentTo()).toEqual(['[data-onb-service="jira"], [data-no-jira]', 2]);
     await press(3);
-    expect(tab()).toBe('about');
+    expect([tab(), sentTo()]).toEqual(['about', [null, 2]]);
     await go({ initialSection: 'connectors', openTool: 'jira', visit: 3 });
     expect([tab(), control('openTool', 'jira')?.visit]).toEqual(['connectors', 3]);
+    expect(sentTo()).toEqual(['[data-onb-service="jira"], [data-no-jira]', 3]);
     await go({ initialSection: 'general', part: 'tidying-plan', visit: 4 });
-    expect([tab(), Boolean(control('focus', true))]).toEqual(['general', true]);
+    expect([tab(), sentTo()]).toEqual(['general', ['[data-tidying-plan]', 4]]);
+    // Another tab and back is no wish to go there again.
+    await press(1);
+    await press(0);
+    expect([tab(), sentTo()]).toEqual(['general', [null, 4]]);
   });
 });
 
 describe('the plan the Settings page saves', () => {
   it('saves a pick with the T3 profile its list was read under, and says so', async () => {
     await mount();
-    const section = () => control('focus', false)!;
+    const section = planSection;
     expect(section().saved).toBeUndefined();
     http.mockResolvedValueOnce(Response.json(saved({ ...initial, provider: 'codex-main', model: 'gpt-mini' })));
     await act(async () => (section().onSave as (change: unknown) => void)({ provider: 'codex-main', model: 'gpt-mini', effort: null, profile: 'local' }));
@@ -830,21 +876,6 @@ describe('the plan the Settings page saves', () => {
     expect([url, init?.method]).toEqual(['/api/automation/settings', 'PATCH']);
     expect(JSON.parse(String(init?.body))).toEqual({ provider: 'codex-main', model: 'gpt-mini', effort: null, profile: 'local' });
     expect(section()).toMatchObject({ saved: 'Plan saved', saving: false, settings: { provider: 'codex-main', model: 'gpt-mini' } });
-  });
-
-  it('brings the plans into view once, not again after another tab', async () => {
-    http.mockImplementation(async () => Response.json({ settings: initial }));
-    function Capture() {
-      view = AutomationSettingsView({ snapshot, onSnapshot, part: 'tidying-plan' });
-      return null;
-    }
-    root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
-    await act(async () => root!.render(<Capture />));
-    expect(control('focus', true)).toBeTruthy();
-    const open = (index: number) => act(async () => (control('aria-label', 'Settings sections')!.onSelect as (index: number) => void)(index));
-    await open(2);
-    await open(0);
-    expect(control('focus', false)).toBeTruthy();
   });
 
   it('reads the settings again, and asks for the list of providers again, when the two name different T3 profiles', async () => {

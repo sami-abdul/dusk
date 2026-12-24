@@ -71,7 +71,6 @@ export function TidyingPlanSection({
   settings,
   saving,
   saved,
-  focus = false,
   onSave,
   onReload,
 }: {
@@ -79,8 +78,6 @@ export function TidyingPlanSection({
   saving: boolean;
   /** Said for a moment once a change is saved. */
   saved?: string;
-  /** Bring the cards into view once they are read, as the Needs You card asks. */
-  focus?: boolean;
   onSave: (change: PlanChange) => void;
   /** Reads the settings again: another window, or another T3 profile, may have another plan. */
   onReload: () => void;
@@ -136,15 +133,7 @@ export function TidyingPlanSection({
     if (pick && samePlan(pick, inUse)) setPick(null);
   });
 
-  const focused = useRef(false);
-  const settled = plans !== null || failed;
-  useEffect(() => {
-    if (!focus || focused.current || !settled) return;
-    focused.current = true;
-    section.current?.scrollIntoView?.({ block: 'start' });
-  }, [focus, settled]);
-
-  const offer = settled ? planOffer(plans, failed) : null;
+  const offer = plans || failed ? planOffer(plans, failed) : null;
   const list = offer?.kind === 'plans' ? { ...offer.plans, inUse } : null;
   // A pick that the newest list no longer offers is none, so the plan in use shows as picked again.
   const shown = planOnScreen(list, pick) ? pick : inUse;
@@ -188,7 +177,7 @@ export function TidyingPlanSection({
   };
 
   return (
-    <div ref={section} className="scroll-mt-4 px-5 py-4" data-tidying-plan aria-busy={reading}>
+    <div ref={section} className="px-5 py-4" data-tidying-plan aria-busy={reading}>
       <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex items-center gap-2 text-[13px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>
           <Sparkles className="size-3.5 text-[var(--brand-ink)]" aria-hidden />

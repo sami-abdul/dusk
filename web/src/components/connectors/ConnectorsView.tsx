@@ -22,7 +22,7 @@ export interface ConnectorsViewProps {
   workspaces: WorkspaceDefinition[];
   /** Workspaces of hidden contexts. They are not named, but an account may still go to one. */
   hiddenWorkspaceIds?: readonly string[];
-  /** The tool a suggestion in the inbox named. Its row comes into view, ready to connect. */
+  /** The tool that a card or Search named. Its row opens, ready to connect, and the page brings it into view. */
   openTool?: string | null;
   /** Another number each time a tool is asked for, so that an open page goes to it as well. */
   visit?: number;
@@ -184,9 +184,6 @@ const Problem = ({ text }: { text?: string }) =>
     </span>
   ) : null;
 
-/** How many frames the page waits for the row of WhatsApp: about two seconds. */
-const ROW_FRAMES = 120;
-
 /**
  * Settings, Connectors: the same list of tools and the same scan as in setup. A connected tool also
  * says which workspace shows its items.
@@ -207,20 +204,6 @@ export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool =
     done.current = visit;
     const service = tools.services.find((s) => s.id === openTool);
     if (service && toolWords(service, place).main?.press.kind === 'open' && !tools.row(openTool).open) tools.toggle(openTool);
-    // Where WhatsApp has no row, the note about it says where it can be connected.
-    const mark = openTool === 'whatsapp' && !tools.setup.computer.mac ? '[data-no-whatsapp]' : `[data-onb-service="${openTool}"]`;
-    const show = (framesLeft: number) => requestAnimationFrame(() => {
-      const row = document.querySelector<HTMLElement>(mark);
-      if (!row) {
-        // The row of WhatsApp comes with an answer of its own, a moment after the others.
-        if (framesLeft > 0) show(framesLeft - 1);
-        return;
-      }
-      row.scrollIntoView({ block: 'center' });
-      // Where its button only comes with the answer of the company, the row takes the keyboard.
-      (row.querySelector<HTMLElement>('[data-onb-connect]') ?? row).focus({ preventScroll: true });
-    });
-    show(openTool === 'whatsapp' ? ROW_FRAMES : 0);
   }, [openTool, place, tools, visit]);
 
   const choice = workspaces.length + hiddenWorkspaceIds.length > 1;
@@ -264,7 +247,7 @@ export function ConnectorsView({ workspaces, hiddenWorkspaceIds = [], openTool =
             }}
           />
           {tools.setup && !tools.setup.computer.mac && (
-            <p tabIndex={-1} className="tools-page-note" data-no-whatsapp>
+            <p className="tools-page-note" data-no-whatsapp>
               {NO_MAC.title}. {NO_MAC.lines.at(-1)}
             </p>
           )}

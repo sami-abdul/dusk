@@ -306,10 +306,14 @@ const reloadAutomationSettings = () => void loadAutomationSettings(activePending
 
 const readQuietly = () => void loadAutomationSettings(activePendingVerify ?? undefined, { keepExistingNotice: true, quiet: true });
 
-/** Reads them again, without a word, because they changed elsewhere. What the page itself reads or saves comes first. */
+/**
+ * Reads them again, without a word, because they changed elsewhere. What the page itself reads or saves comes first. A
+ * run saves no setting and can take minutes, so it holds nothing back.
+ */
 function followAutomationSettings(changedAt: string): void {
   changedElsewhere = changedAt;
-  if (activeWrites.size === 0 && !hasCurrentActiveRead()) readQuietly();
+  const saving = [...activeWrites.values()].some((write) => write.mutation !== 'run');
+  if (!saving && !hasCurrentActiveRead()) readQuietly();
 }
 
 async function saveAutomationPatch(
@@ -612,8 +616,9 @@ export function AutomationSettingsView({
     page.current.scrollTop = 0;
     page.current.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
   }, [visit]);
-  // The plans bring themselves into view, once they are read.
-  useBringIntoView(page, part && part !== 'tidying-plan' && !movedOn ? SETTINGS_PARTS[part] : null, visit);
+  // On a computer that is no Mac a note about WhatsApp stands where its row would be.
+  const place = openTool ? `[data-onb-service="${openTool}"], [data-no-${openTool}]` : part && `[${SETTINGS_PARTS[part]}]`;
+  useBringIntoView(page, movedOn ? null : place, visit);
 
   const runAllBusy = busyKeys.has('run-all');
   const intervalConfirm = actions.getConfirmation('interval');
@@ -808,7 +813,6 @@ export function AutomationSettingsView({
                 settings={settings}
                 saving={busyKeys.has('model-effort')}
                 saved={actions.getConfirmation('model-effort')?.label}
-                focus={part === 'tidying-plan' && !movedOn}
                 onSave={savePlan}
                 onReload={reloadAutomationSettings}
               />
