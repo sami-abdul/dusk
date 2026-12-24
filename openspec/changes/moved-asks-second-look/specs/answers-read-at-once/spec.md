@@ -38,7 +38,7 @@ A day SHALL count only when the calendar has it, when it is no earlier than the 
 ### Requirement: Words That Move Something Beside a Button
 A button that the person presses SHALL count and SHALL go to the agent, whatever they type beside it. The one exception stays a line with the number of the same item, which counts more than its button.
 
-The item of the button SHALL stay open when the words beside it surely move it: when it goes on `Not now` or waits for the person to do something first, and when the card has only this item and the words say no more than "Move it to Tuesday". Any other words that move something SHALL be read for each item of the card, those with an answer too, and the card SHALL stay until they are read. When they move an item, it SHALL be open under its new day. When they move nothing on the card, the card SHALL close as the buttons said, with Undo.
+The item of the button SHALL stay open when the words beside it surely move it: when it goes on `Not now` or waits for the person to do something first, and when the card has only this item and the words say no more than "Move it to Tuesday". Any other words that move something SHALL be read for each item of the card, those with an answer too, and the card SHALL stay until they are read. When they move an item, it SHALL be open under its new day. When no day can be taken from them, the answer of a button SHALL stand, and the card SHALL stay and say which words keep it. When they move nothing on the card, the card SHALL close as the buttons said, with Undo.
 
 When nobody can read them, a card with one item SHALL close by its button, and a card with several SHALL stay open. When Dusk stops while they are read, the card SHALL stay and say which words keep it. On a linked computer they SHALL be read after the next start, and the card SHALL go by that.
 
@@ -47,6 +47,10 @@ Words that the person typed after a press SHALL be able to move its item, and a 
 Of what the person types on an item itself, the first line SHALL be about that item. When only a later line moves something else, the item SHALL be answered, and the words SHALL be read as above.
 
 Beside Send the page SHALL say what the words do: that the card stays open, or that it closes unless they move something.
+
+#### Scenario: A move without a day
+- **WHEN** the person presses `Done` on the only item, types "Move the review to Friday." beside it, and the plan gives it another day
+- **THEN** the item keeps its answer, the card stays open and shows these words, and Undo closes it
 
 #### Scenario: Something else moves too
 - **WHEN** the person presses "Yes" on a card with one item and types "Move the standup to Friday too." beside it
@@ -71,7 +75,7 @@ Beside Send the page SHALL say what the words do: that the card stays open, or t
 ### Requirement: Words That Keep a Card Open
 A card that stays open only because the person's words move something, when nobody could read what or to which day, SHALL say so, show these words and offer Undo. It SHALL say nothing of the kind while it says that the words are being read, which is for ten seconds at most, and nothing for an item that shows its new day.
 
-Undo SHALL mean that the words move nothing, and SHALL send nothing. What they left open SHALL stay open. When nothing is open, the card SHALL close, with Undo. So SHALL a card with a single open item that nobody could read the words for, when they say more than a move and ask nothing: they were the answer to it. Words beside a button for another item, or beside one that put the item off, SHALL NOT be taken for its answer, but a line with the number of the item SHALL. A card for a sign-in SHALL stay open. Undo beside words that no longer keep the card open SHALL change nothing, and the page SHALL say so.
+Undo SHALL mean that the words move nothing, and SHALL send nothing. What they left open SHALL stay open, and the card SHALL then go as it would have without them. An item that the same words gave a day SHALL keep it, with an Undo of its own. When nothing is open, the card SHALL close, with Undo. So SHALL a card with a single open item that nobody could read the words for, when they say more than a move and ask nothing: they were the answer to it. Words beside a button for another item, or beside one that put the item off, SHALL NOT be taken for its answer, but a line with the number of the item SHALL. A card for a sign-in SHALL stay open. Undo beside words that no longer keep the card open SHALL change nothing, and the page SHALL say so.
 
 #### Scenario: No plan, several items
 - **WHEN** no plan can read, the person presses `Done` on the last open item of a card with several, and types "Move the first one to Tuesday after all."

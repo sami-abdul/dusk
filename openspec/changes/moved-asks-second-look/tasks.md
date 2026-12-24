@@ -8,6 +8,7 @@
 - [x] 1.6 Words by themselves can move an item that a button had answered
 - [x] 1.7 When Dusk stops while such words are read, the card stays and says why. Those of a linked computer are read after the start
 - [x] 1.8 Words typed after a press can move its item, also when both waited for a connection
+- [x] 1.9 A move without a day that holds leaves the answer of a button as it is, and the card says why it stays
 
 ## 2. The day
 
@@ -16,7 +17,7 @@
 ## 3. A card that such words keep open
 
 - [x] 3.1 The card says which words keep it, with Undo
-- [x] 3.2 Undo closes a card with nothing left open, and one whose only item the words had answered
+- [x] 3.2 Undo closes a card with nothing left open, and one whose only item the words had answered. Any other goes on as if the words had not been written
 - [x] 3.3 The line comes and goes only when no hand is at the items
 - [x] 3.4 Beside Send stands that such words can keep the card
 

@@ -795,6 +795,21 @@ it('holds nothing for words beside a button once the person has opened the card 
   expect([now(card).status, answers.keptBy(now(card)), answers.isPutOff(card)]).toEqual(['open', undefined, false]);
 });
 
+it('opens a card that its button had closed when the plan finds late that the words move it, and leaves the answer of the button', async () => {
+  const { answers, says, store, file, now, press, folded } = reader({ waitMs: 5 });
+  const card = file('ask-1', { items: THREE.slice(0, 1) });
+  const words = wrote('Done.\n\nMove the review to Friday.');
+  press(card, 1, words.at, 'Done.');
+  answers.begin(now(card), words.text, words.at, { closes: true, close: (_messageId, at) => store.updateCardStatus(card.id, 'done', { resolutionNote: 'Done.', resolvedAt: at }) },
+    { toRead: [], mayMove: true, pressed: { 0: 'Done.' } }).sent(words.messageId, words.at);
+  await soon(() => expect(now(card).status).toBe('done'));
+  says({}, { moved: { 1: { words: 'Move the review to Friday', day: TUESDAY } } });
+  await soon(() => expect(now(card).status).toBe('open'));
+  expect([folded(card), answers.keptBy(now(card))?.quote]).toEqual([['Done.'], 'Move the review to Friday']);
+  expect(answers.movedNothing(now(card), words.messageId)).toBe(true);
+  expect([now(card).status, folded(card)]).toEqual(['done', ['Done.']]);
+});
+
 it('counts a press that waited for a connection from when the person pressed, for later words that move its item', async () => {
   const { answers, asked, says, store, file, now, folded, press } = reader();
   const card = file('ask-1');

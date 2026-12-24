@@ -69,8 +69,9 @@ function linesOf(text: string): Map<number, string> | null {
 export function numberedAnswers(ask: Asked, text: string, writtenAt = new Date().toISOString()): NumberedAnswers | null {
   const own = ownWords(text);
   const [only, ...others] = itemsOf(ask);
-  // Whoever moves "it" to a day needs no number for the only thing there is. Any other thing that they move is for a plan to tell.
-  const move = others.length ? null : lineThatMovesIt(own);
+  // Whoever moves "it" to a day needs no number for the only thing there is. Any other thing that they move is for a plan to tell, and
+  // so is what they say after it: that can take it back.
+  const move = others.length ? null : lineThatMovesIt(own.split('\n').at(-1)!);
   return whatLinesSay(ask, linesOf(own) ?? (move === null ? null : new Map([[only.number, move]])), writtenAt);
 }
 

@@ -98,7 +98,8 @@ describe('Lines with the numbers of the items', () => {
     it('need no number for "it" where there is one item, also among other lines, and are left to a plan for anything else', () => {
       const lease = card([item('Sign the lease')]);
       expect(moved('Not this week, sorry.\n\nPlease move it to 31 Dec.', lease)).toEqual({ settled: 0, leftOpen: [0], moved: { 1: '2026-12-31' } });
-      expect(['Move the standup to 31 Dec.', "Move the file to tomorrow's folder.", 'yes'].filter((text) => moved(text, lease))).toEqual([]);
+      // What stands below the move can take it back.
+      expect(['Move the standup to 31 Dec.', "Move the file to tomorrow's folder.", 'yes', 'Move it to 31 Dec.\nActually no, cancel it.'].filter((text) => moved(text, lease))).toEqual([]);
       expect(moved('Move it to 31 Dec.')).toBeNull();
     });
 
