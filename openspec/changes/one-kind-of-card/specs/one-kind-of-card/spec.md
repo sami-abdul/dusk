@@ -115,8 +115,12 @@ A run that failed SHALL make one card that says that the run failed and the reas
 - **THEN** the card says that the run failed and shows the reason
 
 #### Scenario: Failed closing block
-- **WHEN** an agent on a paired machine ends with a closing block whose state is FAILED
-- **THEN** the thread has one card that says what failed
+- **WHEN** an agent on a paired machine ends with a closing block whose state is FAILED, whether T3 calls its run failed or says that it ended well
+- **THEN** the thread has one card that says what failed, the same as on a computer with the history reader, and it alerts once
+
+#### Scenario: Failure that is over
+- **WHEN** T3 called a run failed, and a later run of the same thread ends well without a closing block
+- **THEN** the card of the failure closes and does not come back
 
 #### Scenario: Newer run that fails in the same words
 - **WHEN** a card says that a run failed, and a newer run of the same thread fails in the same words
@@ -132,3 +136,7 @@ The first start of a version with one store SHALL file each open ask of a paired
 #### Scenario: Update with open and closed asks
 - **WHEN** an install with open, answered and alerted asks of paired machines starts the new version and starts again
 - **THEN** each open ask is one open card, no answered ask shows, and no alert goes out
+
+#### Scenario: Reports that an earlier version left out
+- **WHEN** an install starts the first version that shows a FAILED report of a run that ended well
+- **THEN** each such report that nobody answered is one open card, and only one written after that start alerts
