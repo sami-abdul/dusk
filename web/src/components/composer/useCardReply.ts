@@ -1302,7 +1302,7 @@ export function useCardReply({
                       : !sel.awaitOperator && sel.expectedDefaultAction !== undefined
                         ? sel.expectedDefaultAction
                         : row
-                          ? rowDefaultAction(row)
+                          ? rowDefaultAction(row, sel.choice)
                           : '';
                   return [String(sel.index), baseDefault] as const;
                 })
