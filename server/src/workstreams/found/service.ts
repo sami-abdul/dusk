@@ -93,8 +93,9 @@ export class FoundWorkstreams {
   }
 
   /** One that another window took out a moment ago is gone, as the person wanted. */
-  dismiss(id: string, _why: WorkstreamDismiss): WorkstreamsChanged {
+  dismiss(id: string, dismissal: WorkstreamDismiss): WorkstreamsChanged {
     if (!this.workstreams().some((one) => one.id === id)) return this.answer();
+    if (dismissal.why === 'duplicate') this.require(dismissal.of);
     return this.changed();
   }
 

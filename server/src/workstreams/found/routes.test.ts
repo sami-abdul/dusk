@@ -135,7 +135,7 @@ describe('the calls for found workstreams', () => {
     const again = new FoundWorkstreams({ store, config: { workspaces: STARTING_WORKSPACES }, machines: () => [], tools: without });
     expect(again.answer().groups[0]).toEqual({ id: 'work', name: 'Work', ...plain, context: 'All for\nNorthwind.' });
     expect(await write({ context: 'Mine', contextWas: 'All for\nNorthwind.' })).toBe('Mine');
-    expect(await write({ context: '  ' })).toBeNull();
+    expect(await write({ context: '  ', contextWas: 'Mine' })).toBeNull();
   });
 
   it('answers with the list when another window dismissed the same one a moment ago', async () => {
