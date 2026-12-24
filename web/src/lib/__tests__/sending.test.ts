@@ -53,11 +53,11 @@ function lockManager() {
 async function openWindow() {
   vi.resetModules();
   const store = await import('@/lib/outgoing');
-  const { startSending } = await import('@/lib/sending');
+  const { noteMachines, startSending } = await import('@/lib/sending');
   const { cardToast } = await import('@/lib/cardToast');
   const shown: DashboardSnapshot[] = [];
   const stop = startSending((snapshot) => shown.push(snapshot));
-  return { ...store, startSending, stop, shown, toast: { success: vi.mocked(cardToast.success), error: vi.mocked(cardToast.error) } };
+  return { ...store, noteMachines, startSending, stop, shown, toast: { success: vi.mocked(cardToast.success), error: vi.mocked(cardToast.error) } };
 }
 type Page = Awaited<ReturnType<typeof openWindow>>;
 
@@ -197,6 +197,21 @@ describe('a message from the Inbox', () => {
     fire('online');
     await pass();
     expect([requests.length, page.outgoing()]).toEqual([5, []]);
+  });
+
+  it('does not wait out its time when its machine is back', async () => {
+    answers = Array(5).fill(away);
+    const page = await openWindow();
+    const cards = (stale: boolean) => [{ environmentId: 'studio', stale }, { environmentId: 'laptop', stale: false }, {}] as never[];
+    page.noteMachines(cards(true));
+    write(page, 'Red');
+    await pass(38_000);
+    page.noteMachines(cards(true));
+    await pass(1_000);
+    expect(requests).toHaveLength(5);
+    page.noteMachines(cards(false));
+    await pass();
+    expect([requests.length, page.outgoing()]).toEqual([6, []]);
   });
 
   it('stays without a word when the page has to sign in, and goes out after that', async () => {
