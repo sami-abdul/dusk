@@ -116,8 +116,8 @@ export function useCardReply({
   const historyScopeKey = sentHistoryScopeKey(card);
   const [history, setHistory] = useState<string[]>(() => getScopedSentHistory(historyScopeKey));
   const toastLink = useMemo(() => cardToastRef(card), [card]);
-  /** What the last press took out of the box. */
-  const sentDraft = useRef<DecisionDraftState['draft'] | null>(null);
+  /** The box as the last press found it. */
+  const sentBox = useRef<{ draft: DecisionDraftState['draft']; staged: typeof staged } | null>(null);
   const controllers = useRef(new Map<string, AbortController>());
 
   const setLane = useCallback(
@@ -391,9 +391,10 @@ export function useCardReply({
     }
     if (selections.length === 0 && !text && readyPaths.length === 0) return false;
 
-    // A second press before the box is empty again is no second message.
-    if (sentDraft.current === decision.draft) return true;
-    sentDraft.current = decision.draft;
+    // A second press before the box is empty again is no second message. The text alone does not tell: with files and
+    // no text it is the same before and after.
+    if (sentBox.current?.draft === decision.draft && sentBox.current.staged === staged) return true;
+    sentBox.current = { draft: decision.draft, staged };
     send({
       text,
       outgoingText: messageWith(selections, text || (selections.length === 0 ? FILES_ONLY_MESSAGE : ''), readyPaths),
