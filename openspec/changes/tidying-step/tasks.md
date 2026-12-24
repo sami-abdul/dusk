@@ -31,5 +31,5 @@
 
 - [x] 5.1 Text for screen readers scrolls with the setup card it stands in, so no card can be scrolled into empty space
 - [x] 5.2 A change in Automation & Rules that could not be saved says so in sight, with its Retry, wherever on the page it was pressed
-- [ ] 5.3 The import step shows the number of threads and one line per machine, also for one machine, and no workspaces, which nothing used after setup
-- [ ] 5.4 The import step and the sample on the first screen use words a newcomer knows
+- [x] 5.3 The import step shows the number of threads and one line per machine, also for one machine, and no workspaces, which nothing used after setup
+- [x] 5.4 The import step and the sample on the first screen use words a newcomer knows
