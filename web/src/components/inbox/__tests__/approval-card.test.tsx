@@ -361,12 +361,22 @@ describe('an approval that takes no answer from here', () => {
   it('reads the words of this computer from its history while its T3 is closed, and again once that runs', async () => {
     const closed = t3State();
     closed.machines[0]!.state = 'history';
-    now = [says({ choices: [] }, { kept: 'away' })];
+    // The answers belong to what an answer is for, so the same words have another mark without them.
+    now = [says({ mark: 'mark-history', choices: [], takesReason: false }, { kept: 'away' })];
     await open(askCard('reader'), { t3: closed });
     expect(words()).toMatch(new RegExp(`${COMMAND} .*T3 cannot be reached right now\\. You can answer this once it is back\\. Try again$`));
     now = [says()];
     await open(askCard('reader'));
     expect(buttons()).toEqual(['Decline', 'Allow once', 'Allow for this session']);
+    expect(words()).not.toContain('The agent changed what it asks');
+  });
+
+  it('says that the agent changed its words since its history said them', async () => {
+    now = [says({ mark: 'mark-history', choices: [], takesReason: false }, { kept: 'away' })];
+    await open(askCard('reader'));
+    now = [says({ mark: 'mark-2', words: 'rm -r new-paint' })];
+    await open(askCard('reader', {}, { asked: { ...ASKED, version: 'version-2' } }));
+    expect(words()).toMatch(/^Wants to run a command The agent changed what it asks\. Read it again, then answer\. Command rm -r new-paint /);
   });
 
   it('says why the words cannot be read, and tries again on a press', async () => {

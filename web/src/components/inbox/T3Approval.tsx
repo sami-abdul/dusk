@@ -64,13 +64,17 @@ function sayingsOf(approval: Approval, machine: string | undefined): { name: str
   ].filter((one): one is { name: string; text: string; isCode?: boolean } => Boolean(one.text));
 }
 
+/** What stands above the answers. The history of T3 on this computer says all of it too, and offers none. */
+const saidIn = ({ kind, title, words, reason, app, hooks, despite, folder }: Approval) =>
+  JSON.stringify([kind, title, words, reason, app, hooks, despite, folder]);
+
 interface Read {
   /** The approval, and which words of it, that this was read for. */
   asked: string | null;
   now: ApprovalNow | null;
   error: string | null;
-  /** Names what the person saw first. */
-  first: string | null;
+  /** What the person saw first, and the mark of the first that they could answer. */
+  first: { said: string; mark: string | null } | null;
 }
 
 /**
@@ -81,22 +85,28 @@ function useApproval(card: InboxCard, { requestId, version, isUnsure }: CardAppr
   const [turn, setTurn] = useState(0);
   const [read, setRead] = useState<Read>({ asked: null, now: null, error: null, first: null });
   const asked = `${requestId} ${version}`;
+  const firstOf = (first: Read['first'], approval: Approval | null | undefined) => (!approval ? first
+    : { said: first?.said ?? saidIn(approval), mark: first?.mark ?? (approval.choices.length ? approval.mark : null) });
   useEffect(() => {
     if (isShut) return;
     const reading = new AbortController();
     const take = (now: ApprovalNow | null, error: string | null) => {
       if (reading.signal.aborted) return;
       // What was read before stays while T3 does not say it again.
-      setRead((before) => ({ asked, error, now: now ?? (before.asked === asked ? before.now : null), first: before.first ?? now?.approval?.mark ?? null }));
+      setRead((before) => ({ asked, error, now: now ?? (before.asked === asked ? before.now : null), first: firstOf(before.first, now?.approval) }));
     };
     void api.approval(card.id, reading.signal).then((now) => take(now, null), (error: unknown) => take(null, failureText(error)));
     return () => reading.abort();
   }, [card.id, card.status, asked, isUnsure, isShut, away, turn]);
   const isCurrent = read.asked === asked;
+  const now = isCurrent ? read.now : null;
+  const { approval } = now ?? {};
   return {
-    now: isCurrent ? read.now : null,
+    now,
     error: isCurrent ? read.error : null,
-    first: read.first,
+    /** The person can answer it, and saw something else before. */
+    isNew: approval !== undefined && approval !== null && approval.choices.length > 0
+      && (saidIn(approval) !== read.first?.said || approval.mark !== read.first.mark),
     /** Reads it again. `tried`: an answer that may have arrived. Only that one can go out again, until T3 says more. */
     again(tried?: ApprovalAnswer) {
       if (tried) setRead((before) => (before.now ? { ...before, now: { ...before.now, tried } } : before));
@@ -234,7 +244,7 @@ export function T3Approval({ card, asked, online, onSnapshot }: {
   const away = useOutOfReach(card, online);
   // The history of T3 on this computer says it also while that T3 is closed.
   const isShut = away !== null && (!online || source !== undefined);
-  const { now, error, first, again } = useApproval(card, asked, isShut, away);
+  const { now, error, isNew, again } = useApproval(card, asked, isShut, away);
   const approval = now?.approval;
   const answer = (said: ApprovalAnswer) => answerT3(card, api.answerApproval(card.id, approval!, said),
     `${namesOf(said.decision, approval!)[1]}${source ? ` on ${source.environmentName}` : ''}`, onSnapshot)
@@ -246,7 +256,7 @@ export function T3Approval({ card, asked, online, onSnapshot }: {
   // The conversation around it is read out as it grows, and a command can be long.
   return <div data-approval={asked.kind} aria-live="off" className="space-y-3 text-[13px] leading-[19px] text-[var(--ink)]">
     <p className="text-[14px] leading-[20px]" style={{ fontVariationSettings: '"wght" 600' }}>{approvalLine(asked.kind)}</p>
-    {isOpen && approval && approval.choices.length > 0 && approval.mark !== first && <p role="alert" className="text-[12px] leading-[17px] text-[var(--u-high-ink)]">
+    {isOpen && isNew && <p role="alert" className="text-[12px] leading-[17px] text-[var(--u-high-ink)]">
       The agent changed what it asks. Read it again, then answer.
     </p>}
     {now && approval ? <Whole key={approval.mark} card={card} approval={approval} now={now} away={away} again={again} onAnswer={answer} />
