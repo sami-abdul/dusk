@@ -11,6 +11,8 @@ export interface ChatMessage {
   /** `in` is the agent or the contact, on the left. `out` is the operator, on the right. */
   side: ChatSide;
   sender: string;
+  /** The name on a message of the operator, where only that name says that they wrote it. */
+  signed?: string;
   sentAt: string | null;
   text: string;
   /** The text was never Markdown, such as an error, and shows as it was written. */
@@ -106,6 +108,7 @@ export function groupChatMessages(messages: ChatMessage[], nowMs: number = Date.
       !standsAlone(previous.message) &&
       previous.message.side === message.side &&
       previous.message.sender === message.sender &&
+      previous.message.signed === message.signed &&
       (previous.message.delivery === 'queued') === (message.delivery === 'queued') &&
       at !== null &&
       previous.at !== null &&
