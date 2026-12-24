@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { asCut } from '@dusk/shared/long-text';
 import { commsAboutSchema } from '@dusk/shared/schemas';
 import { classifyStoredCommsItem } from '../collectors/comms.js';
 import { aboutPerson } from '../comms/about.js';
@@ -396,6 +397,12 @@ describe('drafts', () => {
     // The chat has the message too, once it is read again.
     chat('Dana Reyes', [[11, '> Hallo Dana, passt der Freitag?']]);
     expect(texts(about(item).waitingOnThem)).toEqual(['Hallo Dana, passt der Freitag?']);
+  });
+
+  it('shows of a draft that was cut off what is known of it', () => {
+    const item = draft('Dana Reyes', asCut('Hallo Dana, passt der'), 10);
+    expect(people.list()[0].lastLine?.text).toBe('Hallo Dana, passt der');
+    expect(about(item).draft?.line).toBe('Hallo Dana, passt der');
   });
 
   it('counts a draft confirmed as sent as your last word, until they write again', () => {

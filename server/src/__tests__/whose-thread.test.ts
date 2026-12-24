@@ -321,9 +321,12 @@ describe('A linked T3', () => {
     expect(asked()).toBe(8);
   }, 20_000);
 
-  it('keeps to itself what a scheduled task asks there on its own, also once the person put away the card of an approval', async () => {
+  it('keeps to itself what a scheduled task asks and drafts there on its own, also once the person put away the card of an approval', async () => {
     const t3 = await anotherMachine();
-    const asked = [['page', 'Should I publish the page now?'], ['logo', NEEDS('Choose the logo')]].map(([name, text]) => {
+    const asked = [
+      ['page', 'Should I publish the page now?'],
+      ['logo', `**Draft for Dana Reyes, WhatsApp**\n\nHi Dana, here is the logo.\n\n${NEEDS('Choose the logo')}`],
+    ].map(([name, text]) => {
       const [id, first, now] = [`thread:project:${name}:1`, `run:${name}:1`, `run:${name}:2`];
       const approval = { id: `approve-${name}`, kind: 'command', status: 'pending', createdAt: at(2) };
       t3.state.runs.set(id, [{ id: first, status: 'completed', startedAt: at(0), completedAt: at(1) }, { id: now, status: 'waiting', startedAt: at(2) }]);
@@ -336,7 +339,7 @@ describe('A linked T3', () => {
       return id;
     });
     t3.state.slowToTell = true;
-    const { cards, feed, call, environments } = await dusk(t3);
+    const { cards, feed, call, store, environments } = await dusk(t3);
     const follows = (times: number) => vi.waitFor(() => expect(t3.state.subscribed).toHaveLength(times), { timeout: 5000 });
     await follows(2);
     expect(await cards()).toEqual(asked.toSorted());
@@ -348,7 +351,7 @@ describe('A linked T3', () => {
     await later();
     for (const { id } of (await feed()).cards) await call('POST', `/cards/${encodeURIComponent(id)}/status`, { status: 'done' });
     await later();
-    expect(await cards()).toEqual([]);
+    expect([await cards(), store.listComms()]).toEqual([[], []]);
   }, 20_000);
 
   it("leaves an agent's report to the thread that opened its own, until the person wrote there", async () => {

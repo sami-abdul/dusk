@@ -64,6 +64,7 @@ Use an installed component before writing a control by hand.
 - Day pills ride the top of the conversation while the reader scrolls and fade once the view rests. A scroll the app makes, as when a card opens, does not raise them.
 - The jump-to-latest button sits in the right corner of the conversation, clear of the text.
 - Notices leave the work in view. On a computer they stand in the sidebar, right above its foot and as wide as its rows, so no row of the list, action of the card or reply field is covered. On a phone they stand top-centre, and under the head of an open card. The page stays still as one arrives: `gather` is off.
+- A card that newly needs the person has a notice of its own on a computer, at the top right, under the buttons in the head of the page (`NewCardNotices.tsx`). It names the card and its source, and `Open` leads there. Several are one notice with their number. It goes after 8 seconds, or once its cards are dealt with on any device. Nothing of the page shines through it. On a phone it stands with the other notices.
 - A notice says what happened and to which card. The card's name stands in quotes, by its headline, or by its thread where the headline is a state such as "The run stopped", so it never reads as the result. It opens the card. Done, Snooze, Hide and Reopen go through `lib/card-moves.ts`, for one card or many: each has Undo in its notice, and `Z` takes them back one after the other, also once the notice is gone. The notice that `Z` takes back shows the key.
 - Hide asks nothing first. The card goes at once, and the notice offers the next step, `Always hide this thread`, as a second button below the words and `Undo`, as wide as the notice. One `Undo` then takes back the card and the rule. An offer names what it will do and stands only where a person may want it next.
 - A rule reads as a sentence with the name of its thread, such as “Cards from the thread “Nightly digest” are hidden.”, never as fields and IDs. `lib/rules.ts` writes it.
@@ -102,10 +103,18 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 - Buttons are 28px high beside a mouse. Where a finger works the screen, on a phone and on a tablet, every target is at least 44px high. `web/src/components/comms/controls.tsx` holds both sizes. Where that makes the row short, the person's name comes before the smaller words beside it.
 - On a phone the conversation is a container named `comms`, as high as the visible part of the page. `low:` (up to 460px) is a phone on its side: the channels stand beside the line about whose turn it is, and the last two rows of the composer are one. `flat:` (up to 260px) is the same phone with its keyboard up: the name and that line go, the field and the newest message stay. Both are defined in `web/src/index.css`.
 
+## Alerts and sound
+
+- `AlertChoices.tsx` is the one choice of alerts, in Settings and on the last screen of setup. Beside it one sentence says what this browser does not do, and nothing stands there where it does all of it.
+- The app has one sound, for a card that newly needs the person: two soft tones, half a second long, loud enough beside music. `lib/alert-sound.ts` makes it. Nothing else rings, and nothing rings in the quiet hours.
+
 ## Workstreams
 
-- One wide list, with the panel about one workstream (300 to 344px) beside it from 1280px. Below that a button in the title bar opens the panel over the page. On a phone a press on a row opens one page with all of it.
-- A row says four things: how it stands, where it stands with what comes next, who it waits on, and when it last moved. In a list under 600px of width the sentences stand under the name. A press folds it open for its tasks and pull requests, one row at a time.
+- One wide list, with the panel about one workstream beside it from 1280px. The panel takes 420 to 560px by the window, and its edge can be pulled from 380 to 720px. Below 1280px it opens over the page, and on a phone it is a page of its own.
+- A row says four things: how it stands, where it stands with what comes next, who it waits on, and when it last moved. In a list under 600px of width the sentences stand under the name.
+- A press on a row never moves the list. It shows in the panel what needs the person there. The button at the end of a row lists its pull requests in the panel, and only the arrow at its start unfolds something, its tasks, one row at a time. A row has neither where there is nothing to show.
+- The panel has parts with a switch at its top. A part is in it only while something is in the part, and the panel opens on the first one: what needs the person, the pull requests, or what the work is about.
+- A bubble comes up over a text only while some of it is cut off (`web/src/lib/cut-text.ts`).
 - `web/src/lib/workstreams-words.ts` holds the sentences of the list and the panel, and `web/src/lib/workstreams-list.ts` what is listed and in which order.
 - Each standing has a mark and a word. "Needs you" is the only one in the brand colour.
 - What would push the rest of the list away is one line: the quiet ones of a group, what belongs to none of its workstreams, the dismissed ones and the hidden groups. Hundreds of tasks open in the panel, 40 at a time and with a search.
