@@ -7,6 +7,7 @@ import {
   type TrackerEntity, type TrackerGroup,
 } from './tracker-ownership.js';
 import type { SignedInTracker } from './signed-in-trackers.js';
+import { askerStillIn, SIGNED_OUT } from '../access/asker.js';
 import { personToday } from '../person-time.js';
 import type { Priority, RuntimeConfig, TrackerItem } from '../types.js';
 
@@ -90,6 +91,9 @@ export function linkedTrackerKeyInUse(
   return !readTrackerFileKey(config, 'plane') && Boolean(linked?.headers || linked?.signedIn);
 }
 
+/** A stored row: whether it is the person's own, and the account it was read with, null when that is not known. */
+export interface StoredTrackerRow { id: string; issueKey: string; mine: boolean; account: string | null }
+
 /** What a tracker read found. `disconnected` means the person disconnected it, so its stored items go. */
 export interface TrackerReadResult {
   items: OwnedTrackerItem[];
@@ -97,11 +101,15 @@ export interface TrackerReadResult {
   disconnected?: boolean;
   /** Items the service listed but sent malformed this time. Their stored rows stay as they were. */
   keepIds?: string[];
+  /** The same where a whole stored ID is not known: whether a stored row is one of those items. */
+  keeps?: (row: StoredTrackerRow) => boolean;
   /**
    * Set when an item came back with no usable id, so which stored row it is cannot be told. Every
    * stored row this read does not replace then stays until a complete read.
    */
   incomplete?: boolean;
+  /** The same for a list that did not come whole, as when it changed while it was read. */
+  cutShort?: boolean;
   /** Which account the read used, stored with its items so a later change goes out only for it. */
   account?: string;
   /** What to do about `error`, when it is not a key to check. */
@@ -991,6 +999,7 @@ export async function mutateLinearIssue(
     const input: Record<string, unknown> = {};
     if (mutation.dueDate) input.dueDate = mutation.dueDate;
     if (stateId) input.stateId = stateId;
+    if (!askerStillIn()) return { ok: false, detail: SIGNED_OUT };
 
     const res = await fetch('https://api.linear.app/graphql', {
       method: 'POST',
@@ -1054,6 +1063,7 @@ export async function mutatePlaneIssue(
       }
       if (!patch.state) return { ok: false, detail: 'Could not resolve Plane completed state' };
     }
+    if (!askerStillIn()) return { ok: false, detail: SIGNED_OUT };
 
     const res = await fetch(`${base}/issues/${issueId}/`, {
       method: 'PATCH',

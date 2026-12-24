@@ -12,6 +12,7 @@ import type { AlertRefusal, AlertSettings, TidyingFault } from './contracts/onbo
 import type { WorkstreamsUpdatedEvent } from './contracts/workstreams.js';
 import type { StateChanges } from './state-changes.js';
 
+export * from './contracts/access.js';
 export * from './contracts/comms.js';
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
