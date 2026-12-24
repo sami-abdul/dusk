@@ -28,7 +28,7 @@ import type {
   T3UserInputQuestion,
   T3UserInputRequest,
 } from '@/lib/pr11-types';
-import { takesThreadLinks, webThread } from '@/lib/t3-link';
+import { threadLinkHere } from '@/lib/t3-link';
 import { cn } from '@/lib/utils';
 
 /**
@@ -42,14 +42,8 @@ export function safeT3Link(raw: string | null | undefined): string | null {
   if (!trimmed) return null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === 't3-thread:' && !takesThreadLinks()) return webThread(trimmed);
-    if (
-      parsed.protocol === 'https:' ||
-      parsed.protocol === 'http:' ||
-      parsed.protocol === 't3-thread:'
-    ) {
-      return parsed.toString();
-    }
+    if (parsed.protocol === 't3-thread:') return threadLinkHere(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString();
   } catch {
     // invalid URL
   }

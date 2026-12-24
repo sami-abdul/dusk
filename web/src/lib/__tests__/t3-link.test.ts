@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
+import { safeAboutLink } from '@/lib/comms-about';
 import { openThread } from '@/lib/environments-api';
 import { webThread } from '@/lib/t3-link';
 
@@ -21,6 +22,7 @@ describe('the way into T3', () => {
       on(agent, touches);
       expect(safeT3Link(LINK)).toBe(WEB);
       expect(safeT3Link(openThread(LINK, { linkOut: 'app' }))).toBe(WEB);
+      expect(safeAboutLink(LINK)).toBe(WEB);
       expect(safeT3Link('https://t3.example.test/pending/1')).toBe('https://t3.example.test/pending/1');
     }
   });
@@ -36,6 +38,7 @@ describe('the way into T3', () => {
     on(IPHONE, 5);
     for (const link of ['t3-thread://v2/local/thread-1', 't3-thread://v2/thread/thread-1', 't3-thread://v1/thread-1']) {
       expect(safeT3Link(link)).toBeNull();
+      expect(safeAboutLink(link)).toBeNull();
     }
     on(MAC);
     expect(safeT3Link('t3-thread://v2/local/thread-1')).toBe('t3-thread://v2/local/thread-1');

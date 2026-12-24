@@ -11,5 +11,6 @@ export function webThread(link: string): string | null {
   return `${T3_WEB}/threads/${encode(machine)}/${encode(thread)}`;
 }
 
-/** Only T3's app for computers takes `t3-thread:` links. On a phone or a tablet a press on one does nothing. */
-export const takesThreadLinks = (): boolean => !['iphone', 'ipad', 'android'].includes(thisDevice().device);
+/** A thread's link as this device can open it. Only T3's app for computers takes `t3-thread:` links, and a press on one on a phone or a tablet does nothing. */
+export const threadLinkHere = (link: string): string | null =>
+  ['iphone', 'ipad', 'android'].includes(thisDevice().device) ? webThread(link) : link;
