@@ -209,13 +209,14 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
 
   /**
    * With the link away or silent, the history reader goes by its own pace. So it does while T3 does not tell what a
-   * thread at work does, and until it has shown or closed an ask that the link knows of. T3 may also have written
-   * something that it has no word for. That is known when it says nothing for a while after it.
+   * thread at work does, or has not answered yet what an agent said last, and until it has shown or closed an ask that
+   * the link knows of. T3 may also have written something that it has no word for. That is known when it says nothing
+   * for a while after it.
    */
   sync.environmentTells = () => {
     const adapter = localAdapter();
     const spokeAt = adapter?.spoke?.at;
-    if (!sync.environmentNews!() || spokeAt === undefined || aggregate.isWaitingForReader) return 0;
+    if (!sync.environmentNews!() || spokeAt === undefined || adapter!.catchingUp || aggregate.isWaitingForReader) return 0;
     for (const [threadId, { row }] of aggregate.threads(config.t3EnvironmentId)) {
       if (row.activeRunId && !adapter!.follows(threadId)) return 0;
     }

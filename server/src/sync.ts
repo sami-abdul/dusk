@@ -1683,13 +1683,14 @@ export class SyncEngine {
     // While T3 wrote nothing it is the one from last time, and no reader starts. What a reader said
     // before it began to fail files no card: the paired link keeps the cards until it reads again.
     const files = t3FilesAtRest(this.config);
+    const signature = getT3DbChangeSignature(this.config);
     const sameReader = readerProfileKey(this.config) === this.lastReaderKey && localHistoryState(this.config) !== 'unreadable';
     const mark = (cached && sameReader ? this.t3Kept.markWhile(files) : null) ?? await this.readT3Mark();
     if (this.closing) return;
     const reusing = cached && this.t3Kept.holds(mark, files);
     if (!reusing) this.t3Kept.start(mark, files);
     try {
-      await withT3KeptReads(this.t3Kept, () => this.runSyncPassReads(notifyPush, reusing));
+      await withT3KeptReads(this.t3Kept, () => this.runSyncPassReads(notifyPush, signature, reusing));
     } catch (err) {
       // A pass that threw filed nothing, so the fast watch must not skip on what it kept.
       this.t3Kept.reset();
@@ -1752,10 +1753,14 @@ export class SyncEngine {
     this.t3Kept.reset();
   }
 
-  /** The rest of a full pass, with its T3 reads answered from what is kept where that holds. */
+  /**
+   * The rest of a full pass, with its T3 reads answered from what is kept where that holds. `preReadDbSig` names
+   * T3's files as they were before the fingerprint, so what T3 stores after it is read next time.
+   */
   private async runSyncPassReads(
     notifyPush: boolean,
-    reusedKeptReads = false
+    preReadDbSig: string | null,
+    reusedKeptReads: boolean
   ): Promise<void> {
     const todayPkt = getTodayPkt();
     // One transaction, so no read in between sees an item under its new workspace while a card, in any
@@ -1768,7 +1773,6 @@ export class SyncEngine {
     const prevActiveRuns = new Map(this.activeRunsByThread);
     const beforeT3 = this.captureT3StateFingerprints();
     const prevDbSig = this.lastT3DbSignature;
-    const preReadDbSig = getT3DbChangeSignature(this.config);
     const dispatchedReplies = this.store.getRecentDispatchedReplies(14);
     const initialDispatchIds = new Set<string>();
     for (const list of dispatchedReplies.values()) {

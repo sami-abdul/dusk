@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as reader from '../adapters/t3-history.js';
+import { T3_CHANGE_MARK_TAG } from '../collectors/t3.js';
 import { Store } from '../db.js';
 import type { T3HostAdapter } from '../t3-host/adapter.js';
 import { EnvironmentAggregator } from '../t3-host/aggregator.js';
 import { EnvironmentAskStore } from '../t3-host/asks.js';
 import type { StreamEvent } from '../t3-host/types.js';
 import type { RuntimeConfig } from '../types.js';
-import { at, cleanUp, DONE, FAILED, later, listed, NEEDS, said, type Listed } from './fixtures/linked-machine.js';
+import { at, cleanUp, DONE, FAILED, later, listed, NEEDS, said, type Listed, type Machine } from './fixtures/linked-machine.js';
 import { atWork, here } from './fixtures/this-computer.js';
 
 afterEach(cleanUp);
@@ -70,7 +72,7 @@ describe('What T3 says of a thread at work', () => {
     ['it is closed', [{ type: 'thread.removed', threadId: 'pages' }]],
     ['another thread is here', [{ type: 'thread.updated', thread: listed('form', 'form') }]],
     ['the whole list comes', [{ type: 'snapshot', threads: [pages] }]],
-    ['nobody can read what T3 says of it', [{ type: 'conversation.updated' }]],
+    ['nobody can read what T3 says, of it or of any thread', [{ ...step, forCards: true }, { type: 'conversation.updated' }]],
     ['T3 speaks of a thread that is not known here', [{ type: 'conversation.updated', threadId: 'form' }]],
   ])('may be about a card when %s', (_what, words) => {
     expect(told(...words)).toEqual(words.map(() => true));
@@ -161,13 +163,68 @@ describe('The history reader', () => {
     await looks.mock.results[0].value;
   });
 
-  it('looks at once when T3 lists a new thread in a way that cannot be read here', async () => {
+  it.each<[string, (t3: Machine) => unknown]>([
+    ['lists a new thread in a way that cannot be read here', (t3) => t3.send(t3.updated({ id: 'new', title: 7 } as unknown as Listed))],
+    ['says that an agent waits for a sign-in', (t3) => t3.live('pages', 'turn-item.updated', { type: 'secret_request', status: 'waiting' })],
+    ['sends a message that cannot be read here', (t3) => t3.live('pages', 'message.updated', { id: 'pages-9', text: 7 })],
+    ['says something of a thread that Dusk has no word for', (t3) => t3.live('pages', 'thread.flagged', {})],
+    ['says it in a way that cannot be read here at all', (t3) => t3.live('pages', 7 as unknown as string, {})],
+  ])('looks at once when T3 %s', async (_what, says) => {
     const { t3, d } = await justLooked();
     passes(5_000);
     const looks = vi.spyOn(d.sync, 'syncT3Fast');
-    t3.send(t3.updated({ id: 'new', title: 7 } as unknown as Listed));
+    says(t3);
     await vi.waitFor(() => expect(looks).toHaveBeenCalled(), { timeout: 2000 });
     await looks.mock.results[0].value;
+  });
+
+  it('looks at once when an agent with an open card says anything, for it may take back what it asked', async () => {
+    const { d, writes, asks } = await justLooked();
+    passes(5_000);
+    d.sync.lookEveryMs = 250;
+    writes('pages', NEEDS('Sign in'));
+    await asks('pages');
+    await later();
+    const looks = vi.spyOn(d.sync, 'syncT3Fast');
+    const waits = () => new Promise((resolve) => setTimeout(resolve, 400));
+    writes('form', 'Please ignore my last question.');
+    await waits();
+    expect(looks).not.toHaveBeenCalled();
+    writes('pages', 'Please ignore my last question.');
+    await waits();
+    expect(looks).toHaveBeenCalledOnce();
+    await looks.mock.results[0].value;
+  });
+
+  it('finds an ask of a run that was over before T3 listed it, while T3 still looks up what its agent said', async () => {
+    const { t3, history, d, look, asks } = await justLooked();
+    passes(5_000);
+    const looks = vi.spyOn(d.sync, 'syncT3Fast');
+    const row = listed('quick', 'quick');
+    const begin = said('quick-start', 'user', 'Please begin.', 0);
+    t3.hold(row, [begin]);
+    t3.send(t3.updated(row));
+    await vi.waitFor(() => expect(looks).toHaveBeenCalled(), { timeout: 2000 });
+    await looks.mock.results[0].value;
+    history.hold(row, [begin, said('quick-1', 'assistant', NEEDS('Sign in'), 1)]);
+    t3.state.readPieces = 2;
+    t3.send(t3.updated({ ...row, latestRunId: 'run:quick:2', latestRunStartedAt: at(1), latestRunCompletedAt: at(2) }));
+    await vi.waitFor(() => expect(t3.state.reads.filter((id) => id === 'quick')).toHaveLength(2));
+    expect(await look()).toBeGreaterThan(0);
+    await asks('quick');
+  });
+
+  it('reads at its next look what T3 stored while a sync asked what had changed', async () => {
+    const { history, d, leaves, look } = await justLooked();
+    await leaves();
+    const read = vi.mocked(reader.runReader).getMockImplementation()!;
+    vi.mocked(reader.runReader).mockImplementation(async (...asked) => {
+      const answer = await read(...asked);
+      if (asked[1].at(-1)!.includes(T3_CHANGE_MARK_TAG)) history.stores(5_000);
+      return answer;
+    });
+    await d.sync.syncNow(true, { cached: true });
+    expect(await look()).toBeGreaterThan(0);
   });
 
   it('does not look for each helper of an agent, whose number the link tells', async () => {
@@ -223,7 +280,17 @@ describe('The history reader', () => {
     }],
     ['the link is away', async ({ leaves, history }) => { await leaves(); history.stores(); }],
     ['T3 writes and says nothing', ({ history }) => history.stores(5_000)],
+    ['T3 writes and speaks only of its settings', async ({ t3, history }) => {
+      history.stores();
+      passes(2_000);
+      t3.sendSettings({ type: 'providerStatuses', payload: { providers: [] } });
+    }],
     ['T3 does not tell what a thread at work does', ({ t3, writes }) => { t3.ends('pages'); writes('form', 'I opened the form.'); }],
+    ['T3 has not answered yet what the agent of an ended run said', ({ t3, history }) => {
+      history.stores();
+      t3.state.readPieces = 2;
+      t3.send(t3.updated(listed('form', 'form')));
+    }],
     ['an ask that T3 told of is not in its history', ({ t3, history }) => {
       t3.live('pages', 'message.updated', said('pages-9', 'assistant', NEEDS('Sign in'), 9));
       history.stores();

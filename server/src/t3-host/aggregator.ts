@@ -176,7 +176,7 @@ function mayChangeCards(event: StreamEvent, before: string | null, state: Thread
   if (event.type === 'run.updated' && !well.has(event.run.status)) return true;
   // Something else than a message. Right after one, it can be the step by which the history reader takes that message
   // for sent. About a thread that nobody here knows, it can be anything.
-  if (event.type === 'conversation.updated') return !state || Boolean(state.evidence.marks.at(-1)?.forCards);
+  if (event.type === 'conversation.updated') return Boolean(event.forCards || !state || state.evidence.marks.at(-1)?.forCards);
   return restsOn(state) !== before;
 }
 
@@ -491,11 +491,17 @@ export class EnvironmentAggregator {
     const listed = event.type === 'snapshot' ? new Set([...event.threads.map((t) => t.id), ...(event.unread ?? [])]) : null;
     if (listed) for (const [threadId, state] of host.threads) if (!listed.has(threadId)) this.rememberRemoved(id, state);
     const { ids, fresh, window } = reduce(host, event);
-    const forCards = mayChangeCards(event, before, host.threads.get(threadId ?? ''));
+    const forCards = mayChangeCards(event, before, host.threads.get(threadId ?? '')) || this.mayTakeBack(event);
     if (event.type === 'conversation.updated') return forCards;
     this.settle(host, ids, listed, fresh, window ?? null);
     this.file();
     return forCards;
+  }
+
+  /** Whether an agent said something in a thread with an open card. It can take back in plain words what it asked for. */
+  private mayTakeBack(event: StreamEvent): boolean {
+    return event.type === 'message.updated' && event.message.role === 'assistant' && !event.message.streaming &&
+      this.store.hasOtherOpenAsk(event.threadId, '');
   }
 
   /** Brings the cards up to date with the asks, and alerts for the new ones. Returns whether a card changed. */
