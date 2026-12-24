@@ -214,7 +214,7 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
       expect(approveRes).toMatchObject({
         ok: false,
         status: 400,
-        error: expect.stringMatching(/explicit answer.*override.*defer/i),
+        error: expect.stringMatching(/needs an answer in words/),
       });
 
       const overrideRes = validateAndComposeDecisions(
@@ -317,7 +317,7 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
         ]),
       });
 
-      // Bare Approve on item 2 must return 400 with Override/Defer guidance
+      // Bare Approve on item 2 must return 400 and name the two ways on
       const bad = await app.inject({
         method: 'POST',
         url: `/api/cards/${card.id}/decide`,
@@ -330,9 +330,9 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
         },
       });
       expect(bad.statusCode).toBe(400);
-      expect(bad.json().error).toMatch(/Item 2.*explicit answer.*Override.*Defer/i);
+      expect(bad.json().error).toBe('Question 2 needs an answer in words. Write one, or say Not now to leave it open.');
 
-      // Approve item 1 + Defer item 2 -> 200, kept open
+      // Approve item 1 + Not now on item 2 -> 200, kept open
       const partial = await app.inject({
         method: 'POST',
         url: `/api/cards/${card.id}/decide`,
@@ -347,7 +347,7 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
       expect(partial.statusCode).toBe(200);
       expect(partial.json().allResolved).toBe(false);
 
-      // Override item 2 -> 200, resolved
+      // An answer to item 2 -> 200, resolved
       const finalRes = await app.inject({
         method: 'POST',
         url: `/api/cards/${card.id}/decide`,
@@ -624,7 +624,7 @@ describe('PR #12 Round 1 Lane 2 fixes', () => {
           h.store.recordDispatchedReply(tid, card.id, hashReplyText(text), minsAgo(60), `u-${id}`, `${id}__Copper`);
           h.seedMessage(`u-${id}`, tid, 'user', text, minsAgo(60));
         };
-        onCard('done-after-keep-open', 'dko', 'Defer for now. Do not act on this yet.');
+        onCard('done-after-keep-open', 'dko', 'Not now. Do not act on this yet.');
         h.seedMessage('a-dko-done', 'done-after-keep-open', 'assistant', 'All steps complete.\n\nDONE\nNeeds operator: none\nDefault: none', minsAgo(20));
         onCard('done-after-running', 'dar', 'Approved. Please proceed.');
         h.seedMessage('a-dar-run', 'done-after-running', 'assistant', 'Deploying Copper now.\n\nRUNNING\nNeeds operator: none\nDefault: none', minsAgo(40));

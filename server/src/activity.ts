@@ -19,7 +19,7 @@ export const alwaysHides = ({ matchField, matchValue, matchName }: PreferenceRul
 export const sentFrom = {
   reply: (card: Named) => `Replied to ${card?.threadTitle ?? card?.title ?? 'a thread'}`,
   decide: (card: Named) => (card ? `Answered: ${card.title}` : 'Answered a question'),
-  default: (card: Named) => (card ? `Took the default: ${card.title}` : 'Took a default'),
+  default: (card: Named) => (card ? `Approved the default: ${card.title}` : 'Approved a default'),
 };
 
 export const cardCount = (n: number) => `${n} card${n === 1 ? '' : 's'}`;

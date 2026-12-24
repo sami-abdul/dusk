@@ -981,7 +981,7 @@ describe('follow-up chat replies', () => {
     });
     expect((await decide('default')).statusCode).toBe(400);
     const deferred = (await decide('hold')).json();
-    expect(deferred).toMatchObject({ allResolved: false, dispatchedMessage: '[Re: Start the count]\n\nDefer for now. Do not act on this yet.' });
+    expect(deferred).toMatchObject({ allResolved: false, dispatchedMessage: '[Re: Start the count]\n\nNot now. Do not act on this yet.' });
     expect(store.getCardById(card.id)?.status).toBe('open');
     const approved = (await decide('approve')).json();
     expect(approved).toMatchObject({ allResolved: true, dispatchedMessage: '[Re: Start the count]\n\nApproved. Please proceed.' });
@@ -1044,10 +1044,10 @@ describe('follow-up chat replies', () => {
       allResolved: false, dispatchedMessage: 'I approve the plan. Wait for me to complete this step.',
     });
     expect((await decide('defer')).json()).toMatchObject({
-      allResolved: false, dispatchedMessage: 'Defer for now. Do not act on this yet.',
+      allResolved: false, dispatchedMessage: 'Not now. Do not act on this yet.',
     });
     expect(store.getCardById(card.id)?.status).toBe('open');
-    expect((await decide('done')).json()).toMatchObject({ allResolved: true, dispatchedMessage: 'Completed.' });
+    expect((await decide('done')).json()).toMatchObject({ allResolved: true, dispatchedMessage: 'I did it.' });
     expect(store.getCardById(card.id)?.status).toBe('done');
   });
 

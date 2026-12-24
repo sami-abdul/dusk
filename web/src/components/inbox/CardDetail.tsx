@@ -16,8 +16,10 @@ import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { PromptComposer, type PromptComposerHandle } from '@/components/composer/PromptComposer';
 import { useCardReply } from '@/components/composer/useCardReply';
 import { useAnswersOnTheirWay, useOutbox } from '@/components/composer/useOutbox';
+import { useSendAtOnce } from '@/components/composer/useSendAtOnce';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { AnswerElsewhere } from '@/components/environments/EnvironmentCard';
+import { MachineAway, useMachineAway } from '@/components/environments/MachineAway';
 import { answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
 import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
@@ -50,7 +52,7 @@ import { useCardKeys } from '@/hooks/useCardKeys';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { ApiError, api, formatLocalTime, safeHttpUrl, tomorrowLocalDate } from '@/lib/api';
-import { cardHeadline, cardSource, KIND_META, URGENCY_TONE } from '@/lib/card-kinds';
+import { cardFace, cardHeadline, cardSource, URGENCY_TONE } from '@/lib/card-kinds';
 import { moveCards, prioritizeCard } from '@/lib/card-moves';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import { closedReason, doneLabel } from '@/lib/closed-reason';
@@ -256,20 +258,24 @@ export function CardDetail({
   count = null,
 }: CardDetailProps) {
   const open = card.status === 'open';
+  const face = cardFace(card);
   const newer = useMemo(() => newerInThread(snapshot.cards, card), [snapshot.cards, card]);
   /** The paired machine that brings the card. Null for a card that this computer reads by itself. */
   const source = (card.metadata.environment as Source | undefined) ?? null;
   const { environmentName, stale = false } = card as Partial<Source>;
+  const away = useMachineAway(card);
   const phone = usePhoneLayout();
   /** There is little room, so what it asks for stands in the conversation, after the question, and the rest of its actions behind "More". */
   const tight = phone || side;
   const touch = useFinger();
+  // Only an agent can use a tool, and one that asks about a pull request is on GitHub already.
+  const mayNudge = open && face.agent && card.kind !== 'pr_review';
   const nudge = useMemo(
     () =>
-      open && connectorNudges && onOpenConnectors && card.kind !== 'linked_item'
+      mayNudge && connectorNudges && onOpenConnectors
         ? connectorNudges.match([card.title, card.summary, card.body, ...card.items.map((item) => item.ask)].join('\n'))
         : null,
-    [open, connectorNudges, onOpenConnectors, card.kind, card.title, card.summary, card.body, card.items]
+    [mayNudge, connectorNudges, onOpenConnectors, card.title, card.summary, card.body, card.items]
   );
   const level = getUrgencyLevel(card, nowMs);
   const actions = useActionFeedback();
@@ -356,6 +362,7 @@ export function CardDetail({
     flushSync(() => outbox.edit(id, reply));
     composerRef.current?.focus();
   };
+  const { sendAtOnce, gone } = useSendAtOnce(card, reply);
 
   // ── Outbound draft: edited here, persisted across card/tab/workspace switches, never sent by the app ──
   const originalDraft = typeof card.metadata.draftBody === 'string' ? card.metadata.draftBody.trim() : '';
@@ -459,7 +466,7 @@ export function CardDetail({
   const linkedTrackers = useMemo(() => trackersOf(card, snapshot.trackers), [card, snapshot.trackers]);
 
   const elsewhere = answeredElsewhere(card, decision.dirty);
-  const showDecisions = !elsewhere && listsDecisions(card, snapshot.trackers);
+  const showDecisions = !elsewhere && listsDecisions(card);
 
   // ── The ask, in full. The list endpoint cuts very long messages, the ask is never cut. ──
   const [askFull, setAskFull] = useState<{ id: string; words: string; text: string } | null>(null);
@@ -817,15 +824,17 @@ export function CardDetail({
     ({ index }) => !decision.selections.some((s) => s.index === index) || decision.staleRows.some((row) => row.index === index)
   ).length;
 
+  const opens = face.place ? `Open ${face.place}` : threadWords(threadInBrowser);
   const where = threadPlace && `In ${threadPlace}`;
-  // First, because a narrow line loses its end, and nothing else says it.
-  const about = [count, where, KIND_META[card.kind].label, workspaceLabel, environmentName];
+  // First, because a narrow line loses its end, and nothing else says it. It names the computer already.
+  const about = [count, where, face.kind, workspaceLabel, where?.endsWith(` ${environmentName}`) ? null : environmentName];
   const meta = [...about, formatLocalTime(card.askCreatedAt)].filter(Boolean).join(' · ');
   const closed = closedReason(card.resolutionNote);
   const statusLabel = card.status === 'done' ? doneLabel(card.resolutionNote) : STATUS_LABELS[card.status];
   // The agent no longer waits for this one, so an opened card would close again at once.
   const over = card.status === 'done' && (card.metadata.closedByThread as { note?: string } | undefined)?.note === card.resolutionNote;
   const headerDoneBusy = actions.isBusy('header:done');
+  const doneTip = face.agent ? 'Closes the card here. Tells the agent nothing.' : 'Closes the card here.';
   const headerSnoozeBusy = actions.isBusy('header:snooze');
   const headerPriorityBusy = actions.isBusy('header:priority');
   const headerHideBusy = actions.isBusy('header:hide');
@@ -880,11 +889,11 @@ export function CardDetail({
       disabled={reply.missingFiles.length > 0}
       hasNote={reply.hasNote}
       fileCount={reply.files.length}
+      lane={reply.lane}
       previewText={reply.previewText}
       onSend={() => reply.submit()}
-      onSendSelections={async (selections) => {
-        if (!reply.submit(selections)) throw new Error('Not sent');
-      }}
+      onSendSelections={sendAtOnce}
+      gone={gone}
       keysEnabled={keysEnabled}
       phone={phone}
       inTalk={tight}
@@ -903,7 +912,6 @@ export function CardDetail({
           <PhoneCardHead
             title={cardSource(card)}
             meta={about.filter(Boolean).join(' · ')}
-            stale={stale}
             headline={cardHeadline(card)}
             level={level}
             open={open}
@@ -911,6 +919,7 @@ export function CardDetail({
             busy={anyHeaderBusy}
             finishing={headerDoneBusy}
             threadLink={threadLink}
+            linkName={opens}
             threadInBrowser={threadInBrowser}
             thread={
               threadCount > 1
@@ -928,6 +937,7 @@ export function CardDetail({
             onMore={setMoreOpen}
             moreRef={moreRef}
             onBack={onBack}
+            doneTip={doneTip}
             onDone={() => void markDone()}
             onSnooze={(until) => void snooze(until)}
             onPriority={(priority) => void setPriority(priority)}
@@ -937,16 +947,17 @@ export function CardDetail({
           <SideCardHead
             title={cardSource(card)}
             meta={meta}
-            stale={stale}
             level={level}
             open={open}
             priority={card.priority}
             busy={anyHeaderBusy}
             finishing={headerDoneBusy}
             threadLink={threadLink}
+            linkName={opens}
             threadInBrowser={threadInBrowser}
             more={moreOpen}
             onMore={setMoreOpen}
+            doneTip={doneTip}
             onDone={() => void markDone()}
             onSnooze={(until) => void snooze(until)}
             onPriority={(priority) => void setPriority(priority)}
@@ -978,7 +989,6 @@ export function CardDetail({
                   className="flex min-w-0 items-center gap-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]"
                 >
                   <span className="truncate">{meta}</span>
-                  {stale && <strong className="shrink-0 text-[var(--u-high-ink)]">Out of date</strong>}
                   {threadCount > 1 && (
                     <button
                       type="button"
@@ -996,7 +1006,7 @@ export function CardDetail({
             {(threadLink || open) && (
               <div data-card-actions className="ml-auto flex max-w-full shrink-0 items-center gap-1.5">
                 {threadLink && (
-                  <Button asChild size="icon-compact" variant="ghost" aria-label={threadWords(threadInBrowser)} title={threadWords(threadInBrowser)} className="shrink-0">
+                  <Button asChild size="icon-compact" variant="ghost" aria-label={opens} title={opens} className="shrink-0">
                     <a {...threadLink}>
                       <ExternalLink />
                     </a>
@@ -1015,7 +1025,7 @@ export function CardDetail({
                   <GlassButtonGroup aria-label="Card actions" size={touch ? 'lg' : 'sm'} className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
                     <GlassButtonGroupItem
                       aria-label="Mark done"
-                      title="Mark done"
+                      title={doneTip}
                       data-action="done"
                       disabled={anyHeaderBusy}
                       onClick={() => void markDone()}
@@ -1081,22 +1091,22 @@ export function CardDetail({
       </div>
 
       {newer && onOpenCard && <NewerInThread card={newer} onOpen={() => onOpenCard(newer.id)} />}
-      {timeline.error && (
+      {away && (timeline.error || open) ? (
+        <MachineAway away={away} answers={open && linked && !elsewhere && !source?.readOnly} nowMs={nowMs} />
+      ) : timeline.error && (
         <div
           role="alert"
           data-thread-state="error"
           className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-4 py-2 text-xs text-[var(--u-high-ink)]"
         >
           <span>
-            {stale
-              ? `${environmentName} cannot be reached right now.`
-              : timeline.error === 'tooLong'
-                ? 'This conversation is too long to show from its beginning. Open the thread in T3 to read all of it.'
-                : timeline.error === 'earlier'
-                  ? 'Could not load earlier messages.'
-                  : timeline.error === 'refresh'
-                    ? 'Could not refresh this thread.'
-                    : 'Could not load thread history.'}
+            {timeline.error === 'tooLong'
+              ? 'This conversation is too long to show from its beginning. Open the thread in T3 to read all of it.'
+              : timeline.error === 'earlier'
+                ? 'Could not load earlier messages.'
+                : timeline.error === 'refresh'
+                  ? 'Could not refresh this thread.'
+                  : 'Could not load thread history.'}
             {timeline.error === 'refresh' && ' Showing saved messages.'}
             {timeline.error === 'initial' && ' The current ask is still here.'}
           </span>
@@ -1134,7 +1144,7 @@ export function CardDetail({
             '[@media(max-height:500px)]:min-h-[120px] [@media(max-height:500px)]:max-h-[55dvh] [@media(max-height:500px)]:shrink-0 max-sm:[@media(max-height:680px)]:min-h-[120px] max-sm:[@media(max-height:680px)]:max-h-[38dvh] max-sm:[@media(max-height:680px)]:shrink-0'
         )}
         // The light around the slider of a draft reaches past its track, and nothing here is to be moved sideways
-        viewportClassName={cn('px-3 pt-3 pb-4', tight && 'overflow-x-hidden', edge, waits && question && 'pb-[max(16px,env(safe-area-inset-bottom))]')}
+        viewportClassName={cn('px-3 pt-3 pb-4', tight && 'overflow-x-hidden', edge, ((waits && question) || (open && !face.agent)) && 'pb-[max(16px,env(safe-area-inset-bottom))]')}
       >
         <MessageScrollerContent
           className={cn('mx-auto w-full max-w-[820px]', tight && '[&_:is(button,[data-decision-row])]:scroll-mb-20')}
@@ -1287,11 +1297,18 @@ export function CardDetail({
                   </div>
                 );
               }
+              // What a linked account brings is answered at its service, and a message in Comms.
               const commsId = card.metadata.commsId;
               if (card.kind === 'linked_item' && typeof commsId === 'string' && onOpenComms) {
                 blocks.push(
-                  <Button key="reply" className="mt-3" size="compact" variant="secondary" onClick={() => onOpenComms(commsId)}>
+                  <Button key="reply" className="mt-3 pointer-coarse:h-11" size="compact" variant="secondary" onClick={() => onOpenComms(commsId)}>
                     Reply in Comms
+                  </Button>
+                );
+              } else if (face.place && threadLink) {
+                blocks.push(
+                  <Button key="open" asChild className="mt-3 pointer-coarse:h-11" size="compact" variant="secondary" trailingIcon={ExternalLink}>
+                    <a {...threadLink} data-open-there>{opens}</a>
                   </Button>
                 );
               }
@@ -1373,8 +1390,9 @@ export function CardDetail({
         </div>
       )}
 
-      {/* Row 3: decisions and the reply field, docked — bounded height keeps header, chat & Send visible. A question
-          of T3 has its form in the conversation, and nothing here. */}
+      {/* Row 3: decisions and the reply field, docked, no higher than leaves the head, the chat and Send in view.
+          It is gone when nothing is in it: a question of T3 has its form in the conversation, and without an agent
+          nobody reads an answer. */}
       <div
         data-detail-dock
         className={
@@ -1518,11 +1536,11 @@ export function CardDetail({
               </Button>
             </div>
           )}
-          {tight ? !waits && <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
+          {tight ? !waits && showDecisions && <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
           {waits && !question && !approval ? (
             <AnswerInT3 why={source || signIn ? null : 'This question cannot be shown here.'} threadLink={card.threadLink} />
           ) : elsewhere ? open && !inT3 && <AnswerElsewhere source={elsewhere} />
-          : (!waits || approval) && <div data-composer-dock className="shrink-0">
+          : face.agent && (!waits || approval) && <div data-composer-dock className="shrink-0">
             <PromptComposer
               ref={composerRef}
               card={card}
@@ -1538,9 +1556,11 @@ export function CardDetail({
                   ? over ? 'This card is closed' : undefined
                   : isDraftCard && listed?.length !== 0
                     ? `Ask the agent to revise ${listed && listed.length > 1 ? 'a' : 'the'} draft`
-                    : showDecisions
-                      ? 'Add a note, or answer in your own words'
-                      : undefined
+                    : card.kind === 'failed_run'
+                      ? 'A reply starts the agent again'
+                      : showDecisions
+                        ? 'Add a note, or answer in your own words'
+                        : undefined
               }
             />
           </div>}
