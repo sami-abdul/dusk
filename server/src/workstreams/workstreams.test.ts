@@ -587,6 +587,32 @@ describe('a connected GitHub account', () => {
     expect(listed(stale.workstreams)).toEqual([['northwind/shop', [1]]]);
   });
 
+  it('says whom the held rows are from, and who has not answered', async () => {
+    const missing = Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' });
+    const two = { ...config, workspaces: config.workspaces.map((one) => ({ ...one, githubRepos: ['studio/core', 'studio/old'] })) };
+    const ask = async (runGh: (args: string[]) => Promise<string>, linear: object, more = {}) => {
+      const service = createTrackerWorkstreamsService({ config: two, readKey: () => null, request: linearFetch, runGh, linkedAccess: () => ({ linear, plane: null }), warn: () => undefined, ...more });
+      expect(service.asked().size).toBe(0);
+      await service.get();
+      return Object.fromEntries([...service.asked()].map(([tool, { account, hasAnswered }]) => [tool, [account, hasAnswered]]));
+    };
+    const fails = async () => { throw new Error('Private detail'); };
+    const [key, waiting] = [{ authorization: 'fixture', generation: 3 }, { waiting: true, generation: 3 }];
+    expect(await ask(async () => noPrs(), key)).toEqual({ github: ['cli', true], linear: ['linked:3', true] });
+    // Nothing is open, which the GitHub CLI says also while Linear waits for the person.
+    expect(await ask(async () => noPrs(), waiting)).toEqual({ github: ['cli', true], linear: ['linked:3', false] });
+    expect(await ask(async () => { throw missing; }, waiting)).toMatchObject({ github: ['cli', true] });
+    expect(await ask(async (args) => (args.some((one) => one.includes('old')) ? fails() : noPrs()), key)).toMatchObject({ github: ['cli', true] });
+    expect(await ask(fails, key)).toEqual({ github: ['cli', false], linear: ['linked:3', true] });
+    // The account of one that waits for a new key has the name it had, and so has GitHub's with the CLI beside it.
+    const plane = (access: object) => ask(fails, {}, {
+      config: { ...config, workspaces: [config.workspaces[0]] }, request: planeFetch, plane: quick,
+      linkedAccess: () => ({ linear: null, plane: { generation: 7, ...access }, github: { generation: 2, route: 'auto' } }),
+    });
+    expect(await plane({ headers: { 'X-API-Key': 'fixture' } })).toEqual({ github: ['linked:2', false], plane: ['linked:7', true] });
+    expect(await plane({ waiting: true })).toEqual({ github: ['linked:2', false], plane: ['linked:7', false] });
+  });
+
   it('lets the other tools and the GitHub CLI go on while the account waits for a new sign-in', async () => {
     let now = Date.parse(timestamp);
     const [page] = JSON.parse(githubPages());
@@ -1248,9 +1274,11 @@ describe('Workstreams after a failed read', () => {
     const read = await service.get();
     expect(service.held()).toBe(read);
     expect(onRead).toHaveBeenCalledTimes(1);
-    // What another account brought is never held for this one.
+    // What another account brought is never held for this one, which nobody asked yet.
+    expect(service.asked().get('linear')).toEqual({ account: 'linked:3', hasAnswered: true });
     generation = 4;
     expect(service.held()).toMatchObject({ configured: ['linear'], workstreams: [], syncedAt: null });
+    expect(service.asked().size).toBe(0);
     // A read that gives up because the account keeps changing took that list away too.
     request.mockImplementation(async (url, init) => {
       generation++;

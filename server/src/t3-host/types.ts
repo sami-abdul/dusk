@@ -8,6 +8,7 @@ import {
   environmentIdSchema, environmentNameSchema, environmentPatchSchema, environmentRouteSchema, machineKindSchema,
   pairingCredentialSchema, pairRequestSchema, routeKindSchema, t3EnvironmentSchema,
 } from '@dusk/shared/schemas';
+import { shortTitle } from '../long-texts.js';
 import type { T3ProviderLimits } from './provider-limits.js';
 
 // The records the browser sees are shared contracts (`@dusk/shared`). The rest of this file models
@@ -114,7 +115,7 @@ export const lineage = z.object({
   relationshipToParent: z.string().nullish(),
 }).nullish();
 export const shellThread = z.object({
-  id: threadId, title: spoken, updatedAt: z.string(), status: z.string(),
+  id: threadId, title: spoken.transform(shortTitle), updatedAt: z.string(), status: z.string(),
   providerInstanceId: z.string(), modelSelection: z.object({ model: z.string(), options: z.unknown() }),
   createdBy: z.string().nullish(), parentThreadId: z.string().nullish(), lineage,
   delegatedFrom: z.unknown().optional(),

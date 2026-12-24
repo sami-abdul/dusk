@@ -1,10 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
 import type {
-  AutomationSettingsState, MaintenanceModelCandidate, MaintenanceModelConfig, T3Plan, T3Plans, TidyingFault, TidyingModel, TidyingPlans,
+  AutomationSettingsState, LeftOutPlan, MaintenanceModelCandidate, MaintenanceModelConfig, PlanProblem, T3Plan, T3Plans, TidyingFault,
+  TidyingModel, TidyingPlans,
 } from '@dusk/shared/types';
 import { modelWindows, planWindows, type T3ProviderLimits, type T3UsageWindow } from '../t3-host/provider-limits.js';
 import type { SubscriptionStatus } from '../types.js';
-import { formatOptionValueLabel, type ProviderCatalogEntry } from './provider-catalog.js';
+import { formatOptionValueLabel, OTHER_AGENT, TURNED_OFF, UNCLEAR, type ProviderCatalogEntry } from './provider-catalog.js';
 
 /**
  * Which T3 subscription runs background tidying. Setup, Settings and the automation service all ask
@@ -29,6 +30,10 @@ const FIRST_MODEL: Partial<Record<string, typeof OPUS>> = {
   claudeAgent: OPUS, claude: OPUS, codex: { id: 'gpt-6.3-astra', family: /astra/i },
 };
 
+/** Why a plan is left out that `problem` has nothing against. */
+const NOT_SET_UP: PlanProblem = { reason: 'T3 cannot find its program on this computer.', advice: 'Install it in T3, under Settings, Providers.' };
+const NO_MODEL: PlanProblem = { reason: 'T3 shows no model for it.', advice: 'Sign in to it there, or show one of its models.' };
+
 export interface PlanInputs {
   providers: readonly ProviderCatalogEntry[];
   /** This device's T3 providers, or null when T3 gave no answer. */
@@ -37,7 +42,8 @@ export interface PlanInputs {
   connected?: boolean;
   /** The kit's readings, the fallback for quota. */
   subscriptions: readonly SubscriptionStatus[];
-  canRun: (providerInstanceId: string, driver: string) => boolean;
+  /** Why tidying cannot start a plan's program on this computer, or null when it can. */
+  problem: (providerInstanceId: string) => PlanProblem | null;
   /** The plan tidying runs on, which stays on the list while it is off in T3, with the model picked. */
   inUse?: MaintenanceModelConfig | null;
   now?: number;
@@ -158,7 +164,7 @@ export function buildT3Plans(inputs: Pick<PlanInputs, 'providers' | 't3' | 'conn
   });
 }
 
-interface FaultInputs extends Pick<PlanInputs, 't3' | 'subscriptions' | 'canRun' | 'now'> {
+interface FaultInputs extends Pick<PlanInputs, 't3' | 'subscriptions' | 'problem' | 'now'> {
   settings: Pick<AutomationSettingsState, 'enabled' | 'intervalMinutes' | 'provider' | 'model' | 'tasks'>;
 }
 
@@ -166,7 +172,7 @@ interface FaultInputs extends Pick<PlanInputs, 't3' | 'subscriptions' | 'canRun'
  * The plan picked for tidying while T3 says that it cannot run with the model picked, and whether
  * another one can. Null while it can, while nothing runs on a schedule, and while T3 is not there to say.
  */
-export function tidyingFault({ settings, t3, subscriptions, canRun, now = Date.now() }: FaultInputs): TidyingFault | null {
+export function tidyingFault({ settings, t3, subscriptions, problem, now = Date.now() }: FaultInputs): TidyingFault | null {
   const { enabled, intervalMinutes, provider, model, tasks } = settings;
   if (!t3?.length || !enabled || !intervalMinutes || !provider || !model || !tasks.some((task) => task.enabled)) return null;
   const quotaOf = (plan: T3ProviderLimits, id: string) => modelQuota(
@@ -179,7 +185,7 @@ export function tidyingFault({ settings, t3, subscriptions, canRun, now = Date.n
     plan: picked && quota
       ? { providerInstanceId: provider, displayName: picked.displayName ?? provider, driver: picked.driver, quota } : null,
     covered: t3.some((plan) => plan !== picked && MAINTENANCE_DRIVERS.has(plan.driver) &&
-      (plan.models ?? [{ id: '' }]).some((m) => quotaOf(plan, m.id).healthy) && canRun(plan.instanceId, plan.driver)),
+      (plan.models ?? [{ id: '' }]).some((m) => quotaOf(plan, m.id).healthy) && !problem(plan.instanceId)),
   };
 }
 
@@ -216,37 +222,46 @@ function keepPicked(models: TidyingModel[], driver: string, { model, effort }: M
 }
 
 /**
- * Every subscription this device could run tidying on. One that is off in T3 is left out, as T3's own
- * lists do, unless tidying runs on it: then it is there with that reason. Its room is that of the model
- * tidying would run, and a plan whose first model has none starts with the next one that has some.
+ * Every plan this device could run tidying on, and the others with the reason. One that is off in T3 is
+ * left out, as T3's own lists do, unless tidying runs on it: then it is there with that reason. Its room is
+ * that of the model tidying would run, and a plan whose first model has none starts with the next one that
+ * has some. Without a plan to run on, the ones that only have to be turned on or set up are named too.
  */
-export function buildMaintenanceCandidates(inputs: PlanInputs): MaintenanceModelCandidate[] {
+export function buildMaintenanceCandidates(inputs: PlanInputs): Required<Pick<TidyingPlans, 'candidates' | 'leftOut'>> {
   const subs = new Map(inputs.subscriptions.map((s) => [s.providerId, s]));
   const t3 = new Map((inputs.t3 ?? []).map((p) => [p.instanceId, p]));
   const now = inputs.now ?? Date.now();
-  const out: MaintenanceModelCandidate[] = [];
+  const candidates: MaintenanceModelCandidate[] = [];
+  const leftOut: LeftOutPlan[] = [];
+  const idle: LeftOutPlan[] = [];
   for (const entry of inputs.providers) {
-    const id = entry.providerInstanceId;
-    if (entry.unused || !MAINTENANCE_DRIVERS.has(entry.driver)) continue;
+    const { providerInstanceId: id, displayName, shortBadge, accentColor, driver } = entry;
+    const about = { providerInstanceId: id, displayName, shortBadge, accentColor, driver };
+    const runs = MAINTENANCE_DRIVERS.has(driver);
     const said = t3.get(id);
     const picked = inputs.inUse?.providerInstanceId === id ? inputs.inUse : null;
+    const off = isOff(entry, said);
+    if (entry.unused || (off && !picked)) {
+      if (runs) (picked ? leftOut : idle).push({ ...about, ...(entry.unused ? NOT_SET_UP : TURNED_OFF) });
+      continue;
+    }
     const kept = picked && said && !said.models?.length ? picked : null;
     // With no model to guess either, such as when the person hid them all, the card has the picked one.
     const named: ProviderCatalogEntry['models'] = entry.models.length || !kept ? entry.models : [{ id: kept.model, label: kept.model, options: [] }];
     // Nothing starts on a plan that is off, so whether its program runs here is not asked.
-    if (!named.length || (isOff(entry, said) ? !picked : !inputs.canRun(id, entry.driver))) continue;
+    const problem = !runs ? OTHER_AGENT : (off ? null : inputs.problem(id)) ?? (named.length ? null : off ? TURNED_OFF : NO_MODEL);
+    if (problem) {
+      leftOut.push({ ...about, ...problem });
+      continue;
+    }
     const quotaOf = (model: string) => modelQuota(model, now, entry, said, inputs.connected ?? inputs.t3 !== null, subs.get(id));
-    const order = inOrder(named, entry.driver);
+    const order = inOrder(named, driver);
     const first = order.find((m) => !quotaOf(m.id).exhausted) ?? order[0];
     const model = tidyingModel(first);
-    const models = kept ? keepPicked(named.map(tidyingModel), entry.driver, kept) : named.map(tidyingModel);
+    const models = kept ? keepPicked(named.map(tidyingModel), driver, kept) : named.map(tidyingModel);
     const quota = quotaOf(models.find((m) => m.id === picked?.model)?.id ?? model.id);
-    out.push({
-      providerInstanceId: id,
-      displayName: entry.displayName,
-      shortBadge: entry.shortBadge,
-      accentColor: entry.accentColor,
-      driver: entry.driver,
+    candidates.push({
+      ...about,
       status: quota.healthy ? 'ok' : quota.note === 'Signed out in T3' ? 'signed_out' : 'limited',
       quota,
       models: models.map((m) => {
@@ -259,7 +274,7 @@ export function buildMaintenanceCandidates(inputs: PlanInputs): MaintenanceModel
       effortChoices: model.efforts,
     });
   }
-  return out;
+  return { candidates, leftOut: candidates.length ? leftOut : [...leftOut, ...idle] };
 }
 
 function tier(c: MaintenanceModelCandidate): number {
@@ -322,7 +337,7 @@ export interface PlannerDeps {
   /** Whether T3's settings file is there and cannot be read, which keeps every plan from running. */
   settingsUnread?: () => boolean;
   listSubscriptions: () => SubscriptionStatus[];
-  canRun: (providerInstanceId: string, driver: string) => boolean;
+  problem: PlanInputs['problem'];
   /**
    * Why no plan may run, such as the T3 data folder now being another profile than this inbox's, or
    * null when plans may run. While it names a reason the planner offers no plan.
@@ -358,7 +373,8 @@ export class MaintenancePlanner {
   /**
    * The plan picked for tidying while it cannot run, by the list T3 sent last. Every state for a page asks
    * for it and it reads T3's files, so it is worked out again only once T3, the kit or the person changed
-   * something, or once a limit that was used up has reset. `changes` counts what the person changed.
+   * something, once a limit that was used up has reset, or after a minute, since the files may have changed.
+   * `changes` counts what the person changed.
    * While tidying is paused, because another T3 profile is on disk, no plan is at fault.
    */
   fault(automation: { settings: FaultInputs['settings']; changes: number }, subscriptions: readonly SubscriptionStatus[]): TidyingFault | null {
@@ -369,8 +385,8 @@ export class MaintenancePlanner {
     if (now >= this.judged.until || by.some((one, i) => one !== this.judged.by[i])) {
       const resets = t3.flatMap((plan) => plan.limits?.windows ?? []).filter((w) => w.usedPercent >= 100).map((w) => Date.parse(w.resetsAt ?? ''));
       this.judged = {
-        by, until: Math.min(...resets.filter((at) => at > now)),
-        fault: tidyingFault({ settings: automation.settings, t3, subscriptions, now, canRun: (id, driver) => this.canRun(id, driver) }),
+        by, until: Math.min(now + 60_000, ...resets.filter((at) => at > now)),
+        fault: tidyingFault({ settings: automation.settings, t3, subscriptions, now, problem: (id) => this.problem(id) }),
       };
     }
     return this.judged.fault;
@@ -440,14 +456,15 @@ export class MaintenancePlanner {
    * has without any settings is only in its own answer.
    */
   mayHave(providerInstanceId: string): boolean {
-    return MAINTENANCE_DRIVERS.has(providerInstanceId) && this.canRun(providerInstanceId, providerInstanceId);
+    return MAINTENANCE_DRIVERS.has(providerInstanceId);
   }
 
-  private canRun(providerInstanceId: string, driver: string): boolean {
+  /** Why tidying cannot start a plan's program on this computer, or null when it can. */
+  problem(providerInstanceId: string): PlanProblem | null {
     try {
-      return this.deps.canRun(providerInstanceId, driver);
+      return this.deps.problem(providerInstanceId);
     } catch {
-      return false;
+      return UNCLEAR;
     }
   }
 
@@ -476,26 +493,27 @@ export class MaintenancePlanner {
   }
 
   /**
-   * Every plan. `live` says whether T3 named them itself just now. When it did not, `notes` says why
-   * they may be out of date, or why there are none. `options.fresh` asks T3 again instead of reusing an
-   * answer up to a minute old, as after signing in to a plan there. `options.inUse` is the plan
-   * tidying runs on, read once T3 has answered. Never throws.
+   * Every plan tidying can use, and the others with the reason. `live` says whether T3 named them itself
+   * just now. When it did not, `notes` says why they may be out of date, or why there are none.
+   * `options.fresh` asks T3 again instead of reusing an answer up to a minute old, as after signing in to a
+   * plan there. `options.inUse` is the plan tidying runs on, read once T3 has answered. Never throws.
    */
   async candidates(
     options: { fresh?: boolean; inUse?: () => MaintenanceModelConfig | null } = {}
-  ): Promise<{ candidates: MaintenanceModelCandidate[]; notes: string[]; live: boolean }> {
+  ): Promise<ReturnType<typeof buildMaintenanceCandidates> & { notes: string[]; live: boolean }> {
     const refused = this.deps.profileProblem?.();
-    if (refused) return { candidates: [], notes: [refused], live: false };
+    if (refused) return { candidates: [], leftOut: [], notes: [refused], live: false };
     const { catalog, t3, connected, subscriptions, live } = await this.known(options.fresh === true);
-    const candidates = buildMaintenanceCandidates({
-      providers: catalog.providers, t3, connected, subscriptions, canRun: (id, driver) => this.canRun(id, driver),
-      inUse: options.inUse?.(), now: (this.deps.now ?? Date.now)(),
+    const inUse = options.inUse?.() ?? null;
+    const { candidates, leftOut: rows } = buildMaintenanceCandidates({
+      providers: catalog.providers, t3, connected, subscriptions, problem: (id) => this.problem(id), inUse, now: (this.deps.now ?? Date.now)(),
     });
-    const listed = candidates.length > 0;
+    // While T3 is silent, what it said before is no reason to leave the plan in use. What keeps its program from starting here is.
+    const leftOut = live ? rows : rows.filter(({ providerInstanceId: id }) => id !== inUse?.providerInstanceId || this.problem(id));
     const notes: string[] = [];
-    if (!listed && this.deps.settingsUnread?.()) notes.push(T3_SETTINGS_UNREAD);
-    else if (!live) notes.push((connected === false ? T3_NOT_CONNECTED : T3_NO_ANSWER)[listed ? 'some' : 'none']);
-    return { candidates, notes, live };
+    if (!candidates.length && this.deps.settingsUnread?.()) notes.push(T3_SETTINGS_UNREAD);
+    else if (!live) notes.push((connected === false ? T3_NOT_CONNECTED : T3_NO_ANSWER)[candidates.length || leftOut.length ? 'some' : 'none']);
+    return { candidates, leftOut, notes, live };
   }
 
   /**
@@ -528,6 +546,6 @@ export async function listTidyingPlans(
   options: { fresh?: boolean } = {}
 ): Promise<TidyingPlans> {
   const profile = read.profile();
-  const { candidates, notes } = await planner.candidates({ ...options, inUse: read.inUse });
-  return { candidates: rankPlans(candidates), inUse: read.inUse(), profile, notes };
+  const { candidates, leftOut, notes } = await planner.candidates({ ...options, inUse: read.inUse });
+  return { candidates: rankPlans(candidates), leftOut, inUse: read.inUse(), profile, notes };
 }

@@ -24,7 +24,7 @@ import type { T3ProviderLimits } from './provider-limits.js';
 import {
   says, type NewThreadSettings, type Project, type Projection, type Provider, type Run, type ShellThread, type StreamEvent,
 } from './types.js';
-import type { MachineWork } from './work-list.js';
+import type { MachineWork, WorkProject } from './work-list.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
 type Thread = {
@@ -465,6 +465,8 @@ export class EnvironmentAggregator {
 
   attach(adapter: T3HostAdapter) {
     const prior = this.hosts.get(adapter.host.id);
+    // One that is paired again counts as heard, so its work has to stay until the new connection sends its list.
+    if (prior && prior.adapter !== adapter) adapter.work.goOnFrom(prior.adapter.work);
     this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
       projects: prior?.projects ?? new Map(), plans: prior?.plans ?? [], settings: prior?.settings ?? null,
       plansAt: prior?.plansAt ?? 0, heardAt: prior?.heardAt ?? -Infinity, listed: prior?.listed ?? false });
@@ -991,6 +993,28 @@ export class EnvironmentAggregator {
   workLists(): MachineWork[] {
     return [...this.hosts.values()].filter(({ adapter }) => adapter.host.enabled)
       .map(({ adapter }) => ({ environmentId: adapter.host.id, label: adapter.host.name, ...adapter.work.all }));
+  }
+
+  /** Another text as soon as `workLists` says something else. */
+  workStamp(): string {
+    return JSON.stringify([...this.hosts.values()].map(({ adapter: { host, work }, listed }) => [host.id, host.name, host.enabled, listed, work.revision]));
+  }
+
+  /** The project that a thread is in, as its machine says now. */
+  projectOf(environmentId: string, thread: string): WorkProject | null {
+    return this.hosts.get(environmentId)?.adapter.work.projectOf(thread) ?? null;
+  }
+
+  /** The asks that the Inbox shows now, the most urgent first, each with the machine and the thread it came from. */
+  openAsks(): { environmentId: string; threadId: string; card: InboxCard }[] {
+    const localId = this.config.t3EnvironmentId;
+    const active = this.hosts.get(localId)?.adapter.host.enabled ?? true;
+    return this.store.listCards('open').flatMap((card) => {
+      if (!this.shows(card)) return [];
+      const source = linkedSource(card);
+      if (source) return [{ environmentId: source.environmentId, threadId: source.threadId, card }];
+      return card.threadId && card.source !== 'health' && active && this.ownCard(card, localId) ? [{ environmentId: localId, threadId: card.threadId, card }] : [];
+    });
   }
 
   /** A linked card as the page shows it: with the name and the connection its machine has now. */

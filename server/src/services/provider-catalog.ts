@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { PlanProblem } from '@dusk/shared/types';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import { readEnvironmentId, t3ProfileProblem } from '../config.js';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
@@ -49,6 +50,8 @@ export interface ProviderHome {
   namedHome: string | null;
   /** null means T3 manages the executable. Do not invoke a different account by default. */
   binaryPath: string | null;
+  /** The variables T3 starts the program with, without those it keeps secret. */
+  variables: Record<string, string>;
 }
 
 type Config = Pick<RuntimeConfig, 't3DataDir'> & Partial<Pick<RuntimeConfig, 't3BoundEnvironmentId'>>;
@@ -684,46 +687,112 @@ function t3Instance(directory: string, id: string): Json | null {
   return T3_OWN_PLANS.has(id) && !unclear && readEnvironmentId(directory) !== 'local' ? { driver: id } : null;
 }
 
+/** Names of variables that say where the requests of any program go, or which home folder it signs in from. */
+const ANY_PROGRAM = /^(?:HOME|(?:HTTPS?|ALL|NO)_PROXY)$/i;
+/** Those of the clouds that Claude Code can sign in through. Its own files may tell it to. */
+const CLOUDS =
+  /^(?:AWS_|GOOGLE_(?:APPLICATION|CLOUD)_|GCLOUD_|CLOUDSDK_|CLOUD_ML_|VERTEX_|AZURE_(?:CLIENT|TENANT|AUTHORITY|FEDERATED|USERNAME|PASSWORD))/i;
 /**
- * Server-only. Resolve one enabled instance. A missing or unsafe profile must not select a fallback account,
- * and nothing resolves while the T3 data folder is another profile than the one this inbox is bound to, so
- * one profile's conversations never run through another profile's account.
+ * The folder each program uses while nothing names another one, the variable that names one, and the names of
+ * variables that say who signs in or where requests go. A run has no tools, so what is for a tool or for another
+ * program does not count.
  */
-export function resolveProviderHomePath(config: Config, providerInstanceId: string): ProviderHome | null {
-  if (t3ProfileProblem(config)) return null;
+const CLAUDE = ['.claude', 'CLAUDE_CONFIG_DIR', [ANY_PROGRAM, CLOUDS, /ANTHROPIC|CLAUDE/i]] as const;
+const PROGRAMS: Readonly<Record<string, readonly [folder: string, variable: string, account: readonly RegExp[]]>> = {
+  claudeAgent: CLAUDE, claude: CLAUDE, codex: ['.codex', 'CODEX_HOME', [ANY_PROGRAM, /OPENAI|CODEX|CHATGPT/i]],
+};
+/** Launch arguments that do the same. */
+const OWN_ROUTE =
+  /(?:^|\s)(?:--(?:settings|setting-sources|bare|profile|oss|local-provider)(?![\w-])|-p)|\bprofiles?\s*[.=]|model_provider|_base_url|credentials_store/;
+
+/** Why tidying cannot use a plan that T3 has, and what to do. No value of a setting is in here, only the name of a variable. */
+export const OTHER_AGENT: PlanProblem = { reason: 'Tidying runs on Claude and Codex plans only.', advice: null };
+export const TURNED_OFF: PlanProblem = { reason: 'It is turned off in T3.', advice: 'Turn it on there.' };
+export const UNCLEAR: PlanProblem = { reason: "T3's settings do not say how it starts.", advice: 'Restart T3, then check again.' };
+const UNREAD: PlanProblem = {
+  reason: "T3's settings file could not be read.", advice: 'If settings.json is a link, put the file itself in its place.',
+};
+const FOLDER: PlanProblem = { reason: 'Its folder has to be inside your home folder.', advice: 'Enter the full path of one there in T3.' };
+const PROGRAM: PlanProblem = { reason: 'Its Binary path in T3 is no full path.', advice: 'Enter the full path there.' };
+const OWN_ARGUMENTS: PlanProblem = {
+  reason: 'Tidying cannot use its launch arguments from T3.', advice: 'A plan without them can tidy.',
+};
+const secretOf = (variable: string): PlanProblem => ({
+  reason: `Only T3 can read its secret variable ${variable}.`, advice: 'A plan that signs in without it can tidy.',
+});
+/** T3 holds this sign-in, in a place of its own that nothing here reads. */
+const signInOf = (id: string): PlanProblem => ({
+  reason: 'T3 keeps this sign-in to itself.',
+  advice: id === 'codex'
+    ? 'To use this account, add Codex once more in T3, under Settings, Providers, and sign in there.'
+    : 'To use this account, sign in to Codex itself. In T3 that is under Settings, Providers, Codex.',
+});
+
+/** The variables T3 gives a plan, and the name of a secret one, by `account`, without which a run could use another account. */
+function variablesOf(instance: Json, account: readonly RegExp[] = []): { variables: Record<string, string>; secret: string | null } {
+  const variables: Record<string, string> = {};
+  let secret: string | null = null;
+  for (const item of list(instance.environment).map(record)) {
+    const { name, value } = item;
+    if (typeof name !== 'string' || !/^[a-z_][a-z0-9_]*$/i.test(name)) continue;
+    if (item.sensitive || item.valueRedacted || item.secret !== undefined) {
+      if (account.some((names) => names.test(name))) secret ??= name;
+    } else {
+      variables[name] = typeof value === 'string' ? value : '';
+    }
+  }
+  return { variables, secret };
+}
+
+/**
+ * Server-only. How T3 starts one plan's own program, or why tidying cannot start it the same way. A missing or
+ * unsafe profile must not select a fallback account, and nothing resolves while the T3 data folder is another
+ * profile than the one this inbox is bound to, so one profile's conversations never run through another
+ * profile's account.
+ */
+export function resolveProviderHomePath(config: Config, providerInstanceId: string): ProviderHome | PlanProblem {
+  const refused = t3ProfileProblem(config);
+  if (refused) return { reason: refused, advice: null };
   const directory = dataDir(config);
-  if (!directory || !identifier(providerInstanceId)) return null;
-  const instance = t3Instance(directory, providerInstanceId);
-  if (!instance || (instance.enabled !== undefined && instance.enabled !== true)) return null;
+  const instance = directory && identifier(providerInstanceId) ? t3Instance(directory, providerInstanceId) : null;
+  if (!directory || !instance) return t3SettingsUnread(config) ? UNREAD : UNCLEAR;
+  if (instance.enabled !== undefined && instance.enabled !== true) return TURNED_OFF;
   const driver = instance.driver as string;
+  const usual = Object.hasOwn(PROGRAMS, driver) ? PROGRAMS[driver] : null;
+  if (!usual && driver !== 'antigravity') return OTHER_AGENT;
   const options = record(instance.config);
+  if (driver === 'codex' && options.setupMode === 'managed') return signInOf(providerInstanceId);
+  const { variables, secret } = variablesOf(instance, usual?.[2]);
+  if (secret) return secretOf(secret);
+  if (typeof options.launchArgs === 'string' && OWN_ROUTE.test(options.launchArgs)) return OWN_ARGUMENTS;
+
+  // T3's own order. It passes the folder of a variable on as it stands there, but for the ~ of the home folder.
   const typed = (value: unknown) => (typeof value === 'string' ? value.trim() : value);
   const shadow = driver === 'codex' ? typed(options.shadowHomePath) : undefined;
-  let home = shadow || typed(options.homePath) || typed(instance.homePath);
-  const named = Boolean(home);
-  if (!home && driver === 'antigravity') {
-    const instanceKey = createHash('sha256').update(providerInstanceId).digest('hex');
-    home = path.join(directory, 'providers', driver, instanceKey);
-  } else if (!home && providerInstanceId === driver) {
-    home = driver === 'claudeAgent' ? '~/.claude' : driver === 'codex' ? '~/.codex' : undefined;
-  }
+  const set = shadow || typed(options.homePath) || typed(instance.homePath);
+  const fromVariable = set || !usual ? '' : variables[usual[1]] ?? '';
+  // HOME is passed on as it stands, with any ~ in it, so only a full path names a folder that can be checked.
+  const own = variables.HOME ?? os.homedir();
+  const home = set || fromVariable || (usual
+    ? path.isAbsolute(own) && path.join(own, usual[0])
+    : path.join(directory, 'providers', driver, createHash('sha256').update(providerInstanceId).digest('hex')));
   const absolute = typeof home === 'string' ? absolutePath(home) : null;
-  if (!absolute) return null;
+  if (!absolute) return FOLDER;
   const root = within(absolute, directory) ? directory : os.homedir();
   const realRoot = canonicalPath(root);
   const homePath = canonicalPath(absolute);
-  if (!homePath || !realRoot || !within(absolute, root) || !within(homePath, realRoot)) return null;
+  if (!homePath || !realRoot || !within(absolute, root) || !within(homePath, realRoot)) return FOLDER;
 
   const binary = options.binaryPath ?? instance.binaryPath ?? '';
-  if (typeof binary !== 'string') return null;
   let binaryPath: string | null = null;
   if (binary) {
-    binaryPath = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(binary) ? binary : absolutePath(binary);
-    if (!binaryPath) return null;
-  } else if (driver === 'claudeAgent' || driver === 'codex') {
+    if (typeof binary === 'string') binaryPath = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(binary) ? binary : absolutePath(binary);
+    if (!binaryPath) return PROGRAM;
+  } else if (usual) {
     binaryPath = driver === 'codex' ? 'codex' : 'claude';
   }
-  return { driver, homePath, namedHome: named ? path.resolve(absolute) : null, binaryPath };
+  const namedHome = set ? path.resolve(absolute) : fromVariable ? fromVariable.replace(/^~(?=\/|$)/, () => os.homedir()) : null;
+  return { driver, homePath, namedHome, binaryPath, variables };
 }
 
 const KNOWN_EFFORT_KEYS = new Set(['effort', 'reasoningEffort', 'thought_level']);
