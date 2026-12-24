@@ -1,6 +1,7 @@
+import { listContexts } from '../../contexts/service.js';
 import { isMe, type Place, type Thread, type Work, type WorkFacts } from './facts.js';
 import { likeness, SUFFIX } from './groups.js';
-import { isKind, isName, keyWords, nameKey, partsOf, shown, slugWords, spell } from './names.js';
+import { isKind, isName, isPeriod, keyWords, nameKey, partsOf, shown, slugWords, spell } from './names.js';
 import type { PlaceShare } from './shares.js';
 
 /*
@@ -43,8 +44,10 @@ const MOST = 2 / 3;
 const NEARLY_ALL = 0.75;
 /** The person's own account. The projects that only its repositories name can be anybody's. */
 const OWN = '';
+const NOBODY = '?';
 /** Groups of T3 that say when, and not whose. */
-const WHEN = new Set('urgent important priority now next soon later someday today tomorrow week month todo doing done open old new active waiting blocked paused parked review backlog inbox archive archived misc other'.split(' '));
+const WHEN = new Set(`urgent important priority high medium low now next soon later someday this today tomorrow week weekly month daily to do todo doing done progress wip hold ready start started
+  finished open old new active waiting wait blocked paused parked parking follow review backlog icebox inbox archive archived misc other`.split(/\s+/).flatMap((word) => keyWords(word)));
 /** How much a thread, a place and a part of one say of whose a row is. */
 const WEIGHS = { thread: 3, place: 2, part: 1 } as const;
 
@@ -80,7 +83,7 @@ function isCalledAfter(name: Words, owner: Words): boolean {
 /** What the person says of whose a thread is: what stands before its name, and the group of T3 that they filed it in. */
 const labelsOf = ({ title, group }: Pick<Thread, 'title' | 'group'>): string[] => {
   const { area } = partsOf(title);
-  const isWhen = keyWords(group ?? '').every((word) => WHEN.has(word));
+  const isWhen = !group || isPeriod(group) || keyWords(group).every((word) => WHEN.has(word));
   return [...new Set([area && isName(area) ? area : '', isWhen ? '' : group!].filter((text) => nameKey(text)))];
 };
 
@@ -94,11 +97,14 @@ export class Owners {
   private readonly named: Counts = new Map();
   /** The accounts of trackers that no branch speaks for. */
   private readonly left: ReadonlyMap<string, string>;
+  /** What the settings file calls the groups that it has. */
+  private readonly groupNames: ReadonlyMap<string, Words>;
   private readonly labels = new Map<string, Label>();
   private readonly found = new Map<string, string | null>();
   private readonly held = new Map<string, Whose>();
 
-  constructor({ me }: Pick<WorkFacts, 'me'>, private readonly work: Work) {
+  constructor({ me, workspaces, ownWorkspaces }: Pick<WorkFacts, 'me' | 'workspaces' | 'ownWorkspaces'>, private readonly work: Work) {
+    this.groupNames = new Map(ownWorkspaces ? listContexts(workspaces).map(({ id, label }) => [id, keyWords(label)]) : []);
     const places = [...work.places.values()];
     const repositories = places.filter(({ kind }) => kind === 'repository');
     const projects = places.filter(({ scope }) => scope !== null);
@@ -133,6 +139,29 @@ export class Owners {
   /** What to call their owner: as the person writes it before their titles, or as its account. */
   nameOf(things: Things): string | null {
     return this.whose(things).name;
+  }
+
+  /**
+   * The one owner that all of this is surely of: an account, or what the person puts before their titles where no account
+   * goes with it. Null when it has a project that nobody is known for, or when a part of it is somebody else's.
+   */
+  ownerOf({ threads, places }: Things): string | null {
+    const surely = (id: string): string[] => {
+      const place = this.work.places.get(id);
+      if (!place || place.scope === null) return [this.accountAt.get(id) ?? OWN].filter(Boolean);
+      return [this.surelyOn(place) || NOBODY];
+    };
+    const own = [...threads].flatMap((ref) => this.work.threads.get(ref) ?? []).filter((thread) => thread.own && !thread.settled);
+    const owner = only([...[...places].flatMap(({ id }) => surely(id)), ...own.flatMap((thread) => {
+      const labels = labelsOf(thread).flatMap((text) => this.labels.get(nameKey(text)) ?? []);
+      return labels.length ? labels.flatMap(({ accounts, words }) => (accounts.length ? accounts : [words.join(' ')])) : this.placesOf(thread).flat().flatMap(surely);
+    })]);
+    return owner === NOBODY ? null : owner ?? null;
+  }
+
+  /** What an owner of `ownerOf` is called: as the person writes it before their titles, and as its account. */
+  namesOf(owner: string): string[] {
+    return [...[...this.labels.values()].filter(({ words, accounts }) => accounts.includes(owner) || words.join(' ') === owner).map(({ text }) => text), owner];
   }
 
   /** The account that a repository is in, or that works on the tasks of a project. Null when it is the person's own, or when nobody knows. */
@@ -222,9 +251,9 @@ export class Owners {
 
   /** The same, where more says it than one task that was named by the way. */
   private surelyOn(place: Place): string | undefined {
-    const workspace = keyWords(this.workspaceAt.get(place.id) ?? '');
-    return sure(this.named.get(place.id), OFTEN, MOST) ?? this.calledAfter(place) ?? only(this.teamsOf(place).map((team) => this.workingIn(team)))
-      ?? this.workingIn(this.trackerOf(place)) ?? this.accounts.find((account) => isOneOwner(keyWords(account), workspace));
+    const byName = (words: Words) => this.accounts.find((account) => isOneOwner(keyWords(account), words));
+    return sure(this.named.get(place.id), OFTEN, MOST) ?? this.calledAfter(place) ?? byName(this.groupNames.get(place.setting ?? '') ?? []) ?? only(this.teamsOf(place).map((team) => this.workingIn(team)))
+      ?? this.workingIn(this.trackerOf(place)) ?? byName(keyWords(this.workspaceAt.get(place.id) ?? ''));
   }
 
   /** The account that nearly all of a team or a tracker is of. The person's own says nothing there of a project that it never names. */
@@ -240,15 +269,13 @@ export class Owners {
   private findLeft(projects: readonly Place[], accounts: readonly string[], isUnsure = false): ReadonlyMap<string, string> {
     const trackers = [...Map.groupBy(projects, (place) => this.trackerOf(place))].map(([key, all]) => ({
       key, isCalled: all.some((place) => this.calledAfter(place)), isOwn: sure(this.named.get(key), OFTEN, NEARLY_ALL) === OWN,
-      its: new Set(all.flatMap((place) => this.surelyOn(place) ?? [])), touching: new Set(all.flatMap((place) => this.workingOn(place) ?? [])),
+      its: new Set(all.flatMap((place) => this.surelyOn(place) ?? [])),
     }));
     const open = trackers.filter(({ key }) => !this.workingIn(key));
     if (accounts.length === 1) return new Map(open.filter(({ its }) => [...its].every((name) => name === accounts[0] || name === OWN)).map(({ key }) => [key, accounts[0]]));
     const one = only(open.filter(({ isCalled, isOwn }) => !isCalled && !isOwn));
     if (!one || isUnsure) return new Map();
-    // One task that was named by the way counts only where nothing else says which account is left.
-    const [bySure, byAny] = (['its', 'touching'] as const).map((by) => only(accounts.filter((name) => !trackers.some((other) => other !== one && other[by].has(name)))));
-    const account = bySure ?? byAny;
+    const account = only(accounts.filter((name) => !trackers.some((other) => other !== one && other.its.has(name))));
     return new Map(account !== undefined && [...one.its].every((name) => name === account) ? [[one.key, account]] : []);
   }
 

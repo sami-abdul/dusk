@@ -279,7 +279,7 @@ describe('two owners who call their things alike', () => {
 
   it('have two workstreams of a name', () => {
     expect(list(clients())).toEqual({
-      'Fabrikam labs': ['API', 'Booking', 'Security', 'Wiki'], Personal: ['Agents', 'Boiler Shop', 'Fabrikam website', 'Launch security', 'Rocket', 'Website'],
+      Fabrikam: ['API', 'Agents', 'Booking', 'Security', 'Website', 'Wiki'], Personal: ['Boiler Shop', 'Launch security', 'Rocket', 'Website in Linear'],
     });
     const shop = inside(clients(), 'Boiler Shop');
     expect(shop.tasks).toEqual(['DR-1', 'DR-2', 'DR-3', 'DR-4', 'DR-5']);
@@ -288,7 +288,7 @@ describe('two owners who call their things alike', () => {
     expect(inside(clients(), 'API').places).toEqual(['API', 'fabrikam-labs/api']);
     expect(inside(clients(), 'Security')).toMatchObject({ threads: 1, tasks: ['SEC-1', 'SEC-2'], places: ['Security', 'fabrikam-labs/platform'] });
     expect(inside(clients(), 'Launch security')).toMatchObject({ threads: 1, tasks: [], places: ['danareyes/rocket'] });
-    expect([inside(clients(), 'Fabrikam website').tasks, inside(clients(), 'Website').tasks]).toEqual([['WEB-1'], ['DR-21']]);
+    expect([inside(clients(), 'Website').tasks, inside(clients(), 'Website in Linear').tasks]).toEqual([['WEB-1'], ['DR-21']]);
   });
 
   it('have the same with a settings file that says whose is whose', () => {
@@ -320,6 +320,22 @@ describe('two owners who call their things alike', () => {
       expect(workstreams.filter(({ places }) => places.some(({ id }) => id.endsWith('/website'))).map(({ places }) => places.map(({ id }) => id).join()).sort())
         .toEqual(['contoso', 'danareyes', 'northwind'].map((owner) => `repository:github.com/${owner}/website`));
     }
+  });
+
+  /** Two clients with something of one name, and a thread in a folder that has it too. */
+  const loose = (name: string, board: WorkFacts['board'], repository: string) => sortByRules(facts({
+    machines: [machine('Studio', [project('misc', 'projects'), project('n', 'app', 'northwind/app'), project('c', repository.split('/').at(-1)!, repository)], [
+      thread('misc', name, { id: 'loose', made: 20, pinned: true }), thread('n', 'Fix the menu', { made: 3 }), thread('c', 'Look at it', { by: 'agent', moved: 1, pulls: [[repository, 4, 'A small step']] }),
+    ])],
+    board: board.map((one) => ({ ...one, issues: one.issues.map((issue) => ({ ...issue, url: `https://plane.example/northwind/browse/${issue.issueKey}` })) })),
+  })).workstreams.find(({ threads }) => threads.includes('Studio:loose'))!.places.map(({ id }) => id);
+  it.each<[what: string, name: string, board: WorkFacts['board'], repository: string]>([
+    ['a name of two words', 'Patient booking', [row('plane:planeProjects', 'Patient booking', null, [['PB-1', 'Reminders']])], 'contoso/patient-booking'],
+    ['a name of one word', 'Website', [row('plane:planeProjects', 'Website', null, [['WEB-1', 'Menu']])], 'contoso/website'],
+    ['a longer name', 'Patient booking tablets', [row('plane:planeProjects', 'Patient booking', null, [['PB-1', 'Reminders']])], 'contoso/patient-booking'],
+    ['the name that several projects begin with', 'Shop', [row('plane:planeProjects', 'Shop - Checkout', null, [['CHK-1', 'Pay by card']]), row('plane:planeProjects', 'Shop - Returns', null, [['RET-1', 'Labels']])], 'contoso/shop'],
+  ])('take in no thread that can be anybody\'s: %s', (_what, name, board, repository) => {
+    expect(loose(name, board, repository)).toEqual(['t3_project:Studio:misc']);
   });
 
   it('have the same names whichever tool answers first', () => {
@@ -398,6 +414,35 @@ describe('two owners who call their things alike', () => {
 });
 
 describe('groups', () => {
+  /** Two clients, and a folder that the person called after a product of the one. */
+  const products = (more: Partial<Parameters<typeof thread>[2]> = {}, board: WorkFacts['board'] = []) => facts({
+    machines: [machine('Studio', [
+      project('app', 'app', 'fabrikam-labs/app'), project('wiki', 'wiki', 'fabrikam-labs/wiki'), project('tools', 'Doorman'), project('shop', 'shop', 'contoso/shop'),
+    ], [
+      thread('app', 'Fabrikam: Booking', { made: 20 }), thread('wiki', 'Fabrikam: Wiki', { made: 20 }), thread('shop', 'Lamps', { made: 20, pinned: true }),
+      ...['Bells', 'Locks', 'Hinges'].map((name, i) => thread('tools', name, { made: 20, pinned: true, issues: [`DO-${i + 1}`], ...more })),
+      thread('app', 'Fix the menu', { by: 'agent', moved: 1, issues: ['DO-1', 'DO-2', 'DO-3'], pulls: [['fabrikam-labs/app', 3, 'DO-1 A step', 'fix/do-1'], ['fabrikam-labs/app', 4, 'DO-2 A step', 'fix/do-2'], ['fabrikam-labs/app', 5, 'DO-3 A step', 'fix/do-3']] }),
+    ])],
+    board: [row('plane:planeProjects', 'Doors', null, [['DO-1', 'Ring'], ['DO-2', 'Lock'], ['DO-3', 'Oil']]), ...board],
+  });
+
+  it('are one for all that one client has, whatever a folder of it is called', () => {
+    expect(list(products())).toEqual({ Fabrikam: ['Bells', 'Booking', 'Hinges', 'Locks', 'Wiki'], Personal: ['Lamps'] });
+  });
+
+  it('are those that folders make as long as the person has one client only', () => {
+    const { machines: [studio], ...rest } = products();
+    const one = { ...rest, machines: [{ ...studio, threads: studio.threads.filter(({ projectId }) => projectId !== 'shop') }] };
+    expect(list(one)).toEqual({ Doorman: ['Bells', 'Hinges', 'Locks'], Fabrikam: ['Booking', 'Wiki'] });
+  });
+
+  it('stay as the person made them, also for a part of what a client has', () => {
+    expect(list(products({ group: 'Autumn' }))).toEqual({ Autumn: ['Bells', 'Hinges', 'Locks'], Fabrikam: ['Booking', 'Wiki'], Personal: ['Lamps'] });
+    // So does the group that whoever keeps the tracker has over its projects.
+    expect(list(products({}, ['Gates', 'Fences', 'Posts'].map((title, i) => row('plane:planeProjects', title, 'Outside', [[`OUT-${i}`, 'Paint it']])))))
+      .toEqual({ Fabrikam: ['Bells', 'Booking', 'Hinges', 'Locks', 'Wiki'], Outside: ['Fences', 'Gates', 'Posts'], Personal: ['Lamps'] });
+  });
+
   it('are those of the settings file where it names them', () => {
     const { groups } = sortByRules(settled());
     expect(groups.map(({ key, configured }) => [key, configured])).toEqual([['clinic', 'clinic'], ['agency', 'agency'], ['home', 'home']]);

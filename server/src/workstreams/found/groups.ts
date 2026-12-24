@@ -75,6 +75,16 @@ export class Votes {
   get best(): string | null {
     return this.top;
   }
+
+  /** Whether somebody filed it there: the person, the settings file or whoever keeps the tracker. Else only names of places speak for it. */
+  get isFiled(): boolean {
+    return [...this.held.get(this.top ?? '')?.keys() ?? []].some((by) => by === 'over' || SPEAKS[by] >= SPEAKS.t3Group);
+  }
+
+  /** Files it with the other work of its owner. */
+  move(group: string) {
+    this.top = group;
+  }
 }
 
 /** The groups of the settings file, and those that names speak of. */
@@ -148,6 +158,8 @@ export class Groups {
     const key = known?.key ?? foundKey(text);
     if (!known) this.keep(key, shown(text), { configured: null, firm, made, said });
     const group = this.all.get(key)!;
+    // The person's word for a client is a better name than that of an account or a team.
+    if (said && !group.said && !group.made) Object.assign(group, { name: shown(text), short: shown(text) });
     group.firm ||= firm;
     group.made ||= made;
     group.said ||= said;

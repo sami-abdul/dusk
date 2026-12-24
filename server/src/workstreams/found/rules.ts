@@ -382,11 +382,11 @@ class Sorter {
   /** The names that things of two owners have, whatever kind of thing they are. */
   private tornNames(sayings: readonly Saying[]): ReadonlySet<string> {
     const called = [
-      ...sayings.map(({ words, thread }) => ({ words, its: { threads: [thread.ref], places: [] } })), ...this.projects.map((place) => ({ words: this.about(place.name).words, its: at(place) })),
+      ...sayings.map(({ words, thread }) => ({ words, its: { threads: [thread.ref], places: [] } })), ...this.families().map(({ words, places }) => ({ words, its: at(...places) })),
+      ...this.teams.map((team) => ({ words: this.about(team.name).words, its: at(team) })),
       ...this.repositories.flatMap((place) => { const { words } = this.aboutRepository(place); return [words, withoutPart(words)].map((name) => ({ words: name, its: at(place) })); }),
     ];
-    const isTorn = (all: readonly Things[]) => all.some((one, i) => all.slice(i + 1).some((other) => this.owners.areTwo(one, other)));
-    return new Set([...Map.groupBy(called, ({ words }) => words.join(' '))].filter(([, all]) => all.length > 1 && isTorn(all.map(({ its }) => its).filter((its) => !this.owners.areAnybodys(its)))).map(([key]) => key));
+    return new Set([...Map.groupBy(called, ({ words }) => words.join(' '))].filter(([, all]) => this.areSeveral(all.map(({ its }) => its).filter((its) => !this.owners.areAnybodys(its)))).map(([key]) => key));
   }
 
   /** Makes a piece of work of the first saying, unless somebody works in that place already. */
@@ -417,29 +417,34 @@ class Sorter {
   private heldBy({ thread, group, words }: Saying): Piece | undefined {
     const key = words.join(' ');
     const its = { threads: [thread.ref], places: [] };
-    const same = this.ownersOf(this.pieces.filter((piece) => piece.key === key), its);
+    const same = this.ownersOf(this.pieces.filter((piece) => piece.key === key), its, key);
     const [only] = same.filter((piece) => piece.fits(group) && (words.length > 1 || piece.worksAt.has(thread.place)));
     const exact = this.oneOf(same.filter((piece) => piece.group === group)) ?? (same.length === 1 ? only : undefined);
     if (exact || this.projects.some(({ name }) => nameKey(name) === key)) return exact;
-    const like = this.pieces.filter((piece) => {
+    const like = this.ownersOf(this.pieces.filter((piece) => {
       const short = piece.words.length < words.length ? piece.words : words;
-      return piece.group === group && oneWork(words, piece.words) && (short.length > 1 || piece.worksAt.has(thread.place) || this.isTelling(short)) && !this.owners.areTwo(piece, its);
-    });
+      return piece.group === group && oneWork(words, piece.words) && (short.length > 1 || piece.worksAt.has(thread.place) || this.isTelling(short));
+    }), its, key);
     return like.find((piece) => piece.worksAt.has(thread.place)) ?? this.oneOf(like);
   }
 
-  /** Of pieces of work with one name, those that these things can be of: the ones of their owner, or else the ones that are nobody else's. */
-  private ownersOf(pieces: readonly Piece[], its: Things): Piece[] {
+  /** Of pieces of work with one name, or one like it, those that things called `key` can be of: the ones of their owner, or else the ones that are nobody else's. */
+  private ownersOf(pieces: readonly Piece[], its: Things, key: string): Piece[] {
     const free = pieces.filter((piece) => !this.owners.areTwo(piece, its));
     const own = free.filter((piece) => this.owners.areOne(piece, its));
     if (own.length) return own;
     const isAnybodys = this.owners.areAnybodys(its);
-    return free.filter((piece) => !this.torn.has(piece.key) || this.owners.areAnybodys(piece) === isAnybodys);
+    return free.filter((piece) => !(this.torn.has(key) || this.torn.has(piece.key)) || this.owners.areAnybodys(piece) === isAnybodys);
+  }
+
+  /** Whether some of these are of two owners. */
+  private areSeveral(all: readonly Things[]): boolean {
+    return all.some((one, i) => all.slice(i + 1).some((other) => this.owners.areTwo(one, other)));
   }
 
   /** The first of these, unless they are of two owners. */
   private oneOf(pieces: readonly Piece[]): Piece | undefined {
-    return pieces.slice(1).some((piece) => this.owners.areTwo(piece, pieces[0])) ? undefined : pieces[0];
+    return this.areSeveral(pieces) ? undefined : pieces[0];
   }
 
   /** Of those that one piece of work has the name of, the ones that can be in it. Where they are of two owners, only its own are: nobody can tell whose the others are. */
@@ -495,7 +500,7 @@ class Sorter {
       const { tasks } = this.here.get(place.id)!;
       const isRest = isBig && !isRow;
       const like = families.filter((one) => one.words.join(' ') === about.words.join(' ') && one.isRest === isRest && (!group || !one.group || group === one.group) && !this.owners.areTwo(at(...one.places), at(place)));
-      const family = like.slice(1).some((one) => this.owners.areTwo(at(...one.places), at(...like[0].places))) ? undefined : like[0];
+      const family = this.areSeveral(like.map(({ places }) => at(...places))) ? undefined : like[0];
       if (!family) families.push({ ...about, group, places: [place], tasks: [...tasks], isRest });
       else {
         family.places.push(place);
@@ -566,11 +571,12 @@ class Sorter {
 
   /** The piece of work that has a project's name, or that the project goes into detail about. */
   private ofName({ words, group }: Pick<Family, 'words' | 'group'>, its: Things): Piece | undefined {
-    const same = this.ownersOf(this.pieces.filter((piece) => piece.key === words.join(' ') && piece.fits(group)), its);
+    const key = words.join(' ');
+    const same = this.ownersOf(this.pieces.filter((piece) => piece.key === key && piece.fits(group)), its, key);
     const exact = this.oneOf(same.filter((piece) => piece.group === group)) ?? (same.length === 1 ? same[0] : undefined);
     if (exact) return exact;
-    return this.oneOf(this.pieces.filter((piece) => piece.group === group && oneWork(piece.words, words)
-      && (piece.words.length < words.length ? piece.words.length > 1 || this.isTelling(piece.words) : words.length > 1) && !this.owners.areTwo(piece, its)).sort((a, b) => b.words.length - a.words.length));
+    return this.oneOf(this.ownersOf(this.pieces.filter((piece) => piece.group === group && oneWork(piece.words, words)
+      && (piece.words.length < words.length ? piece.words.length > 1 || this.isTelling(piece.words) : words.length > 1)), its, key).sort((a, b) => b.words.length - a.words.length));
   }
 
   /** Issues without a project. Their team is a piece of work only when nothing else is known of it. */
@@ -598,7 +604,7 @@ class Sorter {
       const words = key.split(' ');
       const text = shown(partsOf(its[0].issue.title).area!);
       if (its.length < 2 || !isName(text) || isKind(text) || words.every((word) => PARTS.has(word) || PLAIN.has(word)) || this.isWholeGroup(words, group)) continue;
-      const held = this.ownersOf(this.pieces.filter((piece) => piece.key === key && piece.fits(group)), at(...places));
+      const held = this.ownersOf(this.pieces.filter((piece) => piece.key === key && piece.fits(group)), at(...places), key);
       if (held.length > 1) continue;
       const piece = held[0] ?? this.make(words);
       piece.call({ text, full: text }, NAMED_BY.tracker);
@@ -764,7 +770,7 @@ class Sorter {
   /** The piece of work that a repository is called after: `shop-web` after the shop, and `patient-app-ios` after the patient app. */
   private ofRepository(words: readonly string[], group: string | null, its: Things): Piece | undefined {
     const [key, base] = [words, withoutPart(words)].map((all) => all.join(' '));
-    const like = this.ownersOf(this.pieces.filter((piece) => piece.fits(group) && (piece.key === key || piece.key === base || (piece.words.length > 1 && says(words, piece.words)))), its)
+    const like = this.ownersOf(this.pieces.filter((piece) => piece.fits(group) && (piece.key === key || piece.key === base || (piece.words.length > 1 && says(words, piece.words)))), its, base)
       .sort((a, b) => Number(b.key === key) - Number(a.key === key) || b.words.length - a.words.length);
     // The same name in two groups, or with two owners, and nothing says which one this is.
     return like.length > 1 && like[0].key === like[1].key ? this.oneOf(like.filter((piece) => piece.group === group)) : like[0];
@@ -775,7 +781,7 @@ class Sorter {
     let found = false;
     for (const [key, { text, branches }] of place.starts) {
       const words = key.split(' ');
-      const held = this.ownersOf(this.pieces.filter((piece) => piece.key === key && piece.fits(group)), at(place));
+      const held = this.ownersOf(this.pieces.filter((piece) => piece.key === key && piece.fits(group)), at(place), key);
       const isNew = !held.length && !isOwned && branches.size >= MANY_BRANCHES && words.length > 1 && !this.isWholeGroup(words, group) && isName(spell(slugWords(text)));
       if (held.length !== 1 && !isNew) continue;
       const piece = held[0] ?? this.make(words);
@@ -850,8 +856,24 @@ class Sorter {
     });
   }
 
+  /**
+   * What is all of one owner stands with the rest of their work, unless somebody filed it elsewhere. Where the person
+   * works for one owner only, the groups that names of places made say more than that owner does.
+   */
+  private gatherOwned() {
+    const byOwner = [...Map.groupBy(this.pieces, (piece) => this.owners.ownerOf(piece))].flatMap(([owner, pieces]) => (owner === null ? [] : [{ owner, pieces }]));
+    for (const { owner, pieces } of byOwner) {
+      const held = [...Map.groupBy(pieces.filter(({ group }) => group !== null), ({ group }) => group!)].sort(([a, its], [b, others]) => others.length - its.length || (a < b ? -1 : 1));
+      const home = this.owners.namesOf(owner).flatMap((name) => this.groups.named(name)?.key ?? [])[0] ?? held.find(([, { length }]) => length > 1)?.[0];
+      if (!home) continue;
+      const isAway = ({ group, votes }: Piece) => group === null || (group !== home && byOwner.length > 1 && !votes.isFiled);
+      for (const piece of pieces) if (isAway(piece) && piece.places.every(({ id }) => mayHold(this.work, home, id))) piece.votes.move(home);
+    }
+  }
+
   private *chooseGroups(): Slices<void> {
     for (const piece of this.pieces) for (const { id } of piece.places) this.speak(this.work.places.get(id)!, piece.votes);
+    this.gatherOwned();
     this.join((piece) => piece.group ?? '');
     for (const piece of this.pieces) piece.leave(({ id }) => !mayHold(this.work, piece.group, id));
     yield;
@@ -908,7 +930,8 @@ class Sorter {
       if (its) its.push(piece);
       else parts.push([piece]);
     }
-    return free.length ? [...parts, free] : parts;
+    const isTorn = this.torn.has(pieces[0].key);
+    return [...parts, ...Map.groupBy(free, (piece) => isTorn && this.owners.areAnybodys(piece)).values()];
   }
 
   /** What a place says of the group of the work in it. */

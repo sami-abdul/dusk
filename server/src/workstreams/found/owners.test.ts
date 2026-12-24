@@ -69,6 +69,18 @@ describe('whose a repository and a project is', () => {
     }
   });
 
+  it('gives nobody a tracker because one task in another one was named by the way', () => {
+    const shop = row('linear:linearProjects', 'Northwind', null, [['NW-1', 'Menu']]);
+    const { accountOf } = know(life([['northwind/app', 'Fix the menu'], ['contoso/www', 'Fix the footer', ['PLA-1']], ['fabrikam/lab', 'Fix the lamp']], [shop, row('linear:linearProjects', 'Platform', null, [['PLA-1', 'Icon']]), rota]));
+    expect([accountOf('Platform'), accountOf('Rota')]).toEqual(['contoso', null]);
+  });
+
+  it('says it by the name that the settings file has for a group', () => {
+    const { owners, at, accountOf } = know(clients({ own: true }));
+    expect(['Wiki', 'Agents', 'Boiler Shop'].map(accountOf)).toEqual(['fabrikam-labs', 'fabrikam-labs', 'boiler-shop']);
+    expect(owners.ownerOf(at('Agents', 'fabrikam-labs/api'))).toBe('fabrikam-labs');
+  });
+
   it.each<[what: string, given: WorkFacts, expected: string | null]>([
     ['nobody when a project there is called after a client whose agents work beside the person', life(
       [['northwind/website', 'Fix the menu'], ['contoso/www', 'Fix the footer', [], { by: 'agent' }]], [rota, row('plane:planeProjects', 'Contoso', null, [['CON-1', 'Photos']])],
@@ -97,8 +109,8 @@ describe('whose a thread is', () => {
     expect([...owners.of(by('Launch: Orbit'))]).toEqual([]);
   });
 
-  it('is not of a group of T3 that only says when', () => {
-    const { owners, by } = know(life([['misc', 'Patient app', [], { group: 'Urgent' }], ['misc', 'Tiles', [], { group: 'Kitchen' }]]));
+  it.each(['Urgent', 'In progress', 'To do', 'On hold', 'This week', 'High priority', 'Sprint 12', 'December', 'Q3'])('is not of a group of T3 that only says when: %s', (group) => {
+    const { owners, by } = know(life([['misc', 'Patient app', [], { group }], ['misc', 'Tiles', [], { group: 'Kitchen' }]]));
     expect([...owners.of(by('Patient app'))]).toEqual([]);
     expect([...owners.of(by('Tiles'))]).toEqual(['kitchen']);
   });
@@ -132,6 +144,22 @@ describe('whose a thread is', () => {
     // With the project of that task it has something in common.
     expect(owners.areTwo(by('Boiler prices'), at('Wiki'))).toBe(false);
     expect(owners.areOthers(by('Boiler prices'), at('Wiki'))).toBe(true);
+  });
+});
+
+describe('the one owner of a row', () => {
+  it('is known when all of it is theirs, and is nobody when a part of it is not', () => {
+    const { owners, at, by } = know(clients());
+    const all = (...some: Things[]): Things => ({ threads: some.flatMap(({ threads }) => [...threads]), places: some.flatMap(({ places }) => [...places]) });
+    expect(owners.ownerOf(all(by('Fabrikam: Wiki'), at('Wiki', 'fabrikam-labs/platform')))).toBe('fabrikam-labs');
+    // The person's own account says nothing against it, and nothing by itself.
+    expect(owners.ownerOf(at('fabrikam-labs/api', 'danareyes/rocket'))).toBe('fabrikam-labs');
+    expect(owners.ownerOf(at('danareyes/rocket'))).toBeNull();
+    expect(owners.ownerOf(at('fabrikam-labs/api', 'boiler-shop/api'))).toBeNull();
+    // Linear holds the work for several, and nobody says whose the "Rocket" is.
+    expect(owners.ownerOf(at('boiler-shop/api', 'Rocket'))).toBeNull();
+    expect(owners.ownerOf(by('Launch: Security'))).toBe('launch');
+    expect(owners.namesOf('fabrikam-labs')).toEqual(['Fabrikam', 'fabrikam-labs']);
   });
 });
 

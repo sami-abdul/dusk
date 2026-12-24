@@ -1,0 +1,29 @@
+## ADDED Requirements
+
+### Requirement: One Group For One Owner
+A workstream SHALL stand in the group of its owner when everything in it is surely of that one owner: its open threads of the person's, its repositories and its projects. The group SHALL be the one that is called like the owner, or else the one that most of the owner's workstreams are in. What can be anybody's, such as a repository in the person's own account, SHALL say nothing against it. A project that nobody can be named for SHALL keep the workstream where it is.
+
+A workstream SHALL stay in a group that the person made or chose, that the settings file has, or that the tracker has over its projects. Where the person works for one owner only, a group that a folder makes SHALL stay too. Nothing SHALL cross the border of a group that is kept apart. A group SHALL be called as the person writes it before their titles, when they do, and else as the account is called.
+
+#### Scenario: A folder called after a product
+- **WHEN** three workstreams lie in the folder "Doorman", all of them work on tasks of Fabrikam, and the person has another client
+- **THEN** they stand under "Fabrikam", and there is no group "Doorman"
+
+#### Scenario: A project without a group
+- **WHEN** nothing says a group for the project "Agents", and nearly all branches that name tasks of its tracker are Fabrikam's
+- **THEN** "Agents" stands under "Fabrikam" and not under "Personal"
+
+#### Scenario: The person's own group
+- **WHEN** the person filed the threads of these workstreams in a group "Autumn" in T3
+- **THEN** they stand under "Autumn"
+
+#### Scenario: The name of a group
+- **WHEN** the account is called `fabrikam-labs`, and the person's titles begin with "Fabrikam:"
+- **THEN** the group is called "Fabrikam"
+
+### Requirement: What Can Be Anybody's
+Where two owners have something of one name, a thread, a folder or a repository of the person's own account that nothing says the owner of SHALL be in nothing of either, whichever comes first. The same SHALL count for a name that goes on after that one, and for the name that several projects of an owner begin with.
+
+#### Scenario: A thread in a folder
+- **WHEN** a thread in a folder is called "Patient booking", one client has a project of that name and another one has the repository `contoso/patient-booking`
+- **THEN** the thread is a workstream of its own, without the project and without the repository
