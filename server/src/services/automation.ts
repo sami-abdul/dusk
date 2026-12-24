@@ -156,6 +156,16 @@ interface TaskContext {
 
 type TaskResult = { summary: string; error?: string };
 
+/** What the summaries wait for. The other three have fixed rules, which need no plan. */
+const WAITS = {
+  pause: 'Tidying is paused, so no summaries are written.',
+  off: 'Turn tidying on to get summaries.',
+  pick: 'Pick a plan to get summaries.',
+  room: 'None of your plans can write summaries right now.',
+};
+/** What earlier versions stored as the result of a run that had only waited. */
+const ONLY_WAITED: readonly unknown[] = [WAITS.pick, 'Tidying is off, so no summary was written.'];
+
 const tasks = [
   { id: 'reconcile_cards', label: 'Clear old asks',
     description: 'Closes an ask once a newer one in the same thread takes its place, and a review once its pull request is merged or closed.', run: reconcileOpenCards },
@@ -226,10 +236,11 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
     // An unreadable preferences row cannot authorize a provider call.
   }
   const defaults = tasks.map(({ id, label, description }): AutomationTaskConfig => {
-    const previous = Array.isArray(saved.tasks) ? saved.tasks.find((entry) => entry?.id === id) : undefined;
+    const stored = Array.isArray(saved.tasks) ? saved.tasks.find((entry) => entry?.id === id) : undefined;
+    const previous = ONLY_WAITED.includes(stored?.lastSummary) ? undefined : stored;
     const interrupted = previous?.lastStatus === 'running';
     return {
-      id, label, description, enabled: previous?.enabled ?? true,
+      id, label, description, enabled: stored?.enabled ?? true,
       lastRunAt: previous?.lastRunAt ?? null, lastStatus: interrupted ? 'error' : previous?.lastStatus ?? 'idle',
       lastSummary: storedWords(previous?.lastSummary, Boolean(previous?.lastError)),
       lastError: interrupted ? STOPPED_SHORT : storedWords(previous?.lastError),
@@ -272,7 +283,8 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
   }
   const state: AutomationSettingsState = {
     enabled: options.enabled ?? true, ...plan, intervalMinutes: options.intervalMinutes ?? 15, tasks: defaults,
-    recentRuns: (Array.isArray(saved.recentRuns) ? saved.recentRuns : []).filter((run) => run && typeof run === 'object').slice(0, 20)
+    recentRuns: (Array.isArray(saved.recentRuns) ? saved.recentRuns : [])
+      .filter((run) => run && typeof run === 'object' && !ONLY_WAITED.includes(run.summary)).slice(0, 20)
       .map((run) => ({
         ...run, taskLabel: storedWords(run.taskLabel) ?? run.taskId,
         summary: storedWords(run.summary, Boolean(run.error)), error: storedWords(run.error),
@@ -365,6 +377,10 @@ export class AutomationService {
     // Settings shows the pause as soon as the T3 folder changes profile, not only after a pass.
     const refused = t3ProfileProblem(this.config);
     if (refused) Object.assign(settings, { providerNote: PAUSED + refused, suggestedPlan: null });
+    for (const task of settings.tasks) {
+      const waits = waitsFor(task.id, settings);
+      if (waits) task.waitsFor = waits;
+    }
     return settings;
   }
 
@@ -635,6 +651,7 @@ export class AutomationService {
 
   async run(taskId?: string, scheduled = false) {
     const runs: AutomationRunRecord[] = [];
+    let waiting = '';
     let plan: Plan | undefined;
     // The pick this run starts from. A model call goes out only while it is still the person's pick.
     let basis: Basis | null = null;
@@ -649,7 +666,11 @@ export class AutomationService {
         basis = pick && { ...pick, profile: profileOnDisk(this.config) };
         plan = chosen ?? pick ?? NO_PLAN;
       }
-      runs.push(await this.runOne(task, trigger, plan, basis));
+      const waits = waitsFor(task.id, { ...this.settings, ...plan });
+      // One that can do nothing is not run, so nothing says that it did. A press on it alone is told why.
+      if (!waits) runs.push(await this.runOne(task, trigger, plan, basis));
+      else if (taskId) runs.push(notRun(task, trigger, waits));
+      else waiting = waits;
     }
     this.store.reconcileWorkstreamsFromOpenCards();
     this.announce();
@@ -657,7 +678,7 @@ export class AutomationService {
       // One that runs already is none that failed.
       ok: runs.every((run) => run.status !== 'error'),
       // Why one failed goes along. Without its plan each fails for the same reason, which is said once.
-      summary: joined(...new Set(runs.flatMap((run) => [run.summary, run.error]))) || 'Everything that tidying does is turned off.',
+      summary: joined(...new Set(runs.flatMap((run) => [run.summary, run.error]))) || waiting || 'Everything that tidying does is turned off.',
       settings: this.settings, runs, run: runs[0],
     };
   }
@@ -671,10 +692,8 @@ export class AutomationService {
     const start = Date.now();
     const settings = { ...this.settings, ...plan };
     const record: AutomationRunRecord = {
-      id: randomUUID(), taskId: task.id, taskLabel: task.label, trigger,
-      startedAt: new Date(start).toISOString(), finishedAt: null, status: 'running', summary: null,
-      error: null, durationMs: null, provider: settings.provider || null,
-      model: settings.model || null, effort: settings.effort,
+      ...notRun(task, trigger, null), startedAt: new Date(start).toISOString(), finishedAt: null, status: 'running', durationMs: null,
+      provider: settings.provider || null, model: settings.model || null, effort: settings.effort,
     };
     if (this.active.has(task.id)) {
       record.status = 'skipped';
@@ -721,6 +740,24 @@ export class AutomationService {
     this.save();
     return record;
   }
+}
+
+/** A run that did nothing, with the reason. */
+function notRun(task: AutomationTaskConfig, trigger: AutomationRunRecord['trigger'], summary: string | null): AutomationRunRecord {
+  const now = new Date().toISOString();
+  return {
+    id: randomUUID(), taskId: task.id, taskLabel: task.label, trigger, startedAt: now, finishedAt: now, status: 'skipped', summary,
+    error: null, durationMs: 0, provider: null, model: null, effort: null,
+  };
+}
+
+/** What has to happen before this part can do anything, or null when it can run now. */
+function waitsFor(taskId: string, { enabled, provider, model, providerNote }: AutomationSettingsState): string | null {
+  if (taskId !== 'summarize_comms') return null;
+  if (providerNote?.startsWith(PAUSED)) return WAITS.pause;
+  if (!enabled) return WAITS.off;
+  if (providerNote?.startsWith(NONE_CAN)) return WAITS.room;
+  return provider && model ? null : WAITS.pick;
 }
 
 /** Why a plan cannot serve, to finish a sentence that starts with its name. `saved` is the plan the person picked. */
@@ -996,8 +1033,7 @@ async function reconcileComms({ store, config, settings, signal, permit, shown }
 
 /** Writes nothing without a plan. The panel then shows what is found without one. */
 async function summarizeComms({ config, settings, planName, signal, permit, shown, comms }: TaskContext): Promise<TaskResult> {
-  if (!settings.enabled) return { summary: 'Tidying is off, so no summary was written.' };
-  if (!comms || !configured(settings)) return { summary: 'Pick a plan to get summaries.' };
+  if (!comms) return { summary: '' };
   return summarizeWhoWaits(comms, {
     name: planName, permit, shown, signal,
     ask: (question, schema, validator, allow) => runStructuredLlm(config, settings, question, schema, validator, signal, allow),

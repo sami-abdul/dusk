@@ -515,6 +515,8 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
         },
       });
       expect(okCfg.statusCode).toBe(200);
+      // Recent activity names the plan, the model and its effort as the plan list does.
+      expect(server.store.listRecentAudit(1)[0]).toMatchObject({ summary: 'Model set for a thread', detail: 'Antigravity Alpha, Gemini Neon, Extra' });
 
       const retiredCfg = await server.app.inject({
         method: 'POST',
@@ -640,6 +642,12 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
       expect(theCard()).toMatchObject({ status: 'done', resolutionNote: 'Staging' });
       // T3 notes the answer as an agent's, so Dusk remembers in which thread a person gave one.
       expect([...server!.store.answeredThreads().keys()]).toEqual(['thread-native-1']);
+      // Recent activity has one entry for each press that went out, and says that T3 was not done with the first.
+      const { id, title } = theCard();
+      expect(server!.store.listRecentAudit().map(({ targetId, summary, detail }) => [targetId, summary, detail])).toEqual([
+        [id, `Answered: ${title}`, null],
+        [id, `Answered: ${title}`, 'T3 still shows the question.'],
+      ]);
     });
 
     it('requires the exact requestId on read even with identical questions', async () => {
