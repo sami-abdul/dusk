@@ -36,14 +36,15 @@ export function installBrowser({ wide = true }: { wide?: boolean } = {}) {
 }
 
 /** Mounts a hook or a component's body. `now()` is what it returned last. */
-export async function mount<T>(use: () => T): Promise<{ now: () => T; again: (next: () => T) => Promise<void>; unmount: () => Promise<void> }> {
+export async function mount<T>(use: () => T): Promise<{ now: () => T; again: (next: () => T, elsewhere?: string) => Promise<void>; unmount: () => Promise<void> }> {
   let current: { value: T } | null = null;
   function Probe({ run }: { run: () => T }) {
     current = { value: run() };
     return null;
   }
   const root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
-  const show = (run: () => T) => act(async () => root.render(<Probe run={run} />));
+  // `elsewhere` names another place on the page: the one before leaves as this one comes
+  const show = (run: () => T, elsewhere?: string) => act(async () => root.render(<Probe key={elsewhere} run={run} />));
   await show(use);
   return { now: () => current!.value, again: show, unmount: () => act(async () => root.unmount()) };
 }
