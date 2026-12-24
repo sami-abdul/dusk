@@ -43,6 +43,7 @@ export interface LinkedHttpRequest {
 }
 
 export interface LinkedHttpResponse {
+  /** How long the service asks to wait, when it does. */
   retryAfterMs?: number;
   /** How long the whole list is, when the service says so beside one page of it. */
   total?: number;
@@ -55,7 +56,7 @@ export type LinkedHttp = (req: LinkedHttpRequest) => Promise<LinkedHttpResponse>
 
 /**
  * Runs `gh api <path>` with the GitHub CLI's own sign-in until `signal` stops it, with `query` for the path
- * `graphql`. Null when `gh` is not installed.
+ * `graphql`. Null when `gh` is not installed. It fails when GitHub sent no answer, as a request does.
  */
 export type GhApi = (path: string, signal?: AbortSignal, query?: string) => Promise<LinkedHttpResponse | null>;
 
@@ -134,6 +135,8 @@ export interface LinkedReadResult {
   error?: string | null;
   /** The same failure as the tool's own row says it: what happened, and what to do. */
   why?: string;
+  /** How long the service asks to be left alone. */
+  waitMs?: number;
   /** Set when the list may lack items, as when a later page did not come, so one missing here may still be open. */
   truncated?: boolean;
   /**
