@@ -232,6 +232,41 @@ A question or an approval that T3 waits on SHALL show what is asked in the agent
 - **WHEN** a question alerts
 - **THEN** the alert names the thread and the question, and it goes out once its words are known
 
+### Requirement: A Sign-In Is Shown Whole and Kept Nowhere
+When an agent asks for a sign-in, a key or a password through T3's own card, or T3 asks to connect a machine, the card SHALL show all that T3 shows of it, on this computer with and without the history reader and on a linked machine. The title and the alert SHALL name what it is for, without any link or code. Dusk SHALL store none of its other words. The card SHALL close only once T3 is done with the request, and SHALL say how it ended.
+
+#### Scenario: Sign-in page with a code
+- **WHEN** an agent asks the person to open a page and enter a code there
+- **THEN** the card shows why, with the line breaks and the formatting of the agent, a button that names the host of the page, and the code with a button that copies it
+
+#### Scenario: Several values
+- **WHEN** the request asks for more than one value
+- **THEN** the card names each of them, and says which one may stay empty
+
+#### Scenario: Link under another name
+- **WHEN** the words of the agent hold a link whose text is not its address
+- **THEN** the host it leads to stands beside it
+
+#### Scenario: Locked phone
+- **WHEN** the request alerts, or its card is stored
+- **THEN** the alert and the store have its name and neither the link, the code nor the reason
+
+#### Scenario: Saved, declined or stopped
+- **WHEN** a person saves or declines it in T3, or the run that asked is stopped
+- **THEN** the card closes, says which of these it was, and "Done" only where a person did it
+
+#### Scenario: Machine away
+- **WHEN** the machine that asks cannot be reached, also after Dusk was started again
+- **THEN** the card stays open with its name, says that the rest is not here, and shows it again once the machine is back
+
+#### Scenario: Words that cannot be shown
+- **WHEN** a link is no web page, parts of it are hidden, or a field cannot be read
+- **THEN** the card shows the rest, says that T3 has more, and opens the thread there
+
+#### Scenario: Machine to connect
+- **WHEN** T3 asks whether another machine may be connected
+- **THEN** the card says which one and why, and opens the thread in T3 for the answer
+
 ### Requirement: A Failed Run Says So
 A run that failed SHALL make one card that says that the run failed and the reason T3 gives, on every machine.
 

@@ -102,10 +102,8 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
   let signIn: SignIn | null = null;
   if (type === 'secret_request') {
     signIn = readSignIn(row);
-    const { label, words } = signIn;
-    request = { turnItemId, type, label, status };
-    summary = signInLine(signIn);
-    body = [words.reason, words.url].filter(Boolean).join('\n\n') || summary;
+    request = { turnItemId, type, label: signIn.label, status };
+    summary = body = signInLine(signIn);
   } else if (type === 'user_input_request') {
     const questions = normalizeRuntimeQuestions(row.questions_json);
     const requestId = validItemId(row.request_id) ? row.request_id : turnItemId;

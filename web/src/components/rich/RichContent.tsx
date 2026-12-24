@@ -256,12 +256,30 @@ function InlineLocalFile({ node }: ExtraProps) {
   return <InlineFile path={String(dataPath ?? '')} label={dataLabel ? String(dataLabel) : undefined} />;
 }
 
+/** Set around words that ask a person to sign in: each link in them says whose page it opens, whatever its own words are. */
+export const LinksSayWhere = createContext(false);
+
+/** The host that a link leads to, and whether its words are only its address. */
+function whereTo(href: string, words: string): { host: string; isAddress: boolean } {
+  try {
+    const { host, href: whole } = new URL(href);
+    const spelled = /^www\./i.test(words) ? `http://${words}` : words;
+    return { host, isAddress: URL.canParse(spelled) && new URL(spelled).href === whole };
+  } catch {
+    return { host: href, isAddress: false };
+  }
+}
+
 /** Links leave the app in a new tab. Anything that is not a web or mail address is plain text. */
-function Anchor({ href, children }: ComponentProps<'a'> & ExtraProps) {
+function Anchor({ href, node, children }: ComponentProps<'a'> & ExtraProps) {
+  const saysWhere = useContext(LinksSayWhere);
   if (!href || !/^(https?:\/\/|mailto:)/i.test(href)) return <span>{children}</span>;
+  const { host, isAddress } = whereTo(href, node ? hastText(node) : '');
+  // The address of a sign-in page is long, and what it goes on with after the host tells a person nothing.
+  const words = !saysWhere || !host ? children : isAddress ? host : <>{children} ({host})</>;
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer">
-      {children}
+    <a href={href} target="_blank" rel="noopener noreferrer" title={saysWhere ? href : undefined}>
+      {words}
     </a>
   );
 }
