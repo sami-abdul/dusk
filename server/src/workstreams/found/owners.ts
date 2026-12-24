@@ -116,7 +116,7 @@ export class Owners {
     }
     const own = [...work.threads.values()].filter((thread) => thread.own);
     const used = [...new Set(own.flatMap(({ place }) => this.accountAt.get(place ?? '') ?? []))];
-    this.left = this.findLeft(projects, used.length ? used : this.accounts);
+    this.left = this.findLeft(projects, used.length ? used : this.accounts, me.isUnsure);
     this.readLabels(own, new Set([...projects.map(({ name }) => nameKey(name)), ...repositories.map(({ name }) => nameKey(name.split('/').at(-1)!))]));
   }
 
@@ -214,16 +214,16 @@ export class Owners {
   /**
    * Where the person works for one account only, a tracker that nobody speaks for is of that one. Of one such tracker and
    * one account that has nothing in the other, each belongs to the other. One with a project or a team for an account is
-   * none of these: it holds the work for several.
+   * none of these: it holds the work for several. As long as nobody knows the person's own account, it can be the one that is left.
    */
-  private findLeft(projects: readonly Place[], accounts: readonly string[]): ReadonlyMap<string, string> {
+  private findLeft(projects: readonly Place[], accounts: readonly string[], isUnsure = false): ReadonlyMap<string, string> {
     const trackers = [...Map.groupBy(projects, (place) => this.trackerOf(place))].map(([key, all]) => ({
       key, isOpen: sure(this.named.get(key), OFTEN, NEARLY_ALL) === undefined, isCalled: all.some((place) => this.calledAfter(place)), its: new Set(all.flatMap((place) => this.workingOn(place) ?? [])),
     }));
     const open = trackers.filter(({ isOpen }) => isOpen);
     if (accounts.length === 1) return new Map(open.map(({ key }) => [key, accounts[0]]));
     const one = only(open.filter(({ isCalled }) => !isCalled));
-    if (!one) return new Map();
+    if (!one || isUnsure) return new Map();
     const account = only(accounts.filter((name) => !trackers.some((other) => other !== one && other.its.has(name))));
     return new Map(account !== undefined && [...one.its].every((name) => name === account) ? [[one.key, account]] : []);
   }
