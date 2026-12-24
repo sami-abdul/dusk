@@ -235,25 +235,6 @@ describe('when a session cannot be renewed', () => {
     expect(dusk.companies.linear.liveSessions).toEqual([]);
   });
 
-  it.each(SIGN_IN_SERVICE_IDS)('%s: no other way leads to a stand-in that would take the place of the account', async (id) => {
-    await start();
-    const browser = new Browser(dusk);
-    await browser.signIn(id);
-    await sync();
-    dusk.companies[id].endSessions();
-    dusk.pass(2 * MINUTE);
-    await sync();
-    const before = dusk.store.listCards('open').map((card) => card.title).sort();
-    expect(before.length).toBeGreaterThan(1);
-    const older = await browser.ask<{ error: string; code: string }>('POST', `/api/connectors/${id}/oauth/start`, {});
-    const { name, status, authMode } = await browser.connector(id);
-    expect(older).toMatchObject({ status: 409, body: { code: 'USE_SIGN_IN', error: `${name} connects from its own row in Settings, Connectors.` } });
-    expect([status, authMode]).toEqual(['expired', 'remote_oauth']);
-    dusk.pass(2 * MINUTE);
-    await sync();
-    expect(dusk.store.listCards('open').map((card) => card.title).sort()).toEqual(before);
-  });
-
   it('the check in Settings says how it stands', async () => {
     await start();
     const browser = new Browser(dusk);

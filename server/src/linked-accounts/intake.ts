@@ -60,6 +60,11 @@ export class ToolReads {
     this.reads.set(read.id, read);
   }
 
+  /** A new read of this account begins, because the person asked for one. */
+  again(id: string): void {
+    this.reads.delete(id);
+  }
+
   /** What came in from a connected tool. Null for a tool Dusk reads nothing from. */
   of(id: string): ToolRead {
     if (!LINKED[id] && !isTracker(id)) return null;

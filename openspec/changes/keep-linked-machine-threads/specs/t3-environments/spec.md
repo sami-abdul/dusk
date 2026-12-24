@@ -130,3 +130,42 @@ The card of a failed run that closed because T3 no longer said that the run fail
 #### Scenario: Old failure in a renamed thread
 - **WHEN** a run failed before the update and its thread is renamed after it
 - **THEN** its card is shown without an alert
+
+### Requirement: A Machine That Ended Its Pairing Alerts Once
+The card of a machine whose T3 no longer takes the pairing SHALL be as old as the first refusal, which SHALL be stored with the machine until T3 takes a pairing again. The card SHALL raise one alert once the machine has refused the pairing for more than six minutes, counted from the first refusal the running server sees, and no second one after a restart. After three minutes without a refusal the six minutes SHALL start over. When the person connected the machine again and T3 ends that pairing too, the card SHALL alert once more. A machine that does not answer SHALL raise no such alert.
+
+#### Scenario: Pairing ended in T3
+- **WHEN** the person ends the pairing in that machine's T3, or it runs out
+- **THEN** the machine's card is shown, and one alert goes out some minutes later
+
+#### Scenario: Restart after the alert
+- **WHEN** the server restarts while T3 still refuses the pairing
+- **THEN** the card is shown with the same age and no second alert goes out
+
+#### Scenario: Pairing ended while the server was off
+- **WHEN** the server starts after a longer stop and a machine refuses the pairing
+- **THEN** no alert goes out at once, and one goes out when the machine still refuses it six minutes later
+
+#### Scenario: Computer that slept
+- **WHEN** the computer sleeps for a night shortly after a machine refused the pairing
+- **THEN** no alert goes out as it wakes up, and one goes out when the machine still refuses it six minutes later
+
+#### Scenario: Check without an answer
+- **WHEN** a machine refuses the pairing, does not answer some checks and then refuses it again
+- **THEN** the six minutes count from its first refusal
+
+#### Scenario: Ended again
+- **WHEN** the person connected the machine again and T3 ends that pairing weeks later
+- **THEN** one new alert goes out
+
+#### Scenario: One address refuses
+- **WHEN** a machine refuses the pairing on one address and takes it on another a moment later
+- **THEN** no alert goes out
+
+#### Scenario: Browser that signed up while the machine was away
+- **WHEN** a browser signs up for alerts while a machine is away, and the machine then refuses the pairing
+- **THEN** the alert goes to that browser too
+
+#### Scenario: Ended while alerts were off
+- **WHEN** a pairing ends while the person has alerts for agents' questions turned off, and turns them on later
+- **THEN** no alert goes out for it, also after a restart

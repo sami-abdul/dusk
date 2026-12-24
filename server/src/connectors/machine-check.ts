@@ -8,7 +8,7 @@ import { BRAND } from '@dusk/shared/brand';
 import { readAgentMcpFiles, type AgentMcpFile } from '../adapters/agent-mcp-files.js';
 import { ghAccount, ghSignIn, ghTrouble, type GhSignIn } from '../adapters/gh-cli.js';
 import {
-  apiKeyService, apiKeyVerdict, ApiKeyInputError, matchService, readApiKeyValues,
+  apiKeyService, apiKeyVerdict, ApiKeyInputError, isSetupService, matchService, readApiKeyValues,
   SETUP_BLURBS, SETUP_SERVICE_ORDER, type ApiKeyValues,
 } from './api-keys.js';
 import { getConnectorCatalogEntry } from './catalog.js';
@@ -63,7 +63,7 @@ export const TOKENLESS_AUTH_MODES: ReadonlySet<ConnectorAuthMode> = new Set(['gh
  * tool's name of that day with "OAuth" behind it, which says nothing about the account.
  */
 export function accountName(label: string | null, authMode: ConnectorAuthMode | null): string | null {
-  return authMode === 'local_demo' || (authMode === 'oauth_pkce' && label?.endsWith(' OAuth')) ? null : label;
+  return authMode === 'oauth_pkce' && label?.endsWith(' OAuth') ? null : label;
 }
 
 const SETTINGS_FILE_SERVICES = ['linear', 'plane'] as const;
@@ -192,9 +192,10 @@ export class ConnectorSetup {
     return this.settingsFileHasKey(id) && (this.deps.settingsFileUsable?.(id) ?? true);
   }
 
-  /** The ways a tool can be connected on this computer now, best first. */
+  /** The ways a tool can be connected on this computer now, best first. None for a tool Dusk does not read yet. */
   methods(id: string): ConnectMethod[] {
     const methods: ConnectMethod[] = [];
+    if (!isSetupService(id)) return methods;
     const oauth = this.deps.oauthManager.isOAuthConfigured(id);
     // An install with its own client ID keeps using it for the one sign-in button.
     if (isSignInServiceId(id) && !oauth && !this.deps.noSignIn?.(id)) methods.push('sign_in');
@@ -223,8 +224,6 @@ export class ConnectorSetup {
     const tokenless = authMode !== null && TOKENLESS_AUTH_MODES.has(authMode);
     if (meta.hasToken && meta.isExpired) status = 'expired';
     else if (!meta.hasToken && !tokenless && (status === 'connected' || status === 'error')) status = 'expired';
-    // A local demo stand-in is not an account.
-    if (authMode === 'local_demo') [status, authMode, accountLabel] = ['disconnected', null, null];
     // A key that lacks what it needs to be read with, such as Plane's address, connects nothing.
     if (authMode === 'settings_file' && isSettingsFileService(id) && this.settingsFileHasKey(id) && !this.settingsFileReady(id)) {
       [status, authMode, accountLabel] = ['disconnected', null, null];
@@ -294,7 +293,7 @@ export class ConnectorSetup {
 
   async connect(id: string, request: ConnectRequest): Promise<ConnectorSetupService> {
     const entry = getConnectorCatalogEntry(id);
-    if (!entry || !(SETUP_SERVICE_ORDER as readonly string[]).includes(id)) throw new ConnectorSetupError(404, 'Unknown service.');
+    if (!entry || !isSetupService(id)) throw new ConnectorSetupError(404, 'Unknown service.');
     // Taken before anything is awaited. A Disconnect or another account connected while the check
     // runs moves it on, and then this check's account is not saved over the one there now.
     const generation = this.deps.connectorStore.getGeneration(id);

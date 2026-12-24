@@ -118,8 +118,9 @@ export function toolWords(service: ConnectorSetupService, place: string): ToolWo
     case 'connected':
       return {
         state, pill: { tone: 'ok', text: 'Connected' }, line: connectedLine(service),
-        // What came in says what it brings. A tool Dusk counts nothing in says what it is for.
-        note: service.intake ? null : service.status === 'error' ? 'The last check of this account did not work.' : service.blurb,
+        // What came in says what it brings, or that it could not be read. A tool Dusk counts nothing in says what it is for.
+        note: service.status === 'error' && service.intake?.state !== 'failed'
+          ? 'The last check of this account did not work.' : service.intake ? null : service.blurb,
         main: null, other: null,
       };
     case 'sign_in_again':
@@ -150,16 +151,19 @@ export function toolWords(service: ConnectorSetupService, place: string): ToolWo
 }
 
 /** Asked in the row before anything is disconnected: what stops, and what is left as it is. */
-export function disconnectWords({ id, name, authMode }: Pick<ConnectorSetupService, 'id' | 'name' | 'authMode'>): string {
-  const stops = `${BRAND.name} stops reading ${name}`;
+export function disconnectWords(service: Pick<ConnectorSetupService, 'id' | 'name' | 'authMode' | 'status' | 'methods'>): string {
+  const { id, name, authMode, methods } = service;
+  // Nothing is read any more with a sign-in that stopped working, so only the account goes.
+  const over = service.status === 'expired';
+  const stops = over ? `${BRAND.name} forgets this ${name} account` : `${BRAND.name} stops reading ${name}`;
   switch (authMode) {
     case 'gh_cli':
-      return `${stops}. The GitHub CLI stays signed in.`;
+      return over ? `${stops}. Nothing changes in the GitHub CLI.` : `${stops}. The GitHub CLI stays signed in.`;
     case 'settings_file':
-      return `${stops}. The key stays in ${id}.env.`;
+      return over && !methods.includes('settings_file') ? `${stops}.` : `${stops}. The key stays in ${id}.env.`;
     case 'api_key':
       return `${stops} and deletes its key.`;
     default:
-      return `${stops} and signs out.`;
+      return over ? `${stops}.` : `${stops} and signs out.`;
   }
 }

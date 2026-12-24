@@ -10,14 +10,14 @@ export type {
   ConnectorPrivacyPolicy, ConnectorProbeResponse, ConnectorProbeResult, ConnectorPublicItem,
   ConnectorRecoveryAlertCard, ConnectorScopeDetail, ConnectorSendPolicy, ConnectorsOverviewResponse,
   ConnectorSetupResponse, ConnectResponse,
-  DiscoveredT3McpServer, DismissNudgeResponse, McpImportPreviewResponse, McpImportPreviewResult,
-  McpImportPreviewServer, OAuthStartResponse, OAuthStartResult, RemoteMcpTransport, T3McpBridge, T3McpReuseEntry,
-  WorkspaceRoute, WorkspaceRouteMode,
+  DismissNudgeResponse, McpImportPreviewResponse, McpImportPreviewResult,
+  McpImportPreviewServer, OAuthStartResponse, OAuthStartResult, RemoteMcpTransport, WorkspaceRoute, WorkspaceRouteMode,
 } from '@dusk/shared/types';
 export type RemoteMcpServerRow = RemoteMcpServer;
 export type ConnectorHealthEventRow = ConnectorHealthEvent;
 
-export type ConnectorTier = 'tier_a' | 'tier_b' | 'tier_c';
+/** An older version also wrote T3's own tools here, as `tier_a`. Nothing reads those rows. */
+export type ConnectorTier = 'tier_b' | 'tier_c';
 
 export interface ConnectorOAuthConfig {
   authorizationUrl: string;
@@ -111,7 +111,7 @@ export interface StoredOAuthToken {
 }
 
 /** The ways in that keep a secret in Dusk's encrypted store. */
-export type StoredAuthMode = 'oauth_pkce' | 'local_demo' | 'api_key' | 'remote_oauth';
+export type StoredAuthMode = 'oauth_pkce' | 'api_key' | 'remote_oauth';
 
 /**
  * Safe non-secret summary derived from a stored token.

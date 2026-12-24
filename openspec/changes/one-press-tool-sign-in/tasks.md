@@ -38,7 +38,7 @@
 - [x] 7.2 A new sign-in of the same person outlives the end of an older session, and a renewed session outlives a store that cannot be written
 - [x] 7.3 The pages that ask for an address say that it is for Dusk alone, and a Disconnect from Plane says where a copy may be left
 - [x] 7.4 Odd values from a company count as unknown, and none of its texts takes long to read
-- [x] 7.5 "Reconnect" opens the tool's own row, and no stand-in can take the place of a real account
+- [x] 7.5 A sign-in that ran out is put right in the tool's own row, and no stand-in can take the place of a real account
 - [x] 7.6 No sign-in where a workspace picks issues by something a sign-in does not show: the row gives the reason and offers the key
 - [x] 7.7 Items that came and could not be read are counted in the row and in Health, and none readable is a failed read
 - [x] 7.8 Several Jira sites share the places an account has, and an item that is only read says where to change it

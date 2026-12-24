@@ -1,4 +1,4 @@
-import type { ConnectorSetupResponse, ConnectorSetupService } from '@dusk/shared';
+import type { ConnectorProbeResponse, ConnectorSetupResponse, ConnectorSetupService } from '@dusk/shared';
 import { act, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -36,7 +36,7 @@ async function open(first: ConnectorSetupService, patch: Partial<ToolsApi> = {},
   const now = { service: first };
   const api: ToolsApi = {
     getSetup: vi.fn(async () => setupOf([now.service])), runMachineCheck: vi.fn(async () => setupOf([now.service])),
-    connect: vi.fn(), revoke: vi.fn(async () => undefined), startOAuth: vi.fn(), ...patch,
+    connect: vi.fn(), revoke: vi.fn(async () => undefined), probe: vi.fn(), startOAuth: vi.fn(), ...patch,
   };
   let tools!: Tools;
   const screen = await mount(() => {
@@ -98,8 +98,6 @@ describe('a row with a sign-in', () => {
     const list = await open(linear());
     await list.press('data-onb-connect');
     const props = findAll(list.view(), (el) => el.type === ServiceRow)[0].props as Parameters<typeof ServiceRow>[0];
-    const body = {};
-    vi.stubGlobal('document', { body, activeElement: {} });
     // One row that stays while the list's own look says that the tool is connected.
     let says!: (service: ConnectorSetupService) => void;
     const row = await mount(() => {
@@ -108,8 +106,8 @@ describe('a row with a sign-in', () => {
       return ServiceRow({ ...props, service });
     });
     const focus = vi.fn();
-    (byType(row.view(), ToolRow).rowRef as { current: unknown }).current = { focus };
-    if (gone) vi.stubGlobal('document', { body, activeElement: body });
+    const body = {};
+    (byType(row.view(), ToolRow).rowRef as { current: unknown }).current = { focus, ownerDocument: { body, activeElement: gone ? body : {} } };
     await act(async () => says(signedIn()));
     expect(row.markup()).toContain('data-status="connected"');
     expect(focus).toHaveBeenCalledTimes(gone ? 1 : 0);
@@ -125,6 +123,16 @@ describe('a row with a sign-in', () => {
     expect(await key(byAttr(row.view(), 'state'), 'Escape')).toEqual({ prevented: false, stopped: false });
   });
 
+  it('puts the question in place of that sign-in when the person would rather disconnect, and takes it back', async () => {
+    const list = await open(ranOut);
+    await list.press('data-onb-disconnect');
+    const asked = (await list.row()).markup();
+    expect(asked).toContain('Dusk forgets this Linear account.');
+    expect(asked).not.toContain('data-onb-connect-panel');
+    await list.press('data-onb-keep');
+    expect((await list.row()).markup()).toContain('data-onb-connect-panel');
+  });
+
   it('prepares no sign-in in a replay of setup', async () => {
     const list = await open(ranOut, {}, 'Nothing changes here.');
     expect((await list.row()).markup()).not.toContain('data-onb-connect-panel');
@@ -132,6 +140,16 @@ describe('a row with a sign-in', () => {
     const html = (await list.row()).markup();
     expect(html).toContain('Nothing changes here.');
     expect(html).not.toContain('data-onb-connect-panel');
+  });
+
+  it('says what is wrong when the person has it checked again', async () => {
+    const summary = 'Linear does not let this sign-in read.';
+    const failing = signedIn({ intake: { state: 'failed', line: 'Linear could not be read.' } });
+    const list = await open(failing, { probe: vi.fn(async () => ({ ok: false, probe: { status: 'error', summary } }) as ConnectorProbeResponse) });
+    await list.press('data-onb-check-tool');
+    const html = (await list.row()).markup();
+    expect(html).toContain(summary);
+    expect(html).not.toContain('did not answer');
   });
 
   it('says what a Disconnect left at the company, until something else is done', async () => {

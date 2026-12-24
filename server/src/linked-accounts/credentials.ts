@@ -9,9 +9,8 @@ const NOT_READ = new Set(['disconnected', 'disabled', 'expired']);
 /**
  * Credentials from Dusk's own connector store: an OAuth sign-in or a pasted key in the encrypted
  * token store, a browser sign-in read by `connectors/sign-in`, or a GitHub account connected through
- * the GitHub CLI, whose token Dusk never holds.
- * A local demo connection has no real account and is never read. A key in `linear.env` or
- * `plane.env` is not listed here: the tracker collectors read those files themselves.
+ * the GitHub CLI, whose token Dusk never holds. A key in `linear.env` or `plane.env` is not listed
+ * here: the tracker collectors read those files themselves.
  */
 export function connectorCredentialSource(deps: {
   connectorStore: ConnectorStore;

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BRAND, OAUTH_COMPLETE_CHANNEL, toolState,
-  type ConnectorSetupResponse, type ConnectorSetupService, type ConnectRequest, type ConnectResponse,
-  type OAuthStartResponse, type ToolState,
+  type ConnectorProbeResponse, type ConnectorSetupResponse, type ConnectorSetupService, type ConnectRequest,
+  type ConnectResponse, type OAuthStartResponse, type ToolState,
 } from '@dusk/shared';
 import { useAgainWhenBack } from '@/lib/away';
 import { connectorsApi } from '@/lib/connectors-api';
@@ -16,6 +16,8 @@ export interface ToolsApi {
   connect: (id: string, request: ConnectRequest) => Promise<ConnectResponse>;
   /** `note` says what is left at the company, when it did not say that it ended the session. */
   revoke: (id: string) => Promise<{ note?: string | null } | void>;
+  /** Asks the tool whether it still takes this account. */
+  probe: (id: string) => Promise<ConnectorProbeResponse>;
   startOAuth: (id: string) => Promise<OAuthStartResponse>;
 }
 
@@ -24,6 +26,7 @@ const DEFAULT_API: ToolsApi = {
   runMachineCheck: connectorsApi.runMachineCheck,
   connect: connectorsApi.connect,
   revoke: connectorsApi.revoke,
+  probe: connectorsApi.probe,
   // The company's page sends the browser back to the address this page is open on.
   startOAuth: (id) =>
     connectorsApi.startOAuth(id, { redirectUri: `${window.location.origin}/api/connectors/${encodeURIComponent(id)}/oauth/callback` }),
@@ -55,7 +58,7 @@ export interface ToolRowState {
   values: ConnectValues;
   /** The address of the sign-in page that was opened for this tool, while the row waits for it. */
   signInUrl: string | null;
-  /** Moves on when this row was connected or disconnected here, so it takes the keyboard back. */
+  /** Moves on when this row was connected, disconnected or checked here, so it takes the keyboard back. */
   landed: number;
 }
 
@@ -78,6 +81,8 @@ export interface Tools {
   /** A sign-in on the company's page is done and stored, so its row changes now. */
   signedIn: () => Promise<void>;
   disconnect: (service: ConnectorSetupService) => Promise<void>;
+  /** Asks the tool again, after its account could not be checked or read. */
+  check: (service: ConnectorSetupService) => Promise<void>;
   /** Opens or closes the panel of a row. One panel is open at a time. */
   toggle: (id: string) => void;
   ask: (id: string | null) => void;
@@ -87,14 +92,14 @@ export interface Tools {
 }
 
 /** Why a call failed, as a sentence. */
-function words(err: unknown): string {
+export function words(err: unknown): string {
   const message = err instanceof Error ? err.message : '';
   if (/^HTTP \d+$/.test(message)) return `${BRAND.name} answered with an error, ${message}.`;
   return message || 'Something went wrong. Try again.';
 }
 const placesOf = (setup: ConnectorSetupResponse): ToolPlace[] => setup.services.map((s) => ({ id: s.id, state: toolState(s) }));
 
-function without<T>(record: Record<string, T>, id: string): Record<string, T> {
+export function without<T>(record: Record<string, T>, id: string): Record<string, T> {
   if (!(id in record)) return record;
   const { [id]: _gone, ...rest } = record;
   return rest;
@@ -120,14 +125,15 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
   const [open, setOpen] = useState<string | null>(null);
   const [asking, setAsking] = useState<string | null>(null);
   const [busy, setBusy] = useState<Record<string, true>>({});
-  const [errors, setErrors] = useState<Record<string, string>>({});
+  /** What the last press in a row ran into. With `stays`, only the next press in it takes the text away. */
+  const [errors, setErrors] = useState<Record<string, { text: string; stays: boolean }>>({});
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [values, setValues] = useState<Record<string, ConnectValues>>({});
   const [signIns, setSignIns] = useState<Record<string, { url: string; since: number }>>({});
   const [landed, setLanded] = useState<{ id: string; at: number } | null>(null);
 
   const alive = useRef(true);
-  /** Moves on with every connect and disconnect here. An answer asked for before one is older than the row. */
+  /** Moves on with every connect, disconnect and check here. An answer asked for before one is older than the row. */
   const changes = useRef(0);
   const working = useRef(new Set<string>());
   const scanRunning = useRef(false);
@@ -140,10 +146,12 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     setLoadError(null);
     setSetup(next);
     // A tool that is connected now needs no panel, no typed key and no sign-in page any more.
-    for (const { id } of next.services.filter((s) => toolState(s) === 'connected')) {
+    for (const { id, status, intake } of next.services.filter((s) => toolState(s) === 'connected')) {
       setSignIns((prev) => without(prev, id));
       setValues((prev) => without(prev, id));
       setOpen((prev) => (prev === id ? null : prev));
+      // Nor what a press ran into before the account answered.
+      if (status === 'connected' && intake?.state !== 'failed') setErrors((prev) => (prev[id]?.stays === false ? without(prev, id) : prev));
     }
   }, []);
 
@@ -243,7 +251,8 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
   const shown = services ?? [];
   const soon = shown.some((s) => s.intake?.state === 'reading') || Object.keys(signIns).length > 0;
   // The list says that Dusk does not answer until an answer comes, so it goes on asking.
-  const pace = !setup ? null : soon ? 'soon' : loadError || shown.some((s) => s.intake?.state === 'failed') ? 'later' : null;
+  const failed = shown.some((s) => s.status === 'error' || s.intake?.state === 'failed');
+  const pace = !setup ? null : soon ? 'soon' : loadError || failed ? 'later' : null;
   useEffect(() => {
     if (!pace) return;
     const began = Date.now();
@@ -275,11 +284,11 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
     };
   }, [pace, refresh]);
 
-  const fail = useCallback((id: string, text: string) => setErrors((prev) => ({ ...prev, [id]: text })), []);
+  const fail = useCallback((id: string, text: string, stays = true) => setErrors((prev) => ({ ...prev, [id]: { text, stays } })), []);
 
   /** One piece of work at a time in a row. Its last error goes away when new work starts. */
   const work = useCallback(
-    async (id: string, run: () => Promise<void>) => {
+    async (id: string, run: () => Promise<void>, stays = false) => {
       if (preview) return fail(id, preview);
       if (working.current.has(id)) return;
       working.current.add(id);
@@ -289,7 +298,7 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
       try {
         await run();
       } catch (err) {
-        if (alive.current) fail(id, words(err));
+        if (alive.current) fail(id, words(err), stays);
         // What the row offers may have changed, such as a sign-in that is gone.
         await refresh();
       } finally {
@@ -347,8 +356,24 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
         change({ ...service, status: 'disconnected', authMode: null, accountLabel: null, intake: null });
         // Not waited for: the row is done, and a busy row that is not connected says "Connecting…".
         void refresh();
-      }),
+        // One that failed leaves a tool that is connected and answers, so its text stays.
+      }, true),
     [api, change, refresh, work]
+  );
+
+  const check = useCallback(
+    (service: ConnectorSetupService) =>
+      work(service.id, async () => {
+        const { probe } = await api.probe(service.id);
+        if (probe.status === 'error') {
+          // The check of a sign-in says what is wrong. The check of a key only has the code of the answer.
+          throw new Error(service.authMode === 'remote_oauth' ? probe.summary : `${service.name} did not answer the check. Try again in a few minutes.`);
+        }
+        changes.current += 1;
+        await refresh();
+        if (alive.current) setLanded({ id: service.id, at: changes.current });
+      }),
+    [api, refresh, work]
   );
 
   const toggle = useCallback(
@@ -380,12 +405,12 @@ export function useTools({ api = DEFAULT_API, preview = null }: { api?: ToolsApi
       open: open === id,
       asking: asking === id,
       busy: busy[id] === true,
-      error: errors[id] ?? null,
+      error: errors[id]?.text ?? null,
       note: notes[id] ?? null,
       values: values[id] ?? {},
       signInUrl: signIns[id]?.url ?? null,
       landed: landed?.id === id ? landed.at : 0,
     }),
-    start, scan: () => look(true), connect, signIn, signedIn, disconnect, toggle, ask, type, replay: preview !== null,
+    start, scan: () => look(true), connect, signIn, signedIn, disconnect, check, toggle, ask, type, replay: preview !== null,
   };
 }

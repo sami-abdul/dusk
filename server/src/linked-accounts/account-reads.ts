@@ -81,7 +81,8 @@ interface Found {
   generation: number | undefined;
   /** Null when the saved sign-ins could not be opened. */
   linked: LinkedFeedResult | null;
-  tracker?: { res: TrackerReadResult; refused: boolean; changes: readonly ItemChange[] };
+  /** `linkedKey` when the read used the linked account's key, not the one in the settings file. */
+  tracker?: { res: TrackerReadResult; refused: boolean; linkedKey: boolean; changes: readonly ItemChange[] };
 }
 
 export interface FiledAccount extends ReadOutcome {
@@ -163,6 +164,15 @@ export class AccountReads {
     const visit = this.visits.get(source);
     if (visit?.asking) visit.changes.push(change);
     else void this.restart(source, AFTER_CHANGE_MS);
+  }
+
+  /**
+   * The person chose another workspace for an account. All its messages go to that one, and a read
+   * brings only the newest, so the ones already here move now. Returns whether any did.
+   */
+  reroute(id: string): boolean {
+    const workspace = this.deps.provider()?.messageWorkspace(id, this.deps.config);
+    return workspace ? this.deps.store.moveLinkedComms(id, workspace) : false;
   }
 
   /** Whether this Health row is an account's own, which only its read replaces. */
@@ -352,7 +362,7 @@ export class AccountReads {
         // The alert waits for the next read.
       }
     }
-    this.file(id, visit, { generation, linked, tracker: { res, refused, changes: visit.changes } });
+    this.file(id, visit, { generation, linked, tracker: { res, refused, linkedKey, changes: visit.changes } });
   }
 
   /** Stores what one account sent, all of it or nothing, and says so. */
@@ -374,6 +384,9 @@ export class AccountReads {
     const health = rows.find((row) => row.id === (isTracker(id) ? `connector:${id}` : linkedCheckId(id)));
     const res = found.tracker?.res;
     const outcome: ReadOutcome = res ? { read: !res.error, words: res.error ? res.why : res.note } : found.linked?.outcomes.get(id) ?? { read: false };
+    if (outcome.read && found.generation !== undefined && found.tracker?.linkedKey !== false) {
+      this.deps.provider()?.reportRead(id, found.generation);
+    }
     this.deps.onFiled({ id, changed: store.linkedAccountState(id) !== before, notify: visit.notify, generation: found.generation, health, ...outcome });
   }
 
@@ -436,6 +449,9 @@ export class AccountReads {
   /** An account's cards and conversations, and the end of those its service no longer lists. */
   private fileLinkedItems(id: string, linked: LinkedFeedResult): void {
     const { store } = this.deps;
+    // What is stored may still be in a workspace the account went to before. It moves before what this
+    // read brought is stored, so a message that was settled there is found and stays settled.
+    this.reroute(id);
     // Cards an earlier version kept under ids without the site become these items' cards first.
     store.adoptLegacyLinkedCards(linked.legacyFingerprints);
     const comms = linked.comms ?? [];
@@ -578,7 +594,7 @@ function unstorable(id: string, found: Found): Found {
   const error = `${connectorName(id)} sent something that could not be stored`;
   const nowIso = new Date().toISOString();
   const nothing = { items: [], error };
-  if (found.tracker) return { ...found, tracker: { res: nothing, refused: false, changes: [] } };
+  if (found.tracker) return { ...found, tracker: { ...found.tracker, res: nothing, refused: false, changes: [] } };
   return {
     ...found,
     linked: found.linked && {
