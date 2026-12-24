@@ -54,6 +54,7 @@ import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
 import { useAgainWhenBack, useAway } from '@/lib/away';
 import { noticesWithRoom, openCardsWith, takeBackLast } from '@/lib/card-moves';
+import { cardOfThread } from '@/lib/card-search';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { useRememberDusk } from '@/lib/dusk-about';
 import {
@@ -812,12 +813,16 @@ export function App() {
 
   const handleJumpToThread = useCallback(
     (ws: Workstream) => {
-      const card = snapshot?.cards.find(c => c.status === 'open' && c.threadId === ws.threadId);
+      const card = cardOfThread(snapshot?.cards ?? [], ws.threadId);
       if (card) return handleJumpToCard(card.id);
       const { link, place } = openThread(ws.threadLink, snapshot?.t3);
-      if (!link) toast.error('This thread cannot be opened from here', { description: place ? `It is in ${place}.` : undefined });
-      else if (link.target) window.open(link.href, link.target, 'noopener,noreferrer');
+      if (!link) {
+        const why = place ? `It is in ${place}.` : 'It has no link to T3, and none of the cards listed here is from it.';
+        return void toast.error('This thread cannot be opened from here', { description: why });
+      }
+      if (link.target) window.open(link.href, link.target, 'noopener,noreferrer');
       else window.location.assign(link.href);
+      toast('Opening in T3', { description: `“${ws.title}”` });
     },
     [snapshot, handleJumpToCard]
   );
