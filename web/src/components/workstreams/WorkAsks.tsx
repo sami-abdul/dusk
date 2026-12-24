@@ -152,12 +152,13 @@ export function WorkAsks({ of, cards, nowMs, nameOf, onLeave, children, wanted =
   const pick = useCallback((id: string) => setPicked(id), []);
   /** The line in the list was pressed, so the list stays where it is. */
   const pressed = useRef(false);
-  const press = useCallback((id: string) => {
-    pressed.current = true;
-    pick(id);
-  }, [pick]);
   const openId = open?.id;
   const shownId = useRef(openId);
+  const press = useCallback((id: string) => {
+    // A press on the one that is open changes nothing, so it says nothing about the next one either
+    pressed.current = id !== shownId.current;
+    pick(id);
+  }, [pick]);
   useIsoLayoutEffect(() => {
     const line = list.current?.querySelector<HTMLElement>('[aria-current]');
     const view = list.current;

@@ -204,12 +204,14 @@ export interface GroupPanelProps extends AboutGroupProps, Pick<NeedsPartProps, '
   /** The questions that wait on the person in its workstreams, and in none of them. */
   cards?: readonly InboxCard[];
   asks?: NeedsPartProps['asks'];
+  /** One of its workstreams needs the person for more than a question. Its own panel shows that. */
+  more?: boolean;
 }
 
 const NO_CARDS: readonly InboxCard[] = [];
 
 /** Everything about one group: what needs the person in any of its workstreams, and what it is about. */
-export function GroupPanel({ title, part = null, onPart, cards = NO_CARDS, asks = null, nameOf, onLeave, ...about }: GroupPanelProps) {
+export function GroupPanel({ title, part = null, onPart, cards = NO_CARDS, asks = null, more = false, nameOf, onLeave, ...about }: GroupPanelProps) {
   const { group, detail, failed, onRetry, nowMs } = about;
   const needs = needsIn({ asks: cards.length }, detail);
   const needed = useNeeded(needs);
@@ -217,7 +219,7 @@ export function GroupPanel({ title, part = null, onPart, cards = NO_CARDS, asks 
   const shown = partShown(parts, part);
   return (
     <PanelParts of={group} title={title} parts={parts} counts={{ needs }} shown={shown} onPart={onPart} fills={shown === 'needs' && cards.length > 0}>
-      {needed && needs === 0 && part !== 'about' && <NoneLeft />}
+      {needed && needs === 0 && part !== 'about' && <NoneLeft rows={more} />}
       {shown === 'needs'
         ? <NeedsPart of={`group:${group.id}`} cards={cards} asks={asks} nameOf={nameOf} onLeave={onLeave} detail={detail} failed={failed} onRetry={onRetry} nowMs={nowMs} />
         : <AboutGroup {...about} />}

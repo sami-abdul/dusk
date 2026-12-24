@@ -26,7 +26,7 @@ import {
   answered, describeWork, dismissWork, hideGroup, looksGood, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
 import {
-  WORK_TABS, contentsOf, countWork, firstToShow, listWork, orderOf, partShown, partsOf, rowsInOrder, shownWork, type PanelPart, type WorkTab,
+  WORK_TABS, contentsOf, countWork, firstToShow, listWork, orderOf, partShown, partsOf, rowsInOrder, shownWork, takeIn, type PanelPart, type WorkTab,
 } from '@/lib/workstreams-list';
 import { counted, lookingWords, todayKey } from '@/lib/workstreams-words';
 import { DismissedList, HiddenGroups } from './AwayList';
@@ -199,6 +199,10 @@ export function WorkstreamsPage({
     { of: `${tab} ${groupId} ${words}`, open: (wide || side || looked !== null) && unread === 0, nowMs },
   );
   const sections = useMemo(() => listWork(shown, { tab, query: words, inside, without, order }), [shown, tab, words, inside, without, order]);
+  // What came in since keeps the place that it got, also once it is answered
+  useEffect(() => {
+    if (order) takeIn(order, sections);
+  }, [order, sections]);
   const names = useMemo(() => new Map(answer.groups.map(({ id, name }) => [id, name])), [answer]);
   const groupName = (id: string) => names.get(id) ?? '';
   const workOf = (id: string | null | undefined) => answer.workstreams.find((one) => one.id === id);
@@ -450,11 +454,15 @@ export function WorkstreamsPage({
 
   // Undo has brought a question back, so the panel goes to where it waits
   const wanted = asks?.wanted ?? null;
+  /** The one that the page went to already. While the panel is closed nothing opens it, and the person can go on to other work. */
+  const wentTo = useRef<string | null>(null);
   useEffect(() => {
-    if (!wanted) return;
+    if (!wanted) wentTo.current = null;
+    if (!wanted || wentTo.current === wanted) return;
     const there = waiting.some(({ id }) => id === wanted) ? current : null;
     const holder = there ? undefined : shown.rows.find(({ askCards }) => askCards.includes(wanted));
     if (!there && !holder) return;
+    wentTo.current = wanted;
     choose(holder ? { kind: 'work', id: holder.id } : there, null);
   }, [choose, wanted, waiting, current, shown]);
 
@@ -774,6 +782,7 @@ export function WorkstreamsPage({
       part={part}
       onPart={(next) => setAsked({ of: group.id, part: next })}
       {...questions}
+      more={shown.rows.some(({ groupId: its, standing, asks: open }) => its === group.id && standing === 'needs_you' && open === 0)}
       nameOf={(card) => answer.workstreams.find(({ askCards }) => askCards.includes(card.id))?.name ?? null}
       sought={sought?.id === group.id ? sought : null}
     />
