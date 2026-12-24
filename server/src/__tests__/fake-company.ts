@@ -57,6 +57,7 @@ interface App { name: string; secret: string | null; method: string; redirects: 
 interface Session { app: string; person: string; access: string; refresh: string | null; endsAt: number; scope: string; live: boolean }
 
 export interface FakeIssue {
+  /** Plane says that an item has no state any more when `state` is empty. */
   id: string; key: string; title: string; state: string; stateType: string; priority: number; due: string | null;
   mine: boolean; assignee?: string | null; updated: string; project?: string; labels?: string[];
   created?: string; started?: string; done?: string;
@@ -393,7 +394,7 @@ export class FakeCompany {
         const person = (id: string, first: string) => (expand.has('assignees') ? { id, first_name: first, last_name: '', display_name: first.toLowerCase() } : id);
         const shown = (i: FakeIssue): Json => ({
           id: i.id, name: i.title, sequence_id: Number(i.key.split('-')[1]), priority: PLANE_PRIORITIES[i.priority], target_date: i.due, updated_at: i.updated, ...planeDays(i),
-          state: { id: fakeUuid(700), name: i.state, group: planeGroup(i.stateType), color: '#f59e0b' }, project: i.project === '' ? null : { id: fakeId(i.project ?? 'Website'), name: i.project ?? 'Website', identifier: 'WEB' },
+          state: i.state === '' ? null : { id: fakeUuid(700), name: i.state, group: planeGroup(i.stateType), color: '#f59e0b' }, project: i.project === '' ? null : { id: fakeId(i.project ?? 'Website'), name: i.project ?? 'Website', identifier: 'WEB' },
           assignees: i.mine ? [person(this.me.id, 'Dana')] : i.assignee ? [person(fakeUuid(900), i.assignee)] : [],
           labels: (i.labels ?? []).map((name, at) => (expand.has('labels') ? { id: fakeUuid(800 + at), name } : fakeUuid(800 + at))),
         });
@@ -570,7 +571,7 @@ function answerWithKey(companies: FakeCompanies, url: URL, body: string): unknow
       const names = new Set(['Website', ...issues.flatMap((i) => i.project || [])]);
       const pql = url.searchParams.get('pql');
       const items = (isArchived: boolean) => list(issues.filter((i) => Boolean(i.archived) === isArchived && (!pql || planeSearch(pql)!(i))).map((i) => ({
-        id: i.id, sequence_id: Number(i.key.split('-')[1]), name: i.title, priority: PLANE_PRIORITIES[i.priority], state: `state-${i.state}`,
+        id: i.id, sequence_id: Number(i.key.split('-')[1]), name: i.title, priority: PLANE_PRIORITIES[i.priority], state: i.state === '' ? null : `state-${i.state}`,
         assignees: i.mine ? [me.id] : i.assignee ? [fakeUuid(900)] : [], target_date: i.due, updated_at: i.updated, labels: (i.labels ?? []).map((name) => `label-${name}`),
         ...(hidesModules ? {} : { module_ids: (i.modules ?? []).map(fakeId) }), ...planeDays(i),
       })));

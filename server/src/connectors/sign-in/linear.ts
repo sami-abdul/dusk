@@ -200,6 +200,8 @@ export function linearTasks(ask: AskTool, service: SignInService): TaskLists {
       const skip = Math.max(0, read - 1);
       const answer = needRecord(await ask('ListIssues', { view: { type: 'All' }, select: { ...SELECT_ALL, archivedAt: true }, limit: NEW_PAGE, skip, ...args }));
       const page = needList(answer.issues).map(asRecord);
+      // Not even the last known row is there any more, so the list got shorter.
+      if (skip > 0 && !page.length) return moved();
       const before = rows.size;
       for (const [at, row] of page.entries()) {
         const id = issueId(row);

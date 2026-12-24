@@ -7,7 +7,7 @@ import type { Tracker, TrackerSnapshot, WorkstreamSource } from '../types.js';
 import { attachReviews, readGitHub, readWaiting, repoKey, type Gh, type GitHubPr } from './github.js';
 import {
   linearAsk, readLinear, readPlane, readSignedIn, TrackerReadError,
-  type PlaneReadOptions, type SourceIssue, type SourceWorkstream, type TrackerConfig, type TrackerRead,
+  type PlaneLine, type PlaneReadOptions, type SourceIssue, type SourceWorkstream, type TrackerConfig, type TrackerRead,
 } from './sources.js';
 import { linearTasks, planeTasks, signedInTasks } from './task-readers.js';
 import { createWholeTasks, type TaskReader } from './whole.js';
@@ -97,6 +97,8 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   /** The last good read of each source, and the account it was read with. Before `partUntil` it is a part, and there was no whole list before it. */
   const previous = new Map<WorkstreamSource, SourceRead & { at: number; account: string; partUntil: number }>();
   let previousPrs: GitHubPr[] = [];
+  /** The board and the whole projects ask Plane in one line. Another account gets its own, and waits for nothing of the one before. */
+  let planeLine: PlaneLine & { account?: string } = { last: null };
   const wholeTasks = createWholeTasks({
     now, isWatched: deps.isWatched ?? (() => true), changed: () => deps.onRead?.(), restFor: retryAfterOf,
     failed: (tracker, err) => warn('The tasks of whole projects could not be read', { tracker, reason: reasonOf(err) }),
@@ -183,8 +185,11 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     const pinned = (tracker: Tracker) => trackerAccessGuard(config, tracker as 'linear' | 'plane', pins.get(tracker)!, readKey, request).fetch;
     if (plane) {
       const read = plane;
+      const name = accounts.get('plane');
+      if (planeLine.account !== name) planeLine = { account: name, last: null };
+      const line = planeLine;
       sources.set('plane', async () => {
-        const { projects, ...rest } = await readPlane(read.config, read.key, pinned('plane'), deps.plane);
+        const { projects, ...rest } = await readPlane(read.config, read.key, pinned('plane'), { ...deps.plane, line });
         return { ...rest, tasks: planeTasks(projects) };
       });
     }

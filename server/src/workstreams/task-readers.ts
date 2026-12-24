@@ -40,7 +40,7 @@ const sayingWhy = (reader: TaskReader): TaskReader => ({
   changes: (since) => reader.changes(since).catch((error: unknown) => { throw failure(error); }),
 });
 
-/** Linear can archive a task that nobody finished. That is no work any more, and none that was done. */
+/** A task can be archived that nobody finished, or that has no state any more. That is no work any more, and none that was done. */
 const isLeftOut = ({ archived, task }: PlacedTask) => archived && isOpen(task.stateGroup);
 
 type TaskRow = LinearIssue & { archivedAt?: unknown; trashed?: unknown };
@@ -133,7 +133,7 @@ export function planeTasks(projects: ReadonlyMap<string, PlaneProjectTasks>): Ta
       if (!project) throw new SectionRefusedError();
       const { live } = project;
       const archived = live && live.length <= MOST_TASKS ? await project.archived() : null;
-      const tasks = live && archived && [...live.map(placed(section, false)), ...archived.map(placed(section, true))];
+      const tasks = live && archived && [...live.map(placed(section, false)), ...archived.map(placed(section, true)).filter((one) => !isLeftOut(one))];
       return tasks && tasks.length <= MOST_TASKS ? tasks : null;
     },
     async changes() {
