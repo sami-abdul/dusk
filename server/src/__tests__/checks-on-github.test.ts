@@ -220,7 +220,7 @@ describe.skipIf(!fs.existsSync(workflowFolder))('the workflows of a public repos
       expect(['actions: read', 'contents: read', 'statuses: read', 'statuses: write', 'actions: write']).toEqual(expect.arrayContaining(granted));
       expect(job).not.toMatch(/permissions: \S/);
       // Only a job that installs nothing may write.
-      if (granted.some((right) => right.endsWith(': write'))) expect(job).not.toMatch(/\b(?:pnpm|npm|npx) [a-z-]/);
+      if (granted.some((right) => right.endsWith(': write'))) expect(job).not.toMatch(/(?<![\w-])(?:pnpm|npm|npx|corepack)(?![\w-])/);
     }
   });
 

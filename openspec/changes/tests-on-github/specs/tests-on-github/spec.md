@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Every Push Is Tested On GitHub
-While the repository is public, each push to a branch SHALL run the type check, every test, the build, a start of the built app and the look at it in a browser on GitHub's Linux machines, with Node and pnpm versions the README names, and SHALL publish one commit status named `dusk/tests` on exactly the pushed commit.
+While the repository is public, each push to a branch, except one that would only repeat tests, SHALL run the type check, every test, the build, a start of the built app and the look at it in a browser on GitHub's Linux machines, with Node and pnpm versions the README names, and SHALL publish one commit status named `dusk/tests` on exactly the pushed commit.
 
 #### Scenario: Everything passes
 - **WHEN** a push passes the type check, every test, the build, the start and the look at the app in a browser
@@ -61,6 +61,10 @@ A push to `main` that holds exactly the files with which a commit has passed SHA
 #### Scenario: Main comes into a branch that has not passed
 - **WHEN** the branch had failed, was still being tested or never tested when `main` came in
 - **THEN** everything runs
+
+#### Scenario: The same commit comes again
+- **WHEN** such a merge is pushed again, and has an answer from its own tests
+- **THEN** a pass stays as it is and nothing runs, and after a failure everything runs
 
 #### Scenario: Somebody wants it tested all the same
 - **WHEN** a run that was left out is started again

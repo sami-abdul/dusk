@@ -141,7 +141,7 @@ describe.skipIf(major * 100 + minor < 238)('a push that would only repeat tests'
       ['the merge brings something that is not on main', 'withAside', 'success', /is not on main$/],
       ['the branch is merged into main, not main into the branch', 'backwards', 'success', /is not on main$/],
       ['the merge has three parents', 'three', 'success', /no merge of two commits$/],
-      ['it is no merge', 'work', 'success', /no merge of two commits$/],
+      ['it is no merge', 'work', undefined, /no merge of two commits$/],
     ] as const)('is none when %s', async (_when, what, state, why) => {
       if (state) for (const one of [commits.work, commits.main]) says(one, state, 'said before');
       expect(await leftOut(commits[what])).toEqual({ because: expect.stringMatching(why) });
@@ -151,6 +151,19 @@ describe.skipIf(major * 100 + minor < 238)('a push that would only repeat tests'
       const other = commit({ ...start, theirs: 'one two five' }, commits.start);
       says(other, 'success', '12 tests passed');
       expect(await leftOut(commit({ ...start, theirs: 'one two five' }, other, commits.main))).toEqual({ because: expect.stringMatching(/^somebody solved/) });
+    });
+
+    it('is one that comes again after it has passed, and that answer stays', async () => {
+      says(commits.merge, 'success', '14 tests passed');
+      expect(await leftOut(commits.merge)).toMatchObject({ line: '14 tests passed' });
+      expect(github.published).toEqual([]);
+    });
+
+    it('is none when it comes again after it has failed', async () => {
+      says(commits.work, 'success', '12 tests passed');
+      says(commits.merge, 'success', NOT_RUN);
+      says(commits.merge, 'failure', '1 test failed: sums');
+      expect(await leftOut(commits.merge)).toEqual({ because: 'this commit did not pass before' });
     });
 
     it('is none while GitHub does not answer', async () => {
@@ -171,6 +184,12 @@ describe.skipIf(major * 100 + minor < 238)('a push that would only repeat tests'
       says(commits.work, 'success', '9 tests passed', 'commands');
       ran(OWN, commits.merge, 'commands');
       expect(await leftOut(commits.merge, { name: 'commands' })).toMatchObject({ line: NOT_RUN });
+    });
+
+    it('tries the commands when they failed before on a branch with another name', async () => {
+      says(commits.work, 'success', '12 tests passed');
+      says(commits.work, 'failure', '1 test failed: updates', 'commands');
+      expect(await leftOut(commits.merge, { name: 'commands' })).toEqual({ because: `the last try, on ${short(commits.work)}, has not passed` });
     });
   });
 

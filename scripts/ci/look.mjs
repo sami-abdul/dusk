@@ -32,11 +32,18 @@ function git(...args) {
 /** The id of everything a commit holds. Two commits with the same id hold the same files. */
 const files = git('rev-parse', `${GITHUB_SHA}^{tree}`).said;
 
-async function onMain() {
+async function judge() {
+  const main = GITHUB_REF_NAME === 'main';
   // All branches install from the packages that a run on main puts aside. So when these are new, one has to run.
-  if (STORE && (await read(`actions/caches?ref=refs/heads/main&key=${STORE}`)).actions_caches.length === 0) return { why: 'no run on main has put these packages aside' };
-  const own = await statusOf(GITHUB_SHA); // Whoever merged may have said it already.
-  if (isPass(own)) return { line: own.description, url: own.target_url, published: true };
+  if (main && STORE && (await read(`actions/caches?ref=refs/heads/main&key=${STORE}`)).actions_caches.length === 0) return { why: 'no run on main has put these packages aside' };
+  // This very commit may have an answer, from another branch or from whoever has merged it. That stays.
+  const own = await statusOf(GITHUB_SHA);
+  if (isPass(own)) return { line: own.description ?? 'Passed already', url: own.target_url, published: true };
+  if (own && own.state !== 'success') return { why: 'this commit did not pass before' };
+  return main ? onMain() : onBranch();
+}
+
+async function onMain() {
   for (const run of await runs('status=success&per_page=100')) {
     if (run.head_commit?.tree_id !== files) continue;
     const tested = await statusOf(run.head_sha);
@@ -53,14 +60,14 @@ async function onBranch() {
   if (!alone.ok || alone.said !== files) return { why: 'somebody solved or changed something in this merge' };
   if ((await statusOf(first, 'dusk/tests'))?.state !== 'success') return { why: `${short(first)} has not passed` };
   if (STATUS_NAME !== 'dusk/tests') {
-    // This one runs only for some pushes, so the last of them counts, and a branch may have had none.
-    const last = (await runs(`branch=${encodeURIComponent(GITHUB_REF_NAME)}&per_page=20`)).find((run) => run.id < Number(GITHUB_RUN_ID));
-    if (last && (await statusOf(last.head_sha))?.state !== 'success') return { why: `the last try, on ${short(last.head_sha)}, has not passed` };
+    // These run only for some pushes. So when that commit has no answer the last try on the branch counts, if there is one.
+    const last = (await statusOf(first)) ? first : (await runs(`branch=${encodeURIComponent(GITHUB_REF_NAME)}&per_page=20`)).find((run) => run.id < Number(GITHUB_RUN_ID))?.head_sha;
+    if (last && (await statusOf(last))?.state !== 'success') return { why: `the last try, on ${short(last)}, has not passed` };
   }
   return { line: NOT_RUN };
 }
 
-const { line, url, why, published } = await (GITHUB_REF_NAME === 'main' ? onMain() : onBranch()).catch((error) => ({ why: error.message }));
+const { line, url, why, published } = await judge().catch((error) => ({ why: error.message }));
 const page = line ? `## Nothing to run\n\n${line}.${url ? ` Its tests: ${url}` : ''}` : `## Everything runs\n\nBecause ${why}.`;
 console.log(page);
 if (GITHUB_STEP_SUMMARY) fs.appendFileSync(GITHUB_STEP_SUMMARY, `${page}\n`);
