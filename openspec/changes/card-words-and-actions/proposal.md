@@ -27,7 +27,7 @@ The cause is the same each time. Every kind of card went through the parts made 
 ## Impact
 
 - `server/src/collectors/deadlines.ts`, `server/src/collectors/t3.ts`, `server/src/person-time.ts`, `server/src/onboarding/quiet-hours.ts`, `server/src/t3-host/linked-cards.ts`: deadlines, zones, the agent's reason to wait, questions put off.
-- `server/src/collectors/comms.ts`, `server/src/comms/summaries.ts`: the times of chats and mails.
+- `server/src/collectors/comms.ts`, `server/src/comms/summaries.ts`, `server/src/comms/people.ts`: the times of chats and mails, and the day of a call.
 - `packages/shared/src/decision-policy.ts`, `packages/shared/src/types.ts`, `packages/shared/src/schemas.ts`: the reason to wait, stored with an item.
 - `server/src/services/automation.ts`, `server/src/collectors/health.ts`, `packages/shared/src/sorting.ts`: the words of alerts and of the red bar.
 - `server/src/services/preferences.ts`, `server/src/index.ts`, `server/src/db.ts`, `server/src/services/decisions.ts`: rules, Reopen, closed cards, edited drafts.

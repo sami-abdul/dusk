@@ -90,7 +90,7 @@ function coveredBy({ person, own }: PersonDetails, calls: readonly StoredRow[], 
   if ([...own, ...calls].some(({ row, lastContact }) => !mayLook.has(row.itemId) && lastContact > newest)) return null;
   const isGroup = person.kind === 'group';
   // Days are counted where the person is, so in another zone the same messages are another question.
-  // In the zone of earlier builds they were counted before, and those summaries stay.
+  // The zone earlier builds were made in goes without its name, as it did there, so their summaries stay.
   const zone = personTimeZone() === EARLIER_QUIET_ZONE ? [] : [personTimeZone()];
   return { state: createHash('sha256').update(JSON.stringify([VERSION, isGroup, seen, ...zone])).digest('hex'), isGroup, chats };
 }

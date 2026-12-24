@@ -412,6 +412,13 @@ describe('what goes to a plan', () => {
       call('Dana Reyes', '2026-12-15', 1);
       return item;
     }],
+    ['someone they may have had a call with later that day, which is longer where they live', () => {
+      vi.stubEnv('TZ', 'UTC');
+      setPersonTimeZone('America/New_York');
+      const item = chat('Dana Reyes', PRICE, { last: 8 * 60 });
+      call('Dana Reyes', '2026-12-14', 1);
+      return item;
+    }],
     ['someone whom only the title of a later call names', () => {
       const item = chat('Dana Reyes', PRICE, { last: 3 * 24 * 60 });
       call('Prices with Dana Reyes', '2026-12-14', 24 * 60);

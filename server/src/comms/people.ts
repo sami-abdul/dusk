@@ -2,6 +2,7 @@ import { commsCallDay, commsItemIdOf, groupCommsRows, normalizeChannelGroup, rea
 import { isWaitingOnOperator } from '@dusk/shared/sorting';
 import { openMessages, teamBesides, teamOrMachine } from '../collectors/comms.js';
 import type { Store } from '../db.js';
+import { momentOf } from '../person-time.js';
 import type { CommsItem, CommsMessage, CommsPerson, CommsPersonConversation, RuntimeConfig } from '../types.js';
 
 /** Everyone who waits or has a draft is always listed. The rest is cut here, newest first. */
@@ -46,11 +47,11 @@ export function withoutSlackMarks(item: CommsItem): CommsItem {
   return { ...item, messages: item.messages?.map(({ external: _internal, ...message }) => message) };
 }
 
-/** A call was on the day in the name of its file, and before the file was written. */
+/** A call was on the day in the name of its file, on the person's clock, and before the file was written. */
 function latestCallTime(item: CommsItem): number {
   const written = Date.parse(item.lastActivityAt ?? item.updatedAt);
   const day = commsCallDay(item);
-  return day ? Math.min(written, Date.parse(`${day}T24:00`)) : written;
+  return day ? Math.min(written, momentOf(Date.parse(`${day}T24:00Z`))) : written;
 }
 
 function listed(person: CommsPerson): CommsPerson {

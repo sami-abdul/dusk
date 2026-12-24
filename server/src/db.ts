@@ -62,18 +62,13 @@ const commsShownAt = (item: CommsItem) => item.lastInboundAt ?? item.lastActivit
 /** When the newest message was written, by the time it has in keys. */
 const commsEventAt = (item: CommsItem) => item.keyAt ?? commsShownAt(item);
 
-/** Whether a copy of a conversation has the newest message of another copy, and ends with a different one. */
-const goesPast = (copy: CommsItem, other: CommsItem) => copy.sourceMessageId !== other.sourceMessageId &&
-  Boolean(copy.messages?.some((message) => message.id === other.sourceMessageId));
-
 /** Whether a conversation as its source has it now is an older copy of what is stored. */
 function isOlderCopy(item: CommsItem, stored: CommsItem): boolean {
-  // Its times can still say older: the zone moved, or the clock went back an hour at the end of summer time.
-  if (goesPast(item, stored)) return false;
   const older = (at: typeof commsShownAt) => Date.parse(at(item) ?? '') < Date.parse(at(stored) ?? '');
   if (older(commsEventAt) === older(commsShownAt)) return older(commsShownAt);
   // The person's zone moved one of the times. The messages tell: an older copy ends with one that has others behind it.
-  return goesPast(stored, item);
+  return item.sourceMessageId !== stored.sourceMessageId &&
+    Boolean(stored.messages?.some((message) => message.id === item.sourceMessageId));
 }
 
 function legacyCommsEventKey(item: CommsItem): string {

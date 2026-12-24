@@ -37,11 +37,11 @@ const CHAT = [
   '[2026-12-17 09:05:00] Dana Reyes: Can you send the menu?', '[2026-12-17 09:20] Operator: Here it is.',
   '[2026-12-17 18:30:10] Dana Reyes: Can you also send the price list?',
 ];
+const THANKED = [...CHAT, '[2026-12-17 18:31:00] Dana Reyes: Thanks for the photos!'];
+/** More than the forty that are stored. */
+const photos = (sender: string) => Array.from({ length: 45 }, (_, i) => `[2026-12-17 18:32:${i + 10}] ${sender}: Photo ${i + 1} is up.`);
 /** Still open, and so long that the message it is known by is no longer stored with it. */
-const LONG_CHAT = [
-  ...CHAT, '[2026-12-17 18:31:00] Dana Reyes: Thanks for the photos!',
-  ...Array.from({ length: 45 }, (_, i) => `[2026-12-17 18:32:${i + 10}] Operator: Photo ${i + 1} is up.`),
-];
+const LONG_CHAT = [...THANKED, ...photos('Operator')];
 const chat = (lines = CHAT) =>
   write('2026-12-17-dana-reyes-whatsapp.md', `---\ntitle: "Dana Reyes on WhatsApp, 17 December 2026"\n---\n# Dana Reyes on WhatsApp\n\n~~~text\n${lines.join('\n')}\n~~~\n`);
 const mail = (received = '2026-12-17 10:22', text = 'Can you approve the banner?', file = '0900') =>
@@ -178,11 +178,39 @@ describe('a message whose time moves', () => {
     runs('Asia/Karachi', 'Asia/Karachi');
     chat();
     pass();
-    // Stored as 13:30 on UTC. The next line is later in the log, and 10:45 on UTC.
     setPersonTimeZone('Asia/Tokyo');
+    pass();
+    // It is 10:45 on UTC, and in keys the one before it was written at 13:30.
     chat([...CHAT, '[2026-12-17 19:45:00 +09:00] Dana Reyes: Which size is it?']);
     const { WhatsApp } = pass();
     expect([WhatsApp.messages!.length, WhatsApp.lastInboundAt]).toEqual([4, '2026-12-17T10:45:00.000Z']);
+  });
+
+  it('does not hold up so many new ones that the last one before them is no longer stored', () => {
+    runs('Asia/Karachi', 'Asia/Karachi');
+    chat(THANKED);
+    pass();
+    setPersonTimeZone('Asia/Tokyo');
+    chat([...THANKED, ...photos('Dana Reyes')]);
+    expect(pass().WhatsApp.lastInboundAt).toBe('2026-12-17T09:32:54.000Z');
+  });
+
+  it('does not hold up the first answer in a chat where only the person wrote', () => {
+    runs('Asia/Karachi', 'Asia/Karachi');
+    chat([CHAT[1]]);
+    expect(pass().WhatsApp.sourceMessageId).toBeNull();
+    // Stored as 04:20 on UTC. The answer came at 02:00.
+    setPersonTimeZone('Asia/Tokyo');
+    chat([CHAT[1], '[2026-12-17 11:00:00] Dana Reyes: Thanks. Which size is it?']);
+    expect(pass().WhatsApp).toMatchObject({ state: 'needs_reply', lastInboundAt: '2026-12-17T02:00:00.000Z' });
+  });
+
+  it('stays archived when an older mail of its thread is filed late', () => {
+    runs('UTC', 'Europe/Berlin');
+    mail('2026-12-17T10:22:00Z');
+    store.updateCommsState(pass().Email.id, 'archived');
+    mail('2026-12-17T08:00:00Z', 'Is the banner ready?', '1100');
+    expect(pass().Email).toMatchObject({ state: 'archived', lastInboundAt: '2026-12-17T10:22:00.000Z' });
   });
 
   it('gives way to no older copy of its chat, on whichever clock it was stored', () => {
