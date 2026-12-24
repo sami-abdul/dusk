@@ -27,7 +27,7 @@ export interface T3HealthInput {
   never: boolean;
 }
 
-function machineHealth({ view, downMs, tookNone }: MachineInput): MachineHealth {
+function machineHealth({ view, downMs, tookNone }: MachineInput, readsHistory: boolean): MachineHealth {
   const { id, name, kind, thisDevice, status, routes, connection: { state, route, reason } } = view;
   const down = status === 'degraded' || status === 'sign_in';
   // The routes are checked every few seconds. The time of the last event would call a quiet machine old.
@@ -39,9 +39,13 @@ function machineHealth({ view, downMs, tookNone }: MachineInput): MachineHealth 
   if (thisDevice && status === 'degraded' && state === 'refused') shown = 'asleep';
   // A press that got no answer does not undo that the T3 there ended the connection.
   if (!thisDevice && status === 'sign_in' && state === 'asleep') shown = 'refused';
+  // The history of T3 on this computer is read all the same, so its threads show. Only an answer does not get through.
+  // One that answers each check and takes no connection is as far away as one that sleeps.
+  const isAway = shown === 'asleep' || shown === 'refused' || (shown === 'connecting' && tookNone);
+  const isShown = thisDevice && readsHistory && isAway;
   return {
-    id, name, kind, thisDevice, route, state: shown,
-    reason: ASLEEP.has(reason) || closed ? null : reason,
+    id, name, kind, thisDevice, route, state: isShown ? 'history' : shown,
+    reason: ASLEEP.has(reason) || closed || (isShown && shown === 'asleep') ? null : reason,
     // One that answers again is on its way, however long it was away. Not when that has come to nothing before.
     silent: (down || status === 'compatibility') && (state !== 'connecting' || tookNone) && downMs >= SILENT_MS,
     lastSuccessAt: answered || null,
@@ -65,7 +69,7 @@ function linkState(machines: readonly MachineHealth[], input: T3HealthInput): T3
 
 /** How T3 stands now, for Health and its badge: every machine in Connections, and T3 as a whole. */
 export function t3Health(input: T3HealthInput): T3Health {
-  const machines = input.machines.map(machineHealth)
+  const machines = input.machines.map((machine) => machineHealth(machine, input.readsHistory))
     .sort((a, b) => Number(b.thisDevice) - Number(a.thisDevice) || a.name.localeCompare(b.name));
   return { state: linkState(machines, input), otherProfile: input.otherProfile, machines };
 }
