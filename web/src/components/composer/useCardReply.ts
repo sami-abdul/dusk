@@ -1007,6 +1007,7 @@ export function useCardReply({
             ...(opts?.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
             ...(opts?.sendAnyway ? { sendAnyway: opts.sendAnyway } : {}),
             clientRequestId,
+            waitedMs: 0,
           });
           onSnapshot(result.snapshot);
           cardToast.success(

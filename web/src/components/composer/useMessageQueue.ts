@@ -969,6 +969,7 @@ export function useMessageQueue({
       markQueueItemSending(prev, candidate.id, dispatchStartedAt, baseline)
     );
     const payload = sending.find((item) => item.id === candidate.id)!.payload;
+    const waitedMs = Math.max(0, dispatchStartedAt - (candidate.againAt ?? Date.parse(candidate.createdAt)));
     let dispatched = false;
 
     try {
@@ -987,7 +988,7 @@ export function useMessageQueue({
           attachments: payload.attachments,
           markDone: payload.markDone,
           clientRequestId: payload.clientRequestId ?? candidate.id,
-          waitedMs: Math.max(0, Date.now() - (candidate.againAt ?? Date.parse(candidate.createdAt))),
+          waitedMs,
         });
         receipt = result;
         onSnapshotRef.current(result.snapshot);
@@ -1025,6 +1026,7 @@ export function useMessageQueue({
             lane: payload.lane,
             attachments: payload.attachments,
             clientRequestId: payload.clientRequestId ?? candidate.id,
+            waitedMs,
             ...(sendAnyway ? { sendAnyway } : {}),
           }
         );

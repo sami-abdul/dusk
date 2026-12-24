@@ -472,6 +472,8 @@ export const api = {
       lane?: 'min' | 'max' | null;
       attachments?: ReplyAttachment[];
       clientRequestId?: string;
+      /** How long ago the person sent it. What they have written to the agent since then counts more. */
+      waitedMs?: number;
       signal?: AbortSignal;
     }
   ) =>
@@ -504,6 +506,7 @@ export const api = {
         ...(opts.expectedBodyHash ? { expectedBodyHash: opts.expectedBodyHash } : {}),
         attachments: opts.attachments ?? [],
         ...(opts.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
+        waitedMs: opts.waitedMs,
       }),
     }).then(assertMutationResult),
 

@@ -305,10 +305,13 @@ describe('a message from the Inbox', () => {
     expect(page.outgoing()).toEqual([]);
   });
 
-  it('says of a press how long ago it was, at each try anew', async () => {
+  it.each<[string, Partial<Outgoing>]>([
+    ['words', {}],
+    ['a press', { request: { to: 'decide', options: { expectedAskMessageId: 'ask-1', decisions: [{ index: 0, choice: 'default' }] } } }],
+  ])('says of %s how long ago that was, at each try anew', async (_, more) => {
     answers = [away, away, () => refused('You wrote “no, not yet” since then.')];
     const page = await openWindow();
-    write(page, 'Approve', { request: { to: 'decide', options: { expectedAskMessageId: 'ask-1', decisions: [{ index: 0, choice: 'default' }] } } });
+    write(page, 'Yes, delete them', more);
     await pass();
     await pass(2_000);
     await pass(5_000);
