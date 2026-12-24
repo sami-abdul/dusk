@@ -185,14 +185,16 @@ export class CommsPeople {
   }
 }
 
-function indexRows({ rows, personOf }: Seen): NonNullable<Seen['index']> {
+function indexRows({ rows, people, personOf }: Seen): NonNullable<Seen['index']> {
   const workspaces = new Map<string, WorkspaceRows>();
+  // A draft does not say that it is for a group. It stands with the group of that name.
+  const groups = new Set(people.filter((person) => person.kind === 'group').map(({ id }) => id));
   for (const entry of rows) {
     const { workspace, kind, group, fullName } = entry.row;
     const { calls, fullNames } = workspaces.get(workspace) ?? { calls: [], fullNames: new Set<string>() };
     workspaces.set(workspace, { calls, fullNames });
     if (kind === 'call') calls.push(entry);
-    if (kind !== 'call' && !group && fullName) fullNames.add(fullName);
+    if (kind !== 'call' && !group && fullName && !groups.has(personOf.get(entry.row.itemId) ?? '')) fullNames.add(fullName);
   }
   return { own: Map.groupBy(rows, ({ row }) => personOf.get(row.itemId)), workspaces };
 }

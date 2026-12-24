@@ -525,6 +525,12 @@ describe('facts, calls and work', () => {
     store.replaceWorkstreams([thread('t1', 'Building Site 14: roof'), thread('t2', 'Building Site: fence', { lastActivityAt: at(5) })]);
     expect([one, other].map((item) => about(item).work.map(({ title }) => title))).toEqual([['Building Site: fence'], ['Building Site 14: roof']]);
     expect([one, other].map((item) => about(item).calls.last !== null)).toEqual([false, true]);
+    // A draft for a group makes nobody of its name. The thread named after the group still names Dana Reyes.
+    const dana = chat('Dana Reyes', ['Hello?']);
+    chat('Dana Reyes Project', ['@Dana Reyes: Hello?', '@Ida Holm: Hi!'], { conversationKey: 'whatsapp-mac:120363000000000001@g.us' });
+    draft('Dana Reyes Project', 'The plan is online.', 4);
+    store.replaceWorkstreams([thread('t3', 'Dana Reyes Project: plan')]);
+    expect(about(dana).work.map(({ title }) => title)).toEqual(['Dana Reyes Project: plan']);
   });
 
   it('finds the work of somebody who is known only from a call with the number of the meeting in its title', () => {
