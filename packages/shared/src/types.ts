@@ -5,6 +5,7 @@
  * Host settings such as file paths and tokens are not here. They stay in `server/src/types.ts`.
  */
 
+import type { AskItem, AskReading } from './contracts/asks.js';
 import type { CommsPerson } from './contracts/comms.js';
 import type { ContextVisibilityState } from './contracts/contexts.js';
 import type { T3Health } from './contracts/environments.js';
@@ -14,6 +15,7 @@ import type { WorkstreamsUpdatedEvent } from './contracts/workstreams.js';
 import type { StateChanges } from './state-changes.js';
 
 export * from './contracts/access.js';
+export * from './contracts/asks.js';
 export * from './contracts/comms.js';
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
@@ -74,6 +76,8 @@ export interface NeedsOperatorItem {
   sensitive?: boolean;
   deadlinePkt: string | null;
   deadlineAt?: string | null;
+  /** What the picked plan read of this item. Only on a card with `askReading`. */
+  reading?: AskItem;
 }
 
 export interface InboxCard {
@@ -126,6 +130,10 @@ export interface InboxCard {
   reopenedAt?: string;
   /** The picked plan reads right now which of the items the person's own words settle, for about ten seconds at most. */
   reading?: { since: string };
+  /** What the picked plan read in the message behind this card. Without it, the card is as the rules made it. */
+  askReading?: AskReading;
+  /** Since when the picked plan reads that message. The buttons wait for it for `ASK_READ_WAIT_MS` at most. */
+  askReadSince?: string;
 }
 
 export interface OpenPullRequest {
@@ -315,13 +323,17 @@ export interface TrackerItem {
 
 export interface PreferenceRule {
   id: string;
+  /** The one context it holds in. One about a thread holds wherever that is, and is left out with this one. */
   workspace?: string | null;
   /** The group of the card that it was made from. A hidden group's rule is hidden too, since it can name what it is about. */
   groupId?: string | null;
   ruleType: 'boost' | 'demote' | 'suppress';
   matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
   matchValue: string;
+  /** What the thread or the sender was called. A rule of an earlier version may have none and go by a part of the sender. */
+  matchName?: string | null;
   priorityOverride: Priority | null;
+  /** What a person wrote about it, or empty. */
   reason: string;
   active: boolean;
   createdAt: string;
@@ -482,6 +494,8 @@ export interface T3Coverage {
   threadsOmitted: number;
   messageWindowsTruncated: number;
   asksOmitted: number;
+  /** Threads that hold something that cannot be read. Their cards stay as they were. */
+  threadsUnread?: number;
 }
 
 export interface DashboardSnapshot {

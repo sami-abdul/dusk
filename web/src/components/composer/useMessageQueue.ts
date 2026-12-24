@@ -60,6 +60,8 @@ export interface QueuedMessageItem {
   outgoingText: string;
   needle: string;
   createdAt: string;
+  /** When the person sent it again, as it was or changed. */
+  againAt?: number;
   sentAtMs: number | null;
   delivery: OptimisticDeliveryState;
   errorMessage: string | null;
@@ -261,6 +263,7 @@ export function updateQueueItemInPlace(
       errorMessage: null,
       errorStatus: null,
       timedOut: false,
+      againAt: Date.now(),
       payload: {
         ...payload,
         ...(decisions ? { decisions } : {}),
@@ -966,6 +969,7 @@ export function useMessageQueue({
       markQueueItemSending(prev, candidate.id, dispatchStartedAt, baseline)
     );
     const payload = sending.find((item) => item.id === candidate.id)!.payload;
+    const waitedMs = Math.max(0, dispatchStartedAt - (candidate.againAt ?? Date.parse(candidate.createdAt)));
     let dispatched = false;
 
     try {
@@ -984,6 +988,7 @@ export function useMessageQueue({
           attachments: payload.attachments,
           markDone: payload.markDone,
           clientRequestId: payload.clientRequestId ?? candidate.id,
+          waitedMs,
         });
         receipt = result;
         onSnapshotRef.current(result.snapshot);
@@ -1021,6 +1026,7 @@ export function useMessageQueue({
             lane: payload.lane,
             attachments: payload.attachments,
             clientRequestId: payload.clientRequestId ?? candidate.id,
+            waitedMs,
             ...(sendAnyway ? { sendAnyway } : {}),
           }
         );
@@ -1214,8 +1220,8 @@ export function useMessageQueue({
       updateItems(
         (prev) =>
           resetFailedItemForRetry(prev, id).map((item) =>
-            item.id === id && opts?.sendAnyway
-              ? { ...item, payload: { ...item.payload, sendAnyway: opts.sendAnyway } }
+            item.id === id
+              ? { ...item, againAt: Date.now(), payload: { ...item.payload, ...(opts?.sendAnyway && { sendAnyway: opts.sendAnyway }) } }
               : item
           ),
         targetCard.id

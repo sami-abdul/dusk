@@ -140,18 +140,23 @@ async function undo() {
   const res = await server.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/status`, payload: { status: 'open' } });
   expect(res.statusCode, res.body).toBe(200);
 }
-/** The person answers on the only card in their own words. T3 has them wait while the agent is at work. */
-async function answers(message: string, { waits = true } = {}): Promise<Sent> {
+/** What the person sends from the only card. T3 has it wait while the agent is at work. */
+async function fromCard(way: 'reply' | 'decide', payload: object, { waits = true } = {}): Promise<Sent> {
   let sent: Sent | null = null;
   vi.spyOn(server.environments, 'localReply').mockImplementationOnce(async (_threadId, text) => {
     sent = await sends(text, { waits });
     return { ok: true, stdout: JSON.stringify({ messageId: sent.message, runId: sent.run }), stderr: '' };
   });
   const [card] = open();
-  const res = await server.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/reply`, payload: { message } });
+  const res = await server.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/${way}`, payload });
   expect(res.statusCode, res.body).toBe(200);
   return sent!;
 }
+/** The person answers in their own words. */
+const answers = (message: string) => fromCard('reply', { message });
+/** The person picks something for one item. */
+const presses = (ask: string, overrideText: string) => fromCard('decide', {
+  decisions: [{ index: open()[0].items.findIndex((item) => item.ask === ask), choice: 'override', overrideText, expectedAsk: ask }] });
 
 async function opens({ reads = true } = {}) {
   server = await createApp({
@@ -254,6 +259,16 @@ describe('an ask that the agent repeats before it has the answer', { timeout: 60
     await agent.asks(run, FOUR);
     await sync();
     expect(shown()).toEqual([{ open: FOUR, settled: {} }]);
+  });
+
+  it('takes an answer to what the words in T3 left open, and keeps both when the agent repeats all of it', async () => {
+    const { repeats } = await meanwhile(WAYS[1][1]);
+    await presses(MENU, 'fish');
+    const both = [{ open: [VENUE, LABEL, BAND], settled: { [PARTS]: 'accept on all', [MENU]: 'fish' } }];
+    await sync();
+    expect(shown()).toEqual(both);
+    await repeats();
+    expect(shown()).toEqual(both);
   });
 
   it('adds up what several messages settle, each with its own words', async () => {
