@@ -1487,17 +1487,18 @@ export async function createApp(opts?: {
   const unpersistedSuccesses = new Set<string>();
   function reserveRequest(
     key: string | null,
-    { retryUncertain, retryInterrupted, retryReceipts }: {
+    { retryUncertain, retryInterrupted, retryReceipts, repeatable }: {
       retryUncertain?: boolean;
       retryInterrupted?: boolean;
       retryReceipts?: readonly string[];
+      repeatable?: boolean;
     } = {}
   ): boolean {
     try {
       if (!key) return true;
       if (unpersistedSuccesses.has(key)) return false;
       if (!retryReceipts) {
-        return store.reserveClientRequest(key, retryUncertain ? 'uncertain' : retryInterrupted ? 'interrupted' : undefined);
+        return store.reserveClientRequest(key, repeatable ? 'repeatable' : retryUncertain ? 'uncertain' : retryInterrupted ? 'interrupted' : undefined);
       }
       // A draft can share receipts across views. Replace a reservation only
       // for this uncertain client ID and draft version, without a gap on disk.
@@ -3909,7 +3910,8 @@ export async function createApp(opts?: {
     async function start(): Promise<StartAnswer> {
       if (wentOut(key)) return startedOn(environmentId, ids.threadId);
       const first = reserveRequest(key);
-      if (!first && !reserveRequest(key, { retryUncertain: true })) return failed('This start is still on its way.', 503, true);
+      // Nothing of this process is on its way for it. T3 takes a command once, whoever sent it before.
+      if (!first) reserveRequest(key, { repeatable: true });
       const { provider, model, options } = asked.plan ?? {};
       try {
         const { threadId, project, machine } = await environments.startThread(environmentId, asked, ids,

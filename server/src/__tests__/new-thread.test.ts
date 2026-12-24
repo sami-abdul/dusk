@@ -599,6 +599,21 @@ describe('One press starts one thread', () => {
     expect([studio.state.started.length, launches(studio)]).toEqual([1, 2]);
   });
 
+  it('also when the computer restarted during it, and another program has the old number of this process', async () => {
+    const studio = await machine('studio');
+    const inbox = await dusk([studio]);
+    const press = randomUUID();
+    studio.state.loses = 'answer';
+    await inbox.start({}, press);
+    await inbox.online(studio);
+    expect(inbox.store.db.prepare(`UPDATE client_request_reservations SET status = 'in_flight', owner_pid = ?`).run(process.ppid).changes).toBe(1);
+    expect(await inbox.start({}, press)).toMatchObject({ status: 200, threadId: studio.state.started[0].threadId });
+    expect([studio.state.started.length, launches(studio)]).toEqual([1, 2]);
+    // It is on record as done, so nothing goes out for it any more.
+    expect((await inbox.start({}, press)).status).toBe(200);
+    expect(launches(studio)).toBe(2);
+  });
+
   it('also when two pages send it at once', async () => {
     const studio = await machine('studio');
     const inbox = await dusk([studio]);
