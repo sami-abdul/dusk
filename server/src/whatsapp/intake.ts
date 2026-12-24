@@ -10,6 +10,7 @@ import {
 import { classifyCommsAttention, messagesForAttention } from '../collectors/comms.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
+import { readableText } from '../long-texts.js';
 import type { CommsItem, CommsMessage, HealthCheck, RuntimeConfig } from '../types.js';
 
 const SETTINGS_KEY = 'whatsapp_mac_settings';
@@ -200,13 +201,17 @@ export class WhatsAppIntake {
   }
 
   private toItem({ chat, messages }: WhatsAppConversation): CommsItem {
-    const commsMessages: CommsMessage[] = messages.map((message) => ({
-      id: message.id,
-      sender: message.sender,
-      isOperator: message.fromMe,
-      sentAt: message.sentAt,
-      text: message.text,
-    }));
+    const commsMessages: CommsMessage[] = messages.map((message) => {
+      const text = readableText(message.text);
+      return {
+        id: message.id,
+        sender: message.sender,
+        isOperator: message.fromMe,
+        sentAt: message.sentAt,
+        text,
+        ...(text === message.text ? {} : { truncated: true }),
+      };
+    });
     const last = commsMessages.at(-1)!;
     // A photo or voice note is a real message here, not a bridge stub: the same rule as the tidy-up.
     const attentionView = messagesForAttention(whatsappMacConversationKey(chat.id), commsMessages);
