@@ -1,7 +1,10 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import { BRAND, isGitName } from '@dusk/shared';
 import { askerStillIn, SIGNED_OUT } from '../access/asker.js';
 import { t3CliBaseArgs, t3CliProblem } from '../adapters/t3-cli.js';
+import { T3_COMMAND_MISSING } from '../adapters/t3-install.js';
+import { cutText } from '../long-texts.js';
 import { type T3McpClient, t3MutationStatus } from '../services/t3-mcp.js';
 import type { RuntimeConfig } from '../types.js';
 
@@ -10,7 +13,6 @@ const execFileAsync = promisify(execFile);
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const THREAD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{1,127}$/;
 const IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
-const GIT_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
 const OPTION_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const OPTION_VALUE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const MAX_OPTIONS = 24;
@@ -55,21 +57,6 @@ export function isValidProjectId(projectId: string): boolean {
 
 export function isValidProviderOrModel(value: string): boolean {
   return IDENT_RE.test(value);
-}
-
-export function isValidGitRef(ref: string): boolean {
-  if (!GIT_REF_RE.test(ref)) return false;
-  if (
-    ref.includes('..') ||
-    ref.includes('//') ||
-    ref.includes('@{') ||
-    ref.endsWith('/') ||
-    ref.endsWith('.') ||
-    ref.endsWith('.lock')
-  ) {
-    return false;
-  }
-  return true;
 }
 
 /** The installed command does not take what it was called with, and would say the same again. */
@@ -368,6 +355,30 @@ export function extractStartedThreadId(rawOut: string): string | null {
   return parsed.ok ? parsed.threadId : null;
 }
 
+/** Where a folder begins: at a root, a home or a drive. A web address has none. */
+const FOLDER = String.raw`(?:file:\/\/)?(?:~[\w.-]*|[A-Za-z]:)?[\\/](?![\s/])`;
+const IN_BRACKETS = new RegExp(String.raw` ?\((?=${FOLDER})(?:[^()\n]|\([^()\n]*\))*\)`, 'g');
+const IN_QUOTES = new RegExp(String.raw`(["'\`])(?=${FOLDER})[^\n]*?\1(?!\w)`, 'g');
+const TO_THE_END = new RegExp(String.raw`(?<![\w./\\~)-])${FOLDER}[^\n]*`, 'g');
+
+/** More of it than this nobody reads. */
+const MAX_SAID = 2_000;
+
+/**
+ * What the `t3` command said, without the folders it names, which hold the person's name. A name may have spaces, so
+ * what follows a folder on its line goes too, unless quotes or brackets say where it ends.
+ */
+export const withoutFolders = (said: string): string =>
+  cutText(said, MAX_SAID).replace(IN_BRACKETS, '').replace(IN_QUOTES, '$1…$1').replace(TO_THE_END, '…');
+
+/** Why the `t3` command did not even begin. The system's own words name its folder. */
+const notBegun = ({ code }: NodeJS.ErrnoException) =>
+  code === 'ENOENT' ? T3_COMMAND_MISSING : `${BRAND.name} could not run T3's t3 command${code ? ` (${code})` : ''}.`;
+
+/**
+ * Starts a thread through the `t3` command. `stderr` says why it failed, for the person to read: in this app's own words,
+ * or in T3's without the folders.
+ */
 export async function startT3Thread(
   config: RuntimeConfig,
   opts: {
@@ -433,7 +444,7 @@ export async function startT3Thread(
       failedBeforeDelivery: true,
     };
   }
-  if (opts.worktree && !isValidGitRef(opts.worktree.trim())) {
+  if (opts.worktree && !isGitName(opts.worktree.trim())) {
     return {
       ok: false,
       threadId: null,
@@ -452,7 +463,7 @@ export async function startT3Thread(
         failedBeforeDelivery: true,
       };
     }
-    if (!isValidGitRef(opts.branch.trim())) {
+    if (!isGitName(opts.branch.trim())) {
       return {
         ok: false,
         threadId: null,
@@ -563,7 +574,7 @@ export async function startT3Thread(
         ok: false,
         threadId: null,
         stdout,
-        stderr: err.message,
+        stderr: preSpawn ? notBegun(err) : withoutFolders(err.message),
         failedBeforeDelivery: preSpawn,
       });
     });
@@ -576,7 +587,7 @@ export async function startT3Thread(
           ok: false,
           threadId: null,
           stdout: trimmedOut,
-          stderr: trimmedErr || (!parsed.ok && parsed.error ? parsed.error : 'Failed to start T3 thread'),
+          stderr: withoutFolders(trimmedErr || (!parsed.ok && parsed.error ? parsed.error : 'Failed to start T3 thread')),
           failedBeforeDelivery: serverConnectionFailed(code, trimmedOut, trimmedErr),
         });
         return;
@@ -586,7 +597,7 @@ export async function startT3Thread(
           ok: false,
           threadId: null,
           stdout: trimmedOut,
-          stderr: parsed.error || trimmedErr || 'T3 did not confirm a new thread ID',
+          stderr: withoutFolders(parsed.error || trimmedErr || 'T3 did not confirm a new thread ID'),
           failedBeforeDelivery: false,
         });
         return;

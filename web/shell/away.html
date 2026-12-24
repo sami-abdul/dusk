@@ -66,7 +66,8 @@
           }
         };
 
-        const show = (away) => {
+        const show = (found) => {
+          const away = found && found !== 'offline' && Date.now() < about.updateEnds ? 'updating' : found;
           const { title, hint } = away ? WORDS[place][away] : WORDS.opening;
           const command = here && away === 'stopped' && about.command;
           const say = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };

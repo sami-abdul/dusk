@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
 import { localHistoryState } from '../adapters/t3-history.js';
-import { classifyWorkspace } from '../config.js';
+import { classifyWorkspace, isExcludedThreadTitle } from '../config.js';
 import { filterCardsForView, filterItemsByVisibleWorkspaces, isWorkspaceHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
-import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
+import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, T3Project, Workstream } from '../types.js';
 import type { T3HostAdapter } from './adapter.js';
 import { alertInfo, isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
@@ -18,8 +18,13 @@ import {
 } from './asks.js';
 import { LinkedCards, scoped, shownAsk } from './linked-cards.js';
 import { linkedSource, type LinkedSource } from './linked-source.js';
+import { listedProject, setupOf } from './new-thread.js';
 import type { MachinePlans } from './plan-checks.js';
-import { says, type Failure, type ForCards, type Projection, type Provider, type Run, type ShellThread, type StreamEvent } from './types.js';
+import type { T3ProviderLimits } from './provider-limits.js';
+import {
+  says, type Failure, type ForCards, type NewThreadSettings, type Project, type Projection, type Provider, type Run, type ShellThread,
+  type StreamEvent,
+} from './types.js';
 import type { MachineWork, WorkProject } from './work-list.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
@@ -102,6 +107,8 @@ function waitingOn(thread: Workstream, cards: readonly InboxCard[]): Workstream 
 }
 type Host = {
   adapter: T3HostAdapter; threads: Map<string, Thread>; providers: Provider[];
+  /** What a new thread there goes by, as T3 last sent it: its projects, its plans and its settings. */
+  projects: Map<string, Project>; plans: readonly T3ProviderLimits[]; settings: NewThreadSettings | null;
   /** When T3 last sent its list of plans, or 0. */
   plansAt: number;
   /** When T3 last sent anything. What it holds is known up to then. */
@@ -270,7 +277,15 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
  */
 function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean; window?: MessageMark[] } {
   const touched = (ids: string[]) => ({ ids, fresh: false });
-  if (event.type === 'catalog') { Object.assign(host, { providers: event.providers, plansAt: host.heardAt }); return touched([]); }
+  switch (event.type) {
+    case 'catalog':
+      Object.assign(host, { providers: event.providers, plans: event.plans ?? host.plans, plansAt: host.heardAt });
+      return touched([]);
+    case 'settings': host.settings = event.settings; return touched([]);
+    case 'projects': host.projects = new Map(event.projects.map((project) => [project.id, project])); return touched([]);
+    case 'project.updated': host.projects.set(event.project.id, event.project); return touched([]);
+    case 'project.removed': host.projects.delete(event.projectId); return touched([]);
+  }
   if (event.type === 'snapshot') {
     // A thread listed in a row that could not be read stays as it was.
     const unread = new Set(event.unread);
@@ -541,6 +556,7 @@ export class EnvironmentAggregator {
     // One that is paired again counts as heard, so its work has to stay until the new connection sends its list.
     if (prior && prior.adapter !== adapter) adapter.work.goOnFrom(prior.adapter.work);
     this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
+      projects: prior?.projects ?? new Map(), plans: prior?.plans ?? [], settings: prior?.settings ?? null,
       plansAt: prior?.plansAt ?? 0, heardAt: prior?.heardAt ?? -Infinity, listed: prior?.listed ?? false });
   }
 
@@ -643,6 +659,26 @@ export class EnvironmentAggregator {
     this.removed.delete(key);
     this.removed.set(key, classifyWorkspace(this.config, state.row.title));
     while (this.removed.size > REMOVED_LIMIT) this.removed.delete(this.removed.keys().next().value!);
+  }
+
+  /** A project a thread can start in on a machine, or null when that T3 no longer lists it or this inbox leaves it out. */
+  project(id: string, projectId: string): Project | null {
+    const project = this.hosts.get(id)?.projects.get(projectId);
+    return project && !project.archivedAt && !project.deletedAt && !isExcludedThreadTitle(this.config, project.title) ? project : null;
+  }
+
+  /** A machine's plans as T3 last named them, also while it is away. */
+  lastPlans(id: string): readonly T3ProviderLimits[] { return this.hosts.get(id)?.plans ?? []; }
+
+  /** The projects of every machine where threads start over the connection, by their title, with the plan T3 would pick now. */
+  private projects(): T3Project[] {
+    const now = Date.now();
+    return [...this.hosts].filter(([, { adapter }]) => adapter.startsThreads).flatMap(([id, { projects, plans, settings, threads }]) => {
+      const machine = settings && setupOf(settings, plans, [...threads.values()].map(({ row }) => row));
+      return [...projects.keys()].flatMap((projectId) => this.project(id, projectId) ?? [])
+        .sort((a, b) => a.title.localeCompare(b.title))
+        .map((project) => listedProject(machine, project, classifyWorkspace(this.config, project.title), id, now));
+    });
   }
 
   /** The threads this inbox holds of a machine, by T3's ID. */
@@ -1262,10 +1298,13 @@ export class EnvironmentAggregator {
         activeItemCount: context.activeItemCount - away.filter((c) => context.workspaceIds.includes(c.workspace)).length,
       })),
     };
+    // The history reader lists the projects of this computer alone, and a thread starts in those through the `t3` command.
+    const projects = [...(active && !local?.startsThreads ? base.projects : []),
+      ...filterItemsByVisibleWorkspaces(this.projects(), hiddenWorkspaceIds)];
     // The machines' lists ride along for the browser. They are not part of the stored snapshot type.
     const result = {
       ...base, counts, contextVisibility, cards: [...cards, ...added], workstreams: [...workstreams, ...streams],
-      activeRunsByThread,
+      activeRunsByThread, projects,
       environments: feed.environments, environmentProviders: feed.providers, environmentSubscriptions: feed.subscriptions,
     };
     return result;
