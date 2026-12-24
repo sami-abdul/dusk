@@ -306,7 +306,9 @@ describe('Disconnect', () => {
     dusk.pass(56 * MINUTE);
     const renewal = held();
     const { jira } = dusk.companies;
-    jira.odd = { wait: (part) => (part === 'token' ? renewal.until : undefined) };
+    // The company hears of the Disconnect after it renewed the session, whichever request is faster.
+    const renewed = () => vi.waitFor(() => expect(jira.sessions).toHaveLength(2));
+    jira.odd = { wait: (part) => (part === 'token' ? renewal.until : part === 'revoke' ? renewed() : undefined) };
     const check = browser.ask('POST', '/api/connectors/jira/probe');
     await vi.waitFor(() => expect(jira.count('POST /token')).toBe(2));
     const answer = browser.disconnect('jira');
