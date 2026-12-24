@@ -58,12 +58,12 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
     /** T3's list speaks of the newest message already, and a read does not hold it yet. */
     hidesNewest: false,
     title: 'Header colour', updatedAt: at(0), archivedAt: null as string | null,
+    /** What the session may do, as the code it was paired with allows. */
+    scopes: ['orchestration:read', 'orchestration:operate'],
     /** The question or approval that T3 waits on. */
     pending: null as object | null,
     /** The row of the list has a shape that this Dusk does not know. */
     unreadable: false,
-    /** What the session may do, as the code it was paired with allows. */
-    scopes: ['orchestration:read', 'orchestration:operate'],
   };
   const say = (role: Said['role'], text: string, { id: messageId = randomUUID() as string, by = role === 'user' ? 'user' : 'agent' } = {}) => {
     const now = at(++minute);

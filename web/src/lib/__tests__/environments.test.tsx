@@ -1,7 +1,7 @@
 import { act, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { REPLY_MAX_CHARS, type PairRequest, type SetupMapMachine } from '@dusk/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { REPLY_MAX_CHARS, type PairRequest, type SetupMapMachine } from '@dusk/shared';
 import { AddEnvironmentModal } from '@/components/environments/AddEnvironmentModal';
 import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
 import { EnvironmentsListView, MachineButton, type Controls } from '@/components/environments/EnvironmentsListView';
@@ -320,14 +320,14 @@ describe('a card from another machine', () => {
       environmentId: 'workstation-alpha', threadId: 'shared', askId: 'second-ask', environmentName: 'Studio', linkOut: 'web', ...source } },
     ...change,
   }) as unknown as InboxCard;
+
   /** The server's answer once a card was changed or answered, with the card as it is then. */
   const taken = (card: object) => {
     const none = ['workspaces', 'workstreams', 'projects', 'comms', 'health', 'subscriptions', 'trackers', 'rules', 'recentAudit'];
     return { ok: true, snapshot: { ...Object.fromEntries(none.map((list) => [list, []])), counts: {}, pushStatus: {}, voiceStatus: {},
       syncedAt: '2026-12-01T09:05:00.000Z', cards: [{ ...card, updatedAt: '2026-12-01T09:05:00.000Z' }] } };
   };
-
-  it('takes a reply also while the machine is away, and none to one that may only be read or to a request that T3 has to answer', () => {
+  it('takes a reply also while the machine is away, and none to a request that T3 has to answer', () => {
     const detail = (source: Partial<Source>) => render(<EnvironmentCard onBack={() => {}} onSnapshot={() => {}} card={askCard(source)} />);
     expect(detail({})).toContain('Review reply');
     expect(detail({})).toContain('https://app.t3.codes/threads/workstation-alpha/shared');

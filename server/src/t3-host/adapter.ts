@@ -130,8 +130,9 @@ export const T3_ASKS = 'T3 waits for an answer to a question or an approval firs
 const holdsMessage = ({ messages, runs }: Projection, id: string) =>
   messages.some((m) => m.id === id) || runs.some((r) => r.userMessageId === id);
 
-/** Why a reply to a machine that an earlier version paired for reading alone does not go out. */
-const READ_ONLY = 'This machine can be read, but not answered. Open Settings, Connections to allow replies.';
+/** Why an answer to a machine that was paired for reading alone does not go out. */
+export const cannotAnswer = (name: string) =>
+  new HostError(`${name} can be read, but not answered. Open Settings, Connections to allow replies.`, 403);
 
 /** Who gave an address of a machine: this device's T3 in its link, or the machine's own T3. */
 export type AddressSource = 'link' | 'machine' | 'connect';
@@ -606,7 +607,7 @@ export class T3HostAdapter {
     if (!this.host.enabled || data.environmentId !== this.host.id) throw new HostError('Check the machine.', 409);
     const client = this.client;
     if (!client?.ready || !this.connected) throw offline();
-    if (!this.canReply) throw new HostError(READ_ONLY, 403);
+    if (!this.canReply) throw cannotAnswer(this.host.name);
     const live = await client.timeline(data.threadId);
     if (holdsMessage(live, messageId)) return { messageId };
     if (live.thread && (live.thread.id !== data.threadId || isExcludedThreadTitle(this.config, live.thread.title)

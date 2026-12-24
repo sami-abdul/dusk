@@ -14,7 +14,7 @@ import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.j
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
 import type { RuntimeConfig } from '../types.js';
-import { T3HostAdapter, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
+import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
 import { EnvironmentAggregator, listState } from './aggregator.js';
 import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { Connector } from './connector.js';
@@ -293,9 +293,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const { name, enabled } = adapter.host;
     if (!enabled) return new HostError(`${name} is turned off in Connections. Turn it on there, then send again.`, 409);
     if (adapter.status === 'sign_in') return new HostError(`Pair ${name} again in Connections, then send again.`, 409);
-    if (!adapter.canReply) {
-      return new HostError(`${name} can be read, but not answered. Open Settings, Connections to allow replies.`, 403);
-    }
+    if (!adapter.canReply) return cannotAnswer(name);
     return adapter.status === 'online' ? null : unreachable(name);
   }
 
