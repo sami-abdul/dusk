@@ -11,7 +11,7 @@ import { localHistoryReadable } from '../adapters/t3-history.js';
 import { checkThreadExclusionStatus, getThreadTimelineMessagesWithMeta, runT3Sql } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isOperatorRootThread, t3ProfileProblem, t3ProfileState, type ThreadOrigin } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
-import { usableTargets } from './address.js';
+import { routeKindOf, usableTargets } from './address.js';
 import { inOrder } from './asks.js';
 import { RouteManager } from './route-manager.js';
 import type { T3ProviderLimits } from './provider-limits.js';
@@ -19,7 +19,7 @@ import { RpcClient, offline, type PeerLink } from './rpc-client.js';
 import type { EnvironmentStore } from './store.js';
 import { authorization, checkedJson, describe, target, verifySession, type Target } from './transport.js';
 import { BRAND } from '@dusk/shared/brand';
-import type { EnvironmentView, LinkedEnvironmentStatus } from '@dusk/shared/types';
+import { T3_ON_THE_WEB, type EnvironmentView, type LinkedEnvironmentStatus } from '@dusk/shared/types';
 import { environmentNameSchema } from '@dusk/shared/schemas';
 import { BASE_SCOPES, HostError, dispatchPayload, environmentId, pairingCredential, routeOrder,
   type AuthSession, type Descriptor, type Dispatch, type Environment, type HostStatus, type Patch, type Projection, type Route,
@@ -160,6 +160,10 @@ export class T3HostAdapter {
   private refusing: { since: number; last: number } | null = null;
   private client?: RpcClient;
   private selected?: Route;
+  /** The route of the connection that is there, or that was there last. */
+  private lastUsed?: Route;
+  /** The addresses at which the machine's T3 says it answers on its networks, also those this app never connects to. */
+  private ownAddresses: readonly string[] = [];
   private stopped = false;
   private connected = false;
   /** When the connection was last there. A machine this inbox just took up counts from now. */
@@ -500,6 +504,18 @@ export class T3HostAdapter {
     return this.connected ? 0 : Date.now() - this.lastConnectedAt;
   }
 
+  /**
+   * The addresses of this machine's T3 page, the one in use first. None before it was connected in this run. A browser
+   * signs in there itself and gets nothing from this app, so plain http on a local network is one too.
+   */
+  get pages(): string[] {
+    if (!this.lastUsed?.origin) return [];
+    const own = this.ownAddresses.filter((address) => ['lan', 'tailscale'].includes(routeKindOf(address) ?? '')).slice(0, 8)
+      .map((address) => new URL(address).origin).sort((a, b) => Number(b.startsWith('https:')) - Number(a.startsWith('https:')));
+    // T3 Connect is for T3's own programs. Its page is the one on the web.
+    return [...new Set([this.lastUsed.kind === 't3_connect' ? T3_ON_THE_WEB : this.lastUsed.origin, ...own])];
+  }
+
   /** The machines this one links to in T3, whether T3 said where they are, and when it was asked for that answer. */
   linked(): { links: readonly Linked[]; detailed: boolean; at: number } {
     return this.host.enabled ? { links: this.links, detailed: this.linksDetailed, at: this.linksReadAt }
@@ -606,8 +622,10 @@ export class T3HostAdapter {
       held: this.held,
       onChange: (connected, unauthorized) => {
         if (client !== this.client || this.stopped) return;
-        if (connected) this.tookNone = false;
-        else if (!this.connected && route.health === 'healthy') this.tookNone = true;
+        if (connected) {
+          this.tookNone = false;
+          this.lastUsed = route;
+        } else if (!this.connected && route.health === 'healthy') this.tookNone = true;
         this.setConnected(connected);
         this.lost = !connected;
         this.lostAt = connected ? null : Date.now();
@@ -628,8 +646,10 @@ export class T3HostAdapter {
         this.event(update);
       },
       onDiscovery: (hints) => {
+        if (client !== this.client) return;
+        this.ownAddresses = hints.map((hint) => hint.httpBaseUrl);
         // The machine's own T3 says where it is. Each address must still answer as this machine before use.
-        if (client === this.client) this.offer('machine', usableTargets(hints.map((hint) => hint.httpBaseUrl), this.config.allowInsecureLan));
+        this.offer('machine', usableTargets(this.ownAddresses, this.config.allowInsecureLan));
       },
     });
     this.client = client;

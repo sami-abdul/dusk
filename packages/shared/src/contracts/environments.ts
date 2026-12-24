@@ -190,7 +190,30 @@ export interface MachineHealth extends Pick<MachineConnection, 'state' | 'route'
 export const T3_LINK_STATES = ['connected', 'connecting', 'offline', 'missing'] as const;
 export type T3LinkState = (typeof T3_LINK_STATES)[number];
 
-/** How T3 stands, for Health, its badge and the strip over the other pages. */
+/** T3's own page on the web. It leads on to T3's app on a phone that has it, and shows the threads of each machine it is connected to. */
+export const T3_ON_THE_WEB = 'https://app.t3.codes';
+
+/** Where the threads of one machine open in a browser. */
+export interface ThreadPages {
+  /** What the person chose in Connections. */
+  linkOut: LinkOutTarget;
+  /** The addresses of this machine's T3 page, the one in use first. None while it has not answered for a minute or more. */
+  pages: string[];
+  /** T3 on this computer links to the machine, so T3's page here shows its threads too. */
+  linked: boolean;
+}
+
+/** What a page has to know to open a thread in T3, on this computer or on another. */
+export interface OpenInT3 {
+  /** T3's own ID of the T3 on this computer. */
+  here: string;
+  /** T3's desktop app is installed on this computer and takes links to threads. */
+  app: boolean;
+  /** By the ID of the machine. The T3 on this computer is always one of them. */
+  machines: Record<string, ThreadPages>;
+}
+
+/** How T3 stands, for Health, its badge and the strip over the other pages, and how a thread opens there. */
 export interface T3Health {
   /**
    * `connected` while a machine answers, or while this computer's T3 is read through its history.
@@ -202,6 +225,8 @@ export interface T3Health {
   otherProfile: boolean;
   /** This computer first, then the others by name. */
   machines: MachineHealth[];
+  /** Missing in a state from a server that did not say it yet. */
+  openIn?: OpenInT3;
 }
 
 export interface EnvironmentLink {
