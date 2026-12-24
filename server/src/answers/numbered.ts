@@ -87,6 +87,33 @@ export function numberedAnswers(ask: Pick<InboxCard, 'kind' | 'items' | 'summary
   return said;
 }
 
+/** What only a button writes for an item. */
+const PRESSED = /^(?:(?:Answer|Approved|Default|Done)[.:]|I approve the plan\.|your default is fine:)/;
+
+/**
+ * What the line above an answer quotes when it goes out from the card of this ask. That is the first of the `items` that a button or a
+ * line answers, or the one of the first line, when the person moved it right where it stands. Words that answer none have the `name`
+ * of the card above them, which is what its first item asks for.
+ */
+export function quotedAbove(ask: Pick<InboxCard, 'kind' | 'items' | 'summary' | 'recommendedDefault'>, text: string): { items: string[]; name: string[] } {
+  const items = itemsOf(ask);
+  const lines: { item: AskItem; words: string }[] = [];
+  for (const line of ownWords(text).split(/\r?\n/).map((one) => one.trim()).filter(Boolean)) {
+    const [, number, words] = NUMBERED_LINE.exec(line.replace(/^Item (?=\d)/, '')) ?? [];
+    if (!number) break;
+    const item = items.find((one) => one.number === Number(number));
+    // From another card.
+    if (!item) return { items: [], name: [] };
+    lines.push({ item, words });
+  }
+  const answered = lines.filter(({ item, words }) => PRESSED.test(words) || isHold(words) || (!movesAway(words) && isAnswer(item, words, isTheirs(ask, item))));
+  const first = Math.min(...answered.map(({ item }) => item.index));
+  return {
+    items: lines.filter(({ item, words }, i) => item.index === first || (!i && item.index < first && movesAway(words))).map(({ item }) => item.ask),
+    name: answered.length ? [] : [ask.summary, items[0].ask],
+  };
+}
+
 /** The day in a line that moves its item to an exact date and says nothing else, by the reader of dates for the words of agents. */
 function exactDay(words: string, writtenAt: string): { day: string; time: string | null } | null {
   // That one knows "31 Dec", and people write "Dec 31st" too.
