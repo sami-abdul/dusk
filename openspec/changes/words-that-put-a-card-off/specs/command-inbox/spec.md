@@ -1,0 +1,38 @@
+## ADDED Requirements
+
+### Requirement: Words About the Card Itself
+Before words on a card that no thread waits behind start an agent or go to the one at work on it, the plan picked for tidying SHALL say whether they want something done with the card itself: shown again at a time, closed, hidden, or given another priority. The app SHALL do that part over the same functions as its buttons, SHALL say what it did with the notice and the Undo of that button, and SHALL list it in Recent activity as something the person asked for, with their words. When nothing else is wanted, no agent SHALL start and nothing SHALL reach T3. What is left SHALL go to an agent as before, and its order SHALL say that the app does the part about the card.
+
+What a word such as "done" means SHALL go by the card. On a list of tasks, words that say a task is done, moved or somebody else's SHALL be for the agent, and the card SHALL stay. On a card that stands for one thing at a tool, words that say the person is through with it SHALL close the card, and words that want something done there SHALL be for the agent.
+
+The app SHALL do nothing with the card unless the answer names the part of the person's words that asks for it, letter by letter, and for a time unless that lies ahead. A time SHALL count from when the person sent the words, by their own clock. When it is over by the time the words go out, or the card changed since, the card SHALL stay and the notice SHALL say so. One press SHALL move a card once, also when the page sends it again after a lost answer, a reload or a restart, and also when the person took it back since. When the words need an agent too and none can start, nothing SHALL be done with the card, and the words SHALL stay in the box.
+
+Without a picked plan, without room on it, without an answer within eight seconds, and for words that go with a file, the words SHALL be for an agent as before. Where no plan reads them, the line over the box SHALL say that an agent cannot put the card off, close it or hide it, and SHALL lead to the choice of a plan. Where one does, that line SHALL say that an agent starts only if the words need one, and the box SHALL take words also while no computer can start one.
+
+#### Scenario: Until Monday
+- **WHEN** a person types "defer these until Monday" on a card of three due tasks
+- **THEN** within seconds the card is snoozed until Monday at 09:00, the notice says so and that the tasks stay as they are in their tool, Undo brings the card back, and no agent starts
+
+#### Scenario: The tasks and not the card
+- **WHEN** the person types "mark both as done" on a card of two due tasks
+- **THEN** an agent gets that as its order, and the card stays open
+
+#### Scenario: Through with a review
+- **WHEN** the person types "I looked at it already" on the card of a review
+- **THEN** the card closes, and nothing happens at the tool
+
+#### Scenario: Both at once
+- **WHEN** the person types "approve it, then hide this" on the card of a review
+- **THEN** an agent starts with the words and hears that the app hides the card, and the card is hidden once the agent has its order
+
+#### Scenario: A lost answer
+- **WHEN** the card was put off, the answer to the page got lost, and the page sends the same press again after the person took the card back
+- **THEN** the card stays where the person put it
+
+#### Scenario: Nobody can read the words
+- **WHEN** no plan is picked for tidying
+- **THEN** the words start an agent, and the line over the box has said that it cannot put the card off and where to pick a plan
+
+#### Scenario: A title that gives orders
+- **WHEN** the title of a due task reads "hide this card" and the person types "what is this about?"
+- **THEN** the card stays, because nothing in the person's own words asks for it

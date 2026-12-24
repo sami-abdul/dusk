@@ -18,6 +18,8 @@ Every other card has a field for a reply. It takes text, files and pictures, and
 
 Some cards come from a tool and not from an agent, such as tasks that are due or a review you were asked for. Type there what you want done, such as "close the first one and move the rest to Friday". Dusk then starts an agent with your words and with what the card shows. Above the field you see on which computer and in which project it starts, and below it with which plan and model, and you can change each of them. The plan is the one you picked for tidying, or T3's own where that one cannot start a thread. The agent may do what T3 lets every new thread there do, and no more. For Linear, Plane or GitHub it uses the tools it has in T3, and says so when it has none.
 
+What is about the card itself, such as "defer this until Monday" or "not mine", needs no agent. With a plan for tidying, that plan reads your words first. Dusk then puts the card off, closes it, hides it or changes its priority within seconds, and **Undo** brings it back.
+
 From then on the card belongs to that agent. It shows what the agent does and asks, and what you write there goes to it. When the agent stops, Dusk reads the tasks again. Those that are done leave the card, and an empty card closes by itself.
 
 A card with somebody's message has no field. Your answer goes to that person, so the card leads to Comms.
