@@ -593,6 +593,17 @@ describe('an answer to the card of a paired machine', () => {
     expect(told.mock.calls).toEqual([['Answer sent to Studio', expect.objectContaining({ description: '1 question is still open on this card.' })]]);
   });
 
+  it('says in its list of decisions that it waits, while a message before it was not sent', async () => {
+    for (const kind of ['error', 'warning'] as const) vi.spyOn(toastModule.toast, kind).mockReturnValue('toast-1');
+    answer = () => refused('T3 has no such thread.', false);
+    const page = await openPage(linkedCard());
+    await write(page, 'Which wall?');
+    await press(page);
+    await call(byType(page.view(), DecisionPanel).onSendSelections, [{ index: 0, choice: 'default' }]);
+    expect(page.markup()).toContain('You took the default. Waiting');
+    expect(rows(page)[1]).toContain('Waiting It waits for the one above.');
+  });
+
   it('waits while its machine is away, and can be changed until it goes', async () => {
     answer = () => refused(AWAY, true);
     const page = await openPage(plain({}, { stale: true }));

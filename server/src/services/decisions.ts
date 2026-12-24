@@ -239,20 +239,20 @@ export function validateAndComposeDecisions(
       return {
         ok: false,
         status: 400,
-        error: `Decision index ${d.index} is out of range`,
+        error: `This card has no question ${d.index + 1}.`,
       };
     }
+    const item = card.items[d.index];
+    const itemNum = item.itemNumber ?? d.index + 1;
     if (seenIndices.has(d.index)) {
       return {
         ok: false,
         status: 400,
-        error: `Duplicate decision for item ${d.index + 1}`,
+        error: `Question ${itemNum} can have only one answer in a message.`,
       };
     }
     seenIndices.add(d.index);
 
-    const item = card.items[d.index];
-    const itemNum = item.itemNumber ?? d.index + 1;
     const revision = previous.revisions[d.index] ?? null;
     if (revision !== (d.expectedPriorAnsweredAt ?? null) &&
         !(previous.legacyPending?.includes(d.index) && unversionedSelection(payload, d))) {
@@ -284,7 +284,7 @@ export function validateAndComposeDecisions(
       // Only a page from before an update still asks for this. It sends a fixed wait instruction, never a grant or an outbound default.
       if (!requiresOperator || d.choice !== 'approve' || d.expectedDefaultAction !== '' ||
           payload.expectedAskMessageId === undefined) {
-        return { ok: false, status: 409, error: `Review the operator action for item ${itemNum}.` };
+        return { ok: false, status: 409, error: `Question ${itemNum} is about a step of your own. Look at it again before you send.` };
       }
     } else if (d.choice === 'default' || d.choice === 'approve') {
       if (requiresOperator) {
@@ -308,7 +308,7 @@ export function validateAndComposeDecisions(
         // An explicit empty proposal distinguishes a staged approval of the ask
         // from accepting a concrete default that disappeared before Send.
         if (d.expectedDefaultAction !== '' || payload.expectedAskMessageId === undefined) {
-          return { ok: false, status: 409, error: `Review item ${itemNum} before approving this ask.` };
+          return { ok: false, status: 409, error: `Look at question ${itemNum} again before you approve it.` };
         }
       } else if (d.choice === 'approve') {
         const expectedDef = (d.expectedDefaultAction ?? '').trim();

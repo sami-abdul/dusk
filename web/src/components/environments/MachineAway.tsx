@@ -1,9 +1,10 @@
 import { useContext } from 'react';
 import { MonitorOff } from 'lucide-react';
-import type { MachineHealth } from '@dusk/shared';
+import { isHostAlert, type MachineHealth } from '@dusk/shared';
 import { sinceWords } from '@/lib/comms-words';
 import type { Source } from '@/lib/environments-api';
 import { T3State } from '@/lib/open-in-t3';
+import type { InboxCard } from '@/lib/types';
 
 export interface AwayMachine {
   name: string;
@@ -13,11 +14,11 @@ export interface AwayMachine {
   missed: boolean;
 }
 
-/** The machine of a card while it does not answer, else null. */
-export function useMachineAway(card: object): AwayMachine | null {
+/** The machine of a card while it does not answer, else null. An alert about a machine says so itself. */
+export function useMachineAway(card: InboxCard): AwayMachine | null {
   const t3 = useContext(T3State);
   const { environmentId, environmentName, stale } = card as Partial<Source>;
-  if (!stale || !environmentName) return null;
+  if (!stale || !environmentName || isHostAlert(card)) return null;
   const machine = t3?.machines.find(({ id }) => id === environmentId);
   return { name: environmentName, machine, missed: machine?.silent ?? true };
 }

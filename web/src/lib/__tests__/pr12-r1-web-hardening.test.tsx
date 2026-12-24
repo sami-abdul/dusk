@@ -2141,7 +2141,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
     expect(await staleReply.submit()).toBe(false);
     expect(enqueue).not.toHaveBeenCalled();
     expect(warningSpy).toHaveBeenCalledWith(
-      'An item changed in another tab',
+      'A question was answered or changed meanwhile',
       expect.any(Object)
     );
 
@@ -2511,7 +2511,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
     renderToStaticMarkup(<Harness />);
     expect(await reply.submit()).toBe(false);
     expect(enqueue).not.toHaveBeenCalled();
-    expect(warningSpy).toHaveBeenCalledWith('An item changed in another tab', expect.any(Object));
+    expect(warningSpy).toHaveBeenCalledWith('A question was answered or changed meanwhile', expect.any(Object));
   });
 
   it('2. detects deferred (hold) revision conflicts, renders Review latest even when row.answered is null, and recovers Send', () => {

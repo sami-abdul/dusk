@@ -176,7 +176,8 @@ describe('row models', () => {
     [{}, 'yes', 'The default is: yes'],
     [{}, 'Option B, with the smaller plan', 'The default is: Option B, with the smaller plan'],
     [{}, '18:00', 'The default is: 18:00'],
-    [{ reversible: false }, 'no', 'The default is: no'],
+    [{ reversible: false }, 'no', 'Once you approve: no'],
+    [{ reversible: false }, 'yes, drop it and its backups at 22:00', 'Once you approve: yes, drop it and its backups at 22:00'],
     [{}, 'Note the size and go on', 'Agent will: Note the size and go on'],
     [{ sensitive: true }, 'Send the reply', 'Proposed step: Send the reply'],
   ])('says what the default is or what the agent will do: %s %s', (extra, defaultAction, line) => {
@@ -430,9 +431,10 @@ describe('reply preview', () => {
     const rows = buildRowModels(mixed);
     const hold = { index: 1, choice: 'hold' as const };
     const own = { index: 2, choice: 'override' as const, overrideText: 'eu-west, for $1 answer' };
-    expect(sendsWords(rows, [hold], false, 0)).toBe('Sends “2. Not now. Do not act on this yet.”');
-    expect(sendsWords(rows, [own], true, 1)).toBe('Sends “3. Answer: eu-west, for $1 answer” + note + 1 file');
-    expect(sendsWords(rows, [hold, own], true, 0)).toBe('Sends 2 answers + note');
+    const alone = { hasNote: false, files: 0, lane: null };
+    expect(sendsWords(rows, [hold], alone)).toBe('Sends “2. Not now. Do not act on this yet.”');
+    expect(sendsWords(rows, [own], { ...alone, hasNote: true, files: 1 })).toBe('Sends “3. Answer: eu-west, for $1 answer” + note + 1 file');
+    expect(sendsWords(rows, [hold, own], { ...alone, hasNote: true, lane: 'max' })).toBe('Sends 2 answers + note + max lane');
   });
 
   it('says what a send does to the card, or what is missing first', () => {

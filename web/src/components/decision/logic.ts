@@ -14,8 +14,8 @@ export interface StoredAnswer {
   choice: DecisionChoice;
   text: string;
   answeredAt: string;
-  /** Sent, but not known to have arrived. Until then it cannot be changed here. */
-  onItsWay?: boolean;
+  /** Sent, but not known to have arrived. Until then it cannot be changed here. One that is held stands behind a message that stopped. */
+  onItsWay?: boolean | 'held';
 }
 
 /** What the agent says it will do with an item, and under which condition. */
@@ -164,7 +164,7 @@ export function readAnswered(card: Pick<InboxCard, 'askMessageId' | 'items' | 'm
       choice: entry.choice as DecisionChoice,
       text: typeof entry.text === 'string' ? entry.text : '',
       answeredAt: typeof entry.answeredAt === 'string' ? entry.answeredAt : '',
-      ...(entry.onItsWay && { onItsWay: true }),
+      ...(entry.onItsWay && { onItsWay: entry.onItsWay }),
     };
   }
   return out;
@@ -297,13 +297,12 @@ export function proposalLine(row: RowModel): { lead: string; text: string | null
       text: /[!?]$/.test(reason) ? reason : `${reason}.`,
     };
   }
+  const answers = ONLY_ANSWERS.test(row.defaultAction);
   const lead = row.sensitive
     ? 'Proposed step:'
-    : ONLY_ANSWERS.test(row.defaultAction)
-      ? 'The default is:'
-      : row.proposal === 'will'
-        ? 'Agent will:'
-        : 'Agent will, once you approve:';
+    : row.proposal === 'will'
+      ? answers ? 'The default is:' : 'Agent will:'
+      : answers ? 'Once you approve:' : 'Agent will, once you approve:';
   return { lead, text: row.defaultAction };
 }
 
@@ -922,9 +921,13 @@ export function sendSummary(answers: number, hasNote: boolean, files: number): s
   return parts.length === 0 ? 'Send' : `Send ${parts.join(' + ')}`;
 }
 
-/** The line beside Send: with one answer the very words that go out, else how many do. */
-export function sendsWords(rows: RowModel[], selections: DecisionSelection[], hasNote: boolean, files: number): string {
-  const words = sendSummary(selections.length, hasNote, files).replace('Send', 'Sends');
+/** The line beside Send: with one answer the very words that go out, else how many do, and all that goes with them. */
+export function sendsWords(
+  rows: RowModel[],
+  selections: DecisionSelection[],
+  { hasNote, files, lane }: { hasNote: boolean; files: number; lane: 'min' | 'max' | null }
+): string {
+  const words = `${sendSummary(selections.length, hasNote, files).replace('Send', 'Sends')}${lane ? ` + ${lane} lane` : ''}`;
   return selections.length === 1 ? words.replace('1 answer', () => `“${previewReply(rows, selections)}”`) : words;
 }
 

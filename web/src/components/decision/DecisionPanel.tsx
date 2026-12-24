@@ -43,14 +43,14 @@ export interface DecisionPanelProps {
   hasNote: boolean;
   /** Files attached in the composer that will ride along. */
   fileCount: number;
+  /** The lane picked in the composer, which will ride along too. */
+  lane?: 'min' | 'max' | null;
   /** The exact message the agent will receive if the operator sends now. */
   previewText: string;
   /** Send the chosen answers, with the note and the files. */
   onSend: () => void;
-  /** Send these answers at once, without going through the per-row choices. Ends when they are out. */
-  onSendSelections: (selections: DecisionSelection[]) => Promise<void>;
-  /** An earlier send may have reached the agent, so a button must not say that it did not. */
-  unsure?: boolean;
+  /** Send these answers at once, without going through the per-row choices. Ends when they are out, or with the word for where they stand. */
+  onSendSelections: (selections: DecisionSelection[]) => Promise<string | undefined>;
   /** False while another surface owns the keyboard (batch select, the palette). */
   keysEnabled: boolean;
   /**
@@ -73,10 +73,10 @@ export function DecisionPanel({
   sending,
   hasNote,
   fileCount,
+  lane = null,
   previewText,
   onSend,
   onSendSelections,
-  unsure = false,
   keysEnabled,
   phone = false,
   sendSlot = null,
@@ -101,8 +101,12 @@ export function DecisionPanel({
 
   const hasChoices = selections.length > 0 || problems.length > 0;
   const allSafe = canTakeAllDefaults(rows, draft);
+  // Words of the person's own can stand in a row whose field is closed again. They must not be lost at one press.
+  const written = pending.some((row) => (draft.rows[String(row.index)] ?? EMPTY_ROW).text.trim() !== '');
   // Defaults are on their way out at one press. The button says so itself, and everything else waits.
   const [atOnce, setAtOnce] = useState(false);
+  /** What it says when that did not get them out. */
+  const [notSent, setNotSent] = useState('Not sent');
   const busy = sending || atOnce;
   const safeUnset = useMemo(
     () => safeDefaultRows(rows, draft).filter((row) => !(draft.rows[String(row.index)] ?? EMPTY_ROW).choice),
@@ -226,7 +230,7 @@ export function DecisionPanel({
   if (rows.length === 0) return null;
 
   const sendLabel = sendSummary(selections.length, hasNote, fileCount);
-  const sends = sendsWords(rows, selections, hasNote, fileCount);
+  const sends = sendsWords(rows, selections, { hasNote, files: fileCount, lane });
   const outcome = outcomeWords(rows, draft, { selections, problems }, staleRows);
   const canSend = !disabled && selections.length > 0 && problems.length === 0 && staleRows.length === 0;
   const takeAllSelections = (): DecisionSelection[] =>
@@ -258,14 +262,12 @@ export function DecisionPanel({
 
   const takeDefaults = async () => {
     setAtOnce(true);
-    try {
-      await onSendSelections(takeAllSelections());
-    } finally {
-      setAtOnce(false);
-    }
+    const stands = await onSendSelections(takeAllSelections()).finally(() => setAtOnce(false));
+    if (!stands) return;
+    setNotSent(stands);
+    throw new Error(stands);
   };
   const title = multi ? 'Questions' : rows[0].sensitive ? 'Your step' : 'Question';
-  const notSent = unsure ? 'Not confirmed' : 'Not sent';
 
   const name = (
     <>
@@ -314,7 +316,7 @@ export function DecisionPanel({
             <span className="sr-only">{folded ? 'Show the list' : 'Hide the list'}</span>
           </button>
         )}
-        {allSafe && !hasChoices && pending.length > 1 ? (
+        {allSafe && !hasChoices && !written && pending.length > 1 ? (
           <div className="ml-auto max-w-full shrink-0">
             <GlassActionButton
               size={phone ? 'lg' : touch ? 'md' : 'sm'}

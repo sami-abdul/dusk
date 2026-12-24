@@ -14,7 +14,7 @@ import {
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import type { Source } from '@/lib/environments-api';
-import { askOf, outgoing, send, take, useOutgoing, type Outgoing } from '@/lib/outgoing';
+import { askOf, isHeld, outgoing, send, take, useOutgoing, type Outgoing } from '@/lib/outgoing';
 import { useCanReach } from '@/lib/reach';
 import type { InboxCard } from '@/lib/types';
 import { FILES_ONLY_MESSAGE } from './reply-matching';
@@ -66,12 +66,15 @@ export function withMessage(current: DecisionDraft, { ask, draft, request, mayHa
 
 /** The card with the answers that are on their way to it, so nobody gives them a second time. */
 export function withAnswersOnTheirWay(card: InboxCard, messages: readonly Outgoing[]): InboxCard {
-  const going = messages.filter(({ cardId, stopped }) => cardId === card.id && !stopped);
+  const mine = messages.filter(({ cardId }) => cardId === card.id);
+  const going = mine.filter(({ stopped }) => !stopped);
   if (going.length === 0) return card;
   const ask = askOf(card);
   const items: Record<number, StoredAnswer> = readAnswered(card);
-  for (const { request } of going.filter((message) => message.ask === ask)) {
-    const answer = (choice: StoredAnswer['choice'], text = ''): StoredAnswer => ({ choice, text, answeredAt: '', onItsWay: true });
+  for (const message of going.filter((one) => one.ask === ask)) {
+    const { request } = message;
+    const onItsWay = isHeld(message, mine) ? 'held' : true;
+    const answer = (choice: StoredAnswer['choice'], text = ''): StoredAnswer => ({ choice, text, answeredAt: '', onItsWay });
     if (request.to === 'decide') {
       for (const { index, choice, overrideText } of request.options.decisions) items[index] = answer(choice, overrideText);
     } else if (request.options.markDone) {

@@ -336,7 +336,7 @@ export function CardDetail({
   } | null>(null);
 
   const clearAfterEnqueueRef = useRef<() => void>(() => undefined);
-  const restoreFilesRef = useRef<(files: File[]) => void>(() => undefined);
+  const restoreStagedRef = useRef<(files: File[], opts?: { lane?: 'min' | 'max' | null; replaceExisting?: boolean }) => void>(() => undefined);
   const unconfirmedFromQueueRef = useRef<(payload: QueueDispatchPayload, startedAt: number) => void>(() => undefined);
   const deliveredFromQueueRef = useRef<(payload: QueueDispatchPayload) => void>(() => undefined);
 
@@ -360,7 +360,7 @@ export function CardDetail({
       const existing = liveDecision.draft.note.trim();
       const merged =
         !opts?.replaceExisting && existing && existing !== text.trim()
-          ? `${text}\n\n${existing}`
+          ? [text, existing].filter(Boolean).join('\n\n')
           : text;
       // A bubble written for an older ask comes back marked; text added to kept text keeps its mark.
       const fromOlderAsk =
@@ -378,9 +378,8 @@ export function CardDetail({
           baseDefaults: opts?.decisionBaseDefaults,
         });
       }
-      if (files.length > 0) {
-        restoreFilesRef.current(files);
-      } else if (Array.isArray(attachments) && attachments.length > 0) {
+      restoreStagedRef.current(files, opts);
+      if (files.length === 0 && Array.isArray(attachments) && attachments.length > 0) {
         cardToast.warning('Re-attach files before resending', {
           ...cardToastRef(liveCard),
           description: `${attachments.length} previously attached ${attachments.length === 1 ? 'file was' : 'files were'} not preserved across page reload.`,
@@ -462,7 +461,7 @@ export function CardDetail({
       });
       decisionRef.current.replaceDraft(reconciled);
       if (submittedFiles.length > 0 && freshCard.status === 'open') {
-        restoreFilesRef.current(submittedFiles);
+        restoreStagedRef.current(submittedFiles);
       }
       messageQueue.cancelQueued(failedConflict.id);
       const keptUnansweredCount = Object.values(reconciled.rows).filter(
@@ -519,10 +518,13 @@ export function CardDetail({
     lanes: snapshot.lanes && !source,
   });
   clearAfterEnqueueRef.current = reply.clearDraftAfterEnqueue;
-  restoreFilesRef.current = reply.setFiles;
+  restoreStagedRef.current = (files, { lane = null, replaceExisting = false } = {}) => {
+    (replaceExisting ? reply.setFiles : reply.addFiles)(files);
+    if (replaceExisting || (lane && !reply.lane)) reply.setLane(lane);
+  };
   unconfirmedFromQueueRef.current = reply.recordUnconfirmedFromQueue;
   deliveredFromQueueRef.current = reply.recordDeliveredFromQueue;
-  const sendAtOnce = useSendAtOnce(card, messageQueue.retryItem, reply.submit);
+  const sendAtOnce = useSendAtOnce(card, messageQueue.retryItem, reply);
 
   // ── Outbound draft: edited here, persisted across card/tab/workspace switches, never sent by the app ──
   const originalDraft = typeof card.metadata.draftBody === 'string' ? card.metadata.draftBody.trim() : '';
@@ -1069,10 +1071,10 @@ export function CardDetail({
       sending={reply.sending}
       hasNote={reply.hasNote}
       fileCount={reply.files.length}
+      lane={reply.lane}
       previewText={reply.previewText}
       onSend={() => void reply.submit()}
       onSendSelections={sendAtOnce}
-      unsure={Boolean(reply.unconfirmed)}
       keysEnabled={keysEnabled}
       phone={phone}
       sendSlot={sendSlot}

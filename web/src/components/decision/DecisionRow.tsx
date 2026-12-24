@@ -120,13 +120,14 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
   const touch = useFinger();
   if (!pending && row.answered) {
     const { onItsWay } = row.answered;
+    const going = onItsWay === 'held' ? 'Waiting' : 'On its way';
     return (
       <div ref={ref} data-decision-row data-index={row.index} data-state={onItsWay ? 'on-its-way' : 'answered'} className="group/answered">
         <button
           type="button"
           onClick={onReopen}
-          disabled={disabled || onItsWay}
-          aria-label={`${multi ? `Question ${row.number}` : 'Question'} answered. ${answerWords(row.answered)}. ${onItsWay ? 'On its way' : 'Change the answer'}`}
+          disabled={disabled || Boolean(onItsWay)}
+          aria-label={`${multi ? `Question ${row.number}` : 'Question'} answered. ${answerWords(row.answered)}. ${onItsWay ? going : 'Change the answer'}`}
           className={cn(
             'flex w-full items-center gap-2 rounded-lg px-2.5 text-left transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none',
             roomy ? 'min-h-11 py-2.5' : 'py-1.5'
@@ -155,7 +156,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               !roomy && !onItsWay && 'opacity-0 transition-opacity group-hover/answered:opacity-100 group-focus-within/answered:opacity-100'
             )}
           >
-            {onItsWay ? 'On its way' : 'Change'}
+            {onItsWay ? going : 'Change'}
           </span>
         </button>
       </div>

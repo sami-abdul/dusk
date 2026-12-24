@@ -373,6 +373,8 @@ describe('live workspace and queue rendering', () => {
     expect(list({ silent: false })).not.toContain('out of reach');
     // Nobody waits for an answer to a closed card.
     expect(list({ silent: true }, { status: 'done' })).not.toContain('out of reach');
+    // The card that asks to connect the machine again says so itself.
+    expect(list({ silent: true }, { metadata: { environment: { signIn: true } } })).not.toContain('out of reach');
   });
 
   it('loads Workstreams independently of the thread snapshot', () => {

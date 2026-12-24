@@ -10,6 +10,7 @@ import type { InboxCard } from '@/lib/types';
 import { LOOK_MS, useCardReply, type CardReplyState } from '../useCardReply';
 import type { CardOutboxBadge } from '../useMessageQueue';
 import { badgesOf, useAnswersOnTheirWay, useOutbox, withAnswersOnTheirWay } from '../useOutbox';
+import { useSendAtOnce } from '../useSendAtOnce';
 import { card } from './card-harness';
 
 vi.mock('@/lib/cardToast', async (load) => ({
@@ -27,12 +28,15 @@ const one = (more: Partial<InboxCard> = {}) => linked({ items: items.slice(0, 1)
 const kept = new Map<string, string>();
 let root: Root;
 /** The pane of a card, with everything it does with an answer. */
-let pane: { decision: DecisionDraftState; reply: CardReplyState; edit: (id: string, attach: (files: File[]) => void) => void };
+let pane: {
+  decision: DecisionDraftState; reply: CardReplyState; edit: (id: string, attach: (files: File[]) => void) => void; take: ReturnType<typeof useSendAtOnce>;
+};
 
 function Pane({ shown }: { shown: InboxCard }) {
   const decision = useDecisionDraft(useAnswersOnTheirWay(shown));
   const { queue, edit } = useOutbox(shown, decision);
-  pane = { decision, reply: useCardReply({ card: shown, decision, onSnapshot: () => undefined, queue }), edit };
+  const reply = useCardReply({ card: shown, decision, onSnapshot: () => undefined, queue });
+  pane = { decision, reply, edit, take: useSendAtOnce(shown, () => undefined, reply) };
   return null;
 }
 const show = (shown: InboxCard) => act(async () => root.render(<Pane key={shown.id} shown={shown} />));
@@ -165,6 +169,49 @@ describe('answers on their way', () => {
     });
     expect(withAnswersOnTheirWay(before, [message({ stopped: true }), message({ cardId: 'card-2' })])).toBe(before);
     expect(answered(withAnswersOnTheirWay(before, [message({ ask: 'ask-0/other' })]))).toMatchObject({ items: { 0: { choice: 'hold' } }, revisions });
+  });
+});
+
+describe('The default, taken at one press', () => {
+  const take = () => on(() => pane.take([{ index: 0, choice: 'default', expectedDefaultAction: 'Blue', expectedAsk: 'Red or blue?', expectedPriorAnsweredAt: null }]));
+  const stop = (more: Partial<Outgoing> = {}) => on(() => change(outgoing()[0].id, (message) => ({ ...message, stopped: true, ...more })));
+  const row = () => pane.decision.rows[0].answered?.onItsWay;
+
+  it('goes out again under its ID once it stopped, and never as a second message', async () => {
+    await show(one());
+    expect([await take(), row(), outgoing().length]).toEqual([undefined, true, 1]);
+    const [{ id }] = outgoing();
+    await stop();
+    expect(row()).toBeUndefined();
+    expect([await take(), row(), outgoing()]).toEqual([undefined, true, [expect.objectContaining({ id, stopped: false })]]);
+  });
+
+  it('is left alone where it may have arrived', async () => {
+    await show(one());
+    await take();
+    await stop({ mayHaveArrived: true });
+    expect([await take(), outgoing()]).toEqual(['Not confirmed', [expect.objectContaining({ stopped: true })]]);
+  });
+
+  it('stays back when something was written since, until both are brought together', async () => {
+    await show(one());
+    await take();
+    await stop();
+    await write('And tell Dana.');
+    expect([await take(), outgoing(), box()]).toEqual(['Not sent', [expect.objectContaining({ stopped: true })], { note: 'And tell Dana.', choices: [] }]);
+    expect(cardToast.warning).toHaveBeenCalledWith('Nothing was sent', expect.objectContaining({ description: expect.stringContaining('Press Edit') }));
+    await edit(outgoing()[0]);
+    await press();
+    expect(outgoing()).toMatchObject([{ request: { to: 'decide', options: { note: 'And tell Dana.', decisions: [{ index: 0, choice: 'default' }] } } }]);
+  });
+
+  it('waits behind another message that stopped, and so does its row', async () => {
+    await show(one());
+    await write('Which header?');
+    await press();
+    await stop();
+    expect([await take(), row(), outgoing().map(({ request }) => request.to)]).toEqual(['Waiting', 'held', ['reply', 'decide']]);
+    expect(cardToast.warning).toHaveBeenCalledWith('Waiting for an earlier message', expect.anything());
   });
 });
 

@@ -719,6 +719,7 @@ export interface UseMessageQueueArgs {
       expectedQuestionsHash?: string | null;
       /** The ask the bubble was written for. */
       expectedAskMessageId?: string | null;
+      lane?: 'min' | 'max' | null;
     }
   ) => void;
   /** Updates the app's live DashboardSnapshot after each reply/decide response. */
@@ -1263,6 +1264,7 @@ export function useMessageQueue({
             decisionBaseDefaults: found.payload.decisionBaseDefaults,
             expectedQuestionsHash: found.payload.expectedQuestionsHash,
             expectedAskMessageId: found.payload.expectedAskMessageId,
+            lane: found.payload.lane,
           }
         );
       }

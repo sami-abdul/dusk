@@ -1,13 +1,17 @@
 import { act, Children, isValidElement, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { card as cardOf, installSessionStorage } from '@/components/composer/__tests__/card-harness';
+import { OptimisticChatRows } from '@/components/chat/OptimisticChatRows';
 import { PromptComposer } from '@/components/composer/PromptComposer';
 import { clearAllCardOutboxes, getCardOutboxItems, resetOutboxMemoryForTest } from '@/components/composer/useMessageQueue';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { CardDetail } from '@/components/inbox/CardDetail';
+import { toast } from '@/components/liquid-glass/glass-toast';
 import { api, ApiError } from '@/lib/api';
 import { clearAllScopedDrafts } from '@/lib/draft-store';
+import { FluidProvider } from '@/lib/fluid-provider';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 
 // As in open-card.test.tsx: the suite runs under Node, so the pane runs with all its hooks and effects on a
@@ -21,7 +25,7 @@ const asked = (ask: string, items = [question('Which colour for the header?', 1)
 
 const snapshotOf = (card: InboxCard) => ({
   syncedAt: '2026-12-20T03:00:00.000Z', workspaces: [], cards: [card], trackers: [], workstreams: [], comms: [], health: [],
-  subscriptions: [], projects: [], rules: [],
+  subscriptions: [], projects: [], rules: [], lanes: true,
 }) as unknown as DashboardSnapshot;
 
 let root: Root | undefined;
@@ -225,11 +229,13 @@ describe('the default of the only question, taken at one press', () => {
   /** Presses the button. What it says at the end stands in `says`, and is empty as long as the answer is on its way. */
   async function take() {
     const press = { says: '' };
-    await act(async () => {
-      questions().onSendSelections(TAKES).then(() => { press.says = 'Sent'; }, () => { press.says = 'Not sent'; });
-    });
+    await act(async () => void questions().onSendSelections(TAKES).then((stands) => { press.says = stands ?? 'Sent'; }));
     return press;
   }
+  const queue = () => getCardOutboxItems('card-1').map(({ delivery, payload }) => [delivery, payload.kind]);
+  const down = new ApiError('T3 is not running', 503, true, true);
+  /** Edit, Retry or the cross on a message under the conversation. */
+  const rows = () => find<ComponentProps<typeof OptimisticChatRows>>(OptimisticChatRows, view)!;
   /** Answers of the server, each given when the test says so. */
   function server() {
     const answers: { takes: () => Promise<void>; refuses: (reason: Error) => Promise<void> }[] = [];
@@ -252,7 +258,6 @@ describe('the default of the only question, taken at one press', () => {
   it('goes out once however often it is pressed after it failed', async () => {
     const { answers, ids } = server();
     await open(one);
-    const down = new ApiError('T3 is not running', 503, true, true);
     for (const attempt of [0, 1]) {
       const press = await take();
       await answers[attempt].refuses(down);
@@ -273,10 +278,9 @@ describe('the default of the only question, taken at one press', () => {
     await open({ ...one, id: 'card-late' });
     const first = await take();
     await answers[0].refuses(new ApiError('T3 did not answer in time', 504, true));
-    expect(first.says).toBe('Not sent');
-    expect(questions().unsure).toBe(true);
+    expect(first.says).toBe('Not confirmed');
     const second = await take();
-    expect([second.says, ids().length]).toEqual(['Not sent', 1]);
+    expect([second.says, ids().length]).toEqual(['Not confirmed', 1]);
   });
 
   it('is back in its row, chosen, when the server refuses it', async () => {
@@ -291,15 +295,74 @@ describe('the default of the only question, taken at one press', () => {
     expect(getCardOutboxItems('card-1')).toEqual([]);
   });
 
-  it('waits behind an earlier answer that failed, and says so', async () => {
+  it('waits behind an earlier message that was not sent, says so, and goes out after that one', async () => {
     const { answers, ids } = server();
+    const told = vi.spyOn(toast, 'warning').mockReturnValue('toast-1');
     await open(one);
     await act(async () => composer().setNote('Which header do you mean?'));
-    const reply = vi.spyOn(api, 'replyCard').mockRejectedValue(new ApiError('T3 is not running', 503, true, true));
+    const reply = vi.spyOn(api, 'replyCard').mockRejectedValueOnce(down);
     await act(async () => void (await composer().submit()));
-    expect(reply).toHaveBeenCalledTimes(1);
-    for (const press of [await take(), await take()]) expect(press.says).toBe('Not sent');
-    expect(getCardOutboxItems('card-1').map(({ delivery, payload }) => [delivery, payload.kind])).toEqual([['failed', 'reply'], ['queued', 'decide']]);
-    expect([answers.length, ids().length]).toEqual([0, 0]);
+    for (const press of [await take(), await take()]) expect(press.says).toBe('Waiting');
+    expect([queue(), ids()]).toEqual([[['failed', 'reply'], ['queued', 'decide']], []]);
+    expect(told.mock.calls.map(([title]) => title)).toEqual(Array(2).fill('Waiting for an earlier message'));
+    reply.mockResolvedValue({ snapshot: snapshotOf(one), messageId: 'message-0', dispatchedMessage: 'Which header do you mean?' } as never);
+    await act(async () => rows().onRetry(rows().items[0].id));
+    expect([reply.mock.calls.length, ids().length]).toEqual([2, 1]);
+    await answers[0].takes();
+    expect(queue()).toEqual([['sent', 'reply'], ['sent', 'decide']]);
+  });
+
+  it('does not go out without what was added to it after it failed, and does with it once they are brought together', async () => {
+    const { answers, ids } = server();
+    const told = vi.spyOn(toast, 'warning').mockReturnValue('toast-1');
+    await open(one);
+    await take();
+    await answers[0].refuses(down);
+    const logo = new File(['logo'], 'logo.png', { type: 'image/png' });
+    vi.spyOn(api, 'uploadFile').mockResolvedValue({ path: '/files/logo.png' } as never);
+    await act(async () => { composer().setNote('And tell Dana.'); composer().setLane('max'); composer().setFiles([logo]); });
+    const press = await take();
+    expect([press.says, ids().length, queue(), composer().note]).toEqual(['Not sent', 1, [['failed', 'decide']], 'And tell Dana.']);
+    expect(told).toHaveBeenCalledWith('Nothing was sent', expect.objectContaining({ description: expect.stringContaining('Press Edit') }));
+    await act(async () => rows().onEdit!(rows().items[0].id));
+    expect([questions().state.draft.rows['0'].choice, composer().note, composer().lane, composer().files]).toEqual(['default', 'And tell Dana.', 'max', [logo]]);
+    await send();
+    expect(vi.mocked(api.decideCard).mock.calls.at(-1)![1]).toMatchObject({ note: 'And tell Dana.', lane: 'max', attachments: [{ path: '/files/logo.png' }] });
+    await answers[1].takes();
+    expect(queue()).toEqual([['sent', 'decide']]);
+  });
+
+  it('is not sent when the person takes it back before its turn', async () => {
+    const { ids } = server();
+    await open(one);
+    await act(async () => composer().setNote('Which header do you mean?'));
+    vi.spyOn(api, 'replyCard').mockImplementation(() => new Promise(() => undefined));
+    await act(async () => void composer().submit());
+    const press = await take();
+    expect([press.says, queue()]).toEqual(['', [['sending', 'reply'], ['queued', 'decide']]]);
+    await act(async () => rows().onCancelQueued(rows().items[1].id));
+    expect([press.says, queue(), ids()]).toEqual(['Not sent', [['sending', 'reply']], []]);
+  });
+
+  it('is not offered for all questions while an answer of the person stands in one of them', async () => {
+    const panel = () => renderToStaticMarkup(<FluidProvider><DecisionPanel {...questions()} /></FluidProvider>);
+    await open(asked('ask-a'));
+    expect(panel()).toContain('Take all defaults');
+    await type(1, 'Keep the old logo.');
+    // Another press closes the field and keeps what stands in it.
+    await act(async () => questions().state.setChoice(1, 'override'));
+    expect(questions().state.draft.rows['1']).toMatchObject({ choice: null, text: 'Keep the old logo.' });
+    expect(panel()).not.toContain('Take all defaults');
+  });
+
+  it('is the same message as the default that was chosen first and sent with Send', async () => {
+    const { answers, ids } = server();
+    await open(one);
+    await act(async () => questions().state.setChoice(0, 'default'));
+    await send();
+    await answers[0].refuses(down);
+    const press = await take();
+    await answers[1].takes();
+    expect([press.says, ids().length, new Set(ids()).size, queue()]).toEqual(['Sent', 2, 1, [['sent', 'decide']]]);
   });
 });
