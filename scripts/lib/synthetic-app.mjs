@@ -1500,8 +1500,10 @@ export async function bootSyntheticApp(options = {}) {
 
   seedCards(store, nowMs, threads);
   seedEverythingElse(store, nowMs);
-  // It never reads its sources, so what it holds counts as read when it was made.
+  // It never reads its sources, so what it holds counts as read when it was made. The stand-in for T3's history knows
+  // no list of threads, so a look at them after an answer would take what the fixture made for gone.
   sync.lastSyncedAt = new Date(nowMs).toISOString();
+  sync.weighAgain = () => undefined;
   const vault = collectVaultComms({ ...config, metaThreadTitlePatterns: [], linearEnvVar: 'LINEAR_API_KEY' });
   assert.equal(vault.scannedOk, true, 'The synthetic vault should scan cleanly');
   for (const item of vault.items) store.upsertCommsItem(item);

@@ -395,7 +395,8 @@ export function DecisionPanel({
         className={cn(
           phone
             ? 'flex-col gap-2'
-            : '-mx-1 min-h-0 shrink flex-col gap-1.5 overflow-y-auto px-1 pb-1 max-h-[min(28dvh,320px)] sm:max-h-[min(30dvh,340px)] [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:shrink-0 [@media(max-height:500px)]:overflow-visible max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:shrink-0 max-sm:[@media(max-height:680px)]:overflow-visible',
+            // Without "relative" the hidden words of rows out of sight would make the whole card scroll
+            : 'relative -mx-1 min-h-0 shrink flex-col gap-1.5 overflow-y-auto px-1 pb-1 max-h-[min(28dvh,320px)] sm:max-h-[min(30dvh,340px)] [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:shrink-0 [@media(max-height:500px)]:overflow-visible max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:shrink-0 max-sm:[@media(max-height:680px)]:overflow-visible',
           folded ? 'hidden' : 'flex'
         )}
       >

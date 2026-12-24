@@ -300,13 +300,17 @@ function sayClosed(title: string, left: CardStateSnapshot[], show: Show, { card,
 export const sayTidied = (left: CardStateSnapshot[], show: Show, told: Told): void =>
   sayClosed(`${left.length} card${left.length === 1 ? '' : 's'} closed`, left, show, told);
 
-/** Says which cards closed because of what the person wrote to them. `card` is each of them as it was, and `now` as it is. */
-export function sayAnswered(closed: { card: InboxCard; now: InboxCard }[], show: Show): void {
+/**
+ * Says which cards closed because of what the person wrote to them. `card` is each of them as it was, and `now` as it is.
+ * `unsent`: they had begun to write more there.
+ */
+export function sayAnswered(closed: { card: InboxCard; now: InboxCard }[], show: Show, unsent = false): void {
   const [{ card, now }] = closed;
   const words = now.resolutionNote?.trim();
   const left = closed.map((one) => wayBack(one.card, one.now));
-  if (closed.length > 1) sayClosed(`Your answers closed ${closed.length} cards`, left, show, {});
-  else sayClosed('Your answer closed this card', left, show, { card, line: words && `You wrote “${words}”.` });
+  const kept = unsent ? 'What you had begun to write is still there.' : undefined;
+  if (closed.length > 1) sayClosed(`Your answers closed ${closed.length} cards`, left, show, { line: kept });
+  else sayClosed('Your answer closed this card', left, show, { card, line: kept ?? (words && `You wrote “${words}”.`) });
 }
 
 /** Gives a card another priority and says so. */

@@ -111,6 +111,7 @@ function QueueRow({
       : card.items.length > 1
         ? getRemainingDecisionItems(card).length
         : card.items.length;
+  const decisions = `${remainingDecisions} ${card.kind === 'tracker_triage' ? 'due items' : 'decisions'}`;
   const reading = useReading(card);
   const outboxUnconfirmed =
     outboxBadge?.status === 'unconfirmed' ||
@@ -243,11 +244,7 @@ function QueueRow({
                 {due.label}
               </ToneBadge>
             )}
-            {remainingDecisions > 1 && (reading ? <ReadingBadge /> : (
-              <ToneBadge tone="brand" numeric>
-                {remainingDecisions} {card.kind === 'tracker_triage' ? 'due items' : 'decisions'}
-              </ToneBadge>
-            ))}
+            {remainingDecisions > 1 && (reading ? <ReadingBadge count={decisions} /> : <ToneBadge tone="brand" numeric>{decisions}</ToneBadge>)}
             {workspaceLabel && <ToneBadge tone="neutral">{workspaceLabel}</ToneBadge>}
           </span>
         )}

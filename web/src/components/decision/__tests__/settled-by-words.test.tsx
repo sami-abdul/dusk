@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ReadingBadge } from '@/components/inbox/ReadingBadge';
 import { FluidProvider } from '@/lib/fluid-provider';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
 import { DecisionPanel } from '../DecisionPanel';
@@ -115,5 +116,11 @@ describe('the head of the panel', () => {
     expect(reading).toMatch(/data-answer-reading[^>]*>.*?Reading your answer/);
     expect(reading).not.toContain('data-decision-count');
     expect(panel(false, card())).toMatch(/data-decision-count[^>]*>.*?2 open/);
+  });
+
+  it('is as wide in the list as the count it stands for', () => {
+    const badge = renderToStaticMarkup(<FluidProvider><ReadingBadge count="5 decisions" /></FluidProvider>);
+    expect(badge).toMatch(/class="invisible" aria-hidden="true">5 decisions</);
+    expect(badge).toMatch(/class="absolute [^>]*>.*Reading<span class="sr-only"> your answer</);
   });
 });

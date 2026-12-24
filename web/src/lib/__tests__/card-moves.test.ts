@@ -409,6 +409,11 @@ describe('a card that the words of the person closed', () => {
     expect(opened).toHaveBeenCalledExactlyOnceWith('a');
   });
 
+  it('says so when something that was not sent is still in it', () => {
+    sayAnswered([closed('a', 'accept on all')], show, true);
+    expect(notices()).toEqual(['Your answer closed this card | Pick a colour for a | What you had begun to write is still there. | Undo']);
+  });
+
   it('comes back with the key Z too, together with others that closed at once', async () => {
     const both = [closed('a', 'yes to both'), closed('b', 'yes to both')];
     const dusk = serve(...both.map(({ now }) => now));

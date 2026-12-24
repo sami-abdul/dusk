@@ -35,6 +35,7 @@ import {
 import { pr11Api } from '@/lib/pr11-api';
 import type { ModelEffortSelection, ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
+import { useStaysWhile } from '@/lib/still-open';
 import type { DashboardSnapshot, InboxCard, Workstream } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { formatElapsed } from '@/lib/voice-levels';
@@ -269,6 +270,8 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     },
   });
   const voiceAvailable = snapshot.voiceStatus.available && whyNoRecording() === null;
+  // Their earlier words can close the card while they speak, and a recording ends with its field.
+  useStaysWhile(card.id, voice.recording || voice.transcribing);
 
   useEffect(() => {
     if (!voice.error) return;

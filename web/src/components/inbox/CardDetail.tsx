@@ -72,7 +72,7 @@ import { nextOf, useArrived } from '@/lib/outgoing';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
 import { spring } from '@/lib/springs';
-import { useReading, useStaysFor } from '@/lib/still-open';
+import { letGo, useReading, useStaysFor } from '@/lib/still-open';
 import type { DashboardSnapshot, InboxCard, Priority, ThreadMessageItem, TrackerItem } from '@/lib/types';
 import { getUrgencyLevel } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
@@ -811,7 +811,8 @@ export function CardDetail({
   const hideInputRef = useRef<HTMLInputElement | null>(null);
 
   const markDone = useCallback(
-    () => actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot })),
+    // The person's own words closed it already, and it only stayed for what they have in it.
+    () => (card.metadata.closedByWords ? letGo(card.id) : actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot }))),
     [actions, card, onSnapshot]
   );
   const setPriority = (priority: Priority) => {
@@ -1585,7 +1586,7 @@ export function CardDetail({
         </MessageScrollerContent>
         {phone ? (
           <WaitsBelow
-            label={waitsBelow({ decisions: showDecisions ? unchosen : 0, draft: open && isDraftCard })}
+            label={waitsBelow({ decisions: showDecisions ? unchosen : 0, draft: open && isDraftCard, reading })}
             target={answersRef}
           />
         ) : (

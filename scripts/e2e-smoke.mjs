@@ -49,7 +49,9 @@ const ONE_LINE_STREAM_TITLES = `(() => {
 const PAYMENTS = '[data-workstream-id="ws-alpha:linear:linearProjects:pay"]';
 
 async function main() {
-  const synthetic = await bootSyntheticApp();
+  /** The made-up plan that reads what a person writes to an agent. Until a section gives it answers it can read nothing. */
+  let readAnswer = async () => null;
+  const synthetic = await bootSyntheticApp({ createApp: { readAnswer: (question) => readAnswer(question) } });
   const browser = await openBrowser();
   const { cdp } = browser;
   let checks = 0;
@@ -1479,13 +1481,129 @@ async function main() {
 
     // ── 18. The other fields of a card keep the caret too: the draft in the conversation, and the reply box below it ──
     await section('a conversation that comes late: a draft and a reply that a person types meanwhile', async () => {
-      await holdConversations();
+      const holdNoMore = await holdConversations();
       for (const field of ['[data-draft-editor]', '[data-prompt-composer] textarea']) {
         await browser.navigate(synthetic.baseUrl);
         await openCard(CARD.draft);
         await typeWhileItComes(field, 'Until', ' then');
         check((await js(`document.querySelector(${q(field)}).value`)).includes('Until then'), `all that was typed is there: ${field}`);
       }
+      await holdNoMore();
+    });
+
+    // ── 19. What the person's own words settle folds at once, but nothing moves below a hand, and nothing typed goes away ──
+    await section('an answer in own words: read, folded with the words, and the card leaves with Undo', async () => {
+      const FIELD = '[data-prompt-composer] textarea';
+      const READING = '[data-answer-reading]';
+      const row = (number) => `[data-decision-row][data-index="${number - 1}"]`;
+      const reads = [];
+      readAnswer = ({ items }) => new Promise((resolve) => {
+        reads.push((settled, words) => resolve({
+          items: items.map(({ number }) => ({ number, settled: settled.includes(number) ? 'yes' : 'no', words: settled.includes(number) ? words : '' })), asksBack: false,
+        }));
+      });
+      /** The plan's answer to the words that were sent last: the items that they settle. */
+      const settle = async (settled, words) => {
+        for (let i = 0; i < 160 && reads.length === 0; i += 1) await sleep(50);
+        check(reads.length === 1, `the plan reads "${words}" once`);
+        reads.pop()(settled, words);
+      };
+      const item = (itemNumber, ask, defaultAction = '') => ({
+        itemNumber, ask, defaultAction, hasDefault: defaultAction !== '', reversible: defaultAction !== '', deadlinePkt: null, deadlineAt: null,
+      });
+      const { card } = synthetic.store.upsertCard({
+        ...synthetic.store.listCards('open')[0], id: undefined, fingerprint: 'e2e_own_words', kind: 'decision', workspace: 'ws-alpha', priority: 'urgent',
+        title: 'Banner for the fair: Take the three sketches?', summary: 'Take the three sketches?', body: 'Sketch 24 of the banner is ready.',
+        items: [item(1, 'Take the three sketches? Reply "accept A, B and C", or "no" to any one.'), item(2, 'Which day does it go up?', 'Thursday at 09:00'),
+          item(3, 'Keep the old one?', 'Keep it for a week'), item(4, 'Who prints it?', 'The shop on the corner'), item(5, 'Take the frame along?', 'Yes, with four screws')],
+        recommendedDefault: null, threadId: 'thread-e2e-banner', threadTitle: 'Banner for the fair', sender: 'Banner for the fair', sourceRef: null, askMessageId: 'msg-ban-24',
+        threadLink: 't3-thread://v2/env-e2e/thread-e2e-banner', askCreatedAt: new Date().toISOString(), metadata: {},
+      });
+      const isOpen = `document.querySelector('[data-card-detail]')?.getAttribute('data-card-id') === ${q(card.id)}`;
+      const inList = `Boolean(document.querySelector('[data-queue-row][data-card-id="${card.id}"]'))`;
+      const openItems = (number, label) => until(`${isOpen} && document.querySelector('[data-decision-panel]')?.getAttribute('data-open-count') === '${number}'`, label);
+      const field = () => js(`(() => { const one = document.querySelector(${q(FIELD)}); return [document.activeElement === one, one.value]; })()`);
+      const heightOf = (number) => js(`Math.round(document.querySelector(${q(row(number))}).getBoundingClientRect().height)`);
+      const stateOf = (number) => js(`(({ state, settled }) => [state, settled ?? null])(document.querySelector(${q(row(number))}).dataset)`);
+      const middleOf = (selector) => js(`(() => { const box = document.querySelector(${q(selector)}).getBoundingClientRect(); return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) }; })()`);
+      const pointAt = async (selector) => cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...(await middleOf(selector)) });
+
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await browser.navigate(synthetic.baseUrl);
+      await goTo('inbox');
+      await openCard(card.id);
+      await openItems(5, 'five open items');
+      const heightInList = () => js(`document.querySelector('[data-queue-row][data-card-id="${card.id}"]').getBoundingClientRect().height`);
+      const tall = await heightInList();
+      await cdp.pointerClick(FIELD, 'the reply field');
+      await cdp.type('accept on all');
+      await cdp.press('Enter');
+      await until(`document.querySelectorAll('[data-card-detail] ${READING}, [data-queue-row][data-card-id="${card.id}"] ${READING}').length === 2`, 'the card and its row say that the answer is read');
+      equal([await count('[data-decision-count]'), await heightInList()], [0, tall], 'where the count stood, and its row is no taller for it');
+      equal(await field(), [true, ''], 'the words are sent at once, and the field is ready for more');
+      await cdp.type('And');
+      await settle([1], 'accept on all');
+      await openItems(4, 'the item that the words settle is no longer open');
+      await until(`document.querySelector(${q(row(1))}).dataset.state === 'answered'`, 'it folds');
+      equal(await text(`${row(1)} [data-answer-words]`), '“accept on all”', 'with the words under it');
+      equal(await text('[data-decision-count]'), '4 open', 'and the count goes down');
+      equal(await field(), [true, 'And'], 'what the person types meanwhile stays, with the caret');
+
+      // The pointer rests on the third item while the words for it are read.
+      await cdp.type(' the defaults for 2 and 3');
+      await cdp.press('Enter');
+      await until(`Boolean(document.querySelector('[data-card-detail] ${READING}'))`, 'the next words are read');
+      await pointAt(row(3));
+      const heights = [await heightOf(2), await heightOf(3)];
+      const button = await text('[data-safe-defaults]');
+      await settle([2, 3], 'the defaults for 2 and 3');
+      await openItems(2, 'two more are settled');
+      equal([await stateOf(2), await stateOf(3)], [['pending', 'true'], ['pending', 'true']], 'they are ticked, and do not fold below the pointer');
+      equal([[await heightOf(2), await heightOf(3)], await text('[data-safe-defaults]')], [heights, button], 'nothing there changes its size or its words');
+      await pointAt('[data-card-detail] header');
+      await until(`[2, 3].every((number) => document.querySelector('[data-decision-row][data-index="' + (number - 1) + '"]').dataset.state === 'answered')`, 'they fold once it is elsewhere');
+
+      // The last of it, while the person writes on.
+      const before = await navBadge('inbox');
+      await cdp.pointerClick(FIELD, 'the reply field');
+      await cdp.type('yes to both');
+      await cdp.press('Enter');
+      await until(`Boolean(document.querySelector('[data-card-detail] ${READING}'))`, 'the last words are read');
+      await cdp.type('One more');
+      await settle([4, 5], 'yes to both');
+      await openItems(0, 'nothing is open any more');
+      equal(await text('[data-decision-count]'), 'All answered', 'the card says so');
+      equal([await field(), await navBadge('inbox')], [[true, 'One more'], before], 'and stays while something is typed');
+      await cdp.press('a', { ctrl: true });
+      await cdp.press('Backspace');
+      await until(`!(${inList}) && !(${isOpen}) && Boolean(document.querySelector('[data-card-detail]'))`, 'then it leaves the list, and the next one opens');
+      await waitText('Your answer closed this card', 'the notice');
+      await waitBadge('inbox', before - 1);
+      await cdp.clickText('Undo');
+      await until(isOpen, 'Undo brings it back');
+      await openItems(2, 'with the items that the last words had closed');
+
+      // A finger rests on the panel when the plan answers.
+      await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+      await browser.navigate(synthetic.baseUrl);
+      if (!(await js(isOpen))) await openCard(card.id);
+      await openItems(2, 'the same card on a phone');
+      await cdp.pointerClick(FIELD, 'the reply field');
+      await cdp.type('both are fine');
+      await cdp.click('[aria-label="Send reply"]', 'Send');
+      await until(`Boolean(document.querySelector('[data-card-detail] ${READING}'))`, 'the phone says that the answer is read');
+      await noOverflow('a phone while the answer is read');
+      await js(`(document.querySelector(${q(row(4))}).scrollIntoView({ block: 'center' }), true)`);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [await middleOf(row(4))] });
+      await settle([4, 5], 'both are fine');
+      await openItems(0, 'nothing is open any more, below the finger');
+      equal(await stateOf(4), ['pending', 'true'], 'and nothing folds there');
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await until(`!(${inList}) && !(${isOpen})`, 'the card leaves once the finger has lifted');
+      await waitText('Your answer closed this card', 'the notice on a phone');
+      await noOverflow('a phone after the card has left');
+      equal(synthetic.sentMessages().filter((one) => one.threadId === 'thread-e2e-banner').map((one) => one.text.split('\n').at(-1)),
+        ['accept on all', 'And the defaults for 2 and 3', 'yes to both', 'both are fine'], 'the agent got each message once, and nothing else');
     });
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');
