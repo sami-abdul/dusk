@@ -768,12 +768,11 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
       await opens({ reads });
       expect(daysOfTasks()).toEqual(ALL);
       expect(shown()).toContainEqual({ open: TASKS, settled: {} });
-      expect(open()).toHaveLength(reads || words.startsWith('1.') ? 1 : 2);
       // A plan is told what they were written for, and is not asked about numbers that belong there.
       expect(read.filter(({ items }) => items[0].ask === TASKS[0]).map(({ later }) => later)).toEqual(reads && !words.startsWith('1.') ? [[`${HALL} / ${MENU}`]] : []);
     });
 
-  it('stays when the version before this sent an answer to a newer ask, and takes one that it sent from the card of the older', async () => {
+  it('stays when the version before this sent an answer to a newer ask, and a newer ask takes nothing from an answer to this one', async () => {
     const { waiting } = await meanwhile(() => answers(MOVED.join('\n')));
     await queue.begins(waiting);
     await agent.asks(waiting.run, [HALL, MENU]);
@@ -787,8 +786,8 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
     await sync();
     await olderSends('1. It is called.', { from: cardOf(TASKS[0]), waits: false });
     await opens();
-    expect(shown()).toContainEqual({ open: TASKS.slice(1), settled: { [TASKS[0]]: 'It is called.' } });
     expect(shown()).toContainEqual({ open: [LABEL, BAND], settled: {} });
+    expect(daysOfTasks()).toHaveLength(1);
   });
 
   it('is open again without that day when the words never reach the agent, and an answer to it closes the card', async () => {

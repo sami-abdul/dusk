@@ -1651,8 +1651,11 @@ export class EnvironmentAggregator {
       // The person changed the words since that had closed it, so they are another message, which is read once the card is back.
       const left: Aside[] = closer && !(now && closedByWords(now)) ? [...asides, { id: closer, at: null }] : [...asides];
       const { by, wroteAt } = ask.closure ?? {};
-      const isNone = by ? [...ours, ...left].some(({ id }) => id === by)
-        : ask.resolutionNote === 'answered_in_t3' ? [...ours, ...left].some(({ at }) => at === time(wroteAt)) : this.store.everyReplyLeftOpen(key, ask.askId);
+      // More than one message can have settled it, each a part, and those from before it was opened again are not looked at here.
+      const isSettled = now?.status === 'done' && now.items.length > 0 && itemsOf(now).every(({ index }) => extractDecisionProgress(now).items[index]);
+      const none = isSettled ? ours : [...ours, ...left];
+      const isNone = by ? none.some(({ id }) => id === by)
+        : ask.resolutionNote === 'answered_in_t3' ? none.some(({ at }) => at === time(wroteAt)) : this.store.everyReplyLeftOpen(key, ask.askId);
       const isKept = ask.resolutionNote !== 'answered_in_dusk' && this.isPutOff(held, ask, read);
       if (!isKept && (isOver || !isNone || read?.closed || closureOf({ ...ask, kind: ask.kind }, withAsides(evidence, left), held.row.status === 'failed', runs))) continue;
       this.asks.unanswer(ask.id);
