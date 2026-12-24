@@ -1,5 +1,4 @@
-import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCheck } from 'lucide-react';
 import { isHostAlert, onlyClosesByItself } from '@dusk/shared';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
@@ -30,7 +29,6 @@ import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
   isShortcutSuppressedAfterInvoluntaryBlur,
-  notifyEditableContainerUnmounting,
 } from '@/lib/shortcut-guard';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
@@ -735,13 +733,6 @@ export function InboxView({
           linkedCard(statusScopedCards, gone.id) ?? findReplacementCard(gone, filteredCards, new Set(place.ids)),
       });
 
-  // A card can be answered elsewhere while a person types in it. `CardDetail` tells the guard so itself.
-  const linkedCardId = activeCard?.metadata.environment ? activeCard.id : null;
-  useLayoutEffect(() => {
-    const card = cardRef.current;
-    if (linkedCardId) return () => notifyEditableContainerUnmounting(card);
-  }, [linkedCardId]);
-
   useEffect(() => {
     if (activeCard) listPlaces.set(placeKey, { ids: statusScopedCards.map((c) => c.id), open: activeCard });
   }, [placeKey, statusScopedCards, activeCard]);
@@ -916,7 +907,9 @@ export function InboxView({
         className={cn(
           mobileDetailOpen ? 'flex' : 'hidden lg:flex',
           'min-h-0 min-w-0 flex-col overflow-hidden',
-          covering ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)] outline-none' : 'relative flex-1'
+          covering
+            ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] outline-none'
+            : 'relative flex-1'
         )}
       >
         {missingJumpCardId ? (
@@ -956,8 +949,6 @@ export function InboxView({
             onOpenTidyingPlan={onOpenTidyingPlan}
             onBack={() => setMobileDetailOpen(false)}
           />
-        ) : activeCard?.metadata?.environment ? (
-          <EnvironmentCard key={activeCard.id} card={activeCard} onBack={() => setMobileDetailOpen(false)} onSnapshot={onSnapshot} />
         ) : activeCard ? (
           <CardDetail
             key={activeCard.id}

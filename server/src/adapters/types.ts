@@ -12,6 +12,9 @@ import type { VaultCommsResult } from '../collectors/comms.js';
  *   already raised.
  *
  * An adapter looks only at its own configured paths. None of them searches the disk.
+ *
+ * `docs/settings.md` is for dictation and the vault, which anybody can have. Few people have the other
+ * tools, so only the comment at each adapter says what it looks for.
  */
 export interface HostAdapter {
   readonly capability: HostCapabilityName;

@@ -4,10 +4,10 @@ import WebSocket from 'ws';
 import { z } from 'zod';
 import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js';
 import { socketOptions } from './address.js';
-import { socketUrl, type Target } from './transport.js';
+import { authorization, requestJson, socketUrl, type Target } from './transport.js';
 import {
-  AuthError, HostError, UnknownOutcome, dispatchPayload, message, projection, provider, run, runtimeRequest, sequence, shellThread,
-  threadId, type AuthSession, type Dispatch, type ShellThread, type StreamEvent,
+  AuthError, HostError, UnknownOutcome, dispatchPayload, message, notGiven, projection, provider, run, runtimeRequest, sequence, shellThread,
+  threadId, threadPart, type AuthSession, type Dispatch, type ShellThread, type StreamEvent,
 } from './types.js';
 
 interface Options {
@@ -21,6 +21,8 @@ interface Options {
   /** The threads the inbox holds, each with its last row, to keep up with one whose new row cannot be read. */
   held?(): ReadonlyMap<string, { row: ShellThread }>;
   onDiscovery?(hints: { kind: 'lan' | 'tailnet'; httpBaseUrl: string }[]): void;
+  /** Takes each message of T3's thread list as it came, before the inbox takes what it needs. `first` says that this connection brought no list yet. */
+  onList?(raw: unknown, first: boolean): void;
   heartbeatMs?: number;
   /** The waits before a failed read of an idle thread is tried again, one for each further try. */
   readAgainMs?: readonly number[];
@@ -70,12 +72,17 @@ const QUIET_BEATS = 5;
 const PONG_BYTES = 100;
 /** How long a request waits for an answer. */
 const ANSWER_MS = 8_000;
+/** The same for a question that T3 starts another program for. */
+const PROGRAM_MS = 60_000;
 /**
  * How many times that long a request may wait on a slow line, while the line brings something: its answer can
  * be behind others. Nobody waits on the screen for the read of an idle thread.
  */
 const SLOW_WAITS = 4;
 const IDLE_READ_WAITS = 15;
+/** How long a part of a thread may take on a slow line, and how large it may be. T3 ends one at about 2 MB. */
+const PART_MS = 60_000;
+const PART_BYTES = 8 * 1024 * 1024;
 // `peerLinks.list` adds addresses, access and a status to what `peerLinks.names` gives. Dates and
 // errors are not read.
 const peerLink = z.object({
@@ -245,7 +252,10 @@ export class RpcClient {
           this.pong = false;
           this.send({ _tag: 'Ping' });
         }, heartbeatMs).unref();
-        this.subscribe('orchestration.subscribeShell', SHORT_LIST, (data) => this.shell(data));
+        this.subscribe('orchestration.subscribeShell', SHORT_LIST, (data) => {
+          this.options.onList?.(data, !this.shellReady);
+          this.shell(data);
+        });
         this.subscribe('subscribeServerConfig', { omitKeybindings: true, workspaceSnapshotsOnDemand: true },
           (data) => this.catalog(data));
       });
@@ -304,7 +314,7 @@ export class RpcClient {
   }
 
   /** Asks T3 for one thing. With `waits`, up to that many times the usual wait, while the line brings something. */
-  private call(tag: string, payload: object, { interrupt = true, waits = 1 } = {}): Promise<unknown> {
+  private call(tag: string, payload: object, { interrupt = true, waits = 1, ms = ANSWER_MS } = {}): Promise<unknown> {
     if (!this.ready) return Promise.reject(offline());
     const id = String(++this.seq);
     return new Promise((resolve, reject) => {
@@ -313,14 +323,14 @@ export class RpcClient {
         const more = this.heard - heard;
         if (--waits > 0 && more > PONG_BYTES) {
           heard += more;
-          timer = setTimeout(late, ANSWER_MS).unref();
+          timer = setTimeout(late, ms).unref();
           return;
         }
         this.requests.delete(id);
         if (interrupt) this.send({ _tag: 'Interrupt', requestId: id, interruptors: [] });
         reject(offline());
       };
-      let timer = setTimeout(late, ANSWER_MS).unref();
+      let timer = setTimeout(late, ms).unref();
       this.requests.set(id, {
         resolve: (v) => { clearTimeout(timer); resolve(v); },
         reject: (e) => { clearTimeout(timer); reject(e); },
@@ -335,13 +345,16 @@ export class RpcClient {
     const { environment, providers, directEndpoints } = config.parse(event.type === 'snapshot' ? event.config : event.payload);
     if (environment && environment.environmentId !== this.options.environmentId) throw offline();
     if (event.type === 'snapshot') this.configReady = true;
-    const known = providers?.flatMap((p) => provider.safeParse(p).data ?? []);
-    // A list of which nothing can be read says nothing, so the providers known before stay.
-    if (known && (known.length || !providers?.length)) {
-      this.sentLimits = parseProviderLimits({ providers });
-      this.options.onEvent({ type: 'catalog', providers: known });
-    }
+    if (providers) this.plans(providers);
     if (directEndpoints) this.options.onDiscovery?.(directEndpoints.flatMap((e) => endpoint.safeParse(e).data ?? []));
+  }
+
+  /** Takes T3's list of plans. One of which nothing can be read says nothing, so the plans known before stay. */
+  private plans(raw: readonly unknown[]) {
+    const known = raw.flatMap((p) => provider.safeParse(p).data ?? []);
+    if (!known.length && raw.length) return;
+    this.sentLimits = parseProviderLimits({ providers: raw });
+    this.options.onEvent({ type: 'catalog', providers: known });
   }
 
   /**
@@ -575,6 +588,15 @@ export class RpcClient {
     return parseProviderLimits(raw);
   }
 
+  /** Has T3 ask a plan's own program how it stands, and takes what it says. */
+  async refreshPlan(instanceId: string): Promise<void> {
+    // T3 finishes what it began, so a slow program is not interrupted.
+    const raw = await this.call('server.refreshProviders', { instanceId }, { interrupt: false, ms: PROGRAM_MS });
+    // What it found comes with its own news too, so an answer of another shape is no fault.
+    const answer = z.object({ providers: z.array(z.unknown()) }).safeParse(raw);
+    if (answer.success) this.plans(answer.data.providers);
+  }
+
   /**
    * The environments this server links to in T3. `peerLinks.list` needs `access:read`, so a session
    * without it asks only for names, and a refusal is remembered until the socket reconnects. Call
@@ -601,6 +623,28 @@ export class RpcClient {
       threadId: threadId.parse(id), fields: ['messages', 'runtimeRequests', 'runs'],
       acceptPrunedOffWindowMessages: true, omitCheckpointFiles: true,
     }, { waits }));
+  }
+
+  /** The newest messages of a thread, with no gap between them. `timeline` has older ones too, but not all of them. */
+  async newest(id: string) {
+    return projection.parse(await this.call('orchestration.getThreadProjection', {
+      threadId: threadId.parse(id), fields: ['messages', 'runtimeRequests', 'runs'], omitCheckpointFiles: true,
+    }, { waits: SLOW_WAITS }));
+  }
+
+  /** The part of a thread before the place `cursor` names, or with `null` its newest part, within `ms`. */
+  async part(id: string, cursor: string | null, ms = PART_MS) {
+    if (!this.ready) throw offline();
+    const { target, session } = this.options;
+    const path = `/api/orchestration/threads/${encodeURIComponent(threadId.parse(id))}/${cursor === null ? 'bounded' : 'history'}`;
+    // What the tools gave back is most of a part, and nobody reads it here.
+    const query = new URLSearchParams(cursor === null ? { compactTurnItems: '1', compactItemBodies: '1' } : { cursor, view: 'conversation' });
+    const answer = await requestJson(target, `${path}?${query}`, AbortSignal.any([this.controller!.signal, AbortSignal.timeout(Math.ceil(ms))]), {
+      headers: authorization(session), maxBytes: PART_BYTES,
+    }).catch(() => null);
+    const part = threadPart.safeParse(answer?.data).data;
+    if (!part) throw notGiven();
+    return part;
   }
 
   /** Writes a message. An error without an answer from T3 is an `UnknownOutcome`. */

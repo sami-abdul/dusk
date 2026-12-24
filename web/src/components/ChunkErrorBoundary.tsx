@@ -201,7 +201,7 @@ export class ChunkErrorBoundary extends Component<
         <div
           role="alert"
           data-chunk-error-inline
-          className="fixed right-4 bottom-4 z-50 max-w-xs rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)] p-4 shadow-xl"
+          className="fixed right-[max(16px,env(safe-area-inset-right))] bottom-[max(16px,env(safe-area-inset-bottom))] z-50 max-w-xs rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)] p-4 shadow-xl max-md:bottom-[calc(72px+env(safe-area-inset-bottom))]"
         >
           <div className="text-xs font-semibold text-[var(--ink)]">
             Could not open {this.props.label}

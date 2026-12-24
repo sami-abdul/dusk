@@ -364,6 +364,13 @@ export interface ActionableHealthSummary {
   labels: string[];
 }
 
+/** The row of a signed-out plan that T3 on a machine told of. The plans of the operator's own kit go by their name. */
+const FROM_T3 = 'sub-auth:@';
+export const planCheckId = (machine: string, plan: string) => `${FROM_T3}${machine}/${plan}`;
+/** The machine such a row is about, by its ID. Null for any other row. */
+export const planMachine = (checkId: string): string | null =>
+  checkId.startsWith(FROM_T3) ? checkId.slice(FROM_T3.length).split('/')[0] : null;
+
 export function isActionableHealthCheck(
   check: Pick<HealthCheck, 'id' | 'category' | 'state'>
 ): boolean {
@@ -442,7 +449,8 @@ export function getActionableHealthSummary(
     }
   }
 
-  const hasSpecificSubAuth = rawReauthChecks.some((h) => h.id.startsWith('sub-auth:'));
+  // `wattson:logins` is about this computer, so a plan that T3 on another machine told of does not stand for it.
+  const hasSpecificSubAuth = rawReauthChecks.some((h) => h.id.startsWith('sub-auth:') && !planMachine(h.id));
   const reauthChecks = hasSpecificSubAuth
     ? rawReauthChecks.filter((h) => h.id !== 'wattson:logins')
     : rawReauthChecks;
@@ -461,9 +469,12 @@ export function getActionableHealthSummary(
   const faults = t3Faults(snapshot.t3);
   const nonOkConnectors = [...degradedConnectors, ...unknownConnectors];
   const { tidyingFault = null } = snapshot;
-  const account = snapshot.subscriptions.find((s) => s.providerId === tidyingFault?.plan?.providerInstanceId);
-  const accountListed = account !== undefined &&
-    (signedOutSubscriptions.includes(account) || effectiveReauthChecks.some((h) => h.id === `sub-auth:${account.name}`));
+  const picked = tidyingFault?.plan?.providerInstanceId ?? '';
+  const account = snapshot.subscriptions.find((s) => s.providerId === picked);
+  const here = snapshot.t3?.machines.find((machine) => machine.thisDevice)?.id ?? '';
+  const rows = new Set([planCheckId(here, picked), ...(account ? [`sub-auth:${account.name}`] : [])]);
+  const accountListed = (account !== undefined && signedOutSubscriptions.includes(account)) ||
+    effectiveReauthChecks.some((h) => rows.has(h.id));
   const tidying = accountListed ? null : tidyingFault;
   const criticalCount =
     faults.length + effectiveReauthChecks.length + faultyConnectors.length + signedOutSubscriptions.length;

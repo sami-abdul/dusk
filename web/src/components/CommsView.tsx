@@ -502,7 +502,7 @@ export function CommsView({
                 className={cn(
                   'flex min-h-0 min-w-0 flex-col overflow-clip outline-none',
                   phone
-                    ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)] pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] [container:comms/size]'
+                    ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)] pt-[var(--edge-top,env(safe-area-inset-top))] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] [container:comms/size]'
                     : 'relative flex-1'
                 )}
               >

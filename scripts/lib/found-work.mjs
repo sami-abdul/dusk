@@ -1,0 +1,316 @@
+/**
+ * Made-up work for the Workstreams page: five groups and fourteen workstreams, in the words and the
+ * shape that the finding answers with, and a stand-in for it that keeps what a person changes. Every
+ * name is invented.
+ */
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+const HOST = 'https://example.com';
+
+const PILLS = {
+  review_by_you: 'PR open · Review by you', review_required: 'PR open · Review required', changes_requested: 'PR open · Changes requested',
+  checks_failing: 'PR open · Checks failing', conflicts: 'PR open · Merge conflict', ready_to_merge: 'PR open · Ready to merge',
+  approved: 'PR open · Approved', draft: 'PR draft', open: 'PR open',
+};
+
+/** A pull request, with the labels it stands under. `waitsOn` is who has to review it. */
+const pull = (repository, number, title, ...marks) => ({
+  repository, number, title, url: `${HOST}/${repository}/pull/${number}`, reviewers: marks.filter((mark) => !(mark in PILLS)),
+  pills: marks.map((mark) => (mark in PILLS
+    ? { kind: mark, label: PILLS[mark] } : { kind: 'blocked_on_reviewer', label: `PR open · Code review blocked on ${mark}` })),
+});
+
+const STATES = { Backlog: 'backlog', 'To do': 'unstarted', 'In progress': 'started', 'In review': 'started', Blocked: 'started', Done: 'completed' };
+
+export function foundWork(nowMs = Date.now()) {
+  const ago = (ms) => new Date(nowMs - ms).toISOString();
+  /** A day on this computer's calendar. */
+  const day = (offset) => {
+    const at = new Date(nowMs + offset * DAY);
+    return [at.getFullYear(), at.getMonth() + 1, at.getDate()].map((part) => String(part).padStart(2, '0')).join('-');
+  };
+  const task = (issueKey, title, stateName, assigneeName, moved, { mine = false, due = null, priority = 'normal' } = {}, ...pullRequests) => ({
+    id: issueKey.toLowerCase(), issueKey, title, url: `${HOST}/${issueKey}`, stateName, stateGroup: STATES[stateName], stateColor: null, priority,
+    assigneeName, labels: [], updatedAt: ago(moved), dueDate: due, pullRequests, mine,
+  });
+  const place = (id, kind, name, part = null, shared = Boolean(part)) => ({ id, kind, name, url: `${HOST}/${name.replaceAll(' ', '-')}`, part, shared });
+  const waits = (on, kind, text, ref, since, url) => ({ on, kind, text, ref, since, url: url ?? `${HOST}/${ref}` });
+  const stream = (id, groupId, name, about, standing, status, next, moved, rest = {}) => {
+    const { tasks = [], pullRequests = [], ...more } = rest;
+    const under = tasks.flatMap((one) => one.pullRequests);
+    return {
+      id, groupId, name, namedBy: 'plan', about, context: null, pinned: false, backSince: null, standing, status,
+      next: next && { text: next[0], url: next[1] ?? null }, waitsOn: [], asks: 0, askCards: [], places: [], movedAt: ago(moved), waits: [],
+      counts: { threads: 2, tasks: tasks.length, pullRequests: under.length + pullRequests.length },
+      ...more, tasks, pullRequests: [...under, ...pullRequests],
+    };
+  };
+
+  const checkout = pull('northwind/shop-web', 214, 'Checkout in one step', 'review_by_you');
+  const photos = pull('northwind/shop-web', 206, 'Faster product photos', 'review_by_you');
+  const cards = pull('northwind/shop-web', 209, 'Gift cards', 'Theo Marchetti');
+  const taxes = pull('lumen/billing', 77, 'Tax numbers on invoices', 'review_by_you');
+
+  const workstreams = [
+    stream('shop', 'northwind', 'Online shop', 'The shop where people order coffee and change their deliveries.', 'needs_you',
+      'Two reviews wait for you, and one task is late.', ['Review the checkout in one step', checkout.url], 12 * MINUTE, {
+        waitsOn: ['Theo'], asks: 1,
+        waits: [
+          waits('you', 'review', checkout.title, '#214', ago(2 * HOUR), checkout.url),
+          waits('you', 'review', photos.title, '#206', ago(26 * HOUR), photos.url),
+          waits('you', 'late', 'Return policy page', 'NW-131', day(-2)),
+          waits('Theo', 'review', cards.title, '#209', ago(3 * DAY), cards.url),
+        ],
+        places: [place('p1', 'repository', 'northwind/shop-web'), place('p2', 'repository', 'northwind/shop-api'), place('p3', 'linear', 'Shop 2.0')],
+        tasks: [
+          task('NW-142', 'Checkout in one step', 'In review', 'Priya Raman', 2 * HOUR, { priority: 'high' }, checkout),
+          task('NW-127', 'Faster product photos', 'In review', 'Kofi Mensah', DAY, {}, photos),
+          task('NW-131', 'Return policy page', 'To do', 'Alex Kim', 4 * DAY, { mine: true, due: day(-2), priority: 'high' }),
+          task('NW-138', 'Gift cards', 'In review', 'Priya Raman', 3 * DAY, {}, cards),
+          task('NW-145', 'Order again from an old order', 'In progress', 'Kofi Mensah', 12 * MINUTE),
+          task('NW-147', 'Show the roast date on the bag', 'To do', null, 2 * DAY),
+          task('NW-119', 'Old orders keep their prices', 'Backlog', null, 9 * DAY, { priority: 'low' }),
+          task('NW-120', 'Say when a coffee is sold out', 'Backlog', null, 10 * DAY, { priority: 'low' }),
+        ],
+        pullRequests: [
+          pull('northwind/shop-api', 88, 'Update the payment library', 'checks_failing'),
+          pull('northwind/shop-web', 211, 'Shorter order emails', 'ready_to_merge'),
+        ],
+      }),
+    stream('subscriptions', 'northwind', 'Subscriptions', 'Coffee that comes every month, with a pause whenever people want one.', 'moving',
+      'Pausing a delivery works. The reminder emails are being written.', ['Test the reminders with real dates'], 40 * MINUTE, {
+        places: [place('p4', 'repository', 'northwind/subscriptions'), place('p5', 'linear', 'Subscriptions')],
+        tasks: [
+          task('NW-150', 'Reminder two days before a delivery', 'In progress', 'Priya Raman', 40 * MINUTE, {},
+            pull('northwind/subscriptions', 31, 'Reminder two days before a delivery', 'draft')),
+          task('NW-151', 'Change the grind for the next bag', 'To do', 'Kofi Mensah', DAY),
+        ],
+      }),
+    stream('prices', 'northwind', 'Price list', 'One list of prices for the shop, the cafés and the resellers.', 'waiting',
+      'Ready to go live once Dana sends the January prices.', ['Put the new prices in'], 3 * DAY, {
+        waitsOn: ['Dana'], waits: [waits('Dana', 'answer', 'January prices', 'NW-133', ago(3 * DAY))],
+        places: [place('p6', 'repository', 'northwind/price-list'), place('p20', 'linear', 'Operations', { by: 'start', text: 'Prices' })],
+        tasks: [task('NW-133', 'January prices', 'Blocked', 'Dana Reyes', 3 * DAY)],
+      }),
+    stream('stores', 'northwind', 'Store finder', 'A map of the cafés that sell the coffee.', 'quiet', 'Nothing is open.', null, 21 * DAY, {
+      places: [place('p7', 'repository', 'northwind/store-finder')],
+    }),
+
+    stream('relaunch', 'harbor', 'Website relaunch', 'A new website for the architects, in English and German.', 'needs_you',
+      'The launch waits for your yes to 12 January.', ['Answer the question about the launch date'], HOUR, {
+        waitsOn: ['Elif'], asks: 1, waits: [waits('Elif', 'answer', 'Photos of the harbour house', 'WEB-27', ago(6 * DAY))],
+        places: [place('p8', 'repository', 'harbor-studio/website'), place('p9', 'plane', 'Website')],
+        tasks: [
+          task('WEB-31', 'German texts for the team page', 'In progress', 'Noor Haddad', HOUR, { priority: 'high' },
+            pull('harbor-studio/website', 58, 'German texts for the team page', 'approved')),
+          task('WEB-27', 'Photos of the harbour house', 'Blocked', 'Elif Aksoy', 6 * DAY),
+        ],
+      }),
+    stream('archive', 'harbor', 'Project archive', 'All buildings since 1998 in one place, with plans and photos.', 'moving',
+      '180 of 240 projects are moved over.', ['Check the photos from 2019'], 5 * HOUR, {
+        waitsOn: ['Noor'], waits: [waits('Noor', 'review', 'Read old plan files', '#12', ago(5 * HOUR), `${HOST}/harbor-studio/archive/pull/12`)],
+        places: [place('p10', 'repository', 'harbor-studio/archive')],
+        tasks: [task('WEB-19', 'Move the projects from 2019', 'In progress', 'Noor Haddad', 5 * HOUR)],
+        pullRequests: [pull('harbor-studio/archive', 12, 'Read old plan files', 'Noor Haddad')],
+      }),
+    stream('newsletter', 'harbor', 'Newsletter', 'A letter four times a year to clients and friends of the studio.', 'quiet',
+      'The December letter went out on the 10th.', ['Collect ideas for March'], 14 * DAY, { places: [place('p11', 'plane', 'Newsletter')] }),
+
+    stream('mobile', 'lumen', 'Mobile app', 'Lumen on the phone, for iPhone and Android.', 'moving',
+      'Version 1.4 is with nine testers. Two faults are left.', ['Fix the sign-in on older phones'], 25 * MINUTE, {
+        pinned: true, places: [place('p12', 'repository', 'lumen/mobile'), place('p13', 'linear', 'Mobile 1.4')],
+        tasks: [
+          task('LUM-88', 'Sign-in fails on older phones', 'In progress', 'Jonas Weber', 25 * MINUTE, { priority: 'urgent' },
+            pull('lumen/mobile', 143, 'Sign-in on older phones', 'open')),
+          task('LUM-91', 'Photos turn sideways', 'To do', 'Jonas Weber', DAY, { priority: 'high' }),
+        ],
+      }),
+    stream('billing', 'lumen', 'Billing', 'Plans, payments and invoices.', 'needs_you',
+      'One review waits for you. Tests fail on the invoice export.', ['Review the tax numbers on invoices', taxes.url], 3 * HOUR, {
+        waits: [waits('you', 'review', taxes.title, '#77', ago(3 * HOUR), taxes.url)], places: [place('p14', 'repository', 'lumen/billing')],
+        tasks: [
+          task('LUM-73', 'Tax numbers on invoices', 'In review', 'Mira Olsen', 3 * HOUR, { priority: 'high' }, taxes),
+          task('LUM-70', 'Export invoices for the accountant', 'In progress', 'Jonas Weber', 6 * HOUR, {},
+            pull('lumen/billing', 74, 'Invoice export', 'checks_failing')),
+        ],
+      }),
+    stream('welcome', 'lumen', 'First steps', 'What a new person sees in the first five minutes.', 'waiting',
+      'The screens are done. The pictures from Mira are missing.', ['Put the pictures into the welcome screens'], 2 * DAY, {
+        waitsOn: ['Mira'], waits: [waits('Mira', 'answer', 'Pictures for the welcome screens', 'LUM-64', ago(6 * DAY))],
+        places: [place('p15', 'repository', 'lumen/web-app')],
+        tasks: [task('LUM-64', 'Pictures for the welcome screens', 'Blocked', 'Mira Olsen', 2 * DAY)],
+      }),
+    stream('help', 'lumen', 'Help pages', 'Answers to the questions people ask most.', 'quiet', null, null, 26 * DAY, {
+      places: [place('p16', 'repository', 'lumen/help')],
+    }),
+
+    stream('phone-orders', 'fern', 'Orders by phone', 'An assistant that takes plant orders when nobody can pick up the phone.', 'moving',
+      'The first ten calls went well. Street names are still misheard.', ['Try the new address check'], 2 * HOUR, {
+        places: [place('p17', 'repository', 'fern-field/phone-orders'), place('p18', 'plane', 'Phone orders')],
+        tasks: [
+          task('FF-22', 'Say the address back before the order ends', 'In progress', 'Kofi Mensah', 2 * HOUR, { priority: 'high' }),
+          task('FF-24', 'Hours for the holidays', 'To do', null, 3 * DAY),
+        ],
+      }),
+    stream('stock', 'fern', 'Stock count', 'Counts the plants in both greenhouses every night.', 'quiet', 'Runs every night. Nothing is open.', null, 6 * DAY, {
+      places: [place('p19', 'repository', 'fern-field/stock')],
+    }),
+
+    stream('talk', 'personal', 'Talk in Lisbon', 'Forty minutes about small teams, on 16 January.', 'needs_you',
+      'The slides are due today, and five are missing.', ['Write the last five slides'], DAY, {
+        waits: [waits('you', 'due', 'Last five slides', 'ME-12', day(0))], places: [place('p21', 'plane', 'Talks')],
+        tasks: [
+          task('ME-12', 'Last five slides', 'In progress', 'Alex Kim', DAY, { mine: true, due: day(0), priority: 'high' }),
+          task('ME-13', 'Book the train to the airport', 'To do', 'Alex Kim', 4 * DAY, { mine: true, due: day(9), priority: 'low' }),
+        ],
+      }),
+  ];
+
+  const loose = {
+    northwind: {
+      waits: [], tasks: [task('NW-140', 'Renew the certificate for the warehouse', 'To do', 'Kofi Mensah', 5 * DAY)],
+      pullRequests: [pull('northwind/tools', 41, 'Newer version of the build tools', 'approved')],
+    },
+  };
+  const group = (id, name, hidden = false) => ({ id, name, hidden, context: null });
+  return {
+    groups: [group('northwind', 'Northwind'), group('harbor', 'Harbor Studio'), group('lumen', 'Lumen'), group('fern', 'Fern & Field'),
+      group('personal', 'Personal'), group('old', 'Old projects', true)],
+    workstreams, loose,
+    finding: { state: 'done', by: 'plan', plan: 'Studio Max', reason: null, note: null, foundAt: ago(25 * MINUTE), missing: [] },
+    tools: { configured: ['github', 'linear', 'plane'], syncedAt: ago(3 * MINUTE), unavailable: [] },
+    unsorted: 0,
+  };
+}
+
+class Refused extends Error {
+  constructor(message) {
+    super(message);
+    this.statusCode = 404;
+  }
+}
+
+const RANK = ['needs_you', 'moving', 'waiting', 'quiet'];
+const shortNote = ({ waits, tasks, pullRequests, ...row }) => row;
+
+/**
+ * Answers in place of the server's own finding, from the made-up work above, and changes it as the person
+ * says. `Finding` is the class that the server makes, before it is made.
+ */
+export function standInForFinding(Finding, work = foundWork()) {
+  let now = structuredClone(work);
+  const before = new Map();
+  let token = 0;
+  let made = 0;
+  const one = (id) => now.workstreams.find((row) => row.id === id) ?? refuse('This workstream is no longer in the list. Reload to see where it went.');
+  const refuse = (words) => {
+    throw new Refused(words);
+  };
+  const groupMade = (name) => {
+    const id = `group-${++made}`;
+    now.groups.push({ id, name, hidden: false, context: null });
+    return id;
+  };
+  const looseOf = (id) => now.loose[id] ?? { waits: [], tasks: [], pullRequests: [] };
+  const groups = () => now.groups.map((group) => {
+    const { tasks, pullRequests } = looseOf(group.id);
+    return { ...group, loose: { tasks: tasks.length, pullRequests: pullRequests.length } };
+  });
+  const answer = () => {
+    const { finding, tools, unsorted } = now;
+    return structuredClone({ groups: groups(), workstreams: now.workstreams.map(shortNote), dismissed: [], finding, tools, unsorted });
+  };
+  /** One change, told to every open window, with the way back. */
+  const change = (finding, work) => {
+    const kept = structuredClone(now);
+    const madeId = work();
+    before.clear();
+    before.set(`undo-${++token}`, kept);
+    finding.announce();
+    return { ...answer(), ...(madeId && { made: madeId }), undo: `undo-${token}` };
+  };
+  Object.assign(Finding.prototype, {
+    answer,
+    detail: (id) => structuredClone(one(id)),
+    groupDetail: (id) => structuredClone({ ...(groups().find((group) => group.id === id) ?? refuse('This group is no longer in the list.')), ...looseOf(id) }),
+    find() {
+      now.finding = { ...now.finding, state: 'asking' };
+      this.announce();
+      setTimeout(() => {
+        now.finding = { ...now.finding, state: 'done', foundAt: new Date().toISOString() };
+        now.unsorted = 0;
+        this.announce();
+      }, 1500);
+      return answer();
+    },
+    change(id, { name, groupId, newGroup, pinned }) {
+      one(id);
+      return change(this, () => {
+        const row = one(id);
+        const to = newGroup ? groupMade(newGroup) : groupId;
+        Object.assign(row, name && { name, namedBy: 'person' }, to && { groupId: to }, pinned !== undefined && { pinned });
+        return newGroup && to;
+      });
+    },
+    merge(id, into) {
+      one(id);
+      one(into);
+      return change(this, () => {
+        const [from, to] = [one(id), one(into)];
+        for (const key of ['places', 'tasks', 'pullRequests', 'waits', 'askCards']) to[key].push(...from[key]);
+        to.asks += from.asks;
+        to.waitsOn = [...new Set([...to.waitsOn, ...from.waitsOn])];
+        to.pinned ||= from.pinned;
+        for (const key of ['threads', 'tasks', 'pullRequests']) to.counts[key] += from.counts[key];
+        if (RANK.indexOf(from.standing) < RANK.indexOf(to.standing)) for (const key of ['standing', 'status', 'next']) to[key] = from[key];
+        now.workstreams = now.workstreams.filter((row) => row !== from);
+      });
+    },
+    move(placeId, to) {
+      const from = now.workstreams.find((row) => row.places.some((place) => place.id === placeId))
+        ?? refuse('This repository or project is no longer in the list. Reload to see where it went.');
+      if (to.workstreamId) one(to.workstreamId);
+      return change(this, () => {
+        const row = one(from.id);
+        const place = row.places.find((entry) => entry.id === placeId);
+        row.places = row.places.filter((entry) => entry !== place);
+        if (to.workstreamId) return void one(to.workstreamId).places.push(place);
+        const id = `made-${++made}`;
+        now.workstreams.push({
+          ...structuredClone(row), id, groupId: to.newGroup ? groupMade(to.newGroup) : to.groupId, name: to.newName, namedBy: 'person', about: null, pinned: false,
+          standing: 'quiet', status: 'Nothing is open.', next: null, waitsOn: [], asks: 0, askCards: [], places: [place],
+          counts: { threads: 0, tasks: 0, pullRequests: 0 }, waits: [], tasks: [], pullRequests: [], movedAt: new Date().toISOString(),
+        });
+        return id;
+      });
+    },
+    undo(key) {
+      const kept = before.get(key) ?? refuse('This can no longer be taken back.');
+      now = kept;
+      before.clear();
+      this.announce();
+      return answer();
+    },
+    makeGroup(name) {
+      return change(this, () => groupMade(name));
+    },
+    changeGroup(id, { name, hidden }) {
+      if (!now.groups.some((group) => group.id === id)) refuse('This group is no longer in the list. Reload to see the groups there are.');
+      return change(this, () => {
+        Object.assign(now.groups.find((group) => group.id === id), name && { name }, hidden !== undefined && { hidden });
+      });
+    },
+  });
+  return {
+    /** What the page would hear of, such as a plan that is asked: changes the list and tells the open windows. */
+    set: (finding, next) => {
+      now = { ...now, ...next };
+      finding?.announce();
+    },
+    get now() {
+      return now;
+    },
+  };
+}
