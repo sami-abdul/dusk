@@ -111,15 +111,20 @@ export function commsEventKey(item: CommsItem, keepMediaNotes = false): string {
     const allInbound = msgs.filter((m) => !m.isOperator);
     if (allInbound.length > 0) {
       const mac = !keepMediaNotes && isWhatsAppMacConversation(item.conversationKey);
-      inboundTexts = allInbound.map((m) => normalizeCommsEventText(mac ? withoutWhatsAppMediaNote(m.text) : m.text));
+      inboundTexts = allInbound.map((m) => {
+        const text = m.keyText ?? m.text;
+        return normalizeCommsEventText(mac ? withoutWhatsAppMediaNote(text) : text);
+      });
     }
   }
-  const contentFingerprint = inboundTexts ?? [normalizeCommsEventText(item.fullText)];
+  // Where only the user wrote, the words of the whole conversation count, without the names behind mentions.
+  const allTexts = msgs.some(({ keyText }) => keyText !== undefined) ? msgs.map((m) => `${m.sender}: ${m.keyText ?? m.text}`).join('\n') : item.fullText;
+  const contentFingerprint = inboundTexts ?? [normalizeCommsEventText(allTexts)];
   // Legacy rows have no source clock. Keep their source body and attention state independent
   // of the display preview and archive flag.
   const identity = id || at
     ? [id, latestId, at, contentFingerprint]
-    : [item.contact, normalizeCommsEventText(item.fullText), item.state === 'waiting'];
+    : [item.contact, normalizeCommsEventText(allTexts), item.state === 'waiting'];
   return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
 
@@ -158,6 +163,8 @@ const groupOf = (row: Record<string, unknown>) => (row.group_id ? String(row.gro
 /** SQL for the rows that stand in none of these groups. What stands in no group at all is never hidden. */
 const outsideOf = (groups: readonly string[]) => `(group_id IS NULL OR group_id NOT IN (${groups.map(() => '?').join(',')}))`;
 
+/** When a card was closed, by the time that the page shows for it: `closedAt` in the web app. */
+const CLOSED_AT = `COALESCE(resolved_at, CASE status WHEN 'hidden' THEN ask_created_at ELSE updated_at END)`;
 /** Which of the cards that were closed in the same moment comes first. */
 const CLOSED_TOGETHER = 'status, score DESC, ask_created_at DESC, rowid';
 
@@ -586,6 +593,18 @@ export class Store {
     if (!ruleCols.some((c) => c.name === 'workspace')) {
       this.db.exec('ALTER TABLE preference_rules ADD COLUMN workspace TEXT');
     }
+    if (!ruleCols.some((c) => c.name === 'match_name')) {
+      this.db.exec('ALTER TABLE preference_rules ADD COLUMN match_name TEXT');
+      this.db.exec(`
+        UPDATE preference_rules SET match_name = (
+          SELECT thread_title FROM cards WHERE LOWER(thread_id) = LOWER(match_value) AND thread_title IS NOT NULL
+          ORDER BY updated_at DESC LIMIT 1
+        ) WHERE match_field = 'thread_id';
+        UPDATE preference_rules SET workspace = (
+          SELECT cards.workspace FROM cards WHERE LOWER(thread_id) = LOWER(match_value) ORDER BY updated_at DESC LIMIT 1
+        ) WHERE match_field = 'thread_id' AND workspace IS NULL;
+      `);
+    }
     if (!commsCols.some((c) => c.name === 'messages_json')) {
       this.db.exec(`ALTER TABLE comms_items ADD COLUMN messages_json TEXT NOT NULL DEFAULT '[]'`);
     }
@@ -655,8 +674,9 @@ export class Store {
     }
     // What each snapshot reads of every row. The group stands behind the long texts of a row, and reading past those takes long.
     this.db.exec(`
-      CREATE INDEX IF NOT EXISTS idx_cards_listed
-        ON cards(status, updated_at, group_id, source_ref, resolution_note, priority, score, due_at, ask_created_at, thread_id, id);
+      DROP INDEX IF EXISTS idx_cards_listed;
+      CREATE INDEX IF NOT EXISTS idx_cards_in_lists
+        ON cards(status, updated_at, resolved_at, group_id, source_ref, resolution_note, priority, score, due_at, ask_created_at, thread_id, id);
       CREATE INDEX IF NOT EXISTS idx_workstreams_thread ON workstreams(thread_id);
       CREATE INDEX IF NOT EXISTS idx_comms_listed ON comms_items(direction, state, updated_at, group_id, workspace, id);
     `);
@@ -788,6 +808,12 @@ export class Store {
         }
       }
 
+      // A rule about a thread follows the name of the thread like its cards, so it stays out with a hidden context.
+      const rules = this.db.prepare(`SELECT id, match_name FROM preference_rules
+        WHERE match_field = 'thread_id' AND match_name IS NOT NULL AND ${retired}`).all(...ids);
+      const moveRule = this.db.prepare('UPDATE preference_rules SET workspace = ? WHERE id = ?');
+      for (const row of rules) moveRule.run(classifyWorkspace(config, String(row.match_name)), row.id);
+
       const comms = this.db.prepare(`SELECT * FROM comms_items WHERE ${retired}`).all(...ids);
       const linked = this.db.prepare(`SELECT workspace FROM workstreams WHERE thread_id = ?
         UNION ALL SELECT workspace FROM cards WHERE thread_id = ? AND status IN ('open', 'snoozed') LIMIT 1`);
@@ -841,6 +867,7 @@ export class Store {
   }
 
   /**
+   * Every card that waits, and those that were closed last.
    * Hidden groups are left out in SQL, ahead of the cap, so they never use up visible rows.
    * Host alerts are kept whatever group they are filed under. Which group a card is in never
    * decides its place, so the order says what comes first of the same moment.
@@ -864,7 +891,7 @@ export class Store {
         `SELECT id FROM cards
          WHERE status IN ('done', 'hidden')
            AND COALESCE(resolution_note, '') != 'capped_by_per_thread_limit' AND ${shown}
-         ORDER BY updated_at DESC, ${CLOSED_TOGETHER} LIMIT ?`
+         ORDER BY ${CLOSED_AT} DESC, ${CLOSED_TOGETHER} LIMIT ?`
       )
       .all(...hiddenGroups, resolvedLimit);
     return [
@@ -1690,7 +1717,8 @@ export class Store {
         nextStatus === 'done' || nextStatus === 'hidden'
           ? keepStatus ? existing.resolutionNote ?? input.resolutionNote : restored ? restored.note ?? null : input.resolutionNote
           : null;
-      const nextResolvedAt = keepStatus ? existing.resolvedAt : nextStatus === 'done' ? now : null;
+      const nextResolvedAt = keepStatus ? existing.resolvedAt
+        : nextStatus === 'done' || (nextStatus === 'hidden' && !restored) ? now : null;
       const nextSnoozedUntil =
         nextStatus === 'snoozed' ? (restored ?? existing).snoozedUntil ?? null : null;
 
@@ -3590,17 +3618,25 @@ export class Store {
    * when the user takes a chat out of what a local reader may read, or withdraws their permission.
    */
   deleteCommsByConversationPrefix(prefix: string, keep: ReadonlySet<string>): number {
-    const escaped = prefix.replace(/[\\%_]/g, (m) => `\\${m}`);
-    const rows = this.db
-      .prepare(`SELECT id, conversation_key FROM comms_items WHERE conversation_key LIKE ? ESCAPE '\\'`)
-      .all(`${escaped}%`) as { id: string; conversation_key: string }[];
     let removed = 0;
-    for (const row of rows) {
-      if (keep.has(row.conversation_key)) continue;
-      this.db.prepare('DELETE FROM comms_items WHERE id = ?').run(row.id);
+    for (const { id, conversationKey } of this.commsByConversationPrefix(prefix)) {
+      if (keep.has(conversationKey!)) continue;
+      this.db.prepare('DELETE FROM comms_items WHERE id = ?').run(id);
       removed++;
     }
     return removed;
+  }
+
+  commsByConversationPrefix(prefix: string): CommsItem[] {
+    const escaped = prefix.replace(/[\\%_]/g, (m) => `\\${m}`);
+    const rows = this.db.prepare(`SELECT * FROM comms_items WHERE conversation_key LIKE ? ESCAPE '\\'`).all(`${escaped}%`) as Record<string, unknown>[];
+    return rows.map((row) => this.rowToComms(row));
+  }
+
+  /** Gives a stored conversation the names that its people have now. Its state, its times and its key stay. */
+  renameCommsPeople(item: Pick<CommsItem, 'id' | 'contact' | 'subject' | 'preview' | 'fullText' | 'messages'>): void {
+    this.db.prepare('UPDATE comms_items SET contact = ?, subject = ?, preview = ?, full_text = ?, messages_json = ? WHERE id = ?')
+      .run(item.contact, item.subject, item.preview, item.fullText, JSON.stringify(item.messages ?? []), item.id);
   }
 
   markOutlookDraftSaved(id: string): void {
@@ -4147,13 +4183,14 @@ export class Store {
 
   // ---- Preference rules ----
 
-  addRule(input: Omit<PreferenceRule, 'id' | 'createdAt'>): PreferenceRule {
+  /** A rule that comes back brings the time it was made: of two rules for one card, the later one wins. Returns it as stored. */
+  addRule(input: Omit<PreferenceRule, 'id' | 'createdAt'> & { createdAt?: string }): PreferenceRule {
     const id = `rule_${crypto.randomUUID().slice(0, 10)}`;
-    const now = new Date().toISOString();
+    const createdAt = input.createdAt ?? new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO preference_rules (id, rule_type, match_field, match_value, priority_override, reason, active, created_at, workspace, group_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO preference_rules (id, rule_type, match_field, match_value, priority_override, reason, active, created_at, workspace, group_id, match_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -4163,11 +4200,12 @@ export class Store {
         input.priorityOverride,
         input.reason,
         input.active ? 1 : 0,
-        now,
+        createdAt,
         input.workspace ?? null,
-        input.groupId ?? null
+        input.groupId ?? null,
+        input.matchName ?? null
       );
-    return { ...input, id, createdAt: now };
+    return this.listRules().find((rule) => rule.id === id)!;
   }
 
   listRules(): PreferenceRule[] {
@@ -4181,6 +4219,7 @@ export class Store {
       ruleType: r.rule_type as PreferenceRule['ruleType'],
       matchField: r.match_field as PreferenceRule['matchField'],
       matchValue: String(r.match_value),
+      matchName: r.match_name == null ? null : String(r.match_name),
       priorityOverride: r.priority_override ? (r.priority_override as Priority) : null,
       reason: String(r.reason),
       active: Boolean(r.active),
@@ -4459,7 +4498,8 @@ export class Store {
 
   /**
    * Newest first, also of what happened in the same millisecond.
-   * Leaves out entries about a hidden group's rows. Once such a row is gone, its entries show.
+   * Leaves out entries about a hidden group's rows. Once such a row is gone, its entries show, but not those of a rule,
+   * which name what it went by. One about a thread stands where the thread does, or else where it stood last.
    * The hidden targets are one list of plain keys, which SQLite builds once and can look up fast.
    */
   listRecentAudit(limit = 30, hiddenGroups: readonly string[] = []): AuditEntry[] {
@@ -4478,7 +4518,14 @@ export class Store {
                UNION ALL SELECT 'thread:' || thread_id FROM cards
                  WHERE group_id IN hidden AND thread_id IS NOT NULL
                    AND thread_id NOT IN (SELECT thread_id FROM workstreams)
-             )
+             ) AND (target_type <> 'rule' OR target_id IN (
+               SELECT id FROM preference_rules AS rule WHERE COALESCE(
+                 (SELECT group_id FROM workstreams WHERE match_field = 'thread_id' AND thread_id = match_value),
+                 (SELECT group_id FROM cards WHERE match_field = 'thread_id' AND thread_id = match_value
+                   ORDER BY updated_at DESC LIMIT 1),
+                 rule.group_id, ''
+               ) NOT IN hidden
+             ))
              ORDER BY created_at DESC, rowid DESC LIMIT ?`
           : 'SELECT * FROM audit_log ORDER BY created_at DESC, rowid DESC LIMIT ?'
       )

@@ -187,6 +187,11 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     }, () => undefined);
   };
 
+  aggregate.onUnread = async (id, threadId, signInId) => {
+    const signIn = await hosts.get(id)?.signIn(threadId, signInId);
+    if (signIn) publish(id, { type: 'sign-in.updated', threadId, item: signIn });
+  };
+
   let flush: NodeJS.Timeout | undefined;
   const changed = new Set<string>();
   function publish(id: string, event?: StreamEvent) {

@@ -679,11 +679,11 @@ describe('Paired-machine asks are stored and reconciled', () => {
       expect((await call('GET', '/feed')).body.cards).toEqual([]);
       expect((await reply(askCardId('ask-id'))).status).toBe(409);
     }
-    // Seventy newer resolved cards push the local one past the snapshot's 60-row archive.
+    // Seventy cards that were closed after it push the local one past the snapshot's 60-row archive.
     store.updateCardStatus(local.id, 'done', { resolutionNote: 'manual_done' });
     for (let i = 0; i < 70; i++) {
       store.upsertCard({ ...local, id: 'other-' + i, fingerprint: 'other-' + i, threadId: 'other-' + i, askMessageId: 'm-' + i,
-        status: 'done', resolvedAt: at(5), resolutionNote: 'manual_done' });
+        status: 'done', resolvedAt: new Date(Date.now() + 1000).toISOString(), resolutionNote: 'manual_done' });
     }
     const snapshot = sync.buildSnapshot();
     expect(snapshot.cards.some((c) => c.id === local.id)).toBe(false);
