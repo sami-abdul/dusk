@@ -11,6 +11,7 @@ import type {
   CommsChannelGroup, CommsLastLine, CommsNextMove, CommsPerson, CommsPersonConversation, CommsSendWay,
 } from './contracts/comms.js';
 import { inGroup } from './groups.js';
+import { beforeCut } from './long-text.js';
 import { isPendingDraft, isWaitingOnOperator } from './sorting.js';
 import type { CommsItem, CommsMessage } from './types.js';
 import { isWhatsAppMacConversation, WHATSAPP_MAC_KEY_PREFIX, whatsappPhoneFromChatId } from './whatsapp.js';
@@ -111,8 +112,8 @@ export function clipLine(text: string, max: number): string {
   return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : line;
 }
 
-/** A draft without the marks of the code block an agent put it in. */
-export const withoutCodeMarks = (draft: string): string => draft.replace(/^[ \t]*(?:```|~~~).*$/gm, '');
+/** The words of a draft: all that is known of them, without the marks of the code block an agent put it in. */
+export const draftWords = (draft: string): string => (beforeCut(draft) ?? draft).replace(/^[ \t]*(?:```|~~~).*$/gm, '');
 
 function looksLikeAddress(word: string): boolean {
   const at = word.indexOf('@', 1);
@@ -311,7 +312,7 @@ function lastLineOf(
   item: CommsItem, name: string, isGroup: boolean, channelGroup: CommsChannelGroup, isSomeoneElse: (sender: string) => boolean
 ): CommsLastLine | null {
   if (item.direction === 'outbound_draft') {
-    return { fromYou: true, text: clipLine(withoutCodeMarks(item.fullText || item.preview), LAST_LINE_CHARS), sender: null, unsent: isPendingDraft(item) };
+    return { fromYou: true, text: clipLine(draftWords(item.fullText || item.preview), LAST_LINE_CHARS), sender: null, unsent: isPendingDraft(item) };
   }
   const answer = item.linkedReply?.answer?.text;
   if (answer?.trim()) return { fromYou: true, text: clipLine(answer, LAST_LINE_CHARS), sender: null, unsent: false };
