@@ -50,19 +50,31 @@ function dateOf(given: string, is: Needed['is'], written: number): string | null
   return new Date(Date.parse(from) + ahead * DAY_MS).toISOString().slice(0, 10);
 }
 
-/** Whether the words hold this time, "17:00" also as "5 pm". */
-function namesTime(quote: string, hour: number, minute: number): boolean {
-  const figures = (quote.match(/\d{1,2}/g) ?? []).map(Number);
+/** A figure that can be a time of the clock: "18:30", "20h30", "5 pm", "17 Uhr", or "10". */
+const CLOCK = /(?<![\d:.,/-])(\d{1,2})(?:[:.h](\d{2}))?(?!\d|[:./-]\d|(?:st|nd|rd|th)\b)(?:\s*(?:([ap])\.?m\b\.?|(uhr|h|o['\u2019]clock)\b))?/gi;
+/** What makes a time of a figure alone: 'at 10', and no month, people or pages behind it. */
+const TIME_BEFORE = /(?:\b(?:at|by|before|until|till|around|from|after|between|and|to|um|bis|ab|gegen|vor|nach|zwischen|und)|@)\s*$/i;
+const TIME_BEHIND = /^\s*(?:$|[^\p{L}\p{N}\s]|(?:on|in|at|today|tonight|tomorrow|sharp|or|and|to|your|if|when|so|then|for|please|am|heute|morgen|oder|und)\b)/iu;
+
+/** Whether the words name this time, "17:00" also as "5 pm". The figure of a date or a count is none. */
+function namesTime(quote: string, hour: number, minute: number, zone: string): boolean {
   if (hour === 12 && minute === 0 && /\b(?:noon|midday)\b/i.test(quote)) return true;
-  return figures.some((one) => one === hour || (one <= 12 && one % 12 === hour % 12)) && (minute === 0 || figures.includes(minute));
+  return [...quote.matchAll(CLOCK)].some(({ index, 0: all, 1: figure, 2: minutes, 3: half, 4: unit }) => {
+    const behind = quote.slice(index + all.length);
+    const isAlone = !half && !unit && (!minutes || !all.includes(':'));
+    if (isAlone && !(TIME_BEFORE.test(quote.slice(0, index)) && (TIME_BEHIND.test(behind) || (zone && loose(behind).text.trim().startsWith(zone))))) return false;
+    const named = Number(figure);
+    const hours = half ? [(named % 12) + (/p/i.test(half) ? 12 : 0)] : named <= 12 ? [named, (named + 12) % 24] : [named];
+    return hours.includes(hour) && Number(minutes ?? 0) === minute;
+  });
 }
 
 /** The moment, where the words name the time and code knows the zone they name. "Today" is the day in that zone. */
 function momentIn(day: string, time: string, quote: string, writtenAt?: string): string | null {
   const [, hour, minute, zone] = /^([01]?\d|2[0-3]):([0-5]\d)(?:\s+(.{1,40}))?$/.exec(time.trim()) ?? [];
-  if (!hour || !namesTime(quote, Number(hour), Number(minute))) return null;
   // "Your time" is the person's own clock.
   const zoned = loose(zone ?? '').text.replace(/^\(|\)$/g, '').replace(/^your (?:local )?time$/, '');
+  if (!hour || !namesTime(quote, Number(hour), Number(minute), zoned)) return null;
   if (zoned && !loose(quote).text.includes(zoned)) return null;
   const text = `${day} ${hour.padStart(2, '0')}:${minute}${zoned && ` ${zone}`}`;
   // A zone that code does not know is not in what it read.

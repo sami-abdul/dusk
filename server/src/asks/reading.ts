@@ -4,6 +4,7 @@ import {
   type Priority,
 } from '@dusk/shared/types';
 import { itemPrefix, sentWords } from '@dusk/shared/decisions';
+import { extractDeadlineLabel } from '../collectors/deadlines.js';
 import { personToday } from '../person-time.js';
 import { isDecisionItemSensitive } from '../services/decisions.js';
 import { passage, theirParts, wordToHear } from './cited.js';
@@ -169,13 +170,15 @@ class Reader {
     if (missing) missing.says = askFor(missing);
     const message = brings.find(({ what }) => what === 'message');
     const [without] = item.default;
-    const does = without && this.own(without.lines).map(({ words }) => words).join(' ... ');
+    // Below a mail nobody can say whose word it is, and it has to be seen.
+    const sure = without ? this.own(without.lines) : [];
+    const does = (sure.length || !without ? sure : this.own(without.lines, true)).map(({ words }) => words).join(' ... ');
     const answers = item.kind === 'do' ? [this.whenDone(item.answers, place, message)] : this.answers(item.answers, place.message, isAlone);
     // What was said before the ask is about something else, or the ask itself says it again.
     const needed = item.needed[0] && this.needed(item.needed[0], ({ by }, at) => (by === 'agent' ? at >= this.question.asked : at > this.question.asked));
     const reading: AskItem = {
       kind: item.kind, number: place.number, oneOfSeveral: several, about, quote: short(place.words, MOST.quote), open: item.words || !answers.length,
-      answers, default: does ? byItself(does, without.effect) : null, brings, missing, priority: item.kind === 'offer' ? 'low' : PRIORITY[item.urgency],
+      answers, default: does ? byItself(does, sure.length ? without.effect : heaviest([without.effect, 'unsure'])) : null, brings, missing, priority: item.kind === 'offer' ? 'low' : PRIORITY[item.urgency],
       ...(!sharesWord(ask, place.words) && { reworded: true }),
     };
     return { ask, ...(about && { context: about }), ...withDefault(reading), deadlinePkt: null, deadlineAt: null, ...(needed && { ...deadlineOf(needed), needed }), reading };
@@ -335,7 +338,9 @@ class Reader {
       // The agent acts by itself when nobody answers, or it has a time, so it is no offer that can wait.
       if (reading.kind === 'offer' && mine.some(({ rule }) => rule.hasDefault || rule.deadlineAt)) Object.assign(reading, { kind: 'ask', priority: 'normal' });
       const acting = mine.filter(({ rule }) => rule.hasDefault);
-      if (acting.some(({ index }) => !isKnown[index])) {
+      // What the agent does at a time is more than waiting, whatever the plan says.
+      const isTimed = Boolean(reading.default?.waits) && acting.some(({ rule }) => extractDeadlineLabel(rule.defaultAction));
+      if (isTimed || acting.some(({ index }) => !isKnown[index])) {
         const each = acting.map(({ rule }) => defaultOfRule(rule)!);
         Object.assign(item, withDefault(Object.assign(reading, { default: byItself(each.map(({ does }) => does).join(' '), heaviest([...each, reading.default ?? { effect: 'none' as const }].map(({ effect }) => effect))) })));
       }
@@ -389,7 +394,7 @@ class Reader {
     // The person sends it in their own name, so it comes from the agent or from them, and from no other agent or program.
     if (isWords && first.message.by === 'other') return null;
     const spans = sentences.slice(from - 1, until).map(({ span }) => span);
-    const text = passage(first.message.text, spans, isWords && first.message === asking.message && spans.some((span) => touches(span, asking)));
+    const text = passage(first.message.text, spans, isWords && first.message === asking.message && spans.some((span) => touches(span, asking)), given.to);
     if (!text) return null;
     if (text.length > LONGEST_BROUGHT || (isWords && isMasked(text))) return 'hidden';
     const to = this.name(given.to, text);

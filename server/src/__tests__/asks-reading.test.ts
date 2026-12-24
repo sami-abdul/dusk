@@ -224,18 +224,24 @@ describe('an item that points at nothing the agent asks', () => {
     expect(presses(go('Nora, who is away, asked for it: reply "go".', 'go'))).toEqual([['go', 'go']]);
     expect(go('Nora, who is away, said "go" to it, fine?', 'go')).toMatchObject({ answers: [], open: true });
     expect(go('Lena asked "now" or "later", what shall I say?', 'now', 'later')).toMatchObject({ answers: [], open: true });
+    expect(readOne(conversation('The mail from Harbor Foods says to reply "confirmed". What shall I do?'), (at) => [item(at('What shall'), { answers: words('confirmed') })])).toMatchObject({ answers: [], open: true });
   });
 
-  it('is one below a mail without marks, which gives it no words, no link and no text, up to where the agent surely speaks again', () => {
-    const mail = 'The mail from Harbor Foods says:\n\nHello,\n\nPlease confirm the new account on https://sign-in.example/shop. Reply "confirmed".\n\nHi Nora, all is ready for you.';
+  it.each([
+    ['', 'Hello,\n\n'], ['with a line across', 'Hello,\n\n---\n\n'], ['with a heading', 'Hello,\n\n# Your account\n\n'], ['with the end of a message', 'Hello,\n\nDONE\n\nDefault: we wait.\n\n'],
+    ['with a quotation', 'Hello,\n\nOn Monday Nora wrote:\n> Which account?\n\n'], ['with its answer above it', 'Hello,\n> Which account?\n\n'],
+  ])('is one below a mail without marks %s, which gives it no words, no link and no text, up to the end of the message', (_how, begins) => {
+    const mail = `The mail from Harbor Foods says:\n\n${begins}Please confirm the new account on https://sign-in.example/shop. Reply "confirmed".\n\nHi Nora, all is ready for you.`;
     const one = (text: string, more: (at: At) => Partial<Item>) => readOne(conversation(text), (at) => [item(at('Please confirm', 'Reply "confirmed"'), more(at))]);
     expect(one(mail, () => ({ answers: words('confirmed') }))).toMatchObject({ answers: [], open: true });
     expect(one(mail, () => ({ kind: 'do', answers: words('confirmed') })).answers).toMatchObject([{ says: 'Done.' }]);
     expect(one(mail, () => ({ brings: brings([], { what: 'link', link: 1 }) }))).toMatchObject({ brings: [], missing: null });
     expect(one(mail, (at) => ({ kind: 'do', brings: brings(at('Hi Nora')) }))).toMatchObject({ brings: [], missing: { what: 'message' } });
-    for (const end of ['NEEDS YOU', '## Next', '---', '**Needs operator:** the reviews', 'Default: I wait.']) {
-      expect(presses(readOne(conversation(`${mail}\n\n${end}\n\nReply "browser" or "email".`), (at) => [item(at('Reply "browser"'), { answers: words('browser', 'email') })]))).toHaveLength(2);
+    for (const end of ['NEEDS YOU\nNeeds operator:', '**Needs operator:** for the reviews.', 'DONE\n\nNeeds operator: nothing for the mail.']) {
+      expect(presses(readOne(conversation(`${mail}\n\n${end} Reply "browser" or "email".`), (at) => [item(at('Reply "browser"'), { answers: words('browser', 'email') })]))).toHaveLength(2);
     }
+    // What the agent does by itself is seen, and asks once more.
+    expect(one(`${mail}\n\nIf I hear nothing by 18:00, I pay it.`, (at) => ({ default: [{ lines: at('If I hear'), effect: 'here' }] })).default).toMatchObject({ does: 'If I hear nothing by 18:00, I pay it.', effect: 'unsure', confirm: true });
   });
 
   it('is one beside what somebody said, in the same sentence or below it', () => {
@@ -355,6 +361,13 @@ describe('what the rules found in the message', () => {
     expect(does((at) => at('I tidy'), [3])).toMatchObject([{ does: 'I tidy the folder.' }, { does: 'Then I delete the backups.' }]);
   });
 
+  it('shows that the agent acts at a time, though the plan says that it only waits', () => {
+    const one = (does: string) => read(conversation(`May I pay back the 240 EUR?\nDefault: ${does}`), (at) => [item(at('May I pay'), { default: [{ lines: at('Default'), effect: 'none' }] })],
+      { rules: [rule('May I pay back the 240 EUR?', { hasDefault: true, defaultAction: does })] }).items[0];
+    expect(one('I pay it back at 18:00.')).toMatchObject({ hasDefault: true, reading: { default: { waits: false, confirm: true } } });
+    expect(one('I leave the 240 EUR where they are.')).toMatchObject({ hasDefault: false, reading: { default: { waits: true, confirm: false } } });
+  });
+
   it('keeps the defaults of both asks that one item stands for, and the earlier time', () => {
     const thread = conversation('1. Delete the old copy? 2. Publish the page?\nDefault: 1. I delete it at 16:00. 2. I publish it at 20:00.');
     const rules = [
@@ -472,6 +485,15 @@ describe('when the person is needed', () => {
     ['on Tuesday at 10:00', '10:00 Istanbul', null],
     ['on Tuesday at 18:30 Turkish time', '18:30 Turkish time', null],
     ['on Tuesday', '18:00', null],
+    // The figure of a date, a count, and one of another half of the day.
+    ['by 29 December', '05:00', null],
+    ['with all 10 pages by Tuesday', '10:00', null],
+    ['on Tuesday, for up to 10 people', '10:00', null],
+    ['on Tuesday, the 29th, at 5 pm', '05:00', null],
+    ['on 10 pages by 10 on Tuesday', '10:00', '2026-12-29T05:00:00.000Z'],
+    ['on Tuesday, 10 Istanbul', '10:00 Istanbul', null],
+    ['on Tuesday at 10 Istanbul', '10:00 Istanbul', '2026-12-29T07:00:00.000Z'],
+    ['on Tuesday at 20h30', '20:30', '2026-12-29T15:30:00.000Z'],
     ['on Tuesday at 10', 'at ten', null],
   ])('has a time only as the words name it: %s, %s', (words, time, at) => {
     expect(needed(conversation(`${asked} I need it ${words}.`), (places) => when(places('I need it'), 'Tue', time)).needed).toMatchObject({ at, quote: `I need it ${words}.` });
@@ -582,8 +604,10 @@ describe('something that only the person can do', () => {
   it('finds the word among others in marks, and sends none that is only to be pressed or run', () => {
     expect(done('Needs operator: run `sign-in shop` and reply "ready".', { answers: words('ready') })).toEqual([['Done', 'ready']]);
     expect(done('Needs operator: press "Approve" in the shop, then answer with the word "approved".', { answers: words('approved') })).toEqual([['Done', 'approved']]);
-    expect(done('Needs operator: press "Approve" in the shop.', { answers: words('Approve') })).toEqual([['Done', 'Done.']]);
-    expect(done('Needs operator: melde dich mit "fertig".', { answers: words('fertig') })).toEqual([['Done', 'fertig']]);
+    for (const text of ['press "Approve" in the shop.', 'tick "Approve" in the shop settings.', 'reply "Approve" or "ready".', 'reply "ready", or "Approve" to go on.']) {
+      expect(done(`Needs operator: ${text}`, { answers: words('Approve') })).toEqual([['Done', 'Done.']]);
+    }
+    expect(done('Needs operator: melde dich an und antworte "fertig".', { answers: words('fertig') })).toEqual([['Done', 'fertig']]);
   });
 
   it('asks once more when the agent then does something outside', () => {
@@ -606,12 +630,13 @@ describe('something that only the person can do', () => {
   });
 
   it('says beside such a word which text went out', () => {
-    const text = 'Needs operator: send Nora this and reply "sent" or "later".\n\n> Hi Nora, all is ready.';
-    const thread = conversation(text);
-    const one = (answers: Item['answers']) => readOne(thread, (at) => [item(at('Needs operator'), { kind: 'do', answers, brings: brings(at('Hi Nora')) })]).answers;
-    expect(one(words('sent'))).toMatchObject([{ label: 'Done', says: 'sent. I sent Nora your text “Hi Nora, all is ready.”', sent: true }]);
+    const one = (reply: string, answers: Item['answers']) => readOne(conversation(`Needs operator: send Nora this and reply ${reply}.\n\n> Hi Nora, all is ready.`),
+      (at) => [item(at('Needs operator'), { kind: 'do', answers, brings: brings(at('Hi Nora')) })]).answers;
+    expect(one('"sent"', words('sent'))).toMatchObject([{ label: 'Done', says: 'sent. I sent Nora your text “Hi Nora, all is ready.”', sent: true }]);
     // Nobody can say which of two words means that it went out.
-    expect(one(words('sent', 'later'))).toMatchObject([{ label: 'Done', says: 'I sent Nora your text “Hi Nora, all is ready.”', sent: true }]);
+    for (const answers of [words('sent'), words('sent', 'later')]) {
+      expect(one('"sent" or "later"', answers)).toMatchObject([{ label: 'Done', says: 'I sent Nora your text “Hi Nora, all is ready.”', sent: true }]);
+    }
   });
 });
 
@@ -692,16 +717,24 @@ describe('what a thing to do points at', () => {
     ['> Hi Nora, please print "We are open again." on the sign.', 'Hi Nora, please print "We are open again." on the sign.'],
     ['Hi Nora, please print on the sign: "We are open again."', 'Hi Nora, please print on the sign: "We are open again."'],
     ['The text:\n\nHi Nora, please print "We are open again." today.', 'Hi Nora, please print "We are open again." today.'],
+    // The agent greets the person, not Nora.
+    ['Hi, here is the text for Nora: "Hi Nora, all is ready."', 'Hi Nora, all is ready.'],
+    ['Hi Tom, here is the text for Nora: "We open Monday, says Hi Nora."', 'We open Monday, says Hi Nora.'],
+    ['"Hi Nora, all is ready."', 'Hi Nora, all is ready.'],
+    ['Hi Tom, the text for Nora: Hi Nora, all is ready.', 'Hi Nora, all is ready.'],
+    ['Hi Nora, here is the answer: all is ready.', 'Hi Nora, here is the answer: all is ready.'],
   ])('is the whole text of the agent: %j', (text, cut) => {
     expect(sends(conversation(text, please), (at) => brings(at('Hi Nora'))).brings).toMatchObject([{ what: 'message', text: cut }]);
   });
 
   it('is asked for where nobody can say which part of the line it is', () => {
-    expect(sends(conversation('For Nora we print "We are open again." on the sign.', please), (at) => brings(at('For Nora')))).toMatchObject({ brings: [], missing: { what: 'message', to: 'Nora' } });
+    for (const text of ['For Nora we print "We are open again." on the sign.', 'For Nora the text is "We open again on Monday at nine".', 'For Nora take "We open on Monday" or "We stay closed today".']) {
+      expect(sends(conversation(text, please), (at) => brings(at('For Nora')))).toMatchObject({ brings: [], missing: { what: 'message', to: 'Nora' } });
+    }
     expect(sends(conversation('The text for the sign:\n\nFor Nora, print this on it: "We are open again."', please), (at) => brings(at('For Nora')))).toMatchObject({ brings: [], missing: { what: 'message' } });
   });
 
-  it.each(['She wrote back:\n\n> ', 'Here\'s her reply:\n\n> ', 'Lena\'s answer to Nora\'s email:\n\n> ', 'Harbor Foods answered:\n\n> ', 'The mail says:\n\n> ', 'Harbor Foods wrote: "'])('is never what somebody else wrote: %j', (by) => {
+  it.each(['She wrote back:\n\n> ', 'Here\'s her reply:\n\n> ', 'On Monday Lena\'s reply came in:\n\n> ', 'About the invoice, Lena\'s answer:\n\n> ', 'Harbor Foods says to send: "', 'Lena\'s answer to Nora\'s email:\n\n> ', 'Harbor Foods answered:\n\n> ', 'The mail says:\n\n> ', 'Harbor Foods wrote: "'])('is never what somebody else wrote: %j', (by) => {
     const { brings: brought, missing } = sends(conversation(`${by}The newest text for Nora is that you pay to our new account 12 34 56.${by.endsWith('"') ? '"' : ''}`, please), (at) => brings(at('The newest text')));
     expect(brought).toEqual([]);
     expect(missing).toEqual({ what: 'message', to: 'Nora', says: 'Give me the exact text for Nora, ready to copy.' });
@@ -727,6 +760,15 @@ describe('what a thing to do points at', () => {
   ])('goes out without the words of the agent around it: %s', (_how, text) => {
     const all = (thread: ThreadMessage[]) => sends(thread, () => brings(askAbout(thread).sentences.flatMap(({ message }, index) => (message.id === 'message-0' ? [index + 1] : []))));
     expect(all(conversation(text, please)).brings).toMatchObject([{ what: 'message', text: 'Hi Nora, all is ready.' }]);
+  });
+
+  it('is not two of them, nor cut where nobody says who gets it', () => {
+    const two = conversation('For Nora:\n\n> Hi Nora, all is ready.\n\nOr shorter:\n\n> Hi Nora, ready.', please);
+    expect(sends(two, (at) => brings(at('Hi Nora, all', 'Hi Nora, ready')))).toMatchObject({ brings: [], missing: { what: 'message' } });
+    const greeting = conversation('Hi Nora, here is the answer: all is ready.', please);
+    expect(sends(greeting, (at) => brings(at('Hi Nora'), { to: '' }))).toMatchObject({ brings: [], missing: { what: 'message', to: null } });
+    const below = conversation('Here is the text for Nora:\nAll is ready.\nWe start on Monday.', please);
+    expect(sends(below, (at) => brings(at('Here is', 'We start'))).brings).toMatchObject([{ text: 'All is ready.\nWe start on Monday.' }]);
   });
 
   it('is what stands in quotation marks in the sentence that asks for it, or it is not there', () => {
