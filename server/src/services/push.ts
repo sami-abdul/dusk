@@ -1,10 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import webpush from 'web-push';
-import { BRAND } from '@dusk/shared/brand';
+import { BRAND, brandLink } from '@dusk/shared/brand';
+import type { AlertRefusal, AlertSettings, QuietHoursConfig, TestAlertResult } from '@dusk/shared/types';
 import type { Store } from '../db.js';
+import { isQuietAt } from '../onboarding/quiet-hours.js';
 import type { LetInAs } from '../own-devices.js';
 import type { EnvironmentSource, InboxCard, RuntimeConfig } from '../types.js';
+
+/**
+ * Who a push service can write to about these alerts, as its standard asks. Apple refuses every alert
+ * whose contact is not on a real domain, such as `operator@localhost`, so an iPhone never got one.
+ */
+export const ALERT_CONTACT = brandLink('source') ?? brandLink('website') ?? 'mailto:alerts@example.com';
+/** How long a push service may take over one alert. */
+const SEND_TIMEOUT_MS = 10_000;
 
 interface VapidKeys {
   publicKey: string;
@@ -37,22 +47,54 @@ export function isValidPushEndpoint(endpoint: string): boolean {
   }
 }
 
+const PUSH_SERVICES: readonly (readonly [string, string])[] = [
+  ['push.apple.com', 'Apple'],
+  ['googleapis.com', 'Google'],
+  ['mozilla.com', 'Mozilla'],
+  ['windows.com', 'Microsoft'],
+  ['samsungosp.com', 'Samsung'],
+];
+
+/** The reason in a push service's answer, or nothing when it is a page or too long to show. */
+function answerReason(body: unknown): string {
+  let reason: unknown = body;
+  try {
+    const parsed = JSON.parse(String(body)) as Record<string, unknown> | null;
+    reason = parsed?.reason ?? parsed?.message ?? parsed?.error;
+  } catch {
+    // Not JSON: Google answers in plain words.
+  }
+  const text = typeof reason === 'string' ? reason.trim() : '';
+  return /^[\w .,:'()-]{1,120}$/.test(text) ? text : '';
+}
+
+/** Who runs the push service of a browser's address, such as `Apple`, or its host when nobody knows it. */
+function pushServiceOf(endpoint: string): string {
+  const host = new URL(endpoint).hostname.toLowerCase();
+  return PUSH_SERVICES.find(([suffix]) => host === suffix || host.endsWith(`.${suffix}`))?.[1] ?? host;
+}
+
+/** What a push service said when it did not take an alert, without the browser's own address. */
+export function alertRefusal(endpoint: string, err: unknown, at = new Date()): AlertRefusal {
+  const service = pushServiceOf(endpoint);
+  const { statusCode, body } = (err ?? {}) as { statusCode?: unknown; body?: unknown };
+  const answer = typeof statusCode === 'number' ? `${statusCode} ${answerReason(body)}`.trim() : null;
+  return { service, answer, at: at.toISOString() };
+}
+
+/** Cards that only list something of a tool, such as a pull request or an issue. No agent waits for an answer to one. */
+const LISTED_KINDS: readonly InboxCard['kind'][] = ['linked_item', 'tracker_triage'];
+
+/** Whether a card may alert now. What an agent asks always may, whatever words are in it. */
 export function isTier1PushWorthy(
   card: InboxCard,
   nowDate: Date,
-  quietHoursPkt: { start: number; end: number }
+  quietHours: QuietHoursConfig
 ): { shouldSend: boolean; reason: string } {
   if (card.status !== 'open') {
     return { shouldSend: false, reason: 'not_open' };
   }
-  const tier1Kinds: InboxCard['kind'][] = [
-    'decision',
-    'auth_grant',
-    'connector_alert',
-    'outbound_draft',
-    'failed_run',
-  ];
-  if (!tier1Kinds.includes(card.kind)) {
+  if (LISTED_KINDS.includes(card.kind)) {
     return { shouldSend: false, reason: 'non_tier1_kind' };
   }
   if (card.priority === 'low') {
@@ -73,14 +115,7 @@ export function isTier1PushWorthy(
     }
   }
 
-  // Quiet hours in Asia/Karachi (UTC+5), where Urgent overrides quiet hours
-  const pktHour = (nowDate.getUTCHours() + 5) % 24;
-  const inQuiet =
-    quietHoursPkt.start > quietHoursPkt.end
-      ? pktHour >= quietHoursPkt.start || pktHour < quietHoursPkt.end
-      : pktHour >= quietHoursPkt.start && pktHour < quietHoursPkt.end;
-
-  if (inQuiet && card.priority !== 'urgent') {
+  if (card.priority !== 'urgent' && isQuietAt(quietHours, nowDate)) {
     return { shouldSend: false, reason: 'quiet_hours' };
   }
   return { shouldSend: true, reason: 'tier1_alert' };
@@ -125,8 +160,17 @@ export interface AlertAccess {
   recheck(): Promise<void>;
 }
 
+/**
+ * The first start of a version whose alerts leave nobody out. Earlier ones sent none for an ask about
+ * a pull request, a merge or a deploy, and Apple refused every one of theirs.
+ */
+const NOBODY_LEFT_OUT_SINCE_KEY = 'alerts_leave_nobody_out_since';
+
 export class PushService {
   private keys: VapidKeys | null = null;
+  /** The last alert each browser's push service refused, until one gets through. */
+  private readonly refusals = new Map<string, AlertRefusal>();
+  private readonly nobodyLeftOutSince: string;
 
   constructor(
     private readonly store: Store,
@@ -134,6 +178,8 @@ export class PushService {
     private readonly dataDir: string | null,
     private readonly access: AlertAccess
   ) {
+    this.nobodyLeftOutSince = store.getMeta(NOBODY_LEFT_OUT_SINCE_KEY) ?? new Date().toISOString();
+    store.setMeta(NOBODY_LEFT_OUT_SINCE_KEY, this.nobodyLeftOutSince);
     this.initVapid();
   }
 
@@ -149,11 +195,7 @@ export class PushService {
         this.keys = { publicKey: generated.publicKey, privateKey: generated.privateKey };
         if (keyFile) fs.writeFileSync(keyFile, JSON.stringify(this.keys, null, 2), { mode: 0o600 });
       }
-      webpush.setVapidDetails(
-        'mailto:operator@localhost',
-        this.keys.publicKey,
-        this.keys.privateKey
-      );
+      webpush.setVapidDetails(ALERT_CONTACT, this.keys.publicKey, this.keys.privateKey);
     } catch (err) {
       console.warn('[push] VAPID init failed:', err);
       this.keys = null;
@@ -162,6 +204,16 @@ export class PushService {
 
   getPublicKey(): string | null {
     return this.keys?.publicKey ?? null;
+  }
+
+  /** What may alert the person now, and when not. Null where nobody can change it. */
+  alertSettings(): AlertSettings | null {
+    return null;
+  }
+
+  /** When only an urgent card alerts: the hours this copy started with, until the person saves their own. */
+  protected quietHours(): QuietHoursConfig {
+    return this.config.quietHours;
   }
 
   /** The browsers that alerts go to: the ones that would still be let in. One not asked about yet counts. */
@@ -179,30 +231,86 @@ export class PushService {
     if (this.store.listPushSubscriptions().some(({ letInAs }) => letInAs)) await this.access.recheck();
   }
 
+  /** The newest refusal of any browser's push service, or null while every alert gets through. */
+  lastRefusal(): AlertRefusal | null {
+    return [...this.refusals.values()].sort((a, b) => b.at.localeCompare(a.at))[0] ?? null;
+  }
+
+  /** Whether this browser gets alerts, and why the last one did not reach it. */
+  browserStatus(endpoint: string): { known: boolean; refusal: AlertRefusal | null } {
+    const known = this.devices().some((sub) => sub.endpoint === endpoint);
+    return { known, refusal: known ? this.refusals.get(endpoint) ?? null : null };
+  }
+
+  /** Sends no more alerts to this browser. */
+  forget(endpoint: string): void {
+    this.store.deletePushSubscription(endpoint);
+    this.refusals.delete(endpoint);
+  }
+
+  /** Sends one alert to one browser. A browser whose sign-up is gone is forgotten. */
+  private async deliver(
+    sub: { endpoint: string; keys: { p256dh: string; auth: string } },
+    payload: string
+  ): Promise<'sent' | 'gone' | AlertRefusal> {
+    if (!isValidPushEndpoint(sub.endpoint)) {
+      this.forget(sub.endpoint);
+      return 'gone';
+    }
+    try {
+      await webpush.sendNotification(sub, payload, { timeout: SEND_TIMEOUT_MS });
+      this.refusals.delete(sub.endpoint);
+      return 'sent';
+    } catch (err: unknown) {
+      const status = (err as { statusCode?: number })?.statusCode;
+      if (status === 404 || status === 410) {
+        this.forget(sub.endpoint);
+        return 'gone';
+      }
+      const refusal = alertRefusal(sub.endpoint, err);
+      const before = this.refusals.get(sub.endpoint);
+      this.refusals.set(sub.endpoint, refusal);
+      if (before?.answer !== refusal.answer) {
+        console.warn(`[push] ${refusal.service} did not take an alert: ${refusal.answer ?? 'no answer'}`);
+      }
+      return refusal;
+    }
+  }
+
+  /** The browsers a card alerts: the ones signed up when it came, so a new one gets no old cards. */
+  private browsersFor(card: InboxCard) {
+    const cameBefore = (time: string) => Date.parse(card.askCreatedAt) < Date.parse(time);
+    // What was left out until the update stays so while it waits, or all of it rings at once.
+    const beforeUpdate = cameBefore(this.nobodyLeftOutSince);
+    if (beforeUpdate && card.kind === 'pr_review') return [];
+    return this.devices().filter((sub) =>
+      !cameBefore(sub.createdAt) && !(beforeUpdate && pushServiceOf(sub.endpoint) === 'Apple'));
+  }
+
   /** Whether `notifyForCard` would send for this card now, without claiming or sending anything. */
   wouldNotify(card: InboxCard, nowDate = new Date()): boolean {
     if (!this.keys) return false;
-    if (!isTier1PushWorthy(card, nowDate, this.config.quietHoursPkt).shouldSend) return false;
+    if (!isTier1PushWorthy(card, nowDate, this.quietHours()).shouldSend) return false;
     if (alertKeys(card, this.config.t3EnvironmentId).some((key) => this.store.hasPushBeenSent(key))) return false;
-    return this.deviceCount > 0;
+    return this.browsersFor(card).length > 0;
   }
 
   async notifyForCard(card: InboxCard, nowDate = new Date()): Promise<boolean> {
     if (!this.keys) return false;
-    const verdict = isTier1PushWorthy(card, nowDate, this.config.quietHoursPkt);
+    const verdict = isTier1PushWorthy(card, nowDate, this.quietHours());
     if (!verdict.shouldSend) return false;
 
     // The caller reads a card again only when `wouldNotify` says yes. When it said no, the card goes
     // with a later sync, also if that changes while this one waits.
     const keys = alertKeys(card, this.config.t3EnvironmentId);
     if (keys.some((key) => this.store.hasPushBeenSent(key))) return false;
-    const reachedNobody = this.deviceCount === 0;
+    const reachedNobody = this.browsersFor(card).length === 0;
     await this.recheck();
     if (reachedNobody) return false;
 
     // The same ask can reach the inbox from this device's store and from its paired stream, at the
     // same moment. Only one of them gets the claim.
-    const subs = this.devices();
+    const subs = this.browsersFor(card);
     if (subs.length === 0) return false;
     if (!this.store.claimPush(keys, card.id)) return false;
 
@@ -210,61 +318,31 @@ export class PushService {
       title: `${card.priority === 'urgent' ? '[Urgent] ' : ''}${card.title}`,
       body: card.summary.slice(0, 180),
       cardId: card.id,
-      // Without a host, so that it opens where this browser has the app, whatever address that is.
+      // Relative, so each browser opens the card at the address it uses itself.
       url: `/?card=${encodeURIComponent(card.id)}`,
       tag: card.fingerprint,
     });
 
-    let delivered = false;
-    for (const sub of subs) {
-      if (!isValidPushEndpoint(sub.endpoint)) {
-        this.store.deletePushSubscription(sub.endpoint);
-        continue;
-      }
-      try {
-        await webpush.sendNotification(sub, payload);
-        delivered = true;
-      } catch (err: unknown) {
-        const status = (err as { statusCode?: number })?.statusCode;
-        if (status === 404 || status === 410) {
-          this.store.deletePushSubscription(sub.endpoint);
-        }
-      }
-    }
+    const delivered = (await Promise.all(subs.map((sub) => this.deliver(sub, payload)))).includes('sent');
     // Nothing reached a device, so the claim is given back for a later pass.
     if (!delivered) this.store.releasePush(keys, card.id);
     return delivered;
   }
 
-  async sendTest(): Promise<{ sent: number; failed: number }> {
-    if (!this.keys) return { sent: 0, failed: 0 };
+  /** Sends a test to one browser, or to every browser when none is named. */
+  async sendTest(endpoint?: string): Promise<TestAlertResult> {
+    if (!this.keys) return { sent: 0, failed: 0, refusal: null };
     await this.recheck();
-    const subs = this.devices();
-    let sent = 0;
-    let failed = 0;
+    const subs = this.devices().filter((sub) => endpoint === undefined || sub.endpoint === endpoint);
     const payload = JSON.stringify({
-      title: `${BRAND.name}: Tier-1 Push Ready`,
-      body: 'Only unresolved human blockers and broken connectors will alert here.',
+      title: `Test alert from ${BRAND.name}`,
+      body: 'Alerts work in this browser. A card that needs you looks like this.',
       url: '/',
       tag: 'command-inbox-test',
     });
-    for (const sub of subs) {
-      if (!isValidPushEndpoint(sub.endpoint)) {
-        this.store.deletePushSubscription(sub.endpoint);
-        failed++;
-        continue;
-      }
-      try {
-        await webpush.sendNotification(sub, payload);
-        sent++;
-      } catch (err: unknown) {
-        failed++;
-        const status = (err as { statusCode?: number })?.statusCode;
-        if (status === 404 || status === 410) {
-          this.store.deletePushSubscription(sub.endpoint);
-        }
-      }
-    }
-    return { sent, failed };
+    const outcomes = await Promise.all(subs.map((sub) => this.deliver(sub, payload)));
+    const sent = outcomes.filter((outcome) => outcome === 'sent').length;
+    const refusal = outcomes.find((outcome): outcome is AlertRefusal => typeof outcome === 'object') ?? null;
+    return { sent, failed: outcomes.length - sent, refusal };
   }
 }

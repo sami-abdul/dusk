@@ -32,15 +32,15 @@ beforeEach(() => reload.mockClear());
 afterEach(() => vi.unstubAllGlobals());
 
 describe('A phone that is not let in any more', () => {
-  const HELD = { session: { 'ci.draft.card-1': 'Three retries, then stop.' }, local: { 'command-inbox-theme-v2': 'dark', 'ci.comms.sort': 'name' } };
+  const HELD = { session: { 'ci.draft.card-1': 'Three retries, then stop.' }, local: { 'command-inbox-theme-v2': 'dark', 'command-inbox-alerts-off': '1', 'ci.comms.sort': 'name' } };
 
-  it('drops all it holds but the choice of light or dark, and loads the page again', async () => {
+  it('drops all it holds but what was chosen for the device itself, and loads the page again', async () => {
     open(HELD);
     const { forget } = await start();
     expect(forget(true)).toBe(true);
     await settled();
     expect(reload).toHaveBeenCalledTimes(1);
-    expect(local().all()).toEqual({ 'command-inbox-theme-v2': 'dark' });
+    expect(local().all()).toEqual({ 'command-inbox-theme-v2': 'dark', 'command-inbox-alerts-off': '1' });
     expect(Object.values(session().all()).join()).not.toContain('retries');
     expect([...caches]).toEqual([]);
     expect(alerts).toEqual([]);

@@ -57,7 +57,7 @@ On a copy without an access token the owner's Tailscale devices need no code. A 
 
 ## Nothing stays on the phone
 
-At the first refusal the page forgets what it holds: the storage of the tab and of the browser except the choice of light or dark, every cache, and the alerts that still stand on the phone. Then it loads itself again, which is the one sure way to empty its memory, and shows the sign-in. Answers of the API are marked `no-store`, media too, so the browser keeps none either.
+At the first refusal the page forgets what it holds: the storage of the tab and of the browser, every cache, and the alerts that still stand on the phone. Then it loads itself again, which is the one sure way to empty its memory, and shows the sign-in. Two choices for the device itself stay, since they say nothing of the person's: light or dark, and that this browser gets no alerts. Answers of the API are marked `no-store`, media too, so the browser keeps none either.
 
 The page does this only when the server says so, with `x-keep-nothing` on its 401. The server says it to a browser that brings the cookie of a sign-in that has ended, among others. So when such a browser gets in another way, because Tailscale gives it to the owner, the server takes the old cookie from it. Four refusals carry no such mark, because they are no signing out, and typed text has to survive them:
 

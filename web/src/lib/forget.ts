@@ -1,3 +1,4 @@
+import { TURNED_OFF_KEY } from './browser-push';
 import { THEME_KEY } from './theme';
 
 /**
@@ -20,9 +21,11 @@ function eachStorage(use: (storage: Storage) => void): void {
   }
 }
 
-/** The names of what is stored, but for the choice of light or dark, which says nothing of the person's. */
+/** Two choices for the device itself, which say nothing of the person's: light or dark, and no alerts here. */
+const STAYS: readonly (string | null)[] = [THEME_KEY, TURNED_OFF_KEY];
+/** The names of all else that is stored. */
 const stored = (storage: Storage) =>
-  Array.from({ length: storage.length }, (_, i) => storage.key(i)).filter((key): key is string => key !== null && key !== THEME_KEY);
+  Array.from({ length: storage.length }, (_, i) => storage.key(i)).filter((key): key is string => key !== null && !STAYS.includes(key));
 
 function empty(): void {
   eachStorage((storage) => stored(storage).forEach((key) => storage.removeItem(key)));
