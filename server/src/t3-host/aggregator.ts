@@ -688,6 +688,11 @@ export class EnvironmentAggregator {
             if (this.asks.newestClosing(environmentId, threadId)?.id !== ask.id) this.asks.resolve(ask.id, 'superseded_in_t3');
             else this.asks.restore(ask.id);
           }
+          // The agent went on so far that the read does not hold the ask any more. Its answers quote it from then on.
+          else if (fresh && ask.kind === 'closing' && window && !window.some((m) => m.id === ask.askId)) {
+            const buriedTurns = window.filter((m) => m.agent && !m.streaming).length;
+            if (buriedTurns > (ask.content.buriedTurns ?? 0)) this.asks.record({ ...ask, content: { ...ask.content, buriedTurns } });
+          }
         }
       }
       if (live.length || stored.length) {
@@ -733,9 +738,10 @@ export class EnvironmentAggregator {
    * The same, by what T3 says of the thread just now, for an answer that sets out now. The run's own report may
    * take the place of a failed run's ask while the answer is on its way, which is for that run all the same. So
    * only an answer that came in meanwhile closes the ask here, and the read decides the rest. `messageId` is what
-   * T3 calls the answer once it has it, so that it is not taken for a message that is there.
+   * T3 calls the answer once it has it, so that it is not taken for a message that is there. `bare`: it does not
+   * say itself what it is for.
    */
-  closedBy(source: LinkedSource, messageId: string): (live: Projection) => string | null {
+  closedBy(source: LinkedSource, messageId: string, bare: boolean): (live: Projection) => string | null {
     const { environmentId, threadId } = source;
     const ask = this.asks.get(shownAsk(source));
     return ({ messages, runs }) => {
@@ -743,7 +749,7 @@ export class EnvironmentAggregator {
       if (!now || now.closure?.answered) return now?.resolutionNote ?? 'superseded_in_t3';
       if (ask.kind === 'failed' && runMovedOn(runs, failedRunOf(ask))) return RECOVERED;
       const asides = this.asides(environmentId, threadId).filter((aside) => aside.id !== messageId);
-      return closedIn(ask, messages, runs, this.lookup(environmentId, threadId)?.evidence, asides);
+      return closedIn(ask, messages, runs, this.lookup(environmentId, threadId)?.evidence, asides, bare);
     };
   }
 

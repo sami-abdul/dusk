@@ -1033,26 +1033,34 @@ export function runMovedOn(runs: readonly RunMark[], run: RunRef): boolean {
 
 /** The thread went on so far after an ask that nothing T3 sends shows whether a person answered it. */
 export const OUT_OF_SIGHT = 'out_of_sight';
+/** It went on so far that nothing shows whether the agent has asked something else since. */
+export const MAYBE_ASKED_SINCE = 'maybe_asked_since';
+/** The message with the ask says something else than what a person read. */
+export const REWORDED = 'reworded_in_t3';
 
 /**
- * Why an ask takes no answer any more, by messages read from T3 just now, or null while the thread still
- * waits on it. An answer goes out only then. Every message T3 sent counts, however many followed the ask,
- * and `runs`, the run list of the same read, says when the ask's run started.
+ * Why an ask takes no answer, by messages read from T3 just now, or null while the thread still waits on it.
+ * An answer goes out only then. Every message T3 sent counts, however many followed the ask, and `runs`, the
+ * run list of the same read, says when the ask's run started.
  *
- * An ask older than the messages of the read still stands when the last message the agent was sent came
- * before it. When another agent sent that one, only T3's list says whether a person wrote since, and only
- * once it is as new as that message: `known` is what this inbox holds of the thread. `asides` are our own
- * messages there that answered nothing.
+ * An ask older than the messages of the read takes no `bare` answer, one that does not say itself what it is
+ * for: a yes would go to whatever the agent waits for by now. For other answers it still stands when the last
+ * message the agent was sent came before it. When another agent sent that one, only T3's list says whether a
+ * person wrote since, and only once it is as new as that message: `known` is what this inbox holds of the
+ * thread. `asides` are our own messages there that answered nothing.
  */
-export function closedIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: RunOf }, messages: readonly Message[],
-  runs: Iterable<RunStart> = [], known: ThreadEvidence = emptyEvidence(), asides: readonly Aside[] = []): string | null {
+export function closedIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: RunOf & { body?: string } }, messages: readonly Message[],
+  runs: Iterable<RunStart> = [], known: ThreadEvidence = emptyEvidence(), asides: readonly Aside[] = [], bare = false): string | null {
   // A question or an approval of T3's own is answered in T3.
   if (ask.kind === 'request') return NOT_PENDING;
   const evidence = emptyEvidence();
   noteWindow(evidence, messages, Infinity);
   const closed = closureOf({ ...ask, kind: ask.kind }, withAsides(evidence, asides), true, runs);
   if (closed) return closed.note;
-  if (ask.kind === 'failed' || evidence.marks.some((m) => m.id === ask.askId)) return null;
+  const own = evidence.marks.find((m) => m.id === ask.askId);
+  if (own) return ask.content?.body === undefined || own.text === ask.content.body ? null : REWORDED;
+  if (ask.kind === 'failed') return null;
+  if (bare) return MAYBE_ASKED_SINCE;
   const sent = inOrder(messages).messages.findLast((m) => m.role === 'user');
   if (!sent) return OUT_OF_SIGHT;
   const last = markOf(sent);

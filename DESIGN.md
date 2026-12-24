@@ -104,7 +104,7 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 
 - Focus rings follow `:focus-visible`. The Fluid tabs draw their ring from script, and Radix focuses a tab from script on mouse down, which the browser reports as visible once any key has been pressed. `web/src/lib/focus-source.ts` marks `<html data-focus-from>` and the stylesheet keeps that ring for focus that arrived by keyboard.
 - Key hints are hidden on touch-first devices.
-- The shortcut guide (`?`) renders `SHORTCUT_GROUPS` from `web/src/components/ShortcutsModal.tsx`. Keep the README list in step with it.
+- The shortcut guide (`?`) renders `SHORTCUT_GROUPS` from `web/src/components/ShortcutsModal.tsx`. `docs/shortcuts.md` lists the same, and a test compares the two.
 
 ## Craft floor rules
 

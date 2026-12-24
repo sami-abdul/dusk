@@ -4,6 +4,7 @@ import { isPendingDraft, REPLY_MAX_CHARS } from '@dusk/shared';
 import { DraftComposer } from '@/components/comms/DraftComposer';
 import { draftConfirmKey } from '@/components/comms/useDraftActions';
 import { AskChangedLine } from '@/components/composer/AskChangedLine';
+import { buildExpectedReplyItems } from '@/components/composer/useCardReply';
 import { typedText, withTypedText } from '@/components/decision/logic';
 import { keptText, useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES } from '@/components/inbox/card-actions';
@@ -161,17 +162,20 @@ export function EnvironmentCard({ card, comms = NO_DRAFTS, stamp = '', onBack, o
   const text = typedText(draft, card.items);
   const answer = text.trim();
   const over = answer.length - REPLY_MAX_CHARS;
-  // Another ask can take over this card. What was reviewed or sent was for the ask before, so both name theirs.
+  // Another ask can take over this card, and the agent can change the words of the one it shows. What was reviewed
+  // or sent was for what stood here before, so both name it.
   const ask = askKey(source);
+  const read = JSON.stringify([ask, card.body]);
   const [reviewed, setReviewed] = useState<string | null>(null);
-  const [reply, setReply] = useState<{ ask: string; state: 'sending' | 'sent' | 'stays open' } | null>(null);
+  const [reply, setReply] = useState<{ read: string; state: 'sending' | 'sent' | 'stays open' } | null>(null);
   // Its text is in the box, so it stands until that is edited or sent again, or another ask comes.
   const [failed, setFailed] = useState<{ ask: string; failure: ReplyFailure } | null>(null);
   const failure = failed?.ask === ask ? failed.failure : null;
   const last = draft.askChanged ? triedLast(card) : null;
   const mayHaveArrived = last && !last.missed && last.answer === answer && last.ask !== (card.askMessageId ?? null);
-  const reviewing = reviewed === ask;
-  const state = reply?.ask === ask ? reply.state : 'editing';
+  const reviewing = reviewed === read;
+  const askChanged = draft.askChanged ?? (reviewed !== null && !reviewing ? 'text' : undefined);
+  const state = reply?.read === read ? reply.state : 'editing';
   // The buttons below the text come and go, so with each change the focus stays with the text and Tab leads on.
   const box = useRef<HTMLTextAreaElement>(null);
   const review = (of: string | null) => {
@@ -180,18 +184,19 @@ export function EnvironmentCard({ card, comms = NO_DRAFTS, stamp = '', onBack, o
   };
   const send = async () => {
     if (!reviewing || state === 'sending') return;
-    setReply({ ask, state: 'sending' });
+    setReply({ read, state: 'sending' });
     setFailed(null);
     const request = requestFor(card, answer);
     try {
       const { keptOpen, snapshot } = await api.replyCard(card.id, answer, {
-        expectedAskMessageId: card.askMessageId ?? null, clientRequestId: request.id, markDone: card.kind !== 'outbound_draft',
+        expectedAskMessageId: card.askMessageId ?? null, expectedItems: buildExpectedReplyItems(card),
+        clientRequestId: request.id, markDone: card.kind !== 'outbound_draft',
       });
       noteTried(card, null);
       // Kept until now, so a reply that did not go out is there again.
       if (keptText(card) === text) clear();
       setReviewed(null);
-      setReply({ ask, state: keptOpen ? 'stays open' : 'sent' });
+      setReply({ read, state: keptOpen ? 'stays open' : 'sent' });
       // The answered card closes and the next one opens, so the page says it where it stays.
       cardToast.success('Reply sent to ' + source.environmentName, { ...cardToastRef(card), description: card.summary.slice(0, 80) });
       onSnapshot(snapshot);
@@ -225,13 +230,14 @@ export function EnvironmentCard({ card, comms = NO_DRAFTS, stamp = '', onBack, o
         : state === 'sent' ? <p role="status">Reply sent to {source.environmentName}.</p>
         : <div className="mt-auto space-y-3">
           {state === 'stays open' && <p role="status">Sent to {source.environmentName}. This card stays open.</p>}
-          {draft.askChanged && <AskChangedLine mark={mayHaveArrived ? 'reply' : draft.askChanged} />}
+          {askChanged && <AskChangedLine mark={mayHaveArrived ? 'reply' : askChanged} />}
           {failure && <NotSent failure={failure} />}
           <label className="block font-medium">Reply to {source.environmentName}
             <textarea ref={box} className="mt-2 block w-full rounded-xl border border-hairline-strong bg-surface p-3 font-normal"
               rows={5} value={text} readOnly={reviewing} aria-invalid={over > 0}
               onChange={(e) => {
                 replaceDraft(withTypedText(draft, e.target.value));
+                setReviewed(null);
                 setReply(null);
                 setFailed(null);
               }} />
@@ -245,7 +251,7 @@ export function EnvironmentCard({ card, comms = NO_DRAFTS, stamp = '', onBack, o
               <Button type="button" leadingIcon={Send} loading={state === 'sending'} onClick={send}>
                 {failure ? 'Send again' : 'Confirm and send'}
               </Button>
-            </> : <Button type="button" disabled={!answer || over > 0} onClick={() => review(ask)}>Review reply</Button>}
+            </> : <Button type="button" disabled={!answer || over > 0} onClick={() => review(read)}>Review reply</Button>}
           </div>
         </div>}
     </>}

@@ -492,6 +492,17 @@ describe('a card from another machine', () => {
       expect(sent[1]).toEqual(sent[0]);
     });
 
+    it('keep a half-typed reply in its box when the machine takes no more replies from here', async () => {
+      const { page, now } = await opened([]);
+      await type(box(page), 'Blue, pl');
+      now.card = askCard({ readOnly: true });
+      await act(async () => now.redraw());
+      expect(box(page).value).toBe('Blue, pl');
+      await type(box(page), '');
+      expect(box(page)).toBeUndefined();
+      expect(page.markup()).toContain('Studio can be read, but not answered from here.');
+    });
+
     it('say what became of a reply that did not go through, with its text still in the box', async () => {
       const once = 'You can send it again. It arrives only once.';
       const failed = (status: number, error: string, repeat: boolean, mayHaveArrived: boolean) => json({ error, repeat, mayHaveArrived }, status);
@@ -643,6 +654,31 @@ describe('a card from another machine', () => {
       await type(change, '');
       expect(page.markup()).not.toContain('Reply sent');
       expect(box(page).value).toBe('');
+    });
+
+    it('review a reply again, with its text kept, when the agent changes the question itself, and say which one it answers', async () => {
+      const asks = (defaultAction: string) => askCard({}, { body: 'Choose a colour. I would ' + defaultAction,
+        items: [{ ask: 'Choose a colour', defaultAction, reversible: true, deadlinePkt: null }] });
+      const { page, sent, now } = await opened([json({ error: 'T3 did not answer in time.', repeat: true, mayHaveArrived: true }, 503),
+        json(taken({ ...asks('use green'), status: 'done' }))], asks('use blue'));
+      await type(box(page), 'Yes');
+      await click(button(page, 'Review reply'));
+      now.card = asks('use red');
+      await act(async () => now.redraw());
+      expect(button(page, 'Confirm and send')).toBeUndefined();
+      expect(box(page)).toMatchObject({ value: 'Yes', readOnly: false });
+      expect(page.markup()).toContain('The ask changed. Check your text before you send it.');
+      await send(page);
+      expect(page.markup()).not.toContain('The ask changed');
+      // What became of the last try is still said when the question changes after it.
+      now.card = asks('use green');
+      await act(async () => now.redraw());
+      expect(page.markup()).toContain('Not known yet whether it arrived');
+      expect(page.markup()).toContain('The ask changed. Check your text before you send it.');
+      await send(page, 'Send again');
+      expect(sent.map(({ expectedItems }) => expectedItems)).toEqual(['use red', 'use green']
+        .map((defaultAction) => [expect.objectContaining({ ask: 'Choose a colour', defaultAction })]));
+      expect(page.markup()).toContain('Reply sent to Studio.');
     });
 
     it.each([

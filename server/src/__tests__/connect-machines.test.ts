@@ -91,12 +91,13 @@ async function desk() {
     cleanup.push(close);
     /** Every code and session any of these T3s gave out. None may be in an answer to the page. */
     const secrets: string[][] = [laptop.secrets];
-    const call = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: object) => {
-      const res = await app.inject({ method, url: '/api/environments' + url, payload });
+    const ask = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: object) => {
+      const res = await app.inject({ method, url, payload });
       for (const secret of secrets.flat()) expect(res.body.includes(secret)).toBe(false);
       expect(res.body).not.toContain('cli-token');
       return { status: res.statusCode, body: res.json() };
     };
+    const call = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: object) => ask(method, '/api/environments' + url, payload);
     const map = async () => (await call('GET', '/setup-map')).body as SetupMap;
     const machine = async (id: string): Promise<SetupMapMachine | undefined> => (await map()).machines.find((m) => m.environmentId === id);
     const stands = async (id: string) => (await machine(id))?.connection;
@@ -109,9 +110,8 @@ async function desk() {
     const reply = async (id: string) => {
       await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards.map((c: MachineCard) => c.environmentId)).toContain(id), PATIENT);
       const card = (await call('GET', '/feed')).body.cards.find((c: MachineCard) => c.environmentId === id);
-      const res = await app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/reply`,
-        payload: { message: 'Blue', clientRequestId: randomUUID() } });
-      return { status: res.statusCode, body: res.json() };
+      return ask('POST', `/api/cards/${encodeURIComponent(card.id)}/reply`,
+        { message: 'Blue', expectedAskMessageId: card.askMessageId, clientRequestId: randomUUID(), markDone: true });
     };
     return { app, store, environments, close, secrets, call, map, machine, stands, press, until, environment, reply };
   };

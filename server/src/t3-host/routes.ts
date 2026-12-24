@@ -14,7 +14,7 @@ import { readEnvironmentId, t3ProfileProblem, t3ProfileState } from '../config.j
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
 import type { RuntimeConfig } from '../types.js';
-import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, type Linked } from './adapter.js';
+import { T3HostAdapter, cannotAnswer, discoverLocal, localCredential, localCredentialProblem, readLinked, sentAlready, type Linked } from './adapter.js';
 import { EnvironmentAggregator, listState } from './aggregator.js';
 import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { Connector } from './connector.js';
@@ -855,6 +855,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const messages = await adapter.timeline(params.threadId);
       return { messages: messages.slice(-20).map((m) => ({ ...m, createdAt: 'updatedAt' in m ? m.createdAt ?? m.updatedAt : m.createdAt })) };
     });
+    // Where a page that was opened before the update still sends its replies. What it holds is kept for the reload.
+    api.post('/:id/reply', async () => {
+      throw new HostError('Nothing was sent. This page is from before the last update. Reload this page, then send your reply again.', 410);
+    });
   }, { prefix: '/api/environments' });
 
   // Keep the existing receipt, stale-ask and duplicate protections for upgraded local cards.
@@ -940,20 +944,26 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     },
     /**
      * Sends an answer over the link to the machine of a linked card, under IDs of ours. It goes out only while
-     * T3 says just now that the thread still waits on the ask of that card. It fails with an `UnknownOutcome`
-     * when the answer may have arrived. After any other error nothing went out.
+     * T3 says just now that the thread still waits on the ask of that card, in the words the card shows. It fails
+     * with an `UnknownOutcome` when the answer may have arrived. After any other error nothing went out. `bare`: the
+     * answer does not say itself what it is for, such as an approval. Returns what the message is called in T3,
+     * which is another window's name for it when that one sent the same words and the agent has not answered yet.
      */
-    async answer(source: LinkedSource, text: string, { commandId, messageId }: ReplyIds): Promise<void> {
+    async answer(source: LinkedSource, text: string, { commandId, messageId }: ReplyIds, bare: boolean): Promise<string> {
       const { environmentId, environmentName, threadId } = source;
       const adapter = hosts.get(environmentId);
       const name = adapter?.host.name ?? environmentName;
-      const closedBy = aggregate.closedBy(source, messageId);
+      const closedBy = aggregate.closedBy(source, messageId, bare);
       try {
         if (!adapter) throw unreachable(name);
-        await adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, (live) => {
+        const sent = await adapter.dispatch({ environmentId, threadId, text, requestId: commandId, confirmed: true }, messageId, (live) => {
           const closed = closedBy(live);
-          return closed ? new HostError(whyClosed(closed, name), 409) : null;
+          if (!closed) return sentAlready(live, text);
+          // What keeps the answer back is news for the card too, which the person looks at next.
+          publish(environmentId, { type: 'projection', threadId, projection: live });
+          return new HostError(whyClosed(closed, name), 409);
         });
+        return sent.messageId;
       } catch (error) {
         if (error instanceof UnknownOutcome) throw error;
         if (!(error instanceof HostError)) throw new HostError(`Could not send to ${name}.`, 502);

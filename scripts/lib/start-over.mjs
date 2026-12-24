@@ -4,7 +4,7 @@ import path from 'node:path';
 import { describe } from './code.mjs';
 import { holdsInbox, putBack, sizeOf, undo, usedBy } from './copies.mjs';
 import { rightsProblem, roomProblem } from './make.mjs';
-import { APP, ROOT, systemProblem, userProblem } from './product.mjs';
+import { APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
 import { canStart, howItRuns, lastWords, letGo, start, stop, waitUntilItAnswers } from './running.mjs';
 import { settingsIn, takeSettings } from './settings.mjs';
 import { tail } from './shell.mjs';
@@ -48,23 +48,23 @@ async function exchange(p, runner, copy) {
     }).catch(() => null);
     if (!isBack) {
       throw new Stop(`\nThat did not work, and your inbox could not be put back. It is in ${before}. The last lines were:\n${words}\n` +
-        `Take it back with: sh scripts/start-over.sh --with ${path.basename(before)}`, DOWN);
+        `Take it back with: ${command(p.root, `start-over.sh --with ${path.basename(before)}`)}`, DOWN);
     }
     throw new Stop(`\nThat did not work, and your inbox is as it was. The last lines were:\n${words}` +
-      (runner && !at ? `\n${APP} does not run now. Start it, or see why it does not, with: sh scripts/start.sh` : ''), runner && !at ? DOWN : 1);
+      (runner && !at ? `\n${APP} does not run now. Start it, or see why it does not, with: ${command(p.root, 'start.sh')}` : ''), runner && !at ? DOWN : 1);
   }
 }
 
 async function startOver(p, given) {
   const now = inPlace(p);
-  if (!now) throw new Stop(`${APP} is not installed in ${p.root} yet. Run: sh scripts/install.sh`);
+  if (!now) throw new Stop(`${APP} is not installed in ${p.root} yet. Run: ${command(p.root, 'install.sh')}`);
   refuseHalfAnUpdate(p);
   const copy = given.with ? findCopy(p, given.with) : null;
   const used = copy && usedBy(copy);
   // A build from before versions had a time is older than any that has one.
   if (used?.time && !(now.time >= used.time)) {
     throw new Stop(`That inbox was last used by ${APP} ${describe(used)}, which is newer than the version here${now.time ? `, ${describe(now)}` : ''}. ` +
-      'Nothing was changed. Bring this one up to date first: sh scripts/update.sh');
+      `Nothing was changed. Bring this one up to date first: ${command(p.root, 'update.sh')}`);
   }
   // The inbox from before only gets another name, so an empty one needs no room.
   const full = copy && roomProblem(p.root, sizeOf(path.join(copy, 'data')));
@@ -76,10 +76,10 @@ async function startOver(p, given) {
     'Your settings stay as they are, and nothing changes in T3 Code.', '');
   if (!(await agree('Go on?', given.yes))) return say('Nothing was changed.');
   const { before, settings, at } = await toTheEnd(() => exchange(p, runner, copy));
-  say('', `${APP} ${copy ? 'has the inbox of that copy' : 'has an empty inbox'} now. ${at?.url ? `Open ${at.url} in your browser, or reload its page there.` : 'Start it with: sh scripts/start.sh'}`);
+  say('', `${APP} ${copy ? 'has the inbox of that copy' : 'has an empty inbox'} now. ${at?.url ? `Open ${at.url} in your browser, or reload its page there.` : `Start it with: ${command(p.root, 'start.sh')}`}`);
   if (settings.length) say(`Your settings from that copy are back in ${settings.join(' and ')}`);
   else if (copy && path.dirname(copy) !== p.backups && settingsIn(copy).length) say(`The settings on this computer stay as they are. Those of the copy are in ${copy}`);
-  say(`The inbox from before is in ${before}`, `To take it back, run: sh scripts/start-over.sh --with ${path.basename(before)}`);
+  say(`The inbox from before is in ${before}`, `To take it back, run: ${command(p.root, `start-over.sh --with ${path.basename(before)}`)}`);
 }
 
 await main(async () => {

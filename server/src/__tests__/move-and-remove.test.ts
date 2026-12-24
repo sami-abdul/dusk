@@ -358,3 +358,46 @@ describe('Removing', () => {
     expect(read(product.home, copy, 'settings-command-inbox/linear.env')).toContain('made-up');
   });
 });
+
+describe('The address for other devices', () => {
+  it('goes into the settings, and the server starts again with it', async (t) => {
+    const product = await begin(t, 'Linux');
+    const folder = product.get('archive');
+    await product.works(folder, 'install', '--yes');
+    const settings = () => JSON.parse(read(product.home, SETTINGS)) as object;
+    const before = settings();
+    const { pid } = product.running(folder)!;
+
+    expect(await product.run(folder, 'address', 'ftp://laptop')).toMatchObject({ code: 2, out: expect.stringContaining('An address looks like this: https://laptop.example.ts.net') });
+    expect((await product.run(folder, 'address')).code).toBe(2);
+    expect(settings()).toEqual(before);
+
+    // As Tailscale prints it, and as people type it.
+    for (const typed of ['https://laptop.example.ts.net/', 'laptop.example.ts.net']) {
+      expect(await product.works(folder, 'address', typed)).toContain('Small opens at https://laptop.example.ts.net now.');
+      expect(settings()).toEqual({ ...before, tailscaleUrl: 'https://laptop.example.ts.net' });
+    }
+    // The server's own port, which has no certificate. This server listens on 127.0.0.1 alone, so nobody can open it there.
+    expect(await product.run(folder, 'address', `laptop.example:${product.port}`))
+      .toMatchObject({ code: 1, out: expect.stringContaining('but Small listens only on this computer') });
+    expect(settings()).toEqual({ ...before, tailscaleUrl: `http://laptop.example:${product.port}` });
+    expect(product.running(folder)!.pid).not.toBe(pid);
+    expect(await product.answers()).toBe(true);
+
+    // This terminal names settings that the login service knows nothing of.
+    const mine = path.join(product.home, 'mine.json');
+    fs.writeFileSync(mine, JSON.stringify(before));
+    product.terminal.COMMAND_INBOX_CONFIG = mine;
+    expect(await product.run(folder, 'address', 'https://studio.example.ts.net'))
+      .toMatchObject({ code: 1, out: expect.stringContaining(`The address is saved in ${mine}, but Small does not use it.`) });
+    expect(await product.answers()).toBe(true);
+  });
+
+  it('is kept for the next start when nothing runs', async (t) => {
+    const product = await begin(t);
+    const folder = product.get('git');
+    await product.works(folder, 'install', '--yes');
+    expect(await product.works(folder, 'address', 'https://laptop.example.ts.net')).toContain('Start it with: sh scripts/start.sh');
+    expect(read(product.home, SETTINGS)).toContain('"tailscaleUrl": "https://laptop.example.ts.net"');
+  });
+});

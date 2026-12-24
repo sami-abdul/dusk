@@ -11,7 +11,7 @@ import { checkThreadExclusionStatus, getThreadTimelineMessagesWithMeta, runT3Sql
 import { isExcludedThreadTitle, isOperatorRootThread, t3ProfileProblem, t3ProfileState, type ThreadOrigin } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
 import { usableTargets } from './address.js';
-import { inOrder } from './asks.js';
+import { inOrder, markOf } from './asks.js';
 import { RouteManager } from './route-manager.js';
 import type { T3ProviderLimits } from './provider-limits.js';
 import { RpcClient, offline, type PeerLink } from './rpc-client.js';
@@ -134,6 +134,16 @@ export const T3_ASKS = 'T3 waits for an answer to a question or an approval firs
 /** A read of a thread holds its newest messages only, and names the message that started each run. */
 const holdsMessage = ({ messages, runs }: Projection, id: string) =>
   messages.some((m) => m.id === id) || runs.some((r) => r.userMessageId === id);
+
+/** The statuses of a run that is not over. */
+const UNDER_WAY = ['preparing', 'starting', 'running', 'waiting', 'queued'];
+
+/** The newest message of a thread, when a person sent it in these very words and the agent has written nothing to it yet. */
+export function sentAlready({ messages, runs }: Projection, text: string): string | null {
+  const last = inOrder(messages).messages.at(-1);
+  if (last?.text !== text || !markOf(last).human) return null;
+  return runs.some((run) => run.userMessageId === last.id && UNDER_WAY.includes(run.status)) ? last.id : null;
+}
 
 /** Why an answer to a machine that was paired for reading alone does not go out. */
 export const cannotAnswer = (name: string) =>
@@ -639,15 +649,16 @@ export class T3HostAdapter {
   }
 
   /**
-   * Sends a confirmed reply. The thread is read from T3 first, and `refusal` says what in that read keeps
-   * the reply back, such as an ask that was answered since. A thread the read shows an agent started, forked
-   * or delegated never takes a reply.
+   * Sends a confirmed reply, and says what it is called in T3. The thread is read from T3 first, and `look`
+   * says what that read holds for the reply: what keeps it back, such as an ask that was answered since, or the
+   * message there that is this very one. A thread the read shows an agent started, forked or delegated never
+   * takes a reply.
    *
    * A reply that T3 already has under `messageId`, from an earlier try, is done, and nothing else
    * counts: the agent may have answered it since. It goes over the connection alone, so that the next
    * try finds it. With `settled` it also goes into a settled thread.
    */
-  async dispatch(input: Dispatch, messageId: string, refusal?: (live: Projection) => HostError | null, settled = false) {
+  async dispatch(input: Dispatch, messageId: string, look?: (live: Projection) => HostError | string | null, settled = false) {
     const data = dispatchPayload.parse(input);
     if (!this.host.enabled || data.environmentId !== this.host.id) throw new HostError('Check the machine.', 409);
     const client = this.client;
@@ -660,10 +671,11 @@ export class T3HostAdapter {
     if (live.thread && !replyEligible(this.config, live.thread)) {
       throw new HostError('The thread changed. Review the latest message in T3.', 409);
     }
-    const refused = refusal?.(live);
-    if (refused) throw refused;
+    const found = look?.(live);
+    if (found instanceof HostError) throw found;
+    if (found) return { messageId: found };
     if (live.runtimeRequests.some((r) => r.status === 'pending')) throw new HostError(T3_ASKS, 409);
-    const busy = live.runs.some((r) => ['preparing', 'starting', 'running', 'waiting', 'queued'].includes(r.status));
+    const busy = live.runs.some((r) => UNDER_WAY.includes(r.status));
     return client.dispatch(data, busy, messageId);
   }
 

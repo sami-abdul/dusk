@@ -388,7 +388,8 @@ function buildAllowedHostnames(tailscaleUrl: string): Set<string> {
   const hosts = new Set<string>(['127.0.0.1', 'localhost', '::1']);
   if (tailscaleUrl) {
     try {
-      hosts.add(new URL(tailscaleUrl).hostname.toLowerCase());
+      // Without the brackets of an IPv6 address, as `extractHostnameFromHostHeader` gives it.
+      hosts.add(new URL(tailscaleUrl).hostname.toLowerCase().replace(/^\[|\]$/g, ''));
     } catch {
       // ignore
     }
@@ -1427,6 +1428,11 @@ export async function createApp(opts?: {
     return state;
   });
   sync.subscribe(() => pages.changed());
+  // A page that says which state it has gets what changed since, in every answer that holds the state.
+  app.addHook('preSerialization', async (req, _reply, payload) => {
+    const has = req.headers['x-state'];
+    return has === undefined ? payload : pages.answer(payload, has);
+  });
   sync.subscribeTimeline((event) => pages.send('timeline_updated', event));
   const environments = registerEnvironmentRoutes(app, {
     config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => pages.size > 0,
@@ -1527,6 +1533,8 @@ export async function createApp(opts?: {
 
   /** Requests with an earlier try that T3 may have, or may still write when it is slow. */
   const unclearTries = new WeakSet<FastifyRequest>();
+  /** What the person reads when only they can find out what became of it. */
+  const MAY_BE_THERE = 'An earlier try may already have reached the agent. Check the thread before you send it again.';
 
   /** Adds to a failed reply or decision what its sender can do with it. */
   async function sayOutcome(req: FastifyRequest, reply: FastifyReply, payload: unknown) {
@@ -1654,13 +1662,39 @@ export async function createApp(opts?: {
   }
 
   /**
-   * Sends an answer to a card of a paired link, over that link alone and under our own ID, so T3 has it once
-   * however often it goes out. `leavesOpen`: its ask still waits after it. Returns when it first went out, or
-   * null once `reply` says why it did not.
+   * Claims a try and writes down what its message is, in one step and before T3 can have it. So Dusk can stop at
+   * any moment, and the next try either finds the message or sends it. Null: an earlier one may have arrived, and
+   * only the person can look for it. `again`: it was looked for. `named`: T3 gets the message under our ID.
    */
-  async function sendOverLink(req: FastifyRequest, reply: FastifyReply, { card, source, attempt, ids, earlier, words, leavesOpen }: {
+  function noteTry({ kind, cardId, clientRequestId, looked }: Attempt, ids: ReplyIds, card: InboxCard, words: string,
+    { again, named = true, openAsk = null }: { again: boolean; named?: boolean; openAsk?: string | null }
+  ): { id: string; sentAt: string } | null {
+    const name = named ? ids.messageId : null;
+    try {
+      return store.transaction(() => {
+        if (!reserveRequest(clientRequestKey(clientRequestId, kind, cardId), { retryUncertain: again || looked })) return null;
+        const prior = clientRequestId ? store.getDispatchedReply(cardId, clientRequestId) : null;
+        const same = prior?.replyId === ids.messageId ? prior : null;
+        if (same) store.repeatDispatchedReply(same.id, ids.messageId, name);
+        const sentAt = same?.sentAt ?? new Date().toISOString();
+        const id = same?.id ?? store.recordDispatchedReply(card.threadId!, cardId, hashReplyText(words), sentAt,
+          name, card.askMessageId ?? null, clientRequestId, ids.messageId);
+        store.leavesAskOpen(id, openAsk);
+        return { id, sentAt };
+      });
+    } catch {
+      throw new ClientRequestStorageError();
+    }
+  }
+
+  /**
+   * Sends an answer to a card of a paired link, over that link alone and under our own ID, so T3 has it once
+   * however often it goes out. `leavesOpen`: its ask still waits after it. `bare`: it approves or takes a default,
+   * or its words do not quote their ask. Returns when it first went out, or null once `reply` says why it did not.
+   */
+  async function sendOverLink(req: FastifyRequest, reply: FastifyReply, { card, source, attempt, ids, earlier, words, leavesOpen, bare }: {
     card: InboxCard; source: LinkedSource; attempt: Attempt; ids: ReplyIds;
-    earlier: { sent: SentReply | null } | null; words: string; leavesOpen: boolean;
+    earlier: { sent: SentReply | null } | null; words: string; leavesOpen: boolean; bare: boolean;
   }): Promise<string | null> {
     const fail = (error: HostError) => {
       const dispatchFailedBeforeDelivery = !(error instanceof UnknownOutcome);
@@ -1669,30 +1703,16 @@ export async function createApp(opts?: {
     };
     const refused = environments.keepsBack(source);
     if (refused) return fail(refused);
-    const { kind, cardId, clientRequestId, looked } = attempt;
+    const { kind, cardId, clientRequestId } = attempt;
     const key = clientRequestKey(clientRequestId, kind, cardId);
-    let record: { id: string; sentAt: string } | null;
-    try {
-      // The record says what the message is before T3 has it. Without one it does not go out.
-      record = store.transaction(() => {
-        if (!reserveRequest(key, { retryUncertain: earlier !== null || looked })) return null;
-        const prior = clientRequestId ? store.getDispatchedReply(cardId, clientRequestId) : null;
-        const same = prior?.replyId === ids.messageId ? prior : null;
-        if (same) store.repeatDispatchedReply(same.id, ids.messageId, ids.messageId);
-        const sentAt = same?.sentAt ?? new Date().toISOString();
-        const id = same?.id ?? store.recordDispatchedReply(card.threadId!, cardId, hashReplyText(words), sentAt,
-          ids.messageId, card.askMessageId ?? null, clientRequestId, ids.messageId);
-        store.leavesAskOpen(id, leavesOpen ? source.askId : null);
-        return { id, sentAt };
-      });
-    } catch {
-      throw new ClientRequestStorageError();
-    }
-    if (!record) return fail(new HostError('This answer was already sent. Check the thread before you send it again.', 409));
+    const record = noteTry(attempt, ids, card, words, { again: earlier !== null, openAsk: leavesOpen ? source.askId : null });
+    if (!record) return fail(new HostError(MAY_BE_THERE, 409));
     // Only the person's own look at the thread settles that the earlier try did not arrive.
     if (!earlier) unclearTries.delete(req);
     try {
-      await environments.answer(source, words, ids);
+      const messageId = await environments.answer(source, words, ids, bare);
+      // Another window sent the same words, and the record of that message says all there is to say.
+      if (messageId !== ids.messageId) store.deleteDispatchedReply(record.id);
     } catch (error) {
       if (!(error instanceof HostError)) throw error;
       // The next try still looks for one that went out.
@@ -1748,7 +1768,7 @@ export async function createApp(opts?: {
       : isGeneralFollowUp(message));
   }
 
-  /** Whether a card still shows the items its sender saw. A sync can change them under the same ask ID. */
+  /** Whether a card still shows the items its sender saw. */
   const showsSameItems = (card: InboxCard, { expectedItems, expectedItemHashes }: CardReply) =>
     (!expectedItems || cardItemsMatch(card, expectedItems.map((item) => hashDecisionItem(item)))) &&
     (!expectedItemHashes || cardItemsMatch(card, expectedItemHashes));
@@ -2226,7 +2246,9 @@ export async function createApp(opts?: {
   app.get('/api/snapshot', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const { includeHidden } = req.query as { includeHidden?: string };
-    return sync.buildSnapshot({ includeHidden: includeHidden === '1' || includeHidden === 'true' });
+    if (includeHidden !== '1' && includeHidden !== 'true') return sync.buildSnapshot();
+    // Without a name, because no page shows these rows and nothing may lead on from here
+    return { ...sync.buildSnapshot({ includeHidden: true }), snapshotSeq: undefined };
   });
 
   registerContextRoutes(app, { contexts, sync });
@@ -2381,7 +2403,9 @@ export async function createApp(opts?: {
       return reply.code(429).send({ error: 'Too many active event streams' });
     }
     reply.hijack();
-    pages.open(req.raw, reply.raw);
+    // A page from before an update of the server names nothing and gets whole states, as it knows them.
+    const { changes, since } = req.query as { changes?: unknown; since?: unknown };
+    pages.open(req.raw, reply.raw, { changes: changes === '1', since });
     // A browser that connects or reconnects gets T3 read again, not answers kept from earlier.
     // A pass already running refuses the forced read, so what is kept is dropped first and the next
     // tick reads everything.
@@ -2412,8 +2436,11 @@ export async function createApp(opts?: {
         body.confirmSent && body.message.trim() === 'Confirmed sent.' && linkedSource(one) ? draftOf(one) : null;
       // One that Comms does not have is confirmed once too, in however many windows.
       const confirmed = body.confirmSent ? store.getCardById(id) : null;
-      const consent = confirmed && linkedSource(confirmed) && !asInComms(confirmed)
-        ? replyIds('confirm', id, askOf(confirmed, body.expectedAskMessageId), body.message.trim()) : null;
+      const asked = confirmed && linkedSource(confirmed) && !asInComms(confirmed) ? askOf(confirmed, body.expectedAskMessageId) : null;
+      const consent = asked === null ? null : replyIds('confirm', id, asked, body.message.trim());
+      // A sync can change what a card asks or proposes under the same ask ID, also while T3 is asked.
+      const showsSame = (current: InboxCard) => showsSameItems(current, body) &&
+        (asked === null || askOf(current, body.expectedAskMessageId) === asked);
       const ids = consent ?? replyIds('reply', id, body.clientRequestId ?? crypto.randomUUID(),
         body.message.trim(), body.lane ?? '', ...body.attachments.map((att) => att.path));
       const attempt: Attempt = {
@@ -2425,7 +2452,7 @@ export async function createApp(opts?: {
       if (earlier === 'answered') return reply;
       const card = store.getCardById(id);
       if (earlier && earlier.state !== 'absent') {
-        const itemsChanged = card !== null && !showsSameItems(card, body);
+        const itemsChanged = card !== null && !showsSame(card);
         // A reply that T3 has closes its card, whichever try brought it there, for what it answered alone.
         const closes = card !== null && !itemsChanged && !leavesOpen(card, body);
         return alreadySent(attempt, earlier.sent, body.message, { closes, itemsChanged });
@@ -2467,7 +2494,7 @@ export async function createApp(opts?: {
           });
           return true;
         }
-        if (current && !showsSameItems(current, body)) {
+        if (current && !showsSame(current)) {
           reply.code(409).send({
             error: 'The ask or proposed action changed. Refresh and review before replying.',
             dispatchFailedBeforeDelivery: true,
@@ -2561,7 +2588,7 @@ export async function createApp(opts?: {
         const keptOpen = leavesOpen(card, body);
         if (!body.confirmSent) finalMessage = await contextualReply(card, finalMessage);
         const sentAt = await sendOverLink(req, reply, {
-          card, source, attempt, ids, earlier, words: finalMessage, leavesOpen: keptOpen,
+          card, source, attempt, ids, earlier, words: finalMessage, leavesOpen: keptOpen, bare: finalMessage === unquotedMessage,
         });
         if (!sentAt) return reply;
         const shown = keptOpen ? stillShows(store.getCardById(id), card) : finish(card, unquotedMessage, sentAt);
@@ -3117,9 +3144,11 @@ export async function createApp(opts?: {
         composed.allResolved = progress.allResolved;
       }
       if (source && !arrived) {
-        composed.message = await contextualReply(card, composed.message, body.decisions.map(({ index }) => index));
+        const plain = composed.message;
+        composed.message = await contextualReply(card, plain, body.decisions.map(({ index }) => index));
         const wentOutAt = await sendOverLink(req, reply, {
           card, source, attempt, ids, earlier, words: composed.message, leavesOpen: !composed.allResolved,
+          bare: composed.message === plain || body.decisions.some(({ choice }) => choice === 'approve' || choice === 'default'),
         });
         if (!wentOutAt) return reply;
         sentAt = wentOutAt;
@@ -3248,16 +3277,26 @@ export async function createApp(opts?: {
       const first = store.getCardById(id);
       if (!first) return reply.code(404).send({ error: 'Card not found' });
       // An ask has one default, however often and in however many windows it is taken.
-      const ids = replyIds('default', id, askOf(first, body?.expectedAskMessageId));
-      const attempt: Attempt = { kind: 'default', cardId: id, clientRequestId: ids.messageId, messageId: ids.messageId, looked: false };
+      const asked = askOf(first, body?.expectedAskMessageId);
+      const ids = replyIds('default', id, asked);
+      const looked = body?.confirmNotDelivered === true;
+      const attempt: Attempt = { kind: 'default', cardId: id, clientRequestId: ids.messageId, messageId: ids.messageId, looked };
+      /** Whether a sync changed what is proposed since the press, while something else was waited for. */
+      const changed = () => {
+        const now = store.getCardById(id);
+        return now !== null && askOf(now, body?.expectedAskMessageId) !== asked;
+      };
+      const arrived = (sent: SentReply | null) => {
+        const words = first.recommendedDefault ?? 'Go with your default.';
+        const itemsChanged = changed();
+        return alreadySent(attempt, sent, words, { closes: !itemsChanged, itemsChanged, note: `default: ${words}` });
+      };
       const earlier = await earlierTry(req, reply, attempt);
       if (earlier === 'answered') return reply;
       const card = store.getCardById(id);
       if (!card) return reply.code(404).send({ error: 'Card not found' });
-      if (earlier && earlier.state !== 'absent') {
-        const words = card.recommendedDefault ?? 'Go with your default.';
-        return alreadySent(attempt, earlier.sent, words, { closes: true, note: `default: ${words}` });
-      }
+      if (earlier && earlier.state !== 'absent') return arrived(earlier.sent);
+      if (changed()) return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
       const source = linkedSource(card);
       const refused = source && refuseLinked(card, source);
       if (refused) return reply.code(409).send(refused);
@@ -3390,7 +3429,9 @@ export async function createApp(opts?: {
 
       if (source) {
         dispatchMsg = await contextualReply(card, dispatchMsg);
-        const wentOutAt = await sendOverLink(req, reply, { card, source, attempt, ids, earlier, words: dispatchMsg, leavesOpen: false });
+        const wentOutAt = await sendOverLink(req, reply, {
+          card, source, attempt, ids, earlier, words: dispatchMsg, leavesOpen: false, bare: true,
+        });
         if (!wentOutAt) return reply;
         sentAt = wentOutAt;
       } else if (card.threadId) {
@@ -3405,7 +3446,20 @@ export async function createApp(opts?: {
         if (defaultExclusion === 'excluded') {
           return reply.code(403).send({ error: 'Thread is excluded by policy' });
         }
-        dispatchMsg = await contextualReply(card, dispatchMsg);
+        const plain = dispatchMsg;
+        dispatchMsg = await contextualReply(card, plain);
+        if (looked && !earlier) {
+          const retry = await checkCardRetry(reply, card, ids.messageId, dispatchMsg, plain);
+          if (retry === 'blocked') return reply;
+          if (retry) {
+            unclearTries.delete(req);
+            dispatchMsg = retry.message;
+          }
+          if (retry?.messageId) {
+            store.finalizeDispatchedReply(retry.id, retry.messageId);
+            return arrived(store.getDispatchedReply(id, ids.messageId));
+          }
+        }
         if (await blockWaitingPrompt(reply, card.threadId)) return reply;
         if (
           await blockStaleLiveT3Ask(reply, card, {
@@ -3421,39 +3475,20 @@ export async function createApp(opts?: {
           beforeDispatch?.threadId !== card.threadId ||
           beforeDispatch.status !== 'open' ||
           !cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes) ||
-          !sameRevisions(beforeDispatch)
+          !sameRevisions(beforeDispatch) ||
+          changed()
         ) {
           return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
         }
         const requestKey = clientRequestKey(ids.messageId, 'default', id);
-        if (!reserveRequest(requestKey, { retryUncertain: earlier !== null })) {
-          return reply.code(409).send({ error: 'This default was already sent. Check the thread before you send it again.' });
-        }
         const named = goesByName(earlier, attempt);
-        const messageName = named ? ids.messageId : null;
-        sentAt = earlier?.sent.sentAt ?? new Date().toISOString();
-        let dispatchId: string;
-        try {
-          if (earlier) store.repeatDispatchedReply(earlier.sent.id, ids.messageId, messageName);
-          dispatchId = earlier?.sent.id ?? store.recordDispatchedReply(
-            card.threadId,
-            card.id,
-            hashReplyText(dispatchMsg),
-            sentAt,
-            messageName,
-            expectedAskMsgId,
-            ids.messageId,
-            ids.messageId
-          );
-        } catch (err) {
-          releaseUndelivered(requestKey);
-          return reply.code(503).send({
-            error:
-              'Local storage is unavailable or read-only. Nothing was sent to T3; retry once storage recovers.',
-            dispatchFailedBeforeDelivery: true,
-            detail: err instanceof Error ? err.message : String(err),
-          });
+        const noted = noteTry(attempt, ids, card, dispatchMsg, { again: earlier !== null, named });
+        if (!noted) {
+          unclearTries.add(req);
+          return reply.code(409).send({ error: MAY_BE_THERE });
         }
+        const dispatchId = noted.id;
+        sentAt = noted.sentAt;
         const res = await environments.localReply(card.threadId, dispatchMsg, named ? { ids } : {});
         const messageId = extractDispatchedMessageId(res.stdout);
         const preDelivery = res.failedBeforeDelivery === true && !res.timedOut && !messageId;

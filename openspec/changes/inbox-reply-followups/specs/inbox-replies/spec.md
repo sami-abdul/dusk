@@ -44,10 +44,14 @@ A message SHALL get its ID when the person presses Send and SHALL keep it in T3.
 
 #### Scenario: Sent through the `t3` command without an answer
 - **WHEN** this device has no connection to its own T3 for more than a minute and the `t3` command gives no answer
-- **THEN** the message says that it may have arrived and to check the thread, and is sent again only when the person says so
+- **THEN** the message, or the default, says that it may have arrived and to check the thread, and is sent again only when the person says so
+
+#### Scenario: Dusk stops while a default is under way
+- **WHEN** Dusk is stopped after a person took a default and before it went to T3, and the person takes it again
+- **THEN** T3 has it once
 
 ### Requirement: A Reply Belongs To The Ask It Was Sent For
-A message SHALL carry the ask that was on the card when the person pressed Send, and SHALL reach T3 only while the thread still waits on that ask. When the ask moved or was answered first, the message SHALL stop, say so and offer Edit and Remove. Text in the reply box SHALL stay when the ask changes, with a line that says so until the person edits, sends or clears it. Choices made for the older ask SHALL be dropped, and an answer typed into one of its questions SHALL move to the box with the number of its question when there were several.
+A message SHALL carry the ask that was on the card when the person pressed Send, and SHALL reach T3 only while the thread still waits on that ask, in the words the person read. When the ask moved, changed or was answered first, the message SHALL stop, say so and offer Edit and Remove, and it SHALL leave only once what was typed in it is back in the box. Text in the reply box SHALL stay when the ask changes, with a line that says so until the person edits, sends or clears it. Choices made for the older ask SHALL be dropped, and an answer typed into one of its questions SHALL move to the box with the number of its question when there were several.
 
 #### Scenario: Answered on the phone first
 - **WHEN** a person answers a card on a phone while a message for the same ask waits on the computer
@@ -56,6 +60,14 @@ A message SHALL carry the ask that was on the card when the person pressed Send,
 #### Scenario: An answer typed for one question of an older ask
 - **WHEN** a person typed an answer for the second of three questions, and the agent asks something newer on that card
 - **THEN** the box holds `2.` and the typed answer, with the line that the ask changed
+
+#### Scenario: The agent changes the question itself
+- **WHEN** a person read a question, and the agent changes the words or the proposed default of that same message before the answer goes out
+- **THEN** nothing is sent, the card shows the question as it is now, and the answer waits for another look
+
+#### Scenario: An answer is refused
+- **WHEN** an answer to one of several questions is refused, because the ask changed, the card closed or another window answered that question
+- **THEN** the typed words are in the box with the number of their question, also after a reload
 
 #### Scenario: Undo after the agent asked again
 - **WHEN** a person hides a card, the agent asks the same again, and the person presses Undo
@@ -73,7 +85,7 @@ When a card closes while it holds unsent text, the text SHALL move to the box of
 - **THEN** the card stays on screen with the text and the line that the ask is closed, and no key press reaches another card
 
 ### Requirement: Cards Of Linked Machines Use The Same Reply Box
-A card of a linked machine SHALL have the same reply box, messages and lines as a card of this device, and its text SHALL survive a change of card and a reload. Its replies, choices and defaults SHALL go through the same routes, over that machine's link alone, and SHALL reach T3 there once. Before each send the thread SHALL be read on that machine, and nothing SHALL go out when a person answered the ask there, the agent asked something newer, or T3 waits on a question or an approval of its own. An ask older than the messages T3 returns SHALL still take an answer while nothing later answers it.
+A card of a linked machine SHALL have the same reply box, messages and lines as a card of this device, and its text SHALL survive a change of card and a reload. Its replies, choices and defaults SHALL go through the same routes, over that machine's link alone, and SHALL reach T3 there once. Before each send the thread SHALL be read on that machine, and nothing SHALL go out when a person answered the ask there, the agent asked something newer, or T3 waits on a question or an approval of its own. An ask older than the messages T3 returns SHALL still take an answer in the person's own words, which quotes it, while nothing later answers it. It SHALL take no approval and no default, because the agent may wait for something else by then.
 
 #### Scenario: Machine offline
 - **WHEN** a person sends a reply on a card of a machine that is offline
@@ -85,7 +97,11 @@ A card of a linked machine SHALL have the same reply box, messages and lines as 
 
 #### Scenario: An ask that a long run followed
 - **WHEN** the agent wrote so much after an ask that T3 no longer returns the message with it, and nobody answered
-- **THEN** the card stays and takes an answer, and that answer goes out once
+- **THEN** the card stays and takes an answer in the person's own words, and that answer goes out once with a quote of the ask
+
+#### Scenario: An approval of an ask that T3 no longer returns
+- **WHEN** the agent wrote so much after an ask that T3 no longer returns the message with it, and a person approves it or takes its default
+- **THEN** nothing is sent, and the card says to look in T3 or to answer in own words
 
 #### Scenario: The link breaks in the middle of a send
 - **WHEN** the link breaks after the other T3 took the reply and before it said so
@@ -103,6 +119,10 @@ A card of a linked machine SHALL have the same reply box, messages and lines as 
 - **WHEN** two windows take the default of the same ask
 - **THEN** T3 has one message
 
+#### Scenario: The same question back in two windows
+- **WHEN** two windows send the same words to a card of a linked machine, and the agent has written nothing to the first one yet
+- **THEN** T3 has one message, and the same words sent later are another one
+
 #### Scenario: A draft confirmed in two windows
 - **WHEN** two windows confirm that the draft on a card of a linked machine was sent
 - **THEN** T3 there has one message, which names the draft
@@ -110,6 +130,10 @@ A card of a linked machine SHALL have the same reply box, messages and lines as 
 #### Scenario: A draft that Comms keeps too
 - **WHEN** a person confirms such a draft on a card that this device's own link keeps
 - **THEN** it is confirmed the way Comms does it, by the record that both share
+
+#### Scenario: A page from before the update
+- **WHEN** a page that was opened before the update sends a reply to the address it still knows
+- **THEN** nothing is sent, and the page says to reload it and to send the reply again
 
 #### Scenario: A link that may only read
 - **WHEN** a person answers a card of a machine whose link may only read

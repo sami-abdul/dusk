@@ -114,15 +114,16 @@ export function withNote(
 /** Whether an answer in the person's own words is being written for an item, and no other choice took its place. */
 const isWritten = (row: RowDraft) => (row.choice === 'override' || row.choice === null) && row.text.trim() !== '';
 
-/**
- * Everything typed for a card as one text, for a page with a single box: the answers written for its
- * items, each with the item's number when there are several, and then the note.
- */
-export function typedText(draft: Pick<DecisionDraft, 'rows' | 'note'>, items: readonly Pick<NeedsOperatorItem, 'itemNumber'>[]): string {
-  const answers = Object.entries(draft.rows).filter(([, row]) => isWritten(row))
-    .map(([index, { text }]) => (items.length > 1 ? `${items[Number(index)]?.itemNumber ?? Number(index) + 1}. ${text}` : text));
-  return [...answers, draft.note].filter(Boolean).join('\n');
-}
+/** Everything typed for a card, piece by piece: each answer in the person's own words, with the number of its item when there are several, and then the note. */
+const typedPieces = ({ rows, note }: Pick<DecisionDraft, 'rows' | 'note'>, items: readonly Pick<NeedsOperatorItem, 'itemNumber'>[]): string[] => [
+  ...Object.entries(rows).filter(([, row]) => isWritten(row))
+    .map(([index, { text }]) => (items.length > 1 ? `${items[Number(index)]?.itemNumber ?? Number(index) + 1}. ${text}` : text)),
+  note,
+].filter(Boolean);
+
+/** The same as one text, for a page with a single box. */
+export const typedText = (draft: Pick<DecisionDraft, 'rows' | 'note'>, items: readonly Pick<NeedsOperatorItem, 'itemNumber'>[]): string =>
+  typedPieces(draft, items).join('\n');
 
 /** The draft once that one text was edited. All of it is the note then, so no answer is in it twice. */
 export function withTypedText(draft: DecisionDraft, text: string): DecisionDraft {
@@ -572,31 +573,57 @@ export function buildSelections(rows: RowModel[], draft: DecisionDraft): BuiltSe
   return { selections, problems };
 }
 
+interface ConflictedDraft {
+  currentDraft: DecisionDraft;
+  previousDraft?: DecisionDraft | null;
+  submittedDecisions?: DecisionSelection[];
+  submittedNote?: string;
+  /** The ask that the refused message answers. */
+  submittedAskId?: string | null;
+  /** The items it answers, for their numbers. */
+  submittedItems?: readonly Pick<NeedsOperatorItem, 'itemNumber'>[];
+  refreshedCard: Pick<InboxCard, 'status' | 'askMessageId' | 'items' | 'metadata'>;
+}
+
 /**
  * Reconciles Tab A's unsent decision draft after a `409 Conflict` refresh:
  * - Drops any staged or reopened entry for items that are now answered/changed on the refreshed card
  *   so Tab B's confirmed answers render immediately (never staying stale or reopened).
  * - Preserves Tab A's staged choices, override text, and composer note for items that are STILL
  *   unanswered after the refresh.
+ * - Everything typed that has no place left goes to the note, each answer with the number of its item:
+ *   the ask changed, the card closed, or another window answered that item.
  */
-export function reconcileDecisionDraftAfterConflict(args: {
-  currentDraft: DecisionDraft;
-  previousDraft?: DecisionDraft | null;
-  submittedDecisions?: DecisionSelection[];
-  submittedNote?: string;
-  refreshedCard: Pick<InboxCard, 'status' | 'askMessageId' | 'items' | 'metadata'>;
-}): DecisionDraft {
-  const { currentDraft, previousDraft, submittedDecisions = [], submittedNote = '', refreshedCard } = args;
+export function reconcileDecisionDraftAfterConflict(args: ConflictedDraft): DecisionDraft {
+  const { currentDraft, previousDraft, submittedDecisions = [], submittedNote, submittedItems, refreshedCard } = args;
+  const askMessageId = refreshedCard.askMessageId ?? null;
+  const { submittedAskId = previousDraft ? previousDraft.askMessageId : askMessageId } = args;
+  const sameAsk = (submittedAskId ?? null) === askMessageId;
+  const rows = rowsThatStillFit({ ...args, submittedDecisions: sameAsk ? submittedDecisions : [] });
+  const placeless = (typed: DecisionDraft['rows']) =>
+    Object.fromEntries(Object.entries(typed).filter(([index, { text }]) => rows[index]?.text.trim() !== text.trim()));
+
+  const refused = Object.fromEntries(submittedDecisions.map(({ index, choice, overrideText = '' }) => [index, { choice, text: overrideText }]));
+  const itemsThen = submittedItems ?? refreshedCard.items;
+  const since = typedText({ ...currentDraft, rows: placeless(currentDraft.rows) },
+    (currentDraft.askMessageId ?? null) === askMessageId ? refreshedCard.items : itemsThen);
+  const back = typedPieces({ rows: placeless({ ...previousDraft?.rows, ...refused }), note: submittedNote || previousDraft?.note || '' }, itemsThen)
+    .filter((piece) => !`\n${since}\n`.includes(`\n${piece.trim()}\n`));
+  const note = [back.join('\n'), since].filter(Boolean).join('\n\n');
+
+  const askChanged = !sameAsk || submittedDecisions.some(({ index, expectedAsk, expectedContext }) => {
+    const { ask, context } = refreshedCard.items[index] ?? { ask: '', context: '' };
+    return (expectedAsk ?? ask).trim() !== ask.trim() || (expectedContext ?? context ?? '').trim() !== (context ?? '').trim();
+  });
+  // Never keep externally answered/updated items reopened after a conflict refresh.
+  return { ...withNote(emptyDraft(askMessageId), note, undefined, currentDraft.askChanged ?? (askChanged && back.length > 0 ? 'text' : undefined)), rows };
+}
+
+/** The staged answers that still fit the card: the same ask, an item nobody answered since, its question unchanged. */
+function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = [], refreshedCard }: ConflictedDraft): DecisionDraft['rows'] {
   const refreshedAskId = refreshedCard.askMessageId ?? null;
   if (refreshedCard.status !== 'open') {
-    return emptyDraft(refreshedAskId);
-  }
-  if (
-    previousDraft &&
-    (previousDraft.askMessageId ?? null) !== refreshedAskId &&
-    (currentDraft.askMessageId ?? null) !== refreshedAskId
-  ) {
-    return emptyDraft(refreshedAskId);
+    return {};
   }
 
   const latestAnswered = readAnswered(refreshedCard);
@@ -742,27 +769,7 @@ export function reconcileDecisionDraftAfterConflict(args: {
     }
   }
 
-  // Preserve composer note without duplicating.
-  const currentNote = (currentDraft.askMessageId ?? null) === refreshedAskId ? currentDraft.note : '';
-  const priorNote =
-    submittedNote.trim() ||
-    (previousDraft && (previousDraft.askMessageId ?? null) === refreshedAskId ? previousDraft.note.trim() : '');
-  let note = currentNote;
-  if (priorNote) {
-    if (!currentNote.trim()) {
-      note = priorNote;
-    } else if (currentNote.trim() !== priorNote) {
-      note = `${priorNote}\n\n${currentNote}`;
-    }
-  }
-
-  // Never keep externally answered/updated items reopened after a conflict refresh.
-  return {
-    askMessageId: refreshedAskId,
-    rows: nextRows,
-    reopened: [],
-    note,
-  };
+  return nextRows;
 }
 
 /**
