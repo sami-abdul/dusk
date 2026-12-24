@@ -24,7 +24,7 @@ afterEach(async () => {
 });
 
 type Dusk = Awaited<ReturnType<typeof dusk>>;
-type Says = [role: Said['role'], text: string];
+type Says = [role: Said['role'], text: string, writesOn?: boolean];
 
 const draft = (who: string, words: string, channel = 'WhatsApp') => `**Draft for ${who}, ${channel}**\n\n${words}`;
 const ASKS = (ask: string) => `NEEDS YOU\nNeeds operator: ${ask}\nDefault: wait`;
@@ -34,7 +34,7 @@ const thread = (id: string, title: string, ...says: Says[]): [Listed, Said[]] =>
   const person = at(all.findLastIndex(([role]) => role === 'user'));
   return [
     listed(id, title, { updatedAt: at(says.length), latestUserMessageAt: person, latestUserAuthoredMessageAt: person }),
-    all.map(([role, text], minute) => said(`${id}-${minute}`, role, text, minute)),
+    all.map(([role, text, streaming = false], minute) => ({ ...said(`${id}-${minute}`, role, text, minute), streaming })),
   ];
 };
 const HELLO = draft('Dana Reyes', 'Hi Dana, the new header is live.');
@@ -725,6 +725,15 @@ describe('A draft that waits far back in its thread', () => {
       expect(cards(d)).toEqual([]);
     });
 
+    it(`stays beside a newer one while the agent writes on in its message, as ${way} sees it`, async () => {
+      const first: Says = ['assistant', PHOTO];
+      const { d, goesOn } = await start(first);
+      await shows(d, BOTH[0]);
+      first[2] = true;
+      await goesOn(['assistant', PRICE]);
+      await shows(d, ...BOTH);
+    });
+
     it(`stays beside a newer one when nobody knows that T3 got the request to change it, as ${way} sees it`, async () => {
       const { d, goesOn } = await start(['assistant', PHOTO]);
       await shows(d, BOTH[0]);
@@ -763,6 +772,23 @@ describe('A draft that waits far back in its thread', () => {
     });
     await d.sync.syncNow();
     expect(await words(d)).toEqual(BOTH);
+  });
+
+  it.each([
+    ['stays beside a newer one when T3 has no step for its message, as for one from before it kept steps', '', BOTH],
+    ['goes with the next one when the person went back to before its message', `('step-1', 'header', NULL, 1, 'assistant_message', 'rolled_back', '', '{"messageId":"header-1"}'),`, [NEWER]],
+  ])('%s', async (_what, step, left) => {
+    const history = ownHistory();
+    const first: Says = ['assistant', PHOTO];
+    history.hold(...thread('header', 'Header', first));
+    const d = await dusk(null, database(), history.config);
+    await d.sync.syncNow();
+    expect(await words(d)).toEqual([BOTH[0]]);
+    history.hold(...thread('header', 'Header', first, ['assistant', PRICE]));
+    history.change(`INSERT INTO orchestration_v2_projection_turn_items VALUES ${step}
+      ('step-2', 'header', NULL, 2, 'assistant_message', 'completed', '', '{"messageId":"header-2"}')`);
+    await d.sync.syncNow();
+    expect(await words(d)).toEqual(left);
   });
 
   it('stays beside a newer one when the person took the request to change it back in T3', async () => {

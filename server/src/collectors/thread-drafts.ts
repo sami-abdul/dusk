@@ -203,12 +203,16 @@ export type DraftMessage = ThreadEvalMessage & {
   drafts_length?: number | null;
 };
 
+/** Tells a message from the others of its thread. The reader can mask its ID like those of others, and then its time does. */
+export const messageKey = (id: string | null | undefined, createdAt: string): string | null =>
+  (id?.includes('[masked:') ? createdAt : id ?? null);
+
 /** What this inbox has of a thread already. */
 export interface StoredOfThread {
   /** The drafts that wait. They are asked for only once a message that was read has a draft. */
   waiting: () => readonly CommsItem[];
-  /** Whether the message of such a draft was not read, since the thread went on far past it. */
-  isFarBack: (draft: CommsItem) => boolean;
+  /** Whether the message of such a draft, which was not read, is known to be no part of the thread any more. */
+  isGone: (draft: CommsItem) => boolean;
   /** Whether a card still waits for the answer to what a message asks. */
   isAsked: (messageId: string) => boolean;
 }
@@ -241,8 +245,7 @@ export function waitingDrafts(
    */
   const places = new Map<string, { from: string | null; ids: Set<string> }>();
   const put = (item: CommsItem) => {
-    // The reader can mask the ID of a message like those of others, and then its time tells them apart.
-    const from = item.sourceMessageId?.includes('[masked:') ? item.createdAt : item.sourceMessageId ?? null;
+    const from = messageKey(item.sourceMessageId, item.createdAt);
     const place = `${item.contact.trim().toLowerCase()}::${item.channel.toLowerCase()}::${item.askKey ? `ask:${item.askKey}` : `id:${item.id}`}`;
     const here = places.get(place);
     if (here && from !== null && here.from === from) here.ids.add(item.id);
@@ -258,7 +261,10 @@ export function waitingDrafts(
     latest.delete(id);
     if (waiting.has(id)) beyond.set(id, oldest);
   };
-  /** Those from far back that still wait and have no place yet, newest first. */
+  /**
+   * Those whose message was not read, newest first, until they have a place. The thread can go on far past it, the
+   * agent can write on in it, or the reader left it out. None of that says that the draft waits no more.
+   */
   let unread: CommsItem[] | null = null;
   const putUnread = (before = Infinity) => {
     while (unread?.length && Date.parse(unread.at(-1)!.createdAt) < before) put(unread.pop()!);
@@ -280,9 +286,10 @@ export function waitingDrafts(
 
     if (!unread) {
       waiting = new Map(stored.waiting().map((draft) => [draft.id, draft]));
+      const read = new Set(messages.map((m) => (m.is_streaming ? null : messageKey(m.message_id, m.created_at))));
       unread = [...waiting.values()].filter((draft) => {
         const madeAt = Date.parse(draft.createdAt);
-        return stored.isFarBack(draft) &&
+        return !read.has(draft.sourceMessageId!) && !read.has(draft.createdAt) && !stored.isGone(draft) &&
           (!(latestDoneMs > madeAt || lastHumanMs > madeAt) || (madeAt >= doneRuleFrom && stored.isAsked(draft.sourceMessageId!)));
       }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     }

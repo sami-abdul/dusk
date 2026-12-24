@@ -7,7 +7,7 @@ import * as history from '../adapters/t3-history.js';
 import { collectFromT3, forgetKeptThreads, readT3ChangeMark, T3KeptReads, withT3KeptReads } from '../collectors/t3.js';
 import { collectT3RuntimeRequests } from '../collectors/t3-runtime-requests.js';
 import { loadConfig } from '../config.js';
-import type { RuntimeConfig } from '../types.js';
+import type { CommsItem, RuntimeConfig } from '../types.js';
 import { readFixturesInProcess } from './fixtures/in-process-reader.js';
 
 /*
@@ -107,6 +107,25 @@ describe('messages of threads T3 did not change', () => {
     expect(await threadsReadBy(async () => { after = await read(warm); })).toEqual([id]);
     expect(after).toEqual(await read(server()));
     expect(after!.cards.find((card) => card.threadId === id)).not.toEqual(before.cards.find((card) => card.threadId === id));
+  });
+
+  it('still tell that a person went back over a draft, so the next one goes on in its place', async () => {
+    const id = waiting()[3];
+    const { id: first } = newest(id, 'assistant');
+    const draft = (about: string) => `**Draft for Dana Reyes, WhatsApp**\n\nHi Dana, about the ${about}.`;
+    const drafts = async (stored: CommsItem[] = []) => (await collectFromT3(warm, new Map(), new Set(), [], {
+      storedDrafts: (threadId) => (threadId === id ? stored : []) })).draftComms.filter(({ threadId }) => threadId === id);
+    change(id, "UPDATE orchestration_v2_projection_messages SET payload_json = json_set(payload_json, '$.text', ?) WHERE message_id = ?", draft('photo'), first);
+    const stored = await drafts();
+    expect(stored).toMatchObject([{ sourceMessageId: first }]);
+    change(id, "UPDATE orchestration_v2_projection_turn_items SET status = 'rolled_back' WHERE json_extract(payload_json, '$.messageId') = ?", first);
+    const now = new Date().toISOString();
+    change(id, `INSERT INTO orchestration_v2_projection_messages (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+      VALUES ('next', ?, 'assistant', 0, ?, ?, ?)`, id, now, now, JSON.stringify({ createdBy: 'agent', text: draft('price') }));
+    change(id, `INSERT INTO orchestration_v2_projection_turn_items (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+      VALUES ('step-next', ?, 1000, 'assistant_message', 'completed', ?, '{"messageId":"next"}')`, id, now);
+    expect(await drafts(stored)).toMatchObject([{ sourceMessageId: 'next' }]);
+    expect(await threadsReadBy(async () => expect(await drafts(stored)).toMatchObject([{ sourceMessageId: 'next' }]))).toEqual([]);
   });
 
   it('come with all their steps in one more start, also where one message has many', async () => {

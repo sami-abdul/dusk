@@ -16,7 +16,8 @@ import { normalizeCommsChannel } from '../db.js';
 import { closingCard, readClosingAsk } from './closing-card.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import {
-  asksAbout, collected, DRAFT_START, draftFacts, draftNames, draftsIn, holdsDraft, judgeDraft, newerDrafts, notedBefore, takesBack, waitingDrafts,
+  asksAbout, collected, DRAFT_START, draftFacts, draftNames, draftsIn, holdsDraft, judgeDraft, messageKey, newerDrafts, notedBefore, takesBack,
+  waitingDrafts,
   LATER_CANDIDATES, MAX_DRAFT_TEXT,
   type CheckedDraft, type DraftCheck, type LaterMessage, type NameDrafts, type NewerDrafts,
 } from './thread-drafts.js';
@@ -6806,6 +6807,8 @@ interface FilterT3MetadataResult {
   metadataUnavailable: boolean;
   metadataUnavailableThreads: Set<string>;
   metadataError: string | null;
+  /** The messages of each thread that T3 says are no part of it any more: deleted, cancelled or rolled back. */
+  goneByThread: Map<string, ReadonlySet<string>>;
 }
 
 async function filterInactiveAndQueuedT3Messages(
@@ -6821,6 +6824,7 @@ async function filterInactiveAndQueuedT3Messages(
       metadataUnavailable: Boolean(runsMetadataError),
       metadataUnavailableThreads: new Set(),
       metadataError: runsMetadataError,
+      goneByThread: new Map(),
     };
   }
 
@@ -7166,6 +7170,7 @@ async function filterInactiveAndQueuedT3Messages(
   }
 
   const metadataUnavailableThreads = new Set<string>();
+  const goneByThread = new Map<string, Set<string>>();
   const globalMetadataUnavailable = turnItemsQueryFailed || runsQueryFailed;
 
   for (const tid of threadIds) {
@@ -7182,6 +7187,8 @@ async function filterInactiveAndQueuedT3Messages(
     const threadHasActiveRun = activeRunsByThread.has(tid);
 
     const filtered: RawCollectedMsgRow[] = [];
+    const gone = new Set<string>();
+    goneByThread.set(tid, gone);
     for (const m of msgs) {
       const ti = turnItemByThreadAndMsg.get(`${tid}\0${m.message_id}`);
       const directId = nonEmptyString(m.run_id);
@@ -7207,12 +7214,13 @@ async function filterInactiveAndQueuedT3Messages(
         INACTIVE_TURN_STATUSES.has(msgStatus) ||
         nonEmptyString(m.msg_deleted_at) !== null ||
         nonEmptyString(m.msg_cancelled_at) !== null ||
-        nonEmptyString(m.msg_canceled_at) !== null
+        nonEmptyString(m.msg_canceled_at) !== null ||
+        INACTIVE_TURN_STATUSES.has(tiStatus) ||
+        runStatus === 'rolled_back'
       ) {
+        gone.add(messageKey(m.message_id, m.created_at)!);
         continue;
       }
-      if (ti && INACTIVE_TURN_STATUSES.has(tiStatus)) continue;
-      if (run && runStatus === 'rolled_back') continue;
 
       if (m.role === 'user') {
         // Fail conservative when turn_items or projection_runs metadata could not be verified:
@@ -7274,6 +7282,7 @@ async function filterInactiveAndQueuedT3Messages(
     metadataUnavailable,
     metadataUnavailableThreads,
     metadataError: metadataUnavailable ? (firstMetadataError ?? 'T3 metadata query failed') : null,
+    goneByThread,
   };
 }
 
@@ -7611,7 +7620,7 @@ async function readT3History(
   if (keptThreads.startOver(`${readerProfileKey(config)}\0${topThreads[0]?.tables_version}`, keptReads?.startedAt ?? performance.now())) {
     deepThreadScanCache.clear();
   }
-  const keptAnswers = new Map<string, { rows: RawCollectedMsgRow[]; scanned: number }>();
+  const keptAnswers = new Map<string, NonNullable<ReturnType<typeof keptThreads.get>>>();
   const threadKeys = new Map<string, string>();
   const withMessages = topThreads.filter((thread) => {
     if (thread.msg_count === 0) return false;
@@ -7909,12 +7918,15 @@ async function readT3History(
     );
   }
   if (!filterMeta.metadataUnavailable && !deepReadFailed && readAfterList()) {
-    for (const [id, key] of threadKeys) keptThreads.set(id, key, msgsByThread.get(id) ?? [], rawScannedCountByThread.get(id) ?? 0);
+    for (const [id, key] of threadKeys) {
+      keptThreads.set(id, key, msgsByThread.get(id) ?? [], rawScannedCountByThread.get(id) ?? 0, filterMeta.goneByThread.get(id) ?? new Set());
+    }
   }
   keptThreads.keepOnly(scannedIds);
-  for (const [id, { rows, scanned }] of keptAnswers) {
+  for (const [id, { rows, scanned, gone }] of keptAnswers) {
     msgsByThread.set(id, rows);
     rawScannedCountByThread.set(id, scanned);
+    filterMeta.goneByThread.set(id, gone);
   }
   const draftsUnread = await readLongDrafts(config, [...msgsByThread.values()].flat());
   if (draftsUnread) coverage.draftsUnread = draftsUnread;
@@ -8029,11 +8041,9 @@ async function readT3History(
     const unresolvedAsks: { idx: number; block: ParsedClosingBlock }[] = evalResult.unresolvedAsks
       .filter((a): a is EvaluatedThreadAsk & { block: ParsedClosingBlock } => a.msgIdx >= 0 && Boolean(a.block))
       .map((a) => ({ idx: a.msgIdx, block: a.block }));
-    // T3 can add to a thread after it was listed, so a full window may have lost its oldest messages meanwhile.
-    const mayHaveOlder = hasOlderUnscanned || rawScannedCount >= THREAD_MSG_WINDOW_SIZE;
     draftComms.push(...waitingDrafts({ threadId: th.thread_id, threadLink, workspace }, threadMsgs, dispatches, evalResult, { nameDrafts, doneRuleFrom }, {
       waiting: () => (options?.storedDrafts?.(th.thread_id) ?? []).filter((draft) => draft.state === 'pending_review' && draft.sourceMessageId),
-      isFarBack: (draft) => mayHaveOlder && Date.parse(draft.createdAt) < Date.parse(threadMsgs[0].created_at),
+      isGone: (draft) => filterMeta.goneByThread.get(th.thread_id)?.has(messageKey(draft.sourceMessageId, draft.createdAt)!) ?? false,
       isAsked: (messageId) => options?.isAsked?.(th.thread_id, messageId) ?? false,
     }));
 

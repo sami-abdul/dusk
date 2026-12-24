@@ -90,15 +90,17 @@ export class LinkedDrafts {
     const looks = waiting.length > 0 || (recent && marks.some((m) => m.draft));
     if (looks) {
       const newest = newestOf(evidence.marks);
-      // A message that was taken back, or is still known and holds no draft any more, is not far back but gone.
+      // The others are read now, or gone: a message that was taken back, or that is still known and holds no draft any more.
       const known = new Map(evidence.marks.map((m) => [m.id, m]));
-      const farBack = waiting.filter(({ sourceMessageId: id, createdAt }) => {
+      const unread = waiting.filter(({ sourceMessageId: id, createdAt }) => {
         const own = id && known.get(id);
-        return own ? own.draft && counts(own) && !newest.includes(own) : id && !isTakenBack(thread, { id, runId: null, writtenAt: createdAt });
+        // While the agent writes on in one, nobody knows what it holds.
+        if (!own || own.streaming) return id && !isTakenBack(thread, own || { id, runId: null, writtenAt: createdAt });
+        return own.draft && counts(own) && !newest.includes(own);
       });
       try {
         this.file({ threadId, threadLink: `t3-thread://v2/${environmentId}/${row.id}`, workspace: classifyWorkspace(this.config, row.title) },
-          thread, newest.filter(counts), stored, waiting, new Set(farBack));
+          thread, newest.filter(counts), stored, waiting, new Set(unread));
       } catch (error) {
         this.again.add(key);
         console.warn('[comms] the drafts of a paired machine\'s thread could not be stored:', (error as Error).message);
@@ -159,7 +161,7 @@ export class LinkedDrafts {
   }
 
   private file(thread: DraftThread, { row, takenBack }: ThreadWithDrafts, marks: readonly MessageMark[], stored: readonly StoredDraft[],
-    waiting: readonly CommsItem[], farBack: ReadonlySet<CommsItem>) {
+    waiting: readonly CommsItem[], unread: ReadonlySet<CommsItem>) {
     const { threadId } = thread;
     const messages = asBegun(marks).map((m): DraftMessage => ({
       message_id: m.id, role: m.agent ? 'assistant' : 'user', created_by: m.human ? 'user' : 'agent',
@@ -178,11 +180,11 @@ export class LinkedDrafts {
     };
     const isAsked = (messageId: string | null) => cardsOf(messageId).length > 0;
     const said = evaluateT3ThreadAsks({ threadId, threadTitle: row.title, messages, dispatches: notes, ...reading,
-      storedCards: [...new Set([...farBack].map((d) => d.sourceMessageId))].flatMap(cardsOf) });
+      storedCards: [...new Set([...unread].map((d) => d.sourceMessageId))].flatMap(cardsOf) });
     // To the link a question is open until a later one or a person's message, and its card says so.
     const unresolvedAsks = said.unresolvedAsks.filter((ask) => isAsked(ask.messageId));
     const drafts = waitingDrafts(thread, messages, notes, { ...said, unresolvedAsks }, reading,
-      { waiting: () => waiting, isFarBack: (draft) => farBack.has(draft), isAsked });
+      { waiting: () => waiting, isGone: (draft) => !unread.has(draft), isAsked });
     this.store.transaction(() => {
       for (const draft of drafts) this.store.upsertCommsItem(draft);
       this.store.retireSupersededThreadDrafts(drafts, new Map(said.latestDoneAt ? [[threadId, said.latestDoneAt]] : []),

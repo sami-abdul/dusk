@@ -20,7 +20,7 @@ Dusk SHALL file every draft that an agent addressed to a person in a finished me
 - **THEN** nothing is filed until the message is finished
 
 ### Requirement: A draft waits as long as its thread does
-Both ways of reading SHALL decide alike which drafts still wait. A draft that the person's own message in the thread already followed SHALL NOT be filed anew, also when that message has no words, such as a picture alone. A draft SHALL leave the list once the agent says DONE after it, unless a question in its message is still open, and once a newer one from a later message for the same person and channel takes its place: one that asks for the same, one that the agent says to use instead, the first one after the person's own message, or the answer to a change the person asked for. Its card SHALL close with the last draft of its message when the newer ones ask nothing, unless the card asks for something else, alone or as well. Other drafts for the same person SHALL stay side by side. All of this SHALL hold also for a draft from before the part of the thread that was read. A draft that waits SHALL stay while its message, or a part of it, cannot be read. A message of a run that was rolled back SHALL NOT count, and a draft that was filed from it before SHALL NOT be confirmed any more. That one SHALL stay until the agent writes the next draft for the same person or is done, or the person puts it away.
+Both ways of reading SHALL decide alike which drafts still wait. A draft that the person's own message in the thread already followed SHALL NOT be filed anew, also when that message has no words, such as a picture alone. A draft SHALL leave the list once the agent says DONE after it, unless a question in its message is still open, and once a newer one from a later message for the same person and channel takes its place: one that asks for the same, one that the agent says to use instead, the first one after the person's own message, or the answer to a change the person asked for. Its card SHALL close with the last draft of its message when the newer ones ask nothing, unless the card asks for something else, alone or as well. Other drafts for the same person SHALL stay side by side. All of this SHALL hold also for a draft from before the part of the thread that was read. A draft that waits SHALL stay while its message, or a part of it, was not read, whatever the reason. A message of a run that was rolled back SHALL NOT count, and a draft that was filed from it before SHALL NOT be confirmed any more. That one SHALL stay until the agent writes the next draft for the same person or is done, or the person puts it away.
 
 #### Scenario: The agent finishes
 - **WHEN** the agent writes DONE after the draft
@@ -52,6 +52,14 @@ Both ways of reading SHALL decide alike which drafts still wait. A draft that th
 
 #### Scenario: A long thread
 - **WHEN** a draft about a photo waits, the agent writes hundreds of messages, and then a draft about a price for the same person
+- **THEN** Comms shows both
+
+#### Scenario: The agent writes on in the same message
+- **WHEN** a draft waits, the agent writes on in its message, and a later message has a draft about something else for the same person
+- **THEN** Comms shows both
+
+#### Scenario: A thread from before T3 kept steps
+- **WHEN** a draft waits in a message that T3 has no step for, and the agent writes another one about something else for the same person in a message that has one
 - **THEN** Comms shows both
 
 #### Scenario: A person goes back over a draft
