@@ -71,8 +71,8 @@ describe('open pages', () => {
     vi.restoreAllMocks();
   });
 
-  const signUp = (endpoint: string, sound?: boolean) =>
-    store.savePushSubscription({ endpoint, p256dh: 'key', auth: 'auth', letInAs: THIS_COMPUTER, sound });
+  const signUp = (endpoint: string, sound?: boolean, p256dh = 'key') =>
+    store.savePushSubscription({ endpoint, p256dh, auth: 'auth', letInAs: THIS_COMPUTER, sound });
   /** Files cards and alerts for them in one go, `ms` after what was before. */
   const alertFor = async (...cards: InboxCard[]) => {
     for (const one of cards) store.upsertCard(one);
@@ -105,6 +105,26 @@ describe('open pages', () => {
     await vi.advanceTimersByTimeAsync(200);
     expect(await done).toBe(true);
     expect(sent.map(({ to }) => to).sort()).toEqual([LAPTOP, PHONE]);
+  });
+
+  it('are waited for only until the last of them has answered, and an answer to an earlier alert counts for nothing', async () => {
+    signUp(PHONE);
+    open = [{ inUse: true }, {}];
+    const alert = (id: string) => {
+      const card = cardOf(id);
+      store.upsertCard(card);
+      return push.notifyForCard(card);
+    };
+    const first = alert('a');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await first).toBe(true);
+    open = [{ inUse: true, asleep: true }];
+    const second = alert('b');
+    await vi.advanceTimersByTimeAsync(100);
+    const [earlier, now] = told.map(({ alert: { id } }) => id);
+    const says = (id: string) => push.openPages.answer({ id, browser: LAPTOP, inUse: true, sound: 'off' });
+    expect(await says(earlier)).toEqual({ due: [], sound: null });
+    expect(await Promise.all([says(now), second])).toEqual([{ due: ['b'], sound: null }, true]);
   });
 
   it('hear of a burst as one alert, also of what comes while they answer', async () => {
@@ -156,7 +176,7 @@ describe('open pages', () => {
       await alertFor(cardOf('a'));
       expect(sent.map(({ to, silent }) => [to, silent])).toEqual([[LAPTOP, true], [PHONE, false]]);
       // A page that renews its sign-up without a word about the sound leaves it as it is.
-      signUp(PHONE);
+      signUp(PHONE, undefined, 'newer key');
       later(60_000);
       await alertFor(cardOf('b'));
       signUp(PHONE, false);
@@ -310,7 +330,7 @@ describe('a running copy', () => {
     file('new');
     const rule = { ruleType: 'suppress', matchField: 'sender', matchValue: 'Northwind', reason: 'Not now' };
     await send('POST', '/api/rules', rule);
-    expect((await send('POST', '/api/cards/raised/priority', { priority: 'high' })).statusCode).toBe(200);
+    expect((await send('POST', '/api/cards/raised/priority', { priority: 'high', remember: false })).statusCode).toBe(200);
     expect((await send('POST', '/api/cards/by-rule/priority', { priority: 'urgent', remember: true })).statusCode).toBe(200);
     for (const { id } of server.store.listRules().filter(({ ruleType }) => ruleType === 'suppress')) await send('DELETE', `/api/rules/${id}`);
     expect(['raised', 'by-rule', 'hidden'].map((id) => { const { status, priority } = server.store.getCardById(id)!; return [status, priority]; }))

@@ -19,8 +19,10 @@ const RISES_IN = 0.006;
 const AHEAD = 0.03;
 /** From its start to the end of the last tone. */
 export const SOUND_MS = Math.round(1000 * (AHEAD + Math.max(...TONES.map(({ after }) => after)) + Math.max(...PARTS.map(({ lasts }) => lasts))));
-/** How long the browser may take to start its audio. It leaves a page in which nobody pressed anything without an answer. */
-const START_MS = 500;
+/** How long the browser has to say whether the page may play. It leaves one in which nobody pressed anything without an answer. */
+const SAYS_IN_MS = 500;
+/** How long it may take to start. Headphones that sleep need some seconds, and so does a tab that was in the background for long. */
+const STARTS_IN_MS = 5_000;
 
 /** Writes the sound into `context` from the time `at` on. Returns the part that ends last. */
 export function writeSound(context: BaseAudioContext, at: number): AudioScheduledSourceNode {
@@ -62,9 +64,9 @@ export function onSoundAllowed(listener: () => void): () => void {
 }
 
 /** What comes of `work`, or nothing when that takes too long. */
-function inTime(work: Promise<unknown>): Promise<unknown> {
+function inTime(work: Promise<unknown>, ms: number): Promise<unknown> {
   let late: ReturnType<typeof setTimeout>;
-  return Promise.race([work, new Promise((done) => { late = setTimeout(done, START_MS); })]).finally(() => clearTimeout(late));
+  return Promise.race([work, new Promise((done) => { late = setTimeout(done, ms); })]).finally(() => clearTimeout(late));
 }
 
 function release(): void {
@@ -77,36 +79,35 @@ function release(): void {
  * Starts the audio and says whether it runs, until `release`. Safari starts it only within a press, so the first time
  * nothing may be waited for before `resume`.
  */
-async function starts(): Promise<boolean> {
+async function starts(within: number): Promise<boolean> {
   needed += 1;
   try {
     // Safari calls one that is about to rest still running.
-    if (resting) await inTime(resting);
+    if (resting) await inTime(resting, SAYS_IN_MS);
     audio ??= new AudioContext();
-    if (audio.state !== 'running') await inTime(audio.resume());
+    if (audio.state !== 'running') await inTime(audio.resume(), within);
   } catch {
     // A browser without audio, or a computer without anything to play it on.
-    return false;
   }
-  if (audio?.state !== 'running') return false;
-  if (!allowed) {
-    allowed = true;
-    for (const listener of listeners) listener();
-  }
-  return true;
+  const runs = audio?.state === 'running';
+  const isNew = runs && !allowed;
+  // One that no longer starts has to be asked again, or the page would go on to say that it can ring.
+  allowed = runs;
+  if (isNew) for (const listener of listeners) listener();
+  return runs;
 }
 
-/** Whether this page can play a sound now. As long as it never could, it asks the browser, without a sound. */
-export async function soundReady(): Promise<boolean> {
+/** Whether this page can play a sound now. As long as it could not, it asks the browser, without a sound. */
+export async function soundReady(within = SAYS_IN_MS): Promise<boolean> {
   if (allowed) return true;
-  const ready = await starts();
+  const ready = await starts(within);
   release();
   return ready;
 }
 
 /** Plays the sound once, and says whether the browser let it. */
 export async function playSound(): Promise<boolean> {
-  if (!(await starts()) || !audio) {
+  if (!(await starts(STARTS_IN_MS)) || !audio) {
     release();
     return false;
   }
@@ -125,10 +126,9 @@ const PRESSES = ['pointerdown', 'pointerup', 'keydown', 'click'] as const;
 
 /** Has the first press anywhere in the page allow the sound, for the cards that come later. Returns how to stop. */
 export function allowSoundWithAPress(): () => void {
-  const stop = () => {
+  const allow = () => void soundReady(STARTS_IN_MS);
+  for (const press of PRESSES) window.addEventListener(press, allow, { capture: true });
+  return () => {
     for (const press of PRESSES) window.removeEventListener(press, allow, { capture: true });
   };
-  const allow = () => void soundReady().then((ready) => { if (ready) stop(); });
-  for (const press of PRESSES) window.addEventListener(press, allow, { capture: true });
-  return stop;
 }

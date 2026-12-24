@@ -35,7 +35,7 @@ export function usePageAlerts(page: PageInView, show: (cardIds: string[]) => voi
     void (async () => {
       const [browser, canRing] = await Promise.all([thisBrowser(), sound()]);
       const verdict = await alertsApi.answer({ id, browser: browser.name, inUse, sound: canRing });
-      if (verdict.sound === 'play') void playSound();
+      if (verdict.sound === 'play') void playSound().then((rang) => { if (!rang) now.current.couldNotRing(); });
       // Out of view the system tells of them. Where it cannot, the notice waits for the next look at the page.
       if (inView || (choice !== 'off' && !covered && !browser.signedUp)) now.current.show(verdict.due);
       const systemRang = browser.signedUp && !inUse && systemRings() !== 'no';

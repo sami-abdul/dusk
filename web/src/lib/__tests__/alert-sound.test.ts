@@ -3,34 +3,44 @@ import { shellFiles } from '../../../vite/brand-shell';
 
 /** Whether the browser lets the page play sounds by now. Until then it leaves the page without an answer. */
 let lets: boolean;
+/** How long the device takes to start. */
+let wakesIn: number;
 let made: FakeAudio[];
+/** A step of a volume: at once, or in a line or a curve from the step before. */
+interface Step { how: 'at once' | 'line' | 'curve'; value: number; at: number }
 /** Every tone that was written, with the volume it follows. */
-let tones: { hertz: number; from: number; to: number; volume: [value: number, at: number][]; end: () => void }[];
+let tones: { hertz: number; from: number; to: number; volume: Step[]; end: () => void }[];
 
 class FakeAudio extends EventTarget {
   state = 'suspended';
   currentTime = 7;
   destination = {};
   constructor() { super(); made.push(this); }
+  /** Who waits for it to run. All of them hear of it when it does. */
+  waiting: (() => void)[] = [];
   resume = vi.fn(() => {
-    if (!lets) return new Promise<void>(() => {});
-    this.state = 'running';
-    return Promise.resolve();
+    const runs = () => {
+      this.state = 'running';
+      for (const hears of this.waiting.splice(0)) hears();
+    };
+    if (lets && wakesIn > 0) setTimeout(runs, wakesIn);
+    else if (lets) runs();
+    return this.state === 'running' ? Promise.resolve() : new Promise<void>((done) => { this.waiting.push(done); });
   });
   suspend = vi.fn(async () => { this.state = 'suspended'; });
   createOscillator() {
     const wave = Object.assign(new EventTarget(), {
-      frequency: { value: 0 }, tone: { hertz: 0, from: 0, to: 0, volume: [] as [number, number][], end: () => { wave.dispatchEvent(new Event('ended')); } },
-      connect: (volume: { steps: [number, number][] }) => { wave.tone.volume = volume.steps; return volume; },
+      frequency: { value: 0 }, tone: { hertz: 0, from: 0, to: 0, volume: [] as Step[], end: () => { wave.dispatchEvent(new Event('ended')); } },
+      connect: (volume: { steps: Step[] }) => { wave.tone.volume = volume.steps; return volume; },
       start: (at: number) => { Object.assign(wave.tone, { hertz: wave.frequency.value, from: at }); tones.push(wave.tone); },
       stop: (at: number) => { wave.tone.to = at; },
     });
     return wave;
   }
   createGain() {
-    const steps: [number, number][] = [];
-    const step = (value: number, at: number) => void steps.push([value, at]);
-    return { steps, gain: { setValueAtTime: step, linearRampToValueAtTime: step, exponentialRampToValueAtTime: step }, connect: () => undefined };
+    const steps: Step[] = [];
+    const step = (how: Step['how']) => (value: number, at: number) => void steps.push({ how, value, at });
+    return { steps, gain: { setValueAtTime: step('at once'), linearRampToValueAtTime: step('line'), exponentialRampToValueAtTime: step('curve') }, connect: () => undefined };
   }
 }
 
@@ -39,15 +49,22 @@ async function start() {
   vi.resetModules();
   return import('@/lib/alert-sound');
 }
+/** How loud a tone is at a time, by the steps of its volume. */
+function loudAt(volume: Step[], at: number): number {
+  const next = volume.findIndex((step) => step.at > at);
+  if (next === -1) return volume.at(-1)!.value;
+  if (next === 0) return 1;
+  const [before, after] = [volume[next - 1], volume[next]];
+  const way = (at - before.at) / (after.at - before.at);
+  if (after.how === 'at once') return before.value;
+  return after.how === 'line' ? before.value + (after.value - before.value) * way : before.value * (after.value / before.value) ** way;
+}
 /** The highest point of all tones together, where 1 is the loudest that a device plays. */
 function loudest(): number {
   let peak = 0;
   for (let at = made[0].currentTime; at < made[0].currentTime + 1; at += 1 / 48_000) {
-    const now = tones.reduce((sum, { hertz, from, to, volume: [, [top, topAt], [end]] }) => {
-      if (at < from || at > to) return sum;
-      const loud = at < topAt ? (top * (at - from)) / (topAt - from) : top * (end / top) ** ((at - topAt) / (to - topAt));
-      return sum + loud * Math.sin(2 * Math.PI * hertz * (at - from));
-    }, 0);
+    const now = tones.reduce((sum, { hertz, from, to, volume }) =>
+      (at < from || at > to ? sum : sum + loudAt(volume, at) * Math.sin(2 * Math.PI * hertz * (at - from))), 0);
     peak = Math.max(peak, Math.abs(now));
   }
   return peak;
@@ -57,6 +74,7 @@ const settled = () => vi.advanceTimersByTimeAsync(0);
 
 beforeEach(() => {
   lets = true;
+  wakesIn = 0;
   made = [];
   tones = [];
   vi.useFakeTimers();
@@ -72,7 +90,7 @@ describe('the sound for a new card', () => {
   it('is two short tones that are heard beside music, without a click', async () => {
     const { playSound, SOUND_MS } = await start();
     expect(await playSound()).toBe(true);
-    const [first, second] = tones.filter(({ volume }) => Math.max(...volume.map(([value]) => value)) > 0.1);
+    const [first, second] = tones.filter(({ volume }) => Math.max(...volume.map(({ value }) => value)) > 0.1);
     expect(second.hertz / first.hertz).toBeCloseTo(1.5, 1);
     expect(second.from).toBeGreaterThan(first.from);
     // It starts a moment ahead, while the device wakes up, and is over within a second.
@@ -82,8 +100,8 @@ describe('the sound for a new card', () => {
     // Loud enough to be heard beside music, with room left to the loudest. Each tone comes from silence and goes back to it.
     expect(loudest()).toBeCloseTo(0.35, 2);
     for (const { volume, from, to } of tones) {
-      expect([volume[0], volume.at(-1)![1]]).toEqual([[0, from], to]);
-      expect(volume.at(-1)![0]).toBeLessThan(0.001);
+      expect(loudAt(volume, from)).toBe(0);
+      expect(loudAt(volume, to)).toBeLessThan(0.001);
     }
   });
 
@@ -102,11 +120,39 @@ describe('the sound for a new card', () => {
 
   it('says no after half a second where the browser does not allow it yet, and leaves nothing that a later press would start', async () => {
     lets = false;
-    const { playSound, soundAllowed, soundReady } = await start();
-    const answers = Promise.all([playSound(), soundReady()]);
+    const { soundAllowed, soundReady } = await start();
+    const answer = soundReady();
     await vi.advanceTimersByTimeAsync(500);
-    expect([await answers, soundAllowed(), tones]).toEqual([[false, false], false, []]);
+    expect([await answer, soundAllowed()]).toEqual([false, false]);
     expect(made[0].suspend).toHaveBeenCalled();
+  });
+
+  it('waits some seconds for a device that has to wake up first', async () => {
+    const { playSound, soundReady } = await start();
+    await soundReady();
+    wakesIn = 4_000;
+    const played = playSound();
+    await vi.advanceTimersByTimeAsync(3_900);
+    expect(tones).toEqual([]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect([await played, tones.length > 0]).toEqual([true, true]);
+  });
+
+  it('asks the browser again once a sound did not start, and the next press can bring it back', async () => {
+    const { allowSoundWithAPress, playSound, soundAllowed, soundReady } = await start();
+    allowSoundWithAPress();
+    await soundReady();
+    lets = false;
+    const played = playSound();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect([await played, soundAllowed(), tones]).toEqual([false, false, []]);
+    const ready = soundReady();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await ready).toBe(false);
+    lets = true;
+    press('click');
+    await settled();
+    expect(soundAllowed()).toBe(true);
   });
 
   it('is allowed by the first press anywhere in the page, within that press', async () => {

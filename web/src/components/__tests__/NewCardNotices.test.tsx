@@ -42,12 +42,12 @@ vi.mock('@/components/liquid-glass/glass-toast', () => {
 });
 vi.mock('@/components/CardGlassToaster', () => ({ CardGlassToaster: () => null }));
 
-/** What the browser does with the sound. */
-const sound = vi.hoisted(() => ({ lets: true, played: 0, allowed: new Set<() => void>(), presses: 0 }));
+/** What the browser does with the sound, and whether the device then starts. */
+const sound = vi.hoisted(() => ({ lets: true, starts: true, played: 0, allowed: new Set<() => void>(), presses: 0 }));
 vi.mock('@/lib/alert-sound', () => ({
   allowSoundWithAPress: () => { sound.presses += 1; return () => { sound.presses -= 1; }; },
   onSoundAllowed: (listener: () => void) => { sound.allowed.add(listener); return () => sound.allowed.delete(listener); },
-  playSound: async () => { sound.played += 1; return sound.lets; },
+  playSound: async () => { sound.played += 1; sound.lets &&= sound.starts; return sound.lets; },
   soundAllowed: () => sound.lets,
   soundReady: async () => sound.lets,
 }));
@@ -96,7 +96,7 @@ const seen = (queue = queues.own) => queue.shown.map(({ title, description, acti
 beforeEach(() => {
   queues.page = queueOf();
   queues.own = queueOf();
-  Object.assign(sound, { lets: true, played: 0, presses: 0 });
+  Object.assign(sound, { lets: true, starts: true, played: 0, presses: 0 });
   sound.allowed.clear();
   Object.assign(browser, { name: 'https://push.example/1', signedUp: true });
   page = { hidden: false, focused: true, covered: false, openCardId: null, phone: false, loaded: true };
@@ -287,6 +287,15 @@ describe('a sound that nothing in this browser played', () => {
     expect(seen()).toHaveLength(1);
     vi.advanceTimersByTime(500);
     expect(seen()).toEqual([]);
+  });
+
+  it('is told as well where the page was to ring and could not', async () => {
+    Object.assign(sound, { lets: true, starts: false });
+    await open();
+    await comes('a');
+    expect([answers[0].sound, sound.played]).toEqual(['ready', 1]);
+    await act(async () => { queues.own.show.dismiss('new-cards'); });
+    expect(seen()).toEqual([NOTE]);
   });
 
   it.each<[string, () => void]>([

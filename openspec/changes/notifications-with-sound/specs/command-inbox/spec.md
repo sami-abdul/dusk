@@ -51,6 +51,10 @@ With "Notifications with sound" a card that alerts SHALL come with one short sou
 - **THEN** no error shows, the system's notification rings where the system does that, and the first press in the page allows the next sound
 - **AND** where nothing could ring, the page says so once at the next look, with a button that allows sound
 
+#### Scenario: Headphones that sleep
+- **WHEN** a card needs the person and what plays the sound takes some seconds to wake up
+- **THEN** the page rings once it is awake, and where it does not start within five seconds the page says at the next look that it could not ring
+
 #### Scenario: Answered on the phone
 - **WHEN** a person answers a card on their phone while their laptop sleeps, and the laptop wakes later
 - **THEN** the laptop does not ring for that card
