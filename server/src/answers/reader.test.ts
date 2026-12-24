@@ -515,10 +515,10 @@ it('keeps what older words answered when a later message only did not speak of i
   expect(now(card).status).toBe('open');
 });
 
-it('takes back an answer that somebody put on Hold on another computer, without a plan', async () => {
+it.each(['Not now', 'Defer for now'])('takes back an answer to which somebody says "%s" on another computer, without a plan', async (words) => {
   const { answers, asked, file, folded, now } = reader({ canRead: () => false });
   const card = file('ask-1', { items: MORE.slice(0, 2) });
-  const [first, held] = [wrote('1. Use A\n2. yes'), wrote('1. Defer for now. Do not act on this yet.')];
+  const [first, held] = [wrote('1. Use A\n2. yes'), wrote(`1. ${words}. Do not act on this yet.`)];
   answers.look(card, [first]);
   await soon(() => expect(now(card).status).toBe('done'));
   expect(how(answers, { ...now(card), said: first.messageId } as InboxCard, first, held)).toEqual(['read', 'read']);

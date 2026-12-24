@@ -36,7 +36,7 @@ When a message consists of lines that each begin with the number of an item on t
 
 A line that puts its item off, asks something or could mean something else SHALL NOT settle it by itself. A plan SHALL read such a message, and when none can, the other lines SHALL count. A bare "ok" SHALL count as such a line where only the person can do what the item asks for.
 
-A line that the person types for an item SHALL count more than a button that they press for the same item and send with it, Defer as well as an answer. The agent SHALL get the line without what the button says.
+A line that the person types for an item SHALL count more than a button that they press for the same item and send with it, `Not now` as well as an answer. The agent SHALL get the line without what the button says.
 
 #### Scenario: Five lines for five items
 - **WHEN** a card has five items, and the person answers "1. yes" to "5. Tuesday" in five lines while the agent is busy and the message waits in T3's queue
@@ -51,7 +51,7 @@ A line that the person types for an item SHALL count more than a button that the
 - **THEN** the plan reads the message, and item 3 stays open unless the plan is sure that it is settled
 
 #### Scenario: A button and a line for the same item
-- **WHEN** the person presses Defer on the first of three items, types "1. Move to Tuesday next week." and a line for each of the other two, and sends both
+- **WHEN** the person presses `Not now` on the first of three items, types "1. Move to Tuesday next week." and a line for each of the other two, and sends both
 - **THEN** the first stays open under that Tuesday, the other two close at once, and the agent gets the three lines alone
 
 #### Scenario: A line that asks, beside a button
@@ -80,7 +80,7 @@ While a plan can read the words, a rule SHALL NOT close a card with several open
 ### Requirement: Going On After an Answer
 The person SHALL be able to write more on a card that their words closed, and in T3. It SHALL go to the same agent, and the card SHALL stay closed unless the person asks something about an item, takes it back or puts it off. Then that item SHALL be open again, and all others SHALL stay as they were. When no plan can read it and the rules take it for a question, all that words had settled SHALL be open again. What the person writes in T3 once the agent has gone on with the answer SHALL open nothing.
 
-What the person wrote to one ask SHALL count in the order in which they wrote it, however long each message takes to read. What they press on an item, Hold as well as an answer, SHALL count more than words that they wrote before it.
+What the person wrote to one ask SHALL count in the order in which they wrote it, however long each message takes to read. What they press on an item, `Not now` as well as an answer, SHALL count more than words that they wrote before it.
 
 An answer that waited for a connection SHALL NOT reach the agent after something the person wrote later about the same ask. It SHALL stay with the person, together with the newer words.
 
@@ -96,8 +96,8 @@ An answer that waited for a connection SHALL NOT reach the agent after something
 - **WHEN** the person writes "yes to 1 and 2" and then "wait, what does 2 cost?"
 - **THEN** item 1 is settled and item 2 is open, whichever message is read first
 
-#### Scenario: Hold on a card that has just closed
-- **WHEN** the words close the card while the person has chosen Hold for one of its items, and they press Send
+#### Scenario: Not now on a card that has just closed
+- **WHEN** the words close the card while the person has chosen `Not now` for one of its items, and they press Send
 - **THEN** the card is back with that item open, and the others still settled
 
 #### Scenario: The agent has gone on
@@ -111,7 +111,7 @@ An answer that waited for a connection SHALL NOT reach the agent after something
 ### Requirement: An Item Moved to Another Day
 When the person's words put an item off to a day that they name or that follows from their words, the item SHALL stay open under that day, with a time only when they named one. Its card SHALL stand in the list where that day puts it, and SHALL NOT look pressing because of what the item was before. An item that earlier words had settled SHALL open again under the day. The item SHALL say "Moved to" and the day, show the words and offer Undo, which gives it its old day back. It SHALL keep its buttons and count as open, and a press on all defaults SHALL leave it out.
 
-Of several days for one item the one that was written last SHALL count. An answer to the item SHALL take the day away, Hold SHALL leave it as it is, and "later" without a day SHALL change nothing. Neither the agent's closing words nor the word rules SHALL close a moved item, also when the agent is done before the plan has read the words. A newer ask of the agent for the same SHALL take its place.
+Of several days for one item the one that was written last SHALL count. An answer to the item SHALL take the day away, `Not now` SHALL leave it as it is, and "later" without a day SHALL change nothing. Neither the agent's closing words nor the word rules SHALL close a moved item, also when the agent is done before the plan has read the words. A newer ask of the agent for the same SHALL take its place.
 
 A day SHALL count only when the calendar has it, when it is no earlier than the words and no more than a year after them, and when the words that name it stand in the message. Without a plan an exact date in a line with the item's number SHALL count, and any other wording SHALL leave the item open as it was. Words that never reach the agent SHALL move nothing.
 

@@ -99,11 +99,29 @@ export function classifyDefaultAction(
   // Any other default (including "ok", "Approve", "Ship it", "Confirmed", "Proceed") inherits
   // the irreversibility of the ask/context.
   const isExplicitlyPassiveDefault =
-    /^(?:keep\b|leave\b|stay\b|save\b|draft\b|defer\b|postpone\b|reopen\b|label\b|tag\b|skip\b|snooze\b|use\s+option\b|pick\b|select\b|switch\s+theme\b|set\s+priority\b|do\s+not\b|don't\b)/i.test(
+    /^(?:keep\b|leave\b|stay\b|save\b|draft\b|defer\b|postpone\b|reopen\b|label\b|tag\b|skip\b|snooze\b|switch\s+theme\b|set\s+priority\b|do\s+not\b|don't\b)/i.test(
       strippedLead
     );
 
-  if (reversible && lowerHint && !isExplicitlyPassiveDefault) {
+  // "Use option A", "Pick Option 2", "Select A", or "Option A": judge the named option's own text,
+  // and ask once more when that option's text is not found in the ask/context.
+  const optionPick = strippedLead.match(OPTION_PICK_RE);
+  if (reversible && optionPick) {
+    const label = (optionPick[1] ?? optionPick[2] ?? '').toLowerCase();
+    const optText = (lowerHint ? findOptionText(lowerHint, label) : null) ?? findOptionText(lowerDef, label);
+    if (!optText) {
+      reversible = false;
+    } else {
+      const strippedOpt = optText
+        .replace(/^(?:(?:i(?:'ll|\s+will|\s+shall)?|we(?:'ll|\s+will)?|agent\s+will)\s+|auto(?:[- ]+))/i, '')
+        .trim();
+      reversible =
+        !compoundIrreversibleRe.test(optText) &&
+        !nonReversibleRe.test(optText) &&
+        !nonReversibleRe.test(strippedOpt) &&
+        !isIrreversibleDeploy(optText, lowerDef);
+    }
+  } else if (reversible && lowerHint && !isExplicitlyPassiveDefault) {
     const strippedHint = lowerHint
       .replace(
         /^(?:(?:i(?:'ll|\s+will|\s+shall)?|we(?:'ll|\s+will)?|agent\s+will)\s+|auto(?:[- ]+))/i,
@@ -121,6 +139,26 @@ export function classifyDefaultAction(
     defaultAction: defText,
     reversible,
   };
+}
+
+const OPTION_PICK_RE =
+  /^(?:(?:use|pick|select|choose|go\s+with)\s+)?(?:option|choice)\s+([a-z0-9]+)(?=$|[\s.,;:)!—–-])|^(?:use|pick|select|choose|go\s+with)\s+([a-d]|[1-9])(?=$|[.,;:)!—–-]|\s+(?:instead|please|now|for\s+now|by\b|at\b|until\b))/i;
+const OPTION_MARKER_RE =
+  /(?:^|[\s.;,(\n])(?:(?:option|choice)\s+([a-z0-9]+)(?:\s*[:)\-—–.]\s*|\s+\()|\(([a-d]|[1-9])\)\s*|([a-d]|[1-9])\s*[):]\s*)|(?:^|\n)\s*([1-9])\.\s+/gi;
+
+function findOptionText(hint: string, label: string): string | null {
+  const target = label.toLowerCase();
+  const hits: { label: string; start: number; bodyStart: number }[] = [];
+  for (const m of hint.matchAll(OPTION_MARKER_RE)) {
+    const found = (m[1] ?? m[2] ?? m[3] ?? m[4] ?? '').toLowerCase();
+    if (!found) continue;
+    hits.push({ label: found, start: m.index ?? 0, bodyStart: (m.index ?? 0) + m[0].length });
+  }
+  const idx = hits.findIndex((h) => h.label === target);
+  if (idx < 0) return null;
+  const end = idx + 1 < hits.length ? hits[idx + 1].start : hint.length;
+  const raw = hint.slice(hits[idx].bodyStart, end).replace(/\s+\bor\s*$/i, '').trim();
+  return raw || null;
 }
 
 /** The default line as the agent wrote it, when it proposes no step and says more than that there is none. */
@@ -564,10 +602,10 @@ function isDecisionDeferral(text: string): boolean {
 }
 
 const EXPLICIT_AUTH_COMPLETION_FULL_RE =
-  /^(?:(?:ok(?:ay)?|yes|yep|yeah|alright|sure)[.,!\s]+)?(?:all\s+done(?:\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth))|\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on)))?|done(?:\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth)))?|(?:done|granted|approved|renewed)\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on))|approved(?:\s+it)?|granted(?:\s+it)?|completed(?:\s+it)?|renewed(?:\s+it)?|all\s+set|signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|continue|proceed|go\s+ahead|resolved|fixed|try\s+(?:now|again))[.!\s]*$/i;
+  /^(?:(?:ok(?:ay)?|yes|yep|yeah|alright|sure)[.,!\s]+)?(?:all\s+done(?:\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth))|\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on)))?|done(?:\s*:\s*(?:"[^"\n]{1,60}"|“[^”\n]{1,60}”)|\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth)))?|(?:done|granted|approved|renewed)\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on))|approved(?:\s+it)?|granted(?:\s+it)?|completed(?:\s+it)?|renewed(?:\s+it)?|all\s+set|signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|continue|proceed|go\s+ahead|resolved|fixed|try\s+(?:now|again))[.!\s]*$/i;
 
 const EXPLICIT_AUTH_COMPLETION_PREFIX_RE =
-  /^(?:all\s+done|done|granted|approved|renewed)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on|thanks|thank\s+you)\b|^(?:ok(?:ay)?)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|(?:all\s+)?done)\b/i;
+  /^(?:all\s+done|done|granted|approved|renewed)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on|thanks|thank\s+you)\b|^(?:ok(?:ay)?)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|(?:all\s+)?done)\b|^done\s*:\s*(?:"[^"\n]{1,60}"|“[^”\n]{1,60}”)(?=$|[\s.!,;])/i;
 
 const EXPLICIT_AUTH_COMPLETION_BODY_RE =
   /\b(?:signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|(?:i(?:\s+have|['’]ve)?\s+)?(?:approved|granted|completed|finished|renewed|did)\s+(?:it|that|this|(?:the\s+|that\s+|this\s+|my\s+)?(?:aws|sso|oauth|grant|login|sign[ -]?in|auth(?:entication)?|access))|(?:i(?:\s+have|['’]ve)?\s+)?(?:filed|requested|submitted)\s+(?:the\s+|that\s+|this\s+|my\s+|today['’]s\s+)?(?:(?!not\b|never\b|yet\b|whether\b|if\b)[\w:-]+\s+){0,5}grant\b|grant\s+(?:(?:for|to|into|on|in)\s+(?:the\s+|your\s+|this\s+|my\s+|our\s+)?(?:(?!not\b|never\b|still\b|pending\b|needed\b|required\b|expired\b|failed\b|failing\b|waiting\b|blocked\b)[\w./-]+\s+){1,5})?(?:is\s+|has\s+been\s+)?(?:filed|requested|submitted)\b|(?:added|updated|set|rotated|saved)\s+(?:the\s+)?(?:api\s+)?(?:key|token|secret|credentials?)|(?:aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth(?:entication)?|access)\s+(?:(?:for|to|into|on|in)\s+(?:the\s+|your\s+|this\s+|my\s+|our\s+)?(?:(?!not\b|never\b|still\b|pending\b|needed\b|required\b|expired\b|failed\b|failing\b|waiting\b|blocked\b)[\w./-]+\s+){1,5})?(?:is\s+|has\s+(?:been\s+)?)?(?:done|completed?|approved|granted|renewed|active|working|ready|fixed|resolved|succeeded|successful)|(?:it(?:['’]?s|s|\s+is)|that(?:['’]?s|s|\s+is)|i(?:['’]?m|\s+am))\s+(?:all\s+)?(?:done|signed\s+in|logged\s+in|all\s+set|re-?authenticated))\b/i;
@@ -731,6 +769,8 @@ export function isGeneralFollowUp(message: string): boolean {
     return true;
   }
   const unquoted = stripReportedSpeech(text);
+  // Any "Not now. Do not act on this yet." line keeps at least one question open on the card.
+  if (/\bnot\s+now\.\s+do\s+not\s+act\s+on\s+this\s+yet\b/i.test(unquoted)) return true;
   const deferral = evaluateDecisionDeferralUnquoted(unquoted);
   if (deferral.deferred) return true;
   const hasQuestionOrStatusPrompt =
@@ -5269,6 +5309,17 @@ function doesScopedHeaderMatchAsk(headerText: string, ask: EvaluatedThreadAsk): 
   return false;
 }
 
+/** Item numbers marked completed in a numbered reply ("1. Done.\n2. Done." or `1. Done: "filed"`). */
+const NUMBERED_STEP_DONE_RE = /^\s*(\d+)\.\s*(?:done(?:\s*:\s*(?:"[^"\n]{1,60}"|“[^”\n]{1,60}”))?|completed|i\s+did\s+it)\.?$/i;
+function completedStepNumbers(words: string): number[] {
+  const done: number[] = [];
+  for (const line of stripReplyEnvelope(words).split(/\r?\n/)) {
+    const match = line.match(NUMBERED_STEP_DONE_RE);
+    if (match) done.push(Number(match[1]));
+  }
+  return done;
+}
+
 /** Whether an ask no longer waits for the person: each default was due by then, or it failed and asked for nothing. */
 export function isOver(ask: Pick<EvaluatedThreadAsk, 'kind' | 'block' | 'items'>, atMs: number): boolean {
   const items = ask.block?.items ?? ask.items ?? [];
@@ -5578,11 +5629,30 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       new RegExp(`["“]${escapeRegExp(command)}["”]`, 'i').test(ask.askText);
   };
 
+  const doneStepsByAsk = new WeakMap<EvaluatedThreadAsk, Set<number>>();
+  const isAuthAskAnswered = (ask: EvaluatedThreadAsk, i: number, scopedBody?: string): boolean => {
+    const words = scopedBody ?? messages[i].text ?? '';
+    const scoped = scopedBody !== undefined;
+    if (scoped ? isExplicitAuthCompletion(words) : isMsgAuthCompletion(i)) return true;
+    const items = ask.block?.items ?? ask.items ?? [];
+    if (items.length <= 1) return false;
+    const nums = completedStepNumbers(words);
+    if (nums.length === 0) return false;
+    let seen = doneStepsByAsk.get(ask);
+    if (!seen) {
+      seen = new Set<number>();
+      doneStepsByAsk.set(ask, seen);
+    }
+    for (const n of nums) seen.add(n);
+    if (isAuthFollowUp(words)) return false;
+    return items.every((it, idx) => seen!.has(it.itemNumber ?? idx + 1));
+  };
+
   /** Whether words typed for this question answer it. `scopedBody` is what stands under a `[Re: …]` header. */
   const isAnswerTo = (ask: EvaluatedThreadAsk, i: number, scopedBody?: string): boolean => {
     const words = scopedBody ?? messages[i].text ?? '';
     const scoped = scopedBody !== undefined;
-    if (ask.isAuthAsk) return scoped ? isExplicitAuthCompletion(words) : isMsgAuthCompletion(i);
+    if (ask.isAuthAsk) return isAuthAskAnswered(ask, i, scopedBody);
     return (
       isQuotedIn(ask, words) ||
       (!(scoped ? isHousekeepingText(words) : isMsgHousekeeping(i)) &&
@@ -5634,6 +5704,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       const ask = [...openAsks, ...leftOpen, ...resolvedAsks].filter(isMarked).at(-1);
       if (!ask) continue;
       takeOut(ask);
+      doneStepsByAsk.delete(ask);
       Object.assign(ask, { resolvedAt: null, typedUnder: undefined, endedWithDraft: undefined, openedAtMs: mark.atMs });
       addToTalk(ask);
     }
@@ -5804,7 +5875,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
             !strippedReplyBody ||
             isHousekeepingText(strippedReplyBody) ||
             isGeneralFollowUp(strippedReplyBody) ||
-            /\b(?:keep\s+(?:it|this|that|the\s+\w+)?\s*open|leave\s+(?:it|this|that|the\s+\w+)?\s*open|defer\s+for\s+now)\b/i.test(
+            /\b(?:keep\s+(?:it|this|that|the\s+\w+)?\s*open|leave\s+(?:it|this|that|the\s+\w+)?\s*open|defer\s+for\s+now|not\s+now\.\s+do\s+not\s+act\s+on\s+this\s+yet)\b/i.test(
               personsWords(strippedReplyBody)
             );
         }
@@ -5891,7 +5962,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
                 cleanCmd.length <= 300 &&
                 new RegExp(`["“]${escapeRegExp(cleanCmd)}["”]`, 'i').test(target.askText);
               const answered = target.isAuthAsk
-                ? isExplicitAuthCompletion(strippedReplyBody)
+                ? isAuthAskAnswered(target, i, strippedReplyBody)
                 : exactQuotedCmd ||
                   (!isKeepOpenScopedReply &&
                     !isUnrelatedCompletionForChoiceAsk(target.askText, strippedReplyBody));

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { doneAnswerText } from '@dusk/shared/decision-policy';
 import type { NeedsOperatorItem } from '../types.js';
 import { movesAway, numberedAnswers } from './numbered.js';
 
@@ -55,10 +56,17 @@ describe('Lines with the numbers of the items', () => {
     expect(read('1. cancel it\n2. leave it', asked)).toEqual({ isWhole: true, 1: 'cancel it', 2: 'leave it' });
   });
 
-  it('has a typed line win over what Defer writes for the same number', () => {
-    const defers = '1. Defer for now. Do not act on this yet.';
+  it('takes what the button "Done" writes, with the word that the agent asked for', () => {
+    const asked = card([item('File the form at the tax office, then reply "filed".'), item('Sign in to the shop once and reply "done"'), item('Upload the contract, then say "it is up"')]);
+    const lines = asked.items.map(({ ask }, index) => doneAnswerText(ask, `${index + 1}. `));
+    expect(lines).toEqual(['1. Done: "filed"', '2. Done.', '3. Done: "it is up"']);
+    expect(read(lines.join('\n'), asked)).toEqual({ isWhole: true, 1: 'Done: "filed"', 2: 'Done.', 3: 'Done: "it is up"' });
+  });
+
+  // The older words come from another computer whose Dusk was not updated yet.
+  it.each(['1. Not now. Do not act on this yet.', '1. Defer for now. Do not act on this yet.'])('has a typed line win over what a button writes for the same number: %s', (defers) => {
     expect(read(`${defers}\n\n1. blue\n2. yes`)).toEqual({ isWhole: true, 1: 'blue', 2: 'yes' });
-    // By itself it leaves its item open, as Hold does on another computer, and nobody needs to read it.
+    // By itself it leaves its item open, and nobody needs to read it.
     expect(read(`${defers}\n\n2. yes`)).toEqual({ isWhole: true, 2: 'yes' });
     expect(numberedAnswers(FIVE, defers)).toMatchObject({ settled: new Map(), leftOpen: [0], held: [0], isWhole: true });
     expect(read(`1. blue\n${defers}`)).toBeNull();

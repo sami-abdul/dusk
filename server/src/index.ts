@@ -1186,7 +1186,7 @@ export async function createApp(opts?: {
     if (live.status === 'missing_thread') {
       if (!store.getMeta('t3_coverage')) return false;
       reply.code(409).send({
-        error: 'This thread is no longer available in T3. Nothing was sent; refresh first.',
+        error: 'This thread is no longer in T3. Nothing was sent.',
         dispatchFailedBeforeDelivery: true,
       });
       return true;
@@ -1194,7 +1194,7 @@ export async function createApp(opts?: {
     if (live.status === 'closed') {
       if (live.emptyThread && !store.getMeta('t3_coverage')) return false;
       reply.code(409).send({
-        error: 'The ask changed or closed in T3 before dispatch. Refresh first.',
+        error: 'This question changed or was closed meanwhile. Look at it again before you send.',
         dispatchFailedBeforeDelivery: true,
       });
       return true;
@@ -1215,7 +1215,7 @@ export async function createApp(opts?: {
         );
         if (!matchingDraft) {
           reply.code(409).send({
-            error: 'The draft content, recipient, or channel changed in T3 before confirmation. Refresh and review first.',
+            error: 'The agent changed this draft meanwhile. Look at it again before you confirm.',
             dispatchFailedBeforeDelivery: true,
           });
           return true;
@@ -1225,7 +1225,7 @@ export async function createApp(opts?: {
     const liveItems = live.ask.block?.items ?? [];
     if (opts.rejectAppendedItems && card.items.length > 0 && liveItems.length !== card.items.length) {
       reply.code(409).send({
-        error: 'New or updated decision items appeared in T3 before dispatch. Refresh and review all items first.',
+        error: 'The agent changed its questions meanwhile. Look at them again before you send.',
         dispatchFailedBeforeDelivery: true,
       });
       return true;
@@ -1238,7 +1238,7 @@ export async function createApp(opts?: {
             (opts.defaultsTaken?.includes(idx) && !sameOwnDefaults(liveItems, card.items, [idx]))) {
           const itemNum = expected?.itemNumber ?? idx + 1;
           reply.code(409).send({
-            error: `Item ${itemNum} changed in T3 before dispatch; refresh and review before sending.`,
+            error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
             dispatchFailedBeforeDelivery: true,
           });
           return true;
@@ -1250,7 +1250,7 @@ export async function createApp(opts?: {
         card.items.some((expected, idx) => !liveItems[idx] || hashDecisionItem(liveItems[idx]) !== hashDecisionItem(expected))
       ) {
         reply.code(409).send({
-          error: 'The ask or its proposed defaults changed in T3 before dispatch. Refresh and review before replying.',
+          error: 'The agent changed its questions meanwhile. Look at them again before you send.',
           dispatchFailedBeforeDelivery: true,
         });
         return true;
@@ -2677,7 +2677,7 @@ export async function createApp(opts?: {
         }
         if (current && !showsSame(current)) {
           reply.code(409).send({
-            error: 'The ask or proposed action changed. Refresh and review before replying.',
+            error: 'This question changed meanwhile. Look at it again before you send.',
             dispatchFailedBeforeDelivery: true,
           });
           return true;
@@ -2713,7 +2713,7 @@ export async function createApp(opts?: {
       ) {
         return reply
           .code(409)
-          .send({ error: 'This card updated with a newer ask; refresh before replying.' });
+          .send({ error: 'The agent asks something new on this card. Look at it before you send.' });
       }
 
       if (inComms) {
@@ -2848,7 +2848,7 @@ export async function createApp(opts?: {
       const preDispatchCard = store.getCardById(id);
       if (rejectStaleReply(preDispatchCard)) return reply;
       if (!cardAskStillMatches(preDispatchCard, expectedAskMsgId, expectedItemHashes)) {
-        return reply.code(409).send({ error: 'The ask changed or closed. Refresh before replying.' });
+        return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
       }
       const pairedCommsIds = store.findPairedOutboundDraftCommsIds(card);
       let confirmReceiptInfo: { status: 'confirmed' | 'uncertain'; createdAtMs: number } | null = null;
@@ -2979,7 +2979,7 @@ export async function createApp(opts?: {
         const latest = store.getCardById(id);
         if (rejectStaleReply(latest)) return reply;
         if (latest?.threadId !== card.threadId || !cardAskStillMatches(latest, expectedAskMsgId, expectedItemHashes)) {
-          return reply.code(409).send({ error: 'The ask changed or closed. Refresh before replying.' });
+          return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
         }
         if (!messageId && isOvertaken(latest!)) return reply;
         if (!(prior ? reserveRequest(requestKey, { retryUncertain: true }) : reserveCardRequest(
@@ -3304,7 +3304,7 @@ export async function createApp(opts?: {
           !cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes) ||
           !sameOwnDefaults(beforeDispatch.items, card.items, defaultsTaken)
         ) {
-          return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
+          return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
         }
         const lateNow = retry?.messageId ? null : overtaken(beforeDispatch!, body, pressMs, { presses: false });
         if (lateNow) return reply.code(409).send(lateNow);
@@ -3476,7 +3476,7 @@ export async function createApp(opts?: {
       if (!card) return reply.code(404).send({ error: 'Card not found' });
       if (isHostAlert(card)) return reply.code(409).send(asksNothing);
       if (earlier && earlier.state !== 'absent') return arrived(earlier.sent);
-      if (changed()) return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
+      if (changed()) return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
       const source = linkedSource(card);
       const refused = source && refuseLinked(card, source, body);
       if (refused) return reply.code(409).send(refused);
@@ -3489,7 +3489,7 @@ export async function createApp(opts?: {
       ) {
         return reply
           .code(409)
-          .send({ error: 'This card updated with a newer ask; refresh before accepting defaults.' });
+          .send({ error: 'The agent asks something new on this card. Look at it before you send.' });
       }
       if (card.kind === 'outbound_draft' || card.kind === 'auth_grant' || Boolean(card.metadata?.t3RuntimeRequest)) {
         return reply
@@ -3518,7 +3518,7 @@ export async function createApp(opts?: {
           .map((_it, idx) => idx)
           .filter((idx) => !initialProgress.items[idx]);
         if (pendingIndices.length === 0) {
-          return reply.code(400).send({ error: 'All decision items on this card are already answered.' });
+          return reply.code(400).send({ error: 'Every question on this card is answered already.' });
         }
         const expectedByIdx = new Map(
           (body?.expectedItems ?? []).map((entry) => [entry.index, entry])
@@ -3545,18 +3545,18 @@ export async function createApp(opts?: {
           );
           if (changedItemIndices.includes(idx) && !hasCompleteExpectedSnapshot) {
             return reply.code(409).send({
-              error: `Item ${itemNum} changed since this card was loaded; refresh and review before taking defaults.`,
+              error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
             });
           }
           if (exp) {
             if (exp.expectedItemHash !== undefined && exp.expectedItemHash !== hashDecisionItem(item)) {
               return reply.code(409).send({
-                error: `Item ${itemNum} changed since you viewed it; refresh before taking defaults.`,
+                error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
             if (exp.expectedAsk !== undefined && exp.expectedAsk.trim() !== item.ask.trim()) {
               return reply.code(409).send({
-                error: `Item ${itemNum} changed since you viewed it; refresh before taking defaults.`,
+                error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
             if (
@@ -3564,7 +3564,7 @@ export async function createApp(opts?: {
               (exp.expectedContext ?? '').trim() !== (item.context ?? '').trim()
             ) {
               return reply.code(409).send({
-                error: `Item ${itemNum} context changed since you viewed it; refresh before taking defaults.`,
+                error: `Question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
             if (
@@ -3572,7 +3572,7 @@ export async function createApp(opts?: {
               exp.expectedDefaultAction.trim() !== item.defaultAction.trim()
             ) {
               return reply.code(409).send({
-                error: `Item ${itemNum} proposed default changed since you viewed it; refresh before taking defaults.`,
+                error: `The default of question ${itemNum} changed meanwhile. Look at it again before you send.`,
               });
             }
           }
@@ -3662,7 +3662,7 @@ export async function createApp(opts?: {
           !sameRevisions(beforeDispatch) ||
           changed()
         ) {
-          return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
+          return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
         }
         const requestKey = clientRequestKey(ids.messageId, 'default', id);
         const named = goesByName(earlier, attempt);

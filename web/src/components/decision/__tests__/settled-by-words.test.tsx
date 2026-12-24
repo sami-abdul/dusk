@@ -63,7 +63,7 @@ describe('an item that the words of the person settled', () => {
 describe('an item that later words of the person opened again', () => {
   const LATER = '2026-12-24T10:00:40.000Z';
   const before = buildRowModels(card());
-  /** Without an answer, and with the time of the words that opened it, as after Defer in another window. */
+  /** Without an answer, and with the time of the words that opened it, as after "Not now" in another window. */
   const now = buildRowModels({ ...card({}), metadata: { answeredDecisions: { askMessageId: 'ask-1', items: {}, revisions: { 0: LATER } } } } as InboxCard);
   /** The person pressed Change on it, and chose this. */
   const changed = (row: Partial<RowDraft> = {}): DecisionDraft => ({ ...chosen({ baseAnsweredAt: AT, ...row }), reopened: [0] });
@@ -111,7 +111,7 @@ describe('what a person sees of it', () => {
     const page = row();
     expect(page).toContain('data-state="answered"');
     expect(page).toMatch(/data-answer-words[^>]*>“accept on all”</);
-    expect(page).toContain('Item 1 answered. You said: accept on all. Change the answer');
+    expect(page).toContain('Question 1 answered. You said: accept on all. Change the answer');
     expect(row({}, buildRowModels(card({ 0: { ...settled('words'), text: '**accept** on `all`' } }))[0])).toMatch(/data-answer-words[^>]*>“accept on all”</);
     expect(row({}, buildRowModels(card({ 0: settled() }))[0])).not.toContain('data-answer-words');
   });
@@ -127,11 +127,18 @@ describe('what a person sees of it', () => {
   it('stands folded for as long as somebody is at the panel when it opens again, and says so', () => {
     const page = row({ openAgain: true });
     expect(page).toContain('data-state="open-again"');
-    expect(page).toContain('Item 1 is open again. Answer it');
+    expect(page).toContain('Question 1 is open again. Answer it');
     expect(page).toMatch(/>Open again</);
     expect(page).not.toContain('lucide-check');
     // Its size is that of the row as it stood.
     expect(page).toMatch(/data-answer-words[^>]*>“accept on all”</);
+  });
+
+  it('says that they put it off only after they did, and not when their words opened it again', () => {
+    const open = (state: object) => row({ pending: true }, buildRowModels({ ...card({}), metadata: { answeredDecisions: { askMessageId: 'ask-1', items: {}, revisions: { 0: AT }, ...state } } } as InboxCard)[0]);
+    expect(open({ held: { 0: AT } })).toMatch(/data-decision-put-off[^>]*>You said “Not now” /);
+    expect(open({})).not.toContain('data-decision-put-off');
+    expect(open({ held: { 0: '2026-12-24T09:00:00.000Z' } })).not.toContain('data-decision-put-off');
   });
 
   it('says what stands under an item that gets another choice', () => {
@@ -172,7 +179,7 @@ describe('an item that the person moved to another day', () => {
     expect(page).toContain('data-state="pending"');
     expect(page).toContain('Moved to Tue 29 Dec<');
     expect(page).toMatch(/data-answer-words[^>]*>“Move to Tuesday next week.”</);
-    expect(page).toContain('aria-label="Undo the move of item 1"');
+    expect(page).toContain('aria-label="Undo the move of question 1"');
     const buttons = (html: string) => html.match(/data-choice-button="\w+"/g);
     expect(buttons(page)).toEqual(buttons(show(models(null)[0])));
     // The line says the day, so the chip has nothing to add until that day is near.
@@ -227,8 +234,8 @@ describe('the head of the panel', () => {
   });
 
   it('is as wide in the list as the count it stands for', () => {
-    const badge = renderToStaticMarkup(<FluidProvider><ReadingBadge count="5 decisions" /></FluidProvider>);
-    expect(badge).toMatch(/class="invisible" aria-hidden="true">5 decisions</);
+    const badge = renderToStaticMarkup(<FluidProvider><ReadingBadge count="5 questions" /></FluidProvider>);
+    expect(badge).toMatch(/class="invisible" aria-hidden="true">5 questions</);
     expect(badge).toMatch(/class="absolute [^>]*>.*Reading<span class="sr-only"> your answer</);
   });
 });

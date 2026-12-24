@@ -2,7 +2,7 @@ import { proposedDefaultAction } from '@dusk/shared/decision-policy';
 import { namesDay, parseDeadlineToIso } from '../collectors/deadlines.js';
 import { isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
 import { personClock, personToday } from '../person-time.js';
-import { DEFERS, extractDecisionProgress, hashDecisionItem, isDecisionItemSensitive, type DecisionRequestPayload } from '../services/decisions.js';
+import { DEFERS, extractDecisionProgress, hashDecisionItem, isDecisionItemSensitive, isHold, type DecisionRequestPayload } from '../services/decisions.js';
 import type { InboxCard } from '../types.js';
 import { itemsOf, laterDay, ownWords, safeWords, saysAll, type AskItem } from './question.js';
 
@@ -64,7 +64,7 @@ function linesOf(text: string): Map<number, string> | null {
   const lines = new Map<number, string>();
   for (const line of text.split(/\r?\n/).map((one) => one.trim()).filter(Boolean)) {
     const [, number, words] = LINE.exec(line) ?? [];
-    if (!number || (lines.get(Number(number)) ?? DEFERS) !== DEFERS) return null;
+    if (!number || !isHold(lines.get(Number(number)) ?? DEFERS)) return null;
     lines.set(Number(number), words);
   }
   return lines.size ? lines : null;
@@ -87,9 +87,9 @@ export function numberedAnswers(ask: Pick<InboxCard, 'kind' | 'items' | 'summary
   for (const [number, words] of lines) {
     const item = items.get(number)!;
     const isMove = movesAway(words);
-    if (words === DEFERS) said.held.push(item.index);
+    if (isHold(words)) said.held.push(item.index);
     if (!isMove && isAnswer(item, words, isTheirs(ask, item))) said.settled.set(item.index, safeWords(words));
-    else if (isMove || words === DEFERS || words.includes('?') || isGeneralFollowUp(words) || namesDay(words)) said.leftOpen.push(item.index);
+    else if (isMove || isHold(words) || words.includes('?') || isGeneralFollowUp(words) || namesDay(words)) said.leftOpen.push(item.index);
     if (isMove) said.moved.set(item.index, { words: safeWords(words), ...exactDay(words, writtenAt) });
   }
   said.isWhole = said.settled.size + said.held.length === lines.size;
