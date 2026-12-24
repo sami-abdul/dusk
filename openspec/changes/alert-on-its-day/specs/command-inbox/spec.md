@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: An Ask For A Later Day Alerts On That Day
-An open ask that stands under a later day in Needs you SHALL NOT alert before that day, also not when it comes. When the day has come it SHALL alert once: at the time from which on the person is needed, or at 09:00 on the person's clock when the ask names a day alone or a deadline. For a deadline before 10:00 the alert SHALL come one hour before it. In the quiet hours it SHALL wait for their end, as every alert does. Asks whose alert comes at the same moment SHALL be one alert that names them, and it SHALL wait up to a minute for those that T3 has yet to be read again for. Where the quiet hours would hold the alert back until less than an hour is left to a deadline, the ask SHALL alert when it comes.
+An open ask that stands under a later day in Needs you SHALL NOT alert before that day, also not when it comes. When the day has come it SHALL alert once: at the time from which on the person is needed, or at 09:00 on the person's clock when the ask names a day alone or a deadline. What has to be done before 10:00 of the person's day SHALL alert at 18:00 on the evening before, and at once when it comes after that. The same goes for a deadline that the quiet hours of the morning would leave less than an hour for. In the quiet hours an alert SHALL wait for their end, as every alert does. Asks whose alert comes at the same moment SHALL be one alert that names them, and it SHALL wait up to a minute for those that T3 has yet to be read again for. Where the quiet hours would hold the alert of that evening back too until less than an hour is left, the ask SHALL alert when it comes.
 
 #### Scenario: A day without a time
 - **WHEN** an agent asks on Friday for something that it needs on Tuesday
@@ -35,9 +35,13 @@ An open ask that stands under a later day in Needs you SHALL NOT alert before th
 - **WHEN** the server starts after 09:00 and a linked machine has yet to say how its asks stand
 - **THEN** the alert waits for it, a minute at most, and names nothing that was answered there meanwhile
 
-#### Scenario: A deadline right after the quiet hours
-- **WHEN** an agent asks in the afternoon for an answer until 08:00 of the next day, and the quiet hours end at 08:00
-- **THEN** the ask alerts when it comes
+#### Scenario: An early deadline in another zone than the person's
+- **WHEN** an agent in Karachi asks on Friday for something before 09:05 on Tuesday, and the person is in Istanbul, where that is 07:05
+- **THEN** one alert comes on Monday at 18:00 in Istanbul that says "Needed tomorrow by 07:05", and none on Tuesday
+
+#### Scenario: Asked after that evening hour
+- **WHEN** the same ask comes on Monday at 18:01
+- **THEN** it alerts at once
 
 #### Scenario: The first start with this version
 - **WHEN** a person updates while asks stand under Overdue and Today that alerted before

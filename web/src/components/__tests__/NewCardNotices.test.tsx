@@ -284,6 +284,18 @@ describe('a card whose day has come while the page is open', () => {
     expect(seen()).toEqual([['Pick b', 'Needed today, 20:00 · Print shop · Northwind', 'Open']]);
   });
 
+  it('says on the evening before what has to be done early the next day, and only counts it with one for today', async () => {
+    const WEDNESDAY = '2026-12-30';
+    for (const [index, id] of ['a', 'b'].entries()) cards[index] = card(id, neededOn(WEDNESDAY, new Date(2026, 11, 30, 7 + index, 5).toISOString()));
+    await open();
+    await dayComes({ a: WEDNESDAY });
+    expect(seen()).toEqual([['Pick a', 'Needed tomorrow by 07:05 · Print shop · Northwind', 'Open']]);
+    await dayComes({ b: WEDNESDAY });
+    expect(seen()).toEqual([['2 cards need you by tomorrow morning', 'Pick a, Pick b', 'Open']]);
+    await dayComes({ c: TUESDAY });
+    expect(seen()).toEqual([['3 cards need you', 'Pick a, Pick b, Pick c', 'Open']]);
+  });
+
   it('is named with the others of its morning, and only counted with one that is new', async () => {
     cards.push(card('new'));
     await open();

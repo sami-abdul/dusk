@@ -5,11 +5,11 @@ Needs you shows what can wait under the day on which the person is needed. The a
 ## What Changes
 
 - An ask that is for a later day alerts on that day, once. It says nothing when it comes, and nothing before that day.
-- With a time from which on the person is needed, the alert comes at that time. With a day alone or a deadline it comes at 09:00 on the person's clock, and an hour before a deadline that is earlier than ten. In the quiet hours it waits for their end, as every alert does.
+- With a time from which on the person is needed, the alert comes at that time. With a day alone or a deadline it comes at 09:00 on the person's clock. What has to be done before ten alerts at 18:00 on the evening before, and at once when it comes after that. In the quiet hours it waits for their end, as every alert does.
 - Asks whose alert comes at the same moment are one alert that names them.
 - An ask that was answered, dismissed or moved to another day in the meantime does not alert. One that was moved alerts on its new day.
 - A server that was off at that moment alerts once it runs again.
-- An ask alerts when it comes, as before, where the alert of its day could miss the deadline: when the hour before it is in the quiet hours.
+- Where the quiet hours would hold the alert of the morning until the deadline is near, it comes on the evening before as well, and as the ask comes when they cover that evening too.
 
 ## Capabilities
 
