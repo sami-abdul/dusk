@@ -52,6 +52,23 @@ const NONE_CAN = 'None of your plans can tidy right now';
 export const NONE_NOTE = `${NONE_CAN}. ${BRAND.name} shows a card in Needs You until one can.`;
 const NO_PICK = 'The plan was no longer picked, so nothing more was sent to a model.';
 const PUT_RIGHT = 'Fix one of them in T3, or wait until one has room again.';
+const STOPPED_SHORT = `${BRAND.name} stopped during this run.`;
+const THREW = 'It stopped with an error. The next run tries again.';
+
+/** Sentences one after the other. An empty one is left out. */
+const joined = (...said: (string | null)[]) => said.filter(Boolean).join(' ');
+const some = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`;
+const cleared = (count: number, one: string) => (count ? `Cleared ${some(count, one)}.` : `No ${one}s to clear.`);
+/** What a run did, as Settings lists it. */
+const asksCleared = (count: number) => cleared(count, 'old ask');
+const conversationsCleared = (count: number) => cleared(count, 'answered conversation');
+function toolCards(added: number, closed: number): string {
+  return joined(
+    added ? `Added ${some(added, 'card')} about your tools and sign-ins.` : null,
+    closed ? `Closed ${some(closed, 'card')} about what works again.` : null,
+  ) || 'Nothing new with your tools and sign-ins.';
+}
+
 /** What earlier versions stored, and what is said now. The name of the product is in none of them, since it may change. */
 const OLD_WORDS: readonly (readonly [string, string])[] = [
   ['Tidying waits for you to pick a plan. Until then only the fixed rules run, and nothing is sent to a model.', WAITING_NOTE],
@@ -70,10 +87,40 @@ const OLD_WORDS: readonly (readonly [string, string])[] = [
   ['Automation was interrupted.', INTERRUPTED],
   ['Tidying was interrupted.', INTERRUPTED],
   ['Pick another subscription.', 'Pick another plan.'],
+  ['Reconcile open cards', 'Clear old asks'],
+  ['Reconcile comms waiting list', 'Clear answered conversations'],
+  ['Triage degraded health checks', 'Watch tools and sign-ins'],
+  ['The server stopped during this run.', STOPPED_SHORT],
+  ['The task could not finish.', THREW],
+  ['Open Settings, then Automation & Rules,', `Open Settings, then ${SETTINGS_AUTOMATION_TAB},`],
 ];
-const inTodaysWords = (text: string) => OLD_WORDS.reduce((said, [was, now]) => said.replace(was, now), text);
+/** The same for results with a count. */
+const OLD_COUNTS: readonly (readonly [RegExp, (first: number, second: number) => string])[] = [
+  [/Closed (\d+) superseded or resolved cards\./, asksCleared],
+  [/Cleared (\d+) conversations from the reply queue\./, conversationsCleared],
+  [/Filed (\d+) urgent alerts\. Resolved (\d+) recovered alerts\./, toolCards],
+];
+/** The same for what a run said with its name in it. The name is in today's words by then. */
+const OLD_NAMED: readonly (readonly [RegExp, string])[] = [
+  [/^(Clear old asks|Clear answered conversations|Watch tools and sign-ins|Summarize who waits) is already running\.$/, '“$1” is running already.'],
+  [/^(Clear old asks|Clear answered conversations|Watch tools and sign-ins|Summarize who waits) failed\.$/, '“$1” did not finish.'],
+];
+/**
+ * A run that `failed`, or that goes on to say why it stopped, looked through a part only. A count of zero is
+ * left out there, as a run leaves it out now: it does not mean that there was nothing to do.
+ */
+function inTodaysWords(text: string, failed = false): string {
+  let said = text;
+  for (const [was, now] of OLD_WORDS) said = said.replace(was, now);
+  for (const [was, now] of OLD_COUNTS) {
+    const stopped = failed || said.replace(was, '').trim() !== '';
+    said = said.replace(was, (all, first, second) => (stopped && !/[1-9]/.test(all) ? '' : now(Number(first), Number(second))));
+  }
+  for (const [was, now] of OLD_NAMED) said = said.replace(was, now);
+  return said;
+}
 /** The same for a value that was read back and may be anything. */
-const storedWords = (value: unknown) => (typeof value === 'string' ? inTodaysWords(value) : null);
+const storedWords = (value: unknown, failed = false) => (typeof value === 'string' ? inTodaysWords(value, failed).trim() || null : null);
 const PAUSED = 'Tidying is paused. ';
 
 /** Whether a settings change sets the plan: its provider, model or effort, or clears it. */
@@ -106,14 +153,14 @@ interface TaskContext {
 type TaskResult = { summary: string; error?: string };
 
 const tasks = [
-  { id: 'reconcile_cards', label: 'Reconcile open cards',
-    description: 'Close superseded asks and reviews for merged or closed pull requests.', run: reconcileOpenCards },
-  { id: 'reconcile_comms', label: 'Reconcile comms waiting list',
-    description: 'Check whether you or a teammate already answered each conversation.', run: reconcileComms },
-  { id: 'triage_degraded_health', label: 'Triage degraded health checks',
-    description: 'Flag broken connections and expired logins, then clear recovered alerts.', run: triageHealth },
+  { id: 'reconcile_cards', label: 'Clear old asks',
+    description: 'Closes an ask once a newer one in the same thread takes its place, and a review once its pull request is merged or closed.', run: reconcileOpenCards },
+  { id: 'reconcile_comms', label: 'Clear answered conversations',
+    description: 'Takes a conversation off your list once you or a teammate answered it.', run: reconcileComms },
+  { id: 'triage_degraded_health', label: 'Watch tools and sign-ins',
+    description: 'Adds a card when a tool stops working or a sign-in runs out, and closes it once that works again.', run: triageHealth },
   { id: 'summarize_comms', label: 'Summarize who waits',
-    description: 'Write two sentences and the open points about each person who waits for your answer. The plan reads what you wrote each other, with names, channels, mail subjects and days.',
+    description: 'Writes two sentences and the open points about each person who waits for your answer. The plan reads what you wrote each other, with names, channels, mail subjects and days.',
     run: summarizeComms },
 ];
 
@@ -169,8 +216,8 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
     return {
       id, label, description, enabled: previous?.enabled ?? true,
       lastRunAt: previous?.lastRunAt ?? null, lastStatus: interrupted ? 'error' : previous?.lastStatus ?? 'idle',
-      lastSummary: storedWords(previous?.lastSummary),
-      lastError: interrupted ? 'The server stopped during this run.' : storedWords(previous?.lastError),
+      lastSummary: storedWords(previous?.lastSummary, Boolean(previous?.lastError)),
+      lastError: interrupted ? STOPPED_SHORT : storedWords(previous?.lastError),
       lastDurationMs: previous?.lastDurationMs ?? null,
     };
   });
@@ -207,7 +254,10 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
   const state: AutomationSettingsState = {
     enabled: options.enabled ?? true, ...plan, intervalMinutes: options.intervalMinutes ?? 15, tasks: defaults,
     recentRuns: (Array.isArray(saved.recentRuns) ? saved.recentRuns : []).filter((run) => run && typeof run === 'object').slice(0, 20)
-      .map((run) => ({ ...run, summary: storedWords(run.summary), error: storedWords(run.error) })),
+      .map((run) => ({
+        ...run, taskLabel: storedWords(run.taskLabel) ?? run.taskId,
+        summary: storedWords(run.summary, Boolean(run.error)), error: storedWords(run.error),
+      })),
     updatedAt: saved.updatedAt ?? null,
     providerNote: autoPicked ? WAITING_NOTE : storedWords(saved.providerNote)?.slice(0, 400) ?? null,
     suggestedPlan: suggestedFrom(saved.suggestedPlan),
@@ -251,7 +301,7 @@ export class AutomationService {
   ) {
     ({ state: this.state, picks: this.picks } = initialSettings(store));
     // Reworded in place: a card the person closed stays closed when the next pass writes it again.
-    for (const id of [PICK_CARD_ID, PLAN_CARD_ID]) store.rewordCard(id, inTodaysWords);
+    for (const id of [PICK_CARD_ID, PLAN_CARD_ID]) store.rewordCard(id, (text) => inTodaysWords(text));
     this.save();
   }
 
@@ -546,8 +596,10 @@ export class AutomationService {
     this.store.reconcileWorkstreamsFromOpenCards();
     this.announce();
     return {
-      ok: runs.every((run) => run.status === 'ok'),
-      summary: runs.map((run) => run.summary).join(' ') || 'No tasks enabled.',
+      // One that runs already is none that failed.
+      ok: runs.every((run) => run.status !== 'error'),
+      // Why one failed goes along. Without its plan each fails for the same reason, which is said once.
+      summary: joined(...new Set(runs.flatMap((run) => [run.summary, run.error]))) || 'Everything that tidying does is turned off.',
       settings: this.settings, runs, run: runs[0],
     };
   }
@@ -568,7 +620,7 @@ export class AutomationService {
     };
     if (this.active.has(task.id)) {
       record.status = 'skipped';
-      record.summary = task.label + ' is already running.';
+      record.summary = `“${task.label}” is running already.`;
     } else {
       const controller = new AbortController();
       this.active.set(task.id, controller);
@@ -588,12 +640,12 @@ export class AutomationService {
           },
         });
         record.status = result.error ? 'error' : 'ok';
-        record.summary = result.summary;
+        record.summary = result.summary || null;
         record.error = result.error ?? null;
       } catch {
         record.status = 'error';
-        record.error = 'The task could not finish.';
-        record.summary = task.label + ' failed.';
+        record.error = THREW;
+        record.summary = `“${task.label}” did not finish.`;
       } finally {
         this.active.delete(task.id);
       }
@@ -639,17 +691,21 @@ function currentCard(store: Store, original: InboxCard) {
     !card.metadata.answeredDecisions && JSON.stringify(card.items) === JSON.stringify(original.items);
 }
 
-/** The run's result after a model call: a refused call ends the task quietly with its reason. */
+/**
+ * The run's result after a model call: a refused call ends the task quietly with its reason. `summary` is
+ * what was done until then, or empty: a run that stopped early cannot say that there was nothing to do.
+ */
 function afterCall<T>(result: LlmResult<T>, signal: AbortSignal, summary: string): TaskResult | null {
   if (result.ok && !signal.aborted) return null;
   // Stopped by the send check before anything started: quiet, with the reason.
-  if (!result.ok && result.refused && !signal.aborted) return { summary: summary + ' ' + result.error };
+  if (!result.ok && result.refused && !signal.aborted) return { summary: joined(summary, result.error) };
   return { summary, error: result.ok ? INTERRUPTED : result.error };
 }
 
 async function reconcileOpenCards({ store, config, settings, signal, permit, shown }: TaskContext): Promise<TaskResult> {
   let count = reconcileCards(store);
-  const summary = () => 'Closed ' + count + ' superseded or resolved cards.';
+  const summary = () => asksCleared(count);
+  const soFar = () => (count ? summary() : '');
   if (!configured(settings)) return { summary: summary() };
 
   const groups = groupedCards(store.listCards('open').filter((card) =>
@@ -664,13 +720,13 @@ async function reconcileOpenCards({ store, config, settings, signal, permit, sho
     }).strict();
     const allow = () => permit() ?? (shown().has(workspace) && group.every((card) => currentCard(store, card)) ? null : STOPPED_GONE);
     const before = allow();
-    if (before) return { summary: summary() + ' ' + before };
+    if (before) return { summary: joined(soFar(), before) };
     const result = await runStructuredLlm(config, settings,
       prompt('Find older asks fully superseded by a newer ask in this thread. Keep distinct actions, accounts and reviews.',
         group.map((card) => ({ id: card.id, at: card.askCreatedAt, kind: card.kind,
           asks: card.items.length ? card.items.map((item) => excerpt(item.ask)) : [excerpt(card.summary)] }))),
       objectSchema({ duplicates: arrayOf(objectSchema({ olderId: stringSchema, newerId: stringSchema })) }), validator, signal, allow);
-    const stop = afterCall(result, signal, summary());
+    const stop = afterCall(result, signal, soFar());
     if (stop || !result.ok) return stop!;
     for (const pair of result.data.duplicates) {
       const older = byId.get(pair.olderId)!;
@@ -824,7 +880,8 @@ function stillWaiting(store: Store, batch: readonly CommsItem[]): boolean {
 
 async function reconcileComms({ store, config, settings, signal, permit, shown }: TaskContext): Promise<TaskResult> {
   let count = 0;
-  const summary = () => 'Cleared ' + count + ' conversations from the reply queue.';
+  const summary = () => conversationsCleared(count);
+  const soFar = () => (count ? summary() : '');
   const pending = new Map<string, Array<{ item: CommsItem; evidence: ReconcileCommsEvidence }>>();
   for (const item of store.listComms()) {
     if (item.state !== 'needs_reply' || item.direction !== 'inbound') continue;
@@ -853,7 +910,7 @@ async function reconcileComms({ store, config, settings, signal, permit, shown }
       // disconnected since the run began is never sent.
       const allow = () => permit() ?? (shown().has(workspace) && stillWaiting(store, batch.map((entry) => entry.item)) ? null : STOPPED_GONE);
       const before = allow();
-      if (before) return { summary: summary() + ' ' + before };
+      if (before) return { summary: joined(soFar(), before) };
       // Of the colleagues in the settings, only those who are part of these conversations go along.
       const isPart = (member: string) => batch.some(({ item }) =>
         item.messages?.some(({ sender }) => isOperatorSender(sender, [member])) || item.fullText?.toLowerCase().includes(member.toLowerCase()));
@@ -867,7 +924,7 @@ async function reconcileComms({ store, config, settings, signal, permit, shown }
         }),
         objectSchema({ resolvedIds: arrayOf(stringSchema) }),
         z.object({ resolvedIds: z.array(z.string().refine((id) => byId.has(id))).max(batch.length) }).strict(), signal, allow);
-      const stop = afterCall(result, signal, summary());
+      const stop = afterCall(result, signal, soFar());
       if (stop || !result.ok) return stop!;
       for (const id of result.data.resolvedIds) {
         const entry = byId.get(id)!;
@@ -881,6 +938,7 @@ async function reconcileComms({ store, config, settings, signal, permit, shown }
 
 /** Writes nothing without a plan. The panel then shows what is found without one. */
 async function summarizeComms({ config, settings, planName, signal, permit, shown, comms }: TaskContext): Promise<TaskResult> {
+  if (!settings.enabled) return { summary: 'Tidying is off, so no summary was written.' };
   if (!comms || !configured(settings)) return { summary: 'Pick a plan to get summaries.' };
   return summarizeWhoWaits(comms, {
     name: planName, permit, shown, signal,
@@ -1002,7 +1060,8 @@ async function triageHealth({ store, config, settings, signal, permit }: TaskCon
   }
   let filed = 0;
   for (const card of alerts.values()) if (store.upsertCard(card).isNew) filed++;
-  const summary = () => 'Filed ' + filed + ' urgent alerts. Resolved ' + recovered + ' recovered alerts.';
+  const summary = () => toolCards(filed, recovered);
+  const soFar = () => (filed || recovered ? summary() : '');
   if (configured(settings) && ambiguous.size) {
     const unchanged = () => {
       const now = new Map(store.listHealthChecks().map((c) => [c.id, c]));
@@ -1010,7 +1069,7 @@ async function triageHealth({ store, config, settings, signal, permit }: TaskCon
     };
     const allow = () => permit() ?? (unchanged() ? null : STOPPED_GONE);
     const before = allow();
-    if (before) return { summary: summary() + ' ' + before };
+    if (before) return { summary: joined(soFar(), before) };
     const result = await runStructuredLlm(config, settings,
       prompt('Flag only confirmed login failures or broken connections. Omit transient limits and informational notices.',
         [...ambiguous.values()].map((c) => ({ id: c.id, state: c.state, summary: excerpt(c.summary) }))),
@@ -1020,7 +1079,7 @@ async function triageHealth({ store, config, settings, signal, permit }: TaskCon
       z.object({ alerts: z.array(z.object({
         id: z.string().refine((id) => ambiguous.has(id)), kind: z.enum(['auth_grant', 'connector_alert']),
       }).strict()).max(ambiguous.size) }).strict(), signal, allow);
-    const stop = afterCall(result, signal, summary());
+    const stop = afterCall(result, signal, soFar());
     if (stop || !result.ok) return stop!;
     const current = new Map(store.listHealthChecks().map((c) => [c.id, c]));
     for (const { id, kind } of result.data.alerts) {

@@ -19,7 +19,7 @@ A workspace in the settings MAY name a `context`. Workspaces that name the same 
 - **THEN** that value names its context
 
 ### Requirement: Choose Which Contexts Appear
-Settings SHALL have a Contexts section that lists every context with a switch and the number of items waiting in it. A hidden context SHALL be marked `Hidden · syncing in background`, and `Show all contexts` SHALL bring every one back. The choice SHALL be kept in the database and SHALL reach every open browser at once. A choice that cannot be saved SHALL be undone on screen, with the reason.
+Settings SHALL have a Workspaces section that lists every context with a switch and the number of items waiting in it. A hidden context SHALL be marked `Hidden`, and `Show all workspaces` SHALL bring every one back. The choice SHALL be kept in the database and SHALL reach every open browser at once. A choice that cannot be saved SHALL be undone on screen, with the reason.
 
 #### Scenario: Operator hides a context
 - **WHEN** the operator switches a context off
@@ -35,7 +35,7 @@ Settings SHALL have a Contexts section that lists every context with a switch an
 
 #### Scenario: Every context is hidden
 - **WHEN** the operator hides the last visible context
-- **THEN** Needs you, Workstreams and Comms say `All contexts are hidden` and offer to open Settings, while Health and Settings work as usual
+- **THEN** Needs you, Workstreams and Comms say `All workspaces are hidden` and offer to open Settings, while Health and Settings work as usual
 
 ### Requirement: Hidden Contexts Keep Working
 Hiding a context SHALL change only what the app shows and which alerts it sends. Sync, collectors, trackers, automation and storage SHALL treat it like any other. Its cards SHALL send no push alerts, and showing it again SHALL NOT send the ones it missed. Alerts about the host, such as a broken connector or a machine to pair again, SHALL stay in Needs you while any context is visible, and in Health or Connections when none is.

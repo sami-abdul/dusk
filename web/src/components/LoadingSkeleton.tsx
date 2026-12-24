@@ -571,7 +571,7 @@ export function SettingsSkeleton({
         </div>
       </section>
 
-      {/* Maintenance tasks card */}
+      {/* What tidying does */}
       <section className="divide-y divide-[var(--hairline)] rounded-2xl border border-[var(--hairline)] bg-[var(--surface)]">
         <div className="flex items-center justify-between px-5 py-3.5">
           <SkeletonBone className="h-3.5 w-36" />

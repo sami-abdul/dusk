@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { z } from 'zod';
 import {
-  applyClusterOverrides, CONNECTOR_SEND_POLICIES, machineClusterId, resolveClusterOverrides, defaultOnboardingPreferences, findMergeCycle, HOST_CAPABILITY_NAMES,
+  CONNECTOR_SEND_POLICIES, defaultOnboardingPreferences, HOST_CAPABILITY_NAMES,
   LIVE_EVENT_NAMES, mergePreferences, ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, onboardingStepNumber, ROUTE_KINDS, ROUTE_LABELS,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState, type AutomationTaskConfig,
   type CommsAbout, type CommsItem, type CommsMessage, type CommsPerson, type ContextVisibilityState, type ContextVisibilityUpdate, type DashboardSnapshot, type EnvironmentPatch, type EnvironmentRoute,
@@ -9,7 +9,7 @@ import {
   type HealthCheck, type HealthResponse, type HostCapabilities, type InboxCard, type LinkedEnvironment, type NeedsOperatorItem,
   type OnboardingPreferences, type OnboardingStateDto, type OpenPullRequest, type PairRequest, type PreferenceRule, type RouteHint,
   type StateChanges, type SubscriptionStatus, type T3Coverage, type T3Environment, type T3Project, type ThreadMessageItem,
-  type TimelineUpdatedEvent, type TrackerItem, type TrackerSnapshot, type WorkspaceCluster, type WorkspaceClusterOverride,
+  type TimelineUpdatedEvent, type TrackerItem, type TrackerSnapshot,
   type WorkspaceDefinition, type WorkspaceSummary, type Workstream, type WorkstreamContextUpdate,
 } from '../index.js';
 import * as schemas from '../schemas.js';
@@ -187,84 +187,14 @@ describe('onboarding', () => {
   });
 
   it('gives each caller its own defaults', () => {
-    defaultOnboardingPreferences().workspaceOverrides.push({ clusterId: 'a', label: 'A' });
-    expect(defaultOnboardingPreferences().workspaceOverrides).toEqual([]);
+    defaultOnboardingPreferences().quietHours.start = '01:00';
+    expect(defaultOnboardingPreferences().quietHours.start).toBe('22:00');
   });
 
   it('merges a partial edit and keeps the rest', () => {
     const merged = mergePreferences(defaultOnboardingPreferences(), { quietHours: { start: '23:00' } });
     expect(merged.quietHours).toEqual({ enabled: true, start: '23:00', end: '08:00', timezone: null });
     expect(merged.alerts).toEqual(defaultOnboardingPreferences().alerts);
-  });
-
-  it('finds a merge cycle and folds merged workspaces into their target', () => {
-    expect(findMergeCycle([{ clusterId: 'a', mergeInto: 'b' }, { clusterId: 'b', mergeInto: 'a' }])).not.toBeNull();
-    expect(findMergeCycle([{ clusterId: 'a', mergeInto: 'b' }])).toBeNull();
-    const cluster = (id: string, threadCount: number): WorkspaceCluster => ({
-      id, label: id.toUpperCase(), suggestedLabel: id.toUpperCase(), threadCount, buriedAskCount: 0, projectCount: 1,
-      mergedFrom: [],
-    });
-    const folded = applyClusterOverrides([cluster('a', 2), cluster('b', 3)], [{ clusterId: 'a', mergeInto: 'b' }]);
-    expect(folded.map((c) => [c.id, c.threadCount, c.mergedFrom])).toEqual([['b', 5, ['a']]]);
-  });
-
-  it('applies a choice saved under a machine workspace\'s old plain ID to that machine', () => {
-    const cluster = (id: string, threadCount: number): WorkspaceCluster => ({
-      id, label: id, suggestedLabel: id, threadCount, buriedAskCount: 0, projectCount: 0, mergedFrom: [],
-    });
-    const lab = machineClusterId('ws:lab');
-    const build = machineClusterId('ws:build');
-    // Old IDs, from before machine workspaces had their own: the rename and the merge still land.
-    const old = applyClusterOverrides([cluster(lab, 2), cluster(build, 1)], [
-      { clusterId: 'ws:lab', label: 'Lab' }, { clusterId: 'ws:build', mergeInto: 'ws:lab' },
-    ]);
-    expect(old.map((c) => [c.id, c.label, c.threadCount, c.mergedFrom])).toEqual([[lab, 'Lab', 3, [build]]]);
-    // A project that now has the plain ID keeps its choice, and a choice saved under the machine's own ID wins.
-    const both = applyClusterOverrides([cluster('ws:lab', 4), cluster(lab, 2)], [
-      { clusterId: 'ws:lab', label: 'Lab project' }, { clusterId: 'ws:build', label: 'ignored' },
-    ]);
-    expect(both.map((c) => [c.id, c.label])).toEqual([['ws:lab', 'Lab project'], [lab, lab]]);
-    const own = applyClusterOverrides([cluster(lab, 2)], [{ clusterId: 'ws:lab', label: 'Old' }, { clusterId: lab, label: 'New' }]);
-    expect(own.map((c) => c.label)).toEqual(['New']);
-  });
-});
-
-describe('saved workspace choices across upgrades', () => {
-  const row = (id: string, threadCount = 1): WorkspaceCluster => ({
-    id, label: id, suggestedLabel: id, threadCount, buriedAskCount: 0, projectCount: 0, mergedFrom: [],
-  });
-  const lab = machineClusterId('ws:lab');
-  const build = machineClusterId('ws:build');
-
-  // At f656823 a scan without the history reader named machine workspaces by their plain IDs.
-  const savedAtF656823: WorkspaceClusterOverride[] = [{ clusterId: 'ws:build', mergeInto: 'ws:lab' }, { clusterId: 'ws:lab', label: 'Old' }];
-
-  it('reads a machine choice saved under its plain ID as the machine\'s own, once', () => {
-    expect(resolveClusterOverrides([row(lab), row(build)], savedAtF656823)).toEqual([
-      { clusterId: build, mergeInto: lab }, { clusterId: lab, label: 'Old' },
-    ]);
-    // A choice under the machine's own ID wins over the old one, and a choice for a workspace this scan lacks is kept.
-    expect(resolveClusterOverrides([row(lab)], [{ clusterId: 'ws:lab', label: 'Old' }, { clusterId: lab, label: 'New' }, { clusterId: 'ws:gone', label: 'Kept' }]))
-      .toEqual([{ clusterId: lab, label: 'New' }, { clusterId: 'ws:gone', label: 'Kept' }]);
-  });
-
-  it('keeps a project\'s choice on the project, and a pinned machine choice on the machine when a project of that name appears', () => {
-    // At 8dcd6a4 a machine named like a project was folded into it, so a choice under the plain ID was the project's.
-    const savedAt8dcd6a4: WorkspaceClusterOverride[] = [{ clusterId: 'ws:lab', label: 'Lab project' }];
-    const both = [row('ws:lab', 3), row(lab)];
-    expect(resolveClusterOverrides(both, savedAt8dcd6a4)).toEqual(savedAt8dcd6a4);
-    expect(applyClusterOverrides(both, savedAt8dcd6a4).map((c) => [c.id, c.label])).toEqual([['ws:lab', 'Lab project'], [lab, lab]]);
-    // Once read with only the machine there, the choice carries the machine's ID and never moves.
-    const pinned = resolveClusterOverrides([row(lab)], [{ clusterId: 'ws:lab', label: 'Old' }]);
-    expect(applyClusterOverrides(both, pinned).map((c) => [c.id, c.label])).toEqual([['ws:lab', 'ws:lab'], [lab, 'Old']]);
-  });
-
-  it('drops a translated merge that would loop with one saved under the machine\'s own ID', () => {
-    const saved: WorkspaceClusterOverride[] = [{ clusterId: lab, mergeInto: build }, { clusterId: 'ws:build', mergeInto: 'ws:lab' }];
-    const read = resolveClusterOverrides([row(lab), row(build)], saved);
-    expect(read).toEqual([{ clusterId: lab, mergeInto: build }]);
-    expect(findMergeCycle(read)).toBeNull();
-    expect(applyClusterOverrides([row(lab), row(build)], saved).map((c) => c.id)).toEqual([build]);
   });
 });
 

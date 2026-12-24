@@ -4639,8 +4639,8 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
     expect(html).toContain('id="palette-option-2" role="option" aria-selected="false"');
     // Options expose their visible label, sublabel, urgency badge, and group directly without a mismatched aria-label
     expect(html).not.toContain('aria-label="Task 1,');
-    expect(html).toContain('Automation &amp; cleanup settings');
-    expect(html).toContain('Pick the plan that tidies your inbox');
+    expect(html).toContain('>Settings<');
+    expect(html).toContain('Alerts, your phone, workspaces, and the plan that tidies your inbox');
     expect(html).toContain('>Source 1<');
     expect(html).toContain('>Normal<');
     expect(html).toContain('>Needs you<');
@@ -5233,7 +5233,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
       })
     );
 
-    // Verify expectedItems is captured & sent on plain /reply for decision cards (reply-revision.mjs)
+    // Verify expectedItems is captured & sent on plain /reply for decision cards
     replySpy.mockClear();
     const decisionCard = makeCard({
       id: 'card-plain-reply-items',
@@ -6863,7 +6863,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     expect(findReplacementCard(amberOld, [birchCard, amberNew], prevIds)?.id).toBe(amberNew.id);
     // When Amber completes and only Birch remains, Birch must NOT match as Amber's replacement
     expect(findReplacementCard(amberNew, [birchCard], new Set([birchCard.id, amberNew.id]))).toBeNull();
-    // profile-swap.mjs: URL-only query params (?profile=, ?role=, ?access=), separate domains, account numbers, 2-letter codes, and simultaneous dual renewal
+    // URL-only query params (?profile=, ?role=, ?access=), separate domains, account numbers, 2-letter codes, and simultaneous dual renewal
     const mkAuth = (id: string, summary: string, at: string) =>
       makeCard({ id, threadId: 'swap-room', kind: 'auth_grant', askMessageId: id, askCreatedAt: at, summary, body: summary });
     for (const [label, oldS, peerS, newAmberS, newBirchS] of [
