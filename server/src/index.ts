@@ -9,7 +9,7 @@ import { refusalOf, type NewThread } from './t3-host/new-thread.js';
 import type { T3ProviderLimits } from './t3-host/provider-limits.js';
 import { asksTheSame, choicesFor, choseTheSame, howItEnded, maskIn, questionOf, told, type KeptQuestion } from './t3-host/questions.js';
 import { replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
-import { HostError, textHash, threadId as t3Id, UnknownOutcome } from './t3-host/types.js';
+import { HostError, NoLongerAsked, textHash, threadId as t3Id, UnknownOutcome } from './t3-host/types.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import { SIGN_IN_ANSWERS } from './t3-host/sign-ins.js';
 import fs from 'node:fs';
@@ -4720,7 +4720,8 @@ export async function createApp(opts?: {
     },
   }, async (req, reply) => {
     const { id } = req.params as { id: string };
-    const refuse = (status: number, error: string, isOut = false) => reply.code(status).send({ error, dispatchFailedBeforeDelivery: !isOut });
+    const refuse = (status: number, error: string, { isOut = false, isOver = false } = {}) =>
+      reply.code(status).send({ error, dispatchFailedBeforeDelivery: !isOut, ...(isOver && { isOver }) });
     const asked = cardSignInRequestSchema.safeParse(req.body).data;
     if (!asked) return refuse(400, 'This could not be read, so nothing was sent.');
     if (inFlightCardMutations.has(id)) return reply.code(409).send({ error: 'Another answer to this card is on its way.', repeat: true });
@@ -4733,9 +4734,9 @@ export async function createApp(opts?: {
       const machine = source?.environmentName ?? 'This device';
       if (card.status === 'done') {
         const isOver = closedByThread(card) !== null || /^(?:t3_request_|(?:saved|declined)_in_)/.test(card.resolutionNote ?? '');
-        return refuse(409, isOver ? whyClosed(card.resolutionNote, machine) : 'This card is closed. Open it again to answer.');
+        return refuse(409, isOver ? whyClosed(card.resolutionNote, machine) : 'This card is closed. Open it again to answer.', { isOver });
       }
-      if (signIn.id !== asked.signInId) return refuse(409, ASKS_ANEW);
+      if (signIn.id !== asked.signInId) return refuse(409, ASKS_ANEW, { isOver: true });
       // Only the link says word for word what T3 asks for, and T3 has no command that takes the answer.
       if (!source && !environments.mayAnswer()) return refuse(409, onlyInT3(environments.onlyReads()));
       const kept = source && environments.keepsBack(source);
@@ -4744,7 +4745,7 @@ export async function createApp(opts?: {
         await environments.answerSignIn(card, asked);
       } catch (error) {
         if (!(error instanceof HostError)) throw error;
-        return refuse(error.status, error.message, error instanceof UnknownOutcome);
+        return refuse(error.status, error.message, { isOut: error instanceof UnknownOutcome, isOver: error instanceof NoLongerAsked });
       }
       const { type } = asked.answer;
       if (store.getCardById(id)) {

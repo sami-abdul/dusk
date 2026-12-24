@@ -37,8 +37,9 @@ function Field({ field, input, about, isNamed, isShown, isLast, isLocked, onType
     </label>}
     <div className="relative">
       <input ref={input} id={id} type={hides ? 'password' : 'text'} readOnly={isLocked} data-sign-in-field={field.name ?? ''}
-        // A browser fills a password that it keeps for this address into any other hidden field.
-        autoComplete={hides ? 'one-time-code' : 'off'} {...PRIVATE}
+        // A browser fills a password that it keeps for this address into any other hidden field. It offers to keep a new one
+        // even while its text shows.
+        autoComplete={field.isHidden ? 'one-time-code' : 'off'} {...PRIVATE}
         aria-label={isNamed ? undefined : field.label} aria-required={!field.isOptional} aria-describedby={about}
         placeholder={field.placeholder ?? (isNamed ? undefined : 'Paste or type it here')}
         enterKeyHint={isLast ? 'go' : 'next'} onInput={onType} onKeyDown={onEnter} className={cn(FIELD, field.isHidden && 'pr-11')} />
@@ -87,7 +88,7 @@ function Form({ title, fields, way, place, blocked, isReworded, onAnswer, onMiss
   const [failure, setFailure] = useState<ReplyFailure | null>(null);
   const [isTooLate, setIsTooLate] = useState(false);
   const alive = useRef(true);
-  /** What is on its way, to come back into the fields when none of it went out. It is dropped once nobody is there for that. */
+  /** What is on its way, to come back into the fields when T3 can still get it. It is dropped once nobody is there for that. */
   const sent = useRef<string[] | null>(null);
   const settled = useSettled();
   const about = useId();
@@ -151,11 +152,12 @@ function Form({ title, fields, way, place, blocked, isReworded, onAnswer, onMiss
     } catch (error) {
       const why = replyFailure(error);
       if (!alive.current) return onMissed(why);
-      // It comes back only where none of it went out for certain.
-      if (sent.current && !why.mayHaveArrived) {
+      // It comes back only where none of it went out for certain and T3 still waits for it.
+      const isWanted = !why.mayHaveArrived && !why.isOver;
+      if (sent.current && isWanted) {
         sent.current.forEach((text, at) => { if (inputs.current[at]) inputs.current[at].value = text; });
         look();
-      } else if (answer.type === 'save' && !why.mayHaveArrived) setIsTooLate(true);
+      } else if (answer.type === 'save' && isWanted) setIsTooLate(true);
       setFailure(why);
     } finally {
       sent.current = null;

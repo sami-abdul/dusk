@@ -12,7 +12,7 @@ import {
 } from '@dusk/shared/schemas';
 import { cutText, readableText, shortTitle } from '../long-texts.js';
 import type { T3ProviderLimits } from './provider-limits.js';
-import { codeIn, withoutCodes } from './sign-ins.js';
+import { codeIn, inOrder, withoutCodes } from './sign-ins.js';
 
 // The records the browser sees are shared contracts (`@dusk/shared`). The rest of this file models
 // T3's own protocol, which only the server speaks.
@@ -205,12 +205,19 @@ export const questionItem = z.object({
 }).transform(({ id, requestId, questions, status, questionAnswer }) => ({
   id, requestId, questions, status: status ?? null, answers: questionAnswer?.answers ?? null }));
 export type QuestionItem = z.infer<typeof questionItem>;
+const signInWords = (text: string | null | undefined) => hide(inOrder(text ?? '').trim());
+/** What stands beside a field. T3 sets no limit to it, and only its own card shows a longer one. */
+const besideField = z.string().max(300);
 const signInField = z.object({
-  name: z.string().min(1), label: z.string(), placeholder: z.string().nullish(), secret: z.boolean().nullish(), optional: z.boolean().nullish(),
+  // T3 names them like this. This server reads no request with `__proto__` in it.
+  name: z.string().regex(/^[A-Za-z][\w.-]{0,99}$/), label: besideField, placeholder: besideField.nullish(), secret: z.boolean().nullish(), optional: z.boolean().nullish(),
 }).transform(({ name, label, placeholder, secret, optional }): SignInField => (
-  { name, label: hide(label.trim()) || name, placeholder: hide(placeholder?.trim() ?? '') || null, isHidden: secret !== false, isOptional: optional === true }));
-/** T3 takes the values by the names of their fields, so two of one name could not both be given. */
-const signInFields = z.array(signInField).min(1).max(50).refine((all) => new Set(all.map(({ name }) => name)).size === all.length);
+  { name, label: signInWords(label) || name, placeholder: signInWords(placeholder) || null, isHidden: secret !== false, isOptional: optional === true }));
+/** T3 takes the values by the names of their fields, so two of one name could not both be given. Agents can ask for eight. */
+const signInFields = z.array(signInField).min(1).max(20).refine((all) => new Set(all.map(({ name }) => name)).size === all.length);
+/** The one value of a request that names none. */
+const oneField = (label: string, hint: string | null | undefined): SignInField[] | undefined => (besideField.nullish().safeParse(hint).success
+  ? [{ name: null, label, placeholder: signInWords(hint) || null, isHidden: true, isOptional: false }] : undefined);
 const maybeText = z.string().nullish().catch(null);
 const askedFor = {
   id: threadId, runId: maybeText, reason: z.string().catch(''), url: maybeText, startedAt: maybeText, updatedAt: maybeText, completedAt: maybeText,
@@ -240,12 +247,11 @@ export const signInItem = z.discriminatedUnion('type', [
     requestedAccess: maybeText }),
 ]).transform((item): SignIn => {
   const url = item.url ? pageOf(item.url.trim()) : null;
-  const reason = hide(readableText(item.reason).trim());
+  const reason = signInWords(readableText(item.reason));
   const isSecret = item.type === 'secret_request';
   const code = isSecret ? codeIn(`${reason}\n${item.label}`) : null;
-  const label = withoutCodes(hide(cutText(((isSecret ? item.label : item.label ?? item.hint) ?? '').trim(), 300)), code, url);
-  const one = isSecret ? [{ name: null, label, placeholder: hide(item.placeholder?.trim() ?? '') || null, isHidden: true, isOptional: false }] : [];
-  const fields = isSecret && item.fields != null ? signInFields.safeParse(item.fields).data : one;
+  const label = withoutCodes(cutText(signInWords(isSecret ? item.label : item.label ?? item.hint), 300), code, url);
+  const fields = !isSecret ? [] : item.fields == null ? oneField(label, item.placeholder) : signInFields.safeParse(item.fields).data;
   const isHidden = [reason, label, ...(fields ?? []).flatMap((field) => [field.label, field.placeholder])].some((text) => text?.includes('[masked:'));
   // A person has to know who gets what they type. Of a way that is new here, only T3 can say it.
   const isKnown = isSecret ? item.delivery == null || item.delivery === 'file' : !item.requestedAccess;
@@ -336,6 +342,8 @@ export const streamEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('runtime-request.updated'), threadId, request: runtimeRequest, sequence }),
   z.object({ type: z.literal('question.updated'), threadId, item: z.custom<QuestionItem>() }),
   z.object({ type: z.literal('sign-in.updated'), threadId, item: z.custom<SignIn>(), sequence }),
+  // T3 has no sign-in by that ID any more, so nobody can say how it ended.
+  z.object({ type: z.literal('sign-in.gone'), threadId, id: threadId }),
   z.object({ type: z.literal('run.updated'), threadId, run, sequence }),
   z.object({ type: z.literal('queue.updated'), threadId, run }),
   z.object({ type: z.literal('projection'), threadId, projection, sequence }),
@@ -357,6 +365,8 @@ export class HostError extends Error {
 export const notGiven = () => new HostError('T3 did not give the earlier messages.', 502);
 /** The reply went out and T3 did not say what became of it. After any other error nothing was sent. */
 export class UnknownOutcome extends HostError {}
+/** T3 did not take the answer, because it no longer waits for it: what was asked is over, or is something else by now. */
+export class NoLongerAsked extends HostError {}
 export class AuthError extends HostError {
   constructor(message = 'T3 ended this connection. Connect this machine again.') { super(message, 403); }
 }

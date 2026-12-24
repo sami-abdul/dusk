@@ -29,7 +29,7 @@ async function give(d: Dusk, answer: SignInAnswer, asked: object = {}) {
   const { id, metadata } = await card(d);
   const signIn = signInOf({ metadata })!;
   const { status, body } = await d.call('POST', `/cards/${encodeURIComponent(id)}/sign-in`, { signInId: signIn.id, mark: signIn.form?.mark ?? 'a'.repeat(64), answer, ...asked });
-  return { status, error: body.error as string | undefined, mayHaveArrived: body.mayHaveArrived as boolean | undefined };
+  return { status, error: body.error as string | undefined, mayHaveArrived: body.mayHaveArrived as boolean | undefined, isOver: body.isOver as boolean | undefined };
 }
 
 /** Another machine whose agent waits for a sign-in, and the inbox that shows its card. */
@@ -40,6 +40,16 @@ async function waiting(entry: object = SIGN_IN, prepare: (t3: Machine) => void =
   const d = await dusk(t3);
   await shown(d);
   return { t3, d, id };
+}
+
+/** Opens a page, which hears all news from now on. Returns where the server is. */
+async function open(d: Dusk, hears: (part: string) => void) {
+  const page = new AbortController();
+  pages.push(page);
+  const origin = await d.app.listen({ port: 0, host: '127.0.0.1' });
+  const stream = await fetch(`${origin}/api/events`, { signal: page.signal });
+  void (async () => { for await (const part of stream.body!.pipeThrough(new TextDecoderStream())) hears(part); })().catch(() => undefined);
+  return origin;
 }
 
 describe('An answer to a sign-in, over the link', () => {
@@ -66,6 +76,13 @@ describe('An answer to a sign-in, over the link', () => {
     expect(t3.state.given).toEqual([]);
     expect(await give(d, { type: 'save', values: { user: 'ann@example.com ', password: TYPED, team: ' ' } })).toMatchObject({ status: 200 });
     expect(t3.state.given.map(({ answer }) => answer)).toEqual([{ type: 'save', values: { user: 'ann@example.com', password: TYPED } }]);
+  });
+
+  it('gives a value also by a name that means something in JavaScript', async () => {
+    const { t3, d } = await waiting({ ...SIGN_IN, fields: [{ name: 'constructor', label: 'Name' }, { name: 'prototype', label: 'Type' }] });
+    const values = { constructor: 'ann', prototype: TYPED };
+    expect(await give(d, { type: 'save', values })).toMatchObject({ status: 200 });
+    expect(t3.state.given.map(({ answer }) => answer)).toEqual([{ type: 'save', values }]);
   });
 
   it('can be that the person gives nothing', async () => {
@@ -115,7 +132,7 @@ describe('An answer to a sign-in, over the link', () => {
     const { t3, d } = await waiting();
     const before = signInOf(await card(d))!;
     t3.rewants('build', (entry) => ({ ...entry, ...change }));
-    expect(await give(d, SAVE)).toMatchObject({ status: 409, error: 'T3 changed what it asks for. Read it again, then answer.' });
+    expect(await give(d, SAVE)).toMatchObject({ status: 409, error: 'T3 changed what it asks for. Read it again, then answer.', isOver: true });
     expect(t3.state.given).toEqual([]);
     // The card has the new words by then, and takes an answer to those.
     expect(signInOf(await card(d))?.form?.mark).not.toBe(before.form!.mark);
@@ -134,16 +151,45 @@ describe('An answer to a sign-in, over the link', () => {
     'does not go out once it was %s in T3, and the card says so', async (how, note, error) => {
       const { t3, d } = await waiting();
       t3.wantsNoMore('build', how, { quietly: true });
-      expect(await give(d, SAVE)).toMatchObject({ status: 409, error });
+      expect(await give(d, SAVE)).toMatchObject({ status: 409, error, isOver: true });
       expect(t3.state.given).toEqual([]);
       expect(await closed(d)).toMatchObject({ note });
-      expect(await give(d, SAVE)).toMatchObject({ status: 409, error });
+      expect(await give(d, SAVE)).toMatchObject({ status: 409, error, isOver: true });
     });
+
+  it.each([['before it goes out', 0], ['as T3 refuses it', 1]] as const)('closes the card when T3 has the request no more, %s', async (_when, count) => {
+    const { t3, d, id } = await waiting();
+    const gone = { status: 409, error: 'T3 no longer waits for this.', mayHaveArrived: undefined, isOver: true };
+    if (count) t3.state.refuses = () => { t3.forgets('build'); return 'not_found'; };
+    else t3.forgets('build');
+    expect(await give(d, SAVE)).toEqual(gone);
+    expect(t3.state.given).toHaveLength(count);
+    expect(await closed(d)).toEqual({ note: 't3_request_completed', signIn: { id, kind: 'secret', label: 'Northwind packages' } });
+    // T3's list named it last, and that is older news.
+    t3.send({ kind: 'thread.updated', sequence: ++t3.state.sequence, location: 'active', thread: t3.rows.get('build') });
+    await later();
+    expect((await card(d)).status).toBe('done');
+    expect(await give(d, SAVE)).toEqual(gone);
+  });
+
+  it('stays open for one that T3 has in a form that nobody here can read', async () => {
+    const { t3, d } = await waiting();
+    t3.rewants('build', ({ secretStatus: _gone, ...entry }) => entry as never);
+    expect(await give(d, SAVE)).toEqual({ status: 409, error: NOT_TAKEN, mayHaveArrived: undefined, isOver: undefined });
+    // So it does for one of another thread, which T3 never gives by itself.
+    t3.rewants('build', (entry) => ({ ...entry, secretStatus: 'pending', threadId: 'other' }));
+    expect(await give(d, SAVE)).toMatchObject({ status: 409, error: NOT_TAKEN });
+    await later();
+    expect([(await card(d)).status, t3.state.given]).toEqual(['open', []]);
+  });
 
   it('does not go into a thread that was archived meanwhile', async () => {
     const { t3, d } = await waiting();
     t3.hold({ ...t3.rows.get('build')!, archivedAt: at(20) });
     expect(await give(d, SAVE)).toMatchObject({ status: 403 });
+    // T3 always says how a thread stands. Where it does not, nothing goes out either.
+    t3.state.hidesThread = true;
+    expect(await give(d, SAVE)).toMatchObject({ status: 403, error: 'Thread unavailable.' });
     expect(t3.state.given).toEqual([]);
   });
 
@@ -159,10 +205,16 @@ describe('An answer to a sign-in, over the link', () => {
 
   it('says that T3 did not take it, and leaves the card open', async () => {
     const { t3, d } = await waiting();
+    const STOPPED = 'The agent that asked has stopped, so it takes no answer any more.';
     t3.state.refuses = 'store_failed';
-    expect(await give(d, SAVE)).toEqual({ status: 409, error: NOT_TAKEN, mayHaveArrived: undefined });
+    expect(await give(d, SAVE)).toEqual({ status: 409, error: NOT_TAKEN, mayHaveArrived: undefined, isOver: undefined });
     t3.state.refuses = 'agent_stopped';
-    expect(await give(d, SAVE)).toMatchObject({ status: 409, error: 'The agent that asked has stopped, so it takes no answer any more.' });
+    expect(await give(d, SAVE)).toMatchObject({ status: 409, error: STOPPED });
+    // T3 can name more than one thing that went wrong, and not say of each what it was.
+    const wrong = (error: object) => ({ _tag: 'Fail', error });
+    t3.state.quotes = () => ({ _tag: 'Exit', exit: { _tag: 'Failure', cause: [wrong({}), wrong({ reason: 'agent_stopped' })] } });
+    expect(await give(d, SAVE)).toMatchObject({ status: 409, error: STOPPED });
+    t3.state.quotes = null;
     // Somebody answered in T3 at the same moment.
     t3.state.refuses = () => { t3.wantsNoMore('build', 'declined', { quietly: true }); return 'already_answered'; };
     expect((await card(d)).status).toBe('open');
@@ -173,7 +225,7 @@ describe('An answer to a sign-in, over the link', () => {
   it('says that it is not known whether it arrived when T3 does not answer, and then goes by what T3 says', async () => {
     const { t3, d } = await waiting();
     t3.state.loses = true;
-    const unknown = { status: 503, error: UNKNOWN, mayHaveArrived: true };
+    const unknown = { status: 503, error: UNKNOWN, mayHaveArrived: true, isOver: undefined };
     expect(await give(d, SAVE)).toEqual(unknown);
     expect((await card(d)).status).toBe('open');
     t3.state.loses = false;
@@ -223,6 +275,8 @@ describe('What takes no answer to a sign-in from here', () => {
   it.each([
     ['a page that is none', { url: 'javascript:alert(1)' }], ['a field that is new here', { fields: [{ name: 'user', kind: 'something new' }] }],
     ['a way to the agent that is new here', { delivery: 'letter' }], ['two fields of one name', { fields: [FIELDS[0], FIELDS[0]] }],
+    ['a name that no request can have', { fields: [{ name: '__proto__', label: 'Name' }] }], ['a name without an end', { fields: [{ name: 'n'.repeat(101), label: 'Name' }] }],
+    ['a label without an end', { fields: [{ name: 'user', label: 'Name '.repeat(61) }] }], ['a hint without an end', { placeholder: 'Paste it. '.repeat(31) }],
   ])('is a request with %s, since not all of it can be shown', async (_what, change) => {
     const { t3, d } = await waiting({ ...SIGN_IN, ...change });
     const signIn = signInOf(await card(d));
@@ -263,6 +317,44 @@ describe('A sign-in on this computer that its history reader found', () => {
     expect(await closed(d)).toMatchObject({ note: 'saved_in_dusk' });
     expect(Object.values(await d.board())).toHaveLength(1);
   });
+
+  it('says that T3 is away while the link is, and keeps its fields where they are', async () => {
+    const { t3, d } = await here(SIGN_IN, true);
+    const now = async () => { const { form, isAway } = signInOf(await card(d))!; return { mark: form?.mark, isAway }; };
+    await vi.waitFor(async () => expect((await now()).mark).toBeTruthy(), { timeout: 5000 });
+    const { mark } = await now();
+    expect(await now()).toEqual({ mark, isAway: undefined });
+    let heard = '';
+    await open(d, (part) => { heard += part; });
+    t3.state.away = true;
+    t3.drop();
+    // A page that is open hears of it by itself.
+    await vi.waitFor(() => expect(heard).toContain('"isAway":true'), { timeout: 8000 });
+    expect(await now()).toEqual({ mark, isAway: true });
+    expect(await give(d, SAVE)).toMatchObject({ status: 503, error: 'Studio cannot be reached right now.', mayHaveArrived: undefined, isOver: undefined });
+    t3.state.away = false;
+    // The fields stay all the time. What a person typed would go with them.
+    const marks = new Set<string | undefined>();
+    await vi.waitFor(async () => {
+      const { mark: still, isAway } = await now();
+      marks.add(still);
+      expect(isAway).toBeUndefined();
+    }, { timeout: 15_000, interval: 5 });
+    await later();
+    expect([...marks, (await now()).mark]).toEqual([mark, mark]);
+    expect(await give(d, SAVE)).toMatchObject({ status: 200 });
+    expect(t3.state.given).toHaveLength(1);
+  }, 30_000);
+
+  it('says so too when T3 is away as this app starts', async () => {
+    const { t3, history, d } = await here(SIGN_IN, true);
+    await d.close();
+    t3.state.away = true;
+    const again = await dusk(null, d.dbPath, history.config);
+    await again.sync.syncNow(false);
+    const signIn = signInOf(await card(again))!;
+    expect([signIn.words?.reason, signIn.form, signIn.kept, signIn.isAway]).toEqual([expect.stringContaining('read the packages'), undefined, undefined, true]);
+  }, 30_000);
 });
 
 describe('What a person types for a sign-in', () => {
@@ -277,11 +369,7 @@ describe('What a person types for a sign-in', () => {
     d.app.log.level = 'trace';
     const log = Object.getOwnPropertySymbols(d.app.log).map((symbol) => (d.app.log as never)[symbol] as { write?: unknown } | null).find((one) => typeof one?.write === 'function')!;
     log.write = keep;
-    const page = new AbortController();
-    pages.push(page);
-    const origin = await d.app.listen({ port: 0, host: '127.0.0.1' });
-    const stream = await fetch(`${origin}/api/events`, { signal: page.signal });
-    void (async () => { for await (const part of stream.body!.pipeThrough(new TextDecoderStream())) keep(part); })().catch(() => undefined);
+    const origin = await open(d, keep);
     return { heard, post: async (id: string, body: string, type = 'application/json') => {
       const res = await fetch(`${origin}/api/cards/${encodeURIComponent(id)}/sign-in`, { method: 'POST', body, headers: { 'Content-Type': type } });
       const text = await res.text();

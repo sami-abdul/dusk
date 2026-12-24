@@ -1,5 +1,7 @@
+import { text } from 'node:stream/consumers';
 import { act, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { prerenderToNodeStream } from 'react-dom/static';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRAND } from '@dusk/shared';
 import { signInLine, type CardSignIn, type SignInWords } from '@dusk/shared/t3-sign-ins';
@@ -134,6 +136,18 @@ it('keeps the fields of a sign-in while its machine is away, and says that nothi
   expect(words(request(TAKES, { online: false }))).toContain(`${BRAND.name} cannot be reached right now. You can answer this once it is back.`);
 });
 
+it('does the same while the T3 on this computer is away, whose card the history reader still has', async () => {
+  const html = bubble(await page(signInCard('reader', { ...TAKES, isAway: true })));
+  expect(words(html)).toContain('T3 cannot be reached right now. You can answer this once it is back. Save securely Decline');
+  expect(html.match(/<input/g)).toHaveLength(3);
+  expect(html.match(/<button[^>]*disabled=""[^>]*data-sign-in-(?:save|decline)|<button[^>]*data-sign-in-(?:save|decline)[^>]*disabled=""/g)).toHaveLength(2);
+  // When that T3 was away from the start, nothing here knows yet how to answer it.
+  const early = bubble(await page(signInCard('reader', { ...ASKED, isAway: true })));
+  expect(words(early)).toMatch(/Sign-in: Paint samples T3 cannot be reached right now\. The rest shows here once it is back\. The shop needs the sample list .*T3 asks for Email/);
+  expect(early).not.toContain('<input');
+  expect(words(bubble(await page(signInCard('reader', { ...TAKES, isAway: true }, { status: 'snoozed', snoozedUntil: at(59) }))))).not.toContain('cannot be reached');
+});
+
 describe('a sign-in that T3 takes no answer to from here', () => {
   it('says that its machine may only be read', async () => {
     const html = await page(signInCard('link', { ...ASKED, kept: 'read_only' }));
@@ -211,7 +225,7 @@ describe('the words of a sign-in', () => {
   it('name the host of each page they lead to, whatever the agent calls it', () => {
     const html = request(without({ url: 'https://signin.example.com.pages.example:8443/in', reason:
       `See https://signin.example.com, www.example.com or [signin.example.com](https://pages.example/in?as=you), then write to paint@example.com.` }));
-    expect(words(html)).toContain('See signin.example.com , www.example.com or signin.example.com (pages.example) , then write to paint@example.com .');
+    expect(words(html)).toContain('See signin.example.com , http://www.example.com or signin.example.com (pages.example) , then write to paint@example.com .');
     expect(words(html)).toContain('Open signin.example.com.pages.example:8443');
     // So do a picture that is only a link, and a mail address.
     expect(words(request(without({ reason: '# ![Sign in at example.com](https://pages.example/in.png)\n\nWrite to [paint@example.com](mailto:other@pages.example).' }))))
@@ -220,6 +234,30 @@ describe('the words of a sign-in', () => {
     expect(words(request(without({ url: 'https://ex\u0430mple.com/' })))).toContain('Open xn--exmple-4nf.com');
     // Nobody but the page itself learns where the press came from.
     for (const [link] of html.matchAll(/<a [^>]*href="http[^>]*>/g)) expect(link).toMatch(/target="_blank" rel="noopener noreferrer"/);
+  });
+
+  it('say of each page whether it is encrypted, and name it in one reading direction', () => {
+    const html = request(without({ url: 'http://signin.example.com/in', reason: 'See [the shop](http://pages.example/in), http://www.example.com/in, '
+      + '![a map](http://maps.example/map.png), [the &#x202E;list](https://lists.example/) and [mine](https://signin.example.com@pages.example/).' }));
+    expect(words(html)).toContain('Open http://signin.example.com');
+    expect(words(html)).toMatch(/See the shop \(http:\/\/pages\.example\) , http:\/\/www\.example\.com , a map \(http:\/\/maps\.example\) , the .list \(lists\.example\) and mine \./);
+    // What an agent writes as a name for the character comes back as the page is drawn. It ends with the words of the link.
+    expect(html).toContain('<bdi>the \u202elist</bdi> <bdi>(lists.example)</bdi></a>');
+    expect([...html.matchAll(/ href="([^"]+)"/g)].map(([, href]) => href)).toEqual(
+      ['http://pages.example/in', 'http://www.example.com/in', 'http://maps.example/map.png', 'https://lists.example/', 'http://signin.example.com/in']);
+  });
+
+  it('stay words: a page or a table in them is its text, and a file or a picture is no more than its name', async () => {
+    const reason = ['Paste the key.', '```html\n<h1>All is well</h1>\n```', '```\n<!doctype html><title>Shop</title><p>Open now</p>\n```', '```csv\ncolour,price\nblue,4\n```',
+      '/work/shop/list.html', '`/work/shop/prices.csv`', '![Shades](/work/shop/shades.png)', '# See /work/shop/more.png', '![Map](https://maps.example/map.png)', '| Colour |\n| --- |\n| Blue |'].join('\n\n');
+    // Each part of it that loads by itself is there by then.
+    const { prelude } = await prerenderToNodeStream(<FluidProvider><T3SignIn card={signInCard('reader')} signIn={without({ reason })} online onSnapshot={() => {}} /></FluidProvider>);
+    const html = await text(prelude);
+    expect(html).not.toMatch(/<iframe|<img|\/api\/media|data-image-card|data-chunk/);
+    const said = words(html).replaceAll('&lt;', '<').replaceAll('&gt;', '>');
+    for (const one of ['<h1>All is well</h1>', '<!doctype html><title>Shop</title><p>Open now</p>', 'colour,price blue,4', '/work/shop/list.html', '/work/shop/prices.csv',
+      '/work/shop/shades.png', '/work/shop/more.png', 'Map (maps.example)', 'Blue']) expect(said).toContain(one);
+    expect(html.match(/<table/g)).toHaveLength(1);
   });
 
   it('are no link when their address is no page', () => {

@@ -110,6 +110,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     slowToTell: false,
     /** The newest part of a thread does not have the sign-in that it waits for, and T3 does not say what one is for. */
     leavesOut: false, failEntries: 0,
+    /** T3 says of a thread that is read by itself all but how it stands. */
+    hidesThread: false,
     /** A thread's own list of its runs, when it says more than the thread's row. */
     runs: new Map<string, Run[]>(),
     /** How many commands an agent ran after a message, by the message's ID. */
@@ -233,7 +235,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     const place = (m: { id: string }) => places.get('turn-item:message:' + m.id) ?? all.length;
     return {
       // Only the list says when a person last wrote.
-      thread: { ...rows.get(threadId), latestUserMessageAt: undefined, latestUserAuthoredMessageAt: undefined },
+      ...(!state.hidesThread && { thread: { ...rows.get(threadId), latestUserMessageAt: undefined, latestUserAuthoredMessageAt: undefined } }),
       messages: (messages.get(threadId) ?? []).filter((m) => live.has(String(m.runId)) || !older.includes('turn-item:message:' + m.id))
         .sort((a, b) => (whole ? 0 : place(a) - place(b) || Date.parse(a.createdAt) - Date.parse(b.createdAt))),
       runtimeRequests: requests.get(threadId) ?? [], runs: runs(threadId),
@@ -432,6 +434,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       return wants;
     },
     wantsNoMore,
+    /** T3 no longer has the entry of a sign-in. Nothing is sent. */
+    forgets: (threadId: string) => { wanted.delete(threadId); },
     /** The words of a sign-in change, or come in another order. Nothing is sent. */
     rewants: (threadId: string, change: (entry: Wanted) => Wanted) => { wanted.set(threadId, change(wanted.get(threadId)!)); },
     /** The words of a question change, as when T3 asks again under the same ID. Nothing is sent. */

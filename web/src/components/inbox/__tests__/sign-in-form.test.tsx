@@ -88,8 +88,8 @@ const turn = (visibilityState: 'hidden' | 'visible') => act(async () => {
   document.dispatchEvent(new Event('visibilitychange'));
 });
 const minutes = (count: number) => act(async () => { await vi.advanceTimersByTimeAsync(count * 60_000); });
-const refusal = (mayHaveArrived: boolean, error = 'T3 on Studio did not take this answer.') =>
-  Object.assign(new ApiError(error, mayHaveArrived ? 503 : 409), { outcome: { repeat: false, mayHaveArrived } });
+const refusal = (mayHaveArrived: boolean, error = 'T3 on Studio did not take this answer.', more: Partial<ReplyFailure> = {}) =>
+  Object.assign(new ApiError(error, mayHaveArrived ? 503 : 409), { outcome: { repeat: false, mayHaveArrived, ...more } });
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -136,7 +136,7 @@ describe('the fields of a sign-in', () => {
     await type('dana@example.com', TYPED);
     boxes[1]!.focus();
     await act(async () => (parts()[1]!.onShow as () => void)());
-    expect(looks()).toMatch(/type="text"[^>]*data-sign-in-field="password" autoComplete="off"/);
+    expect(looks()).toMatch(/type="text"[^>]*data-sign-in-field="password" autoComplete="one-time-code"/);
     expect(looks()).toContain('aria-pressed="true"');
     expect(boxes[1]!.setSelectionRange).toHaveBeenCalledWith(2, 5);
     await turn('hidden');
@@ -217,6 +217,17 @@ describe('what a person types for a sign-in', () => {
       expect(inBoxes()).toEqual(['', '', '']);
       expect(words()).toMatch(/Not known yet whether your answer arrived .* T3 takes only the first one, so you can give it again\./);
     }
+  });
+
+  it('does not come back when T3 waits for it no more, and is not said to be gone for another reason', async () => {
+    await open();
+    await type('dana@example.com', TYPED);
+    answer = async () => { throw refusal(false, 'T3 no longer waits for this.', { isOver: true }); };
+    await save();
+    expect(inBoxes()).toEqual(['', '', '']);
+    expect(words()).toContain('Not sent T3 no longer waits for this.');
+    expect(words()).not.toContain('out of sight');
+    expect(button('save').disabled).toBe(true);
   });
 
   it('does not come back after a "Decline" that did not go out', async () => {

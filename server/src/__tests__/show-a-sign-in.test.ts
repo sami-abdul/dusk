@@ -190,13 +190,15 @@ describe('A sign-in that T3 asks for, over the link', () => {
     const d = await dusk(null, dbPath);
     const found = await card(d);
     expect(found).toMatchObject({ id, status: 'open', summary: 'Sign-in: Northwind packages' });
-    expect(signInOf(found)).toEqual({ id: 'turn-item:asked:build', kind: 'secret', label: 'Northwind packages' });
+    expect(signInOf(found)).toEqual({ id: 'turn-item:asked:build', kind: 'secret', label: 'Northwind packages', isAway: true });
     t3.state.away = false;
-    expect((await vi.waitFor(async () => {
+    const now = await vi.waitFor(async () => {
       const now = await card(d);
       expect(signInOf(now)?.words).toBeTruthy();
       return now;
-    }, { timeout: 15_000 })).id).toBe(id);
+    }, { timeout: 15_000 });
+    expect(now.id).toBe(id);
+    expect(signInOf(now)).not.toHaveProperty('isAway');
     expect(d.alerts).toEqual([]);
   }, 20_000);
 

@@ -350,7 +350,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit, onPart?: () =
           uncertainConfirmation = err.uncertainConfirmation === true;
           if (err.retryable === false) retryable = false;
           if (typeof err.messageId === 'string' && err.messageId) messageId = err.messageId;
-          outcome = { repeat: err.repeat === true, mayHaveArrived: err.mayHaveArrived === true };
+          outcome = { repeat: err.repeat === true, mayHaveArrived: err.mayHaveArrived === true, isOver: err.isOver === true };
           if (err.code === LATER_ACTIVITY_CODE) {
             laterActivity = readDraftLaterActivity(err.laterActivity) ?? undefined;
           }
@@ -835,3 +835,6 @@ export function safeHttpUrl(raw: string | null | undefined): string | null {
   }
   return null;
 }
+
+/** Whose page an address opens, as a person reads it. One that is not encrypted says so in front. */
+export const siteOf = ({ protocol, host }: URL): string => (protocol === 'http:' ? `http://${host}` : host);

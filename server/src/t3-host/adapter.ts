@@ -924,16 +924,18 @@ export class T3HostAdapter {
     return request ? { ...request, answers: request.answers ?? item?.answers, item: item?.requestId === requestId ? item : null } : null;
   }
 
-  /** What T3 has just now of a sign-in that it asks for. Null when it has none by that ID. */
-  async signIn(threadId: string, itemId: string): Promise<SignIn | null> {
+  /** What T3 has just now of a sign-in that it asks for. Null when it has none by that ID, undefined when it cannot be read here. */
+  async signIn(threadId: string, itemId: string): Promise<SignIn | null | undefined> {
     if (!this.client?.ready || !this.connected) throw offline();
     return this.client.signIn(threadId, itemId);
   }
 
   /** Hands T3 what `decide` makes of what T3 says of a sign-in just now. It sends nothing when that fails, and never waits for a machine that is away. */
-  async answerSignIn(threadId: string, itemId: string, decide: (now: SignIn | null) => SignInAnswer): Promise<void> {
+  async answerSignIn(threadId: string, itemId: string, decide: (now: SignIn | null | undefined) => SignInAnswer): Promise<void> {
     const client = this.answering();
     const [{ live }, now] = await Promise.all([client.question(threadId, null), client.signIn(threadId, itemId)]);
+    // Every T3 says how a thread stands. One of which that is not known gets nothing that a person typed.
+    if (!live.thread) throw new HostError('Thread unavailable.', 403);
     this.checkThread(live, threadId);
     const answer = decide(now);
     if (!askerStillIn()) throw new HostError(SIGNED_OUT, 409);

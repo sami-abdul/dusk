@@ -52,6 +52,8 @@ export interface CardSignIn {
   form?: SignInForm;
   /** Why T3 takes no answer to it from here at all: there is no link to that T3, or one that may only read. */
   kept?: 'not_connected' | 'read_only';
+  /** The link to that T3 is away, so no answer gets there now. The history reader can still read what this computer's T3 asked. */
+  isAway?: true;
 }
 
 /** The line that a list, a title and an alert have for it. */
