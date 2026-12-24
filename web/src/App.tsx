@@ -27,6 +27,7 @@ import {
 import { SignInPage } from '@/components/access/SignInPage';
 import { AwayStrip } from '@/components/away/AwayStrip';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
+import { NewCardNotices } from '@/components/NewCardNotices';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import type { CommsJump } from '@/components/comms/useAskedConversation';
 import { DuskLogo } from '@/components/DuskLogo';
@@ -960,6 +961,7 @@ export function App() {
       />
     ));
   const reconnecting = sseDisconnected && !away && !authRequired;
+  const cardInView = view === 'inbox' && cardShown ? selectedCardId : null;
   const brand = (
     <span className="flex min-w-0 items-center gap-2">
       <span className="flex size-6 shrink-0 items-center justify-center">
@@ -1034,8 +1036,11 @@ export function App() {
             maxVisible={noticesAtOnce}
             frontRef={notice}
             onJumpToCard={openFromNotice}
-            openCardId={view === 'inbox' && cardShown ? selectedCardId : null}
+            openCardId={cardInView}
           />
+        )}
+        {!authRequired && (
+          <NewCardNotices snapshot={snapshot} phone={phone} covered={onboardingOpen} openCardId={cardInView} tallHead={view === 'comms'} onOpen={openFromNotice} />
         )}
 
         <div

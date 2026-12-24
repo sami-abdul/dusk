@@ -869,7 +869,7 @@ describe('a draft and its Inbox card stay together', { timeout: 60_000 }, () => 
     expect(cardOf(draft.id).status).toBe('open');
   });
 
-  it('closes a card that asks for the two drafts of its message with the first one, while the second waits in Comms', async () => {
+  it('keeps a card that asks for the two drafts of its message until the second is confirmed too', async () => {
     say('m-two', 'assistant', draftText('Dana Reyes', 'Email', 'Hello Dana, here is the plan.',
       '1. Send the Email draft to Dana Reyes 2. Send the WhatsApp draft to Dana Reyes')
       .replace('NEEDS YOU', '**Draft for Dana Reyes, WhatsApp**\n\nHi Dana, see the mail.\n\nNEEDS YOU'));
@@ -878,7 +878,9 @@ describe('a draft and its Inbox card stay together', { timeout: 60_000 }, () => 
     expect(cardOf(em).items).toHaveLength(2);
     expect((await confirm(em)).statusCode).toBe(200);
     await sync();
-    expect([cardOf(em).status, state(em), state(wa)]).toEqual(['done', 'approved', 'pending_review']);
+    expect([cardOf(em).status, state(em), state(wa)]).toEqual(['open', 'approved', 'pending_review']);
+    expect((await confirm(wa)).statusCode).toBe(200);
+    expect([cardOf(em).status, state(wa)]).toEqual(['done', 'approved']);
   });
 
   it.each(['done', 'hidden'])('archives the draft when its card is marked %s, and brings it back with the card', async (status) => {
@@ -1129,6 +1131,22 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
     await sync();
     expect(drafts()).toEqual([]);
     expect(server.store.listCards('open')).toEqual([]);
+  });
+
+  it.each([
+    ['takes its card along', DANA, []],
+    ['leaves its card open for what else that asks', DANA.replace('Send the WhatsApp draft to Dana Reyes', '1. Send the draft 2. Pick the menu'), ['open']],
+    ['leaves its card open when that asks for something else', DANA.replace('Send the WhatsApp draft to Dana Reyes', 'Pick the menu'), ['open']],
+  ])('%s when the new version of a draft that was sent back comes without a question', async (_what, first, left) => {
+    say('m-1', 'assistant', first);
+    const [draft] = await start();
+    expect((await revise(draft.id, 'Say confirmed.')).statusCode).toBe(200);
+    say('m-2', 'assistant', '**Draft for Dana Reyes, WhatsApp**\n\nHi Dana, the venue is confirmed for Friday.', { at: new Date(Date.now() + 1000).toISOString() });
+    for (const _again of [1, 2]) {
+      await sync();
+      expect(drafts().map((d) => d.fullText)).toEqual(['Hi Dana, the venue is confirmed for Friday.']);
+      expect(server.store.listCards('open').map((c) => c.status)).toEqual(left);
+    }
   });
 
   it.each([
