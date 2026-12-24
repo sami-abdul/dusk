@@ -10,4 +10,4 @@
 ## 2. Checks
 
 - [x] 2.1 Tests for the results of a run, for stored words, for both sentences of 1.5 and for Command-K
-- [ ] 2.2 Pictures of Settings, Command-K, Workstreams and the screen with everything hidden, before and after, light and dark, on a phone too
+- [x] 2.2 Pictures of Settings, Command-K, Workstreams and the screen with everything hidden, before and after, light and dark, on a phone too

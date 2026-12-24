@@ -10,7 +10,7 @@ The app SHALL call an area of work a workspace wherever it names one, and SHALL 
 
 #### Scenario: Hiding an area of work
 - **WHEN** the person hides Personal in Settings
-- **THEN** the switch is under "Workspaces", and once all of them are hidden the other screens say "All workspaces are hidden"
+- **THEN** the switch is under "Workspaces", and once all of them are hidden the other screens say "All workspaces are hidden" and the filter by workspace says "None visible"
 
 #### Scenario: Moving a project in Workstreams
 - **WHEN** the person opens the menu on a project's row

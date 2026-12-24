@@ -81,7 +81,7 @@ import {
   getActionableHealthSummary,
   isSnapshotStale,
 } from '@/lib/badges';
-import { areAllContextsHidden } from '@/lib/contexts-api';
+import { allWorkspacesLabel, areAllContextsHidden } from '@/lib/contexts-api';
 import { lazyPart, loadAhead } from '@/lib/chunk-recovery';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
@@ -854,7 +854,7 @@ export function App() {
 
   const workspaceTabs = useMemo(() => {
     const base = [
-      { value: 'all', label: snapshot?.contextVisibility?.hiddenContextIds.length ? 'All visible' : 'All' },
+      { value: 'all', label: allWorkspacesLabel(snapshot) },
     ];
     if (!snapshot) return base;
     return [

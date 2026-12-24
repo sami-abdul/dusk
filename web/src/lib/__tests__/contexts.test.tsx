@@ -10,7 +10,7 @@ import { AllContextsHidden } from '@/components/settings/AllContextsHidden';
 import { ContextsSection } from '@/components/settings/ContextsSection';
 import { isValidDashboardSnapshot } from '@/lib/api';
 import { computeRailBadges } from '@/lib/badges';
-import { areAllContextsHidden } from '@/lib/contexts-api';
+import { allWorkspacesLabel, areAllContextsHidden } from '@/lib/contexts-api';
 import { FluidProvider } from '@/lib/fluid-provider';
 import type { ContextVisibilityEntry, DashboardSnapshot, InboxCard } from '@/lib/types';
 
@@ -300,6 +300,8 @@ describe('the rest of the app', () => {
     expect([snapshotWith(), snapshotWith('Studio'), snapshotWith('alpha', 'Studio')].map(areAllContextsHidden))
       .toEqual([false, false, true]);
     expect(areAllContextsHidden({ ...snapshotWith(), contextVisibility: undefined })).toBe(false);
+    expect([null, snapshotWith(), snapshotWith('Studio'), snapshotWith('alpha', 'Studio')].map(allWorkspacesLabel))
+      .toEqual(['All', 'All', 'All visible', 'None visible']);
     const openSettings = vi.fn();
     const empty = AllContextsHidden({ onOpenSettings: openSettings });
     expect(markup(empty)).toContain('All workspaces are hidden');

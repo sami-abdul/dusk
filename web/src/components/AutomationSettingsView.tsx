@@ -832,12 +832,8 @@ export function AutomationSettingsView({
                       )}
                     >
                       <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="min-w-0 flex-1">
+                        <div className="min-w-0 flex-1 basis-full sm:basis-0">
                           <div className="flex flex-wrap items-center gap-2">
-                            <SlidersHorizontal
-                              className="size-3.5 shrink-0 text-[var(--ink-tertiary)]"
-                              aria-hidden
-                            />
                             <h3
                               className="text-[14px] leading-[20px] text-[var(--ink)]"
                               style={{ fontVariationSettings: '"wght" 600' }}
@@ -877,7 +873,7 @@ export function AutomationSettingsView({
                           )}
                         </div>
 
-                        <div className="flex shrink-0 items-center gap-2.5">
+                        <div className="flex w-full shrink-0 items-center justify-between gap-2.5 sm:w-auto">
                           <Button
                             type="button"
                             size="compact"

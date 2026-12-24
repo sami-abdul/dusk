@@ -1148,6 +1148,7 @@ async function main() {
       await toggle('ws-alpha');
       await toggle('ws-beta');
       await waitBadge('inbox', 0);
+      equal(await js(allLabel), 'None visible', 'the sidebar does not call hidden workspaces visible');
       for (const view of ['inbox', 'workstreams', 'comms']) {
         await goTo(view);
         await until(`Boolean(document.querySelector('[data-all-contexts-hidden]'))`, `${view} says every workspace is hidden`);
