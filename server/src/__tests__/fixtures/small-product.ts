@@ -9,7 +9,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const STAND_INS = path.join(REPO, 'server/src/__tests__/fixtures/small-product');
@@ -30,9 +30,11 @@ const FILES: Record<string, string> = {
   'server/src/index.js': `
     import fs from 'node:fs';
     import http from 'node:http';
+    import path from 'node:path';
     import { loadConfig } from './config.js';
     import { Store } from './db.js';
     import { localUrl } from './start-checks.js';
+    import { folderOf, isBeingUpdated } from '${pathToFileURL(path.join(REPO, 'server/src/build-info.ts'))}';
     export function start() {
       const config = loadConfig();
       const data = new URL('../../data/', import.meta.url);
@@ -51,8 +53,15 @@ const FILES: Record<string, string> = {
         fs.writeFileSync(note, JSON.stringify({ pid: process.pid, url: localUrl(config), build: id, parent }));
         console.log('version', store.version, 'is up');
       });
-      process.on('SIGTERM', () => { store.db.close(); fs.rmSync(note, { force: true }); process.exit(0); });
-      process.on('SIGINT', () => { store.db.close(); fs.rmSync(note, { force: true }); process.exit(0); });
+      const stop = () => {
+        store.db.close();
+        fs.rmSync(note, { force: true });
+        // What the real server tells its open pages at this moment.
+        fs.appendFileSync(process.env.HOME + '/../stops', isBeingUpdated(folderOf(path.resolve(import.meta.dirname, '../..'))) + '\\n');
+        process.exit(0);
+      };
+      process.on('SIGTERM', stop);
+      process.on('SIGINT', stop);
     }
   `,
   // Each version adds a line to the inbox when it opens it, so a test can read which ones used it.
@@ -241,6 +250,11 @@ export class SmallProduct {
       console.log(JSON.stringify(db.prepare('SELECT version FROM used ORDER BY rowid').all().map((row) => row.version)));
     `, path.join(folder, 'data', 'command-inbox.sqlite')], { encoding: 'utf8' });
     return JSON.parse(out) as number[];
+  }
+
+  /** For each time a version of the program was stopped, whether it knew that an update did it. */
+  stops(): boolean[] {
+    return fs.readFileSync(path.join(this.dir, 'stops'), 'utf8').trim().split('\n').map((word) => word === 'true');
   }
 
   running(folder: string): { pid: number; url: string; build: string } | null {
