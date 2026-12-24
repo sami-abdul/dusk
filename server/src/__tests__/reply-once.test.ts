@@ -1,7 +1,8 @@
-import { cpSync } from 'node:fs';
+import { cpSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hashReplyText, matchDispatchedReplies } from '../collectors/t3.js';
+import { T3HostAdapter } from '../t3-host/adapter.js';
 import { replyIds } from '../t3-host/reply-ids.js';
 import type { InboxCard } from '../types.js';
 import { at, cleanUp, command, fakeT3, folder, later, NEEDS, pair, start, startInbox, type FakeT3 } from './fixtures/one-thread.js';
@@ -293,6 +294,60 @@ describe('An answer to a card of this device is one message in T3', () => {
     const word = 'Go with your default: use blue';
     expect(t3.answers()).toEqual([word, 'Hold on, what does that cost?', word]);
     expect(status()).toBe('done');
+  });
+
+  it('sends a default once when Dusk was killed before it had noted what it sends', async () => {
+    const { t3, inbox, card } = await laptop({ recommendedDefault: 'use blue', reversibleDefault: true });
+    const take = (one: typeof inbox) => one.post(`/api/cards/${card.id}/take-default`, { expectedAskMessageId: card.askMessageId });
+    const dir = folder();
+    // The disk as it is when the default is about to be noted. After that moment this Dusk does nothing more.
+    vi.spyOn(inbox.store, 'recordDispatchedReply').mockImplementationOnce(() => {
+      cpSync(path.dirname(inbox.dbPath), dir, { recursive: true });
+      throw new Error('killed');
+    });
+    await take(inbox);
+    expect(t3.answers()).toEqual([]);
+    const later = await startInbox(t3, { own: true, dbPath: path.join(dir, path.basename(inbox.dbPath)) });
+    expect(await take(later)).toMatchObject({ status: 200, ok: true });
+    expect(await take(later)).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual(['Go with your default: use blue']);
+    expect(later.store.getCardById(card.id)?.status).toBe('done');
+  });
+
+  it('says that a default may have arrived when nobody knows, and sends it again once the person has looked in the thread', async () => {
+    const { cli, sent } = command('echo "socket hang up" >&2; exit 1');
+    const { t3, inbox, card, status } = await laptop({ recommendedDefault: 'use blue', reversibleDefault: true }, { cli, scopes: ['orchestration:read'] });
+    const take = (more: object = {}) => inbox.post(`/api/cards/${card.id}/take-default`, { expectedAskMessageId: card.askMessageId, ...more });
+    expect(await take()).toMatchObject({ status: 502, mayHaveArrived: true });
+    const again = await take();
+    expect(again).toMatchObject({ status: 409, mayHaveArrived: true, error: expect.stringContaining('may already have reached the agent') });
+    expect(again.repeat).toBeUndefined();
+    expect(sent()).toHaveLength(1);
+    writeFileSync(cli, '#!/bin/sh\necho \'{"messageId":"named-by-t3"}\'\n');
+    expect(await take({ confirmNotDelivered: true })).toMatchObject({ status: 200, ok: true });
+    expect(status()).toBe('done');
+    expect(await take()).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual([]);
+  });
+
+  it('takes no default that changed while T3 was asked about the first try', async () => {
+    for (const [next, answer, said] of [
+      ['command lost', { status: 409, mayHaveArrived: true, error: expect.stringContaining('The ask changed') }, []],
+      ['answer lost', { status: 200, ok: true, askSuperseded: true }, ['Go with your default: use blue']],
+    ] as const) {
+      const { t3, inbox, card, status } = await laptop({ recommendedDefault: 'use blue', reversibleDefault: true });
+      const take = () => inbox.post(`/api/cards/${card.id}/take-default`, { expectedAskMessageId: card.askMessageId });
+      t3.state.next = next;
+      expect(await take()).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+      await inbox.online();
+      const holds = T3HostAdapter.prototype.holds;
+      vi.spyOn(T3HostAdapter.prototype, 'holds').mockImplementationOnce(function (this: T3HostAdapter, ...args) {
+        inbox.store.upsertCard(filed(t3, { recommendedDefault: 'use green', reversibleDefault: true }));
+        return holds.apply(this, args);
+      });
+      expect(await take()).toMatchObject(answer);
+      expect([t3.answers(), status()]).toEqual([said, 'open']);
+    }
   });
 
   it('says that it may have arrived when the ask moved on before it could go out again, because a slow T3 can still write it', async () => {

@@ -7,8 +7,8 @@ import { personTimeZone } from '../person-time.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { askPushAlias, pushKey, runKey } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
-import { isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, LEFT_LIST, NOT_PENDING, OUT_OF_SIGHT, RECOVERED,
-  type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
+import { isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, LEFT_LIST, MAYBE_ASKED_SINCE, NOT_PENDING, OUT_OF_SIGHT, RECOVERED,
+  REWORDED, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
 import type { Environment } from './types.js';
 
@@ -40,6 +40,9 @@ export function whyClosed(note: string | null, machine: string): string {
     case NOT_PENDING: return 'T3 no longer waits for this.';
     case RECOVERED: return 'The agent has gone on since this run failed.';
     case OUT_OF_SIGHT: return 'So much happened in this thread since that nothing shows whether somebody answered. Look in T3, and answer there.';
+    case MAYBE_ASKED_SINCE:
+      return 'So much happened in this thread since that the agent may wait for something else by now. Look in T3, or answer in your own words.';
+    case REWORDED: return 'The agent changed this question. Read it again, then answer.';
     case MACHINE_REMOVED: return `${machine} was taken out of Connections.`;
     default: return 'The agent has moved on from this question.';
   }

@@ -56,6 +56,10 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
     window: 40,
     /** T3's list speaks of the newest message already, and a read does not hold it yet. */
     hidesNewest: false,
+    /** T3's list tells nothing of what happens in the thread, so only a read of it does. */
+    silent: false,
+    /** The agent works on what it is sent until it writes something. */
+    works: false,
     title: 'Header colour', updatedAt: at(0), archivedAt: null as string | null,
     /** What the session may do, as the code it was paired with allows. */
     scopes: ['orchestration:read', 'orchestration:operate'],
@@ -67,7 +71,8 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
   const say = (role: Said['role'], text: string, { id: messageId = randomUUID() as string, by = role === 'user' ? 'user' : 'agent' } = {}) => {
     const now = at(++minute);
     messages.push({ id: messageId, role, text, createdBy: by, createdAt: now, updatedAt: now, streaming: false });
-    if (role === 'user') runs.push({ id: 'run-' + minute, status: 'completed', startedAt: now, userMessageId: messageId });
+    if (role === 'user') runs.push({ id: 'run-' + minute, status: state.works ? 'running' : 'completed', startedAt: now, userMessageId: messageId });
+    else for (const run of runs) run.status = 'completed';
     state.updatedAt = now;
     return messageId;
   };
@@ -103,8 +108,10 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
   });
   const sockets = new WebSocketServer({ server, path: '/ws' });
   let list: { socket: WebSocket; requestId: string } | undefined;
-  const update = () => list?.socket.send(JSON.stringify({ _tag: 'Chunk', requestId: list.requestId,
-    values: [{ kind: 'thread.updated', location: 'active', thread: row() }] }));
+  const update = () => {
+    if (!state.silent) list?.socket.send(JSON.stringify({ _tag: 'Chunk', requestId: list.requestId,
+      values: [{ kind: 'thread.updated', location: 'active', thread: row() }] }));
+  };
   sockets.on('connection', (socket) => {
     socket.on('message', (data) => {
       const { _tag, tag, payload, id: requestId } = JSON.parse(data.toString());
@@ -159,6 +166,13 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
     otherAgent(text: string) { const messageId = say('user', text, { by: 'agent' }); update(); return messageId; },
     /** The agent goes on for so many messages, and only then the list says that the thread changed. */
     goesOn(count: number) { for (let i = 1; i <= count; i++) say('assistant', `Still at it, step ${i}.`); update(); },
+    /** A message that was there already says something else from now on, under the same ID. */
+    edits(messageId: string, text: string) {
+      const said = messages.find((m) => m.id === messageId)!;
+      state.updatedAt = said.updatedAt = at(++minute);
+      said.text = text;
+      update();
+    },
     /** T3 takes a message out of the thread, such as when a person goes back in it. */
     drops(messageId: string) { messages.splice(messages.findIndex((m) => m.id === messageId), 1); update(); },
     /** T3 sends its list row for the thread again. */

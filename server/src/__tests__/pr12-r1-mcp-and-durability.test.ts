@@ -2220,6 +2220,22 @@ describe('durable client request IDs', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('finds a default that reached T3 late once the person has looked, and sends it no second time', async () => {
+    const db = fixtureProjection();
+    const { send, submit } = await fixture();
+    server!.store.upsertCard({ ...cardInput(), items: [], recommendedDefault: 'Use three retries', reversibleDefault: true });
+    const action = { url: '/api/cards/card-one/take-default', body: { expectedAskMessageId: 'ask-one' } };
+    send.mockResolvedValueOnce(lost);
+    expect((await submit(action)).statusCode).toBe(502);
+    echo(db, 'late-echo', send.mock.calls[0][2]);
+    const again = await submit(action);
+    expect([again.statusCode, again.json().mayHaveArrived]).toEqual([409, true]);
+    const looked = await submit({ ...action, body: { ...action.body, confirmNotDelivered: true } });
+    expect(looked.json()).toMatchObject({ ok: true, messageId: 'late-echo', askSuperseded: false });
+    expect(server!.store.getCardById('card-one')?.status).toBe('done');
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it('verifies long decisions from full message text even after a page of newer turns', async () => {
     const db = fixtureProjection();
     const { send, submit } = await fixture();

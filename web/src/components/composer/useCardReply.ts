@@ -525,6 +525,8 @@ export function useCardReply({
   );
 
   const inFlight = useRef(false);
+  const draftRef = useRef(decision.draft);
+  draftRef.current = decision.draft;
   const noteRef = useRef<string>(decision.draft.note);
   noteRef.current = decision.draft.note;
   const askChangedRef = useRef(decision.draft.askChanged);
@@ -1082,9 +1084,13 @@ export function useCardReply({
             });
           }
         } else if (action === 'conflict') {
-          resolveUnconfirmedOutboxItems(card.id, clientRequestId);
-          writeUnconfirmed(card.id, null);
-          if (mounted.current) setUnconfirmedState(null);
+          // A retried reply is in its record alone, so the record leaves once its words are back on the card.
+          // When the card is no longer open here, it stays for the next look at it.
+          const settle = () => {
+            resolveUnconfirmedOutboxItems(card.id, clientRequestId);
+            writeUnconfirmed(card.id, null);
+            if (mounted.current) setUnconfirmedState(null);
+          };
           if (isApiErr && err.retryable === false) {
             cardToast.warning('Check original thread in T3', {
               ...toastLink,
@@ -1098,17 +1104,27 @@ export function useCardReply({
                   ? `${message} Loaded the latest answers and kept your remaining draft.`
                   : 'Another tab or sync already answered or updated one or more items. Nothing was sent.',
             });
+          } else {
+            cardToast.error('This card changed', { ...toastLink, description: message });
+          }
+          if (original && !mounted.current) return false;
+          if (payload.selections.length > 0) {
             void api
               .getSnapshot()
               .then((fresh) => {
                 onSnapshot(fresh);
-                const freshCard = fresh.cards.find((c) => c.id === card.id);
-                if (!freshCard) return;
+                return fresh.cards.find((c) => c.id === card.id);
+              })
+              .catch(() => undefined)
+              .then((seen) => {
+                const freshCard = seen ?? card;
                 const reconciled = reconcileDecisionDraftAfterConflict({
-                  currentDraft: decision.draft,
+                  currentDraft: draftRef.current,
                   previousDraft: decision.draft,
                   submittedDecisions: payload.selections,
                   submittedNote: payload.note,
+                  submittedAskId: expectedAskMessageId,
+                  submittedItems: card.items,
                   refreshedCard: freshCard,
                 });
                 if (mounted.current && boundAskRef.current.cardId === card.id) {
@@ -1116,10 +1132,11 @@ export function useCardReply({
                 } else {
                   writeStored(card.id, reconciled, freshCard.items);
                 }
-              })
-              .catch(() => undefined);
+                settle();
+              });
           } else {
-            cardToast.error('This card changed', { ...toastLink, description: message });
+            if (original) keepReplyText(original);
+            settle();
             void refresh();
           }
         } else {

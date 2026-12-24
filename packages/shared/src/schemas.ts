@@ -541,6 +541,8 @@ export const cardDecideRequestSchema = z.object({
 
 /** `POST /api/cards/:id/take-default`. The body is optional. */
 export const takeDefaultRequestSchema = z.object({
+  /** The person looked in the thread and did not find an earlier try. */
+  confirmNotDelivered: z.boolean().optional(),
   expectedAskMessageId: askMessageId.optional(),
   expectedItems: z
     .array(

@@ -12,7 +12,7 @@ import { DraftConfirmBar } from '@/components/composer/DraftConfirmBar';
 import { LaterActivityNotice } from '@/components/composer/LaterActivityNotice';
 import { PromptComposer, type PromptComposerHandle } from '@/components/composer/PromptComposer';
 import { useCardReply } from '@/components/composer/useCardReply';
-import { useMessageQueue, type QueueDispatchPayload } from '@/components/composer/useMessageQueue';
+import { getCardOutboxItems, useMessageQueue, type QueueDispatchPayload } from '@/components/composer/useMessageQueue';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES } from '@/components/inbox/card-actions';
 import { HideCardForm, type HideCardFormProps } from '@/components/inbox/HideCardForm';
@@ -23,7 +23,7 @@ import {
   reconcileDecisionDraftAfterConflict,
   type DecisionDraft,
 } from '@/components/decision/logic';
-import { useDecisionDraft, writeStored } from '@/components/decision/useDecisionDraft';
+import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { parseT3RuntimeRequest, safeT3Link, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
@@ -304,13 +304,15 @@ export function CardDetail({
     };
   }, []);
 
-  const lastClearedDecisionDraftRef = useRef<{ cardId: string; draft: DecisionDraft } | null>(null);
+  const lastClearedDecisionDraftRef = useRef<{ cardId: string; draft: DecisionDraft; items: InboxCard['items'] } | null>(null);
   const handledDecisionConflictIdsRef = useRef<Set<string>>(new Set());
   const [decisionConflict, setDecisionConflict] = useState<{
     cardId: string;
     askMessageId: string | null;
     message: string;
     keptUnansweredCount: number;
+    /** Something typed is in the reply box now. */
+    keptNote: boolean;
     nonRetryable?: boolean;
   } | null>(null);
 
@@ -327,7 +329,7 @@ export function CardDetail({
     disableInternalPolling: true,
     online,
     onClearComposer: () => {
-      lastClearedDecisionDraftRef.current = { cardId: card.id, draft: decisionRef.current.draft };
+      lastClearedDecisionDraftRef.current = { cardId: card.id, draft: decisionRef.current.draft, items: card.items };
       decision.clear();
       clearAfterEnqueueRef.current();
     },
@@ -381,7 +383,9 @@ export function CardDetail({
   // Two-tab stale decision conflict recovery: when POST /api/cards/:id/decide rejects with 409,
   // refresh /api/snapshot immediately, surface a clear conflict alert/toast ("nothing was sent"),
   // render Tab B's confirmed answers without keeping them reopened, and preserve Tab A's staged
-  // choices for items that are STILL unanswered after the refresh.
+  // choices for items that are STILL unanswered after the refresh. The refused message leaves the
+  // queue once its words are back on the card. Until then a reload or another card loses nothing:
+  // the pane finds the message there when it opens again.
   useEffect(() => {
     const failedConflict = messageQueue.items.find(
       (item) =>
@@ -395,10 +399,7 @@ export function CardDetail({
     handledDecisionConflictIdsRef.current.add(failedConflict.id);
     const conflictCardId = card.id;
     const conflictAskId = card.askMessageId ?? null;
-    const previousDraft =
-      lastClearedDecisionDraftRef.current?.cardId === conflictCardId
-        ? lastClearedDecisionDraftRef.current.draft
-        : null;
+    const cleared = lastClearedDecisionDraftRef.current?.cardId === conflictCardId ? lastClearedDecisionDraftRef.current : null;
     const submittedDecisions = failedConflict.payload.decisions ?? [];
     const submittedNote = failedConflict.text;
     const submittedFiles = failedConflict.payload.files ?? [];
@@ -408,12 +409,12 @@ export function CardDetail({
         : 'Another tab or sync already answered or updated one or more items on this card.';
 
     const isNonRetryable = failedConflict.nonRetryable === true;
-    messageQueue.cancelQueued(failedConflict.id);
     setDecisionConflict({
       cardId: conflictCardId,
       askMessageId: conflictAskId,
       message: detailMessage,
       keptUnansweredCount: 0,
+      keptNote: false,
       nonRetryable: isNonRetryable,
     });
     cardToast.warning(
@@ -424,49 +425,37 @@ export function CardDetail({
       }
     );
 
-    void api
-      .getSnapshot()
-      .then((fresh) => {
-        onSnapshot(fresh);
-        const freshCard = fresh.cards.find((c) => c.id === conflictCardId) ?? card;
-        const reconciled = reconcileDecisionDraftAfterConflict({
-          currentDraft: decisionRef.current.draft,
-          previousDraft,
-          submittedDecisions,
-          submittedNote,
-          refreshedCard: freshCard,
-        });
-        const keptUnansweredCount = Object.values(reconciled.rows).filter(
-          (row) => row.choice !== null || row.text.trim().length > 0
-        ).length;
-        if (mountedDetailRef.current && cardRef.current.id === conflictCardId) {
-          decisionRef.current.replaceDraft(reconciled);
-          if (submittedFiles.length > 0 && freshCard.status === 'open') {
-            restoreFilesRef.current(submittedFiles);
-          }
-          setDecisionConflict((prev) =>
-            prev && prev.cardId === conflictCardId
-              ? { ...prev, askMessageId: freshCard.askMessageId ?? null, keptUnansweredCount }
-              : prev
-          );
-        } else {
-          writeStored(conflictCardId, reconciled, freshCard.items);
-        }
-      })
-      .catch(() => {
-        const fallback = reconcileDecisionDraftAfterConflict({
-          currentDraft: decisionRef.current.draft,
-          previousDraft,
-          submittedDecisions,
-          submittedNote,
-          refreshedCard: cardRef.current,
-        });
-        if (mountedDetailRef.current && cardRef.current.id === conflictCardId) {
-          decisionRef.current.replaceDraft(fallback);
-        } else {
-          writeStored(conflictCardId, fallback, card.items);
-        }
+    const look = api.getSnapshot().then((fresh) => {
+      onSnapshot(fresh);
+      return fresh.cards.find((c) => c.id === conflictCardId);
+    });
+    void look.catch(() => undefined).then((seen) => {
+      const refused = getCardOutboxItems(conflictCardId).some((item) => item.id === failedConflict.id && item.delivery === 'failed');
+      if (!refused || !mountedDetailRef.current || cardRef.current.id !== conflictCardId) return;
+      const freshCard = seen ?? cardRef.current;
+      const reconciled = reconcileDecisionDraftAfterConflict({
+        currentDraft: decisionRef.current.draft,
+        previousDraft: cleared?.draft,
+        submittedDecisions,
+        submittedNote,
+        submittedAskId: failedConflict.payload.expectedAskMessageId,
+        submittedItems: cleared?.items ?? card.items,
+        refreshedCard: freshCard,
       });
+      decisionRef.current.replaceDraft(reconciled);
+      if (submittedFiles.length > 0 && freshCard.status === 'open') {
+        restoreFilesRef.current(submittedFiles);
+      }
+      messageQueue.cancelQueued(failedConflict.id);
+      const keptUnansweredCount = Object.values(reconciled.rows).filter(
+        (row) => row.choice !== null || row.text.trim().length > 0
+      ).length;
+      setDecisionConflict((prev) =>
+        prev && prev.cardId === conflictCardId
+          ? { ...prev, askMessageId: freshCard.askMessageId ?? null, keptUnansweredCount, keptNote: reconciled.note.trim() !== '' }
+          : prev
+      );
+    });
   }, [messageQueue.items, messageQueue.cancelQueued, card, onSnapshot, toastLink]);
 
   useEffect(() => {
@@ -1871,6 +1860,7 @@ export function CardDetail({
                     {decisionConflict.keptUnansweredCount > 0
                       ? ` Your draft for ${decisionConflict.keptUnansweredCount} unanswered ${decisionConflict.keptUnansweredCount === 1 ? 'item was' : 'items were'} kept.`
                       : ''}
+                    {decisionConflict.keptNote ? ' What you wrote is in the reply box.' : ''}
                   </p>
                 </div>
                 <Button
