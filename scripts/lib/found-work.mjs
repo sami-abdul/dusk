@@ -63,7 +63,7 @@ export function foundWork(nowMs = Date.now()) {
   const workstreams = [
     stream('shop', 'northwind', 'Online shop', 'The shop where people order coffee and change their deliveries.', 'needs_you',
       'Two reviews wait for you, and one task is late.', ['Review the checkout in one step', checkout.url], 12 * MINUTE, {
-        waitsOn: ['Theo'], asks: 1,
+        asks: 1,
         context: 'The new shop, live since October. Everything about the checkout, the order emails and the product photos belongs here.\n\nPriya and Kofi build it, Theo reviews. The app for the baristas is a project of its own.',
         waits: [
           waits('you', 'review', checkout.title, '#214', ago(2 * HOUR), checkout.url),
@@ -97,7 +97,7 @@ export function foundWork(nowMs = Date.now()) {
         ],
       }),
     stream('prices', 'northwind', 'Price list', 'One list of prices for the shop, the cafés and the resellers.', 'waiting',
-      'Ready to go live once Dana sends the January prices.', ['Put the new prices in'], 3 * DAY, {
+      'Everything waits for Dana\'s blocked task “January prices”.', null, 3 * DAY, {
         waitsOn: ['Dana'], waits: [waits('Dana', 'answer', 'January prices', 'NW-133', ago(3 * DAY))],
         places: [place('p6', 'repository', 'northwind/price-list'), place('p20', 'linear', 'Operations', { by: 'start', text: 'Prices' })],
         tasks: [task('NW-133', 'January prices', 'Blocked', 'Dana Reyes', 3 * DAY)],
@@ -108,7 +108,7 @@ export function foundWork(nowMs = Date.now()) {
 
     stream('relaunch', 'harbor', 'Website relaunch', 'A new website for the architects, in English and German.', 'needs_you',
       'The launch waits for your yes to 12 January.', ['Answer the question about the launch date'], HOUR, {
-        waitsOn: ['Elif'], asks: 1, waits: [waits('Elif', 'answer', 'Photos of the harbour house', 'WEB-27', ago(6 * DAY))],
+        asks: 1, waits: [waits('Elif', 'answer', 'Photos of the harbour house', 'WEB-27', ago(6 * DAY))],
         places: [place('p8', 'repository', 'harbor-studio/website'), place('p9', 'plane', 'Website')],
         tasks: [
           task('WEB-31', 'German texts for the team page', 'In progress', 'Noor Haddad', HOUR, { priority: 'high' },
@@ -118,7 +118,7 @@ export function foundWork(nowMs = Date.now()) {
       }),
     stream('archive', 'harbor', 'Project archive', 'All buildings since 1998 in one place, with plans and photos.', 'moving',
       '180 of 240 projects are moved over.', ['Check the photos from 2019'], 5 * HOUR, {
-        waitsOn: ['Noor'], waits: [waits('Noor', 'review', 'Read old plan files', '#12', ago(5 * HOUR), `${HOST}/harbor-studio/archive/pull/12`)],
+        waits: [waits('Noor', 'review', 'Read old plan files', '#12', ago(5 * HOUR), `${HOST}/harbor-studio/archive/pull/12`)],
         places: [place('p10', 'repository', 'harbor-studio/archive')],
         tasks: [task('WEB-19', 'Move the projects from 2019', 'In progress', 'Noor Haddad', 5 * HOUR)],
         pullRequests: [pull('harbor-studio/archive', 12, 'Read old plan files', 'Noor Haddad')],
@@ -145,7 +145,7 @@ export function foundWork(nowMs = Date.now()) {
         ],
       }),
     stream('welcome', 'lumen', 'First steps', 'What a new person sees in the first five minutes.', 'waiting',
-      'The screens are done. The pictures from Mira are missing.', ['Put the pictures into the welcome screens'], 2 * DAY, {
+      'Everything waits for Mira\'s blocked task “Pictures for the welcome screens”.', null, 2 * DAY, {
         context: 'Welcome, sign-up and the first project. Mira draws, Jonas builds.',
         waitsOn: ['Mira'], waits: [waits('Mira', 'answer', 'Pictures for the welcome screens', 'LUM-64', ago(6 * DAY))],
         places: [place('p15', 'repository', 'lumen/web-app')],
@@ -268,10 +268,10 @@ export function standInForFinding(Finding, work = foundWork()) {
   const join = (from, to) => {
     for (const key of ['places', 'tasks', 'pullRequests', 'waits', 'askCards']) to[key].push(...from[key]);
     to.asks += from.asks;
-    to.waitsOn = [...new Set([...to.waitsOn, ...from.waitsOn])];
     to.pinned ||= from.pinned;
     for (const key of ['threads', 'tasks', 'pullRequests']) to.counts[key] += from.counts[key];
     if (RANK.indexOf(from.standing) < RANK.indexOf(to.standing)) for (const key of ['standing', 'status', 'next']) to[key] = from[key];
+    to.waitsOn = to.standing === 'waiting' ? [...new Set([...to.waitsOn, ...from.waitsOn])] : [];
   };
   const dismiss = (id, { why, of = null }) => {
     const row = one(id);
