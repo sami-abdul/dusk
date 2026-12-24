@@ -70,17 +70,21 @@ export function describePr(pr: GitHubPr, config: ReviewConfig): TrackerPullReque
     }
   }
   const decision = pr.reviewDecision;
-  // GitHub keeps an opinion after its reviewer is asked again. On one's own pull request the turn is theirs then.
-  const stands = (state: string) => {
-    const from = [...opinions.keys()].filter(name => opinions.get(name) === state);
-    const current = from.some(name => pr.waitsFor !== 'step' || !asked.has(name));
-    return decision ? decision === state && (current || !from.length) : current;
-  };
-  const changes = stands('CHANGES_REQUESTED');
-  const approved = !changes && stands('APPROVED');
+  const critics = [...opinions.keys()].filter(name => opinions.get(name) === 'CHANGES_REQUESTED');
+  // GitHub still says so after they are asked again. On one's own pull request the turn is theirs then.
+  const askedAgain = pr.waitsFor === 'step' && critics.length > 0 && critics.every(name => asked.has(name));
+  const changes = !askedAgain && (decision ? decision === 'CHANGES_REQUESTED' : critics.length > 0);
+  const approved = decision ? decision === 'APPROVED' : !critics.length && [...opinions.values()].includes('APPROVED');
   const checks = (pr.statusCheckRollup ?? []).map(check => (check.conclusion || check.state || check.status || '').toUpperCase());
   const failing = checks.some(c => ['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(c));
   const passing = checks.every(c => ['SUCCESS', 'SKIPPED', 'NEUTRAL'].includes(c));
+
+  const isMe = (r: Reviewer) => {
+    if (r.slug || r.teamName) return false;
+    if (r.login?.trim()) return handles.has(normalize(r.login));
+    const label = r.name?.trim();
+    return Boolean(label && (names.has(normalize(label)) || GENERIC_OPERATOR.test(label)));
+  };
 
   if (pr.isDraft) {
     if (pr.waitsFor === 'review') add('review_by_you', 'Review by you');
@@ -89,17 +93,13 @@ export function describePr(pr: GitHubPr, config: ReviewConfig): TrackerPullReque
     // An explicit re-request is current even if that reviewer approved an earlier revision.
     if (!requested.length && !changes && decision !== 'APPROVED') {
       const label = ruleFor(pr.repository, config)?.label.trim().replace(/\s+reviewer$/i, '');
-      if (label && !['APPROVED', 'CHANGES_REQUESTED'].includes(opinions.get(normalize(label)) ?? '')) {
+      // Nobody reviews their own.
+      const wanted = label && !(pr.waitsFor === 'step' && isMe({ name: label }));
+      if (wanted && !['APPROVED', 'CHANGES_REQUESTED'].includes(opinions.get(normalize(label)) ?? '')) {
         requested.push({ name: label });
         reviewers.add(label);
       }
     }
-    const isMe = (r: Reviewer) => {
-      if (r.slug || r.teamName) return false;
-      if (r.login?.trim()) return handles.has(normalize(r.login));
-      const label = r.name?.trim();
-      return Boolean(label && (names.has(normalize(label)) || GENERIC_OPERATOR.test(label)));
-    };
     if (pr.waitsFor === 'review' || requested.some(isMe)) add('review_by_you', 'Review by you');
     // A team without a name is most likely the person's own.
     const others = requested.filter(r => !isMe(r) && !(pr.waitsFor === 'review' && r.teamName === SOME_TEAM))
@@ -263,21 +263,24 @@ export async function readGitHub(config: TrackerConfig, run: Gh = gh, previous: 
   const endpoints = [...orgs].map(org => 'orgs/' + org + '/repos');
   if (discover) endpoints.push('user/repos');
   let partial = false;
+  /** Without the GitHub CLI there is nothing to read, which is no fault. */
+  const isMissing = (err: unknown) => (err as NodeJS.ErrnoException).code === 'ENOENT';
   await mapLimited(endpoints, 3, async path => {
     try {
       const names = await run(['api', path + '?per_page=100', '--paginate', '--jq', '.[].full_name']);
       for (const name of names.split(/\s+/)) {
         if (repoName.test(name) && (path !== 'user/repos' || ruleFor(name, config))) repos.add(normalize(name));
       }
-    } catch {
-      partial = true;
+    } catch (err) {
+      if (!isMissing(err)) partial = true;
     }
   });
   if (partial) for (const pr of previous) repos.add(pr.repository);
   const results = await mapLimited([...repos].sort(), 4, async repo => {
     try {
       return await fetchRepo(repo, run);
-    } catch {
+    } catch (err) {
+      if (isMissing(err)) return [];
       partial = true;
       return previous.filter(pr => pr.repository === repo);
     }
@@ -360,7 +363,9 @@ export function attachReviews(
     if (scoped.length === 1) {
       scoped[0].unmatchedPrs.push(pr);
     } else {
-      const source = ws.trackerSources?.length === 1 ? ws.trackerSources[0] : 'github';
+      const [only, second] = ws.trackerSources ?? [];
+      // A tool that brought nothing may not even be connected.
+      const source = only && !second && streams.some(s => s.tracker === only) ? only : 'github';
       const row = waits ? streamFor(ws, 'github', 'repository:' + normalize(pr.repository), pr.repository)
         : streamFor(ws, source, 'repositories', 'Repository reviews');
       const group = groups.get(row.id) ?? row;

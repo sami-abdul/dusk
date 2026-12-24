@@ -390,6 +390,8 @@ describe('a connected GitHub account', () => {
   }
   const listed = (rows: { title: string; unmatchedPrs: { number: number }[] }[]) =>
     rows.map(row => [row.title, row.unmatchedPrs.map(({ number }) => number)]);
+  const pillsOf = (row: { unmatchedPrs: { number: number; pills: { kind: string }[] }[] }) =>
+    row.unmatchedPrs.map(({ number, pills }) => [number, ...pills.map(({ kind }) => kind)]);
   /** With issues of the other tools beside it. */
   const besideTrackers = {
     config, readKey, plane: quick, workspaceForAccount: () => 'b',
@@ -434,15 +436,30 @@ describe('a connected GitHub account', () => {
     const { get } = connected(answers([], [
       own(1, 'CHANGES_REQUESTED', 'lee-park', said('lee-park', 'CHANGES_REQUESTED')),
       own(2, null, 'lee-park', said('lee-park', 'CHANGES_REQUESTED')),
-      own(3, 'APPROVED', 'lee-park', said('lee-park', 'APPROVED')),
-      // Another one's changes are still to make, and nothing says that one approval is not enough.
+      own(3, null, 'lee-park', said('lee-park', 'CHANGES_REQUESTED'), said('mika-sol', 'APPROVED')),
+      // Somebody else's changes are still to make.
       own(4, 'CHANGES_REQUESTED', 'lee-park', said('lee-park', 'CHANGES_REQUESTED'), said('mika-sol', 'CHANGES_REQUESTED')),
-      own(5, null, 'lee-park', said('mika-sol', 'APPROVED')),
+      // An approval holds until GitHub takes it back, so these may be merged.
+      own(5, null, 'lee-park', said('mika-sol', 'APPROVED')), own(6, 'APPROVED', 'lee-park', said('lee-park', 'APPROVED')),
     ]));
-    const [{ unmatchedPrs }] = (await get()).workstreams;
-    expect(unmatchedPrs.map(({ number, pills }) => [number, ...pills.map(({ kind }) => kind)])).toEqual([
-      [4, 'blocked_on_reviewer', 'changes_requested'], [5, 'blocked_on_reviewer', 'approved'],
+    expect(pillsOf((await get()).workstreams[0])).toEqual([
+      [4, 'blocked_on_reviewer', 'changes_requested'], [5, 'blocked_on_reviewer', 'approved'], [6, 'blocked_on_reviewer', 'approved'],
     ]);
+  });
+
+  it('never makes the person a reviewer of their own, also where a rule of the settings files names them', async () => {
+    const rules = { ...starting, operatorNames: ['Dana'], prReviewerRules: [{ repoPattern: '^northwind/shop$', label: 'Dana reviewer' }] };
+    const { get } = connected(answers([], [found(1, { mergeStateStatus: 'CLEAN' }), found(2, { mergeStateStatus: 'DIRTY' })]), { config: rules });
+    expect(pillsOf((await get()).workstreams[0])).toEqual([[1, 'ready_to_merge'], [2, 'conflicts']]);
+  });
+
+  it('works without the GitHub CLI, and never names a tool that is not connected', async () => {
+    const withoutKeys = { ...besideTrackers, readKey: () => null };
+    const gone = connected(answers([found(1)]), { ...withoutKeys, runGh: async () => { throw Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }); } });
+    expect(await gone.get()).toMatchObject({ unavailable: [], workstreams: [{ title: 'northwind/shop' }] });
+    // The workspace of this repository is one for Plane, which nobody connected here.
+    const { get } = connected(answers([]), { ...withoutKeys, runGh: async () => githubPages() });
+    expect((await get()).workstreams).toMatchObject([{ title: 'Repository reviews', tracker: 'github' }]);
   });
 
   it('asks only for what every account may read, and not for its own to review', async () => {
@@ -506,14 +523,19 @@ describe('a connected GitHub account', () => {
     const [page] = JSON.parse(githubPages());
     const { nodes } = page.data.repository.pullRequests;
     const second = { number: 2, title: 'Mute at night', url: 'https://github.com/studio/core/pull/2' };
-    nodes.push({ ...nodes[0], ...second, reviewRequests: { nodes: [{ requestedReviewer: { teamName: 'Design', slug: 'design' } }] } });
-    const { get } = connected(answers([found(2, { ...second, ...askedOf({ __typename: 'Team' }) }, 'Studio/Core')]),
-      { ...besideTrackers, runGh: async () => JSON.stringify([page]) });
-    const { workstreams } = await get();
-    // Its row is the one whose issue the first pull request names, and the team has its name.
-    expect(listed(workstreams.filter(row => row.unmatchedPrs.length))).toEqual([['Alerts', [2]]]);
-    expect(workstreams.find(row => row.title === 'Alerts')!.unmatchedPrs[0].pills.map(({ label }) => label))
-      .toEqual(['PR open · Review by you', 'PR open · Code review blocked on Design']);
+    const third = { number: 3, title: 'Mute at lunch', url: 'https://github.com/studio/core/pull/3' };
+    nodes.push({ ...nodes[0], ...second, ...askedOf({ teamName: 'Design', slug: 'design' }) }, { ...nodes[0], ...third, ...askedOf({ login: 'lee-park' }) });
+    const { get } = connected(answers(
+      [found(2, { ...second, ...askedOf({ login: 'dana-reyes' }, { __typename: 'Team' }) }, 'Studio/Core')],
+      // Lee has answered since the GitHub CLI read it.
+      [found(3, { ...third, reviewDecision: 'CHANGES_REQUESTED', reviews: { nodes: [{ author: { login: 'lee-park' }, state: 'CHANGES_REQUESTED' }] } }, 'Studio/Core')],
+    ), { ...besideTrackers, runGh: async () => JSON.stringify([page]) });
+    const rows = (await get()).workstreams.filter(row => row.unmatchedPrs.length);
+    // Their row is the one whose issue the first pull request names.
+    expect(listed(rows)).toEqual([['Alerts', [2, 3]]]);
+    expect(rows[0].unmatchedPrs.map(({ pills }) => pills.map(({ label }) => label))).toEqual([
+      ['PR open · Review by you', 'PR open · Code review blocked on Design'], ['PR open · Changes requested'],
+    ]);
   });
 
   it('keeps its rows when GitHub cannot be read, and says so', async () => {

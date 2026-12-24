@@ -226,14 +226,19 @@ describe('tracker tab', () => {
   it('leaves a row as the person left it when another tool is connected', async () => {
     const [first] = onlyGitHub.workstreams;
     const one = { ...onlyGitHub, workstreams: [first, { ...first, id: 'one:github:repository:studio/site', title: 'studio/site' }] };
-    const { html, toggle, change } = await open({ data: one });
+    const { html, toggle, press, pick, change } = await open({ data: one });
     const rows = () => [...html().matchAll(/aria-expanded="(true|false)"/g)].map(match => match[1]);
     await toggle(first.id);
     expect(rows()).toEqual(['false', 'true']);
+    // A search that hides it changes nothing about it either.
+    await pick('Search workstreams', 'site');
+    await press('Collapse all');
+    await press('Expand all');
+    await pick('Search workstreams', '');
+    expect(rows()).toEqual(['false', 'true']);
     await change({ data: { ...one, configured: ['linear', 'github'] } });
-    expect(rows()).toEqual(['false', 'false']);
+    expect(rows()).toEqual(['false', 'true']);
     await toggle(first.id);
-    expect(rows()).toEqual(['true', 'false']);
     await change({ data: one });
     expect(rows()).toEqual(['true', 'true']);
   });

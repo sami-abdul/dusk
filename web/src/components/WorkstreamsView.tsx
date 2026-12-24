@@ -212,7 +212,7 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
             </select>
             <Button type="button" size="compact" variant="ghost" disabled={!rows.length}
               leadingIcon={allExpanded ? ChevronsDownUp : ChevronsUpDown}
-              onClick={() => setOpened(new Map(rows.map(r => [r.id, !allExpanded])))}>
+              onClick={() => setOpened(before => new Map([...before, ...rows.map(r => [r.id, !allExpanded] as const)]))}>
               {allExpanded ? 'Collapse all' : 'Expand all'}
             </Button>
           </div>

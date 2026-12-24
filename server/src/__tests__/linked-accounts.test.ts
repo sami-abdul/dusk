@@ -25,6 +25,7 @@ import {
   type LinkedHttpRequest,
 } from '../linked-accounts/index.js';
 import type { PushService } from '../services/push.js';
+import type { CommsItem } from '../types.js';
 import type { VoiceService } from '../services/voice.js';
 import { SyncEngine } from '../sync.js';
 
@@ -364,14 +365,24 @@ describe('linked-account feed', () => {
     expect(JSON.stringify(card)).not.toContain('secret');
   });
 
-  it('an account sends its items to the workspaces picked for it, as far as those are still there', () => {
-    const place = (workspaceIds: string[], title = 'Fix login') => linkedItemWorkspace(
-      { workspaces: STARTING_WORKSPACES }, { mode: 'selected', workspaceIds, updatedAt: null }, { title, where: 'acme/app' }
-    );
-    expect(place(['personal'])).toBe('personal');
-    expect(place(['work', 'personal'], 'Personal page')).toBe('personal');
-    expect(place(['removed', 'personal'])).toBe('personal');
-    expect([place(['removed']), place([])]).toEqual(['work', 'work']);
+  it('an account sends its items and messages to the workspaces picked for it, as far as those are still there', async () => {
+    const item = { connectorId: 'slack', externalId: 'one', reason: 'To do', title: 'Fix login', where: 'acme/app', url: null, from: null, updatedAt: null };
+    const message = {
+      ...item, externalId: 'two',
+      comms: { id: 'two', channel: 'Slack', direction: 'inbound', contact: 'Lee Park', subject: 'Slack', preview: 'Lee Park: Can you send the invoice?', fullText: 'Can you send the invoice?', state: 'needs_reply' } as CommsItem,
+    };
+    const places = async (...workspaceIds: string[]) => {
+      const { cards } = await collectLinkedAccounts({ workspaces: STARTING_WORKSPACES }, {
+        credentials: { list: () => [cred('slack')] }, readers: { slack: async () => ({ items: [item, message] }) }, knownConnectorIds: ['slack'],
+        signInAlerts: () => [], route: () => ({ mode: 'selected', workspaceIds, updatedAt: null }), http: fakeHttp(() => ({ status: 500, body: null })).http, ghApi: noGh,
+      });
+      return cards.map(({ workspace }) => workspace);
+    };
+    expect(await places('personal')).toEqual(['personal', 'personal']);
+    expect(await places('removed', 'personal')).toEqual(['personal', 'personal']);
+    expect(await places('removed')).toEqual(['work', 'work']);
+    // The first of them that the title names comes before the others.
+    expect(linkedItemWorkspace({ workspaces: STARTING_WORKSPACES }, { mode: 'selected', workspaceIds: ['work', 'personal'], updatedAt: null }, { title: 'Personal page', where: null })).toBe('personal');
   });
 });
 
