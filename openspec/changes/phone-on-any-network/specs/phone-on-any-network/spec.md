@@ -57,8 +57,12 @@ A recording SHALL be kept until it is written down, until Dusk refuses it with a
 - **THEN** the words are in the reply field, under a line that says the ask changed
 
 ### Requirement: Back From The Pocket
-When somebody looks at a page that ran nothing for more than 90 seconds, the page SHALL connect anew at once. It SHALL NOT take what came in before it froze for a sign that its connection works. A hidden page on a computer, which runs something once a minute, SHALL keep its connection.
+When somebody looks at a page that ran nothing for more than 35 seconds, the page SHALL connect anew at once. It SHALL NOT take what came in before it froze for a sign that its connection works. A hidden page on a computer, which still hears from Dusk, SHALL keep its connection. When the page asks whether Dusk is there and no answer comes within a moment, it SHALL ask again over another connection, because the first one can be dead.
 
 #### Scenario: A card was answered elsewhere
 - **WHEN** a phone was in the pocket for some minutes, its connection died without a sign, and a card was closed on the computer meanwhile
 - **THEN** the card is gone from the list within seconds after the person looks
+
+#### Scenario: Every connection from before is dead
+- **WHEN** a phone was in the pocket for half a minute and none of the connections it had open works any more
+- **THEN** the page finds a new one and shows the newest state within a few seconds

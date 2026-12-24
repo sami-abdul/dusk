@@ -6,7 +6,7 @@ A phone is often on a slow network or asleep in a pocket, and some people open D
 
 - The product's mark shows as soon as the first file has arrived, before the stylesheet and the program. The words for a long wait stand under it.
 - A recording is kept until it is written down. When Dusk cannot be reached, it is sent again as soon as Dusk answers, and the person can throw it away meanwhile. Words that come late join the text of their card, also when the card is open again or the agent asked again.
-- A page that was frozen connects anew at once.
+- A page that was frozen connects anew at once. The question whether Dusk is there goes out over a second connection when the first one is dead.
 - Every "Copy" button works at a plain `http` address too.
 - The microphone shows only where the browser records. Settings and the hint at the microphone say why it does not, and what helps. A refused, missing or busy microphone gets words that say what to do.
 
