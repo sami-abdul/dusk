@@ -122,6 +122,11 @@ describe('workstream filters and summaries', () => {
     expect(filterWorkstreams([{ ...row, issues: [closed] }], { query: '', tracker: 'all', focus: 'active' })[0].issues).toEqual([closed]);
   });
 
+  it('shows GitHub’s pull requests under the issues of the other tools too, and only the issues that have one', () => {
+    expect(filter({ tracker: 'github', focus: 'all' })).toEqual([{ ...row, issues: [issue] }]);
+    expect(filter({ tracker: 'github', focus: 'blocked' })).toEqual([{ ...row, issues: [] }]);
+  });
+
   it('counts each open PR once while counting both issues', () => {
     const summary = summarize({ ...row, issues: [issue, { ...issue, id: '3' }] });
     expect(summary.states).toEqual([['In Review', { count: 2, color: '#1188cc' }]]);
@@ -218,6 +223,21 @@ describe('tracker tab', () => {
     expect(html()).toContain('aria-expanded="false"');
   });
 
+  it('leaves a row as the person left it when another tool is connected', async () => {
+    const [first] = onlyGitHub.workstreams;
+    const one = { ...onlyGitHub, workstreams: [first, { ...first, id: 'one:github:repository:studio/site', title: 'studio/site' }] };
+    const { html, toggle, change } = await open({ data: one });
+    const rows = () => [...html().matchAll(/aria-expanded="(true|false)"/g)].map(match => match[1]);
+    await toggle(first.id);
+    expect(rows()).toEqual(['false', 'true']);
+    await change({ data: { ...one, configured: ['linear', 'github'] } });
+    expect(rows()).toEqual(['false', 'false']);
+    await toggle(first.id);
+    expect(rows()).toEqual(['true', 'false']);
+    await change({ data: one });
+    expect(rows()).toEqual(['true', 'true']);
+  });
+
   it('says that no pull request waits when GitHub is the only connected tool', () => {
     const empty = { ...onlyGitHub, workstreams: [] };
     const html = render(<WorkstreamsBoard {...board} onOpenConnectors={vi.fn()} data={empty} />);
@@ -238,7 +258,7 @@ describe('tracker tab', () => {
     const { html, pick, change } = await open({ data: all });
     await pick('Tool', 'github');
     expect(html()).toContain('studio/core');
-    expect(html()).not.toContain('Payments');
+    expect(html()).not.toContain('Tickets');
     await change({ data: withoutSources(all, ['github']) });
     expect(html()).toContain('Payments');
     expect(html()).toContain('Tickets');

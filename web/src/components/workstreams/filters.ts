@@ -35,11 +35,12 @@ export function filterWorkstreams(rows: TrackerWorkstream[], filters: Workstream
   }
   return rows.flatMap(row => {
     if (!inScope(row, filters)) return [];
-    if (tracker !== 'all' && row.tracker !== tracker) return [];
+    // GitHub's pull requests also stand under the issues of the other tools.
+    if (tracker !== 'all' && tracker !== 'github' && row.tracker !== tracker) return [];
     const whole = !q || matches(row.title, row.parent, row.workspaceLabel, row.contextLabel);
     const unmatchedPrs = row.unmatchedPrs.filter(p => inFocus(p) && (whole || matchesPr(p)));
     const issues = row.issues.filter(i => {
-      if ((focus === 'mine' || focus === 'blocked') && !i.pullRequests.some(inFocus)) return false;
+      if ((focus === 'mine' || focus === 'blocked' || tracker === 'github') && !i.pullRequests.some(inFocus)) return false;
       // Keep an outstanding review visible even when its issue was closed early.
       if (focus === 'active' && ['completed', 'cancelled'].includes(i.stateGroup) && !i.pullRequests.length) return false;
       return whole || matches(i.issueKey, i.title, i.assigneeName, i.stateName, ...i.labels) || i.pullRequests.some(matchesPr);
@@ -94,10 +95,4 @@ export function withoutSources(snapshot: TrackerSnapshot, gone: readonly Workstr
       ...row, unmatchedPrs: kept(row.unmatchedPrs), issues: row.issues.map(issue => ({ ...issue, pullRequests: kept(issue.pullRequests) })),
     })),
   };
-}
-
-export function toggleStream(ids: ReadonlySet<string>, id: string) {
-  const next = new Set(ids);
-  if (!next.delete(id)) next.add(id);
-  return next;
 }

@@ -45,6 +45,8 @@ function aliases(user: Reviewer) {
 }
 
 const GENERIC_OPERATOR = /^(me|you|operator)$/i;
+/** A team that the connected account may not name. */
+const SOME_TEAM = 'a team';
 
 export function describePr(pr: GitHubPr, config: ReviewConfig): TrackerPullRequest {
   const pills: ReviewPill[] = [];
@@ -58,6 +60,7 @@ export function describePr(pr: GitHubPr, config: ReviewConfig): TrackerPullReque
     .filter(name => name && !GENERIC_OPERATOR.test(name)));
   const requested = (pr.reviewRequests ?? []).filter(r => aliases(r).length);
   const reviewers = new Set(requested.flatMap(aliases));
+  const asked = new Set([...reviewers].map(normalize));
   const opinions = new Map<string, string>();
   for (const review of pr.reviews ?? []) {
     if (!review.author || !['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) continue;
@@ -67,8 +70,14 @@ export function describePr(pr: GitHubPr, config: ReviewConfig): TrackerPullReque
     }
   }
   const decision = pr.reviewDecision;
-  const changes = decision === 'CHANGES_REQUESTED' || (!decision && [...opinions.values()].includes('CHANGES_REQUESTED'));
-  const approved = decision === 'APPROVED' || (!decision && !changes && [...opinions.values()].includes('APPROVED'));
+  // GitHub keeps an opinion after its reviewer is asked again. On one's own pull request the turn is theirs then.
+  const stands = (state: string) => {
+    const from = [...opinions.keys()].filter(name => opinions.get(name) === state);
+    const current = from.some(name => pr.waitsFor !== 'step' || !asked.has(name));
+    return decision ? decision === state && (current || !from.length) : current;
+  };
+  const changes = stands('CHANGES_REQUESTED');
+  const approved = !changes && stands('APPROVED');
   const checks = (pr.statusCheckRollup ?? []).map(check => (check.conclusion || check.state || check.status || '').toUpperCase());
   const failing = checks.some(c => ['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(c));
   const passing = checks.every(c => ['SUCCESS', 'SKIPPED', 'NEUTRAL'].includes(c));
@@ -92,8 +101,8 @@ export function describePr(pr: GitHubPr, config: ReviewConfig): TrackerPullReque
       return Boolean(label && (names.has(normalize(label)) || GENERIC_OPERATOR.test(label)));
     };
     if (pr.waitsFor === 'review' || requested.some(isMe)) add('review_by_you', 'Review by you');
-    // A team that the account asks about has no name, and is most likely the person's own.
-    const others = requested.filter(r => !isMe(r) && !(pr.waitsFor === 'review' && r.teamName))
+    // A team without a name is most likely the person's own.
+    const others = requested.filter(r => !isMe(r) && !(pr.waitsFor === 'review' && r.teamName === SOME_TEAM))
       .map(r => r.name?.trim() || r.teamName || r.login || r.slug);
     if (others.length) add('blocked_on_reviewer', 'Code review blocked on ' + [...new Set(others)].join(', '));
     if (!requested.length && decision === 'REVIEW_REQUIRED') add('review_required', 'Review required');
@@ -102,7 +111,7 @@ export function describePr(pr: GitHubPr, config: ReviewConfig): TrackerPullReque
     if (pr.mergeStateStatus === 'DIRTY') add('conflicts', 'Merge conflict');
     if (!pills.length && decision !== 'REVIEW_REQUIRED' && pr.mergeStateStatus === 'CLEAN' && passing) {
       add('ready_to_merge', 'Ready to merge');
-    } else if (approved && (!requested.length || (pr.waitsFor === 'step' && decision === 'APPROVED'))) {
+    } else if (approved && (!requested.length || pr.waitsFor === 'step')) {
       add('approved', 'Approved');
     }
     if (!pills.length) pills.push({ kind: 'open', label: 'PR open' });
@@ -168,7 +177,7 @@ interface PrNode extends Omit<GitHubPr, 'repository' | 'reviewRequests' | 'revie
 
 const fromNode = ({ reviewRequests, reviews, commits, ...pr }: PrNode, repository: string, viewerLogin?: string): GitHubPr => ({
   ...pr, repository, viewerLogin,
-  reviewRequests: reviewRequests?.nodes.flatMap(n => n?.requestedReviewer?.__typename?.endsWith('Team') ? { teamName: 'a team' } : n?.requestedReviewer ?? []),
+  reviewRequests: reviewRequests?.nodes.flatMap(n => n?.requestedReviewer?.__typename?.endsWith('Team') ? { teamName: SOME_TEAM } : n?.requestedReviewer ?? []),
   reviews: reviews?.nodes.flatMap(n => n ?? []),
   statusCheckRollup: commits?.nodes.flatMap(n => n?.commit.statusCheckRollup ?? []),
 });
@@ -307,6 +316,7 @@ export function attachReviews(
     }
   }
   const unmatched: { pr: TrackerPullRequest; owner?: TrackerWorkspace; waits: boolean }[] = [];
+  /** By the repository's name in small letters, since the settings files and GitHub may write it differently. */
   const linked = new Map<string, Set<SourceWorkstream>>();
   for (const raw of prs) {
     const pr = describePr(raw, config);
@@ -324,9 +334,9 @@ export function attachReviews(
         if ((id || workspaceIds.size > 1) && stream.workspaceId !== id) continue;
         issue.pullRequests.push(pr);
         matched = true;
-        const peers = linked.get(pr.repository) ?? new Set();
+        const peers = linked.get(normalize(pr.repository)) ?? new Set();
         peers.add(stream);
-        linked.set(pr.repository, peers);
+        linked.set(normalize(pr.repository), peers);
       }
     }
     if (!matched) unmatched.push({ pr, owner, waits: Boolean(raw.waitsFor) });
@@ -336,7 +346,7 @@ export function attachReviews(
   // those that wait on the person: their repository is a row of its own.
   const groups = new Map<string, SourceWorkstream>();
   for (const { pr, owner, waits } of unmatched) {
-    const peers = [...(linked.get(pr.repository) ?? [])];
+    const peers = [...(linked.get(normalize(pr.repository)) ?? [])];
     const candidates = peers.length ? peers : matchingStreams(streams, pr.repository);
     const ids = new Set(candidates.map(s => s.workspaceId));
     const inferred = ids.size === 1 ? candidates[0].workspaceId : undefined;

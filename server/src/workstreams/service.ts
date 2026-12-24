@@ -192,8 +192,9 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     });
     if (github.partial && !unavailable.includes('github')) unavailable.push('github');
     previousPrs = github.prs;
-    // One that the account names too is listed once, as one that waits on the person.
-    const prs = new Map([...github.prs, ...waiting].map(pr => [pr.url, pr]));
+    // One that both name is listed once, as one that waits on the person, with the teams that only the GitHub CLI names.
+    const prs = new Map(github.prs.map(pr => [pr.url, pr]));
+    for (const pr of waiting) prs.set(pr.url, { ...pr, reviewRequests: prs.get(pr.url)?.reviewRequests ?? pr.reviewRequests });
     attachReviews(workstreams, [...prs.values()], config, deps.workspaceForRepo,
       repository => account ? deps.workspaceForAccount?.(repository, account.route) : undefined);
     workstreams.sort((a, b) => a.workspaceLabel.localeCompare(b.workspaceLabel) || a.title.localeCompare(b.title));

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { loadConfig } from '../config.js';
+import { loadConfig, STARTING_WORKSPACES } from '../config.js';
 import { createConnectorRuntime } from '../connectors/index.js';
 import { ConnectorStore } from '../connectors/store.js';
 import { EncryptedTokenStore } from '../connectors/token-store.js';
@@ -15,6 +15,7 @@ import {
   connectorCredentialSource,
   createLinkedAccountsProvider,
   linkedItemCard,
+  linkedItemWorkspace,
   readGitHub,
   readGitLab,
   readJira,
@@ -361,6 +362,16 @@ describe('linked-account feed', () => {
     );
     expect(card).toMatchObject({ kind: 'linked_item', workspace: 'ws-a', fingerprint: 'linked:github:acme/app/pull/7', title: 'Review requested: Fix login' });
     expect(JSON.stringify(card)).not.toContain('secret');
+  });
+
+  it('an account sends its items to the workspaces picked for it, as far as those are still there', () => {
+    const place = (workspaceIds: string[], title = 'Fix login') => linkedItemWorkspace(
+      { workspaces: STARTING_WORKSPACES }, { mode: 'selected', workspaceIds, updatedAt: null }, { title, where: 'acme/app' }
+    );
+    expect(place(['personal'])).toBe('personal');
+    expect(place(['work', 'personal'], 'Personal page')).toBe('personal');
+    expect(place(['removed', 'personal'])).toBe('personal');
+    expect([place(['removed']), place([])]).toEqual(['work', 'work']);
   });
 });
 

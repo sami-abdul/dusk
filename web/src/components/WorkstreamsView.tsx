@@ -9,7 +9,7 @@ import { subscribeWorkstreamsUpdated } from '@/lib/live-events';
 import { assignContext, fetchWorkstreams, type TrackerSnapshot, type WorkstreamSource } from '@/lib/workstreams-api';
 import type { AssignContext } from './workstreams/ContextPicker';
 import { WorkstreamList } from './workstreams/WorkstreamRow';
-import { filterWorkstreams, toggleStream, withoutSources, type Focus, type WorkstreamFilters } from './workstreams/filters';
+import { filterWorkstreams, withoutSources, type Focus, type WorkstreamFilters } from './workstreams/filters';
 
 type WorkstreamsViewProps = Pick<WorkstreamFilters, 'workspaceFilter' | 'contexts'> & { onOpenConnectors?: () => void };
 
@@ -152,8 +152,8 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
   const [query, setQuery] = useState('');
   const [tracker, setTracker] = useState<WorkstreamSource | 'all'>('all');
   const [focus, setFocus] = useState<Focus>('active');
-  /** The rows that are not as they started. */
-  const [toggled, setToggled] = useState<Set<string>>(new Set());
+  /** The rows that the person opened or closed. The others are as they start. */
+  const [opened, setOpened] = useState<ReadonlyMap<string, boolean>>(new Map());
   const shown = sources.filter(s => data?.configured.includes(s) || data?.workstreams.some(row => row.tracker === s));
   // One picked before its account went narrows nothing any more.
   const tool = shown.find(source => source === tracker) ?? 'all';
@@ -163,7 +163,7 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
   const configured = !!data?.configured.length;
   // GitHub alone holds nothing but what waits on the person, so its rows start open.
   const onlyGitHub = configured && data.configured.every(source => source === 'github');
-  const expanded = new Set(rows.map(row => row.id).filter(id => toggled.has(id) !== onlyGitHub));
+  const expanded = new Set(rows.map(row => row.id).filter(id => opened.get(id) ?? onlyGitHub));
   const allExpanded = rows.length > 0 && expanded.size === rows.length;
   const unavailable = data?.unavailable.map(s => sourceNames[s]).join(', ');
   const filtered = !!query || tool !== 'all' || focus !== 'active';
@@ -212,13 +212,13 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
             </select>
             <Button type="button" size="compact" variant="ghost" disabled={!rows.length}
               leadingIcon={allExpanded ? ChevronsDownUp : ChevronsUpDown}
-              onClick={() => setToggled(new Set(allExpanded === onlyGitHub ? rows.map(r => r.id) : []))}>
+              onClick={() => setOpened(new Map(rows.map(r => [r.id, !allExpanded])))}>
               {allExpanded ? 'Collapse all' : 'Expand all'}
             </Button>
           </div>
         )}
         {rows.length ? (
-          <WorkstreamList rows={rows} expanded={expanded} onToggle={id => setToggled(ids => toggleStream(ids, id))}
+          <WorkstreamList rows={rows} expanded={expanded} onToggle={id => setOpened(rows => new Map(rows).set(id, !expanded.has(id)))}
             contexts={contexts ?? []} onAssign={assign} />
         ) : !error && (
           <div role="status" className="mt-6 rounded-2xl border border-hairline bg-surface-subtle px-5 py-12 text-center">

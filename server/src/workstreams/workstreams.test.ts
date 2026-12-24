@@ -390,6 +390,11 @@ describe('a connected GitHub account', () => {
   }
   const listed = (rows: { title: string; unmatchedPrs: { number: number }[] }[]) =>
     rows.map(row => [row.title, row.unmatchedPrs.map(({ number }) => number)]);
+  /** With issues of the other tools beside it. */
+  const besideTrackers = {
+    config, readKey, plane: quick, workspaceForAccount: () => 'b',
+    request: (url: string | URL | Request, init?: RequestInit) => (String(url).includes('linear') ? linearFetch : planeFetch)(url, init),
+  };
 
   it('fills the tab by itself with what waits on the person, one row for each repository', async () => {
     const { get, runGh } = connected(answers([
@@ -420,6 +425,24 @@ describe('a connected GitHub account', () => {
     ]);
     expect(JSON.stringify(snapshot)).not.toMatch(/private/i);
     expect(runGh).not.toHaveBeenCalled();
+  });
+
+  it('waits for a reviewer of the person’s own again once that one is asked again', async () => {
+    const said = (login: string, state: string) => ({ author: { login }, state });
+    const own = (number: number, reviewDecision: string | null, asked: string, ...reviews: object[]) =>
+      found(number, { reviewDecision, reviews: { nodes: reviews }, ...askedOf({ login: asked }) });
+    const { get } = connected(answers([], [
+      own(1, 'CHANGES_REQUESTED', 'lee-park', said('lee-park', 'CHANGES_REQUESTED')),
+      own(2, null, 'lee-park', said('lee-park', 'CHANGES_REQUESTED')),
+      own(3, 'APPROVED', 'lee-park', said('lee-park', 'APPROVED')),
+      // Another one's changes are still to make, and nothing says that one approval is not enough.
+      own(4, 'CHANGES_REQUESTED', 'lee-park', said('lee-park', 'CHANGES_REQUESTED'), said('mika-sol', 'CHANGES_REQUESTED')),
+      own(5, null, 'lee-park', said('mika-sol', 'APPROVED')),
+    ]));
+    const [{ unmatchedPrs }] = (await get()).workstreams;
+    expect(unmatchedPrs.map(({ number, pills }) => [number, ...pills.map(({ kind }) => kind)])).toEqual([
+      [4, 'blocked_on_reviewer', 'changes_requested'], [5, 'blocked_on_reviewer', 'approved'],
+    ]);
   });
 
   it('asks only for what every account may read, and not for its own to review', async () => {
@@ -470,16 +493,27 @@ describe('a connected GitHub account', () => {
   it('puts one that names an issue under the issue, and lists each only once', async () => {
     const { get } = connected(answers([
       found(1, { ...askedOf({ login: 'dana-reyes' }), title: pr.title }, 'studio/core'), found(2, { title: 'List invoices (APP-31)' }), found(3), found(4, {}, 'northwind/site'),
-    ]), {
-      config, readKey, request: (url, init) => (String(url).includes('linear') ? linearFetch : planeFetch)(url, init), plane: quick,
-      runGh: async () => githubPages(), workspaceForAccount: () => 'b',
-    });
+    ]), { ...besideTrackers, runGh: async () => githubPages() });
     const { workstreams, configured } = await get();
     expect(configured).toEqual(['plane', 'linear', 'github']);
     const issues = workstreams.flatMap(row => row.issues.filter(issue => issue.pullRequests.length));
     expect(issues.map(issue => [issue.issueKey, issue.pullRequests.map(({ number }) => number)])).toEqual([['PAY-4', [1]], ['APP-31', [2]]]);
     // The repository of the one under the issue belongs to that issue's workstream. The other has none.
     expect(listed(workstreams.filter(row => row.unmatchedPrs.length)).sort()).toEqual([['Invoices', [3]], ['northwind/site', [4]]]);
+  });
+
+  it('joins what the GitHub CLI read of a repository, which the settings files may write differently', async () => {
+    const [page] = JSON.parse(githubPages());
+    const { nodes } = page.data.repository.pullRequests;
+    const second = { number: 2, title: 'Mute at night', url: 'https://github.com/studio/core/pull/2' };
+    nodes.push({ ...nodes[0], ...second, reviewRequests: { nodes: [{ requestedReviewer: { teamName: 'Design', slug: 'design' } }] } });
+    const { get } = connected(answers([found(2, { ...second, ...askedOf({ __typename: 'Team' }) }, 'Studio/Core')]),
+      { ...besideTrackers, runGh: async () => JSON.stringify([page]) });
+    const { workstreams } = await get();
+    // Its row is the one whose issue the first pull request names, and the team has its name.
+    expect(listed(workstreams.filter(row => row.unmatchedPrs.length))).toEqual([['Alerts', [2]]]);
+    expect(workstreams.find(row => row.title === 'Alerts')!.unmatchedPrs[0].pills.map(({ label }) => label))
+      .toEqual(['PR open · Review by you', 'PR open · Code review blocked on Design']);
   });
 
   it('keeps its rows when GitHub cannot be read, and says so', async () => {
