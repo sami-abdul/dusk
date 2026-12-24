@@ -22,6 +22,8 @@ let installedDoc: Document | null = null;
 let typedIn: { field: HTMLElement; sent: boolean } | null = null;
 /** Until when keys are held back, on the clock of `performance.now()`. */
 let heldUntil = 0;
+/** Where a person was typing when that part of the page went away, until the task at hand is over. */
+let cutOff: { name: string | null; card: Element | null; length: number; start: number; end: number } | null = null;
 
 /** The field a person can type in. One that is only read, such as the one a copy goes through, is none. */
 function isEditableTarget(target: EventTarget | null): HTMLElement | null {
@@ -138,12 +140,36 @@ export function notifyEditableContainerUnmounting(container: ParentNode | null):
       : null;
   const contains = (node: Node): boolean =>
     typeof (container as Node).contains === 'function' && (container as Node).contains(node);
+  if (active && active === typedIn?.field && !typedIn.sent && contains(active)) {
+    const { value = '', selectionStart, selectionEnd } = active as HTMLTextAreaElement;
+    cutOff = {
+      name: active.getAttribute('aria-label'), card: active.closest('[data-card-detail]'),
+      length: value.length, start: selectionStart ?? value.length, end: selectionEnd ?? value.length,
+    };
+    queueMicrotask(() => { cutOff = null; });
+  }
   if (
     (active && contains(active)) ||
     (typedIn && (contains(typedIn.field) || isEditableIncapacitated(typedIn.field)))
   ) {
     fieldGone();
   }
+}
+
+/**
+ * Lets a sentence go on in the field that takes the place of the one it was cut off in, as part of the same change
+ * of the page, so a phone keeps its keyboard up. That is the same field of the card, laid out anew, or with
+ * `nextAsk` the reply box of the card that the words went to.
+ */
+export function goOnTyping(field: HTMLTextAreaElement | null | undefined, nextAsk = false): void {
+  if (!cutOff || !field || field.disabled) return;
+  const { name, card, length, start, end } = cutOff;
+  const same = field.getAttribute('aria-label') === name;
+  if (!nextAsk && !(same && field.closest('[data-card-detail]') === card)) return;
+  field.focus({ preventScroll: true });
+  // Other words can stand before theirs by now, so the caret keeps its distance from the end.
+  const at = (place: number) => (same ? Math.max(0, field.value.length - (length - place)) : field.value.length);
+  field.setSelectionRange(at(start), at(end));
 }
 
 /** True while single-key shortcuts must wait, because the keys may be the rest of a sentence. */

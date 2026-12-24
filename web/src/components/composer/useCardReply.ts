@@ -7,6 +7,7 @@ import {
   rowDraftStaleReason,
 } from '@/components/decision/logic';
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
+import type { CameAs } from '@/components/inbox/card-actions';
 import { api, type DecisionSelection } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import {
@@ -87,6 +88,8 @@ interface UseCardReplyArgs {
   siblingAskSummaries?: readonly string[];
   /** The agents know lanes. Where they do not, a lane kept from before stays behind. */
   lanes?: boolean;
+  /** Set when the card came on the screen by itself. Read once, when the box is first drawn. */
+  came?: CameAs | null;
 }
 
 /**
@@ -101,6 +104,7 @@ export function useCardReply({
   includeAskContext = false,
   siblingAskSummaries = [],
   lanes = false,
+  came = null,
 }: UseCardReplyArgs) {
   const askId = card.askMessageId ?? null;
   const ask = useMemo(() => askOf(card), [card]);
@@ -141,7 +145,7 @@ export function useCardReply({
       controllers.current.get(key)?.abort();
       controllers.current.set(key, controller);
       const update = (state: UploadState) => {
-        if (!controller.signal.aborted) updateStagedUpload(card.id, file, state);
+        if (!controller.signal.aborted) updateStagedUpload(file, state);
       };
       update({ status: 'uploading' });
       api.uploadFile(file, controller.signal)
@@ -154,7 +158,7 @@ export function useCardReply({
           if (controllers.current.get(key) === controller) controllers.current.delete(key);
         });
     },
-    [card.id]
+    []
   );
 
   /**
@@ -268,12 +272,13 @@ export function useCardReply({
   // The agent can ask something else on this card in the moment before a press. That press was for what stood here before.
   const words = (card.metadata?.environment as Partial<Source> | undefined)?.textHash ?? card.body;
   const asks = useMemo(() => JSON.stringify([askId, words, card.items]), [askId, words, card.items]);
-  // A closed card has its text cut short, so only an open one is compared.
-  const onScreen = useRef({ cardId: open ? card.id : null, asks, since: -Infinity });
+  // A closed card has its text cut short, so only an open one is compared. A card that came by itself stands where
+  // another one stood until now.
+  const onScreen = useRef({ cardId: open ? card.id : null, asks, since: came ? performance.now() : -Infinity, isOther: came === 'instead' });
   useLayoutEffect(() => {
     const before = onScreen.current;
     if (!open || (before.cardId === card.id && before.asks === asks)) return;
-    onScreen.current = { cardId: card.id, asks, since: before.cardId === card.id ? performance.now() : -Infinity };
+    onScreen.current = { cardId: card.id, asks, since: before.cardId === card.id ? performance.now() : -Infinity, isOther: false };
   }, [open, card.id, asks]);
 
   /** The message as the agent gets it. */
@@ -311,7 +316,9 @@ export function useCardReply({
   const submit = (only?: DecisionSelection[]): boolean => {
     if (!open) return false;
     if (performance.now() - onScreen.current.since < LOOK_MS) {
-      cardToast.warning('The ask changed', { ...toastLink, description: 'Nothing was sent. Look at what it asks now.' });
+      cardToast.warning(onScreen.current.isOther ? 'This is another card now' : 'The ask changed', {
+        ...toastLink, description: 'Nothing was sent. Look at what it asks now.',
+      });
       return false;
     }
     const selections = only ?? decision.selections;
@@ -356,6 +363,11 @@ export function useCardReply({
     }
     if (missing.length > 0) {
       cardToast.warning('Reattach or remove the missing files before sending.', toastLink);
+      return false;
+    }
+    // Those of an earlier ask can have joined the ones that were here.
+    if (files.length > MAX_UPLOAD_FILES) {
+      cardToast.warning('Too many files for one reply', { ...toastLink, description: `Up to ${MAX_UPLOAD_FILES} go out at once. Remove some first.` });
       return false;
     }
     if (uploadingCount > 0) {

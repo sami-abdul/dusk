@@ -968,6 +968,16 @@ export const typedIn = (raw: string | null): Pick<DecisionDraft, 'note' | 'askCh
   return { note, askChanged };
 };
 
+/** What the card of a stored box was called. */
+export const titleIn = (raw: string | null): string | null => {
+  try {
+    const title = (JSON.parse(raw ?? 'null') as { title?: unknown } | null)?.title;
+    return typeof title === 'string' ? title : null;
+  } catch {
+    return null;
+  }
+};
+
 /** Nothing chosen, nothing typed, nothing reopened: not worth keeping in storage. */
 export function isDraftEmpty(draft: DecisionDraft): boolean {
   return (

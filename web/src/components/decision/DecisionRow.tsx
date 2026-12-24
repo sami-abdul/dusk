@@ -1,9 +1,10 @@
-import { forwardRef, useRef } from 'react';
+import { forwardRef, useLayoutEffect, useRef } from 'react';
 import { Check, Clock, RotateCcw } from 'lucide-react';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { Button } from '@/components/ui/button';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
 import type { DecisionChoice } from '@/lib/api';
+import { goOnTyping, notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
 import { fieldTouchClass } from '@/lib/type-scale';
 import { cn } from '@/lib/utils';
 import {
@@ -50,6 +51,12 @@ function GrowingInput({
 }) {
   const local = useRef<HTMLTextAreaElement | null>(null);
   useAutoHeight(local, value, 168);
+  // Turning a tablet moves the decisions to another place on the card.
+  useLayoutEffect(() => {
+    const field = local.current;
+    goOnTyping(field);
+    return () => notifyEditableContainerUnmounting(field);
+  }, []);
 
   return (
     <textarea

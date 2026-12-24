@@ -42,6 +42,9 @@ export const listsDecisions = (card: InboxCard, trackers: TrackerItem[]): boolea
   card.status === 'open' && card.items.length > 0 && card.kind !== 'outbound_draft' && card.kind !== 'linked_item' &&
   !asksInT3(card) && trackersOf(card, trackers).length === 0;
 
+/** How a card came on the screen that nobody opened: as the next ask of the one before it, or in the place of one that closed. */
+export type CameAs = 'along' | 'instead';
+
 /** A card closes with one of these when a newer one of its thread took its place. */
 const GAVE_WAY = ['superseded_in_t3', 'superseded_duplicate'];
 /** The clocks of two computers can differ by this much. */

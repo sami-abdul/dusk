@@ -211,7 +211,7 @@ export function useVoiceRecorder(onTranscript: (text: string) => void, options: 
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) take.chunks.push(ev.data);
       };
-      let spoken = () => {};
+      let arrived = () => {};
       recorder.onstop = async () => {
         // Release ONLY this take's own stream and meter; never disturb a newer take's stream.
         if (activeTakeRef.current?.id === take.id) {
@@ -223,16 +223,14 @@ export function useVoiceRecorder(onTranscript: (text: string) => void, options: 
         const chunks = take.chunks;
         take.chunks = [];
         // One that was stopped goes on also when the field is gone by now. Leaving in the middle of one throws it away.
-        if (take.discard) return spoken();
+        if (take.discard) return arrived();
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
         let outcome: Outcome;
         try {
           // So few bytes hold no word.
-          const written = blob.size < 256 ? '' : writeDown(blob, take.place);
-          spoken();
-          const words = await written;
+          const words = blob.size < 256 ? '' : await writeDown(blob, take.place);
           // The person threw it away.
-          if (words === null) return;
+          if (words === null) return arrived();
           outcome = { targetKey: take.targetKey, ...(words ? { words } : { error: 'No speech detected.' }) };
         } catch (err) {
           outcome = { error: (err as Error).message || 'Voice transcription failed' };
@@ -241,9 +239,10 @@ export function useVoiceRecorder(onTranscript: (text: string) => void, options: 
         if (field) field(outcome);
         else if ('error' in outcome) onBackgroundErrorRef.current?.(outcome.error);
         else onBackgroundTranscriptRef.current?.(outcome.words, outcome.targetKey);
+        arrived();
       };
       recorder.start();
-      spoken = noteSpeaking(place);
+      arrived = noteSpeaking(place);
       activeTakeRef.current = take;
       startMeter(stream);
       setRecording(true);

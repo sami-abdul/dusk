@@ -320,11 +320,12 @@ export function setStagedCardAttachments(cardId: string, state: StagedCardAttach
   for (const listener of stagedListeners) listener();
 }
 
-/** The upload of a file that is no longer attached is ignored. */
-export function updateStagedUpload(cardId: string, file: File, upload: UploadState) {
-  const current = stagedAttachmentsByCard.get(cardId);
-  if (!current?.files.includes(file)) return;
-  setStagedCardAttachments(cardId, { ...current, uploads: { ...current.uploads, [fileKey(file)]: upload } });
+/** Its card can be another one by now, which took the place of the one it was attached to. An upload of a file that is no longer attached is ignored. */
+export function updateStagedUpload(file: File, upload: UploadState) {
+  for (const [cardId, current] of stagedAttachmentsByCard) {
+    if (!current.files.includes(file)) continue;
+    setStagedCardAttachments(cardId, { ...current, uploads: { ...current.uploads, [fileKey(file)]: upload } });
+  }
 }
 
 /** Each newly attached file replaces at most one reminder, even for duplicate names. */
@@ -358,6 +359,13 @@ export function writeCardDraft(key: string, value: string | null): void {
   if (readShared(key) === null && earlierDraft(key) !== null) window.sessionStorage.removeItem(key);
   share(key, value);
 }
+
+/** The cards with something in their reply box: text in whichever window, files in this one. */
+export const cardsWithInput = (): string[] => [
+  ...sharedUnder(BOX_PREFIX).keys(),
+  ...collectScopedDraftKeys(BOX_PREFIX).map((key) => key.slice(BOX_PREFIX.length)),
+  ...stagedAttachmentsByCard.keys(),
+];
 
 /**
  * Whether a reload of the page would lose something, also for a card that is not on the screen. The text of a reply

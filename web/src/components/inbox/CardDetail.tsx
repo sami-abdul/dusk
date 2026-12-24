@@ -17,7 +17,9 @@ import { useCardReply } from '@/components/composer/useCardReply';
 import { useAnswersOnTheirWay, useOutbox } from '@/components/composer/useOutbox';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { AnswerElsewhere } from '@/components/environments/EnvironmentCard';
-import { answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
+import {
+  answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf, type CameAs,
+} from '@/components/inbox/card-actions';
 import { HideCardForm, type HideCardFormProps } from '@/components/inbox/HideCardForm';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { fieldIn, fieldKeeper, placeKeeper } from '@/components/inbox/place-keeper';
@@ -31,6 +33,7 @@ import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glas
 import { TimelineSkeleton } from '@/components/LoadingSkeleton';
 import { Menu, MenuContent } from '@/components/Menu';
 import { PhoneSheet } from '@/components/PhoneSheet';
+import { CopyAction } from '@/components/rich/CopyAction';
 import { FilesOn } from '@/components/rich/RichContent';
 import { stripClosingBlock, stripDraftBlock } from '@/components/rich/text';
 import { SignalMeter } from '@/components/SignalMeter';
@@ -207,6 +210,8 @@ export interface CardDetailProps {
   onBusyChange?: (busy: boolean) => void;
   /** On a phone: back to the queue. */
   onBack?: () => void;
+  /** Set when nobody opened this card, and it took the place of the one before it. */
+  came?: CameAs | null;
   providerCatalog?: ProviderCatalogEntry[];
   onRefreshCatalog?: (force?: boolean) => void;
   /** Suggests connecting a tool the card mentions, once, until it is connected or dismissed. */
@@ -234,6 +239,7 @@ export function CardDetail({
   onOpenHealth,
   onBusyChange,
   onBack,
+  came = null,
   providerCatalog = [],
   onRefreshCatalog,
   connectorNudges = null,
@@ -330,6 +336,7 @@ export function CardDetail({
     ),
     siblingAskSummaries,
     lanes: snapshot.lanes && !source,
+    came,
   });
   const mine = useOutgoing().filter(({ cardId }) => cardId === card.id);
   const onItsWay = mine.some((one) => !isHeld(one, mine));
@@ -829,6 +836,10 @@ export function CardDetail({
   const statusLabel = card.status === 'done' ? doneLabel(card.resolutionNote) : STATUS_LABELS[card.status];
   // The agent no longer waits for this one, so an opened card would close again at once.
   const over = card.status === 'done' && (card.metadata.closedByThread as { note?: string } | undefined)?.note === card.resolutionNote;
+  /** What stands in the box of a card that takes no more replies. A snoozed one keeps it for when it is back. */
+  const notSent = open || card.status === 'snoozed' ? null
+    : reply.hasNote ? (decision.draft.askChanged === 'reply' ? 'Your text may already have reached the agent.' : 'Your text was not sent.')
+    : reply.files.length > 0 ? `Your ${reply.files.length === 1 ? 'file was' : 'files were'} not sent.` : null;
   const headerDoneBusy = actions.isBusy('header:done');
   const headerSnoozeBusy = actions.isBusy('header:snooze');
   const headerPriorityBusy = actions.isBusy('header:priority');
@@ -1358,7 +1369,7 @@ export function CardDetail({
         )}
       </MessageScroller>
 
-      {reply.missingFiles.length > 0 && (
+      {open && reply.missingFiles.length > 0 && (
         <div className="shrink-0 px-3 pt-2.5 sm:px-5">
           <Banner role="alert" status="warning" size="compact" className="mx-auto max-w-[820px]" data-missing-attachments>
             <BannerTitle>Reloading cleared your attachments</BannerTitle>
@@ -1396,20 +1407,24 @@ export function CardDetail({
                 Status: {statusLabel}
                 {closed ? ` · ${closed}` : ''}
                 {card.snoozedUntil ? ` · until ${formatLocalTime(card.snoozedUntil)}` : ''}
+                {notSent && <span data-not-sent-here className="block text-[var(--ink)]">{notSent}</span>}
               </span>
-              {!over && (
-                <Button
-                  type="button"
-                  size="compact"
-                  variant="secondary"
-                  leadingIcon={RotateCcw}
-                  loading={headerReopenBusy}
-                  disabled={headerReopenBusy}
-                  onClick={() => void reopen()}
-                >
-                  Reopen
-                </Button>
-              )}
+              <span className="flex flex-wrap items-center gap-1">
+                {notSent && reply.hasNote && <CopyAction label="Copy" getText={() => reply.note} />}
+                {!over && (
+                  <Button
+                    type="button"
+                    size="compact"
+                    variant="secondary"
+                    leadingIcon={RotateCcw}
+                    loading={headerReopenBusy}
+                    disabled={headerReopenBusy}
+                    onClick={() => void reopen()}
+                  >
+                    Reopen
+                  </Button>
+                )}
+              </span>
             </div>
           )}
           {open && isDraftCard && uncertainConfirmKey === `ci.cardConfirm.${card.id}.${simpleTextHash(cardDraftConfirmKey)}` && (

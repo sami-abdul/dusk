@@ -43,8 +43,8 @@ export interface Writing {
 }
 
 const writings = new Map<string, Writing>();
-/** The places that are spoken in right now. */
-const speaking = new Set<string>();
+/** One for each recording whose words have not arrived where they were spoken. */
+const spoken = new Set<{ place: string }>();
 const readers = new Set<() => void>();
 const tell = () => { for (const reader of readers) reader(); };
 // They are nowhere else, and a page that loads itself anew would lose them.
@@ -56,14 +56,7 @@ function put(place: string, writing: Writing | null): void {
   tell();
 }
 
-/** Says that a person speaks in a place, until the function it returns is called. */
-export function noteSpeaking(place: string): () => void {
-  speaking.add(place);
-  tell();
-  return () => { if (speaking.delete(place)) tell(); };
-}
-
-const subscribe = (reader: () => void) => {
+export const subscribeDictation = (reader: () => void): (() => void) => {
   readers.add(reader);
   return () => { readers.delete(reader); };
 };
@@ -71,14 +64,22 @@ const subscribe = (reader: () => void) => {
 /** What is being written down for a place, such as a card. */
 export function useWriting(place: string): Writing | null {
   const read = () => writings.get(place) ?? null;
-  return useSyncExternalStore(subscribe, read, read);
+  return useSyncExternalStore(subscribeDictation, read, read);
 }
 
-/** Whether words for a place are still to come, because somebody speaks there or it is being written down. */
-export const awaitsWords = (place: string): boolean => speaking.has(place) || writings.has(place);
+/** Says that somebody speaks in a place. The function it returns says that the words are there, or that there are none. */
+export function noteSpeaking(place: string): () => void {
+  const one = { place };
+  spoken.add(one);
+  tell();
+  return () => { if (spoken.delete(one)) tell(); };
+}
+
+/** Whether words for a place are still to come. */
+export const awaitsWords = (place: string): boolean => [...spoken].some((one) => one.place === place);
 export function useAwaitsWords(place: string): boolean {
   const read = () => awaitsWords(place);
-  return useSyncExternalStore(subscribe, read, read);
+  return useSyncExternalStore(subscribeDictation, read, read);
 }
 
 /**

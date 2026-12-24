@@ -243,6 +243,7 @@ function QueueList({
   activeCardId,
   hidden,
   selectMode,
+  above,
   row,
 }: {
   /** Where the scroll position is kept. Null while a filter narrows the list: it starts at its top. */
@@ -254,6 +255,8 @@ function QueueList({
   /** On a tablet the open card stands in place of the list. */
   hidden: boolean;
   selectMode: boolean;
+  /** Stands before the cards and scrolls with them. */
+  above: ReactNode;
   row: (card: InboxCard, index: number, registerItem: RegisterItem) => ReactNode;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -339,6 +342,7 @@ function QueueList({
       onScroll={keepPlace}
       className="min-h-0 flex-1 overflow-y-auto px-2 pb-3"
     >
+      {above}
       {cards.length === 0 ? (
         <p data-queue-empty className="px-4 py-10 text-center text-[13px] text-[var(--ink-tertiary)]">
           {selectMode ? 'No cards to select here.' : `No ${statusTab} cards in this view.`}
@@ -413,6 +417,8 @@ export interface InboxQueueProps {
   onSelectAll: (all: boolean) => void;
   onBatch: (to: CardStatus, snoozedUntil?: string) => void;
   onOpenCard: (id: string) => void;
+  /** Stands before the cards and scrolls with them. */
+  above?: ReactNode;
 }
 
 /** The left pane: what needs the operator, most pressing first. */
@@ -441,6 +447,7 @@ export function InboxQueue({
   onSelectAll,
   onBatch,
   onOpenCard,
+  above,
 }: InboxQueueProps) {
   const outboxBadges = useOutboxBadges();
   const touch = useFinger();
@@ -659,6 +666,7 @@ export function InboxQueue({
           activeCardId={activeCardId}
           hidden={hiddenOnMobile}
           selectMode={selectMode}
+          above={above}
           row={row}
         />
       </LayoutGroup>
