@@ -26,10 +26,11 @@ const at = (sorted, part) => sorted[Math.min(sorted.length - 1, Math.ceil(sorted
 
 /**
  * Runs the cases that the command line names. `questionOf`: what the app asks about a case, and `asked` the prompt, the schema
- * and the validator for that. `judge`: all that is wrong with an answer, where the first words say how bad it is. `counts`: how
- * often each of these came, by the name for it in the report.
+ * and the validator for that. `next`: what it asks after an answer that leaves something open, or null. `judge`: all that is wrong
+ * with the last answer, where the first words say how bad it is. `counts`: how often each of these came, by the name for it in the
+ * report.
  */
-export async function tryPlans({ name: folder, cases, questionOf, asked: askedFor, judge, counts }) {
+export async function tryPlans({ name: folder, cases, questionOf, asked: askedFor, next = () => null, judge, counts }) {
   const { values: asked, positionals } = parseArgs({
     allowPositionals: true,
     options: {
@@ -76,14 +77,18 @@ export async function tryPlans({ name: folder, cases, questionOf, asked: askedFo
     console.log(`\n===== ${asked.plan}, ${model}${effort ? ` at ${effort}` : ''}: ${waiting.length} questions, ${asked['at-once']} at a time`);
     await Promise.all(Array.from({ length: Number(asked['at-once']) }, async () => {
       for (let name = waiting.shift(); name; name = waiting.shift()) {
-        const question = questionOf(cases[name]);
-        const { prompt, schema, validator } = askedFor(question);
         const from = performance.now();
-        const answer = await runStructuredLlm(config, { provider: asked.plan, model, effort }, prompt, schema, validator);
+        let question, answer, rounds = 0;
+        for (let after = questionOf(cases[name]); after; after = answer.ok ? next(question, answer.data) : null) {
+          question = after;
+          const { prompt, schema, validator } = askedFor(question);
+          answer = await runStructuredLlm(config, { provider: asked.plan, model, effort }, prompt, schema, validator);
+          rounds += 1;
+        }
         const ms = performance.now() - from;
         const wrong = answer.ok ? judge(cases[name], question, answer.data) : [`NO ANSWER: ${answer.error}`];
-        results.push({ name, words: cases[name].words, ms: Math.round(ms), wrong, answer: answer.ok ? answer.data : null });
-        console.log(`${wrong.length ? 'WRONG' : 'right'}  ${name.padEnd(28)} ${seconds(ms).padStart(7)}`);
+        results.push({ name, words: cases[name].words, ms: Math.round(ms), rounds, wrong, answer: answer.ok ? answer.data : null });
+        console.log(`${wrong.length ? 'WRONG' : 'right'}  ${name.padEnd(28)} ${seconds(ms).padStart(7)}${rounds > 1 ? `, asked ${rounds} times` : ''}`);
         for (const text of wrong) console.log(`       ${text}`);
       }
     }));

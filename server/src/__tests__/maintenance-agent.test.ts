@@ -241,6 +241,27 @@ describe('the maintenance agent', () => {
     expect(((await call('DELETE', `/remembered/${id}`)).body as { sentences: unknown[] }).sentences).toHaveLength(1);
   });
 
+  it('shows the plan each time by the clock of the person, counts the cards, and can answer with a button alone', async () => {
+    for (const title of ['Pay the invoice', 'Read the report', 'Call the shop']) card(title);
+    const tomorrow = `${new Date(Date.now() + (9 + 24) * 3_600_000).toISOString().slice(0, 10)}T09:00`;
+    plan = ({ idOf }) => ({ changes: [change('put_off', [idOf('Pay the invoice')], 'the invoice tomorrow', { at: tomorrow })] });
+    const first = await tell('Show me the invoice tomorrow', { timeZone: 'Asia/Tokyo' });
+    expect(first.done).toMatchObject([{ until: new Date(`${tomorrow}:00.000+09:00`).toISOString(), state: 'done' }]);
+
+    let seen: unknown;
+    plan = ({ cards_put_off, before, ...asked }) => {
+      seen = [cards_put_off, before, (asked as unknown as { how_many_cards: unknown }).how_many_cards];
+      return { opens: [{ id: 'connections', label: 'Link a computer' }] };
+    };
+    const second = await tell('How do I link my laptop?', { timeZone: 'Asia/Tokyo' });
+    expect(seen).toEqual([
+      [{ id: 'c3', title: 'Pay the invoice', until: tomorrow }],
+      [{ person: 'Show me the invoice tomorrow', app: [`Put off until ${tomorrow} Pay the invoice (c3)`] }],
+      [{ open: 2, for_today: 2, put_off: 1, open_by_group: { Work: 2 } }],
+    ]);
+    expect(second).toMatchObject({ state: 'ready', text: '', done: [], opens: [{ label: 'Link a computer', to: { kind: 'settings', id: 'connections' } }] });
+  });
+
   it('says so when the plan gives no answer or asks back, and when no computer can start an agent', async () => {
     plan = () => { throw new Error('gone'); };
     expect(await tell('Close it')).toMatchObject({ state: 'failed', done: [], text: 'Something went wrong here. The log has more.' });

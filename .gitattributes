@@ -14,6 +14,7 @@ scripts/lib/version.txt export-subst
 /openspec/specs/tests-on-github export-ignore
 /scripts/answer-try export-ignore
 /scripts/card-words-try export-ignore
+/scripts/maintenance-try export-ignore
 /scripts/ci export-ignore
 /scripts/lib/github.mjs export-ignore
 /scripts/lib/plan-try.mjs export-ignore

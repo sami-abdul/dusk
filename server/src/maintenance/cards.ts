@@ -46,6 +46,9 @@ const refused = (card: Named, why: string): Outcome => ({ text: 'Not changed', n
 const short = (text: string, most = TITLE_CHARS) => cutText(withoutLinksAndKeys(text).replace(/\s+/g, ' ').trim(), most);
 const doorTo = (id: string) => ({ kind: 'card', id }) as const;
 
+const countBy = (cards: readonly InboxCard[], of: (card: InboxCard) => string | null) =>
+  cards.reduce<Record<string, number>>((counts, card) => { const name = of(card) ?? 'in no group'; return { ...counts, [name]: (counts[name] ?? 0) + 1 }; }, {});
+
 /** The cards, as the maintenance agent shows and moves them. */
 export class CardsHand implements Hand {
   readonly can = {
@@ -74,6 +77,8 @@ export class CardsHand implements Hand {
         ...open.slice(0, AT_MOST.open).map((card) => ({ id: named(card), ...this.row(card, placeOf) })),
         ...(left > 0 ? [{ more_that_are_not_shown: left }] : []),
       ],
+      // Plans count long lists wrong.
+      how_many_cards: [{ open: open.length, for_today: open.filter((card) => whenCardNeeded(card).countsToday).length, put_off: later.length, open_by_group: countBy(open, (card) => placeOf(card).group) }],
       cards_put_off: later.slice(0, AT_MOST.later).map((card) => ({ id: named(card), title: short(card.title), until: card.snoozedUntil })),
       cards_closed_lately: closed.slice(0, AT_MOST.closed)
         .map((card) => ({ id: named(card), title: short(card.title), how: card.status, at: card.resolvedAt })),
@@ -88,11 +93,11 @@ export class CardsHand implements Hand {
     return {
       title: short(card.title),
       ...(card.threadTitle && card.threadTitle !== card.title && { thread: short(card.threadTitle, 100) }),
-      ...(card.sender && { from: short(card.sender, 60) }),
+      ...(card.sender && card.sender !== card.threadTitle && { from: short(card.sender, 60) }),
       ...(card.channel && { at: card.channel }),
       kind: card.kind, priority: card.priority,
       ...(needed.item && { needed: needed.item.day.iso }),
-      since: card.askCreatedAt.slice(0, 16),
+      since: card.askCreatedAt,
       ...(group && { group }), ...(workstream && { workstream }),
     };
   }

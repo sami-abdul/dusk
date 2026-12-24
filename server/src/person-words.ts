@@ -21,6 +21,12 @@ export function wallClock(nowMs: number, offsetAt = personOffsetMs): { now: stri
   };
 }
 
+/** A moment as the person's clock shows it, in the form that a plan writes one in. */
+export function clockAt(moment: string, offsetAt = personOffsetMs): string {
+  const at = Date.parse(moment);
+  return new Date(at + offsetAt(at)).toISOString().slice(0, 16);
+}
+
 /** The moment that a plan means by the person's clock, or null for one that is no time ahead. */
 export function momentAhead(at: string, nowMs: number, offsetAt = personOffsetMs): string | null {
   const [, date, clock] = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::\d{2})?$/.exec(at.trim()) ?? [];

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { cutText } from '../long-texts.js';
 import { offsetMinutesIn } from '../onboarding/quiet-hours.js';
 import type { NotAsked } from '../services/ask-at-once.js';
+import { clockAt } from '../person-words.js';
 import { withoutLinksAndKeys } from '../services/automation-llm.js';
 import type { Store } from '../db.js';
 import { MAINTENANCE_CHANGES_MAX } from '@dusk/shared';
@@ -238,8 +239,8 @@ export class MaintenanceAgent {
     await this.startAgent(id);
     const now = this.talk.turn(id);
     if (now && this.isOn(id)) {
-      const { text, done, question } = now.answer;
-      const saysNothing = !text && !done.length && !question && !this.deps.started(id).length;
+      const { text, done, question, opens } = now.answer;
+      const saysNothing = !text && !done.length && !question && !opens.length && !this.deps.started(id).length;
       this.save(now, { state: 'ready', ...(saysNothing && { text: NOTHING }) });
     }
   }
@@ -275,7 +276,7 @@ export class MaintenanceAgent {
       const nowMs = Date.now();
       const prompt = maintenancePrompt({
         can: this.can, offsetAt, nowMs, open: work.about && marks.has(work.about), shown, more,
-        before: this.before(answer.id, marks), words: words.text, round,
+        before: this.before(answer.id, marks, offsetAt), words: words.text, round,
       });
       const got = await this.deps.ask({ key: `maintenance:${answer.id}:${round}:${anew}`, prompt, signal, isRight: () => this.deps.mayRead() === mayRead });
       if ('none' in got) {
@@ -309,17 +310,17 @@ export class MaintenanceAgent {
   }
 
   /** The conversation before these words, with the short IDs of what it was about. */
-  private before(answerId: string, marks: Marks): unknown[] {
+  private before(answerId: string, marks: Marks, offsetAt: (at: number) => number): unknown[] {
     const turns = this.talk.turns();
     return turns.slice(0, turns.findIndex(({ answer }) => answer.id === answerId)).slice(-BEFORE).map(({ words, answer, work }) => ({
       person: cutText(withoutLinksAndKeys(words.text), 600),
       ...(answer.text && { you: cutText(withoutLinksAndKeys(answer.text), 600) }),
       ...(answer.question && { options: answer.question.options.map(({ label }) => label) }),
       ...(answer.done.length && {
-        app: answer.done.slice(0, MAINTENANCE_CHANGES_MAX).map(({ id, text, name, state }) => {
+        app: answer.done.slice(0, MAINTENANCE_CHANGES_MAX).map(({ id, text, until, name, state }) => {
           const thing = work.things[id];
           const mark = thing && marks.has(thing);
-          return [state === 'undone' ? `Taken back: ${text}` : text, name && cutText(withoutLinksAndKeys(name), 120), mark && `(${mark})`].filter(Boolean).join(' ');
+          return [state === 'undone' ? `Taken back: ${text}` : text, until && clockAt(until, offsetAt), name && cutText(withoutLinksAndKeys(name), 120), mark && `(${mark})`].filter(Boolean).join(' ');
         }),
       }),
     }));
