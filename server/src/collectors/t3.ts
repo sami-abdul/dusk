@@ -5289,6 +5289,9 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const later = laterCardOf(ask);
     return ask.openedAtMs !== undefined || (later !== undefined && !(newer.createdAtMs > later.until));
   };
+  /** Whether a question stood when this one was asked. A card whose message is gone from T3 can be newer than all that is read here. */
+  const stoodBefore = (ask: EvaluatedThreadAsk, newer: EvaluatedThreadAsk): boolean =>
+    ask.msgIdx >= 0 || !(ask.createdAtMs > newer.createdAtMs);
   /**
    * Whether a newer question takes the place of an older one. A conversation has one question that the agent stopped for
    * at a time, the newest, and beside it one that it asked in passing. A draft waits for an answer of its own.
@@ -5368,6 +5371,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
 
   // Any stored open/snoozed SQLite card not present in the scanned message window starts as a pre-window open ask
   const preWindowAsks: EvaluatedThreadAsk[] = [];
+  /** When each of them was asked last. The card of a report keeps its first time. */
+  const lastAskedMs = new Map<EvaluatedThreadAsk, number>();
   const preWindowCardIds = new Set<string>();
   for (const c of storedCards ?? []) {
     const cMs = Date.parse(c.askCreatedAt);
@@ -5396,6 +5401,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       cardId: c.id,
       resolvedAt: null,
     });
+    const { reportedAt } = c.metadata ?? {};
+    lastAskedMs.set(preWindowAsks.at(-1)!, typeof reportedAt === 'string' ? Date.parse(reportedAt) : cMs);
   }
 
   /**
@@ -5418,6 +5425,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     distinctiveTracker.reset();
   };
   const resolvedAsks: EvaluatedThreadAsk[] = [];
+  /** What a newer message goes on with. */
+  const wentOn: EvaluatedThreadAsk[] = [];
   let hadMultiAskCycle = cycleAsks.length >= 2;
   let scopedReply = false;
   let pendingInventoryQuestionIdx = -1;
@@ -5510,6 +5519,16 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     if (cycleAsks.length >= 2) hadMultiAskCycle = true;
   };
 
+  // Of the cards whose messages are not read, too, only the newest question waits. An earlier version left more of them open.
+  const byTime = [...preWindowAsks].sort((a, b) => lastAskedMs.get(a)! - lastAskedMs.get(b)!);
+  for (const [at, ask] of byTime.entries()) {
+    const newer = byTime.slice(at + 1).find((other) => givesWay(ask, other));
+    if (!newer || args.cardMarks?.some((mark) => mark.open && mark.cardId === ask.cardId)) continue;
+    ask.askedAgain = !isFailureOnly(newer);
+    resolveAsk(ask, newer.createdAt);
+    leaveCycle(ask);
+  }
+
   /** Whether words typed for this question answer it. `scopedBody` is what stands under a `[Re: …]` header. */
   const isAnswerTo = (ask: EvaluatedThreadAsk, i: number, scopedBody?: string): boolean => {
     if (scopedBody !== undefined) return isAnswer(ask, scopedBody);
@@ -5556,8 +5575,12 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         continue;
       }
       for (const id of mark.draftIds ?? []) for (const ids of [notedDraftIds, answeredDraftIds, finishedDraftIds, takenBackIds]) ids.delete(id);
-      const ask = [...openAsks, ...apart(), ...resolvedAsks].filter(isMarked).at(-1);
+      const known = [...openAsks, ...apart(), ...resolvedAsks];
+      const itself = known.filter(isMarked).at(-1);
+      // Its card shows this very message, so what asked the same again has a card of its own.
+      const ask = itself ?? wentOn.find(({ messageId }) => mark.askMessageId !== null && messageId === mark.askMessageId);
       if (!ask) continue;
+      if (!itself) for (const { mergedMessageIds } of known) for (const id of ask.mergedMessageIds) mergedMessageIds.delete(id);
       takeOut(ask);
       Object.assign(ask, { resolvedAt: null, askedAgain: undefined, endedWithDraft: undefined, typedUnder: undefined, openedAtMs: mark.atMs,
         cardId: ask.cardId ?? mark.cardId });
@@ -6146,10 +6169,13 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     }
     if (!asked) continue;
 
-    const others = [...apart(), ...openAsks].filter((ask) => isPassing(asked) || ask.dedupKey !== asked.dedupKey);
-    /** What was asked in passing and is asked again here, in whatever words. It keeps its card, unless that is left alone. */
-    const before = others.filter((ask) => isPassing(ask) && (ask.dedupKey === passingKey || !isKept(ask, asked)) &&
-      goesOnWith(asked, ask, isPassing(asked)));
+    const others = [...apart(), ...openAsks].filter((ask) => stoodBefore(ask, asked) && (isPassing(asked) || ask.dedupKey !== asked.dedupKey));
+    /** What a person opened again, when the agent stops for all of it. */
+    const isBack = (ask: EvaluatedThreadAsk): boolean =>
+      ask.openedAtMs !== undefined && !hasDraft(ask) && !isInPassing(asked) && asksAllOf(asked.items, ask.items);
+    /** What is asked again here, in whatever words. It keeps its card, unless that is left alone. */
+    const before = others.filter((ask) => isBack(ask) || (isPassing(ask) && (ask.dedupKey === passingKey || !isKept(ask, asked)) &&
+      goesOnWith(asked, ask, isPassing(asked))));
     const replaced = others.filter((ask) => !before.includes(ask) && givesWay(ask, asked));
     // What stays open and asks all of it already leaves no question that would need a card of its own.
     const asking = !isPassing(asked) ? [] : others.filter((ask) => !before.includes(ask) && !replaced.includes(ask) &&
@@ -6169,6 +6195,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       for (const id of ask.mergedMessageIds) asked.mergedMessageIds.add(id);
       takeOut(ask);
       leaveCycle(ask);
+      wentOn.push(ask);
     }
     if (isPassing(asked)) {
       const kept = openPassing();
@@ -6197,7 +6224,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       // Of what stays beside it, it can still restate one: the same grant, or a newer text of the same draft. What the
       // agent did not stop for only brings a newer text.
       for (const prev of [...leftOpen, ...openAsks].filter((ask) => !isPassing(ask) && (!isInPassing(asked) || hasDraft(ask)))) {
-        if (supersedesOpenAskInThread(prev, asked)) {
+        if (stoodBefore(prev, asked) && supersedesOpenAskInThread(prev, asked)) {
           prev.askedAgain = true;
           resolveAsk(prev, asked.createdAt);
           leaveCycle(prev);

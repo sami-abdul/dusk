@@ -1,7 +1,8 @@
 import fs from 'node:fs';
-import { vi } from 'vitest';
+import { expect, vi } from 'vitest';
 import { createApp } from '../../index.js';
 import { EnvironmentAggregator } from '../../t3-host/aggregator.js';
+import type { InboxCard } from '../../types.js';
 import { createHarness } from './inbox-harness.js';
 import { cleanUp, fakeT3, startInbox } from './one-thread.js';
 
@@ -103,4 +104,57 @@ export async function onALinkedMachine() {
     async restart() { await dusk.close(); dusk = await startInbox(t3, { dbPath: dusk.dbPath }); await read(); },
     end: cleanUp,
   } satisfies Side & { t3: unknown };
+}
+
+export const SIDES = [['on this computer', onThisComputer], ['on a linked machine', onALinkedMachine]] as const;
+
+export type Point = string | [ask: string, byDefault: string];
+/** The last lines of a message that asks this, or nothing. */
+export const lines = (state: string, points: Point[]) => [state, ...(points.length ? points : ['none'])
+  .map((point) => (typeof point === 'string' ? [point, 'none'] : point)).flatMap(([ask, byDefault]) => [`Needs operator: ${ask}`, `Default: ${byDefault}`])].join('\n');
+
+/** What is said in the thread of a side, and what a person sees of its cards and does on them. */
+export function talk(side: () => Side) {
+  const all = () => side().dusk.store.listThreadCards(side().threadId).sort((a, b) => Date.parse(a.askCreatedAt) - Date.parse(b.askCreatedAt));
+  const waiting = () => all().filter((card) => card.status === 'open' || card.status === 'snoozed');
+  const asks = (cards = waiting()) => cards.map((card) => card.items.map((item) => item.ask));
+  /** The agent ends a message with these lines and Dusk reads it. `to`: the message whose run it does so in, or else a new one. */
+  const agent = async (state: string, points: Point[], { to = '', words = 'The import goes on.' } = {}) => {
+    if (!to) to = await side().say('user', 'agent', 'Go on.');
+    const id = await side().say('assistant', 'agent', `${words}\n\n${lines(state, points)}`, to);
+    await side().read();
+    return id;
+  };
+  const request = (card: InboxCard, route: string, payload: object) =>
+    side().dusk.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/${route}`, payload });
+  const post = async (card: InboxCard, route: string, payload: object) => {
+    const res = await request(card, route, payload);
+    expect(res.statusCode, res.body).toBe(200);
+  };
+  return {
+    all, waiting, asks, agent, request, post,
+    /** The one card that waits for the person. */
+    only(): InboxCard {
+      expect(asks()).toHaveLength(1);
+      return waiting()[0];
+    },
+    reports: (points: Point[], opts = {}) => agent('RUNNING', points, opts),
+    /** Another agent sends this one on, and it says this. */
+    async saysNext(words: string) {
+      await side().say('assistant', 'agent', words, await side().say('user', 'agent', 'Go on.'));
+      await side().read();
+    },
+    /** The person writes in T3 itself. */
+    async types(words: string) {
+      const id = await side().say('user', 'user', words);
+      await side().read();
+      return id;
+    },
+    /** The person answers one question of a card. */
+    decides: (card: InboxCard, ask: string, overrideText = 'Yes, do it.') => post(card, 'decide', {
+      decisions: [{ index: card.items.findIndex((item) => item.ask === ask), choice: 'override', overrideText }] }),
+    closes: (card: InboxCard) => post(card, 'status', { status: 'done', note: 'marked_done_in_inbox' }),
+    opens: (card: InboxCard) => post(card, 'status', { status: 'open' }),
+    snoozes: (card: InboxCard) => post(card, 'status', { status: 'snoozed', snoozedUntil: new Date(Date.now() + 86_400_000).toISOString() }),
+  };
 }

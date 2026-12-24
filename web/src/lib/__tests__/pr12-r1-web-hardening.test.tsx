@@ -2549,11 +2549,10 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
         </FluidProvider>
       );
 
-    // Partial coverage cases (threadsOmitted, asksOmitted, messageWindowsTruncated)
+    // Partial coverage cases (threadsOmitted, messageWindowsTruncated)
     for (const partial of [
-      { incomplete: true, threadsScanned: 50, threadsOmitted: 8, messageWindowsTruncated: 0, asksOmitted: 0 },
-      { incomplete: true, threadsScanned: 20, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 3 },
-      { incomplete: true, threadsScanned: 20, threadsOmitted: 0, messageWindowsTruncated: 2, asksOmitted: 0 },
+      { incomplete: true, threadsScanned: 50, threadsOmitted: 8, messageWindowsTruncated: 0 },
+      { incomplete: true, threadsScanned: 20, threadsOmitted: 0, messageWindowsTruncated: 2 },
     ]) {
       const html = renderEmptyInbox(partial);
       expect(html).toContain('data-inbox-empty="partial"');
@@ -2570,7 +2569,6 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       threadsScanned: 20,
       threadsOmitted: 0,
       messageWindowsTruncated: 0,
-      asksOmitted: 0,
     });
     expect(completeHtml).toContain('data-inbox-empty="clear"');
     expect(completeHtml).toMatch(/You(?:&#x27;|')re caught up/);

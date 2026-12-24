@@ -4,9 +4,10 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as history from '../adapters/t3-history.js';
-import { checkLiveT3ThreadAskState, hashReplyText, type DispatchedReplyRecord } from '../collectors/t3.js';
+import { checkLiveT3ThreadAskState, hashReplyText, type DispatchedReplyRecord, type ThreadReadingRules } from '../collectors/t3.js';
 import { loadConfig } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
+import { olderOpenedAgain } from './fixtures/evaluated-thread.js';
 import { t3Id } from './t3-id-shapes.js';
 
 /*
@@ -53,7 +54,8 @@ const goesOn = (messages: number) => {
   for (let i = 0; i < messages; i++) say(`page-${page += 1}`, 'assistant', `Page ${page} is fine.`, { runId: id(`run-${page}`) });
   t3.exec('COMMIT');
 };
-const look = (askId = id('ask'), sent?: DispatchedReplyRecord[]) => checkLiveT3ThreadAskState(config, 'thread-1', askId, sent);
+const look = (askId = id('ask'), sent?: DispatchedReplyRecord[], reading?: ThreadReadingRules) =>
+  checkLiveT3ThreadAskState(config, 'thread-1', askId, sent, reading);
 const settles = () => t3.exec(`UPDATE orchestration_v2_projection_threads SET payload_json = '{"createdBy":"user","settledOverride":"settled"}'`);
 
 beforeEach(() => {
@@ -170,14 +172,17 @@ describe('An answer to an older question', () => {
     expect((await look()).status).toBe('closed');
   });
 
-  it('goes out when what a person wrote after it was about the question before it', async () => {
-    say('icon', 'assistant', 'NEEDS YOU\nNeeds operator: Which icon for the shop?\nDefault: Use the leaf.');
+  it('goes out when what a person wrote after it was about the question before it, which they had opened again', async () => {
+    const ICON = 'NEEDS YOU\nNeeds operator: Which icon for the shop?\nDefault: Use the leaf.';
+    say('icon', 'assistant', ICON);
     say('ask', 'assistant', ASK);
+    const cardMarks = olderOpenedAgain('thread-1', [['icon', ICON], ['ask', ASK]].map(([name, text], i) =>
+      ({ message_id: id(name), role: 'assistant', created_by: 'agent', created_at: at(second - 1 + i), text })));
     say('answer', 'user', 'Use the leaf icon for the shop.');
     goesOn(FIRST / 2);
-    expect((await look()).status).toBe('open');
+    expect((await look(undefined, undefined, { cardMarks })).status).toBe('open');
     goesOn(FIRST);
-    expect((await look()).status).toBe('open');
+    expect((await look(undefined, undefined, { cardMarks })).status).toBe('open');
   });
 
   it('goes out when the reader masks the IDs in T3', async () => {

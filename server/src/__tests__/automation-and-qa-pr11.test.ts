@@ -709,9 +709,8 @@ describe('T3 parsing and coverage', () => {
     const result = await collectFromT3(server.config);
     expect(result.t3Error).toBeNull();
     expect(result.workstreams).toHaveLength(205);
-    expect(result.coverage).toEqual({ incomplete: true, threadsScanned: 200, threadsOmitted: 5,
-      messageWindowsTruncated: 1, asksOmitted: 1 });
-    expect(result.cards.filter((c) => c.threadId === 'thread-201')).toHaveLength(10);
+    expect(result.coverage).toEqual({ incomplete: true, threadsScanned: 200, threadsOmitted: 5, messageWindowsTruncated: 1 });
+    expect(result.cards.filter((c) => c.threadId === 'thread-201').map((c) => c.askMessageId)).toEqual(['thread-201-10']);
     expect(result.cards.find((c) => c.threadId === 'thread-202')).toMatchObject({ status: 'open', buriedTurns: 32 });
     expect(result.latestHumanReplyByThread.has('thread-202')).toBe(false);
     expect(result.latestHumanReplyByThread.has('thread-200')).toBe(true);
@@ -1420,7 +1419,7 @@ describe('Final QA hardening regressions', () => {
       { thread_id: 'th-neg-running', message_id: 'n3', role: 'assistant', created_by: 'assistant', created_at: t2, text: 'Checking locally. The registry still needs your sign-in.\n\nRUNNING\nNeeds operator: none\nDefault: none' },
       { thread_id: 'th-link-color', message_id: 'l1', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'NEEDS YOU\nNeeds operator: Sign in to the registry.\nDefault: none' },
       { thread_id: 'th-link-color', message_id: 'l2', role: 'user', created_by: 'user', created_at: t1, text: 'Send me a fresh login link' },
-      { thread_id: 'th-link-color', message_id: 'l3', role: 'assistant', created_by: 'assistant', created_at: t2, text: 'NEEDS YOU\nNeeds operator: Pick blue or green for the banner.\nDefault: Blue' },
+      { thread_id: 'th-link-color', message_id: 'l3', role: 'assistant', created_by: 'assistant', created_at: t2, text: 'RUNNING\nNeeds operator: Pick blue or green for the banner.\nDefault: Blue' },
       { thread_id: 'th-neg-failed', message_id: 'f1', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'NEEDS YOU\nNeeds operator: Sign in to the registry.\nDefault: none' },
       { thread_id: 'th-neg-failed', message_id: 'f2', role: 'user', created_by: 'user', created_at: t1, text: 'I still cannot sign in' },
       { thread_id: 'th-neg-failed', message_id: 'f3', role: 'assistant', created_by: 'assistant', created_at: t2, text: 'FAILED\nNeeds operator: none\nDefault: none' },
@@ -1451,7 +1450,7 @@ else console.log('[]');
     expect(collected.latestProgressAfterReplyByThread.get('th-inbox-progress')).toBe(t1);
     expect(collected.cards.filter((c) => c.threadId === 'th-neg-running' && c.kind === 'auth_grant')).toHaveLength(1);
     expect(collected.latestProgressAfterReplyByThread.has('th-neg-running')).toBe(false);
-    expect(collected.cards.filter((c) => c.threadId === 'th-link-color' && c.kind === 'auth_grant')).toHaveLength(1);
+    expect(collected.cards.filter((c) => c.threadId === 'th-link-color').map((c) => c.askMessageId).sort()).toEqual(['l1', 'l3']);
     expect(collected.cards.filter((c) => c.threadId === 'th-neg-failed' && c.kind === 'auth_grant')).toHaveLength(1);
 
     // 5. Quota proof rejects unknown/service_error/empty with 0% and rejects stale outages both ways

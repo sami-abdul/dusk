@@ -768,13 +768,16 @@ export class SyncEngine {
 
     const cards = this.store.listThreadCards(threadId);
     const placeOf = ({ askMessageId: id }: InboxCard) => read.talk.findIndex((turn) => turn.id === id);
-    const takes = cards.filter((one) => (one.status === 'open' || one.status === 'snoozed') && asksInPassing(one) &&
-      (before.has(one.askMessageId ?? '') ||
+    const goesOn = (one: InboxCard) => (asksInPassing(one)
+      ? before.has(one.askMessageId ?? '') ||
         // What it asks can stand before the first message that was read.
-        (placeOf(one) < 0 && one.fingerprint === passingFingerprint(threadId) && goesOnWith(card, one, inPassing))) &&
+        (placeOf(one) < 0 && one.fingerprint === passingFingerprint(threadId) && goesOnWith(card, one, inPassing))
+      // The agent stops once more, in other words, for all of what the person opened again.
+      : one.reopenedAt && one.fingerprint !== card.fingerprint && before.has(one.askMessageId ?? ''));
+    const takes = cards.filter((one) => (one.status === 'open' || one.status === 'snoozed') && goesOn(one) &&
       // One that the person opened again stays, until the agent says more.
       !(Date.parse(one.reopenedAt ?? '') >= Date.parse(askCreatedAt)))
-      .sort((a, b) => placeOf(b) - placeOf(a));
+      .sort((a, b) => Number(Boolean(b.reopenedAt)) - Number(Boolean(a.reopenedAt)) || placeOf(b) - placeOf(a));
     if (card.status === 'done') return inPassing ? { items: [], over: takes } : null;
     if (!inPassing && !takes.length) return null;
 

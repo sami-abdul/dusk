@@ -332,9 +332,10 @@ export class LinkedCards {
   }
 
   /**
-   * The open cards that a question goes on with, the newest first: `own`, and those of what the agent had asked
-   * in passing before it asked this, also when a person opened one again. One that stands beside a newer one since then
-   * is left alone. What it asks in passing goes on with the same question in plain words too.
+   * The open cards that a question goes on with, those that a person opened again and then the newest first: `own`, and
+   * those of what the agent had asked in passing before it asked this, also when a person opened one again. One that stands
+   * beside a newer one since then is left alone, unless the agent stops for all of it now. What it asks in passing goes on
+   * with the same question in plain words too.
    */
   private takenOver(ask: StoredAsk, words: NewCard, cards?: readonly InboxCard[], own: InboxCard | null = null): InboxCard[] {
     const nextInLine = passingFingerprint(this.threadOf(ask));
@@ -342,6 +343,8 @@ export class LinkedCards {
       const before = this.asks.get(shownAsk({ environmentId: ask.environmentId, threadId: ask.nativeThreadId,
         askId: linkedSource(card)?.askId ?? card.askMessageId ?? '' }));
       if (!before || !(time(before.askAt) < time(ask.askAt))) return false;
+      const isBack = before.status === 'open' && before.reopenedAt !== null && ask.kind === 'closing' && before.kind !== 'request';
+      if (isBack && !card.metadata.draftBody && asksAllOf(words.items, card.items)) return true;
       const gaveWay = before.resolutionNote === 'superseded_in_t3' || before.resolutionNote === ASKED_AGAIN;
       if (!gaveWay && !(before.status === 'open' && card.fingerprint === nextInLine)) return false;
       if (before.kind === 'plain') return isInPassing(ask) && asksAllOf(words.items, card.items);
@@ -349,7 +352,8 @@ export class LinkedCards {
     };
     return (cards ?? this.store.listThreadCards(this.threadOf(ask)))
       .filter((card) => (card.status === 'open' || card.status === 'snoozed') && (card.id === own?.id || isTaken(card)))
-      .sort((a, b) => Number(b.id === own?.id) - Number(a.id === own?.id) || time(b.askCreatedAt) - time(a.askCreatedAt));
+      .sort((a, b) => Number(b.id === own?.id) - Number(a.id === own?.id) || Number(Boolean(b.reopenedAt)) - Number(Boolean(a.reopenedAt)) ||
+        time(b.askCreatedAt) - time(a.askCreatedAt));
   }
 
   /** Whether a question in plain words asks the same and waits until its thread has got past something else. */

@@ -1,14 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InboxCard } from '../types.js';
-import { onALinkedMachine, onThisComputer, type Side } from './fixtures/both-sides.js';
+import { lines, onALinkedMachine, onThisComputer, SIDES, talk, type Point, type Side } from './fixtures/both-sides.js';
 
 vi.mock('../collectors/health.js', async () => (await import('./fixtures/quiet-sources.js')).quietHealth());
 vi.mock('../collectors/trackers.js', async () => (await import('./fixtures/quiet-sources.js')).quietTrackers('2026-12-24'));
 vi.mock('../services/push.js', async (original) => ({ ...(await original<object>()), ...(await import('./fixtures/quiet-sources.js')).quietPush() }));
-
-type Point = string | [ask: string, byDefault: string];
-const lines = (state: string, points: Point[]) => [state, ...(points.length ? points : ['none'])
-  .map((point) => (typeof point === 'string' ? [point, 'none'] : point)).flatMap(([ask, byDefault]) => [`Needs operator: ${ask}`, `Default: ${byDefault}`])].join('\n');
 
 const DAY = 'Pick the day for the Northwind workshop, Tuesday or Thursday.';
 const DAY_AGAIN = 'Which day for the Northwind workshop: Tuesday or Thursday?';
@@ -18,48 +14,7 @@ const LOGO = 'Say which logo the summer page gets.';
 const [COLOUR, COLOUR_AGAIN] = ['Say "blue" or "green" for the header.', 'Answer with "blue" or "green", the header waits for it.'];
 
 let side: Side;
-const all = () => side.dusk.store.listThreadCards(side.threadId).sort((a, b) => Date.parse(a.askCreatedAt) - Date.parse(b.askCreatedAt));
-const waiting = () => all().filter((card) => card.status === 'open' || card.status === 'snoozed');
-const asks = (cards = waiting()) => cards.map((card) => card.items.map((item) => item.ask));
-/** The one card that waits for the person. */
-function only(): InboxCard {
-  expect(asks()).toHaveLength(1);
-  return waiting()[0];
-}
-
-/** The agent ends a message with these lines and Dusk reads it. `to`: the message whose run it does so in, or else a new one. */
-async function agent(state: string, points: Point[], { to = '', words = 'The import goes on.' } = {}) {
-  if (!to) to = await side.say('user', 'agent', 'Go on.');
-  const id = await side.say('assistant', 'agent', `${words}\n\n${lines(state, points)}`, to);
-  await side.read();
-  return id;
-}
-const reports = (points: Point[], opts = {}) => agent('RUNNING', points, opts);
-/** Another agent sends this one on, and it says this. */
-async function saysNext(words: string) {
-  await side.say('assistant', 'agent', words, await side.say('user', 'agent', 'Go on.'));
-  await side.read();
-}
-/** The person writes in T3 itself. */
-async function types(words: string) {
-  const id = await side.say('user', 'user', words);
-  await side.read();
-  return id;
-}
-
-const request = (card: InboxCard, route: string, payload: object) =>
-  side.dusk.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/${route}`, payload });
-async function post(card: InboxCard, route: string, payload: object) {
-  const res = await request(card, route, payload);
-  expect(res.statusCode, res.body).toBe(200);
-}
-/** The person answers one question of a card. */
-const decides = (card: InboxCard, ask: string, overrideText = 'Yes, do it.') => post(card, 'decide', {
-  decisions: [{ index: card.items.findIndex((item) => item.ask === ask), choice: 'override', overrideText }] });
-const closes = (card: InboxCard) => post(card, 'status', { status: 'done', note: 'marked_done_in_inbox' });
-const snoozes = (card: InboxCard) => post(card, 'status', { status: 'snoozed', snoozedUntil: new Date(Date.now() + 86_400_000).toISOString() });
-
-const SIDES = [['on this computer', onThisComputer], ['on a linked machine', onALinkedMachine]] as const;
+const { all, waiting, asks, only, agent, reports, saysNext, types, request, post, decides, closes, snoozes } = talk(() => side);
 /** The scenes below happen here. */
 const happens = (make: () => Promise<Side>) => {
   beforeEach(async () => { side = await make(); });
@@ -128,7 +83,7 @@ describe.each(SIDES)('the card of what an agent asks while it goes on, %s', { ti
 
   it.each<[string, (card: InboxCard) => Promise<unknown>]>([
     ['one by one', async (card) => { await decides(card, LIST); await decides(card, DAY, 'Tuesday.'); }],
-    ['in one go', (card) => post(card, 'reply', { message: 'Tuesday, and print the list.' })],
+    ['in one go', (card) => post(card, 'decide', { decisions: ['Tuesday.', 'Print it.'].map((overrideText, index) => ({ index, choice: 'override', overrideText })) })],
     ['with its defaults', (card) => post(card, 'take-default', {})],
   ])('stays closed with what was answered %s, until the agent has read that', async (_how, answers) => {
     const points: Point[] = [[DAY, 'Tuesday.'], [LIST, 'Print it on Friday.']];

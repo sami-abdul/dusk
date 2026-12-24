@@ -80,6 +80,20 @@ export function thread({ named = true, ruleFrom = 0 } = {}) {
   return t;
 }
 
+/**
+ * The marks of a person who opened every older question again, right after the newest one. They wait side by side then, and
+ * what is said after has to be sorted between them. The questions are those with which `messages` begin, up to the first
+ * that asks nothing, or all of the first `count` messages.
+ */
+export function olderOpenedAgain(threadId: string, messages: readonly ThreadEvalMessage[], count?: number): CardMark[] {
+  const closings = messages.map(({ role, text, created_at }) => (role === 'assistant' ? parseClosingBlock(text!, created_at) : null));
+  const upTo = count ?? closings.findIndex((closing) => !closing?.items.length);
+  const asked = messages.slice(0, upTo < 0 ? undefined : upTo).flatMap(({ message_id, text, created_at }, i) =>
+    (closings[i]?.items.length ? [{ askMessageId: message_id, created_at, fingerprint: readClosingAsk(threadId, threadId, text!, closings[i]).fingerprint }] : []));
+  const at = new Date(Date.parse(asked.at(-1)!.created_at) + 1).toISOString();
+  return asked.slice(0, -1).map(({ askMessageId, fingerprint }) => ({ fingerprint, askMessageId, at, open: true }));
+}
+
 /** Whether T3 names the run of each message, as every T3 of today does, or none, as an older one. */
 export const RUNS = [['with runs named', { named: true }], ['with no run named', { named: false }]] as const;
 
