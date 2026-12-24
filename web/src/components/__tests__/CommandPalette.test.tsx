@@ -112,7 +112,7 @@ describe('the command palette', () => {
 
   it('names what is behind a command in plain words', async () => {
     await open([]);
-    expect(shown().act_settings).toMatchObject({ label: 'Settings', sublabel: 'Alerts, your phone, workspaces, and the plan that tidies your inbox' });
+    expect(shown().act_settings).toMatchObject({ label: 'Settings', sublabel: 'Alerts, your phone, groups, and the plan that tidies your inbox' });
     expect(shown().act_history).toMatchObject({ label: 'Open recent activity', sublabel: 'What you sent, changed and closed' });
     expect(shown().act_sync).toMatchObject({ label: 'Check everything now', sublabel: 'Read T3, your trackers and your messages again' });
   });
