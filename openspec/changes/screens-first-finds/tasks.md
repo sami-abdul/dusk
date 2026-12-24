@@ -6,9 +6,9 @@
 
 ## 2. Recent activity
 
-- [ ] 2.1 What happened comes first, in the words of the buttons, for new entries and for those of an earlier version
-- [ ] 2.2 The title has two lines, and the last line holds the time only
-- [ ] 2.3 An entry opens its card or conversation while Dusk still has it
+- [x] 2.1 What happened comes first, in the words of the buttons, for new entries and for those of an earlier version
+- [x] 2.2 The title has two lines, and the last line holds the time only
+- [x] 2.3 An entry opens its card or conversation while Dusk still has it
 
 ## 3. The sample card
 

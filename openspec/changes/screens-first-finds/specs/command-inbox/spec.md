@@ -21,7 +21,7 @@ A part of tidying that needs a plan SHALL NOT run while no plan can serve it, an
 - **THEN** the answer says what the part waits for, and does not say that it is running already or done
 
 ### Requirement: Recent Activity In The Person's Words
-Recent activity SHALL begin each entry with what the person did, in the words of the buttons they pressed, followed by the title of what it was about. A title SHALL have two lines before it is cut. An entry SHALL give its time once as how long ago and once as day and hour, SHALL give a time it speaks of on the clock of the person's browser, and SHALL NOT show a name that only the code uses. Entries that an earlier version stored SHALL be shown in the same words. An entry about a card or a conversation that Dusk still holds SHALL open it.
+Recent activity SHALL begin each entry with what the person did, in the words of the buttons they pressed, followed by the title of what it was about. A title SHALL have two lines before it is cut. An entry SHALL give its time once as how long ago and once as day and hour, SHALL give a time it speaks of on the clock of the person's browser, and SHALL NOT show a name that only the code uses. It SHALL name a plan and a model as the plan list names them. What an earlier version stored of cards that were closed, hidden, snoozed or opened again, one or several at once, SHALL be shown in the same words. An entry about a card or a conversation that Dusk still holds SHALL open it.
 
 #### Scenario: Closed, opened again and hidden
 - **WHEN** a person marks a card as done, takes it back, and hides another one
@@ -34,6 +34,10 @@ Recent activity SHALL begin each entry with what the person did, in the words of
 #### Scenario: Snoozed
 - **WHEN** a person snoozes a card until tomorrow at nine
 - **THEN** the entry says "Snoozed" and until when, on the clock of their browser
+
+#### Scenario: Another model for a thread
+- **WHEN** the person picks another model in a reply box
+- **THEN** the entry says "Model set for" and the title of the thread, and below it the plan, the model and its effort by the names in the list
 
 #### Scenario: An entry leads to its card
 - **WHEN** the person presses the entry of a card they closed an hour ago

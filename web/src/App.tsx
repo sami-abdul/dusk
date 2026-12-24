@@ -1331,7 +1331,9 @@ export function App() {
                   <ActivityDrawer
                     open={activityOpen}
                     onClose={() => setActivityOpen(false)}
-                    entries={snapshot.recentAudit}
+                    snapshot={snapshot}
+                    onSelectCard={handleJumpToCard}
+                    onSelectComms={handleJumpToComms}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
