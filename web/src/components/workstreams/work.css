@@ -92,8 +92,8 @@
 [data-work-need="overdue"] .work-need-when { color: var(--u-urgent-ink); font-variation-settings: "wght" 590; }
 [data-work-need="later"] .work-need-when { color: var(--ink-secondary); }
 [data-work-need="look"] .work-need-when { color: var(--ink); font-variation-settings: "wght" 560; }
-/* How to look at what is done is the thing to do there, so it is not cut after a few words */
-[data-work-need="look"] .work-need-what { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+/* What the person can do now, today or since yesterday has a second line, so it can be read without opening the row. A later day has one */
+:is([data-work-need="due"], [data-work-need="overdue"], [data-work-need="look"]) .work-need-what { display: -webkit-box; overflow-wrap: anywhere; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 button.work-need { margin-inline: -8px; padding-inline: 8px; border-radius: 8px; cursor: pointer; outline: none; }
 button.work-need:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
 /* Lighter than the row and not darker, because red and blue are too weak on a darker ground */
@@ -291,9 +291,10 @@ button.work-nextup:focus-visible { outline: 2px solid var(--brand); outline-offs
 [data-work-folds] .work-fold { gap: 6px; }
 [data-work-folds] .work-fold:is([data-work-loose], [data-work-group-found], [data-work-group-need]) { gap: 12px; padding-left: 34px; }
 /* When it needs the person stands where a row has it, before the room of the pull requests and of the time, and with it the line is as high as a row */
-.work-fold-need { position: relative; }
-.work-fold-need > .work-need { position: absolute; z-index: 2; top: 8px; right: 104px; width: 216px; margin: 0; padding-inline: 8px; }
-.work-fold-need > .work-fold { align-items: flex-start; height: 53px; padding-top: 8px; padding-right: 332px; line-height: 20px; }
+.work-fold-need { display: grid; grid-template-columns: minmax(0, 1fr); }
+.work-fold-need > * { grid-area: 1 / 1; }
+.work-fold-need > .work-need { z-index: 2; justify-self: end; width: 216px; margin: 8px 104px 8px 0; padding-inline: 8px; }
+.work-fold-need > .work-fold { align-items: flex-start; height: auto; min-height: 53px; padding-top: 8px; padding-right: 332px; line-height: 20px; }
 .work-fold-need > .work-fold > svg { margin-top: 3px; }
 .work-fold b { color: var(--ink-secondary); font-variation-settings: "wght" 500; font-weight: 400; }
 
@@ -322,16 +323,17 @@ button.work-nextup:focus-visible { outline: 2px solid var(--brand); outline-offs
   .work-next[data-work-how] { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .work-next:not([data-work-found], [data-work-told], [data-work-how]) { display: none; }
   .work-on-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  /* One line of words. What is done has two, because how to look at it is the thing to do there */
+  /* One line of words, or two where there is something to do now */
   .work-need, button.work-need { margin: 0; padding: 0; }
   .work-need-words { overflow: hidden; color: var(--ink-secondary); font-size: 13px; line-height: 19px; text-overflow: ellipsis; white-space: nowrap; }
-  [data-work-need="look"] > .work-need-words { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  :is([data-work-need="due"], [data-work-need="overdue"], [data-work-need="look"]) > .work-need-words { display: -webkit-box; overflow-wrap: anywhere; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .work-need .work-need-when, .work-need .work-need-what { display: inline; font-size: inherit; line-height: inherit; white-space: inherit; }
   .work-need-colon { position: static; clip-path: none; }
   .work-more > div > div { padding-left: 58px; }
   .work-fold { gap: 10px; padding: 0 10px; }
-  .work-fold-need > .work-need { position: relative; top: auto; right: auto; display: block; width: calc(100% - 46px); margin: -8px 10px 8px 36px; padding: 0; }
-  .work-fold-need > .work-fold { align-items: center; height: 44px; padding-block: 0; padding-right: 10px; }
+  .work-fold-need { display: block; }
+  .work-fold-need > .work-need { display: block; width: calc(100% - 46px); margin: -8px 10px 8px 36px; padding: 0; }
+  .work-fold-need > .work-fold { align-items: center; height: 44px; min-height: 0; padding-block: 0; padding-right: 10px; }
   .work-fold-need > .work-fold > svg { margin-top: 0; }
   .work-group { padding-left: 10px; }
   .work-nextup { margin: 8px 2px 0; }
