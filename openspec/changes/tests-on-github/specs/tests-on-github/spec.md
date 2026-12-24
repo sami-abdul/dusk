@@ -1,10 +1,10 @@
 ## ADDED Requirements
 
 ### Requirement: Every Push Is Tested On GitHub
-While the repository is public, each push to a branch SHALL run the type check, every test, the build and the look at the built app in a browser on GitHub's Linux machines, with Node and pnpm versions the README names, and SHALL publish one commit status named `dusk/tests` on exactly the pushed commit.
+While the repository is public, each push to a branch SHALL run the type check, every test, the build, a start of the built app and the look at it in a browser on GitHub's Linux machines, with Node and pnpm versions the README names, and SHALL publish one commit status named `dusk/tests` on exactly the pushed commit.
 
 #### Scenario: Everything passes
-- **WHEN** a push passes the type check, every test, the build and the look at the app in a browser
+- **WHEN** a push passes the type check, every test, the build, the start and the look at the app in a browser
 - **THEN** its commit has a green `dusk/tests` status within four minutes of a machine being free
 
 #### Scenario: A test fails
@@ -15,9 +15,17 @@ While the repository is public, each push to a branch SHALL run the type check, 
 - **WHEN** the look at the built app in a browser fails twice
 - **THEN** the commit has a red `dusk/tests` status that names the flow that failed, and a picture of the page at that moment is with the run's results
 
+#### Scenario: The app does not start
+- **WHEN** `pnpm start` ends by itself, does not answer within a minute or does not end with Ctrl+C
+- **THEN** the commit has a red `dusk/tests` status that says which of them it was
+
 #### Scenario: A screen is still loading
 - **WHEN** the look at the app comes to a button that is not there yet
 - **THEN** it waits for the button up to eight seconds, as a person would, before it counts as missing
+
+#### Scenario: Something loads late above a button
+- **WHEN** a part of the page that loads late moves a button while the look aims at it
+- **THEN** it presses the button where it stands still, and nothing else
 
 #### Scenario: A test passes on the second try
 - **WHEN** a test file fails and then passes when it runs alone
@@ -30,6 +38,25 @@ While the repository is public, each push to a branch SHALL run the type check, 
 #### Scenario: A newer push
 - **WHEN** a branch gets another push while its tests run
 - **THEN** the older run is cancelled and publishes no pass
+
+### Requirement: A Change To The Commands Is Tried Before It Lands
+While the repository is public, GitHub's machines SHALL try the install and update commands for each push that changes a file they are made of or read, as `.github/workflows/commands.yml` lists them, and for any branch on request, and SHALL publish the commit status `dusk/commands` on exactly the commit they tried. A pull request that changes one of the listed files SHALL land only after the commands have passed with those files as they land.
+
+#### Scenario: Main changed the commands too
+- **WHEN** a pull request changes a listed file, and a merge with main brings another change to one
+- **THEN** the commands are tried again, on the merge commit
+
+#### Scenario: Main brings nothing for the commands
+- **WHEN** the last run of such a pull request passed, and a merge with main changes no listed file
+- **THEN** that pass counts, and nobody waits for another one
+
+#### Scenario: No pass yet, and the merge starts no run
+- **WHEN** the last run of such a pull request failed, was stopped or never started, and a merge with main changes no listed file
+- **THEN** a run is asked for, and its answer is on the merge commit
+
+#### Scenario: A pull request about something else
+- **WHEN** a pull request changes no listed file
+- **THEN** nobody waits for a `dusk/commands` status
 
 ### Requirement: No Mail While Work Is Under Way
 A run SHALL end as successful when a test, the type check or the build fails, so GitHub sends the owner no mail about a failed run, until the repository variable `FAILED_TESTS_FAIL_THE_RUN` is `true`.

@@ -82,7 +82,7 @@ const slackToken = (access: string, extra: Record<string, unknown> = {}): OAuthH
 });
 
 describe('Push alerts claim an ask before they send', () => {
-  const config = { t3EnvironmentId: 'this-device', quietHoursPkt: { start: 22, end: 7 }, tailscaleUrl: 'https://inbox.example.test' } as RuntimeConfig;
+  const config = { t3EnvironmentId: 'this-device', quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null }, tailscaleUrl: 'https://inbox.example.test' } as RuntimeConfig;
   const card = (overrides: Partial<InboxCard>): InboxCard => ({
     id: 'local-card', fingerprint: 'local-card', kind: 'decision', status: 'open', priority: 'urgent', title: 'Pick a colour',
     summary: 'Pick a colour', threadId: 'same-thread', askMessageId: 'ask-id', askCreatedAt: NOW.toISOString(), metadata: {},
@@ -95,10 +95,17 @@ describe('Push alerts claim an ask before they send', () => {
     metadata: { environment: { environmentId: 'this-device', threadId: 'same-thread', askId: 'ask-id' } },
   });
 
+  /** A browser that was signed up before the ask came. */
+  const signUp = (store: Store) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(NOW.getTime() - 60_000) });
+    store.savePushSubscription({ endpoint: 'https://fcm.googleapis.com/fcm/send/device-1', p256dh: 'key', auth: 'auth', letInAs: THIS_COMPUTER });
+    vi.useRealTimers();
+  };
+
   it('sends one alert when this device\'s store and its paired stream push the same ask at once', async () => {
     const store = new Store(':memory:');
     const push = new PushService(store, config, null, { still: () => true, recheck: async () => {} });
-    store.savePushSubscription({ endpoint: 'https://fcm.googleapis.com/fcm/send/device-1', p256dh: 'key', auth: 'auth', letInAs: THIS_COMPUTER });
+    signUp(store);
     const waiting: Array<() => void> = [];
     const sent = vi.spyOn(webpush, 'sendNotification').mockImplementation(
       () => new Promise((resolve) => waiting.push(() => resolve({ statusCode: 201, body: '', headers: {} })))
@@ -116,7 +123,7 @@ describe('Push alerts claim an ask before they send', () => {
   it('gives the claim back when no device took the alert, so a later pass can send it', async () => {
     const store = new Store(':memory:');
     const push = new PushService(store, config, null, { still: () => true, recheck: async () => {} });
-    store.savePushSubscription({ endpoint: 'https://fcm.googleapis.com/fcm/send/device-1', p256dh: 'key', auth: 'auth', letInAs: THIS_COMPUTER });
+    signUp(store);
     const sent = vi.spyOn(webpush, 'sendNotification').mockRejectedValueOnce(Object.assign(new Error('offline'), { statusCode: 500 }));
     expect(await push.notifyForCard(local, NOW)).toBe(false);
     sent.mockResolvedValueOnce({ statusCode: 201, body: '', headers: {} });

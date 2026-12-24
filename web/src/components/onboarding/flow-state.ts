@@ -49,8 +49,12 @@ export type FlowAction =
   | { type: 'tidying-settled'; later: boolean }
   | { type: 'scan-start' }
   | { type: 'scan-done'; result: ScanPreviewResult }
-  /** What an earlier read found stays. With `threadsOnly` no read failed: only a machine's threads never came. */
-  | { type: 'scan-failed'; error: string; threadsOnly?: boolean }
+  /**
+   * What an earlier read found stays. With `threadsOnly` no read failed: only a machine's threads never
+   * came. `quiet` was a read of setup's own, which takes nothing off the screen.
+   */
+  | { type: 'scan-failed'; error: string; threadsOnly?: boolean; quiet?: boolean }
+  | { type: 'scan-waited' }
   | { type: 'finish-start' }
   | { type: 'finish-failed'; error: string };
 
@@ -170,7 +174,11 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
     case 'scan-done':
       return { ...state, scan: { status: 'ready', result: action.result, error: null } };
     case 'scan-failed':
-      return { ...state, scan: { status: 'error', result: state.scan.result, error: action.error, stale: !action.threadsOnly } };
+      // The new object is what the next quiet read follows.
+      if (action.quiet && state.scan.status === 'ready') return { ...state, scan: { ...state.scan } };
+      return { ...state, scan: { status: 'error', result: state.scan.result, error: action.error, ...(action.threadsOnly ? { waited: true } : { stale: true }) } };
+    case 'scan-waited':
+      return { ...state, scan: { ...state.scan, waited: true } };
     case 'finish-start':
       return { ...state, finishing: true, finishError: null };
     case 'finish-failed':

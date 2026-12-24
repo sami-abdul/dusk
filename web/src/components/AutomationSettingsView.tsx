@@ -4,8 +4,6 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
-  Bell,
-  BellRing,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -14,7 +12,6 @@ import {
   History,
   Info,
   Loader2,
-  Mic,
   Network,
   Play,
   Plug,
@@ -26,13 +23,16 @@ import {
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { SettingsSkeleton } from '@/components/LoadingSkeleton';
 import { SectionLabel } from '@/components/SectionLabel';
+import { AlertsSection } from '@/components/settings/AlertsSection';
 import { ContextsSection } from '@/components/settings/ContextsSection';
+import { ToggleSwitch } from '@/components/settings/ToggleSwitch';
+import { VoiceSection } from '@/components/settings/VoiceSection';
 import { TidyingPlanSection, type PlanChange } from '@/components/settings/TidyingPlanSection';
 import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
-import { usePushNotifications, type RenewedAlerts } from '@/hooks/usePushNotifications';
-import { api, ApiError, formatLocalTime, formatRelativeTime, pktHourOnLocalClock } from '@/lib/api';
+import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
+import { api, ApiError, formatLocalTime, formatRelativeTime } from '@/lib/api';
 import { pr11Api } from '@/lib/pr11-api';
 import { SETTINGS_AUTOMATION_TAB } from '@dusk/shared';
 import type {
@@ -58,7 +58,7 @@ const AboutSection = lazy(() =>
 export { SETTINGS_SECTIONS, type SettingsSectionId } from '@/lib/location-links';
 
 const SECTION_DESCRIPTIONS: Record<SettingsSectionId, string> = {
-  general: 'Automation & cleanup, alerts, voice, and inbox priority rules.',
+  general: 'Alerts, what your inbox shows, and the tidying that runs by itself.',
   connections: 'Manage the machines that feed your inbox.',
   connectors: 'What needs you in these tools shows up in your inbox.',
   about: 'Which version runs, how to update it, and the work of others in it.',
@@ -422,53 +422,13 @@ function matchesPatch(settings: AutomationSettingsState, patch: AutomationSettin
   );
 }
 
-function ToggleSwitch({
-  checked,
-  disabled,
-  label,
-  onChange,
-  dataAttr,
-}: {
-  checked: boolean;
-  disabled?: boolean;
-  label: string;
-  onChange: (next: boolean) => void;
-  dataAttr?: string;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      data-toggle={dataAttr}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={cn(
-        'relative inline-flex h-6 w-10 shrink-0 cursor-pointer items-center rounded-full border p-0.5 outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50',
-        checked
-          ? 'border-[var(--brand)] bg-[var(--brand)]'
-          : 'border-[var(--hairline-strong)] bg-[var(--surface-subtle)]'
-      )}
-    >
-      <span
-        aria-hidden
-        className={cn(
-          'block size-4.5 rounded-full bg-[var(--surface-raised)] shadow-xs transition-transform duration-150',
-          checked ? 'translate-x-4' : 'translate-x-0'
-        )}
-      />
-    </button>
-  );
-}
-
 export interface AutomationSettingsViewProps {
   snapshot: DashboardSnapshot;
   /** The T3 profile the app's newest list of providers names, when the server said. */
   providerCatalogProfile?: string | null;
   onRefreshCatalog?: (force?: boolean) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
-  /** Whether the alerts of this browser still come, as far as the page could find out. */
+  /** How this browser's alerts are kept coming while the page is open. */
   alerts?: RenewedAlerts;
   onOpenHealth?: () => void;
   /** A section shown under the page header, such as the setup tour entry. */
@@ -486,8 +446,8 @@ export interface AutomationSettingsViewProps {
  * - Automation & Cleanup: master toggle, the tidying plan with setup's cards, schedule interval
  *   pills, "Run all now", extensible task list, collapsible recent runs
  * - Connectors: the tools, the same list as in setup
- * - Alerts, voice and faster-whisper status
- * - Priority & Noise Rules management
+ * - Alerts: this browser, the kinds of alert and quiet hours
+ * - Priority & Noise Rules management, and whether answers can be spoken
  */
 export function AutomationSettingsView({
   snapshot,
@@ -517,26 +477,9 @@ export function AutomationSettingsView({
   const onSnapshotRef = useRef(onSnapshot);
   onSnapshotRef.current = onSnapshot;
   const [runsOpen, setRunsOpen] = useState(false);
-  const [pushAction, setPushAction] = useState<'enable' | 'test' | null>(null);
 
   const actions = useActionFeedback();
   const { clearConfirmation, setConfirmation } = actions;
-  const push = usePushNotifications(snapshot.pushStatus.vapidPublicKey);
-  const enablePush = async () => {
-    setPushAction('enable');
-    try {
-      const ok = await push.enable();
-      if (ok) {
-        alerts?.settled();
-        const snap = await api.getSnapshot();
-        onSnapshot(snap);
-      }
-    } catch (err) {
-      toast.error('Alerts are not on', { description: (err as Error).message });
-    } finally {
-      setPushAction(null);
-    }
-  };
 
   useEffect(() => {
     const subscriber: SettingsViewSubscriber = {
@@ -701,6 +644,8 @@ export function AutomationSettingsView({
         >
 
         {intro}
+
+        <AlertsSection pushStatus={snapshot.pushStatus} alerts={alerts} onSnapshot={onSnapshot} />
 
         <ContextsSection visibility={snapshot.contextVisibility} onSnapshot={onSnapshot} />
 
@@ -1082,183 +1027,90 @@ export function AutomationSettingsView({
           </>
         ) : null}
 
-        {/* Push Notifications, Local Voice & Learned Priority/Noise Rules */}
+        {/* Learned priority and noise rules */}
         <section
-          aria-label="Notifications, voice, and priority rules"
-          className="grid grid-cols-1 gap-4 lg:grid-cols-2"
+          aria-label="Priority and noise rules"
+          data-settings-rules
+          className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4"
         >
-          <div
-            data-settings-push-voice
-            className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4"
-          >
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--ink)]">
-              <Bell className="size-4 text-[var(--brand)]" aria-hidden />
-              Alerts and voice
-            </h2>
-            <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
-              Alerts come for questions, approvals and sign-ins, and for failed runs and broken
-              connections. Quiet hours:{' '}
-              <span className="font-mono">
-                {pktHourOnLocalClock(snapshot.pushStatus.quietHoursPkt.start)}-
-                {pktHourOnLocalClock(snapshot.pushStatus.quietHoursPkt.end)}
-              </span>
-              .
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--ink)]">
+            <SlidersHorizontal className="size-4 text-[var(--brand)]" aria-hidden />
+            Priority &amp; Noise Rules ({snapshot.rules.length})
+          </h2>
+          {snapshot.rules.length === 0 ? (
+            <p className="mt-2 text-xs leading-relaxed text-[var(--ink-tertiary)]">
+              No custom rules yet. Change a card&apos;s priority or hide noisy alerts to teach the
+              inbox.
             </p>
-            {alerts?.lost && (
-              <div
-                role="status"
-                className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-3 py-2 text-xs text-[var(--u-high-ink)]"
-              >
-                This browser may get no alerts until you turn them on again.
-                <Button
-                  type="button"
-                  size="compact"
-                  variant="secondary"
-                  disabled={push.busy}
-                  onClick={() => void enablePush()}
+          ) : (
+            <div className="mt-3 divide-y divide-[var(--hairline)]">
+              {snapshot.rules.map((r) => (
+                <div
+                  key={r.id}
+                  data-rule-row={r.id}
+                  className="flex items-center justify-between gap-2 py-2 text-xs"
                 >
-                  Turn on again
-                </Button>
-              </div>
-            )}
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={push.busy}
-                data-enable-push
-                onClick={() => void enablePush()}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--brand)] px-3 py-1.5 text-xs font-semibold text-[var(--on-brand)] outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] disabled:opacity-50"
-              >
-                {push.busy && pushAction === 'enable' ? (
-                  <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden />
-                ) : (
-                  <BellRing className="size-3.5" aria-hidden />
-                )}
-                Turn on alerts ({snapshot.pushStatus.subscriptionCount})
-              </button>
-              <button
-                type="button"
-                disabled={push.busy || snapshot.pushStatus.subscriptionCount === 0}
-                data-send-test-push
-                onClick={async () => {
-                  setPushAction('test');
-                  try {
-                    await push.sendTest();
-                  } finally {
-                    setPushAction(null);
-                  }
-                }}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--ink)] outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] disabled:opacity-40"
-              >
-                {push.busy && pushAction === 'test' && (
-                  <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />
-                )}
-                Send Test
-              </button>
-            </div>
-            {push.status && (
-              <p className="mt-2 text-xs text-[var(--ink-secondary)]">{push.status}</p>
-            )}
-            <div className="mt-4 flex items-center justify-between border-t border-[var(--hairline)] pt-3 text-xs">
-              <span className="flex items-center gap-1.5 text-[var(--ink-secondary)]">
-                <Mic className="size-3.5" aria-hidden />
-                faster-whisper ({snapshot.voiceStatus.model})
-              </span>
-              <span
-                className={`font-mono ${
-                  snapshot.voiceStatus.available ? 'text-[var(--ok-ink)]' : 'text-[var(--ink-tertiary)]'
-                }`}
-              >
-                {snapshot.voiceStatus.available
-                  ? snapshot.voiceStatus.warm
-                    ? 'Warm'
-                    : 'Ready'
-                  : 'Not installed'}
-              </span>
-            </div>
-          </div>
-
-          <div
-            data-settings-rules
-            className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4"
-          >
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--ink)]">
-              <SlidersHorizontal className="size-4 text-[var(--brand)]" aria-hidden />
-              Priority &amp; Noise Rules ({snapshot.rules.length})
-            </h2>
-            {snapshot.rules.length === 0 ? (
-              <p className="mt-2 text-xs leading-relaxed text-[var(--ink-tertiary)]">
-                No custom rules yet. Change a card&apos;s priority or hide noisy alerts to teach the
-                inbox.
-              </p>
-            ) : (
-              <div className="mt-3 divide-y divide-[var(--hairline)]">
-                {snapshot.rules.map((r) => (
-                  <div
-                    key={r.id}
-                    data-rule-row={r.id}
-                    className="flex items-center justify-between gap-2 py-2 text-xs"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-medium capitalize ${
-                            r.ruleType === 'suppress'
-                              ? 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]'
-                              : r.ruleType === 'boost'
-                                ? 'bg-[var(--brand-soft)] text-[var(--brand-ink)]'
-                                : 'bg-[var(--surface-subtle)] text-[var(--ink-tertiary)]'
-                          }`}
-                        >
-                          {r.ruleType}
-                        </span>
-                        <span className="truncate font-medium text-[var(--ink)]">{r.reason}</span>
-                      </div>
-                      <div className="mt-0.5 font-mono text-[10.5px] text-[var(--ink-tertiary)]">
-                        {r.matchField} = &ldquo;{r.matchValue}&rdquo;
-                      </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-medium capitalize ${
+                          r.ruleType === 'suppress'
+                            ? 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]'
+                            : r.ruleType === 'boost'
+                              ? 'bg-[var(--brand-soft)] text-[var(--brand-ink)]'
+                              : 'bg-[var(--surface-subtle)] text-[var(--ink-tertiary)]'
+                        }`}
+                      >
+                        {r.ruleType}
+                      </span>
+                      <span className="truncate font-medium text-[var(--ink)]">{r.reason}</span>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        aria-pressed={r.active}
-                        aria-label={`${r.active ? 'Disable' : 'Enable'} rule ${r.reason}`}
-                        data-rule-toggle={r.id}
-                        onClick={async () => {
-                          try {
-                            const res = await api.toggleRule(r.id, !r.active);
-                            onSnapshot(res.snapshot);
-                          } catch (err) {
-                            toast.error('Rule update failed', { description: (err as Error).message });
-                          }
-                        }}
-                        className="cursor-pointer rounded-lg border border-[var(--hairline-strong)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] outline-none hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
-                      >
-                        {r.active ? 'On' : 'Off'}
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Delete rule ${r.reason}`}
-                        data-rule-delete={r.id}
-                        onClick={async () => {
-                          try {
-                            const res = await api.deleteRule(r.id);
-                            onSnapshot(res.snapshot);
-                          } catch (err) {
-                            toast.error('Rule delete failed', { description: (err as Error).message });
-                          }
-                        }}
-                        className="cursor-pointer rounded p-1 text-[var(--ink-tertiary)] outline-none hover:text-[var(--u-urgent-ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
-                      >
-                        <Trash2 className="size-3.5" aria-hidden />
-                      </button>
+                    <div className="mt-0.5 font-mono text-[10.5px] text-[var(--ink-tertiary)]">
+                      {r.matchField} = &ldquo;{r.matchValue}&rdquo;
                     </div>
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      aria-pressed={r.active}
+                      aria-label={`${r.active ? 'Disable' : 'Enable'} rule ${r.reason}`}
+                      data-rule-toggle={r.id}
+                      onClick={async () => {
+                        try {
+                          const res = await api.toggleRule(r.id, !r.active);
+                          onSnapshot(res.snapshot);
+                        } catch (err) {
+                          toast.error('Rule update failed', { description: (err as Error).message });
+                        }
+                      }}
+                      className="cursor-pointer rounded-lg border border-[var(--hairline-strong)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] outline-none hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+                    >
+                      {r.active ? 'On' : 'Off'}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete rule ${r.reason}`}
+                      data-rule-delete={r.id}
+                      onClick={async () => {
+                        try {
+                          const res = await api.deleteRule(r.id);
+                          onSnapshot(res.snapshot);
+                        } catch (err) {
+                          toast.error('Rule delete failed', { description: (err as Error).message });
+                        }
+                      }}
+                      className="cursor-pointer rounded p-1 text-[var(--ink-tertiary)] outline-none hover:text-[var(--u-urgent-ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+                    >
+                      <Trash2 className="size-3.5" aria-hidden />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
+
+        <VoiceSection available={snapshot.voiceStatus.available} />
         </TabsPanel>
       </div>
     </div>
