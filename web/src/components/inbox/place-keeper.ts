@@ -13,7 +13,7 @@ export const footIn = (view: HTMLElement, row: Element): number =>
 
 /** The day stands this far into the top of the conversation. */
 const HEAD = 40;
-/** Room for the head of the decisions, and for T3's copy of a message, which takes its place and names the question as well. */
+/** Room below a sent message for the head of the decisions, clear of the fade at the foot. */
 const BELOW = 160;
 
 /** Brings a message that the person just sent into sight, and goes no further than that. */
