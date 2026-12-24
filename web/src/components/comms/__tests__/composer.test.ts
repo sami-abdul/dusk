@@ -1,10 +1,12 @@
+import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { choiceKey, Composer, firstChoice, heldChoice, readOnlyLine, type ComposerProps } from '@/components/comms/Composer';
-import { LeftReplyNotice, type LeftReplyNoticeProps } from '@/components/comms/LeftReplyNotice';
+import { LeftTextNotice, type LeftTextNoticeProps } from '@/components/comms/LeftTextNotice';
+import { ReplyComposer } from '@/components/comms/ReplyComposer';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import { buildThreads, composerChoices } from '@/lib/comms-people';
-import { lockReply, readReplyLock } from '@/lib/comms-reply-lock';
-import { readReply, writeReply } from '@/lib/comms-typed';
+import { buildThreads, composerChoices, type CommsThread } from '@/lib/comms-people';
+import { lockReply, readReplyLock, unlockReply } from '@/lib/comms-reply-lock';
+import { readDraftText, readReply, rememberTyped, typedForDraft, writeDraftText, writeReply } from '@/lib/comms-typed';
 import { ago, chat, directoryOf, draft, HOUR, NOW } from '@/lib/__tests__/comms-builders';
 import type { CommsItem } from '@/lib/types';
 import { find, installBrowser, mount, press, withData, wordsOf } from './harness';
@@ -56,7 +58,7 @@ describe('the way to answer that is open', () => {
     expect(choicesOf([mail])).toEqual([]);
     expect(line(mail)).toBe('Answer Mira by email. This clears once your answer shows up there.');
     expect(line({ ...mail, state: 'waiting', direction: 'waiting_external' })).toBe('You can read this here. Write to Mira by email.');
-    expect(line(mail, { answered: true })).toBe('Your answer is out. It comes back when Mira writes again.');
+    expect(line(mail, { answered: true })).toBe('Your answer is out. To add something, write to Mira by email.');
     expect(line(mail, { status: 'gone' })).toBe('This conversation is not stored here any more.');
     expect(line(draft({ id: 'answer', contact: 'Mira Holt' }), { status: 'gone' })).toMatch(/^This draft is closed\. .* Nothing was sent from here\.$/);
     expect(line(mail, { status: 'archived', person: { kind: 'group' } })).toBe('It comes back with the next message.');
@@ -64,23 +66,28 @@ describe('the way to answer that is open', () => {
   });
 });
 
-describe('a reply whose field is gone', () => {
+describe('words whose field is gone', () => {
   beforeEach(() => void installBrowser());
   afterEach(() => vi.unstubAllGlobals());
 
   const answered = (id: string) => ({ ...message(id, 30), state: 'waiting' as const, direction: 'waiting_external' as const });
-  const open = (items: CommsItem[], status: ComposerProps['status'] = 'open') => {
+  const using = (items: CommsItem[], status: ComposerProps['status'] = 'open', on: CommsThread['channelGroup'] | null = null) => {
     const { people, items: known } = directoryOf(items);
+    const threads = buildThreads(people[0]!, known);
     const props: ComposerProps = {
-      person: people[0]!, thread: buildThreads(people[0]!, known)[0]!, status, wanted: null, answeredAt: null, offline: false, nowMs: NOW, stamp: '', next: null,
+      person: people[0]!, thread: threads.find(({ channelGroup }) => channelGroup === on) ?? threads[0]!, status, wanted: null, answeredAt: null, offline: false, nowMs: NOW, stamp: '', next: null,
       thenNext: false, onThenNext: vi.fn(), onSnapshot: vi.fn(), onConfirmed: vi.fn(), onSentReply: vi.fn(), onUnsaved: vi.fn(),
     };
-    return mount(() => Composer(props));
+    return () => Composer(props);
   };
+  const open = (...what: Parameters<typeof using>) => mount(using(...what));
   const noticeIn = (view: Awaited<ReturnType<typeof open>>) => {
-    const props = find(view.now(), (_, kind) => kind === LeftReplyNotice);
-    return props && LeftReplyNotice(props as unknown as LeftReplyNoticeProps);
+    const props = find(view.now(), (_, kind) => kind === LeftTextNotice);
+    return props && LeftTextNotice(props as unknown as LeftTextNoticeProps);
   };
+  /** The message the field below answers. */
+  const answering = (view: Awaited<ReturnType<typeof open>>) =>
+    (find(view.now(), (_, kind) => kind === ReplyComposer)?.item as CommsItem | undefined)?.id ?? null;
 
   it('stays in view, says why it cannot go out, and can be copied or dropped', async () => {
     const item = answered('left');
@@ -117,5 +124,145 @@ describe('a reply whose field is gone', () => {
     expect(wordsOf(noticeIn(view))).toContain('Your reply may have arrived already. Look in Slack before you use it again.');
     await press(withData(noticeIn(view), 'data-drop-left'));
     expect([readReply(item), readReplyLock(item.id)]).toEqual(['', null]);
+  });
+
+  it('puts them into the field below, before what stands there', async () => {
+    const [old, fresh] = [answered('older'), message('newer', 1)];
+    writeReply(old, 'I look at it tonight');
+    const view = await open([old, fresh]);
+    await press(withData(noticeIn(view), 'data-use-left'));
+    expect([readReply(old), readReply(fresh)]).toEqual(['', 'I look at it tonight']);
+    expect([noticeIn(view), answering(view)]).toEqual([null, 'newer']);
+
+    writeReply(old, 'And one more thing');
+    await view.again(using([old, fresh]));
+    await press(withData(noticeIn(view), 'data-use-left'));
+    expect(readReply(fresh)).toBe('And one more thing\n\nI look at it tonight');
+  });
+
+  it('never puts them where a reply may have arrived already, nor when they may have', async () => {
+    const [old, fresh] = [answered('older'), message('newer', 1)];
+    writeReply(old, 'I look at it tonight');
+    const view = await open([old, fresh]);
+    expect(withData(noticeIn(view), 'data-use-left')).not.toBeNull();
+    await act(async () => void lockReply(fresh.id, ago(1)));
+    expect(withData(noticeIn(view), 'data-use-left')).toBeNull();
+
+    await act(async () => {
+      lockReply(old.id, ago(5));
+      unlockReply(fresh.id);
+    });
+    await view.again(using([old, fresh]));
+    expect(withData(noticeIn(view), 'data-use-left')).toBeNull();
+    expect(withData(noticeIn(view), 'data-copy-left')).not.toBeNull();
+  });
+
+  it('keeps the changes to a draft that closed elsewhere, and offers them to the field below', async () => {
+    const asked = message('asked', 30);
+    const answer = draft({ id: 'answer', contact: 'Mira Holt', channel: 'Slack' });
+    const view = await open([asked, answer]);
+    writeDraftText(answer, 'Friday is better');
+    await view.again(using([asked, answer]));
+    expect(noticeIn(view)).toBeNull();
+
+    await view.again(using([asked]));
+    expect(wordsOf(noticeIn(view))).toContain('The draft you changed is closed now.');
+    expect(wordsOf(noticeIn(view))).toContain('Friday is better');
+    await press(withData(noticeIn(view), 'data-use-left'));
+    expect([noticeIn(view), readReply(asked), typedForDraft(answer)]).toEqual([null, 'Friday is better', null]);
+  });
+
+  it('finds them again when the draft closed while someone else was open', async () => {
+    const asked = message('asked-before', 30);
+    const answer = draft({ id: 'left-open', contact: 'Mira Holt', channel: 'Slack' });
+    writeDraftText(answer, 'Monday is better');
+    await open([asked, answer]);
+    expect(wordsOf(noticeIn(await open([asked])))).toContain('Monday is better');
+  });
+
+  it('keeps a note about a draft that closed elsewhere, which is no answer', async () => {
+    const asked = message('asked-again', 30);
+    const answer = draft({ id: 'noted', contact: 'Mira Holt', channel: 'Slack' });
+    const view = await open([asked, answer]);
+    rememberTyped(answer, { note: 'Say it shorter' });
+    await view.again(using([asked]));
+    expect(wordsOf(noticeIn(view))).toContain('Say it shorter');
+    expect(withData(noticeIn(view), 'data-use-left')).toBeNull();
+    await press(withData(noticeIn(view), 'data-drop-left'));
+    expect([noticeIn(view), typedForDraft(answer)]).toEqual([null, null]);
+  });
+
+  it('keeps the changes to a draft that closed while another one waits beside it', async () => {
+    const asked = message('asked-twice', 30);
+    const mine = draft({ id: 'mine', contact: 'Mira Holt', channel: 'Slack', threadId: 'thread-a', minutesAgo: 1 });
+    const other = draft({ id: 'other', contact: 'Mira Holt', channel: 'Slack', threadId: 'thread-b', minutesAgo: 5, text: 'About the logo.' });
+    writeDraftText(mine, 'Sunday is better');
+    const view = await open([asked, mine]);
+    await view.again(using([asked, mine, other]));
+    expect(noticeIn(view)).toBeNull();
+    await view.again(using([asked, other]));
+    await view.again(using([asked, other]));
+    expect(wordsOf(noticeIn(view))).toContain('Sunday is better');
+    await press(withData(noticeIn(view), 'data-drop-left'));
+    expect([noticeIn(view), typedForDraft(mine)]).toEqual([null, null]);
+  });
+
+  it('shows the note after the changed text, and never drops it unseen', async () => {
+    const asked = message('asked-both', 30);
+    const answer = draft({ id: 'both', contact: 'Mira Holt', channel: 'Slack' });
+    const view = await open([asked, answer]);
+    writeDraftText(answer, 'Tuesday is better');
+    rememberTyped(answer, { note: 'Say why' });
+    await view.again(using([asked]));
+    expect(wordsOf(noticeIn(view))).toContain('Tuesday is better');
+    await press(withData(noticeIn(view), 'data-use-left'));
+    expect(readReply(asked)).toBe('Tuesday is better');
+    expect(wordsOf(noticeIn(view))).toContain('Say why');
+    await press(withData(noticeIn(view), 'data-drop-left'));
+    expect([noticeIn(view), typedForDraft(answer)]).toEqual([null, null]);
+  });
+
+  it('drops the note alone, when the changed text stands below', async () => {
+    const answer = draft({ id: 'gone-with-both', contact: 'Mira Holt', channel: 'Slack' });
+    await open([answer]);
+    writeDraftText(answer, 'Wednesday is better');
+    rememberTyped(answer, { note: 'Say it shorter' });
+    const view = await open([answer], 'gone');
+    expect(wordsOf(withData(view.now(), 'data-closed-draft')!.children)).toBe('Wednesday is better');
+    expect(wordsOf(noticeIn(view))).toContain('Say it shorter');
+    await press(withData(noticeIn(view), 'data-drop-left'));
+    expect([noticeIn(view), readDraftText(answer).text]).toEqual([null, 'Wednesday is better']);
+  });
+
+  it('keeps the changes to a draft that stood alone on its channel, in the conversation that opens instead', async () => {
+    const asked = message('asked-in-slack', 30);
+    const mail = (id: string, minutesAgo: number) => draft({ id, contact: 'Mira Holt', channel: 'Email', threadId: 'thread-mail', minutesAgo });
+    const alone = mail('alone', 10);
+    await open([asked, alone], 'open', 'Email');
+    writeDraftText(alone, 'Saturday is better');
+    // Not while it waits, nor while the one after it offers them
+    expect(noticeIn(await open([asked, alone], 'open', 'Slack'))).toBeNull();
+    expect(noticeIn(await open([asked, mail('alone-again', 1)], 'open', 'Slack'))).toBeNull();
+    const view = await open([asked], 'open', 'Slack');
+    expect(wordsOf(noticeIn(view))).toContain('Saturday is better');
+    await press(withData(noticeIn(view), 'data-use-left'));
+    expect([noticeIn(view), readReply(asked)]).toEqual([null, 'Saturday is better']);
+  });
+
+  it('leaves them to a draft that only moved to another channel', async () => {
+    const asked = message('asked-here', 30);
+    const moved = draft({ id: 'moved', contact: 'Mira Holt', channel: 'Slack' });
+    const view = await open([asked, moved]);
+    writeDraftText(moved, 'Thursday is better');
+    await view.again(using([asked, { ...moved, channel: 'WhatsApp' }], 'open', 'Slack'));
+    expect([noticeIn(view), readDraftText(moved).text]).toEqual([null, 'Thursday is better']);
+  });
+
+  it('leaves them to the draft that took the place of the old one', async () => {
+    const answer = draft({ id: 'answer', contact: 'Mira Holt', channel: 'Slack', threadId: 'thread-1' });
+    const view = await open([message('asked', 30), answer]);
+    writeDraftText(answer, 'Friday is better');
+    await view.again(using([message('asked', 30), draft({ id: 'second', contact: 'Mira Holt', channel: 'Slack', threadId: 'thread-1', minutesAgo: 1, text: 'Hi Mira, Friday.' })]));
+    expect(noticeIn(view)).toBeNull();
   });
 });

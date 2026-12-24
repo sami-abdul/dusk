@@ -46,7 +46,8 @@ describe('whose turn it is, in one line', () => {
   it('says that the other side has the next move', () => {
     expect(lineFor([chat({ id: 'mine', contact: 'Mira Holt', lines: [[DAY, 'me', 'Sent.']] })])).toMatch(/^Their turn\. You wrote yesterday at \d\d:\d\d\. No answer yet\.$/);
     expect(lineFor([asked], { answeredAt: ago(0) })).toBe('Their turn. You answered just now.');
-    expect(lineFor([asked], { answeredAt: ago(3 * HOUR), status: 'archived' })).toBe('Their turn. You answered 3 hours ago.');
+    expect(lineFor([asked], { answeredAt: ago(3 * HOUR) })).toBe('Their turn. You answered 3 hours ago.');
+    expect(lineFor([asked], { answeredAt: ago(3 * HOUR), status: 'archived' })).toBe('Archived. You answered 3 hours ago.');
   });
 
   it('claims no turn in a channel, where an answer shows only when it names the operator', () => {
@@ -154,9 +155,11 @@ describe('names in a sentence', () => {
     const name = (name: string, kind: 'person' | 'group' = 'person') => shortName({ kind, name });
     expect(['Dana Reyes', 'Reyes, Dana', 'D. Reyes', 'Dana', 'dana@northwind.example', '+15550001111'].map((one) => name(one)))
       .toEqual(['Dana', 'Dana', 'D. Reyes', 'Dana', 'dana@northwind.example', '+15550001111']);
-    expect(name('Launch crew', 'group')).toBe('Launch crew');
+    expect(['Launch crew', '~Launch crew~'].map((one) => name(one, 'group'))).toEqual(['Launch crew', '~Launch crew~']);
     expect(['Maria van der Berg', 'Kofi from Harbor', 'dana reyes', 'Parcel notices'].map((one) => name(one)))
       .toEqual(['Maria', 'Kofi', 'dana', 'Parcel notices']);
+    // In WhatsApp: a name they gave themselves, and a chat with neither a name nor a number
+    expect(['~Dana Reyes', '~dana', '~', 'Unknown contact 4321'].map((one) => name(one))).toEqual(['Dana', 'dana', '~', 'Unknown contact 4321']);
     // A call is stored under its title
     const call = chat({ id: 'call', contact: 'Weekly Planning', channel: 'Calls', lines: [[HOUR, 'them', 'Agreed on the order.']] });
     expect(shortName(directoryOf([call]).people[0]!)).toBe('Weekly Planning');
