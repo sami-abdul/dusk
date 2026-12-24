@@ -56,3 +56,7 @@ A program may leave out the middle of a long question without saying so, and the
 #### Scenario: One conversation is too long
 - **WHEN** tidying runs on an Antigravity plan and one waiting conversation is longer than a question may be
 - **THEN** that conversation stays on the list, and tidying goes on with the next one
+
+#### Scenario: Somebody wrote too much for a summary
+- **WHEN** tidying runs on an Antigravity plan and somebody who waits wrote more than fits into a question
+- **THEN** the others get their summaries, and this one gets theirs as soon as tidying runs on a plan that takes the question

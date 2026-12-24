@@ -9,7 +9,7 @@ import { loadConfig, t3ProfileOnDisk } from '../config.js';
 import { Store } from '../db.js';
 import { linkedItemCard } from '../linked-accounts/cards.js';
 import { AutomationService, inQuestions } from '../services/automation.js';
-import { INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, runStructuredLlm, tidyingProblem, UNREADABLE } from '../services/automation-llm.js';
+import { INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, runStructuredLlm, STILL_UNREADABLE, tidyingProblem, UNREADABLE } from '../services/automation-llm.js';
 
 // The rules of a company are looked for in the test's own folder.
 vi.mock('node:fs', async (original) => {
@@ -120,6 +120,7 @@ beforeEach(() => {
   vi.stubEnv('HOME', at('home'));
   vi.stubEnv('TMPDIR', at('tmp'));
   vi.stubEnv('PATH', at('bin'));
+  for (const name of ['MISE_CONFIG_DIR', 'MISE_DATA_DIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) vi.stubEnv(name, '');
   program('bin');
   plan();
 });
@@ -185,10 +186,10 @@ describe('A tidying run on an Antigravity plan', () => {
     const allow = () => (++looks < 3 ? null : 'Something in this batch changed.');
     expect(await run(undefined, { allow })).toEqual({ ok: false, error: 'Something in this batch changed.', refused: true });
     expect([looks, asked(), notes('started').length]).toEqual([3, [], 1]);
-    // Nor when that cannot be told. The error may not end the server.
+    // Nor when that cannot be told. This is an error of the run, and it may not end the server.
     looks = 0;
     const broken = () => { if (++looks === 3) throw new Error('made-up'); return null; };
-    expect(await run(undefined, { allow: broken })).toMatchObject({ ok: false, error: expect.stringMatching(/^Tidying could not start on this computer\./) });
+    expect(await run(undefined, { allow: broken })).toEqual({ ok: false, error: expect.stringMatching(/^Tidying could not start on this computer\./) });
     expect(asked()).toEqual([]);
     for (const { pid } of notes<Started>('started')) expect(() => process.kill(pid, 0)).toThrow();
   });
@@ -212,7 +213,7 @@ describe('A tidying run on an Antigravity plan', () => {
     program('bin', { tries: 5, answer: { ids: ['a'] } });
     expect(await run()).toEqual({ ok: true, data: { ids: ['a'] } });
     program('bin', { tries: 6, goesOn: true });
-    expect(await run()).toEqual({ ok: false, error: UNREADABLE, sent: true, unusable: true });
+    expect(await run()).toEqual({ ok: false, error: STILL_UNREADABLE, sent: true, unusable: true });
     expect(() => process.kill(notes<Started>('started')[1].pid, 0)).toThrow();
   });
 
@@ -249,6 +250,14 @@ describe('A tidying run on an Antigravity plan', () => {
       MISE_CONFIG_DIR: at('home', '.config', 'mise'), MISE_DATA_DIR: at('home', '.local', 'share', 'mise'),
     });
     expect(Object.keys(env).filter((name) => /^(?:GEMINI|GOOGLE)_/i.test(name))).toEqual([]);
+    // This computer has mise in another place, and then the plan names one of its own.
+    vi.stubEnv('XDG_CONFIG_HOME', at('settings'));
+    vi.stubEnv('MISE_DATA_DIR', at('tools'));
+    expect(await run()).toEqual(right);
+    plan(variables({ MISE_DATA_DIR: at('own') }));
+    expect(await run()).toEqual(right);
+    expect(notes<Started>('started').slice(1).map(({ env: { MISE_CONFIG_DIR, MISE_DATA_DIR } }) => [MISE_CONFIG_DIR, MISE_DATA_DIR])).toEqual([
+      [at('settings', 'mise'), at('tools')], [at('settings', 'mise'), at('own')]]);
   });
 
   it('sends no question that Antigravity would cut', async () => {

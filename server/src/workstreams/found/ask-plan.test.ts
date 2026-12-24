@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { PlanProblem } from '@dusk/shared/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NO_ANSWER, NOT_STARTED, UNREADABLE, type LlmResult, type runStructuredLlm } from '../../services/automation-llm.js';
+import { NO_ANSWER, NOT_STARTED, STILL_UNREADABLE, UNREADABLE, type LlmResult, type runStructuredLlm } from '../../services/automation-llm.js';
 import { MaintenancePlanner } from '../../services/maintenance-plans.js';
 import type { SortingPlan } from '../../services/sorting-plan.js';
 import type { T3ProviderLimits } from '../../t3-host/provider-limits.js';
@@ -83,6 +83,7 @@ describe('asking the plan that the person picked', () => {
 
   it.each([
     [NO_ANSWER, 'Studio Max gave no answer in time, or its program stopped with an error.'], [NOT_STARTED, NOT_STARTED],
+    [STILL_UNREADABLE, 'Studio Max tried a few times, and its answer could not be read.'],
   ])('does not ask again after "%s"', async (error, note) => {
     const { ask, sent } = asker([failed(error)]);
     expect(await ask()).toEqual({ ok: false, reason: 'no_answer', note });

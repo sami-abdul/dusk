@@ -98,12 +98,13 @@ export const takenOut = (name: string) => TAKEN_OUT.has(name.toUpperCase());
 /** The variables of a run in `home`, as T3 gives them to the program when it reads the usage of a plan. */
 export function antigravityEnv(env: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv {
   const real = env.HOME || os.homedir();
+  const named = (name: string, usual: string) => env[name] || process.env[name] || usual;
   return {
     ...Object.fromEntries(Object.entries(env).filter(([name]) => !takenOut(name))),
     HOME: home,
-    // A program that mise put on PATH looks for its version there.
-    MISE_CONFIG_DIR: env.MISE_CONFIG_DIR || path.join(env.XDG_CONFIG_HOME || path.join(real, '.config'), 'mise'),
-    MISE_DATA_DIR: env.MISE_DATA_DIR || path.join(env.XDG_DATA_HOME || path.join(real, '.local', 'share'), 'mise'),
+    // A program that mise put on PATH looks for its version there, also where this computer has mise in another place.
+    MISE_CONFIG_DIR: named('MISE_CONFIG_DIR', path.join(named('XDG_CONFIG_HOME', path.join(real, '.config')), 'mise')),
+    MISE_DATA_DIR: named('MISE_DATA_DIR', path.join(named('XDG_DATA_HOME', path.join(real, '.local', 'share')), 'mise')),
     // The sign-in is the file in `home`, not one in the system's keychain, and no browser opens for it.
     AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', AGY_ACP_FORCE_FILE_STORAGE: '1',
     SSH_CONNECTION: env.SSH_CONNECTION || '127.0.0.1 0 127.0.0.1 0',

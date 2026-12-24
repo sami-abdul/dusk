@@ -20,7 +20,7 @@ import { OTHER_AGENT, resolveProviderHomePath } from './provider-catalog.js';
 export const EFFORT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
 
 /**
- * A failed call. `refused` marks a call the send check stopped before any process started: the run
+ * A failed call. `refused` marks a call the send check stopped before the text went out: the run
  * ends quietly with the reason, it is not an error. `sent` says that the text may have gone out.
  * `unusable` marks an answer that broke its rules: the same question would most likely get such an
  * answer again. `tooLong` marks a question that the plan does not take as a whole. It did not go out,
@@ -33,6 +33,8 @@ export type LlmResult<T> = { ok: true; data: T } |
 export const INTERRUPTED = 'Tidying was stopped before it was done.';
 export const NO_ANSWER = 'The plan gave no answer in time, or its program stopped with an error.';
 export const UNREADABLE = 'The answer of the plan could not be read.';
+/** The program put the question to the model a few times by itself, so nobody asks it once more. */
+export const STILL_UNREADABLE = 'The plan tried a few times, and its answer could not be read.';
 const NO_START = 'Tidying could not start this plan. ';
 /** Nothing went out: the program of the plan did not start. */
 export const NOT_STARTED = NO_START + 'Check it in T3, or pick another plan.';
@@ -358,9 +360,12 @@ export async function runStructuredLlm<T>(
   }
   // Checked again each time, up to the moment of asking: the T3 folder may have moved to another profile
   // since the plan was picked, and that profile's account must not read this inbox's conversations.
-  const notNow = () => (signal?.aborted ? INTERRUPTED : null) ?? t3ProfileProblem(config) ?? allow?.() ?? null;
+  const notNow = () => {
+    const error = (signal?.aborted ? INTERRUPTED : null) ?? t3ProfileProblem(config) ?? allow?.();
+    return error ? { ok: false as const, error, refused: true as const } : null;
+  };
   const refused = notNow();
-  if (refused) return { ok: false, error: refused, refused: true };
+  if (refused) return refused;
   const start = planStart(config, provider);
   if ('reason' in start) return { ok: false, error: NO_START + start.reason + PICK_ANOTHER };
   if (start.agent === 'antigravity' && questionSize(prompt) > LONGEST_QUESTION) return { ok: false, error: TOO_LONG, tooLong: true };
@@ -378,8 +383,8 @@ export async function runStructuredLlm<T>(
     let args: string[];
     let { env } = start;
     let talk: Talk | undefined;
-    // Why the question may no longer go out, found when the program was ready for it.
-    let late = null as string | null;
+    // The result when the question may no longer go out, found when the program was ready for it.
+    let late: LlmResult<never> | null = null;
     if (start.agent === 'antigravity') {
       env = antigravityEnv(env, directory);
       await furnishHome(directory);
@@ -398,7 +403,7 @@ export async function runStructuredLlm<T>(
             late = notNow();
           } catch {
             // The store cannot be read. Thrown from here, it would end the whole server.
-            late = NO_ROOM;
+            late = { ok: false, error: NO_ROOM };
           }
           return late ? 'stop' : next;
         },
@@ -415,11 +420,11 @@ export async function runStructuredLlm<T>(
     // The last check, after every await of the preparation: the T3 folder is read again, since it may
     // have been replaced while the schema was written, then the caller's own check runs.
     late = notNow();
-    if (late) return { ok: false, error: late, refused: true };
+    if (late) return late;
     const run = await execute(program, args, prompt, { cwd, env, signal, talk });
-    if (late) return { ok: false, error: late, refused: true };
+    if (late) return late;
     if (run.stopped) {
-      return run.asked ? { ok: false, error: UNREADABLE, sent: true, unusable: true } : { ok: false, error: NOT_CONFIRMED };
+      return run.asked ? { ok: false, error: STILL_UNREADABLE, sent: true, unusable: true } : { ok: false, error: NOT_CONFIRMED };
     }
     if (!run.ok || !run.asked) {
       const why = signal?.aborted || talk ? null : whyItRefused(run.stderr, AGENT_NAMES[start.agent]);
