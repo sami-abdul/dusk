@@ -5,6 +5,7 @@ import { candidates, planWith } from '../../onboarding/__tests__/fixtures';
 import { byAttr, byType, click, hasAttr, mount, reply, settle, stubWindow, unmountAll, type Mounted } from '../../onboarding/__tests__/harness';
 import { NoPlans } from '../../tidying/NoPlans';
 import { PlanCards } from '../../tidying/PlanCards';
+import { hasUnsentWork } from '@/lib/chunk-recovery';
 import { TidyingPlanSection, type PlanChange } from '../TidyingPlanSection';
 
 const [codex, claude] = candidates;
@@ -22,7 +23,7 @@ const onCodex = { provider: 'codex-main', model: 'model-mini', effort: 'low' };
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('fetch', (url: string) => http(url));
-  stubWindow();
+  stubWindow({ sessionStorage: { length: 0 } });
 });
 
 afterEach(async () => {
@@ -30,6 +31,7 @@ afterEach(async () => {
   http.mockReset();
   onSave.mockReset();
   onReload.mockReset();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -82,14 +84,18 @@ describe('the tidying plan in Settings', () => {
 
   it('saves another plan only when the button that names it is pressed, with the profile its list was read under', async () => {
     const { screen, set } = await open(listOf(), onCodex);
+    expect(hasUnsentWork()).toBe(false);
     await pickCard(screen, 'claude-side');
     expect(onSave).not.toHaveBeenCalled();
+    // So after an update the page does not load itself anew yet.
+    expect(hasUnsentWork()).toBe(true);
     expect(byAttr(screen.view(), 'data-save-plan')).toMatchObject({ disabled: false, children: 'Tidy with Claude' });
     await click(byAttr(screen.view(), 'data-save-plan'));
     expect(onSave).toHaveBeenCalledExactlyOnceWith({ provider: 'claude-side', model: 'small-model', effort: null, profile: 'env-A', sorting: true });
     // Saved: it is the one in use, and there is nothing left to press.
     await set({ provider: 'claude-side', model: 'small-model', effort: null });
     expect(hasAttr(screen.view(), 'data-save-plan')).toBe(false);
+    expect(hasUnsentWork()).toBe(false);
     // A change made in another window shows as such, not as a pick to press here.
     await set(onCodex);
     expect(cards(screen).pick?.providerInstanceId).toBe('codex-main');
@@ -161,6 +167,53 @@ describe('the tidying plan in Settings', () => {
     expect(notes(oldEffort.screen)).toEqual(['The effort you picked on Codex stays. It is not in this list.', offline]);
   });
 
+  const side = {
+    providerInstanceId: 'side', displayName: 'Side Project', shortBadge: 'SP', accentColor: null, driver: 'codex',
+    reason: 'T3 keeps this sign-in to itself.', advice: null,
+  };
+
+  it('names the plans that cannot tidy, and never calls the picked one gone when it is one of them', async () => {
+    const onSide = { provider: 'side', model: 'model-mini' };
+    const why = 'Tidying cannot use Side Project, the plan you picked. The reason is below.';
+    const listed = await open(listOf({ leftOut: [side] }), onSide);
+    expect(notes(listed.screen)).toEqual([why]);
+    expect(listed.screen.markup()).toMatch(/role="radiogroup".*These plans cannot tidy.*Side Project.*T3 keeps this sign-in to itself\./s);
+    expect(notes((await open(listOf({ candidates: [], leftOut: [side] }), onSide)).screen)).toEqual([why]);
+    // Also in a list that T3 did not send just now: the reason is one that is known here.
+    const offline = 'T3 did not answer, so this list may be out of date. Press Check again in a moment.';
+    expect(notes((await open(listOf({ leftOut: [side], notes: [offline] }), onSide)).screen)).toEqual([why, offline]);
+    // With no card either, and after a read that failed. The row stays, so "The reason is below" holds.
+    const alone = (await open(listOf({ candidates: [], leftOut: [side], notes: [offline] }), onSide)).screen;
+    const reason = /could not be read.*These plans cannot tidy.*Side Project.*T3 keeps this sign-in to itself\./s;
+    expect(notes(alone)).toEqual([why]);
+    expect(alone.markup()).toMatch(reason);
+    http.mockRejectedValue(new Error('offline'));
+    await click(byAttr(alone.view(), 'data-check-plans'));
+    await settle();
+    expect(notes(alone)).toEqual([why]);
+    expect(alone.markup()).toMatch(reason);
+    // The server's note on what tidying did names it already.
+    const ran = 'Side Project cannot tidy, so tidying used Codex this time. It goes back once the saved plan can serve.';
+    expect(notes((await open(listOf({ leftOut: [side] }), { ...onSide, providerNote: ran })).screen)).toEqual([ran]);
+  });
+
+  it('shows that it looks after a press on Check again, and then when it looked', async () => {
+    vi.useFakeTimers();
+    const { screen } = await open(listOf());
+    const line = () => /data-plan-checked[^>]*>([^<]*)</.exec(screen.markup())![1];
+    expect(line()).toBe('Last checked just now');
+    await click(byAttr(screen.view(), 'data-check-plans'));
+    await settle();
+    expect(line()).toBe('Checking T3…');
+    const again = byAttr(screen.view(), 'data-check-plans');
+    expect(again).toMatchObject({ 'aria-disabled': true });
+    await click(again);
+    expect(http).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(line()).toBe('Last checked just now');
+    expect(byAttr(screen.view(), 'data-check-plans')['aria-disabled']).toBeUndefined();
+  });
+
   it('names the plan picked before when there is no list to show', async () => {
     const none = await open(listOf({ candidates: [] }), onCodex);
     expect(notes(none.screen)).toEqual(['The plan you picked before is no longer in T3.']);
@@ -219,12 +272,12 @@ describe('the tidying plan in Settings', () => {
     const why = 'T3 on this computer cannot be identified, so this device is offline.';
     const { screen } = await open(listOf({ candidates: [], notes: [why] }), { providerNote: `Tidying is paused. ${why}` });
     expect(notes(screen)).toEqual(['Tidying is paused.']);
-    expect(byType(screen.view(), NoPlans).offer).toEqual({ kind: 'unread', why });
+    expect(byType(screen.view(), NoPlans).offer).toEqual({ kind: 'unread', why, leftOut: [] });
   });
 
   it('says why there is no plan to pick, and Check again asks T3 again and reads the settings too', async () => {
     const none = await open(listOf({ candidates: [] }));
-    expect(byType(none.screen.view(), NoPlans).offer).toEqual({ kind: 'none' });
+    expect(byType(none.screen.view(), NoPlans).offer).toEqual({ kind: 'none', leftOut: [] });
     expect(hasAttr(none.screen.view(), 'data-save-plan')).toBe(false);
     http.mockResolvedValue(answer(listOf()));
     await click(byAttr(none.screen.view(), 'data-check-plans'));
@@ -234,7 +287,7 @@ describe('the tidying plan in Settings', () => {
     expect(none.screen.markup()).toContain('data-plan="codex-main"');
 
     const failed = await open(null);
-    expect(byType(failed.screen.view(), NoPlans).offer).toEqual({ kind: 'unread', why: null });
+    expect(byType(failed.screen.view(), NoPlans).offer).toEqual({ kind: 'unread', why: null, leftOut: [] });
   });
 
   it('keeps the cards when they cannot be read again, and says they may be out of date', async () => {
@@ -248,7 +301,7 @@ describe('the tidying plan in Settings', () => {
 
   it('reads the plans of another profile without the error of the read before', async () => {
     const { screen, set } = await open(null, onCodex);
-    expect(byType(screen.view(), NoPlans).offer).toEqual({ kind: 'unread', why: null });
+    expect(byType(screen.view(), NoPlans).offer).toEqual({ kind: 'unread', why: null, leftOut: [] });
     http.mockReturnValue(new Promise(() => undefined));
     await set({ provider: '', model: '', effort: null, profile: 'env-B' });
     expect(screen.markup()).toContain('aria-label="Reading your plans"');

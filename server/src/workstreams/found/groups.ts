@@ -33,8 +33,11 @@ const SUFFIX = new Set('lab hq inc co ltd llc gmbh ag io app dev team org group 
 /** Where people keep what is no work of a client's or a product's. */
 const PRIVATE = new Set('personal private privat home life me family'.split(' '));
 
+/** The key of a group that Dusk finds under this name. */
+export const foundKey = (name: string) => `found:${nameKey(name).replaceAll(' ', '-')}`;
+
 /** How well two names say one group: 2 for the same, 1 for "Northwind" and "northwind-labs", 0 for two groups. */
-function likeness(a: readonly string[], b: readonly string[]): number {
+export function likeness(a: readonly string[], b: readonly string[]): number {
   const [short, long] = a.join('').length <= b.join('').length ? [a, b] : [b, a];
   const text = short.join('');
   if (!text) return 0;
@@ -142,7 +145,7 @@ export class Groups {
     const text = tidy(title) || title;
     const known = this.named(text);
     if (!known && this.knows(text)) return null;
-    const key = known?.key ?? `found:${nameKey(text).replaceAll(' ', '-')}`;
+    const key = known?.key ?? foundKey(text);
     if (!known) this.keep(key, shown(text), { configured: null, firm, made, said });
     const group = this.all.get(key)!;
     group.firm ||= firm;
@@ -153,12 +156,14 @@ export class Groups {
 
   /**
    * Where work goes that nothing places. All of it is in the first group of a fresh copy, until there are others.
-   * What is left beside those is the person's own.
+   * What is left beside those is the person's own. It is never a group that they hid: nobody would find it there.
    */
   rest(hasOthers: boolean): string {
-    if (!this.facts.ownWorkspaces && !hasOthers) return this.fallback;
-    const own = [...this.all.values()].find(({ words, configured }) => configured && words.length > 0 && words.every((word) => PRIVATE.has(word)));
-    return own?.key ?? this.add('Personal', { made: true }) ?? this.fallback;
+    const isShown = (key: string | null) => key !== null && !this.facts.hidden.has(key);
+    if (!this.facts.ownWorkspaces && !hasOthers && isShown(this.fallback)) return this.fallback;
+    const configured = [...this.all.values()].filter((group) => group.configured);
+    const own = configured.find(({ words }) => words.length > 0 && words.every((word) => PRIVATE.has(word)))?.key ?? this.add('Personal', { made: true });
+    return [own, this.fallback, ...configured.map(({ key }) => key)].find(isShown) ?? this.fallback;
   }
 
   /** The group that the patterns of the settings file give a text. */

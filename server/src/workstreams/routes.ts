@@ -112,5 +112,5 @@ export function registerTrackerWorkstreamsRoutes(
       clearTimeout(retry);
     });
   }
-  return { refreshNow, held: tracker.held, read: () => read() };
+  return { refreshNow, held: tracker.held, asked: tracker.asked, logins: tracker.logins, read: () => read() };
 }

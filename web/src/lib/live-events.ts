@@ -1,5 +1,6 @@
 import { stateName } from '@dusk/shared';
 import { watchDusk } from './away';
+import { rememberUpdate } from './dusk-about';
 import { stateFrom } from './known-state';
 import type { DashboardSnapshot, TimelineUpdatedEvent, WorkstreamSource, WorkstreamsUpdatedEvent } from './types';
 
@@ -134,6 +135,8 @@ export interface ManagedSseStreamOptions {
   onFetchSnapshot: (comes: () => void, signal: AbortSignal) => Promise<void> | void;
   onDisconnectedChange: (disconnected: boolean) => void;
   onActivity?: () => void;
+  /** The last word of a server that stops for an update. */
+  onUpdating?: () => void;
 }
 
 export interface ManagedSseStream {
@@ -316,6 +319,10 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
       opts.onCatalogData?.((ev as MessageEvent).data);
     });
 
+    source.addEventListener('updating', () => {
+      if (active && es === source) opts.onUpdating?.();
+    });
+
     source.onerror = () => {
       if (!active || es !== source) return;
       fillingSince = null;
@@ -360,6 +367,10 @@ export function followDusk(opts: ManagedSseStreamOptions): () => void {
     onActivity: () => {
       opts.onActivity?.();
       watch.alive();
+    },
+    onUpdating: () => {
+      watch.updating();
+      rememberUpdate();
     },
   });
   return () => {
