@@ -11,7 +11,7 @@ import {
 } from '@dusk/shared';
 import { isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import type { ChatMessage } from '@/components/chat/grouping';
-import type { CommsItem, CommsMessage, DashboardSnapshot } from './types';
+import type { CommsItem, CommsMessage, DashboardSnapshot, InboxCard } from './types';
 
 /**
  * What the Comms screen shows, worked out from the snapshot and nothing else: who is listed, in
@@ -39,33 +39,39 @@ export interface PeopleDirectory {
 }
 
 const flat = (value: string) => value.trim().replace(/\s+/g, ' ');
+const text = (value: unknown) => (typeof value === 'string' ? value : null);
 
 /**
- * Drafts with an open card in Needs you. A card names its draft by ID, or else by thread, contact,
- * channel and body, so two asks in one thread stay apart.
+ * Whether a card is about this draft. A card names its draft by ID, or else by thread, contact, channel
+ * and body, so two asks in one thread stay apart. With the ID the two may name the thread differently, as
+ * they do for a thread of a linked machine.
  */
+function isAbout(card: InboxCard, item: CommsItem): boolean {
+  const linkedId = text(card.metadata?.commsId) ?? text(card.metadata?.draftId);
+  if (linkedId) return linkedId === item.id;
+  if (card.threadId !== item.threadId) return false;
+  const contact = text(card.metadata?.draftContact) ?? card.sender ?? '';
+  if (flat(contact).toLowerCase() !== flat(item.contact).toLowerCase()) return false;
+  const channel = text(card.metadata?.draftChannel)?.trim().toLowerCase();
+  if (channel && channel !== item.channel.trim().toLowerCase()) return false;
+  const body = text(card.metadata?.draftBody) ?? text(card.metadata?.draftText);
+  if (body && flat(body) !== flat(item.fullText)) return false;
+  return !(item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId);
+}
+
+/** The draft in Comms that a card asks a person to send, while it waits. */
+export function draftOfCard(card: InboxCard, comms: readonly CommsItem[]): CommsItem | null {
+  if (card.kind !== 'outbound_draft' || !card.threadId) return null;
+  return comms.find((item) => isPendingDraft(item) && item.threadId && isAbout(card, item)) ?? null;
+}
+
+/** Drafts with an open card in Needs you. */
 export function draftsInNeedsYou(snapshot: Pick<DashboardSnapshot, 'cards' | 'comms'>): ReadonlySet<string> {
   const cards = snapshot.cards.filter((card) => card.status === 'open' && card.kind === 'outbound_draft' && card.threadId);
-  const found = new Set<string>();
-  if (cards.length === 0) return found;
-  const text = (value: unknown) => (typeof value === 'string' ? value : null);
-  for (const item of snapshot.comms) {
-    if (!isPendingDraft(item) || !item.threadId) continue;
-    const handled = cards.some((card) => {
-      if (card.threadId !== item.threadId) return false;
-      const linkedId = text(card.metadata?.commsId) ?? text(card.metadata?.draftId);
-      if (linkedId) return linkedId === item.id;
-      const contact = text(card.metadata?.draftContact) ?? card.sender ?? '';
-      if (flat(contact).toLowerCase() !== flat(item.contact).toLowerCase()) return false;
-      const channel = text(card.metadata?.draftChannel)?.trim().toLowerCase();
-      if (channel && channel !== item.channel.trim().toLowerCase()) return false;
-      const body = text(card.metadata?.draftBody) ?? text(card.metadata?.draftText);
-      if (body && flat(body) !== flat(item.fullText)) return false;
-      return !(item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId);
-    });
-    if (handled) found.add(item.id);
-  }
-  return found;
+  if (cards.length === 0) return new Set();
+  return new Set(snapshot.comms
+    .filter((item) => isPendingDraft(item) && item.threadId && cards.some((card) => isAbout(card, item)))
+    .map((item) => item.id));
 }
 
 /**

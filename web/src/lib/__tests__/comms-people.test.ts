@@ -6,6 +6,7 @@ import {
   composerChoices,
   countChannels,
   countTabs,
+  draftOfCard,
   firstShown,
   itemsToArchive,
   listPeople,
@@ -103,6 +104,15 @@ describe('who is listed', () => {
       draft({ id: `tom-${i}`, contact: 'Tom Becker', threadId: 'thread-tom', text }));
     const card = draftCard(first!, { draftContact: 'Tom Becker', draftBody: 'Hi Tom, the first.' });
     expect([...directoryOf([first!, second!], [card]).inNeedsYou]).toEqual(['tom-0']);
+  });
+
+  it('finds the card of a draft by the draft, also when the card calls its thread by the machine\'s name', () => {
+    const [mine, other] = ['tom-0', 'tom-1'].map((id) => draft({ id, contact: 'Tom Becker', threadId: 'thread-tom' }));
+    const card = { ...draftCard(mine!, { draftId: 'tom-0', draftContact: 'Tom Becker' }), threadId: '@studio/thread-tom' };
+    expect([...directoryOf([mine!, other!], [card]).inNeedsYou]).toEqual(['tom-0']);
+    expect(draftOfCard(card, [other!, mine!])).toBe(mine);
+    expect(draftOfCard(card, [other!, { ...mine!, state: 'approved' }])).toBeNull();
+    expect(draftOfCard({ ...card, kind: 'decision' }, [mine!])).toBeNull();
   });
 });
 

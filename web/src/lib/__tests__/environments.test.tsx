@@ -7,13 +7,14 @@ import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
 import { draftStorageKey } from '@/components/decision/logic';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { writeCardDraft } from '@/lib/draft-store';
-import type { DashboardSnapshot, InboxCard } from '@/lib/types';
+import type { CommsItem, DashboardSnapshot, InboxCard } from '@/lib/types';
 import { FluidProvider } from '@/lib/fluid-provider';
 import * as toastModule from '@/components/liquid-glass/glass-toast';
 import {
   byAttr, click, findAll, json, mount, stubWindow, type, unmountAll, type Mounted, type Props,
 } from '@/components/onboarding/__tests__/harness';
 import { discoveredMachines, discoveredMatches, listMatches, type MachineList, type Machine, type Source } from '@/lib/environments-api';
+import { draft } from './comms-builders';
 
 const route = {
   health: 'healthy', mode: 'rpc', successes: 3, latencyMs: 12, checkedAt: null, lastSuccessAt: null,
@@ -270,6 +271,24 @@ describe('Connections', () => {
     expect(detail({ stale: true })).toContain('<textarea');
     expect(detail({ request: true })).not.toContain('<textarea');
     expect(detail({ signIn: true })).toContain('Manage connections');
+  });
+
+  it('has for a draft what Comms has for it, beside the box for an answer', () => {
+    const message = draft({ id: 'dana-draft', contact: 'Dana Reyes', threadId: '@workstation-alpha/shared', text: 'Hi Dana, the shop is ready.' });
+    const { metadata } = askCard();
+    const card = askCard({}, { kind: 'outbound_draft', threadId: '@workstation-alpha/shared', metadata: { ...metadata, draftId: 'dana-draft' } });
+    const detail = (comms: CommsItem[], shown = card) =>
+      render(<EnvironmentCard onBack={() => {}} onSnapshot={() => {}} card={shown} comms={comms} stamp="2026-12-01T09:00:00.000Z" />);
+    const html = detail([message]);
+    expect(html).toContain('For Dana Reyes · WhatsApp');
+    expect(html).toContain('Hi Dana, the shop is ready.</textarea>');
+    for (const part of ['data-copy-draft', 'data-ask-changes', 'data-confirm-slider']) expect(html).toContain(part);
+    expect(html).toContain('Review reply');
+    // Confirmed in another window, or the draft of another card.
+    for (const comms of [[{ ...message, state: 'approved' as const }], [{ ...message, id: 'other-draft' }], []]) {
+      expect(detail(comms)).not.toContain('data-draft-composer');
+    }
+    expect(detail([message], { ...card, status: 'done' })).not.toContain('data-draft-composer');
   });
 
   describe('the buttons of a paired machine\'s card', () => {

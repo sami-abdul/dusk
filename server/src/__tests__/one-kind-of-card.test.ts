@@ -427,7 +427,7 @@ describe('A report that says FAILED on a run that ended well', () => {
     expect(shown(there)).toEqual(shown(here));
     await vi.waitFor(() => expect(d.alerts).toEqual([there.id]));
     expect(await d.answer('pages', 'You have access now.')).toEqual([200, undefined]);
-    expect((await d.board())[TITLE]).toMatchObject({ status: 'done', resolutionNote: 'answered_in_dusk' });
+    expect((await d.board())[TITLE]).toMatchObject({ status: 'done', resolutionNote: 'You have access now.' });
   });
 
   it.each([
