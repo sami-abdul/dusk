@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { BRAND, brandPageTitle, findCommsPerson } from '@dusk/shared';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -56,7 +57,7 @@ import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api'
 import { useAgainWhenBack, useAway } from '@/lib/away';
 import { noticesWithRoom, openCardsWith, takeBackLast } from '@/lib/card-moves';
 import { cardOfThread } from '@/lib/card-search';
-import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
+import { forgetEndedAnswers, preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { useRememberDusk } from '@/lib/dusk-about';
 import {
   followDusk,
@@ -90,6 +91,7 @@ import { follow, openThread, T3State } from '@/lib/open-in-t3';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { NoAnswerError } from '@/lib/reach';
+import { noteMachines, startSending } from '@/lib/sending';
 import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
 import { THEME_KEY } from '@/lib/theme';
@@ -218,7 +220,7 @@ function NavItem({
       onClick={onClick}
       aria-current={active ? 'page' : undefined}
       data-nav={id}
-      className={`relative flex min-w-0 outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)] ${
+      className={`focus-ring-on-top relative flex min-w-0 transition-colors ${
         row
           ? 'h-[30px] w-full items-center gap-2.5 rounded-lg px-2 text-[13px]'
           : 'h-12 w-full flex-col items-center justify-center gap-0.5 rounded-xl text-[10.5px]'
@@ -316,6 +318,7 @@ export function App() {
   const previousSnapshot = useRef<DashboardSnapshot | null>(null);
   useLayoutEffect(() => {
     if (snapshot && previousSnapshot.current) preserveRetiredWorkspaceDrafts(previousSnapshot.current, snapshot);
+    if (snapshot) forgetEndedAnswers(snapshot);
     previousSnapshot.current = snapshot;
     if (selectedWorkspace !== workspaceFilter) setWorkspaceFilter('all');
   }, [snapshot, selectedWorkspace, workspaceFilter]);
@@ -370,6 +373,9 @@ export function App() {
   const [shortcutsEverOpened, setShortcutsEverOpened] = useState(false);
 
   const letIn = Boolean(snapshot) && !authRequired;
+  // An answered card closes in the same moment as its message leaves the browser, so it never looks open again.
+  useEffect(() => (letIn ? startSending((next) => flushSync(() => setSnapshot(next))) : undefined), [letIn, setSnapshot]);
+  useEffect(() => noteMachines(snapshot?.cards ?? []), [snapshot?.cards]);
   // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
   const alerts = useRenewedAlerts(letIn && !sseDisconnected ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
@@ -834,14 +840,14 @@ export function App() {
   );
 
   const handleJumpToComms = useCallback(
-    (commsId: string) => {
+    (commsId: string, tab?: CommsJump['tab']) => {
       if (snapshot) {
         const workspace = snapshot.comms.find((c) => c.id === commsId)?.workspace
           ?? findCommsPerson(snapshot.people ?? [], commsId)?.person.workspace;
         if (workspace && workspaceFilter !== 'all' && workspace !== workspaceFilter) setWorkspaceFilter('all');
       }
       setSelectedCommsId(commsId);
-      setCommsJumpRequest({ commsId, nonce: Date.now() });
+      setCommsJumpRequest({ commsId, tab, nonce: Date.now() });
       setView('comms');
     },
     [snapshot, workspaceFilter]
@@ -1389,7 +1395,10 @@ export function App() {
                   <ActivityDrawer
                     open={activityOpen}
                     onClose={() => setActivityOpen(false)}
-                    entries={snapshot.recentAudit}
+                    snapshot={snapshot}
+                    onSelectCard={handleJumpToCard}
+                    // Most entries are of a conversation that was archived just then. With its list named, it opens to be read.
+                    onSelectComms={(commsId) => handleJumpToComms(commsId, 'all')}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

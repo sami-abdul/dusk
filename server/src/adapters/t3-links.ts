@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { BRAND } from '@dusk/shared/brand';
 import { z } from 'zod';
 import { t3ProfileProblem } from '../config.js';
+import { clientName } from '../this-computer.js';
 import type { RuntimeConfig } from '../types.js';
 import { isFile } from './files.js';
 import { t3BaseDir } from './t3-cli.js';
@@ -54,7 +54,7 @@ const issued = z.object({
 /** Makes a session with these permissions. Null when the command cannot run here. */
 export async function issueT3Session(config: Config, scopes: readonly string[], signal: AbortSignal): Promise<AskingSession | null> {
   const printed = await t3(config, ['auth', 'session', 'issue', ...scopes.flatMap((scope) => ['--scope', scope]),
-    '--ttl', ASKING_TTL, '--label', BRAND.name, '--json'], signal);
+    '--ttl', ASKING_TTL, '--label', clientName(), '--json'], signal);
   if (printed === null) return null;
   const { scopes: granted, expiresAt, ...session } = issued.parse(JSON.parse(printed));
   return { ...session, scopes: granted, expiresAt: Date.parse(expiresAt) };

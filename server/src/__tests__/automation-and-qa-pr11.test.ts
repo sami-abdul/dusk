@@ -130,7 +130,8 @@ describe('Automation API and schedule', () => {
     server.sync.subscribe(emit);
     const all = await run();
     expect(all.ok).toBe(true);
-    expect(all.runs.map((r: { taskId: string }) => r.taskId)).toEqual(['reconcile_cards', 'triage_degraded_health', 'summarize_comms']);
+    // The summaries need a plan, and none is picked here.
+    expect(all.runs.map((r: { taskId: string }) => r.taskId)).toEqual(['reconcile_cards', 'triage_degraded_health']);
     expect(all.run.trigger).toBe('run_all');
     expect(emit).toHaveBeenCalled();
     expect(all.snapshot.snapshotSeq).toEqual(expect.any(Number));
@@ -143,8 +144,10 @@ describe('Automation API and schedule', () => {
     await server.app.close();
     server = await start(true, file('data.db'));
     // The T3 profile is read from the folder, which names none here, not from the stored row. Whether a plan
-    // may sort is kept beside it, for each profile.
-    expect(await settings()).toEqual({ ...saved, profile: 'local', sorting: false });
+    // may sort is kept beside it, for each profile. What a task waits for is made of all that.
+    const tasks = saved.tasks.map((task: { id: string }) =>
+      (task.id === 'summarize_comms' ? { ...task, waitsFor: 'Pick a plan to get summaries.' } : task));
+    expect(await settings()).toEqual({ ...saved, tasks, profile: 'local', sorting: false });
   });
 
   it('rejects unknown tasks, invalid effort, model flags and out-of-range intervals', async () => {

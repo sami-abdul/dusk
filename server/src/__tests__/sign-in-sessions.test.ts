@@ -162,6 +162,20 @@ describe('a session is renewed without anyone noticing', () => {
     dusk.companies.linear.odd = {};
     expect((await browser.ask<{ ok: boolean }>('POST', '/api/connectors/linear/probe')).body.ok).toBe(true);
   });
+
+  it('a renewal that has to wait holds the account from when its service said so, not from when the session ended', async () => {
+    await start();
+    const browser = new Browser(dusk);
+    await browser.signIn('linear');
+    await sync();
+    dusk.companies.linear.odd = { status: { token: { status: 429, headers: { 'retry-after': '2400' } } } };
+    dusk.pass(56 * MINUTE);
+    await sync();
+    dusk.pass(6 * MINUTE);
+    await sync();
+    const { since, until } = JSON.parse(dusk.store.getMeta('account_reads_v1')!).linear.pause;
+    expect(until - since).toBe(34 * MINUTE);
+  });
 });
 
 describe('when a session cannot be renewed', () => {
