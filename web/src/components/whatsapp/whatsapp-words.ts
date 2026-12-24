@@ -72,6 +72,7 @@ export function stateWords(status: Pick<WhatsAppStatusResponse, 'state' | 'selec
         title: `Read WhatsApp in ${dusk}`,
         lines: [
           `${dusk} reads only the chats you choose next. Replies open in WhatsApp for you to send.`,
+          `To name the people in them, it looks them up in WhatsApp's contacts, and reads your own number in its settings.`,
           here ? 'macOS may ask whether you allow it. Press **Allow** then.' : `macOS may ask on ${mac} whether you allow it. Press **Allow** there.`,
         ],
         next: { text: 'Connect WhatsApp', press: 'connect' },
@@ -118,7 +119,7 @@ export function stateWords(status: Pick<WhatsAppStatusResponse, 'state' | 'selec
       if (!noChats) {
         return {
           title: `Choose the chats ${dusk} reads`,
-          lines: chosen ? [] : [`${dusk} can read WhatsApp now. It reads only what you choose here.`],
+          lines: chosen ? [] : [`${dusk} can read WhatsApp now. It reads only what you choose here, the contacts of the people in it, and your own number.`],
           next: null,
         };
       }
