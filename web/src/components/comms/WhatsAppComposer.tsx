@@ -4,6 +4,7 @@ import { ExternalLink } from 'lucide-react';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { markReplyOpened, readReply, replyOpenedWith, writeReply } from '@/lib/comms-typed';
+import { copyText } from '@/lib/copy-text';
 import type { CommsItem } from '@/lib/types';
 import { openWhatsAppReply } from '@/lib/whatsapp-reply';
 import { ComposerField, ComposerFrame } from './ComposerFrame';
@@ -37,7 +38,9 @@ export interface WhatsAppComposerProps {
 }
 
 const defaultNavigate = (href: string) => window.location.assign(href);
-const defaultCopy = (text: string) => navigator.clipboard.writeText(text);
+const defaultCopy = async (text: string) => {
+  if (!(await copyText(text))) throw new Error('The browser did not copy it');
+};
 
 /** A reply to a WhatsApp chat on this Mac. WhatsApp opens with it, and the operator presses Send there. */
 export function WhatsAppComposer({ item, to, menu, onUnsaved, navigate = defaultNavigate, copy = defaultCopy }: WhatsAppComposerProps) {

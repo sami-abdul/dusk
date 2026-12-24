@@ -85,6 +85,6 @@ export function OnThisPhone() {
       <HomeScreenSteps />
     </>
   ) : (
-    <p>You opened {BRAND.name} from the Home Screen of this {word}. Turn on alerts in Settings, and it can reach you.</p>
+    <p>You opened {BRAND.name} from the Home Screen of this {word}. With alerts on, it can reach you.</p>
   );
 }
