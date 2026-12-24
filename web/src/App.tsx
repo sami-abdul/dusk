@@ -1288,6 +1288,7 @@ export function App() {
                   <WorkstreamsView
                     workspaceFilter={workspaceFilter}
                     contexts={snapshot.contextVisibility?.contexts}
+                    onOpenConnectors={openConnectors}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

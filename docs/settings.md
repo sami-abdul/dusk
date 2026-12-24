@@ -47,7 +47,9 @@ In **Workstreams** you can give a project another context from the menu on its r
 
 ## Workstreams
 
-Connect Linear and Plane in **Settings** under **Connectors**, and the screen shows their issues. A key in one of the two key files does the same, and is used first. GitHub comes in through the sign-in of the `gh` command.
+Connect Linear and Plane in **Settings** under **Connectors**, and the screen shows their issues. A key in one of the two key files does the same, and is used first.
+
+A GitHub account that you connect there adds the open pull requests that wait on you. Those are the reviews asked of you or your team, and your own once they have changes requested, failing checks or a merge conflict, or are approved or ready to merge. Of each kind Dusk looks at the 50 that changed last. One that names a listed issue goes under that issue. The others go to the project their repository belongs to, or get a row for the repository. The pull requests of the repositories you name below come in through the sign-in of the `gh` command.
 
 | Setting | Goes in | Holds |
 |---|---|---|
@@ -70,7 +72,7 @@ Dusk needs none of these. It uses the ones it finds in their places and says not
 | `quota` | How much of each plan is used, sign-in alerts and checks of the computer | `~/.config/wattson-t3` | `wattsonDir` |
 | `watch` | The state of the `t3-watch` monitor | `~/Projects/t3-watch/bin/t3-watch.js` | `t3WatchEntry` |
 | `vault` | Conversations, sign-in state and media from a local vault | the folder you name | `vaultDir` |
-| `voice` | [Dictation](features.md#dictation) | `voice/.venv` in Dusk's folder, and `ffmpeg` | none |
+| `voice` | [Dictation](features.md#dictation) | `voice/.venv` in Dusk's folder, which `uv` makes | none |
 
 On a computer with the `t3-history` command from the `wattson-t3` kit, Dusk reads the threads of this computer with it. `t3HistoryBin` names the command when it is not in the kit's folder. Everywhere else the threads come through T3's own interface.
 

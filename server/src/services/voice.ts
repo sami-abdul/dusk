@@ -1,21 +1,16 @@
-import { type ChildProcessWithoutNullStreams, execFile, spawn } from 'node:child_process';
+import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
-import { commandPath, isFile } from '../adapters/files.js';
-import { isExecutableFile } from '../config.js';
-
-const execFileAsync = promisify(execFile);
+import { isFile } from '../adapters/files.js';
 
 const ALLOWED_EXTS = new Set(['webm', 'ogg', 'wav', 'm4a', 'mp3', 'mp4']);
 const MAX_CONCURRENT_JOBS = 1;
-const MAX_WAV_BYTES = 10 * 1024 * 1024;
-const MAX_DURATION_SEC = 120;
 const DEFAULT_IDLE_SHUTDOWN_MS = 15 * 60_000;
 const WORKER_READY_TIMEOUT_MS = 120_000;
 const WORKER_JOB_TIMEOUT_MS = 60_000;
+/** What the worker loads. */
+const PACKAGES = ['faster_whisper', 'av', 'ctranslate2', 'numpy', 'onnxruntime'];
 
 export class VoiceBusyError extends Error {
   constructor() {
@@ -42,7 +37,6 @@ interface PendingJob {
 export interface VoiceServiceOptions {
   pythonBin?: string;
   scriptPath?: string;
-  ffmpegBin?: string;
   idleShutdownMs?: number;
   readyTimeoutMs?: number;
   jobTimeoutMs?: number;
@@ -52,7 +46,6 @@ export class VoiceService {
   private readonly voiceDir: string;
   private readonly pythonBin: string;
   private readonly scriptPath: string;
-  private readonly ffmpegBin: string | undefined;
   private readonly tmpRoot: string;
   private readonly idleShutdownMs: number;
   private readonly readyTimeoutMs: number;
@@ -71,26 +64,30 @@ export class VoiceService {
     this.voiceDir = path.join(repoRoot, 'voice');
     this.pythonBin = opts?.pythonBin ?? path.join(this.voiceDir, '.venv', 'bin', 'python');
     this.scriptPath = opts?.scriptPath ?? path.join(this.voiceDir, 'transcribe.py');
-    this.ffmpegBin = opts?.ffmpegBin;
     this.tmpRoot = path.join(repoRoot, 'data', 'tmp');
     this.idleShutdownMs = opts?.idleShutdownMs ?? DEFAULT_IDLE_SHUTDOWN_MS;
     this.readyTimeoutMs = opts?.readyTimeoutMs ?? WORKER_READY_TIMEOUT_MS;
     this.jobTimeoutMs = opts?.jobTimeoutMs ?? WORKER_JOB_TIMEOUT_MS;
   }
 
-  /** The operator's own copy, then `PATH` and the usual folders. Looked up on each use, so installing it needs no restart. */
-  private findFfmpeg(): string | null {
-    if (this.ffmpegBin !== undefined) return isFile(this.ffmpegBin) ? this.ffmpegBin : null;
-    const folders = [
-      path.join(os.homedir(), '.local', 'bin'),
-      ...commandPath().split(path.delimiter),
-    ];
-    return folders.map((dir) => path.join(dir, 'ffmpeg')).find(isExecutableFile) ?? null;
+  /**
+   * `uv` makes the folder with its Python first and then puts in one package after the other. The set-up
+   * keeps a file named `preparing` there until the speech model has arrived and worked once.
+   */
+  private isSetUp(): boolean {
+    const venv = path.dirname(path.dirname(this.pythonBin));
+    const lib = path.join(venv, 'lib');
+    try {
+      return !fs.existsSync(path.join(venv, 'preparing')) &&
+        fs.readdirSync(lib).some((python) => PACKAGES.every((name) => fs.existsSync(path.join(lib, python, 'site-packages', name))));
+    } catch {
+      return false;
+    }
   }
 
   getStatus(): { available: boolean; model: string; warm: boolean } {
     return {
-      available: isFile(this.pythonBin) && isFile(this.scriptPath) && this.findFfmpeg() !== null,
+      available: isFile(this.pythonBin) && isFile(this.scriptPath) && this.isSetUp(),
       model: process.env.COMMAND_INBOX_WHISPER_MODEL ?? 'base.en',
       warm: Boolean(this.worker && this.workerReady && !this.worker.killed),
     };
@@ -310,7 +307,7 @@ export class VoiceService {
   }
 
   private async runWorkerJob(
-    wavPath: string
+    audioPath: string
   ): Promise<{ text: string; durationSeconds: number; model: string }> {
     await this.ensureWorker();
     const proc = this.worker;
@@ -336,7 +333,7 @@ export class VoiceService {
 
           this.pendingJob = { id: jobId, resolve, reject, timer };
           try {
-            proc.stdin.write(`${JSON.stringify({ id: jobId, wav_path: wavPath })}\n`);
+            proc.stdin.write(`${JSON.stringify({ id: jobId, audio_path: audioPath })}\n`);
           } catch (err) {
             this.pendingJob = null;
             clearTimeout(timer);
@@ -357,8 +354,7 @@ export class VoiceService {
     audioBuffer: Buffer,
     ext = 'webm'
   ): Promise<{ text: string; durationSeconds: number; model: string }> {
-    const ffmpeg = this.getStatus().available ? this.findFfmpeg() : null;
-    if (ffmpeg === null) {
+    if (!this.getStatus().available) {
       throw new VoiceUnavailableError();
     }
     const safeExt = ALLOWED_EXTS.has(ext) ? ext : 'webm';
@@ -377,38 +373,9 @@ export class VoiceService {
         // ignore on platforms without POSIX chmod
       }
       jobDir = fs.mkdtempSync(path.join(this.tmpRoot, 'voice-'));
-      const rawPath = path.join(jobDir, `input.${safeExt}`);
-      const wavPath = path.join(jobDir, 'normalized.wav');
-
-      fs.writeFileSync(rawPath, audioBuffer, { mode: 0o600 });
-      // Hardened ffmpeg invocation: file-only protocol, audio-only, bounded duration & output size
-      await execFileAsync(
-        ffmpeg,
-        [
-          '-y',
-          '-nostdin',
-          '-protocol_whitelist',
-          'file',
-          '-vn',
-          '-sn',
-          '-dn',
-          '-t',
-          String(MAX_DURATION_SEC),
-          '-i',
-          rawPath,
-          '-ar',
-          '16000',
-          '-ac',
-          '1',
-          '-f',
-          'wav',
-          '-fs',
-          String(MAX_WAV_BYTES),
-          wavPath,
-        ],
-        { timeout: 20000 }
-      );
-      return await this.runWorkerJob(wavPath);
+      const audioPath = path.join(jobDir, `input.${safeExt}`);
+      fs.writeFileSync(audioPath, audioBuffer, { mode: 0o600 });
+      return await this.runWorkerJob(audioPath);
     } finally {
       this.activeJobs = Math.max(0, this.activeJobs - 1);
       if (this.activeJobs === 0 && !this.pendingJob && this.worker && this.workerReady) {

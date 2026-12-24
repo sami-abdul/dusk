@@ -8,6 +8,7 @@ import {
   linkedItemFingerprint,
   linkedItemCard,
   linkedItemWorkspace,
+  routedWorkspaces,
   signInAlertCard,
   type NewCard,
 } from './cards.js';
@@ -217,7 +218,7 @@ export async function collectLinkedAccounts(
     for (const item of items) {
       // Only the account route may place mail in an isolated workspace. Ignore sender-controlled text.
       const workspace = item.comms
-        ? (route.mode === 'selected' ? route.workspaceIds[0] : undefined) ?? alertWorkspace
+        ? routedWorkspaces(config, route)[0] ?? alertWorkspace
         : linkedItemWorkspace(config, route, item);
       const card = linkedItemCard(item, workspace, nowIso);
       if (item.comms) {

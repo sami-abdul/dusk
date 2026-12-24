@@ -27,10 +27,9 @@ export async function run({ report, rig, scene }) {
   const inUse = async () => (await scene.machine('studio')).activeRoute?.replace('t3_connect', 'connect');
   /** Presses Connect once and waits until the machine and all it has are there. */
   const connects = async () => {
-    const from = Date.now();
-    await scene.connect('studio');
+    const pressed = await scene.connect('studio');
     await scene.online('studio', PRESS);
-    const took = seconds(from);
+    const took = seconds(pressed);
     const all = await scene.complete();
     return `over ${NAMES[await inUse()]} ${took.toFixed(1)} s after the press, and its threads and cards were there ${all.toFixed(1)} s later`;
   };

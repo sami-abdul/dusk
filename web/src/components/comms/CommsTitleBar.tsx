@@ -1,8 +1,8 @@
 import { RefreshCw } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { Tabs, TabsItem } from '@/components/ui/tabs';
+import { Tabs } from '@/components/ui/tabs';
 import { PEOPLE_TABS, type PeopleTab } from '@/lib/comms-people';
 import { fullMoment, readWords } from '@/lib/comms-words';
+import { Button, TabsItem, useTabSize } from './controls';
 
 export const TAB_LABELS: Record<PeopleTab, string> = { waiting_on_you: 'Waiting on you', drafts: 'Drafts', all: 'All' };
 export const TAB_PREFIX = 'comms-tab';
@@ -16,27 +16,28 @@ export interface CommsTitleBarProps {
   nowMs: number;
   syncing: boolean;
   onSync?: () => void;
-  /** Title and tabs in two rows, on a phone. */
+  /** Title and tabs in two rows, where one column shows at a time. */
   stacked: boolean;
 }
 
 /** What this screen is, who is on it, and how fresh it is. */
 export function CommsTitleBar({ tab, counts, onTab, readAt, nowMs, syncing, onSync, stacked }: CommsTitleBarProps) {
   const freshness = (
-    <div data-comms-read className="-mr-2 flex shrink-0 items-center gap-0.5">
-      <span title={fullMoment(readAt)} className="text-[12px] leading-[16px] whitespace-nowrap text-[var(--ink-tertiary)]">
+    <div data-comms-read className="-mr-2 flex min-w-0 items-center gap-0.5">
+      <span title={fullMoment(readAt)} className="min-w-0 truncate text-[12px] leading-[16px] text-[var(--ink-tertiary)]">
         {syncing ? 'Checking for messages' : readWords(readAt, nowMs)}
       </span>
       {onSync && (
-        <Button type="button" size="compact" variant="ghost" leadingIcon={RefreshCw} loading={syncing} disabled={syncing} data-comms-check onClick={onSync}>
+        <Button type="button" variant="ghost" leadingIcon={RefreshCw} loading={syncing} disabled={syncing} data-comms-check onClick={onSync}>
           Check now
         </Button>
       )}
     </div>
   );
+  const tabSize = useTabSize();
   const tabs = (
     <Tabs
-      size="compact"
+      size={tabSize}
       aria-label="People to show"
       idPrefix={TAB_PREFIX}
       data-waiting-count={counts.waiting_on_you}
@@ -55,18 +56,18 @@ export function CommsTitleBar({ tab, counts, onTab, readAt, nowMs, syncing, onSy
   );
 
   return stacked ? (
-    <div data-comms-title className="shrink-0 px-3 pt-2.5">
-      <div className="flex h-8 items-center justify-between gap-2 pl-1">
+    <div data-comms-title className="shrink-0 px-3 pt-1">
+      <div className="flex h-11 items-center justify-between gap-2 pl-1">
         {title}
         {freshness}
       </div>
-      <div className="mt-1 flex">{tabs}</div>
+      <div className="flex">{tabs}</div>
     </div>
   ) : (
     <div data-comms-title className="flex h-[52px] shrink-0 items-center gap-5 border-b border-[var(--hairline)] pr-5 pl-5">
       {title}
-      <div className="flex min-w-0 flex-1">{tabs}</div>
-      {freshness}
+      <div className="flex shrink-0">{tabs}</div>
+      <div className="flex min-w-0 flex-1 justify-end">{freshness}</div>
     </div>
   );
 }

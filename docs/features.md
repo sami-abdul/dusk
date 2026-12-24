@@ -28,7 +28,7 @@ Slack can miss a mention in a reply when the first message of that thread is not
 
 ## Workstreams
 
-Your projects in Plane and Linear with their issues, who has them and how far they are, and the GitHub pull requests that belong to them. A label says what each review waits on, such as `Review by you`. [Settings](settings.md#workstreams) says how to connect them.
+Your projects in Plane and Linear with their issues, who has them and how far they are, and the GitHub pull requests that belong to them. A label says what each review waits on, such as `Review by you`. With GitHub connected, the pull requests that wait on you are listed too, also without Plane or Linear. [Settings](settings.md#workstreams) says how to connect them.
 
 ## Health
 
@@ -42,13 +42,13 @@ Your browser or phone gets an alert when an agent waits for your answer, when a 
 
 ## Dictation
 
-Hold `Space` or press the microphone and speak. Dusk turns speech into text on the computer it runs on, and the sound never leaves it. Dictation needs [uv](https://docs.astral.sh/uv/getting-started/installation/) and [ffmpeg](https://ffmpeg.org/download.html). Then run this once:
+Hold `Space` or press the microphone and speak. Dusk turns speech into text on the computer it runs on, and the sound never leaves it. Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run this once:
 
 ```bash
-cd ~/dusk/voice && uv sync
+uv run --project ~/dusk/voice ~/dusk/voice/transcribe.py --prepare
 ```
 
-The first time you dictate, Dusk fetches a speech model from Hugging Face.
+It fetches a few packages and a speech model of 145 MB, and says when dictation is ready. The microphone then appears in the reply field without a restart. The plain reply field on the cards of your other computers has none yet.
 
 ## Contexts
 
