@@ -1,8 +1,8 @@
 import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
-import { GlassToastAction, GlassToastDescription, type GlassToastData } from '@/components/liquid-glass/glass-toast';
-import { byAttr, byType, click, findAll, type Props } from '@/components/onboarding/__tests__/harness';
+import { GlassToast, GlassToastAction, GlassToastDescription, type GlassToastData } from '@/components/liquid-glass/glass-toast';
+import { byAttr, byType, call, findAll, type Props } from '@/components/onboarding/__tests__/harness';
 import { KeyCap } from '@/lib/key-cap';
 
 vi.mock('@/lib/card-moves', () => ({ takesBackNext: (id: string) => id === 'last' }));
@@ -28,10 +28,22 @@ describe('the notices of the app', () => {
     const name = byAttr(words.children, 'data-toast-open-card', 'a');
     expect(findAll(name.children, (el) => el.props.text === 'Pick a colour')).toHaveLength(1);
     expect(findAll(words.children, (el) => el.props.children === 'Remembered.')).toHaveLength(1);
-    await click(name);
+    await call(name.onClick, { currentTarget: { blur: vi.fn() } });
     expect(jump).toHaveBeenCalledExactlyOnceWith('a');
     // Without a card the words are the notice's own.
     expect(byType(notice({ description: 'Everything is up to date.' }), GlassToastDescription).children).toBeUndefined();
+  });
+
+  it('do not keep the focus once something in them is pressed, because they would stay for as long', async () => {
+    const about = notice({ data: { cardId: 'a' }, action: { label: 'Undo', onAction: () => undefined } });
+    const pressed = { currentTarget: { blur: vi.fn() } };
+    await call(byAttr(byType(about, GlassToastDescription).children, 'data-toast-open-card').onClick, pressed);
+    await call(byType(about, GlassToastAction).onClick, pressed);
+    expect(pressed.currentTarget.blur).toHaveBeenCalledTimes(2);
+    // The mouse does not even bring it there.
+    const down = { preventDefault: vi.fn() };
+    await call(byType(about, GlassToast).onMouseDown, down);
+    expect(down.preventDefault).toHaveBeenCalledOnce();
   });
 
   it('show the key Z on the one it takes back', () => {
