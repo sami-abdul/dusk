@@ -150,6 +150,10 @@ describe('row models', () => {
         true, 'I approve the plan. Wait for me to complete this step.', false,
       ]);
     }
+    // The page says which words of the agent it showed, and asks again when they changed since.
+    const words = 'wait until 18:00, then I use the old token';
+    expect([pick(later, 'approve')[0].expectedDefaultAction, pick(signIn, 'approve')[0].expectedDefaultAction]).toEqual([words, '']);
+    expect(['wait until Friday', words].map((baseDefaultAction) => isRowDefaultStale(later, { choice: 'approve', text: '', baseDefaultAction }))).toEqual([true, false]);
     expect(safeDefaultRows([signIn, later, message], emptyDraft('msg_1'))).toEqual([]);
   });
 

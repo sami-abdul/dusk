@@ -31,6 +31,8 @@ describe('what a default says when it proposes no action', () => {
   it.each([
     'Wait until 18:00, then use the small plan',
     'wait until Friday',
+    'wait an hour',
+    'wait until merged',
     'Wait. Then I use the small plan.',
     'wait for the next window',
     'use the recommended option above',
@@ -58,6 +60,10 @@ describe('a default that names no step, which a person can agree with', () => {
     'none. I will not send anything without you.', 'none, I hold the merge until you answer', 'wait, because only you can sign in',
     'None (nothing is published until you say so).', 'none, merge is blocked by a red test', 'wait, I send nothing without your word',
     'wait, because the prices and the deletion are final', 'wait because the bank needs two people',
+    'No action needed.', 'I will take no action.', 'No further action required, main is red', "I'll hold", 'wait for your yes or no',
+    'none, I asked Dana and she said no', 'wait, because once I send it, it cannot be taken back', 'none, I keep the old price until you decide',
+    'wait, because the job sends the mail to 40 people', "none, I'm waiting for the bank", 'wait, when I merge it, it deploys at once',
+    'wait until approved', 'wait, please sign in yourself',
   ])('rests with "%s"', (line) => expect(read(line)).toEqual({ text: line, rests: true }));
 
   it.each([
@@ -66,6 +72,9 @@ describe('a default that names no step, which a person can agree with', () => {
     'wait for your reply and delete the old backups', 'none, I merge it tonight', 'none, the agent deletes the old branch',
     'none, the old branch goes on Friday', 'wait for you to sign in, then read the numbers', 'none, we deploy it with the next release',
     'wait, because main is red. Otherwise I merge it.', 'none - send the reply to Dana on Monday', 'none, I wait until 18:00 and use the small plan',
+    'wait because main is red, and I run the migration at 18:00', 'wait for your reply and give Dana access', 'wait for your reply and hand it to Dana',
+    'none, the job deletes the backups in an hour', "none, we're merging it", 'none, I keep sending the reminders', 'none, I stop the old server',
+    'wait an hour', 'wait until morning', 'wait until merged', 'no action until Monday',
   ])('does more than rest with "%s"', (line) => expect(read(line)).toEqual({ text: line, rests: false }));
 
   it.each(['n/a', 'N/A.', 'tbd', 'no default', 'undecided', 'to be decided', '', '  '])('is not there with "%s"', (line) => expect(read(line)).toBeNull());

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { isAuthFollowUp, isExplicitAuthCompletion, isGeneralFollowUp, parseClosingBlock } from '../collectors/t3.js';
-import { validateAndComposeDecisions, type DecisionSelectionInput } from '../services/decisions.js';
+import { evaluateT3ThreadAsks, isAuthFollowUp, isExplicitAuthCompletion, isGeneralFollowUp, parseClosingBlock } from '../collectors/t3.js';
+import { agreesToWait } from '../services/decision-policy.js';
+import { extractValidAnsweredDecisions, validateAndComposeDecisions, type DecisionSelectionInput } from '../services/decisions.js';
 import type { InboxCard } from '../types.js';
 
 // The person approves a default to wait like every other default. The agent then knows that it can leave the matter so.
@@ -50,8 +51,22 @@ describe('the default of a question, also when it is to wait', () => {
     const answer = send(waits, [agree(0, 'none, I wait for you')]);
     expect(answer).toMatchObject({ ok: true, allResolved: true, message: 'Your default is fine: none, I wait for you. Leave it so and ask again only when something changes.' });
     expect(send(later, [agree(0, 'wait until 18:00, then I use the old token')])).toMatchObject({ ok: false, status: 400 });
-    expect(send(later, [{ index: 0, choice: 'approve', awaitOperator: true, expectedDefaultAction: '' }]))
-      .toMatchObject({ ok: true, allResolved: false, message: 'I approve the plan. Wait for me to complete this step.' });
+    const plan = (expectedDefaultAction: string): DecisionSelectionInput => ({ index: 0, choice: 'approve', awaitOperator: true, expectedDefaultAction });
+    // An older page says nothing about the default. This one says which words it showed.
+    for (const shown of ['', 'wait until 18:00, then I use the old token']) {
+      expect(send(later, [plan(shown)])).toMatchObject({ ok: true, allResolved: false, message: 'I approve the plan. Wait for me to complete this step.' });
+    }
+    expect(send(later, [plan('wait until Friday')])).toMatchObject({ ok: false, status: 409 });
+  });
+
+  it('counts only for the words that the person agreed with', () => {
+    const answer = send(SHOP, [agree(1, 'wait, because a text on the page is seen at once.'), agree(3, 'Monday')]);
+    if (!answer.ok) throw new Error(answer.error);
+    const answered = (defaultNote: string | null) => Object.keys(extractValidAnsweredDecisions({
+      ...SHOP, metadata: { answeredDecisions: answer.nextAnsweredDecisions }, items: SHOP.items.map((item, i) => (i === 1 ? { ...item, defaultNote } : item)),
+    }));
+    expect(answered('wait, because a text on the page is seen at once.')).toEqual(['1', '3']);
+    for (const words of ['wait until 18:00, then I put them live', null]) expect(answered(words)).toEqual(['3']);
   });
 
   it('goes out in the words of the agent when it does something later, and leaves the yes to the question as it is', () => {
@@ -63,7 +78,7 @@ describe('the default of a question, also when it is to wait', () => {
   });
 
   it('is an answer for another Dusk that reads the thread, whatever the agent wrote in it', () => {
-    for (const words of ['wait', 'Wait for your answer.', 'leave it open', 'wait, the sign-in is done only by you', 'wait until Friday, then I ask Dana']) {
+    for (const words of ['wait', 'Wait for your answer.', 'leave it open', 'wait, the sign-in is done only by you']) {
       const one = cardOf(`Needs operator: Merge pull request 214?\nDefault: ${words}`);
       const second = cardOf(`Needs operator: Which banner goes up?\nDefault: the winter one\nNeeds operator: Merge pull request 214?\nDefault: ${words}`);
       for (const answer of [send(one, [agree(0, words)]), send(second, [agree(1, words)])]) {
@@ -71,6 +86,25 @@ describe('the default of a question, also when it is to wait', () => {
         expect([isGeneralFollowUp(answer.message), isAuthFollowUp(answer.message), isExplicitAuthCompletion(answer.message)], answer.message).toEqual([false, false, false]);
       }
     }
-    expect(isGeneralFollowUp('Go with your default: use the small plan\n\nCan you clarify the price first?')).toBe(true);
+    // What the person adds is theirs, also when the reader has put all of it on one line.
+    for (const answer of ['Go with your default: use the small plan', agreesToWait('wait', null)]) {
+      for (const between of ['\n\n', ' ']) expect(isGeneralFollowUp(`${answer}${between}Can you clarify the price first?`)).toBe(true);
+    }
+  });
+
+  it('answers its question for another Dusk that reads the thread, and no other one, like every answer', () => {
+    const [venue, menu] = ['Which venue for Friday, the mill or the barn?', 'Which menu for the dinner, fish or pasta?'];
+    const block = (state: string, ask: string) => `${state}\nNeeds operator: ${ask}\nDefault: none`;
+    const openAfter = (words: string) => {
+      const texts = [
+        ['assistant', block('NEEDS YOU', venue)], ['assistant', block('NEEDS YOU', menu)], ['user', `[Re: ${venue}]\n\n${words}`], ['assistant', block('DONE', 'none')],
+      ];
+      return evaluateT3ThreadAsks({
+        threadId: 'th', dispatches: new Map(),
+        messages: texts.map(([role, text], i) => ({ message_id: `m${i}`, role, created_by: role, created_at: `2026-12-24T0${i}:00:00.000Z`, text, run_id: null })),
+      }).unresolvedAsks.map(({ messageId }) => messageId);
+    };
+    expect(openAfter('The mill.')).toEqual(['m1']);
+    for (const words of ['leave it open', 'keep this open', 'wait']) expect(openAfter(agreesToWait(words, null)), words).toEqual(['m1']);
   });
 });

@@ -106,7 +106,7 @@ import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from
 import { readableText } from './long-texts.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
 import { askVersions, tidyingProblem } from './services/automation-llm.js';
-import { ownDefault } from './services/decision-policy.js';
+import { isImplicitReferenceApproval, ownDefault } from './services/decision-policy.js';
 import { listTidyingPlans, MaintenancePlanner, roomsIn } from './services/maintenance-plans.js';
 import {
   extractDecisionProgress,
@@ -212,8 +212,8 @@ function cardItemsMatch(card: InboxCard, hashes: readonly string[]): boolean {
 }
 
 /**
- * Whether an answer that takes the default of these items is for the one the person saw. The words of a default that
- * names no step are not in `hashDecisionItem`, by which older answers are kept.
+ * Whether an answer to the default of these items is for the one the person saw. The words of a default that names no
+ * step are not in `hashDecisionItem`, by which older answers are kept.
  */
 const sameOwnDefaults = (now: readonly NeedsOperatorItem[], seen: readonly NeedsOperatorItem[], taken: readonly number[]): boolean =>
   taken.every((index) => now[index] && ownDefault(now[index])?.text === ownDefault(seen[index])?.text);
@@ -1016,7 +1016,7 @@ export async function createApp(opts?: {
     card: InboxCard,
     opts: {
       selectedIndices?: number[];
-      /** Those of them whose default the answer takes. */
+      /** Those of them whose default the answer takes or approves. */
       defaultsTaken?: number[];
       checkAllItems?: boolean;
       rejectAppendedItems?: boolean;
@@ -2999,7 +2999,9 @@ export async function createApp(opts?: {
       }
       const decideRequestKey = clientRequestKey(body.clientRequestId, 'decide', id);
       const expectedItemHashes = card.items.map((it) => hashDecisionItem(it));
-      const defaultsTaken = body.decisions.filter(({ choice }) => choice === 'default').map(({ index }) => index);
+      const defaultsTaken = body.decisions
+        .filter(({ choice, awaitOperator, expectedDefaultAction }) => choice === 'default' || (awaitOperator && expectedDefaultAction))
+        .map(({ index }) => index);
       const composed = validateAndComposeDecisions(card, body, uploadsDir);
       if (!composed.ok) {
         return arrived ? finished() : reply.code(composed.status).send({ error: composed.error });
@@ -3262,7 +3264,6 @@ export async function createApp(opts?: {
       let sentAt: string | undefined;
       let nextAnswered: unknown = null;
       const initialProgress = extractDecisionProgress(card);
-      const defaultsTaken = card.items.map((_it, idx) => idx).filter((idx) => !initialProgress.items[idx]);
       const sameRevisions = (latest: InboxCard) => {
         const { revisions } = extractDecisionProgress(latest);
         return card.items.every((_, index) => revisions[index] === initialProgress.revisions[index]);
@@ -3286,6 +3287,10 @@ export async function createApp(opts?: {
         for (const idx of pendingIndices) {
           const item = card.items[idx];
           const itemNum = item.itemNumber ?? idx + 1;
+          // This route takes every default at once and need not say which words the person saw. The card does.
+          if (ownDefault(item) || isImplicitReferenceApproval(item.ask)) {
+            return reply.code(400).send({ error: `Item ${itemNum} needs a press of its own. Open the card to answer it.` });
+          }
           const exp = expectedByIdx.get(idx);
           const hasCompleteExpectedSnapshot = Boolean(
             exp &&
@@ -3320,7 +3325,7 @@ export async function createApp(opts?: {
             }
             if (
               exp.expectedDefaultAction !== undefined &&
-              exp.expectedDefaultAction.trim() !== (ownDefault(item)?.text ?? item.defaultAction.trim())
+              exp.expectedDefaultAction.trim() !== item.defaultAction.trim()
             ) {
               return reply.code(409).send({
                 error: `Item ${itemNum} proposed default changed since you viewed it; refresh before taking defaults.`,
@@ -3338,7 +3343,9 @@ export async function createApp(opts?: {
                 choice: 'default' as const,
                 expectedAsk: exp?.expectedAsk ?? card.items[idx].ask,
                 ...(exp?.expectedContext !== undefined ? { expectedContext: exp.expectedContext } : {}),
-                expectedDefaultAction: exp?.expectedDefaultAction ?? ownDefault(card.items[idx])?.text,
+                ...(exp?.expectedDefaultAction !== undefined
+                  ? { expectedDefaultAction: exp.expectedDefaultAction }
+                  : {}),
                 ...(exp?.expectedItemHash !== undefined ? { expectedItemHash: exp.expectedItemHash } : {}),
               };
             }),
@@ -3396,8 +3403,7 @@ export async function createApp(opts?: {
         if (await blockWaitingPrompt(reply, card.threadId)) return reply;
         if (
           await blockStaleLiveT3Ask(reply, card, {
-            selectedIndices: defaultsTaken,
-            defaultsTaken,
+            selectedIndices: card.items.map((_it, idx) => idx).filter((idx) => !initialProgress.items[idx]),
             checkAllItems: card.items.length === 0,
             rejectAppendedItems: true,
           })
@@ -3409,7 +3415,6 @@ export async function createApp(opts?: {
           beforeDispatch?.threadId !== card.threadId ||
           beforeDispatch.status !== 'open' ||
           !cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes) ||
-          !sameOwnDefaults(beforeDispatch.items, card.items, defaultsTaken) ||
           !sameRevisions(beforeDispatch) ||
           changed()
         ) {

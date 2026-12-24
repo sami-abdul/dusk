@@ -38,13 +38,27 @@ export function proposedDefaultAction(raw: string | null | undefined): string {
 const WAITING =
   /^(?:(?:please|kindly|just|simply|i|we|the|agent|will|shall|am|are|is|i'll|we'll|i'm|we're)\s+)*(?:wait|waits|waiting|await|awaiting|hold|holds|holding|pause|pausing|stop|stops|stopping|none|nothing|no default|n\s*\/\s*a|not applicable|no[- ]?op|tbd|undecided|do nothing|keep|leave|stay|remain|not|do not|don't|won't)(?![\w-])(.*)$/i;
 const ONLY_WAITS = /\b(?:you|your|operator|i hear|further notice|for now)\b/i;
-const NAMES_A_TIME = /\d|\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tonight|tomorrow|noon|midnight|then)\b/i;
-const NAMES_A_DAY = /\d:\d\d|\b\d{1,2} ?(?:am|pm)\b|\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tonight|tomorrow|noon|midnight)\b/i;
+const NAMES_A_TIME =
+  /\d|\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tonight|tomorrow|noon|midnight|then|(?:minute|hour|day|week|month)s?|morning|afternoon|evening|night|overnight|weekend|while|later|soon)\b/i;
+// "wait until main is green" ends by itself, "wait until you answer" does not.
+const UNTIL_SOMETHING = /\b(?:until|till) (?!(?:you|your|(?:the )?operator|i hear|further notice|approved|confirmed|answered|decided|told)\b)/i;
+const NAMES_A_DAY =
+  /\d:\d\d|\b\d{1,2} ?(?:am|pm)\b|\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tonight|tomorrow|noon|midnight)\b|\bin (?:an?|half an|a few|\d+) (?:minute|hour|day|week|month)s?\b/i;
 const BEFORE_A_REASON = /[,.;:]\s+(?:(?:because|since|as)\s+)?|\s+[\u2013\u2014-]+\s+(?:because\s+)?|\s+\((?:because\s+)?|\s+(?:because|since)\s+/i;
-// "I use the small plan" is something the agent does. "I cannot do this without you" is why it waits.
 const GOES_ON = /^(?:and|then|until|till|or|otherwise|unless|if)\b/i;
-const AGENT_ACTS =
-  /\bthen\s+I\b|\b(?:I|[Ww]e)(?:['\u2019](?:ll|m|re))?\s+(?!(?:can|could|do|did|will|would|am|are|is)(?:\s+not|n['\u2019]t)\b|(?:cannot|won['\u2019]t|not|need|have|had|lack|am|are|was|were|[a-z]+\s+(?:nothing|no))\b)[a-z]/;
+// "I use the small plan" and "we're merging it" are something the agent does. "I cannot do this without you", "I asked
+// Dana", "I keep it open", "I send nothing" and "once I send it" are why it waits.
+const LEAD_IN = '(?:will|shall|just|also|then|now|only|still)';
+const NO_ACT =
+  `(?:${LEAD_IN}|am|are|was|were|have|had|not|never|cannot|can|could|would|should|(?:do|did) not|(?:do|did|wo|ca|have|had|would|could|should)n['\u2019]t|` +
+  'need|want|lack|know|see|think|believe|expect|hope|prefer|suggest|recommend|understand|agree|await|wait|hold|leave|stay|remain|' +
+  'keep(?! [a-z]+ing\\b)|(?:stop|pause)(?= (?:here|now|for|until|and)\\b|[.,;!)]|$)|(?:ask|tell|remind) (?:you|again)|' +
+  '[a-z]+[^e\\W]ed|agreed|sent|told|wrote|said|found|saw|got|made|took|went|gave|ran|left|kept|paid|built|lost|[a-z]+ (?:nothing|no|none))\\b';
+const AGENT_ACTS = new RegExp(
+  '(?<!\\b(?:once|when|whenever|if|unless|until|till|before|after|as soon as|what|which|that|whether|how) )\\b(?:[Ii]|[Ww]e)' +
+  `(?:(?:['\u2019]ll)? (?:${LEAD_IN} )*(?!${NO_ACT})[a-z]|` +
+  `(?:['\u2019](?:m|re)| am| are) (?:${LEAD_IN} )*(?!(?:(?:wait|hold|paus|stopp|leav|keep|stay|miss|lack)ing|[a-z]+ (?:nothing|no|none))\\b)[a-z]+ing\\b)`
+);
 
 export interface DefaultNote {
   /** True when `text` is why the agent waits. False when it is what the agent does by itself. */
@@ -63,33 +77,42 @@ export function readDefaultNote(raw: string | null | undefined): DefaultNote | n
   const own = { waits: false, text };
   const cut = text.match(BEFORE_A_REASON);
   const after = text.slice(0, cut?.index).replace(/[\u2018\u2019]/g, "'").match(WAITING)?.[1].trim();
-  if (after === undefined || NAMES_A_TIME.test(after)) return own;
+  if (after === undefined || NAMES_A_TIME.test(after) || UNTIL_SOMETHING.test(after)) return own;
   if (after.split(' ').length > 2 && !ONLY_WAITS.test(after)) return own;
   if (!cut) return null;
   const reason = text.slice(cut.index! + cut[0].length).replace(cut[0].includes('(') ? /(?<![\s.)])[\s.)]+$/ : /(?<![\s.])[\s.]+$/, '');
   if (!reason) return null;
   const explained = /\b(?:because|since|as)\s+$/i.test(cut[0]);
-  const goesOn = GOES_ON.test(reason) || NAMES_A_DAY.test(reason) || (AGENT_ACTS.test(reason) && !onlyRests(reason));
+  const goesOn = GOES_ON.test(reason) || NAMES_A_DAY.test(reason) || AGENT_ACTS.test(reason);
   return !explained && goesOn ? own : { waits: true, text: reason };
 }
 
-// A step beside the waiting: what comes "then", or a verb that sends, deletes, pays or gives where a step stands: after
-// a comma or an "and", or after who does it. "Merge is blocked" and "I send nothing" are reasons.
-const DOES =
-  '(?:send|e-?mail|whatsapp|message|reply|ask|ping|text|contact|tell|notify|inform|dm|post|publish|delete|drop|wipe|purge|erase|destroy|terminate|remove|' +
-  'overwrite|truncate|pay|buy|charge|purchase|refund|wire|transfer|upgrade|cancel|revoke|rotate|grant|release|ship|deploy|go live|roll out|merge|push|submit|sign|restart|close)';
+// A step beside the waiting: what comes "then", or a verb where a step stands, after a comma, an "and" or "the agent".
+// In "none, merge is blocked" there is none.
+const STEP =
+  '(?:send|e-?mail|whatsapp|message|reply|answer|ask|ping|text|contact|call|tell|notify|inform|dm|post|publish|share|invite|forward|' +
+  'delete|drop|wipe|purge|erase|destroy|terminate|remove|overwrite|truncate|archive|clear|clean|' +
+  'pay|buy|charge|purchase|order|book|refund|wire|transfer|upgrade|renew|cancel|revoke|rotate|grant|give|approve|accept|' +
+  'release|ship|deploy|launch|go (?:live|on|ahead)|roll (?:out|back)|merge|push|submit|sign|close|open|' +
+  'run|rerun|start|restart|execute|apply|migrate|import|export|sync|install|upload|download|build|' +
+  'use|take|pick|choose|switch|change|set|reset|update|add|create|make|write|edit|fix|move|rename|replace|copy|revert|enable|disable|turn|schedule|continue|proceed|finish)';
 const NAMES_A_STEP = new RegExp(
   '\\b(?:then|otherwise|afterwards|after that)\\b|' +
-  '(?:[,.;:!?(] ?|\\s[\\u2013\\u2014-]+ |\\b(?:and|or|so|but|please) |\\b(?:I|we)(?:[\'\\u2019]ll| will| shall)? )(?:just |also )?' + DOES +
-  '\\b(?! (?:nothing|no|none|only|is|are|was|were|has|have|can|cannot|needs?|will)\\b)|' +
-  '\\bagent(?: will)? ' + DOES + '(?:e?s)?\\b',
+  `(?:[,.;:!?(] ?|\\s[\\u2013\\u2014-]+ |\\b(?:and|or|so|but) )(?:just |also )?${STEP}(?![\\w-]| (?:nothing|no|none|only|is|are|was|were|has|have|can|cannot|needs?|will)\\b)|` +
+  `\\bagent(?: will)? ${STEP}(?:e?s)?\\b`,
   'i'
 );
+// "Wait for your reply and give Dana access", also with a verb that is not in the list. "Your yes or no" is no step.
+const AND_MORE = /\b(?:and|or|but|plus) (?!(?:no|not|see|nothing|do nothing|hold|wait|leave it|keep it|ask (?:you|again))\b)/i;
+// "No action needed", "I will make no changes": the same as "none".
+const NO_CHANGE =
+  /^(?:(?:please|kindly|just|simply|i|we|i['\u2019]ll|we['\u2019]ll|will|shall) )*(?:(?:take|make) )?no (?:(?:further|additional|more|other) )?(?:actions?|changes?)(?: (?:is|are|needed|required|necessary|planned|for now|right now|at this (?:time|point)|here))*(?=$|[.,;:!]| [(\u2013\u2014-]| (?:because|since)\b)/i;
 
 /** Nothing happens by such a line: "wait", "I wait for you", "none, because main is red". In doubt it is not one of them. */
 function onlyRests(raw: string): boolean {
-  const text = raw.replace(/\s+/g, ' ').replace(/^(?:(?:take|make) )?no (?:(?:further|additional|more|other) )?(?:actions?|changes?)(?=$|[.,;:]| [(\u2013\u2014-]| (?:because|since)\b)/i, 'none');
-  return !proposedDefaultAction(text) && !NAMES_A_STEP.test(text) && (readDefaultNote(text)?.waits ?? true);
+  const text = raw.replace(/\s+/g, ' ').trim().replace(NO_CHANGE, 'none');
+  return !proposedDefaultAction(text) && !NAMES_A_STEP.test(text) && !AGENT_ACTS.test(text) &&
+    !AND_MORE.test(text.slice(0, text.match(BEFORE_A_REASON)?.index)) && (readDefaultNote(text)?.waits ?? true);
 }
 
 /** "n/a", "tbd" and "no default" say that there is none. */

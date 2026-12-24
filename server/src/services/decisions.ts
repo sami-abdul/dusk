@@ -95,6 +95,9 @@ export function extractDecisionProgress(
     if (stored?.itemHash && stored.itemHash !== expectedHash && stored.itemHash !== legacyHash) {
       continue;
     }
+    // The words of a default that names no step are not in the hash. Who agreed with other ones has not answered these.
+    const step = card.items[i].hasDefault && proposedDefaultAction(card.items[i].defaultAction);
+    if (stored?.choice === 'default' && !step && stored.text !== (ownDefault(card.items[i])?.text ?? '')) continue;
     if (typeof revision === 'string' && revision) progress.revisions[i] = revision;
     if (!stored || typeof stored !== 'object') {
       if (Array.isArray(state?.legacyPending) && state.legacyPending.includes(srcIdx)) {
@@ -285,8 +288,10 @@ export function validateAndComposeDecisions(
     const sensitiveCard = card.kind === 'outbound_draft' || card.kind === 'auth_grant';
     const requiresOperator = sensitiveItem || (sensitiveCard && !card.items.some(isDecisionItemSensitive));
     if (d.awaitOperator) {
-      // This sends a fixed wait instruction, never a grant or an outbound default.
-      if (!requiresOperator || d.choice !== 'approve' || d.expectedDefaultAction !== '' ||
+      // This sends a fixed wait instruction, never a grant or an outbound default. A page that shows the agent's own
+      // words for what it does later says which ones it showed.
+      const shown = d.expectedDefaultAction?.trim();
+      if (!requiresOperator || d.choice !== 'approve' || (shown !== '' && (!own || shown !== own.text)) ||
           payload.expectedAskMessageId === undefined) {
         return { ok: false, status: 409, error: `Review the operator action for item ${itemNum}.` };
       }

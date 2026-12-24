@@ -207,13 +207,13 @@ export function rowRevision(
   return row.revision !== undefined ? row.revision : (row.answered?.answeredAt ?? null);
 }
 
-/** The default that a choice takes, as the agent wrote it, or `''`. Without a step in it, only `default` agrees with it. */
-export function rowDefaultAction(
-  row: Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'own'>>,
-  choice: DecisionChoice | null = 'default'
-): string {
+/** What an answer says about the default of its row. */
+type RowDefault = Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'own' | 'sensitive'>>;
+
+/** The default that a choice takes, as the agent wrote it, or `''`. A plain yes to the ask takes none that names no step. */
+export function rowDefaultAction(row: RowDefault, choice: DecisionChoice | null = 'default'): string {
   if (row.hasDefault) return row.defaultAction ?? '';
-  return choice === 'default' ? (row.own?.text ?? '') : '';
+  return choice === 'default' || (choice === 'approve' && isOwnPlan(row)) ? (row.own?.text ?? '') : '';
 }
 
 /** Normalized question text for a row, used to pin staged drafts to the exact question viewed. */
@@ -285,7 +285,7 @@ export function choicesFor(row: RowModel): DecisionChoice[] {
 }
 
 /** A step of the person whose default does something later by itself. Agreeing with it leaves the step open, as with every plan for one. */
-const isOwnPlan = ({ own, sensitive }: Pick<RowModel, 'own' | 'sensitive'>): boolean => sensitive && own !== null && !own.rests;
+const isOwnPlan = ({ own, sensitive }: RowDefault): boolean => Boolean(sensitive && own && !own.rests);
 
 export const CHOICE_LABELS: Record<DecisionChoice, string> = {
   default: 'Approve default',
@@ -327,7 +327,7 @@ export function rowDue(row: Pick<RowModel, 'deadline'>, nowMs = Date.now()): Due
  * exists), so Send never silently adopts a changed or newly added proposal.
  */
 export function isRowDefaultStale(
-  row: Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'own'>>,
+  row: RowDefault,
   entry: RowDraft | undefined
 ): boolean {
   if (!entry || (entry.choice !== 'approve' && entry.choice !== 'default')) return false;
@@ -372,7 +372,7 @@ export function isRowAskStale(
  */
 export function rowDraftStaleReason(
   row: Pick<RowModel, 'answered'> &
-    Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'own' | 'ask' | 'context'>> & { revision?: string | null },
+    RowDefault & Partial<Pick<RowModel, 'ask' | 'context'>> & { revision?: string | null },
   entry: RowDraft | undefined,
   isReopened: boolean
 ): RowStaleReason {
@@ -396,7 +396,7 @@ export function rowDraftStaleReason(
  */
 export function isRowDraftStale(
   row: Pick<RowModel, 'answered'> &
-    Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'own' | 'ask' | 'context'>> & { revision?: string | null },
+    RowDefault & Partial<Pick<RowModel, 'ask' | 'context'>> & { revision?: string | null },
   entry: RowDraft | undefined,
   isReopened: boolean
 ): boolean {
@@ -440,7 +440,7 @@ export function canTakeAllDefaults(rows: RowModel[], draft: DecisionDraft): bool
  */
 export function applyReviewLatestToDraft(
   row: Pick<RowModel, 'index' | 'answered'> &
-    Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'own' | 'ask' | 'context'>> & { revision?: string | null },
+    RowDefault & Partial<Pick<RowModel, 'ask' | 'context'>> & { revision?: string | null },
   draft: DecisionDraft
 ): DecisionDraft {
   const index = row.index;
@@ -567,7 +567,7 @@ export function buildSelections(rows: RowModel[], draft: DecisionDraft): BuiltSe
         index: row.index,
         choice: 'approve',
         awaitOperator: true,
-        expectedDefaultAction: '',
+        expectedDefaultAction: isOwnPlan(row) ? (entry.baseDefaultAction ?? rowDefaultAction(row, 'approve')) : '',
         expectedAsk,
         expectedContext,
         expectedPriorAnsweredAt,
@@ -600,7 +600,7 @@ interface ConflictedDraft {
   submittedAskId?: string | null;
   /** The items it answers, for their numbers. */
   submittedItems?: readonly Pick<NeedsOperatorItem, 'itemNumber'>[];
-  refreshedCard: Pick<InboxCard, 'status' | 'askMessageId' | 'items' | 'metadata'>;
+  refreshedCard: Pick<InboxCard, 'kind' | 'status' | 'askMessageId' | 'items' | 'metadata'>;
 }
 
 /**
@@ -661,12 +661,8 @@ function rowsThatStillFit({ currentDraft, previousDraft, submittedDecisions = []
     const prior = priorBaseFor(idx) ?? null;
     return latestRev !== prior;
   };
-  const latestDefaultFor = (idx: number, choice: DecisionChoice | null): string => {
-    const item = refreshedCard.items[idx];
-    if (!item) return '';
-    const defaultAction = item.hasDefault ? proposedDefaultAction(item.defaultAction) : '';
-    return rowDefaultAction({ hasDefault: Boolean(defaultAction), defaultAction, own: ownDefault(item) }, choice);
-  };
+  const latestRows = buildRowModels(refreshedCard);
+  const latestDefaultFor = (idx: number, choice: DecisionChoice | null): string => (latestRows[idx] ? rowDefaultAction(latestRows[idx], choice) : '');
   const priorDefaultFor = (idx: number): string | undefined => {
     const fromPrev =
       previousDraft && (previousDraft.askMessageId ?? null) === refreshedAskId

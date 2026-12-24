@@ -541,10 +541,9 @@ const EXPLICIT_AUTH_COMPLETION_BODY_RE =
 const EXPLICIT_AUTH_BODY_PREFILTER_RE =
   /\b(?:signed|logged|re-?auth|carry\s+on|approved|granted|completed|finished|renewed|did|filed|requested|submitted|added|updated|set|rotated|saved|aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth|access|done|all\s+set)\b/i;
 
-/** What the person says in a reply that takes a default: the agent's own words in it, such as "wait until Friday", are not theirs. */
+/** What the person says in a reply that agrees with a default to wait. The agent's own words in it, such as "leave it open", are not theirs. */
 const personsWords = (message: string): string =>
-  normalizeSpaces(message.replace(/^((?:\d+\. )?Default|Go with your default): .+$/gm, '$1.'))
-    .replace(/\bdefault is fine: .{1,600}? Leave it so and ask again only when something changes\./gi, 'default is fine.');
+  normalizeSpaces(message).replace(/\bdefault is fine: .{1,4000}? Leave it so and ask again only when something changes\./gi, 'default is fine.');
 
 export function isExplicitAuthCompletion(message: string): boolean {
   const text = personsWords(message);
@@ -5563,7 +5562,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
             isHousekeepingText(strippedReplyBody) ||
             isGeneralFollowUp(strippedReplyBody) ||
             /\b(?:keep\s+(?:it|this|that|the\s+\w+)?\s*open|leave\s+(?:it|this|that|the\s+\w+)?\s*open|defer\s+for\s+now)\b/i.test(
-              strippedReplyBody
+              personsWords(strippedReplyBody)
             );
         }
         scopedReply = Boolean((dispatchRec?.cardId || cycleAsks.length >= 2) && !isKeepOpenScopedReply);

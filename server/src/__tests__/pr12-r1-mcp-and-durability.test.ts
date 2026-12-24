@@ -1300,28 +1300,31 @@ describe('individual decisions from two tabs', () => {
     expect(send.mock.calls[2][2]).toBe('3. Approved. Please proceed.');
   });
 
-  it('agrees with a default to wait only while the agent still has the same one, over both routes', async () => {
+  it('agrees with a default of the agent\'s own words only while they are the same, and never for all at once by the older route', async () => {
     const { card, store, post, send } = await decisionsFixture();
-    const waits = (defaultNote: string) => ({ ...card.items[0], ask: 'Merge pull request 214?', defaultNote });
-    store.upsertCard({ ...card, sourceRef: `t3:${card.threadId}`, items: [waits('wait')] });
+    const [merge, signIn] = ['Merge pull request 214?', 'Sign in to the package registry again.'];
+    const later = 'wait until 18:00, then I use the old token';
+    const items = (first: string, second: string) => [[merge, first], [signIn, second]].map(([ask, defaultNote], i) => ({ ...card.items[0], itemNumber: i + 1, ask, defaultNote }));
+    store.upsertCard({ ...card, sourceRef: `t3:${card.threadId}`, items: items('wait', later) });
     const live = vi.spyOn(t3, 'checkLiveT3ThreadAskState');
-    const agentSays = (line: string) => live.mockResolvedValue({ status: 'open', ask: { bodyText: '', block: { items: [waits(line)] } } } as never);
-    const take = (expectedDefaultAction: string) => server!.app.inject({
-      method: 'POST', url: '/api/cards/card-one/take-default',
-      payload: { expectedAskMessageId: card.askMessageId, expectedItems: [{ index: 0, expectedAsk: 'Merge pull request 214?', expectedDefaultAction }] },
-    });
-    const agree = { index: 0, choice: 'default', expectedAsk: 'Merge pull request 214?', expectedDefaultAction: 'wait', expectedPriorAnsweredAt: null };
+    const agentSays = (...lines: [string, string]) => live.mockResolvedValue({ status: 'open', ask: { bodyText: '', block: { items: items(...lines) } } } as never);
+    const agree = { index: 0, choice: 'default', expectedAsk: merge, expectedDefaultAction: 'wait', expectedPriorAnsweredAt: null };
+    const plan = { index: 1, choice: 'approve', awaitOperator: true, expectedAsk: signIn, expectedDefaultAction: later, expectedPriorAnsweredAt: null };
+    const all = await server!.app.inject({ method: 'POST', url: '/api/cards/card-one/take-default', payload: { expectedAskMessageId: card.askMessageId } });
+    expect([all.statusCode, all.json().error]).toEqual([400, 'Item 1 needs a press of its own. Open the card to answer it.']);
 
-    agentSays('wait until 18:00, then I close it');
-    expect((await post([agree])).statusCode).toBe(409);
-    expect((await take('wait')).statusCode).toBe(409);
+    agentSays('wait until 18:00, then I close it', 'wait until 18:00, then I delete the account');
+    for (const answer of [agree, plan]) expect((await post([answer])).statusCode).toBe(409);
     expect(send).not.toHaveBeenCalled();
 
-    agentSays('wait');
-    expect((await take('none')).statusCode).toBe(409);
-    expect((await take('wait')).statusCode).toBe(200);
-    expect(send.mock.calls[0][2]).toContain('Your default is fine: wait. Leave it so and ask again only when something changes.');
-    expect(store.getCardById(card.id)!.status).toBe('done');
+    agentSays('wait', later);
+    expect((await post([plan])).statusCode).toBe(200);
+    expect((await post([agree])).statusCode).toBe(200);
+    expect(send.mock.calls.map((call) => call[2].split('\n').at(-1))).toEqual([
+      '2. I approve the plan. Wait for me to complete this step.',
+      'Item 1: your default is fine: wait. Leave it so and ask again only when something changes.',
+    ]);
+    expect(store.getCardById(card.id)).toMatchObject({ status: 'open', remainingCount: 1 });
   });
 
   it.each(['preflight', 'dispatch'])('keeps a hold that arrives during take-default %s', async (stage) => {
