@@ -1,4 +1,3 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { ArrowLeft, RefreshCw } from 'lucide-react';
 import { BRAND, TIDYING_ASK, TIDYING_DISCLOSURE } from '@dusk/shared';
 import { NoPlans } from '../tidying/NoPlans';
@@ -6,6 +5,7 @@ import { PlanCards } from '../tidying/PlanCards';
 import { tidyingAnswer, tidyingOffer, TIDYING_STEP, type FlowState, type TidyingAnswer, type TidyingOffer } from './flow-state';
 import type { MaintenanceModelConfig } from './onboarding-types';
 import { StepLayout } from './StepLayout';
+import { useFootHeight } from './useFootHeight';
 
 const ASK_ID = 'onb-tidy-ask';
 
@@ -49,22 +49,6 @@ function footText(answer: TidyingAnswer, scan: FlowState['scan']): string {
   return scan.result.maintenance.inUse
     ? 'You can go on. Tidying stays on the plan it uses now.'
     : `You can go on without one. ${BRAND.name} asks you in Needs You as soon as there is a plan.`;
-}
-
-/** Tells the styles how high the foot is, so a picked card stops above it, however many lines its sentence takes. */
-function useFootHeight() {
-  const float = useRef<HTMLDivElement>(null);
-  const foot = useRef<HTMLDivElement>(null);
-  const tell = useCallback(() => float.current?.style.setProperty('--foot-height', `${foot.current?.offsetHeight ?? 0}px`), []);
-  // A pick can change the sentence, and its card scrolls in an effect that comes after this one.
-  useLayoutEffect(tell);
-  useEffect(() => {
-    if (typeof ResizeObserver === 'undefined' || !foot.current) return;
-    const observer = new ResizeObserver(tell);
-    observer.observe(foot.current);
-    return () => observer.disconnect();
-  }, [tell]);
-  return { float, foot };
 }
 
 /**
