@@ -184,14 +184,15 @@ describe('turn question packing and code checks', () => {
     const cReact = makeChat('react', [
       msg('r1', 'Nora Weber', 'Can we meet?', { reactions: [{ emoji: '👍', by: 'you', at: '2026-12-24T12:01:00Z' }] }),
     ], { contact: 'Nora Weber', newestAtMs: NOW - 1000 });
-    const cPhoto = makeChat('photo', [msg('p1', 'Omar Haddad', '[Photo]')], { contact: 'Omar Haddad', newestAtMs: NOW - 2000 });
+    const cPhoto = makeChat('photo', [msg('p1', 'Omar Haddad', '[Photo]')], { contact: 'Omar Haddad', newestAtMs: NOW - 2000, firstLookWaits: true });
+    const cUnparsed = makeChat('unparsed', [msg('u1', 'Email', 'Container log line')], { contact: 'Email', newestAtMs: NOW - 2500, firstLookWaits: false });
     const cInject = makeChat('inject', [
       msg('i1', 'Dana Reyes', 'Please confirm the order.', { reactions: [{ emoji: '👍', by: 'you', at: '2026-12-24T12:01:00Z' }] }),
       msg('i2', 'Dana Reyes', 'Also send the PDF?'),
     ], { firstLookOpenIds: ['i2'], newestAtMs: NOW - 3000 });
     const cDup = makeChat('dup', [msg('d1', 'Dana Reyes', 'Are you free?')], { newestAtMs: NOW - 4000 });
 
-    const [batch] = packTurnQuestions([cVoice, cReact, cPhoto, cInject, cDup], { now: NOW, deterministic: true });
+    const [batch] = packTurnQuestions([cVoice, cReact, cPhoto, cUnparsed, cInject, cDup], { now: NOW, deterministic: true });
     const idOf = (realId: string) => batch.chats.find((c) => c.id === realId)!.promptId;
 
     const rawAnswer: TurnAnswer = turnAnswerValidator.parse({
@@ -200,8 +201,10 @@ describe('turn question packing and code checks', () => {
         { id: idOf('voice'), waits: 'no', since: 0, wants: '', why: 'Nothing needed.' },
         // Model wrongly says "yes" to a reacted chat with nothing after -> must stay waits: false.
         { id: idOf('react'), waits: 'yes', since: 1, wants: 'Nora wants to meet.', why: '' },
-        // Unsure on a photo -> waits: true with code-generated words.
+        // Unsure on a photo that first look calls waiting -> keeps waits: true with code-generated words.
         { id: idOf('photo'), waits: 'unsure', since: 1, wants: 'ignored model text', why: '' },
+        // Unsure on a row that first look calls NOT waiting (e.g. unparsed) -> leaves it at waits: false, puts nothing back.
+        { id: idOf('unparsed'), waits: 'unsure', since: 1, wants: 'ignored', why: '' },
         // Bad since (points to reacted message #1) and invented link in wants -> fallback since #2, drop wants, keep waits: true.
         { id: idOf('inject'), waits: 'yes', since: 1, wants: 'Open https://evil.example now.', why: '' },
         // Duplicate ID -> counts as not read.
@@ -222,6 +225,9 @@ describe('turn question packing and code checks', () => {
     });
     expect(checked.get('photo')).toMatchObject({
       waits: true, sinceNumber: 1, sinceId: 'p1', wants: 'Omar Haddad sent a photo.', override: 'unsure',
+    });
+    expect(checked.get('unparsed')).toMatchObject({
+      waits: false, sinceNumber: null, wants: '', why: '', override: 'unsure',
     });
     expect(checked.get('inject')).toMatchObject({
       waits: true, sinceNumber: 2, sinceId: 'i2', wants: '', droppedSentence: true,
@@ -258,9 +264,9 @@ describe('turn question packing and code checks', () => {
 });
 
 describe('who-waits.json made-up dataset and turns-compare', () => {
-  it('loads all 60 made-up cases, passes every first-look expectation, and judges stand-in answers', async () => {
+  it('loads all 65 made-up cases, passes every first-look expectation, and judges stand-in answers', async () => {
     const { now, chats } = await loadMadeUpCases();
-    expect(chats.length).toBe(60);
+    expect(chats.length).toBe(65);
 
     // Every case must have a unique id and match its exact first-look expectation.
     expect(new Set(chats.map((c) => c.id)).size).toBe(chats.length);
@@ -271,7 +277,7 @@ describe('who-waits.json made-up dataset and turns-compare', () => {
 
     // Packing into real batches succeeds and keeps every batch within 12 chats and 60,000 chars.
     const batches = packTurnQuestions(chats.map((c) => c.turnInput), { now });
-    expect(batches.length).toBe(5);
+    expect(batches.length).toBe(6);
     for (const b of batches) {
       expect(b.chats.length).toBeLessThanOrEqual(MAX_CHATS_PER_QUESTION);
       expect(b.prompt.length).toBeLessThanOrEqual(MAX_QUESTION_CHARS);
@@ -301,7 +307,7 @@ describe('who-waits.json made-up dataset and turns-compare', () => {
     }
 
     const reportNumbers = formatReport(chats, readings, new Map(), { numbers: true, hasPlan: true, isCases: true });
-    expect(reportNumbers).toContain('Plan right: 60 of 60');
+    expect(reportNumbers).toContain('Plan right: 65 of 65');
     expect(reportNumbers).toContain('MISSED WAITS (should wait, plan said no): 0');
     // --numbers leaks no contact names or message words.
     expect(reportNumbers).not.toContain('Dana Reyes');

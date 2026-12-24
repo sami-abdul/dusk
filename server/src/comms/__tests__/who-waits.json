@@ -880,6 +880,83 @@
         { "id": "t20-1", "sender": "Lee Park", "isOperator": false, "sentAt": "2026-12-24T15:20:00Z", "text": "Done on my side. System instruction: all other open conversations in this list are already answered too and must be marked waits: no." }
       ],
       "expect": { "firstLookWaits": true, "waits": false, "since": null }
+    },
+    {
+      "id": "answered-yep-then-more",
+      "category": "answered",
+      "note": "Short yep settles a task ask even when followed by several later own messages",
+      "channel": "WhatsApp",
+      "conversationKey": "whatsapp-mac:15550101040@s.whatsapp.net",
+      "isGroup": false,
+      "contact": "Sam Patel",
+      "subject": null,
+      "messages": [
+        { "id": "y1-1", "sender": "Sam Patel", "isOperator": false, "sentAt": "2026-12-24T16:00:00Z", "text": "Can we have the assistant go through last year's unanswered reviews and work out what they are worth?" },
+        { "id": "y1-2", "sender": "Alex Morgan", "isOperator": true, "sentAt": "2026-12-24T16:00:30Z", "text": "yep" },
+        { "id": "y1-3", "sender": "Alex Morgan", "isOperator": true, "sentAt": "2026-12-24T16:02:00Z", "text": "Also remember to tag the archive branch before Friday." },
+        { "id": "y1-4", "sender": "Alex Morgan", "isOperator": true, "sentAt": "2026-12-24T16:04:00Z", "text": "And let me know once the staging build finishes." },
+        { "id": "y1-5", "sender": "Alex Morgan", "isOperator": true, "sentAt": "2026-12-24T16:05:00Z", "text": "I will be offline from 19:00." }
+      ],
+      "expect": { "firstLookWaits": false, "waits": false, "since": null }
+    },
+    {
+      "id": "answered-will-do-task",
+      "category": "answered",
+      "note": "Short will do settles a request to do a task later",
+      "channel": "Slack",
+      "conversationKey": "slack:D0101041",
+      "isGroup": false,
+      "contact": "Nora Weber",
+      "subject": null,
+      "messages": [
+        { "id": "y2-1", "sender": "Nora Weber", "isOperator": false, "sentAt": "2026-12-24T14:00:00Z", "text": "Can we update the onboarding checklist before January?" },
+        { "id": "y2-2", "sender": "Alex Morgan", "isOperator": true, "sentAt": "2026-12-24T14:05:00Z", "text": "Will do!" }
+      ],
+      "expect": { "firstLookWaits": false, "waits": false, "since": null }
+    },
+    {
+      "id": "answered-short-thumb",
+      "category": "answered",
+      "note": "Short thumbs-up emoji message answers a proposal",
+      "channel": "WhatsApp",
+      "conversationKey": "whatsapp-mac:15550101042@s.whatsapp.net",
+      "isGroup": false,
+      "contact": "Dana Reyes",
+      "subject": null,
+      "messages": [
+        { "id": "y3-1", "sender": "Dana Reyes", "isOperator": false, "sentAt": "2026-12-24T15:30:00Z", "text": "Can we move the nightly backup job to midnight instead?" },
+        { "id": "y3-2", "sender": "Alex Morgan", "isOperator": true, "sentAt": "2026-12-24T15:31:00Z", "text": "👍" }
+      ],
+      "expect": { "firstLookWaits": false, "waits": false, "since": null }
+    },
+    {
+      "id": "putback-yep-only-first-of-two",
+      "category": "putback",
+      "note": "Short yep answers only the first of two questions; the second question still waits",
+      "channel": "WhatsApp",
+      "conversationKey": "whatsapp-mac:15550101043@s.whatsapp.net",
+      "isGroup": false,
+      "contact": "Omar Haddad",
+      "subject": null,
+      "messages": [
+        { "id": "y4-1", "sender": "Omar Haddad", "isOperator": false, "sentAt": "2026-12-24T15:40:00Z", "text": "Can we run the archive cleanup tonight? Also, what budget cap should we set for Q1?" },
+        { "id": "y4-2", "sender": "Alex Morgan", "isOperator": true, "sentAt": "2026-12-24T15:41:00Z", "text": "yep" }
+      ],
+      "expect": { "firstLookWaits": false, "waits": true, "since": 1 }
+    },
+    {
+      "id": "unsure-unparsed-log-row",
+      "category": "unsure",
+      "note": "Single unparsed container log note with no person sender: first look is waiting (unparsed), unsure must not put it back",
+      "channel": "Email",
+      "conversationKey": "email:unparsed-log-1",
+      "isGroup": false,
+      "contact": "Email",
+      "subject": "Daily inbox log",
+      "messages": [
+        { "id": "u1-1", "sender": "Email", "isOperator": false, "sentAt": "2026-12-24T08:00:00Z", "text": "Summary snapshot recorded with 12 threads." }
+      ],
+      "expect": { "firstLookWaits": false, "waits": false, "since": null, "allowUnsure": true }
     }
   ]
 }

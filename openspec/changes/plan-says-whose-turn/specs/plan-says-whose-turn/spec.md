@@ -30,9 +30,9 @@ Within seconds of new messages being stored, Dusk SHALL batch eligible conversat
 - **WHEN** the other side sends a voice note after the operator's last word or reaction and the plan returns `waits: "no"`
 - **THEN** code checks override the verdict so the conversation stays waiting
 
-#### Scenario: Unsure verdict counts as waiting
-- **WHEN** the plan returns `waits: "unsure"` for a chat with an unreadable photo or voice note
-- **THEN** Dusk treats the chat as waiting and provides a plain code-generated sentence
+#### Scenario: Unsure verdict leaves the first look unchanged
+- **WHEN** the plan returns `waits: "unsure"` for a chat
+- **THEN** Dusk keeps a chat waiting with a plain code-generated sentence if the first look marked it waiting, and puts nothing back if the first look did not mark it waiting
 
 #### Scenario: Dismissed or archived chat is never restored
 - **WHEN** the operator dismissed or archived a conversation and no new inbound message arrived

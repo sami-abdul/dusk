@@ -188,7 +188,25 @@ export function checkOneChatReading(chat: PreparedTurnChat, entry: TurnAnswerEnt
     }
   }
 
-  // For `unsure` or voice-note override, code writes the sentence.
+  // `unsure` never changes what the first look says: it keeps what waits, and puts nothing back.
+  if (isUnsure && !chat.firstLookWaits) {
+    return {
+      chatId: chat.id,
+      state: chat.state,
+      waits: false,
+      rawWaits: entry.waits,
+      sinceNumber: null,
+      sinceId: null,
+      sinceItemId: null,
+      sinceAt: null,
+      wants: '',
+      why: '',
+      override: 'unsure',
+      droppedSentence: false,
+    };
+  }
+
+  // For `unsure` (on a chat the first look already marks waiting) or voice-note override, code writes the sentence.
   if (forcedByVoice || isUnsure) {
     return {
       chatId: chat.id,

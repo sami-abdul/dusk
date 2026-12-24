@@ -216,6 +216,7 @@ export function loadChatsFromDb(
         operatorNames,
         newestAtMs: newest.time,
         firstLookOpenIds: firstLook.open.map((m) => m.id).filter(Boolean),
+        firstLookWaits: firstLook.state === 'needs_reply',
       },
     });
   }
@@ -274,6 +275,7 @@ export async function loadMadeUpCases(filePath = DEFAULT_CASES_PATH, filters: st
         operatorNames: dataset.operatorNames,
         newestAtMs,
         firstLookOpenIds: firstLook.open.map((m) => m.id).filter(Boolean),
+        firstLookWaits: firstLook.state === 'needs_reply',
       },
       expected: c.expect,
       note: c.note,
