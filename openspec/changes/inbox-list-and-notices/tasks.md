@@ -15,7 +15,7 @@
 
 ## 3. Keys, filter and search
 
-- [ ] 3.1 Keys work right after an answer and while nothing is being typed
+- [x] 3.1 Keys work right after an answer, and two seconds after a field went away under a person's hands
 - [ ] 3.2 Snooze, the tabs, the filter, Open in T3 and Undo have a key, and every listed key works in every tab, in Select mode and with a filter
 - [ ] 3.3 A filter without a hit says so once and offers the other tabs, and Esc clears it
 - [ ] 3.4 Search finds snoozed and closed cards, and Enter always shows something
@@ -29,6 +29,6 @@
 ## 5. Checks
 
 - [ ] 5.1 A test for each point that fails without the fix
-- [ ] 5.2 The UI smoke test covers Done in the middle of the list, a tab and back, and a reload
+- [x] 5.2 The UI smoke test covers Done in the middle of the list, a tab and back, a reload, and a key right after an answer
 - [ ] 5.3 A full day by keyboard and one by mouse against a real T3, at four sizes, light and dark
 - [ ] 5.4 `DESIGN.md` and the README agree with the screen
