@@ -561,9 +561,11 @@ export function InboxView({
       // while a person ticks others, so the card itself stays open.
       if (selectMode && onlyClosesByItself(c)) return false;
       if (threadFilter && c.threadId !== threadFilter.threadId) return false;
-      return !q || cardText(c, trackerById).includes(q);
+      // A row names its workspace while all of them are listed, unless it is an alert.
+      const named = workspaceFilter === 'all' && !isHostAlert(c) ? wsLabelMap.get(c.workspace) : undefined;
+      return !q || cardText(c, trackerById, named).includes(q);
     });
-  }, [statusScopedCards, threadFilter, queueQuery, trackerById, selectMode]);
+  }, [statusScopedCards, threadFilter, queueQuery, trackerById, selectMode, workspaceFilter, wsLabelMap]);
 
   const openSections = useMemo(
     () => (statusTab === 'open' ? groupOpenCards(filteredCards, nowMs) : null),

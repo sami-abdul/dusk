@@ -162,13 +162,21 @@ describe('the command palette', () => {
     expect(ids.slice(-5)).toEqual(['Invoice of March', 'Invoice of April', 'mail', 'Send the invoice', 'Name the page']);
   });
 
-  it('says how a thread stands in words', async () => {
-    await open([], [], { workstreams: [{
+  it('puts a thread before a card in Later that only speaks of it, and after one that has the words in its name', async () => {
+    const cards = [card('Send the letter', 'snoozed', { body: 'After the checkout redesign' }), card('Pay for the checkout redesign', 'snoozed')];
+    await open([], ['Checkout redesign'], { cards });
+    await typeWords('checkout redesign');
+    expect(Object.keys(shown())).toEqual(['Pay for the checkout redesign', 'Checkout redesign', 'Send the letter']);
+  });
+
+  it('says how a thread stands in words, and claims nothing of one whose machine is away', async () => {
+    const thread = {
       id: 'w', title: 'Tax rounding', workspace: 'work', status: 'waiting_others', activeProvider: 'claude-studio', environmentName: 'Studio',
       lastActivityAt: new Date(Date.now() - 2 * 3_600_000).toISOString(),
-    }] as unknown as DashboardSnapshot['workstreams'] });
+    };
+    await open([], [], { workstreams: [thread, { ...thread, id: 'away', stale: true }] as unknown as DashboardSnapshot['workstreams'] });
     await typeWords('tax');
-    expect(shown().w.sublabel).toBe('Studio · Waiting on others · 2h ago');
+    expect([shown().w.sublabel, shown().away.sublabel]).toEqual(['Studio · Waiting on others · 2h ago', 'Studio · Out of date · 2h ago']);
   });
 
   it('opens the first hit with Enter, but not with the Enter that ends a word in an input method', async () => {
@@ -178,6 +186,8 @@ describe('the command palette', () => {
     vi.stubGlobal('document', { activeElement: null });
     const enter = { key: 'Enter', preventDefault: nothing };
     press({ ...enter, isComposing: true });
+    // Safari ends the word first and marks the Enter only with this number.
+    press({ ...enter, isComposing: false, keyCode: 229 });
     expect(onSelectCard).not.toHaveBeenCalled();
     press(enter);
     expect(onSelectCard).toHaveBeenCalledWith('Tax rounding');
@@ -185,19 +195,22 @@ describe('the command palette', () => {
 });
 
 describe('what a card is found by', () => {
-  it('is what it says, who asks, its machine, and the issues it is about', () => {
+  it('is what it says, who asks, its machine and workspace, and the issues it is about', () => {
     const issue = { id: 'i1', issueKey: 'PAY-42', title: 'Retry the payment' } as DashboardSnapshot['trackers'][number];
     const text = cardText(card('Tax rounding', 'done', {
       body: 'Up or down?', sender: 'Dana Reyes', threadTitle: 'Checkout', items: [{ ask: 'Which way?', defaultAction: '', reversible: true, deadlinePkt: null }],
       metadata: { environment: { environmentName: 'Studio' }, trackerItemIds: ['i1', 'gone'] },
-    }), new Map([['i1', issue]]));
-    for (const word of ['tax rounding', 'up or down', 'dana', 'checkout', 'which way', 'studio', 'pay-42 retry']) expect(text).toContain(word);
+    }), new Map([['i1', issue]]), 'Work');
+    for (const word of ['tax rounding', 'up or down', 'dana', 'checkout', 'which way', 'studio', 'work', 'pay-42 retry']) expect(text).toContain(word);
+    // The server writes the name of this computer on the card itself.
+    expect(cardText({ ...card('Tax rounding', 'done'), environmentName: 'Laptop' } as InboxCard, new Map())).toContain('laptop');
   });
 
   it('leads from a thread to the card that waits, then to Later, then to the one closed last', () => {
-    const of = (id: string, status: InboxCard['status'], day: number) =>
-      card(id, status, { threadId: 't', updatedAt: `2026-12-${day}T09:00:00.000Z` });
-    const cards = [of('old', 'done', 10), of('newest', 'hidden', 20), of('later', 'snoozed', 11), of('waits', 'open', 12), card('other', 'open', { threadId: 'x' })];
+    const at = (day: number) => `2026-12-${day}T09:00:00.000Z`;
+    const of = (id: string, status: InboxCard['status'], day: number, change: Partial<InboxCard> = {}) => card(id, status, { threadId: 't', updatedAt: at(day), ...change });
+    // The old one has changed since it was closed.
+    const cards = [of('old', 'done', 21, { resolvedAt: at(10) }), of('newest', 'hidden', 20), of('later', 'snoozed', 11), of('waits', 'open', 12), card('other', 'open', { threadId: 'x' })];
     const first = (...ids: string[]) => cardOfThread(cards.filter(({ id }) => ids.includes(id)), 't')?.id;
     expect([first('old', 'newest', 'later', 'waits', 'other'), first('old', 'newest', 'later'), first('old', 'newest'), first('other')])
       .toEqual(['waits', 'later', 'newest', undefined]);

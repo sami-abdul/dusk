@@ -273,13 +273,13 @@ export function CommandPalette({
       return sublabel;
     };
 
-    const cardsThatAre = (...states: CardStatus[]): PaletteResult[] => {
+    const cardsThatAre = (...states: CardStatus[]) => snapshot.cards.filter((c) =>
+      states.includes(c.status) && (!q || cardText(c, trackerById, wsLabels.get(c.workspace)).includes(q)));
+    const hasItInItsName = (c: InboxCard) => `${cardHeadline(c)} ${c.threadTitle ?? ''}`.toLowerCase().includes(q);
+    const hitsOf = (cards: InboxCard[]): PaletteResult[] => {
       // First those of the workspace on the screen, and of these the ones that have the words in their name.
-      const rank = (c: InboxCard) =>
-        (inScope(c.workspace) ? 0 : 2) + (`${cardHeadline(c)} ${c.threadTitle ?? ''}`.toLowerCase().includes(q) ? 0 : 1);
-      return snapshot.cards
-        .filter((c) => states.includes(c.status) &&
-          (!q || `${cardText(c, trackerById)} ${wsLabels.get(c.workspace) ?? ''}`.toLowerCase().includes(q)))
+      const rank = (c: InboxCard) => (inScope(c.workspace) ? 0 : 2) + (hasItInItsName(c) ? 0 : 1);
+      return cards
         .sort((a, b) => rank(a) - rank(b))
         .map((c) => {
           const issue = q && !cardHeadline(c).toLowerCase().includes(q)
@@ -305,14 +305,14 @@ export function CommandPalette({
       ...snapshot.workstreams.filter((w) => !inScope(w.workspace)),
     ];
     for (const w of orderedWorkstreams) {
-      const machine = (w as Partial<Source>).environmentName;
+      const { environmentName: machine, stale } = w as Partial<Source>;
       if (!q || `${w.title} ${w.activeProvider} ${w.activeModel} ${machine ?? ''} ${wsLabels.get(w.workspace) ?? ''}`.toLowerCase().includes(q)) {
         threads.push({
           id: w.id,
           group: 'Thread',
           label: w.title,
           sublabel: withWsLabel(w.workspace, [
-            machine, THREAD_STATES[w.status], w.lastActivityAt && formatRelativeTime(w.lastActivityAt),
+            machine, stale ? 'Out of date' : THREAD_STATES[w.status], w.lastActivityAt && formatRelativeTime(w.lastActivityAt),
           ].filter(Boolean).join(' · ')),
           icon: Activity,
           onSelect: () => {
@@ -374,7 +374,11 @@ export function CommandPalette({
     }
 
     // What waits comes first and what is over comes last. Cards in Later and Closed show once words are typed.
-    const groups = [out, cardsThatAre('open'), q ? cardsThatAre('snoozed') : [], threads, messages, health, q ? cardsThatAre('done', 'hidden') : []];
+    const later = q ? cardsThatAre('snoozed') : [];
+    const groups = [
+      out, hitsOf(cardsThatAre('open')), hitsOf(later.filter(hasItInItsName)), threads, hitsOf(later.filter((c) => !hasItInItsName(c))),
+      messages, health, hitsOf(q ? cardsThatAre('done', 'hidden') : []),
+    ];
     return [...firstOf(groups, 14 - mentioned.length, q ? 2 : 0), ...mentioned];
   }, [query, snapshot, workspaceFilter, onNavigate, onSelectCard, onSelectWorkstream, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onClose]);
 
@@ -408,7 +412,8 @@ export function CommandPalette({
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       // Enter, Escape and the arrows first belong to a word that an input method is still putting together.
-      if (e.isComposing) return;
+      // Safari says so of the Enter that ends it only with this number.
+      if (e.isComposing || e.keyCode === 229) return;
       const active = document.activeElement as HTMLElement | null;
       const focusedResult =
         active && dialogRef.current?.contains(active)
@@ -518,7 +523,8 @@ export function CommandPalette({
               >
                 {results.length === 0 ? (
                   <div className="py-8 text-center text-xs text-[var(--ink-tertiary)]">
-                    No matches found.
+                    <p>No matches found.</p>
+                    <p>Of closed cards, only the latest are searched. Older ones are in T3.</p>
                   </div>
                 ) : (
                   <>

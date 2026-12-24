@@ -96,8 +96,8 @@ A filter without a hit SHALL say so once, with the words that were typed, SHALL 
 - **WHEN** a person types a word that only a snoozed card contains
 - **THEN** the list says that no open card matches, and a button shows the one in Later
 
-### Requirement: Search finds every card
-Search SHALL find open, snoozed and closed cards, SHALL say where each one is, and SHALL open it in its tab. Pressing Enter on any result SHALL visibly do something.
+### Requirement: Search finds the cards of every tab
+Search SHALL find open cards, snoozed cards and the closed cards that the Closed tab lists, SHALL say where each one is, and SHALL open it in its tab. When it finds nothing it SHALL say that older closed cards are not searched. Pressing Enter on any result SHALL visibly do something.
 
 #### Scenario: Snoozed card
 - **WHEN** a person searches for a word in a snoozed card and presses Enter on it
@@ -110,6 +110,10 @@ Search SHALL find open, snoozed and closed cards, SHALL say where each one is, a
 #### Scenario: Thread with an answered card
 - **WHEN** a person presses Enter on a thread whose only card is closed
 - **THEN** the Closed tab shows with that card open
+
+#### Scenario: Thread of a machine that is away
+- **WHEN** a person searches for a thread whose machine cannot be reached
+- **THEN** its line says "Out of date" and not that its agent runs
 
 #### Scenario: Thread without a card
 - **WHEN** a person presses Enter on a thread that has no card
