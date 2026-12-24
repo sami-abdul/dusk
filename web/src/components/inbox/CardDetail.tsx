@@ -26,6 +26,7 @@ import {
 } from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { parseT3RuntimeRequest, safeT3Link, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
+import { AnswerInT3, asksInT3, questionOf, T3Question } from '@/components/inbox/T3Question';
 import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { TimelineSkeleton } from '@/components/LoadingSkeleton';
@@ -46,7 +47,7 @@ import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { ApiError, api, formatLocalTime, safeHttpUrl, tomorrowLocalDate } from '@/lib/api';
 import { cardHeadline, cardSource, KIND_META, URGENCY_TONE } from '@/lib/card-kinds';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
-import { closedReason } from '@/lib/closed-reason';
+import { closedReason, doneLabel } from '@/lib/closed-reason';
 import {
   clearScopedDraft,
   readScopedDraft,
@@ -62,7 +63,6 @@ import {
   notifyEditableContainerUnmounting,
 } from '@/lib/shortcut-guard';
 import { openThread, type Source } from '@/lib/environments-api';
-import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
 import { spring } from '@/lib/springs';
@@ -106,11 +106,13 @@ function toChatMessage(item: ThreadMessageItem): ChatMessage {
  * The card of a paired machine (`linked`) has no decision list yet, so its closing block stays. It
  * names no message for what T3 asks by itself or a run that failed, and is then found by its words.
  * An answer to it is for the words of the card, so its ask says those, whatever the thread says by now.
+ *
+ * What T3 itself asks (`inT3`) is no message of the agent, so it always stands on its own.
  */
 export function buildCardChat(
   card: Pick<InboxCard, 'id' | 'askMessageId' | 'askCreatedAt' | 'body' | 'summary' | 'kind'>,
   items: ThreadMessageItem[],
-  opts: { askFullText?: string | null; draftText?: string | null; originalDraft?: string | null; linked?: boolean } = {}
+  opts: { askFullText?: string | null; draftText?: string | null; originalDraft?: string | null; linked?: boolean; inT3?: boolean } = {}
 ): ChatMessage[] {
   const out = items.map(toChatMessage);
   const showsDraft = card.kind === 'outbound_draft' && typeof opts.draftText === 'string';
@@ -131,7 +133,7 @@ export function buildCardChat(
   // Only fall back to timestamp proximity when the card has no known askMessageId. When an
   // askMessageId is known but pushed off the first history page by newer progress notes, never
   // hijack an unrelated progress note as the ask — fall through to the stored ask body instead.
-  if (askIndex === -1 && !card.askMessageId && !opts.linked && items.length > 0) {
+  if (askIndex === -1 && !card.askMessageId && !opts.linked && !opts.inT3 && items.length > 0) {
     const askAt = Date.parse(card.askCreatedAt);
     let gap = 90_000;
     items.forEach((m, i) => {
@@ -280,6 +282,10 @@ export function CardDetail({
   const actions = useActionFeedback();
   const online = useCanReach();
   const toastLink = useMemo(() => cardToastRef(card), [card]);
+  const question = questionOf(card);
+  /** What T3 itself asks is no message of the agent. While it waits the agent does not work, and it takes no message. */
+  const inT3 = asksInT3(card);
+  const waits = open && inT3;
   const runtimeRequest = useMemo(
     () => (card.metadata.environment ? null : parseT3RuntimeRequest(card.metadata)),
     [card.metadata]
@@ -675,8 +681,9 @@ export function CardDetail({
         draftText: isDraftCard ? draftText : null,
         originalDraft: isDraftCard ? originalDraft : null,
         linked: source !== null,
+        inT3,
       }),
-    [card, timeline.messages, askFullText, isDraftCard, draftText, originalDraft, source]
+    [card, timeline.messages, askFullText, isDraftCard, draftText, originalDraft, source, inT3]
   );
 
   // ── Bring the ask on screen when the card opens and when its history arrives ──
@@ -1143,49 +1150,17 @@ export function CardDetail({
   // A linked account's item is answered at its service, so it offers no decision here. A paired machine's
   // card has one box for its whole answer.
   const showDecisions =
-    open && !source && !isDraftCard && !isRedundantTrackerDecisions && !runtimeRequest && card.kind !== 'linked_item' && decision.rows.length > 0;
+    open && !source && !isDraftCard && !isRedundantTrackerDecisions && !inT3 && card.kind !== 'linked_item' && decision.rows.length > 0;
 
   // Decisions that still need the person: no complete answer is chosen yet, or the chosen one has to be reviewed.
   const unchosen = decision.pending.filter(
     ({ index }) => !decision.selections.some((s) => s.index === index) || decision.staleRows.some((row) => row.index === index)
   ).length;
 
-  const submitNativeUserInput = useCallback(
-    async (answers: Record<string, string>, expectedQuestionsHash: string) => {
-      if (!card.threadId || !runtimeRequest || runtimeRequest.kind !== 'user_input_request') {
-        throw new Error('Missing pending T3 request details');
-      }
-      const requestId = runtimeRequest.requestId ?? runtimeRequest.id;
-      if (!requestId) {
-        throw new Error('Missing pending T3 request identifier');
-      }
-      const clientRequestId = `pending-${simpleTextHash(
-        `${card.threadId}:${requestId}:${expectedQuestionsHash}:${JSON.stringify(answers)}`
-      )}`;
-      const res = await pr11Api.respondPendingRequest(card.threadId, requestId, {
-        answers,
-        expectedQuestionsHash,
-        clientRequestId,
-      });
-      onSnapshot(res.snapshot);
-      timeline.refresh();
-      if (res.resolved) {
-        cardToast.success('Answer submitted to T3', toastLink);
-      }
-      return { resolved: res.resolved, stillPending: res.stillPending };
-    },
-    [card.threadId, runtimeRequest, onSnapshot, timeline, toastLink]
-  );
-
-  const canSubmitNativeUserInput = Boolean(
-    card.threadId &&
-      runtimeRequest?.kind === 'user_input_request' &&
-      (runtimeRequest.requestId || runtimeRequest.id) &&
-      runtimeRequest.questionsHash
-  );
   const about = [KIND_META[card.kind].label, workspaceLabel, environmentName];
   const meta = [...about, formatLocalTime(card.askCreatedAt)].filter(Boolean).join(' · ');
   const closed = closedReason(card.resolutionNote);
+  const statusLabel = card.status === 'done' ? doneLabel(card.resolutionNote) : STATUS_LABELS[card.status];
   // The agent no longer waits for this one, so an opened card would close again at once.
   const over = card.status === 'done' && (card.metadata.closedByThread as { note?: string } | undefined)?.note === card.resolutionNote;
   const headerDoneBusy = actions.isBusy('header:done');
@@ -1523,7 +1498,7 @@ export function CardDetail({
             nowMs={nowMs}
             askRef={askRef}
             askTone={URGENCY_TONE[level]}
-            askBadge={open ? 'Needs you' : STATUS_LABELS[card.status]}
+            askBadge={open ? 'Needs you' : statusLabel}
             onLoadFull={card.threadId ? timeline.loadFull : undefined}
             renderBody={(message) =>
               message.variant === 'draft' ? (
@@ -1548,6 +1523,8 @@ export function CardDetail({
                   )}
                   <DraftEditor value={draftText} original={originalDraft} onChange={setDraftText} label="Editable outbound draft" />
                 </div>
+              ) : message.variant === 'ask' && question && (open || question.told?.length) ? (
+                <T3Question card={card} question={question} online={online} onSnapshot={onSnapshot} />
               ) : undefined
             }
             renderFooter={(message) => {
@@ -1565,19 +1542,7 @@ export function CardDetail({
               if (runtimeRequest) {
                 blocks.push(
                   <div key="runtime-req" className="mt-3">
-                    <SecretRequestBanner
-                      request={runtimeRequest}
-                      scopeKey={`${card.workspace}::${card.id}`}
-                      threadLink={card.threadLink}
-                      disabled={!open || !online}
-                      onSubmitAnswers={canSubmitNativeUserInput ? submitNativeUserInput : undefined}
-                      onInsertIntoComposer={(answer) => {
-                        const existing = decision.draft.note.trim();
-                        const next = existing ? `${existing}\n${answer}` : answer;
-                        decision.setNote(next, { keepAskChanged: true });
-                        composerRef.current?.focus();
-                      }}
-                    />
+                    <SecretRequestBanner request={runtimeRequest} threadLink={card.threadLink} />
                   </div>
                 );
               }
@@ -1667,8 +1632,8 @@ export function CardDetail({
             items={messageQueue.items}
             paused={messageQueue.paused}
             editingItemId={messageQueue.editingItemId}
-            agentWorking={messageQueue.agentWorking || Boolean(timeline.activeRun)}
-            activeRun={timeline.activeRun}
+            agentWorking={!waits && (messageQueue.agentWorking || Boolean(timeline.activeRun))}
+            activeRun={waits ? null : timeline.activeRun}
             workingStartedAt={
               timeline.activeRun?.startedAt ??
               (messageQueue.agentWorkingSince
@@ -1764,7 +1729,7 @@ export function CardDetail({
               className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)] px-3 py-2 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]"
             >
               <span>
-                Status: {STATUS_LABELS[card.status]}
+                Status: {statusLabel}
                 {closed ? ` · ${closed}` : ''}
                 {card.snoozedUntil ? ` · until ${formatLocalTime(card.snoozedUntil)}` : ''}
               </span>
@@ -1947,8 +1912,11 @@ export function CardDetail({
               </div>
             )}
           {phone ? <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
-          {source && open && <LinkedReply card={card} decision={decision} threadUrl={threadUrl} onSnapshot={onSnapshot} />}
-          {!source && <div data-composer-dock className="shrink-0">
+          {waits && !question && !runtimeRequest && (
+            <AnswerInT3 words={source ? 'Answer this one in T3.' : 'This question cannot be shown here. Answer it in T3.'} threadUrl={threadUrl} />
+          )}
+          {source && open && !inT3 && <LinkedReply card={card} decision={decision} onSnapshot={onSnapshot} />}
+          {!source && !(waits && !runtimeRequest) && <div data-composer-dock className="shrink-0">
             {activeSendingItem && (
               <div
                 role="status"
