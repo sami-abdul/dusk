@@ -49,7 +49,7 @@ While T3 is not installed on the computer Dusk runs on, or was never opened ther
 - **THEN** step 2 is the list of machines with the reason in this computer's row, and offers `My T3 is on another computer` as well
 
 ### Requirement: A T3 That Arrives On Step 2 Is Connected By Itself
-While the screen for somebody without T3 is open, Dusk SHALL look for T3 every few seconds, and at once when the person looks at the window again. As soon as T3 on this computer answers, Dusk SHALL connect this computer without a press, and step 2 SHALL be the list of machines with this computer in it. Setup SHALL NOT go on by itself. No other machine SHALL be connected without a press, and this computer only while that screen, or the list it turned into, is open. A T3 that came before that screen had looked for it, such as while an earlier step was open, SHALL wait for a press, because nothing was promised yet. When T3 has not answered a minute after it first ran, or refuses, the list SHALL show this computer with the reason and `Try again`. One that is closed and opened again after that, while the list is still open, SHALL be connected without a press too, also when it refused before. A replay of setup SHALL connect nothing.
+While the screen for somebody without T3 is open, Dusk SHALL look for T3 every few seconds, and at once when the person looks at the window again or comes back to the screen from a later step. As soon as T3 on this computer answers, Dusk SHALL connect this computer without a press, and step 2 SHALL be the list of machines with this computer in it. Setup SHALL NOT go on by itself. No other machine SHALL be connected without a press, and this computer only while that screen, or the list it turned into, is open. A T3 that came before that screen had looked for it, such as while an earlier step was open, SHALL wait for a press, because nothing was promised yet. When T3 has not answered a minute after it first ran, or refuses, the list SHALL show this computer with the reason and `Try again`. A T3 whose files are there and whose command is not yet SHALL have that minute too. One that is closed and opened again after that, while the list is still open, SHALL be connected without a press too, also when it refused before. A replay of setup SHALL connect nothing.
 
 #### Scenario: Installed and opened
 - **WHEN** the person installs T3 Code and opens it while the screen is open
@@ -67,6 +67,10 @@ While the screen for somebody without T3 is open, Dusk SHALL look for T3 every f
 - **WHEN** the person installs and opens T3 while the sample inbox shows, and then goes on to step 2
 - **THEN** step 2 is the list of machines, and its main button offers to connect this computer
 
+#### Scenario: Back on the screen
+- **WHEN** the person went on without T3, comes back to step 2, opens the page of T3 Code right away and installs and opens it there
+- **THEN** this computer is connected without a press as they return
+
 #### Scenario: Another step is open
 - **WHEN** the person went on without T3 and opens T3 while a later step shows
 - **THEN** nothing is connected while setup is open, and step 2 offers to connect this computer once they go back
@@ -76,7 +80,7 @@ While the screen for somebody without T3 is open, Dusk SHALL look for T3 every f
 - **THEN** both show this computer as connected, and T3 lists one entry of Dusk
 
 ### Requirement: A T3 On Another Computer
-The screen for somebody without T3, and the list of machines while T3 on this computer is closed and not connected, SHALL offer `My T3 is on another computer`. It SHALL open the field for a pairing link on the same screen, with one line that says where the link comes from: T3 on that computer, Settings, Sharing & access, or `t3 pair` in its terminal. A link that is refused SHALL say why and stay in the field. Once a machine is connected this way, step 2 SHALL list it, and the main button SHALL go on with it. This computer SHALL then hold nothing back: its row says that no T3 is there, without a warning, and offers to get it. When T3 is opened here after that, while step 2 is still open, the list SHALL stay, the row of this computer SHALL say that it connects, and the main button SHALL go on.
+The screen for somebody without T3, and the list of machines while T3 on this computer is closed and not connected, SHALL offer `My T3 is on another computer`. It SHALL open the field for a pairing link on the same screen, with one line that says where the link comes from: T3 on that computer, Settings, Sharing & access, or `t3 pair` in its terminal. A link that is refused SHALL say why and stay in the field. Once a machine is connected this way, step 2 SHALL list it, and the main button SHALL go on with it. This computer SHALL then hold nothing back: its row says that no T3 is there, without a warning, and offers to get it. When T3 is opened here after that, while step 2 is still open, the list SHALL stay, the row of this computer SHALL say that it connects, and the main button SHALL go on, also while it connects and while T3 is asked for the machines it links to. The same SHALL hold for somebody who opens step 2 again with that machine connected.
 
 #### Scenario: The link works
 - **WHEN** the person pastes a link from T3 on "Studio" and presses Pair
@@ -93,7 +97,7 @@ The screen for somebody without T3, and the list of machines while T3 on this co
 ### Requirement: Going On Without T3
 The screen for somebody without T3 SHALL have a button `Go on without T3` that opens the next step. No alert, no entry in Health and no notice SHALL say anything against a T3 that was never on this computer. Health SHALL say that everything works, and that Dusk runs without T3 Code. Settings, Connections SHALL have one line that says that no T3 is on this computer, with `Get T3 Code` and `My T3 is on another computer`. While a T3 on another computer is connected, that one SHALL show there as usual, and the second button SHALL be gone. A T3 that is installed and that nobody has opened yet SHALL NOT be run by Dusk, neither during setup nor after it, and no page SHALL go on looking for its machines.
 
-Once setup is finished, a T3 that comes to this computer SHALL be connected by itself. A browser that has seen this computer without one SHALL say so once, and Dusk SHALL ask for the plan for tidying, because setup left that step out. Somebody who turned tidying off, or runs it by hand alone, SHALL NOT be asked until they press for it.
+Once setup is finished, a T3 that comes to this computer SHALL be connected by itself. A browser that has seen this computer without one SHALL say so once, and Dusk SHALL ask for the plan for tidying, because setup left that step out. Somebody who turned tidying off, or runs it by hand alone, SHALL NOT be asked until they press for it, also not after Dusk starts again.
 
 #### Scenario: Setup without T3
 - **WHEN** the person goes on without T3, connects a tool and finishes setup

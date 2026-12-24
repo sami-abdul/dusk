@@ -45,7 +45,8 @@ beforeEach(() => {
   answer = (ids) => ({ ...map, machines: map.machines.map((one) => (ids.includes(one.environmentId) ? { ...machine(), label: one.label } : one)) });
   http.mockImplementation(async (url, init) => {
     const name = `${init?.method ?? 'GET'} ${String(url)}`;
-    if (name === 'GET /api/environments/setup-map') return reply(map);
+    // Each answer is one of its own, also when nothing has changed.
+    if (name === 'GET /api/environments/setup-map') return reply(structuredClone(map));
     if (name === 'POST /api/environments/connect') return reply(map = answer((JSON.parse(String(init?.body)) as { environmentIds: string[] }).environmentIds));
     if (name === 'POST /api/onboarding/scan-preview') return reply({ ok: true, preview: scanResult() });
     if (name === 'PATCH /api/onboarding/state') return reply({ ok: true, state: saved() });
@@ -72,6 +73,16 @@ const later = async (ms: number) => { await act(async () => { await vi.advanceTi
 async function say(t3: T3InstallState, ...machines: SetupMapMachine[]) {
   map = setupMap(machines, false, false, t3);
   await later(MACHINES_RECHECK_MS);
+}
+/** The same while T3 here has yet to name the computers it links to. */
+async function sayLooking(...machines: SetupMapMachine[]) {
+  map = setupMap(machines, true, false, 'ready');
+  await later(MACHINES_RECHECK_MS);
+}
+/** The person looks at the page again, and it asks at once. */
+async function lookBack() {
+  await act(async () => { for (const look of win.listeners.get('focus')!) look({}); });
+  await settle();
 }
 
 async function setup(mode: OnboardingMode = 'first-run', state = saved()) {
@@ -125,8 +136,7 @@ describe('step 2 without a T3 on this computer', () => {
     const flow = await setup();
     const before = looks();
     map = setupMap([unopened], false, false, 'not_opened');
-    await act(async () => { for (const look of win.listeners.get('focus')!) look({}); });
-    await settle();
+    await lookBack();
     expect(looks()).toBe(before + 1);
     expect(shows(flow)[0]).toBe('open');
   });
@@ -137,12 +147,27 @@ describe('step 2 without a T3 on this computer', () => {
     await say('ready', here());
     expect(connected()).toEqual([['env-here']]);
     expect(shows(flow)).toEqual([null, 'Try again', 'Go on without connecting']);
-    // Also when it could be tried again.
-    await say('ready', here());
     await later(MACHINES_RECHECK_MS);
     expect(connected()).toHaveLength(1);
     await call(step(flow).onContinue);
     expect(connected()).toHaveLength(2);
+  });
+
+  it('repeats no press that came to nothing, and offers it', async () => {
+    const flow = await setup();
+    answer = () => map;
+    await say('ready', here());
+    await later(MACHINES_RECHECK_MS);
+    expect(connected()).toHaveLength(1);
+    expect(shows(flow)).toEqual([null, 'Connect this device', 'Go on without connecting']);
+    await flow.unmount();
+    // The same with another computer connected, which has kept the button on Continue until then.
+    map = setupMap([none, theirs], false, false, 'not_installed');
+    const other = await setup();
+    await say('ready', here(), theirs);
+    await later(MACHINES_RECHECK_MS);
+    expect(connected()).toHaveLength(2);
+    expect(shows(other)).toEqual([null, 'Connect this device', 'Go on without this device']);
   });
 
   it('connects one that is closed and opened again, also after it was refused', async () => {
@@ -155,6 +180,34 @@ describe('step 2 without a T3 on this computer', () => {
     expect(shows(flow)).toEqual([null, 'Try again', 'Go on without connecting']);
     await say('ready', here());
     expect(connected()).toEqual([['env-here'], ['env-here']]);
+    // Closed and opened again between two looks of this page. T3 runs anew, so what it refused before is over.
+    await say('ready', here());
+    expect(connected()).toHaveLength(3);
+  });
+
+  it('counts for somebody who comes back to the screen, also when T3 comes while they look at another page', async () => {
+    const flow = await setup();
+    const again = async () => {
+      await call(step(flow).onWithout);
+      await call(byAttr(flow.view(), 'data-onb-dash', 2).onClick);
+    };
+    const before = looks();
+    await again();
+    await settle();
+    // It has asked anew at once, and not only with its next look.
+    expect([looks(), ...shows(flow)]).toEqual([before + 1, 'get', 'Get T3 Code', 'Go on without T3']);
+    map = setupMap([closed], false, false, 'ready');
+    await lookBack();
+    expect(shows(flow)[0]).toBe('opening');
+
+    // The answer to that is still out as the page of T3 opens.
+    await say('not_installed', none);
+    http.mockImplementationOnce(() => new Promise(() => {}));
+    await again();
+    await call(step(flow).onContinue);
+    map = setupMap([here()], false, false, 'ready');
+    await lookBack();
+    expect(connected()).toEqual([['env-here']]);
   });
 
   it('waits a minute for a T3 that was opened, and then says what is wrong with it', async () => {
@@ -168,6 +221,25 @@ describe('step 2 without a T3 on this computer', () => {
     // One that answers after all is still the one the screen said it would connect.
     await say('ready', here());
     expect(connected()).toEqual([['env-here']]);
+  });
+
+  it('gives it that minute also while its files are there and its command is not', async () => {
+    const flow = await setup();
+    const early = here({ state: 'refused', reason: 'T3 Code is here, but its command is missing.' });
+    await say('ready', early);
+    expect(shows(flow)).toEqual(['opening', 'Connecting…', 'Go on without T3']);
+    await say('ready', closed);
+    expect(shows(flow)[0]).toBe('opening');
+    await say('ready', early);
+    await later(OPENING_MS);
+    expect(shows(flow)).toEqual([null, 'Try again', 'Go on without connecting']);
+    await flow.unmount();
+    // One that only takes a link says so at once.
+    map = setupMap([none], false, false, 'not_installed');
+    const other = await setup();
+    await say('ready', here({ state: 'refused', reason: 'Pair with a link from T3.', fix: 'link' }));
+    expect(shows(other)[0]).toBeNull();
+    expect(connected()).toEqual([]);
   });
 
   it('asks for a press as ever where T3 was there from the start, or came while another screen was open', async () => {
@@ -210,15 +282,32 @@ describe('step 2 without a T3 on this computer', () => {
   });
 
   it('goes on with that one while T3 opens here too, which is connected by itself', async () => {
-    const flow = await setup();
-    await say('not_installed', none, theirs);
-    await say('ready', closed, theirs);
-    expect(shows(flow)).toEqual([null, 'Continue', null]);
-    const rows = findAll((await mount(() => T3SetupMap({ machines: step(flow).machines, live: true }))).view(), ({ type }) => type === 'li');
-    expect(rows.map(({ props: { 'data-state': state } }) => state)).toEqual(['connecting', 'connected']);
-    await say('ready', here(), theirs);
-    expect(connected()).toEqual([['env-here']]);
-    expect(shows(flow)).toEqual([null, 'Continue', null]);
+    const states = async (flow: Mounted) => findAll((await mount(() => T3SetupMap({ machines: step(flow).machines, live: true }))).view(), ({ type }) => type === 'li')
+      .map(({ props: { 'data-state': state } }) => state);
+    const go = [null, 'Continue', null];
+    // As it is linked on this screen, and for somebody who had linked it before the screen was open.
+    for (const at of ['linked now', 'linked before']) {
+      http.mockClear();
+      map = setupMap(at === 'linked now' ? [none] : [none, theirs], false, false, 'not_installed');
+      const flow = await setup();
+      await say('not_installed', none, theirs);
+      await sayLooking(closed, theirs);
+      expect([at, ...shows(flow)]).toEqual([at, ...go]);
+      expect(await states(flow)).toEqual(['connecting', 'connected']);
+      // Nothing takes the button away while it connects, nor while T3 is asked for the computers it links to.
+      answer = () => setupMap([here({ state: 'connecting', fix: null }), theirs], true, false, 'ready');
+      await sayLooking(here(), theirs);
+      expect(connected()).toEqual([['env-here']]);
+      expect(shows(flow)).toEqual(go);
+      await sayLooking(machine(), theirs);
+      expect(shows(flow)).toEqual(go);
+      expect(await states(flow)).toEqual(['connected', 'connected']);
+      // One of them that waits for a press is offered as ever.
+      await say('ready', machine(), theirs, linkedMachine('Attic'));
+      expect(shows(flow)).toEqual([null, 'Connect Attic', 'Go on without Attic']);
+      expect(connected()).toHaveLength(1);
+      await flow.unmount();
+    }
 
     // One that never answers is what the list always says of it.
     map = setupMap([none], false, false, 'not_installed');
@@ -250,6 +339,14 @@ describe('step 2 without a T3 on this computer', () => {
     expect(connected()).toEqual([]);
     await enter();
     expect([at(flow), open.mock.calls.length]).toEqual([TIDYING_STEP, 0]);
+
+    // Nothing says that it connects either, also with another computer connected.
+    map = setupMap([none, theirs], false, false, 'not_installed');
+    const other = await setup('preview');
+    await call(byType(other.view(), SampleInboxStep).onContinue);
+    await say('not_installed', none, theirs);
+    await say('ready', closed, theirs);
+    expect(step(other).machines.machines!.map(({ connection }) => connection.state)).toEqual(['asleep', 'connected']);
   });
 });
 

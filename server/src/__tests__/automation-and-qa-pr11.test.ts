@@ -24,6 +24,7 @@ import * as trackers from '../collectors/trackers.js';
 import type { Store } from '../db.js';
 import { createApp } from '../index.js';
 import * as llm from '../services/automation-llm.js';
+import { AutomationService } from '../services/automation.js';
 import { immediateHealthCards } from '../services/alert-cards.js';
 import { SyncEngine } from '../sync.js';
 import type { CommsItem, HealthCheck, InboxCard, SubscriptionStatus } from '../types.js';
@@ -181,6 +182,31 @@ describe('Automation API and schedule', () => {
     await patch({ enabled: true });
     await server.app.close();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ['is on', { enabled: true }, 1], ['is off', { enabled: false }, 0], ['runs by hand alone', { intervalMinutes: 0 }, 0],
+  ])('asks for the plan that is missing half a minute after a start, when tidying %s', async (_, how, times) => {
+    const dbPath = file('started-again.sqlite');
+    await server.app.close();
+    server = await start(true, dbPath);
+    const looks = vi.spyOn(AutomationService.prototype, 'choosePlan').mockResolvedValue({ provider: '', model: '', effort: null });
+    const { state } = (await server.app.inject({ url: '/api/onboarding/state' })).json();
+    expect((await post('/api/onboarding/complete', { expectedVersion: state.version })).statusCode).toBe(200);
+    // The end of setup looks once.
+    await vi.waitFor(() => expect(looks).toHaveBeenCalledOnce(), { timeout: 8_000 });
+    looks.mockClear();
+    expect((await patch(how)).statusCode).toBe(200);
+    await server.app.close();
+    vi.spyOn(SyncEngine.prototype, 'syncNow').mockImplementation(async function (this: SyncEngine) {
+      return this.buildSnapshot();
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    server = await start(false, dbPath);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(looks).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(looks).toHaveBeenCalledTimes(times);
   });
 
   it('guards in-flight tasks and ignores delayed decisions about a newer inbound event', async () => {

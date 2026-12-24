@@ -405,8 +405,15 @@ export function OnboardingFlow({
     dispatch({ type: 't3', hasT3 });
   }, [hasT3]);
   const { missing, beside, ask } = useMissingT3({ machines, t3: machines.t3 ?? state?.environment.t3, open: flow.step === 2, live: firstRun });
+  // Whoever comes back to its screen gets a list from now, because that screen goes by what it has said since.
+  const { reload: lookAgain } = machines;
+  const stepBefore = useRef(flow.step);
+  useEffect(() => {
+    if (flow.step === 2 && stepBefore.current > 2) lookAgain();
+    stepBefore.current = flow.step;
+  }, [flow.step, lookAgain]);
   const plan = !firstRun ? REPLAY_PLAN : missing ? waitPlan(missing)
-    : connectPlan(beside ? { ...machines, machines: machines.machines!.filter((m) => m !== thisDevice) } : machines);
+    : connectPlan(beside ? { ...machines, machines: machines.machines!.filter((m) => m !== thisDevice), looking: false } : machines);
   const connectRef = useRef({ machines, plan, missing });
   connectRef.current = { machines, plan, missing };
   /** Set while the main button connects machines: setup goes on once they are, to the next step or to the one that was pressed. */
@@ -621,7 +628,7 @@ export function OnboardingFlow({
       screen = (
         <ConnectT3Step
           live={firstRun}
-          machines={beside ? { ...machines, machines: machines.machines!.map((m) => (m === thisDevice ? { ...m, connection: CONNECTING } : m)) } : machines}
+          machines={beside ? { ...machines, machines: machines.machines!.map((m) => (m === thisDevice && !m.paired ? { ...m, connection: CONNECTING } : m)) } : machines}
           plan={plan}
           missing={missing}
           hostName={state?.environment.hostLabel}

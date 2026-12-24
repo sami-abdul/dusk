@@ -2347,21 +2347,23 @@ export async function createApp(opts?: {
   sync.tidyingUpdatedAt = () => automation.updatedAt;
   sync.tidies = () => automation.busy;
   const planSaved = watchSorter({ config, onboarding, automation }, () => foundWorkstreams.sorterChanged());
+  /** Whether tidying waits for a plan. Whoever turned it off, or runs it by hand alone, is asked for one by the press. */
+  const lacksPlan = () => {
+    const { enabled, intervalMinutes, provider } = automation.settings;
+    return enabled && intervalMinutes > 0 && !provider;
+  };
   // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
   // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
   // and nothing goes to a model until the person picks. A new install waits for setup.
-  if (!automation.settings.provider && t3Consented() && !opts?.disableTimer) {
+  if (t3Consented() && !opts?.disableTimer) {
     setTimeout(() => {
-      if (automation.settings.provider) return;
-      void automation.choosePlan().then(() => sync.announce()).catch(() => {});
+      if (lacksPlan()) void automation.choosePlan().then(() => sync.announce()).catch(() => {});
     }, UPGRADE_PICK_DELAY_MS).unref();
   }
   // Setup without a T3 has no step for the plan. Once this computer's first T3 is connected and has looked at its plans,
   // Needs You asks for one. Somebody who just got T3 signs in there later, so what is offered follows each list T3 sends.
-  // Whoever turned tidying off, or runs it by hand alone, is asked by the press.
   environments.onFirstPlans((plans) => {
-    const { enabled, intervalMinutes, provider } = automation.settings;
-    if (!setupOver() || !enabled || !intervalMinutes || provider || plans.some(unread)) return;
+    if (!setupOver() || !lacksPlan() || plans.some(unread)) return;
     void automation.choosePlan().then(() => sync.announce()).catch(() => {});
   });
   let automationInterval: NodeJS.Timeout | undefined;
