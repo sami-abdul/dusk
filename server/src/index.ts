@@ -3614,27 +3614,24 @@ export async function createApp(opts?: {
     return { ok: true, threadId: res.threadId, threadLink, snapshot };
   });
 
-  /** Whether a thread is read over its paired link: every other machine's, and this one's while nothing here reads T3's history. */
-  const readOverLink = (threadId: string) =>
-    threadId.startsWith('@') || (localHistoryState(config) === 'unreadable' && environments.localConnected());
+  /**
+   * Whether a thread is read over its paired link: every other machine's, and this one's while nothing here reads T3's
+   * history. A read is often the first to find that the reader stopped. The link has the same conversation, and its own check.
+   */
+  const readOverLink = async (threadId: string): Promise<boolean> => {
+    if (threadId.startsWith('@') || (localHistoryState(config) === 'unreadable' && environments.localConnected())) return true;
+    if (!isValidThreadId(threadId)) throw new HostError('Invalid thread identifier', 400);
+    const policy = await checkThreadExclusionStatus(config, threadId);
+    if (policy === 'excluded') throw new HostError('Thread is excluded by policy', 403);
+    if (policy === 'unavailable' && !environments.localConnected()) {
+      throw new HostError('Could not verify thread policy right now because T3 history is unavailable. Retry shortly.', 503);
+    }
+    return policy === 'unavailable';
+  };
 
   app.get('/api/threads/:threadId/messages', async (req, reply) => {
     const { threadId } = req.params as { threadId: string };
-    let overLink = readOverLink(threadId);
-    if (!overLink && !isValidThreadId(threadId)) {
-      return reply.code(400).send({ error: 'Invalid thread identifier' });
-    }
-    const msgExclusion = overLink ? 'allowed' : await checkThreadExclusionStatus(config, threadId);
-    // A read is often the first to find that the history reader stopped. The link has the same conversation, and its own check.
-    if (msgExclusion === 'unavailable' && environments.localConnected()) overLink = true;
-    else if (msgExclusion === 'unavailable') {
-      return reply.code(503).send({
-        error: 'Could not verify thread policy right now because T3 history is unavailable. Retry shortly.',
-      });
-    }
-    if (msgExclusion === 'excluded') {
-      return reply.code(403).send({ error: 'Thread is excluded by policy' });
-    }
+    const overLink = await readOverLink(threadId);
     const query = req.query as { limit?: string; before?: string; beforeId?: string } | undefined;
     const rawLimit = Number(query?.limit ?? 20);
     const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(40, Math.floor(rawLimit))) : 20;
@@ -3654,13 +3651,13 @@ export async function createApp(opts?: {
     }
     reply.header('Cache-Control', 'private, no-store');
     if (timeline === null) {
-      const { messages, activeRun } = await environments.conversation(threadId)
+      const { messages, ...page } = await environments.conversation(threadId)
         .page(limit, beforeIso ? { createdAt: beforeIso, id: beforeId ?? '' } : undefined);
       // Answers to a thread of this computer are kept under its own ID, whichever way the page names it.
       const own = '@' + config.t3EnvironmentId + '/';
       const stored = threadId.startsWith(own) ? threadId.slice(own.length) : threadId;
       const receipts = (store.getRecentDispatchedReplies(null, stored).get(stored) ?? []).filter((r) => r.messageId);
-      return { ok: true, threadId, messages: markOperatorMessages(messages, receipts), activeRun };
+      return { ok: true, threadId, messages: markOperatorMessages(messages, receipts), ...page };
     }
     const receipts = store.getRecentDispatchedReplies(null, threadId).get(threadId) ?? [];
     const messages = await attributeTimelinePage(config, threadId, timeline.messages, limit, receipts);
@@ -3674,30 +3671,19 @@ export async function createApp(opts?: {
 
   app.get('/api/threads/:threadId/messages/:messageId', async (req, reply) => {
     const { threadId, messageId } = req.params as { threadId: string; messageId: string };
-    if (readOverLink(threadId)) {
-      const message = await environments.conversation(threadId).message(messageId);
-      if (!message) return reply.code(404).send({ error: 'Message not found' });
-      reply.header('Cache-Control', 'private, no-store');
-      return { ok: true, threadId, message };
+    const overLink = await readOverLink(threadId);
+    if (!isValidMessageId(messageId)) return reply.code(400).send({ error: 'Invalid message identifier' });
+    const read = overLink ? null : await getThreadSingleMessage(config, threadId, messageId);
+    if (read === null && !overLink && !environments.localConnected()) {
+      return reply.code(502).send({ error: 'Failed to load this message' });
     }
-    if (!isValidThreadId(threadId) || !isValidMessageId(messageId)) {
-      return reply.code(400).send({ error: 'Invalid thread or message identifier' });
-    }
-    const singleExclusion = await checkThreadExclusionStatus(config, threadId);
-    if (singleExclusion === 'unavailable') {
-      return reply.code(503).send({
-        error: 'Could not verify thread policy right now because T3 history is unavailable. Retry shortly.',
-      });
-    }
-    if (singleExclusion === 'excluded') {
-      return reply.code(403).send({ error: 'Thread is excluded by policy' });
-    }
-    const msg = await getThreadSingleMessage(config, threadId, messageId);
-    if (!msg) {
+    const message = read === null
+      ? await environments.conversation(threadId).message(messageId)
+      : read && (await restoreTimelineLinks(config, threadId, [read]))[0];
+    if (!message) {
       return reply.code(404).send({ error: 'Message not found' });
     }
     reply.header('Cache-Control', 'private, no-store');
-    const [message] = await restoreTimelineLinks(config, threadId, [msg]);
     return { ok: true, threadId, message };
   });
 

@@ -49,6 +49,14 @@ A card SHALL open with the conversation of its thread and with its ask marked, w
 - **WHEN** a person goes back through a conversation that T3 gives in many parts
 - **THEN** every message of the thread shows once and in order, up to the first one
 
+#### Scenario: Earlier part does not come
+- **WHEN** T3 gives the newest messages of a thread but not the ones before them
+- **THEN** the card shows the newest ones and offers to load the earlier ones again
+
+#### Scenario: Message that waits for its turn
+- **WHEN** a person writes while the agent works, and much is said before the agent begins with that message
+- **THEN** the card shows that it waits, misses nothing that was said, and shows the message where the agent began with it afterwards
+
 #### Scenario: Message taken back
 - **WHEN** a person takes back a message in T3 before the agent began with it
 - **THEN** the conversation does not show it

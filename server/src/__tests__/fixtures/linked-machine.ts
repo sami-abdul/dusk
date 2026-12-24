@@ -43,7 +43,9 @@ export const said = (id: string, role: Said['role'], text: string, minute: numbe
 });
 
 /** A run of a thread as T3 lists it. */
-type Run = Record<string, unknown> & { id: string; startedAt?: string | null; userMessageId?: string };
+type Run = Record<string, unknown> & { id: string; status?: unknown; startedAt?: string | null; userMessageId?: string };
+/** The states of a run that is not over. T3 gives all messages of these with the newest ones. */
+const LIVE = new Set<unknown>(['queued', 'preparing', 'starting', 'running', 'waiting']);
 
 /** Long enough for all that T3 has sent, and what Dusk makes of it, to be through. */
 export const later = () => new Promise((resolve) => setTimeout(resolve, 150));
@@ -150,9 +152,11 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     ?? [{ id: `run:${threadId}:1`, status: rows.get(threadId)?.status, startedAt: rows.get(threadId)?.latestRunStartedAt as string }];
   /** A thread entry by entry. A person's message is one from when the agent began with it, a moment before its run. */
   const entries = (threadId: string) => (messages.get(threadId) ?? []).flatMap((m) => {
-    const run = runs(threadId).find((r) => r.userMessageId === m.id);
-    if (run && !run.startedAt) return [];
-    const time = run ? new Date(Date.parse(run.startedAt!) - 24).toISOString() : m.createdAt;
+    const run = runs(threadId).find((r) => r.userMessageId === m.id && r.id === (m.runId ?? r.id));
+    // The message is an entry as soon as its run starts, while the run gets its time only once the agent works.
+    const began = run?.startedAt ?? (run?.status === 'starting' ? new Date().toISOString() : null);
+    if (run && !began) return [];
+    const time = began && began > m.createdAt ? new Date(Date.parse(began) - 24).toISOString() : m.createdAt;
     const item = { threadId, status: 'completed', startedAt: time, completedAt: time, updatedAt: time };
     return [
       { ...item, id: 'turn-item:message:' + m.id, type: m.role + '_message', messageId: m.id, text: m.text, ...(m.role === 'user' ? { createdBy: m.createdBy } : {}) },
@@ -161,13 +165,13 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
   }).sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt)).map((item, position) => ({ position, visibility: 'local', item }));
   const projection = (threadId: string, whole = true) => {
     const all = entries(threadId);
-    const newest = new Set(all.slice(-state.window).map(({ item }) => item.id));
+    const live = new Set(runs(threadId).filter((r) => LIVE.has(r.status)).map((r) => r.id));
     // A message that waits for its run, or was taken back before it, is no entry yet, but one of the messages.
-    const older = whole ? [] : all.filter(({ item }) => !newest.has(item.id)).map(({ item }) => item.id);
+    const older = whole ? [] : all.slice(0, -state.window).map(({ item }) => item.id);
     return {
       // Only the list says when a person last wrote.
       thread: { ...rows.get(threadId), latestUserMessageAt: undefined, latestUserAuthoredMessageAt: undefined },
-      messages: (messages.get(threadId) ?? []).filter((m) => !older.includes('turn-item:message:' + m.id)),
+      messages: (messages.get(threadId) ?? []).filter((m) => live.has(String(m.runId)) || !older.includes('turn-item:message:' + m.id)),
       runtimeRequests: requests.get(threadId) ?? [], runs: runs(threadId),
     };
   };

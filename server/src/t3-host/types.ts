@@ -50,18 +50,22 @@ export const dispatchPayload = z.object({
 }).strict();
 export type Dispatch = z.infer<typeof dispatchPayload>;
 
-/** The forms in which services write their tokens and keys, each long enough to be no word, and a private key. */
-const TOKENS = new RegExp(String.raw`https?://\S+|-----BEGIN [A-Z ]*PRIVATE KEY-----[^]*?-----END [A-Z ]*PRIVATE KEY-----|\b(?:` + [
+/** The forms in which services write their tokens and keys, each long enough to be no word. */
+const TOKEN = '(?:' + [
   String.raw`gh[pousr]_[A-Za-z0-9]{30,}`, String.raw`github_pat_\w{22,}`, String.raw`glpat-[\w-]{20,}`, String.raw`npm_[A-Za-z0-9]{36}`,
   String.raw`sk-(?=[\w-]*\d)[\w-]{20,}`, String.raw`[prs]k_(?:live|test)_[A-Za-z0-9]{16,}`, String.raw`xox[abposr]-[\w-]{10,}`,
   String.raw`AIza[\w-]{35}`, String.raw`ya29\.[\w-]{20,}`, String.raw`(?:AKIA|ASIA)[A-Z0-9]{16}`, String.raw`lin_(?:api|oauth)_[A-Za-z0-9]{20,}`,
   String.raw`plane_api_[A-Za-z0-9]{20,}`, String.raw`eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+`,
-].join('|') + ')', 'g');
+].join('|') + ')';
+/** A web address, which a list with commas can go on after, a private key, or a token. */
+const SECRETS = new RegExp(String.raw`https?://(?:[^\s<>"'\x60()[\]{}\\|,;]|[,;](?!${TOKEN}))+`
+  + String.raw`|-----BEGIN [A-Z ]*PRIVATE KEY-----[^]*?-----END [A-Z ]*PRIVATE KEY-----|\b${TOKEN}`, 'g');
 /**
  * What was said in a thread. Tokens and keys in it are hidden, as T3's history reader does for this computer. A link
- * keeps what it carries, since it leads nowhere without.
+ * keeps what it carries, since it leads nowhere without, except for a password before its host.
  */
-const spoken = z.string().transform((text) => text.replace(TOKENS, (found) => (found.startsWith('http') ? found : '[masked:token]')));
+const spoken = z.string().transform((text) => text.replace(SECRETS, (found) => (
+  found.startsWith('http') ? found.replace(/^(\w+:\/\/[^/@]*:)[^/@]+@/, '$1[masked:token]@') : '[masked:token]')));
 
 // Pick fields at the wire boundary. Server config also contains private paths and account metadata.
 export const pending = z.object({

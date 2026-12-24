@@ -18,6 +18,7 @@
 - [ ] 2.6 Leave out what works only on this computer: model and lane
 - [x] 2.7 Show a file that an agent of another machine names as its path, with the name of that machine
 - [ ] 2.8 Give linked cards the reply box of every other card: an answer for each question, the default, dictation, files and the queue
+- [ ] 2.9 Show a message that waited where the agent began with it with the history reader too, as T3 and the link do
 
 ## 3. Questions and approvals
 

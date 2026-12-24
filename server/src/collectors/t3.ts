@@ -3997,12 +3997,13 @@ export async function getThreadTimelineMessages(
   return result ? result.messages : null;
 }
 
+/** One message with its whole text. Null when T3's history cannot be read, undefined when the thread has none with this ID. */
 export async function getThreadSingleMessage(
   config: RuntimeConfig,
   threadId: string,
   messageId: string
-): Promise<ThreadMessageItem | null> {
-  if (!isValidThreadId(threadId) || !isValidMessageId(messageId)) return null;
+): Promise<ThreadMessageItem | null | undefined> {
+  if (!isValidThreadId(threadId) || !isValidMessageId(messageId)) return undefined;
   const escThread = threadId.replace(/'/g, "''");
   const escMsg = messageId.replace(/'/g, "''");
   const res = await runT3Sql<RawTimelineMsgRow>(
@@ -4024,7 +4025,8 @@ export async function getThreadSingleMessage(
       AND message_id = '${escMsg}'
     LIMIT 1`
   );
-  if (res.error || res.rows.length === 0) return null;
+  if (res.error) return null;
+  if (res.rows.length === 0) return undefined;
   const m = res.rows[0];
   return {
     id: m.message_id,
