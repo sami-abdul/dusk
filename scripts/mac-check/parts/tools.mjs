@@ -173,23 +173,25 @@ export default async function run(report, { repo, out, home, temp }) {
     return `In that window gh is ${program || 'not found'}.\n${text}`;
   }, { needs: `${APP} as a service on a Mac where nobody signed in to anything` });
 
-  // Nobody opened the app here and gave it its rights, so it cannot say who else is in the network. Its
-  // version it says without them.
-  await report.point(`Asked as ${APP} asks it, Tailscale's app is a command and not a window`, async () => {
+  // Until somebody has opened the app and given it its rights, it never answers as a command, not even with
+  // its version. So this shows that the server asks the command and not the window, and that it goes on.
+  await report.point(`${APP} looks for machines while Tailscale's app is there and nobody has set it up`, async () => {
     installApp('tailscale-app', '/Applications/Tailscale.app');
+    const from = Date.now();
+    await api('/api/environments/scan-tailnet', { method: 'POST', body: {}, seconds: 60 });
+    const seconds = (Date.now() - from) / 1000;
     // Run by Node.js, as the server runs it: a program that launchd starts itself is always the window.
-    const asked = (args, extra) => fromLaunchd(['/usr/local/bin/node', '-e', `
+    const asked = (extra) => fromLaunchd(['/usr/local/bin/node', '-e', `
       const { spawnSync } = require('node:child_process');
       const env = { ...process.env, ...${JSON.stringify(extra)} };
-      const { status, signal, stdout, stderr } = spawnSync('/Applications/Tailscale.app/Contents/MacOS/Tailscale', ${JSON.stringify(args)}, { encoding: 'utf8', timeout: 5000, env });
+      const { status, signal, stdout, stderr } = spawnSync('/Applications/Tailscale.app/Contents/MacOS/Tailscale', ['status', '--json'], { encoding: 'utf8', timeout: 5000, env });
       console.log(\`ended with \${status ?? signal}: \${(stdout + stderr).trim().slice(0, 400)}\`);
     `], { temp, env: { HOME: home, PATH: '/usr/bin:/bin' } });
-    const COMMAND = { TAILSCALE_BE_CLI: '1' };
-    const [version, status, plain] = [await asked(['version'], COMMAND), await asked(['status', '--json'], COMMAND), await asked(['version'], {})];
-    const lines = `Asked for its version it ${version.output}\nAsked as ${APP} asks it, it ${status.output}\nWithout the word to act as a command, it ${plain.output}`;
-    check(/^ended with 0: \d+\.\d+\.\d+/.test(version.output) && !/GUI/.test(status.output) && /GUI/.test(plain.output), lines);
+    const [command, plain] = [await asked({ TAILSCALE_BE_CLI: '1' }), await asked({})];
+    const lines = `${APP} was done after ${seconds.toFixed(1)} s.\nAsked as ${APP} asks it, the app ${command.output}\nWithout the word to act as a command, it ${plain.output}`;
+    check(seconds < 15 && !/GUI/.test(command.output) && /GUI/.test(plain.output), lines);
     return lines;
-  });
+  }, { needs: `${APP} as a service on a Mac where nobody signed in to anything` });
 
   if (job()) {
     const window = await openWindow('end');
