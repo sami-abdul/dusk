@@ -7,6 +7,7 @@ import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import { readEnvironmentId, t3ProfileProblem } from '../config.js';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
 import type { RuntimeConfig, SubscriptionStatus } from '../types.js';
+import { takenOut } from './antigravity.js';
 import type { T3McpClient } from './t3-mcp.js';
 
 export interface ProviderOptionSpec {
@@ -48,7 +49,7 @@ export interface ProviderHome {
    * with this or with no folder at all, as T3 starts it: on a Mac, Claude Code finds its sign-in by it.
    */
   namedHome: string | null;
-  /** null means T3 manages the executable. Do not invoke a different account by default. */
+  /** Null when T3's settings name none and T3 looks for it itself, as it does for Antigravity. */
   binaryPath: string | null;
   /** The variables T3 starts the program with, without those it keeps secret. */
   variables: Record<string, string>;
@@ -671,7 +672,7 @@ function within(candidate: string, root: string): boolean {
 }
 
 /** The plans T3 has without any settings, each named after its driver, with the program's own folder. */
-const T3_OWN_PLANS = new Set(['codex', 'claudeAgent']);
+export const T3_OWN_PLANS = new Set(['codex', 'claudeAgent']);
 
 /**
  * One provider as T3's settings name it, or as T3 has it by itself when they do not. Null when neither
@@ -694,21 +695,27 @@ const ANY_PROGRAM = /^(?:HOME|(?:HTTPS?|ALL|NO)_PROXY)$/i;
 /** Those of the clouds that Claude Code can sign in through. Its own files may tell it to. */
 const CLOUDS =
   /^(?:AWS_|GOOGLE_(?:APPLICATION|CLOUD)_|GCLOUD_|CLOUDSDK_|CLOUD_ML_|VERTEX_|AZURE_(?:CLIENT|TENANT|AUTHORITY|FEDERATED|USERNAME|PASSWORD))/i;
+/** Whether a variable with this name says who signs in or where requests go. */
+type Names = (name: string) => boolean;
+const named = (...patterns: RegExp[]): Names => (name) => patterns.some((pattern) => pattern.test(name));
 /**
  * The folder each program uses while nothing names another one, the variable that names one, and the names of
  * variables that say who signs in or where requests go. A run has no tools, so what is for a tool or for another
  * program does not count.
  */
-const CLAUDE = ['.claude', 'CLAUDE_CONFIG_DIR', [ANY_PROGRAM, CLOUDS, /ANTHROPIC|CLAUDE/i]] as const;
-const PROGRAMS: Readonly<Record<string, readonly [folder: string, variable: string, account: readonly RegExp[]]>> = {
-  claudeAgent: CLAUDE, claude: CLAUDE, codex: ['.codex', 'CODEX_HOME', [ANY_PROGRAM, /OPENAI|CODEX|CHATGPT/i]],
+const CLAUDE = ['.claude', 'CLAUDE_CONFIG_DIR', named(ANY_PROGRAM, CLOUDS, /ANTHROPIC|CLAUDE/i)] as const;
+const PROGRAMS: Readonly<Record<string, readonly [folder: string, variable: string, account: Names]>> = {
+  claudeAgent: CLAUDE, claude: CLAUDE, codex: ['.codex', 'CODEX_HOME', named(ANY_PROGRAM, /OPENAI|CODEX|CHATGPT/i)],
 };
+/** Those of Antigravity. T3 gives each of its plans a folder, and takes some variables away before it starts one. */
+const GOOGLE = named(ANY_PROGRAM, /^(?:AGY|ANTIGRAVITY|JETSKI|B?AICODE|GEMINI|GOOGLE|GCLOUD|CLOUDSDK|CLOUD_CODE)_|_(?:ENDPOINT|OVERRIDE)_URL$/i);
+const ANTIGRAVITY: Names = (name) => GOOGLE(name) && !takenOut(name);
 /** Launch arguments that do the same. */
 const OWN_ROUTE =
   /(?:^|\s)(?:--(?:settings|setting-sources|bare|profile|oss|local-provider)(?![\w-])|-p)|\bprofiles?\s*[.=]|model_provider|_base_url|credentials_store/;
 
 /** Why tidying cannot use a plan that T3 has, and what to do. No value of a setting is in here, only the name of a variable. */
-export const OTHER_AGENT: PlanProblem = { reason: 'Tidying runs on Claude and Codex plans only.', advice: null };
+export const OTHER_AGENT: PlanProblem = { reason: 'Tidying runs on Claude, Codex and Antigravity plans only.', advice: null };
 export const TURNED_OFF: PlanProblem = { reason: 'It is turned off in T3.', advice: 'Turn it on there.' };
 export const UNCLEAR: PlanProblem = { reason: "T3's settings do not say how it starts.", advice: 'Restart T3, then check again.' };
 const UNREAD: PlanProblem = {
@@ -718,6 +725,10 @@ const FOLDER: PlanProblem = { reason: 'Its folder has to be inside your home fol
 const PROGRAM: PlanProblem = { reason: 'Its Binary path in T3 is no full path.', advice: 'Enter the full path there.' };
 const OWN_ARGUMENTS: PlanProblem = {
   reason: 'Tidying cannot use its launch arguments from T3.', advice: 'A plan without them can tidy.',
+};
+/** A key costs money for each use. That of a company needs a project as well, and no run on one was tried. */
+const OTHER_SIGN_IN: PlanProblem = {
+  reason: 'Its sign-in method in T3 is not "Google account".', advice: 'An Antigravity plan that has it can tidy.',
 };
 const secretOf = (variable: string): PlanProblem => ({
   reason: `Only T3 can read its secret variable ${variable}.`, advice: 'A plan that signs in without it can tidy.',
@@ -731,14 +742,14 @@ const signInOf = (id: string): PlanProblem => ({
 });
 
 /** The variables T3 gives a plan, and the name of a secret one, by `account`, without which a run could use another account. */
-function variablesOf(instance: Json, account: readonly RegExp[] = []): { variables: Record<string, string>; secret: string | null } {
+function variablesOf(instance: Json, account: Names): { variables: Record<string, string>; secret: string | null } {
   const variables: Record<string, string> = {};
   let secret: string | null = null;
   for (const item of list(instance.environment).map(record)) {
     const { name, value } = item;
     if (typeof name !== 'string' || !/^[a-z_][a-z0-9_]*$/i.test(name)) continue;
     if (item.sensitive || item.valueRedacted || item.secret !== undefined) {
-      if (account.some((names) => names.test(name))) secret ??= name;
+      if (account(name)) secret ??= name;
     } else {
       variables[name] = typeof value === 'string' ? value : '';
     }
@@ -764,7 +775,8 @@ export function resolveProviderHomePath(config: Config, providerInstanceId: stri
   if (!usual && driver !== 'antigravity') return OTHER_AGENT;
   const options = record(instance.config);
   if (driver === 'codex' && options.setupMode === 'managed') return signInOf(providerInstanceId);
-  const { variables, secret } = variablesOf(instance, usual?.[2]);
+  if (driver === 'antigravity' && (options.authMethod || 'oauth-personal') !== 'oauth-personal') return OTHER_SIGN_IN;
+  const { variables, secret } = variablesOf(instance, usual ? usual[2] : ANTIGRAVITY);
   if (secret) return secretOf(secret);
   if (typeof options.launchArgs === 'string' && OWN_ROUTE.test(options.launchArgs)) return OWN_ARGUMENTS;
 
