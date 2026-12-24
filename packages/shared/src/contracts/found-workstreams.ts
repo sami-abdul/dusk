@@ -1,0 +1,151 @@
+import type { TrackerIssue, TrackerPullRequest } from './workstreams.js';
+
+/**
+ * What the person is working on, as Dusk found it over their machines, repositories and trackers.
+ * Setup's workstreams step and the Workstreams page read this. The tracker board of `workstreams.ts`
+ * and the thread rows called `Workstream` in `types.ts` are older and stay as they are.
+ */
+
+/** An area of work, such as a client or a product. One from the settings file is a context and has its ID. */
+export interface WorkGroup {
+  id: string;
+  name: string;
+  hidden: boolean;
+}
+
+/** How a workstream stands, the one that needs the person first. */
+export const WORKSTREAM_STANDINGS = ['needs_you', 'moving', 'waiting', 'quiet'] as const;
+export type WorkstreamStanding = (typeof WORKSTREAM_STANDINGS)[number];
+
+/** `t3_project` is a T3 project that has no repository. One that has a repository is shown as that repository. */
+export const WORK_PLACE_KINDS = ['repository', 'linear', 'plane', 't3_project'] as const;
+export type WorkPlaceKind = (typeof WORK_PLACE_KINDS)[number];
+
+/** Where a workstream lives. Threads are never listed as places. */
+export interface WorkPlace {
+  id: string;
+  kind: WorkPlaceKind;
+  /** As its own tool shows it. Here a repository's name is right. */
+  name: string;
+  url: string | null;
+}
+
+/** One thing the person is working on. */
+export interface FoundWorkstream {
+  /** Stays the same for good. It is never made from the name. */
+  id: string;
+  groupId: string;
+  /** What the person would call it when they talk to a colleague, such as "Patient app". */
+  name: string;
+  /** Who gave it that name. */
+  namedBy: 'person' | 'plan' | 'rule';
+  pinned: boolean;
+  hidden: boolean;
+  standing: WorkstreamStanding;
+  /** Where it stands, in one line. Null when there is nothing to say. */
+  status: string | null;
+  /** The next step, when a task or a pull request names one. */
+  next: string | null;
+  /** The people it waits on. */
+  waitsOn: string[];
+  /** How many asks of its threads are open in the Inbox. */
+  asks: number;
+  /** The cards of those asks, the most urgent first, so that a press on the number can open them there. */
+  askCards: string[];
+  counts: { threads: number; tasks: number; pullRequests: number };
+  places: WorkPlace[];
+  /** When anything last moved in it. */
+  movedAt: string | null;
+}
+
+/** Why the plan did not sort the list on screen. */
+export const WORKSTREAMS_WITHOUT_PLAN = ['no_plan', 'no_room', 'no_answer'] as const;
+
+export interface WorkstreamsFinding {
+  /**
+   * `never`: nothing was looked for yet. `reading`: the machines and trackers are read. `asking`: the plan
+   * sorts and names. `done` and `failed` are about the last look, and the list of the look before stays.
+   */
+  state: 'never' | 'reading' | 'asking' | 'done' | 'failed';
+  /** Who sorted the list on screen. Null while there is none. */
+  by: 'plan' | 'rules' | null;
+  /** The plan's name, while it is asked and after it sorted. */
+  plan: string | null;
+  /** Null when the plan sorted the list, and as long as nobody can tell. */
+  reason: (typeof WORKSTREAMS_WITHOUT_PLAN)[number] | null;
+  /** The same in words for the person, with what they can do about it. */
+  note: string | null;
+  foundAt: string | null;
+  /** Machines whose threads have not arrived, by name. Their work is not in the list. */
+  missing: string[];
+}
+
+/** `GET /api/workstreams`, and what every change answers with. */
+export interface WorkstreamsAnswer {
+  /** In the order to show them. Hidden ones too, and ones that nothing is in. */
+  groups: WorkGroup[];
+  /** In the order to show them within their group. Hidden ones too. */
+  workstreams: FoundWorkstream[];
+  finding: WorkstreamsFinding;
+  /** How many threads and projects came since and wait for the next look. */
+  unsorted: number;
+}
+
+/**
+ * `workstreams_found` on the live stream: the list changed, or how far the finding is. An open window then
+ * reads `GET /api/workstreams` again.
+ */
+export interface WorkstreamsFoundEvent {
+  state: WorkstreamsFinding['state'];
+}
+
+/** What a change of the person's answers with. */
+export interface WorkstreamsChanged extends WorkstreamsAnswer {
+  /** The ID of the group or workstream that this call made. */
+  made?: string;
+  /** Takes a merge or a moved place back, sent to `POST /api/workstreams/undo`, until the next change. */
+  undo?: string;
+}
+
+/** `GET /api/workstreams/:id`, read when one is opened. */
+export interface FoundWorkstreamDetail extends FoundWorkstream {
+  tasks: TrackerIssue[];
+  /** All of them, those that belong to a task too. */
+  pullRequests: TrackerPullRequest[];
+}
+
+/** The longest name of a workstream or a group. */
+export const WORK_NAME_MAX = 60;
+
+/** `PATCH /api/workstreams/:id`. Only what it names changes. */
+export interface WorkstreamChange {
+  /** Null goes back to the name that Dusk found. */
+  name?: string | null;
+  groupId?: string;
+  pinned?: boolean;
+  hidden?: boolean;
+}
+
+/** `POST /api/workstreams/:id/merge`. Everything of that workstream goes into this one. */
+export interface WorkstreamMerge {
+  into: string;
+}
+
+/** `PATCH /api/workstreams/places/:placeId`: into another workstream, or into a new one. */
+export type WorkPlaceMove = { workstreamId: string } | { newName: string; groupId: string };
+
+/** `POST /api/workstreams/groups` */
+export interface WorkGroupMake {
+  name: string;
+}
+
+/** `PATCH /api/workstreams/groups/:id` */
+export interface WorkGroupChange {
+  name?: string;
+  hidden?: boolean;
+}
+
+/** `POST /api/workstreams/undo` */
+export interface WorkstreamsUndo {
+  undo: string;
+}

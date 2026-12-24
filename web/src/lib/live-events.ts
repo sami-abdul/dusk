@@ -10,6 +10,28 @@ type WorkstreamsListener = (event: WorkstreamsUpdatedEvent) => void;
 const timelineListeners = new Set<TimelineListener>();
 const snapshotListeners = new Set<SnapshotListener>();
 const workstreamsListeners = new Set<WorkstreamsListener>();
+const foundListeners = new Set<() => void>();
+
+/**
+ * Calls the listener when the list of found workstreams changed, or how far the finding is. It also calls
+ * when the stream is back after a break, since a change may have come in between.
+ */
+export function subscribeWorkstreamsFound(listener: () => void): () => void {
+  foundListeners.add(listener);
+  return () => {
+    foundListeners.delete(listener);
+  };
+}
+
+export function notifyWorkstreamsFound(): void {
+  for (const listener of foundListeners) {
+    try {
+      listener();
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
 
 export function subscribeWorkstreamsUpdated(listener: WorkstreamsListener): () => void {
   workstreamsListeners.add(listener);
@@ -138,6 +160,8 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
     opts.createEventSource ?? ((targetUrl: string) => new EventSource(targetUrl));
 
   let active = true;
+  /** A stream was open before, so one that opens now is back after a break. */
+  let openedBefore = false;
   let startedAt = 0;
   /** The last sign of the state while it is on its way, with an answer or as the first event. */
   let fillingSince: number | null = null;
@@ -229,6 +253,8 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
       if (!active || es !== source) return;
       fillingSince = Date.now();
       armWatchdog();
+      if (openedBefore) notifyWorkstreamsFound();
+      openedBefore = true;
     };
 
     source.addEventListener('heartbeat', () => {
@@ -273,6 +299,12 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): ManagedSse
       if (!active || es !== source) return;
       recordLiveActivity();
       opts.onWorkstreamsUpdatedData?.((ev as MessageEvent).data);
+    });
+
+    source.addEventListener('workstreams_found', () => {
+      if (!active || es !== source) return;
+      recordLiveActivity();
+      notifyWorkstreamsFound();
     });
 
     source.addEventListener('catalog', (ev) => {

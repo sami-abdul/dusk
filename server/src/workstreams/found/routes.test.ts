@@ -1,0 +1,99 @@
+import Fastify from 'fastify';
+import { workstreamsAnswerSchema, workstreamsChangedSchema } from '@dusk/shared/schemas';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { STARTING_WORKSPACES } from '../../config.js';
+import { Store } from '../../db.js';
+import { createApp } from '../../index.js';
+import type { MachineThreadList } from '../../t3-host/aggregator.js';
+import type { WorkstreamsFoundEvent } from '../../types.js';
+import { registerFoundWorkstreamsRoutes } from './routes.js';
+import { FoundWorkstreams } from './service.js';
+
+const machine = (label: string, state: MachineThreadList['state']): MachineThreadList =>
+  ({ environmentId: `env-${label.toLowerCase()}`, label, state, threads: [] });
+
+describe('the calls for found workstreams', () => {
+  let machines: MachineThreadList[];
+  let told: WorkstreamsFoundEvent[];
+  let app: ReturnType<typeof Fastify>;
+  let store: Store;
+
+  beforeEach(() => {
+    machines = [];
+    told = [];
+    app = Fastify();
+    store = new Store(':memory:');
+    registerFoundWorkstreamsRoutes(app, new FoundWorkstreams({
+      store, config: { workspaces: STARTING_WORKSPACES }, machines: () => machines, announce: (event) => told.push(event),
+    }));
+  });
+  afterEach(() => app.close());
+
+  const read = async () => workstreamsAnswerSchema.strict().parse((await app.inject('/api/workstreams')).json());
+  const send = async (method: 'POST' | 'PATCH', url: string, payload: object = {}) =>
+    app.inject({ method, url: `/api/workstreams${url}`, payload });
+
+  it('says that nothing was looked for yet, with the groups there are and the machines that are missing', async () => {
+    machines = [machine('Studio', 'offline'), machine('Laptop', 'read'), machine('Attic', 'off'), machine('Desk', 'sending')];
+    expect(await read()).toEqual({
+      groups: [{ id: 'work', name: 'Work', hidden: false }, { id: 'personal', name: 'Personal', hidden: false }],
+      workstreams: [],
+      finding: { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null, missing: ['Studio', 'Desk'] },
+      unsorted: 0,
+    });
+    expect((await app.inject('/api/workstreams')).headers['cache-control']).toBe('private, no-store');
+  });
+
+  it('adds, renames and hides a group, keeps it over a restart and tells the other windows', async () => {
+    const added = workstreamsChangedSchema.strict().parse((await send('POST', '/groups', { name: '  Northwind\t\n shop ' })).json());
+    expect(added.groups.at(-1)).toEqual({ id: added.made, name: 'Northwind shop', hidden: false });
+    await send('PATCH', `/groups/${added.made}`, { name: 'Northwind', hidden: true });
+    await send('PATCH', '/groups/personal', { name: 'Home' });
+    expect(told).toHaveLength(3);
+
+    const again = new FoundWorkstreams({ store, config: { workspaces: STARTING_WORKSPACES }, machines: () => [] });
+    expect(again.answer().groups).toEqual([
+      { id: 'work', name: 'Work', hidden: false },
+      { id: 'personal', name: 'Home', hidden: false },
+      { id: added.made, name: 'Northwind', hidden: true },
+    ]);
+  });
+
+  it.each([
+    ['PATCH', '/gone', { pinned: true }],
+    ['POST', '/gone/merge', { into: 'other' }],
+    ['PATCH', '/places/gone', { workstreamId: 'other' }],
+    ['PATCH', '/groups/gone', { hidden: true }],
+    ['POST', '/undo', { undo: 'gone' }],
+  ] as const)('answers 404 in words for something that is gone: %s %s', async (method, url, payload) => {
+    const response = await send(method, url, payload);
+    expect(response.statusCode).toBe(404);
+    expect(response.json().message).toMatch(/^This .+\.$/);
+    expect(told).toEqual([]);
+  });
+
+  it('answers 404 for the detail of one that is gone', async () => {
+    expect((await app.inject('/api/workstreams/gone')).statusCode).toBe(404);
+  });
+});
+
+describe('the found workstreams in the whole app', () => {
+  it('refuses a name nobody can read with the reason, and leaves the tracker board alone', async () => {
+    const { app } = await createApp({ dbPath: ':memory:', disableTimer: true, trackerDeps: { runGh: async () => '[]' } });
+    try {
+      const refused = async (name: unknown) => {
+        const response = await app.inject({ method: 'POST', url: '/api/workstreams/groups', payload: { name } });
+        expect(response.statusCode).toBe(400);
+        return response.json().error as string;
+      };
+      expect(await refused('   ')).toContain('Type a name first.');
+      expect(await refused('North\u0007wind')).toContain('control characters');
+      expect(await refused('x'.repeat(61))).toContain('60');
+      expect(await refused(undefined)).toBeTruthy();
+      expect((await app.inject('/api/workstreams')).json()).toMatchObject({ workstreams: [], finding: { state: 'never' } });
+      expect((await app.inject('/api/workstreams/tracker')).json()).toMatchObject({ configured: [], workstreams: [] });
+    } finally {
+      await app.close();
+    }
+  });
+});

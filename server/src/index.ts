@@ -90,6 +90,8 @@ import { unsortable } from './collectors/signed-in-trackers.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
 import { applyStartingWorkspaces, fallbackWorkspaceId, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
+import { registerFoundWorkstreamsRoutes } from './workstreams/found/routes.js';
+import { FoundWorkstreams } from './workstreams/found/service.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
@@ -2220,6 +2222,11 @@ export async function createApp(opts?: {
     refreshMs: opts?.disableTimer ? 0 : WORKSTREAMS_REFRESH_MS,
     ...opts?.trackerDeps,
   });
+  registerFoundWorkstreamsRoutes(app, new FoundWorkstreams({
+    store, config,
+    machines: () => environments.threadLists(),
+    announce: (event) => pages.send('workstreams_found', event),
+  }));
 
   // Full live snapshot. `?includeHidden=1` returns the rows of hidden contexts too.
   app.get('/api/snapshot', async (req, reply) => {
