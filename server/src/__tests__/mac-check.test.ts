@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BRAND } from '@dusk/shared/brand';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 /* What scripts/mac-check can get wrong without a Mac: the README it follows, its parts and its answer. */
 
@@ -20,6 +20,7 @@ const { readResults, statusName } = await load('results.mjs');
 const { download, insist, installWith, typeLines } = await load('outside.mjs');
 const { openPage, realFaults } = await load('browsers.mjs');
 const { allBack, closes, Report } = await load('report.mjs');
+const { lookAtScreen } = await load('screen.mjs');
 const { runWatched } = await load('watched.mjs');
 const plan = (...args: string[]) => execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), ...args], { encoding: 'utf8', env: {} });
 
@@ -294,6 +295,25 @@ describe('the parts of the Mac check', () => {
     page.emit('console', { type: () => 'error', text: () => 'Failed to load resource: 404', location: () => ({ url: 'http://127.0.0.1:8470/icon.svg' }) });
     expect(faults.at(-1)).toBe('console: Failed to load resource: 404 at http://127.0.0.1:8470/icon.svg, in "All is back"');
     fs.rmSync(folder, { recursive: true });
+  });
+
+  it('look at the screen once more when it gave no picture', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-screen-'));
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+      fs.rmSync(folder, { recursive: true });
+    });
+    const program = (name: string, lines: string) => fs.writeFileSync(path.join(folder, name), `#!/bin/sh\n${lines}\n`, { mode: 0o755 });
+    // The command of macOS fails the first time, and the program that reads the words is there already.
+    program('screencapture', `[ -e '${folder}/tried' ] && echo 'a picture' > "$4" && exit\ntouch '${folder}/tried'\necho 'could not create image from display' >&2\nexit 1`);
+    program('screen', `echo '{"codes":0,"words":[{"text":"Allow"},{"text":"downloads?"}]}' > "$2"`);
+    vi.stubEnv('PATH', `${folder}:${process.env.PATH}`);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const kept = path.join(folder, 'kept.jpg');
+    expect(lookAtScreen(kept, { temp: folder, pauseMs: 1 }).text).toBe('Allow\ndownloads?');
+    expect(fs.readFileSync(kept, 'utf8')).toBe('a picture\n');
+    expect(log.mock.calls).toEqual([[expect.stringContaining('could not create image from display')]]);
   });
 
   it('go on when a program they ask goes away at that moment', () => {
