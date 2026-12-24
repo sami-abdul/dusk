@@ -320,9 +320,38 @@ describe('The default, taken at one press', () => {
     expect([await take(), row(), outgoing().map(({ request }) => request.to)]).toEqual(['Waiting', undefined, ['reply', 'decide']]);
     expect(cardToast.warning).toHaveBeenCalledWith('Waiting for an earlier message', expect.anything());
     // Its button says so until the message is gone.
-    expect(pane.gone).toBe(0);
+    expect([pane.gone, [...pane.standing]]).toEqual([0, [[0, 'Waiting']]]);
     await edit(outgoing()[1]);
-    expect([pane.gone, outgoing().length]).toEqual([1, 1]);
+    expect([pane.gone, outgoing().length, pane.standing.size]).toEqual([1, 1, 0]);
+  });
+
+  it('is told of at its question also when T3 refuses it long after the press, and until the message is gone', async () => {
+    await show(linked());
+    await on(() => pane.decision.setChoice(1, 'default'));
+    await on(() => pane.decision.setChoice(2, 'override'));
+    await on(() => pane.decision.setText(2, 'I do'));
+    await press();
+    expect(pane.standing.size).toBe(0);
+    await stop();
+    expect([...pane.standing]).toEqual([[1, 'Not sent'], [2, 'Not sent']]);
+    await stop({ mayHaveArrived: true });
+    expect([...pane.standing]).toEqual([[1, 'Not confirmed'], [2, 'Not confirmed']]);
+    await edit(outgoing()[0]);
+    expect(pane.standing.size).toBe(0);
+  });
+
+  it('says that nothing was sent only as long as the notice that says why, where the reply box took nothing', async () => {
+    let now = 10_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    await show(one());
+    await show(one({ askMessageId: 'ask-2', body: 'Red or green?' }));
+    vi.useFakeTimers();
+    expect([await take(), outgoing(), pane.gone]).toEqual(['Not sent', [], 0]);
+    await on(() => vi.advanceTimersByTime(4_000));
+    vi.useRealTimers();
+    expect(pane.gone).toBe(1);
+    now += LOOK_MS;
+    expect([await take(), outgoing().length]).toEqual([undefined, 1]);
   });
 });
 

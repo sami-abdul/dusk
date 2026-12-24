@@ -43,6 +43,7 @@ function machineHealth({ view, downMs, tookNone }: MachineInput, readsHistory: b
   const isShown = thisDevice && readsHistory && isAway;
   return {
     id, name, kind, thisDevice, route, state: isShown ? 'history' : shown,
+    ...(isShown && shown === 'refused' && { refused: true as const }),
     reason: ASLEEP.has(reason) || closed || (isShown && shown === 'asleep') ? null : reason,
     // One that answers again is on its way, however long it was away. Not when that has come to nothing before.
     silent: (down || status === 'compatibility') && (state !== 'connecting' || tookNone) && downMs >= SILENT_MS,

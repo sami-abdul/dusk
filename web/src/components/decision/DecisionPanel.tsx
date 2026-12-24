@@ -67,6 +67,8 @@ export interface DecisionPanelProps {
   onSendSelections: (selections: DecisionSelection[]) => Promise<string | undefined>;
   /** Counts the messages that did not go out and are gone since, so that a button stops speaking of them. */
   gone?: number;
+  /** Where the answers stand that wait here and do not go out by themselves, each at its question. */
+  standing?: ReadonlyMap<number, string>;
   /** The plan still reads what the message asks. The questions are there, and the place of their buttons waits. */
   reads?: boolean;
   /** Opens the conversation in Comms with somebody that a question is about. */
@@ -118,6 +120,7 @@ export function DecisionPanel({
   onSend,
   onSendSelections,
   gone = 0,
+  standing,
   reads: planReads = false,
   onOpenComms,
   onUndoMove,
@@ -401,7 +404,7 @@ export function DecisionPanel({
         busy={busy}
         atOnce={fresh && row.index === stable.current.alone}
         going={mine(atOnce ?? undefined)}
-        stands={mine(stood?.key) ? stood!.stands : became}
+        stands={mine(stood?.key) ? stood!.stands : became ?? (entry.choice === null ? standing?.get(row.index) ?? null : null)}
         reads={reads}
         line={lines.get(row.index)}
         rides={asksOnce ? ridesWords({ hasNote, files: fileCount, lane }) : ''}

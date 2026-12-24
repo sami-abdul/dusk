@@ -54,17 +54,27 @@ const given = (answers: DecisionSelection[]) => JSON.stringify(answers.map(
     [reading, expectedAsk, expectedContext, expectedDefaultAction, expectedPriorAnsweredAt]
 ));
 
+/** How long a button says that nothing was sent where nothing waits to be sent: as long as the notice that says why. */
+const SAYS_SO_MS = 4_000;
+
+export interface SendAtOnce {
+  sendAtOnce: (selections: DecisionSelection[]) => Promise<NotOut | undefined>;
+  /** Goes up when a message that a button calls not sent is no longer there, so that it stops saying so. */
+  gone: number;
+  /**
+   * For each question whose answer does not go out by itself, by its place on the card: where that one stands. T3 can refuse
+   * one long after its press.
+   */
+  standing: ReadonlyMap<number, NotOut>;
+}
+
 /**
  * Sends answers at one press, for a button that then says "Sent". It ends with the word for where they stand when they
  * do not go out by themselves.
  *
- * The same answers never wait twice: another press sends the message that stopped again, under its ID. `gone` goes up
- * when one that a button calls not sent is no longer there, so that it stops saying so.
+ * The same answers never wait twice: another press sends the message that stopped again, under its ID.
  */
-export function useSendAtOnce(
-  card: InboxCard,
-  { submit, dirty }: Pick<CardReplyState, 'submit' | 'dirty'>
-): { sendAtOnce: (selections: DecisionSelection[]) => Promise<NotOut | undefined>; gone: number } {
+export function useSendAtOnce(card: InboxCard, { submit, dirty }: Pick<CardReplyState, 'submit' | 'dirty'>): SendAtOnce {
   const [gone, setGone] = useState(0);
   const notOut = useRef<string | null>(null);
   // The card is drawn again with every change of its messages.
@@ -73,6 +83,12 @@ export function useSendAtOnce(
     notOut.current = null;
     setGone((count) => count + 1);
   });
+
+  /** The reply box took nothing, such as right after the ask changed, so nothing lies anywhere that a button could tell of later. */
+  const heldBack = (): NotOut => {
+    setTimeout(() => setGone((count) => count + 1), SAYS_SO_MS);
+    return 'Not sent';
+  };
 
   const sendAtOnce = async (selections: DecisionSelection[]) => {
     const same = said(selections);
@@ -107,7 +123,7 @@ export function useSendAtOnce(
         exact.again?.();
       } else {
         exact.drop?.();
-        if (!submit(selections)) return 'Not sent';
+        if (!submit(selections)) return heldBack();
       }
     } else if (overlapping.length > 0) {
       // An earlier multi-question message stopped (e.g. another window answered one of its questions). Drop it when
@@ -122,10 +138,10 @@ export function useSendAtOnce(
       if (!replaceable) return warn(overlapping.at(-1)!);
       notOut.current = null;
       for (const message of overlapping) message.drop?.();
-      if (!submit(selections)) return 'Not sent';
+      if (!submit(selections)) return heldBack();
     } else {
       notOut.current = null;
-      if (!submit(selections)) return 'Not sent';
+      if (!submit(selections)) return heldBack();
     }
     const mine = find();
     if (mine?.stands === 'Waiting') {
@@ -137,5 +153,7 @@ export function useSendAtOnce(
     notOut.current = mine?.stands ? mine.id : null;
     return mine?.stands;
   };
-  return { sendAtOnce, gone };
+  // The newest message counts for a question that two of them answer.
+  const standing = new Map(messagesOf(card).flatMap(({ answers = [], stands }) => answers.flatMap(({ index }) => (stands ? [[index, stands] as const] : []))));
+  return { sendAtOnce, gone, standing };
 }

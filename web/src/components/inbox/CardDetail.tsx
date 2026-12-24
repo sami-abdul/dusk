@@ -371,7 +371,7 @@ export function CardDetail({
     flushSync(() => outbox.edit(id, reply));
     composerRef.current?.focus();
   };
-  const { sendAtOnce, gone } = useSendAtOnce(card, reply);
+  const { sendAtOnce, gone, standing } = useSendAtOnce(card, reply);
 
   // ── Outbound draft: edited here, persisted across card/tab/workspace switches, never sent by the app ──
   const originalDraft = typeof card.metadata.draftBody === 'string' ? card.metadata.draftBody.trim() : '';
@@ -910,6 +910,7 @@ export function CardDetail({
       onSend={() => reply.submit()}
       onSendSelections={sendAtOnce}
       gone={gone}
+      standing={standing}
       reads={reads}
       onOpenComms={onOpenComms}
       onUndoMove={(index, move) => void actions.runAction(`move:${index}`, 'undo', async () => {
@@ -1122,7 +1123,7 @@ export function CardDetail({
 
       {newer && onOpenCard && <NewerInThread card={newer} onOpen={() => onOpenCard(newer.id)} />}
       {away && (timeline.error || open) ? (
-        <MachineAway away={away} answers={open && linked && !elsewhere && !source?.readOnly} nowMs={nowMs} />
+        <MachineAway away={away} answers={open && linked && !elsewhere && !source?.readOnly} draft={isDraftCard} nowMs={nowMs} />
       ) : timeline.error && (
         <div
           role="alert"

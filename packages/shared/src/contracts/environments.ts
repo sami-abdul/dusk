@@ -190,6 +190,8 @@ export interface MachineHealth extends Pick<MachineConnection, 'state' | 'route'
   thisDevice: boolean;
   /** It has had no connection for a minute or more and none is on its way, so this is more than a short break. */
   silent: boolean;
+  /** With `history`: T3 there ended the connection, and does not let this app in again before the person connects it. */
+  refused?: true;
   /** When it last answered, for a machine that does not answer now. */
   lastSuccessAt: string | null;
 }

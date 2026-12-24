@@ -86,6 +86,14 @@ describe('the only question', () => {
     expect(byAttr(out.view(), 'data-choice-button', 'offered:0').disabled).toBe(true);
   });
 
+  it('says so too when T3 refused the answer long after the press, until something else is chosen', async () => {
+    const { row, state } = await questions(asked([REVIEW, LIVE]), { standing: new Map([[0, 'Not sent']]) });
+    expect((await row(0)).markup()).toMatch(/role="status"[^>]*data-answer-stands[^>]*>Not sent/);
+    expect((await row(1)).markup()).not.toContain('data-answer-stands');
+    await act(async () => state().setChoice(0, 'offered', { choice: 'offered', offered: 0, label: 'Browser', says: 'browser' }));
+    expect((await row(0)).markup()).not.toContain('data-answer-stands');
+  });
+
   it('shows what an answer does that reaches people, and sends it only with the second press', async () => {
     const { press, sent, row, onSend, selections } = await questions(asked([LIVE]), { hasNote: true, fileCount: 2, lane: 'max' });
     await press(0, 'offered:0');
