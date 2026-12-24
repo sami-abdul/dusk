@@ -186,7 +186,7 @@ export function OutgoingRows({ card, shown, onSent, onEdit }: OutgoingRowsProps)
     if (isUnstored(id)) delivery.why = [delivery.why, 'Keep this page open until it is sent.'].filter(Boolean).join(' ');
     const off = delivery.busy;
     return (
-      <Row key={id} id={id} at={at} text={text} delivery={delivery}>
+      <Row key={id} id={id} at={message.pressedAt ?? at} text={text} delivery={delivery}>
         {delivery.state !== 'sending' && (
           <>
             {/* About a draft that something came after, the card itself asks first. */}
@@ -217,7 +217,7 @@ export function OutgoingRows({ card, shown, onSent, onEdit }: OutgoingRowsProps)
       {/* The conversation shows the message where this one stood, so this one fades without room of its own. */}
       <AnimatePresence initial={false} mode="popLayout">
         {rows.map((one) =>
-          'request' in one ? rowOf(one) : <Row key={one.id} id={one.id} at={one.at} text={one.text} delivery={{ state: 'sent', label: 'Sent' }} />
+          'request' in one ? rowOf(one) : <Row key={one.id} id={one.id} at={one.pressedAt ?? one.at} text={one.text} delivery={{ state: 'sent', label: 'Sent' }} />
         )}
       </AnimatePresence>
     </div>

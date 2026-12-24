@@ -163,6 +163,11 @@ describe('the messages under a conversation', () => {
     await call(() => { noteArrival(outgoing()[0], 't3-red'); write('And bold'); });
     await call(() => { noteArrival(outgoing()[0], 't3-bold'); clock.mockReturnValue(Date.now() - 60_000); write('More'); });
     expect(rows(page).map(([text]) => text)).toEqual(['Red', 'And bold', 'More']);
+    // Each says when the person pressed Send.
+    const times = () => [...page.markup().matchAll(/datetime="([^"]+)"/gi)].map(([, at]) => Date.parse(at) - Date.now());
+    expect(times().at(-1)).toBe(0);
+    await call(() => { noteArrival(outgoing()[0], 't3-more'); });
+    expect(times().at(-1)).toBe(0);
     clock.mockRestore();
   });
 
