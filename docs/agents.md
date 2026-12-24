@@ -12,7 +12,7 @@ Dusk reads the last thing an agent wrote in a thread and makes a card when it wa
 | stops with an error | A card that says so, and an alert |
 | only reports what it did | No card |
 
-The card of a question stays until you answer it in Dusk or write in its thread in T3. It also goes when the agent asks something newer, or ends a message with one of the lines below, all but `RUNNING`. It stays when you ask something back in Dusk, and when the agent goes on by itself, for example because a test in the background ends. What one agent asks another makes no card.
+The card of a question stays until you answer it in Dusk or write in its thread in T3. It also goes when the agent asks something newer, with or without the lines below, or ends the same turn with `DONE`. It stays when you ask something back in Dusk, and when the agent goes on by itself, for example because a test in the background ends, whatever it writes then. What one agent asks another makes no card.
 
 When you connect a computer, its questions of the last three days come along.
 

@@ -32,7 +32,7 @@ A paired machine's threads come in over T3's own connection. `asks.ts` keeps wha
 
 **A `DONE` closes only what its own run asked.** A question with closing lines has that rule already, and `settles` decides it for both. The first version took any `DONE` for the end of all before it. But a schedule, a helper or another agent leads to a `DONE` too, and that says nothing to a question from an earlier run. A `DONE` from before the machine was connected still closes, so an old thread brings no question that its agent has long passed over. For this the first connection counts, because what was asked while T3 had signed Dusk out must not be lost.
 
-**`RUNNING` ends nothing.** It says only that the agent goes on. A `Needs operator:` line under it makes no card today, so closing the question would leave the person with nothing. When such a line makes a card, it takes the question's place like the other closing lines: `takesOver` asks the same function that opens the card.
+**`RUNNING` ends nothing, and neither does a failure that needs nothing.** `RUNNING` says only that the agent goes on. A `Needs operator:` line under it makes no card today, so closing the question would leave the person with nothing. `FAILED` with nothing needed tells of its own run, and the question from before that is as open as it was. Once such lines have a card because they ask for something, they take the question's place like the other closing lines: `takesOver` asks the same function that opens the card.
 
 **An answer to one card is no answer to the other.** A question and a failed run of the same thread can both have a card. "Try again" on the failed run says nothing to the question, so that stays. Words that the person writes in T3 count for both, because nothing there says which one they are for.
 
@@ -54,6 +54,8 @@ A paired machine's threads come in over T3's own connection. `asks.ts` keeps wha
 
 **Put away and closed are two things.** While T3 asks something itself in the thread, or closing lines have a card, the question has none: one card for one stop. The same holds for the card of a failed run that asked the question itself. It closes with a note of its own, `behind_another_ask`, and opens again by itself, without a second alert, when nothing else waits there. An approval says nothing to a question. The answer to one of T3's forms does: agents write what they want to know and then ask it with the form. So it closes the text before the form, and a form that T3 took away without an answer closes nothing.
 
+What stands in front is the other card, not what it asks. When the person puts that card away, or a rule of theirs hides it, T3 still waits for an answer to it, but nothing of the thread is on the list any more. So then the question has its turn. A version before this went by what was asked, and the question was lost with a card that the person was done with.
+
 **A run that fails later has its card next to the question.** A schedule, a helper or a test in the background can begin a run in a thread that waits for an answer, and that run can fail. A version before this showed the question alone. That hid a failure which Dusk reported before it knew such questions, and it kept hiding it after the person had put the question away. After a start the failed run had a card all the same, because T3's list comes before the messages. These are two stops, so both have a card, and one message of the person closes both. An offer waits until a later run got through, because its agent is done. That stays so when the person puts the failed run away: the work that the offer adds to is the work that failed.
 
 **A kind of its own.** The ask store calls such an ask `plain`. A Dusk from before this change that reads one finds no closing lines in its message and closes it.
@@ -67,7 +69,7 @@ A paired machine's threads come in over T3's own connection. `asks.ts` keeps wha
 ## Risks
 
 - A question that the agent settled by itself stays on the list until the person writes there or puts it away. Losing one is worse, and tidying clears such cards.
-- A question in plain words after closing lines that still wait has no card of its own. The thread has one already, whose conversation shows it. Mostly it is the same question once more, in other words. When the person answers that card, the later question counts as dealt with.
+- A question in plain words after closing lines that still wait has no card of its own. The thread has one already, whose conversation shows it. Mostly it is the same question once more, in other words. When the person answers that card, the later question counts as dealt with. When they put it away, the question comes up.
 - T3 sends the messages of the 75 newest steps of a thread and a few from before them. A question that was asked while Dusk was away, with more steps than that after it in later runs, is not among them, and Dusk never sees it. It is the same with closing lines. One that Dusk has seen stays on the list.
 - Languages: the question mark counts in all of them. Asks without one are known in English, German, Spanish, French, Japanese, Arabic and Hindi, with fewer ways of asking than in English.
 - An offer whose message does not say that the work is done looks like an ask, so it alerts.

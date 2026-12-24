@@ -509,7 +509,7 @@ export class EnvironmentAggregator {
   onReturned?: (cards: InboxCard[]) => void;
   /** Called at once with each of them, before `onReturned` tells of them. */
   onHeld?: (card: InboxCard) => void;
-  /** Those of a machine that nothing told of yet, such as from before this start. */
+  /** Those of a machine from before this start that nothing told of yet. */
   untold?: (environmentId: string) => readonly InboxCard[];
   /** Called when cards changed with no news from a machine, so the inbox is sent again. */
   onChanged?: () => void;
@@ -592,8 +592,7 @@ export class EnvironmentAggregator {
       // T3 sends each thread by itself after its list, but for those whose last message the list has.
       const left = event.threads.filter((row) => !row.latestVisibleMessage).map((row) => row.id);
       const until = event.threads.reduce((newest, row) => Math.max(newest, time(row.updatedAt), time(row.latestRunCompletedAt)), -Infinity);
-      const cards = new Set([...(host.back?.cards ?? []), ...(this.untold?.(id) ?? []).map((card) => card.id)]);
-      host.back = { left: new Set(left), until, cards, ends: host.back?.ends };
+      host.back = { left: new Set(left), until, cards: host.back?.cards ?? new Set(), ends: host.back?.ends };
     } else if (event.type === 'projection' || event.type === 'thread.removed') host.back?.left.delete(event.threadId);
     this.settle(host, ids, listed, fresh, window ?? null);
     this.file();

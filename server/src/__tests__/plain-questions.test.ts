@@ -622,12 +622,36 @@ describe('What an agent does after its question', () => {
     const d = await dusk(t3, ruleSince(0));
     await open(d, 'page');
     await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
-    await move(d, await byThread(d, 'New start page'), 'done');
+    const card = await byThread(d, 'New start page');
+    await move(d, card, 'done');
     const now = ran('page', 'New start page', logo, { by: BY_ITSELF[0][1], says: [QUESTION] });
     hold(t3, now);
     t3.send(t3.updated(now[0]));
     await vi.waitFor(async () => expect(await byThread(d, 'New start page')).toMatchObject({ status: 'open', askMessageId: 'page-2-1' }), { timeout: 5000 });
     await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
+    // It stays when they open the first card again.
+    await move(d, card, 'open');
+    t3.drop();
+    await vi.waitFor(() => expect(t3.state.sockets).toBe(2), { timeout: 5000 });
+    await later();
+    expect([await d.cards(), d.asks()]).toEqual([['page', 'page'], { 'page/page-1-1': 'open', 'page/page-2-1': 'open' }]);
+  });
+
+  it('leaves a later offer its quiet card when the person has answered it and opened its card again', async () => {
+    const t3 = await anotherMachine();
+    const answered: Run = { says: ['It is online.'] };
+    hold(t3, ran('page', 'New start page', ASKED));
+    const d = await dusk(t3);
+    await open(d, 'page');
+    const card = await byThread(d, 'New start page');
+    hold(t3, ran('page', 'New start page', ASKED, answered));
+    t3.drop();
+    await open(d);
+    await move(d, card, 'open');
+    hold(t3, ran('page', 'New start page', ASKED, answered, { by: BY_ITSELF[0][1], says: [OFFER] }));
+    t3.drop();
+    await open(d, 'page', 'page');
+    expect((await d.feed()).cards.map(({ priority }) => priority).sort()).toEqual(['low', 'normal']);
   });
 
   it('is no card when another agent began the run, because the question is for that agent', async () => {
@@ -805,16 +829,27 @@ describe('A machine that was away for a week', () => {
     const d = await dusk(t3, undefined, { quietHours: quiet });
     await open(d, 'page-0', 'page-1', 'page-2');
     await later();
+    // One is off the list for an approval when the machine comes back with one more, and has its card again after that.
+    const [row, messages, runs] = ran('page-1', 'Page 1', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
+    const approval = { id: 'request-1', kind: 'command', status: 'pending', createdAt: at(4) };
+    t3.hold({ ...row, pendingRuntimeRequest: approval }, messages, [approval]);
+    t3.state.runs.set('page-1', runs);
+    hold(t3, ran('page-3', 'Page 3', ASKED));
+    t3.drop();
+    await open(d, 'page-0', 'page-1', 'page-2', 'page-3');
+    expect(d.asks()).toMatchObject({ 'page-1/page-1-1-1': 'behind_another_ask', 'page-1/request-1': 'open' });
+    hold(t3, ran('page-1', 'Page 1', ASKED, { by: BY_ITSELF[0][1] }));
+    t3.drop();
+    await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'page-1/page-1-1-1': 'open', 'page-1/request-1': 't3_request_completed' }), { timeout: 5000 });
     // The person answers the newest, and Dusk starts again.
-    const { id } = await byThread(d, 'Page 2');
-    await d.call('POST', `/cards/${encodeURIComponent(id)}/status`, { status: 'done' });
+    await move(d, await byThread(d, 'Page 2'), 'done');
     await d.sync.syncNow();
     await d.close();
     expect(d.alerts).toEqual([]);
     const next = await dusk(t3, d.dbPath, { quietHours: { ...quiet, enabled: false } });
-    await open(next, 'page-0', 'page-1');
+    await open(next, 'page-0', 'page-1', 'page-3');
     await next.sync.syncNow();
-    await vi.waitFor(() => expect(alertWords().map(({ title }) => title)).toEqual(['Studio: 2 cards need you']));
+    await vi.waitFor(() => expect(alertWords().map(({ title }) => title)).toEqual(['Studio: 3 cards need you']));
     await next.sync.syncNow();
     await later();
     expect(next.alerts).toHaveLength(1);

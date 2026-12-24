@@ -57,7 +57,7 @@ When the message says that the asked work is done and only offers more, a card f
 ### Requirement: A Question Stays Until It Is Dealt With
 The newest question that an agent asked since the person last wrote in its thread SHALL stay on the list, whatever the agent does after it. A message of the person SHALL close it, and a newer question of the agent SHALL take its place, also one with closing lines. An offer SHALL NOT take the place of a question. A question that the person asks back in the Inbox SHALL NOT close it, neither SHALL what the agent replies to that, nor an answer in the Inbox to another card of the thread.
 
-`RUNNING` SHALL NOT close it. A `DONE` SHALL close it only when the agent wrote both in one run with no message in between, as with a question that has closing lines. A `DONE` from before the machine was connected for the first time, or from before the first start with this rule, SHALL close what was asked before it.
+Neither `RUNNING` nor a `FAILED` that needs nothing from the person SHALL close it. A `DONE` SHALL close it only when the agent wrote both in one run with no message in between, as with a question that has closing lines. A `DONE` from before the machine was connected for the first time, or from before the first start with this rule, SHALL close what was asked before it.
 
 What an agent, the system or a schedule puts into the thread SHALL NOT count as a message of the person, also when T3 names the person who made the schedule as its author.
 
@@ -133,17 +133,25 @@ A message SHALL count whole only when it ended a run that got through. When the 
 - **THEN** the question has a card
 
 ### Requirement: One Card for One Stop
-A question in plain words SHALL have no card while T3 itself asks something in that thread, while closing lines have one, or when the run that asked it failed, whose card says both. When nothing else waits there any more, its card SHALL come back as it was, without a second alert. An answer to one of T3's own forms SHALL close what the agent asked in its text before that form.
+A question in plain words SHALL have no card while something that T3 itself asks in that thread has one, while closing lines have one, or when the run that asked it failed, whose card says both. Once that other card is closed, or the person has put it away, the question SHALL have its card, which comes back as it was and without a second alert if it was there before. An answer to one of T3's own forms SHALL close what the agent asked in its text before that form.
 
-A run that fails after the question is a stop of its own. Its card SHALL stand next to that of the question and alert as always. An offer SHALL wait until a later run got through, also when the person puts the card of the failed run away. Which cards a thread has SHALL NOT depend on whether Dusk was running at the time, started since, or has just been connected.
+A run that fails after the question is a stop of its own, also when only its closing lines say that it failed. Its card SHALL stand next to that of the question and alert as always. An offer SHALL wait until a later run got through, also when the person puts the card of the failed run away. Which cards a thread has SHALL NOT depend on whether Dusk was running at the time, started since, or has just been connected.
 
 #### Scenario: T3 asks for an approval
 - **WHEN** T3 waits for an approval in a thread with such a question
 - **THEN** only the approval has a card, and the question has one again once that is decided
 
+#### Scenario: The card in front is put away
+- **WHEN** closing lines or an approval have the only card of a thread whose agent has also asked something in plain words, and the person puts that card away
+- **THEN** the question has a card at once, and it alerts unless an alert told of it before
+
 #### Scenario: A run fails later
 - **WHEN** an agent asks and stops, and a run that a schedule began in its thread fails
 - **THEN** the question and the failed run both have a card, also after Dusk started again, and both close when the person writes in that thread in T3
+
+#### Scenario: The agent says that something failed
+- **WHEN** an agent asks and stops, and later ends a run that a schedule began with `FAILED` and needs nothing from the person
+- **THEN** both have a card, and the question stays when the agent gets over that failure by itself
 
 #### Scenario: Only the failed run is answered
 - **WHEN** the person answers the card of that failed run in the Inbox

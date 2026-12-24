@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { readPlainAsk } from '../collectors/plain-ask.js';
 import { parseClosingBlock } from '../collectors/t3.js';
-import { markOf } from '../t3-host/asks.js';
+import { closureOf, emptyEvidence, markOf, noteWindow } from '../t3-host/asks.js';
 
 const page = readFileSync(new URL('../../../docs/agents.md', import.meta.url), 'utf8');
 /** What a person puts into the instructions of their agents. */
@@ -28,6 +28,24 @@ describe('docs/agents.md', () => {
   it('is right that the lines alone count in a message that has them', () => {
     const text = `Should I order it today?\n\n${example}`;
     expect(markOf({ id: 'ask', role: 'assistant', text, updatedAt: '2026-12-24T09:00:00.000Z' })).toMatchObject({ closing: { items: [region] }, plain: null });
+  });
+
+  it('is right that the lines of a later turn leave a question open unless they ask something, and that `DONE` in its own turn does not', () => {
+    const at = (minute: number) => `2026-12-24T09:0${minute}:00.000Z`;
+    const lines = (word: string, needs = 'none') => `It is built.\n\n${word}\nNeeds operator: ${needs}\nDefault: none`;
+    const stays = (text: string, turn: 'same' | 'later') => {
+      const evidence = { ...emptyEvidence(), doneRuleFrom: 0 };
+      const agent = { role: 'assistant' as const, createdBy: 'agent' };
+      noteWindow(evidence, [
+        { ...agent, id: 'ask', text: 'Should I order it today, or wait until Monday?', updatedAt: at(1), runId: 'turn-1' },
+        ...(turn === 'later' ? [{ id: 'test', role: 'user' as const, createdBy: 'agent', text: 'The test has ended.', updatedAt: at(2), runId: 'turn-2' }] : []),
+        { ...agent, id: 'end', text, updatedAt: at(3), runId: turn === 'later' ? 'turn-2' : 'turn-1' },
+      ]);
+      return closureOf({ kind: 'plain', askId: 'ask', askAt: at(1) }, evidence) === null;
+    };
+    expect(['NEEDS YOU', 'DONE', 'RUNNING', 'FAILED'].filter((word) => stays(lines(word), 'later'))).toHaveLength(4);
+    expect(stays(lines('NEEDS YOU', 'Which size?'), 'later')).toBe(false);
+    expect([stays(lines('DONE'), 'same'), stays(lines('RUNNING'), 'same')]).toEqual([false, true]);
   });
 
   it('gives an example of a request and one of an offer', () => {
