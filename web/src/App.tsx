@@ -37,6 +37,7 @@ import { recallList, rememberList } from '@/components/inbox/queue-place';
 import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
 import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
 import { PhoneReminder } from '@/components/onboarding/PhoneReminder';
+import { TidyNowButton, type TidyNow } from '@/components/tidying/TidyNowButton';
 import { useOnboardingController } from '@/components/onboarding/useOnboardingController';
 import { useConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { AllContextsHidden } from '@/components/settings/AllContextsHidden';
@@ -96,6 +97,7 @@ import { noteMachines, startSending } from '@/lib/sending';
 import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
 import { THEME_KEY } from '@/lib/theme';
+import { tidyNow, useTidying, type TidyingPlace } from '@/lib/tidy-now';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -292,8 +294,10 @@ export function App() {
     const href = withoutParams(window.location.href, ['view', 'tab', 'comms']);
     if (href !== null) window.history.replaceState(window.history.state, '', href);
   }, []);
-  // Set when a card asks Settings to open on the tidying plan picker; cleared on leaving Settings.
-  const [settingsFocus, setSettingsFocus] = useState<'tidying-plan' | null>(null);
+  // Set when a card or a notice asks Settings to open at a part of tidying; cleared on leaving Settings.
+  const [settingsFocus, setSettingsFocus] = useState<TidyingPlace | null>(null);
+  // Counts up each time something opens Settings at a place, also while Settings is open.
+  const [settingsVisit, setSettingsVisit] = useState(0);
   // The tool that a suggestion in the inbox or Health named, for Settings to open at its row.
   const [toolToConnect, setToolToConnect] = useState<string | null>(null);
   useEffect(() => {
@@ -303,10 +307,12 @@ export function App() {
       setToolToConnect(null);
     }
   }, [view]);
-  const openSettingsAt = useCallback((place: SettingsSectionId | 'tidying-plan', toolId: string | null = null) => {
-    setSettingsSection(place === 'tidying-plan' ? 'general' : place);
-    setSettingsFocus(place === 'tidying-plan' ? place : null);
+  const openSettingsAt = useCallback((place: SettingsSectionId | TidyingPlace, toolId: string | null = null) => {
+    const tidying = place === 'tidying' || place === 'tidying-plan' || place === 'tidying-parts';
+    setSettingsSection(tidying ? 'general' : place);
+    setSettingsFocus(tidying ? place : null);
     setToolToConnect(toolId);
+    setSettingsVisit((count) => count + 1);
     setView('settings');
   }, []);
   const openTidyingPlan = useCallback(() => openSettingsAt('tidying-plan'), [openSettingsAt]);
@@ -956,7 +962,7 @@ export function App() {
       <span className="flex size-6 shrink-0 items-center justify-center">
         <DuskLogo />
       </span>
-      <span className={cn('truncate text-[14px] leading-none text-[var(--ink)]', reconnecting && 'max-sm:hidden')} style={{ fontVariationSettings: '"wght" 620' }}>
+      <span className={cn('truncate text-[14px] leading-none text-[var(--ink)] max-[339px]:hidden', reconnecting && 'max-sm:hidden')} style={{ fontVariationSettings: '"wght" 620' }}>
         {BRAND.name}
       </span>
       {reconnecting && (
@@ -970,10 +976,15 @@ export function App() {
       )}
     </span>
   );
+  // What the server said last counts only while it can still say that a run has ended.
+  const tidying = useTidying(Boolean(snapshot?.tidying) && !sseDisconnected);
+  const tidyNowButton: TidyNow = { tidying, onClick: () => void tidyNow({ show: setSnapshot, openSettings: openSettingsAt }) };
   const utilities = (
     <TooltipGroup>
       {!authRequired && (
         <>
+          {/* A narrow phone has no room for it next to "Reconnecting", and no run starts then. */}
+          {!isDesktop && <TidyNowButton {...tidyNowButton} iconOnly variant="ghost" className={cn(reconnecting && 'max-[379px]:hidden')} data-tidy-now />}
           <Tooltip content="Recent activity">
             <Button type="button" size="icon-compact" variant="ghost" aria-label="Recent activity" onClick={() => setActivityOpen(true)}>
               <History />
@@ -1121,6 +1132,7 @@ export function App() {
                   <PhoneReminder show={onboarding.showPill && !phone} onDismiss={onboarding.dismissPill} />
                 </div>
               )}
+              {!authRequired && <TidyNowButton {...tidyNowButton} variant="secondary" className="mb-2 h-8 w-full" data-tidy-now />}
               <div className="flex items-center justify-between gap-1 px-0.5">{utilities}</div>
             </div>
           </aside>
@@ -1224,6 +1236,7 @@ export function App() {
                   onJumpHandled={() => setJumpRequest(null)}
                   paletteOpen={paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen}
                   onSelectCard={setSelectedCardId}
+                  onJumpToCard={handleJumpToCard}
                   onSnapshot={setSnapshot}
                   onOpenHealth={() => setView('health')}
                   onOpenTidyingPlan={openTidyingPlan}
@@ -1245,10 +1258,7 @@ export function App() {
                     contexts={snapshot.contextVisibility?.contexts}
                     nowMs={clockMs}
                     offline={away !== null}
-                    asks={{
-                      snapshot, onSnapshot: setSnapshot, onOpenHealth: () => setView('health'), providerCatalog, onRefreshCatalog: refreshProviderCatalog, connectorNudges,
-                      onOpenComms: handleJumpToComms, onOpenConnectors: openConnectors,
-                    }}
+                    onOpenCard={handleJumpToCard}
                     onOpenConnectors={openConnectors}
                     onOpenPlan={openTidyingPlan}
                     onWorkspaceFilter={setWorkspaceFilter}
@@ -1300,10 +1310,12 @@ export function App() {
               <ChunkErrorBoundary key="settings" label="Settings">
                 <Suspense fallback={<ViewSkeleton view="settings" />}>
                   <AutomationSettingsView
-                    key={settingsSection}
+                    key={`${settingsSection} ${settingsVisit}`}
                     initialSection={settingsSection}
                     onSection={setShownSection}
+                    tidyNow={tidyNowButton}
                     focusTidyingPlan={settingsFocus === 'tidying-plan'}
+                    focusTidying={settingsFocus === 'tidying' ? 'switch' : settingsFocus === 'tidying-parts' ? 'parts' : null}
                     openTool={toolToConnect}
                     snapshot={snapshot}
                     providerCatalogProfile={providerCatalogProfile}

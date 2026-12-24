@@ -55,9 +55,7 @@ export function TaskItem({ task, nowMs }: { task: FoundTask; nowMs: number }) {
       <span className="work-item-mark" title={task.stateName}><TaskMark {...task} /></span>
       <span className="work-item-key">{task.issueKey}</span>
       <ItemLink url={task.url} title={task.title} struck={task.stateGroup === 'completed' || task.stateGroup === 'cancelled'} />
-      <span className="work-item-rest">
-        <span data-tone={state.tone} title={fullMoment(task.dueDate) || undefined} className="work-item-state">{state.text}</span>
-      </span>
+      <span data-tone={state.tone} title={fullMoment(task.dueDate) || undefined} className="work-item-state">{state.text}</span>
       <span className="work-item-face" title={task.mine ? 'You' : task.assigneeName ?? 'Nobody yet'}>
         {task.mine ? <OwnFace /> : task.assigneeName && <WorkFace name={task.assigneeName} />}
         <span className="sr-only">{task.mine ? 'You' : task.assigneeName ?? 'Nobody yet'}</span>

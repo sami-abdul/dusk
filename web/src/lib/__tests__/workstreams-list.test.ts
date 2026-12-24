@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { FoundWorkstream } from '@/lib/types';
 import {
-  contentsOf, countWork, firstToShow, groupsNamed, listWork, otherPlaces, otherWork, partWith, pillsInOrder, placesInOrder, rowsInOrder, shownWork,
-  type ListedWork, type WorkSection,
+  contentsOf, countWork, firstToShow, groupsNamed, listWork, otherPlaces, otherWork, partShown, partsOf, partWith, pillsInOrder, placesInOrder, pullsWith, pullTurn,
+  rowsInOrder, shownWork, type ListedWork, type WorkSection,
 } from '@/lib/workstreams-list';
 import { group, pill, place, pull, row, task, waitsOn } from './work-builders';
 
@@ -82,6 +83,35 @@ describe('a search', () => {
     expect(found('northwind/prices')).toEqual([['prices', 'northwind/prices']]);
   });
 
+  it('finds somebody who has something to do there, and says what, whether the row names them or not', () => {
+    const wait = { on: 'Theo', kind: 'review' as const, text: 'Checkout in one step', ref: '#214', since: null, url: null, about: null };
+    const holds = (id: string) => (id === 'shop' ? { ...inside(id)!, waits: [{ ...wait, on: 'you' }, wait, { ...wait, kind: 'late' as const, text: 'Return policy page', ref: 'NW-131' }] } : undefined);
+    const by = (query: string, waitsOn: string[] = [], name = 'Online shop') => list({ query, inside: holds }, shownWork({ groups, workstreams: rows.map((one) => (one.id === 'shop' ? { ...one, waitsOn, name } : one)) }))
+      .flatMap(({ rows: hits }) => hits.map((hit) => hit.found));
+    const review = { kind: 'pull_request', ref: '#214', text: 'Theo: Checkout in one step' };
+    expect([by('theo'), by('theo', ['Theo']), by('theo shop', ['Theo', 'Mira']), by('mira theo', ['Theo', 'Mira'])]).toEqual([[review], [review], [review], [review]]);
+    expect(by('policy theo')).toEqual([{ kind: 'task', ref: 'NW-131', text: 'Theo: Return policy page' }]);
+    // The name of the work says enough
+    expect(by('theo', [], 'Texts by Theo')).toEqual([null]);
+    // The thing itself, once nobody is asked for
+    expect(by('checkout')).toEqual([{ kind: 'pull_request', ref: '#214', text: 'Checkout in one step' }]);
+  });
+
+  it('names of several things the one with the other words too, and none where the row says all of them already', () => {
+    const wait = (on: string, text: string) => ({ on, kind: 'late' as const, text, ref: 'NW-1', since: null, url: null, about: null });
+    const waits = [wait('Theo', 'Return policy page'), wait('Theo', 'Checkout in one step'), wait("O'Brien", 'Gift cards'), wait('Mira', 'Pictures')];
+    const by = (query: string, only = waits, next = 'Review the checkout') => {
+      const shop = row('shop', 'north', { name: 'Online shop', next: { text: next, url: null }, places: [] });
+      return list({ query, inside: () => ({ tasks: [], pullRequests: [], waits: only }) }, shownWork({ groups, workstreams: [shop] })).flatMap(({ rows: hits }) => hits.map((hit) => hit.found?.text ?? null));
+    };
+    expect([by('theo checkout'), by('the checkout'), by("o'brien"), by('brien gift')]).toEqual([['Theo: Checkout in one step'], ['Theo: Checkout in one step'], ["O'Brien: Gift cards"], ["O'Brien: Gift cards"]]);
+    expect(by('the checkout', waits.slice(0, 1))).toEqual([null]);
+    // One thing for each of them, so the first has to do
+    expect(by('theo mira')).toEqual(['Theo: Return policy page']);
+    // Letters from the middle of a name are not somebody
+    expect(by('heo')).toEqual([]);
+  });
+
   it('finds a workstream by what it is about without a line for it, and nothing for other words', () => {
     expect(found('1998')).toEqual([['archive', null]]);
     expect(found('zebra')).toEqual([]);
@@ -112,6 +142,14 @@ describe('a search', () => {
     expect(looseOf('certificate', 'moving')).toEqual([]);
   });
 
+  it('finds a pull request by the name that the page gives to its reviewer, and not only by the one of GitHub', () => {
+    const cards = { ...pull(209, 'Gift cards'), reviewers: ['tlindqvist'] };
+    const waits = [{ on: 'Theo', kind: 'review' as const, text: cards.title, ref: '#209', since: null, url: cards.url, about: null }];
+    expect([pullsWith('theo', [cards, pull(1, 'x')], waits), pullsWith('lindqvist', [cards], waits), pullsWith('theo', [cards])]).toEqual([[cards], [cards], []]);
+    const loose = list({ query: 'theo', without: () => ({ tasks: [], pullRequests: [cards], waits }) }, shownWork({ groups: [group('north', 'Northwind', { loose: { tasks: 0, pullRequests: 1 } })], workstreams: [] }));
+    expect(loose.map(({ looseFound }) => looseFound?.first.ref)).toEqual(['#209']);
+  });
+
   it('lets the name of a group narrow down what belongs to no workstream, and finds by that name only what has it too', () => {
     const big = [groups[0], group('harbor', 'Harbor Studio', { loose: { tasks: 2, pullRequests: 0 } })];
     const without = (id: string) => (id === 'harbor' ? { tasks: [task('HS-3', 'Studio lights'), task('HS-4', 'Door sign')], pullRequests: [] } : undefined);
@@ -121,8 +159,9 @@ describe('a search', () => {
     expect(looseOf('harbor')).toEqual([]);
     // All of it went to workstreams since it was read
     expect(looseOf('sign', groups)).toEqual([]);
-    // Letters from the middle of the name are no word of it
+    // Letters from the middle of the name are no word of it, and a hyphen parts two of them
     expect([looseOf('tudi sign'), looseOf('stud sign')]).toEqual([[], [['HS-4', 'sign']]]);
+    expect(looseOf('studio sign', [groups[0], { ...big[1], name: 'Harbor-Studio' }])).toEqual([['HS-4', 'sign']]);
   });
 
   it('cuts a long text before the words that it was found by, whatever their accents', () => {
@@ -187,11 +226,32 @@ describe('what a workstream holds', () => {
         task('A-5', 'Done', { stateGroup: 'completed' }),
         task('A-6', 'Done, and its pull request is open', { stateGroup: 'completed', pullRequests: [pull(8, 'Last change')] }),
       ],
-      pullRequests: [pull(7, 'Review me', [pill('review_by_you')]), pull(8, 'Last change'), pull(9, 'On its own'), pull(10, 'Mine', [pill('review_by_you')])],
+      pullRequests: [],
     }, today);
-    expect(tasks.map(({ issueKey }) => issueKey)).toEqual(['A-3', 'A-4', 'A-2', 'A-6', 'A-1']);
-    expect(done.map(({ issueKey }) => issueKey)).toEqual(['A-5']);
-    expect(pullRequests.map(({ number }) => number)).toEqual([10, 9]);
+    expect(tasks.map(({ issueKey }) => issueKey)).toEqual(['A-3', 'A-4', 'A-2', 'A-1']);
+    expect(done.map(({ issueKey }) => issueKey)).toEqual(['A-5', 'A-6']);
+  });
+
+  it('begins the panel with the first part that has something in it, and takes a part that was asked for while there is one', () => {
+    const at = (more: Partial<FoundWorkstream>, on: string | null = null) => partsOf(row('shop', 'north', more), on === null ? undefined : { waits: [{ on, kind: 'late', text: 'x', ref: null, since: null, url: null, about: null }] });
+    const pulls = { counts: { threads: 1, tasks: 0, pullRequests: 2 } };
+    expect([at({ asks: 1, ...pulls }), at(pulls, 'you'), at(pulls, 'Theo'), at({}, 'Theo')]).toEqual([['needs', 'pulls', 'about'], ['needs', 'pulls', 'about'], ['pulls', 'about'], ['about']]);
+    // Before it is read, the row is all that is known
+    expect([at({ standing: 'needs_you' }), at({ standing: 'needs_you' }, 'Theo')]).toEqual([['needs', 'about'], ['about']]);
+    expect([partShown(['pulls', 'about'], null), partShown(['pulls', 'about'], 'about'), partShown(['pulls', 'about'], 'needs')]).toEqual(['pulls', 'about', 'pulls']);
+  });
+
+  it('puts the pull requests that need something first, also those of a task', () => {
+    const [mine, sketch] = [pull(7, 'Review me', [waitsOn('Theo'), pill('review_by_you')]), pull(8, 'A first sketch', [pill('draft')])];
+    const { pullRequests } = contentsOf({
+      tasks: [task('A-4', 'Under review', { pullRequests: [mine] })],
+      pullRequests: [
+        sketch, pull(9, 'Nothing said'), pull(10, 'Good to go', [pill('ready_to_merge')]), pull(11, 'With somebody', [waitsOn('Theo')]),
+        pull(12, 'Broken', [waitsOn('Theo'), pill('checks_failing')]), mine,
+      ],
+    }, today);
+    expect(pullRequests.map(({ number }) => number)).toEqual([7, 12, 11, 10, 9, 8]);
+    expect([pullTurn(mine), pullTurn(sketch), pullTurn({ pills: [] })]).toEqual(['you', 'idle', 'open']);
   });
 
   it('keeps the order of the server for a list that is by time', () => {

@@ -1,8 +1,8 @@
 /**
  * What is being built in the made-up work of `found-work.mjs`: pull requests with the threads that work on
- * them, threads at work without one, the modules they are in, how far each is, and what was written about it.
- * "Website relaunch" has a build in every stage, "Online shop" has modules, "Billing" has no tracker, and the
- * tracker of "First steps" gave only a part of its tasks. Every name is invented.
+ * them, threads at work without one, the modules they are in, and how far each is. "Website relaunch" has a
+ * build in every stage, "Online shop" has modules, "Project archive" has no tracker, and that of "First steps"
+ * gave only a part of its tasks. Every name is invented.
  */
 
 const MINUTE = 60_000;
@@ -70,14 +70,14 @@ export function addBuilds(workstreams, nowMs) {
         holds: [hold('review', 'Theo', 3 * DAY)], reviewers: ['Theo'], reviews: [rounds(3, 9, 9, 3 * DAY + HOUR), said('Dana', 'approved', 3 * DAY + 5 * HOUR)],
         task: 'NW-138', module: 'checkout', agents: [agent('gift-cards', 'Checkout: gift cards', { ran: 3 * DAY })],
       }),
-      build('northwind/shop-api#88', 'Update the payment library', 'held', 28 * HOUR, {
-        holds: [hold('checks', null, 28 * HOUR)], checks: 'failing', agents: [agent('payment', 'Payment library', { model: 'Sonnet 5.5', machine: 'Linux box', ran: 28 * HOUR })],
+      build('northwind/shop-api#88', 'Update the payment library', 'held', 5 * HOUR, {
+        holds: [hold('checks', null, 5 * HOUR)], checks: 'failing', agents: [agent('payment', 'Payment library', { model: 'Sonnet 5.5', machine: 'Linux box', ran: 5 * HOUR })],
       }),
-      build('order-again', 'Order again from an old order', 'running', 12 * MINUTE, {
+      build('order-again', 'Checkout: order again', 'running', 12 * MINUTE, {
         task: 'NW-145', module: 'checkout', agents: [agent('order-again', 'Checkout: order again', { running: true, ran: 12 * MINUTE })],
       }),
-      build('northwind/shop-web#211', 'Shorter order emails', 'ready', 20 * HOUR, {
-        reviews: [said('Theo', 'approved', 20 * HOUR)], agents: [agent('emails', 'Order emails', { ran: 22 * HOUR })],
+      build('northwind/shop-web#211', 'Shorter order emails', 'ready', 2 * DAY, {
+        reviews: [said('Theo', 'approved', 2 * DAY)], agents: [agent('emails', 'Order emails', { ran: 2 * DAY + HOUR })],
       }),
       build('northwind/shop-web#198', 'Say when a coffee is sold out', 'idle', 10 * DAY, {
         draft: true, task: 'NW-120', module: 'pages', agents: [agent('sold-out', 'Sold out', { ran: 10 * DAY })],
@@ -94,7 +94,7 @@ export function addBuilds(workstreams, nowMs) {
     about: { '#61': 'harbor-studio/website#61' },
     older: { landed: 14, before: ago(30 * DAY) },
     builds: [
-      build('launch', 'Launch on 12 January', 'held', 50 * MINUTE, {
+      build('launch', 'Relaunch: the last steps', 'held', 50 * MINUTE, {
         holds: [hold('ask', 'you', 50 * MINUTE, 'made-up-card')], agents: [agent('launch', 'Relaunch: the last steps', { ran: 50 * MINUTE })],
       }),
       build('harbor-studio/website#55', 'Old addresses lead to the new pages', 'held', 27 * HOUR, {
@@ -107,7 +107,7 @@ export function addBuilds(workstreams, nowMs) {
       build('harbor-studio/website#62', 'Search in both languages', 'running', 12 * MINUTE, {
         checks: 'running', task: 'WEB-35', agents: [agent('search', 'Relaunch: search', { running: true, ran: 12 * MINUTE })],
       }),
-      build('speed', 'Make the pages faster', 'running', 40 * MINUTE, {
+      build('speed', 'Relaunch: speed', 'running', 40 * MINUTE, {
         agents: [agent('speed', 'Relaunch: speed', { model: 'Sonnet 5.5', machine: 'Linux box', running: true, ran: 40 * MINUTE })],
       }),
       build('harbor-studio/website#58', 'German texts for the team page', 'ready', 25 * HOUR, {
@@ -160,37 +160,6 @@ export function addBuilds(workstreams, nowMs) {
   say('talk', { far: [7, 5, 0, 1] });
   say('phone-orders', {
     far: [11, 9, 0, 1],
-    builds: [build('address-check', 'Say the address back before the order ends', 'running', 2 * HOUR, { task: 'FF-22', agents: [agent('address-check', 'Phone orders: address', { running: true, ran: 2 * HOUR })] })],
+    builds: [build('address-check', 'Phone orders: address', 'running', 2 * HOUR, { task: 'FF-22', agents: [agent('address-check', 'Phone orders: address', { running: true, ran: 2 * HOUR })] })],
   });
-}
-
-/** `GET /api/workstreams/:id/messages`, for the two that wait on somebody. */
-export function messagesOf(id, nowMs = Date.now()) {
-  const at = (days, hour, minute) => {
-    const day = new Date(nowMs - days * DAY);
-    day.setHours(hour, minute, 0, 0);
-    return day.toISOString();
-  };
-  const message = (key, about, channel, person, direction, text, when, why) => ({
-    id: key, about, channel, direction, person, text, at: when, conversation: `made-up-${key}`, url: null, link: 'certain', why,
-  });
-  const cards = `pull:${HOST}/northwind/shop-web/pull/209`;
-  const checkout = `pull:${HOST}/northwind/shop-web/pull/214`;
-  const photos = `pull:${HOST}/harbor-studio/website/pull/61`;
-  return {
-    messages: {
-      shop: [
-        message('m6', checkout, 'WhatsApp', 'Priya', 'in', 'The checkout is ready for your eyes. Only the question about guests is left.', at(0, 9, 48), 'Names pull request 214'),
-        message('m5', cards, 'Slack', 'Theo', 'in', 'I am at the roastery today. I look at it on Friday.', at(1, 9, 2), 'Answers your message'),
-        message('m2', cards, 'Slack', 'Theo', 'out', 'Could you look at the gift cards before the weekend? The link is below.', at(2, 16, 10), 'Written by Checkout: gift cards'),
-        message('m1', cards, 'Slack', 'Theo', 'out', 'Yes, up to 200 letters.', at(3, 11, 2), 'Answers a message about pull request 209'),
-        message('m0', cards, 'Slack', 'Theo', 'in', 'Nice. Can people write a few words on them?', at(3, 10, 40), 'Answers your message'),
-        message('m', cards, 'Slack', 'Theo', 'out', 'The gift cards come in three sizes now.', at(3, 10, 5), 'Names pull request 209'),
-      ],
-      relaunch: [
-        message('m4', photos, 'Email', 'Elif', 'in', 'Two of the photos are from last year. I send you the new ones.', at(1, 11, 25), 'Names pull request 61'),
-        message('m3', photos, 'Email', 'Elif', 'out', 'The team page is ready for you to look at.', at(3, 15, 40), 'Written by Relaunch: team page'),
-      ],
-    }[id] ?? [],
-  };
 }

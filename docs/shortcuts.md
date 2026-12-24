@@ -30,7 +30,8 @@ C and R work on a group too, once a press on its name has chosen it.
 |---|---|
 | `J` `↓` | Next workstream |
 | `K` `↑` | Previous workstream |
-| `↵` | Show its tasks and pull requests |
+| `↵` | Show what needs you there |
+| `→` `←` | Show its tasks, or fold them |
 | `C` | Write what it is about |
 | `R` | Rename it |
 | `P` | Pin it to the top |
@@ -54,7 +55,7 @@ On a card with two or more questions the digits pick one and no longer change th
 | Key | What it does |
 |---|---|
 | `1` `…` `9` | Pick a decision, on a card with two or more |
-| `D` | Stage approval |
+| `D` | Choose the first answer, such as the default |
 | `O` | Override with your own answer |
 | `H` | Defer and keep the ask open |
 | `⇧D` | Use every safe default |

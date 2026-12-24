@@ -1,5 +1,4 @@
 import { agreedPlan, leftOutRow, planOffer, planOnScreen, type PlanOffer } from '../tidying/plans';
-import { idleScan, type ScanState } from './import-plan';
 import {
   mergePreferences,
   onboardingStepNumber,
@@ -17,12 +16,13 @@ import {
   type OnboardingStatePatch,
   type ScanPreviewResult,
 } from './onboarding-types';
+import { idleScan, type ScanState } from './plan-scan';
 
 /** The screen that asks which plan runs tidying. */
 export const TIDYING_STEP = onboardingStepNumber('tidying');
 /** The screen that connects tools. */
 export const TOOLS_STEP = onboardingStepNumber('connectors');
-/** The screen that shows what came in from T3. */
+/** The screen that shows what the person works on. */
 export const WORK_STEP = onboardingStepNumber('workstreams');
 
 /** The flow's state: where the operator is, the choices so far, the scan and the final save. */
@@ -54,11 +54,8 @@ export type FlowAction =
   | { type: 'tidying-settled'; later: boolean }
   | { type: 'scan-start' }
   | { type: 'scan-done'; result: ScanPreviewResult }
-  /**
-   * What an earlier read found stays. With `threadsOnly` no read failed: only a machine's threads never
-   * came. `quiet` was a read of setup's own, which takes nothing off the screen.
-   */
-  | { type: 'scan-failed'; error: string; threadsOnly?: boolean; quiet?: boolean }
+  /** What an earlier read found stays. `quiet` was a read of setup's own, which takes nothing off the screen. */
+  | { type: 'scan-failed'; quiet?: boolean }
   | { type: 'scan-waited' }
   | { type: 'finish-start' }
   | { type: 'finish-failed'; error: string };
@@ -113,7 +110,6 @@ export type TidyingOffer = PlanOffer | { kind: 'reading' };
 
 export function tidyingOffer(scan: ScanState): TidyingOffer {
   if (scan.status !== 'ready' && scan.status !== 'error') return { kind: 'reading' };
-  // A scan that only gave up waiting for a machine's threads has the plans it read.
   return planOffer(scan.result?.maintenance ?? null, scan.stale);
 }
 
@@ -182,14 +178,14 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
     case 'tidying-settled':
       return { ...state, later: action.later, elsewhere: null };
     case 'scan-start':
-      return { ...state, scan: { status: 'loading', result: state.scan.result, error: null } };
+      return { ...state, scan: { status: 'loading', result: state.scan.result } };
     case 'scan-done':
-      return { ...state, scan: { status: 'ready', result: action.result, error: null } };
+      return { ...state, scan: { status: 'ready', result: action.result } };
     case 'scan-failed':
       // The new object is what the next quiet read follows, also after a wait that is over: a machine
       // that connected since is read again.
       if (action.quiet && state.scan.status === 'ready') return { ...state, scan: { ...state.scan, waited: undefined } };
-      return { ...state, scan: { status: 'error', result: state.scan.result, error: action.error, ...(action.threadsOnly ? { waited: true } : { stale: true }) } };
+      return { ...state, scan: { status: 'error', result: state.scan.result, stale: true } };
     case 'scan-waited':
       return { ...state, scan: { ...state.scan, waited: true } };
     case 'finish-start':

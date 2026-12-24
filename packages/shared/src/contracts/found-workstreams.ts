@@ -20,7 +20,10 @@ export interface WorkGroup {
   loose: { tasks: number; pullRequests: number };
 }
 
-/** How a workstream stands, the one that needs the person first. */
+/**
+ * How a workstream stands, the one that needs the person first. `waiting` is one that stands still until somebody else does
+ * something. One thing that waits for somebody does not make it that, as long as anything else there goes on.
+ */
 export const WORKSTREAM_STANDINGS = ['needs_you', 'moving', 'waiting', 'quiet'] as const;
 export type WorkstreamStanding = (typeof WORKSTREAM_STANDINGS)[number];
 
@@ -124,7 +127,7 @@ export interface FoundWorkstream {
   status: string | null;
   /** Null when no task, pull request or ask names a next step. */
   next: WorkstreamStep | null;
-  /** The people it waits on, by first name, each once. The person is never among them. */
+  /** Who holds it up while it is `waiting`, by first name, each once. Any other one has nobody here, and what waits for others in it is in its detail. */
   waitsOn: string[];
   /** How many asks of its threads are open in the Inbox. A thread that works on two workstreams counts in both. */
   asks: number;
@@ -224,13 +227,19 @@ export interface FoundTask extends TrackerIssue {
   doneAt: string | null;
 }
 
+/** A pull request of a workstream or of a group. */
+export interface FoundPullRequest extends TrackerPullRequest {
+  /** When it last moved. Null when nobody said, as with one that only GitHub's own list has. */
+  movedAt: string | null;
+}
+
 /** `GET /api/workstreams/:id`, read when one is opened. */
 export interface FoundWorkstreamDetail extends FoundWorkstream, WorkBuildsAnswer {
   /** What waits, the person's own first. */
   waits: WorkstreamWait[];
   tasks: FoundTask[];
   /** All of them, those that belong to a task too. */
-  pullRequests: TrackerPullRequest[];
+  pullRequests: FoundPullRequest[];
   /** The smaller builds inside it. */
   modules: WorkModule[];
 }
@@ -401,7 +410,7 @@ export interface WorkReminderMade {
 export interface WorkGroupDetail extends WorkGroup {
   waits: WorkstreamWait[];
   tasks: FoundTask[];
-  pullRequests: TrackerPullRequest[];
+  pullRequests: FoundPullRequest[];
 }
 
 /** The longest name of a workstream or a group. */

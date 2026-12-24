@@ -1,7 +1,7 @@
 import { apiFetch } from './api';
 import type {
-  FoundWorkstreamDetail, WorkGroupChange, WorkGroupDetail, WorkGroupMake, WorkPlaceMove, WorkstreamChange, WorkstreamDismiss, WorkstreamMerge,
-  WorkMessagesAnswer, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsUndo,
+  FoundWorkstreamDetail, WorkBuildsAnswer, WorkGroupChange, WorkGroupDetail, WorkGroupMake, WorkPlaceMove, WorkstreamChange, WorkstreamDismiss, WorkstreamMerge,
+  WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsUndo,
 } from './types';
 
 const base = '/api/workstreams';
@@ -34,8 +34,8 @@ async function opened<T extends FoundWorkstreamDetail | WorkGroupDetail>(id: str
 
 /** One workstream with what waits in it, its tasks and its pull requests. */
 export const readFoundWorkstream = (id: string, signal?: AbortSignal) => opened<FoundWorkstreamDetail>(id, at(id), signal);
-/** What was written about its tasks and builds, the newest first. */
-export const readWorkMessages = (id: string, signal?: AbortSignal) => apiFetch<WorkMessagesAnswer>(at(id, 'messages'), { signal });
+/** Those of its pull requests that were merged before a date, the newest first. */
+export const readOlderBuilds = (id: string, before: string) => apiFetch<WorkBuildsAnswer>(`${at(id, 'builds')}?before=${encodeURIComponent(before)}`);
 /** What belongs to a group and to none of its workstreams. */
 export const readWorkGroup = (id: string, signal?: AbortSignal) => opened<WorkGroupDetail>(id, at('groups', id), signal);
 

@@ -158,15 +158,13 @@
 .work-item-mark { display: grid; flex: none; place-items: center; width: 15px; height: 20px; }
 .work-item-key { flex: none; min-width: 54px; color: var(--ink-tertiary); font-family: var(--font-mono); font-size: 11px; }
 .work-item-title { min-width: 0; overflow: hidden; color: var(--ink); font-size: 13px; line-height: 19px; text-overflow: ellipsis; white-space: nowrap; }
-.work-item-rest { display: contents; }
-.work-item-pills { display: flex; flex: none; gap: 5px; }
 .work-item-state { flex: none; margin-left: auto; color: var(--ink-tertiary); font-size: 12px; white-space: nowrap; }
 .work-item-state[data-tone="late"] { color: var(--u-urgent-ink); }
 .work-item-state[data-tone="soon"] { color: var(--u-high-ink); }
 .work-item-face { position: relative; flex: none; width: 20px; height: 20px; }
 
-/* What waits, and what is built, in the panel: its mark, what it is, how it stands, and what its tool calls it */
-.work-build-line {
+/* What waits, in the panel: its mark, what it is, how it stands, and what its tool calls it */
+.work-line {
   position: relative;
   z-index: 1;
   display: grid;
@@ -176,8 +174,8 @@
   padding: 6px 8px 6px 6px;
   border-radius: 8px;
 }
-.work-build-mark { grid-area: mark; display: grid; place-items: center; width: 18px; height: 18px; }
-.work-build-name {
+.work-line-mark { grid-area: mark; display: grid; place-items: center; width: 18px; height: 18px; }
+.work-line-name {
   grid-area: name;
   display: -webkit-box;
   max-width: 100%;
@@ -193,71 +191,62 @@
   -webkit-line-clamp: 2;
   outline: none;
 }
-:is(a, button).work-build-name { cursor: pointer; }
-:is(a, button).work-build-name::after { content: ""; position: absolute; inset: 0; border-radius: 8px; }
-.work-build-name:focus-visible::after { outline: 2px solid var(--brand); outline-offset: -2px; }
-.work-build-says { grid-area: says; color: var(--ink-tertiary); font-size: 12px; line-height: 17px; }
-.work-build-says[data-bad] { color: var(--u-urgent-ink); }
-.work-build-out { grid-area: out; display: inline-flex; flex: none; align-items: center; gap: 2px; height: 18px; color: var(--ink-tertiary); font-family: var(--font-mono); font-size: 11px; }
-.work-build-out > svg { width: 13px; height: 13px; color: var(--ink-muted); }
-/* What needs the person is a short list, one line each, so that the open question under it has the room */
-.work-ask { cursor: pointer; }
-.work-ask[data-work-open] { background: var(--selected); }
-.work-ask[data-work-open] .work-build-name { font-variation-settings: "wght" 560; }
-@media (hover: hover) { .work-ask:not([data-work-open]):hover { background: var(--hover); } }
+:is(a, button).work-line-name { cursor: pointer; }
+:is(a, button).work-line-name::after { content: ""; position: absolute; inset: 0; border-radius: 8px; }
+.work-line-name:focus-visible::after { outline: 2px solid var(--brand); outline-offset: -2px; }
+.work-line-says { grid-area: says; color: var(--ink-tertiary); font-size: 12px; line-height: 17px; }
+.work-line-says[data-bad] { color: var(--u-urgent-ink); }
+.work-line-out { grid-area: out; display: inline-flex; flex: none; align-items: center; gap: 2px; height: 18px; color: var(--ink-tertiary); font-family: var(--font-mono); font-size: 11px; }
+.work-line-out > svg { width: 13px; height: 13px; color: var(--ink-muted); }
+/* What needs the person is a short list, one line each */
 @media (min-width: 768px) {
-  .work-build-line[data-brief] { grid-template: "mark name says out" auto / 18px minmax(0, 1fr) auto auto; }
-  .work-build-line[data-brief] > .work-build-name { -webkit-line-clamp: 1; }
-  .work-build-line[data-brief] > .work-build-says { margin-left: 6px; line-height: 18px; white-space: nowrap; }
-  .work-build-line[data-brief] > .work-build-out { margin-left: -2px; }
+  .work-line[data-brief] { grid-template: "mark name says out" auto / 18px minmax(0, 1fr) auto auto; }
+  .work-line[data-brief] > .work-line-name { -webkit-line-clamp: 1; }
+  .work-line[data-brief] > .work-line-says { margin-left: 6px; line-height: 18px; white-space: nowrap; }
+  .work-line[data-brief] > .work-line-out { margin-left: -2px; }
   /* The sign says that the line leads out, and what its tool calls it stands behind that */
-  .work-build-line[data-brief] > .work-build-out > span:not(:last-child) { display: none; }
+  .work-line[data-brief] > .work-line-out > span:not(:last-child) { display: none; }
 }
 
-/* A pull request. The whole of it leads to its page, and the thread that builds it lies above that */
+/* A pull request, or a thread at work without one. The whole of it leads to its page, and the threads that build it lie above that */
 .work-pull { position: relative; display: grid; grid-template: "mark body" auto / 18px minmax(0, 1fr); gap: 8px; padding: 8px; border-radius: 9px; }
-.work-pull > div { grid-area: body; }
+.work-pull > div { grid-area: body; min-width: 0; }
 @media (hover: hover) { .work-pull:has(> div > .work-pull-top > a):hover { background: var(--hover); } }
 .work-pull-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.work-pull-top > .work-build-name { font-variation-settings: "wght" 500; }
-.work-pull[data-turn="landed"] .work-build-name { color: var(--ink-secondary); font-variation-settings: "wght" 440; }
-.work-pull .work-build-says > b { font-weight: 400; }
-.work-pull:not([data-turn="landed"]) .work-build-says > b { color: var(--ink-secondary); }
-.work-pull .work-build-says > b[data-bad] { color: var(--u-urgent-ink); }
+.work-pull-top > .work-line-name { font-variation-settings: "wght" 500; }
+.work-pull-top > .work-line-out { max-width: 50%; }
+.work-pull-of { overflow: hidden; margin-right: 4px; text-overflow: ellipsis; white-space: nowrap; }
+.work-pull[data-turn="landed"] .work-line-name { color: var(--ink-secondary); font-variation-settings: "wght" 440; }
+.work-pull .work-line-says > b { font-weight: 400; }
+.work-pull:not([data-turn="landed"]) .work-line-says > b { color: var(--ink-secondary); }
+.work-pull .work-line-says > b[data-bad] { color: var(--u-urgent-ink); }
+.work-pull .work-line-says > span { white-space: nowrap; }
 .work-agent { position: relative; z-index: 1; display: flex; align-items: center; gap: 5px; width: fit-content; max-width: 100%; margin: 1px -4px 0; padding: 1px 4px; border-radius: 6px; color: var(--ink-tertiary); font-size: 12px; line-height: 18px; outline: none; }
+/* Words alone lead where the whole line does */
+span.work-agent { z-index: auto; }
 .work-agent > svg { flex: none; }
 .work-agent b { color: var(--ink-secondary); font-weight: 400; }
 .work-agent-out { color: var(--ink-muted); }
 .work-agent:focus-visible { outline: 2px solid var(--brand); }
 @media (hover: hover) { a.work-agent:hover { background: var(--active); color: var(--ink); } a.work-agent:hover b { color: var(--ink); } }
+.work-live { transform-box: fill-box; transform-origin: center; animation: ci-breathe 2.1s ease-in-out infinite; }
 
 /* A part of a workstream is a heading: how far it is stands in its line, and its pull requests under it */
 .work-part { padding-top: 6px; }
 .work-part-line { position: relative; display: grid; grid-template: "mark name out" auto / 18px minmax(0, 1fr) auto; column-gap: 8px; align-items: center; min-height: 32px; padding: 0 8px; border-radius: 8px; }
-.work-part-line > .work-build-name { font-variation-settings: "wght" 600; }
+.work-part-line > .work-line-name { font-variation-settings: "wght" 600; }
 @media (hover: hover) { .work-part-line:hover { background: var(--hover); } }
-.work-module-chevron { grid-area: mark; width: 18px; height: 18px; padding: 1.5px; color: var(--ink-tertiary); transition: rotate 0.16s; }
-[data-work-open] > .work-part-line .work-module-chevron { rotate: 90deg; }
-.work-module-far { grid-area: out; display: flex; align-items: center; justify-content: flex-end; gap: 8px; height: 18px; color: var(--ink-tertiary); font-size: 12px; font-variant-numeric: tabular-nums; }
-.work-module-far > .work-bar { width: 84px; }
-.work-module-far > span:last-child { min-width: 38px; text-align: right; }
+.work-part-arrow { grid-area: mark; width: 18px; height: 18px; padding: 1.5px; color: var(--ink-tertiary); transition: rotate 0.16s; }
+[data-work-open] > .work-part-line .work-part-arrow { rotate: 90deg; }
+.work-part-far { grid-area: out; display: flex; align-items: center; justify-content: flex-end; gap: 8px; height: 18px; color: var(--ink-tertiary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.work-part-far > .work-bar { width: 84px; }
+.work-part-far > span:last-child { min-width: 38px; text-align: right; }
 .work-part > .work-more > div > div { padding: 0 0 6px; }
 
 /* The edge of the panel, which can be pulled */
 .work-edge { position: absolute; z-index: 20; top: 0; bottom: 0; left: -5px; width: 10px; cursor: col-resize; touch-action: none; outline: none; }
 .work-edge::after { content: ""; position: absolute; top: 0; bottom: 0; left: 4px; width: 2px; background: var(--brand); opacity: 0; transition: opacity 0.12s; }
 .work-edge:is(:hover, :active, :focus-visible)::after { opacity: 1; }
-
-/* What was written about it */
-.work-messages { padding: 2px 8px 0; }
-.work-messages li { display: flex; gap: 9px; padding-block: 6px; }
-.work-messages li > :first-child { flex: none; margin-top: 2px; }
-.work-messages p { min-width: 0; flex: 1; font-size: 13px; line-height: 18px; }
-.work-messages span { color: var(--ink); }
-.work-messages time { float: right; color: var(--ink-tertiary); font-size: 11.5px; }
-.work-messages q { display: block; color: var(--ink-secondary); overflow-wrap: anywhere; quotes: none; }
-
-.work-live { transform-box: fill-box; transform-origin: center; animation: ci-breathe 2.1s ease-in-out infinite; }
 
 /* One line that stands for several: the quiet ones, or what belongs to no workstream */
 .work-fold {
@@ -287,17 +276,17 @@
 /* A list with less room, beside a panel that can be written in: where it stands has a line of its own, and what comes next is left to the panel */
 @container work-list (min-width: 600px) and (max-width: 879.9px) {
   .work-row { grid-template: "mark who far pulls end" auto ". lines on . ." auto / 16px minmax(0, 1fr) 160px 46px minmax(34px, auto); row-gap: 1px; }
+  .work-who { display: flex; align-items: baseline; gap: 8px; }
+  .work-standing-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .work-far { display: flex; align-items: center; gap: 8px; height: 20px; padding: 0; }
+  .work-far > .work-bar { flex: none; width: 72px; margin: 0; }
+  .work-far-words { line-height: 20px; }
   .work-say { display: contents; }
   .work-lines { grid-area: lines; }
   /* Nobody it waits on: the words have the whole line */
   .work-row:not(:has(.work-on)) .work-lines { grid-column-end: -1; }
   .work-on { grid-area: on; min-width: 0; }
   .work-on-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .work-who { display: flex; align-items: baseline; gap: 8px; }
-  .work-standing-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .work-far { display: flex; align-items: center; gap: 8px; height: 20px; padding: 0; }
-  .work-far > .work-bar { flex: none; width: 72px; margin: 0; }
-  .work-far-words { line-height: 20px; }
   .work-next:not([data-work-found]) { display: none; }
   .work-status { color: var(--ink-secondary); }
   [data-standing="needs_you"] > .work-row .work-status { color: var(--ink); }
@@ -312,7 +301,7 @@
   .work-arrow { top: 10px; }
   /* The way to the pull requests is higher than a line of words, so the first line makes room for it */
   .work-mark, .work-on, .work-pulls, .work-end { height: 25px; }
-  .work-name { line-height: 25px; }
+  .work-name { font-size: 14.5px; line-height: 25px; }
   .work-far { display: flex; align-items: center; gap: 10px; }
   .work-far:empty { display: none; }
   .work-far > .work-bar { flex: none; width: 96px; margin-block: 0; }
@@ -320,7 +309,6 @@
   /* What has no room goes to a second line, which nobody sees, so no word is cut in the middle */
   .work-far-words { display: flex; flex-wrap: wrap; height: 20px; }
   .work-far-more { display: block; }
-  .work-name { font-size: 14.5px; }
   .work-standing-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .work-status { display: -webkit-box; color: var(--ink-secondary); font-size: 13.5px; line-height: 19px; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   [data-standing="needs_you"] > .work-row .work-status { color: var(--ink); }
@@ -331,22 +319,18 @@
   .work-group { padding-left: 10px; }
 }
 
-/* Task lines where there is little room: the state and the pull requests stand under the title */
+/* Task lines where there is little room: the state stands under the title */
 @container (max-width: 599.9px) {
   .work-item { display: grid; grid-template-columns: 15px auto minmax(0, 1fr) 20px; gap: 3px 10px; align-items: start; padding-block: 8px; }
   .work-item-key { min-width: 0; line-height: 20px; }
   .work-item-title { white-space: normal; }
   .work-item-face { grid-area: 1 / 4; }
-  .work-item-rest { display: flex; flex-flow: row wrap; grid-column: 2 / -1; gap: 4px 10px; align-items: center; }
-  .work-item-pills { flex-wrap: wrap; }
-  /* A finger that hits the title above it means the task */
-  .work-item-pills > a::after { top: -3px; }
-  .work-item-state { order: -1; margin-left: 0; line-height: 18px; }
+  .work-item-state { grid-column: 2 / -1; margin-left: 0; line-height: 18px; }
 }
 
 /* Where a finger works it, each line is at least 44px high */
 @media (max-width: 767px), (pointer: coarse) {
-  .work-build-line, .work-part-line { min-height: 44px; }
+  .work-line, .work-pull, .work-part-line { min-height: 44px; }
   .work-pull { padding-bottom: 10px; }
   a.work-agent { min-height: 32px; }
   a.work-agent::after { content: ""; position: absolute; inset: -3px -8px -9px; }
@@ -365,6 +349,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .work-more, .work-arrow > svg, .work-fold > svg, .work-module-chevron { transition: none; }
+  .work-more, .work-arrow > svg, .work-fold > svg, .work-part-arrow { transition: none; }
   .work-live { animation: none; }
 }

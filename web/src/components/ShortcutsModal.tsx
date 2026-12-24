@@ -5,7 +5,7 @@ import { isHostAlert, onlyClosesByItself } from '@dusk/shared';
 import { hasDraft } from '@/components/decision/useDecisionDraft';
 import { Kbd } from '@/components/FluidLabel';
 import { answeredElsewhere, listsDecisions } from '@/components/inbox/card-actions';
-import { parseT3RuntimeRequest } from '@/components/inbox/SecretRequestBanner';
+import { parseT3Approval } from '@/components/inbox/ApprovalRequestBanner';
 import { asksInT3 } from '@/components/inbox/T3Question';
 import { SectionLabel } from '@/components/SectionLabel';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
@@ -47,7 +47,8 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { keys: ['J', '↓'], label: 'Next workstream' },
       { keys: ['K', '↑'], label: 'Previous workstream' },
-      { keys: ['↵'], label: 'Show its tasks and pull requests' },
+      { keys: ['↵'], label: 'Show what needs you there' },
+      { keys: ['→', '←'], label: 'Show its tasks, or fold them' },
       { keys: ['C'], label: 'Write what it is about' },
       { keys: ['R'], label: 'Rename it' },
       { keys: ['P'], label: 'Pin it to the top' },
@@ -69,7 +70,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     title: 'Decisions',
     items: [
       { keys: ['1', '…', '9'], label: 'Pick a decision, on a card with two or more', needs: 'decide' },
-      { keys: ['D'], label: 'Stage approval', needs: 'decide' },
+      { keys: ['D'], label: 'Choose the first answer, such as the default', needs: 'decide' },
       { keys: ['O'], label: 'Override with your own answer', needs: 'decide' },
       { keys: ['H'], label: 'Defer and keep the ask open', needs: 'decide' },
       { keys: ['⇧D'], label: 'Use every safe default', needs: 'decide' },
@@ -101,8 +102,8 @@ function offersOf(card: InboxCard, trackers: TrackerItem[]): Offer[] {
   if (card.status !== 'open') return [];
   if (isHostAlert(card)) return onlyClosesByItself(card) ? [] : ['done'];
   if (answeredElsewhere(card, hasDraft(card))) return ['done', 'rank'];
-  // A question of T3 itself is answered in its form, and there is no reply box.
-  if (asksInT3(card) && !parseT3RuntimeRequest(card.metadata)) return ['done', 'rank'];
+  // A question of T3 itself is answered in its form, a sign-in in T3, and there is no reply box.
+  if (asksInT3(card) && !parseT3Approval(card.metadata)) return ['done', 'rank'];
   return ['done', 'rank', 'reply', 'compose', ...(listsDecisions(card, trackers) ? ['decide' as const] : [])];
 }
 

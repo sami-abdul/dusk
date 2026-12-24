@@ -5,8 +5,7 @@ import { useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useHold, type Point } from '@/hooks/useHold';
 import { fullMoment, shortAge } from '@/lib/comms-words';
 import { whenCut } from '@/lib/cut-text';
-import { hasPulls } from '@/lib/workstreams-builds';
-import type { WorkHit } from '@/lib/workstreams-list';
+import { openIn, pullLines, type WorkHit } from '@/lib/workstreams-list';
 import { STANDING_WORDS, counted, namesInShort, statusLine } from '@/lib/workstreams-words';
 import { Fold } from './Fold';
 import { NameField } from './NameField';
@@ -90,6 +89,7 @@ export const WorkRow = memo(function WorkRow({
   const status = statusLine(row, nowMs);
   const { waitsOn } = row;
   const pullCount = row.counts.pullRequests;
+  const inPanel = pullCount > 0 ? `Show ${counted(pullCount, 'pull request')}` : openIn(row.stages) > 0 ? 'Show what is at work' : 'Show what was merged';
   /** A press beside the name puts the focus on it too, so that the next key means this row. */
   const press = () => {
     ref.current?.querySelector<HTMLElement>('.work-name')?.focus({ preventScroll: true });
@@ -106,12 +106,13 @@ export const WorkRow = memo(function WorkRow({
       className="relative"
     >
       <div ref={ref} className="work-row" draggable={drags && !naming} {...hold} onClick={press} onMouseEnter={() => onNear(row.id)}>
-        {unfolded !== null && row.counts.tasks > 0 && (
+        {/* An open one can be folded, also once the last of its tasks is done */}
+        {unfolded !== null && (row.counts.tasks > 0 || open) && (
           <button
             type="button"
             className="work-arrow"
             aria-expanded={open}
-            aria-label={`${counted(row.counts.tasks, 'task')} of ${row.name}`}
+            aria-label={`${row.counts.tasks > 0 ? counted(row.counts.tasks, 'task') : 'Tasks'} of ${row.name}`}
             title={open ? 'Fold the tasks' : `Show ${counted(row.counts.tasks, 'task')}`}
             onClick={(event) => {
               event.stopPropagation();
@@ -154,13 +155,13 @@ export const WorkRow = memo(function WorkRow({
           )}
         </div>
         <span className="work-pulls">
-          {hasPulls(row) && (
+          {pullLines(row) > 0 && (
             <button
               type="button"
               data-work-pulls={pullCount}
               aria-pressed={pulls}
-              aria-label={`${pullCount > 0 ? counted(pullCount, 'open pull request') : 'Pull requests'} of ${row.name}`}
-              title={pullCount > 0 ? `Show ${counted(pullCount, 'pull request')}` : 'Show what was merged'}
+              aria-label={`${pullCount > 0 ? counted(pullCount, 'pull request') : 'Pull requests'} of ${row.name}`}
+              title={inPanel}
               onClick={(event) => {
                 event.stopPropagation();
                 onPulls(row.id);

@@ -19,6 +19,8 @@ export function places(root) {
     root,
     versions,
     current: path.join(versions, 'current'),
+    // What pnpm and npm fetched for the builds here. The next one needs less, and a removal takes it along.
+    packages: path.join(versions, 'packages'),
     state: path.join(versions, 'state.json'),
     lock: path.join(versions, 'lock'),
     // Between an update and the terminal the server runs in: what the update wants, and what ended there.
@@ -132,7 +134,7 @@ export async function adoptOwnBuild(p) {
   removeFolder(folder);
   fs.mkdirSync(path.join(folder, 'voice'), { recursive: true });
   const copy = (name) => run('cp', ['-RPp', path.join(p.root, name), path.join(folder, path.dirname(name))]);
-  for (const name of ['package.json', 'NOTICES.md', 'node_modules', 'packages', 'scripts', 'server', 'web']) {
+  for (const name of ['package.json', 'LICENSE', 'NOTICES.md', 'node_modules', 'packages', 'scripts', 'server', 'web']) {
     if (fs.existsSync(path.join(p.root, name))) await copy(name);
   }
   const voice = path.join(p.root, 'voice');
@@ -158,8 +160,9 @@ export function removeFolder(folder) {
 
 /** Deletes every version but the ones named, and what a command that was cut off left behind. */
 export function removeOthers(p, keep) {
+  const stay = [...keep, path.basename(p.packages)];
   for (const entry of fs.readdirSync(p.versions, { withFileTypes: true })) {
-    if (entry.isDirectory() && !keep.includes(entry.name)) removeFolder(path.join(p.versions, entry.name));
+    if (entry.isDirectory() && !stay.includes(entry.name)) removeFolder(path.join(p.versions, entry.name));
   }
 }
 

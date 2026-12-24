@@ -1,6 +1,59 @@
 /** How long a press counts as the reason for a change of the dock. */
 const PRESS_MS = 800;
 
+/** The field inside the conversation that a person is in, or null. */
+export function fieldIn(view: Element): Element | null {
+  const active = document.activeElement;
+  return active && view.contains(active) && active.matches('input, textarea') ? active : null;
+}
+
+/** Where a message ends in the conversation, however far that is scrolled. */
+export const footIn = (view: HTMLElement, row: Element): number =>
+  row.getBoundingClientRect().bottom - view.getBoundingClientRect().top + view.scrollTop;
+
+/**
+ * Keeps the field that a person types in where it stands in the view, whatever joins or grows above it:
+ * the rest of the conversation, the full text of a long question, a picture.
+ */
+export function fieldKeeper(view: HTMLElement) {
+  let held: { field: Element; top: number } | null = null;
+  /** The last press was on a button beside the field, which may open something. A phone leaves the caret in the field then. */
+  let beside = false;
+  const topOf = (field: Element) => field.getBoundingClientRect().top - view.getBoundingClientRect().top;
+
+  /** Reads where the field stands. Call it after everything that may move it. One that is out of sight is not held. */
+  const note = () => {
+    const field = fieldIn(view);
+    const top = field ? topOf(field) : 0;
+    held = field && top < view.clientHeight && top + field.clientHeight > 0 ? { field, top } : null;
+  };
+
+  /** Call it once messages have joined. False when nobody is in a field that is in sight. */
+  const joined = (): boolean => {
+    beside = false;
+    if (!held || fieldIn(view) !== held.field) return false;
+    view.scrollTop += topOf(held.field) - held.top;
+    return true;
+  };
+
+  return {
+    note,
+    joined,
+    /** Call it when the person goes into the field or types in it. */
+    used() {
+      beside = false;
+      note();
+    },
+    pressed(target: EventTarget | null) {
+      beside = target !== fieldIn(view) && Boolean((target as Element | null)?.closest('button, summary, label'));
+    },
+    /** Call it once something has another size. What a press beside the field opens above it stays in sight instead. */
+    resized() {
+      if (!beside) joined();
+    },
+  };
+}
+
 /**
  * Keeps a person's place in the conversation when the room for it changes on a phone.
  *
@@ -30,10 +83,9 @@ export function placeKeeper(view: HTMLElement, cardHeight: () => number) {
       if (keyboard && !writingInside) view.scrollTop = Math.max(0, foot - next);
       return;
     }
-    const active = document.activeElement;
-    const field = active && view.contains(active) && active.matches('input, textarea') ? active : null;
+    const field = fieldIn(view);
     if (keyboard) writingInside = field !== null;
-    if (field) return field.scrollIntoView({ block: 'center' });
+    if (field) return field.scrollIntoView({ block: keyboard ? 'center' : 'nearest' });
     if (keyboard || foot > end - 8) view.scrollTop = Math.max(0, foot - next);
     // The button that was just pressed is never covered by what it brought up
     if (press.target?.isConnected && performance.now() - press.at < PRESS_MS) press.target.scrollIntoView({ block: 'nearest' });

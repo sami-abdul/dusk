@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { storeCommsPeople } from './lib/comms-fixture.mjs';
-import { standInForFinding } from './lib/found-work.mjs';
+import { foundWork, standInForFinding } from './lib/found-work.mjs';
 import { bootSyntheticApp, connectPlans, openBrowser, REPO_ROOT, sleep } from './lib/synthetic-app.mjs';
 
 function readArg(name, fallback) {
@@ -28,7 +28,7 @@ async function main() {
   const finding = path.join(REPO_ROOT, 'server/dist/workstreams/found/service.js');
   if (!fs.existsSync(finding)) throw new Error('There is no build yet. Run `pnpm build` first.');
   const { FoundWorkstreams } = await import(pathToFileURL(finding));
-  standInForFinding(FoundWorkstreams);
+  standInForFinding(FoundWorkstreams, foundWork());
   const synthetic = await bootSyntheticApp();
   const browser = await openBrowser();
   const { cdp } = browser;
@@ -125,7 +125,7 @@ async function main() {
         await cdp.pointerClick('[data-work-row="shop"] .work-name', 'the online shop');
         // Out of the way, or its row shows what it shows under a mouse
         await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
-        await cdp.waitFor(`Boolean(document.querySelector('${size.mobile ? '[data-work-side="page"] ' : ''}[data-work-items="ready"]'))`, 'its tasks');
+        await cdp.waitFor(`Boolean(document.querySelector('${size.mobile ? '[data-work-side="page"] ' : ''}[data-work-panel="shop"] [data-work-wait="you"]'))`, 'what needs the person there');
         await shot(`${name}-${theme}`);
       }
     }
@@ -138,7 +138,7 @@ async function main() {
     await cdp.waitFor(`document.body.innerText.includes('Everything works') && document.querySelector('[data-health-section="plans"]')`, 'health');
     await shot('health-light');
 
-    // Settings, Connectors, then the setup tour's tidying and tools screens, replayed from Settings
+    // Settings, Connectors, then the setup tour's tidying, tools and workstreams screens, replayed from Settings
     await browser.navigate(`${synthetic.baseUrl}/?view=settings&tab=connectors`);
     await cdp.waitFor(`Boolean(document.querySelector('[data-connectors-view]'))`, 'connectors view');
     await shot('settings-connectors-light');
@@ -163,6 +163,9 @@ async function main() {
     await cdp.click('[data-onb-run-check]', 'look for tools');
     await cdp.waitFor(`Boolean(document.querySelector('[data-onb-check-result]'))`, 'scan result');
     await shot('setup-tools-light');
+    await cdp.click('[data-onb-continue]', 'continue from step 4');
+    await cdp.waitFor(`Boolean(document.querySelector('[data-onb-work="list"]'))`, 'the workstreams of setup');
+    await shot('setup-workstreams-light');
     await cdp.click('[data-onb-close]', 'close the replay');
 
     // Phone: the queue, then the same urgent card

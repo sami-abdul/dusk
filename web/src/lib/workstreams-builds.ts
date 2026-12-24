@@ -1,10 +1,7 @@
-import { WORK_BUILD_STAGES } from '@dusk/shared';
 import { capital, sinceWords, whenWords } from './comms-words';
-import type {
-  FoundTask, FoundWorkstream, FoundWorkstreamDetail, WorkAgent, WorkBuild, WorkBuildCounts, WorkHold, WorkProgress, WorkReview, WorkstreamWait,
-} from './types';
-import { isOpenTask } from './workstreams-list';
-import { counted, TOOL_NAMES } from './workstreams-words';
+import type { FoundWorkstream, FoundWorkstreamDetail, WorkAgent, WorkBuild, WorkHold, WorkProgress, WorkReview } from './types';
+import { openIn } from './workstreams-list';
+import { counted, namesInShort, TOOL_NAMES } from './workstreams-words';
 
 /**
  * What is being built in a workstream: in which order it stands in the panel, and in which words. A build is a pull
@@ -19,34 +16,22 @@ export const progressParts = ({ all, done, review, moving }: WorkProgress) =>
   [`${done} of ${all} done`, review > 0 && `${review} in review`, moving > 0 && `${moving} in progress`].filter((part) => part !== false);
 export const progressWords = (progress: WorkProgress) => progressParts(progress).join(', ');
 
-const openIn = ({ landed, ...open }: WorkBuildCounts) => Object.values(open).reduce((sum, n) => sum + n, 0);
-/** Whether there is a pull request to show, open or merged a short while ago, or a thread at work that has none yet. */
-export const hasPulls = ({ counts, stages }: Pick<FoundWorkstream, 'counts' | 'stages'>) => counts.pullRequests + openIn(stages) + stages.landed > 0;
-const trackerOf = ({ places }: Pick<FoundWorkstream, 'places'>) => places.find(({ kind }) => kind === 'linear' || kind === 'plane')?.kind as 'linear' | 'plane' | undefined;
-
 /**
- * What stands in the place of a bar, and why there is none. A tracker that gave only a part of its tasks would make a
- * wrong bar, and without one nobody counts how much there is to do. Null where nothing at all is open or merged.
+ * What stands in the place of a bar, and why there is none. Where only a part of the tasks is known, a bar would be
+ * wrong, and without a tracker nobody counts how much there is to do. Null where nothing at all is open or merged.
  */
 export function noBarWords(row: Pick<FoundWorkstream, 'places' | 'counts' | 'stages'>): { short: string; long: string } | null {
-  const tracker = trackerOf(row);
   const { tasks } = row.counts;
-  if (tracker && tasks > 0) {
-    const { [tracker]: tool } = TOOL_NAMES;
-    return {
-      short: counted(tasks, 'open task'),
-      long: `${tasks === 1 ? 'One task is' : `${tasks} tasks are`} open. ${tool} did not give every task, so nobody can say how far it is.`,
-    };
+  if (tasks > 0) {
+    const tools = row.places.flatMap(({ kind }) => (kind === 'linear' || kind === 'plane' ? TOOL_NAMES[kind] : []));
+    const why = new Set(tools).size === 1 ? `${tools[0]} did not give every task` : 'Not every task of it is known';
+    return { short: counted(tasks, 'open task'), long: `${tasks === 1 ? 'One task is' : `${tasks} tasks are`} open. ${why}, so nobody can say how far it is.` };
   }
   const [open, merged] = [openIn(row.stages), row.stages.landed];
   if (open + merged === 0) return null;
   const short = [open > 0 && `${open} open`, merged > 0 && `${merged} merged`].filter(Boolean).join(', ');
   return { short, long: `${capital(short)}${merged > 0 ? ' in the last 30 days' : ''}. There is no bar, because it has no tasks in Linear or Plane.` };
 }
-
-/** What goes on in a module, the stuck ones first: "1 stuck, 2 in review, 1 running". */
-export const stageWords = ({ held, review, running, ready }: WorkBuildCounts) =>
-  [held > 0 && `${held} stuck`, review > 0 && `${review} in review`, running > 0 && `${running} running`, ready > 0 && `${ready} ready to merge`].filter(Boolean).join(', ');
 
 // ---- Whose turn it is ----
 
@@ -69,123 +54,108 @@ export function turnOf({ stage, holds }: Pick<WorkBuild, 'stage' | 'holds'>): Bu
 /** What the person has to do comes first, then what is stuck, then what others have to do, and the merged ones last. */
 export const buildsInOrder = (builds: readonly WorkBuild[]): WorkBuild[] => [...builds].sort((a, b) => BUILD_TURNS.indexOf(turnOf(a)) - BUILD_TURNS.indexOf(turnOf(b)));
 
+/** What each repository is called in one list. Two can have a #12 both, and two owners can each have one of the same name. Nothing where there is only one. */
+export function repositoryNames(builds: readonly Pick<WorkBuild, 'pull'>[]): ReadonlyMap<string, string> {
+  const all = [...new Set(builds.flatMap(({ pull }) => pull?.repository ?? []))];
+  const short = (repository: string) => repository.split('/').at(-1)!;
+  return new Map(all.length < 2 ? [] : all.map((one) => [one, all.some((other) => other !== one && short(other) === short(one)) ? one : short(one)]));
+}
+
 // ---- The words of one ----
 
-/** What holds it back, and since when. */
-export function holdWords({ kind, on, since }: WorkHold, nowMs: number): string {
-  const when = since ? ` ${sinceWords(since, nowMs)}` : '';
-  const whose = on === 'you' ? 'your' : `${on}'s`;
-  if (kind === 'review') return on ? `Waiting on ${whose} review${when}` : 'Needs a review, and nobody is asked yet';
-  if (kind === 'ask') return `Waiting for your answer${when}`;
-  if (kind === 'checks') return `Tests failing${when}`;
-  if (kind === 'conflict') return `Merge conflict${when}`;
-  if (kind === 'changes') return `Changes asked for${when}`;
-  return on ? `Waiting on ${on === 'you' ? 'you' : on}${when}` : `Its task is held up${when}`;
+/** Everybody who said it, and when the last of them did. */
+function saidBy(reviews: readonly WorkReview[], what: WorkReview['said']) {
+  const all = reviews.filter(({ agent, said }) => !agent && said === what);
+  return { who: namesInShort([...new Set(all.map(({ by }) => by))]), at: all.map(({ at }) => at).filter((at) => at !== null).sort().at(-1) ?? null };
 }
 
-/** The same in few words, for a line beside its title. Only a build says since when it waits, a tool when it last moved. */
-export function briefWaitWords({ kind, since }: WorkstreamWait, build: Pick<WorkBuild, 'holds'> | undefined, nowMs: number): string {
-  if (kind === 'late' || kind === 'due') return `${kind === 'late' ? 'Was due' : 'Due'} ${whenWords(since, nowMs)}`.trim();
-  const held = build?.holds.find(({ on }) => on === 'you')?.since;
-  return `Your ${kind === 'review' ? 'review' : 'answer'}${held ? ` ${sinceWords(held, nowMs)}` : since ? `, moved ${whenWords(since, nowMs)}` : ''}`;
+/** All that holds it back, what the person has to do first: "Tests failing since Monday", "waiting on Dana's review". */
+function holdWords({ holds, reviews }: Pick<WorkBuild, 'holds' | 'reviews'>, nowMs: number): string[] {
+  const since = (at: string | null) => (at ? ` ${sinceWords(at, nowMs)}` : '');
+  /** Several who are asked for a review wait for one line, since the first of them was asked. */
+  const others = holds.filter(({ kind, on }) => kind === 'review' && on !== null && on !== 'you');
+  const words = ({ kind, on, since: at }: WorkHold): string => {
+    if (kind === 'review') {
+      if (on === null) return 'needs a review, and nobody is asked yet';
+      if (on === 'you') return `waiting on your review${since(at)}`;
+      const first = others.map(({ since: one }) => one).filter((one) => one !== null).sort()[0] ?? null;
+      return `waiting on ${others.length === 1 ? `${on}'s review` : `reviews by ${namesInShort([...new Set(others.map((one) => one.on!))])}`}${since(first)}`;
+    }
+    if (kind === 'ask') return `waiting for your answer${since(at)}`;
+    if (kind === 'checks') return `tests failing${since(at)}`;
+    if (kind === 'conflict') return `merge conflict${since(at)}`;
+    if (kind === 'changes') {
+      const by = saidBy(reviews, 'changes');
+      return by.who ? `${by.who} asked for changes${by.at ? ` ${whenWords(by.at, nowMs)}` : ''}` : `changes asked for${since(at)}`;
+    }
+    return on ? `waiting on ${on}${since(at)}` : `its task is held up${since(at)}`;
+  };
+  const mine = holds.filter(({ on }) => on === 'you');
+  return [...mine, ...holds.filter((one) => !mine.includes(one) && (one === others[0] || !others.includes(one)))].map(words);
 }
 
-/** The same for something that waits and is no build, such as a task. Its tool only says when it last moved. */
-export function waitLineWords({ on, kind, since }: WorkstreamWait, nowMs: number): string {
-  if (kind === 'late' || kind === 'due') return `${kind === 'late' ? 'Was due' : 'Due'} ${whenWords(since, nowMs)}`.trim();
-  const moved = since ? `, last moved ${whenWords(since, nowMs)}` : '';
-  return `Waiting on ${kind === 'review' ? (on === 'you' ? 'your review' : `${on}'s review`) : on}${moved}`;
-}
+/** Since when one that waits for the person does, where a build says so. A tool only knows when it last moved. */
+export const heldSince = (builds: readonly WorkBuild[], url: string | null): string | null =>
+  (url && builds.find(({ pull }) => pull?.url === url)?.holds.find(({ on }) => on === 'you')?.since) || null;
 
-const names = (all: readonly string[]) => (all.length < 3 ? all.join(' and ') : `${all[0]} and ${all.length - 1} others`);
-
-/** How it stands and since when, in one line under its title. */
+/** How it stands and since when, under its title: whose turn it is first, then all else that holds it back. */
 export function buildWords(build: WorkBuild, nowMs: number): string {
-  const { stage, holds, agents, movedAt, landedAt } = build;
-  const turn = turnOf(build);
-  if (turn === 'landed') return `Merged ${whenWords(landedAt, nowMs)}`.trim();
-  if (turn === 'you') return holdWords(holds.find(({ on }) => on === 'you')!, nowMs);
-  if (stage === 'running') return `At work ${sinceWords(agents.find(({ running }) => running)?.ranAt ?? movedAt, nowMs)}`.trim();
-  if (holds[0]) return holdWords(holds[0], nowMs);
-  const moved = movedAt && whenWords(movedAt, nowMs);
-  if (stage === 'ready') return `Ready to merge${moved ? `, last moved ${moved}` : ''}`;
-  return movedAt ? `Nobody on it ${sinceWords(movedAt, nowMs)}` : 'Nobody is on it';
+  const { stage, agents, movedAt, landedAt } = build;
+  if (stage === 'landed') return `Merged ${whenWords(landedAt, nowMs)}`.trim();
+  const held = holdWords(build, nowMs);
+  const itself = stage === 'running' ? `at work ${sinceWords(agents.find(({ running }) => running)?.ranAt ?? movedAt, nowMs)}`.trim() : stage === 'ready' ? 'ready to merge' : null;
+  const words = turnOf(build) === 'you' ? [held[0], itself, ...held.slice(1)] : [itself, ...held];
+  if (held.length === 0 && stage === 'ready' && movedAt) words.push(`last moved ${whenWords(movedAt, nowMs)}`);
+  return capital(words.filter(Boolean).join(', ')) || (movedAt ? `Nobody on it ${sinceWords(movedAt, nowMs)}` : 'Nobody is on it');
 }
+
+const CHECK_WORDS: Record<NonNullable<WorkBuild['checks']>, string> = { passing: 'tests pass', failing: 'tests fail', running: 'tests are running' };
 
 /** Who looked at it and when: "Approved by Dana on Monday, tests pass, reviewed by an agent in 3 rounds". Null while nobody did. */
 export function seenWords({ checks, reviews, holds, stage }: WorkBuild, nowMs: number): string | null {
-  /** Everybody who said it, and the last time that one of them did. */
-  const said = (what: WorkReview['said']) => {
-    const all = reviews.filter((review) => !review.agent && review.said === what);
-    const last = all.map(({ at }) => at).filter((at) => at !== null).sort().at(-1);
-    return { who: names([...new Set(all.map(({ by }) => by))]), when: last ? ` ${whenWords(last, nowMs)}` : '' };
-  };
-  const [approved, asked] = [said('approved'), said('changes')];
-  const rounds = reviews.find((review) => review.said === 'rounds')?.rounds;
+  const holdsIt = (kind: WorkHold['kind']) => holds.some((one) => one.kind === kind);
+  const when = (at: string | null) => (at ? ` ${whenWords(at, nowMs)}` : '');
+  const [approved, asked] = [saidBy(reviews, 'approved'), saidBy(reviews, 'changes')];
+  const rounds = reviews.find(({ said }) => said === 'rounds')?.rounds;
   const words = [
-    asked.who && `${asked.who} asked for changes${asked.when}`,
-    approved.who && `approved by ${approved.who}${approved.when}`,
-    // Merged ones had their tests, and what fails stands before these words
-    stage !== 'landed' && checks && !holds.some(({ kind }) => kind === 'checks') && CHECK_WORDS[checks].toLowerCase(),
+    // Merged ones had their tests and their changes, and what holds it back stands before these words
+    stage !== 'landed' && asked.who && !holdsIt('changes') && `${asked.who} asked for changes${when(asked.at)}`,
+    approved.who && `approved by ${approved.who}${when(approved.at)}`,
+    stage !== 'landed' && checks && !holdsIt('checks') && CHECK_WORDS[checks],
     rounds && `reviewed by an agent in ${counted(rounds.count, 'round')}`,
   ].filter(Boolean).join(', ');
   return words ? capital(words) : null;
 }
 
-export const CHECK_WORDS: Record<NonNullable<WorkBuild['checks']>, string> = { passing: 'Tests pass', failing: 'Tests fail', running: 'Tests are running' };
-
-/** What a reviewer said: "Theo approved it", "Reviewed by an agent, 3 rounds, 11 of 12 repaired". */
-export function reviewWords({ by, agent, said, rounds }: WorkReview): string {
-  if (said === 'rounds' && rounds) {
-    const { count, found, fixed } = rounds;
-    return `Reviewed by an agent in ${counted(count, 'round')}, ${found === 0 ? 'nothing found' : found > fixed ? `${fixed} of ${found} findings repaired` : found === 1 ? 'its one finding repaired' : `all ${found} findings repaired`}`;
-  }
-  const who = agent ? 'An agent' : by;
-  return said === 'approved' ? `${who} approved it` : said === 'changes' ? `${who} asked for changes` : `${who} commented on it`;
-}
-
-/** Which model on which machine: "Opus 5.6 on Studio Mac, at work since 18:05". */
-export const agentWords = ({ model, machine, running, ranAt }: WorkAgent, nowMs: number) =>
-  [`${model ? `${model} on ` : ''}${machine}`, running ? `at work ${sinceWords(ranAt, nowMs)}`.trim() : ranAt && `last at work ${whenWords(ranAt, nowMs)}`].filter(Boolean).join(', ');
+/** Which model on which machine. */
+export const modelWords = ({ model, machine }: WorkAgent) => `${model ? `${model} on ` : ''}${machine}`;
+/** The same, and since when: "Opus 5.6 on Studio Mac, at work since 18:05". */
+export const agentWords = (agent: WorkAgent, nowMs: number) =>
+  [modelWords(agent), agent.running ? `at work ${sinceWords(agent.ranAt, nowMs)}`.trim() : agent.ranAt && `last at work ${whenWords(agent.ranAt, nowMs)}`].filter(Boolean).join(', ');
 
 // ---- Modules ----
 
 export interface ModuleLine {
   id: string;
   name: string;
-  /** Its page in the tracker. */
-  url: string | null;
   progress: WorkProgress | null;
-  stages: WorkBuildCounts;
   builds: WorkBuild[];
-  /** Its open tasks that nobody has begun, so that the numbers of the bar can be found under it. */
-  tasks: FoundTask[];
 }
 
-const countsOf = (builds: readonly WorkBuild[]): WorkBuildCounts =>
-  Object.fromEntries(WORK_BUILD_STAGES.map((stage) => [stage, builds.filter((build) => build.stage === stage).length])) as WorkBuildCounts;
-
-/** The modules with what is in each. What is in none of them stands at the end, apart from what has no task at all. */
-export function modulesOf({ modules, builds, tasks, progress }: Pick<FoundWorkstreamDetail, 'modules' | 'builds' | 'tasks' | 'progress'>): ModuleLine[] {
+/** The modules with what is built in each, the one with something to do first. What is in none of them stands behind them, and at the end what names no task at all. */
+export function modulesOf({ modules, builds, progress }: Pick<FoundWorkstreamDetail, 'modules' | 'builds' | 'progress'>): ModuleLine[] {
   if (modules.length === 0) return [];
-  const begun = new Set(builds.map(({ taskId }) => taskId));
-  const waiting = tasks.filter((task) => isOpenTask(task) && !begun.has(task.id));
   const known = new Set<string | null>(modules.map(({ id }) => id));
-  const lines: ModuleLine[] = modules.map(({ id, name, url, progress: far, stages }) => ({
-    id, name, url, progress: far, stages, builds: buildsInOrder(builds.filter(({ module }) => module === id)), tasks: waiting.filter(({ module }) => module === id),
-  }));
-  const loose = builds.filter(({ module }) => !known.has(module));
-  const [named, unnamed] = [loose.filter(({ taskId }) => taskId !== null), loose.filter(({ taskId }) => taskId === null)];
-  const others = waiting.filter(({ module }) => !known.has(module));
+  const loose = buildsInOrder(builds.filter(({ module }) => !known.has(module)));
+  /** What is left of the bar of the whole, so that the bars of the parts add up to it. */
   const rest = progress && modules.reduce<WorkProgress>((left, { progress: far }) => ({
     all: left.all - (far?.all ?? 0), done: left.done - (far?.done ?? 0), review: left.review - (far?.review ?? 0), moving: left.moving - (far?.moving ?? 0),
   }), progress);
-  if (named.length + others.length > 0 || (rest && rest.all > 0)) {
-    lines.push({ id: 'other-tasks', name: 'Other tasks', url: null, progress: rest, stages: countsOf(named), builds: buildsInOrder(named), tasks: others });
-  }
-  // The one with something to do comes first
-  const turnIn = ({ builds: own }: ModuleLine) => (own.length > 0 ? BUILD_TURNS.indexOf(turnOf(own[0])) : BUILD_TURNS.length);
-  lines.sort((one, other) => turnIn(one) - turnIn(other));
-  if (unnamed.length > 0) lines.push({ id: 'no-task', name: 'Without a task', url: null, progress: null, stages: countsOf(unnamed), builds: buildsInOrder(unnamed), tasks: [] });
-  return lines;
+  const lines: ModuleLine[] = [
+    ...modules.map(({ id, name, progress: far }) => ({ id, name, progress: far, builds: buildsInOrder(builds.filter(({ module }) => module === id)) })),
+    { id: 'other-tasks', name: 'Other tasks', progress: rest, builds: loose.filter(({ taskId }) => taskId !== null) },
+  ].filter(({ builds: own }) => own.length > 0);
+  lines.sort((one, other) => BUILD_TURNS.indexOf(turnOf(one.builds[0])) - BUILD_TURNS.indexOf(turnOf(other.builds[0])));
+  const unnamed = loose.filter(({ taskId }) => taskId === null);
+  return unnamed.length > 0 ? [...lines, { id: 'no-task', name: 'No task named', progress: null, builds: unnamed }] : lines;
 }

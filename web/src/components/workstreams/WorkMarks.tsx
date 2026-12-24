@@ -1,13 +1,12 @@
 import type { ReactNode } from 'react';
-import { Folder, GitMerge, GitPullRequest, UserRound } from 'lucide-react';
+import { Folder, GitMerge, UserRound } from 'lucide-react';
 import { PersonAvatar } from '@/components/comms/PersonAvatar';
 import { Logo } from '@/components/logos/Logo';
-import { safeHttpUrl } from '@/lib/api';
 import type { IconComponent, IconComponentProps } from '@/lib/icon-context';
-import type { FoundTask, ReviewPill, TrackerPullRequest, WorkBuild, WorkPlace, WorkstreamStanding } from '@/lib/types';
+import type { FoundTask, WorkBuild, WorkPlace, WorkstreamStanding } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { turnOf } from '@/lib/workstreams-builds';
-import { faceLetters, pillWords } from '@/lib/workstreams-words';
+import { faceLetters } from '@/lib/workstreams-words';
 
 /** The small signs of the page. Each stands beside the words for it, so none of them is read out. */
 
@@ -77,8 +76,8 @@ export const OwnFace = ({ className }: { className?: string }) => (
   </span>
 );
 
-/** Where a build stands: the face of whoever has to do something, or else a shape of its own. */
-export function BuildMark({ build, beside }: { build: WorkBuild; beside?: readonly string[] }) {
+/** Where a pull request or a thread at work stands: the face of whoever has to do something, or else a shape of its own. */
+export function BuildMark({ build, beside }: { build: Pick<WorkBuild, 'stage' | 'holds'>; beside?: readonly string[] }) {
   const turn = turnOf(build);
   if (turn === 'you') return <OwnFace className="size-[18px]" />;
   if (turn === 'others') return <WorkFace name={build.holds[0].on!} beside={beside} small />;
@@ -87,38 +86,4 @@ export function BuildMark({ build, beside }: { build: WorkBuild; beside?: readon
   if (turn === 'ready') return <GitMerge className="size-[15px] text-[var(--ok)]" strokeWidth={2} aria-hidden />;
   if (turn === 'landed') return <Ring color="var(--ok)"><path d={CHECK} strokeLinecap="round" strokeLinejoin="round" /></Ring>;
   return <Ring color="var(--ink-muted)" dashed />;
-}
-
-const PILL_TONE: Record<ReviewPill['kind'], string> = {
-  review_by_you: 'bg-[var(--brand-soft)] text-[var(--brand-ink)]',
-  blocked_on_reviewer: 'bg-[var(--u-high-soft)] text-[var(--u-high-ink)]',
-  review_required: 'bg-[var(--u-high-soft)] text-[var(--u-high-ink)]',
-  changes_requested: 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]',
-  checks_failing: 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]',
-  conflicts: 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]',
-  ready_to_merge: 'bg-[var(--ok-soft)] text-[var(--ok-ink)]',
-  approved: 'bg-[var(--ok-soft)] text-[var(--ok-ink)]',
-  draft: 'bg-[var(--u-low-soft)] text-[var(--u-low-ink)]',
-  open: 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)]',
-};
-
-/** How a pull request stands, and the way to it. */
-export function PullPill({ pull, pill, numbered = false }: { pull: TrackerPullRequest; pill: ReviewPill; numbered?: boolean }) {
-  const href = safeHttpUrl(pull.url);
-  const look = cn(
-    'relative z-10 inline-flex h-[22px] items-center gap-[5px] rounded-[7px] px-[7px] text-[11.5px] leading-none whitespace-nowrap outline-none',
-    PILL_TONE[pill.kind],
-    href && "underline-offset-2 after:absolute after:inset-x-0 after:-inset-y-[11px] after:content-[''] hover:underline focus-visible:outline-2 focus-visible:outline-[var(--brand)] pointer-fine:after:hidden"
-  );
-  const body = (
-    <>
-      <GitPullRequest className="size-3 shrink-0" strokeWidth={2} aria-hidden />
-      <span style={{ fontVariationSettings: '"wght" 500' }}>{pillWords(pill)}</span>
-      {numbered && <span className="font-mono text-[10.5px]">#{pull.number}</span>}
-    </>
-  );
-  const title = `${pull.repository}#${pull.number} · ${pull.title}`;
-  return href
-    ? <a href={href} target="_blank" rel="noopener noreferrer" title={title} data-pill={pill.kind} className={look}>{body}</a>
-    : <span title={title} data-pill={pill.kind} className={look}>{body}</span>;
 }
