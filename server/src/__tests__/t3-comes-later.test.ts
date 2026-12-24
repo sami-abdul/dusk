@@ -7,7 +7,7 @@ import type { SetupMap } from '@dusk/shared/types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../index.js';
 import { AutomationService } from '../services/automation.js';
-import { SAY } from '../t3-host/connector.js';
+import { Connector, SAY } from '../t3-host/connector.js';
 import { SILENT_MS } from '../t3-host/machine-health.js';
 import type { DashboardSnapshot } from '../types.js';
 import { date, installCommand, standInT3 } from './stand-in-t3.js';
@@ -375,5 +375,42 @@ describe('A T3 that comes after this app', () => {
     expect(row.connection).toMatchObject({ state: 'refused', fix: 'press' });
     expect(row.connection.reason).toContain(missingBin);
     expect(row.opening).toBeUndefined();
+  });
+
+  it('lets a manual press supersede an in-flight automatic connect so operator rights apply', async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    let releaseAuto!: () => void;
+    const autoDone = new Promise<void>((resolve) => { releaseAuto = resolve; });
+    const connector = new Connector({
+      config: { t3EnvironmentId: 'local' } as never,
+      closing: new AbortController().signal,
+      machine: () => undefined,
+      link: () => undefined,
+      connectHere: async (signal) => {
+        signals.push(signal);
+        if (signal) {
+          await new Promise<void>((resolve, reject) => {
+            signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+            void autoDone.then(resolve);
+          });
+        }
+      },
+      store: () => { throw new Error('unused'); },
+      changed: () => {},
+      settling: () => false,
+    });
+
+    const automatic = connector.connect('local', 'Laptop', true);
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    expect(signals[0]?.aborted).toBe(false);
+
+    const manual = connector.connect('local', 'Laptop', false);
+    await manual;
+    releaseAuto();
+    await automatic;
+
+    expect(signals).toHaveLength(2);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]).toBeUndefined();
   });
 });

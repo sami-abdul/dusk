@@ -292,7 +292,12 @@ export class Connector {
   connect(id: string, label = id, automatic = false): Promise<void> {
     const key = this.key(id);
     const running = this.attempts.get(key);
-    if (running && !running.failure) return running.done;
+    if (running && !running.failure) {
+      if (!running.automatic || automatic) return running.done;
+      // A person's press supersedes an automatic connect so it carries operator rights.
+      running.cut.abort();
+      this.attempts.delete(key);
+    }
     // A renewal gives a machine no more than it had. A press may.
     this.renewals.get(key)?.cut.abort();
     const attempt: Attempt = {
@@ -301,15 +306,17 @@ export class Connector {
       automatic, cut: new AbortController(), traded: false, done: Promise.resolve(),
     };
     this.attempts.set(key, attempt);
+    let superseded = false;
     attempt.done = this.press(id, key === '', attempt).then(() => {
       if (this.attempts.get(key) === attempt) this.attempts.delete(key);
     }, (error: unknown) => {
+      if (this.attempts.get(key) !== attempt) { superseded = true; return; }
       attempt.failure = this.explain(id, key === '', error);
       attempt.endedAt = Date.now();
       attempt.unanswered = unanswered(error);
       attempt.hereRun = this.hereRun();
       attempt.news = this.holdsWith(id, attempt.failure, error);
-    }).finally(() => this.deps.changed(id, true));
+    }).finally(() => { if (!superseded) this.deps.changed(id, true); });
     this.deps.changed(id, false);
     return attempt.done;
   }

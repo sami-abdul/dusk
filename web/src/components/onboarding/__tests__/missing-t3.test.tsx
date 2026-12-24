@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BRAND, savedStep, T3_DOWNLOAD, type MachineConnection, type SetupMap, type SetupMapMachine, type T3InstallState } from '@dusk/shared';
 import { MACHINES_RECHECK_MS, type Machines } from '@/hooks/use-machines';
 import { waitPlan } from '../connect-step';
+import { ConnectorsStep } from '../ConnectorsStep';
 import { CONNECT_COPY, ConnectT3Step } from '../ConnectT3Step';
 import { TIDYING_STEP, TOOLS_STEP } from '../flow-state';
 import { MissingT3Card, missingT3Words } from '../MissingT3';
@@ -313,13 +314,17 @@ describe('step 2 without a T3 on this computer', () => {
     expect(connected()).toEqual([]);
   });
 
-  it('skips tidying to Connectors when clicking Go on without T3 while T3 is opening', async () => {
+  it('skips tidying to Connectors when clicking Go on without T3 while T3 is opening, and Back returns to step 2', async () => {
     const flow = await setup();
     await say('ready', closed);
     expect(shows(flow)).toEqual(['opening', 'Connecting…', 'Go on without T3']);
     await call(step(flow).onWithout);
     expect(at(flow)).toBe(TOOLS_STEP);
+    expect(hasAttr(flow.view(), 'data-onb-unpaired')).toBe(false);
     expect(connected()).toEqual([]);
+    // Pressing Back on Connectors returns straight to step 2 instead of landing on step 3 (tidying).
+    await call(byType(flow.view(), ConnectorsStep).onBack);
+    expect(at(flow)).toBe(2);
   });
 
   it('ignores an older absent setup-map response from step 1 or a later step after entering step 2', async () => {

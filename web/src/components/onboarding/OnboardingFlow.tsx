@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { CircleAlert, Moon, Sun, X } from 'lucide-react';
 import { BRAND, T3_DOWNLOAD } from '@dusk/shared';
@@ -397,14 +397,19 @@ export function OnboardingFlow({
   // that says so goes on without one. The later screens look too, for a machine that wakes up by then.
   const machines = useMachines(flow.step >= 2);
   const thisDevice = machines.machines?.find((m) => m.source === 'this_device');
+  const { missing, beside, ask } = useMissingT3({ machines, t3: machines.t3 ?? state?.environment.t3, open: flow.step === 2, live: firstRun });
+  // Going on without T3 while it is still opening keeps setup on its five-step path until the person returns or connects it.
+  const [leftOpening, setLeftOpening] = useState(false);
+  useEffect(() => {
+    if (leftOpening && (flow.step <= 2 || Boolean(thisDevice?.paired))) setLeftOpening(false);
+  }, [flow.step, leftOpening, thisDevice?.paired]);
   // The list of machines has the newest word on T3 here, and knows one that was here before and is gone from one that never
   // was. Whatever goes on in this very moment goes by it too.
-  const hasT3 = thisDevice ? !isAbsent(thisDevice) : isSetUp(machines.t3 ?? state?.environment.t3);
+  const hasT3 = !(missing || leftOpening) && (thisDevice ? !isAbsent(thisDevice) : isSetUp(machines.t3 ?? state?.environment.t3));
   useEffect(() => {
     flowRef.current = { ...flowRef.current, hasT3 };
     dispatch({ type: 't3', hasT3 });
   }, [hasT3]);
-  const { missing, beside, ask } = useMissingT3({ machines, t3: machines.t3 ?? state?.environment.t3, open: flow.step === 2, live: firstRun });
   // Whoever comes back to its screen gets a list from now, because that screen goes by what it has said since.
   const { reload: lookAgain } = machines;
   const stepBefore = useRef(flow.step);
@@ -423,8 +428,10 @@ export function OnboardingFlow({
     if (flowRef.current.step !== 2) return;
     const { machines: now, plan: { main }, missing: noT3 } = connectRef.current;
     // Whoever has no T3 here was on that later step without it, and is not asked for one again.
-    if (step && (noT3 || !flowRef.current.hasT3)) go(step);
-    else if (main.kind === 'get') {
+    if (step && (noT3 || !flowRef.current.hasT3)) {
+      if (noT3?.state === 'opening') setLeftOpening(true);
+      go(step);
+    } else if (main.kind === 'get') {
       window.open(T3_DOWNLOAD, '_blank', 'noopener,noreferrer');
       ask();
     } else if (main.kind === 'connect') {
@@ -636,7 +643,13 @@ export function OnboardingFlow({
           touch={touch}
           onAsk={ask}
           onContinue={() => leaveConnect()}
-          onWithout={() => (connectRef.current.missing ? void (flowRef.current.step === 2 && go(TOOLS_STEP)) : next(2))}
+          onWithout={() => {
+            const noT3 = connectRef.current.missing;
+            if (!noT3) return next(2);
+            if (flowRef.current.step !== 2) return;
+            if (noT3.state === 'opening') setLeftOpening(true);
+            go(TOOLS_STEP);
+          }}
           onBack={() => back(2)}
         />
       );
