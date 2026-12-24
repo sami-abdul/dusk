@@ -1498,7 +1498,7 @@ export async function bootSyntheticApp(options = {}) {
 
   seedCards(store, nowMs, threads);
   seedEverythingElse(store, nowMs);
-  const vault = collectVaultComms({ ...config, metaThreadTitlePatterns: [], quietHoursPkt: { start: 22, end: 7 }, linearEnvVar: 'LINEAR_API_KEY' });
+  const vault = collectVaultComms({ ...config, metaThreadTitlePatterns: [], linearEnvVar: 'LINEAR_API_KEY' });
   assert.equal(vault.scannedOk, true, 'The synthetic vault should scan cleanly');
   for (const item of vault.items) store.upsertCommsItem(item);
 

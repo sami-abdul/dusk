@@ -1,13 +1,13 @@
 import { isStateChanges, stateName, withChanges } from '@dusk/shared';
 import type { DashboardSnapshot } from './types';
 
-/** Names the state this page has, so the server answers with what changed since. */
-export const STATE_HEADER = 'X-State';
-
 let newest: DashboardSnapshot | null = null;
 
 /** The newest state the server gave this page. */
 export const newestState = (): DashboardSnapshot | null => newest;
+
+/** The header that names the state a page has, so the server answers with what changed since. */
+export const namesState = (known: DashboardSnapshot | null) => ({ 'X-State': (known && stateName(known)) ?? 'none' });
 
 export function noteState(state: DashboardSnapshot): void {
   if (!stateName(state)) return;

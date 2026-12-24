@@ -48,6 +48,7 @@ import { AccountReads, type FiledAccount } from './linked-accounts/account-reads
 import type { LinkedAccountsProvider, ToolReads } from './linked-accounts/index.js';
 import { classifyWorkspace, fallbackWorkspaceId, t3ProfileMismatch, t3ProfileState } from './config.js';
 import type { Store } from './db.js';
+import { quietHoursToPkt } from './onboarding/quiet-hours.js';
 import { immediateHealthCards, resolveRecoveredHealth } from './services/automation.js';
 import { reconcileCards } from './services/card-dedup.js';
 import { connectorAlert } from './services/connector-alert.js';
@@ -2246,7 +2247,9 @@ export class SyncEngine {
         enabled: Boolean(this.push.getPublicKey()),
         subscriptionCount: this.push.deviceCount ?? 0,
         vapidPublicKey: this.push.getPublicKey(),
-        quietHoursPkt: this.config.quietHoursPkt,
+        quietHoursPkt: quietHoursToPkt(this.push.alertSettings?.()?.quietHours ?? this.config.quietHours),
+        settings: this.push.alertSettings?.() ?? undefined,
+        refusal: this.push.lastRefusal?.() ?? null,
       },
       voiceStatus: this.adapters.voice.getStatus(),
     };

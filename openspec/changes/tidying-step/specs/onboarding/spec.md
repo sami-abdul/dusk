@@ -43,7 +43,7 @@ A plan that is out of room, signed out or failing SHALL be listed with that reas
 - **THEN** the card says that tidying uses another of their plans until they sign in to it
 
 ### Requirement: No Plan Is Not A Dead End
-When T3 has no plan that can run tidying, the step SHALL say so and where to add one. When T3 is not connected or does not answer, the step SHALL say that instead, and never that there is no plan. In each case it SHALL offer "Check again" and "Pick a plan later". "Pick a plan later" SHALL move on and record no plan, and Dusk SHALL ask in Needs You once a plan appears. It SHALL NOT show while a plan is listed. When the plans cannot be read and the person agreed to one before, the button SHALL read "Continue" instead and keep that plan. "Check again" SHALL read T3 again rather than reuse an answer from before the press. A list that T3 did not just send itself SHALL say above its cards that it may be out of date, and why, and SHALL NOT count against a plan agreed to before that is missing from it: "Continue" keeps that plan. While T3 does not answer, the plans it named last SHALL stay listed, without the usage that has reset since. When Dusk cannot read the list again at all, the cards read before SHALL stay under a line that says so, and the list SHALL be read again as the step next opens. Where tidying already runs on a plan, the step SHALL say that it stays, not that Dusk will ask for one, and while nothing could be read yet it SHALL say that Dusk asks if tidying has no plan.
+When T3 has no plan that can run tidying, the step SHALL say so and where to add one. When T3 is not connected or does not answer, the step SHALL say that instead, and never that there is no plan. In each case it SHALL offer "Check again" and "Pick a plan later". "Pick a plan later" SHALL move on and record no plan, and Dusk SHALL ask in Needs You once a plan appears. It SHALL NOT show while a plan is listed. When the plans cannot be read and the person agreed to one before, the button SHALL read "Continue" instead and keep that plan. "Check again" SHALL read T3 again rather than reuse an answer from before the press. So SHALL a read that finds a plan in T3's settings which that answer does not name. A list that T3 did not just send itself SHALL say above its cards that it may be out of date, and why, and SHALL NOT count against a plan agreed to before that is missing from it: "Continue" keeps that plan. While T3 does not answer, the plans it named last SHALL stay listed, without the usage that has reset since. When Dusk cannot read the list again at all, the cards read before SHALL stay under a line that says so, and the list SHALL be read again as the step next opens. Where tidying already runs on a plan, the step SHALL say that it stays, not that Dusk will ask for one, and while nothing could be read yet it SHALL say that Dusk asks if tidying has no plan.
 
 #### Scenario: No plan in T3
 - **WHEN** T3 has no Claude or Codex provider and the person presses "Pick a plan later"
@@ -81,6 +81,10 @@ When T3 has no plan that can run tidying, the step SHALL say so and where to add
 - **WHEN** the person signs in to a plan in T3 and presses "Check again" within a minute
 - **THEN** the card no longer says the plan is signed out
 
+#### Scenario: Plan added meanwhile
+- **WHEN** the person adds a plan in T3 and reloads the page within a minute, without "Check again"
+- **THEN** its card has the model, sign-in state and room that T3 reports
+
 ### Requirement: Earlier Setups Fit The New Steps
 A setup in progress that an earlier build saved past the import step SHALL resume on the tidying step, once, with its other choices kept and without the plan that build had picked for the person. A finished or skipped setup SHALL stay finished or skipped and SHALL NOT open again on its own. A new run of a finished setup SHALL start without the earlier agreement to a plan, and the plan in use SHALL stay in force until the person agrees to one.
 
@@ -112,15 +116,39 @@ A plan and the agreement to it SHALL be saved and merged as one. When another wi
 - **THEN** this window returns to the tidying step with plan A picked, and one press records it again
 
 ### Requirement: Import Names Each Machine
-With more than one machine, the import step SHALL list each one with its name and how many threads came from it, or that it is still sending them, offline or turned off. With one machine it SHALL show no such list.
+With more than one machine, the import step SHALL list each one with its name and how many threads came from it, or that it is still sending them, offline, turned off or needs connecting again. For machines that are away and brought no threads, one line SHALL say what brings them in. With one machine the step SHALL show such a list only while that machine's threads are not read. While a machine is still sending or is offline, the step SHALL read again by itself for up to a minute, so that its line changes once its threads are here. When setup stops waiting for a machine that is still sending, its line SHALL say that its threads are not here yet, and the step SHALL say that the person can go on and that they come in by themselves. A read that setup starts by itself and that fails SHALL take nothing off the step, and the wait SHALL go on. The step SHALL show no number of buried asks when nobody could count them.
 
 #### Scenario: Second machine still sending
 - **WHEN** two machines are connected and the second has not sent its threads yet
 - **THEN** the step shows the first with its number of threads and the second as still sending them
 
+#### Scenario: Second machine takes longer than setup waits
+- **WHEN** the second machine has still sent nothing after a minute
+- **THEN** its line says that its threads are not here yet, the workspaces stay, and the step says that the person can go on
+
+#### Scenario: Connection drops while the threads come
+- **WHEN** the second machine goes offline before its threads are here and is back within a minute
+- **THEN** its line says that it is offline and then how many threads came from it, with nothing pressed
+
+#### Scenario: No thread at all after a minute
+- **WHEN** no machine has sent a thread after a minute
+- **THEN** the step says so and offers to scan again, and each machine keeps its line with the reason
+
 #### Scenario: One machine
-- **WHEN** only this device is connected
+- **WHEN** only this device is connected and its threads are read
 - **THEN** the step shows its threads and workspaces and no list of machines
+
+#### Scenario: The only machine is turned off
+- **WHEN** the only machine in Connections is turned off there
+- **THEN** the step shows its name as turned off and says where to turn it on
+
+#### Scenario: A machine that must be connected again
+- **WHEN** a second machine no longer takes its pairing and sent no threads
+- **THEN** its line says that it needs connecting again, and a line below says where to connect it again
+
+#### Scenario: Buried asks not counted
+- **WHEN** the threads come from the machines' live lists, which hold no messages
+- **THEN** the step shows the numbers of threads and workspaces, and none for buried asks
 
 ## MODIFIED Requirements
 
