@@ -1,0 +1,78 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { ask, date, installCommand, row, standInT3 } from './stand-in-t3.js';
+import { SHELL, WATCH, contract, onLine, type T3UnderTest } from './t3-contract.js';
+
+/*
+ * The other tests talk to a stand-in for T3. Here it answers the same list of checks as real T3
+ * servers do in `scripts/t3-check`, so it cannot allow what they refuse.
+ */
+
+const cleanup: (() => void | Promise<void>)[] = [];
+afterEach(async () => { for (const f of cleanup.splice(0).reverse()) await f(); });
+
+/** A stand-in with a finished thread, one in the archive, one that is gone, and another machine it links to. */
+async function underTest(): Promise<T3UnderTest> {
+  const [t3, studio] = [await standInT3('laptop', cleanup), await standInT3('studio', cleanup)];
+  t3.linkTo(studio, ['https://studio.example.ts.net']);
+  t3.putAway('in-the-archive', 'archived');
+  t3.putAway('thrown-away', 'deleted');
+  return {
+    origin: t3.origin, linked: studio.id, threads: { open: row.id, archived: 'in-the-archive', deleted: 'thrown-away' },
+    code: async (scopes) => t3.makeCode([...scopes]),
+    script: async (threadId, steps) => t3.script(threadId, steps),
+    answer: async (threadId, text) => t3.answer(threadId, text),
+    readRepositories: async () => { t3.readRepositories(); },
+  };
+}
+
+describe('The stand-in answers as T3 does', () => {
+  // Some checks let an agent work for seconds, as long as a real T3 on a busy computer needs.
+  for (const { name, check } of contract) it(name, async () => check(await underTest()), 20_000);
+
+  it.each(['its time is up', 'the `t3` command ended it'])('closes the socket of a session once %s', async (when) => {
+    const [t3, root] = [await standInT3('laptop', cleanup), mkdtempSync(path.join(os.tmpdir(), 'stand-in-'))];
+    cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+    const [command, runsOut] = [path.join(root, 't3'), when === 'its time is up'];
+    installCommand(t3, command, path.join(root, 'args'));
+    // Long enough to open the socket and ask on it, on a busy computer too.
+    const given = t3.signIn(['orchestration:read'], runsOut ? 3 : 3600);
+    await onLine(t3, given.token, async (line) => {
+      await line.value('server.getConfig');
+      if (!runsOut) execFileSync(command, ['auth', 'session', 'revoke', given.sessionId]);
+      await line.until('the end of the socket', () => line.closed);
+    });
+    expect(t3.knows(given)).toBe(false);
+  }, 20_000);
+});
+
+describe('The stand-in sends nothing that T3 never sends', () => {
+  const wrong: [string, string, object][] = [
+    ['a row that names no turn although it failed', SHELL, { kind: 'thread.updated', thread: { ...row, status: 'failed', latestRunId: null } }],
+    ['a row whose turn runs and is over', SHELL, { kind: 'thread.updated', thread: { ...row, status: 'completed', activeRunId: 'run-1' } }],
+    ['a state no turn has', SHELL, { kind: 'thread.updated', thread: { ...row, status: 'thinking' } }],
+    ['a message of nobody T3 knows', WATCH, { kind: 'event', event: { type: 'message.updated', payload: { id: 'm', role: 'agent', text: '', updatedAt: date } } }],
+    ['an event T3 does not have', WATCH, { kind: 'event', event: { type: 'message.created', payload: {} } }],
+  ];
+  it.each(wrong)('%s', async (_what, stream, value) => {
+    const t3 = await standInT3('laptop', cleanup);
+    expect(() => t3.update(stream, value)).toThrow();
+    expect(() => t3.update(stream, value)).not.toThrow('Nobody follows');
+  });
+
+  it('messages in another order than before, also after a read that held fewer', async () => {
+    const t3 = await standInT3('laptop', cleanup);
+    const later = { ...ask, id: 'later', updatedAt: '2026-01-01T00:01:00.000Z' };
+    t3.state.messages = [ask, later];
+    t3.state.messages = [later];
+    expect(() => { t3.state.messages = [later, ask]; }).toThrow('the other way round');
+  });
+
+  it('nothing at all to nobody', async () => {
+    const t3 = await standInT3('laptop', cleanup);
+    expect(() => t3.update(SHELL, { kind: 'thread.updated', thread: row })).toThrow('Nobody follows');
+  });
+});

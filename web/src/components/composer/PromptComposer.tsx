@@ -24,6 +24,7 @@ import { isControlTarget, isOverlayTarget, isPlainKey, isTypingTarget } from '@/
 import {
   ensureShortcutGuardInstalled,
   isShortcutSuppressedAfterInvoluntaryBlur,
+  notifyNothingSent,
 } from '@/lib/shortcut-guard';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ModelEffortSelection, ProviderCatalogEntry } from '@/lib/pr11-types';
@@ -143,8 +144,12 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
   const caret = useRef<{ start: number; end: number } | null>(null);
   const noteRef = useRef(reply.note);
   noteRef.current = reply.note;
-  const submitRef = useRef(reply.submit);
-  submitRef.current = reply.submit;
+  const send = async () => {
+    // With a send on its way already, `submit` refuses a second one, and nothing is wrong with the text.
+    if (!(await reply.submit()) && !reply.sending) notifyNothingSent();
+  };
+  const sendRef = useRef(send);
+  sendRef.current = send;
   const [pickerOpen, setPickerOpen] = useState(false);
   const [savingModel, setSavingModel] = useState(false);
   const toastLink = useMemo(() => cardToastRef(card), [card]);
@@ -251,7 +256,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         // Inside the reply field the composer's own handler already sends.
         if (event.target instanceof Node && rootRef.current?.contains(event.target)) return;
         event.preventDefault();
-        void submitRef.current();
+        void sendRef.current();
         return;
       }
       if (!isPlainKey(event) || event.shiftKey) return;
@@ -568,7 +573,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         data-composer-input
         value={reply.note}
         onValueChange={reply.setNote}
-        onSend={() => void reply.submit()}
+        onSend={() => void send()}
         onKeyDown={(event) => {
           if (!(event.target instanceof HTMLTextAreaElement)) return;
           if (event.key === 'Escape') {
@@ -585,7 +590,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
             reply.files.length === 0
           ) {
             event.preventDefault();
-            void reply.submit();
+            void send();
           }
         }}
         placeholder={resolvedPlaceholder}

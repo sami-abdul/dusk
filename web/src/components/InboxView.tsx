@@ -1,5 +1,5 @@
 import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCheck } from 'lucide-react';
 import { closesByItself, isHostAlert } from '@dusk/shared';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
@@ -30,6 +30,7 @@ import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
   isShortcutSuppressedAfterInvoluntaryBlur,
+  notifyEditableContainerUnmounting,
 } from '@/lib/shortcut-guard';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
@@ -733,6 +734,13 @@ export function InboxView({
         replacementFor: (gone, place) =>
           linkedCard(statusScopedCards, gone.id) ?? findReplacementCard(gone, filteredCards, new Set(place.ids)),
       });
+
+  // A card can be answered elsewhere while a person types in it. `CardDetail` tells the guard so itself.
+  const linkedCardId = activeCard?.metadata.environment ? activeCard.id : null;
+  useLayoutEffect(() => {
+    const card = cardRef.current;
+    if (linkedCardId) return () => notifyEditableContainerUnmounting(card);
+  }, [linkedCardId]);
 
   useEffect(() => {
     if (activeCard) listPlaces.set(placeKey, { ids: statusScopedCards.map((c) => c.id), open: activeCard });
