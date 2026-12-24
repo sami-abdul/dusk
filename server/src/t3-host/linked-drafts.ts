@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { localHistoryState } from '../adapters/t3-history.js';
-import { draftNames, waitingDrafts, type DraftMessage, type DraftThread, type StoredDraft } from '../collectors/thread-drafts.js';
+import { asksAbout, draftNames, waitingDrafts, type DraftMessage, type DraftThread, type StoredDraft } from '../collectors/thread-drafts.js';
 import { evaluateT3ThreadAsks, matchDispatchedReplies } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
@@ -163,7 +163,8 @@ export class LinkedDrafts {
   private file(thread: DraftThread, { row, takenBack }: ThreadWithDrafts, marks: readonly MessageMark[], stored: readonly StoredDraft[],
     waiting: readonly CommsItem[], unread: ReadonlySet<CommsItem>) {
     const { threadId } = thread;
-    const messages = asBegun(marks).map((m): DraftMessage => ({
+    const begun = asBegun(marks);
+    const messages = begun.map((m): DraftMessage => ({
       message_id: m.id, role: m.agent ? 'assistant' : 'user', created_by: m.human ? 'user' : 'agent',
       created_at: m.writtenAt, msg_updated_at: m.updatedAt, text: readableText(m.text!), drafts: m.drafts, run_id: m.runId,
     }));
@@ -181,8 +182,10 @@ export class LinkedDrafts {
     const isAsked = (messageId: string | null) => cardsOf(messageId).length > 0;
     const said = evaluateT3ThreadAsks({ threadId, threadTitle: row.title, messages, dispatches: notes, ...reading,
       storedCards: [...new Set([...unread].map((d) => d.sourceMessageId))].flatMap(cardsOf) });
+    // The evaluator knows the questions in closing lines, and not those in plain words.
+    const inPlainWords = begun.flatMap(({ id, plain }, msgIdx) => (plain ? { messageId: id, msgIdx, ask: plain.ask } : []));
     // To the link a question is open until a later one or a person's message, and its card says so.
-    const unresolvedAsks = said.unresolvedAsks.filter((ask) => isAsked(ask.messageId));
+    const unresolvedAsks = [...said.unresolvedAsks, ...inPlainWords].filter((ask) => isAsked(ask.messageId));
     const drafts = waitingDrafts(thread, messages, notes, { ...said, unresolvedAsks }, reading,
       { waiting: () => waiting, isGone: (draft) => !unread.has(draft), isAsked });
     this.store.transaction(() => {
@@ -190,8 +193,12 @@ export class LinkedDrafts {
       this.store.retireSupersededThreadDrafts(drafts, new Map(said.latestDoneAt ? [[threadId, said.latestDoneAt]] : []),
         said.finishedDraftIds, threadId);
       // One about a draft ends with it, unless a person opened its card again.
-      const ended = said.resolvedAsks.flatMap((ask) => (ask.endedWithDraft ? cardsOf(ask.messageId) : []))
-        .filter((card) => !card.reopenedAt && !this.store.holdsDraftOf(card));
+      const endsWithDrafts = ({ messageId, ask }: (typeof inPlainWords)[number]) => {
+        const its = waiting.filter((draft) => draft.sourceMessageId === messageId);
+        return its.length > 0 && asksAbout(its)(ask) && its.every(({ id }) => this.store.getCommsById(id)?.state !== 'pending_review');
+      };
+      const ended = [...said.resolvedAsks.filter((ask) => ask.endedWithDraft), ...inPlainWords.filter(endsWithDrafts)]
+        .flatMap((ask) => cardsOf(ask.messageId)).filter((card) => !card.reopenedAt && !this.store.holdsDraftOf(card));
       for (const card of ended) this.store.updateCardStatus(card.id, 'done', { resolutionNote: 'superseded_in_t3' });
       if (ended.length) this.store.reconcileWorkstreamsFromOpenCards();
     });

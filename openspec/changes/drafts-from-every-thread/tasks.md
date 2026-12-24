@@ -61,3 +61,4 @@
 - [x] 8.5 A draft of up to 100,000 characters can be confirmed on its card
 - [x] 8.6 The check on a real T3 goes back over a draft, and has a message that is longer than T3 takes in one piece
 - [x] 8.7 A draft waits on whenever its message did not come, such as while the agent writes on in it, unless T3 says that the message went
+- [x] 8.8 A draft and a question in plain words beside it wait and end together, and what a draft asks makes no card

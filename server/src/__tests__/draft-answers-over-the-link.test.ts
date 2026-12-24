@@ -440,6 +440,70 @@ for (const [where, options, threadId] of [
   });
 }
 
+describe('A draft beside a question in plain words', () => {
+  const PICK = 'Shall I send this one, or wait for the photos?';
+  const asked = `The new header is live. ${PICK}\n\n${draft(HELLO)}`;
+
+  it('is on the card of that question, which closes once it is confirmed', async () => {
+    const { t3, inbox, confirm, card, state } = await written({}, asked);
+    await inbox.shows(PICK);
+    expect(card()).toMatchObject({ kind: 'outbound_draft', status: 'open', metadata: { draftBody: HELLO, draftContact: 'Dana Reyes' } });
+    expect(await confirm()).toMatchObject({ status: 200, ok: true, dispatchedMessage: SENT });
+    t3.agent('Thanks, noted.');
+    await later();
+    expect([state(), card()?.status, await inbox.linked()]).toEqual(['approved', 'done', []]);
+  });
+
+  it('keeps that card while the agent changes it, until the new one is there', async () => {
+    const { t3, inbox, change, card, words, shows } = await written({}, asked);
+    await inbox.shows(PICK);
+    expect(await change()).toMatchObject({ status: 200, dispatchedMessage: CHANGE });
+    await later();
+    expect([card()?.status, await inbox.linked(), words()]).toEqual(['open', [PICK], [HELLO]]);
+    t3.agent(`Here it is.\n\n${draft(TUESDAY)}`);
+    await shows(TUESDAY);
+    await inbox.shows();
+    expect(card()).toMatchObject({ status: 'done', resolutionNote: 'superseded_in_t3' });
+  });
+
+  it('waits with it when the agent is done with something else, also before Dusk first looks', async () => {
+    for (const early of [false, true]) {
+      const t3 = await fakeT3('studio', 'Send it', asked);
+      const goOn = () => { t3.scheduled('Tidy the folder.'); return t3.agent(DONE); };
+      let done = early ? goOn() : '';
+      const { inbox, confirm, words } = await page(await startInbox(t3, { rule: at(0) }));
+      await inbox.shows(PICK);
+      done ||= goOn();
+      await later();
+      expect([early, words(), await inbox.linked()]).toEqual([early, [HELLO], [PICK]]);
+      expect(await confirm({ sendAnyway: done })).toMatchObject({ status: 200, ok: true });
+      await later();
+      expect([early, words(), await inbox.linked()]).toEqual([early, [], []]);
+      await cleanUp();
+    }
+  });
+
+  it('leaves that question open when it asks for something else', async () => {
+    const LOGO = 'Which logo do you want at the top of the page?';
+    const { t3, inbox, change, shows } = await written({}, `The new header is live. ${LOGO}\n\n${draft(HELLO)}`);
+    await inbox.shows(LOGO);
+    expect(await change()).toMatchObject({ status: 200 });
+    t3.agent(`Here it is.\n\n${draft(TUESDAY)}`);
+    await shows(TUESDAY);
+    await later();
+    expect(await inbox.linked()).toEqual([LOGO]);
+  });
+
+  it('asks the one it is for, and not the person, also when only a part of it was read', async () => {
+    for (const text of [draft(HELLO), draft(`Hi Dana, here is the list. ${'One more thing, and then the next. '.repeat(4000)} Shall we talk on Monday?`)]) {
+      const { inbox, waiting } = await written({}, `The header is live, and the text for Dana is below.\n\n${text}`);
+      await later();
+      expect([waiting().length, await inbox.linked()]).toEqual([1, []]);
+      await cleanUp();
+    }
+  });
+});
+
 describe('A draft whose machine may only be read', () => {
   it('is looked at, and takes no note over the link', async () => {
     const { t3, commands, look, confirm, change, confirmCard, state } = await written({ scopes: ['orchestration:read'] });

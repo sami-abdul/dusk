@@ -10,7 +10,7 @@ import type { PlanOffer } from '../plans';
 const left = (id: string, driver: string, reason: string, advice: string | null): LeftOutPlan =>
   ({ providerInstanceId: id, displayName: id, shortBadge: 'XX', accentColor: null, driver, reason, advice });
 const chat = left('ChatGPT', 'codex', 'T3 keeps this sign-in to itself.', 'To use this account, sign in to Codex itself.');
-const cursor = left('Cursor', 'cursor', 'Tidying runs on Claude and Codex plans only.', null);
+const cursor = left('Cursor', 'cursor', 'Tidying runs on Claude, Codex and Antigravity plans only.', null);
 
 const NOW = Date.parse('2026-12-24T09:00:00.000Z');
 const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
@@ -33,7 +33,7 @@ describe('the plans that tidying cannot use', () => {
     const html = screen.markup();
     expect(html.match(/<li /g)).toHaveLength(2);
     for (const text of ['These plans cannot tidy', 'data-provider-logo="codex"', 'data-provider-logo="cursor"', '>ChatGPT<', '>Cursor<',
-      'T3 keeps this sign-in to itself. To use this account, sign in to Codex itself.<', 'Tidying runs on Claude and Codex plans only.<']) {
+      'T3 keeps this sign-in to itself. To use this account, sign in to Codex itself.<', 'Tidying runs on Claude, Codex and Antigravity plans only.<']) {
       expect(html).toContain(text);
     }
     expect(html).not.toMatch(/<button|role="radio"|tabindex/i);
@@ -57,7 +57,7 @@ describe('the plans that tidying cannot use', () => {
     expect(other).toMatch(/None of your plans can tidy yet.*Set one up in T3, under Settings, Providers\. Then press Check again\..*Cursor/s);
     // T3 names no plan at all.
     const nothing = await shown({ kind: 'none', leftOut: [] });
-    expect(nothing).toMatch(/No plan to pick yet.*Set one up in T3, under Settings, Providers\. Then press Check again\./s);
+    expect(nothing).toMatch(/No plan to pick yet.*on a Claude, Codex or Antigravity plan that is signed in on this computer\. Set one up in T3, under Settings, Providers\. Then press Check again\./s);
     expect(nothing).not.toContain('plan-left');
     const unread = await shown({ kind: 'unread', why: null, leftOut: [] });
     expect(unread).not.toContain('plan-left');

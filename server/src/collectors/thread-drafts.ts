@@ -226,7 +226,7 @@ export function waitingDrafts(
   thread: DraftThread,
   messages: readonly DraftMessage[],
   notes: ReadonlyMap<number, Pick<DispatchedReplyRecord, 'draftId'>>,
-  said: Pick<ThreadAskEvalResult, 'lastHumanIdx' | 'latestDoneAt' | 'finishedDraftIds' | 'unresolvedAsks'>,
+  said: Pick<ThreadAskEvalResult, 'lastHumanIdx' | 'latestDoneAt' | 'finishedDraftIds'> & { unresolvedAsks: readonly { msgIdx: number }[] },
   { nameDrafts: name = draftNames(thread.threadId), doneRuleFrom = Infinity }: Pick<ThreadReadingRules, 'nameDrafts' | 'doneRuleFrom'>,
   stored: StoredOfThread
 ): CommsItem[] {

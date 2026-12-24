@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { answers, api, listener, SERVICE } from './app.mjs';
 import { signal } from './processes.mjs';
-import { check } from './report.mjs';
+import { check, closes } from './report.mjs';
 import { sleep } from './terminal.mjs';
 
 /** A build takes two minutes on these Macs, and much longer on a slow one. */
@@ -12,8 +12,12 @@ const BUILD_MS = 15 * 60_000;
 
 export const said = ({ status, output }) => `${output}\nended with ${status}`;
 
-/** Types a command that asks before it changes anything, and answers: with Return, or with the word it wants. */
+/**
+ * Types a command that asks before it changes anything, and answers: with Return, or with the word it wants. Each of
+ * them stops what runs, such as an update.
+ */
 export async function agree(terminal, command, { asks = /Go on\? \[Y\/n\]/, word = '' } = {}) {
+  closes();
   const asked = await terminal.start(command, asks, { timeoutMs: 180_000 });
   // What it asks instead would take the next command for its answer.
   if (!asked.ready) await terminal.interrupt();

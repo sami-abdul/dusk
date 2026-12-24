@@ -42,6 +42,11 @@ Both ways of reading SHALL decide alike which drafts still wait. A draft that th
 - **WHEN** the message with the older draft asks which photo to use, and the newer draft comes without a question
 - **THEN** Comms shows the newer one alone, and the question about the photo stays in the Inbox
 
+#### Scenario: A question in plain words
+- **WHEN** an agent asks "Shall I send this one?" without closing lines, and writes a draft below it
+- **THEN** the draft is on the card of that question, and the two end together as with closing lines
+- **AND** what the draft asks the one it is for makes no card
+
 #### Scenario: A question about two drafts
 - **WHEN** a message with drafts for two people asks whether both can go out, and newer messages without a question take the place of one after the other
 - **THEN** the question stays in the Inbox until the second one is replaced, and is gone then

@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
+import { createLanesAdapter } from '../adapters/lanes.js';
 import { localHistoryState } from '../adapters/t3-history.js';
+import type { LanesAdapter } from '../adapters/types.js';
 import { classifyWorkspace, isExcludedThreadTitle } from '../config.js';
 import type { GroupOf } from '../contexts/grouping.js';
 import { cardsForView, isHidden, outsideHidden } from '../contexts/service.js';
@@ -12,9 +14,9 @@ import { planMachine } from '@dusk/shared/sorting';
 import { questionsText } from '@dusk/shared/t3-asks';
 import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
-  anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, isHeld, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
-  notAnswers, noteHuman, noteMessage, noteRead, onRun, openClosingAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
-  sameMomentBefore, stands, takenBackBy, tellsOfFailure, time, withAsides, LEFT_LIST, NOT_PENDING, RECOVERED,
+  anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, isHeld, isPlaceholder, latestClosing, laterHuman, newestOf,
+  notAnswers, noteHuman, noteMessage, noteRead, onRun, openClosingAsk, openPlainAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
+  sameMomentBefore, stands, takenBackBy, tellsOfFailure, time, withAsides, BEHIND, LEFT_LIST, NOT_PENDING, RECOVERED,
   type AskContent, type AskInput, type Aside, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
 } from './asks.js';
@@ -61,12 +63,18 @@ type Thread = {
    * requests. T3 sends a row of its list a moment later, so one with a lower number is older news of both.
    */
   said: { run: number; requests: number };
+  /** Runs that its row called over, whose last messages may not be here yet, and '' while nothing of it is. They come with the next read. */
+  behind: Set<string>;
+  /** The ask whose card others of the thread can wait behind, until a person puts that card away, or null. */
+  waitsBehind: string | null;
   /** Another number each time T3 said something that the thread's conversation may show. */
   news: number;
 };
 let lastNews = 0;
 /** How many runs' start times a thread keeps: the ones that started last, and always its latest and active runs. */
 const RUN_LIMIT = 100;
+/** A run that went on when T3 last listed it, and is over. T3 does not say how it ended. */
+const OVER = 'over';
 
 /**
  * Notes when runs started, and how they go unless the news is `late`. T3 may list runs newest first or
@@ -101,6 +109,8 @@ function latestRun(state: Thread): RunRef {
   const { row } = state;
   return resolveRun({ id: row.latestRunId || null, startedAt: row.latestRunStartedAt || null }, runList(state));
 }
+/** Whether the agent works in a thread, or will as soon as it gets to a message that waits. */
+const atWork = ({ row, queue }: Thread) => active.has(row.status) || row.status === 'queued' || queue.size > 0;
 /** What a thread shows as. It waits on the person while a card of it is on the list. A failure that is snoozed in T3 does not count. */
 function statusOf({ row, queue }: Thread, waits: boolean): Workstream['status'] {
   if (waits) return 'needs_you';
@@ -124,7 +134,17 @@ type Host = {
   heardAt: number;
   /** T3 sent its whole list at least once since this server started, however empty. */
   listed: boolean;
+  /** While its threads are read for the first time since it connected. */
+  back?: Back;
 };
+/**
+ * A machine that is back. What its agents asked while nobody listened comes at once, dozens of questions after a
+ * week away, so one alert tells of all of them. `left` are the threads that have yet to be read, `until` is when
+ * the newest thing in its list happened, and `cards` are the cards to tell of. What is asked later is news by itself.
+ */
+interface Back { left: Set<string>; until: number; cards: Set<string>; ends?: NodeJS.Timeout }
+/** How long the first of these cards waits for the others. T3 can take long to answer for all its threads. */
+const TOGETHER_MS = 30_000;
 /** A machine's thread, for a page that only links to it. */
 export type LiveThread = Pick<Workstream, 'threadId' | 'title' | 'workspace' | 'status' | 'threadLink' | 'lastActivityAt'> & {
   nativeThreadId: string;
@@ -145,6 +165,10 @@ export interface MachineThreadList {
   /** Its whole list arrived at least once, so what is here is known even while it is away. */
   arrived?: boolean;
   threads: { id: string; title: string }[];
+  /** How many cards of this machine are on the list now: what waits for the person there, by the rules of the Inbox. */
+  waiting?: number;
+  /** How many of its threads have yet to be read. Until then more can wait than `waiting` says. */
+  unread?: number;
 }
 const LIST_STATE: Record<HostStatus, ScanMachineState> = {
   online: 'read', connecting: 'sending', degraded: 'offline', compatibility: 'offline', sign_in: 'signed_out', disabled: 'off',
@@ -231,15 +255,21 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const requests = pending || older ? new Map(existing?.requests) : new Map<string, Pending>();
   const requestsKnown = pending || older ? Boolean(existing?.requestsKnown && (!pending || requests.has(pending.id))) : true;
   if (pending) requests.set(pending.id, pending);
-  const evidence = existing?.evidence ?? emptyEvidence();
+  const evidence = existing?.evidence ?? emptyEvidence(row.id);
   if (row.latestVisibleMessage) noteMessage(evidence, row.latestVisibleMessage);
   noteHuman(evidence, row.latestUserAuthoredMessageAt, row.updatedAt);
   const latestVisibleMessage = row.latestVisibleMessage ?? existing?.row.latestVisibleMessage;
+  const behind = existing?.behind ?? new Set<string>();
+  const isNews = !existing || !isDeepStrictEqual(runOf(existing.row), runOf(row));
+  if (isNews && !active.has(row.status) && !row.latestVisibleMessage) behind.add(row.latestRunId || '');
+  // The stream of one whose agent works begins with all that T3 holds of it.
+  if (!existing && active.has(row.status)) behind.add('');
   const state: Thread = {
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
     again: existing?.again ?? new Set(), ends: existing?.ends ?? new Map(), questions: existing?.questions ?? new Map(),
     queue: existing?.queue ?? new Set<string>(), takenBack: existing?.takenBack ?? new Set(), read: existing?.read ?? false,
-    evidence, runStarts: existing?.runStarts ?? new Map(), runStates: existing?.runStates ?? new Map(), said,
+    evidence, runStarts: existing?.runStarts ?? new Map(), runStates: existing?.runStates ?? new Map(), said, behind,
+    waitsBehind: existing?.waitsBehind ?? null,
     news: existing && sequence < Infinity && sameConversation(existing.row, row) ? existing.news : ++lastNews,
   };
   noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt, status: row.status }]);
@@ -259,6 +289,9 @@ function close(state: Thread, request: RuntimeRequest) {
   state.finished.add(request.id);
   state.again.delete(request.id);
   state.ends.set(request.id, request);
+  if (request.kind === 'user_input' && request.status === 'resolved') {
+    state.evidence.formAt = Math.max(state.evidence.formAt, time(request.resolvedAt));
+  }
 }
 
 /**
@@ -335,13 +368,18 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     }
     for (const item of projection.turnItems ?? []) hear(state, item);
     // When a run started does not change, so even a late read says it. Nor does a run come back once it was taken back.
-    noteRuns(state, projection.runs, late || (event.sequence ?? Infinity) < said.run);
+    const older = late || (event.sequence ?? Infinity) < said.run;
+    noteRuns(state, projection.runs, older);
     for (const id of projection.runs.flatMap(takenBackBy)) state.takenBack.add(id);
     state.read = true;
-    const messages = noteRead(state.evidence, projection);
+    // T3 lists every run that goes on. One that it leaves out ended while nobody listened, and nothing else says so.
+    const listed = new Set(projection.runs.map((r) => r.id));
+    if (!older) for (const [id, status] of state.runStates) if ((active.has(status) || status === 'queued') && !listed.has(id)) state.runStates.set(id, OVER);
+    state.behind.clear();
+    const { messages, marks } = noteRead(state.evidence, projection);
     const latest = messages.at(-1);
     if (latest && latest.updatedAt >= (row.latestVisibleMessage?.updatedAt ?? '')) row.latestVisibleMessage = latest;
-    return { ids: [event.threadId], fresh: !late && messages.length > 0, window: finishedInTurn(messages.map(markOf)) };
+    return { ids: [event.threadId], fresh: !late && messages.length > 0, window: finishedInTurn(marks) };
   } else if (event.type === 'runtime-request.updated') {
     said.requests = event.sequence ?? said.requests;
     if (event.request.status === 'pending') {
@@ -365,6 +403,8 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
   } else {
     queue.delete(event.run.id);
     for (const id of takenBackBy(event.run)) state.takenBack.add(id);
+    // The thread itself says so after all that was written in the run.
+    state.behind.delete(event.run.id);
     if (active.has(event.run.status) || row.activeRunId === event.run.id) {
       setRun(row, event.run);
       said.run = event.sequence ?? said.run;
@@ -408,8 +448,19 @@ function leftToRun(state: Thread, report: MessageMark): boolean {
   return status === 'failed' || active.has(status ?? '');
 }
 
-/** The asks a thread waits on now, from what T3 has sent. */
-function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
+/**
+ * What T3 says of how the run of a message goes, or how it ended. While the agent works, a run it says nothing of has
+ * only begun. One whose last messages may still be on their way is not over yet.
+ */
+function runStatus(state: Thread, mark: MessageMark): string | undefined {
+  const isLatest = onRun(mark, latestRun(state));
+  const id = (isLatest ? state.row.latestRunId : runOfMark(state, mark).id) || '';
+  if (state.behind.has(id)) return 'running';
+  return isLatest ? state.row.status : state.runStates.get(id) ?? (atWork(state) ? 'running' : undefined);
+}
+
+/** The asks a thread waits on now, from what T3 has sent. `isPutAway` says of an ask whether the person put its card away. */
+function liveAsks(adapter: T3HostAdapter, state: Thread, isPutAway: (id: string) => boolean): AskInput[] {
   const { row } = state;
   const environmentId = adapter.host.id;
   const make = (kind: AskInput['kind'], askId: string, askAt: string, content: Omit<AskContent, 'threadTitle' | 'title'>) => ({
@@ -425,8 +476,9 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
     return make('request', request.id, request.createdAt, { cardKind: 'decision', items: [], priority: 'high', question,
       summary: question ? headline(question.questions) : UNREAD_QUESTION, body: question ? questionsText(question.questions) : UNREAD_QUESTION });
   });
-  if (asks.length) return asks;
-  const closing = openClosingAsk(state.evidence);
+  // Closing lines and a failed run wait while what T3 asks itself has a card. `settle` says what a question in plain words waits for.
+  const isAsking = asks.some(({ id }) => !isPutAway(id));
+  const closing = isAsking ? null : openClosingAsk(state.evidence);
   const last = latestClosing(state.evidence);
   const run = latestRun(state);
   // The run that began last. While a message waits, the latest run is the one it will begin.
@@ -450,7 +502,7 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
   }
   // The agent went on after a question it left open, and a later run failed: that is news of its own.
   const wentOn = closing && closing !== last && !onRun(closing, run);
-  if (row.status === 'failed' && (!asks.length || wentOn)) {
+  if (row.status === 'failed' && !isAsking && (asks.length === state.requests.size || wentOn)) {
     // The agent's own FAILED report on this run is the card this device's reader files, under the
     // message's ID. Using that ID here lets this device's store recognise the same ask in any state.
     // A report is on the run when both name it, or else when it was written since the run started,
@@ -485,8 +537,31 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
         ...(words ? wrote(words) : {}),
       }));
   }
+  // What the agent went on after before a person first connected this machine is old, and closes by the old rule.
+  const { doneRuleFrom = Infinity } = state.evidence;
+  const connectedAt = time(adapter.host.firstAddedAt ?? adapter.host.addedAt);
+  const question = openPlainAsk({ ...state.evidence, doneRuleFrom: Math.max(doneRuleFrom, connectedAt) });
+  if (question?.plain) {
+    const { ask: summary, offer } = question.plain;
+    asks.push(make('plain', question.id, question.finishedAt, {
+      cardKind: 'decision', summary, body: question.text || summary, items: [], priority: 'high', ...wrote(question), ...(offer ? { offer } : {}),
+    }));
+  }
   return asks;
 }
+
+/** How old a question in plain words may be when Dusk first reads its machine. Older ones have waited too long to be news. */
+const PLAIN_MS = 3 * 86_400_000;
+/** Of two such questions in a thread, the one it waits on first: the newer one, and an offer only while nothing is asked. */
+const firstPlain = (a: Pick<AskInput, 'askAt' | 'content'>, b: Pick<AskInput, 'askAt' | 'content'>) =>
+  Number(Boolean(a.content.offer)) - Number(Boolean(b.content.offer))
+  || time(b.content.writtenAt ?? b.askAt) - time(a.content.writtenAt ?? a.askAt);
+
+/** When the kit was last seen on this computer, by the name it is kept under, and how often that is noted. */
+const KIT_SEEN = 'plain_questions_kit_seen';
+const KIT_NOTED_MS = 5 * 60_000;
+/** How long it has to be gone. An update of it can take its folder away for a moment. */
+const KIT_GONE_MS = 10 * 60_000;
 
 /**
  * How long a machine must have refused its pairing before that alerts. Sooner, another address of it may still be
@@ -534,6 +609,12 @@ export class EnvironmentAggregator {
   private removed = new Map<string, string | null>();
   /** Called with the card of each new ask. */
   onOpened?: (card: InboxCard) => void;
+  /** Called in its place with all the cards that a machine brings as it is back. */
+  onReturned?: (cards: InboxCard[]) => void;
+  /** Called at once with each of them, before `onReturned` tells of them. */
+  onHeld?: (card: InboxCard) => void;
+  /** Those of a machine from before this start that nothing told of yet. */
+  untold?: (environmentId: string) => readonly InboxCard[];
   /** Called when cards changed with no news from a machine, so the inbox is sent again. */
   onChanged?: () => void;
   /** Called when T3 no longer waits for an answer to a question and did not say how that ended. */
@@ -541,11 +622,19 @@ export class EnvironmentAggregator {
   /** Files again the asks that wait for the history reader. */
   private later?: NodeJS.Timeout;
 
+  private readonly kit: LanesAdapter;
+  /** When it was last seen, in milliseconds, once that was asked, and when that was last noted. */
+  private kitSeen: number | null = null;
+  private kitNoted = -Infinity;
+  /** Whether questions in plain words were left to the kit when that was last looked at. */
+  private leftToKit = false;
+
   constructor(
     private readonly config: RuntimeConfig, private readonly asks: EnvironmentAskStore, private readonly store: Store,
     /** Says in which group each thread stands, by the list as it is when it is called. */
     private readonly groups: () => GroupOf = () => () => null
   ) {
+    this.kit = createLanesAdapter(config);
     this.cards = new LinkedCards(config, store, asks, (id) => this.hosts.get(id)?.adapter.host, (ask) => {
       const state = this.hosts.get(ask.environmentId)?.threads.get(ask.nativeThreadId);
       return state ? runList(state) : [];
@@ -556,20 +645,52 @@ export class EnvironmentAggregator {
   /** Until when an ask is an old one, which `oldAsksUntil` reads: it never alerts when it is first seen or opens again. */
   set oldUntil(until: LinkedCards['oldUntil']) { this.cards.oldUntil = until; }
 
+  /** When the kit was last seen on this computer, in milliseconds. */
+  private sawKit(): number {
+    const now = Date.now();
+    if (this.kit.isAvailable()) {
+      this.kitSeen = now;
+      if (now - this.kitNoted >= KIT_NOTED_MS) this.store.setMeta(KIT_SEEN, new Date(this.kitNoted = now).toISOString());
+    }
+    return this.kitSeen ??= time(this.store.getMeta(KIT_SEEN));
+  }
+
+  /**
+   * Since when a question in plain words is an ask on a machine, in milliseconds: some days before the machine
+   * was first connected, or before the first start that knew such questions. Never where the kit is installed, whose
+   * agents write closing lines when they wait, nor for what they asked before it was gone.
+   */
+  private plainSince({ adapter: { host } }: Host): number {
+    const kit = this.sawKit();
+    if (Date.now() - kit < KIT_GONE_MS) return Infinity;
+    return Math.max(kit, Math.max(this.cards.oldUntil.plain, time(host.firstAddedAt ?? host.addedAt)) - PLAIN_MS);
+  }
+
   attach(adapter: T3HostAdapter) {
     const prior = this.hosts.get(adapter.host.id);
     // One that is paired again counts as heard, so its work has to stay until the new connection sends its list.
     if (prior && prior.adapter !== adapter) adapter.work.goOnFrom(prior.adapter.work);
     this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
       projects: prior?.projects ?? new Map(), plans: prior?.plans ?? [], settings: prior?.settings ?? null,
-      plansAt: prior?.plansAt ?? 0, heardAt: prior?.heardAt ?? -Infinity, listed: prior?.listed ?? false });
+      plansAt: prior?.plansAt ?? 0, heardAt: prior?.heardAt ?? -Infinity, listed: prior?.listed ?? false, back: prior?.back });
     if (adapter.host.enabled) this.drafts.comeBack(adapter.host.id);
+    if (!prior) this.waitForList(adapter.host.id);
+  }
+
+  /** After a start, what a machine brought before it waits for the rest too, which its list has yet to name. */
+  private waitForList(id: string) {
+    const cards = new Set(this.untold?.(id).map((card) => card.id));
+    if (!cards.size) return;
+    // No thread has this name, so it stays until the list is here.
+    this.hosts.get(id)!.back = { left: new Set(['']), until: -Infinity, cards };
+    this.tellTogether(id);
   }
 
   /** A machine taken out of Connections takes its cards off the list, and its drafts out of Comms. Closed says why. */
   remove(id: string) {
     this.cards.remove(id);
     this.drafts.leave(id);
+    clearTimeout(this.hosts.get(id)?.back?.ends);
     this.hosts.delete(id);
   }
 
@@ -591,6 +712,12 @@ export class EnvironmentAggregator {
     const wentOn = event.type === 'conversation.updated' ? state?.evidence.marks.at(-1)?.agent : gotTo(state) !== gotSoFar;
     const forCards = mayChangeCards(event, before, state) ?? (threadId && wentOn && this.store.hasOtherOpenAsk(threadId, '') ? 'certain' : null);
     if (event.type === 'conversation.updated') return forCards;
+    if (event.type === 'snapshot' && this.onReturned) {
+      // T3 sends each thread by itself after its list, but for those whose last message the list has.
+      const left = event.threads.filter((row) => !row.latestVisibleMessage).map((row) => row.id);
+      const until = event.threads.reduce((newest, row) => Math.max(newest, time(row.updatedAt), time(row.latestRunCompletedAt)), -Infinity);
+      host.back = { left: new Set(left), until, cards: host.back?.cards ?? new Set(), ends: host.back?.ends };
+    } else if (event.type === 'projection' || event.type === 'thread.removed') host.back?.left.delete(event.threadId);
     this.settle(host, ids, listed, fresh, window ?? null);
     this.file();
     for (const threadId of ids) {
@@ -600,13 +727,43 @@ export class EnvironmentAggregator {
     return forCards;
   }
 
+  /** Tells of what a machine brought once every thread of it is read, or at the latest when that `isDue`. */
+  private tellTogether(id: string, isDue = false) {
+    const host = this.hosts.get(id);
+    const back = host?.back;
+    if (!back) return;
+    // An ask of it can still wait for its card: for the words of T3's form, or on this computer for the history reader.
+    const isRead = !back.left.size && !this.asks.due().some((ask) => ask.environmentId === id && ask.status === 'open');
+    if (!isRead && !isDue) {
+      if (back.cards.size) back.ends ??= setTimeout(() => this.tellTogether(id, true), TOGETHER_MS).unref();
+      return;
+    }
+    clearTimeout(back.ends);
+    host.back = isRead ? undefined : { ...back, cards: new Set(), ends: undefined };
+    const cards = [...back.cards].flatMap((card) => this.store.getCardById(card) ?? []).filter((card) => card.status === 'open' && this.shows(card));
+    if (cards.length) this.onReturned?.(cards);
+  }
+
+  /** Whether an alert is about to tell of this card together with others. */
+  holds(card: InboxCard): boolean {
+    return [...this.hosts.values()].some(({ back }) => back?.cards.has(card.id));
+  }
+
   /** Brings the cards up to date with the asks, and alerts for the new ones. Returns whether a card changed. */
   private file(): boolean {
     this.drafts.nameThreads();
     const { opened, changed, next } = this.cards.file();
     clearTimeout(this.later);
     this.later = next === null ? undefined : setTimeout(() => { if (this.file()) this.onChanged?.(); }, next).unref();
-    for (const card of opened) if (this.shows(card)) this.onOpened?.(card);
+    for (const card of opened) {
+      if (!this.shows(card)) continue;
+      const back = this.hosts.get(linkedSource(card)?.environmentId ?? '')?.back;
+      if (back && time(card.askCreatedAt) <= back.until) {
+        back.cards.add(card.id);
+        this.onHeld?.(card);
+      } else this.onOpened?.(card);
+    }
+    for (const id of this.hosts.keys()) this.tellTogether(id);
     return changed;
   }
 
@@ -616,6 +773,15 @@ export class EnvironmentAggregator {
    */
   check() {
     const cards = this.cards.check();
+    const leftToKit = Date.now() - this.sawKit() < KIT_GONE_MS;
+    // The kit is gone, so what its agents asked since counts, also in a thread that T3 says nothing new of.
+    if (this.leftToKit && !leftToKit) for (const host of this.hosts.values()) this.settle(host, [...host.threads.keys()], null);
+    this.leftToKit = leftToKit;
+    // Somebody put the card away that another ask of its thread waits behind, so that one has its turn.
+    for (const host of this.hosts.values()) {
+      const free = [...host.threads].filter(([, { waitsBehind }]) => waitsBehind && this.cards.isPutAway(waitsBehind)).map(([id]) => id);
+      this.settle(host, free, null);
+    }
     const filed = this.file();
     const drafts = this.drafts.check([...this.hosts].map(([id, { adapter, threads }]) =>
       [id, { enabled: adapter.host.enabled, threads: threads.values() }]));
@@ -717,6 +883,7 @@ export class EnvironmentAggregator {
   private settle(host: Host, ids: readonly string[], listed: ReadonlySet<string> | null, fresh = false,
     read: readonly MessageMark[] | null = null) {
     const environmentId = host.adapter.host.id;
+    const plainSince = this.plainSince(host);
     const doneRuleFrom = this.store.doneRuleFrom();
     for (const threadId of new Set(ids)) {
       const held = host.threads.get(threadId);
@@ -727,7 +894,9 @@ export class EnvironmentAggregator {
       // What a person sent from this inbox without answering, such as a question back, closes nothing.
       this.noteShown(environmentId, threadId);
       const asides = this.asides(environmentId, threadId);
-      const state = { ...held, evidence: { ...withAsides(held.evidence, asides), doneRuleFrom } };
+      held.evidence.plainSince = plainSince;
+      const state = { ...held, evidence: {
+        ...withAsides(held.evidence, asides), doneRuleFrom, runStatus: (mark: MessageMark) => runStatus(held, mark) } };
       const window = read && notAnswers(read, asides);
       this.closeRequests(environmentId, threadId, state.ends);
       const stored = this.asks.standing(environmentId, threadId);
@@ -761,7 +930,8 @@ export class EnvironmentAggregator {
       // A question the agent went on after before a person connected this machine is an old one, read by the old rule.
       const atFirst = { ...state.evidence, doneRuleFrom: Math.max(doneRuleFrom, time(host.adapter.host.addedAt)) };
       const passed = (ask: AskInput) => ask.kind === 'closing' && !this.asks.get(ask.id) && openClosingAsk(atFirst)?.id !== ask.askId;
-      const found = liveAsks(host.adapter, state).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
+      const isPutAway = (id: string) => this.cards.isPutAway(id);
+      const found = liveAsks(host.adapter, state, isPutAway).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
         if (ask.kind === 'closing' && tellsOfFailure(ask) && this.asks.get(ask.id)?.kind === 'failed') return [];
         if (ask.kind !== 'failed') return [ask];
@@ -835,8 +1005,25 @@ export class EnvironmentAggregator {
           for (const s of failures) if (anchorOf(s) === ask.askId) this.asks.nameRun(s.id, ask.content);
         } else if (named && closed) this.asks.fileAnswered(ask, closed);
       }
-      const live = found.filter((ask) => !answers.has(ask));
-      for (const ask of live) {
+      const weigh = (ask: StoredAsk) => {
+        if (ask.kind === 'request') return null;
+        // T3 can try a run again that ended well with a report. Once it calls that run failed, the report goes with it.
+        const kind = tellsOfFailure(ask) && state.runStates.get(ask.content.runId ?? '') === 'failed' ? 'failed' : ask.kind;
+        const by = (evidence: ThreadEvidence) => closureOf({ ...ask, kind }, evidence, stillFailed, runs);
+        const closed = by(state.evidence);
+        // What a person wrote since can be their reply to something else.
+        return closed?.answered ? by(withAsides(state.evidence, this.notFor({ ...ask, kind }))) : closed;
+      };
+      const closures = new Map(stored.map((ask) => [ask, weigh(ask)]));
+      const open = stored.filter((ask) => !ask.reopenedAt && !closures.get(ask) && !found.some(({ id }) => id === ask.id));
+      // Of a thread's questions in plain words one is on the list. A stored one counts as long as nothing dealt with
+      // it, also when T3 does not send its message any more.
+      const [question] = [...found, ...open].filter((ask) => ask.kind === 'plain').sort(firstPlain);
+      const isNewest = (ask: StoredAsk) => this.asks.newestClosing(environmentId, threadId)?.id === ask.id;
+      // Closing lines that closed with their thread open again below, with a full read that shows the thread is back.
+      const others = [...found.filter((ask) => ask.kind !== 'plain' && !answers.has(ask)),
+        ...open.filter((ask) => ask.kind === 'closing' && (ask.status === 'open' || (fresh && isNewest(ask))))];
+      const record = (ask: AskInput) => {
         // After a start T3 names a question before it sends the words, which are known from before. Words that it did
         // send and that no card can show take the place of those.
         const before = ask.content.question === null && !state.questions.has(ask.askId) ? stored.find(({ id }) => id === ask.id)?.content : undefined;
@@ -848,8 +1035,35 @@ export class EnvironmentAggregator {
         // inbox after the ask, and the read lists that very message before it. A question or an approval
         // opens again however it ended, once T3 says that it waits for an answer to it anew.
         const reopen = ask.kind === 'request' ? state.again.delete(ask.askId)
-          : fresh && (ask.kind === 'closing' || (ask.kind === 'failed' && !isPlaceholder(ask)));
+          : fresh && (ask.kind === 'closing' || ask.kind === 'plain' || (ask.kind === 'failed' && !isPlaceholder(ask)));
         this.asks.record(ask, reopen, first(ask.askId));
+      };
+      for (const ask of others) if (found.includes(ask)) record(ask);
+      const known = stored.find((ask) => ask.id === question?.id);
+      // Whether an ask has a card on the list, or gets it now. One that was answered here still counts for a question
+      // that waited then, because the answer is for both. T3 says so as soon as it shows that answer.
+      const hasCard = ({ id }: AskInput) => {
+        const ask = this.asks.get(id)!;
+        if (stands(ask)) return !isPutAway(id);
+        return ask.resolutionNote === 'answered_in_dusk' && known?.resolutionNote === BEHIND && time(ask.resolvedAt) >= time(known.resolvedAt);
+      };
+      const asked = question && (state.evidence.marks.find((m) => m.id === question.askId) ?? { runId: null, at: time(question.askAt) });
+      // One card for one stop, for as long as that card is on the list. A run that failed later is a stop of its own, so
+      // the question stays next to it. What that run asked itself is on its card. An offer waits while the thread's last
+      // word is that something failed.
+      const onlyFailed = (ask: AskInput) => ask.kind === 'failed' || (tellsOfFailure(ask) && !ask.content.items.length);
+      const isLaterFailure = (ask: AskInput) => onlyFailed(ask) && !onRun(asked!, ask.kind === 'failed' ? latest : resolveRun(failedRunOf(ask), runs));
+      const inFront = question ? others.filter((ask) => !isLaterFailure(ask) && !stored.some((s) => s.id === ask.id && s.reopenedAt) && hasCard(ask)) : [];
+      const isUp = !inFront.length && !(question?.content.offer && others.some(onlyFailed));
+      // What T3 asks itself is in front of closing lines too.
+      held.waitsBehind = (inFront[0] ?? found.find((ask) => ask.kind === 'request' && !isPutAway(ask.id)))?.id ?? null;
+      // A run whose last messages are not here yet may have dealt with a question that has no card.
+      const isSure = !held.behind.size;
+      const live = found.filter((ask) => (ask.kind === 'plain' ? isUp && isSure && ask.id === question?.id : others.includes(ask)));
+      if (question && isSure && (isUp ? live.includes(question) : !known)) {
+        record(question);
+        // One that waits is kept as well: by the time it has its turn, T3 may not send it any more.
+        if (!isUp) this.asks.resolve(question.id, BEHIND);
       }
       const current = new Set(live.map((ask) => ask.id));
       const failing = live.filter((ask) => tellsOfFailure(ask) || ask.content.runFailed);
@@ -872,22 +1086,26 @@ export class EnvironmentAggregator {
         // report, waits on nobody either, whatever time the thread list gave it.
         else if (!ask.reopenedAt && ask.kind === 'failed' && answer) this.asks.resolve(ask.id, 'answered_in_t3', answer);
         else {
-          // T3 can try a run again that ended well with a report. Once it calls that run failed, the report goes with it.
-          const kind = tellsOfFailure(ask) && state.runStates.get(ask.content.runId ?? '') === 'failed' ? 'failed' : ask.kind;
-          const weigh = (evidence: ThreadEvidence) => closureOf({ ...ask, kind }, evidence, stillFailed, runs);
-          let closed = weigh(state.evidence);
-          // What a person wrote since can be their reply to something else.
-          if (closed?.answered) closed = weigh(withAsides(state.evidence, this.notFor({ ...ask, kind })));
+          const closed = closures.get(ask);
+          const isMovable = ask.kind === 'plain' && !ask.reopenedAt;
           if (closed) this.asks.resolve(ask.id, closed.note, closed);
+          else if (isMovable && ask.id !== question?.id) this.asks.resolve(ask.id, 'superseded_in_t3');
+          // The thread waits for something else first. The question stands, and comes back after that. So does one whose
+          // thread is back in the list, once a full read says that nothing dealt with it.
+          else if (isMovable && !isUp) {
+            if (ask.status === 'open' || (fresh && ask.resolutionNote === LEFT_LIST)) this.asks.resolve(ask.id, BEHIND);
+          } else if (ask.kind === 'plain' && ask.status === 'done') {
+            // Only a full read says what became of a question while its thread was not in the list.
+            if (fresh || (ask.resolutionNote === BEHIND && isSure)) this.asks.restore(ask.id);
+          }
           // A closing block that closed with its thread, and a full read shows nothing that dealt with
           // it. It stands, as it would had the thread stayed, unless a later one stored here replaced it.
           else if (fresh && ask.kind === 'closing' && ask.status === 'done') {
-            if (this.asks.newestClosing(environmentId, threadId)?.id !== ask.id) this.asks.resolve(ask.id, 'superseded_in_t3');
-            else this.asks.restore(ask.id);
-          }
-          else if (ask.status === 'open') {
+            if (isNewest(ask)) this.asks.restore(ask.id);
+            else this.asks.resolve(ask.id, 'superseded_in_t3');
+          } else if (ask.status === 'open') {
             // The agent went on so far, also without a word, that the read does not hold the ask any more.
-            const outOfSight = fresh && ask.kind === 'closing' && window && !window.some((m) => m.id === ask.askId);
+            const outOfSight = fresh && ask.kind !== 'failed' && window && !window.some((m) => m.id === ask.askId);
             this.noteWentOn(ask, state.evidence.marks, outOfSight ? 1 : 0);
           }
         }
@@ -957,6 +1175,7 @@ export class EnvironmentAggregator {
   /** Stops every wait, as the server closes. */
   stop() {
     clearTimeout(this.later);
+    for (const { back } of this.hosts.values()) clearTimeout(back?.ends);
   }
 
   /** Our own messages on a thread that left their ask open. */
@@ -1005,7 +1224,7 @@ export class EnvironmentAggregator {
     const said = messages.find((m) => m.id === last?.id && wordings.some((words) => says(m, words)));
     const run = said && runs.find((r) => r.userMessageId === said.id && (active.has(r.status) || r.status === 'queued') && !isHeld(r));
     if (!run) return null;
-    const read = messages.some((m) => m.role === 'assistant' && onRun(markOf(m), { id: run.id, startedAt: run.startedAt ?? null }));
+    const read = messages.some((m) => m.role === 'assistant' && onRun({ runId: m.runId ?? null, at: time(m.updatedAt) }, { id: run.id, startedAt: run.startedAt ?? null }));
     return read ? null : said.id;
   }
 
@@ -1130,6 +1349,8 @@ export class EnvironmentAggregator {
    * Connections is listed with none, so setup can say it is off.
    */
   threadLists(): MachineThreadList[] {
+    const waiting = this.store.listCards('open').filter((card) => this.shows(card))
+      .map((card) => (linkedSource(card) ?? this.overTheLink(card))?.environmentId);
     return [...this.hosts.values()].map(({ adapter, threads, listed }) => ({
       environmentId: adapter.host.id,
       ...(adapter.host.id === this.config.t3EnvironmentId ? { thisDevice: true } : {}),
@@ -1137,6 +1358,8 @@ export class EnvironmentAggregator {
       label: adapter.host.name,
       state: listState(adapter),
       threads: adapter.host.enabled ? [...threads.values()].map(({ row }) => ({ id: row.id, title: row.title })) : [],
+      waiting: waiting.filter((id) => id === adapter.host.id).length,
+      unread: adapter.host.enabled ? [...threads.values()].filter(({ row, evidence }) => row.latestRunId && !evidence.marks.length).length : 0,
     }));
   }
 
