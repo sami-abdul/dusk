@@ -76,8 +76,13 @@ export function fieldKeeper(view: HTMLElement) {
   };
 }
 
+const focusedDecision = (view: HTMLElement): Element | null => {
+  const active = document.activeElement;
+  return active && view.contains(active) ? active.closest('[data-decision-row]') : null;
+};
+
 /**
- * Keeps a person's place in the conversation when the room for it changes on a phone.
+ * Keeps a person's place in the conversation when the room for it changes on a phone or in a narrow column.
  *
  * A keyboard takes the lower half of the card, so the line above the reply field stays above it.
  * A field inside the conversation stands in the middle of what the keyboard leaves. When only the
@@ -109,8 +114,9 @@ export function placeKeeper(view: HTMLElement, cardHeight: () => number) {
     if (keyboard) writingInside = field !== null;
     if (field) return field.scrollIntoView({ block: keyboard ? 'center' : 'nearest' });
     if (keyboard || foot > end - 8) view.scrollTop = Math.max(0, foot - next);
-    // The button that was just pressed is never covered by what it brought up
-    if (press.target?.isConnected && performance.now() - press.at < PRESS_MS) press.target.scrollIntoView({ block: 'nearest' });
+    // The button that was just pressed is never covered by what it brought up, nor is the decision that a key acts on
+    const acted = performance.now() - press.at < PRESS_MS ? press.target : focusedDecision(view);
+    if (acted?.isConnected) acted.scrollIntoView({ block: 'nearest' });
   };
 
   return {

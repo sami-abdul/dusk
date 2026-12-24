@@ -70,6 +70,20 @@ describe('the place in a conversation on a phone', () => {
     expect(view.scrollTop).toBe(2402);
   });
 
+  it('never covers the decision that a key acts on', () => {
+    const { resize, element } = phone();
+    const row = element('button');
+    focus(row);
+    resize({ view: 598 });
+    expect(row.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+    // The focus on the card around the conversation, or on a link in it, moves nothing
+    const link = { ...element('button'), closest: () => null };
+    focus(link);
+    resize({ view: 540 });
+    expect(link.scrollIntoView).not.toHaveBeenCalled();
+    expect(row.scrollIntoView).toHaveBeenCalledTimes(1);
+  });
+
   it('never covers the button that was just pressed', () => {
     const { keeper, resize, element } = phone();
     const button = element('button');

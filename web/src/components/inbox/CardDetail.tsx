@@ -1313,7 +1313,7 @@ export function CardDetail({
         viewportClassName={cn('px-3 pt-3 pb-4', edge, waits && question && 'pb-[max(16px,env(safe-area-inset-bottom))]')}
       >
         <MessageScrollerContent
-          className={cn('mx-auto w-full max-w-[820px]', tight && '[&_button]:scroll-mb-20')}
+          className={cn('mx-auto w-full max-w-[820px]', tight && '[&_:is(button,[data-decision-row])]:scroll-mb-20')}
           aria-busy={timeline.state === 'loading'}
         >
           {timeline.state === 'ready' && timeline.earlier !== 'none' && timeline.messages.length > 0 && (
