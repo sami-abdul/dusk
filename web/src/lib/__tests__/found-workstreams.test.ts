@@ -1,14 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  changeWorkGroup, changeWorkstream, findWorkstreams, makeWorkGroup, mergeWorkstream, movePlace, readFoundWorkstream,
-  readFoundWorkstreams, readWorkGroup, undoWorkstreams,
+  changeWorkGroup, changeWorkstream, dismissWorkstream, findWorkstreams, makeWorkGroup, mergeWorkstream, movePlace, readFoundWorkstream,
+  readFoundWorkstreams, readWorkGroup, restoreWorkstream, undoWorkstreams,
 } from '@/lib/found-workstreams-api';
 import { startManagedSseStream, subscribeWorkstreamsFound, type EventSourceLike } from '@/lib/live-events';
 import type { WorkstreamsAnswer } from '@/lib/types';
 
 const list: WorkstreamsAnswer = {
-  groups: [{ id: 'work', name: 'Work', hidden: false, loose: { tasks: 0, pullRequests: 0 } }],
+  groups: [{ id: 'work', name: 'Work', hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 } }],
   workstreams: [],
+  dismissed: [],
   finding: { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null, missing: [] },
   tools: { configured: [], unavailable: [], syncedAt: null },
   unsorted: 0,
@@ -36,6 +37,10 @@ describe('the calls for found workstreams', () => {
     expect(sent()).toEqual(['POST', '/api/workstreams/find', {}]);
     await changeWorkstream('a/b', { name: null, pinned: true });
     expect(sent()).toEqual(['PATCH', '/api/workstreams/a%2Fb', { name: null, pinned: true }]);
+    await dismissWorkstream('a', { why: 'duplicate', of: 'b' });
+    expect(sent()).toEqual(['POST', '/api/workstreams/a/dismiss', { why: 'duplicate', of: 'b' }]);
+    await restoreWorkstream('a');
+    expect(sent()).toEqual(['POST', '/api/workstreams/a/restore', {}]);
     await mergeWorkstream('a', 'b');
     expect(sent()).toEqual(['POST', '/api/workstreams/a/merge', { into: 'b' }]);
     await movePlace('repo:x/y', { newName: 'Billing', groupId: 'work' });

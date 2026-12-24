@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { RichContent } from '../RichContent';
+import { FilesOn, RichContent } from '../RichContent';
 import { resolveImage } from '../ImageCard';
 import { localPathFromUrl, transformLocalMedia, type MdNode } from '../remarkLocalMedia';
 import { normalizeTypedBullets } from '../text';
@@ -146,6 +146,27 @@ describe('RichContent rendering', () => {
     expect(html).toContain('data-image-state="blocked"');
     expect(html).toContain('Load remote image');
     expect(html).not.toContain('src="https://example.com/c.png"');
+  });
+
+  it('shows the paths of files on another machine, says where they are, and never opens the same path here', () => {
+    const away = (content: string) => renderToStaticMarkup(<FilesOn value="Studio"><RichContent content={content} /></FilesOn>);
+    const one = away('Screenshot: /srv/shots/home.png');
+    expect(one).toContain('<p>Screenshot:</p>');
+    expect(one).toMatch(/<code[^>]*>\/srv\/shots\/home\.png<\/code>/);
+    expect(one).toContain('This file is on Studio.');
+    const more = away('![one](/srv/shots/a.png) /srv/tables/sums.csv [the page](/srv/pages/start.html)');
+    for (const path of ['/srv/shots/a.png', '/srv/tables/sums.csv', '/srv/pages/start.html']) expect(more).toContain(`>${path}</code>`);
+    expect(more).toContain('These files are on Studio.');
+    // The part says so once, below its last file.
+    expect(more.match(/data-files-elsewhere/g)).toHaveLength(1);
+    // In a heading or a cell of a table each file says it for itself.
+    const among = away('## Look at ![the plan](/srv/shots/plan.png)\n\n| Page | Files |\n| --- | --- |\n| Home | /srv/shots/home.png and `/srv/tables/sums.csv` |');
+    expect(among).toMatch(/<h2[^>]*>Look at <span>the plan <code>\/srv\/shots\/plan\.png<\/code> on Studio<\/span><\/h2>/);
+    expect(among).toContain('<span><code>/srv/shots/home.png</code> on Studio</span> and <span><code>/srv/tables/sums.csv</code> on Studio</span>');
+    for (const html of [one, more, among]) expect(html).not.toContain('/api/media');
+    // What is on the web, or written out in the message, is there on every machine.
+    const both = '![remote](https://example.com/c.png)\n\n```csv\nname,amount\nPartner One,1200\n```';
+    expect(away(both)).toBe(render(both));
   });
 
   it('frames code with its language and tints a diff', () => {
