@@ -285,7 +285,7 @@ const MenuItem = forwardRef<HTMLDivElement, MenuItemProps>(
         )}
         </span>
         {hint && (
-          <span className="max-w-[45%] shrink-0 truncate text-[12px] leading-none pb-px text-muted-foreground">{hint}</span>
+          <span className={cn("max-w-[45%] shrink-0 truncate text-[12px] leading-none pb-px text-muted-foreground", description && "pt-[2px]")}>{hint}</span>
         )}
         {/* initial={false}: a row checked at mount shows the finished
             check instead of drawing it, so default selections don't

@@ -186,8 +186,11 @@ it('saves what the person was still typing when the field goes away', async () =
   await view.again(field({ value: 'Half a sent' }), 'over the page');
   expect([shown(), typedContext('work', 'shop')]).toEqual(['written', null]);
 
-  // A field that nothing was typed in sends nothing
+  // A field that says what it said before sends nothing, and keeps nothing as unsaved
   await press(button('Edit context'));
+  await type('Half a sentence');
+  await type('Half a sent');
+  expect(typedContext('work', 'shop')).toBeNull();
   await view.unmount();
   expect(onSave).toHaveBeenCalledTimes(1);
 });

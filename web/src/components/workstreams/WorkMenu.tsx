@@ -81,14 +81,14 @@ export function WorkMenu({ menu, groups, rows, without = [], onClose, onAct }: W
     <Menu open={menu !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
       <DropdownTrigger render={<span aria-hidden className="pointer-events-none fixed" style={now.menu?.at ?? { left: 0, top: 0 }} />} />
       <MenuContent align={now.menu?.end ? 'end' : 'start'} sideOffset={4} collisionPadding={12} className="w-[272px] max-w-[calc(100vw-24px)] max-md:w-[320px]">
-        {now.menu && <MenuPages key={serial.current} menu={now.menu} groups={now.groups} rows={now.rows} without={without} onAct={pick} />}
+        {now.menu && <MenuPages key={serial.current} open={menu !== null} menu={now.menu} groups={now.groups} rows={now.rows} without={without} onAct={pick} />}
       </MenuContent>
     </Menu>
   );
 }
 
-/** What stands in the menu. */
-export function MenuPages({ menu, groups, rows, without, onAct }: Required<Pick<WorkMenuProps, 'groups' | 'rows' | 'without'>> & { menu: OpenMenu; onAct: (act: WorkAct) => void }) {
+/** What stands in the menu, also while it goes away, when it is not `open` any more. */
+export function MenuPages({ open, menu, groups, rows, without, onAct }: Required<Pick<WorkMenuProps, 'groups' | 'rows' | 'without'>> & { open: boolean; menu: OpenMenu; onAct: (act: WorkAct) => void }) {
   const [page, setPage] = useState(menu.page);
   const [query, setQuery] = useState('');
   const box = useRef<HTMLDivElement>(null);
@@ -107,6 +107,8 @@ export function MenuPages({ menu, groups, rows, without, onAct }: Required<Pick<
       first.current = false;
       return;
     }
+    // Whoever picks something as soon as a page is there has the focus elsewhere by then
+    if (!open) return;
     let inner = 0;
     const outer = requestAnimationFrame(() => {
       inner = requestAnimationFrame(() => box.current?.querySelector<HTMLElement>('input, [data-work-pick]')?.focus());
@@ -115,7 +117,7 @@ export function MenuPages({ menu, groups, rows, without, onAct }: Required<Pick<
       cancelAnimationFrame(outer);
       cancelAnimationFrame(inner);
     };
-  }, [page]);
+  }, [page, open]);
 
   const go = (to: MenuPage) => {
     setQuery('');
@@ -194,7 +196,7 @@ export function MenuPages({ menu, groups, rows, without, onAct }: Required<Pick<
               index={index++}
               icon={PLACE_ICONS[other.kind]}
               label={other.name}
-              description={other.part ? partWords(other) ?? undefined : undefined}
+              description={partWords(other) ?? undefined}
               hint={holder.name}
               data-work-pick={other.id}
               shortcut={at === 0 && query.trim() ? key('↵') : undefined}

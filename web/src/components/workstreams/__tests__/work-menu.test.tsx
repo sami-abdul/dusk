@@ -13,7 +13,7 @@ const rows = [
 const onAct = vi.fn<(act: WorkAct) => void>();
 const menuFor = (id: string, page: MenuPage = 'all', kind: OpenMenu['kind'] = 'work'): OpenMenu => ({ kind, id, page, at: { left: 0, top: 0, width: 0, height: 0 }, end: false, from: 'row' });
 const placeMenu = (id: string, at?: string): OpenMenu => ({ ...menuFor(id, at ? 'place' : 'add'), place: at, from: 'panel' });
-const pages = (menu: OpenMenu, without: ('context' | 'pin')[] = []) => () => MenuPages({ menu, groups, rows, without, onAct });
+const pages = (menu: OpenMenu, without: ('context' | 'pin')[] = [], open = true) => () => MenuPages({ open, menu, groups, rows, without, onAct });
 let view: Awaited<ReturnType<typeof mount<ReturnType<typeof MenuPages>>>>;
 type Pages = Parameters<typeof MenuPages>[0];
 
@@ -139,6 +139,24 @@ it('adds a repository or project that another workstream has, and names that one
   expect(onAct.mock.calls).toEqual([[{ do: 'place', place: rows[2].places[0], into: 'shop' }]]);
   await type('nothing like it');
   expect(labels()).toEqual([]);
+  // One that several use says so here too, because it belongs to this one alone after the press
+  await view.again(pages(placeMenu('billing')));
+  await type('shop-web');
+  expect(find(view.now(), (props) => props['data-work-pick'] === 'web')?.description).toBe('Other workstreams use it too');
+});
+
+it('leaves the focus alone when something is picked before the page had it', async () => {
+  const frames = new Set<number>();
+  let count = 0;
+  vi.stubGlobal('requestAnimationFrame', () => { frames.add(++count); return count; });
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => void frames.delete(id));
+  const menu = menuFor('shop');
+  view = await mount(pages(menu));
+  await pick('Dismiss');
+  expect(frames.size).toBe(1);
+  await pick('Out of date');
+  await view.again(pages(menu, [], false));
+  expect(frames.size).toBe(0);
 });
 
 it('closes once something is picked, also with Enter, and shows the same until it is gone', async () => {
