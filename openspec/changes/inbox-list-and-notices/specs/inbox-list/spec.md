@@ -69,7 +69,7 @@ After Done, Snooze, Hide, Reopen or a batch of these, a notice SHALL say what ha
 - **THEN** the notice says "2 cards marked done" and offers Undo
 
 ### Requirement: Hide offers a rule
-Hide SHALL hide the open card at once, by its button, by its key and on a phone, for a card of this computer and of a linked machine alike, and SHALL ask nothing first. The notice SHALL then offer a rule that hides later cards too and SHALL say which: those of the card's thread, or without a thread those from its sender in its workspace. It SHALL offer none for a sign-in or an alert about a tool, for several cards at once, or where such a rule holds already. Once the rule is saved, the notice SHALL say what becomes of later cards and how many open ones went to Closed with it, and Undo SHALL take back the card and the rule together.
+Hide SHALL hide the open card at once, by its button, by its key and on a phone, for a card of this computer and of a linked machine alike, and SHALL ask nothing first. The notice SHALL then offer a rule that hides later cards too and SHALL say which: those of the card's thread, or without a thread those from its sender. Where the settings file has several workspaces, a rule by the sender SHALL keep to the card's, and the notice SHALL name the group that the card stands in. It SHALL offer none for a sign-in or an alert about a tool, for several cards at once, or where such a rule holds already. Once the rule is saved, the notice SHALL say what becomes of later cards and how many open ones went to Closed with it, and Undo SHALL take back the card and the rule together.
 
 #### Scenario: Hide with one key
 - **WHEN** a person presses X
@@ -90,9 +90,9 @@ Settings SHALL list each rule as a sentence that names the thread, the sender or
 - **WHEN** a person gives a card of the thread "Nightly digest" high priority and opens Settings
 - **THEN** it says "Cards from the thread “Nightly digest” get high priority."
 
-#### Scenario: A thread of a hidden context
-- **WHEN** a thread that has a rule is long gone and a person hides the context it was in
-- **THEN** Settings leaves that rule out
+#### Scenario: A thread of a hidden group
+- **WHEN** a thread that has a rule is long gone and a person hides the group it stood in
+- **THEN** Settings and Recent activity leave that rule out
 
 #### Scenario: A task that starts a new thread each night
 - **WHEN** a person adds a rule with words that stand in the cards of all these threads

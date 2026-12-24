@@ -177,6 +177,7 @@ import { registerCommsPeopleRoutes } from './comms/routes.js';
 import { CommsSummaries } from './comms/summaries.js';
 import { compressAnswers } from './compress-answers.js';
 import { registerContextRoutes } from './contexts/routes.js';
+import type { GroupSources } from './contexts/grouping.js';
 import { ContextService } from './contexts/service.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -700,7 +701,8 @@ export async function createApp(opts?: {
   }, onboarding);
   const voice = new VoiceService(REPO_ROOT, opts?.voiceOptions);
   const hostAdapters = createHostAdapters(config, voice);
-  const contexts = new ContextService(store, config);
+  let groupSources: GroupSources | null = null;
+  const contexts = new ContextService(store, config, () => groupSources);
   const sync = new SyncEngine(store, config, push, voice, hostAdapters, contexts);
   const whatsapp = new WhatsAppIntake(store, config, createWhatsAppMacAdapter(opts?.whatsapp), opts?.whatsapp?.macos);
   sync.whatsapp = whatsapp;
@@ -2180,13 +2182,14 @@ export async function createApp(opts?: {
       byItself: () => automation.settings.intervalMinutes > 0,
     }),
     announce: (event) => pages.send('workstreams_found', event),
+    refiled: () => sync.announce(),
     visibilityChanged: () => sync.emitSnapshot(),
     warn: (err) => app.log.warn({ err }, 'The workstreams could not be sorted'),
   });
   registerFoundWorkstreamsRoutes(app, foundWorkstreams);
   sync.subscribe(() => foundWorkstreams.noticed());
 
-  // Full live snapshot. `?includeHidden=1` returns the rows of hidden contexts too.
+  // Full live snapshot. `?includeHidden=1` returns the rows of hidden groups too.
   app.get('/api/snapshot', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const { includeHidden } = req.query as { includeHidden?: string };
@@ -2199,7 +2202,7 @@ export async function createApp(opts?: {
   registerWhatsAppRoutes(app, { whatsapp, sync });
   const comms = {
     store, people: sync.people, summaries: new CommsSummaries(store), linkedWork: new LinkedWork(store, environments.liveThreads), config,
-    hiddenWorkspaces: () => contexts.getState().hiddenWorkspaceIds,
+    hiddenGroups: () => contexts.hiddenGroups(),
   };
   registerCommsPeopleRoutes(app, comms);
 
@@ -3465,6 +3468,7 @@ export async function createApp(opts?: {
     }
     if (isClosed(body.status) && onlyClosesByItself(card)) return reply.code(409).send(staysOpen);
 
+    const { title } = body.status === 'done' ? contexts.dropHiddenTasks(card) : card;
     store.updateCardStatus(card.id, body.status, {
       snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
       resolutionNote: body.note ?? null,
@@ -3479,7 +3483,7 @@ export async function createApp(opts?: {
       action: `card_${body.status}`,
       targetType: 'card',
       targetId: card.id,
-      summary: pressed(body.status, card.title),
+      summary: pressed(body.status, title),
       detail: body.snoozedUntil ?? body.note ?? null,
     });
 
@@ -3540,6 +3544,9 @@ export async function createApp(opts?: {
               expectedUpdatedAt: state?.updatedAt,
               expectedAskMessageId: state?.askMessageId,
             })) return null;
+      }
+      if (body.status === 'done') {
+        for (const card of ids.flatMap((id) => store.getCardById(id) ?? [])) contexts.dropHiddenTasks(card);
       }
       const updated = store.batchUpdateCardStatus(ids, body.status, {
         snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
@@ -3644,6 +3651,7 @@ export async function createApp(opts?: {
         matchValue,
         matchName: card.threadId ? card.threadTitle : card.sender,
         workspace: card.threadId && card.workspace,
+        groupId: contexts.groupSeen(card),
         priorityOverride: body.priority,
         reason: '',
         active: true,
@@ -5132,6 +5140,8 @@ export async function createApp(opts?: {
       .object({
         ruleType: z.enum(['boost', 'demote', 'suppress']),
         workspace: z.string().max(200).nullable().default(null),
+        /** The group that the person saw the card in, or the one a deleted rule stood in. */
+        groupId: z.string().max(200).nullable().default(null),
         matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
         matchValue: z.string().trim().min(1).max(1000),
         matchName: z.string().max(1000).nullable().default(null),
@@ -5367,7 +5377,7 @@ export async function createApp(opts?: {
       try {
         sync.accountRouted(connectorId);
       } catch (err) {
-        app.log.warn({ err }, 'The messages of an account could not move to the workspace chosen for it. Its next read moves them');
+        app.log.warn({ err }, 'The messages of an account could not move to the group chosen for it. Its next read moves them');
       }
       if (readsAtOnce) void sync.accountChanged(connectorId);
     },
@@ -5393,6 +5403,11 @@ export async function createApp(opts?: {
       ...opts?.connectors?.setup,
     },
   });
+  // From here on everything stands in the groups of Workstreams, and what comes in from an account in the one chosen for it.
+  groupSources = {
+    list: () => foundWorkstreams.filing(),
+    routeOf: (id) => connectorRuntime.connectorStore.getWorkspaceRoute(id),
+  };
   // Disconnect on Linear or Plane stops every reader and writer from using its settings-file key.
   config.trackerFileKeyIgnored = (tracker) => connectorRuntime.connectorStore.isFileKeyIgnored(tracker);
   // An account that waits for a new sign-in keeps its items, as after any other failed read.

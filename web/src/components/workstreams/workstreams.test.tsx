@@ -86,7 +86,7 @@ afterEach(async () => {
 });
 
 describe('workstream filters and summaries', () => {
-  it('leaves hidden contexts out before the workspace, tracker and search filters', () => {
+  it('leaves hidden groups out before the group, tracker and search filters', () => {
     const studioHidden = { contexts: contextsHiding('one') };
     expect(filter({ contexts: contextsHiding('one', 'care') })).toEqual([]);
     expect(filter({ ...studioHidden, workspaceFilter: 'one' })).toEqual([]);
@@ -95,16 +95,15 @@ describe('workstream filters and summaries', () => {
     expect(filter({ ...studioHidden, query: 'MORGAN' })).toEqual([]);
   });
 
-  it('follows the context of a workstream, which may not be its workspace’s', () => {
+  it('follows the group of a workstream, which may not be its workspace’s', () => {
     const moved = { ...row, contextId: 'care', contextLabel: 'Care' };
     const titles = (props: Partial<WorkstreamFilters>) =>
       filterWorkstreams([moved, sibling], { focus: 'active', tracker: 'all', query: '', contexts, ...props }).map(r => r.title);
     expect(titles({ contexts: contextsHiding('one') })).toEqual(['Payments', 'Tickets']);
     expect(titles({ contexts: contextsHiding('care') })).toEqual([]);
-    // Its old workspace stops listing it. Every workspace of the new context does, next to their own.
+    // Its old group stops listing it, and the new one does, next to its own.
     expect(titles({ workspaceFilter: 'one' })).toEqual([]);
-    expect(titles({ workspaceFilter: 'two' })).toEqual(['Payments', 'Tickets']);
-    expect(titles({ workspaceFilter: 'portal' })).toEqual(['Payments']);
+    expect(titles({ workspaceFilter: 'care' })).toEqual(['Payments', 'Tickets']);
     expect(titles({ query: 'care' })).toEqual(['Payments', 'Tickets']);
   });
 
@@ -356,7 +355,7 @@ describe('context picker', () => {
 
   it('shows the context and lists every one, with the default and hidden ones marked', async () => {
     const picker = await open(row, contextsHiding('care'));
-    expect(picker.html()).toContain('aria-label="Workspace: Studio"');
+    expect(picker.html()).toContain('aria-label="Group: Studio"');
     expect(picker.items()).toEqual([['Studio (default)', true], ['Care (hidden)', false]]);
   });
 
@@ -366,11 +365,11 @@ describe('context picker', () => {
     onAssign.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
     await picker.pick('Care');
     expect(onAssign).toHaveBeenCalledWith(row, 'care');
-    expect(picker.html()).toContain('aria-label="Workspace: Care" aria-busy="true"');
+    expect(picker.html()).toContain('aria-label="Group: Care" aria-busy="true"');
     await picker.pick('Studio');
     expect(onAssign).toHaveBeenCalledTimes(1);
     await act(async () => finish());
-    expect(picker.html()).toContain('aria-label="Workspace: Studio"');
+    expect(picker.html()).toContain('aria-label="Group: Studio"');
     expect(picker.html()).not.toContain('aria-busy');
   });
 
@@ -445,7 +444,7 @@ describe('contexts in the Workstreams tab', () => {
   const shown = () => {
     const html = render(view);
     const titles = [...html.matchAll(/data-workstream-title[^>]*>([^<]+)/g)].map(match => match[1]);
-    const badges = [...html.matchAll(/aria-label="Workspace: ([^"]+)"/g)].map(match => match[1]);
+    const badges = [...html.matchAll(/aria-label="Group: ([^"]+)"/g)].map(match => match[1]);
     return titles.map((title, i) => `${title} in ${badges[i]}`);
   };
 

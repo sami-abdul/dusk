@@ -28,7 +28,9 @@ export function Menu(props: Omit<ComponentProps<typeof PlainMenu>, 'size'>) {
 }
 
 export function MenuItem({ className, ...props }: ComponentProps<typeof StockMenuItem>) {
-  return <StockMenuItem {...props} className={cn(useFingers() && 'h-11', className)} />;
+  // One with a sentence under its label is as high as that needs
+  const height = props.description ? 'min-h-11' : 'h-11';
+  return <StockMenuItem {...props} className={cn(useFingers() && height, className)} />;
 }
 
 /** A tab keeps its height, because the open one is a filled pill. The finger hits the space around it too. */

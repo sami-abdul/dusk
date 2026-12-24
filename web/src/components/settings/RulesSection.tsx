@@ -13,7 +13,7 @@ import { cn } from '@/lib/utils';
 
 /** What becomes of later cards by itself, a sentence for each rule. */
 export function RulesSection({ snapshot, onSnapshot }: {
-  snapshot: Pick<DashboardSnapshot, 'rules' | 'cards' | 'workspaces'>;
+  snapshot: Pick<DashboardSnapshot, 'rules' | 'cards' | 'workspaces' | 'contextVisibility'>;
   onSnapshot: (snapshot: DashboardSnapshot) => void;
 }) {
   const { rules, cards } = snapshot;

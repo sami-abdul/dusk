@@ -16,7 +16,7 @@ import { extractCardToastData } from '@/lib/cardToast';
 import { KeyCap } from '@/lib/key-cap';
 
 export interface CardGlassToasterProps extends Omit<GlassToasterProps, 'children'> {
-  /** Navigates straight to the referenced card (switching workspace/tab if needed). */
+  /** Navigates straight to the referenced card (switching group/tab if needed). */
   onJumpToCard: (cardId: string) => void;
   /** The card on the screen. A toast about it needs no way there. */
   openCardId?: string | null;

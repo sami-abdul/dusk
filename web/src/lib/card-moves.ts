@@ -283,12 +283,13 @@ const undo = (step: Step) => ({ label: 'Undo', onAction: () => takeBack(step) })
  * What the notice of a hidden card offers next: a rule that hides later ones as well. Nothing where a rule does
  * so already, or never would.
  */
-function hideLater(step: Step, card: InboxCard, { cards, rules, workspaces }: DashboardSnapshot): ToastOffer | undefined {
+function hideLater(step: Step, card: InboxCard, page: DashboardSnapshot): ToastOffer | undefined {
+  const { cards, rules } = page;
   const target = hideTarget(card);
   if (!target || ruleThatHides(rules, target)) return undefined;
   const { id, show } = step;
   const [these, whose] = target.matchField === 'thread_id' ? ['this thread', 'of this thread']
-    : [`cards ${fromWhom(target, workspaces)}`, fromWhom(target, workspaces)];
+    : [`cards ${fromWhom(target, page)}`, fromWhom(target, page)];
 
   const make = async () => {
     const slow = setTimeout(() => say(id, 'Saving the rule…', { card, type: 'loading' }), 500);

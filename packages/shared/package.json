@@ -29,6 +29,10 @@
       "types": "./dist/schemas.d.ts",
       "default": "./dist/schemas.js"
     },
+    "./groups": {
+      "types": "./dist/groups.d.ts",
+      "default": "./dist/groups.js"
+    },
     "./comms-people": {
       "types": "./dist/comms-people.d.ts",
       "default": "./dist/comms-people.js"

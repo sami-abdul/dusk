@@ -226,7 +226,7 @@ describe('the notice of a hidden card', () => {
     expect(dusk.rules).toEqual([]);
 
     await accept();
-    expect(dusk.asked.at(-1)).toEqual({ path: '/api/rules', ruleType: 'suppress', matchField: 'thread_id', matchValue: 'thread-a', matchName: 'Release', workspace: 'northwind' });
+    expect(dusk.asked.at(-1)).toEqual({ path: '/api/rules', ruleType: 'suppress', matchField: 'thread_id', matchValue: 'thread-a', matchName: 'Release', workspace: 'northwind', groupId: 'northwind' });
     expect(['a', 'a2', 'b'].map((id) => dusk.card(id).status)).toEqual(['hidden', 'hidden', 'open']);
     expect(notices()).toEqual(['Hidden from now on | Pick a colour for a | Another card of this thread went to Closed. Later ones will too. The rule is in Settings. | Undo']);
 
@@ -271,7 +271,7 @@ describe('the notice of a hidden card', () => {
     expect([dusk.card('a').status, dusk.rules]).toEqual(['open', []]);
   });
 
-  it('goes by who a card without a thread is from, and names the workspace where there are several', async () => {
+  it('goes by who a card without a thread is from, and names the group where there are several workspaces', async () => {
     const pull = card('a', { kind: 'pr_review', threadId: null, threadTitle: null, sender: 'GitHub' });
     const dusk = serve(pull);
     await moveCards([pull], 'hidden', { show });
@@ -281,7 +281,7 @@ describe('the notice of a hidden card', () => {
     dusk.workspaces.push({ id: 'home', label: 'Home' });
     await moveCards([dusk.card('a')], 'hidden', { show });
     await accept();
-    expect(dusk.rules).toMatchObject([{ matchField: 'sender', matchValue: 'GitHub', matchName: 'GitHub', workspace: 'northwind' }]);
+    expect(dusk.rules).toMatchObject([{ matchField: 'sender', matchValue: 'GitHub', matchName: 'GitHub', workspace: 'northwind', groupId: 'northwind' }]);
     expect(notices()[0]).toBe('Hidden from now on | Pick a colour for a | Later cards from GitHub in Northwind go to Closed. The rule is in Settings. | Undo');
   });
 

@@ -1,6 +1,6 @@
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { ApiError, failureText, isValidDashboardSnapshot } from '@/lib/api';
-import { clearScopedDraft, readScopedDraft, scopedDraftKey, writeScopedDraft } from '@/lib/draft-store';
+import { clearScopedDraft, newThreadKey, PENDING_START_KEY, readScopedDraft, writeScopedDraft } from '@/lib/draft-store';
 import { follow, openThread } from '@/lib/open-in-t3';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ModelEffortSelection } from '@/lib/pr11-types';
@@ -8,7 +8,7 @@ import type { DashboardSnapshot } from '@/lib/types';
 import { keepLastStart, type Target } from './places';
 
 /*
- * What the window for a new thread remembers while it is closed: the text typed for each workspace, and the
+ * What the window for a new thread remembers while it is closed: the text typed for each group, and the
  * start whose outcome nobody knows yet. Both also survive the page being loaded again.
  */
 
@@ -35,7 +35,7 @@ export const EMPTY_FORM: ThreadForm = {
 export interface PendingStart {
   /** Made with the press. T3 makes one thread of all that go out with the same one. */
   id: string;
-  /** The workspace the window was open for. Its text is kept under it. */
+  /** The filter the window was open under, a group or `all`. Its text is kept under it. */
   scope: string;
   /** The machine, when it goes over the connection to it. Otherwise it goes through this computer's `t3` command. */
   environmentId?: string;
@@ -63,8 +63,7 @@ export type Outcome =
 
 export const hasText = ({ title, message }: Pick<ThreadForm, 'title' | 'message'>) => Boolean(title.trim() || message.trim());
 
-const draftKey = (scope: string) => scopedDraftKey(scope === 'all' ? 'global' : scope, 'new-workstream', 'modal');
-export const PENDING_START_KEY = scopedDraftKey('global', 'new-workstream', 'pending-launch');
+export { PENDING_START_KEY };
 const VERSION = 'v1';
 
 function read<T>(key: string): Partial<T> | null {
@@ -80,7 +79,7 @@ function read<T>(key: string): Partial<T> | null {
 const untouched = (form: ThreadForm): ThreadForm => (form.useWorktree ? form : { ...form, useWorktree: null, worktreeRef: '' });
 
 export function readDraft(scope: string): ThreadForm | null {
-  const kept = read<ThreadForm>(draftKey(scope));
+  const kept = read<ThreadForm>(newThreadKey(scope));
   if (!kept) return null;
   const form = { ...EMPTY_FORM, ...kept };
   if (!hasText(form)) return null;
@@ -90,11 +89,11 @@ export function readDraft(scope: string): ThreadForm | null {
 
 /** Keeps a form with its text. One without any keeps nothing. */
 export function writeDraft(scope: string, form: ThreadForm): void {
-  if (hasText(form)) writeScopedDraft(draftKey(scope), JSON.stringify(form), VERSION);
+  if (hasText(form)) writeScopedDraft(newThreadKey(scope), JSON.stringify(form), VERSION);
   else clearDraft(scope);
 }
 
-export const clearDraft = (scope: string) => clearScopedDraft(draftKey(scope));
+export const clearDraft = (scope: string) => clearScopedDraft(newThreadKey(scope));
 
 /** The start this page waits for now. */
 let runningId: string | null = null;

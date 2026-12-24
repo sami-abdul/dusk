@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { movedByRules, ruleReason, ruleSentence } from '@/lib/rules';
+import { hideTarget, movedByRules, ruleReason, ruleSentence } from '@/lib/rules';
 import type { DashboardSnapshot, InboxCard, PreferenceRule } from '@/lib/types';
 
 const rule = (change: Partial<PreferenceRule>): PreferenceRule => ({
@@ -19,18 +19,29 @@ it('says what a rule does by the name of its thread, and never by an ID', () => 
   expect(ruleSentence(nameless, page(['Work']))).toBe('Cards from a thread that is gone get high priority.');
 });
 
-it('has a sentence for every kind of rule, with the workspace where there are several', () => {
+it('has a sentence for every kind of rule, with its group where the settings file has several workspaces', () => {
   const both = page(['Work', 'Home']);
   const said = (change: Partial<PreferenceRule>, on = both) => ruleSentence(rule(change), on);
   const github = { matchField: 'sender', matchValue: 'GitHub', matchName: 'GitHub', workspace: 'work' } as const;
   expect(said(github)).toBe('Cards from GitHub in Work are hidden.');
   expect(said(github, page(['Work']))).toBe('Cards from GitHub are hidden.');
+  // The card stood in a group that the list of workstreams found, whatever its workspace is called.
+  const found = { ...both, contextVisibility: { contexts: ['Work', 'Home', 'Northwind'].map((label) => ({ contextId: label.toLowerCase(), label, workspaceIds: [] })) } } as unknown as DashboardSnapshot;
+  expect(said({ ...github, groupId: 'northwind' }, found)).toBe('Cards from GitHub in Northwind are hidden.');
+  // One that is not kept to a workspace holds in every group.
+  expect(said({ ...github, workspace: null, groupId: 'northwind' }, found)).toBe('Cards from GitHub are hidden.');
   // A rule of an earlier version goes by a part of the name.
   expect(said({ ...github, matchName: null })).toBe('Cards from senders like “GitHub” in Work are hidden.');
   expect(said({ matchField: 'keyword', matchValue: 'staging notice' })).toBe('Cards with the words “staging notice” are hidden.');
   expect(said({ matchField: 'keyword', matchValue: 'digest', ruleType: 'demote', priorityOverride: 'low' })).toBe('Cards with the word “digest” get low priority.');
   expect(said({ matchField: 'source', matchValue: 'slack', ruleType: 'boost' })).toBe('Cards from the source “slack” move up the list.');
   expect(said({ matchField: 'kind', matchValue: 'failed_run', ruleType: 'demote' })).toBe('Cards of the kind “Failed run” move down the list.');
+});
+
+it('goes under the group that shows the card, for one of due tasks under the first of theirs', () => {
+  const due = { kind: 'tracker_triage', threadId: null, sender: 'Linear', workspace: 'work' } as InboxCard;
+  const groups = ['northwind', null, undefined].map((groupId) => hideTarget({ ...due, groupId, taskGroups: { a: null, b: 'studio', c: 'home' } })?.groupId);
+  expect(groups).toEqual(['northwind', 'studio', 'work']);
 });
 
 it('repeats what a person wrote about a rule, and nothing that Dusk wrote itself', () => {

@@ -25,7 +25,7 @@ const reads = (path: string) => http.mock.calls.filter(([url]) => String(url) ==
 const screen = (more: Partial<ComponentProps<typeof CommsView>> = {}) => () =>
   CommsView({ snapshot, workspaceFilter: 'all', onSnapshot: () => {}, nowMs: NOW, ...more });
 const empty = () =>
-  Nobody({ tab: 'all', counts: { waiting_on_you: 0, drafts: 0, all: 0 }, anyone: false, workspaceLabel: null, inNeedsYou: 0, syncing: false, onTab: () => {} });
+  Nobody({ tab: 'all', counts: { waiting_on_you: 0, drafts: 0, all: 0 }, anyone: false, groupLabel: null, inNeedsYou: 0, syncing: false, onTab: () => {} });
 
 beforeEach(() => {
   vi.useFakeTimers();
