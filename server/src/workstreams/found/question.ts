@@ -2,7 +2,7 @@ import { NUMBER_RE, sendable } from '../../comms/summaries.js';
 import { arrayOf, MARKS_AS_NUMBERS, objectSchema, stringSchema } from '../../services/automation-llm.js';
 import { DAY, type Place, type Thread, type Work, type WorkFacts } from './facts.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
-import { sharing, type Share } from './shares.js';
+import { sharing, type PlaceShare, type Share } from './shares.js';
 import type { Slices } from './slices.js';
 
 /*
@@ -72,8 +72,7 @@ export function* numbering(work: Work, { sorted, settled, still, hidden }: Asked
     const id = `${kind === 'thread' ? 'T' : 'P'}${++last[kind]}`;
     things.set(id, { id, kind, ref, row, group });
   };
-  const holders = new Map<string, number>();
-  for (const { places } of sorted.workstreams) for (const { id, part } of places) if (!part) holders.set(id, (holders.get(id) ?? 0) + 1);
+  const isOwn = owning(sorted.workstreams);
   for (const stream of sorted.workstreams) {
     yield;
     const its = settled(stream) ?? {};
@@ -82,12 +81,19 @@ export function* numbering(work: Work, { sorted, settled, still, hidden }: Asked
     rows.set(row.id, row);
     if (isChanged(its)) continue;
     for (const ref of stream.threads) if (isOpen(work.threads.get(ref))) add('thread', ref, row, stream.group);
-    for (const { id, part, main } of stream.places) if (!part && (main || holders.get(id) === 1) && work.places.has(id)) add('place', id, row, stream.group);
+    for (const place of stream.places) if (!place.part && isOwn(place) && work.places.has(place.id)) add('place', place.id, row, stream.group);
   }
   for (const { key, threads } of sorted.groups) if (shown.has(key)) for (const ref of threads) add('thread', ref, null, key);
   return { rows, things, groups };
 }
-const isOpen = (thread: Thread | undefined): thread is Thread => thread !== undefined && thread.own && !thread.settled;
+export const isOpen = (thread: Thread | undefined): thread is Thread => thread !== undefined && thread.own && !thread.settled;
+
+/** Tells whether a place, or a part of one, is a row's own. The others are places where its agents did something too. */
+export function owning(workstreams: readonly Pick<SortedWorkstream, 'places'>[]): (place: PlaceShare) => boolean {
+  const holders = new Map<string, number>();
+  for (const { places } of workstreams) for (const { id, part } of places) if (!part) holders.set(id, (holders.get(id) ?? 0) + 1);
+  return ({ id, part, main }) => part !== null || main === true || holders.get(id) === 1;
+}
 
 /** How long a question may be. The titles of the person's own threads come first, and what agents did last. */
 export const QUESTION_CHARS = 40_000;
@@ -99,7 +105,7 @@ const TITLE_CHARS = 90;
 /** So many titles of tasks and pull requests say it too, and fewer beside a thread of the person's. */
 const TELLING = 3;
 const TELLING_BESIDE = 2;
-const LATELY = 14 * DAY;
+export const LATELY = 14 * DAY;
 
 const INSTRUCTION = `You sort a person's work. The result is the list they would write down themselves if a colleague asked: "What are you working on?" They read it every day, so each entry has to be a thing they know, under the name they use for it.
 "list" is a first guess. Simple rules made it from the words in titles, and put each entry into the group of whoever owns its repository or its tracker. "threads" are the person's own conversations with coding agents. "repositories", "projects" from their tracker and "folders" are places where the work lives. "open" counts its open tasks and pull requests, and the agents at work there in the last two weeks. "tasks", "pulls" and "agents" are a few of their titles. "workedIn" names places of other entries where its agents did something too. That is no reason to put the two together. "groups" are the areas of their work, such as a client, a company, a product or their private life, and "loose" there are threads of the person's that are in no entry.
@@ -136,14 +142,33 @@ interface Entry { row: AskedRow; base: Record<string, unknown>; more: Titles; wo
 
 /** Puts the question together. */
 class Asking {
+  private readonly now: number;
   /** What the trackers put before their numbers. */
   private readonly codes: ReadonlySet<string>;
+  /** `northwind/shop` of each repository, the owners in their own spelling, and the person's sign-in names. */
   private readonly repositories: ReadonlySet<string>;
+  private readonly owners: ReadonlySet<string>;
+  private readonly logins: ReadonlySet<string>;
+  /** Who has each place, and whose it is above all. */
+  private readonly holders: ReadonlyMap<string, readonly { row: SortedWorkstream; main: boolean }[]>;
 
-  constructor(private readonly now: number, private readonly work: Work, private readonly asked: Asked) {
+  constructor({ now, me }: Pick<WorkFacts, 'now' | 'me'>, private readonly work: Work, private readonly asked: Asked) {
+    this.now = now;
     const places = [...work.places.values()];
     this.codes = new Set(places.flatMap(({ codes }) => [...codes]));
-    this.repositories = new Set(places.filter(({ kind }) => kind === 'repository').map(({ name }) => name.toLowerCase()));
+    const names = places.filter(({ kind }) => kind === 'repository').map(({ name }) => name);
+    this.repositories = new Set(names.map((name) => name.toLowerCase()));
+    this.owners = new Set(names.map((name) => name.split('/')[0]));
+    this.logins = new Set(me.logins.map((login) => login.toLowerCase()));
+    this.holders = Map.groupBy(asked.sorted.workstreams.flatMap((row) => row.places.map(({ id, main = false }) => ({ id, row, main }))), ({ id }) => id);
+  }
+
+  /** Whether a place is somebody else's whom the person hid. No other row speaks of it, although its agents were there too. */
+  private isAway(id: string, row: SortedWorkstream): boolean {
+    const { sorted, settled, hidden } = this.asked;
+    const all = this.holders.get(id) ?? [];
+    const others = (all.some(({ main }) => main) ? all.filter(({ main }) => main) : all).filter((one) => one.row !== row);
+    return hidden.has(sorted.homes.get(id) ?? '') || (others.length > 0 && others.every((one) => hidden.has(one.row.group) || settled(one.row)?.hidden));
   }
 
   /**
@@ -157,8 +182,9 @@ class Asking {
     return text.length > TITLE_CHARS ? `${text.slice(0, TITLE_CHARS).trimEnd()}…` : text;
   }
 
-  /** `northwind/shop` as `shop`. The owner can be a sign-in name. */
-  private readonly withoutOwners = (text: string) => text.replace(/[\p{L}\p{N}._-]+\/([\p{L}\p{N}._-]+)/gu, (all, name: string) => (this.repositories.has(all.toLowerCase()) ? name : all));
+  /** `northwind/shop` as `shop`. The owner can be a sign-in name. "Northwind/Shop" with capitals is how people write a client and their work. */
+  private readonly withoutOwners = (text: string) => text.replace(/([\p{L}\p{N}._-]+)\/([\p{L}\p{N}._-]+)/gu, (all, owner: string, name: string) =>
+    (this.repositories.has(all.toLowerCase().replace(/(?:\.git)?[._-]*$/u, '')) || this.owners.has(owner) || this.logins.has(owner.toLowerCase()) ? name : all));
 
   private readonly withoutKeys = (text: string) => text.replace(/[[(]?(?<![\p{L}\p{N}])(\p{L}[\p{L}\p{N}]*)-\d+(?![\p{L}\p{N}])[\])]?[:\s]*/gu, (all, code: string) => (this.codes.has(code.toLowerCase()) ? ' ' : all));
 
@@ -221,6 +247,7 @@ class Asking {
   private entry(row: AskedRow, things: readonly AskedThing[], { tasks, pulls }: Share, group: string, name: (its: readonly AskedThing[]) => Named): Entry {
     const { threads, places } = this.work;
     const { stream, settled, still, id } = row;
+    const isOut = ({ place }: { place: string | null }) => place !== null && !things.some(({ ref }) => ref === place) && this.isAway(place, stream);
     const all = stream.threads.flatMap((ref) => threads.get(ref) ?? []);
     const own = all.filter(isOpen);
     const agents = all.filter((thread) => !thread.own).sort((a, b) => b.movedAt - a.movedAt);
@@ -237,6 +264,7 @@ class Asking {
       const text = place ? this.placeName(place) : '';
       if (!place || !text) continue;
       const thing = ids.get(ref);
+      if (!thing && this.isAway(ref, stream)) continue;
       const kind = KINDS[place.kind];
       if (thing) named[kind] = { ...named[kind], ...name([thing]) };
       else if (said && !part) named[kind] = [...(named[kind] as string[] ?? []), text];
@@ -246,12 +274,12 @@ class Asking {
     const called = this.say(stream.name);
     // T3 knows the title of a pull request only once it looked at it.
     const more: Titles = {
-      pulls: few([...pulls].sort((a, b) => b.shown.number - a.shown.number).map(({ shown: { title } }) => title)),
-      tasks: few([...open].sort((a, b) => (Date.parse(b.issue.updatedAt ?? '') || 0) - (Date.parse(a.issue.updatedAt ?? '') || 0)).map(({ issue }) => issue.title)),
+      pulls: few(pulls.filter((pull) => !isOut(pull)).sort((a, b) => b.shown.number - a.shown.number).map(({ shown: { title } }) => title)),
+      tasks: few(open.filter((task) => !isOut(task)).sort((a, b) => (Date.parse(b.issue.updatedAt ?? '') || 0) - (Date.parse(a.issue.updatedAt ?? '') || 0)).map(({ issue }) => issue.title)),
     };
     // What agents were told to do says little, so it only speaks where nothing else does.
     if (!Object.keys(mine).length && !more.pulls!.length && !more.tasks!.length) {
-      const titles = agents.map(({ title }) => title).filter((title) => !COMMAND.test(title));
+      const titles = agents.filter((thread) => !isOut(thread)).map(({ title }) => title).filter((title) => !COMMAND.test(title));
       const telling = titles.filter((title) => !REVIEW.test(title));
       more.agents = few(telling.length ? telling : titles);
     }
@@ -283,4 +311,4 @@ class Asking {
   }
 }
 
-export const asking = ({ now }: Pick<WorkFacts, 'now'>, work: Work, asked: Asked, limit = QUESTION_CHARS): Slices<Question> => new Asking(now, work, asked).question(limit);
+export const asking = (facts: Pick<WorkFacts, 'now' | 'me'>, work: Work, asked: Asked, limit = QUESTION_CHARS): Slices<Question> => new Asking(facts, work, asked).question(limit);

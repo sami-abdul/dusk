@@ -54,6 +54,8 @@ describe('what a plan is asked', () => {
   it.each([
     ['Ask dana@northwind.example about https://northwind.example/x?key=abc today', 'Ask about today'], ['Is www.northwind.example/login slow', 'Is slow'],
     ['Ping @danareyes about the shop', 'Ping about the shop'], ['Release danareyes/shop today', 'Release shop today'], ['[NW-31] Retry failed invoices', 'Retry failed invoices'],
+    ['Look into danareyes/shop.', 'Look into shop.'], ['Clone danareyes/shop.git again', 'Clone shop.git again'], ['Is danareyes/old-shop still there', 'Is old-shop still there'], ['Move DanaReyes/garden here', 'Move garden here'],
+    ['Contoso/Shop with new labels', 'Contoso/Shop with new labels'],
     ['Look at ~/code/shop/src for typos', 'Look at for typos'], ['Read /srv/shop/.env first', 'Read first'], ['Clean C:\\Shop\\Old folders', 'Clean folders'], ['Why src/pages/App.tsx crashes', 'Why crashes'],
     ['Call +49 170 1234567 back', 'Call back'], ['Rotate abcdefghijklmnopqrstuvwxyz0123456789 now', 'Rotate now'], ['Turn\u202e this\u200b around\n', 'Turn this around'],
     ['COVID-19 dashboard', 'COVID-19 dashboard'], ['CI/CD and A/B tests', 'CI/CD and A/B tests'], ['Rechnungen für März prüfen 🧾', 'Rechnungen für März prüfen 🧾'],
@@ -67,6 +69,24 @@ describe('what a plan is asked', () => {
     expect(Object.values(threads)).toEqual(sent === undefined ? [] : [sent]);
     // Nobody can speak of what did not go out.
     expect([...things.values()].filter(({ kind }) => kind === 'thread').map(({ id }) => id)).toEqual(Object.keys(threads));
+  });
+});
+
+describe('what the person hid', () => {
+  // Both work in one repository, and "Reports" has an agent in the one of "Exports".
+  const given = facts({
+    machines: [machine('Studio', [project('p', 'platform', 'northwind/platform'), project('e', 'export-tool', 'northwind/export-tool'), project('home', 'Personal')], [
+      thread('p', 'Northwind: Reports', { id: 'reports', made: 20 }), thread('e', 'Northwind: Exports', { id: 'exports', made: 20 }),
+      thread('e', 'Read the export', { by: 'agent', from: 'Studio:reports', pulls: [['northwind/export-tool', 8, 'Read the secret export']] }), thread('home', 'Lisbon trip', { made: 6 }),
+    ])],
+  });
+
+  it('goes out in no row that did something there too', () => {
+    expect(ask(given).row('Reports')).toMatchObject({ workedIn: ['export-tool'], pulls: ['Read the secret export'] });
+    const { text, row } = ask(given, { settled: ({ name }) => (name === 'Exports' ? { hidden: true } : undefined) });
+    expect(row('Reports')).toMatchObject({ threads: { T1: 'Northwind: Reports' }, open: { pulls: 1, agents: 1 } });
+    expect(dataOf(text).list.map(({ name }) => name)).toEqual(['Reports', 'Lisbon trip']);
+    expect(text.slice(text.lastIndexOf('\n'))).not.toMatch(/export/i);
   });
 });
 

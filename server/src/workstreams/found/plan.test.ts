@@ -1,42 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { askPlan, held, type Ids } from '../../__tests__/made-up-plan.js';
-import { facts, machine, project, pull, reviews, row, thread } from '../../__tests__/made-up-work.js';
-import type { WorkspaceDefinition } from '../../types.js';
+import { askPlan, busy, but, BY_RULES, dice, FILED, held, studio, type Ids } from '../../__tests__/made-up-plan.js';
+import { facts, machine, project, thread } from '../../__tests__/made-up-work.js';
 import { answerSchema } from './answer.js';
 import type { WorkFacts } from './facts.js';
 import type { LastList } from './last.js';
 import type { Settled } from './question.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
-
-/** Works for two clients and for themself. Nobody wrote a settings file. */
-const busy = (more: Partial<WorkFacts> = {}) => facts({
-  machines: [machine('Studio', [
-    project('pa', 'patient-app', 'northwind/patient-app'), project('px', 'px-mobile', 'northwind/px-mobile'), project('pf', 'platform', 'northwind/platform'),
-    project('sw', 'shop-web', 'contoso/shop-web'), project('home', 'Personal'),
-  ], [
-    thread('pa', 'Northwind: Patient app', { id: 'patient', made: 40 }), ...['a', 'b', 'c'].map((letter) => thread('pa', `Booking test ${letter}`, { by: 'agent', from: 'Studio:patient' })),
-    thread('px', 'Push notices', { by: 'agent', pulls: [['northwind/px-mobile', 3, 'Push notices']] }),
-    thread('pf', 'Northwind: Billing', { id: 'billing', made: 20 }), thread('pf', 'Northwind: Reports', { id: 'reports', made: 9 }), thread('pf', 'Northwind: Exports', { id: 'exports', made: 8 }),
-    thread('pf', 'Weekly file', { by: 'agent', from: 'Studio:exports' }),
-    thread('sw', 'Contoso / Shop', { id: 'shop', made: 25 }), thread('sw', 'Contoso / Newsletter', { id: 'news', made: 12 }),
-    thread('home', 'Taxes 2026', { made: 12 }), thread('home', 'Lisbon trip', { made: 6 }), thread('home', 'Why is my printer offline?', { made: 2 }),
-  ])],
-  board: [
-    row('linear:linearProjects', 'Platform', 'Northwind', [
-      ['NW-31', 'Billing: retry failed invoices', { by: 'Dana Reyes' }], ['NW-35', 'Reports: weekly PDF'], ['NW-36', 'Exports: file for the accountant'], ['NW-37', 'Move the servers'],
-    ]),
-    reviews([pull('contoso/shop-web', 7, 'Correct the footer', true)]),
-  ],
-  ...more,
-});
-const BY_RULES = { Personal: ['Lisbon trip', 'Taxes 2026'], Northwind: ['Billing', 'Exports', 'Patient app', 'Px mobile', 'Reports'], Contoso: ['Newsletter', 'Shop'] };
-
-type Say = { name?: unknown; group?: unknown; has?: unknown };
-/** An answer that takes these entries, and leaves every other row as it was sent, unless it is one that the plan forgot. */
-const but = (ids: Ids, workstreams: Say[], groups: unknown[] = [], forgot: string[] = []) => {
-  const named = new Set([...workstreams.flatMap(({ has }) => (Array.isArray(has) ? has : [])), ...ids.rows(...forgot)]);
-  return { groups, workstreams: [...workstreams, ...ids.same().workstreams.filter(({ has: [id] }) => !named.has(id))] };
-};
 
 describe('what the plan says of the work', () => {
   it('puts two names for one thing together, with all that belongs to both', async () => {
@@ -61,8 +30,9 @@ describe('what the plan says of the work', () => {
   it('takes one thread out of a row, with the agents that work for it', async () => {
     const taking = (ids: Ids) => [{ name: 'Reports & Exports', group: ids.group('Northwind'), has: [ids.row('Reports'), ids.thread('Northwind: Exports')] }];
     const { inside } = await askPlan(busy(), (ids) => but(ids, taking(ids)));
-    expect(inside('Reports & Exports')).toMatchObject({ threads: ['Northwind: Exports', 'Northwind: Reports'], agents: 1, tasks: ['NW-35'] });
-    expect(inside('Exports')).toMatchObject({ threads: [], agents: 0, tasks: ['NW-36'] });
+    expect(inside('Reports & Exports')).toMatchObject({ threads: ['Northwind: Exports', 'Northwind: Reports'], agents: 1, tasks: ['NW-35'], places: ['Platform', 'northwind/platform'] });
+    // The repository that they share goes with the threads in it.
+    expect(inside('Exports')).toMatchObject({ threads: [], agents: 0, tasks: ['NW-36'], places: ['Platform'] });
     // When nothing else speaks for the row, all of it goes along.
     const whole = await askPlan(busy(), (ids) => but(ids, taking(ids), [], ['Exports']));
     expect(whole.list.Northwind).toEqual(['Billing', 'Patient app', 'Px mobile', 'Reports & Exports']);
@@ -77,9 +47,24 @@ describe('what the plan says of the work', () => {
     expect(inside('Patient app')).toMatchObject({ agents: 3, places: ['northwind/patient-app'] });
   });
 
-  it('makes a workstream of a thread that was in none', async () => {
-    const { list, sorted } = await askPlan(busy(), (ids) => but(ids, [{ name: 'Printer at home', group: ids.group('Personal'), has: [ids.thread('Why is my printer offline?')] }]));
+  it('takes all that is open in a row for the row itself', async () => {
+    // Its repository is one that the settings file names, so it stays where that puts it.
+    const { list } = await askPlan(studio(), (ids) => but(ids, [{ name: 'Harbour', group: ids.group('Studio: Products'), has: [ids.thread('Harbour site')] }], [], ['Harbour site']));
+    expect(list).toEqual({ ...FILED, 'Studio: Clients': ['Harbour'] });
+    const { inside } = await askPlan(studio(), (ids) => but(ids, [
+      { name: 'Ledger', group: ids.group('Personal'), has: [ids.row('Pocket ledger'), ids.thread('Tally')] }, { name: 'Teeth', group: ids.group('Studio: Products'), has: ids.rows('Village dentist', 'Tally') },
+    ]));
+    expect(inside('Ledger')).toMatchObject({ threads: ['Pocket ledger', 'Tally'], places: ['danareyes/pocket-ledger', 'studio/tally'] });
+    expect(inside('Teeth').places).toEqual(['studio/dental']);
+  });
+
+  it('makes a workstream of a thread that was in none, with its place and its agents', async () => {
+    const given = busy();
+    const { machines: [one] } = given;
+    const helped = { ...given, machines: [{ ...one, threads: [...one.threads, thread('home', 'Find the driver', { by: 'agent', from: 'Studio:printer' })] }] };
+    const { list, sorted, inside } = await askPlan(helped, (ids) => but(ids, [{ name: 'Printer at home', group: ids.group('Personal'), has: [ids.thread('Why is my printer offline?')] }]));
     expect(list.Personal).toEqual(['Lisbon trip', 'Printer at home', 'Taxes 2026']);
+    expect(inside('Printer at home')).toMatchObject({ threads: ['Why is my printer offline?'], agents: 1, places: ['Personal'] });
     expect(sorted.groups.flatMap(({ threads }) => threads)).toEqual([]);
   });
 
@@ -132,8 +117,12 @@ describe('an answer that is wrong', () => {
     expect(sorted.workstreams.map(({ name }) => name)).toEqual(['Hacked', ...rules.workstreams.slice(1).map(({ name }) => name)]);
   });
 
-  it('lets no row take the name of one that stands', async () => {
-    const { inside } = await askPlan(busy(), (ids) => ({ groups: [], workstreams: [{ name: 'Billing', group: ids.group('Northwind'), has: [ids.row('Reports')] }] }));
+  it.each([['is not in the answer', undefined], ['gets a name that is none', 'NW-31']])('lets nothing take the name of a row that %s', async (_what, name) => {
+    const { inside, list } = await askPlan(busy(), (ids) => ({ groups: [], workstreams: [
+      { name: 'Billing', group: ids.group('Northwind'), has: [ids.row('Reports')] }, { name: 'Billing', group: ids.group('Personal'), has: [ids.thread('Why is my printer offline?')] },
+      ...(name ? [{ name, group: ids.group('Northwind'), has: [ids.row('Billing')] }] : []),
+    ] }));
+    expect(list).toEqual(BY_RULES);
     expect(inside('Billing').tasks).toEqual(['NW-31']);
     expect(inside('Reports').tasks).toEqual(['NW-35']);
   });
@@ -183,30 +172,6 @@ describe('an answer that is wrong', () => {
   });
 });
 
-const workspace = (id: string, label: string, more: object = {}): WorkspaceDefinition => ({
-  id, label, description: null, threadTitlePatterns: [], commsFilePatterns: [], trackerSources: [], isolated: false, ...more,
-} as unknown as WorkspaceDefinition);
-/** Has a settings file with a client that is kept apart, a client, and what they make themself. */
-const studio = (more: Partial<WorkFacts> = {}) => facts({
-  ownWorkspaces: true,
-  workspaces: [
-    workspace('clinic', 'Clinic', { threadTitlePatterns: ['clinic'], trackerSources: ['linear'], linearTeams: ['Clinic'], githubOrgs: ['clinic-labs'], isolated: true }),
-    workspace('clients', 'Studio: Clients', { githubRepos: ['studio/harbour-site'] }),
-    workspace('products', 'Studio: Products', { trackerSources: ['plane'], githubOrgs: ['studio'], fallback: true }),
-  ],
-  machines: [machine('Studio', [
-    project('api', 'clinic-api', 'clinic-labs/clinic-api'), project('dental', 'dental', 'studio/dental'), project('tally', 'tally', 'studio/tally'), project('harbour', 'harbour-site', 'studio/harbour-site'),
-    project('ledger', 'pocket-ledger', 'danareyes/pocket-ledger'), project('home', 'Personal'),
-  ], [
-    thread('api', 'Clinic: Patient records', { id: 'records', made: 30 }), thread('api', 'Clinic: Billing', { id: 'billing', made: 20 }),
-    thread('dental', 'Village dentist', { id: 'dentist', made: 20 }), thread('tally', 'Tally', { id: 'tally', made: 30 }), thread('harbour', 'Harbour site', { id: 'harbour', made: 14 }),
-    thread('ledger', 'Pocket ledger', { id: 'ledger', made: 18 }), thread('home', 'Taxes 2026', { id: 'taxes', made: 12 }), thread('home', 'Lisbon trip', { id: 'lisbon', made: 6 }),
-  ])],
-  board: [row('linear:linearTeams', 'Clinic', null, [['CL-1', 'Patient records: import'], ['CL-2', 'Billing: VAT']], 'clinic')],
-  ...more,
-});
-const FILED = { Clinic: ['Billing', 'Patient records'], 'Studio: Clients': ['Harbour site'], 'Studio: Products': ['Tally', 'Village dentist'], Personal: ['Lisbon trip', 'Pocket ledger', 'Taxes 2026'] };
-
 describe('borders', () => {
   const move = (given: WorkFacts, name: string, group: string) => askPlan(given, (ids) => but(ids, [{ name, group: ids.group(group), has: [ids.row(name)] }]));
 
@@ -235,6 +200,10 @@ describe('borders', () => {
     const { list, inside } = await askPlan(busy(), (ids) => but(ids, [{ name: 'Apps', group: ids.group('Northwind'), has: ids.rows('Patient app', 'Px mobile', 'Shop') }]));
     expect(list).toEqual({ ...BY_RULES, Northwind: ['Apps', 'Billing', 'Exports', 'Reports'] });
     expect(inside('Apps').places).toEqual(['northwind/patient-app', 'northwind/px-mobile']);
+    // Nor by way of a new group that turns out to be none.
+    const alone = await askPlan(busy(), (ids) => but(ids, [{ name: 'Letters', group: 'N1', has: ids.rows('Newsletter', 'Billing') }], [{ id: 'N1', name: 'Writing' }]));
+    expect(alone.list).toEqual({ ...BY_RULES, Northwind: ['Exports', 'Letters', 'Patient app', 'Px mobile', 'Reports'] });
+    expect(alone.inside('Letters').threads).toEqual(['Northwind: Billing']);
   });
 
   it('asks about nothing in a group that the person hid, and leaves it alone', async () => {
@@ -272,69 +241,7 @@ describe('what the person changed', () => {
   });
 });
 
-describe('a second look', () => {
-  /** What to keep of the first look: one row out of two, another name, and two rows in another group. */
-  const first = async () => (await askPlan(studio(), (ids) => but(ids, [
-    { name: 'Invoices', group: ids.group('Clinic'), has: [ids.row('Billing')] }, { name: 'Dentist', group: ids.group('Studio: Clients'), has: [ids.row('Village dentist')] },
-    { name: 'Tally', group: ids.group('Studio: Products'), has: ids.rows('Tally', 'Pocket ledger') },
-  ]))).result.last!;
-  const THEN = { Clinic: ['Invoices', 'Patient records'], 'Studio: Clients': ['Dentist', 'Harbour site'], 'Studio: Products': ['Tally'], Personal: ['Lisbon trip', 'Taxes 2026'] };
-
-  it('starts from what the first one made of the list, and says so', async () => {
-    // It is kept in a file until then.
-    const last: LastList = JSON.parse(JSON.stringify(await first()));
-    const { question, list, sorted } = await askPlan(studio(), (ids) => ids.same(), { last });
-    expect(list).toEqual(THEN);
-    expect(sorted.workstreams.map(({ name, namedBy }) => [name, namedBy])).toEqual(last.workstreams.map(({ name, namedBy }) => [name, namedBy]));
-    expect(JSON.parse(question.slice(question.lastIndexOf('\n'))).list.map(({ name, last: still }: { name: string; last?: true }) => [name, still])).toEqual(last.workstreams.map(({ name }) => [name, true]));
-  });
-
-  it('keeps the name and the group of what nothing changed, whatever the plan says now', async () => {
-    const { list } = await askPlan(studio(), (ids) => but(ids, [
-      { name: 'Teeth', group: ids.group('Studio: Products'), has: [ids.row('Dentist')] }, { name: 'Journey', group: ids.group('Studio: Products'), has: [ids.row('Lisbon trip')] },
-    ]), { last: await first() });
-    expect(list).toEqual(THEN);
-  });
-
-  it('puts what is new where the rules have it, and lets the plan place it', async () => {
-    const given = studio();
-    const { machines: [one] } = given;
-    const grown = { ...given, machines: [{ ...one, threads: [...one.threads, thread('home', 'Garden shed', { made: 5 }), thread('dental', 'Dentist booking', { made: 5 })] }] };
-    const { list } = await askPlan(grown, (ids) => but(ids, [{ name: 'Dentist and shed', group: ids.group('Studio: Clients'), has: ids.rows('Dentist', 'Garden shed') }]), { last: await first() });
-    expect(list['Studio: Clients']).toContain('Dentist');
-    expect(list.Personal).toEqual(['Lisbon trip', 'Taxes 2026']);
-  });
-
-  it('gives a new name to two rows that became one', async () => {
-    const { list } = await askPlan(studio(), (ids) => but(ids, [{ name: 'Papers and trips', group: ids.group('Personal'), has: ids.rows('Taxes 2026', 'Lisbon trip') }]), { last: await first() });
-    expect(list.Personal).toEqual(['Papers and trips']);
-  });
-
-  it('forgets a name when the work under it is another', async () => {
-    const given = studio();
-    const { machines: [one] } = given;
-    const other = { ...given, machines: [{ ...one, threads: [...one.threads.filter(({ title }) => title !== 'Village dentist'), ...['Opening hours', 'Price list', 'Photos'].map((title) => thread('dental', title, { made: 9, pinned: true }))] }] };
-    const { list } = await askPlan(other, (ids) => but(ids, ids.sent.list.filter(({ last }) => !last).map(({ id, group }, i) => ({ name: `Bakery ${'abcdefg'[i]}`, group, has: [id] }))), { last: await first() });
-    expect(Object.values(list).flat()).toContain('Bakery a');
-  });
-
-  it('says why when nobody answers, and keeps what the last answer said', async () => {
-    const why = { reason: 'no_room', note: 'Studio Max is out of room, so it did not sort your work.' } as const;
-    const ask = async () => ({ ok: false, ...why } as const);
-    const last = await first();
-    const { result, list } = await askPlan(studio(), () => null, { last, ask });
-    expect(result).toMatchObject({ plan: null, why });
-    expect(list).toEqual(THEN);
-    // It is still there for the look after this one.
-    expect(result.last).toBe(last);
-    const none = await askPlan(studio(), () => null, { ask });
-    expect([none.list, none.result.last]).toEqual([FILED, null]);
-  });
-});
-
 describe('whatever a plan says', () => {
-  /** Numbers that look random and are the same in each run. */
-  const dice = (seed: number) => () => { seed = (seed * 1_664_525 + 1_013_904_223) % 2 ** 32; return seed / 2 ** 32; };
   const NAMES = ['Online shop', 'Paper work', 'Reports & Exports', '', 'x'.repeat(500), 'shop-web', '<b>Shop</b>', 'NW-12', 'Clinic', 'Billing', 'Tally', 'Clinic: Shop', 'Shop'];
 
   it.each([['with two clients', busy], ['with a settings file', studio]] as const)('loses nothing and holds every border, %s', async (_whose, make) => {

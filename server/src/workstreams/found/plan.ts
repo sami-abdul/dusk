@@ -46,6 +46,6 @@ export async function sortByPlan(facts: WorkFacts, work: Work, sorted: Sorted, {
   if (!question.rows.size && !question.things.size) return { sorted: first.sorted, plan: null, why: null, last };
   const answer = await ask(question.text, question.schema, answerSchema, signal);
   if (!answer.ok) return { sorted: first.sorted, plan: null, why: { reason: answer.reason, note: answer.note }, last };
-  const { sorted: after } = await inTurns(new Answering(facts, work, first.sorted, question, answer.data).result());
+  const { sorted: after } = await inTurns(new Answering(facts, work, first.sorted, question, answer.data, { groups: sorted.groups }).result());
   return { sorted: after, plan: answer.plan, why: null, last: keeping(after) };
 }
