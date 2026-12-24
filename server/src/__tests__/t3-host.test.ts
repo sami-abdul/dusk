@@ -318,7 +318,7 @@ describe('Authenticated RPC and environment routes', () => {
     for (const url of ['http://169.254.169.254', 'http://127.0.0.1:1700', 'http://user:pw@localhost']) {
       expect((await call('POST', '/pair', { ...data, url })).status).toBe(400);
     }
-    expect((await call('POST', '/pair', { ...data, url: host.origin, environmentId: 'another' })).status).toBe(409);
+    expect((await call('POST', '/pair', { ...data, url: host.origin, environmentId: 'another' })).status).toBe(400);
     expect((await call('POST', '/pair', { ...data, url: host.origin, code: randomUUID() })).status).toBe(403);
     expect((await app.inject({ method: 'POST', url: '/api/environments/pair', headers: { origin: 'https://example.invalid' }, payload: data })).statusCode).toBe(403);
     expect((await call('GET')).body.environments).toEqual([]);
@@ -2551,7 +2551,9 @@ describe('Rule 2: the history reader never fails a pairing', () => {
         // A new install: nothing pairs on its own, so the operator's pairing is the only one.
         const { call, machines } = await boot(path.join(t3.root, 'new.sqlite'), t3, { t3EnvironmentId: host.id });
         const started = Date.now();
-        const res = await call('POST', '/pair', mode === 'local' ? { mode: 'local' } : { mode: 'direct', url: host.origin, code: host.code });
+        // T3's command works here, so a link is taken for this device's own row alone.
+        const res = await call('POST', '/pair', mode === 'local' ? { mode: 'local' }
+          : { mode: 'direct', url: host.origin, code: host.code, environmentId: host.id });
         expect(res.status).toBe(200);
         expect(Date.now() - started).toBeLessThan(PAIRING_MS);
         expect(await machines()).toMatchObject([{ id: host.id, localFallback: name === 'reads', routes: [{ kind: 'local', mode: 'rpc' }] }]);

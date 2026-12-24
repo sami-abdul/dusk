@@ -1,8 +1,9 @@
 import { computeQuestionsHash, normalizeRuntimeQuestions, type RuntimeQuestion } from '@dusk/shared/decisions';
+import { readQuestions } from '@dusk/shared/t3-asks';
 import { isValidThreadId } from '../actions/t3-dispatch.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
-import { readQuestions } from '@dusk/shared/t3-asks';
+import { withoutLongRuns } from '../long-texts.js';
 import { NOT_PENDING } from '../t3-host/asks.js';
 import { headline, howItEnded, keep, questionOf, told, UNREAD_QUESTION, type KeptQuestion } from '../t3-host/questions.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
@@ -63,7 +64,7 @@ const ACTIVE_STATES = "('waiting', 'pending', 'in_progress')";
 const ANSWERS_SQL = "json_extract(i.payload_json, '$.questionAnswer.answers')";
 
 function text(value: unknown, limit = 4000): string {
-  return typeof value === 'string' ? value.trim().slice(0, limit) : '';
+  return typeof value === 'string' ? withoutLongRuns(value.trim().slice(0, limit)) : '';
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -123,7 +124,7 @@ function redactSecretLabel(input: string, deviceCode?: string | null, url?: stri
     out = out.replace(new RegExp(escaped, 'gi'), '[code redacted]');
   }
   return out
-    .replace(/(?:(?:device|user|verification)?\s*(?:code|enter|use|pair|pin)\s*[:=]?\s*)\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/gi, (m, code) =>
+    .replace(/(?:(?:device|user|verification)\s*|(?<!\s)\s*)(?:code|enter|use|pair|pin)\s*(?:[:=]\s*)?\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/gi, (m, code) =>
       DEVICE_CODE_STOP_WORDS.has(String(code).toUpperCase()) ? m : '[code redacted]'
     )
     .replace(/\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/g, (code) =>
@@ -176,7 +177,7 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
     title: `${threadTitle}: ${summary}`, summary, body,
     recommendedDefault: null,
     ...cardDeadline(request.type === 'approval_request'
-      ? [itemDeadline(request.prompt || request.reason, null, row.created_at)] : items),
+      ? [itemDeadline(text(request.prompt || request.reason), null, row.created_at)] : items),
     askMessageId: null, reversibleDefault: false, items, threadId, threadTitle,
     threadLink: `t3-thread://v2/${config.t3EnvironmentId}/${threadId}`,
     sourceRef: `t3:${threadId}:request:${turnItemId}`, sender: threadTitle, channel: 'T3 Thread',
