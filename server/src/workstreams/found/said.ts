@@ -6,7 +6,7 @@ import { endsOf, lay, thingsOf, type Laid, type Overlay } from './lay.js';
 import type { Sight } from './look.js';
 import { mentions, type Mentions } from './mentions.js';
 import { groupNamed } from './named.js';
-import { nameKey } from './names.js';
+import { nameKey, plainKey } from './names.js';
 import { isChanged, type Settled } from './question.js';
 import type { Sorted, SortedWorkstream } from './rules.js';
 import type { PlaceShare } from './shares.js';
@@ -36,11 +36,11 @@ class GroupIds {
     const rank = ({ configured, givenName }: StoredGroup) => (configured ? 2 : Number(givenName !== null));
     this.stored = stored.filter(({ id, configured }) => !configured || this.contexts.has(id)).sort((a, b) => rank(b) - rank(a));
     for (const { key, configured } of sorted.groups) if (configured) this.of.set(key, configured);
-    // While one was not in the list, the person can have given its name to another one.
+    // While one was not in the list, the person can have given its name to another one. "Acme 2" beside "Acme" is not that name.
     this.giveAll(({ key, name }) => {
       const its = this.stored.find((one) => one.key === key && !one.configured);
-      const call = nameKey(its?.givenName ?? its?.foundName ?? name);
-      return this.stored.find((one) => (one.configured || one.key === null) && one.givenName !== null && nameKey(one.givenName) === call && this.isFree(one));
+      const call = plainKey(its?.givenName ?? its?.foundName ?? name);
+      return this.stored.find((one) => (one.configured || one.key === null) && one.givenName !== null && plainKey(one.givenName) === call && this.isFree(one));
     });
     this.giveAll(({ key }) => this.stored.find((one) => one.key === key && this.isFree(one)));
     // The person can make a group before Dusk finds it, or give its name to one of the settings file.

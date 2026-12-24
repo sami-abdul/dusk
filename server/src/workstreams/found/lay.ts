@@ -162,8 +162,13 @@ class Overlaying {
     }
     for (const one of holding) {
       for (const ref of one.given?.own?.threads ?? []) if (work.threads.has(ref) && !this.threads.has(ref)) this.threads.set(ref, one);
-      // The tasks that its threads name go where these go.
-      for (const place of one.given?.own?.places ?? []) if (place.part?.by !== 'chosen') claim(one, place, false);
+      for (const place of one.given?.own?.places ?? []) {
+        // What came to it by the person's word goes by that word again once it is back, and they can take it away.
+        if (place.given && !one.given!.dismissed) continue;
+        if (place.part?.by !== 'chosen') claim(one, place, false);
+        // The tasks that its threads name go where these go. Those that the person named for a duplicate go into the other one.
+        else if (place.given && this.endOf(one) !== one) for (const id of place.tasks ?? []) if (work.tasks.has(id) && !this.tasks.has(id)) this.tasks.set(id, { one, isGiven: true });
+      }
     }
   }
 
