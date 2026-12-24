@@ -313,6 +313,7 @@ export const followed = projection.extend({
 const entry = z.object({ item: z.object({
   threadId, ordinal: z.number(), type: z.string(), status: z.string().nullish(), messageId: threadId.nullish(), runId: z.string().nullish(),
   createdBy: z.string().nullish(), text: spoken.nullish(),
+  scheduledTaskId: z.string().nullish(), senderThreadId: z.string().nullish(), linkedSender: z.unknown().optional(),
   startedAt: z.string().nullish(), completedAt: z.string().nullish(), updatedAt: z.string(),
 }) });
 const entries = z.array(z.unknown()).transform((items) => items.flatMap((item) => entry.safeParse(item).data?.item ?? []));

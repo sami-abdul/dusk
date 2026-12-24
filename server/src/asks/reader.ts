@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { AskRead, InboxCard } from '@dusk/shared/types';
-import { itemsOf, safeWords } from '../answers/question.js';
+import type { AskRead, InboxCard, Needed } from '@dusk/shared/types';
+import { asksForPassword, itemsOf } from '../answers/question.js';
 import type { Store } from '../db.js';
 import type { AtOnceAnswer } from '../services/ask-at-once.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 import { asksOf, outcomeOf, type CardOutcome } from './outcome.js';
 import { askQuestion, QUESTION_VERSION, type AskQuestion, type PlanAnswer, type ThreadMessage } from './question.js';
-import { readAnswer, type ReadAsk, type SettlingWords } from './reading.js';
+import { readAnswer, type ReadAsk } from './reading.js';
 import { AskReadings, type ReadingNote } from './readings.js';
 import { short } from './words.js';
 
@@ -184,7 +184,9 @@ export class AskReader {
       const reading = this.readings.reading(card.threadId, card.askMessageId);
       if (reading && this.write(card, reading, last)) return null;
     }
-    return activity && !activity.isRunning && activity.at !== last.activity ? { card, activity, isFirst: false } : null;
+    // The two readers of T3 do not name the same time, and while one of them is away the other can say an earlier one.
+    const isNews = activity && !activity.isRunning && activity.at !== last.activity && !(Date.parse(activity.at) < Date.parse(last.activity ?? ''));
+    return isNews ? { card, activity, isFirst: false } : null;
   }
 
   private next(): void {
@@ -235,7 +237,8 @@ export class AskReader {
     const asks = asksIn(card);
     const last = this.readings.get(threadId, askMessageId);
     if (last?.asks === asks) {
-      if (thread.isRunning) return 'soon';
+      // T3 can hold on to a run that is long over, so the next look is not in a minute each time.
+      if (thread.isRunning) return 'later';
       if (last.upTo === upTo) {
         if (activity) this.readings.noteActivity(last, activity.at);
         return 'done';
@@ -252,7 +255,7 @@ export class AskReader {
     if ('none' in answer && answer.none !== 'unusable') return 'later';
     if (!this.isWanted(card)) return 'soon';
     const reading = 'data' in answer ? readAnswer(answer.data, question, found) : null;
-    const read = reading && 'items' in reading ? reading : null;
+    const read = reading && 'items' in reading ? (givesAccess(card) ? withoutPersonsWords(reading, question) : reading) : null;
     const by = 'data' in answer ? answer.by : '';
     this.readings.put({ threadId, askMessageId, asks, upTo, activity: activity?.at ?? null, readAt, by }, read);
     if (read) this.write(card, read, { by, readAt });
@@ -276,7 +279,7 @@ export class AskReader {
       const { number, mark } = itemsOf(card)[index];
       const at = words.at ?? readAt;
       progress.items[index] = {
-        choice: 'override', text: wordsOf(card, words) ?? '', answeredAt: at, itemHash: mark, itemNumber: number, by: 'words',
+        choice: 'override', text: words.quote, answeredAt: at, itemHash: mark, itemNumber: number, by: 'words',
         ...(words.by === 'agent' && { whose: 'agent' as const }), said: words.messageId,
       };
       progress.revisions[index] = at;
@@ -287,7 +290,7 @@ export class AskReader {
     if (isSame) return false;
     const askRead: AskRead = { askMessageId: card.askMessageId, at: readAt, by, needsYou, needed };
     store.transaction(() => {
-      if (closes) store.updateCardStatus(id, 'done', { resolutionNote: noteOf(card, closes), resolvedAt: readAt });
+      if (closes) store.updateCardStatus(id, 'done', { resolutionNote: noteOf(closes), resolvedAt: readAt });
       store.updateCardMetadata(id, { ...card.metadata, askRead, ...(folds.length ? { answeredDecisions: progress } : {}), ...(closes ? { closedByReading: { at: new Date().toISOString() } } : {}) });
       if (!closes && !folds.length) return;
       store.reconcileWorkstreamsFromOpenCards();
@@ -295,7 +298,7 @@ export class AskReader {
       store.recordAudit({
         action: 'ask_read', targetType: 'card', targetId: id,
         summary: closes ? `Closed, nothing on it waits for you any more: ${card.title}` : `Settled meanwhile, ${folds.length} of ${itemsOf(card).length}: ${card.title}`,
-        detail: words && wordsOf(card, words),
+        detail: words?.quote || null,
       });
     });
     this.deps.changed(store.getCardById(id) ?? card, closes !== null);
@@ -303,14 +306,26 @@ export class AskReader {
   }
 }
 
-/** The words as the card keeps them. What the person wrote where an access is asked for can be one, so nobody keeps it. */
-function wordsOf({ kind }: Pick<InboxCard, 'kind'>, { by, quote }: SettlingWords): string | null {
-  return by === 'agent' ? quote : kind === 'auth_grant' ? null : safeWords(quote) || null;
+/** Whether the person's answer can be an access, such as a password. */
+const givesAccess = (card: InboxCard): boolean => card.kind === 'auth_grant' || asksForPassword(itemsOf(card));
+
+/** A reading that quotes nothing of what the person wrote, for a card whose answer can be an access: nobody keeps that. */
+function withoutPersonsWords(reading: ReadAsk, { messages }: AskQuestion): ReadAsk {
+  const isTheirs = (messageId: string | null) => messages.some(({ id, by }) => id === messageId && by === 'person');
+  const day = <T extends Needed>(one: T): T => (one.saidBy === 'person' ? { ...one, quote: '' } : one);
+  return {
+    ...reading,
+    gone: reading.gone.map((one) => (one.settledBy?.by === 'person' ? { ...one, settledBy: { ...one.settledBy, quote: '' } } : one)),
+    items: reading.items.map((item) => ({
+      ...item, ...(item.needed && { needed: day(item.needed) }),
+      reading: item.reading && { ...item.reading, brings: item.reading.brings.filter(({ messageId }) => !isTheirs(messageId)) },
+    })),
+    next: reading.next && day(reading.next),
+  };
 }
 
 /** Why it closed, for the list of what is closed. */
-function noteOf(card: Pick<InboxCard, 'kind'>, { by, isAskedAgain }: NonNullable<CardOutcome['closes']>): string {
+function noteOf({ by, isAskedAgain }: NonNullable<CardOutcome['closes']>): string {
   if (!by) return isAskedAgain ? 'asked_again_later' : 'no_operator_action_needed';
-  const words = wordsOf(card, by);
-  return words === null ? 'operator_confirmed' : `${by.by === 'agent' ? 'agent_wrote: ' : ''}${short(words, 140)}`;
+  return by.quote ? `${by.by === 'agent' ? 'agent_wrote: ' : ''}${short(by.quote, 140)}` : 'operator_confirmed';
 }

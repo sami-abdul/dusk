@@ -3733,6 +3733,7 @@ interface RawTimelineMsgRow extends RawMsgRow {
   run_id?: string | null;
   is_truncated?: number;
   is_streaming?: number;
+  is_by_program?: number;
   msg_started_at?: string | null;
   msg_queue_position?: number | string | null;
   msg_input_intent?: string | null;
@@ -3740,7 +3741,7 @@ interface RawTimelineMsgRow extends RawMsgRow {
 
 const TIMELINE_COLUMNS = [
   'message_id', 'thread_id', 'run_id', 'role', 'created_by', 'created_at', 'msg_started_at', 'msg_queue_position',
-  'msg_input_intent', 'is_streaming', 'is_truncated', 'text',
+  'msg_input_intent', 'is_streaming', 'is_by_program', 'is_truncated', 'text',
 ] as const satisfies readonly (keyof RawTimelineMsgRow)[];
 
 export async function latestAssistantAt(config: RuntimeConfig, threadId: string): Promise<string | undefined> {
@@ -3942,6 +3943,8 @@ async function readTimelineBatch(
         json_extract(payload_json, '$.queuePosition') AS msg_queue_position,
         json_extract(payload_json, '$.inputIntent') AS msg_input_intent,
         COALESCE(json_extract(payload_json, '$.streaming'), 0) AS is_streaming,
+        COALESCE(json_extract(payload_json, '$.scheduledTaskId'), json_extract(payload_json, '$.senderThreadId'),
+          json_extract(payload_json, '$.linkedSender')) IS NOT NULL AS is_by_program,
         CASE
           WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000 THEN 1
           ELSE 0
@@ -4188,6 +4191,7 @@ async function readTimelineBatch(
       runId: m.run_id,
       role,
       createdBy: m.created_by,
+      ...(m.created_by === 'user' && (m.is_by_program || isScheduledPrompt(m.message_id)) ? { byProgram: true as const } : {}),
       createdAt: m.created_at,
       text: (m.text ?? '').trim(),
       truncated: Boolean(m.is_truncated),

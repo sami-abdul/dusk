@@ -404,14 +404,20 @@ export class PushService {
     return this.wouldNotify(card, nowDate, { ...this.quietHours(), enabled: false });
   }
 
+  /** Names the machine whose one alert tells of a card, or null for a card that alerts by itself. */
+  toldWith(): (card: InboxCard) => string | null {
+    const grouped = new Set(this.grouped());
+    // By its ID, since two machines can have one name.
+    return (card) => (grouped.has(card.id) && linkedSource(card)?.environmentId) || null;
+  }
+
   /** Splits cards into those that alert by themselves and those of each machine that alert together. */
   sortOut(cards: readonly InboxCard[]): { alone: InboxCard[]; together: InboxCard[][] } {
-    const grouped = new Set(this.grouped());
+    const machineOf = this.toldWith();
     const alone: InboxCard[] = [];
-    // By its ID, since two machines can have one name.
     const machines = new Map<string, InboxCard[]>();
     for (const card of cards) {
-      const machine = grouped.has(card.id) && linkedSource(card)?.environmentId;
+      const machine = machineOf(card);
       if (!machine) alone.push(card);
       else machines.set(machine, [...(machines.get(machine) ?? []), card]);
     }

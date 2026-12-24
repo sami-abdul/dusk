@@ -194,6 +194,7 @@ export const threadMessageItemSchema = z.object({
   runId: nullableText.optional(),
   role: z.enum(['user', 'assistant', 'system']),
   createdBy: nullableText,
+  byProgram: z.literal(true).optional(),
   sentByOperator: z.boolean().optional(),
   dispatchedCardId: nullableText.optional(),
   dispatchedAskMessageId: nullableText.optional(),

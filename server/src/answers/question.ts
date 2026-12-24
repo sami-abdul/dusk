@@ -165,6 +165,23 @@ export const safeWords = (text: string, isPasswordAsked = false) => withoutPassw
 /** Whether nothing that may be a password has to be left out of these words. */
 export const saysAll = (text: string) => !safeWords(text).includes(LEFT_OUT);
 
+/** Whether one of these asks wants a password. */
+export const asksForPassword = (items: readonly { ask: string }[]) => items.some(({ ask }) => PASSWORD.test(ask));
+
+/** The person's words with `[redacted]` for each password, code and key in them. All else stays letter by letter, the links too. */
+export function withoutSecrets(text: string, isPasswordAsked: boolean): string {
+  const mark = '[redacted]';
+  const safe = safeWords(text, isPasswordAsked).replaceAll(LEFT_OUT, mark).replaceAll('[code]', mark);
+  // Each word of the text has one there.
+  const words = safe.split(/\s+/);
+  let at = 0;
+  const kept = text.replace(/\S+/g, (word) => {
+    const now = words[at++] ?? mark;
+    return now.includes(mark) ? now : word;
+  });
+  return at === words.length || !text.trim() ? kept : safe;
+}
+
 /**
  * The items of an ask as the plan sees them, by the numbers the person sees, or by their place when one of those is missing or
  * there twice. An ask without a list of items is one item.
@@ -187,7 +204,7 @@ export type AskItem = ReturnType<typeof itemsOf>[number];
 export function answerQuestion(items: readonly (AskItem & { settledBy?: string | null })[], asked: string, before: readonly string[], words: string,
   later: readonly string[] = [], writtenAt = new Date().toISOString()): AnswerQuestion | null {
   if (!items.length || items.length > MOST_ITEMS || words.length > LONGEST.words) return null;
-  const isPasswordAsked = items.some((item) => PASSWORD.test(item.ask));
+  const isPasswordAsked = asksForPassword(items);
   const safe = safeWords(words, isPasswordAsked);
   if (!safe) return null;
   // What the agent quotes is somebody else's, and nobody who writes it a mail has a say in what the person answered.

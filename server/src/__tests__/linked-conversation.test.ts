@@ -582,18 +582,22 @@ describe('The conversation of a thread on this computer', () => {
     const { messages } = hold(t3, 'launch', 7);
     const long = 'All of it. '.repeat(3000).trim();
     messages.find((m) => m.id === part(7, 2))!.text = long;
+    // T3 names the person for these too, and a program wrote them.
+    const marks = { u2: { scheduledTaskId: 'daily' }, u3: { senderThreadId: 'lead' }, u6: { linkedSender: { environmentId: 'laptop', threadId: 'lead' } } };
+    for (const [id, mark] of Object.entries(marks)) Object.assign(messages.find((m) => m.id === id)!, mark);
     const own = ownHistory();
     own.hold(t3.rows.get('launch')!, messages);
     const d = await dusk(t3, database(), { ...own.config, excludeThreadTitlePatterns });
     await d.shows('Launch the site');
     // Each page begins with a message of the agent, whose ID the next page is asked by.
-    const whole = async () => (await readBack(d, 'launch')).messages.map(({ id, role, createdBy, createdAt, text, deliveryState }) =>
-      ({ id, role, createdBy, createdAt, text, deliveryState }));
+    const whole = async () => (await readBack(d, 'launch')).messages.map(({ id, role, createdBy, byProgram, createdAt, text, deliveryState }) =>
+      ({ id, role, createdBy, byProgram, createdAt, text, deliveryState }));
 
     const full = async () => (await d.call('GET', `/threads/launch/messages/${encodeURIComponent(part(7, 2))}`)).body.message?.text === long;
 
     const read = await whole();
     expect(texts(read.filter((m) => m.id !== part(7, 2)))).toEqual(texts(messages.filter((m) => m.text !== long)));
+    expect(read.filter((m) => m.byProgram).map((m) => m.id)).toEqual(Object.keys(marks));
     expect(await full()).toBe(true);
     expect(t3.state.talk).toEqual([]);
     own.breaks();
