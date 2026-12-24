@@ -12,6 +12,7 @@ import { isPlaceholder, onOneRun, sameFailure, stopped, tellsOfFailure, time, BE
   REWORDED, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
 import { questionOf, REQUEST_ENDS } from './questions.js';
+import { SIGN_IN_ENDS, withoutCodes } from './sign-ins.js';
 import { textHash, type Environment } from './types.js';
 
 /** Why the open cards of a machine closed when a person took the machine out of Connections. */
@@ -24,7 +25,7 @@ export const MACHINE_REMOVED = 'machine_removed';
 const PUT_AWAY_BY_READER = ['settled_in_t3', 't3_request_archived', 't3_request_removed', 'capped_by_per_thread_limit'];
 /** How long a closed ask is left to a reader that may have just stopped: two of its checks, each with its bound. */
 const READER_CLOSES_MS = 45_000;
-/** How long the card of a question waits for its words, which T3 sends right after it says that one waits. */
+/** How long the card of a question or a sign-in waits for its words, which T3 sends right after it says that one waits. */
 const WORDS_WAIT_MS = 5_000;
 
 /** A paired machine's thread as a card names it. */
@@ -38,8 +39,13 @@ export function whyClosed(note: string | null, machine: string): string {
   switch (note) {
     case 'answered_in_t3': return 'This was already answered in T3.';
     case 'answered_in_dusk': return 'This was already answered.';
-    case LEFT_LIST: return 'This thread was archived, settled or deleted in T3.';
+    case LEFT_LIST: return 'This thread was archived, settled, deleted or moved to another machine in T3.';
     case NOT_PENDING: return 'T3 no longer waits for this.';
+    case SIGN_IN_ENDS.saved: return 'This was already saved in T3.';
+    case SIGN_IN_ENDS.linked: return 'This machine was already connected in T3.';
+    case SIGN_IN_ENDS.declined: return 'This was already declined in T3.';
+    case SIGN_IN_ENDS.failed: return 'T3 could not connect this machine.';
+    case SIGN_IN_ENDS.cancelled: return 'T3 stopped asking for this before it got an answer.';
     case REQUEST_ENDS.cancelled: return 'The agent was stopped before it got an answer.';
     case REQUEST_ENDS.expired: return 'The agent\'s session ended before it got an answer.';
     case RECOVERED: return 'The agent has gone on since this run failed.';
@@ -186,7 +192,8 @@ export class LinkedCards {
     if (!machine) return 0;
     // One that T3 asks anew has a card that is done, and its words come right after too.
     const since = !ask.cardId ? ask.createdAt : this.store.getCardById(ask.cardId)?.status === 'done' ? ask.updatedAt : null;
-    const wait = ask.content.question === null && since ? time(since) + WORDS_WAIT_MS - Date.now() : 0;
+    const isUnread = ask.content.question === null || ask.content.signIn === null;
+    const wait = isUnread && since ? time(since) + WORDS_WAIT_MS - Date.now() : 0;
     if (wait > 0) return wait;
     const threadId = this.threadOf(ask);
     let card = ask.cardId ? this.store.getCardById(ask.cardId) : null;
@@ -207,13 +214,14 @@ export class LinkedCards {
       if (left > 0) return left;
     }
     const words = this.words(ask, threadId, card);
+    const { priority, score, status, appliedRuleIds } = evaluateCardWithRules(words, this.store.listRules());
     // T3 waits once more on a question that was answered.
     let askedAgain = ask.kind === 'request' && card?.status === 'done' && wasAnswered(card);
     if (!card) {
       card = this.store.getCardByFingerprint(words.fingerprint);
       // The clocks of two machines are never compared: what counts is when this inbox first saw the ask.
       askedAgain = card?.status === 'done' && (closedByThread(card) !== null || !(time(ask.createdAt) <= time(card.resolvedAt)));
-      const anew = card?.status === 'open' && this.failedAnew(ask, card);
+      const anew = card?.status === 'open' && status === 'open' && this.failedAnew(ask, card);
       // Another run's failure is not tied to the reader's card: it is news once the link takes that card over.
       if (readers && card && !linkedSource(card) && !askedAgain) return this.done(ask, anew ? null : card.id);
       askedAgain ||= anew;
@@ -225,7 +233,6 @@ export class LinkedCards {
     else if (card && !askedAgain && (card.status === 'done' || card.status === 'hidden') && card.body === words.body &&
       linkedSource(card)?.textHash === linkedSource(words)?.textHash && linkedSource(card)?.askId === ask.askId) return this.done(ask, card.id);
 
-    const { priority, score, status, appliedRuleIds } = evaluateCardWithRules(words, this.store.listRules());
     const alerted = card && !askedAgain && this.store.hasPushBeenSent(pushKey(card));
     const filed = this.store.upsertCard({
       ...words, priority, score, status, appliedRuleIds, resolutionNote: status === 'hidden' ? 'suppressed_by_rule' : null,
@@ -394,6 +401,8 @@ export class LinkedCards {
 
   private words(ask: StoredAsk, threadId: string, card: InboxCard | null): Omit<InboxCard, 'id' | 'updatedAt'> {
     const { content } = ask;
+    // The alert of a sign-in names its thread, whose title can hold the link or the code. The history reader takes them out too.
+    const threadTitle = content.signIn ? withoutCodes(content.threadTitle) : content.threadTitle;
     const machine = this.machine(ask.environmentId);
     const environment: LinkedSource = {
       environmentId: ask.environmentId, environmentName: machine?.name ?? ask.environmentId, environmentKind: machine?.kind ?? 'desktop',
@@ -403,9 +412,10 @@ export class LinkedCards {
     };
     // What a question or an approval says is known from the history reader. The link knows only that T3 waits on it.
     if (ask.kind === 'request' && card?.metadata.t3RuntimeRequest) {
-      return { ...card, threadTitle: content.threadTitle, workspace: classifyWorkspace(this.config, content.threadTitle),
+      return { ...card, threadTitle, workspace: classifyWorkspace(this.config, content.threadTitle),
         priority: card.basePriority, status: 'open',
-        metadata: { environment, closingState: 'NEEDS YOU', ...(content.question ? { t3Question: content.question } : {}) } };
+        metadata: { environment, closingState: 'NEEDS YOU', ...(content.question ? { t3Question: content.question } : {}),
+          ...(content.signIn || card.metadata.t3SignIn ? { t3SignIn: content.signIn ?? card.metadata.t3SignIn } : {}) } };
     }
     const report = this.untiedReport(ask);
     const messageId = ask.kind === 'request' ? null : isPlaceholder(ask) ? report : ask.askId;
@@ -421,14 +431,14 @@ export class LinkedCards {
         : unread(ask, summary);
     return {
       ...closingCard(said, {
-        threadId, threadTitle: content.threadTitle, threadLink: 't3-thread://v2/' + ask.environmentId + '/' + ask.nativeThreadId,
+        threadId, threadTitle, threadLink: 't3-thread://v2/' + ask.environmentId + '/' + ask.nativeThreadId,
         workspace: classifyWorkspace(this.config, content.threadTitle), text, messageId, createdAt: writtenAt,
         buriedTurns: content.buriedTurns ?? 0,
       }),
       metadata: { environment, closingState: said.state, ...draftLines(said), ...(content.runFailed ? { runFailed: true } : {}),
         ...(content.failure ? { failure: content.failure } : {}),
         // Without a value it also takes the words from before off the card, once T3 asks something that no card can show.
-        ...(ask.kind === 'request' ? { t3Question: content.question ?? undefined } : {}) },
+        ...(ask.kind === 'request' ? { t3Question: content.question ?? undefined, t3SignIn: content.signIn ?? undefined } : {}) },
     };
   }
 }
@@ -449,9 +459,9 @@ const wasAnswered = (card: InboxCard) => Boolean(questionOf(card)?.told?.length)
 function unread(ask: StoredAsk, summary: string): ClosingAsk {
   const failed = ask.kind === 'failed';
   // An agent that goes on by itself once a limit is over waits for nobody.
-  const priority = !failed ? 'high' : ask.content.failure?.goesOn ? 'normal' : 'urgent';
+  const priority = !failed ? ask.content.priority : ask.content.failure?.goesOn ? 'normal' : 'urgent';
   return {
-    state: failed ? 'FAILED' : 'NEEDS YOU', kind: failed ? 'failed_run' : 'decision', priority,
+    state: failed ? 'FAILED' : 'NEEDS YOU', kind: failed ? 'failed_run' : ask.content.cardKind, priority,
     summary, askText: summary, fingerprint: ask.id, items: [], drafts: [],
   };
 }

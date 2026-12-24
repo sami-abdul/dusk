@@ -527,6 +527,7 @@ describe('The conversation of a thread on another machine', () => {
     hold(t3, 'errand', 1, 1, { createdBy: 'agent', lineage: { parentThreadId: 'launch', rootThreadId: 'launch', relationshipToParent: 'delegated' } });
     hold(t3, 'private', 1, 1, { title: 'Secret plan' });
     hold(t3, 'removed', 1, 1, { deletedAt: at(3) });
+    hold(t3, 'moved', 1, 1, { handoff: { state: 'departed', environmentId: 'attic', label: 'Attic' } });
     const d = await dusk(t3, undefined, { excludeThreadTitlePatterns: ['^Secret'] });
     await d.shows('Launch the site');
 
@@ -537,6 +538,8 @@ describe('The conversation of a thread on another machine', () => {
       }
       expect((await d.call('GET', `/threads/${encodeURIComponent(name)}/messages/u1`)).status).toBe(403);
     }
+    // What was said in a thread before it moved to another machine can still be read here.
+    expect(texts((await read(d, '@studio/moved')).messages)).toEqual(['Turn 1 please.', 'Turn 1, part 1.']);
     expect(await read(d, '@elsewhere/launch')).toMatchObject({ status: 404, error: 'This machine is not connected.' });
     expect((await read(d, '@studio/')).status).toBe(404);
     expect((await read(d, '@studio/../../secret')).status).toBe(400);

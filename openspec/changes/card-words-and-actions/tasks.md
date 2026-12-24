@@ -10,7 +10,7 @@
 
 - [ ] 2.1 `cardFace` with a test that walks through every kind
 - [ ] 2.2 Names, logos and links: who asks, "Open on GitHub", kinds in plain words
-- [ ] 2.3 Buttons per kind: one Take default, Answer, Something else, Not now, I did it
+- [ ] 2.3 Buttons per kind: one Approve default, Answer, Something else, Not now, I did it
 - [ ] 2.4 No answer rows, reply box or connect tips where they do not fit
 - [ ] 2.5 Closing lines never show raw, pictures of one message open as one set
 - [x] 2.6 "Open in T3" opens the thread on every device, also for T3 in the browser, or is not there
@@ -29,7 +29,7 @@
 
 ## 5. Hide, rules and priority
 
-- [ ] 5.1 Hide once by default, a rule as a second step in words
+- [x] 5.1 Hide once by default, a rule as a second step in words. Made in `inbox-list-and-notices`
 - [ ] 5.2 A hidden card names its rule, with Remove rule and Show this card
 - [ ] 5.3 Reopen wins over the rule
 - [ ] 5.4 Priority for this card, with a named switch for later ones
@@ -43,7 +43,7 @@
 ## 7. Model picker and an empty Inbox
 
 - [ ] 7.1 Logos, no "No matching models" without a search (the lane went to `lane-only-where-it-exists`)
-- [ ] 7.2 An Inbox with no T3 connected says so
+- [x] 7.2 An Inbox with no T3 connected says so: the change `inbox-without-t3`
 
 ## 8. Proof
 

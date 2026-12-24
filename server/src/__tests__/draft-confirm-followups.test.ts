@@ -857,6 +857,18 @@ describe('a draft and its Inbox card stay together', { timeout: 60_000 }, () => 
     expect(cardOf(em).status).toBe('done');
   });
 
+  it.each([
+    ['the draft and one other question wait', '1. Send the Email draft to Dana Reyes 2. Pick the menu for the evening', false],
+    ['two questions wait beside a confirmed draft',
+      '1. Send the Email draft to Dana Reyes 2. Pick the menu for the evening 3. Pick the room', true],
+  ])('keeps a card open after one reply in words while %s', async (_name, asks, confirmed) => {
+    say('m-em', 'assistant', draftText('Dana Reyes', 'Email', 'Hello Dana, here is the full plan for Friday.', asks));
+    const [draft] = await start();
+    if (confirmed) expect((await confirm(draft.id)).statusCode).toBe(200);
+    expect((await onCard(draft.id, { message: 'The second menu.' })).statusCode).toBe(200);
+    expect(cardOf(draft.id).status).toBe('open');
+  });
+
   it('closes a card that asks for the two drafts of its message with the first one, while the second waits in Comms', async () => {
     say('m-two', 'assistant', draftText('Dana Reyes', 'Email', 'Hello Dana, here is the plan.',
       '1. Send the Email draft to Dana Reyes 2. Send the WhatsApp draft to Dana Reyes')
@@ -887,11 +899,11 @@ describe('a draft and its Inbox card stay together', { timeout: 60_000 }, () => 
   it('brings the draft back with its card when the rule that hid the card is turned off', async () => {
     say('m-wa', 'assistant', DANA);
     const [draft] = await start();
-    const hidden = await post(`/api/cards/${encodeURIComponent(cardOf(draft.id).id)}/status`, {
-      status: 'hidden', rememberRule: { matchField: 'thread_id', matchValue: 'th-1', reason: 'Not now' },
-    });
+    // Versions before this one hid a card and made its rule in one step.
+    await post(`/api/cards/${encodeURIComponent(cardOf(draft.id).id)}/status`, { status: 'hidden', note: 'suppressed_by_rule' });
+    const { rule } = (await post('/api/rules', { ruleType: 'suppress', matchField: 'thread_id', matchValue: 'th-1' })).json();
     expect([state(draft.id), cardOf(draft.id).status]).toEqual(['archived', 'hidden']);
-    const off = await server.app.inject({ method: 'PATCH', url: `/api/rules/${hidden.json().createdRuleId}`, payload: { active: false } });
+    const off = await server.app.inject({ method: 'PATCH', url: `/api/rules/${rule.id}`, payload: { active: false } });
     expect(off.statusCode).toBe(200);
     expect([state(draft.id), cardOf(draft.id).status]).toEqual(['pending_review', 'open']);
   });

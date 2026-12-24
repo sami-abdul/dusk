@@ -3,7 +3,7 @@ import { NoAnswerError, reach } from './reach';
 import type { CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, ReplyFailure, T3Drafts } from '@dusk/shared';
 import { BRAND, KEEP_NOTHING_HEADER, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import { namesState, newestState, noteState, withWholeState } from './known-state';
-import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
+import type { ActiveRunInfo, CardStatus, DashboardSnapshot, PreferenceRule, Priority, ThreadMessageItem } from './types';
 
 /** What a 401 means for the page. */
 export interface Refusal {
@@ -458,7 +458,6 @@ export const api = {
       expectedAskMessageId: string | null;
       /** The hash of the text a linked machine's card showed. */
       expectedTextHash?: string;
-      expectedQuestionsHash?: string | null;
       expectedItems?: ExpectedReplyItem[];
       expectedDraftId?: string | null;
       expectedDraftContact?: string | null;
@@ -487,7 +486,6 @@ export const api = {
         lane: opts.lane ?? null,
         expectedAskMessageId: opts.expectedAskMessageId,
         expectedTextHash: opts.expectedTextHash,
-        ...(opts.expectedQuestionsHash ? { expectedQuestionsHash: opts.expectedQuestionsHash } : {}),
         ...(opts.expectedItems && opts.expectedItems.length > 0
           ? { expectedItems: opts.expectedItems }
           : {}),
@@ -566,15 +564,9 @@ export const api = {
       expectedAskMessageId?: string | null;
       expectedResolutionNote?: string | null;
       expectedSnoozedUntil?: string | null;
-      rememberRule?: {
-        matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
-        matchValue: string;
-        reason: string;
-        workspace?: string;
-      };
     }
   ) =>
-    apiFetch<{ ok: boolean; createdRuleId?: string; snapshot: DashboardSnapshot }>(
+    apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(
       `/api/cards/${encodeURIComponent(id)}/status`,
       {
         method: 'POST',
@@ -731,6 +723,12 @@ export const api = {
         body: JSON.stringify(mutation),
       }
     ).then(assertMutationResult),
+
+  addRule: (rule: Pick<PreferenceRule, 'ruleType' | 'matchField' | 'matchValue'> & Partial<PreferenceRule>) =>
+    apiFetch<{ ok: boolean; rule: PreferenceRule; snapshot: DashboardSnapshot }>('/api/rules', {
+      method: 'POST',
+      body: JSON.stringify(rule),
+    }).then(assertMutationResult),
 
   toggleRule: (id: string, active: boolean) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/rules/${id}`, {

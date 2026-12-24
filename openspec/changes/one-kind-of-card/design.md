@@ -45,7 +45,7 @@ Rejected: a copy of the conversation in Dusk's database, because it would put th
 - A row found by its words, with another message, is a question asked again. It stays one card. It opens as a new ask when the person had finished the earlier one, and stays as it is while it is open, snoozed or hidden. It always names the message that is open now, so a hidden card that a person opens again takes an answer.
 - Clocks of two machines are never compared to decide this.
 - An answered card counts as finished since its answer went out, by this computer's clock, and for a repeated try since the first one. The agent may ask the same again before Dusk has written the answer down.
-- A failed run without words is named by the run, so a later failure is a new card. A later run that fails in the same words as an open card is news too: that card gets the new time and alerts again. A snoozed or hidden one stays as the person left it.
+- A failed run without words is named by the run, so a later failure is a new card. A later run that fails in the same words as an open card is news too: that card gets the new time and alerts again. A snoozed or hidden one stays as the person left it. So does one that they opened again although a rule hides it: it stays open, with its time and without an alert.
 - One turn is one card. A run that failed and still ended with an ask gives the ask, and that card says that the run stopped and why.
 - An ask that lists nothing is headed by the first words above its closing lines, or else by how its agent ended, such as "The run stopped". The name of its thread is no part of it, since a person can change that. The history reader finds the card of such an ask by its message.
 - A report that says FAILED asks like any other closing block, by the history reader's rule, also when T3 says that its run ended well. It waits for the end of its run, since T3 may still call that run failed. Then the report is that failure's card, and it closes when a later run goes well.
@@ -111,6 +111,17 @@ A question that an agent asks with T3's own form is a request in T3, not a messa
 - **One way in.** The server takes the answer to a question only from its form. A page that was open before an update sends a text instead. That goes nowhere, and the page says to load it again.
 
 Rejected: a message to the thread where T3's tool takes no answer, because a message does not say which question it is for, and a second try could send it twice. Rejected: sending the values from the page, because the card hides tokens, and a hidden one would go to the agent. Rejected: the queue that keeps a reply until the machine is back, because a question can be answered by somebody else or run out in the meantime, and the person should see that first.
+
+### A sign-in, a key or a password
+
+T3 has another card for these. It is an entry of the thread and no request: the list names only its ID, and the entry has the label, the reason, the link and the fields. A question whether another machine may be connected looks the same in the list and is shown the same way.
+
+- **The words stay in memory.** The reason can hold a link or a code that signs somebody in. The server keeps them only with the connection they came over, and adds them to the open card when a page asks for the cards. The store, the list and the alert have the ID, the kind and the label without links and codes. After a restart the card is there at once with its line, and has the words again when the machine is.
+- **Asked for by its ID.** Nothing promises that the newest part of a thread still holds an entry that waits. So the server asks T3 for that one entry, once for each connection. A thread read again without it never closes the card.
+- **T3 says how it ended.** The state of the entry is the same for one that was declined and one that nobody answered. Its own field tells them apart, so the card does too. T3 stops asking after ten minutes unless the agent gave more time, at most an hour. It also stops when somebody writes to the agent meanwhile and when the agent is stopped, and says the same of all three. So the card says only that T3 stopped asking.
+- **A link says where it leads.** An agent can be talked into asking for a sign-in at the wrong place. The button has the host of the page as its words, and each link in the reason has its host beside it. A link with a user name and a password before its host is not shown, because it can look like another host.
+
+Rejected: a read of T3 for each card that is opened, because the words come with the thread anyway and the card would be empty at first. Rejected: the words in the database behind a mark, because a copy of a link that signs somebody in then outlives the sign-in.
 
 ## What a link cannot do
 

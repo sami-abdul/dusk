@@ -29,6 +29,8 @@ export function useWholePeople(listed: readonly CommsPerson[]): {
   readAll: (person: CommsPerson) => void;
   stateOf: (person: CommsPerson) => ReadState;
   retry: () => void;
+  /** Reads the older part of whoever is open again. */
+  readAgain: () => void;
   /** Asks the server for a conversation the page does not know. Its person joins `everyone`. */
   ask: (itemId: string) => Promise<AskedAnswer>;
 } {
@@ -95,6 +97,7 @@ export function useWholePeople(listed: readonly CommsPerson[]): {
   );
   const retry = useCallback(() => setFailed(new Set()), []);
   useAgainWhenBack([...failed], retry);
+  const readAgain = useCallback(() => asked.current.clear(), []);
 
-  return { everyone, readAll, stateOf, retry, ask };
+  return { everyone, readAll, stateOf, retry, readAgain, ask };
 }

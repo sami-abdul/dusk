@@ -240,6 +240,39 @@ export class CdpClient {
   }
 
   /**
+   * Drags what `from` matches onto `to`, with the mouse. A drag belongs to the desktop, and this browser has none,
+   * so Chrome hands it over once it starts, and the rest of it is sent step by step.
+   */
+  async drag(from, to) {
+    const middleOf = (selector) => this.whenThere(`(() => {
+      const el = Array.from(document.querySelectorAll(${JSON.stringify(selector)})).find((node) => node.getClientRects().length > 0);
+      if (!el) return null;
+      el.scrollIntoView({ block: 'nearest' });
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`, `a visible element to drag from or to: ${selector}`);
+    const mouse = (type, point, more) => this.send('Input.dispatchMouseEvent', { type, ...point, ...more });
+    let data = null;
+    // One listener for every drag, or the ones before would hear this one too
+    if (!this.dragged) this.on('Input.dragIntercepted', (event) => this.dragged(event.data));
+    this.dragged = (started) => { data = started; };
+    await this.send('Input.setInterceptDrags', { enabled: true });
+    const start = await middleOf(from);
+    await mouse('mouseMoved', start);
+    await mouse('mousePressed', start, { button: 'left', clickCount: 1 });
+    // A press turns into a drag after a few pixels
+    for (let moved = 2; !data; moved += 2) {
+      assert.ok(moved < 60, `Expected a drag to start at ${from}`);
+      await mouse('mouseMoved', { x: start.x + moved, y: start.y }, { button: 'left', buttons: 1 });
+      await sleep(30);
+    }
+    const end = await middleOf(to);
+    for (const type of ['dragEnter', 'dragOver', 'drop']) await this.send('Input.dispatchDragEvent', { type, ...end, data });
+    await this.send('Input.setInterceptDrags', { enabled: false });
+    await mouse('mouseReleased', end, { button: 'left', clickCount: 1 });
+  }
+
+  /**
    * Picks a tab by its label. Tabs switch on pointer down rather than on click, so this is a
    * real pointer click. A tab draws its label once per weight, so its text can read doubled.
    */
@@ -1439,6 +1472,8 @@ export async function bootSyntheticApp(options = {}) {
   const threads = threadRows(nowMs, chartPath);
   fs.writeFileSync(path.join(dirs.bin, 'threads.json'), JSON.stringify(threads.rows));
   writeExecutable(path.join(dirs.bin, 't3-history'), T3_HISTORY_STANDIN);
+  // T3's own file, which has to be there for its history to count as read. The stand-in answers for it.
+  fs.writeFileSync(path.join(dirs.t3, 'statev2.sqlite'), '');
   writeExecutable(path.join(dirs.bin, 't3'), T3_CLI_STANDIN);
   writeSyntheticVault(dirs.meetings, nowMs);
 

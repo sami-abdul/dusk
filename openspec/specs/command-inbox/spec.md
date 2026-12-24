@@ -20,7 +20,7 @@ The system SHALL ingest unresolved human asks from T3 threads (`NEEDS YOU` closi
 The system SHALL dispatch text replies, voice-transcribed replies, default approvals, lane switches, and provider/model changes to T3 threads using the official local `t3 thread` CLI without directly writing to T3's SQLite database.
 
 #### Scenario: Taking a card default dispatches to the owning thread
-- **WHEN** the operator activates `Take Default` on an open decision card bound to a T3 thread
+- **WHEN** the operator activates `Approve default` on an open decision card bound to a T3 thread
 - **THEN** the server invokes `t3 thread send <threadId> -` with the operator's approval message piped over stdin and records an audit entry
 
 #### Scenario: Switching a thread subscription/model

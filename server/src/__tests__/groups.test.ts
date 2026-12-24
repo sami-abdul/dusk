@@ -532,6 +532,32 @@ describe('a rule that hides cards', () => {
     expect(inSettings()).toEqual(['northwind-report', 'of-all']);
   });
 
+  it('about a thread goes where the thread goes, with its line in Recent activity, and stays where it stood last', () => {
+    const [northwind, harbor] = ['group_n', 'group_h'].map((group) => ({ threads: { [`${HERE}/t-1`]: group } }));
+    listed(northwind);
+    look();
+    const { groupId } = addCard('digest', here('t-1'));
+    const { id } = store.addRule({
+      ruleType: 'suppress', workspace: 'services', groupId, matchField: 'thread_id', matchValue: 't-1', matchName: 'Nightly digest',
+      priorityOverride: null, reason: '', active: true,
+    });
+    store.recordAudit({ action: 'rule_hidden', targetType: 'rule', targetId: id, summary: 'Always hide: Nightly digest', detail: null });
+    const shown = () => {
+      const { rules, recentAudit } = engine().buildSnapshot();
+      return [rules.length, recentAudit.length];
+    };
+    listed(harbor);
+    contexts.update({ contextId: 'group_n', hidden: true });
+    expect(shown()).toEqual([1, 1]);
+    contexts.update({ hiddenContextIds: ['group_h'] });
+    expect(shown()).toEqual([0, 0]);
+    // Only the rule is left of the thread.
+    store.db.exec('DELETE FROM cards');
+    expect(shown()).toEqual([1, 1]);
+    contexts.update({ contextId: 'group_n', hidden: true });
+    expect(shown()).toEqual([0, 0]);
+  });
+
   it('from before there were groups goes by its workspace', () => {
     store.db.exec("DROP TRIGGER temp.preference_rules_filed");
     hiding('acme-invoice', { workspace: 'acme' } as InboxCard);

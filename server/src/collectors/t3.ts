@@ -4,11 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
 import {
-  classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, NON_ROOT_THREAD_PREFIXES, type ThreadOrigin,
+  classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, NON_ROOT_THREAD_PREFIXES, threadOwner, type ThreadOrigin,
 } from '../config.js';
 import { cutText, keeping, readableText, shortTitle, withoutLongBlanks } from '../long-texts.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
-import { isImplicitReferenceApproval, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
+import { isImplicitReferenceApproval, ownDefault, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
@@ -116,9 +116,12 @@ export function classifyDefaultAction(
   };
 }
 
-/** The default line as the agent wrote it, when it proposes no action but says more than "wait". */
+/** The default line as the agent wrote it, when it proposes no step and says more than that there is none. */
 function defaultNote(rawDef: string | null | undefined): Pick<NeedsOperatorItem, 'defaultNote'> {
-  return readDefaultNote(rawDef) ? { defaultNote: rawDef!.trim().slice(0, 500) } : {};
+  const text = rawDef?.trim() ?? '';
+  if (proposedDefaultAction(text) || !(ownDefault({ defaultAction: '', defaultNote: text }) ?? readDefaultNote(text))) return {};
+  // The mark tells `ownDefault` that a part is missing, which can hold a step.
+  return { defaultNote: text.length > 500 ? `${text.slice(0, 499)}…` : text };
 }
 
 function splitInlineNumbered(text: string): string[] | null {
@@ -292,7 +295,7 @@ function extractBodyNumberedDecisions(
       const own = itemDeadline(wording, rawDefault, anchorIso);
       // A question that names no time takes the closing lines' one, when they speak for it: with the
       // default it takes or the note it takes over, or with a deadline for every answer.
-      const takesClosing = defInfo.hasDefault || (rawDefault === null && Boolean(closingNote));
+      const takesClosing = defInfo.hasDefault || (rawDefault === null && readDefaultNote(closingNote) !== null);
       const closing = takesClosing ? { deadlinePkt: closingDeadlinePkt, deadlineAt: closingDeadlineAt } : answersBy;
 
       parsed.push({
@@ -445,10 +448,10 @@ const DEFERRAL_STANDALONE_RE =
   /^(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?)|hold\s+(?:off|on)|on\s+hold|(?:please\s+)?wait(?:\s+(?:a\s+(?:bit|sec|moment)|for\s+now))?|later(?:\s+today)?|tomorrow|tbd|undecided|decide\s+(?:later|tomorrow))[.!,\s]*$/i;
 
 const DEFERRAL_HOLD_CORE_PATTERN =
-  String.raw`(?:(?:put(?:ting)?|placing)\s+(?:(?![\s.!?;])[^.!?;]{1,35}\s+)?on\s+hold\b|on\s+hold(?=[.!?,;:\s]*$|\s+(?:for\s+now|until\b|till\b|please\b))|hold\s+off|hold(?:ing)?\s+on(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|please|just|let['’]?s|let\s+us|we\s+should|i['’]?ll|we['’]?ll|will)\s+))hold(?:ing)?(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?![\s.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now|pending|open)\b)`;
+  String.raw`(?:(?:put(?:ting)?|placing)\s+(?:(?![\s.!?;])[^.!?;]{1,35}\s+)?on\s+hold\b|on\s+hold(?=[.!?,;:\s]*$|\s+(?:for\s+now|until\b|till\b|please\b))|hold\s+off|hold(?:ing)?\s+on(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|actually|please|just|let['’]?s|let\s+us|we\s+should|i['’]?ll|we['’]?ll|will)\s+))hold(?:ing)?(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?![\s.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now|pending|open)\b)`;
 
 const DEFERRAL_BASE_CORE_PATTERN =
-  String.raw`(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|no\s+(?:decision|choice|answer|call)(?=[.!?,;:\s]*$|\s+(?:yet|for\s+now|right\s+now|so\s+far|from\s+me|at\s+the\s+moment|on\b|for\b|about\b|regarding\b))|(?:more|additional|extra|some)\s+(?:context|info(?:rmation)?|details?|background|clarity)(?=[.!?,;:\s]*$|\s+(?:please|first|before\b))|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity|explanation)\b|(?:give|send|share|provide)\s+(?:me|us)\s+(?:more\s+|some\s+|additional\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity)\b|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind)\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+a\s+(?:choice|decision)|make\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind|make\s+up\s+(?:my|our)\s+mind)\b|(?:do\s+not|don['’]?t)\s+[a-z]+\b[^.!?;]{0,45}\byet\b|(?:is|are|stays?|remains?)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|(?:leave|keep)\s+(?:(?![\s.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?paus(?:e|ing)(?=[.!,\s]*$|\s+\S)|(?:please\s+)?wait(?:ing)?(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\b|on\b|until\b|till\b))|on\s+my\s+way\b|away\s+from\s+(?:my\s+|the\s+)?(?:laptop|computer|desk|keyboard)\b|be\s+(?:right\s+)?back\s+in\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|gonna|going\s+to))|\bwill)\s+(?:do|handle|check|look\s+at|take\s+care\s+of|answer|reply(?:\s+to)?|review|decide(?:\s+on)?|pick|choose|select|send|merge|deploy|ship|approve|confirm)\s+(?:it|this|that|them)\s+(?:in\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment|few\s+(?:secs?|seconds?|mins?|minutes?|hours?))|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+(?:secs?|seconds?|mins?|minutes?|hours?|days?))|later|soon|shortly|tomorrow|tonight|next\s+week|after\b|once\b|when\b)|(?:i|we)(?:['’]?ll|\s+(?:will|can|need\s+to|want\s+to|should|have\s+to|gonna|going\s+to|am\s+going\s+to|are\s+going\s+to|'m\s+going\s+to|'re\s+going\s+to))\s+(?:(?:decide|pick|choose|select|answer|reply|approve|confirm|proceed|go\s+ahead)(?=[.!,\s]*$|\s+(?:(?:on|about|between|for)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|shortly|next\s+week|after\b|once\b|when\b|in\s+(?:a\s+|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+)|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|consider\b|weigh\b|mull\b|think\s+(?:about|over|through)\b|check\s+(?:in\s+)?with\b|come\s+back\s+to\b|let\s+you\s+know\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:(?:it|this|that)\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|select|approve|answer|commit)\b|(?:(?:please|just)\s+)?(?:explain|summarize|compare|describe|outline|list|walk\s+(?:me|us)\s+through|show(?:\s+(?:me|us))?)\s+(?:(?:the|both|all|these|those|each)\s+)?(?:options?|choices?|trade-?offs?|pros\s+and\s+cons|risks?|differences?|implications?|impact|details?|alternatives?|option\s+[a-z0-9])\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check(?:\s+first|\s+with\b)?|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:(?:this|it|that)\s+)?(?:later|tomorrow|tonight|next\s+week|after\b)|(?:decide|pick|choose|select)\s+(?:later|tomorrow|tonight|next\s+week)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?:ring)?(?=[.!,\s]*$|\s+(?!to\s+(?:you|your)\b)\S))`;
+  String.raw`(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|no\s+(?:decision|choice|answer|call|verdict)(?=[.!?,;:\s]*$|\s+(?:yet|for\s+now|right\s+now|so\s+far|from\s+me|at\s+the\s+moment|on\b|for\b|about\b|regarding\b))|no\s+preference\s+(?:yet|so\s+far)\b|(?:more|additional|extra|some)\s+(?:context|info(?:rmation)?|details?|background|clarity)(?=[.!?,;:\s]*$|[,\s]+please\b|\s+(?:first|before\b))|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity|explanation)\b|(?:give|send|share|provide)\s+(?:me|us)\s+(?:more\s+|some\s+|additional\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity)\b|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind)\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+a\s+(?:choice|decision)|make\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind|make\s+up\s+(?:my|our)\s+mind)\b|(?:do\s+not|don['’]?t)\s+[a-z]+\b[^.!?;]{0,45}\byet\b|(?:is|are|stays?|remains?)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|(?:leave|keep)\s+(?:(?![\s.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?paus(?:e|ing)(?=[.!,\s]*$|\s+\S)|(?:please\s+)?wait(?:ing)?(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\b|on\b|until\b|till\b))|on\s+my\s+way\b|away\s+from\s+(?:my\s+|the\s+)?(?:laptop|computer|desk|keyboard)\b|be\s+(?:right\s+)?back\s+in\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|gonna|going\s+to))|\bwill)\s+(?:do|handle|check|look\s+at|take\s+care\s+of|answer|reply(?:\s+to)?|review|decide(?:\s+on)?|pick|choose|select|send|merge|deploy|ship|approve|confirm)\s+(?:it|this|that|them)\s+(?:in\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment|few\s+(?:secs?|seconds?|mins?|minutes?|hours?))|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+(?:secs?|seconds?|mins?|minutes?|hours?|days?))|later|soon|shortly|tomorrow|tonight|next\s+week|after\b|once\b|when\b)|(?:i|we)(?:['’]?ll|\s+(?:will|can|need\s+to|want\s+to|should|have\s+to|gonna|going\s+to|am\s+going\s+to|are\s+going\s+to|'m\s+going\s+to|'re\s+going\s+to))\s+(?:(?:decide|pick|choose|select|answer|reply|approve|confirm|proceed|go\s+ahead)(?=[.!,\s]*$|\s+(?:(?:on|about|between|for)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|shortly|next\s+week|after\b|once\b|when\b|in\s+(?:a\s+|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+)|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|consider\b|weigh\b|mull\b|think\s+(?:about|over|through)\b|check\s+(?:in\s+)?with\b|come\s+back\s+to\b|let\s+you\s+know\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:(?:it|this|that)\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|select|approve|answer|commit)\b|(?:(?:please|just)\s+)?(?:explain|summarize|compare|describe|outline|list|walk\s+(?:me|us)\s+through|show(?:\s+(?:me|us))?)\s+(?:(?:the|both|all|these|those|each)\s+)?(?:options?|choices?|trade-?offs?|pros\s+and\s+cons|risks?|differences?|implications?|impact|details?|alternatives?|option\s+[a-z0-9])\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check(?:\s+first|\s+with\b)?|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:(?:this|it|that)\s+)?(?:later|tomorrow|tonight|next\s+week|after\b)|(?:decide|pick|choose|select)\s+(?:later|tomorrow|tonight|next\s+week)|park\s+(?:this|that|it)\s+for\s+now|need\s+(?:a\s+(?:bit|little)\s+)?more\s+time(?:\s+to\s+decide)?|need\s+(?:some\s+)?time\s+to\s+(?:decide|think|check|review|read|look|consider|discuss|compare|choose|pick)\b|need\s+to\s+(?:think|discuss)(?=[.!?,;\s]*$|\s+(?:it|this|that|first)\b)|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?:ring)?(?=[.!,\s]*$|\s+(?!to\s+(?:you|your)\b)\S))`;
 
 const DEFERRAL_BASE_RE = new RegExp(String.raw`\b${DEFERRAL_BASE_CORE_PATTERN}\b`, 'i');
 const DEFERRAL_HOLD_RE = new RegExp(String.raw`\b${DEFERRAL_HOLD_CORE_PATTERN}\b`, 'i');
@@ -479,12 +482,39 @@ function stripDeferralPhraseClauses(text: string): string {
 const TRAILING_HARD_BLOCK_OR_REVERSAL_RE =
   /\b(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that|hold\b|on\s+hold\b|wait(?:ing)?\b|paus(?:e|ing)\b|defer(?:ring)?\b|park(?:ing)?\b|not\s+(?:yet|now|sure|ready|decided|chosen)\b|haven['’]?t\s+(?:decided|chosen|picked)\b|have\s+not\s+(?:decided|chosen|picked)\b|no\s+(?:decision|choice|answer)\b|(?:do\s+not|don['’]?t)\s+(?:act|proceed|send|merge|deploy|ship|do|start|run)\b|(?:keep|leave)\b[^.!?;]{0,30}\b(?:open|pending|on\s+hold|paused)\b|let\s+me\s+(?:check|review|think|see|verify|confirm|decide)\b|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should|going\s+to))\s+(?:decide|choose|pick|select|approve)\b)/i;
 
-function evaluateDecisionDeferralUnquoted(unquoted: string): {
+/** A second thought that starts a sentence or a clause. */
+const SECOND_THOUGHT_RE =
+  /(?:[.!?;,:—–]["'”’)\]]*\s*|\s-+\s+|\n\s*|\b(?:and|but|no|oh|hmm+|sorry|wait)\s+)(?:actually|never\s*mind|on\s+second\s+thoughts?|scratch\s+that)\b[\s,.!;:—–-]*/gi;
+/** Speaks of waiting and asks for none: "no need to wait for me", "never mind waiting for the tests". */
+const NO_WAIT_RE =
+  /\b(?:(?:no\s+(?:need|reason|point)|nothing|(?:do|does|should|will|would|need|must|can)(?:\s+not|n['’]?t)|won['’]?t|not|never)\s+(?:(?:need|have)\s+)?(?:(?:to|in)\s+)?(?:wait(?:ing)?|hold(?:ing)?|paus(?:e|ing)|defer(?:ring)?)|(?:without|instead\s+of|stop|never\s*mind(?:\s+about)?)\s+(?:waiting|holding|pausing|deferring))\b[^,.;!?]*/gi;
+/** "pause the old job" is a step of its own, and "pause it" stops what was said. */
+const PAUSES_ANOTHER_RE = /\bpaus(?:e|ing)\s+(?!(?:it|this|that|for|until|till|please|now)\b)\w+[^,.;!?]*/gi;
+/** A step that something is said of, such as "the deploy is broken", which decides nothing. */
+const STEP_IS_RE =
+  /\b(?:the|this|that|our|last)\s+(?:[\w-]+\s+)?(?:merge|deploy|release|rollback|restart|rebase)\s+(?:is|was|has|had|isn['’]?t|hasn['’]?t|did|didn['’]?t|failed|broke|looks|seems|still|keeps|went)\b/gi;
+
+/** Whether a message starts with a decision that nothing after it takes back. */
+function opensWithDecision(text: string): boolean {
+  const end = text.search(/(?:(?<=[.!?;,]["'”’)\]]?)|\s[—–-]+)\s/);
+  const [first, rest] = end < 0 ? [text, ''] : [text.slice(0, end), text.slice(end)];
+  return isExplicitConcreteDecisionSentence(first.replace(STEP_IS_RE, ' '), true) && !TRAILING_HARD_BLOCK_OR_REVERSAL_RE.test(rest);
+}
+
+function evaluateDecisionDeferralUnquoted(message: string): {
   deferred: boolean;
   hasDeferralCue: boolean;
 } {
-  if (!hasDecisionDeferralCue(unquoted)) {
+  if (!hasDecisionDeferralCue(message)) {
     return { deferred: false, hasDeferralCue: false };
+  }
+  let unquoted = message.replace(NO_WAIT_RE, ' ');
+  if (unquoted !== message && !hasDecisionDeferralCue(unquoted)) return { deferred: false, hasDeferralCue: false };
+  // What follows a second thought counts. When that neither decides nor asks to wait, what stands before it does.
+  for (const { 0: thought, index } of [...unquoted.matchAll(SECOND_THOUGHT_RE)].slice(-4).reverse()) {
+    if (opensWithDecision(unquoted.slice(index + thought.length))) return { deferred: false, hasDeferralCue: true };
+    if (hasDecisionDeferralCue(unquoted.slice(index).replace(PAUSES_ANOTHER_RE, ' '))) return { deferred: true, hasDeferralCue: true };
+    unquoted = unquoted.slice(0, index);
   }
   const firstBreak = unquoted.match(/(?<=[.!?;]["'”’)\]]{0,20})\s+|\r?\n+/);
   if (firstBreak && firstBreak.index !== undefined) {
@@ -496,9 +526,6 @@ function evaluateDecisionDeferralUnquoted(unquoted: string): {
         !TRAILING_HARD_BLOCK_OR_REVERSAL_RE.test(restJoined)
       ) {
         return { deferred: false, hasDeferralCue: true };
-      }
-      if (/^(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that)\b/i.test(restJoined)) {
-        return { deferred: true, hasDeferralCue: true };
       }
     }
   }
@@ -541,8 +568,12 @@ const EXPLICIT_AUTH_COMPLETION_BODY_RE =
 const EXPLICIT_AUTH_BODY_PREFILTER_RE =
   /\b(?:signed|logged|re-?auth|carry\s+on|approved|granted|completed|finished|renewed|did|filed|requested|submitted|added|updated|set|rotated|saved|aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth|access|done|all\s+set)\b/i;
 
+/** What the person says in a reply that agrees with a default to wait. The agent's own words in it, such as "leave it open", are not theirs. */
+const personsWords = (message: string): string =>
+  normalizeSpaces(message).replace(/\bdefault is fine: .{1,4000}? Leave it so and ask again only when something changes\./gi, 'default is fine.');
+
 export function isExplicitAuthCompletion(message: string): boolean {
-  const text = normalizeSpaces(message);
+  const text = personsWords(message);
   if (!text || (text.length <= 32 && /^see the attached files\.?$/i.test(text))) return false;
   const matched =
     (text.length <= 160 && EXPLICIT_AUTH_COMPLETION_FULL_RE.test(text)) ||
@@ -654,7 +685,26 @@ function hasDeclarativeConcreteDecision(
 }
 
 const STATUS_OR_PROGRESS_PROMPT_RE =
-  /\b(?:any\s+updates?|status\s+update|progress\s+update|progress\s+report|(?:give|send|share|provide)\s+(?:me|us)\s+(?:a\s+|an\s+|the\s+|your\s+)?(?:quick\s+|brief\s+|short\s+|current\s+|latest\s+)?(?:(?:status|progress)\s+)?(?:updates?|eta|estimate|summary|recap|status)|(?:share|provide)\s+(?:an?\s+|the\s+|your\s+)?eta|(?:tell|let)\s+(?:me|us)\s+(?:know\s+)?(?:how\s+(?:long|much\s+longer)\b|where\s+(?:things|we)\s+stand\b|(?:if|whether)\s+we(?:['’]re|\s+are)\s+(?:still\s+)?on\s+track\b|(?:the\s+|your\s+)?(?:current\s+)?(?:status|progress|eta)\b|what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?\b)|(?:want|need|would\s+like)\s+to\s+know\s+(?:if|whether|how\s+(?:long|much\s+longer|far)|when|where\s+(?:things|we)\s+stand)\b|(?:are\s+we|if\s+we(?:['’]re|\s+are)|whether\s+we(?:['’]re|\s+are))\s+(?:still\s+)?on\s+track\b|(?:summarize|summarise|recap)\s+(?:what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?|(?:the\s+|your\s+)?(?:current\s+)?(?:progress|status)(?:\s+so\s+far)?)|update\s+(?:me|us)(?:\s+on\s+(?:the\s+|your\s+)?(?:status|progress|eta|this|that|it))?(?=[.!?,;\s]*$|\s+(?:when|on|about|please|now|asap)\b)|where\s+(?:things|we)\s+stand)\b/i;
+  /\b(?:any\s+updates?|(?:status|progress)\s+(?:update|report)|(?:give|send|share|provide|drop)\s+(?:me|us)\s+(?:a\s+|an\s+|the\s+|your\s+)?(?:quick\s+|brief\s+|short\s+|current\s+|latest\s+)?(?:(?:status|progress)\s+)?(?:updates?|eta|estimate|summary|recap|status)|(?:share|provide)\s+(?:an?\s+|the\s+|your\s+)?eta|(?:tell|let)\s+(?:me|us)\s+(?:know\s+)?(?:how\s+(?:long|much\s+longer|far)\b|what(?:['’]?s|\s+is)\s+(?:left|remaining|done|happening|going\s+on)\b|where\s+(?:things|we|it|this)\s+stands?\b|(?:if|whether)\s+we(?:['’]re|\s+are)\s+(?:still\s+)?on\s+track\b|(?:the\s+|your\s+)?(?:current\s+)?(?:status|progress|eta)\b|what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?\b)|(?:want|need|would\s+like)\s+to\s+know\s+(?:if|whether|how\s+(?:long|much\s+longer|far)|when|where\s+(?:things|we)\s+stand)\b|(?:are\s+we|if\s+we(?:['’]re|\s+are)|whether\s+we(?:['’]re|\s+are))\s+(?:still\s+)?on\s+track\b|(?:summarize|summarise|recap)\s+(?:what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?|(?:the\s+|your\s+)?(?:current\s+)?(?:progress|status)(?:\s+so\s+far)?)|(?:report|outline)\s+(?:(?:on\s+)?(?:the|your)\s+)?(?:current\s+)?(?:progress|status|work\s+so\s+far)|brief\s+(?:me|us)|update\s+(?:me|us)(?:\s+on\s+(?:the\s+|your\s+)?(?:status|progress|eta|this|that|it))?(?=[.!?,;\s]*$|\s+(?:when|on|about|please|now|asap)\b)|where\s+(?:things|we)\s+stand)\b/i;
+
+/** Asks for something before there is an answer: "Explain why we need it.", "Details, please.", "I have a question." */
+const ASKS_FIRST_RE = new RegExp(
+  String.raw`(?:^|[.!;,:—–]\s+)(?:(?:please|just|first|so|ok(?:ay)?|sure|thanks|hi|hey|hello|well|but|and)[,.!\s]+){0,4}(?:` +
+    [
+      String.raw`explain\b(?![^.!?;]*\bin\s+(?:the|a|an|our|your|its)\s)`,
+      String.raw`compare\b`,
+      String.raw`walk\s+(?:me|us)\s+through\b`,
+      String.raw`(?:show|send)\s+(?:me|us)\b`,
+      String.raw`tell\s+(?:me|us)\s+(?:more|why|what|which|about)\b`,
+      String.raw`(?:i|we)(?:['’]?d|\s+would)?\s+(?:want|need|like)\s+to\s+(?:understand|know|see|hear)\b`,
+      String.raw`(?:info(?:rmation)?|details?|context|background)[,\s]+please\b`,
+      String.raw`(?:(?:i|we)\s+(?:(?:still|also|just)\s+)?(?:have|had|got)\s+)?(?:(?:an?|one|two|three|some|another|few|more|other|quick|small|short|last)\s+){0,4}questions?\b(?!\s*#?\d)`,
+      String.raw`(?:quick\s+)?status\s+check\b(?=[.!?,;\s]*$|\s+please\b)`,
+      String.raw`before\s+(?:approving|deciding|merging|deploying|shipping|sending)\b`,
+    ].join('|') +
+    String.raw`)|\bplease\s+(?:check|send\s+(?:me|us))\b|\b(?:i|we)\s+(?:still\s+|also\s+)?(?:need|want)\b[^.!?;]{0,30}\blinks?\b`,
+  'i'
+);
 
 /**
  * Questions, clarifications, status pings, or explicit keep-open directives that apply to any
@@ -663,7 +713,7 @@ const STATUS_OR_PROGRESS_PROMPT_RE =
  * "Use PostgreSQL. What else do you need?", or "Use PostgreSQL. Any update on the rest?".
  */
 export function isGeneralFollowUp(message: string): boolean {
-  const text = normalizeSpaces(message);
+  const text = personsWords(message);
   if (text.length <= 20 && /^(?:status|updates?)[.!]*$/i.test(text)) return true;
   if (
     /\b(?:clarif(?:y|ication)|without approval|still broken|(?:do not|don['’]?t) mark)\b/i.test(
@@ -677,7 +727,7 @@ export function isGeneralFollowUp(message: string): boolean {
   const deferral = evaluateDecisionDeferralUnquoted(unquoted);
   if (deferral.deferred) return true;
   const hasQuestionOrStatusPrompt =
-    /[?？]/.test(text) || LEADING_QUESTION_RE.test(text) || STATUS_OR_PROGRESS_PROMPT_RE.test(text);
+    /[?？]/.test(text) || LEADING_QUESTION_RE.test(text) || STATUS_OR_PROGRESS_PROMPT_RE.test(text) || ASKS_FIRST_RE.test(text);
   if (hasQuestionOrStatusPrompt) {
     return !hasDeclarativeConcreteDecision(text, {
       unquoted,
@@ -688,7 +738,7 @@ export function isGeneralFollowUp(message: string): boolean {
 }
 
 export function isAuthFollowUp(message: string): boolean {
-  const text = normalizeSpaces(message);
+  const text = personsWords(message);
   if (isGeneralFollowUp(text)) return true;
   if (NEGATIVE_OR_UNRESOLVED_AUTH_RE.test(text)) return true;
   if (/\b(?:expir(?:ed|ing)|timed? out|no longer works?|does(?:n't| not) work)\b/i.test(text)) return true;
@@ -852,9 +902,11 @@ function isPureStatusOrLaneHousekeeping(txt: string): boolean {
   );
 }
 
+const HOLDS_BACK_RE = /\b(?:without\s+approval|(?:do\s+not|don['’]?t)\s+mark)\b/i;
+
 function isHousekeepingText(txt: string): boolean {
   if (isPureStatusOrLaneHousekeeping(txt)) return true;
-  return /\b(?:without\s+approval|(?:do\s+not|don['’]?t)\s+mark)\b/i.test(txt);
+  return HOLDS_BACK_RE.test(txt) && HOLDS_BACK_RE.test(personsWords(txt));
 }
 
 function stripReplyEnvelope(txt: string): string {
@@ -2724,8 +2776,8 @@ function watchedIdList(ids: readonly string[]): string {
  * - recent_runs: the newest change to a message of the last 30 runs that have ended, so a final
  *   message written or rewritten after its run ended shows;
  * - user_messages: the newest user message and their count, so a reply sent in T3 shows;
- * - threads: counts and lengths of archive, delete and settle fields, and checksums of the titles,
- *   so a rename shows even to a title of the same length;
+ * - threads: counts and lengths of archive, delete, settle and move fields, and checksums of the
+ *   titles, so a rename shows even to a title of the same length;
  * - active_asks: assistant messages of active runs that carry an ask, a draft or a closing block,
  *   with the state of the item that publishes each, so a draft written during a run shows;
  * - watched_items and watched_messages: the rows open cards and pending drafts rest on, read by key,
@@ -2767,6 +2819,7 @@ export function t3ChangeMarkSql(watched?: T3WatchedRows): string {
     || ' ' || total(length(COALESCE(json_extract(payload_json, '$.settledAt'), '')))
     || ' ' || total(length(COALESCE(json_extract(payload_json, '$.unsettledAt'), '')))
     || ' ' || total(length(COALESCE(json_extract(payload_json, '$.settledOverride'), '')))
+    || ' ' || total(json_extract(payload_json, '$.handoff.state') = 'departed')
     FROM orchestration_v2_projection_threads WHERE ${listedThreadSql('thread_id')}) AS threads,
   (SELECT COALESCE(group_concat(m.rowid || ' ' || COALESCE(m.updated_at, '') || ' ' || length(m.payload_json) || ' '
     || COALESCE((SELECT group_concat(i.status) FROM orchestration_v2_projection_turn_items i
@@ -3024,14 +3077,15 @@ export async function t3DraftCheck(
 
 /**
  * Whether an alert for a card from this device's T3 may go out now, read by ID right before the
- * push: its thread is there, not archived, deleted or settled, started by the operator under an
- * allowed title, as the sync's check of open threads requires before it keeps a card open, and,
- * for a request card, the request is still active. A read that fails is 'unreadable', and the
- * alert waits for a later check.
+ * push: its thread is there, not archived, deleted or settled, the person's under an allowed title,
+ * as the sync's check of open threads requires before it keeps a card open. For a request card the
+ * thread may be an agent's, and the request is still active. With `answered` it is the person's by
+ * what they answered there from here. A read that fails is 'unreadable', and the alert waits for a
+ * later check.
  */
 export async function t3AlertStillDue(
   config: RuntimeConfig,
-  card: { threadId: string; requestId: string | null }
+  card: { threadId: string; requestId: string | null; answered: boolean }
 ): Promise<'due' | 'gone' | 'unreadable'> {
   const requestId = card.requestId === null ? null : sqlId(card.requestId);
   if (!isValidThreadId(card.threadId) || (card.requestId !== null && !requestId)) return 'unreadable';
@@ -3043,15 +3097,11 @@ export async function t3AlertStillDue(
   // The first row always comes back, with nulls for a thread that is gone.
   const { rows, error } = await withT3KeptReads(null, () => runT3Sql<{
     title: string | null; deleted: number | null; archived: number | null; settled: number | null;
-    created_by: string | null; parent_id: string | null; lineage_parent_id: string | null;
-    request_status: string | null;
+    asks: number | null; request_status: string | null;
   }>(
     config,
     `SELECT t.title, t.deleted_at IS NOT NULL AS deleted, t.archived_at IS NOT NULL AS archived,
-      ${SETTLED_THREAD_SQL} AS settled,
-      json_extract(t.payload_json, '$.createdBy') AS created_by,
-      json_extract(t.payload_json, '$.parentThreadId') AS parent_id,
-      json_extract(t.payload_json, '$.lineage.parentThreadId') AS lineage_parent_id,
+      ${SETTLED_THREAD_SQL} AS settled, ${requestId || card.answered ? TOP_THREAD_SQL : OWN_THREAD_SQL} AS asks,
       ${request} AS request_status
       FROM (SELECT 1) LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = '${thread}'`,
     1
@@ -3060,9 +3110,7 @@ export async function t3AlertStillDue(
   const row = rows[0];
   if (row.title === null || row.title === undefined || Number(row.deleted) === 1) return 'gone';
   if (Number(row.archived) === 1 || Number(row.settled) === 1) return 'gone';
-  // As in the sync's check of open threads: a thread the operator did not start closes its cards.
-  if (row.created_by !== 'user' || row.parent_id || row.lineage_parent_id ||
-      /^thread:(?:project|delegated-task|subagent):/.test(card.threadId)) return 'gone';
+  if (Number(row.asks) !== 1) return 'gone';
   if (isExcludedThreadTitle(config, row.title) || isMetaThreadTitle(config, row.title)) return 'gone';
   if (card.requestId && !['waiting', 'pending', 'in_progress'].includes(String(row.request_status))) return 'gone';
   return 'due';
@@ -3354,6 +3402,35 @@ export const SETTLED_THREAD_SQL = `(
   )
 )`;
 
+/** `threadOwner` in the reader's words, but for the titles: a thread that no other one opened a part of its work in, and that is still here. */
+export const TOP_THREAD_SQL = `(
+  json_extract(t.payload_json, '$.parentThreadId') IS NULL
+  AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
+  AND json_extract(t.payload_json, '$.delegatedFrom') IS NULL
+  AND COALESCE(json_extract(t.payload_json, '$.handoff.state'), '') != 'departed'
+  AND ${listedThreadSql('t.thread_id')}
+)`;
+
+/** The person opened it in T3. A scheduled task of theirs opens a thread in their name each time, and nobody was there. */
+export const OPENED_IN_T3_SQL = `(json_extract(t.payload_json, '$.createdBy') IS 'user' AND t.thread_id NOT LIKE 'thread:project:%')`;
+/** Or they opened it with T3's command. Then the first message has the thread's own name, and says of nobody that they sent it. */
+const OPENED_SQL = `(${OPENED_IN_T3_SQL} OR EXISTS (SELECT 1 FROM orchestration_v2_projection_messages own
+  WHERE own.message_id = t.thread_id AND own.thread_id = t.thread_id AND own.role = 'user'
+    AND json_extract(own.payload_json, '$.senderThreadId') IS NULL
+    AND json_extract(own.payload_json, '$.linkedSender') IS NULL
+    AND json_extract(own.payload_json, '$.scheduledTaskId') IS NULL))`;
+/**
+ * The messages the person wrote in a thread. T3 writes some in their name by itself, and marks them: those of a
+ * scheduled task, and the one that makes a long conversation shorter.
+ */
+const OWN_MESSAGES_SQL = `FROM orchestration_v2_projection_messages own
+  WHERE own.thread_id = t.thread_id AND own.role = 'user'
+    AND json_extract(own.payload_json, '$.createdBy') = 'user'
+    AND json_extract(own.payload_json, '$.scheduledTaskId') IS NULL
+    AND json_extract(own.payload_json, '$.idleCompaction') IS NULL`;
+/** A thread that is the person's: they opened it, or they wrote in it. */
+export const OWN_THREAD_SQL = `(${TOP_THREAD_SQL} AND (${OPENED_SQL} OR EXISTS (SELECT 1 ${OWN_MESSAGES_SQL})))`;
+
 interface RawThreadRow {
   has_active_run: number;
   has_window_ask?: number;
@@ -3371,6 +3448,8 @@ interface RawThreadRow {
   deleted_at?: string | null;
   msg_count: number;
   total_threads: number;
+  /** When the person first wrote in a thread that they did not open, or empty when T3 has nothing of theirs there. */
+  own_since?: string | null;
   /** The number of the newest event T3 recorded for the thread. Null on a T3 without its event log. */
   last_event?: number | null;
   /** The number of the last change T3 made to its own tables, as an update of T3 brings. */
@@ -3378,7 +3457,7 @@ interface RawThreadRow {
 }
 const THREAD_COLUMNS = [
   'thread_id', 'project_id', 'title', 'provider_instance_id', 'default_provider', 'updated_at', 'payload_json', 'archived_at', 'deleted_at',
-  'total_threads', 'recent', 'has_active_run', 'has_window_ask', 'has_scoped_reply', 'has_unread', 'msg_count', 'last_event', 'tables_version',
+  'total_threads', 'recent', 'has_active_run', 'has_window_ask', 'has_scoped_reply', 'has_unread', 'msg_count', 'own_since', 'last_event', 'tables_version',
 ] as const satisfies readonly (keyof RawThreadRow)[];
 
 interface RawMsgRow {
@@ -4170,13 +4249,16 @@ export async function getThreadSingleMessage(
 
 /**
  * Validate cached IDs against T3. Only explicit settlement or an excluded origin
- * closes an ask. An absent row can also mean a partial history read.
+ * closes an ask. An absent row can also mean a partial history read. In the threads of `agents`
+ * only T3 itself asks a person. Those of `answered` are the person's by what they answered there from here.
  */
 export async function findInactiveThreadIds(
   config: RuntimeConfig,
-  threadIds: string[]
-): Promise<{ nonUser: Set<string>; settled: Set<string>; settledAt?: Map<string, string> }> {
+  threadIds: string[],
+  answered: ReadonlyMap<string, string>
+): Promise<{ nonUser: Set<string>; agents: Set<string>; settled: Set<string>; settledAt?: Map<string, string> }> {
   const nonUser = new Set<string>();
+  const agents = new Set<string>();
   const settled = new Set<string>();
   const settledAt = new Map<string, string>();
   // Sorted, so the same threads make the same queries and a kept answer can be reused.
@@ -4188,9 +4270,8 @@ export async function findInactiveThreadIds(
     const res = await runT3Sql<{
       thread_id: string;
       title: string | null;
-      created_by: string | null;
-      parent_id: string | null;
-      lineage_parent_id: string | null;
+      top: number;
+      own: number;
       archived_at: string | null;
       deleted_at: string | null;
       settled: number;
@@ -4200,9 +4281,8 @@ export async function findInactiveThreadIds(
       `SELECT
         thread_id,
         title,
-        json_extract(payload_json, '$.createdBy') AS created_by,
-        json_extract(payload_json, '$.parentThreadId') AS parent_id,
-        json_extract(payload_json, '$.lineage.parentThreadId') AS lineage_parent_id,
+        ${TOP_THREAD_SQL} AS top,
+        ${OWN_THREAD_SQL} AS own,
         archived_at,
         deleted_at,
         ${SETTLED_THREAD_SQL} AS settled,
@@ -4216,26 +4296,19 @@ export async function findInactiveThreadIds(
     for (const r of res.rows) {
       const title = r.title ?? '';
       const isArchivedOrDeleted = r.archived_at != null || r.deleted_at != null;
-      const isNonUserOrigin =
-        r.created_by !== 'user' ||
-        Boolean(r.parent_id) ||
-        Boolean(r.lineage_parent_id) ||
-        r.thread_id.startsWith('thread:project:') ||
-        r.thread_id.startsWith('thread:delegated-task:') ||
-        r.thread_id.startsWith('thread:subagent:') ||
-        isExcludedThreadTitle(config, title) ||
-        isMetaThreadTitle(config, title);
       if (r.settled === 1 || isArchivedOrDeleted) {
         settled.add(r.thread_id);
         const times = [r.settled === 1 ? r.settled_at : null, r.archived_at, r.deleted_at].map((at) => Date.parse(at ?? ''));
         const latest = Math.max(...times.filter(Number.isFinite));
         if (Number.isFinite(latest)) settledAt.set(r.thread_id, new Date(latest).toISOString());
-      } else if (isNonUserOrigin) {
+      } else if (r.top !== 1 || isExcludedThreadTitle(config, title) || isMetaThreadTitle(config, title)) {
         nonUser.add(r.thread_id);
+      } else if (r.own !== 1 && !answered.has(r.thread_id)) {
+        agents.add(r.thread_id);
       }
     }
   }
-  return { nonUser, settled, settledAt };
+  return { nonUser, agents, settled, settledAt };
 }
 
 export interface LatestHumanMessageInfo {
@@ -4356,12 +4429,12 @@ export interface T3CollectionResult {
   /** Human reply timestamp on threads where the agent already moved past the reply into a later closing block (e.g. RUNNING). */
   latestProgressAfterReplyByThread: Map<string, string>;
   latestDoneAtByThread: Map<string, string>;
-  finishedDraftIds?: ReadonlySet<string>;
+  finishedDraftIds?: Set<string>;
   threadEvalInputsByThread?: Map<string, ThreadEvalInput>;
   recoveredReplyIds?: string[];
   omittedAskFingerprintsByThread?: Map<string, string[]>;
   /** The threads longer than one read whose every open ask this read saw, in this pass or one before it. */
-  readWhole?: ReadonlySet<string>;
+  readWhole?: Set<string>;
   metadataUnavailable?: boolean;
   t3Error: string | null;
   /** The reader ran out of time. Nothing is here then, except from a pass that insists. */
@@ -4398,6 +4471,11 @@ export interface CollectFromT3Options {
   cardMarksByThread?: ReadonlyMap<string, readonly CardMark[]>;
   /** Up to when a long thread needs no second look, for each of them: it was read whole then, and no question from before that waits. */
   readUntil?: ReadonlyMap<string, number>;
+  /**
+   * Since when the person has written in a thread, where they answered T3's own question from here. T3 can note such an
+   * answer as an agent's, so its record does not say that the thread is theirs.
+   */
+  answeredThreads?: ReadonlyMap<string, string>;
   /** Brings what can be read when the reader runs out of time for a part. Without this such a pass brings nothing. */
   insists?: boolean;
 }
@@ -5574,7 +5652,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
             isHousekeepingText(strippedReplyBody) ||
             isGeneralFollowUp(strippedReplyBody) ||
             /\b(?:keep\s+(?:it|this|that|the\s+\w+)?\s*open|leave\s+(?:it|this|that|the\s+\w+)?\s*open|defer\s+for\s+now)\b/i.test(
-              strippedReplyBody
+              personsWords(strippedReplyBody)
             );
         }
         scopedReply = Boolean((dispatchRec?.cardId || cycleAsks.length >= 2) && !isKeepOpenScopedReply);
@@ -6628,7 +6706,7 @@ export async function checkLiveT3ThreadAskState(
       (ti?.turn_id ? runById.get(ti.turn_id) : undefined) ??
       runsByUserMsgId.get(m.message_id)?.find((r) => !INACTIVE_TURN_STATUSES.has(r.status.trim().toLowerCase())) ??
       runsByUserMsgId.get(m.message_id)?.[0];
-    const msgStatus = (m.msg_status ?? '').trim().toLowerCase();
+    const msgStatus = String(m.msg_status ?? '').trim().toLowerCase();
     const tiStatus = (ti?.status ?? '').trim().toLowerCase();
     const runStatus = (run?.status ?? '').trim().toLowerCase();
     if (
@@ -7206,7 +7284,7 @@ async function filterInactiveAndQueuedT3Messages(
         }
       }
 
-      const msgStatus = (m.msg_status ?? '').trim().toLowerCase();
+      const msgStatus = String(m.msg_status ?? '').trim().toLowerCase();
       const tiStatus = (ti?.status ?? '').trim().toLowerCase();
       const runStatus = (run?.status ?? '').trim().toLowerCase();
 
@@ -7365,6 +7443,27 @@ const T3_NUMBERS = `(SELECT MAX(e.sequence) FROM orchestration_events e WHERE e.
       (SELECT MAX(migration_id) FROM effect_sql_migrations) AS tables_version`;
 const NO_T3_NUMBERS = 'NULL AS last_event, NULL AS tables_version';
 
+/**
+ * What counts in a thread that the person did not open: all from their first word there on, whichever of these times that
+ * is, and what the agent was still writing then. What was asked before that was not for them.
+ */
+function forThePerson(messages: RawCollectedMsgRow[], ...firstWords: (string | undefined)[]): RawCollectedMsgRow[] {
+  const since = Math.min(...firstWords.map((at) => Date.parse(at ?? '')).filter(Number.isFinite));
+  return messages.filter((m) => !(Date.parse((m.role === 'assistant' && m.msg_updated_at) || m.created_at) < since));
+}
+
+/** What the log said that it could not be read. The same is read again every few seconds. */
+const toldUnread = new Set<string>();
+/** So many things are named at most. A rule can fail on every message, and a linked machine names those itself. */
+export const MOST_TOLD = 1000;
+/** Says once in the log that a rule failed on something of T3's: which one it is and how it failed, and no word of it. */
+export function tellUnread(what: string, error: unknown): void {
+  if (toldUnread.has(what) || toldUnread.size >= MOST_TOLD) return;
+  toldUnread.add(what);
+  console.warn(`[t3] ${what} could not be read:`, (error as Error).name);
+  if (toldUnread.size === MOST_TOLD) console.warn('[t3] Whatever else could not be read is not named here before the next start.');
+}
+
 async function readT3History(
   config: RuntimeConfig,
   dispatchedRepliesByThread: DispatchedRepliesByThread = new Map(),
@@ -7382,9 +7481,13 @@ async function readT3History(
   };
   const pullRequestsByThread = new Map<string, PullRequestState[]>();
   const openThreadSet = new Set(openThreadIds.filter(isValidThreadId));
-  const priorityIds = [...openThreadSet]
-    // Sorted after the cut, so the same threads make the same query and a kept answer is reused.
-    .slice(0, 200).sort().map((id) => "'" + id + "'").join(',') || 'NULL';
+  // Sorted after the cut, so the same threads make the same query and a kept answer is reused.
+  const quoted = (ids: Iterable<string>, most = 200) =>
+    [...ids].filter(isValidThreadId).slice(0, most).sort().map((id) => "'" + id + "'").join(',') || 'NULL';
+  const priorityIds = quoted(openThreadSet);
+  const { answeredThreads = new Map<string, string>() } = options ?? {};
+  // The person's own threads are among these too, so there can be many. This many of the longest IDs still fit in one query.
+  const answeredIds = quoted(answeredThreads.keys(), 500);
 
   // Page all eligible metadata for Workstreams. Only recent threads need a message scan.
   const pageSize = 200;
@@ -7418,15 +7521,13 @@ async function readT3History(
         OR COALESCE(json_extract(t.payload_json, '$.pendingRequestCount'), 0) > 0
       ) AS has_unread,
       (SELECT COUNT(*) FROM orchestration_v2_projection_messages m WHERE m.thread_id = t.thread_id) AS msg_count,
+      CASE WHEN NOT ${OPENED_SQL} THEN COALESCE((SELECT MIN(own.created_at) ${OWN_MESSAGES_SQL}), '') END AS own_since,
       ${numbers}
     FROM orchestration_v2_projection_threads t
     WHERE t.deleted_at IS NULL
       AND t.archived_at IS NULL
-      AND json_extract(t.payload_json, '$.createdBy') = 'user'
-      AND json_extract(t.payload_json, '$.parentThreadId') IS NULL
-      AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
-      AND ${listedThreadSql('t.thread_id')}
       AND NOT ${SETTLED_THREAD_SQL}
+      AND (${OWN_THREAD_SQL} OR (${TOP_THREAD_SQL} AND t.thread_id IN (${answeredIds})))
       ${titleExclSql}
     ORDER BY CASE
       WHEN t.updated_at < '${since14d}' THEN 4
@@ -7541,15 +7642,14 @@ async function readT3History(
     if (!isValidThreadId(t.thread_id)) return false;
     if (t.archived_at != null || t.deleted_at != null) return false;
     try {
-      // Paired machines apply the same rule to the threads they stream.
+      // The query says that it is the person's. Paired machines apply the same rule to the threads they stream.
       const payload = JSON.parse(t.payload_json) as Record<string, unknown>;
       const lineage = payload.lineage && typeof payload.lineage === 'object'
         ? (payload.lineage as ThreadOrigin['lineage']) : null;
-      return isOperatorRootThread(config, {
+      return threadOwner(config, {
         id: t.thread_id, title: t.title ?? '', lineage, delegatedFrom: payload.delegatedFrom,
-        createdBy: typeof payload.createdBy === 'string' ? payload.createdBy : null,
         parentThreadId: payload.parentThreadId ? String(payload.parentThreadId) : null,
-      });
+      }) !== null;
     } catch {
       return false;
     }
@@ -7761,7 +7861,13 @@ async function readT3History(
     const bounding = Date.parse(existing[0].created_at) <= (readUntil?.get(th.thread_id) ?? -Infinity)
       ? existing
       : existing.filter((m) => !(Date.parse(m.created_at) >= doneRuleFrom));
-    if (hasUnscopedDoneBoundary(bounding, mayHavePreWindowScopedReply, dispatchedRepliesByThread.get(th.thread_id))) {
+    let endsWithDone = false;
+    try {
+      endsWithDone = hasUnscopedDoneBoundary(bounding, mayHavePreWindowScopedReply, dispatchedRepliesByThread.get(th.thread_id));
+    } catch {
+      // Something in it cannot be read. The pass over all threads below says so.
+    }
+    if (endsWithDone) {
       deepThreadScanCache.delete(getDeepScanCacheKey(config, th.thread_id));
       readWhole.add(th.thread_id);
       return false;
@@ -7926,11 +8032,7 @@ async function readT3History(
     rawScannedCountByThread.set(id, scanned);
   }
 
-  for (let threadIdx = 0; threadIdx < activeThreads.length; threadIdx++) {
-    if (threadIdx > 0) {
-      await yieldToEventLoop();
-    }
-    const th = activeThreads[threadIdx];
+  const readThread = async (th: RawThreadRow, threadMsgs: RawCollectedMsgRow[]): Promise<void> => {
     let payload: Record<string, unknown> = {};
     try {
       payload = JSON.parse(th.payload_json) as Record<string, unknown>;
@@ -7939,7 +8041,6 @@ async function readT3History(
     }
     const workspace = classifyWorkspace(config, th.title, 'thread');
     const threadLink = `t3-thread://v2/${config.t3EnvironmentId}/${th.thread_id}`;
-    const threadMsgs = msgsByThread.get(th.thread_id) ?? [];
 
     const modelSelection = (payload.modelSelection ?? {}) as Record<string, unknown>;
     const activeProvider = String(
@@ -7949,9 +8050,8 @@ async function readT3History(
     const activeOptions = readT3Options(modelSelection.options);
 
     // Open PRs from thread payload (T3 stores state and CI/review details under pr.snapshot)
-    const rawPrs = Array.isArray(payload.pullRequests)
-      ? (payload.pullRequests as Record<string, unknown>[])
-      : [];
+    const rawPrs = (Array.isArray(payload.pullRequests) ? payload.pullRequests : [])
+      .filter((pr): pr is Record<string, unknown> => Boolean(pr) && typeof pr === 'object');
     const openPrs: OpenPullRequest[] = normalizeOpenPullRequests(rawPrs, config);
     const tracked = trackedPullRequests(rawPrs);
     pullRequestsByThread.set(th.thread_id, tracked);
@@ -8027,7 +8127,6 @@ async function readT3History(
 
     // Only flag a truncated message window when older messages were cut off WITHOUT a closing DONE
     // boundary inside the scanned window, so finished long threads do not cause false warnings.
-    for (const id of evalResult.finishedDraftIds) finishedDraftIds.add(id);
     if (hasOlderUnscanned && !latestDoneAtByThread.has(th.thread_id) && !evalResult.hadDoneToNote) {
       coverage.messageWindowsTruncated++;
     }
@@ -8313,6 +8412,8 @@ async function readT3History(
             ? 'waiting_others'
             : 'idle';
 
+    // Only now that the whole thread was read: these drafts close, with their cards.
+    for (const id of evalResult.finishedDraftIds) finishedDraftIds.add(id);
     workstreams.push({
       id: `ws_${th.thread_id}`,
       workspace,
@@ -8335,15 +8436,45 @@ async function readT3History(
       blockedOnMeSummary,
       waitingOnOthersSummary,
       runningSummary,
-      lastActivityAt: th.updated_at,
+      lastActivityAt: th.updated_at ?? new Date(0).toISOString(),
     });
+  };
+
+  /** What counts in a thread: all of one that the person opened, and in another what came once they had a word there. */
+  const messagesOf = ({ thread_id: id, own_since: since }: RawThreadRow) => {
+    const messages = msgsByThread.get(id) ?? [];
+    return typeof since === 'string' ? forThePerson(messages, since, answeredThreads.get(id)) : messages;
+  };
+  for (const [index, th] of activeThreads.entries()) {
+    if (index > 0) await yieldToEventLoop();
+    const id = th.thread_id;
+    const before = { cards: cards.length, drafts: draftComms.length, replies: recoveredReplyIds.length, coverage: { ...coverage } };
+    try {
+      await readThread(th, messagesOf(th));
+    } catch (error) {
+      // Something in this thread cannot be read, which must not keep the others away. Nothing is said about its asks,
+      // so their cards stay as they are, and its row shows what T3's list says.
+      tellUnread(`thread ${id}`, error);
+      cards.length = before.cards;
+      draftComms.length = before.drafts;
+      recoveredReplyIds.length = before.replies;
+      Object.assign(coverage, before.coverage, { threadsUnread: (coverage.threadsUnread ?? 0) + 1 });
+      for (const found of [
+        threadEvalInputsByThread, latestHumanReplyByThread, latestHumanMessageByThread, latestAuthConfirmByThread, latestDoneAtByThread,
+        latestProgressAfterReplyByThread, omittedAskFingerprintsByThread,
+      ]) found.delete(id);
+      scannedIds.delete(id);
+      readWhole.delete(id);
+      await readThread(th, []).catch(() => {});
+    }
   }
 
   coverage.incomplete =
     filterMeta.metadataUnavailable ||
     coverage.threadsOmitted > 0 ||
     coverage.messageWindowsTruncated > 0 ||
-    coverage.asksOmitted > 0;
+    coverage.asksOmitted > 0 ||
+    Boolean(coverage.threadsUnread);
   return {
     cards,
     workstreams,
