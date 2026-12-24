@@ -23,6 +23,7 @@ export interface FoundWork {
   round: number;
   /** The last read did not work. What stands on the page is from before. */
   failed: boolean;
+  /** Also from the start: what stands there then is from before. */
   reading: boolean;
   again: () => void;
   /** Reads GitHub, Linear and Plane now. */
@@ -39,7 +40,7 @@ export interface FoundWork {
 export function useFoundWork(commit: RefObject<Commit | null>): FoundWork {
   const [{ answer, round }, setShown] = useState(kept);
   const [failed, setFailed] = useState(false);
-  const [reading, setReading] = useState(kept.answer === null);
+  const [reading, setReading] = useState(true);
   const [checking, setChecking] = useState(false);
   const [asking, setAsking] = useState(false);
   const mounted = useRef(false);

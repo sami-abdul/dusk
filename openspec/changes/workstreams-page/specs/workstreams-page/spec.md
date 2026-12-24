@@ -232,7 +232,7 @@ The page SHALL have tabs for all workstreams, those that need the person, moving
 
 #### Scenario: From another screen
 - **WHEN** the person types "invoices" into the search of the app while a card is open, and picks a workstream
-- **THEN** each one found has its group beside it, and the page opens with the picked one chosen, also when the page showed another group
+- **THEN** each one found has its group beside it, and the page opens with the picked one chosen, also when the page showed another group or a list from before that one was found
 
 #### Scenario: No match
 - **WHEN** nothing matches
