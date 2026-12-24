@@ -9,9 +9,9 @@
 ## 2. Notices
 
 - [x] 2.1 No picture of the page, and a place that covers neither the list, the actions nor the reply
-- [ ] 2.2 One Undo for Done, Snooze, Hide, Reopen and a batch, that restores the exact state and opens the card
-- [ ] 2.3 Plain words for what happened, for a failed action and for being offline
-- [ ] 2.4 Submit answer says that it is sending
+- [x] 2.2 One Undo for Done, Snooze, Hide, Reopen and a batch, that restores the exact state and opens the card
+- [x] 2.3 Plain words for what happened, for a failed action and for being offline
+- [x] 2.4 Submit answer says that it is sending
 
 ## 3. Keys, filter and search
 
@@ -19,6 +19,7 @@
 - [ ] 3.2 Snooze, the tabs, the filter, Open in T3 and Undo have a key, and every listed key works in every tab, in Select mode and with a filter
 - [ ] 3.3 A filter without a hit says so once and offers the other tabs, and Esc clears it
 - [x] 3.4 Search finds snoozed and closed cards, and Enter always shows something
+- [x] 3.5 E, P, X and R work on a card that comes over the connection to T3, and the list of keys leaves out what does nothing on the open card
 
 ## 4. Words on rows
 

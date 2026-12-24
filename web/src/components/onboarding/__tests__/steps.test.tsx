@@ -76,7 +76,7 @@ function withPrefs(initial: OnboardingPreferences) {
   return { box, usePrefs };
 }
 
-describe('screen 3: import preview', () => {
+describe('the screen that shows what came in', () => {
   const laptop = { id: 'env-A', name: 'Laptop', thisDevice: true, threads: 12, state: 'read' } as const;
   const studio = { id: 'env-B', name: 'Studio', thisDevice: false, threads: 3, state: 'read' } as const;
   const { totals } = scanResult();
@@ -238,7 +238,7 @@ describe('screen 3: import preview', () => {
   });
 });
 
-describe('screen 4: the plan for tidying', () => {
+describe('the plan for tidying', () => {
   const onCheckAgain = vi.fn();
   const onContinue = vi.fn();
   const scanned = (patch: Parameters<typeof scanResult>[0] = {}): ScanState => ({ status: 'ready', result: scanResult(patch), error: null });
@@ -412,7 +412,7 @@ describe('screen 4: the plan for tidying', () => {
   });
 });
 
-describe('screen 5: connectors', () => {
+describe('the tools', () => {
   const service = (patch: Partial<ConnectorSetupService> = {}): ConnectorSetupService => ({
     id: 'linear', name: 'Linear', blurb: 'Issues assigned to you and due', sendPolicy: 'read_only',
     status: 'disconnected', authMode: null, accountLabel: null, methods: ['api_key'],
@@ -431,7 +431,7 @@ describe('screen 5: connectors', () => {
     const scanned = setupOf([github(), ...services.filter((s) => s.id !== 'github')]);
     const api: ToolsApi = {
       getSetup: vi.fn(async () => setupOf(services, patch)), runMachineCheck: vi.fn(async () => scanned),
-      connect: vi.fn(), revoke: vi.fn(), probe: vi.fn(), startOAuth: vi.fn(),
+      connect: vi.fn(), revoke: vi.fn(), probe: vi.fn(), startOAuth: vi.fn(), startNewFile: vi.fn(),
     };
     const onContinue = vi.fn();
     const screen = await mount(() => ConnectorsStep({ mode, touch: false, onContinue, onBack: vi.fn(), api }));
@@ -502,7 +502,7 @@ describe('screen 5: connectors', () => {
   });
 });
 
-describe('screen 6: alerts, quiet hours and mobile', () => {
+describe('the last screen: alerts, quiet hours and mobile', () => {
   function mountAlerts(extra: Partial<Parameters<typeof QuietHoursMobileStep>[0]> = {}) {
     const { box, usePrefs } = withPrefs(defaultOnboardingPreferences());
     const onFinish = vi.fn();

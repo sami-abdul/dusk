@@ -128,6 +128,17 @@ describe('the card of an alert', () => {
     expect(hasAttr(page.view(), 'data-check-again')).toBe(false);
   });
 
+  it("leads to T3's own page for the plans of a machine, in a new tab", async () => {
+    const card = plan();
+    const fix = { text: 'Open Providers in T3', to: 't3-plans', machine: 'laptop 2' };
+    const html = (await show({ ...card, metadata: { ...card.metadata, alert: { since: MONDAY, fix } } })).markup();
+    const link = /<a[^>]*data-alert-fix[^>]*>/.exec(html)![0];
+    expect(link).toContain('href="https://app.t3.codes/settings/providers?environmentId=laptop%202"');
+    expect(link).toMatch(/target="_blank"[^>]*rel="noopener noreferrer"/);
+    expect(html).toContain('Open Providers in T3');
+    expect(html).toContain('data-check-again');
+  });
+
   it('leads to Connections for a machine, which can not be put off because it is no stored card', async () => {
     for (const onPhone of [false, true]) {
       phone = onPhone;
@@ -156,7 +167,7 @@ describe('the card that asks for a plan for tidying', () => {
   });
 
   it('is done with the key E, which does nothing on an alert that closes by itself', async () => {
-    vi.spyOn(toasts, 'toast').mockReturnValue('toast');
+    const notice = vi.spyOn(toasts, 'toast').mockReturnValue('toast');
     const onSnapshot = vi.fn();
     const after = snapshotOf(pickPlan({ status: 'done', resolutionNote: 'marked_done_in_inbox' }));
     answers = [json({ ok: true, snapshot: after })];
@@ -166,6 +177,10 @@ describe('the card that asks for a plan for tidying', () => {
     expect(sent).toEqual([{ url: '/api/cards/auto-health:pick-tidying-plan/status', body: {
       status: 'done', note: 'marked_done_in_inbox', expectedStatus: 'open', expectedUpdatedAt: WEDNESDAY, expectedAskMessageId: null } }]);
     expect(onSnapshot).toHaveBeenCalledWith(after);
+    expect(notice).toHaveBeenCalledExactlyOnceWith('Marked done', expect.objectContaining({
+      data: { cardId: 'auto-health:pick-tidying-plan', cardTitle: 'Pick a plan for tidying' },
+      action: expect.objectContaining({ label: 'Undo' }),
+    }));
 
     await unmountAll();
     await show(plan());

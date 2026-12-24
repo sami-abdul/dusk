@@ -1,10 +1,13 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BRAND } from '@dusk/shared/brand';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /* What scripts/mac-check can get wrong without a Mac: the README it follows, its parts and its answer. */
 
@@ -12,8 +15,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.
 const folder = path.join(root, 'scripts', 'mac-check');
 const load = (file: string) => import(new URL(`../../../scripts/mac-check/lib/${file}`, import.meta.url).href);
 const { commands, readme } = await load('readme.mjs');
-const { PARTS } = await load('machines.mjs');
+const { BY_ITSELF, PARTS } = await load('machines.mjs');
 const { readResults, statusName } = await load('results.mjs');
+const { download, insist, installWith } = await load('outside.mjs');
 const { Report } = await load('report.mjs');
 const { runWatched } = await load('watched.mjs');
 const plan = (...args: string[]) => execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), ...args], { encoding: 'utf8', env: {} });
@@ -24,13 +28,13 @@ describe('the README the Mac check types', () => {
 
   it('has the sections and blocks the check follows', () => {
     const [install] = text.commandsOf('Install');
-    expect(install).toHaveLength(5);
+    expect(install).toHaveLength(4);
     // The check puts the pushed commit there, or the line for those who got a file.
     expect(install[2]).toMatch(/^curl .*refs\/heads\/main/);
-    expect(install.at(-1)).toBe('sh scripts/install.sh');
+    expect(install.at(-1)).toBe('sh ~/dusk/scripts/install.sh');
     expect(readme(path.join(root, 'docs', 'access.md')).commandsOf('An address of your own')).toEqual([['sh ~/dusk/scripts/address.sh https://dusk.example.com']]);
     expect(text.commandsOf('Update')).toEqual([['sh ~/dusk/scripts/update.sh'], ['sh ~/dusk/scripts/update.sh --back']]);
-    expect(text.commandsOf(`Start over, move or remove ${BRAND.name}`)).toEqual([
+    expect(text.commandsOf(`Stop, start over, move or remove ${BRAND.name}`)).toEqual([
       ['sh ~/dusk/scripts/start-over.sh'], ['sh ~/dusk/scripts/move.sh ~/dusk-moved'], ['sh ~/dusk/scripts/remove.sh'],
     ]);
     expect(more.commandsOf('More about updates')[0]).toEqual([
@@ -40,8 +44,9 @@ describe('the README the Mac check types', () => {
 
   it('names the commands the check looks for in a sentence', () => {
     const says = (page: typeof text, title: string) => page.all.find((section: { title: string }) => section.title === title).text;
-    expect(says(text, 'Install')).toMatch(/`tar -xzf ~\/Downloads\/[^`]+`/);
-    expect(says(more, 'More about updates')).toMatch(/`sh scripts\/update\.sh ~[^`]+`/);
+    // Safari leaves dusk.tar of dusk.tar.gz, and dusk-2.tar while that one is there. With two of them tar stops.
+    expect(text.unpackFile()).toBe('tar -xf ~/Downloads/dusk*.tar* -C ~/dusk');
+    expect(says(more, 'More about updates')).toMatch(/`sh ~\/dusk\/scripts\/update\.sh ~[^`]+`/);
     expect(says(more, 'More about updates')).toMatch(/`git pull[^`]+`/);
   });
 
@@ -57,21 +62,22 @@ describe('the README the Mac check types', () => {
 describe('the answer of the Mac check', () => {
   const ok = { title: 'pnpm install', state: 'ok', saw: '' };
   /** The answer when each file holds what a Mac left: `{ '1/readme': { … } }`. */
-  const answer = (left: Record<string, unknown>, expected: string[], attempt?: string) => {
+  const answer = (left: Record<string, unknown>, expected: string[], more?: { attempt?: string; stopped?: boolean }) => {
     const results = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-'));
     for (const [part, result] of Object.entries(left)) {
       fs.mkdirSync(path.join(results, part), { recursive: true });
       fs.writeFileSync(path.join(results, part, 'result.json'), typeof result === 'string' ? result : JSON.stringify(result));
     }
-    const { line, failed, unfinished } = readResults(results, expected, attempt);
+    const { line, failed, unfinished, state } = readResults(results, expected, more);
     fs.rmSync(results, { recursive: true });
-    return { line, unfinished, failed: failed.map((point: { part: string; title: string }) => `${point.part}: ${point.title}`) };
+    return { line, state, unfinished, failed: failed.map((point: { part: string; title: string }) => `${point.part}: ${point.title}`) };
   };
 
   it('counts a part that left nothing as failed, and names every failed point', () => {
     const points = [{ title: 'pnpm build', state: 'failed', saw: 'no' }, { title: 'pnpm start', state: 'not reached', saw: '' }];
     expect(answer({ readme: { finished: true, points } }, ['readme', 'tests'])).toEqual({
       line: '2 of 3 points failed: readme, tests',
+      state: 'failure',
       failed: ['readme: pnpm build', 'tests: it left no result'],
       unfinished: ['tests'],
     });
@@ -80,6 +86,7 @@ describe('the answer of the Mac check', () => {
   it('counts a part that was cut off as failed, also when every point so far was ok', () => {
     expect(answer({ readme: { points: [ok] } }, ['readme'])).toEqual({
       line: '1 of 2 points failed: readme',
+      state: 'failure',
       failed: ['readme: it broke off after 1 points'],
       unfinished: ['readme'],
     });
@@ -94,12 +101,30 @@ describe('the answer of the Mac check', () => {
 
   it('takes the later round of a part that ran twice', () => {
     const left = { '1/readme': { points: [ok] }, '2/readme': { finished: true, points: [ok, ok] }, '1/tests': { finished: true, points: [ok] } };
-    expect(answer(left, ['readme', 'tests'])).toEqual({ line: 'All 3 points are ok: readme, tests', failed: [], unfinished: [] });
+    expect(answer(left, ['readme', 'tests'])).toEqual({ line: 'All 3 points are ok: readme, tests', state: 'success', failed: [], unfinished: [] });
+  });
+
+  it('has none yet for a run that was stopped, and a fault that was seen before stays one', () => {
+    const left = { readme: { finished: true, points: [ok, ok] }, tests: { points: [ok] } };
+    const parts = ['readme', 'tests', 'voice'];
+    expect(answer(left, parts, { stopped: true })).toEqual({
+      line: 'Stopped before its end, with 3 points ok and none failed. No answer for 2 of 3 parts', state: 'pending', failed: [], unfinished: ['tests', 'voice'],
+    });
+    expect(answer({ ...left, tests: { points: [ok, { ...ok, state: 'failed' }] } }, parts, { stopped: true })).toMatchObject({
+      line: 'Stopped before its end, with 3 points ok and 1 failed. No answer for 2 of 3 parts', state: 'failure', failed: ['tests: pnpm install'],
+    });
+    expect(answer({ readme: left.readme }, ['readme'], { stopped: true })).toMatchObject({ line: 'All 2 points are ok: readme', state: 'success' });
+  });
+
+  it('says failed when only a job ended, because its time was up', () => {
+    const outcome = (env: Record<string, string>) => execFileSync(process.execPath, [path.join(folder, 'outcome.mjs'), '/nowhere', 'readme,tests'], { encoding: 'utf8', env });
+    expect(outcome({ MACS: 'cancelled', STOPPED: 'false' })).toContain('2 of 2 points failed: readme, tests');
+    expect(outcome({ MACS: 'cancelled', STOPPED: 'true' })).toContain('No answer for 2 of 2 parts');
   });
 
   it('takes nothing an earlier attempt left when it is told which one counts', () => {
     const left = { readme: { finished: true, attempt: '1', points: [ok] }, tests: { finished: true, attempt: '2', points: [ok] } };
-    expect(answer(left, ['readme', 'tests'], '2')).toMatchObject({ failed: ['readme: it left no result'], unfinished: ['readme'] });
+    expect(answer(left, ['readme', 'tests'], { attempt: '2' })).toMatchObject({ failed: ['readme: it left no result'], unfinished: ['readme'] });
     expect(answer(left, ['readme', 'tests'])).toMatchObject({ failed: [] });
   });
 
@@ -107,6 +132,62 @@ describe('the answer of the Mac check', () => {
     const name = `${BRAND.name.toLowerCase()}/mac`;
     expect(statusName(PARTS)).toBe(name);
     expect(statusName(['tests'])).toBe(`${name} (tests)`);
+    expect(statusName(BY_ITSELF)).toBe(`${name} (by itself)`);
+  });
+});
+
+describe('what the Mac check gets from outside', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('is asked for again when a site does not answer, and the last answer is named when it never comes', async () => {
+    const answers = [null, 503, 200, 404];
+    const site = http.createServer((_, response) => {
+      const status = answers.shift();
+      if (status) response.writeHead(status).end('the file');
+      else response.destroy();
+    }).listen(0, '127.0.0.1');
+    await once(site, 'listening');
+    const url = `http://127.0.0.1:${(site.address() as AddressInfo).port}/node.pkg`;
+    expect(String(await download(url, { pauseMs: 1 }))).toBe('the file');
+    // A site that says there is no such file says so again.
+    await expect(download(url, { pauseMs: 1 })).rejects.toThrow(`${url} answered 404`);
+    expect(answers).toEqual([]);
+    site.close();
+    site.closeAllConnections();
+    await expect(download(url, { pauseMs: 1 })).rejects.toThrow(`${url}: connect ECONNREFUSED`);
+  });
+
+  it('is typed again when curl found no way, although that line ends with 0', async () => {
+    const line = 'curl -fsSL https://example.test/install.sh | bash';
+    const lost = { status: 0, output: 'curl: (6) Could not resolve host: example.test' };
+    const done = { status: 0, output: 'Installed.' };
+    const window = (...answers: { status: number | null; output: string }[]) => ({ answers, run: async () => answers.shift() });
+    expect(await installWith(window(lost, done), line, { pauseMs: 1 })).toEqual(done);
+    await expect(installWith(window(lost, lost, lost, lost), line, { pauseMs: 1 })).rejects.toThrow('Could not resolve host');
+    // It still runs, so nothing more is typed.
+    const hangs = window({ status: null, output: '' }, done);
+    await expect(installWith(hangs, line, { pauseMs: 1 })).rejects.toThrow('ended with null');
+    expect(hangs.answers).toEqual([done]);
+    // An installer that got around a lost file by itself has done its work.
+    const around = { status: 0, output: 'curl: (22) The requested URL returned error: 404\nNow using node v26.15.1' };
+    expect(await installWith(window(around), line, { pauseMs: 1 })).toEqual(around);
+  });
+
+  it('is asked for again by a program such as npm, which gives up at once, and the log shows each try', () => {
+    const answers = ['', '', 'installed'];
+    const npm = () => {
+      const answer = answers.shift();
+      if (!answer) throw new Error('ENOTFOUND');
+      return answer;
+    };
+    expect(insist(npm, { pauseMs: 1 })).toBe('installed');
+    expect(vi.mocked(console.log).mock.calls).toEqual(Array(2).fill(['Trying again in 0.001 seconds: ENOTFOUND']));
+    expect(() => insist(npm, { pauseMs: 1 })).toThrow('ENOTFOUND');
   });
 });
 
@@ -146,6 +227,28 @@ describe('the parts of the Mac check', () => {
     report.finish();
     expect(Report.goOn(folder).finished).toBe(true);
     fs.rmSync(folder, { recursive: true });
+  });
+
+  it('go on when a program they ask goes away at that moment', () => {
+    // Node.js 24 before 24.23 ends with an error then, because on a Mac this throws in the middle of `fetch`.
+    // Later ones take it from there themselves, so the script also calls it by hand.
+    const script = `
+      net.Socket.prototype.setTypeOfService = () => { throw new Error('setTypeOfService EINVAL'); };
+      await import(${JSON.stringify(new URL('../../../scripts/mac-check/lib/steady-fetch.mjs', import.meta.url).href)});
+      const server = http.createServer((_, response) => response.end('It goes on.')).listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      new net.Socket().setTypeOfService(0);
+      process.stdout.write(await (await fetch('http://127.0.0.1:' + server.address().port)).text());
+      server.close();`;
+    const imports = "import { once } from 'node:events'; import http from 'node:http'; import net from 'node:net';";
+    expect(execFileSync(process.execPath, ['--input-type=module', '-e', imports + script], { encoding: 'utf8' })).toBe('It goes on.');
+  });
+
+  it('leave two of the five Macs free when a change on main starts them', () => {
+    const planned = execFileSync(process.execPath, [path.join(folder, 'plan.mjs'), '', ''], { encoding: 'utf8', env: { GITHUB_EVENT_NAME: 'push' } });
+    expect(JSON.parse(/^machines=(.*)$/m.exec(planned)![1])).toHaveLength(3);
+    expect(/^parts=(.*)$/m.exec(planned)![1]).toBe(BY_ITSELF.join(','));
+    expect(PARTS.filter((part: string) => !BY_ITSELF.includes(part))).toEqual(['t3', 'linked', 'old-copy', 'tidying']);
   });
 
   it('run on the kind of Mac that was asked for, and an unknown one is refused by name', () => {

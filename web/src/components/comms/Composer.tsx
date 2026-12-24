@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ChevronDown, Eye } from 'lucide-react';
-import { DropdownContent, DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
+import { MenuContent } from '@/components/Menu';
+import { DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { dropLeftText, leftFromDrafts, leftReply } from '@/lib/comms-begun-replies';
 import { isDraftHeld, openedAt, rememberDraft } from '@/lib/comms-held-drafts';
 import { readReplyLock, subscribeReplyLocks } from '@/lib/comms-reply-lock';
@@ -9,6 +10,7 @@ import {
 } from '@/lib/comms-people';
 import { readDraftText, readReply, replyOpenedWith, writeReply } from '@/lib/comms-typed';
 import { excerptOf, onChannel, plainLine, shortName, whenWords } from '@/lib/comms-words';
+import { typedSlotOf } from '@/lib/draft-store';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { ComposerFrame, ComposerWords } from './ComposerFrame';
 import { Button, Menu, MenuItem, useFingers } from './controls';
@@ -75,6 +77,8 @@ const mayBeOut = ({ kind, item }: ComposerChoice) =>
 
 export interface ComposerProps {
   person: CommsPerson;
+  /** All conversations with them, and the one that is open. */
+  threads: readonly CommsThread[];
   thread: CommsThread;
   status: OpenView['status'];
   /** A draft or a message the operator came for, from a card, a link or the panel. */
@@ -97,7 +101,7 @@ export interface ComposerProps {
 
 /** Below every conversation: the way to answer it, or where to answer it instead. */
 export function Composer({
-  person, thread, status, wanted, answeredAt, offline, nowMs, stamp, next, thenNext, onThenNext, onSnapshot, onConfirmed, onSentReply, onUnsaved,
+  person, threads, thread, status, wanted, answeredAt, offline, nowMs, stamp, next, thenNext, onThenNext, onSnapshot, onConfirmed, onSentReply, onUnsaved,
 }: ComposerProps) {
   const choices = useMemo(() => (status === 'open' ? composerChoices(thread) : []), [thread, status]);
   const closed = useMemo(() => closedDrafts(thread), [thread]);
@@ -129,12 +133,11 @@ export function Composer({
   }, [place, openDraft, person]);
   // A draft that was all there was stands below as it last looked
   const shownId = status === 'gone' ? thread.drafts[0]?.conversation.itemId ?? null : null;
-  // A draft that stands in another conversation has its own words there, and those of an old one whose place it took
+  // A draft that still stands has its own words. One that waits in another conversation offers those of the ones before it
   const standing = status === 'gone' ? NO_DRAFTS : standingDrafts(person);
-  const standsElsewhere = new Set(person.conversations
-    .filter(({ itemId }) => standing.has(itemId) && !choices.some(({ item }) => item.id === itemId))
-    .map(({ channel }) => channel));
-  const opened = [...(place === alone ? [] : openedAt(place)), ...openedAt(alone).filter(({ channel }) => !standsElsewhere.has(channel))];
+  const offered = new Set(threads.flatMap(({ key, drafts }) =>
+    key === thread.key ? [] : drafts.flatMap(({ item }) => (item && waiting.has(item.id) ? [typedSlotOf(item)] : []))));
+  const opened = [...new Set([place, alone])].flatMap(openedAt).filter((item) => !offered.has(typedSlotOf(item)));
   const left = leftReply(thread, choices) ?? leftFromDrafts(opened, choices, standing, shownId);
   const field = choice && choice.kind !== 'draft' ? choice : choices.find(({ kind }) => kind !== 'draft') ?? null;
   const fieldMayBeOut = useSyncExternalStore(subscribeReplyLocks, () => field !== null && mayBeOut(field), () => false);
@@ -188,12 +191,12 @@ export function Composer({
           </Button>
         }
       />
-      <DropdownContent align="end" className="w-[400px] max-w-[calc(100vw-24px)]" collisionPadding={12} checkedIndex={choices.indexOf(choice)}>
+      <MenuContent align="end" className="w-[400px] max-w-[calc(100vw-24px)]" collisionPadding={12} checkedIndex={choices.indexOf(choice)}>
         <DropdownLabel>Ways to answer</DropdownLabel>
         {choices.map((entry, i) => (
           <MenuItem key={choiceKey(entry)} index={i} label={labelOf(entry)} checked={entry === choice} onSelect={() => setHeld({ chosen: choiceKey(entry), picked: true, after: null })} />
         ))}
-      </DropdownContent>
+      </MenuContent>
     </Menu>
   ) : null;
 

@@ -40,6 +40,7 @@ export const tidyingFaultSchema = z.object({
       note: z.string().nullable(),
       resetsAt: z.string().nullable().optional(),
       someLess: z.boolean().optional(),
+      oneModel: z.boolean().optional(),
     }),
   }).nullable(),
   covered: z.boolean(),
@@ -58,7 +59,7 @@ export const alertRefusalSchema = z.object({
 
 export const onboardingPreferencesRecordSchema = z.object({
   maintenanceModel: maintenanceModelRecord.nullable(),
-  maintenanceConsent: z.object({ plan: maintenanceModelRecord, profile: z.string() }).nullable(),
+  maintenanceConsent: z.object({ plan: maintenanceModelRecord, profile: z.string(), sorting: z.literal(true).optional() }).nullable(),
   quietHours: quietHoursRecord,
   alerts: z.object({
     humanBlockingAsks: z.boolean(),

@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { APP } from '../../lib/product.mjs';
+import { insist } from './outside.mjs';
 import { sleep } from './terminal.mjs';
 
 export const PORT = 8470;
@@ -36,12 +37,12 @@ export function listener(port = PORT) {
 }
 
 /** pnpm for the check's own work. The windows a person opens get theirs from what they type. */
-export function pnpmFor(temp) {
+export function pnpmFor(temp, env = process.env) {
   const home = path.join(temp, 'pnpm');
   if (!fs.existsSync(path.join(home, 'bin', 'pnpm'))) {
-    execFileSync('npm', ['install', '-g', '--prefix', home, 'pnpm@10'], { stdio: 'pipe' });
+    insist(() => execFileSync('npm', ['install', '-g', '--prefix', home, 'pnpm@10'], { env, stdio: 'pipe' }));
   }
-  return { ...process.env, PATH: `${path.join(home, 'bin')}:${process.env.PATH}` };
+  return { ...env, PATH: `${path.join(home, 'bin')}:${env.PATH}` };
 }
 
 /** Unpacks the code as an archive into a new folder and builds it there. An existing build is kept. */
@@ -59,7 +60,7 @@ export function buildApp({ repo, folder, temp }) {
   return folder;
 }
 
-/** The login service of `scripts/keep-running.sh`, and what docs/running.md has a person type for it. */
+/** The login service of `scripts/keep-running.sh`, and what a person types for it in the folder of a copy. */
 export const SERVICE = 'command-inbox';
 export const INSTALL = 'sh scripts/keep-running.sh install';
 export const UNINSTALL = 'sh scripts/keep-running.sh uninstall';

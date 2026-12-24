@@ -9,7 +9,7 @@ import type { OnboardingPreferences, OnboardingPreferencesPatch, QuietHoursConfi
 import { StepLayout } from './StepLayout';
 
 /**
- * Screen 6: what may wake the operator, when to stay quiet, and Dusk on a phone. Routine agent turns
+ * The last screen: what may wake the operator, when to stay quiet, and Dusk on a phone. Routine agent turns
  * are always muted here; only blockers and failures reach the phone. "Open Dusk" saves it all.
  */
 export function QuietHoursMobileStep({
@@ -88,27 +88,32 @@ export function QuietHoursMobileStep({
               aria-label="Quiet hours"
               onClick={() => setQuiet({ enabled: !quiet.enabled })}
             />
-            <Clock className="size-3.5" aria-hidden="true" />
-            <span>Quiet from</span>
-            <input
-              type="time"
-              className="onb-time"
-              data-onb-quiet-start
-              aria-label="Quiet hours start"
-              value={quiet.start}
-              disabled={!quiet.enabled}
-              onChange={(e) => setTime('start', e.target.value)}
-            />
-            <span>to</span>
-            <input
-              type="time"
-              className="onb-time"
-              data-onb-quiet-end
-              aria-label="Quiet hours end"
-              value={quiet.end}
-              disabled={!quiet.enabled}
-              onChange={(e) => setTime('end', e.target.value)}
-            />
+            {/* Each word stays beside its time when the line is too short for both. */}
+            <span className="onb-quiet-part">
+              <Clock className="size-3.5" aria-hidden="true" />
+              Quiet from
+              <input
+                type="time"
+                className="onb-time"
+                data-onb-quiet-start
+                aria-label="Quiet hours start"
+                value={quiet.start}
+                disabled={!quiet.enabled}
+                onChange={(e) => setTime('start', e.target.value)}
+              />
+            </span>
+            <span className="onb-quiet-part">
+              to
+              <input
+                type="time"
+                className="onb-time"
+                data-onb-quiet-end
+                aria-label="Quiet hours end"
+                value={quiet.end}
+                disabled={!quiet.enabled}
+                onChange={(e) => setTime('end', e.target.value)}
+              />
+            </span>
           </div>
           <span className="onb-note" data-onb-zone>
             {quiet.enabled

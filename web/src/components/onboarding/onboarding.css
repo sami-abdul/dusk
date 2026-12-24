@@ -30,7 +30,8 @@
   z-index: var(--z-modal, 50);
   display: grid;
   place-items: center;
-  padding: clamp(0px, 3vw, 28px);
+  --gap: clamp(0px, 3vw, 28px);
+  padding: max(var(--gap), var(--edge-top, env(safe-area-inset-top))) max(var(--gap), env(safe-area-inset-right)) max(var(--gap), env(safe-area-inset-bottom)) max(var(--gap), env(safe-area-inset-left));
   background: var(--onb-backdrop);
   outline: none;
 }
@@ -116,6 +117,10 @@
 }
 .onb-dash:disabled {
   cursor: default;
+}
+@media (pointer: coarse) {
+  .onb-dashes { gap: 0; }
+  .onb-dash { padding-inline: 13px; }
 }
 .onb-count {
   font-variant-numeric: tabular-nums;
@@ -494,7 +499,7 @@
 .onb-led-bars > span { width: 7px; height: 2.5px; border-radius: 99px; background: rgb(0 0 0 / 0.2); }
 .onb-led-bars > span[data-on] { background: rgb(0 0 0 / 0.62); }
 
-/* Screen 1: the sample queue */
+/* The sample queue */
 .onb-queue { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 2px; }
 .onb-row {
   width: 100%;
@@ -661,7 +666,7 @@
 .onb-confetti { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
 .onb-confetti > span { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; border-radius: 2px; }
 
-/* Screen 2: how a machine stands, as a dot. The words beside it say the same. */
+/* The connect screen: how a machine stands, as a dot. The words beside it say the same. */
 .onb-live-dot {
   width: 6px;
   height: 6px;
@@ -723,7 +728,7 @@
   background: color-mix(in oklab, var(--u-high-ink) 8%, transparent);
 }
 
-/* Screen 2: pairing a machine directly */
+/* The connect screen: pairing a machine directly */
 .onb-pair-panel {
   display: flex;
   flex-direction: column;
@@ -738,7 +743,7 @@
 .onb-pair-row { display: flex; align-items: center; gap: 6px; width: 100%; }
 .onb-pair-panel > .onb-input { width: 100%; }
 
-/* Screen 3: the machines the threads came from */
+/* The import screen: the machines the threads came from */
 .onb-section-label { font-size: 11.5px; font-weight: 600; color: var(--ink-secondary); margin: 2px 0 6px; }
 .onb-origins { margin-bottom: 12px; }
 .onb-origins > ul { list-style: none; margin: 0; padding: 0; }
@@ -813,13 +818,13 @@
   background-size: 200% 100%;
 }
 
-/* Screen 4: the tidying plan */
+/* The tidying plan */
 .onb-float[data-onb-tidying] { max-width: 448px; }
 .onb-tidy-note { margin: 8px 0 0; font-size: 12px; line-height: 17px; color: var(--ink); }
 .onb-float .plan-none { padding: 14px 0 6px; }
 .onb-link[aria-disabled="true"] { cursor: default; opacity: 0.6; }
 
-/* Screen 5: connectors. The rows and the scan are in connectors/tool-rows.css, which Settings shares. */
+/* Connectors. The rows and the scan are in connectors/tool-rows.css, which Settings shares. */
 .onb-float.tools-float { max-width: 452px; }
 .onb-svc-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .onb-svc {
@@ -841,7 +846,7 @@
 .onb-svc-form .onb-btn { align-self: flex-start; }
 .onb-foot-note { font-size: 11px; color: var(--ink-tertiary); }
 
-/* Screen 6: alerts and the phone */
+/* Alerts and the phone */
 .onb-quiet {
   display: flex;
   flex-wrap: wrap;
@@ -849,6 +854,11 @@
   gap: 8px;
   font-size: 12.5px;
   color: var(--ink-secondary);
+}
+.onb-quiet-part {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 .onb-time {
   border: 1px solid var(--hairline-strong);
@@ -967,7 +977,7 @@
   display: grid;
   grid-template-rows: minmax(0, 1fr);
   place-items: center;
-  padding: 16px;
+  padding: max(16px, var(--edge-top, env(safe-area-inset-top))) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   background: rgb(var(--overlay) / 0.36);
 }
 /* The overlay colour is light in the dark theme, which would lie on the page like fog. */
@@ -1008,7 +1018,13 @@
 /* Phones and narrow windows: one column, the window fills the screen */
 @media (max-width: 760px) {
   .onb-overlay { padding: 0; }
-  .onb-window { width: 100%; height: 100%; border-radius: 0; border: 0; }
+  .onb-window {
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
+    border: 0;
+    padding: var(--edge-top, env(safe-area-inset-top)) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
   .onb-chrome { grid-template-columns: 1fr auto auto; gap: 8px; padding: 10px 10px 6px 14px; }
   .onb-crumb { display: none; }
   .onb-dashes { display: none; }
@@ -1040,13 +1056,13 @@
     background: var(--surface-raised);
   }
   .onb-float .plan-none { padding-bottom: 14px; }
-  /* A card brought into view, by a pick or the Tab key, stops above that foot */
-  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action) { scroll-margin-bottom: 170px; }
+  /* A card brought into view, by a pick or the Tab key, stops above that foot, also where a narrow phone breaks its sentence into more lines */
+  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action) { scroll-margin-bottom: 250px; }
   .onb-foot-plan { flex: none; }
-  .onb-float-foot[data-has-plan] > .onb-btn { justify-content: center; min-height: 40px; }
+  .onb-float-foot[data-has-plan] > .onb-btn { justify-content: center; min-height: 44px; }
 }
 
-/* Screen 2: the list of T3 machines, one row each, and the two ways on */
+/* The connect screen: the list of T3 machines, one row each, and the two ways on */
 .onb-machines { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 10px; }
 .onb-machines-list { display: flex; flex-direction: column; gap: 6px; width: 100%; margin: 0; padding: 0; list-style: none; }
 .onb-machine {
@@ -1074,7 +1090,7 @@
   font-weight: 560;
   line-height: 16px;
 }
-.onb-machine-sub { display: block; font-size: 11.5px; line-height: 1.4; color: var(--ink-secondary); overflow-wrap: anywhere; }
+.onb-machine-sub { display: block; font-size: 11.5px; line-height: 1.4; color: var(--ink-secondary); overflow-wrap: anywhere; text-wrap: pretty; }
 .onb-machine > .onb-pair-panel { max-width: none; }
 .onb-connect-foot { flex-wrap: wrap; }
 .onb-connect-foot > * { min-width: 0; max-width: 100%; }
@@ -1084,5 +1100,6 @@
   :is(.onb-machines, .onb-connect-foot) :is(.onb-btn, .onb-link), [data-onb-pair-toggle],
   .onb-pair-panel :is(.onb-btn, .onb-input, .onb-segment > button) { min-height: 44px; }
   .onb-pair-panel .onb-segment > button { padding-inline: 16px; }
+  .onb-chrome .onb-link { min-width: 44px; justify-content: flex-end; }
   .onb-pair-panel .onb-input { font-size: 16px; }
 }

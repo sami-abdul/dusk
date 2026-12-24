@@ -28,7 +28,7 @@ Asked of 0.1.17 and 0.1.18-nightly.20261223, which gave the same answers. Where 
 
 | Scope | Methods |
 |---|---|
-| `orchestration:read` | `server.getConfig`, `peerLinks.names`, `subscribeServerConfig`, `getThreadProjection`, `subscribeShell`, `subscribeThread` |
+| `orchestration:read` | `server.getConfig`, `server.refreshProviders`, `peerLinks.names`, `subscribeServerConfig`, `getThreadProjection`, `subscribeShell`, `subscribeThread` |
 | `orchestration:operate` | `dispatchCommand` |
 | `access:read` | `peerLinks.list` |
 | `access:write` | `peerLinks.pairClient` |
@@ -43,13 +43,19 @@ Asked of 0.1.17 and 0.1.18-nightly.20261223, which gave the same answers. Where 
 - T3 looks in this order: turned off, unknown, ended, less than full access, not reached, other T3 too old. Every access below `full-access` gets `link_access`.
 - T3 0.1.11 and older offer `peerLinks` and answer `peerLinks.list`. They do not know `peerLinks.names` and `peerLinks.pairClient`, which came with 0.1.12 and `linkClientPairing`, and answer them as any unknown method.
 
+### Plans
+
+- `server.getConfig` and the first message of `subscribeServerConfig` list every program T3 knows, also those that nobody ever used. After that `providerStatuses` brings the whole list again when something in it changes.
+- `auth.status` is `authenticated`, `unauthenticated` or `unknown`. Before T3 has looked, `installed` is false and `status` is `warning`. With the status `error` it has looked and found no program.
+- `server.refreshProviders` with an `instanceId` has T3 ask that program anew, and answers with the whole list.
+
 ### The list of threads
 
 - `subscribeShell` sends the whole list once. After that come `thread.updated`, `thread.removed`, `project.updated` and `project.removed`.
 - Later messages of the kind `snapshot` bring `resolvedRepositoryIdentityRoots` and **no threads**. T3 sends one to everybody when any client opens the list more than a minute after it last read the repositories. A client that takes them for the whole list loses every thread.
 - Dusk asks with `omitIdleSubagents` and `omitOlderSettled`. T3 then leaves out subagents that do nothing and settled threads beyond the 25 newest. Such a thread comes as `thread.updated` once something happens in it. A subagent that goes on while the client does not know the thread it came from brings the whole list again. T3 0.1.0 and 0.1.2 leave out nothing.
 - Archiving and deleting both arrive as `thread.removed`.
-- A row's `status` is the one of its latest turn, or `idle` when there was none. `latestRunId` names that turn, and `latestRunStartedAt` is empty only when it never started. While a message waits behind a turn that runs, the row says `queued`, and only `activeRunId` names the one that runs.
+- A row's `status` is the one of its latest turn, or `idle` when there was none. `latestRunId` names that turn, and `latestRunStartedAt` is empty only when it never started. While a message waits behind a turn that runs, the row says `queued`, and only `activeRunId` names the one that runs. When that turn fails, T3 holds what waits until a person sends the next message. Until then the held turns stay `queued` with `queueHeld: true`, and the row says `failed` and names the turn that failed.
 - `latestVisibleMessage` is always `null`. A thread's own messages come from reading the thread.
 - `pendingRuntimeRequest` holds one request at most.
 
@@ -59,8 +65,13 @@ Asked of 0.1.17 and 0.1.18-nightly.20261223, which gave the same answers. Where 
 - Turns come in the order they were asked for. Messages come turn by turn, and in a turn in the order they stand there. So two messages of one moment, which T3 often has, never change places between two reads.
 - A message that waits for its turn comes last, and later after the turn it waited for. It keeps the time it was written, so it can be older than the message above it.
 - Every message of the agent names its turn in `runId`, but in the thread of a subagent, where it is `null`. An older copy of a message has the same `createdAt`, an earlier `updatedAt` and `streaming: true`.
-- An agent's message is done when the next one begins or the turn ends, and its `updatedAt` is that moment. When a person writes into the running turn, the message above theirs is done a moment after theirs was written.
+- An agent's message is done when the agent goes on, with another one or with a tool, or when the turn ends, and its `updatedAt` is that moment. When a person writes into the running turn, the message above theirs is done a moment after theirs was written.
 - `subscribeThread` sends a `snapshot` with `projection`, then one `event` for each step.
+- Neither of the two holds all of a long thread, and neither says that something is missing. What Dusk no longer sees in a read can still be there, and an ask that waits is only over when something says so.
+  - `getThreadProjection` with `acceptPrunedOffWindowMessages`, as Dusk asks, looks at the 75 newest items, and at fewer when those are more than about a megabyte together. A message is one, and so is each use of a tool and the end of a turn. It goes back no further than the tenth newest turn that a person started. From before that it adds what each turn that it looked at began with, the last thing the agent finished saying in it, what it says just now, and the newest message that anybody sent the agent. So after a question, one more word and 80 tools in one turn, a read has what the turn began with and that word, also while the turn runs. It has the last thing said in the newest turn that ended, too, when T3 saved the files of the folder after that turn. So an ask at the end of a turn stays in a read during one long turn after it, and can be missing during a second one.
+  - The first value of `subscribeThread` with `acceptBoundedSnapshot` looks at up to 500 items in the same way, or at 75 when none of the 500 is a message of a person that started a turn. It has every message of a turn that runs, and of other turns only those among the items: none at all once a turn with 520 tools is over.
+  - What comes from before the items stands behind the rest, by when it was written. `runs` has the turns it looked at, those that run, the newest one and the one with the last plan, so a gap in it proves nothing.
+- T3 deletes no message. When a person goes back in a thread, each turn after that point becomes `rolled_back`, with that moment as its end, and the list says so of the newest one. Until another turn begins, a read has the newest such turn, with what it began with and its last word, and nothing of the others. The last turn that stands is there too. So what the agent wrote between the ends of those two is undone, whichever turn it was in.
 - The steps of a turn: `run.created` with starting, the person's `message.updated`, `run.updated` with running, the agent's `message.updated` while it writes and when it is done, `run.updated` with completed. `checkpoint.captured` and one more `run.updated` with completed follow up to a second later, also when the next turn has begun by then.
 
 ### Commands

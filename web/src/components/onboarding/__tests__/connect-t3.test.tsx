@@ -1,12 +1,14 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BRAND, type MachineConnection, type SetupMap, type SetupMapMachine } from '@dusk/shared';
+import { BRAND, type MachineConnection, type RouteKind, type SetupMap, type SetupMapMachine } from '@dusk/shared';
 import { MACHINES_MOVING_MS, MACHINES_RECHECK_MS, useMachines, type Machines, type MachinesApi } from '@/hooks/use-machines';
 import { ApiError } from '@/lib/api';
 import { connectedCount, findMachines, isRead, machineButton, machineText } from '@/lib/machines';
 import { NoAnswerError } from '@/lib/reach';
 import { connectPlan, EXAMPLE_MACHINES } from '../connect-step';
 import { CONNECT_COPY, ConnectT3Step } from '../ConnectT3Step';
+import { ConnectorsStep } from '../ConnectorsStep';
+import { TIDYING_STEP, TOOLS_STEP } from '../flow-state';
 import { ImportPreviewStep } from '../ImportPreviewStep';
 import { CONNECTING_RESCAN_FOR_MS, CONNECTING_RESCAN_MS, OnboardingFlow, READ_ONLY_NOTE, UNPAIRED_NOTE } from '../OnboardingFlow';
 import type { OnboardingMode } from '../onboarding-types';
@@ -72,6 +74,11 @@ describe('what step 2\'s buttons do', () => {
     expect(plan([here, withState(studio, joined), withState(attic, asleep)])).toEqual({
       main: { kind: 'connect', ids: ['env-attic'], label: 'Try again' }, without: 'Go on without Attic',
     });
+    // Another one that is on its way by itself, as after Tailscale came on, holds up none that can be connected now.
+    expect(plan([here, withState(attic, working), studio])).toEqual({
+      main: { kind: 'connect', ids: ['env-studio'], label: 'Connect Studio' }, without: 'Go on without 2 machines',
+    });
+    expect(plan([here, withState(attic, working), withState(studio, asleep)])).toMatchObject({ main: { kind: 'wait' } });
     // One that has not been tried yet comes first, and the failed one keeps its own button.
     expect(plan([here, studio, withState(attic, asleep)])).toMatchObject({
       main: { ids: ['env-studio'], label: 'Connect Studio' }, without: 'Go on without 2 machines',
@@ -130,7 +137,7 @@ describe('how a machine stands, in words', () => {
       const m = { ...withState(studio, connection), paired };
       return [machineText(m), machineButton(m)];
     };
-    expect(say(ready)).toEqual(['Not connected yet', 'Connect']);
+    expect(say(ready)).toEqual(['Connects over Tailscale. After that, T3 Connect works too, if it is on there.', 'Connect']);
     expect(say(working)).toEqual(['Connecting…', null]);
     expect(say(joined, true)).toEqual(['Connected over Tailscale', null]);
     expect(say({ ...joined, route: 't3_connect' }, true)).toEqual(['Connected over T3 Connect', null]);
@@ -144,6 +151,30 @@ describe('how a machine stands, in words', () => {
     expect(say({ state: 'off', route: null, fix: null }, true)).toEqual(['Turned off.', null]);
     // This device needs no route name, because there is only one.
     expect(machineText(here)).toBe('Connected');
+    expect(machineText(newHere)).toBe('Not connected yet');
+  });
+
+  it('says before a press which way it goes, and what T3 Connect does afterwards', () => {
+    const way = (...kinds: RouteKind[]) => machineText({ ...studio, routes: kinds.map((kind) => ({ kind, origin: null })) });
+    const after = 'After that, T3 Connect works too, if it is on there.';
+    expect(way('tailscale')).toBe(`Connects over Tailscale. ${after}`);
+    expect(way('lan', 'tailscale')).toBe(`Connects over Tailscale or LAN. ${after}`);
+    // T3 has its T3 Connect address already, so the first connection needs nothing else.
+    expect(way('t3_connect', 'tailscale')).toBe('Connects over Tailscale or T3 Connect.');
+    expect(way('t3_connect')).toBe('Connects over T3 Connect.');
+    // T3 only named it so far.
+    expect(way()).toBe('Not connected yet');
+  });
+
+  it('says what takes over when the route in use stops, and which better one it switches to', () => {
+    const uses = (connection: Partial<MachineConnection>) => machineText(withState(studio, { ...joined, ...connection }));
+    expect(uses({ reserve: ['t3_connect'] })).toBe('Connected over Tailscale. T3 Connect takes over if that stops.');
+    expect(uses({ reserve: ['lan', 't3_connect'] })).toBe('Connected over Tailscale. LAN or T3 Connect takes over if that stops.');
+    expect(uses({ route: 't3_connect', better: 'tailscale' })).toBe('Connected over T3 Connect. Switches to Tailscale when that answers.');
+    expect(uses({ route: 'lan', reserve: ['t3_connect'], better: 'tailscale' }))
+      .toBe('Connected over LAN. T3 Connect takes over if that stops. Switches to Tailscale when that answers.');
+    // LAN answers already, so for the moment until it is in use it is also the one that would take over.
+    expect(uses({ route: 't3_connect', reserve: ['lan'], better: 'lan' })).toBe('Connected over T3 Connect. Switches to LAN when that answers.');
   });
 
   it('counts the connected ones, and finds a machine by its name or by the one that links to it', () => {
@@ -339,6 +370,19 @@ describe('step 2 in setup', () => {
   const main = (flow: Mounted) => byType(flow.view(), ConnectT3Step) as unknown as Parameters<typeof ConnectT3Step>[0];
   const scans = () => http.mock.calls.filter(([url]) => String(url) === '/api/onboarding/scan-preview').map(([, init]) => JSON.parse(String(init?.body)) as { refresh: boolean });
 
+  const tidying = (flow: Mounted) => byType(flow.view(), TidyingStep) as unknown as Parameters<typeof TidyingStep>[0];
+  /** From the plans to the tools, with a plan picked. */
+  async function pickAPlan(flow: Mounted) {
+    await call(tidying(flow).onPick, codexPick);
+    await call(tidying(flow).onContinue);
+  }
+  /** From the plans to the screen that shows what came in. */
+  async function toWork(flow: Mounted) {
+    await pickAPlan(flow);
+    await call(byType(flow.view(), ConnectorsStep).onContinue);
+    await settle();
+  }
+
   /** Setup at step 2 of a first run, over a server that keeps the machines. */
   async function atConnect(machines: SetupMapMachine[], { mode = 'first-run' as OnboardingMode, looking = false } = {}) {
     vi.useFakeTimers();
@@ -388,7 +432,7 @@ describe('step 2 in setup', () => {
     set('env-studio', joined);
     await later(MACHINES_MOVING_MS);
     expect(step(flow)).toBe(3);
-    // The import screen reads T3 again, so the new machine's threads are there.
+    // T3 is read again, so the new machine's threads are there.
     expect(scans()).toEqual([{ refresh: false }, { refresh: true }]);
   });
 
@@ -403,6 +447,21 @@ describe('step 2 in setup', () => {
     await later(MACHINES_MOVING_MS);
     expect(step(flow)).toBe(2);
     expect(main(flow).plan.main.label).toBe('Connect Studio');
+  });
+
+  it('moves on once all are connected, also when one came to the list meanwhile and was connected from its row', async () => {
+    const { flow, state, set } = await atConnect([newHere]);
+    await call(main(flow).onContinue);
+    state.map = { ...state.map, machines: [...state.map.machines, studio] };
+    await later(MACHINES_MOVING_MS);
+    expect(main(flow).plan.main.label).toBe('Connect Studio');
+    await call(() => main(flow).machines.connect(['env-studio']));
+    set('env-here', { ...joined, route: 'local' });
+    await later(MACHINES_MOVING_MS);
+    expect(step(flow)).toBe(2);
+    set('env-studio', joined);
+    await later(MACHINES_MOVING_MS);
+    expect(step(flow)).toBe(3);
   });
 
   it('keeps what failed on screen with its reason, and goes on without it only by the button that says so', async () => {
@@ -445,7 +504,7 @@ describe('step 2 in setup', () => {
     await call(main(flow).onWithout);
     expect(step(flow)).toBe(3);
     // Coming back later, the marker connects as the button does, whatever was chosen before.
-    await call(byType(flow.view(), ImportPreviewStep).onBack);
+    await call(tidying(flow).onBack);
     await click(byAttr(flow.view(), 'data-onb-dash', 3));
     await settle();
     expect(presses()).toHaveLength(2);
@@ -465,7 +524,7 @@ describe('step 2 in setup', () => {
     set('env-studio', joined);
     await later(MACHINES_MOVING_MS);
     expect(scans().slice(reads)).toEqual([{ refresh: true }]);
-    expect(byType(flow.view(), ImportPreviewStep).scan).toMatchObject({ status: 'ready' });
+    expect(tidying(flow).flow.scan).toMatchObject({ status: 'ready' });
     expect(step(flow)).toBe(3);
   });
 
@@ -473,17 +532,16 @@ describe('step 2 in setup', () => {
     const { flow, set } = await atConnect([newHere]);
     await call(main(flow).onContinue);
     await call(main(flow).onWithout);
-    await call(byType(flow.view(), ImportPreviewStep).onContinue);
     await settle();
-    expect(step(flow)).toBe(4);
-    await call(byType(flow.view(), TidyingStep).onPick, codexPick);
+    expect(step(flow)).toBe(TIDYING_STEP);
+    await call(tidying(flow).onPick, codexPick);
     const reads = scans().length;
     set('env-here', { ...joined, route: 'local' });
     await later(MACHINES_MOVING_MS);
     expect(scans().slice(reads)).toEqual([{ refresh: true }]);
     expect(flow.markup()).toContain('Tidy with Codex');
     expect(flow.markup()).not.toContain(UNPAIRED_NOTE);
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TIDYING_STEP);
   });
 
   it('stays where the person went when a press ends after they left', async () => {
@@ -556,21 +614,21 @@ describe('step 2 in setup', () => {
   it('asks the same question from the marker of every later step, and then opens that step', async () => {
     const { flow, set, presses } = await atConnect([here, withState(studio, asleep)]);
     await call(main(flow).onWithout);
-    await call(byType(flow.view(), ImportPreviewStep).onContinue);
-    expect(step(flow)).toBe(4);
+    await pickAPlan(flow);
+    expect(step(flow)).toBe(TOOLS_STEP);
     await click(byAttr(flow.view(), 'data-onb-dash', 2));
-    await click(byAttr(flow.view(), 'data-onb-dash', 4));
+    await click(byAttr(flow.view(), 'data-onb-dash', TOOLS_STEP));
     await settle();
     expect(presses()).toEqual(['connect env-studio']);
     expect(step(flow)).toBe(2);
     set('env-studio', asleep);
     await later(MACHINES_MOVING_MS);
     expect(step(flow)).toBe(2);
-    await click(byAttr(flow.view(), 'data-onb-dash', 4));
+    await click(byAttr(flow.view(), 'data-onb-dash', TOOLS_STEP));
     await settle();
     set('env-studio', joined);
     await later(MACHINES_MOVING_MS);
-    expect(step(flow)).toBe(4);
+    expect(step(flow)).toBe(TOOLS_STEP);
   });
 
   describe('a machine whose threads come late', () => {
@@ -587,6 +645,7 @@ describe('step 2 in setup', () => {
     it('shows them on the import screen once it wakes up, though another machine brought its own', async () => {
       const { flow, set, state } = await atConnect([here, withState(studio, asleep)]);
       await call(main(flow).onWithout);
+      await toWork(flow);
       expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop'] });
       const before = scans().length;
       await pass(MACHINES_RECHECK_MS * 3);
@@ -608,6 +667,7 @@ describe('step 2 in setup', () => {
     it('waits for them a minute at most, then says they come in by themselves', async () => {
       const { flow, state } = await atConnect([here, withState(studio, joined)]);
       await call(main(flow).onContinue);
+      await toWork(flow);
       state.sending = ['env-studio'];
       await call(preview(flow).onRescan);
       await settle();
@@ -628,6 +688,7 @@ describe('step 2 in setup', () => {
     it('brings them when the machine comes back long after that minute, though T3 cannot be read just then', async () => {
       const { flow, set, state } = await atConnect([here, withState(studio, joined)]);
       await call(main(flow).onContinue);
+      await toWork(flow);
       expect(shown(flow)).toEqual({ status: 'ready', read: ['Laptop', 'Studio'] });
       set('env-studio', asleep);
       await pass(MACHINES_RECHECK_MS);
@@ -660,7 +721,7 @@ describe('step 2 in setup', () => {
     expect(step(flow)).toBe(3);
     expect(scans()).toEqual([{ refresh: false }]);
     expect(flow.markup()).toContain(UNPAIRED_NOTE);
-    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    await pickAPlan(flow);
     expect(flow.markup()).toContain(UNPAIRED_NOTE);
     // The person opens T3, comes back and presses Try again.
     await click(byAttr(flow.view(), 'data-onb-dash', 2));

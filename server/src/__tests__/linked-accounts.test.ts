@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { BRAND } from '@dusk/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig, STARTING_WORKSPACES } from '../config.js';
 import { createConnectorRuntime } from '../connectors/index.js';
@@ -25,7 +26,7 @@ import {
   type LinkedHttpRequest,
 } from '../linked-accounts/index.js';
 import type { PushService } from '../services/push.js';
-import type { CommsItem } from '../types.js';
+import type { CommsItem, RuntimeConfig } from '../types.js';
 import type { VoiceService } from '../services/voice.js';
 import { SyncEngine } from '../sync.js';
 
@@ -256,7 +257,8 @@ describe('linked-account feed', () => {
       });
       await started.promise;
       generation++;
-      await vi.advanceTimersByTimeAsync(4100);
+      // Its time, and the moment it then has to hand over what it found.
+      await vi.advanceTimersByTimeAsync(4600);
       const result = await feed;
       expect(result.changedConnectorIds.has('slack')).toBe(true);
       expect(result.generations.has('slack')).toBe(false);
@@ -568,22 +570,103 @@ describe('new installs with no settings files', () => {
     expect(seen.some((u) => u.endsWith('/api/v1/users/me/'))).toBe(true);
   });
 
-  it('a Plane key from the settings file keeps matching the configured operator, and never asks who owns it', async () => {
-    const { config, root } = testConfig();
-    const envFile = path.join(root, 'plane.env');
-    fs.writeFileSync(envFile, 'PLANE_API_KEY=file-key\n');
-    const seen: string[] = [];
+  describe('a Plane key from the settings file', () => {
+    const ROBIN = { id: 'u1', display_name: 'Robin Okafor', email: 'robin@northwind.example' };
+    const DANA = { id: 'u2', display_name: 'Dana Reyes', email: 'dana@northwind.example' };
+    const REPAIR = `Put your Plane email into workspaces.json as "operatorEmail", then start ${BRAND.name} again.`;
+    const danas = () => Response.json({ id: 'u2' });
+
+    /** Reads one issue of Robin and one of Dana with that key. `owner` is what Plane says about whose key it is. */
+    async function read(settings: Partial<RuntimeConfig>, { people = [ROBIN, DANA], owner = danas }: { people?: unknown[]; owner?: () => Response } = {}) {
+      const { config, root } = testConfig();
+      const planeEnvFile = path.join(root, 'plane.env');
+      fs.writeFileSync(planeEnvFile, 'PLANE_API_KEY=file-key\n');
+      let asked = false;
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+        const { pathname } = new URL(url);
+        if (pathname === '/api/v1/users/me/') {
+          asked = true;
+          return owner();
+        }
+        if (pathname.endsWith('/members/')) return Response.json(people);
+        if (pathname.endsWith('/projects/')) return Response.json({ results: [{ id: 'p1', name: 'Operations', identifier: 'OPS' }] });
+        if (pathname.endsWith('/states/')) return Response.json({ results: [{ id: 's1', name: 'Todo', group: 'unstarted' }] });
+        return Response.json({ results: ['u1', 'u2'].map((who, i) => ({ id: `i${i + 1}`, sequence_id: i + 1, name: 'Renew the certificate', state: 's1', assignees: [who] })) });
+      }));
+      const { items, error, why, repair } = await collectPlaneTrackers(
+        { ...config, planeEnvFile, planeBaseUrl: 'https://plane.example.test', planeWorkspaceSlug: 'team', operatorEmail: '', ...settings }, null
+      );
+      return { mine: items.filter((item) => item.ownerBucket === 'me').map((item) => item.issueKey), error, why, repair, asked };
+    }
+
+    it('says itself whose it is when the settings name nobody', async () => {
+      // A new install has these two words for the person, which name nobody in Plane.
+      for (const operatorNames of [['me', 'you'], []]) {
+        expect(await read({ operatorNames })).toMatchObject({ mine: ['OPS-2'], error: null, asked: true });
+      }
+    });
+
+    it('brings the items of whom the settings name, and is never asked whose it is', async () => {
+      expect(await read({ operatorNames: ['Robin'] })).toMatchObject({ mine: ['OPS-1'], error: null, asked: false });
+      expect(await read({ operatorNames: ['me', 'you'], operatorEmail: ROBIN.email })).toMatchObject({ mine: ['OPS-1'], error: null, asked: false });
+    });
+
+    it('says what to set when nobody in Plane fits, and never takes the owner of the key instead', async () => {
+      // A name too short to look for names somebody all the same.
+      for (const settings of [{ operatorNames: ['Lee Park'] }, { operatorNames: ['Li'] }, { operatorNames: [], operatorEmail: 'lee@northwind.example' }]) {
+        expect(await read(settings)).toEqual({
+          mine: [], error: 'Plane operator could not be matched in members', asked: false,
+          why: `Nobody in Plane has the name or email you set. ${REPAIR}`, repair: REPAIR,
+        });
+      }
+    });
+
+    it('says what to set when several people in Plane fit', async () => {
+      const smith = { id: 'u3', display_name: 'Dana Smith', email: 'smith@northwind.example' };
+      expect(await read({ operatorNames: ['Dana'] }, { people: [DANA, smith] })).toMatchObject({
+        mine: [], error: 'Plane operator match is ambiguous across multiple members',
+        why: `Several people in Plane have the name you set. ${REPAIR}`, repair: REPAIR,
+      });
+    });
+
+    it('says what to set when Plane does not know whose key it is', async () => {
+      // An older Plane has no such page, a key may not be allowed to ask, and it may belong to somebody who is not listed.
+      const silent = [404, 403].map((status) => () => new Response('', { status }));
+      for (const owner of [...silent, () => Response.json({}), () => Response.json({ id: 'u9' })]) {
+        expect(await read({ operatorNames: [] }, { owner })).toMatchObject({
+          mine: [], error: 'Plane operator could not be matched in members',
+          why: `${BRAND.name} cannot tell which person in Plane you are. ${REPAIR}`, repair: REPAIR,
+        });
+      }
+    });
+
+    it('asks nothing of the person while Plane only fails to say whose key it is', async () => {
+      const unreachable = () => { throw new TypeError('fetch failed'); };
+      for (const owner of [() => new Response('', { status: 500 }), () => new Response('', { status: 429 }), unreachable]) {
+        const result = await read({ operatorNames: [] }, { owner });
+        expect(result.error).toMatch(/^Plane users\/me unavailable/);
+        expect([result.why, result.repair]).toEqual([undefined, undefined]);
+      }
+    });
+  });
+
+  it('a linked Plane key whose owner cannot be read just now asks nothing of the person, also when several fit the name', async () => {
+    const { config } = testConfig();
+    let owner = () => new Response('', { status: 503 });
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      seen.push(url);
-      if (url.includes('/members/')) return new Response(JSON.stringify([{ id: 'u1', display_name: 'Someone' }]), { status: 200 });
-      return new Response(JSON.stringify({ results: [] }), { status: 200 });
+      if (url.endsWith('/api/v1/users/me/')) return owner();
+      if (url.includes('/members/')) return Response.json([{ id: 'u1', display_name: 'Dana Smith' }, { id: 'u2', display_name: 'Dana Reyes' }]);
+      return Response.json({ results: [] });
     }));
-    const res = await collectPlaneTrackers(
-      { ...config, planeEnvFile: envFile, planeBaseUrl: 'https://plane.example.test', planeWorkspaceSlug: 'team', operatorEmail: '', operatorNames: [] },
-      null
+    const read = () => collectPlaneTrackers(
+      { ...config, operatorEmail: '', operatorNames: ['Dana'] },
+      { headers: { 'X-API-Key': 'linked-plane' }, workspace: 'team', baseUrl: 'https://plane.example.test' }
     );
-    expect(res.error).toMatch(/could not be matched/);
-    expect(seen.some((u) => u.includes('/users/me/'))).toBe(false);
+    const failed = await read();
+    expect(failed.error).toMatch(/^Plane users\/me unavailable/);
+    expect(failed.why).toBeUndefined();
+    owner = () => Response.json({ id: 'u2' });
+    expect((await read()).error).toBeNull();
   });
 
   it('Workstreams reads with a linked Linear key when no settings file holds one, and the file wins when it does', async () => {

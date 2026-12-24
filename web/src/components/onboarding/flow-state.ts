@@ -4,7 +4,10 @@ import {
   mergePreferences,
   onboardingStepNumber,
   ONBOARDING_STEP_COUNT,
+  ONBOARDING_STEPS,
   samePlan,
+  savedStep,
+  stepSavedAs,
   type MaintenanceConsent,
   type MaintenanceModelCandidate,
   type MaintenanceModelConfig,
@@ -19,6 +22,8 @@ import {
 export const TIDYING_STEP = onboardingStepNumber('tidying');
 /** The screen that connects tools. */
 export const TOOLS_STEP = onboardingStepNumber('connectors');
+/** The screen that shows what came in from T3. */
+export const WORK_STEP = onboardingStepNumber('workstreams');
 
 /** The flow's state: where the operator is, the choices so far, the scan and the final save. */
 export interface FlowState {
@@ -65,8 +70,11 @@ export function clampStep(step: number): number {
 
 /** A first run picks up at the saved screen; a replay always starts at the sample inbox. */
 export function startStep(state: OnboardingStateDto | null, firstRun: boolean): number {
-  return firstRun && state?.status === 'in_progress' ? clampStep(state.currentStep) : 1;
+  return firstRun && state?.status === 'in_progress' ? onboardingStepNumber(stepSavedAs(state.currentStep)) : 1;
 }
+
+/** The number to save for the screen at this place. */
+export const savedPlace = (step: number): number => savedStep(ONBOARDING_STEPS[clampStep(step) - 1].id);
 
 /**
  * How setup opens. Only a setup picked up in the middle shows the plan the person agreed to in it as
@@ -136,7 +144,7 @@ export function tidyingAnswer(state: Pick<FlowState, 'scan' | 'pick' | 'prefs'>)
 
 /**
  * Whether a step dash opens its screen: any screen reached before, except those past the tidying step
- * while the person stands at or before it and the plan on it is not the one agreed to.
+ * while the person stands at or before it and has not agreed to what its button says now.
  */
 export function canOpen(state: FlowState, step: number): boolean {
   if (step > state.furthest) return false;
@@ -144,7 +152,10 @@ export function canOpen(state: FlowState, step: number): boolean {
   const answer = tidyingAnswer(state);
   if (answer?.kind === 'later') return state.later;
   if (state.elsewhere !== null || !samePlan(agreedPlan(state.prefs), state.pick)) return false;
-  if (answer?.kind === 'agree') return answer.consent.profile === state.prefs.maintenanceConsent?.profile;
+  if (answer?.kind === 'agree') {
+    const agreed = state.prefs.maintenanceConsent;
+    return answer.consent.profile === agreed?.profile && answer.consent.sorting === agreed.sorting;
+  }
   return answer?.kind === 'keep' || tidyingOffer(state.scan).kind === 'reading';
 }
 

@@ -112,6 +112,8 @@ export interface InboxCard {
   appliedRuleIds: string[];
   metadata: Record<string, unknown>;
   updatedAt: string;
+  /** When the person opened this card again by hand. Only what came later closes it. */
+  reopenedAt?: string;
 }
 
 export interface OpenPullRequest {
@@ -330,6 +332,8 @@ export interface ThreadMessageItem {
   createdAt: string;
   text: string;
   truncated?: boolean;
+  /** Only for one message with its whole text: a hash of it, to tell whether a card's question has the same words. */
+  textHash?: string;
   deliveryState?: UserMessageDeliveryState;
 }
 
@@ -392,6 +396,8 @@ export interface AutomationSettingsState {
   suggestedPlan: AutomationSuggestedPlan | null;
   /** The T3 profile on disk when these settings were read. A pick made from this page names it back. */
   profile: string;
+  /** The person agreed that the plan in use also sorts their work: see `MaintenanceConsent.sorting`. */
+  sorting: boolean;
 }
 
 export interface AutomationSuggestedPlan {

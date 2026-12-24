@@ -122,8 +122,18 @@ jobs:
           # When someone runs a job again, its new result takes the place of the old one.
           overwrite: true
 
+  # GitHub also cancels a job that has used up its time, and that one failed. This job runs only when
+  # somebody stopped the whole run.
+  stopped:
+    needs: mac
+    if: ${{ cancelled() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "This run was stopped."
+
   outcome:
-    needs: [plan, mac]
+    needs: [plan, mac, stopped]
     if: ${{ always() && github.event.repository.visibility == 'public' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -150,5 +160,6 @@ jobs:
         env:
           PARTS: ${{ needs.plan.outputs.parts || inputs.parts }}
           MACS: ${{ needs.mac.result }}
+          STOPPED: ${{ needs.stopped.result == 'success' }}
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { BRAND } from '@dusk/shared';
 import type { ConnectorSetupResponse, ConnectorSetupService, HealthCheck, TrackerItem } from '@dusk/shared/types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { GhSignIn } from '../adapters/gh-cli.js';
@@ -9,6 +10,7 @@ import { ConnectorStore } from '../connectors/store.js';
 import { createApp } from '../index.js';
 import { linkedHealthCheck, ToolReads, type LinkedHttpResponse } from '../linked-accounts/index.js';
 import { personToday } from '../person-time.js';
+import type { RuntimeConfig } from '../types.js';
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -75,7 +77,7 @@ describe('the count from what the inbox holds', () => {
 
   it('does not call a key refused because one project refused it', () => {
     const plane = (summary: string): HealthCheck => ({ ...linkedHealthCheck('plane', 'broken', summary, AT), id: 'connector:plane' });
-    expect(counted([], [], [plane('Plane partial sync failed (OPS issues HTTP 403)')])('plane')).toContain('could not read Plane');
+    expect(counted([], [], [plane('Plane sync failed (OPS issues refused)')])('plane')).toContain('could not read Plane');
     expect(counted([], [], [plane('Plane projects HTTP 401')])('plane')).toBe('refused');
   });
 
@@ -91,7 +93,10 @@ describe('a connected tool in a running app', () => {
   });
 
   /** Everything outside is faked: GitHub answers with `github()`, Linear and Plane with `tracker()`. */
-  async function start(opts: { github?: () => LinkedHttpResponse | Promise<LinkedHttpResponse>; tracker?: (url: string) => Response | Promise<Response>; linearKey?: boolean; planeKey?: boolean } = {}) {
+  async function start(opts: {
+    github?: () => LinkedHttpResponse | Promise<LinkedHttpResponse>; tracker?: (url: string) => Response | Promise<Response>;
+    linearKey?: boolean; planeKey?: boolean; settings?: Partial<RuntimeConfig>;
+  } = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-tool-intake-'));
     tempDirs.push(root);
     const linearEnvFile = path.join(root, 'linear.env');
@@ -104,7 +109,7 @@ describe('a connected tool in a running app', () => {
       configOverride: {
         t3EnvironmentId: 'env-test', t3DataDir: root, t3HistoryBin: path.join(root, 'no-t3-history'),
         wattsonDir: '', vaultDir: '', t3WatchEntry: '', linearEnvFile, planeEnvFile,
-        linearEnvVar: 'LINEAR_API_KEY', planeBaseUrl: '', planeWorkspaceSlug: '',
+        linearEnvVar: 'LINEAR_API_KEY', planeBaseUrl: '', planeWorkspaceSlug: '', ...opts.settings,
       },
       connectors: {
         vaultDir: null, masterKey: crypto.randomBytes(32), syncOnConnect: true,
@@ -244,6 +249,32 @@ describe('a connected tool in a running app', () => {
     }
   });
 
+  it('counts the issues of the owner of a Plane key, and says what is missing when nobody there fits the settings', async () => {
+    const tracker = (url: string) => {
+      const { pathname } = new URL(url);
+      if (pathname === '/api/v1/users/me/') return Response.json({ id: 'u1' });
+      if (pathname.endsWith('/members/')) return Response.json([{ id: 'u1', display_name: 'Dana Reyes', email: 'dana@northwind.example' }]);
+      if (pathname.endsWith('/projects/')) return Response.json({ results: [{ id: 'p1', name: 'Operations', identifier: 'OPS' }] });
+      if (pathname.endsWith('/states/')) return Response.json({ results: [{ id: 's1', name: 'Todo', group: 'unstarted' }] });
+      return Response.json({ results: [{ id: 'i1', sequence_id: 1, name: 'Renew the certificate', state: 's1', assignees: ['u1'] }] });
+    };
+    const settings = { planeBaseUrl: 'https://plane.example.test', planeWorkspaceSlug: 'team' };
+    const lines = async (more: Partial<RuntimeConfig>) => {
+      const app = await start({ planeKey: true, tracker, settings: { ...settings, ...more } });
+      try {
+        await app.sync.syncNow(false);
+        return (await app.tool('plane')).intake;
+      } finally {
+        await app.app.close();
+      }
+    };
+    expect(await lines({})).toEqual({ state: 'read', line: '1 open issue is assigned to you' });
+    expect(await lines({ operatorEmail: 'lee@northwind.example' })).toEqual({
+      state: 'failed',
+      line: `Nobody in Plane has the name or email you set. Put your Plane email into workspaces.json as "operatorEmail", then start ${BRAND.name} again.`,
+    });
+  });
+
   it('reads Linear with the key in its settings file, and asks for a new one when Linear refuses it', async () => {
     const node = (id: string, dueDate: string | null) => ({
       id, identifier: id.toUpperCase(), title: 'Ship the fix', dueDate, priority: 2, url: null, updatedAt: '2026-12-01T00:00:00.000Z',
@@ -264,10 +295,10 @@ describe('a connected tool in a running app', () => {
       expect(await app.tool('linear')).toMatchObject({ status: 'connected', authMode: 'settings_file', intake: { state: 'reading' } });
       await app.sync.syncNow(false);
       expect((await app.tool('linear')).intake).toEqual({ state: 'read', line: '2 open issues are assigned to you, 1 is due' });
-      // An answer with one odd issue still brought the others.
+      // An answer with one odd issue still brought the others, and says so.
       nodes = [...nodes, { title: 'No id' }];
       await app.sync.syncNow(false);
-      expect((await app.tool('linear')).intake?.line).toBe('2 open issues are assigned to you, 1 is due');
+      expect((await app.tool('linear')).intake).toEqual({ state: 'read', line: '2 open issues are assigned to you, 1 is due. 1 open issue could not be read.' });
       status = 503;
       await app.sync.syncNow(false);
       expect((await app.tool('linear')).intake?.state).toBe('failed');

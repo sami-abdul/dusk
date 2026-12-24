@@ -1,24 +1,24 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, CheckCheck, Clock, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { ArrowLeft, CheckCheck, Clock, ExternalLink, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
 import { alertInfo, BRAND, canCheckAgain, closesByItself, onlyClosesByItself, type AlertFix } from '@dusk/shared';
 import { SNOOZE_CHOICES } from '@/components/inbox/card-actions';
-import { buildCardStatusGuard, buildUndoCardStatusGuard } from '@/components/inbox/CardDetail';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { SignalMeter } from '@/components/SignalMeter';
 import { Button } from '@/components/ui/button';
-import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
+import { MenuContent } from '@/components/Menu';
+import { DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
+import { useCardKeys } from '@/hooks/useCardKeys';
+import { useFinger } from '@/hooks/useMediaQuery';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { api, ApiError, formatLocalTime } from '@/lib/api';
 import { cardSource } from '@/lib/card-kinds';
-import { cardToast, cardToastRef } from '@/lib/cardToast';
+import { moveCards } from '@/lib/card-moves';
 import { closedReason } from '@/lib/closed-reason';
 import { capital, momentWords, plannedWords, sinceWords, whenWords } from '@/lib/comms-words';
-import { saidByServer, type Source } from '@/lib/environments-api';
-import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
-import { isShortcutSuppressedAfterInvoluntaryBlur } from '@/lib/shortcut-guard';
+import { plansPage, saidByServer, type Source } from '@/lib/environments-api';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 import { getUrgencyLevel } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
@@ -43,6 +43,7 @@ export interface AlertCardProps {
  */
 export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnectors, onOpenTidyingPlan, onBack }: AlertCardProps) {
   const phone = usePhoneLayout();
+  const touch = useFinger();
   const actions = useActionFeedback();
   const [more, setMore] = useState(false);
   const moreRef = useRef<HTMLButtonElement | null>(null);
@@ -59,30 +60,10 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
   const moving = actions.busyAction('status');
   const checking = actions.isBusy('check');
 
-  const failed = (title: string, error: unknown) => {
-    const changed = error instanceof ApiError && error.status === 409;
-    cardToast.error(changed ? 'This card just changed' : title, { ...cardToastRef(card), description: saidByServer(error) });
-    if (changed) void api.getSnapshot().then(onSnapshot, () => undefined);
-  };
-  const move = (status: 'done' | 'snoozed' | 'open', title: string, opts: { note?: string; snoozedUntil?: string } = {}) =>
-    actions.runAction('status', status, async () => {
-      const { snapshot } = await api.setCardStatus(card.id, status, { ...opts, ...buildCardStatusGuard(card) });
-      const undo = buildUndoCardStatusGuard(card, status, snapshot);
-      onSnapshot(snapshot);
-      cardToast(title, {
-        ...cardToastRef(card),
-        description: opts.snoozedUntil ? `Back ${plannedWords(opts.snoozedUntil, Date.now())}` : card.title,
-        ...(status !== 'open' && {
-          action: {
-            label: 'Undo',
-            onAction: () => api.setCardStatus(card.id, 'open', undo)
-              .then((back) => onSnapshot(back.snapshot), (error: unknown) => failed('Could not undo', error)),
-          },
-        }),
-      });
-    }, { onError: (error) => failed('That did not work', error) });
-  const done = () => void move('done', 'Marked done', { note: 'marked_done_in_inbox' });
-  const snooze = (until: string) => void move('snoozed', 'Card snoozed', { snoozedUntil: until });
+  const move = (to: 'done' | 'snoozed' | 'open', snoozedUntil?: string) =>
+    void actions.runAction('status', to, () => moveCards([card], to, { show: onSnapshot, snoozedUntil }));
+  const done = () => move('done');
+  const snooze = (until: string) => move('snoozed', until);
 
   const checkAgain = () => void actions.runAction('check', 'check', async () => {
     setFound(null);
@@ -99,19 +80,7 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
   });
 
   // E is Done on every card that has it.
-  const doneRef = useRef(done);
-  doneRef.current = done;
-  useEffect(() => {
-    if (!keysEnabled || !open || !canClose) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.key.toLowerCase() !== 'e' || !isPlainKey(event) || event.shiftKey) return;
-      if (isShortcutSuppressedAfterInvoluntaryBlur() || isTypingTarget(event.target) || isOverlayTarget(event.target)) return;
-      event.preventDefault();
-      doneRef.current();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [keysEnabled, open, canClose]);
+  useCardKeys(keysEnabled && open && canClose, { e: done });
 
   const level = getUrgencyLevel(card, nowMs);
   // Since when it does not work, or when a card came that is about no fault or whose fault is over.
@@ -163,7 +132,7 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
           </div>
           {open && (canClose || canSnooze) && (
             // The glass is white unless it is given a colour: the raised surface keeps it in the theme.
-            <GlassButtonGroup aria-label="Card actions" size="sm" className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
+            <GlassButtonGroup aria-label="Card actions" size={touch ? 'lg' : 'sm'} className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
               {canClose && (
                 <GlassButtonGroupItem data-action="done" disabled={moving !== null} onClick={done}>
                   {moving === 'done' ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <CheckCheck className="size-3.5" aria-hidden />}
@@ -180,12 +149,12 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
                       </GlassButtonGroupItem>
                     }
                   />
-                  <DropdownContent align="end">
+                  <MenuContent align="end">
                     <DropdownLabel>Snooze until</DropdownLabel>
                     {SNOOZE_CHOICES.map((choice, index) => (
                       <MenuItem key={choice.label} index={index} label={choice.label} onSelect={() => snooze(choice.until())} />
                     ))}
-                  </DropdownContent>
+                  </MenuContent>
                 </DropdownMenu>
               )}
             </GlassButtonGroup>
@@ -214,7 +183,7 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
               </span>
               {!over && (
                 <Button type="button" size="compact" variant="secondary" leadingIcon={RotateCcw}
-                  loading={moving === 'open'} disabled={moving !== null} onClick={() => void move('open', 'Card reopened')}>
+                  loading={moving === 'open'} disabled={moving !== null} onClick={() => move('open')}>
                   {card.status === 'snoozed' ? 'Bring it back now' : 'Reopen'}
                 </Button>
               )}
@@ -248,6 +217,13 @@ function FixButton({ fix, className, onOpenConnectors, onOpenTidyingPlan }: {
 } & Pick<AlertCardProps, 'onOpenConnectors' | 'onOpenTidyingPlan'>) {
   if (fix.to === 'connections') {
     return <Button asChild className={className}><a data-alert-fix href="?view=settings&tab=connections">{fix.text}</a></Button>;
+  }
+  if (fix.to === 't3-plans') {
+    return (
+      <Button asChild className={className} trailingIcon={ExternalLink}>
+        <a data-alert-fix href={plansPage(fix.machine ?? '')} target="_blank" rel="noopener noreferrer">{fix.text}</a>
+      </Button>
+    );
   }
   const go = fix.to === 'connectors' ? () => onOpenConnectors?.(fix.tool ?? null) : () => onOpenTidyingPlan?.();
   return <Button type="button" data-alert-fix className={className} onClick={go}>{fix.text}</Button>;

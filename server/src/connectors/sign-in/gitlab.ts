@@ -6,7 +6,7 @@ import { cleanId, cleanMoment, cleanText } from './text.js';
 /** GitLab.com, read with a sign-in: the person's to-do list, which is what waits on them there. */
 
 const PAGE = 100;
-/** As with a key. A longer list is read in part, and then closes no card. */
+/** As with a key. A longer list is read in part, and then closes a card only after a while. */
 const MOST_PAGES = 3;
 
 export interface SignedInTodo {

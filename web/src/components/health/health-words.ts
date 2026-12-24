@@ -5,7 +5,7 @@ import {
 } from '@dusk/shared';
 import { formatLocalTime, localDateOffset } from '@/lib/api';
 import { WHATSAPP_MAC_STATES } from '@dusk/shared/whatsapp';
-import { planRoom, roomAgain, untilItRuns } from '../tidying/plans';
+import { planRoom, roomAgain, SOME_LESS, untilItRuns } from '../tidying/plans';
 import { hasPicks, onDuskMac, rowWords, stateWords } from '../whatsapp/whatsapp-words';
 
 /**
@@ -114,7 +114,8 @@ function checkWords(check: HealthCheck): Words {
   // One project that refuses says nothing about the key when the others were read.
   const missing = leftOut(check.summary);
   if (missing) return { title: `Not everything in ${tool} could be read`, line: `${missing} ${again}`, fix: broken ? OPEN_TOOL : null };
-  return { title: `${tool} could not be read`, line: `You see what it sent last. ${again}` };
+  // The read's own words can name what no new try puts right. Its alert has the same ones, and the same button.
+  return { title: `${tool} could not be read`, line: check.detail ?? `You see what it sent last. ${again}`, fix: alertWords(check, false).fix };
 }
 
 function tidyingWords({ plan, covered }: TidyingFault): Words {
@@ -126,9 +127,9 @@ function tidyingWords({ plan, covered }: TidyingFault): Words {
   const { displayName, quota } = plan;
   const title = quota.note === 'Signed out in T3' ? `${displayName} is signed out in T3`
     : quota.note === 'Turned off in T3' ? `${displayName} is turned off in T3`
-    : quota.exhausted ? `${displayName} is out of room`
+    : quota.exhausted ? `${displayName} is out of room${quota.oneModel ? ' for the model you picked' : ''}`
     : `T3 cannot use ${displayName}`;
-  return { title, line: untilItRuns(plan, covered), fix };
+  return { title, line: untilItRuns(plan, covered), fix: quota.oneModel ? { ...fix, text: 'Pick another model' } : fix };
 }
 
 /** A plan that is signed out and has no row of its own. */
@@ -286,13 +287,14 @@ export interface HealthTool extends StateWords {
   name: string;
 }
 
-/** The tools that are connected, or were and need a new sign-in. The others are in Settings. */
+/** The tools that are connected, with those that need a new sign-in or whose saved one cannot be opened. The others are in Settings. */
 export function toolRows(setup: ConnectorSetupResponse | null, whatsapp: WhatsAppStatusResponse | null): HealthTool[] {
   const rows = (setup?.services ?? []).flatMap((service): HealthTool[] => {
     const { id, intake } = service;
     const row = (state: string, tone: HealthTone, line: string | null): HealthTool[] => [{ id, name: service.name, state, tone, line }];
     const state = toolState(service);
     if (state === 'sign_in_again') return row('Connect again', 'high', null);
+    if (state === 'locked') return row('Not read now', 'high', null);
     if (state !== 'connected') return [];
     if (intake?.state === 'failed') return row('Cannot be read', 'high', intake.line);
     if (intake?.state === 'reading') return row('Reading', 'neutral', intake.line);
@@ -325,7 +327,8 @@ export function planRows({ plans, live }: T3Plans, nowMs = Date.now()): HealthPl
     const out = plan.quota.exhausted && room.tone === 'none';
     return {
       id: plan.providerInstanceId, name: plan.displayName, driver: plan.driver,
-      state: room.text, tone: out || room.tone === 'low' ? 'high' : room.tone === 'ok' && live ? 'ok' : 'neutral', line: roomAgain(plan, nowMs),
+      state: room.text, tone: out || room.tone === 'low' ? 'high' : room.tone === 'ok' && live ? 'ok' : 'neutral',
+      line: roomAgain(plan, nowMs) ?? (plan.quota.someLess && room.pct ? `${SOME_LESS}.` : null),
     };
   });
 }

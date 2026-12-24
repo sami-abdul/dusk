@@ -519,14 +519,45 @@ async function main() {
         const box = (selector) => document.querySelector(selector).getBoundingClientRect();
         return box('[data-sidebar-rows]').bottom <= box('[data-glass-toast]').top && box('[data-sidebar] [aria-label="Recent activity"]').bottom <= innerHeight;
       })()`, 'the notice covers no row of the sidebar, and its foot stays in view');
-      await cdp.clickText('Undo');
+      await cdp.press('z');
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue restored');
+      await until(isOpen(ids[2]), 'Z takes Done back and opens the card, with its row in view');
       await cdp.selectTab('Closed', '[data-inbox-queue]');
       await waitText('Completed staging verification', 'done card');
       await cdp.selectTab('Open', '[data-inbox-queue]');
-      await until(isOpen(ids[3]), 'Open comes back with the same card');
+      await until(isOpen(ids[2]), 'Open comes back with the same card');
       await browser.navigate(synthetic.baseUrl);
-      await until(isOpen(ids[3]), 'a reload comes back to the same card');
+      await until(isOpen(ids[2]), 'a reload comes back to the same card');
+      // A menu fades out with the focus still in it, and the very next key is for the page again.
+      await cdp.press('p');
+      await cdp.waitFor(`document.querySelector('[role="menu"]')?.contains(document.activeElement)`, 'the menu of P with the focus');
+      await cdp.press('Escape');
+      await cdp.press('j');
+      await until(isOpen(ids[3]), 'J opens the next card while the menu of P fades out');
+      await cdp.press('k');
+      await until(isOpen(ids[2]), 'and K the card before it');
+      // Once it is gone it gives the focus back to its button, but not out of a reply that has it by then.
+      await cdp.press('p');
+      await cdp.waitFor(`document.querySelector('[role="menu"]')?.contains(document.activeElement)`, 'the menu of P with the focus again');
+      await cdp.press('Escape');
+      await cdp.press('r');
+      await cdp.waitFor(`!document.querySelector('[role="menu"]')`, 'the menu of P gone');
+      await sleep(50);
+      equal(await js(`document.activeElement.tagName`), 'TEXTAREA', 'the caret stays in the reply that R chose while the menu of P faded out');
+      await cdp.press('Escape');
+      // Every action has a notice of its own. Together they fit a low window, and Z goes from the last to the first.
+      await cdp.setViewport({ width: 1280, height: 640, scale: 1 });
+      for (const gone of [1, 2, 3]) {
+        await cdp.press('e');
+        await waitBadge('inbox', FIXTURE.openCardCount - gone);
+      }
+      await cdp.click('[data-glass-toast][data-front]', 'the pile of notices');
+      await until(`document.querySelector('[data-listed] [aria-label="Show less"]')?.getBoundingClientRect().top >= 0`, 'an opened pile of notices stays in the window, with its buttons');
+      for (const gone of [2, 1, 0]) {
+        await cdp.press('z');
+        await waitBadge('inbox', FIXTURE.openCardCount - gone);
+      }
+      await until(isOpen(ids[2]), 'Z has brought back the first of the three last');
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
     });
 
@@ -846,7 +877,7 @@ async function main() {
 
       await cdp.click('[aria-label="Recent activity"]', 'Recent activity');
       await waitText('Synthetic E2E audit entry', 'activity entry');
-      for (const entry of ['Requested revision on draft for Contact C', 'Restored 5 cards from batch action']) {
+      for (const entry of ['Requested revision on draft for Contact C', 'Put 5 cards back where they were']) {
         check(await bodyHas(entry), `the activity list records "${entry}"`);
       }
       await closeWindow();
@@ -856,9 +887,10 @@ async function main() {
       await cdp.press('?');
       await cdp.waitFor(`Boolean(document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]'))`, 'shortcuts open');
       const guide = await text('[role="dialog"][aria-label="Keyboard shortcuts"]');
-      for (const label of ['Use every safe default', 'Put the caret in the reply', 'Dictate while held', 'Next card', 'Search and commands']) {
+      for (const label of ['Put the caret in the reply', 'Dictate while held', 'Next card', 'Search and commands']) {
         check(guide.includes(label), `the guide lists "${label}"`);
       }
+      check(!guide.includes('Use every safe default'), 'the guide leaves out the keys for decisions on a draft card');
       await closeWindow();
       await cdp.waitFor(`!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`, 'shortcuts closed');
     });

@@ -2,7 +2,7 @@
 
 ## Mode and visual world
 
-- **Impeccable mode:** Operate. Scanning speed, a clear urgency order and fast task flow outrank decoration.
+- **What comes first:** Scanning speed, a clear urgency order and fast task flow outrank decoration.
 - **Soft Light (`:root`, the default):** warm paper canvas `#F7F5F0`, fog rail `#F6F5F2`, surfaces `#FEFEFE` / `#FFFFFF` / `#F4F4F7`, selection `#EAEEF7`, hairlines `rgba(17,25,48,0.075)` and `rgba(17,25,48,0.13)`, ink `#12182A` / `#4A5266` / `#767E94`, slate-indigo brand `#3F5F9A`.
 - **Soft Velvet Charcoal (`.dark`, by toggle):** canvas `#1A1C1F`, rail `#202226`, surfaces `#24262A` / `#2C2F34` / `#1F2125`, selection `#30333A`, hairlines `rgba(255,255,255,0.09)` and `rgba(255,255,255,0.16)`, ink `#EDEEF0` / `#B4B8C0` / `#848993`, brand `#8FB2EA`.
 - The choice is stored under `command-inbox-theme-v2`. A script in `web/index.html` applies it and sets `theme-color` (`#F7F5F0` light, `#1A1C1F` dark) before the first paint. There is no ambient aura and no third theme.
@@ -62,6 +62,8 @@ Use an installed component before writing a control by hand.
 - Day pills ride the top of the conversation while the reader scrolls and fade once the view rests. A scroll the app makes, as when a card opens, does not raise them.
 - The jump-to-latest button sits in the right corner of the conversation, clear of the text.
 - Notices leave the work in view. On a computer they stand in the sidebar, right above its foot and as wide as its rows, so no row of the list, action of the card or reply field is covered. On a phone they stand top-centre, and under the head of an open card. The page stays still as one arrives: `gather` is off.
+- A notice says what happened and to which card. The card's name stands in quotes, by its headline, or by its thread where the headline is a state such as "Run failed", so it never reads as the result. It opens the card. Done, Snooze, Hide and Reopen go through `lib/card-moves.ts`, for one card or many: each has Undo in its notice, and `Z` takes them back one after the other, also once the notice is gone. The notice that `Z` takes back shows the key.
+- A failed action says what did not happen, why in plain words, and offers `Try again` where that can help. A card that somebody else changed first is no error: the notice says so, and the page shows it as it is now.
 - A draft for a person is copied and sent by the operator, then confirmed with the slider. The app never sends it.
 
 ### A card on a phone
@@ -101,11 +103,20 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 - Fluid springs (`spring.fast`, `spring.moderate`, `spring.slow` in `web/src/lib/springs.ts`) and the Fluid hover highlight that glides from row to row.
 - `prefers-reduced-motion: reduce` stops the urgent ring, the breathing dots and the view reveal.
 
+## With a finger
+
+- `web/src/touch.css` holds these sizes for every page. Each button, menu row, option and field is at least 44px high, no text is under 12px, and the text of a field has 16px, so an iPhone does not zoom. A new component needs no word about it, and with a mouse nothing changes.
+- A control that has to look smaller, such as a switch, reaches past its own edge with `after:absolute after:-inset-…`. The stylesheet leaves those alone.
+- The glass controls are drawn at fixed sizes. Give them a larger `size` while `useFinger()` is true.
+- A small drawing with letters in it sets `--least-text: 0px` for itself.
+- A phone on its side is about 390px high. The variant `turned:` is for it: put what takes a line of its own beside something else there.
+- The page reaches under the notch and the home bar. The shell and every layer that covers the page keep what can be read or pressed clear of them, with `env(safe-area-inset-…)`. At the top write `var(--edge-top,env(safe-area-inset-top))`: while Dusk is away, the line at the top keeps clear of the notch for them. A menu comes from `MenuContent` in `components/Menu.tsx`, which keeps it inside the free part of the screen.
+
 ## Focus and keys
 
 - Focus rings follow `:focus-visible`. The Fluid tabs draw their ring from script, and Radix focuses a tab from script on mouse down, which the browser reports as visible once any key has been pressed. `web/src/lib/focus-source.ts` marks `<html data-focus-from>` and the stylesheet keeps that ring for focus that arrived by keyboard.
 - Key hints are hidden on touch-first devices.
-- The shortcut guide (`?`) renders `SHORTCUT_GROUPS` from `web/src/components/ShortcutsModal.tsx`. `docs/shortcuts.md` lists the same, and a test compares the two.
+- The shortcut guide (`?`) renders `SHORTCUT_GROUPS` from `web/src/components/ShortcutsModal.tsx`, without the keys that do nothing on the open card (`shortcutsFor`). `docs/shortcuts.md` lists all of them, and a test compares the two. Single keys that act on the open card go through `web/src/hooks/useCardKeys.ts`.
 
 ## Craft floor rules
 

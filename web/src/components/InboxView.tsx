@@ -1,5 +1,4 @@
-import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCheck } from 'lucide-react';
 import { isHostAlert, onlyClosesByItself } from '@dusk/shared';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
@@ -19,7 +18,7 @@ import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { Button } from '@/components/ui/button';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
-import { ApiError, api, type CardStateSnapshot, type ExpectedCardState, formatLocalTime } from '@/lib/api';
+import { moveCards } from '@/lib/card-moves';
 import { cardText } from '@/lib/card-search';
 import {
   peekChunkReloadCardId,
@@ -31,7 +30,6 @@ import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
   isShortcutSuppressedAfterInvoluntaryBlur,
-  notifyEditableContainerUnmounting,
 } from '@/lib/shortcut-guard';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
@@ -62,8 +60,6 @@ interface InboxViewProps {
   onCover?: (covered: boolean) => void;
 }
 
-const BATCH_CHUNK = 200;
-
 /** The tab a card is listed in. */
 function tabOf(card: InboxCard): QueueStatusTab {
   return card.status === 'open' ? 'open' : card.status === 'snoozed' ? 'later' : 'closed';
@@ -74,155 +70,6 @@ const EMPTY_COPY: Record<QueueStatusTab, { title: string; line: string }> = {
   later: { title: 'Nothing snoozed', line: 'Snoozed items return here until their reminder arrives.' },
   closed: { title: 'Nothing closed', line: 'Completed and hidden cards appear here.' },
 };
-
-export interface BatchRestoreRunResult {
-  restoredTotal: number;
-  skippedTotal: number;
-  remainingEntries: CardStateSnapshot[];
-  lastSnapshot: DashboardSnapshot | null;
-  error: Error | null;
-}
-
-export function buildExpectedCardStates(
-  ids: readonly string[],
-  cards: readonly Pick<InboxCard, 'id' | 'status' | 'updatedAt' | 'askMessageId'>[]
-): Record<string, ExpectedCardState> {
-  const byId = new Map(cards.map((c) => [c.id, c]));
-  const expected: Record<string, ExpectedCardState> = {};
-  for (const id of ids) {
-    const card = byId.get(id);
-    if (!card) continue;
-    expected[id] = {
-      status: card.status,
-      updatedAt: card.updatedAt,
-      askMessageId: card.askMessageId ?? null,
-    };
-  }
-  return expected;
-}
-
-/**
- * Restores cards in <= `chunkSize` slices, immediately applying every successful chunk's
- * snapshot to UI state (even when SSE is down) and returning only the unfinished remaining
- * entries if a later chunk fails.
- */
-export async function runChunkedBatchRestore(args: {
-  entries: CardStateSnapshot[];
-  chunkSize?: number;
-  onSnapshot: (snap: DashboardSnapshot) => void;
-  restoreChunk?: (chunk: CardStateSnapshot[]) => Promise<{
-    ok: boolean;
-    restoredCount: number;
-    skippedCount: number;
-    snapshot: DashboardSnapshot;
-  }>;
-}): Promise<BatchRestoreRunResult> {
-  const chunkSize = args.chunkSize ?? BATCH_CHUNK;
-  const restore = args.restoreChunk ?? api.batchRestoreCardStates;
-  let restoredTotal = 0;
-  let skippedTotal = 0;
-  let lastSnapshot: DashboardSnapshot | null = null;
-  let remainingEntries: CardStateSnapshot[] = [];
-  let failure: Error | null = null;
-
-  for (let i = 0; i < args.entries.length; i += chunkSize) {
-    const chunk = args.entries.slice(i, i + chunkSize);
-    try {
-      const restored = await restore(chunk);
-      restoredTotal += restored.restoredCount;
-      skippedTotal += restored.skippedCount;
-      lastSnapshot = restored.snapshot;
-      args.onSnapshot(restored.snapshot);
-    } catch (err) {
-      failure = err instanceof Error ? err : new Error(String(err));
-      remainingEntries = args.entries.slice(i);
-      break;
-    }
-  }
-
-  return {
-    restoredTotal,
-    skippedTotal,
-    remainingEntries,
-    lastSnapshot,
-    error: failure,
-  };
-}
-
-/**
- * Runs a chunked batch-undo with immediate per-chunk snapshot updates and a partial-failure
- * toast reporting restored, skipped, and remaining counts plus a Retry action for ONLY the
- * unfinished remaining entries.
- */
-export async function executeBatchUndoWithToast(args: {
-  entries: CardStateSnapshot[];
-  chunkSize?: number;
-  onSnapshot: (snap: DashboardSnapshot) => void;
-  restoreChunk?: (chunk: CardStateSnapshot[]) => Promise<{
-    ok: boolean;
-    restoredCount: number;
-    skippedCount: number;
-    snapshot: DashboardSnapshot;
-  }>;
-  priorRestored?: number;
-  priorSkipped?: number;
-}): Promise<BatchRestoreRunResult> {
-  const result = await runChunkedBatchRestore({
-    entries: args.entries,
-    chunkSize: args.chunkSize,
-    onSnapshot: args.onSnapshot,
-    restoreChunk: args.restoreChunk,
-  });
-  const restoredTotal = (args.priorRestored ?? 0) + result.restoredTotal;
-  const skippedTotal = (args.priorSkipped ?? 0) + result.skippedTotal;
-  const remainingCount = result.remainingEntries.length;
-
-  if (result.error) {
-    const retryAction =
-      remainingCount > 0
-        ? {
-            label: 'Retry',
-            onAction: async () => {
-              await executeBatchUndoWithToast({
-                entries: result.remainingEntries,
-                chunkSize: args.chunkSize,
-                onSnapshot: args.onSnapshot,
-                restoreChunk: args.restoreChunk,
-                priorRestored: restoredTotal,
-                priorSkipped: skippedTotal,
-              });
-            },
-          }
-        : undefined;
-    const summary = `${restoredTotal} restored, ${skippedTotal} skipped, ${remainingCount} remaining`;
-    if (restoredTotal > 0 || skippedTotal > 0) {
-      toast.warning(`Batch undo partially completed (${summary})`, {
-        description: result.error.message,
-        action: retryAction,
-      });
-    } else {
-      toast.error(`Batch undo failed (${summary})`, {
-        description: result.error.message,
-        action: retryAction,
-      });
-    }
-    return result;
-  }
-
-  if (restoredTotal > 0) {
-    toast.success(`Restored ${restoredTotal} card${restoredTotal === 1 ? '' : 's'}`, {
-      description:
-        skippedTotal > 0
-          ? `${skippedTotal} skipped because they changed after the batch`
-          : undefined,
-    });
-  } else {
-    toast('Nothing to undo', {
-      description: 'Selected cards already changed after the batch action.',
-    });
-  }
-  return result;
-}
 
 /**
  * Handles `j`/`k`/`ArrowDown`/`ArrowUp` queue stepping while preserving normal text entry
@@ -249,10 +96,7 @@ export function handleInboxQueueNavigationKey(args: {
     (typeof Element !== 'undefined' && isTypingTarget(event.target)) ||
     Boolean((event.target as HTMLElement | null)?.isContentEditable) ||
     Boolean(targetEl?.closest('input, textarea, select, [contenteditable]'));
-  const targetIsOverlay =
-    (typeof Element !== 'undefined' && isOverlayTarget(event.target)) ||
-    Boolean(targetEl?.closest('[role="dialog"], [role="menu"], [role="listbox"], [data-lightbox]'));
-  if (targetIsTyping || targetIsOverlay) {
+  if (targetIsTyping || isOverlayTarget(event.target)) {
     return { selectedId: null, synced: false };
   }
   if (!isPlainKey(event as KeyboardEvent) || event.shiftKey || selectMode || cards.length === 0) {
@@ -584,6 +428,10 @@ export function InboxView({
     [filteredCards, selectedIds]
   );
 
+  /** What is ticked by now, for an answer that comes later. */
+  const tickedRef = useRef(selectedVisibleIds);
+  tickedRef.current = selectedVisibleIds;
+
   const toggleSelectId = useCallback((id: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -593,99 +441,20 @@ export function InboxView({
     });
   }, []);
 
-  const handleBatchStatus = useCallback(
-    async (targetStatus: CardStatus, opts?: { snoozedUntil?: string | null; label?: string }) => {
-      if (batchBusy || selectedVisibleIds.length === 0) return;
-      setBatchBusy(true);
-      const allPreviousStates: CardStateSnapshot[] = [];
-      let totalUpdated = 0;
-      let chunkError: unknown = null;
-
-      try {
-        for (let i = 0; i < selectedVisibleIds.length; i += BATCH_CHUNK) {
-          const chunk = selectedVisibleIds.slice(i, i + BATCH_CHUNK);
-          try {
-            const res = await api.batchSetCardStatus(chunk, targetStatus, {
-              snoozedUntil: opts?.snoozedUntil ?? null,
-              note: `batch_${targetStatus}_in_inbox`,
-              expectedCardStates: buildExpectedCardStates(chunk, filteredCards),
-            });
-            totalUpdated += res.updatedCount;
-            allPreviousStates.push(...res.previousStates);
-            onSnapshot(res.snapshot);
-          } catch (err) {
-            chunkError = err;
-            break;
-          }
-        }
-
-        const isConflict = chunkError instanceof ApiError && chunkError.status === 409;
-        if (isConflict) {
-          void api.getSnapshot().then(onSnapshot).catch(() => undefined);
-        }
-
-        const undoAction =
-          allPreviousStates.length > 0
-            ? {
-                label: 'Undo',
-                onAction: async () => {
-                  await executeBatchUndoWithToast({
-                    entries: allPreviousStates,
-                    onSnapshot,
-                  });
-                },
-              }
-            : undefined;
-
-        const errorMessage =
-          chunkError instanceof Error && chunkError.message
-            ? chunkError.message
-            : 'Request failed';
-
-        if (totalUpdated > 0) {
-          setSelectMode(false);
-          setSelectedIds(new Set());
-          const actionLabel =
-            opts?.label ??
-            (targetStatus === 'done'
-              ? 'Marked done'
-              : targetStatus === 'snoozed'
-                ? 'Snoozed'
-                : targetStatus === 'hidden'
-                  ? 'Hidden'
-                  : 'Reopened');
-          if (chunkError) {
-            toast.warning(
-              isConflict
-                ? `${actionLabel} ${totalUpdated} of ${selectedVisibleIds.length} cards — remaining changed in another tab or sync`
-                : `${actionLabel} ${totalUpdated} of ${selectedVisibleIds.length} cards`,
-              {
-                description: errorMessage,
-                action: undoAction,
-              }
-            );
-          } else {
-            toast.success(`${actionLabel} ${totalUpdated} card${totalUpdated === 1 ? '' : 's'}`, {
-              description:
-                targetStatus === 'snoozed' && opts?.snoozedUntil ? `Returns ${formatLocalTime(opts.snoozedUntil)}` : undefined,
-              action: undoAction,
-            });
-          }
-        } else if (chunkError) {
-          if (isConflict) {
-            toast.warning('Cards changed in another tab or sync', {
-              description: errorMessage || 'Refreshed the latest queue state.',
-            });
-          } else {
-            toast.error('Batch action failed', { description: errorMessage });
-          }
-        }
-      } finally {
-        setBatchBusy(false);
-      }
-    },
-    [batchBusy, selectedVisibleIds, filteredCards, onSnapshot]
-  );
+  const handleBatch = async (to: CardStatus, snoozedUntil?: string) => {
+    if (batchBusy) return;
+    setBatchBusy(true);
+    const ticked = filteredCards.filter((card) => selectedIds.has(card.id));
+    await moveCards(ticked, to, {
+      show: onSnapshot,
+      snoozedUntil,
+      // What could not be moved stays ticked for another try.
+      onMoved: (ids) => {
+        setSelectedIds((now) => new Set([...now].filter((id) => !ids.includes(id))));
+        if (tickedRef.current.every((id) => ids.includes(id))) setSelectMode(false);
+      },
+    }).finally(() => setBatchBusy(false));
+  };
 
   // A phone shows either the list or the card.
   const cardShown = isLargeViewport || mobileDetailOpen;
@@ -723,13 +492,6 @@ export function InboxView({
         replacementFor: (gone, place) =>
           linkedCard(statusScopedCards, gone.id) ?? findReplacementCard(gone, filteredCards, new Set(place.ids)),
       });
-
-  // A card can be answered elsewhere while a person types in it. `CardDetail` tells the guard so itself.
-  const linkedCardId = activeCard?.metadata.environment ? activeCard.id : null;
-  useLayoutEffect(() => {
-    const card = cardRef.current;
-    if (linkedCardId) return () => notifyEditableContainerUnmounting(card);
-  }, [linkedCardId]);
 
   useEffect(() => {
     if (activeCard) listPlaces.set(placeKey, { ids: statusScopedCards.map((c) => c.id), open: activeCard });
@@ -785,7 +547,7 @@ export function InboxView({
     // The card of a machine that is connected again is not kept.
     const connectedAgain = !now && (before.metadata.environment as Source | undefined)?.signIn;
     if (connectedAgain || now?.resolutionNote === 'recovered_automatically') {
-      toast.success('Card closed, its cause is gone', { description: before.title });
+      toast.success('Card closed, its cause is gone', { description: `“${before.title}”` });
     }
   }, [snapshot.cards, activeCard, cardShown]);
 
@@ -832,6 +594,8 @@ export function InboxView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [paletteOpen, selectMode, filteredCards, activeCard, onSelectCard]);
 
+  // The open card has its keys unless Select mode or the palette has them.
+  const keysEnabled = !paletteOpen && !selectMode && cardShown;
   const showWorkspace = workspaceFilter === 'all';
   const coverageIncomplete = Boolean(
     snapshot.t3Coverage &&
@@ -888,7 +652,7 @@ export function InboxView({
         }}
         onToggleSelected={toggleSelectId}
         onSelectAll={(all) => setSelectedIds(all ? new Set(filteredCards.map((c) => c.id)) : new Set())}
-        onBatch={(status, opts) => void handleBatchStatus(status, opts)}
+        onBatch={(to, snoozedUntil) => void handleBatch(to, snoozedUntil)}
         onOpenCard={(id) => {
           setMissingJumpCardId(null);
           onSelectCard(id);
@@ -905,7 +669,9 @@ export function InboxView({
         className={cn(
           mobileDetailOpen ? 'flex' : 'hidden lg:flex',
           'min-h-0 min-w-0 flex-col overflow-hidden',
-          covering ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)] outline-none' : 'relative flex-1'
+          covering
+            ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] outline-none'
+            : 'relative flex-1'
         )}
       >
         {missingJumpCardId ? (
@@ -939,14 +705,12 @@ export function InboxView({
             key={activeCard.id}
             card={activeCard}
             nowMs={nowMs}
-            keysEnabled={!paletteOpen && !selectMode && cardShown}
+            keysEnabled={keysEnabled}
             onSnapshot={onSnapshot}
             onOpenConnectors={onOpenConnectors}
             onOpenTidyingPlan={onOpenTidyingPlan}
             onBack={() => setMobileDetailOpen(false)}
           />
-        ) : activeCard?.metadata?.environment ? (
-          <EnvironmentCard key={activeCard.id} card={activeCard} onBack={() => setMobileDetailOpen(false)} onSnapshot={onSnapshot} />
         ) : activeCard ? (
           <CardDetail
             key={activeCard.id}
@@ -963,7 +727,7 @@ export function InboxView({
                 current?.threadId === threadId ? null : { threadId, title: activeCard.threadTitle ?? 'Thread' }
               );
             }}
-            keysEnabled={!paletteOpen && !selectMode && cardShown}
+            keysEnabled={keysEnabled}
             onSnapshot={onSnapshot}
             onOpenHealth={onOpenHealth}
             onBusyChange={setDetailBusy}

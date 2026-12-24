@@ -42,7 +42,7 @@ Before it stops the running version, `update.sh` SHALL load the new one and let 
 - **THEN** the old version is never stopped
 
 ### Requirement: Works However Dusk Runs
-An update SHALL work while Dusk runs under launchd, under systemd, or in a terminal through `pnpm start`, and SHALL leave it running the same way. A login service that starts Dusk again and again, because it ends each time, SHALL count as running. When Dusk does not run, the update SHALL not start it. When Dusk runs in a way the command cannot stop and start, it SHALL say what to do and change nothing. A restart asked for on the page SHALL start the version in place.
+An update SHALL work while Dusk runs under launchd, under systemd, or in a terminal through `pnpm start`, and SHALL leave it running the same way. A login service that starts Dusk again and again, because it ends each time, SHALL count as running. When Dusk does not run, the update SHALL not start it, and SHALL say how to start it in the terminal and, where the computer can do that, at every login. When Dusk runs in a way the command cannot stop and start, it SHALL say what to do and change nothing. A restart asked for on the page SHALL start the version in place.
 
 #### Scenario: Running in a terminal
 - **WHEN** Dusk runs through `pnpm start` in one terminal and `update.sh` runs in another
@@ -140,7 +140,19 @@ Before an update switches versions, and before the inbox is replaced or removed,
 - **THEN** those files are still there and the command names the folder
 
 ### Requirement: One Clear Line For A Known Fault
-Starting, building and the commands above SHALL answer each of these with one line that says what is wrong and what to do: Node.js missing or too old, pnpm too old, packages not installed, no build, a port in use, by Dusk or by another program, an address that needs a token, an unsupported system, no room or no right to write, and no internet. A missing pnpm SHALL not stop a command. T3 missing SHALL not stop Dusk, and the start line SHALL say so.
+Starting, building and the commands above SHALL answer each of these with one line that says what is wrong and what to do: Node.js missing, too old or not able to start, pnpm too old, packages not installed, no build, a port in use, by Dusk or by another program, an address that needs a token, an unsupported system, no room or no right to write, and no internet. A missing pnpm SHALL not stop a command. T3 missing SHALL not stop Dusk, and the start line SHALL say so.
+
+#### Scenario: Node.js that does not start
+- **WHEN** a person types one of the commands, and the Node.js of their terminal is there and ends with an error, as Node.js 26 does on an Ubuntu without `libatomic1`
+- **THEN** the command changes nothing, and shows the first line of that error and the one command that helps on that system, or how to tell that Node.js works again
+
+#### Scenario: A command to type again
+- **WHEN** a command stops until something is put right, such as Node.js or the internet connection, and a person puts it right and opens a new terminal
+- **THEN** the line the command printed, with its folder and the options they typed, does in any folder what they first asked for
+
+#### Scenario: The Node.js of the login service does not start any more
+- **WHEN** the Node.js that the login service starts with is gone or no longer starts, and a person types `keep-running.sh status`
+- **THEN** it says so and names the command that sets the service up again
 
 #### Scenario: Port taken before an install
 - **WHEN** another program has the port and a person runs `install.sh`

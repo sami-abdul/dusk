@@ -18,7 +18,7 @@ export function decisionDigitsClaimed(): boolean {
 }
 
 function asElement(target: EventTarget | null): Element | null {
-  return target instanceof Element ? target : null;
+  return typeof (target as Partial<Element> | null)?.closest === 'function' ? (target as Element) : null;
 }
 
 /** The operator is typing: no single-key shortcut may fire. */
@@ -28,11 +28,16 @@ export function isTypingTarget(target: EventTarget | null): boolean {
   return el.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]') !== null;
 }
 
-/** Inside a dialog, a menu or a listbox, keys belong to that surface. */
+/**
+ * Inside a dialog, a menu or a listbox, keys belong to that surface. A menu that was closed fades out with the
+ * focus still in it, for a second where the page is busy. The next key is for what lies below: the page, or a
+ * dialog that is open.
+ */
 export function isOverlayTarget(target: EventTarget | null): boolean {
   const el = asElement(target);
   if (!el) return false;
-  return el.closest('[role="dialog"], [role="menu"], [role="listbox"], [data-lightbox]') !== null;
+  if (el.closest('[role="dialog"], [role="menu"]:not([data-state="closed"]), [role="listbox"], [data-lightbox]')) return true;
+  return el.closest('[role="menu"]') !== null && el.ownerDocument.querySelector('[role="dialog"]') !== null;
 }
 
 /** A control that uses Space, Enter or the arrows itself. */

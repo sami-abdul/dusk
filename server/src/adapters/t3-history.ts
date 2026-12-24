@@ -35,7 +35,8 @@ export const READER_BOUNDS = {
 /**
  * The kit's `t3-history` reader, which only some hosts have. Without it the server reads T3 through
  * T3's own interface (Phase 2), so its absence is a normal setup, not a fault: callers report
- * nothing. Looks only at the configured path. It counts as absent while the T3 on this computer is
+ * nothing. Looks only at the path in the setting `t3HistoryBin`, by default
+ * `~/.config/wattson-t3/global/bin/t3-history`. It counts as absent while the T3 on this computer is
  * another profile than this inbox's, or one whose profile cannot be read: that history is not read.
  */
 export function t3HistoryAvailable(config: ReaderConfig): boolean {
@@ -234,6 +235,11 @@ export function runReader(config: Pick<RuntimeConfig, 't3HistoryBin'>, args: rea
 export function stopReaders(config: object): void {
   stopped.add(config);
   for (const stop of [...(live.get(config) ?? [])]) stop();
+}
+
+/** Whether a server closed, so a run that failed says nothing about the reader. */
+export function readersStopped(config: object): boolean {
+  return stopped.has(config);
 }
 
 /**

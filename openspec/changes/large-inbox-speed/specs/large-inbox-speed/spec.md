@@ -34,6 +34,18 @@ On a host with a reader for T3's history, the server SHALL start it only after T
 - **WHEN** the reader cannot answer several questions in one start
 - **THEN** it is asked each one alone in the same pass, and what can be read is read
 
+#### Scenario: An open conversation while T3 can be heard
+- **WHEN** a page shows a conversation of this computer, and T3 says over the paired link that it wrote for other threads, or that the agent of this one used a tool
+- **THEN** no reader starts for that page, and what the agent says next shows no later than before
+
+#### Scenario: An open conversation while T3 cannot be heard
+- **WHEN** the paired link is away, or T3 writes for two seconds without a word on it
+- **THEN** the conversation is read from T3's history each time the page asks after T3 wrote, as on a computer without that link
+
+#### Scenario: An open conversation could not be read whole
+- **WHEN** the reader fails, or cannot say whether an agent works, or the paired link does not hold the thread of a closed card
+- **THEN** nobody gets that answer a second time, and the page asks again as soon as T3 writes anything
+
 #### Scenario: T3 updates itself
 - **WHEN** T3 comes back with newer tables
 - **THEN** the next read takes the messages of every thread, and a T3 whose numbers went away is read without them in the same pass, with no alert about the reader
@@ -94,6 +106,36 @@ With 5,000 threads and hundreds of open cards, the first screen SHALL be usable 
 #### Scenario: A long list
 - **WHEN** the inbox holds hundreds of cards
 - **THEN** the page draws the rows on the screen and a few around them, and the keyboard, search and a screen reader reach every row
+
+### Requirement: An Open Conversation Goes On
+A page SHALL show every new message of an open conversation, however long the conversation and whatever the IDs T3 gave its messages. When a read of it fails, the page SHALL keep what it shows and read again by itself, a moment later and then at longer distances of 30 seconds at most. It SHALL say so only when the second try fails too, and SHALL take that back once a read works. When the server refuses the conversation, the page SHALL say so at once and SHALL read it again only when something in it changes or the person asks.
+
+#### Scenario: A long conversation
+- **WHEN** an agent writes in an open conversation of many messages, and T3's IDs hold `%3A` and run to hundreds of characters
+- **THEN** the new message shows, and older ones load when the person asks for them
+
+#### Scenario: A computer that slept
+- **WHEN** a read fails because the computer slept meanwhile, and the next one works
+- **THEN** the page shows what is new and says nothing of the failure
+
+#### Scenario: A person does not want to wait
+- **WHEN** the page says that a conversation could not be read, and the person presses "Retry"
+- **THEN** the button shows at once that it reads, and the line goes or stays as that read ends
+
+### Requirement: An Answer Reaches An Older Question
+An answer to an open question SHALL go out also when its agent wrote up to 3,000 messages since, whatever the IDs T3 gave them, as long as nothing in the thread answered, replaced or ended the question.
+
+#### Scenario: An agent that went on
+- **WHEN** a person answers a question after which its agent wrote more than 120 messages, and T3's IDs hold `%3A` and run to hundreds of characters
+- **THEN** the answer reaches the agent
+
+#### Scenario: Somebody else is faster
+- **WHEN** a person answers an older question in T3 or closes its thread there, or the agent ends its work or takes the question back, while Dusk still looks for the question
+- **THEN** no answer goes out from Dusk, and the person is told that nothing was sent
+
+#### Scenario: The agent goes on meanwhile
+- **WHEN** the agent writes more, or one of its helpers reports, while Dusk still looks for an older question
+- **THEN** the answer goes out
 
 ### Requirement: Limits On What Is Kept
 Rows, logs, media and backups that Dusk writes SHALL have a limit by age or number and SHALL be cleaned without a person asking. Open cards, unsent drafts, settings and what tells Dusk's own messages apart SHALL NOT be cleaned.

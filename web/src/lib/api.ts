@@ -55,6 +55,7 @@ export class ApiError extends Error {
 export function failureText(err: unknown): string {
   const message = err instanceof NoAnswerError || (err instanceof Error && !(err instanceof TypeError)) ? err.message : '';
   if (/^HTTP \d+$/.test(message)) return `${BRAND.name} answered with an error, ${message}.`;
+  if (err instanceof ApiError && err.status < 400 && !err.isServerJsonError) return `The answer of ${BRAND.name} did not arrive in full.`;
   return message || `${BRAND.name} did not answer.`;
 }
 
@@ -419,7 +420,7 @@ export interface CardStateSnapshot {
   expectedStatus?: CardStatus;
   expectedSnoozedUntil?: string | null;
   expectedResolutionNote?: string | null;
-  expectedUpdatedAt?: string | null;
+  expectedAskMessageId?: string | null;
 }
 
 export interface ExpectedCardState {
@@ -668,6 +669,8 @@ export const api = {
       threadId: string;
       messages: ThreadMessageItem[];
       activeRun?: ActiveRunInfo | null;
+      /** What was said before these did not come, so nobody knows yet whether there is more. */
+      more?: boolean;
     }>(
       `/api/threads/${encodeURIComponent(threadId)}/messages?limit=${limit}${
         before ? `&before=${encodeURIComponent(before)}` : ''

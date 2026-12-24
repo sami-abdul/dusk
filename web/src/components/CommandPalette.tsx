@@ -14,6 +14,7 @@ import {
   Search,
   Server,
   Settings,
+  X,
 } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { Kbd } from '@/components/FluidLabel';
@@ -21,8 +22,10 @@ import { healthEntries } from '@/components/health/health-words';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
+import { Button } from '@/components/ui/button';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useFinger } from '@/hooks/useMediaQuery';
 import { formatRelativeTime } from '@/lib/api';
 import { cardHeadline, cardSource, URGENCY_TONE } from '@/lib/card-kinds';
 import { cardText, issuesOf } from '@/lib/card-search';
@@ -154,6 +157,7 @@ export function CommandPalette({
   onOpenActivity?: () => void;
   onNewWorkstream?: () => void;
 }) {
+  const touch = useFinger();
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -509,7 +513,13 @@ export function CommandPalette({
                 placeholder="Search cards, threads and messages"
                 className="flex-1 bg-transparent text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none"
               />
-              <Kbd>Esc</Kbd>
+              {touch ? (
+                <Button type="button" size="icon-compact" variant="ghost" aria-label="Close search" className="-my-1.5 -mr-2" onClick={onClose}>
+                  <X />
+                </Button>
+              ) : (
+                <Kbd>Esc</Kbd>
+              )}
             </div>
             <div className="max-h-[55vh] overflow-y-auto p-2">
               <div

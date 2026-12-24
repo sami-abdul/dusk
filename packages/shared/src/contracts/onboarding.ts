@@ -7,14 +7,34 @@ import { BRAND } from '../brand.js';
  * a field for a credential.
  */
 
-/** The screens, in the order they are shown. Step numbers in the API are 1-based. */
-export const ONBOARDING_STEP_IDS = ['sample', 'connect', 'import', 'tidying', 'connectors', 'alerts'] as const;
+/** The screens, in the order they are shown. */
+export const ONBOARDING_STEP_IDS = ['sample', 'connect', 'tidying', 'connectors', 'workstreams', 'alerts'] as const;
 export type OnboardingStepId = (typeof ONBOARDING_STEP_IDS)[number];
 export const ONBOARDING_STEP_COUNT = ONBOARDING_STEP_IDS.length;
 
-/** A screen's 1-based number, as the API and the header count them. */
+/** A screen's 1-based place, as the header counts them. */
 export function onboardingStepNumber(id: OnboardingStepId): number {
   return ONBOARDING_STEP_IDS.indexOf(id) + 1;
+}
+
+/**
+ * The number each screen is saved and sent under, as `currentStep`. It is the screen's own, whatever its
+ * place, and is never given to another one. So a setup left half done in an earlier order and a window
+ * that an earlier build left open both name the right screen.
+ */
+const SAVED_AS: Readonly<Record<OnboardingStepId, number>> = {
+  sample: 1, connect: 2, tidying: 4, connectors: 5, alerts: 6, workstreams: 7,
+};
+/** The list of threads to import, which stood before the plan. */
+const RETIRED_IMPORT = 3;
+export const LAST_SAVED_STEP = Math.max(...Object.values(SAVED_AS));
+
+export const savedStep = (id: OnboardingStepId): number => SAVED_AS[id];
+
+/** The screen a saved number opens. Whoever was at the list of threads has not answered about the plan yet. */
+export function stepSavedAs(saved: number): OnboardingStepId {
+  if (saved === RETIRED_IMPORT) return 'tidying';
+  return ONBOARDING_STEP_IDS.find((id) => SAVED_AS[id] === saved) ?? 'sample';
 }
 
 export const ONBOARDING_STATUSES = ['not_started', 'in_progress', 'completed', 'skipped'] as const;
@@ -86,6 +106,11 @@ export interface TestAlertResult {
 export interface MaintenanceConsent {
   plan: MaintenanceModelConfig;
   profile: string;
+  /**
+   * The sentence also said what sorting the work sends. Absent from an agreement that an earlier build
+   * asked for, so nothing goes out for sorting on that one.
+   */
+  sorting?: true;
 }
 
 export interface OnboardingPreferences {
@@ -110,6 +135,7 @@ export interface OnboardingPreferencesPatch {
 
 /** `PATCH /api/onboarding/state`. */
 export interface OnboardingStatePatch extends OnboardingPreferencesPatch {
+  /** The screen, by its own number: see `savedStep`. */
   currentStep?: number;
   mobileNudgeDismissed?: boolean;
   /** Optimistic concurrency: the write is refused when another tab saved first. */
@@ -140,8 +166,10 @@ export interface TidyingModel {
   id: string;
   label: string;
   efforts: { value: string; label: string }[];
-  /** The lightest level, or null when the model takes none. */
+  /** Medium, or the model's own default where it has no such level. Null when it takes none. */
   recommendedEffort: string | null;
+  /** How much is left for this model, where that is not what `quota` of the plan says. */
+  quota?: MaintenanceModelCandidate['quota'];
 }
 
 export interface MaintenanceModelCandidate {
@@ -151,8 +179,9 @@ export interface MaintenanceModelCandidate {
   accentColor: string | null;
   driver: string;
   status: 'ok' | 'limited' | 'signed_out' | 'unknown';
+  /** How much is left for the model tidying would run: the one it runs on now, or else the recommended one. */
   quota: {
-    /** 100 minus the usage of the fullest quota window; null when neither T3 nor the kit gives a number. */
+    /** 100 minus the usage of the fullest window that counts; null when neither T3 nor the kit gives a number. */
     headroomPct: number | null;
     fiveHourUsedPct: number | null;
     sevenDayUsedPct: number | null;
@@ -165,11 +194,13 @@ export interface MaintenanceModelCandidate {
     note: string | null;
     /** When a plan that is out of room has room again, as far as T3 or the kit says. */
     resetsAt?: string | null;
-    /** Some of its models have less room than `headroomPct`. Only the list where a person picks a plan says so. */
+    /** Some of its models have less room than `headroomPct`. Only a list of whole plans says so, in the reply box and on Health. */
     someLess?: boolean;
+    /** Only this model is out of room: the plan has some left for its others. */
+    oneModel?: boolean;
   };
   models: TidyingModel[];
-  /** The lightest model, and its lightest thinking level. */
+  /** What tidying starts with on this plan until the person picks something else. */
   recommendedModel: string;
   recommendedEffort: string | null;
   /** The thinking levels of `recommendedModel`. A page an earlier build left open still reads them here. */
@@ -177,7 +208,7 @@ export interface MaintenanceModelCandidate {
   effortChoices: { value: string; label: string }[];
 }
 
-/** A plan of the T3 on this computer with the room it has, whether or not tidying can run on it. */
+/** A plan of the T3 on this computer with the room it has as a whole, whether or not tidying can run on it. */
 export type T3Plan = Pick<
   MaintenanceModelCandidate, 'providerInstanceId' | 'displayName' | 'shortBadge' | 'accentColor' | 'driver' | 'quota'
 >;
@@ -261,6 +292,7 @@ export interface ScanPreviewResult {
 export interface OnboardingStateDto {
   status: OnboardingStatus;
   installKind: InstallKind;
+  /** The screen setup was left on, by its own number: see `stepSavedAs`. */
   currentStep: number;
   /** Open onboarding on load: a fresh install, or a replay the operator asked for. */
   shouldAutoStart: boolean;
@@ -300,14 +332,16 @@ export const T3_SETUP_GUIDANCE: Readonly<Record<Exclude<T3InstallState, 'ready'>
 export const SETTINGS_AUTOMATION_TAB = 'General';
 
 /** What tidying does and what to pick, in the same words in setup and in Settings. */
-export const TIDYING_ASK = `${BRAND.name} clears asks that no longer need you. Pick the plan that runs this.`;
+export const TIDYING_ASK = `${BRAND.name} sorts your work and clears asks that no longer need you. Pick the plan that runs this.`;
 
 /**
  * All that tidying sends, in the same words wherever a plan is picked or offered. A task that sends
- * anything else needs new words here first.
+ * anything else needs new words here first, and a mark in the agreement, as `sorting` is one.
  */
 export const TIDYING_DISCLOSURE =
-  "Tidying sends open asks, failed checks and conversations that wait for you, each message with its sender, channel, subject and day, to the plan you pick, and to another of your plans when that one can't run.";
+  'The plan you pick gets open asks, failed checks and conversations that wait for you, each message with its sender, channel, subject and day. ' +
+  "When it can't run, another of your plans gets them. " +
+  'To sort your work, the plan you pick also gets the titles of threads, tasks and pull requests, the names of groups, workstreams, projects and repositories, how much is open in each, and any context you add.';
 
 /** A fresh copy of the defaults: quiet 22:00 to 08:00, Tier-1 alerts on, routine turns muted. */
 export function defaultOnboardingPreferences(): OnboardingPreferences {

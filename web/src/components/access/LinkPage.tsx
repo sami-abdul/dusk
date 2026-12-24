@@ -42,7 +42,7 @@ export function LinkPage({ code }: { code: string }) {
 
   return (
     <FluidProvider>
-      <main data-link-page className="ha-shell h-dvh flex-col text-[var(--ink)]">
+      <main data-link-page className="ha-shell h-dvh flex-col pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] text-[var(--ink)]">
         {signedIn ? (
           <SignInCard title={`This ${word} is signed in`}>
             <p className="mt-1.5 mb-3">Now put {BRAND.name} on its Home Screen. It then opens like an app.</p>

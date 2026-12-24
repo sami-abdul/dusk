@@ -1,17 +1,18 @@
 import { act, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { REPLY_MAX_CHARS, type PairRequest, type SetupMapMachine } from '@dusk/shared';
+import { askTextHash, REPLY_MAX_CHARS, type MachineConnection, type PairRequest, type SetupMapMachine } from '@dusk/shared';
 import { AddEnvironmentModal } from '@/components/environments/AddEnvironmentModal';
-import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
+import { LinkedReply } from '@/components/environments/EnvironmentCard';
 import { EnvironmentsListView, MachineButton, type Controls } from '@/components/environments/EnvironmentsListView';
-import { EnvironmentsMapView } from '@/components/environments/EnvironmentsMapView';
+import { EnvironmentsMapView, placeCards } from '@/components/environments/EnvironmentsMapView';
 import { draftStorageKey } from '@/components/decision/logic';
+import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import * as toastModule from '@/components/liquid-glass/glass-toast';
 import { linkedMachine, machine, setupMap } from '@/components/onboarding/__tests__/fixtures';
 import {
-  byAttr, byType, call, click, findAll, json, mount, reply, settle, stubWindow, type, unmountAll, type Mounted, type Props,
+  byAttr, byType, call, click, findAll, json, mount, press, reply, settle, stubWindow, target, type, unmountAll, type Mounted,
 } from '@/components/onboarding/__tests__/harness';
 import { Tabs } from '@/components/ui/tabs';
 import { MACHINES_MOVING_MS } from '@/hooks/use-machines';
@@ -24,8 +25,10 @@ import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 
 const route = { health: 'healthy', mode: 'rpc', successes: 3, latencyMs: 12, checkedAt: null, lastSuccessAt: null } as const;
 const connected = { state: 'connected', route: 'tailscale', reason: null, fix: null } as const;
+/** The person prefers LAN, which does not answer now. */
+const overTailscale = { ...connected, better: 'lan' } as const;
 const studio: Machine = {
-  id: 'env-studio', name: 'Studio', enabled: true, status: 'online', connection: connected, kind: 'desktop',
+  id: 'env-studio', name: 'Studio', enabled: true, status: 'online', connection: overTailscale, kind: 'desktop',
   activeRoute: 'tailscale', preferredRoute: 'lan', localFallback: false, linkOut: 'app', addedAt: '',
   t3Version: null, switchedAt: 0, lastSyncedAt: null, linkedEnvironments: [], thisDevice: false, routes: [
     { ...route, kind: 'tailscale', origin: 'https://studio.example.ts.net' },
@@ -37,7 +40,7 @@ const laptop: Machine = {
   connection: { ...connected, route: 'local' }, routes: [{ ...route, kind: 'local', origin: 'http://127.0.0.1:3773' }],
 };
 const here = machine();
-const paired = machine({ environmentId: 'env-studio', label: 'Studio', source: 'paired', connection: connected });
+const paired = machine({ environmentId: 'env-studio', label: 'Studio', source: 'paired', connection: overTailscale });
 const attic = linkedMachine('Attic');
 const asleep = linkedMachine('Barn', { state: 'asleep', reason: 'Asleep or offline. Wake it, then try again.' });
 
@@ -96,7 +99,8 @@ describe('Connections', () => {
   it('maps every machine with how it stands, and only the routes some machine has', async () => {
     const html = (await open()).markup();
     for (const text of ['Your T3 machines', '2 of 4 connected', 'Laptop', 'This device', 'Studio', 'Connected over Tailscale',
-      'Attic', 'Not connected yet', 'Barn', 'Asleep or offline. Wake it, then try again.', 'A green line is the route in use.']) {
+      'Attic', 'Connects over Tailscale. After that, T3 Connect works too, if it is on there.', 'Barn',
+      'Asleep or offline. Wake it, then try again.', 'A green line is the route in use.']) {
       expect(html).toContain(text);
     }
     expect(html).toContain('aria-label="Connect, Attic"');
@@ -104,7 +108,7 @@ describe('Connections', () => {
     expect(html).toMatch(/env-route" data-active="true"[^>]*>.*?Tailscale/);
     expect(html).toMatch(/env-route" data-active="false"[^>]*><svg[^>]*>(?:(?!<\/svg>).)*<\/svg>LAN/);
     // No machine has T3 Connect, so the map does not draw it. The machines not connected have no line.
-    expect(html).not.toContain('T3 Connect');
+    expect(html).not.toContain('T3 Connect</div>');
     expect(html.match(/data-loose="true"/g)).toHaveLength(2);
   });
 
@@ -193,7 +197,7 @@ describe('Connections', () => {
 
   it('shows the routes, the settings and what each does in the list', async () => {
     const html = (await open('list')).markup();
-    for (const text of ['Tailscale · in use · 12 ms', 'LAN · no answer', 'Uses Tailscale until LAN answers steadily.', 'The best that answers',
+    for (const text of ['Connected over Tailscale. Switches to LAN when that answers.', 'Tailscale · in use · 12 ms', 'LAN · no answer', 'The best that answers',
       'Use this machine. Turned off, its threads leave the inbox and nothing is sent to it.', 'Test replies', 'Check now',
       'Add another address', 'aria-label="Disconnect Studio"']) {
       expect(html).toContain(text);
@@ -207,6 +211,32 @@ describe('Connections', () => {
     const elsewhere = render(<EnvironmentsListView rows={[{ machine: near, view: other }]} controls={controls()} />);
     expect(elsewhere).toContain('Local address · in use');
     expect(elsewhere).not.toContain('Keep showing its threads');
+  });
+
+  it('names the route in reserve, in the line of the machine and beside its address', () => {
+    const connection = { ...connected, reserve: ['t3_connect' as const] };
+    const view: Machine = { ...studio, connection, preferredRoute: null,
+      routes: [studio.routes[0], { ...route, kind: 't3_connect', origin: 'https://prod-0a1b.t3coderelay.com', latencyMs: 80 }] };
+    const html = render(<EnvironmentsListView rows={[{ machine: { ...paired, connection }, view }]} controls={controls()} />);
+    expect(html).toContain('Connected over Tailscale. T3 Connect takes over if that stops.');
+    expect(html).toContain('T3 Connect · in reserve · 80 ms');
+  });
+
+  it('says how a machine is reached that can be read and not answered, beside that it cannot be', () => {
+    const connection: MachineConnection = { ...overTailscale, state: 'read_only', reason: 'It can be read, but not answered.', fix: 'press' };
+    const html = render(<EnvironmentsListView rows={[{ machine: { ...paired, connection }, view: { ...studio, connection } }]} controls={controls()} />);
+    expect(html).toContain('>It can be read, but not answered.<');
+    expect(html).toContain('<p>Read over Tailscale. Switches to LAN when that answers.</p>');
+  });
+
+  it('gives each card of the map the room it is drawn with, in a map that is never low', () => {
+    expect(placeCards([60])).toEqual({ height: 350, middles: [175] });
+    const heights = [60, 190, 76, 449, 92];
+    const { height, middles } = placeCards(heights);
+    const cards = heights.map((own, i) => ({ top: middles[i] - own / 2, bottom: middles[i] + own / 2 }));
+    expect(new Set(cards.slice(1).map((card, i) => card.top - cards[i].bottom))).toEqual(new Set([36]));
+    expect(cards[0].top).toBe(height - cards[4].bottom);
+    expect(cards[0].top).toBeGreaterThan(20);
   });
 
   it('says what the server says about this device, and when it does not say how the machines stand', async () => {
@@ -334,23 +364,8 @@ describe('a card from another machine', () => {
     return { ok: true, snapshot: { ...Object.fromEntries(none.map((list) => [list, []])), counts: {}, pushStatus: {}, voiceStatus: {},
       syncedAt: '2026-12-01T09:05:00.000Z', cards: [{ ...card, updatedAt: '2026-12-01T09:05:00.000Z' }] } };
   };
-  it('takes a reply also while the machine is away, and none to a request that T3 has to answer', () => {
-    const detail = (source: Partial<Source>) => render(<EnvironmentCard onBack={() => {}} onSnapshot={() => {}} card={askCard(source)} />);
-    expect(detail({})).toContain('Review reply');
-    expect(detail({})).toContain('https://app.t3.codes/threads/workstation-alpha/shared');
-    expect(detail({})).toContain('>Colours of the shop</h2>');
-    expect(detail({ stale: true })).toContain('Out of date');
-    expect(detail({ stale: true })).toContain('<textarea');
-    expect(detail({ request: true })).not.toContain('<textarea');
-    expect(detail({ signIn: true })).toContain('Manage connections');
-    const readOnly = detail({ readOnly: true });
-    expect(readOnly).toContain('Studio can be read, but not answered from here.');
-    expect(readOnly).toContain('Allow replies in Connections');
-    expect(readOnly).toContain('Choose a colour');
-    expect(readOnly).not.toContain('<textarea');
-  });
 
-  describe('the buttons of a paired machine\'s card', () => {
+  describe('the reply box of a paired machine\'s card', () => {
     afterEach(async () => {
       await unmountAll();
       clearAllScopedDrafts();
@@ -363,66 +378,10 @@ describe('a card from another machine', () => {
       return { get length() { return kept.size; }, key: (at: number) => [...kept.keys()][at] ?? null, getItem: (key: string) => kept.get(key) ?? null,
         setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key) };
     };
-    const buttons = (html: string) => [...html.matchAll(/data-action="(\w+)"/g)].map((match) => match[1]);
-    const detail = (source: Partial<Source>, change: object = {}) =>
-      render(<EnvironmentCard onBack={() => {}} onSnapshot={() => {}} card={askCard(source, change)} />);
 
-    it('are those of every card, also for a question and while the machine is away, and none for a sign-in', () => {
-      const all = ['done', 'snooze', 'priority', 'hide'];
-      for (const source of [{}, { stale: true }, { request: true }]) expect(buttons(detail(source))).toEqual(all);
-      expect(buttons(detail({ signIn: true }))).toEqual([]);
-    });
-
-    it('are Reopen alone, with how the card was dealt with and no text box, once a person took it off the list', () => {
-      // The person's own press needs no reason.
-      for (const [status, note, says] of [['done', 'marked_done_in_inbox', 'Done'], ['hidden', 'hidden_by_operator', 'Hidden'],
-        ['hidden', 'batch_hidden_in_inbox', 'Hidden']]) {
-        const closed = detail({}, { status, resolutionNote: note });
-        expect(buttons(closed)).toEqual([]);
-        expect(closed).toContain('Reopen');
-        expect(closed).toContain(`<span>${says}</span>`);
-        expect(closed).not.toContain('<textarea');
-      }
-    });
-
-    it('are gone once the agent no longer waits, and the card says why', () => {
-      const ended = (note: string) => detail({}, { status: 'done', resolutionNote: note, metadata: { ...askCard().metadata, closedByThread: { note } } });
-      for (const [note, says] of Object.entries({ answered_in_t3: 'answered in T3', answered_in_dusk: 'answered here',
-        t3_request_completed: 'no longer asked in T3', machine_removed: 'its machine was taken out of Connections' })) {
-        expect(ended(note)).toContain('Done · ' + says);
-        expect(ended(note)).not.toContain('Reopen');
-        expect(ended(note)).not.toContain('<textarea');
-      }
-      // What a person answered stays as they wrote it.
-      expect(detail({}, { status: 'done', resolutionNote: 'Use snake_case, and keep max_items.' })).toContain('Done · Use snake_case, and keep max_items.');
-    });
-
-    it('change the card by its own ID as it is shown, and Undo takes that back', async () => {
-      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-      stubWindow();
-      const card = askCard();
-      const { ok, snapshot } = taken({ ...card, status: 'done', resolutionNote: 'marked_done_in_inbox' });
-      const sent: [string, unknown][] = [];
-      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
-        sent.push([decodeURIComponent(url), JSON.parse(String(init.body))]);
-        return json({ ok, snapshot });
-      });
-      const told = vi.spyOn(toastModule, 'toast').mockReturnValue('toast-1');
-      const shown = vi.fn();
-      const page = await mount(() => EnvironmentCard({ card, onBack: () => {}, onSnapshot: shown }));
-      const actions = findAll(page.view(), (el) => el.type instanceof Function && el.type.name === 'LinkedCardActions')[0];
-      const bar = await mount(() => (actions.type as (props: Props) => React.ReactNode)(actions.props));
-      await click(byAttr(bar.view(), 'data-action', 'done'));
-      await vi.waitFor(() => expect(shown).toHaveBeenCalledWith(snapshot));
-      expect(sent).toEqual([['/api/cards/@workstation-alpha/shared/first-ask/status', {
-        status: 'done', note: 'marked_done_in_inbox', expectedStatus: 'open', expectedUpdatedAt: card.updatedAt, expectedAskMessageId: 'second-ask' }]]);
-      const { action } = told.mock.calls[0][1] as unknown as { action: { label: string; onAction(): Promise<void> } };
-      expect([told.mock.calls[0][0], action.label]).toEqual(['Marked done', 'Undo']);
-      await action.onAction();
-      // It names no ask: the agent may have asked again by now, and the card then comes back with that ask.
-      expect(sent[1]).toEqual(['/api/cards/@workstation-alpha/shared/first-ask/status', {
-        status: 'open', expectedStatus: 'done', expectedResolutionNote: 'marked_done_in_inbox', expectedSnoozedUntil: null }]);
-    });
+    /** The box under the conversation of a card. */
+    const openBox = (card: InboxCard, keysEnabled = true) =>
+      mount(() => LinkedReply({ card, keysEnabled, decision: useDecisionDraft(card), threadUrl: null, onSnapshot: () => {} }));
 
     /** A card on the page. The server gives the answers in turn, and `sent` holds what the page asked of it. */
     const opened = async (answers: (Response | Error)[], first = askCard()) => {
@@ -441,7 +400,7 @@ describe('a card from another machine', () => {
       const open = () => mount(() => {
         const [, count] = useState(0);
         now.redraw = () => count((n) => n + 1);
-        return EnvironmentCard({ card: now.card, onBack: () => {}, onSnapshot: shown });
+        return LinkedReply({ card: now.card, keysEnabled: true, decision: useDecisionDraft(now.card), threadUrl: null, onSnapshot: shown });
       });
       return { sent, told, shown, now, open, page: await open() };
     };
@@ -452,7 +411,28 @@ describe('a card from another machine', () => {
       await click(button(page, last));
     };
 
-    it('send a reply as every other card does, for the ask the card shows, which may be newer than the card', async () => {
+    it('gets the caret with R or /, unless something else has the keyboard, and gives the keys back with Esc', async () => {
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+      const win = stubWindow();
+      const field = { focus: vi.fn(), setSelectionRange: vi.fn(), blur: vi.fn() };
+      const typed = async (keysEnabled: boolean, at: 'none' | 'input') => {
+        const page = await openBox(askCard(), keysEnabled);
+        (box(page).ref as { current: unknown }).current = field;
+        const acted: boolean[] = [];
+        for (const key of ['r', '/']) acted.push((await press(win, 'keydown', { key, target: target(at) })).prevented);
+        await call(box(page).onKeyDown, { key: 'Escape', currentTarget: field });
+        await unmountAll();
+        return acted;
+      };
+      expect(await typed(false, 'none')).toEqual([false, false]);
+      expect(await typed(true, 'input')).toEqual([false, false]);
+      expect(field.focus).not.toHaveBeenCalled();
+      expect(await typed(true, 'none')).toEqual([true, true]);
+      expect(field.focus).toHaveBeenCalledTimes(2);
+      expect(field.blur).toHaveBeenCalledTimes(3);
+    });
+
+    it('sends a reply as every other card does, for the ask the card shows, which may be newer than the card', async () => {
       const answered = taken({ ...askCard(), status: 'done' });
       const { page, sent, told, shown } = await opened([json(answered)]);
       await type(box(page), ' Blue, please. ');
@@ -465,7 +445,7 @@ describe('a card from another machine', () => {
       expect(told.mock.calls.map(([title]) => title)).toEqual(['Reply sent to Studio']);
     });
 
-    it('keep a half-typed reply, and one that did not go out, when the card leaves the page, and not one that was sent', async () => {
+    it('keeps a half-typed reply, and one that did not go out, when the card leaves the page, and not one that was sent', async () => {
       const { page, sent, open } = await opened([
         json({ error: 'Studio is offline.', repeat: true, mayHaveArrived: false }, 503), json(taken({ ...askCard(), status: 'done' }))]);
       await type(box(page), 'Blue, pl');
@@ -482,7 +462,7 @@ describe('a card from another machine', () => {
       expect(sent[1]).toEqual(sent[0]);
     });
 
-    it('keep a half-typed reply in its box when the machine takes no more replies from here', async () => {
+    it('keeps a half-typed reply when the machine takes no more replies from here', async () => {
       const { page, now } = await opened([]);
       await type(box(page), 'Blue, pl');
       now.card = askCard({ readOnly: true });
@@ -493,7 +473,7 @@ describe('a card from another machine', () => {
       expect(page.markup()).toContain('Studio can be read, but not answered from here.');
     });
 
-    it('say what became of a reply that did not go through, with its text still in the box', async () => {
+    it('says what became of a reply that did not go through, with its text still in the box', async () => {
       const once = 'You can send it again. It arrives only once.';
       const failed = (status: number, error: string, repeat: boolean, mayHaveArrived: boolean) => json({ error, repeat, mayHaveArrived }, status);
       for (const [answer, title, says] of [
@@ -524,7 +504,7 @@ describe('a card from another machine', () => {
       }
     });
 
-    it('send the same words for the same ask as one message, and other words or another ask as a new one', async () => {
+    it('sends the same words for the same ask as one message, and other words or another ask as a new one', async () => {
       const away = () => json({ error: 'Studio is offline.', repeat: true, mayHaveArrived: false }, 503);
       const { page, sent, now } = await opened([away(), away(), away(), away()]);
       await type(box(page), 'Blue');
@@ -543,7 +523,7 @@ describe('a card from another machine', () => {
       expect(sent.map(({ expectedAskMessageId }) => expectedAskMessageId)).toEqual(['second-ask', 'second-ask', 'second-ask', 'third-ask']);
     });
 
-    it('keep a card open after a question back, with an empty box for the answer', async () => {
+    it('is empty for the answer after a question back, which keeps the card open', async () => {
       const card = askCard();
       const { page, sent, now } = await opened([json({ ...taken(card), keptOpen: true }), json(taken({ ...card, status: 'done' }))], card);
       await type(box(page), 'Which blue?');
@@ -576,7 +556,7 @@ describe('a card from another machine', () => {
       expect(again.markup()).not.toContain('The ask changed');
     });
 
-    it('say how much too long a reply is, and take one that just fits', async () => {
+    it('says how much too long a reply is, and takes one that just fits', async () => {
       const { page } = await opened([]);
       await type(box(page), 'x'.repeat(REPLY_MAX_CHARS + 1200) + ' ');
       expect(page.markup()).toContain((1200).toLocaleString() + ' characters too long.');
@@ -588,7 +568,7 @@ describe('a card from another machine', () => {
       expect(button(page, 'Review reply').disabled).toBe(false);
     });
 
-    it('share a half-typed reply with the full card, which shows the same card while this computer\'s history can be read', async () => {
+    it('shares a half-typed reply with the box of every other card, which shows the same card while this computer\'s history can be read', async () => {
       vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
       stubWindow();
       const card = askCard({}, { kind: 'decision', workspace: 'all', threadId: 'shared', channel: 'T3 Thread', sender: 'Colours of the shop',
@@ -599,7 +579,7 @@ describe('a card from another machine', () => {
         nowMs={Date.parse('2026-12-01T10:00:00.000Z')} workspaceLabel={null} threadCount={1} threadFilterActive={false} onToggleThreadFilter={() => {}}
         keysEnabled={false} onSnapshot={() => {}} onOpenHealth={() => {}} onBack={() => {}} />);
       const linked = async () => {
-        const page = await mount(() => EnvironmentCard({ card, onBack: () => {}, onSnapshot: () => {} }));
+        const page = await openBox(card);
         return findAll(page.view(), (el) => el.type === 'textarea')[0].props;
       };
       expect(full()).not.toContain('Blue, pl');
@@ -624,7 +604,7 @@ describe('a card from another machine', () => {
       expect(full()).not.toContain('>A plain</textarea>');
     });
 
-    it('review a reply again, with its text kept, when another ask takes over the card, and after a sent one', async () => {
+    it('has a reply reviewed again, with its text kept, when another ask takes over the card, and after a sent one', async () => {
       const newest = (askId: string) => askCard({ askId }, { askMessageId: askId });
       const { page, sent, now } = await opened([json(taken({ ...newest('third-ask'), status: 'done' }))]);
       await type(box(page), 'Blue');
@@ -646,7 +626,7 @@ describe('a card from another machine', () => {
       expect(box(page).value).toBe('');
     });
 
-    it('review a reply again, with its text kept, when the agent changes the question itself, and say which one it answers', async () => {
+    it('has a reply reviewed again, with its text kept, when the agent changes the question itself, and says which one it answers', async () => {
       const asks = (defaultAction: string) => askCard({}, { body: 'Choose a colour. I would ' + defaultAction,
         items: [{ ask: 'Choose a colour', defaultAction, reversible: true, deadlinePkt: null }] });
       const { page, sent, now } = await opened([json({ error: 'T3 did not answer in time.', repeat: true, mayHaveArrived: true }, 503),
@@ -671,8 +651,10 @@ describe('a card from another machine', () => {
       expect(page.markup()).toContain('Reply sent to Studio.');
     });
 
-    it('look again when the server says that the question changed, and send the text for what is read then', async () => {
-      const asks = (about: string) => askCard({}, { body: about + '\n\nChoose a colour' });
+    it.each<[string, (about: string) => InboxCard]>([
+      ['', (about) => askCard({}, { body: about + '\n\nChoose a colour' })],
+      [' in the middle, which its card leaves out', (about) => askCard({ textHash: sha256Hex(about) })],
+    ])('look again when the server says that the question changed%s, and send the text for what is read then', async (_, asks) => {
       const [before, after] = [asks('It is for the shop.'), asks('It is for the other shop.')];
       const says = 'The agent changed this question. Read it again, then answer.';
       const { page, sent, now, shown } = await opened([json({ error: says, repeat: false, mayHaveArrived: false }, 409),
@@ -681,17 +663,17 @@ describe('a card from another machine', () => {
       shown.mockImplementation(({ cards: [card] }: DashboardSnapshot) => { now.card = card; now.redraw(); });
       await type(box(page), 'Blue');
       await send(page);
-      expect(page.markup()).toContain('It is for the other shop.');
+      expect(shown).toHaveBeenCalledWith(taken(after).snapshot);
       expect(page.markup()).toContain(says);
       expect(box(page)).toMatchObject({ value: 'Blue', readOnly: false });
       await send(page, 'Send again');
-      expect(sent.map(({ message, expectedTextHash }) => [message, expectedTextHash])).toEqual([before, after].map(({ body }) => ['Blue', sha256Hex(body)]));
+      expect(sent.map(({ message, expectedTextHash }) => [message, expectedTextHash])).toEqual([before, after].map((card) => ['Blue', askTextHash(card)]));
     });
 
     it.each([
       ['may have arrived', true, 'The ask changed, and your last reply may already have reached the agent. Check the thread before you send it.'],
       ['did not go out', false, 'The ask changed. Check your text before you send it.'],
-    ])('keep a reply that %s, and promise nothing of it, when another ask takes over the card meanwhile', async (_what, mayHaveArrived, says) => {
+    ])('keeps a reply that %s, and promises nothing of it, when another ask takes over the card meanwhile', async (_what, mayHaveArrived, says) => {
       const { page, now, open, sent } = await opened([json({ error: 'T3 did not answer in time.', repeat: true, mayHaveArrived }, 503),
         json(taken({ ...askCard(), status: 'done' }))]);
       await type(box(page), 'Blue');

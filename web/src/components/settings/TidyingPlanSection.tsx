@@ -18,14 +18,15 @@ import { pr11Api } from '@/lib/pr11-api';
 
 const ASK_ID = 'tidying-plan-ask';
 /** A plan's name can be long, so the label may take more lines rather than run out of the card. */
-const SAVE_BUTTON = 'mt-3 h-auto min-h-9 max-w-full shrink-0 whitespace-normal py-2 [overflow-wrap:anywhere] sm:mt-0 sm:max-w-1/2';
+const SAVE_BUTTON = 'mt-3 h-auto min-h-9 pointer-coarse:min-h-11 max-w-full shrink-0 whitespace-normal py-2 [overflow-wrap:anywhere] sm:mt-0 sm:max-w-1/2';
 
-/** A pick as Settings saves it, with the T3 profile its list was read under. */
+/** A pick as Settings saves it, with the T3 profile its list was read under and what the page said it does. */
 export interface PlanChange {
   provider: string;
   model: string;
   effort: string | null;
   profile: string;
+  sorting?: true;
 }
 
 function planOf(settings: AutomationSettingsState): MaintenanceModelConfig | null {
@@ -143,7 +144,9 @@ export function TidyingPlanSection({
   // A pick that the newest list no longer offers is none, so the plan in use shows as picked again.
   const shown = planOnScreen(list, pick) ? pick : inUse;
   const picked = planOnScreen(list, shown);
-  const change = picked && !samePlan(picked.consent.plan, inUse) ? picked : null;
+  // The plan in use tidies already. Whether it may sort too was never asked by an earlier build.
+  const sortToo = picked !== null && samePlan(picked.consent.plan, inUse) && !settings.sorting;
+  const change = picked && (sortToo || !samePlan(picked.consent.plan, inUse)) ? picked : null;
   // While tidying is paused the server gives the reason here and in place of the cards. Once is enough.
   const why = offer?.kind === 'unread' ? offer.why : null;
   const ran = why ? settings.providerNote?.replace(why, '').trim() : settings.providerNote;
@@ -161,8 +164,8 @@ export function TidyingPlanSection({
   };
   const save = () => {
     if (!change) return;
-    const { plan, profile } = change.consent;
-    onSave({ provider: plan.providerInstanceId, model: plan.model, effort: plan.effort, profile });
+    const { plan, profile, sorting } = change.consent;
+    onSave({ provider: plan.providerInstanceId, model: plan.model, effort: plan.effort, profile, sorting });
     // The button goes away once the plan is in use, so the keyboard moves to its card.
     section.current?.querySelector<HTMLElement>('[data-plan][aria-checked="true"]')?.focus();
   };
@@ -221,7 +224,7 @@ export function TidyingPlanSection({
         </span>
         {list && (change || !inUse) && (
           <Button type="button" size="default" variant="primary" className={SAVE_BUTTON} data-save-plan disabled={!change} loading={saving} onClick={save}>
-            {change ? `Tidy with ${change.plan.displayName}` : 'Pick a plan first'}
+            {!change ? 'Pick a plan first' : sortToo ? `Let ${change.plan.displayName} sort your work too` : `Tidy with ${change.plan.displayName}`}
           </Button>
         )}
       </div>

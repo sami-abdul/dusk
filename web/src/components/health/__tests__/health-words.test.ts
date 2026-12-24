@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  alertKind, alertWords, BRAND, CARDS_STAY, getActionableHealthSummary,
+  alertKind, alertWords, BRAND, CARDS_STAY, getActionableHealthSummary, planCheckId,
   type ConnectorSetupResponse, type ConnectorSetupService, type HealthCheck, type MachineHealth, type SubscriptionStatus, type T3Health,
   type T3Plan, type TidyingFault, type WhatsAppStatusResponse,
 } from '@dusk/shared';
@@ -96,6 +96,22 @@ describe('what needs a look', () => {
     expect(JSON.stringify(entries)).not.toMatch(/HTTP|40\d|50\d|ECONN|127\.0|\.key/);
   });
 
+  it('says the words a read has of its own from the first minute on, not only once it is an alert', () => {
+    const detail = 'Nobody in Plane has the name or email you set. Add your email.';
+    const plane = { id: 'connector:plane', name: 'Plane Tracker', summary: 'Plane operator could not be matched in members', detail };
+    const lines = (['degraded', 'broken'] as const).map((state) => entriesOf({ health: [check({ ...plane, state })] })[0].line);
+    expect(lines).toEqual([detail, detail]);
+  });
+
+  it('leads to Settings from the first minute on when the words of a read say to connect it with a key', () => {
+    const detail = `Jira did not answer. ${BRAND.name} tries again by itself. If this stays, disconnect Jira, then connect it with a key.`;
+    const jira = check({ id: 'linked:jira', name: 'Jira account', state: 'degraded', summary: `Jira did not answer. ${CARDS_STAY}`, detail });
+    expect(entriesOf({ health: [jira] })).toMatchObject([{ title: 'Jira could not be read', line: detail, fix: { text: 'Open Jira in Settings', to: 'connectors' } }]);
+    // What goes into a file is not put right there.
+    const plane = check({ id: 'connector:plane', name: 'Plane Tracker', state: 'degraded', summary: 'No match', detail: 'Put your Plane email into workspaces.json.' });
+    expect(entriesOf({ health: [plane] })).toMatchObject([{ line: plane.detail, fix: null }]);
+  });
+
   it('says of an alert what its card in the Inbox says, and asks for no new sign-in where none was refused', () => {
     const health = [
       check({ id: 'sub-auth:gemini', category: 'host', name: 'Subscription Auth: gemini', state: 'broken' }),
@@ -152,11 +168,12 @@ describe('what needs a look', () => {
       check({ id: 'connector:whatsapp', name: 'WhatsApp', state: 'broken', detail: 'needs_full_disk_access' }),
       check({ id: 'connector:whatsapp-bridge', name: 'WhatsApp bridge', state: 'degraded', lastSuccessAt: new Date(2026, 11, 23, 9, 5).toISOString() }),
       check({ id: 't3:history-reader', name: 'T3 history', state: 'broken' }),
-      check({ id: 'linked:collection', name: 'Connected accounts', state: 'broken' }),
+      check({ id: 'linked:collection', name: 'Saved keys and sign-ins', state: 'broken' }),
       check({ id: 'connector:notes', name: 'Notes', state: 'unknown' }),
     ];
     expect(entriesOf({ health }).map((entry) => entry.title)).toEqual([
-      'Sign in to claude-work again', `macOS no longer lets ${BRAND.name} read WhatsApp`, "T3's history could not be read", 'Your tools could not be read',
+      'Sign in to claude-work again', `macOS no longer lets ${BRAND.name} read WhatsApp`, "T3's history could not be read",
+      `${BRAND.name} cannot open your saved keys and sign-ins`,
       'No new WhatsApp messages for a while', 'Notes was not checked yet',
     ]);
     // A read that failed on its own, also for a reason this page does not know, is tried again without the person.
@@ -182,6 +199,10 @@ describe('what needs a look', () => {
       line: 'Until you sign in to it in T3, tidying uses another of your plans.', fix: { text: 'Pick another plan', to: 'tidying-plan' },
     }]);
     expect(said(fault({ headroomPct: 0, exhausted: true }, false))).toEqual(['Work is out of room', 'Tidying waits until it has room.']);
+    expect(said(fault({ headroomPct: 0, exhausted: true, oneModel: true }))).toEqual([
+      'Work is out of room for the model you picked', 'Until it has room, tidying uses another of your plans.',
+    ]);
+    expect(entriesOf({ tidyingFault: fault({ headroomPct: 0, exhausted: true, oneModel: true }) })[0].fix).toEqual({ text: 'Pick another model', to: 'tidying-plan' });
     expect(said(fault({ note: 'Turned off in T3' }))).toEqual(['Work is turned off in T3', 'Until you turn it on in T3, tidying uses another of your plans.']);
     expect(said(fault({ note: 'T3 reports an error' }, false))).toEqual(['T3 cannot use Work', 'Tidying waits until T3 can use it.']);
     expect(said({ plan: null, covered: false })).toEqual([
@@ -192,6 +213,12 @@ describe('what needs a look', () => {
     const listed = { tidyingFault: fault({ note: 'Signed out in T3' }), subscriptions: [account] };
     expect(entriesOf(listed).map((entry) => entry.title)).toEqual(['Sign in to Work again']);
     expect(entriesOf({ ...listed, health: [check({ id: 'sub-auth:Work', category: 'host', name: 'Work', state: 'broken' })] })).toHaveLength(1);
+    // So is one that T3 itself told of, and the plan of the same name on another machine is another one.
+    const told = (id: string, name: string) => check({ id: planCheckId(id, 'work'), category: 't3', name, state: 'broken' });
+    const titles = (health: HealthCheck[]) =>
+      entriesOf({ tidyingFault: fault({ note: 'Signed out in T3' }), t3: t3([studio()]), health }).map((entry) => entry.title);
+    expect(titles([told('studio', 'Work')])).toEqual(['Sign in to Work again']);
+    expect(titles([told('laptop', 'Work on Laptop')])).toEqual(['Sign in to Work on Laptop again', 'Work is signed out in T3']);
   });
 
   it('counts neither another machine that sleeps nor a plan without room', () => {
@@ -321,6 +348,12 @@ describe('machines, tools and plans', () => {
   } as ConnectorSetupService);
   const setup = (...services: ConnectorSetupService[]) => ({ services }) as ConnectorSetupResponse;
 
+  it('lists a tool whose saved key cannot be opened, and does not call it good', () => {
+    expect(toolRows(setup(service('github'), service('linear', { locked: true })), null)).toMatchObject([
+      { id: 'github', state: 'Connected', tone: 'ok' }, { id: 'linear', state: 'Not read now', tone: 'high', line: null },
+    ]);
+  });
+
   it('lists the tools that are connected or were, each with what came in', () => {
     const rows = toolRows(setup(
       service('github', { intake: { state: 'read', line: '7 issues assigned to you' } as ConnectorSetupService['intake'] }),
@@ -367,6 +400,13 @@ describe('machines, tools and plans', () => {
     expect(rows[2].line).toMatch(/18:40/);
     expect(planRows({ plans, live: false }, NOW).filter((row) => row.tone === 'ok')).toEqual([]);
     expect(planRows({ plans, live: false }, NOW)).toHaveLength(5);
+  });
+
+  it('says when some of the models of a plan have less room than the plan', () => {
+    const plans = [plan('claude', { headroomPct: 55, someLess: true }), plan('codex', { headroomPct: 55, someLess: false }), plan('grok', { headroomPct: 0.4, someLess: true })];
+    expect(planRows({ plans, live: true }, NOW).map((row) => [row.state, row.line])).toEqual([
+      ['Up to 55% left', 'Some of its models have less.'], ['55% left', null], ['Less than 1% left', null],
+    ]);
   });
 
   it('shows no list of plans that nobody has numbers for while T3 is silent', () => {

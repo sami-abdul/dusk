@@ -1,5 +1,5 @@
-import { ArrowRight } from 'lucide-react';
-import type { Ref } from 'react';
+import type { FocusEvent, MouseEvent, Ref } from 'react';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import {
   GlassToast,
   GlassToastAction,
@@ -10,7 +10,9 @@ import {
   toast,
   type GlassToasterProps,
 } from '@/components/liquid-glass/glass-toast';
+import { takesBackNext } from '@/lib/card-moves';
 import { extractCardToastData } from '@/lib/cardToast';
+import { KeyCap } from '@/lib/key-cap';
 
 export interface CardGlassToasterProps extends Omit<GlassToasterProps, 'children'> {
   /** Navigates straight to the referenced card (switching workspace/tab if needed). */
@@ -19,10 +21,22 @@ export interface CardGlassToasterProps extends Omit<GlassToasterProps, 'children
   frontRef?: Ref<HTMLDivElement>;
 }
 
+/** What had the focus before a person went into the notices with the keyboard. */
+let cameFrom: HTMLElement | null = null;
+const comeIn = ({ relatedTarget: from }: FocusEvent) => {
+  if (!from?.closest('[data-slot="toast-region"]')) cameFrom = from as HTMLElement | null;
+};
+/** Notices do not end while one of them has the focus, so it goes back once a person has pressed something there. */
+const goBack = ({ currentTarget: button }: MouseEvent<HTMLElement>) => {
+  if (!button.matches(':focus')) return;
+  button.blur();
+  cameFrom?.focus({ preventScroll: true });
+};
+
 /**
  * Composes around the stock `<GlassToaster />` without modifying `liquid-glass/glass-toast.tsx`.
- * Any toast emitted with `cardToast(...)` or `{ data: { cardId, cardTitle } }` gets a clickable
- * "Open card" button that jumps straight to that card, even alongside an `Undo` action.
+ * A toast emitted with `cardToast(...)` or `{ data: { cardId, cardTitle } }` names its card, and the
+ * name opens it. The name stands in the description, so a screen reader hears it with the title.
  *
  * The page stays as it is while a toast arrives. `gather` would bend a picture of it around the
  * toast, which shows an old list over the new one for a second.
@@ -31,35 +45,55 @@ export function CardGlassToaster({ onJumpToCard, frontRef, ...props }: CardGlass
   return (
     <GlassToaster gather={false} {...props}>
       {(item, { index, leaving }) => {
-        const cardLink = extractCardToastData(item.data);
+        const card = extractCardToastData(item.data);
+        const withKey = takesBackNext(item.id);
         return (
-          <GlassToast>
+          <GlassToast
+            className="pointer-coarse:[&>button]:after:absolute pointer-coarse:[&>button]:after:-inset-[11px]"
+            // A press with the mouse leaves the focus where it was, for example in the text that a person writes.
+            onMouseDown={(event) => event.preventDefault()}
+            onFocus={comeIn}
+          >
             {/* The buttons stand beside the words, and under them where that leaves too little room. */}
             <div ref={index === 0 && !leaving ? frontRef : undefined} className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5">
               <div className="flex min-w-0 grow basis-40 flex-col gap-0.5 py-0.5 wrap-anywhere">
                 <GlassToastTitle />
-                <GlassToastDescription />
-                {cardLink && (
-                  <button
-                    type="button"
-                    data-glass-pick=""
-                    data-toast-open-card={cardLink.cardId}
-                    title={cardLink.cardTitle ? `Open card: ${cardLink.cardTitle}` : 'Open card'}
-                    onClick={() => {
-                      onJumpToCard(cardLink.cardId);
-                      toast.dismiss(item.id);
-                    }}
-                    className="mt-1 inline-flex w-fit cursor-pointer items-center gap-1 rounded-md text-[12px] leading-4 font-semibold opacity-85 underline-offset-2 transition-opacity hover:opacity-100 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)]"
-                  >
-                    <span>Open card</span>
-                    <ArrowRight className="size-3 shrink-0" aria-hidden />
-                  </button>
+                {card ? (
+                  <GlassToastDescription className="flex flex-col items-start gap-0.5 opacity-100!">
+                    <button
+                      type="button"
+                      data-glass-pick=""
+                      data-toast-open-card={card.cardId}
+                      title="Open this card"
+                      onClick={(event) => {
+                        goBack(event);
+                        onJumpToCard(card.cardId);
+                        toast.dismiss(item.id);
+                      }}
+                      className="relative cursor-pointer rounded-md text-left underline decoration-current/30 underline-offset-2 transition-[text-decoration-color] hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-3.5"
+                    >
+                      {/* In quotes it reads as a name, and not as what the action led to. */}
+                      <span className="line-clamp-2">
+                        {card.cardTitle ? <>“<InlineMarkdown plainLinks text={card.cardTitle} />”</> : 'Open the card'}
+                      </span>
+                    </button>
+                    {item.description && <span className="opacity-70">{item.description}</span>}
+                  </GlassToastDescription>
+                ) : (
+                  <GlassToastDescription />
                 )}
               </div>
               {item.cancel && (
-                <GlassToastClose action={item.cancel.onCancel}>{item.cancel.label}</GlassToastClose>
+                <GlassToastClose action={item.cancel.onCancel} className="pointer-coarse:h-11">{item.cancel.label}</GlassToastClose>
               )}
-              <GlassToastAction />
+              <GlassToastAction className="pointer-coarse:h-11" aria-keyshortcuts={withKey ? 'Z' : undefined} onClick={goBack}>
+                {item.action?.label}
+                {withKey && (
+                  <KeyCap aria-hidden className="ml-2 -mr-1 bg-current/10 text-current pointer-coarse:hidden">
+                    Z
+                  </KeyCap>
+                )}
+              </GlassToastAction>
             </div>
           </GlassToast>
         );
