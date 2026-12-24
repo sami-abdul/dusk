@@ -276,15 +276,8 @@ async function read(say) {
   say('', '# The own ID');
   const preferences = path.join(FOLDER, 'Library', 'Preferences', 'group.net.whatsapp.WhatsApp.shared.plist');
   try {
-    const found = JSON.parse(execFileSync('/usr/bin/python3', ['-c', `
-import json, plistlib, sys
-flat = {}
-def walk(value, at):
-    if isinstance(value, dict):
-        for key, one in value.items(): walk(one, at + [str(key)])
-    elif isinstance(value, (str, bytes)): flat['/'.join(at)] = value if isinstance(value, str) else ''
-walk(plistlib.load(open(sys.argv[1], 'rb')), [])
-print(json.dumps(flat))`, preferences], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }));
+    const xml = execFileSync('/usr/bin/plutil', ['-convert', 'xml1', '-o', '-', preferences], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+    const found = Object.fromEntries([...xml.matchAll(/<key>([^<]*)<\/key>\s*<string>([^<]*)<\/string>/g)].map(([, key, value]) => [key, value]));
     const keys = Object.keys(found).filter((key) => /own|jid|jabber|lid\b|user.?name|phone/i.test(key) && !/\d{4}|@/.test(key));
     say(...(keys.length > 0 ? keys.slice(0, 40).map((key) => `${key}: ${shape(found[key])}`) : ['No such key.']));
     const own = new Set(Object.values(found).map(clean).filter((value) => LINKED.test(value) || PHONE.test(value)).map(user));
