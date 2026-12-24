@@ -1,5 +1,5 @@
 import type { Matters, Waiting } from './matters.js';
-import type { Signs } from './signs.js';
+import { namesNothing, type Signs } from './signs.js';
 
 /*
  * What a message can be about that names nothing itself, among all that waits on whoever wrote it or gets it. That is a
@@ -44,10 +44,10 @@ const BY_NUMBER = 1_000;
 
 interface Fit { waiting: Waiting; sure: number; why: string }
 
-function fitOf(text: string, said: ReadonlyMap<string, string>, { numbers }: Signs, waiting: Waiting, reviews: number): Fit | null {
+function fitOf(text: string, said: ReadonlyMap<string, string>, signs: Signs, waiting: Waiting, reviews: number): Fit | null {
   const { matter: { title, pull }, kind } = waiting;
   // "PR 214 in backend" is not #214 of the shop.
-  if (pull && numbers.some(({ number, beside }) => number === pull.number && beside.every((name) => name.length < 3 || COMMON.has(name)))) {
+  if (pull && signs.numbers.some(({ number, beside }) => number === pull.number && beside.every((name) => name.length < 3 || COMMON.has(name)))) {
     return { waiting, sure: BY_NUMBER, why: `Says #${pull.number}` };
   }
   const titled = tellingWords(title);
@@ -56,7 +56,8 @@ function fitOf(text: string, said: ReadonlyMap<string, string>, { numbers }: Sig
     const [last, ...others] = shared.slice(0, 3).map((word) => `“${said.get(word)}”`).reverse();
     return { waiting, sure: shared.length, why: `Both say ${others.length ? `${others.reverse().join(', ')} and ` : ''}${last}` };
   }
-  return kind === 'review' && reviews === 1 && REVIEW.test(text) ? { waiting, sure: 0, why: 'Speaks of a review' } : null;
+  // One that names something else speaks of the review of that.
+  return kind === 'review' && reviews === 1 && namesNothing(signs) && REVIEW.test(text) ? { waiting, sure: 0, why: 'Speaks of a review' } : null;
 }
 
 /** The one thing that a message fits best of all that waits on one person, with the reason. */
