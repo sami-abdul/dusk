@@ -68,7 +68,7 @@ The plan SHALL read the message that asks together with what was written after i
 
 ### Requirement: When the Person Is Needed
 A reading SHALL say for each item when the person is needed for it, as far as the conversation says so: the day, the time where one is named, whether it is until then or from then on, whose words say it, and those words. The newest word SHALL count, also one of the agent after the person's answer. The plan SHALL say what the words mean, such as "Tuesday next week", and code SHALL count the day from the one on which they were written. A day without a time SHALL stay a day. Nothing SHALL come of a day that no calendar has, that lies before the words or more than a year after them, of a time that the words do not name, nor of words that the agent only cites or that name no day themselves. The one who wrote the words that name it SHALL be named as the one who says it. Words of the agent SHALL NOT move an ask to a later time than the message itself says, and words of the person SHALL.
-An ask in which the plan reads more than one thing to do SHALL get a day only when each of them has one. A day that the person gave an item SHALL count before the one that was read, until the agent asks anew. A day that they took off with Undo SHALL stay off until another one is read.
+An ask in which the plan reads more than one thing to do SHALL get a day only when each of them has one. A day that the person gave an item SHALL count before the one that was read, until the agent asks anew. A day that they took off with Undo SHALL stay off, also when the agent names it once more, until another one is read or they name it anew.
 A reading SHALL also say when the agent will need the person next for something that cannot be answered or done yet, also when it asks nothing now.
 
 #### Scenario: Moved to another day
@@ -188,7 +188,7 @@ When later words settled every ask of a card, or none of them was an ask, the ca
 - **THEN** the card stays open
 
 #### Scenario: Put off
-- **WHEN** the person presses "Not now", and the agent writes "Fine, nothing is needed until then"
+- **WHEN** the person presses "Not now", or writes that they will come back to it without a day, and the agent writes "Fine, nothing is needed until then"
 - **THEN** the card stays, and the person's own next words settle it
 
 #### Scenario: An access

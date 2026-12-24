@@ -7,7 +7,7 @@ import { closedByThread } from '../t3-host/linked-source.js';
 import type { InboxCard } from '../types.js';
 import { numberedAnswers } from './numbered.js';
 import { answerQuestion, beginning, checked, itemsOf, momentOn, ownWords, safeWords, type AnswerQuestion, type AnswerReading, type AskItem } from './question.js';
-import { AnswerReadings, isPutOffBy, type Reading, type Verdict } from './readings.js';
+import { AnswerReadings, isPutOffBy, OLDEST_MS, type Reading, type Verdict } from './readings.js';
 
 /** What a person wrote to the agent, as T3 holds it. `text` as T3 shows it, with the line above it that is none of theirs. */
 export interface PersonsWords {
@@ -103,8 +103,6 @@ export interface WordRule {
 const WAIT_MS = 10_000;
 /** After this nobody waits for an answer any more. */
 const GIVE_UP_MS = 45_000;
-/** Older words are left to the rules: whoever wrote them has seen since what became of them. */
-const OLDEST_MS = 12 * 3_600_000;
 /** From when on messages are read. What was written before this version is left to the rules. */
 const SINCE_KEY = 'answers_read_since';
 /** How much of the person's words a card keeps. */
@@ -120,7 +118,7 @@ const NOTHING: Verdict = { settled: 'no', words: '' };
 /** What a line with a number says of the other items. */
 const UNSAID: Verdict = { settled: 'unsure', words: '' };
 /** What Hold says of an item. */
-const HELD: Verdict = { settled: 'again', words: '' };
+const HELD: Verdict = { settled: 'again', words: '', keeps: true };
 /** What a message says of each item when it moves something of an ask and nobody can tell what. */
 const KEPT: Verdict = { settled: 'unsure', words: '', keeps: true };
 

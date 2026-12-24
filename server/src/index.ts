@@ -3971,7 +3971,7 @@ export async function createApp(opts?: {
       return reply.code(409).send({ error: 'This item changed. Refresh before you take the day off it.' });
     }
     answers.undoMove(card, index);
-    asks.takeDayOff(id, index);
+    asks.takeDayOff(id, index, day);
     store.reconcileWorkstreamsFromOpenCards();
     store.recordAudit({ action: 'undo_move', targetType: 'card', targetId: id, summary: `Back to its own date: ${card.title}`, detail: null });
     return { ok: true, snapshot: sync.emitSnapshot() };
