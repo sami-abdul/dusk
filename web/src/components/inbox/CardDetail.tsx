@@ -41,6 +41,7 @@ import { DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import { MessageScroller, MessageScrollerContent } from '@/components/ui/message-scroller';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
+import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { ApiError, api, formatLocalTime, safeHttpUrl, tomorrowLocalDate } from '@/lib/api';
@@ -853,6 +854,8 @@ export function CardDetail({
     setHideOpen(true);
   }, [card.sender, card.threadTitle]);
   const closeHide = useCallback(() => setHideOpen(false), []);
+  // On a phone the form is a sheet, which does the same.
+  useBackLayer(BACK.menu, hideOpen && touch && !phone, closeHide);
   useEffect(() => {
     if (hideOpen) hideInputRef.current?.focus();
   }, [hideOpen]);
