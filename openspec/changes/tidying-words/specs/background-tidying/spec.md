@@ -31,9 +31,9 @@ What a person reads about tidying in Settings, in Needs You and in the list of r
 - **WHEN** the last run before the update failed with "The automation provider failed or timed out."
 - **THEN** after the update the task and the list of runs say "The plan gave no answer in time, or its program stopped with an error."
 
-#### Scenario: Full disk
-- **WHEN** a run cannot write its own files on this computer
-- **THEN** the list of runs says "Tidying could not write its files on this computer. The disk may be full."
+#### Scenario: No room on this computer
+- **WHEN** a run cannot start because the disk is full or no further program can run
+- **THEN** the list of runs says "Tidying could not start on this computer. Its disk may be full, or too many programs may be running."
 
 ## MODIFIED Requirements
 

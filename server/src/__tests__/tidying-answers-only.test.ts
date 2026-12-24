@@ -12,6 +12,19 @@ vi.mock('node:fs/promises', async (original) => {
     real.readFile(/^\/(?:etc\/codex|Library)\//.test(file) ? path.join(dir, file) : file, encoding) };
 });
 
+/** How the next start fails, if it does: Node hands some errors on and throws the others. */
+const start = vi.hoisted(() => ({ fails: null as null | { code: string; thrown: boolean } }));
+vi.mock('node:child_process', async (original) => {
+  const real = await original<typeof import('node:child_process')>();
+  return { ...real, execFile: (...args: unknown[]) => {
+    if (!start.fails) return Reflect.apply(real.execFile, null, args);
+    const error = Object.assign(new Error('spawn'), { code: start.fails.code });
+    if (start.fails.thrown) throw error;
+    setImmediate(args.at(-1) as (error: Error, stdout: string, stderr: string) => void, error, '', '');
+    return { pid: undefined };
+  } };
+});
+
 // Stands in for Claude Code or Codex. It writes down how it was started, then answers or fails.
 const PROGRAM = `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -54,6 +67,7 @@ beforeEach(() => {
   vi.stubEnv('HOME', dir);
 });
 afterEach(() => {
+  start.fails = null;
   vi.unstubAllEnvs();
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -163,11 +177,29 @@ describe('A tidying run can only answer', () => {
     expect(await run()).toEqual(couldNot);
   });
 
-  it.each(['claudeAgent', 'codex'] as const)('names the disk and not the plan when it cannot write its own files: %s', async (driver) => {
+  const noRoom = { ok: false, error: 'Tidying could not start on this computer. Its disk may be full, or too many programs may be running.' };
+
+  it.each(['claudeAgent', 'codex'] as const)('names this computer and not the plan when it cannot write its own files: %s', async (driver) => {
     profile(driver);
     vi.stubEnv('TMPDIR', at('not-there'));
-    expect(await run()).toEqual({ ok: false, error: 'Tidying could not write its files on this computer. The disk may be full.' });
+    expect(await run()).toEqual(noRoom);
     expect(fs.existsSync(at('started.json'))).toBe(false);
+  });
+
+  it.each([
+    ['EAGAIN', false, true], ['EMFILE', false, true], ['ENFILE', false, true], ['ENOMEM', true, true],
+    ['EACCES', false, false], ['ENOTDIR', true, false], ['ETXTBSY', true, false],
+  ])('tells a computer without room from a plan that cannot start: %s', async (code, thrown, computer) => {
+    profile('claudeAgent');
+    start.fails = { code, thrown };
+    expect(await run()).toEqual(computer ? noRoom
+      : { ok: false, error: 'Tidying could not start this plan. Check it in T3, or pick another plan.' });
+  });
+
+  it('says that the plan gave no answer when its program answers with an error', async () => {
+    profile('claudeAgent');
+    fs.writeFileSync(at('program.cjs'), '#!/usr/bin/env node\nprocess.stdin.resume().on(\'end\', () => console.log(\'{"is_error":true,"result":"limit reached"}\'));\n');
+    expect(await run()).toEqual({ ok: false, error: 'The plan gave no answer in time, or its program stopped with an error.', sent: true });
   });
 });
 

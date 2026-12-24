@@ -26,7 +26,8 @@ export const UNREADABLE = 'The answer of the plan could not be read.';
 /** Nothing went out: T3 does not name a program for the plan, or it is not where T3 says. */
 export const NOT_STARTED = 'Tidying could not start this plan. Check it in T3, or pick another plan.';
 /** Nothing went out either, and no other plan would do better. */
-const NO_FILES = 'Tidying could not write its files on this computer. The disk may be full.';
+const NO_ROOM = 'Tidying could not start on this computer. Its disk may be full, or too many programs may be running.';
+const CROWDED: ReadonlySet<unknown> = new Set(['EAGAIN', 'EMFILE', 'ENFILE', 'ENOMEM']);
 
 /** Why a call may not go out now, or null when it may. Called right before the process starts. */
 export type SendCheck = () => string | null;
@@ -150,14 +151,15 @@ async function codexSettings(file: string): Promise<string> {
 }
 
 function execute(binary: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, prompt: string, signal?: AbortSignal) {
-  return new Promise<{ ok: boolean; started: boolean; stdout: string; stderr: string }>((resolve) => {
+  return new Promise<{ ok: boolean; started: boolean; code?: unknown; stdout: string; stderr: string }>((resolve) => {
     const child = execFile(binary, args, {
       cwd, env, signal, shell: false, timeout: 45_000, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024, encoding: 'utf8',
-    }, (error, stdout, stderr) => resolve({ ok: !error, started: child.pid !== undefined, stdout, stderr }));
+    }, (error, stdout, stderr) => resolve({ ok: !error, started: child.pid !== undefined, code: error?.code, stdout, stderr }));
     // A program that stops early closes its input. How it ended is what counts, and the line above has it.
     child.stdin?.on('error', () => {});
     child.stdin?.end(prompt);
-  });
+  // Some errors of a start are thrown, such as that of a path that leads through a file.
+  }).catch((error: NodeJS.ErrnoException) => ({ ok: false, started: false, code: error.code, stdout: '', stderr: '' }));
 }
 
 // The caller supplies both the CLI's JSON schema and a validator bound to this batch of IDs.
@@ -222,13 +224,13 @@ export async function runStructuredLlm<T>(
     const run = await execute(profile.binaryPath, args, cwd, env, prompt, signal);
     if (!run.ok) {
       const why = signal?.aborted ? null : whyItRefused(run.stderr, codex ? 'Codex' : 'Claude Code');
-      const error = signal?.aborted ? INTERRUPTED : why ?? (run.started ? NO_ANSWER : NOT_STARTED);
+      const error = signal?.aborted ? INTERRUPTED : why ?? (run.started ? NO_ANSWER : CROWDED.has(run.code) ? NO_ROOM : NOT_STARTED);
       return { ok: false, error, ...(run.started && !why ? { sent: true } : {}) };
     }
     let answered = false;
     try {
       const envelope = JSON.parse(run.stdout);
-      if (envelope?.is_error) throw new Error();
+      if (envelope?.is_error) return { ok: false, error: NO_ANSWER, sent: true };
       answered = true;
       const value = envelope?.structured_output ?? envelope?.result ?? envelope;
       const parsed = validator.safeParse(typeof value === 'string' ? JSON.parse(value) : value);
@@ -239,7 +241,7 @@ export async function runStructuredLlm<T>(
     return { ok: false, error: UNREADABLE, sent: true, ...(answered ? { unusable: true } : {}) };
   } catch (error) {
     // Only what comes before the start can throw to here.
-    return { ok: false, error: signal?.aborted ? INTERRUPTED : error instanceof UnknownSettings ? NOT_STARTED : NO_FILES };
+    return { ok: false, error: signal?.aborted ? INTERRUPTED : error instanceof UnknownSettings ? NOT_STARTED : NO_ROOM };
   } finally {
     if (directory) await rm(directory, { recursive: true, force: true });
   }
