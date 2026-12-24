@@ -76,6 +76,9 @@ interface Saying extends About {
 
 interface Here { threads: Thread[]; tasks: Task[]; pulls: Pull[] }
 
+/** The part of a project that is only the tasks that somebody's threads name. */
+const PICKED: WorkPlacePart = { by: 'chosen', text: null };
+
 /** Places as things that somebody owns. */
 const at = (...places: readonly Pick<Place, 'id'>[]): Things => ({ threads: [], places: places.map(({ id }) => ({ id, part: null })) });
 
@@ -485,12 +488,14 @@ class Sorter {
         family.group ??= group;
       }
     }
-    return families;
+    const first = ({ places }: Family) => Math.min(...places.map((place) => this.projects.indexOf(place)));
+    return families.sort((a, b) => first(a) - first(b));
   }
 
   /**
-   * A project goes to the piece of work of its name, or to the one that alone works on it. The others share its tasks
-   * by what these say. When nobody has it, it is a piece of work of its own.
+   * A project goes to the piece of work of its name, or to the one that alone works on it. When nobody has it, it is a
+   * piece of work of its own, and keeps its tasks but for those that a thread elsewhere names: "Core: …" only says where
+   * in the software the work happens. What is in a project without a row of its own is shared out by the titles too.
    */
   private *takeProjects(): Slices<void> {
     for (const piece of this.pieces) this.naming.set(piece, this.tasksOf(piece));
@@ -515,7 +520,7 @@ class Sorter {
       const isShared = ties.filter(({ named }) => named).length > 1 && ties.reduce((sum, { named }) => sum + named, 0) * 2 >= open.length;
       if (this.isNoWork(family) || (isShared && !family.piece && !family.isRest)) shared.push(family);
       else family.piece ??= isOnly ? ties[0].piece : !family.isRest && this.isAlive(family.places, family.tasks) ? this.make(family.words) : undefined;
-      for (const { piece, part, linked } of ties) if (piece !== family.piece) this.livePartly(piece, family.places, part, linked);
+      for (const { piece, part, linked } of ties) if (piece !== family.piece) this.livePartly(piece, family.places, family.piece ? PICKED : part, linked);
       if (!family.piece) continue;
       for (const { id } of family.places) family.piece.live({ id, part: null });
       family.piece.call(family, NAMED_BY.tracker);
@@ -601,12 +606,15 @@ class Sorter {
     return this.pieces.filter((piece) => piece !== whole).flatMap((piece) => {
       // A thread that works on two things names tasks of both.
       const linked = open.filter(({ id }) => this.naming.get(piece)?.get(id)?.some((ref) => !whole?.threads.has(ref)));
-      let starting = piece.fits(group) ? open.filter(({ area }) => area === piece.key) : [];
-      let saying = piece.group === group && this.isTelling(piece.words) ? open.filter(({ words }) => says(words, piece.words)) : [];
-      if ((starting.length || saying.length) && this.owners.areTwo(piece, at(...places))) starting = saying = [];
+      const called = {
+        starting: piece.fits(group) ? open.filter(({ area }) => area === piece.key) : [],
+        saying: piece.group === group && this.isTelling(piece.words) ? open.filter(({ words }) => says(words, piece.words)) : [],
+      };
+      const isOthers = called.starting.length + called.saying.length > 0 && this.owners.areTwo(piece, at(...places));
+      const { starting, saying } = isOthers ? { starting: [], saying: [] } : called;
       if (!linked.length && !starting.length && saying.length < 2) return [];
       const text = piece.names[0]?.text ?? '';
-      const part: WorkPlacePart = saying.length > starting.length ? { by: 'name', text } : starting.length ? { by: 'start', text } : { by: 'chosen', text: null };
+      const part: WorkPlacePart = saying.length > starting.length ? { by: 'name', text } : starting.length ? { by: 'start', text } : PICKED;
       return [{ piece, part, linked, named: part.by === 'chosen' ? 0 : new Set([...starting, ...saying]).size }];
     });
   }
@@ -863,9 +871,9 @@ class Sorter {
 
   /** One name in one group is one piece of work, unless two owners have it. `ownOf` is what else tells two of one name apart. */
   private join(groupOf: (piece: Piece) => string, ownOf = (_piece: Piece, group: string) => group) {
+    for (const piece of this.pieces) this.groupOf.set(piece, groupOf(piece));
     const alike = Map.groupBy(this.pieces, (piece) => {
-      const group = groupOf(piece);
-      this.groupOf.set(piece, group);
+      const group = this.groupOf.get(piece)!;
       return `${group}\n${ownOf(piece, group)}\n${piece.key}`;
     });
     this.pieces = [...alike.values()].flatMap((pieces) => this.byOwner(pieces).map(([first, ...rest]) => {
@@ -874,18 +882,18 @@ class Sorter {
     }));
   }
 
-  /** Pieces of work with one name, those of each owner together. One without an owner that could be of several is of none of them. */
+  /** Pieces of work with one name, those of each owner together. Those that could be of any of the owners are of none of them. */
   private byOwner(pieces: Piece[]): Piece[][] {
-    if (!pieces.some((one, i) => pieces.slice(i + 1).some((other) => this.owners.areTwo(one, other)))) return [pieces];
+    const [apart, free] = [true, false].map((isApart) => pieces.filter((one) => pieces.some((other) => other !== one && this.owners.areTwo(one, other)) === isApart));
     const isOwned = (piece: Piece) => this.owners.of(piece).size > 0;
     const parts: Piece[][] = [];
-    for (const piece of [...pieces].sort((a, b) => Number(isOwned(b)) - Number(isOwned(a)))) {
+    for (const piece of apart.sort((a, b) => Number(isOwned(b)) - Number(isOwned(a)))) {
       const fitting = parts.filter((part) => !part.some((one) => this.owners.areTwo(one, piece)));
       const its = fitting.find((part) => (isOwned(piece) ? part.some((one) => this.owners.areOne(one, piece)) : !isOwned(part[0]))) ?? (fitting.length === 1 ? fitting[0] : undefined);
       if (its) its.push(piece);
       else parts.push([piece]);
     }
-    return parts;
+    return free.length ? [...parts, free] : parts;
   }
 
   /** What a place says of the group of the work in it. */
