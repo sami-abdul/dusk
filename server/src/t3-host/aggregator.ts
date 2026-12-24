@@ -9,7 +9,7 @@ import { BRAND } from '@dusk/shared/brand';
 import { planMachine } from '@dusk/shared/sorting';
 import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
-  anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
+  anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, isHeld, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
   notAnswers, noteHuman, noteMessage, noteRead, onRun, openClosingAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
   sameMomentBefore, stands, tellsOfFailure, time, withAsides, LEFT_LIST, NOT_PENDING, RECOVERED,
   type AskContent, type AskInput, type Aside, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
@@ -226,7 +226,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       // A request raised after the newest message the read holds is newer than the read.
       state.requests = new Map([...state.requests].filter(([id, r]) => !listed.has(id) && time(r.createdAt) > end));
       state.requestsKnown = true;
-      state.queue = new Set(projection.runs.filter((r) => r.status === 'queued').map((r) => r.id));
+      state.queue = new Set(projection.runs.filter((r) => r.status === 'queued' && !isHeld(r)).map((r) => r.id));
       // The run the row calls active has ended, which T3 may have said in a row that could not be read.
       const ended = projection.runs.find((r) => r.id === row.activeRunId && r.status !== 'queued' && !active.has(r.status));
       if (ended) {
@@ -266,7 +266,8 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       row.updatedAt = event.message.updatedAt;
     }
   } else if (event.type === 'queue.updated') {
-    queue.add(event.run.id);
+    if (isHeld(event.run)) queue.delete(event.run.id);
+    else queue.add(event.run.id);
     noteRuns(state, [event.run]);
   } else {
     queue.delete(event.run.id);
@@ -631,7 +632,9 @@ export class EnvironmentAggregator {
           if (latest.id && !latest.startedAt) return reported.id === latest.id;
           return (!latest.id || !reported.id || reported.id === latest.id) && time(s.askAt) >= time(latest.startedAt);
         });
-        return own?.kind === 'closing' ? [] : [own ?? ask];
+        if (own?.kind === 'closing') return [];
+        // T3 can try a failed run again, so its end is the one that this row names.
+        return [own ? { ...own, content: { ...own.content, runEndedAt: ask.content.runEndedAt } } : ask];
       });
 
       // A person who wrote after the failure answered it, as a reply check would find: the thread no
@@ -746,9 +749,10 @@ export class EnvironmentAggregator {
 
   /**
    * What T3 calls the message another window sent on this ask in one of these wordings, as long as the agent has
-   * written nothing to it. That one can wait behind a run that goes on, with news of that run below it. Only the
-   * last thing said from here on this ask counts: after "Red", "Blue" is an answer of its own, whatever came
-   * before. `messageId` is what T3 calls the one that sets out now.
+   * written nothing to it. That one can wait behind a run that goes on, with news of that run below it. One that
+   * T3 holds back starts with nothing but a new message, so it does not count. Only the last thing said from here
+   * on this ask does: after "Red", "Blue" is an answer of its own, whatever came before. `messageId` is what T3
+   * calls the one that sets out now.
    */
   sentAlready({ environmentId, threadId, askId }: LinkedSource, messageId: string, { messages, runs }: Projection, wordings: readonly string[]): string | null {
     // In the order they set out, and by T3's times where it shows both. One that it does not show may be on its way.
@@ -756,7 +760,7 @@ export class EnvironmentAggregator {
     const last = this.asides(environmentId, threadId).filter((aside) => aside.askId === askId && aside.id !== messageId)
       .reduce<Aside | null>((latest, next) => (latest && written(latest) > written(next) ? latest : next), null);
     const said = messages.find((m) => m.id === last?.id && wordings.includes(m.text));
-    const run = said && runs.find(({ userMessageId, status }) => userMessageId === said.id && (active.has(status) || status === 'queued'));
+    const run = said && runs.find((r) => r.userMessageId === said.id && (active.has(r.status) || r.status === 'queued') && !isHeld(r));
     if (!run) return null;
     const read = messages.some((m) => m.role === 'assistant' && onRun(markOf(m), { id: run.id, startedAt: run.startedAt ?? null }));
     return read ? null : said.id;

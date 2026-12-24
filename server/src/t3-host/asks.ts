@@ -854,6 +854,8 @@ type RunOf = Pick<AskContent, 'runId' | 'runStartedAt' | 'runEndedAt'>;
 export interface RunStart { id: string; startedAt?: string | null }
 /** A run as T3's thread projection lists it. */
 export interface RunMark extends RunStart { status: string; completedAt?: string | null; queueHeld?: boolean | null }
+/** T3 holds back what waits when a run fails. It starts only with a person's next message, so until then nothing is under way. */
+export const isHeld = ({ status, queueHeld }: Pick<RunMark, 'status' | 'queueHeld'>) => status === 'queued' && Boolean(queueHeld);
 /** A run as an ask knows it: T3's ID for it, when it started, or both. */
 export interface RunRef { id: string | null; startedAt: string | null }
 
@@ -983,7 +985,7 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
   if (ask.kind === 'failed') {
     if (!stillFailed) return { note: RECOVERED };
     // A placeholder stands for a failure without a report, timed by when T3 says the run ended. When T3
-    // does not say, it is the thread's last change, which can be the answer itself. Then the agent's own
+    // does not say, it is the thread's last change, which can be the answer itself. The agent's own
     // report on the run marks the failure instead.
     const reportAt = isPlaceholder(ask) ? reportOnRun(evidence, resolveRun(failedRunOf(ask), runs)) : index;
     const report = reportAt >= 0 ? marks[reportAt] : null;
@@ -997,10 +999,11 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
     const first = marks.findIndex(answers);
     if (first >= 0) return answered(marks[first], askAt, reportId, finished);
     if (humanAt > askAt) return answered(null, askAt, reportId, finished);
-    if (!isPlaceholder(ask) || !report || stale || endedAt > -Infinity) return null;
-    // A person's message written after the report, or at the same moment and listed after it, answers the run.
-    const after = marks.slice(reportAt + 1).find((m) => m.human) ?? null;
-    if (after || humanAt > report.at) return answered(after, report.at, report.id, report.finishedAt);
+    if (!isPlaceholder(ask) || !report || stale) return null;
+    // A person's message written after the report, or at the same moment and listed after it, answers the run,
+    // unless the run had not ended yet.
+    const after = marks.slice(reportAt + 1).find((m) => m.human && m.at >= endedAt) ?? null;
+    if (after || (humanAt > report.at && humanAt >= endedAt)) return answered(after, report.at, report.id, report.finishedAt);
     return null;
   }
   if (own) {
@@ -1029,12 +1032,12 @@ export function closedBy(ask: Closable, evidence: ThreadEvidence, stillFailed = 
 
 /**
  * Whether T3's runs show that a failed run is no longer the thread's latest word: it recovered, or a
- * newer run started or was queued after it. What T3 holds back since the failure is no news: the next
- * message starts it. A run the ask knows only by when it started is found in the list by that time.
- * Without a run list nothing is known, and the ask stands.
+ * newer run started or was queued after it. What T3 holds back since the failure is no such run. A run
+ * the ask knows only by when it started is found in the list by that time. Without a run list nothing
+ * is known, and the ask stands.
  */
 export function runMovedOn(all: readonly RunMark[], run: RunRef): boolean {
-  const runs = all.filter(({ queueHeld }) => !queueHeld);
+  const runs = all.filter((listed) => !isHeld(listed));
   if (!runs.length) return false;
   // A run that has not started yet is the newest one.
   const start = (listed: RunMark) => (listed.startedAt ? time(listed.startedAt) : Infinity);
