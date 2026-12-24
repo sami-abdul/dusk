@@ -57,6 +57,11 @@ describe('whose message it is', () => {
     expect(theirs([say('You', 'Hi', { isOperator: true }), say('Robin Hale Moreno')])).toEqual(['You']);
   });
 
+  it('tells the person from somebody whose name differs only by a number', () => {
+    const who = known({ operatorNames: ['me', 'you', 'Building Site 12'] });
+    expect(theirs([say('Building Site 14'), say('Building Site (12)')], who)).toEqual(['Building Site (12)']);
+  });
+
   it('takes a longer name for nobody on a mail, which has an address and comes alone', () => {
     expect(theirs([say('Robin Hale Moreno <robin@agency.example>'), say('Robin Hale Moreno')], known(), 'Email')).toEqual([]);
     expect(theirs([say('Robin Hale <robin@agency.example>'), say('Robin Hale Moreno')], known(), 'Email')).toEqual(['Robin Hale <robin@agency.example>']);
@@ -155,6 +160,9 @@ describe('a message in a group that is for somebody else', () => {
       expect(waits('Riley, can you send the design to the boss?', who)).toBe(false);
     }
     expect(waits('Riley, kannst du den Plan von Dana schicken?', learned(['Robin von Hale']))).toBe(false);
+    // A number is a part of the name, and stands in many other sentences.
+    const office = learned([], 'Building Site (120)');
+    expect(['Riley, can you send 120 of them?', 'Riley and Building Site 120, can you send the plan?'].map((text) => waits(text, office))).toEqual([false, true]);
   });
 });
 

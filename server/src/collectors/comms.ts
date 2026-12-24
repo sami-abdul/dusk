@@ -629,7 +629,8 @@ function mentionsOperatorDirectly(text: string, operatorNames: string[] = []): b
     if (clean.length >= 3 && !generic.has(clean)) {
       tokens.add(clean);
       for (const part of clean.split(/\s+/)) {
-        if (part.length >= 3 && !generic.has(part)) tokens.add(part);
+        // The number in "Building Site 120" speaks to nobody by itself.
+        if (part.length >= 3 && !generic.has(part) && /\p{L}/u.test(part)) tokens.add(part);
       }
     }
   }

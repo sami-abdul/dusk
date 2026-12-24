@@ -25,3 +25,4 @@ What stays:
 ## Impact
 
 - `packages/shared/src/comms-people.ts`, the one rule for the server and the page.
+- `server/src/collectors/comms.ts`: the number in a name of the person speaks to nobody by itself, so "send 120 of them" is not for "Building Site 120".

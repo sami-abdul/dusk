@@ -43,3 +43,7 @@ Comms SHALL group conversations into people with one shared rule. Within one wor
 - **WHEN** "Building Site 12" and "Building Site 14" write by WhatsApp, and the call "Building Site 14" is filed
 - **THEN** the call is with "Building Site 14"
 - **AND** "Building Site 12" has none
+
+#### Scenario: The person's own name has a number
+- **WHEN** the person is called "Building Site 12" in the settings, and "Building Site 14" writes in the same group
+- **THEN** only the messages of "Building Site 12" count as the person's own

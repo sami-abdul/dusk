@@ -5,6 +5,7 @@
 - [x] 1.3 Leave out a phone number
 - [x] 1.4 Count the number in the title of a call only when a chat or a draft has that name
 - [x] 1.5 Know "Building Site 12" in a title that writes it as "Building Site (12)", and no other site
+- [x] 1.6 Take no message of "Building Site 14" for one of the person called "Building Site 12", and let no number alone speak to them
 
 ## 2. Checks
 
