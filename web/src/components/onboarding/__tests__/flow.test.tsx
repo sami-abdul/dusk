@@ -1002,12 +1002,12 @@ describe('the setup flow', () => {
       expect(flow.markup()).toContain('T3 is not answering yet.');
       // Setup's own read that fails takes nothing away and says nothing.
       await wait(CONNECTING_RESCAN_MS);
-      expect(tidying(flow).flow.scan).toMatchObject({ status: 'ready' });
+      expect(tidying(flow)).toMatchObject({ flow: { scan: { status: 'ready' } } });
       expect(flow.markup()).toContain('T3 is not answering yet.');
       // The next one is quiet too: the screen stays as it is until the answer comes.
       await wait(CONNECTING_RESCAN_MS);
       expect(scans()).toEqual([{ refresh: false }, { refresh: false }, { refresh: false }]);
-      expect(tidying(flow).flow.scan).toMatchObject({ status: 'ready' });
+      expect(tidying(flow)).toMatchObject({ flow: { scan: { status: 'ready' } } });
       third.release(reply({ ok: true, preview: scanResult() }));
       await settle();
       expect(flow.markup()).toContain('Codex');
