@@ -25,7 +25,7 @@ import { HostError, type AuthSession, type Environment, type Route, type RouteKi
 import { clientName } from '../this-computer.js';
 import type { InboxCard } from '../types.js';
 import { date, installCommand, networks, row, standInT3, WORKING_READER, type Link, type StandIn } from './stand-in-t3.js';
-import { COMMAND, REFRESH, THREAD } from './t3-contract.js';
+import { COMMAND, ENTRY, REFRESH, THREAD } from './t3-contract.js';
 
 /*
  * One press connects a machine this device's T3 links to, over whichever route works. The stand-ins
@@ -172,7 +172,7 @@ describe('One press connects a machine', () => {
     expect(first.looking).toBe(first.machines.length < 3);
     await vi.waitFor(async () => expect((await dusk.map()).machines).toHaveLength(3), PATIENT);
     const ready = { state: 'ready', route: null, reason: null, fix: 'press' };
-    expect(await dusk.map()).toEqual({ scannedAt: null, looking: false, tailscale: true, machines: [
+    expect(await dusk.map()).toEqual({ scannedAt: null, looking: false, tailscale: true, t3: 'ready', machines: [
       { environmentId: 'laptop', label: 'Laptop', source: 'this_device', paired: false, routes: [{ kind: 'local', origin: null }], connection: ready },
       { environmentId: 'studio', label: 'Studio', source: 'linked', paired: false, routes: [{ kind: 'tailscale', origin: TAILSCALE }], connection: ready },
       { environmentId: 'mini', label: 'Mini', source: 'linked', paired: false,
@@ -1967,13 +1967,14 @@ describe('The connection to another machine in its last days', () => {
   });
 
   const reply = async ({ dusk }: LastDays) => (await dusk.reply('studio')).status;
+  // T3 there knows nothing of what this card asks, and says so once it is asked.
+  const asking = { threadId: `@studio/${row.id}`, metadata: { environment: { environmentId: 'studio', environmentName: 'Studio', threadId: row.id, askId: 'ask' } } } as unknown as InboxCard;
+  const took = (sent: Promise<unknown>) => sent.then(() => 200, (error: HostError) => error.status);
   it.each<[string, string, (all: LastDays) => Promise<number>, number]>([
     ['a reply whose thread is read first', THREAD, reply, 200],
     ['a reply that T3 there has', COMMAND, reply, 200],
-    // T3 there knows nothing of this question, and says so once it is asked.
-    ['an answer to a question of T3', THREAD, ({ dusk }) => dusk.environments.answerQuestion(
-      { threadId: `@studio/${row.id}`, metadata: { environment: { environmentId: 'studio', environmentName: 'Studio', threadId: row.id, askId: 'ask' } } } as unknown as InboxCard,
-      { requestId: 'request', itemId: 'item', mark: 'mark', questions: [] }, {}).then(() => 200, (error: HostError) => error.status), 409],
+    ['an answer to a question of T3', THREAD, ({ dusk }) => took(dusk.environments.answerQuestion(asking, { requestId: 'request', itemId: 'item', mark: 'mark', questions: [] }, {})), 409],
+    ['an answer to a sign-in', ENTRY, ({ dusk }) => took(dusk.environments.answerSignIn(asking, { signInId: 'item', mark: 'mark', answer: { type: 'decline' } })), 409],
     ['a new thread', 'server.getConfig', async ({ dusk }) => (await dusk.app.inject({ method: 'POST', url: '/api/threads/start',
       payload: { environmentId: 'studio', projectId: 'project-1', message: 'Build the winter sale page.', clientRequestId: randomUUID() } })).statusCode, 200],
     ['a look at a plan', REFRESH, ({ dusk }) => dusk.sync.checkAgain(planCheckId('studio', 'provider')).then(() => 200), 200],
@@ -2854,8 +2855,9 @@ describe('A machine that T3 links to and that was left out', () => {
     expect(offers(dusk)).toEqual([['open', null]]);
     await dusk.close();
     d.laptop.state.links = [];
-    // T3 is closed when Dusk starts, and names no machine.
+    // T3 is closed when Dusk starts, and names no machine. Dusk tries it at the port it had as well.
     d.runs(1024);
+    d.laptop.state.hangsUp = true;
     const again = await d.open();
     const pressed = async () => { const { status, body } = await again.press('studio'); return [status, body.error]; };
     expect(await pressed()).toEqual([404, 'T3 has not listed its machines yet. Open it if it is closed, then try again.']);
@@ -2865,6 +2867,7 @@ describe('A machine that T3 links to and that was left out', () => {
     await again.environments.checkLocal();
     expect(offers(again)).toEqual([['open', null]]);
 
+    d.laptop.state.hangsUp = false;
     d.runs();
     await again.call('POST', '/probe-all');
     await again.until('laptop', 'connected');

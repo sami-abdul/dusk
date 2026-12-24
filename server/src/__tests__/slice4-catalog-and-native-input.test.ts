@@ -335,6 +335,8 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
     });
 
     it('loads live 8 Antigravity models & thought_level options from orchestrator_capabilities and overrides stale model-manifest.json', async () => {
+      // T3 was opened on this computer.
+      fs.writeFileSync(file('environment-id'), 'env-test');
       writeJson('settings.json', {
         providerInstances: {
           antigravity_primary: {

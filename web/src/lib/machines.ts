@@ -8,7 +8,7 @@ import { ROUTE_KINDS, ROUTE_LABELS, type MachineState, type RouteKind, type Setu
 const STATE_TEXT: Record<MachineState, string> = {
   ready: 'Not connected yet', connecting: 'Connecting…', connected: 'Connected',
   read_only: 'It can be read, but not answered.', history: 'Its threads show, but cannot be answered yet.',
-  asleep: 'Asleep, offline, or T3 is closed there.', refused: 'Not connected.', off: 'Turned off.',
+  asleep: 'Asleep, offline, or T3 is closed there.', refused: 'Not connected.', off: 'Turned off.', absent: 'No T3 Code here.',
 };
 
 const routeNames = (kinds: readonly RouteKind[]) => kinds.map((kind) => ROUTE_LABELS[kind]).join(' or ');
@@ -66,9 +66,12 @@ export const isRead = ({ connection }: Pick<SetupMapMachine, 'connection'>) =>
 
 export const isConnecting = ({ connection }: Pick<SetupMapMachine, 'connection'>) => connection.state === 'connecting';
 
-/** How many of the listed machines are connected, such as "1 of 3 connected". */
+/** Whether this is the computer the app runs on, without a T3 and never connected to one. */
+export const isAbsent = ({ connection }: Pick<SetupMapMachine, 'connection'>) => connection.state === 'absent';
+
+/** How many of the listed machines are connected, such as "1 of 3 connected". A computer without a T3 has nothing to connect. */
 export function connectedCount(machines: readonly Pick<SetupMapMachine, 'connection'>[]): string {
-  return `${machines.filter(isConnected).length} of ${machines.length} connected`;
+  return `${machines.filter(isConnected).length} of ${machines.filter((one) => !isAbsent(one)).length} connected`;
 }
 
 /** Where the person makes a pairing link or code, on the machine itself, and what to do with it. */

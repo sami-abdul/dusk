@@ -12,7 +12,7 @@ import type { InboxCard } from './types';
  */
 
 /** What the server gets of a message, without what each try adds. */
-type Fixed<Options> = Omit<Options, 'clientRequestId' | 'confirmNotDelivered' | 'sendAnyway' | 'signal'>;
+type Fixed<Options> = Omit<Options, 'clientRequestId' | 'confirmNotDelivered' | 'sendAnyway' | 'waitedMs' | 'signal'>;
 
 export interface Outgoing {
   /** T3 takes each ID once, so a message can go out again until T3 has it. */
@@ -44,6 +44,8 @@ export interface Outgoing {
   mayHaveArrived?: boolean;
   /** The person looked in T3 before the next try, and it was not there. That holds until a try may have brought it. */
   sentAnyway?: boolean;
+  /** When the person sent it again. */
+  againAt?: number;
   /** Why the last try did not bring it to T3. */
   reason?: string;
   /** What came after the draft that it is about. It stopped, so the card can ask whether it still goes out. */
@@ -185,7 +187,7 @@ export const sendAgain = (id: string) =>
   change(id, (message) => (message.stopped
     ? {
         ...message, stopped: false, reason: undefined, tries: 0, nextAt: 0, mayHaveArrived: false, sentAnyway: message.mayHaveArrived,
-        later: undefined, knows: message.later?.messageId ?? message.knows,
+        againAt: Date.now(), later: undefined, knows: message.later?.messageId ?? message.knows,
       }
     : message));
 

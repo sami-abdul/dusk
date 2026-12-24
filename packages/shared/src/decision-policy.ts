@@ -3,6 +3,13 @@ import type { NeedsOperatorItem } from './types.js';
 // Shared by the T3 collector, cached decision validation and the browser.
 const REFERENCE_ONLY = /^(?:(?:use|take|follow|apply|do|go\s+with|pick|choose|select|keep|proceed\s+with)\s+(?:the\s+|all\s+(?:the\s+)?|both\s+(?:the\s+)?)?(?:(?:all|both|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)?(?:(?:stated|listed|recommended|proposed|earlier|previous|prior|remaining|default)\s+){0,2}(?:defaults?|both|all(?:\s+of\s+them)?|above|below|table\s+above|(?:options?|choices?|items?|steps?|proposals?|recommendations?|actions?|plans?|changes?)(?:\s+(?:above|below|(?:from|in)\s+(?:(?:my|the|our)\s+(?:last|earlier|previous|prior)|(?:that|this))\s+(?:message|note|reply|update|thread|summary|comment|post)|(?:from|in)\s+the\s+(?:message|note|reply|update|comment|post|summary)\s+above|(?:that\s+)?(?:i|we)\s+(?:discussed|proposed|outlined|listed|shared|sent|described|mentioned|suggested|recommended|wrote|posted|noted|stated)(?:\s+\w+){0,4}))?|(?:option|choice|plan|variant|approach|item)\s+[a-z0-9#]+(?:\s+(?:from|in|per)\s+(?:the\s+\w+\s+)?above|\s+above)?)(?:\s+(?:above|below|(?:from|in)\s+(?:(?:my|the|our)\s+(?:last|earlier|previous|prior)|(?:that|this))\s+(?:message|note|reply|update|thread|summary|comment|post)|(?:from|in)\s+the\s+(?:message|note|reply|update|comment|post|summary)\s+above|(?:that\s+)?(?:i|we)\s+(?:discussed|proposed|outlined|listed|shared|sent|described|mentioned|suggested|recommended|wrote|posted|noted|stated)(?:\s+\w+){0,4}))?|see\s+(?:the\s+)?(?:\w+\s+){0,3}(?:above|below)|as\s+(?:noted|stated|described|shown|listed|above|below)(?:\s+(?:above|below))?|same\s+as\s+above)\.?$/i;
 
+/** The "as" before a reason, and not the one in "as agreed", "as soon as it is green" or "as a draft". */
+const REASON_AS =
+  /as(?!\s+(?:(?:soon|long|far|much|many|well|per|of|in|is|if|before|usual|always|follows|\w+ed)\b|an?\s+\w+\s*(?:[.,;)]|$)))/.source;
+const WAITS_WITH_A_REASON = new RegExp(
+  `^(?:(?:i|we)\\s+)?(?:hold(?:ing)?|paus(?:e|ing)|stop(?:ping)?)(?:[\\s,;:(\u2013\u2014-]+(?:because|since)|\\s*[,;:(]\\s*${REASON_AS})\\b`
+);
+
 /** The line in lower case, without "please" and "I will" before the action. */
 const bareAction = (text: string) =>
   text.toLowerCase().replace(/\s+/g, ' ').replace(/’/g, "'")
@@ -23,6 +30,7 @@ export function proposedDefaultAction(raw: string | null | undefined): string {
     /^(?:none(?!\s+(?:but|except|other\s+than)\b)|nothing(?!\s+(?:but|except|other\s+than)\b)|n\s*\/\s*a|not applicable|no[- ]?op|tbd|to\s+be\s+(?:decided|determined)|undecided|no (?:default|(?:further |additional |more )?(?:actions?|changes?))|take no (?:further |additional |other )?action|make no (?:further |additional |other )?changes?|do nothing)\b/.test(action) ||
     /^(?:(?:i|we)\s+)?(?:wait(?:ing)?|await(?:ing)?)\b/.test(action) ||
     /^(?:(?:i|we)\s+)?(?:stop(?:ping)?|paus(?:e|ing))(?=[.!,\s]*$|\s+(?:here|now|for\s+now|work|working|and\s+wait|until\b|till\b|for\s+(?:you|your|operator|approval|confirmation|input|reply|decision|answer)|on\s+(?:this|that|it)\b|(?:this|that|it|everything|all)(?=[.!,\s]*$|\s+(?:one\b|for\s+now|until\b|till\b|open|pending))|(?:the\s+)?(?:ask|card|item|decision|issue|question|request|thread|task|run|work|agent)(?=[.!,\s]*$|\s+(?:open|pending|for\s+now|until\b|till\b))))/.test(action) ||
+    WAITS_WITH_A_REASON.test(action) ||
     /^(?:(?:i|we)\s+)?hold(?:ing)?(?=[.!,\s]*$|\s+(?:off\b|on(?=[.!,\s]*$|\s+(?:this|that|it|for\s+now|until\b|till\b))|here|now|for\s+now|until\b|till\b|for\s+(?:you|your|operator|approval|confirmation|input|reply|decision|answer)|(?:this|that|it|everything|all)(?=[.!,\s]*$|\s+(?:one\b|for\s+now|until\b|till\b|open|pending|off\b))|(?:the\s+)?(?:ask|card|item|decision|issue|question|request|thread|task|action|change|changes)(?=[.!,\s]*$|\s+(?:open|pending|for\s+now|until\b|till\b))))/.test(action) ||
     /^(?:(?:i|we)\s+)?(?:hold(?:ing)?|paus(?:e|ing)|stop(?:ping)?)\s+[^.!?;]{1,45}\b(?:until\s+(?:you|i\s+hear|approved|confirmed|further\s+notice)|for\s+your\s+(?:approval|confirmation|decision|reply|input|answer|choice))\b/.test(action) ||
     /^(?:(?:i|we)\s+)?(?:hold(?:ing)?|paus(?:e|ing)|stop(?:ping)?)\s+(?:(?:the|this|that|my|our)\s+)?(?:deploy(?:ment|ing)?|release|releasing|merge|merging|ship(?:ping)?|publish(?:ing)?|push(?:ing)?|rollout|rolling\s+out|cutover|migration|migrating|send(?:ing)?|launch(?:ing)?|posting|applying|execution|update|updating|pr|pull\s+request|build)(?:(?:\s+(?:for\s+now|here|now|open|pending))?[.!,\s]*|\s+(?:until|till|for\s+(?:you|your|operator|approval|confirmation|input|reply|decision|answer))\b[^.!?;]*(?:[.!][.!,\s]*)?)$/.test(action) ||
@@ -44,7 +52,10 @@ const NAMES_A_TIME =
 const UNTIL_SOMETHING = /\b(?:until|till) (?!(?:you|your|(?:the )?operator|i hear|further notice|approved|confirmed|answered|decided|told)\b)/i;
 const NAMES_A_DAY =
   /\d:\d\d|\b\d{1,2} ?(?:am|pm)\b|\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tonight|tomorrow|noon|midnight)\b|\bin (?:an?|half an|a few|\d+) (?:minute|hour|day|week|month)s?\b/i;
-const BEFORE_A_REASON = /[,.;:]\s+(?:(?:because|since|as)\s+)?|\s+[\u2013\u2014-]+\s+(?:because\s+)?|\s+\((?:because\s+)?|\s+(?:because|since)\s+/i;
+const BEFORE_A_REASON = new RegExp(
+  `[,.;:]\\s+(?:(?:because|since|${REASON_AS})\\s+)?|\\s+[\u2013\u2014-]+\\s+(?:because\\s+)?|\\s+\\((?:because\\s+)?|\\s+(?:because|since)\\s+`,
+  'i'
+);
 const GOES_ON = /^(?:and|then|until|till|or|otherwise|unless|if)\b/i;
 // "I use the small plan" and "we're merging it" are something the agent does. "I cannot do this without you", "I asked
 // Dana", "I keep it open", "I send nothing" and "once I send it" are why it waits.
@@ -320,4 +331,134 @@ export function requiresExplicitAnswer(ask: string): boolean {
 
   // Allow bare Approve only when the ask reads as a yes/no permission or concrete authorization.
   return !mainClauses.some((clause) => YES_NO_OR_ACTION_ALLOWLIST_RE.test(clause));
+}
+
+/** A step put as a question: "Can you sign in?", "Have you signed in?", "Signed in to the portal?", "Sign in to AWS?". */
+const POLITE_STEP = /^(?:(?:please|kindly)\s+)*(?:can|could|would|will)\s+you\b(?!\s+(?:like|want|prefer|rather)\b)/i;
+const HAVE_YOU_STEP =
+  /^(?:have\s+you\s+|did\s+you\s+|are\s+you\s+)?(?:signed[ -]?in|logged[ -]?in|re-?auth(?:ed|enticated)|granted|approved|completed|finished|filed)\b/i;
+const IMPERATIVE_AUTH_STEP =
+  /^(?:(?:please|kindly)\s+)*(?:sign[ -]?in|log[ -]?in|re-?auth(?:enticate)?|approve\s+(?:the\s+|this\s+|your\s+)?(?:[\w-]+\s+){0,3}(?:grant|sso|login|sign[ -]?in|auth|access)|grant\s+(?:the\s+|this\s+|me\s+|us\s+)?access|complete\s+(?:the\s+|this\s+)?(?:[\w-]+\s+){0,3}(?:grant|sso|oauth|login|sign[ -]?in|auth))\b/i;
+const STEP_QUESTION = (sentence: string) =>
+  POLITE_STEP.test(sentence) || HAVE_YOU_STEP.test(sentence) || IMPERATIVE_AUTH_STEP.test(sentence);
+/** What a person can hand over as text. */
+const HANDED_OVER = '(?:codes?|otp|pin|passcode|passwords?|keys?|tokens?|secrets?|credentials?|ids?|numbers?|address|links?|urls?)';
+const WANTS_WORDS = [
+  // Told or given to the agent, and not "tell me when you are in", "tell me if it works" or "give me access".
+  /\b(?:tell|give|send|show|forward)\s+(?:me|us)\s+(?!(?:when|once|if|whether|after|that)\b|(?:[\w-]+\s+){0,3}(?:access(?!\s+(?:key|token|code))|permissions?|rights|role|invit\w+)\b)/i,
+  /\blet\s+(?:me|us)\s+know\s+(?:which|what|who|where|how|the|your)\b/i,
+  // Written into the conversation. A code to "enter here: https://…" or to "enter below" goes elsewhere.
+  /\b(?:paste|type|share|enter|provide|send|post|reply)\b.{0,200}\b(?:here(?!\s*:)|in\s+(?:this|the)\s+(?:chat|thread|card|reply)\b)/i,
+  /\b(?:paste|reply)\b.{0,200}\bbelow[.!]*$/i,
+  // Something to hand over, and nobody else named who gets it.
+  new RegExp(
+    `^(?:paste|share|provide|supply|specify|send|reply\\s+with)\\s+(?:(?:the|your|an?|any|that|this|its)\\s+)?(?:(?!(?:the|your|an?)\\b)[\\w-]+\\s+){0,3}${HANDED_OVER}\\b(?!.*\\s(?:at|into|on|in|via|(?:to|with)(?!\\s+(?:me|us)\\b))\\s)`,
+    'i'
+  ),
+  new RegExp(`^(?:(?:i|we)\\s+(?:still\\s+|also\\s+)?)?need\\s+(?:the|your|an?)\\s+(?:[\\w-]+\\s+){0,4}${HANDED_OVER}\\b`, 'i'),
+];
+
+/** A single word or phrase in quotes that the ask tells the person to say or reply after the step. */
+const QUOTED_REPLY_RE = /\b(?:say|reply|respond|answer)(?:\s+with)?\s+(?:"([^"\n]{1,60})"|“([^”\n]{1,60})”)/gi;
+const ANOTHER_QUOTED_CHOICE_RE = /^(?:\s+here)?\s*(?:,?\s*\bor\b|,|\/)\s*["“]/i;
+
+/**
+ * The single quoted word or phrase the ask tells the person to say or reply back (such as `reply "filed" here`
+ * or `say "done"`). Null when the ask names none, or gives more than one choice (`reply "a" or "b"`).
+ */
+export function doneReplyWord(ask: string): string | null {
+  let found: string | null = null;
+  for (const match of ask.matchAll(QUOTED_REPLY_RE)) {
+    if (found !== null) return null;
+    const word = (match[1] ?? match[2] ?? '').trim();
+    if (!word) return null;
+    const after = ask.slice((match.index ?? 0) + match[0].length);
+    if (ANOTHER_QUOTED_CHOICE_RE.test(after)) return null;
+    found = word;
+  }
+  return found;
+}
+
+/** What "Done" sends to the agent for this ask, with `prefix` (`"1. "` on a card with several items, `""` on one). */
+export function doneAnswerText(ask: string, prefix: string): string {
+  const word = doneReplyWord(ask);
+  if (word) {
+    return word.replace(/\.+$/, '').toLowerCase() === 'done' ? `${prefix}Done.` : `${prefix}Done: "${word}"`;
+  }
+  return prefix ? `${prefix}Done.` : 'I did it.';
+}
+
+/**
+ * Whether a step that only the person can do, such as a sign-in, ends with words for the agent: a code, a key or an
+ * answer. "Done" says nothing then. False where the text leaves it open, or only names a single word to say/reply
+ * back once done (which "Done" sends itself).
+ */
+export function stepAsksForWords(ask: string): boolean {
+  const cleaned = doneReplyWord(ask) ? ask.replace(QUOTED_REPLY_RE, '') : ask;
+  const sentences = cleaned.trim().replace(/^[\s>*#_`-]+/, '').replace(/\s+/g, ' ').split(/(?<=[.!?;])\s+/);
+  return sentences.some((sentence) =>
+    (sentence.endsWith('?') && !STEP_QUESTION(sentence)) ||
+    sentence.split(/\s*,\s+(?:(?:and|then)\s+)*|\s+(?:and|then)\s+(?:then\s+)?/i)
+      .some((part) => WANTS_WORDS.some((wanted) => wanted.test(part.replace(POLITE_REQUEST_PREFIX, '')))));
+}
+
+/** Time word or digit inside a leading time phrase such as "by 18:30," or "before 23 December, 12:00:". */
+const HAS_TIME_WORD_RE =
+  /\d|\b(?:today|tonight|tomorrow|noon|midnight|morning|afternoon|evening|night|eod|eow|asap|week|month|(?:mon|tues|wednes|thurs|fri|satur|sun)day|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i;
+const TIME_CHUNK = '(?:[^,.;:?!]|:(?=\\d))';
+const LEADING_TIME_RE = new RegExp(
+  `^(?:(?:by|before|after|until|till|on|at)\\s+(${TIME_CHUNK}{1,30}(?:,\\s*(?:\\d{1,2}:\\d{2}|(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tonight|tomorrow|morning|afternoon|evening|night)${TIME_CHUNK}{0,20})?)|(?:today|tonight|tomorrow|this\\s+(?:morning|afternoon|evening|week)|next\\s+(?:week|month|(?:mon|tues|wednes|thurs|fri|satur|sun)day)))[*_\`]*(?:\\s*[,;—–-]\\s*|:\\s+)`,
+  'i'
+);
+/** A leading issue/task key ("ABC-12,", "ABC-12:", "[ABC-12]", "PR #12:"). */
+const LEADING_TASK_KEY_RE =
+  /^(?:\[[A-Za-z][A-Za-z0-9]{1,11}-\d+\]\s*(?:[,:;—–-]\s*)?|(?:[A-Za-z][A-Za-z0-9]{1,11}-\d+|(?:PR\s*)?#\d+)[*_`]*\s*[,:;—–-]\s*)/i;
+const LEADING_PLEASE_RE = /^(?:(?:please|kindly)[,:\s]+)+/i;
+const QUESTION_WORD_START_RE = new RegExp(`^${WH_WORDS}\\b`, 'i');
+/** First-step verbs that only ask the person to say or choose something, not to do a task outside Dusk. */
+const SAY_OR_CHOOSE_FIRST_STEP_RE = /^(?:say|reply|answer|tell|choose|pick|select|decide|name)\b/i;
+
+function stripAskLeadIn(sentence: string): string {
+  let rest = sentence.trim().replace(/^[\s>*#_`-]+/, '');
+  for (let i = 0; i < 4; i++) {
+    const before = rest;
+    const timeMatch = rest.match(LEADING_TIME_RE);
+    if (timeMatch && (!timeMatch[1] || HAS_TIME_WORD_RE.test(timeMatch[1]))) {
+      rest = rest.slice(timeMatch[0].length);
+    }
+    rest = rest.replace(LEADING_TASK_KEY_RE, '').replace(LEADING_PLEASE_RE, '').trim();
+    if (rest === before) break;
+  }
+  return rest;
+}
+
+/**
+ * Whether an ask should NOT offer "Done": a question ending with "?" (other than a polite order like
+ * "Can you send ...?" or a step check like "Signed in to the portal?"), an ask starting with a question word,
+ * an ask whose first step is only to say or choose something (say, reply, answer, tell, choose, pick, select,
+ * decide, name), or an implicit reference approval pointing at unshown earlier defaults.
+ */
+export function isPlainQuestion(ask: string): boolean {
+  const normalized = ask.trim().replace(/^[\s>*#_`-]+/, '').replace(/\s+/g, ' ');
+  if (!normalized) return false;
+  if (IMPLICIT_REFERENCE_APPROVAL_RE.test(normalized)) return true;
+  const sentences = normalized.split(/(?<=[.!?;])\s+/).filter(Boolean);
+  for (const sentence of sentences) {
+    if (!sentence.endsWith('?') || /https?:\/\/\S*\?$/.test(sentence)) continue;
+    const lead = stripAskLeadIn(sentence);
+    if (HAVE_YOU_STEP.test(lead) || IMPERATIVE_AUTH_STEP.test(lead)) continue;
+    if (POLITE_STEP.test(lead)) {
+      const politeBody = lead.replace(POLITE_REQUEST_PREFIX, '').trim();
+      if (!politeBody || QUESTION_WORD_START_RE.test(politeBody) || SAY_OR_CHOOSE_FIRST_STEP_RE.test(politeBody)) {
+        return true;
+      }
+      continue;
+    }
+    return true;
+  }
+  const first = stripAskLeadIn(sentences[0] ?? normalized);
+  const afterCondition = first.replace(SUBORDINATE_CONDITION_PREFIX, '').trim() || first;
+  const body = afterCondition.replace(POLITE_REQUEST_PREFIX, '').trim();
+  if (!body) return false;
+  return QUESTION_WORD_START_RE.test(body) || PREP_WH_PREFIX_RE.test(body) || SAY_OR_CHOOSE_FIRST_STEP_RE.test(body);
 }

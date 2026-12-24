@@ -266,6 +266,9 @@ describe('tidying plan at run time', () => {
       expect(ids(automation.settings.recentRuns)).not.toContain('summarize_comms');
       for (const { waitsFor: none, id } of automation.settings.tasks) if (id !== 'summarize_comms') expect(none).toBeUndefined();
     };
+    // No T3 has written anything into this folder yet.
+    await doesNothing('This starts once T3 runs on this computer and you pick one of its plans.');
+    fs.writeFileSync(file('environment-id'), 'fixture');
     await doesNothing('Pick a plan to get summaries.');
     // With nothing else to do either, that is what a run says.
     automation.update({ tasks: Object.fromEntries(others.map((id) => [id, false])) });
@@ -386,6 +389,24 @@ describe('the list of plans setup and Settings show', () => {
     expect(before).toMatchObject({ inUse: null, notes: [], profile: t3ProfileOnDisk(config()) });
     automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(config()) });
     expect((await list()).inUse).toEqual({ providerInstanceId: 'claude-main', model: 'small-haiku', effort: null });
+  });
+
+  it('is empty without T3 on this computer, says so, and asks nobody', async () => {
+    let without = true;
+    const getCatalog = vi.fn(async () => ({ live: true, providers: [entry('claude-main', 'claudeAgent', 'small-haiku')] }));
+    const planner = new MaintenancePlanner({
+      getCatalog, t3Limits: async () => [limits('claude-main', 40)], listSubscriptions: () => [], problem: () => null, withoutT3: () => without, t3TtlMs: 0,
+    });
+    const list = () => listTidyingPlans(planner, { profile: () => 'local', inUse: () => null }, { fresh: true });
+    expect(await list()).toEqual({ candidates: [], leftOut: [], inUse: null, profile: 'local', notes: [], noT3: true });
+    expect(await planner.plans({ fresh: true })).toEqual({ plans: [], live: false });
+    expect(getCatalog).not.toHaveBeenCalled();
+    // T3 turns up, and the next look finds its plans.
+    without = false;
+    const found = await list();
+    expect(found.candidates.map((c) => c.providerInstanceId)).toEqual(['claude-main']);
+    expect(found).not.toHaveProperty('noT3');
+    expect((await planner.plans({ fresh: true })).live).toBe(true);
   });
 
   it('asks the programs of the plans that are on before it judges them, and goes on when that fails', async () => {

@@ -1,3 +1,4 @@
+import { DAY_TOKEN } from '@dusk/shared/moves';
 import { timeZoneOffsetMinutes } from '../onboarding/quiet-hours.js';
 import { momentOf, personOffsetMs, personTimeZone } from '../person-time.js';
 import type { NeedsOperatorItem } from '../types.js';
@@ -55,7 +56,6 @@ function isValidExplicitCalendarDate(year: number, month0: number, day: number):
   return dt.getUTCFullYear() === year && dt.getUTCMonth() === month0 && dt.getUTCDate() === day;
 }
 
-const DAY_TOKEN = /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+\d{4})?|today|tomorrow|Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sun|Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat)(?=\b|T\d)/gi;
 /** Short names of zones. One that is missing reads as the person's own zone, which most agents write in. */
 const ZONE_HOURS: Record<string, number> = {
   PKT: 5, UTC: 0, GMT: 0, Z: 0, EST: -5, EDT: -4, CST: -6, CDT: -5, MST: -7, MDT: -6,

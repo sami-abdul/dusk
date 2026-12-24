@@ -9,7 +9,7 @@ import { PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES } from './card-actions';
 
 export type SideCardHeadProps = Pick<
   PhoneCardHeadProps,
-  'title' | 'meta' | 'stale' | 'level' | 'open' | 'priority' | 'busy' | 'finishing' | 'threadLink' | 'threadInBrowser' | 'more' | 'onMore' | 'onDone' | 'onSnooze' | 'onPriority' | 'onHide'
+  'title' | 'meta' | 'level' | 'open' | 'priority' | 'busy' | 'finishing' | 'threadLink' | 'linkName' | 'threadInBrowser' | 'more' | 'onMore' | 'doneTip' | 'onDone' | 'onSnooze' | 'onPriority' | 'onHide'
 > & {
   /** The keys of the card work now, so the menu names them. */
   keys: boolean;
@@ -17,10 +17,10 @@ export type SideCardHeadProps = Pick<
 
 /** The head of a card in a narrow column: what it is, Done, and everything else behind More, all in one line. */
 export function SideCardHead({
-  title, meta, stale = false, level, open, priority, busy, finishing, threadLink, threadInBrowser = null, more, onMore, onDone, onSnooze, onPriority, onHide, keys,
+  title, meta, level, open, priority, busy, finishing, threadLink, threadInBrowser = null, linkName = threadWords(threadInBrowser), more, onMore, doneTip, onDone, onSnooze, onPriority, onHide, keys,
 }: SideCardHeadProps) {
   const links = [
-    ...(threadLink ? [{ label: threadWords(threadInBrowser), icon: ExternalLink, link: threadLink }] : []),
+    ...(threadLink ? [{ label: linkName, icon: ExternalLink, link: threadLink }] : []),
     ...(threadInBrowser ? [{ label: IN_THE_BROWSER, icon: Globe, link: threadInBrowser }] : []),
   ];
   const firstSnooze = links.length;
@@ -40,11 +40,10 @@ export function SideCardHead({
         <p data-card-context className="flex min-w-0 items-center gap-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
           {open && <SignalMeter level={level} className="h-3" />}
           <span className="truncate tabular-nums" title={meta}>{meta}</span>
-          {stale && <strong className="shrink-0 text-[var(--u-high-ink)]">Out of date</strong>}
         </p>
       </div>
       {open && onDone && (
-        <Button type="button" variant="secondary" leadingIcon={Check} data-action="done" loading={finishing} disabled={busy} className="shrink-0" onClick={onDone}>
+        <Button type="button" variant="secondary" leadingIcon={Check} title={doneTip} data-action="done" loading={finishing} disabled={busy} className="shrink-0" onClick={onDone}>
           Done
         </Button>
       )}
