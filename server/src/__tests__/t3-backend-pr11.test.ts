@@ -12,6 +12,7 @@ import { collectFromT3, hashReplyText, inferCardKindAndPriority, markOperatorMes
 import {
   activeRuntimeRequestIds, collectT3RuntimeRequests, unmaskThreadLinksViaCli,
 } from '../collectors/t3-runtime-requests.js';
+import * as runtimeRequests from '../collectors/t3-runtime-requests.js';
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
 import { createApp, isAuthFollowUp } from '../index.js';
@@ -687,6 +688,11 @@ describe('runtime requests', () => {
     const saved = JSON.stringify(store.listCards());
     expect(saved).not.toContain(publicUrl);
     expect(saved).not.toContain('ABCD-EFGH');
+    // A busy computer had no time to read the requests, which says nothing about them.
+    vi.spyOn(runtimeRequests, 'collectT3RuntimeRequests').mockResolvedValueOnce({
+      cards: [], activeRuntimeRequestIds: new Set(), error: 'Out of time', late: true,
+    });
+    expect((await sync.syncNow(false)).cards[0].metadata.t3RuntimeRequest).toMatchObject({ url: publicUrl, deviceCode: 'ABCD-EFGH' });
     fs.writeFileSync(file('history-error'), '');
     const failed = await sync.syncNow(false);
     expect(failed.cards.find((card) => card.id === first.cards[0].id)?.status).toBe('open');

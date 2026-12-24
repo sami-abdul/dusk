@@ -3215,6 +3215,9 @@ async function runT3SqlDetailed<T>(
   // A host without the reader reads T3 through its own interface. Starting a missing program on
   // every sync only fails, and an error, never an empty answer, keeps every stored card as it is.
   if (!t3HistoryAvailable(config)) return { rows: [], error: 't3-history is not installed', stderr: '' };
+  const pass = passScope.getStore();
+  // A pass that lacks a part changes nothing, so it asks a busy computer for nothing more.
+  if (pass?.late) return outOfTime();
   // Inside a watch tick or the 30-second sync, an answer read under the same fingerprint is reused.
   // The check of the reader always runs: it tests the reader, not T3.
   const kept = query === LOCAL_HISTORY_CHECK ? null : keptReadScope.getStore() ?? null;
@@ -3223,7 +3226,6 @@ async function runT3SqlDetailed<T>(
   if (keptRows) return { rows: keptRows as T[], error: null, stderr: '' };
   const together = columns && await readWithOthers(config, { query, columns, maxRows: clampedMaxRows }, ms);
   const answer = together || { ...await startReader(config, query, clampedMaxRows, ms), late: false };
-  const pass = passScope.getStore();
   if (pass && answer.late) pass.late = true;
   if (answer.error === null) {
     kept?.set(keptKey, answer.rows);
@@ -7411,7 +7413,7 @@ async function readT3History(
     threads.clear();
     for (let offset = 0; ; offset += pageSize) {
       const page = await runT3SqlDetailed<RawThreadRow>(config, `${threadQuery(numbers)} OFFSET ${offset}`, pageSize, { columns: THREAD_COLUMNS });
-      if (page.error) return { error: page.error, stderr: page.stderr };
+      if (page.error) return page;
       for (const row of page.rows) threads.set(row.thread_id, { ...row, title: shortTitle(row.title ?? '') });
       if (page.rows.length < pageSize || offset + pageSize >= page.rows[0].total_threads) return null;
     }
@@ -7469,12 +7471,12 @@ async function readT3History(
   ]);
   let failure = unread;
   if (failure) {
-    withEventLog.clear();
+    // A computer that was only busy still has the same T3.
+    if (!failure.late) withEventLog.clear();
     // T3 updated itself and has other tables now. The threads can still be read without the numbers.
     if (numbered && /no such (?:table|column)/i.test(failure.stderr)) failure = await readThreads(NO_T3_NUMBERS);
   }
-  // What follows would only ask a busy computer for more.
-  if (failure || passScope.getStore()?.late) return failedRead(coverage, pullRequestsByThread, failure?.error ?? outOfTime().error!);
+  if (failure) return failedRead(coverage, pullRequestsByThread, failure.error!);
   // What is read from here on is as new as the numbers in the list, unless a kept answer stands for it.
   const keptReads = keptReadScope.getStore();
   const reusedBefore = keptReads?.reused;
@@ -7876,6 +7878,8 @@ async function readT3History(
     initialBatchResults.map(({ stepsRes }) => stepsRes),
     liveRuns.runsMetadataError
   );
+  // What follows only works through what was read.
+  if (passScope.getStore()?.late) return failedRead(coverage, pullRequestsByThread, outOfTime().error!);
   if (filterMeta.metadataUnavailable) {
     console.warn(
       '[t3] turn_items/projection_runs metadata unavailable; withholding unverified user replies:',

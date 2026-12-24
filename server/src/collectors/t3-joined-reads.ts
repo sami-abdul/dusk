@@ -19,7 +19,7 @@ export interface T3Answer<T = Row> {
   rows: T[];
   error: string | null;
   stderr: string;
-  /** The reader ran out of time, and the next read like this one gets further, with fewer in its start or before it. */
+  /** The reader ran out of time, and the next pass gets further, because it asks in smaller parts or in a better order. */
   late?: boolean;
 }
 /** The answer to a read whose start ran out of time. */
@@ -43,7 +43,7 @@ const waiting = new WeakMap<RuntimeConfig, Waiting[]>();
 const apart = new WeakMap<RuntimeConfig, Map<string, { until: number; failures: number }>>();
 /** The reads that ran out of time in one start, by the columns they ask for. Several go in two, and one goes after all others. */
 const tooSlow = new WeakMap<RuntimeConfig, Set<string>>();
-/** The starts of one moment that ran out of time, and whether one was for several reads, so that the next moment gets further. */
+/** The starts of one moment that ran out of time, and whether one of them did so for the first time, so that the next moment gets further. */
 interface Late {
   starts: number;
   further: boolean;
@@ -117,12 +117,13 @@ async function answerAll(config: RuntimeConfig, reads: readonly Waiting[], ask: 
   if (reads.length === 1) {
     const own = await ask(reads[0].query, reads[0].maxRows);
     // Of those that go last, the one asked longest ago is the first.
-    slow.delete(kind);
+    const isNew = !slow.delete(kind);
     if (own.late) {
       late.starts += 1;
+      late.further ||= isNew;
       slow.add(kind);
     }
-    reads[0].answer({ ...own, late: false });
+    reads[0].answer({ ...own, late: own.late && isNew });
     return own.error === null;
   }
   const failed = apart.get(config) ?? new Map<string, { until: number; failures: number }>();

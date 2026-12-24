@@ -425,10 +425,15 @@ describe('Health triage', () => {
     const history = vi.spyOn(t3Collector, 'collectFromT3');
     /** Syncs while T3's history and its requests answer so, and says which of both Health complains about. */
     const syncWith = async (outcome: { t3Error: string | null; late?: boolean }, counted: [string, { runs: number; failed: number }][] = []) => {
-      history.mockResolvedValueOnce({ ...read, ...outcome, providerRuns24h: new Map(counted) });
+      history.mockResolvedValueOnce({
+        ...read, ...outcome, providerRuns24h: new Map(counted), coverage: { ...read.coverage, incomplete: Boolean(outcome.t3Error) },
+      });
       requests.mockResolvedValueOnce({ cards: [], activeRuntimeRequestIds: new Set(), error: outcome.t3Error, late: outcome.late });
-      const { health, cards, subscriptions } = await server.sync.syncNow(false);
+      const before = server.sync.syncedAt;
+      const { health, cards, subscriptions, syncedAt } = await server.sync.syncNow(false);
       expect(subscriptions).toMatchObject([{ runs24h: 3, failedRuns24h: 1 }]);
+      // What shows is as old as the last read that said something.
+      expect(syncedAt > before).toBe(!outcome.late);
       const alerts = cards.filter(({ kind, status }) => kind === 'connector_alert' && status === 'open').map(({ id }) => id);
       return [...health.map(({ id }) => id), ...alerts].filter((id) => id.includes('t3:')).sort();
     };
@@ -437,9 +442,12 @@ describe('Health triage', () => {
     const coverage = server.store.getMeta('t3_coverage');
     expect(await syncWith({ t3Error: 'timed out', late: true })).toEqual([]);
     expect(server.store.getMeta('t3_coverage')).toBe(coverage);
-    expect(await syncWith({ t3Error: 'timed out' }, counted)).toEqual(['auto-health:t3:history-reader', 't3:history-reader', 't3:runtime-requests']);
-    // One that gets further the next time does not say either that the reader works again.
-    expect(await syncWith({ t3Error: 'timed out', late: true })).toContain('auto-health:t3:history-reader');
+    const alarm = ['auto-health:t3:history-reader', 't3:history-reader', 't3:runtime-requests'];
+    expect(await syncWith({ t3Error: 'timed out' }, counted)).toEqual(alarm);
+    // Nor does it say that the reader works again.
+    for (let pass = 0; pass < 2; pass += 1) expect(await syncWith({ t3Error: 'timed out', late: true })).toEqual(alarm);
+    // The row of a reader that works again says so, and the card is closed.
+    expect(await syncWith({ t3Error: null }, counted)).toEqual(['t3:history-reader']);
   });
 
   it('distinguishes transient limits and sign-outs, requires evidence of recovery and reopens recurrences', async () => {

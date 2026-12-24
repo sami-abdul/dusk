@@ -202,7 +202,7 @@ describe('the reads of one moment', () => {
      */
     function busy(seconds: number, { never = /^$/, maxRows = 1 } = {}) {
       const config = server();
-      const computer = { seconds };
+      const computer = { seconds, never };
       let clock = 0;
       let running = 0;
       vi.spyOn(performance, 'now').mockImplementation(() => clock);
@@ -214,7 +214,7 @@ describe('the reads of one moment', () => {
         if (maxRows === 1) expect(running).toBe(1);
         await new Promise((resolve) => setImmediate(resolve));
         running -= 1;
-        const needs = never.test(query) ? Infinity : questions * computer.seconds;
+        const needs = computer.never.test(query) ? Infinity : questions * computer.seconds;
         clock += Math.min(needs, 12) * 1000;
         const answer = await ask(query, rows);
         return needs > 12 ? outOfTime() : answer;
@@ -262,7 +262,7 @@ describe('the reads of one moment', () => {
     it('wait for two starts at most when there is time for none, and say so once nothing is left to gain', async () => {
       const { computer, moment } = busy(13);
       const moments = [];
-      for (let n = 0; n < 12; n += 1) moments.push(await moment());
+      for (let n = 0; n < 15; n += 1) moments.push(await moment());
       for (const { sizes } of moments) expect(sizes).toHaveLength(2);
       expect(moments[0].got).toBe('??????');
       expect(moments.at(-1)).toEqual({ got: '------', sizes: [1, 1] });
@@ -284,6 +284,14 @@ describe('the reads of one moment', () => {
         for (const query of starts) if (never.test(query)) asked.add(query);
       }
       expect(asked.size).toBe(got.match(/-/g)!.length);
+    });
+
+    it('get further when two of them run out of time alone for the first time', async () => {
+      const { computer, moment } = busy(7);
+      for (let n = 0; n < 3; n += 1) await moment();
+      Object.assign(computer, { seconds: 0.5, never: /AS n[12]/ });
+      expect(await moment()).toEqual({ got: '???4??', sizes: [1, 1, 1] });
+      expect(await moment()).toEqual({ got: '--3456', sizes: [4, 1, 1] });
     });
 
     it('share the time of their moment when they need several starts', async () => {
@@ -356,52 +364,69 @@ describe('a pass over a large inbox', () => {
     expect(sizes).toEqual([6, 3, 3, 3, 1, 2]);
   });
 
-  /** Lets the starts that `late` picks run out of time, by their number and how many questions they have. */
-  const runOut = (late: (start: number, questions: number) => boolean) => {
+  /** Lets the starts that `late` picks run out of time, by their number and what they ask. */
+  const runOut = (late: (start: number, query: string) => boolean) => {
     vi.spyOn(console, 'warn').mockReturnValue();
     const read = vi.mocked(history.runReader).getMockImplementation()!;
     let start = -1;
     vi.mocked(history.runReader).mockImplementation(async (...asked) => {
       start += 1;
-      return late(start, asked[1].at(-1)!.match(/ AS read,/g)?.length ?? 1) ? { code: null, stdout: '', stderr: '', failure: 'timeout' } : read(...asked);
+      return late(start, asked[1].at(-1)!) ? { code: null, stdout: '', stderr: '', failure: 'timeout' } : read(...asked);
     });
     return { again: () => { start = -1; }, started: () => start + 1 };
   };
 
-  it('finds all of it or nothing when a start for several questions runs out of time, and gets further the next time', async () => {
+  it('finds all of it or nothing when starts run out of time, asks no more then, and finds all of it the next time', async () => {
     const config = server();
     await pass(config);
     const usual = await pass({ ...config });
-    let late = [-1, -1];
-    let alone = false;
-    const { again, started } = runOut((start, questions) => {
-      if (!late.includes(start)) return false;
-      alone ||= questions === 1;
-      return true;
+    let late: number[] = [];
+    const probes: string[] = [];
+    const { again, started } = runOut((start, query) => {
+      if (query.includes('sqlite_master')) probes.push(query);
+      return late.includes(start);
     });
-    let nothing = 0;
-    for (const first of [0, 1, 2]) {
-      for (const next of [1, 2]) {
-        again();
-        late = [first, first + next];
-        alone = false;
-        const busy = { ...config };
-        const { history: found, requests } = await pass(busy);
-        // One question that ran out of time alone fails as it always did.
-        if (alone) continue;
-        if (found.t3Error) {
-          nothing += 1;
-          expect(found).toMatchObject({ t3Error: outOfTime().error, late: true, cards: [], workstreams: [], projectsOk: false });
-          // A pass whose first questions lacked the time asks no more of a busy computer.
-          if (first === 0) expect(started()).toBe(next + 1);
-        } else expect(found).toEqual(usual.history);
-        if (requests.error) expect(requests).toMatchObject({ late: true, cards: [] });
-        else expect(requests).toEqual(usual.requests);
-        late = [-1, -1];
-        expect(await pass(busy)).toEqual(usual);
+    // The first start holds the list of threads and all that goes with it, the next two their messages and steps.
+    for (const [outcome, ...starts] of [['all', 0], ['all', 1], ['all', 0, 3], ['nothing', 0, 1], ['nothing', 0, 2],
+      ['nothing', 1, 3], ['nothing', 1, 4], ['nothing', 2]] as [string, ...number[]][]) {
+      late = starts;
+      again();
+      const busy = { ...config };
+      const { history: found, requests } = await pass(busy);
+      if (outcome === 'all') {
+        expect({ history: found, requests }).toEqual(usual);
+        continue;
       }
+      expect(found, late.join()).toMatchObject({ t3Error: outOfTime().error, late: true, cards: [], workstreams: [], projectsOk: false });
+      if (requests.error) expect(requests).toMatchObject({ late: true, cards: [] });
+      else expect(requests).toEqual(usual.requests);
+      // Two starts go at the same time, and the first that ends may get one half.
+      expect(started(), late.join()).toBeLessThanOrEqual(Math.max(...late) + 2);
+      late = [];
+      expect(await pass(busy)).toEqual(usual);
     }
-    expect(nothing).toBeGreaterThan(2);
+    // A computer that was only busy still has the same T3.
+    expect(probes).toEqual([]);
+    // Nothing is worked out from a part of the answers.
+    expect(vi.mocked(console.warn).mock.calls.flat().join()).not.toContain('metadata unavailable');
+  });
+
+  it('finds out that T3 lost an index when its threads never end', async () => {
+    const config = server();
+    await pass(config);
+    const usual = await pass({ ...config });
+    runOut((_start, query) => query.includes('MAX(e.sequence)'));
+    const read = vi.mocked(history.runReader).getMockImplementation()!;
+    vi.mocked(history.runReader).mockImplementation(async (...asked) =>
+      (asked[1].at(-1)!.includes('sqlite_master') ? { code: 0, stdout: '[{"n":1}]', stderr: '', failure: null } : read(...asked)));
+    const busy = { ...config };
+    const outcomes = [];
+    for (let n = 0; n < 4; n += 1) {
+      const { history: found } = await pass(busy);
+      outcomes.push(found.t3Error ? [Boolean(found.late)] : found.cards);
+    }
+    expect(outcomes).toEqual([[true], [true], [false], usual.history.cards]);
+    forgetKeptThreads(config);
   });
 
   it('goes on without a question that ran out of time alone', async () => {
@@ -411,7 +436,7 @@ describe('a pass over a large inbox', () => {
     const again = { ...config };
     forgetKeptThreads(again);
     // Whether T3 numbers its changes. Without an answer the threads are read as if it did not.
-    runOut((start, questions) => start === 0 && questions === 1);
+    runOut((_start, query) => query.includes('sqlite_master'));
     const { history: found } = await pass(again);
     expect([found.t3Error, found.late]).toEqual([null, undefined]);
     expect(found.cards).toEqual(usual.history.cards);

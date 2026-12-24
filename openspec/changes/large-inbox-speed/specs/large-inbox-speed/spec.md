@@ -41,8 +41,8 @@ On a host with a reader for T3's history, the server SHALL start it only after T
 
 #### Scenario: A busy computer leaves the reader no time at all
 - **WHEN** a second start of the same moment runs out of time too
-- **THEN** no more is asked for that moment, every open card, draft, thread and agent at work stays as it is, and the next pass asks in smaller parts
-- **AND** no alarm is raised as long as the next pass gets further
+- **THEN** no more is asked in that pass, every open card, draft, thread and agent at work stays as it is, and the next pass asks in smaller parts
+- **AND** no alarm is raised as long as the next pass gets further, and the page says how old it is once that takes minutes
 
 #### Scenario: Questions that never end
 - **WHEN** some questions run out of time even in a start of their own

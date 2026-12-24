@@ -2124,6 +2124,8 @@ export class SyncEngine {
       if (freshHealthIds.has(h.id) || settledRows.has(h.id) || planMachine(h.id)) return false;
       // An account's row is written by that account's own read.
       if (this.accountReads.ownsHealthRow(h.id)) return true;
+      // A pass that ran out of time says nothing of the reader.
+      if ((t3Res.late && h.id === 't3:history-reader') || (runtime.late && h.id === 't3:runtime-requests')) return true;
       if (preservePrefixes.some((prefix) => h.id.startsWith(prefix))) return true;
       if (h.id.startsWith('sub-auth:') && retainedSignedOutNames.has(h.id.slice('sub-auth:'.length))) {
         return true;
@@ -2216,9 +2218,12 @@ export class SyncEngine {
     const rules = this.store.listRules();
     this.reconcileSettlements(t3Res);
     const activeRequests = runtime.cards.filter((card) => !this.settledDuringSync.has(card.threadId));
-    this.liveRequests = new Map(activeRequests
-      .filter((card) => card.metadata.t3RuntimeRequest.type === 'secret_request')
-      .map((card) => [card.fingerprint, card]));
+    // Requests there was no time to read keep their links and codes.
+    if (!runtime.late) {
+      this.liveRequests = new Map(activeRequests
+        .filter((card) => card.metadata.t3RuntimeRequest.type === 'secret_request')
+        .map((card) => [card.fingerprint, card]));
+    }
     const candidateCards = [
       ...t3Res.cards.filter((c) => !c.threadId || !this.settledDuringSync.has(c.threadId)),
       ...activeRequests.map(runtimeCardForStorage), ...allAlertCards,
@@ -2289,8 +2294,11 @@ export class SyncEngine {
     if (notifyPush) this.pushOpenCards(undefined, reusedKeptReads);
 
     this.store.pruneOldResolvedCards(30);
-    this.lastSyncedAt = nowIso;
-    this.store.setMeta('last_synced_at', nowIso);
+    // The page says how old it is when T3 could not be read for some minutes.
+    if (!t3Res.late) {
+      this.lastSyncedAt = nowIso;
+      this.store.setMeta('last_synced_at', nowIso);
+    }
     this.announce();
     this.tellConversations(changedThreadIds, dbChanged, nowIso);
   }
