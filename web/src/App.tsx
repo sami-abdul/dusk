@@ -811,7 +811,7 @@ export function App() {
       if (!url) return void toast.error('This thread cannot be opened', { description: 'It has no link to T3, and none of the cards listed here is from it.' });
       window.open(url, '_blank', 'noopener,noreferrer');
       // Without T3 on this device the browser does nothing, and does not say so either.
-      toast('Opening in T3', { description: ws.title });
+      toast('Opening in T3', { description: `“${ws.title}”` });
     },
     [snapshot, handleJumpToCard]
   );
