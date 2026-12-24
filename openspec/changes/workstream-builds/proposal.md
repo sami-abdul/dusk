@@ -22,8 +22,8 @@ The list of workstreams gets the bar and nothing else. All the rest is in the pa
 ## Impact
 
 - `packages/shared/src/contracts/found-workstreams.ts` and `workstreams.ts` with their schemas: the shape that the server and the page share. All of it is added, nothing changes its meaning.
-- `server/src/t3-host/work-list.ts` and `server/src/workstreams/github.ts`: what T3 and GitHub say of a pull request. `server/src/adapters/`: the rounds of review that some agents write into one.
+- `server/src/t3-host/work-list.ts` and `server/src/workstreams/github.ts`: what T3 and GitHub say of a pull request. `server/src/pulls/`: all of it put together, and what GitHub is asked. `server/src/adapters/`: the rounds of review that some agents write into one.
 - `server/src/workstreams/sources.ts`: parents, milestones, modules and days from Linear and Plane.
 - `server/src/workstreams/found/`: the answer. It fills in empty values until each part is there, so the page and setup look as before.
 - `web/src/components/workstreams/`: the bar in the list, and the builds, modules and messages in the panel.
-- A table for the messages about a matter, which stay after it is settled.
+- A table for what T3 and GitHub said of each pull request, and one for the messages about a matter, which stay after it is settled.

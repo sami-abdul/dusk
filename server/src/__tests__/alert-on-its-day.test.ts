@@ -8,6 +8,7 @@ import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { THIS_COMPUTER } from '../own-devices.js';
 import { setPersonTimeZone } from '../person-time.js';
+import { hashDecisionItem } from '../services/decisions.js';
 import { pushKey, PushService } from '../services/push.js';
 import type { InboxCard, QuietHoursConfig, RuntimeConfig } from '../types.js';
 
@@ -123,6 +124,61 @@ describe('an ask for a later day', () => {
     // And once more, on the day it is moved to then.
     ask('a', [on('2027-01-04')], { askCreatedAt });
     expect([await look(), await look('2027-01-04T09:00:00Z'), await look('2027-01-04T10:00:00Z')]).toEqual([[], ['Ask a: Needed today. Pick a date'], []]);
+  });
+
+  describe('that the person moved with the words of their answer', () => {
+    beforeEach(() => { for (const id of ['a', 'b']) ask(id, [null], { threadTitle: `Ask ${id}` }); });
+    /** As the server stores it: the agent's own item stays as it is, and the day stands beside it. */
+    const move = (id: string, day: string, at: string | null = null, index = 0) => {
+      const { askMessageId, metadata } = store.getCardById(id)!;
+      const moved = { ...on(day, at, 'from'), saidBy: 'person', movedAt: new Date().toISOString(), itemHash: hashDecisionItem(itemOf(null)) };
+      store.updateCardMetadata(id, { ...metadata, answeredDecisions: { askMessageId, items: {}, moved: { [index]: moved } } });
+    };
+
+    it('alerts once when that day has come, in one alert with the others of that day', async () => {
+      expect(await look()).toHaveLength(2);
+      for (const id of ['a', 'b']) move(id, TUESDAY);
+      expect([await look(), await look('2026-12-28T10:00:00Z'), await look(`${TUESDAY}T08:59:59Z`)]).toEqual([[], [], []]);
+      expect(await look(`${TUESDAY}T09:00:00Z`)).toEqual([expect.stringMatching(/^2 cards need you today: Ask [ab]: Pick a date\nAsk [ab]: Pick a date$/)]);
+      startAgain();
+      expect(await look(`${TUESDAY}T18:00:00Z`)).toEqual([]);
+    });
+
+    it('alerts on that day also when the computer slept from the move on', async () => {
+      await look();
+      move('a', TUESDAY, '14:00');
+      move('b', TUESDAY);
+      startAgain();
+      expect([await look(`${TUESDAY}T10:00:00Z`), await look(`${TUESDAY}T16:00:00Z`), await look(`${TUESDAY}T17:00:00Z`)])
+        .toEqual([['Ask b: Pick a date: Needed today. Pick a date'], ['Ask a: Pick a date: Needed today, 14:00. Pick a date'], []]);
+    });
+
+    it('is no news when they moved it to today, but a later question on the card is', async () => {
+      vi.setSystemTime(new Date('2026-12-26T12:00:00Z'));
+      for (const id of ['a', 'b']) move(id, '2026-12-26');
+      expect([await look(), await look('2026-12-26T18:00:00Z')]).toEqual([[], []]);
+      vi.setSystemTime(new Date('2026-12-26T18:30:00Z'));
+      ask('a', [null], { threadTitle: 'Ask a', askMessageId: 'message-2' });
+      expect(await look('2026-12-26T18:31:00Z')).toEqual([expect.stringMatching(/^Ask a: /)]);
+    });
+
+    it('does not have the card alert again for its other ask, which is for today', async () => {
+      await look();
+      vi.setSystemTime(new Date('2026-12-26T08:00:00Z'));
+      ask('two', [on('2026-12-26'), null], { threadTitle: 'Ask two' });
+      expect(await look()).toHaveLength(1);
+      move('two', TUESDAY, null, 1);
+      expect([await look('2026-12-26T09:00:00Z'), await look('2026-12-26T12:00:00Z')]).toEqual([[], []]);
+    });
+
+    it('says nothing for one that was answered or moved on meanwhile', async () => {
+      await look();
+      for (const id of ['a', 'b']) move(id, TUESDAY);
+      await look();
+      store.updateCardStatus('a', 'done');
+      move('b', '2026-12-31');
+      expect([await look(`${TUESDAY}T09:00:00Z`), await look('2026-12-31T09:00:00Z')]).toEqual([[], ['Ask b: Pick a date: Needed today. Pick a date']]);
+    });
   });
 
   it('is one alert with the others of its morning, which names them, and the one for a time of its own comes then', async () => {

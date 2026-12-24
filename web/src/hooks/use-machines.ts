@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { EnvironmentPaired, MachineConnection, PairRequest, SetupMap, SetupMapMachine } from '@dusk/shared';
+import type { EnvironmentPaired, MachineConnection, PairRequest, SetupMap, SetupMapMachine, T3InstallState } from '@dusk/shared';
 import { environmentsApi, saidByServer, type Machine } from '@/lib/environments-api';
 import { isConnecting } from '@/lib/machines';
 import { NoAnswerError } from '@/lib/reach';
@@ -28,6 +28,8 @@ export interface Machines {
   tailscale: boolean;
   /** The server is there, and did not say how the machines stand when it was last asked. */
   lost: boolean;
+  /** How far T3 is set up on the computer this app runs on. Undefined until the server has answered. */
+  t3: T3InstallState | undefined;
   /** What went wrong with a press, until something about its machines changes, or with a look through Tailscale, or that the look found nothing. */
   note: string | null;
   /** A look through Tailscale is running. */
@@ -39,7 +41,10 @@ export interface Machines {
   pair: (request: PairRequest) => Promise<string>;
 }
 
-const connecting: MachineConnection = { state: 'connecting', route: null, reason: null, fix: null };
+/** A machine that is being connected, as its row shows it. */
+export const CONNECTING: MachineConnection = { state: 'connecting', route: null, reason: null, fix: null };
+
+const hidden = () => typeof document !== 'undefined' && document.hidden;
 
 /** What is said under the list. Words about a press are old once one of its machines stands otherwise than it did on the page then. */
 interface Note { words: string; ids: readonly string[]; stood: string }
@@ -105,11 +110,23 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
     if (!answers || waiting || (!open && !moving)) return;
     const timer = setTimeout(() => {
       // A tab nobody looks at asks for nothing until something is under way, or it is looked at again.
-      if (!moving && typeof document !== 'undefined' && document.hidden) setAnswers((n) => n + 1);
+      if (!moving && hidden()) setAnswers((n) => n + 1);
       else reload();
     }, moving ? MACHINES_MOVING_MS : MACHINES_RECHECK_MS);
     return () => clearTimeout(timer);
   }, [answers, moving, open, reload, waiting]);
+
+  // Somebody who comes back to this page, as from installing T3, sees at once how things stand.
+  useEffect(() => {
+    if (!open || waiting) return;
+    const look = () => { if (!hidden()) reload(); };
+    window.addEventListener('focus', look);
+    globalThis.document?.addEventListener?.('visibilitychange', look);
+    return () => {
+      window.removeEventListener('focus', look);
+      globalThis.document?.removeEventListener?.('visibilitychange', look);
+    };
+  }, [open, reload, waiting]);
 
   const connect = useCallback((ids: readonly string[]) => {
     setNote(null);
@@ -146,7 +163,7 @@ export function useMachines(open: boolean, api: MachinesApi = environmentsApi): 
   }, [reload]);
 
   const machines = useMemo(() => (map && pressed.length
-    ? map.machines.map((m) => (pressed.includes(m.environmentId) ? { ...m, connection: connecting } : m))
+    ? map.machines.map((m) => (pressed.includes(m.environmentId) ? { ...m, connection: CONNECTING } : m))
     : map?.machines ?? null), [map, pressed]);
-  return { machines, pressed, looking: map?.looking ?? false, tailscale: looked || (map?.tailscale ?? false), lost, note: note?.words ?? null, scanning, connect, scan, reload, pair };
+  return { machines, pressed, looking: map?.looking ?? false, tailscale: looked || (map?.tailscale ?? false), lost, t3: map?.t3, note: note?.words ?? null, scanning, connect, scan, reload, pair };
 }

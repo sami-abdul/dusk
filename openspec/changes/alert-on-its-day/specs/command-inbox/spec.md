@@ -15,6 +15,10 @@ An open ask that stands under a later day in Needs you SHALL NOT alert before th
 - **WHEN** a person moves an ask that alerted when it came to Tuesday, and on Monday to Thursday
 - **THEN** nothing alerts on Tuesday, and one alert comes on Thursday
 
+#### Scenario: Moved to today by the person
+- **WHEN** the person moves an ask to the day that it is, and that day alerted already or the hour of its alert is over
+- **THEN** nothing alerts, because they know of it, and a later question on the same card alerts as it comes
+
 #### Scenario: Dealt with before its day
 - **WHEN** an ask for Tuesday is answered or dismissed on Monday
 - **THEN** nothing alerts on Tuesday

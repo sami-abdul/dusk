@@ -14,6 +14,7 @@ import { stands } from '../t3-host/asks.js';
 import { linkedSource } from '../t3-host/linked-source.js';
 import type { EnvironmentSource, InboxCard, RuntimeConfig } from '../types.js';
 import { askDay } from './alert-days.js';
+import { extractDecisionProgress } from './decisions.js';
 import { PageAlerts, type Asked } from './page-alerts.js';
 
 /**
@@ -379,7 +380,11 @@ export class PushService {
     const day = askDay(card, nowDate.getTime(), this.quietHours());
     if (day?.waits) return null;
     const days = day ? asks.map((key) => dayKey(day.names, key)) : [];
-    if (day && asks.some((key) => isTaken(waitsKey(day.names, key)))) {
+    const moves = Object.values(extractDecisionProgress(card).moved ?? {});
+    // A computer can sleep from the move on until that day, before a look at the cards noted that this one waits.
+    const isMovedTo = ({ day: date, at, movedAt }: (typeof moves)[number]) =>
+      (date === day!.names || (at !== null && Date.parse(at) === Date.parse(day!.names))) && Date.parse(movedAt) < day!.alertsAt;
+    if (day && (asks.some((key) => isTaken(waitsKey(day.names, key))) || moves.some(isMovedTo))) {
       if (day.alertsAt <= nowDate.getTime()) {
         if (days.some(isTaken) || Date.parse(card.reopenedAt ?? '') >= day.alertsAt) return null;
         const since = new Date(day.alertsAt).toISOString();
@@ -387,8 +392,8 @@ export class PushService {
       }
       if (!day.isLate) return null;
     }
-    // What the person opened again themself is no news to them.
-    if (Date.parse(card.reopenedAt ?? '') >= Date.parse(card.askCreatedAt)) return null;
+    // What the person opened again or gave another day themself is no news to them. A later question on the same card is.
+    if ([card.reopenedAt ?? '', ...moves.map(({ movedAt }) => movedAt)].some((at) => Date.parse(at) >= Date.parse(card.askCreatedAt))) return null;
     // One that tells of itself because its day would be too late says nothing more on that day.
     return asks.some(isTaken) ? null : { ...card, keys: day?.isLate ? [...asks, ...days] : asks };
   }
