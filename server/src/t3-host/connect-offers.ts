@@ -8,6 +8,7 @@ import type { Linked } from './adapter.js';
 /** The machines that had their card, by ID. It outlives the card itself, which is deleted a month after it closed. */
 const OFFERED_KEY = 'machines_offered_v1';
 const CHECK = 'connect-machine';
+const cardId = (machine: string) => `auto-health:${CHECK}:${machine}`;
 
 /** Why the card of a machine closes by itself. */
 export type OfferEnd = 'machine_connected' | 'no_longer_linked';
@@ -29,7 +30,7 @@ export class ConnectOffers {
     const fresh = machines.filter((machine) => !this.offered.has(machine.environmentId) && ready(machine));
     if (!fresh.length) return false;
     for (const { environmentId, label } of fresh) {
-      const id = `auto-health:${CHECK}:${environmentId}`;
+      const id = cardId(environmentId);
       const title = `${label} can be connected`;
       const summary = 'Your T3 links to it, but its threads are not in this inbox yet. Connect it to see what waits for you there.';
       const alert: AlertInfo = { fix: { text: 'Connect', to: 'connect', machine: environmentId }, since: null };
@@ -51,11 +52,11 @@ export class ConnectOffers {
   /** Closes the cards that wait for the person and whose machine needs them no more. True when there was one. */
   close(over: (machine: string) => OfferEnd | null): boolean {
     let closed = false;
-    for (const card of [...this.store.listCards('open'), ...this.store.listCards('snoozed')]) {
-      const machine = card.metadata.checkId === CHECK ? (card.metadata.alert as AlertInfo).fix?.machine : undefined;
-      const resolutionNote = machine && over(machine);
+    for (const machine of this.offered) {
+      const status = this.store.getCardById(cardId(machine))?.status;
+      const resolutionNote = (status === 'open' || status === 'snoozed') && over(machine);
       if (!resolutionNote) continue;
-      this.store.updateCardStatus(card.id, 'done', { resolutionNote });
+      this.store.updateCardStatus(cardId(machine), 'done', { resolutionNote });
       closed = true;
     }
     return closed;

@@ -656,6 +656,8 @@ describe('Where a code goes', () => {
         'Make a new one in T3 on this device, then try again.';
       expect(await answer(dusk, link('WRNG2345CDEF'))).toEqual([403, both]);
       expect(await answer(dusk, link('WRNG2345CDEF'), 'laptop')).toEqual([403, both]);
+      // Another port is not this device's T3.
+      expect(await answer(dusk, link('WRNG2345CDEF').replace(/:\d+/, ':3999'))).toEqual([400, says]);
       expect(await answer(dusk, link(d.laptop.code))).toEqual([200, undefined]);
       await dusk.until('laptop', 'connected');
     });
@@ -1886,11 +1888,24 @@ describe('A machine that T3 links to and that was left out', () => {
   };
   const offers = ({ store }: { store: Store }) => store.listCards().filter((card) => card.metadata.checkId === 'connect-machine')
     .map(({ status, resolutionNote }) => [status, resolutionNote]);
+  /** What a person does with the open card. */
+  const put = async (dusk: Awaited<ReturnType<Awaited<ReturnType<typeof desk>>['open']>>, payload: object) => {
+    const { id } = dusk.store.listCards('open').find((card) => card.metadata.checkId === 'connect-machine')!;
+    expect((await dusk.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(id)}/status`, payload })).statusCode).toBe(200);
+  };
+  const done = { status: 'done', note: 'marked_done_in_inbox' };
 
   it('is named in the inbox once it can be reached, quietly and with the press that connects it, and the card then closes', async () => {
     const { d, dusk, finish } = await settled('unreachable');
     await finish();
     await look(d, dusk);
+    expect(offers(dusk)).toEqual([]);
+    // Tailscale came on a moment ago, so nobody knows yet whether it answers.
+    for (const addresses of [[], ['100.64.0.1']]) {
+      d.onTailscale.mockReturnValue(new Set(addresses));
+      expect((await dusk.stands('studio'))?.state).toBe(addresses.length ? 'ready' : 'asleep');
+    }
+    await dusk.environments.checkLocal();
     expect(offers(dusk)).toEqual([]);
 
     await look(d, dusk, 'reachable');
@@ -1907,9 +1922,7 @@ describe('A machine that T3 links to and that was left out', () => {
 
     // Connected from Connections instead, while the card was put off.
     await look(d, dusk, 'reachable');
-    const later = await dusk.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(card.id)}/status`,
-      payload: { status: 'snoozed', snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() } });
-    expect([later.statusCode, offers(dusk)[0][0]]).toEqual([200, 'snoozed']);
+    await put(dusk, { status: 'snoozed', snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() });
     await dusk.press('studio');
     await vi.waitFor(() => expect(offers(dusk)).toEqual([['done', 'machine_connected']]), PATIENT);
     expect((await dusk.stands('studio'))?.state).toBe('connected');
@@ -1919,10 +1932,7 @@ describe('A machine that T3 links to and that was left out', () => {
     const { d, dusk, finish } = await settled('reachable');
     await finish();
     await look(d, dusk);
-    const { id } = dusk.store.listCards('open').find((card) => card.metadata.checkId === 'connect-machine')!;
-    const res = await dusk.app.inject({ method: 'POST', url: `/api/cards/${encodeURIComponent(id)}/status`,
-      payload: { status: 'done', note: 'marked_done_in_inbox' } });
-    expect(res.statusCode).toBe(200);
+    await put(dusk, done);
     await look(d, dusk, 'unreachable');
     await look(d, dusk, 'reachable');
     expect(offers(dusk)).toEqual([['done', 'marked_done_in_inbox']]);
@@ -1948,6 +1958,12 @@ describe('A machine that T3 links to and that was left out', () => {
     await finish();
     await vi.waitFor(() => expect(offers(dusk)).toEqual([['open', null]]), PATIENT);
     expect(dusk.store.listCards('open').find((card) => card.metadata.checkId === 'connect-machine')?.sender).toBe('Attic');
+    // Connected all the same after a no: the card keeps what the person did.
+    await put(dusk, done);
+    await dusk.press('attic');
+    await dusk.until('attic', 'connected');
+    await dusk.environments.checkLocal();
+    expect(offers(dusk)).toEqual([['done', 'marked_done_in_inbox']]);
   });
 
   it('is named no more once T3 links to it no longer, and not before T3 said so', async () => {
