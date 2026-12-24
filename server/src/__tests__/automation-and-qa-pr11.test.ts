@@ -908,7 +908,7 @@ describe('Final QA hardening regressions', () => {
     );
     expect((await trackers.collectLinearTrackers(cfg)).error).toMatch(/viewer/i);
 
-    // Linear 60+ issues without pageInfo must report incomplete rather than silently dropping older due items.
+    // Linear 60+ issues without pageInfo must say that more may wait rather than silently dropping older due items.
     const sixtyNodes = Array.from({ length: 60 }, (_, idx) => ({
       id: `i-${idx}`, identifier: `TST-${idx}`, title: `Issue ${idx}`, dueDate: null, priority: 3,
       url: 'https://linear.app/t/i', updatedAt: second, state: { name: 'Todo', type: 'unstarted' },
@@ -917,7 +917,8 @@ describe('Final QA hardening regressions', () => {
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ data: { viewer: { id: 'v1', name: 'Operator' }, myIssues: { nodes: sixtyNodes }, teamIssues: { nodes: [] } } }), { status: 200 })
     );
-    expect((await trackers.collectLinearTrackers(cfg)).error).toMatch(/pagination/i);
+    const sixty = await trackers.collectLinearTrackers(cfg);
+    expect({ ...sixty, items: sixty.items.length }).toMatchObject({ items: 60, error: null, cutShort: true });
 
     // Plane empty members list must fail rather than wiping due items.
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ id: 'p1', name: 'Demo', identifier: 'DM' }] }), { status: 200 }));

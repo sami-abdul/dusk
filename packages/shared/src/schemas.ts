@@ -116,6 +116,7 @@ export const inboxCardSchema = z.object({
   appliedRuleIds: z.array(z.string()),
   metadata: z.record(z.unknown()),
   updatedAt: z.string(),
+  reopenedAt: z.string().optional(),
 }) satisfies z.ZodType<InboxCard>;
 
 // ---- Workstreams ----
@@ -183,6 +184,7 @@ export const threadMessageItemSchema = z.object({
   createdAt: z.string(),
   text: z.string(),
   truncated: z.boolean().optional(),
+  textHash: z.string().optional(),
   deliveryState: z.enum(['queued', 'sent']).optional(),
 }) satisfies z.ZodType<ThreadMessageItem>;
 
