@@ -40,6 +40,8 @@ export interface SignIn {
   sessions: SignInSessions;
   /** The person's items at a service, read at most once a minute. For the account of `generation` only. */
   list<Id extends SignInServiceId>(id: Id, generation: number): Promise<ServiceLists[Id]>;
+  /** Lets the next `list` ask the service, also when the last one failed less than a minute ago. */
+  askAgain(id: string): void;
   /** Asks a service who is signed in. `words` is a sentence for the person. */
   check(id: string, generation: number): Promise<{ state: 'ok' | 'signed_out' | 'failed'; words: string }>;
 }
@@ -59,6 +61,9 @@ export function createSignIn(options: SignInOptions): SignIn {
       const account = sessions.account(id);
       if (account?.generation !== generation) throw new ServiceError('gone');
       return reads.read(id, generation, () => SERVICE_READS[id].list(sessions.reader(id, generation), services[id], account.signIn));
+    },
+    askAgain(id) {
+      if (isSignInServiceId(id)) reads.askAgain(id);
     },
     async check(id, generation) {
       if (!isSignInServiceId(id)) return { state: 'failed', words: 'This tool has no sign-in to check.' };

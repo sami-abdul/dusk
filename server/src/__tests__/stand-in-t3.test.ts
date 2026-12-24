@@ -8,7 +8,7 @@ import { SHELL, SHORT_LIST, WATCH, contract, onLine, type T3UnderTest } from './
 
 /*
  * The other tests talk to a stand-in for T3. Here it answers the same list of checks as real T3
- * servers do in `scripts/t3-check`, so it cannot allow what they refuse.
+ * servers do every night, so it cannot allow what they refuse.
  */
 
 const cleanup: (() => void | Promise<void>)[] = [];

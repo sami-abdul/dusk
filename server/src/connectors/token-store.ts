@@ -236,6 +236,8 @@ export class EncryptedTokenStore {
   private injectedMasterKey: Buffer | null;
   private cachedMasterKey: Buffer | null = null;
   private memoryEnvelope: EncryptedVaultEnvelope | null = null;
+  /** The two files as they were when the vault last opened. */
+  private openedAs: string | null = null;
   private readonly lockWaitMs: number;
 
   constructor(opts: EncryptedTokenStoreOptions) {
@@ -436,6 +438,7 @@ export class EncryptedTokenStore {
     try {
       return this.readVault(this.vaultPath);
     } catch (err) {
+      this.openedAs = null;
       throw asClosed(err);
     }
   }
@@ -463,13 +466,32 @@ export class EncryptedTokenStore {
     }
   }
 
-  /** Why the vault cannot be opened, or null when it can. One that is not there yet can. */
+  /**
+   * Why the vault cannot be opened, or null when it can. One that is not there yet can. Every account
+   * asks this on every round, so files that opened are read again only once one of them has changed.
+   */
   closed(): SignInsClosedError | null {
+    const files = this.filesNow();
+    if (files !== null && files === this.openedAs) return null;
     try {
       this.loadAll();
+      this.openedAs = files;
       return null;
     } catch (err) {
       return asClosed(err);
+    }
+  }
+
+  /** Which files the vault and its key are now. Null when that cannot be told, or nothing is on disk. */
+  private filesNow(): string | null {
+    if (!this.vaultPath || !this.keyPath) return null;
+    try {
+      return [this.vaultPath, this.keyPath].map((file) => {
+        const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+        return stat ? [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':') : 'none';
+      }).join(' ');
+    } catch {
+      return null;
     }
   }
 

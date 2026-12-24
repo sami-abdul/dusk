@@ -1,0 +1,37 @@
+import {
+  workGroupChangeSchema, workGroupMakeSchema, workPlaceMoveSchema, workstreamChangeSchema, workstreamMergeSchema,
+  workstreamsUndoSchema,
+} from '@dusk/shared/schemas';
+import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FoundWorkstreams } from './service.js';
+
+const url = '/api/workstreams';
+
+/**
+ * What setup's workstreams step and the Workstreams page read and change. Each change answers with the
+ * whole list. An ID that is gone answers 404, and a bad body 400, both in words for the person.
+ */
+export function registerFoundWorkstreamsRoutes(app: FastifyInstance, found: FoundWorkstreams): void {
+  const idOf = (req: { params: unknown }) => (req.params as { id: string }).id;
+  const fresh = (reply: FastifyReply) => reply.header('Cache-Control', 'private, no-store');
+
+  app.get(url, async (_req, reply) => {
+    fresh(reply);
+    return found.look();
+  });
+  app.get(`${url}/:id`, async (req, reply) => {
+    fresh(reply);
+    return found.detail(idOf(req));
+  });
+  app.get(`${url}/groups/:id`, async (req, reply) => {
+    fresh(reply);
+    return found.groupDetail(idOf(req));
+  });
+  app.post(`${url}/find`, async () => found.find());
+  app.patch(`${url}/:id`, async (req) => found.change(idOf(req), workstreamChangeSchema.parse(req.body)));
+  app.post(`${url}/:id/merge`, async (req) => found.merge(idOf(req), workstreamMergeSchema.parse(req.body).into));
+  app.patch(`${url}/places/:id`, async (req) => found.move(idOf(req), workPlaceMoveSchema.parse(req.body)));
+  app.post(`${url}/undo`, async (req) => found.undo(workstreamsUndoSchema.parse(req.body).undo));
+  app.post(`${url}/groups`, async (req) => found.makeGroup(workGroupMakeSchema.parse(req.body).name));
+  app.patch(`${url}/groups/:id`, async (req) => found.changeGroup(idOf(req), workGroupChangeSchema.parse(req.body)));
+}

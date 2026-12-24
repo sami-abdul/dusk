@@ -24,7 +24,7 @@ import * as trackers from '../collectors/trackers.js';
 import type { Store } from '../db.js';
 import { createApp } from '../index.js';
 import * as llm from '../services/automation-llm.js';
-import { immediateHealthCards } from '../services/automation.js';
+import { immediateHealthCards } from '../services/alert-cards.js';
 import { SyncEngine } from '../sync.js';
 import type { CommsItem, HealthCheck, InboxCard, SubscriptionStatus } from '../types.js';
 
@@ -1427,7 +1427,7 @@ else console.log('[]');
     fs.writeFileSync(
       path.join(usageDir, 'readings.jsonl'),
       JSON.stringify({
-        at: tRec,
+        at: new Date().toISOString(),
         accounts: [
           { name: 'u-unk', provider: 'codex', provider_id: 'u-unk', state: 'unknown', can_serve: false, five_hour: 0, seven_day: 0, five_hour_resets: null, seven_day_resets: null },
           { name: 'u-err', provider: 'codex', provider_id: 'u-err', state: 'service_error', can_serve: false, five_hour: 0, seven_day: 0, five_hour_resets: null, seven_day_resets: null },
@@ -1760,7 +1760,7 @@ else console.log('[]');
     fs.writeFileSync(
       path.join(usageDir2, 'usage', 'readings.jsonl'),
       JSON.stringify({
-        at: t2,
+        at: new Date().toISOString(),
         accounts: [
           { name: 'host-slot', provider: 'claude', provider_id: 'claude_host', state: 'cannot_serve', can_serve: false, five_hour: 100, seven_day: 100, five_hour_resets: t3, seven_day_resets: t3 },
         ],
@@ -2103,7 +2103,7 @@ else console.log('[]');
     fs.writeFileSync(
       path.join(usageErrDir, 'usage', 'readings.jsonl'),
       JSON.stringify({
-        at: t2,
+        at: new Date().toISOString(),
         accounts: [
           { name: 'tok-miss', provider: 'codex', provider_id: 'codex_miss', state: 'unknown', error: 'no_token', can_serve: false, five_hour: null, seven_day: null, five_hour_resets: null, seven_day_resets: null },
           { name: 'tok-exp', provider: 'claude', provider_id: 'claude_exp', state: 'unknown', error: 'token_expired', can_serve: false, five_hour: null, seven_day: null, five_hour_resets: null, seven_day_resets: null },

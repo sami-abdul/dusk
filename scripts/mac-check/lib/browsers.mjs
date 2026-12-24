@@ -17,7 +17,7 @@ export function installBrowsers(temp) {
   }
   const { chromium, webkit } = createRequire(path.join(home, 'package.json'))('playwright');
   return {
-    chrome: { name: 'Chrome', launch: () => chromium.launch({ channel: 'chrome' }) },
+    chrome: { name: 'Chrome', launch: (options) => chromium.launch({ channel: 'chrome', ...options }) },
     safari: { name: "Safari's engine", launch: () => webkit.launch() },
   };
 }
@@ -55,56 +55,89 @@ export async function openPage(browser, { width = 1440, height = 900, dark = fal
   return { page, faults, notes, close: () => context.close() };
 }
 
-const MAIN_BUTTON = '[data-onb-step] :is([data-onb-continue], [data-onb-finish])';
-/** Step 2's way on without a machine. These Macs have no T3, so its main button only tries again. */
-const WITHOUT_BUTTON = '[data-onb-step] [data-onb-without]';
+/** What an open page met, without what a restart cuts off: it asks for that again. Each once. */
+export const realFaults = (faults) => [...new Set(faults)].filter((one) => !/ERR_CONNECTION_REFUSED|ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE|ERR_INCOMPLETE_CHUNKED_ENCODING/.test(one));
 
-/** The tidying step picks no plan for the person, so the walk takes the first that can run. */
+const MAIN_BUTTON = '[data-onb-step] :is([data-onb-continue], [data-onb-finish])';
+
+/** The button that leads on: the main one, or without a T3 to connect the one that goes on without. */
+async function wayOn(page) {
+  const without = page.locator('[data-onb-step] [data-onb-without]');
+  const main = page.locator(MAIN_BUTTON);
+  return (await without.count()) > 0 && /Try again/.test(await main.innerText()) ? without : main;
+}
+
+/** Waits until a step has come to rest and shows what it reads, such as the list of tools. */
+async function stepIsThere(page) {
+  await page.waitForTimeout(1200);
+  await page.waitForFunction(() => !document.querySelector('[data-onb-step] :is([aria-busy="true"], [data-onb-looking])'), null, { timeout: 30_000 });
+}
+
+/** The tidying step picks no plan for the person, so the walk takes the first that can run, or else the first one anyway. */
 async function pickPlan(page) {
   if ((await page.locator('[data-onb-tidying]').count()) === 0) return;
   await page.locator('[data-onb-tidying][aria-busy="false"]').waitFor({ timeout: 30_000 });
-  const plan = page.locator('[data-plan]:not([aria-disabled="true"])').first();
-  if ((await plan.count()) > 0) await plan.click();
+  const ready = page.locator('[data-plan]:not([aria-disabled="true"])');
+  const plan = (await ready.count()) > 0 ? ready : page.locator('[data-plan-anyway]');
+  if ((await plan.count()) > 0) await plan.first().click();
 }
 
 /**
  * Goes through setup by its main button, as someone does who takes every step as offered, and goes on
- * without a machine where step 2 offers that. It makes a picture of each screen, and stops with the
- * words on the screen when the button cannot be pressed or leads nowhere. `at` runs on a step before
- * its button is pressed, by the step's title.
+ * without T3 where there is none. It makes a picture of each screen, and stops with the words on the
+ * screen when the button cannot be pressed or leads nowhere. `at` runs on a step before its button is
+ * pressed, by the step's title.
  */
 export async function walkSetup(page, { shot, at = {}, steps = 12 }) {
   const seen = [];
   await page.locator('[data-onb-step]').waitFor({ timeout: 20_000 });
   for (let i = 0; i < steps; i++) {
-    await page.waitForTimeout(900);
+    await stepIsThere(page);
     const step = await page.locator('[data-onb-step]').getAttribute('data-onb-step');
     const title = (await page.locator(`#onb-title-${step}`).innerText()).trim();
     const words = async () => (await page.locator('[data-onboarding]').innerText()).replace(/\n{2,}/g, '\n').trim();
     if (at[title]) await at[title](page);
     await pickPlan(page);
     await shot(`setup-${step}`);
-    const without = page.locator(WITHOUT_BUTTON);
-    const button = (await without.count()) > 0 ? without : page.locator(MAIN_BUTTON);
-    const label = (await button.innerText()).replace(/\s+/g, ' ').replace(/↵/g, '').trim();
-    seen.push({ step, title, button: label, words: await words() });
-    try {
-      await button.click({ timeout: 30_000 });
-      await page.waitForFunction(
-        (from) => {
-          const now = document.querySelector('[data-onb-step]');
-          return !now || now.getAttribute('data-onb-step') !== from;
-        },
-        step,
-        { timeout: 30_000 },
-      );
-    } catch {
-      await shot(`setup-${step}-stuck`);
-      throw new Error(`Step ${step}, "${title}", did not move on after "${label}". On the screen:\n${await words()}`);
+    const label = async () => (await (await wayOn(page)).innerText()).replace(/\s+/g, ' ').replace(/↵/g, '').trim();
+    seen.push({ step, title, button: await label(), words: await words() });
+    // A step can take two presses: one that does its work, such as a scan, and one that goes on.
+    for (let press = 1, now = step; now === step; press++) {
+      const text = await page.locator(MAIN_BUTTON).innerText();
+      try {
+        if (press > 3) throw new Error('three presses');
+        await (await wayOn(page)).click({ timeout: 30_000 });
+        now = await page.waitForFunction(
+          ([from, before, main]) => {
+            const at = document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') ?? 'none';
+            const next = document.querySelector(main);
+            const waits = !next || next.disabled || next.getAttribute('aria-disabled') === 'true';
+            return at !== from || (!waits && next.innerText !== before) ? at : null;
+          },
+          [step, text, MAIN_BUTTON],
+          { timeout: 30_000 },
+        ).then((found) => found.jsonValue());
+      } catch {
+        await shot(`setup-${step}-stuck`);
+        throw new Error(`Step ${step}, "${title}", did not move on after "${text.trim()}". On the screen:\n${await words()}`);
+      }
+      if (now === step) seen.at(-1).button += `, then "${await label()}"`;
     }
     if ((await page.locator('[data-onboarding]').count()) === 0) return seen;
   }
   throw new Error(`Setup did not end after ${steps} steps.`);
+}
+
+/** Goes through setup by its main button until the step that shows `mark`. */
+export async function goToStep(page, base, mark) {
+  await page.goto(base, { waitUntil: 'domcontentloaded' });
+  await page.locator('[data-onb-step]').waitFor({ timeout: 20_000 });
+  for (let i = 0; i < 8; i++) {
+    await stepIsThere(page);
+    if ((await page.locator(mark).count()) > 0) return;
+    await (await wayOn(page)).click({ timeout: 30_000 });
+  }
+  throw new Error(`Setup never showed ${mark}. On the screen:\n${(await page.locator('body').innerText()).replace(/\n{2,}/g, '\n')}`);
 }
 
 /** Opens every main screen and makes a picture of each. */
@@ -118,4 +151,27 @@ export async function walkScreens(page, base, { shot }) {
     await shot(view);
   }
   return words;
+}
+
+/**
+ * Opens a card and answers it on the page, as a person does. A card of a machine that Dusk is paired with
+ * may have a plain field with two buttons instead of the composer.
+ */
+export async function answerCard(page, base, cardId, text, { shot }) {
+  await page.goto(`${base}/?view=inbox`, { waitUntil: 'domcontentloaded' });
+  await page.locator(`[data-card-id="${cardId}"]`).first().click({ timeout: 15_000 });
+  const composer = page.locator('[data-prompt-composer] textarea').first();
+  const plain = page.getByLabel(/^Reply to /).first();
+  await composer.or(plain).first().waitFor({ timeout: 15_000 });
+  const field = (await composer.count()) > 0 ? composer : plain;
+  await field.click();
+  await field.pressSequentially(text);
+  await shot('answer-typed');
+  if (field === composer) await field.press('Enter');
+  else {
+    await page.getByRole('button', { name: 'Review reply' }).click({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Confirm and send' }).click({ timeout: 10_000 });
+  }
+  await page.waitForTimeout(1500);
+  await shot('answer-sent');
 }

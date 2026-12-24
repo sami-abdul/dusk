@@ -322,6 +322,8 @@ function parseTokenPayload(rawBody: string): Record<string, unknown> {
 
 export class OAuthPkceManager {
   private readonly pending = new Map<string, PendingPkceTransaction>();
+  /** How often all of them were ended. */
+  private ends = 0;
   private readonly tokenStore: EncryptedTokenStore;
   private readonly connectorStore: ConnectorStore;
   private readonly allowedOrigins: ReadonlySet<string>;
@@ -559,6 +561,7 @@ export class OAuthPkceManager {
     }
 
     this.assertSameGeneration(entry.id, tx.generation);
+    const { ends } = this;
 
     const code = input.code?.trim() ?? '';
     if (!code) {
@@ -612,6 +615,14 @@ export class OAuthPkceManager {
     if (this.connectorStore.getGeneration(entry.id) !== tx.generation) {
       await this.discardIssuedToken(entry.id, accessToken);
       this.assertSameGeneration(entry.id, tx.generation);
+    }
+    if (this.ends !== ends) {
+      await this.discardIssuedToken(entry.id, accessToken);
+      throw new OAuthPkceError(
+        409,
+        'AUTHORIZATION_SUPERSEDED',
+        `A browser was signed out of ${BRAND.name} while you signed in, so the sign-in was discarded.`
+      );
     }
 
     // The grant must stay inside what the operator agreed to. A provider can widen it on its own,
@@ -862,8 +873,9 @@ export class OAuthPkceManager {
     return this.pending.size;
   }
 
-  /** Whoever is on a provider's page now has to start again. */
+  /** Whoever is on a provider's page now, or just came back from it, has to start again. */
   endAll(): void {
     this.pending.clear();
+    this.ends++;
   }
 }

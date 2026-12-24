@@ -3,8 +3,9 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runGhApi } from '../adapters/gh-api.js';
 import { ConnectorHealthMonitor, ConnectorStore, EncryptedTokenStore } from '../connectors/index.js';
-import { linkedHealthCheck, linkedItemCard, signInAlertCard, type GhApi } from '../linked-accounts/index.js';
+import { linkedHealthCheck, linkedItemCard, type GhApi } from '../linked-accounts/index.js';
 import { personToday } from '../person-time.js';
+import { alertCard } from '../services/alert-cards.js';
 import { accountsBench, type AccountsBench } from './fakes/bench.js';
 import { make, SERVICE_IDS } from './fakes/services.js';
 
@@ -68,7 +69,7 @@ describe('each connected account is read on its own', () => {
     expect(shows('Ticket 1')()).toBe(false);
     expect(await bench.until(() => shows('Ticket 1')() && bench.store.listTrackerItems().length === 2, 15_000)).toBe(true);
     // Only the one that refused is reported.
-    expect(bench.openCards().filter((title) => title.startsWith('Sign in'))).toEqual(['Sign in to GitLab account']);
+    expect(bench.openCards().filter((title) => title.startsWith('Connect'))).toEqual(['Connect GitLab again']);
     expect(bench.store.listHealthChecks().filter((row) => row.category === 'connector' && row.state !== 'ok').map((row) => row.id)).toEqual(['linked:gitlab']);
     expect(bench.services.strangers).toEqual([]);
   }, 30_000);
@@ -196,9 +197,10 @@ describe('each connected account is read on its own', () => {
     new ConnectorHealthMonitor({
       connectorStore: new ConnectorStore(bench.store.db), tokenStore: new EncryptedTokenStore({ vaultDir: path.join(bench.root, 'connectors') }),
     }).fileRecoveryAlert('gmail', 'token_expired');
-    bench.store.putHealthChecks(['linked:gmail'], [linkedHealthCheck('gmail', 'broken', 'Gmail session expired.', at)]);
-    bench.store.upsertCard({ ...signInAlertCard('gmail', 'Gmail session expired.', 'work', at), id: 'auto-health:linked:gmail' });
-    expect(bench.openCards()).toEqual(['Sign in to Gmail']);
+    const check = linkedHealthCheck('gmail', 'broken', 'Gmail session expired.', at);
+    bench.store.putHealthChecks([check.id], [check]);
+    bench.store.upsertCard(alertCard({ workspaces: [] }, check));
+    expect(bench.openCards()).toEqual(['Connect Gmail again']);
     await bench.tick();
     expect(await bench.until(() => bench.openCards().length === 0)).toBe(true);
     expect(bench.health('linked:gmail')).toBeUndefined();
@@ -489,7 +491,7 @@ describe('what else a round of reads keeps right', () => {
     await bench.tick();
     expect(warn.mock.calls.filter(([text]) => String(text).startsWith('[accounts]'))).toHaveLength(1);
     expect(bench.health('linked:collection')).toMatchObject({ state: 'broken' });
-    expect(bench.openCards().sort()).toEqual([...cards, 'Repair Saved keys and sign-ins'].sort());
+    expect(bench.openCards().sort()).toEqual([...cards, 'Dusk cannot open your saved keys and sign-ins'].sort());
     fs.writeFileSync(vault, good);
     await bench.tick();
     expect(bench.health('linked:collection')).toBeUndefined();
@@ -516,9 +518,34 @@ describe('Workstreams with only GitHub connected', () => {
     expect(await board()).toMatchObject({ configured: [], workstreams: [] });
     // Also a read that began before the Disconnect asks no more.
     const asked = requests.length;
-    await expect(github!.ask('query { viewer { login } }')).rejects.toThrow('GitHub was disconnected');
+    await expect(github!.ask!('query { viewer { login } }')).rejects.toThrow('GitHub was disconnected');
     expect(requests).toHaveLength(asked);
     expect(bench.services.strangers).toEqual([]);
+  });
+
+  it('says that the account waits for a new sign-in, and keeps what it brought', async () => {
+    bench = await accountsBench();
+    bench.services.fill();
+    await bench.connect('github');
+    const rows = [{ title: 'northwind/shop', unmatchedPrs: [{ number: 1 }] }];
+    expect(await board()).toMatchObject({ configured: ['github'], unavailable: [], workstreams: rows });
+    const { github } = bench.services.services;
+    github.instead = () => ({ status: 401, body: { message: 'Bad credentials' } });
+    await bench.tick();
+    const refresh = async () => (await bench.app.inject({ method: 'POST', url: '/api/workstreams/tracker/refresh', payload: {} })).json();
+    const asked = github.requests.length;
+    const waiting = { configured: ['github'], unavailable: ['github'], signedOut: ['github'] };
+    expect(await refresh()).toMatchObject({ ...waiting, workstreams: rows });
+    expect(github.requests).toHaveLength(asked);
+    expect((await bench.app.inject('/api/workstreams')).json().tools).toMatchObject(waiting);
+
+    github.instead = undefined;
+    await bench.connect('github');
+    const back = await refresh();
+    expect(back).toMatchObject({ configured: ['github'], unavailable: [], workstreams: rows });
+    expect(back.signedOut).toBeUndefined();
+    await bench.disconnect('github');
+    expect((await bench.app.inject('/api/workstreams')).json().tools).toMatchObject({ configured: [], unavailable: [] });
   });
 
   it('asks through the GitHub CLI when the account is that program’s', async () => {
@@ -572,7 +599,7 @@ describe('how long an account has failed is known after a restart', () => {
     vi.setSystemTime(Date.now() + 5 * 60_000 + 1000);
     await bench.tick();
     expect(await bench.until(() => bench.health('connector:linear')?.state === 'broken')).toBe(true);
-    expect(bench.openCards()).toContain('Repair Linear Tracker');
+    expect(bench.openCards()).toContain('Nothing new from Linear for a while');
     // A disconnected account has nothing left to repair.
     await bench.disconnect('linear');
     expect(await bench.until(() => bench.openCards().length === 0, 1500)).toBe(true);
@@ -589,19 +616,19 @@ describe('how long an account has failed is known after a restart', () => {
       vi.setSystemTime(Date.now() + 8 * 60_000);
       await bench.tick();
     }
-    expect(await bench.until(() => bench.openCards().includes('Repair Linear Tracker'))).toBe(true);
+    expect(await bench.until(() => bench.openCards().includes('Nothing new from Linear for a while'))).toBe(true);
     const vault = path.join(bench.root, 'connectors', 'connectors.vault.enc');
     const good = fs.readFileSync(vault, 'utf8');
     fs.writeFileSync(vault, '{}');
     await bench.tick();
     expect(await bench.until(() => bench.health('linked:collection') !== undefined)).toBe(true);
-    expect(bench.openCards().sort()).toEqual(['Repair Linear Tracker', 'Repair Saved keys and sign-ins']);
+    expect(bench.openCards().sort()).toEqual(['Dusk cannot open your saved keys and sign-ins', 'Nothing new from Linear for a while']);
     expect(bench.health('connector:linear')?.state).toBe('broken');
     fs.writeFileSync(vault, good);
     await bench.tick();
     expect(await bench.until(() => bench.health('linked:collection') === undefined)).toBe(true);
     expect(bench.health('connector:linear')?.state).toBe('broken');
-    expect(bench.openCards()).toEqual(['Repair Linear Tracker']);
+    expect(bench.openCards()).toEqual(['Nothing new from Linear for a while']);
   });
 
   it('starts over when nothing was read for longer than that', async () => {

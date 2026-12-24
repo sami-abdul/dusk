@@ -33,7 +33,7 @@ export interface LinkedAccountsProvider {
   closed(): { error: SignInsClosedError; ids: string[] } | null;
   /**
    * Linear and Plane keys from linked accounts, for the tracker collectors, and the GitHub account, for
-   * Workstreams. A tracker whose key is in a file that cannot be opened waits, as for a new sign-in.
+   * Workstreams. One whose key is in a file that cannot be opened waits, as for a new sign-in.
    */
   trackerAccess(): { linear: LinkedTrackerAccess | null; plane: LinkedTrackerAccess | null; github: LinkedGitHub | null };
   /** Reads the linked accounts, or one of them, and returns its cards, health and sign-in alerts. */
@@ -45,6 +45,8 @@ export interface LinkedAccountsProvider {
   reportRefused(connectorId: string, generation?: number): boolean;
   /** Records that an account answered a read, so a check that failed before says nothing any more. */
   reportRead(connectorId: string, generation: number): void;
+  /** Lets the next read of this account ask its service, also when the last one failed a moment ago. */
+  askAgain(connectorId: string): void;
   /** The connector's generation now. A read that started on another one belongs to a gone account. */
   generation(connectorId: string): number;
   /** Where every message of this account goes. Null for one whose items are filed one by one. */
@@ -70,15 +72,19 @@ export function createLinkedAccountsProvider(
   const { signIn } = runtime;
   const credentials =
     opts.credentials ?? connectorCredentialSource({ connectorStore: runtime.connectorStore, tokenStore: runtime.tokenStore, now: opts.now });
+  const messages = messageReaders(id => runtime.connectorStore.getGeneration(id), opts.openMessages);
   const readers: Record<string, LinkedReader> = {
     ...(signIn ? withSignIns(CODE_HOST_READERS, signIn) : CODE_HOST_READERS),
-    ...messageReaders(id => runtime.connectorStore.getGeneration(id), opts.openMessages),
+    ...messages.readers,
     ...opts.readers,
   };
   const closed = () => {
     const error = runtime.tokenStore.closed();
     return error && { error, ids: SETUP_SERVICE_ORDER.filter((id) => keptInFile(runtime.connectorStore.getConnector(id))) };
   };
+  /** Whether an account waits for a new sign-in, or for the file its key or sign-in is in. */
+  const waits = (connectorId: string) =>
+    runtime.connectorStore.getConnector(connectorId)?.status === 'expired' || closed()?.ids.includes(connectorId) === true;
   /** One account's credential. None while the file it is in cannot be opened. */
   const credentialOf = (id: string): LinkedCredential | undefined => {
     try {
@@ -93,9 +99,7 @@ export function createLinkedAccountsProvider(
     if (signIn && cred?.via === 'sign_in' && cred.generation !== undefined) {
       return { generation: cred.generation, signedIn: signedInTracker(signIn, tracker, cred.generation) };
     }
-    return runtime.connectorStore.getConnector(tracker)?.status === 'expired' || closed()?.ids.includes(tracker)
-      ? { waiting: true, generation: runtime.connectorStore.getGeneration(tracker) }
-      : null;
+    return waits(tracker) ? { waiting: true, generation: runtime.connectorStore.getGeneration(tracker) } : null;
   };
   const { http = fetchLinkedHttp, ghApi = runGhApi } = opts;
   const attempted = new Map<string, string>();
@@ -132,6 +136,7 @@ export function createLinkedAccountsProvider(
     closed,
     trackerAccess() {
       const [linear, plane, github] = ['linear', 'plane', 'github'].map(credentialOf);
+      const githubRoute = () => runtime.connectorStore.getWorkspaceRoute('github');
       const linearAuth = linearAuthorization(linear);
       return {
         linear: linearAuth ? { authorization: linearAuth, generation: linear?.generation } : withoutKey('linear', linear),
@@ -148,7 +153,7 @@ export function createLinkedAccountsProvider(
         github: github
           ? {
               generation: github.generation,
-              route: runtime.connectorStore.getWorkspaceRoute('github'),
+              route: githubRoute(),
               async ask(query) {
                 if (runtime.connectorStore.getGeneration('github') !== github.generation) throw new Error('GitHub was disconnected');
                 return github.via === 'gh_cli'
@@ -156,7 +161,7 @@ export function createLinkedAccountsProvider(
                   : http({ url: 'https://api.github.com/graphql', method: 'POST', headers: githubHeaders(github), body: JSON.stringify({ query }) });
               },
             }
-          : null,
+          : waits('github') ? { generation: runtime.connectorStore.getGeneration('github'), route: githubRoute() } : null,
       };
     },
     reportRefused(connectorId, generation) {
@@ -169,6 +174,10 @@ export function createLinkedAccountsProvider(
     },
     reportRead(connectorId, generation) {
       runtime.healthMonitor.clearFailedCheck(connectorId, generation);
+    },
+    askAgain(connectorId) {
+      signIn?.askAgain(connectorId);
+      messages.askAgain(connectorId);
     },
     generation(connectorId) {
       return runtime.connectorStore.getGeneration(connectorId);
