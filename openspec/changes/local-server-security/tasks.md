@@ -29,3 +29,9 @@
 - [x] 4.1 Failing tests: a frame on another site, and every API route asked by a page of another site, of another port of this computer and of no site at all
 - [x] 4.2 Tell the browser with every answer that no other site may show or load it, and refuse what a page of the same site sends as well
 - [x] 4.3 Proof in Chrome: frames, forms, pictures, scripts, streams and windows, from another site and from another port
+
+## 5. Texts from outside
+
+- [x] 5.1 Failing tests: messages whose marks stand thousands deep, a whole log, marks that never close, and an Inbox whose drawing fails
+- [x] 5.2 Keep an error inside its message, and show a text that is too much for Markdown as it was written
+- [x] 5.3 Proof in Chrome with a made-up inbox full of long messages
