@@ -266,26 +266,62 @@ describe('the command palette', () => {
     expect(Object.values(shown()).map(({ label, group, sublabel }) => [label, group, sublabel]).slice(1))
       .toEqual([['Studio', 'Machine', 'Connected · Settings, Connections']]);
     await typeWords('github');
-    expect(Object.keys(shown())).toEqual(['Restart the build', 'tool:github']);
-    shown()['tool:github'].onSelect();
+    expect(Object.keys(shown())).toEqual(['Restart the build', 'settings:tool:github']);
+    shown()['settings:tool:github'].onSelect();
     expect(onOpenSettings).toHaveBeenLastCalledWith('connectors', 'github');
+  });
+
+  it('tells what is wrong with a machine from the way to its place, so that the keyboard reaches both', async () => {
+    const studio = { id: 'env-studio', name: 'Studio', state: 'refused', route: 'lan', reason: null, silent: false, thisDevice: false, lastSuccessAt: null };
+    const t3 = { state: 'connected', otherProfile: false, machines: [studio] } as unknown as DashboardSnapshot['t3'];
+    await open([], [], { t3 });
+    await typeWords('studio');
+    const lines = inside(tree).flatMap(({ item }) => (item ? [[item.group, item.id]] : []));
+    expect(lines.map(([group]) => group)).toEqual(['Health', 'Machine']);
+    expect(new Set(lines.map(([, id]) => id)).size).toBe(2);
+  });
+
+  it('puts a place or an action before the cards only when the typed words begin its name', async () => {
+    const first = async (words: string) => {
+      await typeWords(words);
+      return Object.values(shown())[0];
+    };
+    const saying = (words: string[]) => open([site], [], { cards: words.map((word) => card(`We ${word} it`, 'open')) });
+    const everyday = [
+      'update', 'version', 'push', 'pair', 'status', 'checks', 'usage', 'plan', 'schedule', 'accounts', 'show', 'hide', 'people', 'mail', 'issues',
+      'machines', 'hours', 'keys', 'mode', 'create', 'in', 'pr',
+    ];
+    await saying(everyday);
+    for (const word of everyday) expect([word, (await first(word)).group]).toEqual([word, 'Needs you']);
+    // They still find it, below the cards.
+    await typeWords('update');
+    expect(Object.keys(shown())).toEqual(['We update it', 'settings:about']);
+
+    const named = {
+      inbox: 'screen:inbox', messages: 'screen:comms', health: 'screen:health', alerts: 'settings:alerts', notifications: 'settings:alerts',
+      'quiet hours': 'settings:alerts', devices: 'settings:signed-in', automation: 'settings:tidying', dictation: 'settings:voice', tour: 'settings:setup',
+      'dark mode': 'act_theme', shortcuts: 'act_shortcuts', sync: 'act_sync', history: 'act_history', new: 'act_new_workstream',
+    };
+    await saying(Object.keys(named));
+    for (const [word, place] of Object.entries(named)) expect([word, (await first(word)).id]).toEqual([word, place]);
   });
 
   it('finds a command by one letter only when its name begins with it', async () => {
     await open([], ['Save the drafts']);
     await typeWords('s');
-    expect(Object.keys(shown())).toEqual(['act_settings', 'settings:voice', 'act_theme', 'Save the drafts', 'tool:slack']);
+    expect(Object.keys(shown())).toEqual(['act_settings', 'settings:voice', 'act_theme', 'Save the drafts', 'settings:tool:slack']);
   });
 
   it('says how many hits it leaves out', async () => {
     const leftOut = () => inside(tree).filter(({ role }) => role === 'status').map(({ children }) => Children.toArray(children).join(''));
     await open([], [], { cards: Array.from({ length: 40 }, (_, i) => card(`Invoice ${i}`, 'open')) });
-    expect(leftOut()).toEqual([]);
+    // It is there from the start, or a screen reader would miss its first words.
+    expect(leftOut()).toEqual(['']);
     await typeWords('invoice');
     expect(Object.keys(shown())).toHaveLength(14);
     expect(leftOut()).toEqual(['26 more. Add a word to narrow it down.']);
     await typeWords('invoice 39');
-    expect(leftOut()).toEqual([]);
+    expect(leftOut()).toEqual(['']);
   });
 
   it('opens the first hit with Enter, but not with the Enter that ends a word in an input method', async () => {

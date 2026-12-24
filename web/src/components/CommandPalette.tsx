@@ -57,35 +57,37 @@ interface Place<To> {
   to: To;
   label: string;
   line: string;
-  /** What a person may type for it, also the names it had in earlier versions. */
-  keys: string;
+  /** What else it is called, also in earlier versions. */
+  names: string[];
+  /** What a person may type for it too. Cards say these words as well, so they find it below the cards. */
+  about: string;
 }
 
 const SCREENS: (Place<'inbox' | 'workstreams' | 'comms' | 'health'> & { icon: typeof Inbox })[] = [
-  { to: 'inbox', label: 'Needs you', line: 'The cards that wait for your answer', keys: 'needs inbox cards', icon: Inbox },
+  { to: 'inbox', label: 'Needs you', line: 'The cards that wait for your answer', names: ['inbox'], about: 'cards', icon: Inbox },
   {
-    to: 'workstreams', label: 'Workstreams', line: 'Browse issues from your trackers and pull request reviews',
-    keys: 'workstreams plane linear issues reviews', icon: Activity,
+    to: 'workstreams', label: 'Workstreams', line: 'Browse issues from your trackers and pull request reviews', names: [],
+    about: 'plane linear issues reviews', icon: Activity,
   },
-  { to: 'comms', label: 'Comms', line: 'The people who wrote to you, and your drafts', keys: 'comms messages people mail drafts', icon: MessageSquare },
-  { to: 'health', label: 'Health', line: 'How your machines, tools and plans are doing', keys: 'health status checks plans usage limits', icon: Server },
+  { to: 'comms', label: 'Comms', line: 'The people who wrote to you, and your drafts', names: ['messages'], about: 'people mail drafts', icon: MessageSquare },
+  { to: 'health', label: 'Health', line: 'How your machines, tools and plans are doing', names: [], about: 'status checks plans usage limits', icon: Server },
 ];
 
 /** The parts of Settings by the names they have there. */
 const SETTINGS_PLACES: Place<SettingsPlace>[] = [
-  { to: 'alerts', label: 'Alerts', line: 'Where and when you are alerted, and the quiet hours', keys: 'alerts notifications push quiet hours' },
-  { to: 'signed-in', label: 'Phones and browsers', line: 'Add a phone, or sign one out', keys: 'phones browsers devices signed in out' },
-  { to: 'workspaces', label: 'Workspaces', line: 'Which ones you see', keys: 'workspaces contexts show hide' },
+  { to: 'alerts', label: 'Alerts', line: 'Where and when you are alerted, and the quiet hours', names: ['notifications', 'quiet hours'], about: 'push' },
+  { to: 'signed-in', label: 'Phones and browsers', line: 'Add a phone, or sign one out', names: ['browsers', 'devices'], about: 'signed in out' },
+  { to: 'workspaces', label: 'Workspaces', line: 'Which ones you see', names: ['contexts'], about: 'show hide' },
   {
-    to: 'tidying', label: 'Tidying', line: 'What clears your inbox by itself, how often and with which plan',
-    keys: 'tidying plan schedule automation cleanup reconcile maintenance',
+    to: 'tidying', label: 'Tidying', line: 'What clears your inbox by itself, how often and with which plan', names: ['automation'],
+    about: 'plan schedule cleanup reconcile maintenance',
   },
-  { to: 'rules', label: 'Rules for cards', line: 'Which cards are urgent and which stay hidden', keys: 'rules cards priority noise hide' },
-  { to: 'voice', label: 'Speak your answers', line: 'Set up dictation', keys: 'speak voice dictation microphone' },
-  { to: 'connections', label: 'Connections', line: 'The machines that feed your inbox', keys: 'connections connect machines computers t3 environments tailscale pair' },
-  { to: 'connectors', label: 'Connectors', line: 'What needs you in GitHub, Slack and your other tools', keys: 'connectors connect tools accounts sign in' },
-  { to: 'setup', label: `${BRAND.name} setup`, line: 'Replay the tour, or run setup again', keys: 'setup tour replay welcome' },
-  { to: 'about', label: `About ${BRAND.name}`, line: 'Which version runs, and how to update it', keys: 'about version update licenses notices' },
+  { to: 'rules', label: 'Rules for cards', line: 'Which cards are urgent and which stay hidden', names: [], about: 'priority noise hide' },
+  { to: 'voice', label: 'Speak your answers', line: 'Set up dictation', names: ['voice', 'dictation'], about: 'microphone' },
+  { to: 'connections', label: 'Connections', line: 'The machines that feed your inbox', names: [], about: 'machines computers t3 environments tailscale pair' },
+  { to: 'connectors', label: 'Connectors', line: 'What needs you in GitHub, Slack and your other tools', names: [], about: 'tools accounts sign in' },
+  { to: 'setup', label: `${BRAND.name} setup`, line: 'Replay the tour, or run setup again', names: ['setup', 'tour'], about: 'replay welcome' },
+  { to: 'about', label: `About ${BRAND.name}`, line: 'Which version runs, and how to update it', names: [], about: 'version update licenses notices' },
 ];
 
 /**
@@ -242,13 +244,14 @@ export function CommandPalette({
     const mentioned: PaletteResult[] = [];
     const allBegin = (text: string) => typed.length > 0 && typed.every((word) => wordsOf(text).some((one) => one.startsWith(word)));
     /**
-     * A command is found by its keys and by the words of its name. Enter takes the first line, so a command
-     * that only mentions a typed word, as "Open recent activity" does "recent", stands below the cards and threads.
-     * A single letter begins too many of the keys, so it finds a command by the start of its name alone.
+     * Enter takes the first line, so a command stands above the cards and threads only when the typed words begin its
+     * label or another of its names. One that only mentions them, as "Open recent activity" does "recent", stands below.
+     * One or two letters begin too many words, so they put a command first by its label alone, and one finds no other.
      */
-    const command = (keys: string, item: PaletteResult) => {
-      if (item.label.toLowerCase().startsWith(q) || (q.length > 1 && allBegin(keys))) out.push(item);
-      else if (q.length > 1 && allBegin(`${item.label} ${keys}`)) mentioned.push(item);
+    const command = (names: string[], about: string, item: PaletteResult) => {
+      const called = q.length > 2 ? [item.label, ...names] : [item.label];
+      if (called.some((name) => name.toLowerCase().startsWith(q))) out.push(item);
+      else if (q.length > 1 && allBegin(`${item.label} ${names.join(' ')} ${about}`)) mentioned.push(item);
     };
     const pick = (run: () => void) => () => {
       run();
@@ -256,7 +259,7 @@ export function CommandPalette({
     };
 
     // Actions
-    command('check everything sync refresh now', {
+    command(['sync', 'refresh'], '', {
       id: 'act_sync',
       group: 'Action',
       label: 'Check everything now',
@@ -266,8 +269,8 @@ export function CommandPalette({
     });
 
     if (q) {
-      for (const { to, label, line, keys, icon } of SCREENS) {
-        command(keys, { id: `screen:${to}`, group: 'Screen', label, sublabel: line, icon, onSelect: pick(() => onNavigate(to)) });
+      for (const { to, label, line, names, about, icon } of SCREENS) {
+        command(names, about, { id: `screen:${to}`, group: 'Screen', label, sublabel: line, icon, onSelect: pick(() => onNavigate(to)) });
       }
     }
 
@@ -281,7 +284,7 @@ export function CommandPalette({
       : snapshot.t3?.machines.length ? 'No project to start it in right now'
       : null;
     if (onNewWorkstream && line) {
-      command('new start create launch threads workstream', {
+      command(['new threads', 'threads'], 'create launch workstream', {
         id: 'act_new_workstream',
         group: 'Action',
         label: 'Start a new thread',
@@ -292,7 +295,7 @@ export function CommandPalette({
     }
 
     if (onOpenActivity) {
-      command('activity history audit log', {
+      command(['activity', 'history'], 'audit log', {
         id: 'act_history',
         group: 'Action',
         label: 'Open recent activity',
@@ -302,7 +305,7 @@ export function CommandPalette({
       });
     }
 
-    command('settings general', {
+    command(['general'], 'preferences', {
       id: 'act_settings',
       group: 'Screen',
       label: 'Settings',
@@ -312,16 +315,16 @@ export function CommandPalette({
     });
 
     if (q) {
-      for (const { to, label, line, keys } of SETTINGS_PLACES) {
-        command(keys, { id: `settings:${to}`, group: 'Settings', label, sublabel: line, icon: Settings, onSelect: pick(() => onOpenSettings(to)) });
+      for (const { to, label, line, names, about } of SETTINGS_PLACES) {
+        command(names, about, { id: `settings:${to}`, group: 'Settings', label, sublabel: line, icon: Settings, onSelect: pick(() => onOpenSettings(to)) });
       }
       if (onToggleTheme) {
-        command('dark light mode theme night colors colours', {
+        command(['dark mode', 'light mode', 'theme'], 'night colors colours', {
           id: 'act_theme', group: 'Action', label: themeWords(dark), sublabel: 'In this browser', icon: dark ? Sun : Moon, onSelect: pick(onToggleTheme),
         });
       }
       if (onShowShortcuts && !touch) {
-        command('keyboard shortcuts keys hotkeys', {
+        command(['shortcuts', 'hotkeys'], 'keys', {
           id: 'act_shortcuts', group: 'Action', label: 'Keyboard shortcuts', sublabel: 'What each key does', icon: Keyboard, onSelect: pick(onShowShortcuts),
         });
       }
@@ -420,10 +423,11 @@ export function CommandPalette({
         onSelect: pick(() => onNavigate('health')),
       }));
 
-    // Machines and tools stand after what is about them, because their names are mostly typed for that.
+    // Machines and tools stand after what is about them, because their names are mostly typed for that. Health may list the
+    // same machine, by an ID like its own.
     const named: PaletteResult[] = [
       ...(snapshot.t3?.machines ?? []).filter(({ name }) => allBegin(name)).map((machine): PaletteResult => ({
-        id: `machine:${machine.id}`,
+        id: `settings:machine:${machine.id}`,
         group: 'Machine',
         label: machine.name,
         sublabel: `${machineWords(machine, { otherProfile: snapshot.t3?.otherProfile }).state} · Settings, Connections`,
@@ -431,7 +435,7 @@ export function CommandPalette({
         onSelect: pick(() => onOpenSettings('connections')),
       })),
       ...Object.entries(OFFERED_TOOLS).filter(([, name]) => allBegin(name)).map(([id, name]): PaletteResult => ({
-        id: `tool:${id}`,
+        id: `settings:tool:${id}`,
         group: 'Tool',
         label: name,
         sublabel: 'Settings, Connectors',
@@ -625,11 +629,10 @@ export function CommandPalette({
                 )}
               </div>
             </div>
-            {leftOut > 0 && (
-              <p role="status" className="border-t border-[var(--hairline)] px-4 py-2 text-xs text-[var(--ink-tertiary)]">
-                {leftOut} more. Add a word to narrow it down.
-              </p>
-            )}
+            {/* Always here, because a screen reader says only what changes in a line it knows. */}
+            <p role="status" className={leftOut > 0 ? 'border-t border-[var(--hairline)] px-4 py-2 text-xs text-[var(--ink-tertiary)]' : undefined}>
+              {leftOut > 0 && `${leftOut} more. Add a word to narrow it down.`}
+            </p>
           </motion.div>
         </motion.div>
       )}
