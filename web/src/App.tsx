@@ -49,6 +49,7 @@ import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hove
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useChosenInSight } from '@/hooks/useChosenInSight';
 import { useElementHeight } from '@/hooks/useElementHeight';
+import { useFilterAgain } from '@/hooks/useFilterAgain';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useFinger } from '@/hooks/useMediaQuery';
@@ -317,6 +318,7 @@ export function App() {
     new URLSearchParams(window.location.search).has('card') ? 'all' : (recallList().workspace ?? 'all')
   );
   useEffect(() => rememberList({ workspace: selectedWorkspace }), [selectedWorkspace]);
+  const filterAgain = useFilterAgain(setSnapshot, setWorkspaceFilter);
   // Derive the effective filter before children render so they never see a transient empty queue.
   const workspaceFilter = resolveFilter(selectedWorkspace, snapshot);
   const previousSnapshot = useRef<DashboardSnapshot | null>(null);
@@ -872,7 +874,7 @@ export function App() {
     const groups = shownGroups(snapshot);
     return groups.length < 2 ? [] : [all, ...groups.map(({ contextId, label }) => ({ value: contextId, label }))];
   }, [snapshot]);
-  const groupRow = useChosenInSight([workspaceFilter, ...groupTabs.map(({ value }) => value)].join());
+  const groupRow = useChosenInSight(groupTabs.find(({ value }) => value === workspaceFilter)?.value);
 
   const [clockMs, setClockMs] = useState(() => Date.now());
   useEffect(() => {
@@ -1243,6 +1245,7 @@ export function App() {
                     onOpenConnectors={openConnectors}
                     onOpenPlan={openTidyingPlan}
                     onWorkspaceFilter={setWorkspaceFilter}
+                    onFilterAgain={filterAgain}
                     onCover={setBarsCovered}
                   />
                 </Suspense>

@@ -58,7 +58,7 @@ As long as the list has found nothing, everything SHALL stand as before, on a ne
 - **THEN** Work leaves the menu, the card stands in the group of its thread, and the chat is still under All
 
 ### Requirement: The Same Groups On Every Screen
-The menu, the phone, Settings, Command-K, Comms, the connectors and the form for a new thread SHALL call them groups and SHALL show the names and the order of the Workstreams page. All SHALL come first in the filter. The chosen group SHALL be in sight on a phone, also with more groups than fit beside each other and after a reload. With fewer than two groups to show there SHALL be no filter, and everything SHALL be shown. The form for a new thread SHALL name the group of each project of every machine, and SHALL leave out those of a hidden group. No screen SHALL say workspace or context for a group.
+The menu, the phone, Settings, Command-K, Comms, the connectors and the form for a new thread SHALL call them groups and SHALL show the names and the order of the Workstreams page. All SHALL come first in the filter. The chosen group SHALL be in sight on a phone, also with more groups than fit beside each other and after a reload. The row SHALL stay where a finger left it when other groups come or go. With fewer than two groups to show there SHALL be no filter, and everything SHALL be shown. The form for a new thread SHALL name the group of each project of every machine, and SHALL leave out those of a hidden group. No screen SHALL say workspace or context for a group.
 
 #### Scenario: A renamed group
 - **WHEN** the person renames the group "Acme" to "Acme Health"
@@ -73,7 +73,7 @@ The menu, the phone, Settings, Command-K, Comms, the connectors and the form for
 - **THEN** the menu and the phone show no filter, and the Inbox shows every card
 
 ### Requirement: A Filter Never Leads To An Empty Inbox
-A chosen filter whose group went into another group SHALL follow it there. When the group is gone without that, or is hidden, the filter SHALL go back to All. This SHALL also hold after a reload. When the person takes back that they hid the chosen group, the filter SHALL be on it again, unless they picked another one since. The card that is open SHALL stay open when it goes to another group, SHALL then name that group, and SHALL give way once the person goes on. Text typed for a card, a conversation or a new thread SHALL stay.
+A chosen filter whose group went into another group SHALL follow it there. When the group is gone without that, or is hidden, the filter SHALL go back to All. This SHALL also hold after a reload. When the person takes back that they hid the chosen group, the filter SHALL be on it again, unless it is on another group by then. The card that is open SHALL stay open when it goes to another group, SHALL then name that group, and SHALL give way once the person goes on. Text typed for a card, a conversation or a new thread SHALL stay.
 
 #### Scenario: The chosen group is merged
 - **WHEN** the filter is on "Acme site" and all that is in it goes to "Acme"

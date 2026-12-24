@@ -31,7 +31,6 @@ import { WorkNotes } from './WorkNotes';
 import { PanelTitle, WorkPanel } from './WorkPanel';
 import { FOLD_MS, FOUND_NAME } from './WorkRow';
 import { WORK_TAB_PREFIX, WorkTitleBar } from './WorkTitleBar';
-import { useFilterAgain } from './useFilterAgain';
 import type { Commit, FoundWork } from './useFoundWork';
 import { useWorkBack } from './useWorkBack';
 import { useWorkChanges } from './useWorkChanges';
@@ -101,13 +100,16 @@ export interface WorkstreamsPageProps {
   onOpenConnectors?: (toolId: string | null) => void;
   onOpenPlan?: () => void;
   onWorkspaceFilter?: (filter: string) => void;
+  /** Puts the filter back on a group that was hidden and shows again. */
+  onFilterAgain?: (group: string) => void;
   /** On a phone an open workstream covers the app's own bars. */
   onCover?: (covered: boolean) => void;
 }
 
 /** Everything the person works on, by group, the one that needs them first. */
 export function WorkstreamsPage({
-  work, commit, workspaceFilter, contexts, nowMs, offline = false, onOpenCard, onOpenConnectors, onOpenPlan, onWorkspaceFilter, onCover,
+  work, commit, workspaceFilter, contexts, nowMs, offline = false, onOpenCard, onOpenConnectors, onOpenPlan, onWorkspaceFilter,
+  onFilterAgain, onCover,
 }: WorkstreamsPageProps) {
   const { round } = work;
   const changes = useWorkChanges(work, commit);
@@ -140,7 +142,6 @@ export function WorkstreamsPage({
 
   // ---- What the page shows ----
   const groupId = workspaceFilter === 'all' ? null : workspaceFilter;
-  const filterAgain = useFilterAgain(workspaceFilter, contexts, onWorkspaceFilter);
   const shown = useMemo(() => shownWork(answer, groupId), [answer, groupId]);
   const counts = useMemo(() => countWork(shown.rows), [shown]);
   const searched = words.trim() !== '';
@@ -443,7 +444,7 @@ export function WorkstreamsPage({
       ...going,
       undone: () => {
         going.undone?.();
-        if (only) filterAgain(workspaceFilter);
+        if (only) onFilterAgain?.(workspaceFilter);
       },
     });
     if (only) onWorkspaceFilter?.('all');
