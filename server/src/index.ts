@@ -40,7 +40,8 @@ import {
   startT3Thread,
 } from './actions/t3-dispatch.js';
 import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } from './adapters/index.js';
-import { createWhatsAppMacAdapter, type WhatsAppMacPaths } from './adapters/whatsapp-mac.js';
+import type { MacOs } from './adapters/macos.js';
+import { createWhatsAppMacAdapter, type WhatsAppMacOptions } from './adapters/whatsapp-mac.js';
 import { createRestarter, registerRestartRoutes, type RestartProcess } from './restart.js';
 import { WhatsAppIntake } from './whatsapp/intake.js';
 import { registerWhatsAppRoutes } from './whatsapp/routes.js';
@@ -109,10 +110,9 @@ import {
   t3SettingsUnread,
   type ProviderCatalogEntry,
 } from './services/provider-catalog.js';
-import { isValidPushEndpoint } from './services/push.js';
 import { readEnvValue } from './collectors/tracker-credentials.js';
 import {
-  applyQuietHours,
+  applyPersonZone,
   maintenanceToAutomationPatch,
   OnboardingAwarePushService,
   OnboardingScanner,
@@ -138,6 +138,7 @@ import type { AboutResponse } from '@dusk/shared';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem,
 } from './types.js';
+import { registerAlertRoutes } from './alert-routes.js';
 import { folderOf, quote, readBuildId, readVersion } from './build-info.js';
 import { LinkedWork } from './comms/linked-work.js';
 import { registerCommsPeopleRoutes } from './comms/routes.js';
@@ -625,12 +626,7 @@ export async function createApp(opts?: {
     syncOnConnect?: boolean;
   };
   /** WhatsApp on the Mac. Tests name a fixture database and the system it pretends to run on. */
-  whatsapp?: {
-    platform?: NodeJS.Platform;
-    paths?: WhatsAppMacPaths;
-    env?: NodeJS.ProcessEnv;
-    executablePath?: string;
-  };
+  whatsapp?: WhatsAppMacOptions & { macos?: MacOs };
   /** The process a restart from the page starts again. Tests replace parts of it. */
   restart?: { root?: string; process?: Partial<RestartProcess> };
   linkedAccounts?: LinkedAccountsOptions;
@@ -651,7 +647,7 @@ export async function createApp(opts?: {
   applyStartingWorkspaces(config, store, databaseExisted);
   // Before any sync writes, so a database that already held live usage is recognised as existing.
   const onboarding = new OnboardingStore(store, { autoStartFreshInstall: opts?.onboardingAutoStart ?? true });
-  applyQuietHours(config, onboarding.committedPreferences());
+  applyPersonZone(onboarding.committedPreferences());
   const ownDevices = new OwnDevices(config.tailscaleUsers ?? []);
   /** What everybody is let in as who brings the access token. It is stored, so the hash is a slow one, no help in guessing. */
   const withToken: LetInAs | null = config.apiToken
@@ -671,9 +667,7 @@ export async function createApp(opts?: {
   const hostAdapters = createHostAdapters(config, voice);
   const contexts = new ContextService(store, config);
   const sync = new SyncEngine(store, config, push, voice, hostAdapters, contexts);
-  const whatsapp = new WhatsAppIntake(
-    store, config, createWhatsAppMacAdapter(opts?.whatsapp ?? {}), opts?.whatsapp?.env, opts?.whatsapp?.executablePath
-  );
+  const whatsapp = new WhatsAppIntake(store, config, createWhatsAppMacAdapter(opts?.whatsapp), opts?.whatsapp?.macos);
   sync.whatsapp = whatsapp;
   // Someone already using the app, or who finished setup, has agreed to this server reaching T3. A
   // new install waits until the operator finishes setup.
@@ -1991,7 +1985,8 @@ export async function createApp(opts?: {
     }),
     config,
     onCommit: async (preferences) => {
-      applyQuietHours(config, preferences);
+      applyPersonZone(preferences);
+      push.choicesChanged();
       // Finishing setup is the operator's consent to add this device. It runs in the background:
       // T3 may still be starting, and the next tries wait for it.
       const registering = environments.registerLocal();
@@ -4526,34 +4521,7 @@ export async function createApp(opts?: {
     return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
-  // ---- Push Notifications (Tier-1 VAPID) ----
-
-  app.post('/api/push/subscribe', async (req, reply) => {
-    const body = z
-      .object({
-        endpoint: z.string().url(),
-        keys: z.object({ p256dh: z.string().min(1), auth: z.string().min(1) }),
-      })
-      .parse(req.body);
-    if (!isValidPushEndpoint(body.endpoint)) {
-      return reply
-        .code(400)
-        .send({ error: 'Push subscription endpoint must be a standard HTTPS browser push service' });
-    }
-    const changed = store.savePushSubscription({
-      endpoint: body.endpoint,
-      p256dh: body.keys.p256dh,
-      auth: body.keys.auth,
-      userAgent: req.headers['user-agent'] ?? null,
-      letInAs: await letInAs(req),
-    });
-    if (changed) sync.announce();
-    return { ok: true };
-  });
-
-  app.post('/api/push/test', async () => {
-    return push.sendTest();
-  });
+  registerAlertRoutes(app, { store, config, onboarding, push, letInAs, sync });
 
   // ---- Authenticated Uploads & Safe Local Media / Artifacts ----
 
@@ -4861,7 +4829,7 @@ export async function createApp(opts?: {
     store.close();
   });
 
-  return { app, store, sync, config, environments };
+  return { app, store, sync, push, config, environments };
 }
 
 /** How long the process may live on after an orderly close before it ends itself. */
