@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { doneAnswerText } from '@dusk/shared/decision-policy';
 import { movesAway } from '@dusk/shared/moves';
 import type { NeedsOperatorItem } from '../types.js';
-import { numberedAnswers } from './numbered.js';
+import { numberedAnswers, onlyAnswer } from './numbered.js';
 
 const item = (ask: string, defaultAction = ''): NeedsOperatorItem =>
   ({ ask, defaultAction, hasDefault: Boolean(defaultAction), reversible: true, deadlinePkt: null });
@@ -115,5 +115,35 @@ describe('Lines with the numbers of the items', () => {
     const asked = card([{ ...item('Which colour?'), itemNumber: 2 }, { ...item('How many seats?'), itemNumber: 4 }]);
     expect(read('2. blue\n4. 12', asked)).toEqual({ isWhole: true, 1: 'blue', 2: '12' });
     expect(read('1. blue', asked)).toBeNull();
+  });
+});
+
+describe('Words without a number from the card of an only item', () => {
+  const ONLY = card([item('Publish the page now?', 'I wait for your word.')]);
+
+  it.each(['Yes, publish it.', 'no', 'Approved. Please proceed.', 'Go with your default: I wait for your word.', 'Approved: I wait for your word.', 'I wait for your word.',
+    'Your default is fine: I wait for your word. Leave it so and ask again only when something changes.', '[Re: Publish the page now?]\n\nYes, publish it.',
+  ])('answer it: %j', (text) => {
+    expect(onlyAnswer(ONLY, text)).toMatchObject({ settled: new Map([[0, text.split('\n').at(-1)]]), isWhole: true });
+  });
+
+  it.each(['Not yet', 'What does it cost?', 'Thanks.', 'I look at it tonight', 'Move it to Friday next week.', 'Not now. Do not act on this yet.',
+    'I approve the plan. Wait for me to complete this step.', '',
+  ])('are left open when they are no plain answer: %j', (text) => {
+    expect(onlyAnswer(ONLY, text)).toBeNull();
+  });
+
+  it('are no more than a plan for something that the person has to do themselves', () => {
+    const theirs = card([item('Sign in to the shop once')]);
+    expect(onlyAnswer(theirs, 'ok')).toBeNull();
+    expect(onlyAnswer(theirs, 'Done.')).toMatchObject({ settled: new Map([[0, 'Done.']]) });
+    const draft = { ...card([item('Send it')]), kind: 'outbound_draft' as const };
+    const about = (starts: string) => `${starts}\n\nThis is about your Mail draft that reads "Shall we talk on Monday?".`;
+    expect(onlyAnswer(draft, about('Sent message to Dana Reyes.'))).toMatchObject({ isWhole: true });
+    expect(onlyAnswer(draft, about('Revise the draft for Dana Reyes: Say Tuesday'))).toBeNull();
+  });
+
+  it('say nothing of several items', () => {
+    expect(onlyAnswer(FIVE, 'Yes, all of it.')).toBeNull();
   });
 });

@@ -461,6 +461,24 @@ describe('What is never taken for the person\'s answer', () => {
     expect(d.list()).toEqual([['ask-1', [1, 2]]]);
   });
 
+  it.each([true, false])('is their yes for the ask before that went out while the agent was writing this one (a plan can read: %s)', async (withPlan) => {
+    for (const how of ['open', 'closed by hand']) {
+      const { t3, d } = waiting(ASKS(ONE), { withPlan });
+      if (how === 'closed by hand') d.move(d.card('ask-1')!.id, 'done');
+      t3.queues(answerTo('ask-1', 'yes'), 'Yes', 5, 'run-3');
+      t3.says({ ...said('ask-2', 'assistant', ASKS('Publish the page now?'), 4), updatedAt: at(8), runId: 'run-2' });
+      t3.run({ id: 'run-2', status: 'completed', completedAt: at(8) });
+      t3.run({ id: 'run-3', status: 'running', startedAt: at(9) });
+      t3.lists();
+      t3.shows();
+      await settled();
+      expect([how, d.list()]).toEqual([how, [['ask-2', [1]]]]);
+      t3.ends('done', 'All set.\n\nDONE\nNeeds operator: none\nDefault: none', 10, 'run-3');
+      await settled();
+      expect([how, d.ask('ask-2')]).toEqual([how, 'open']);
+    }
+  });
+
   it('is what they took back with Undo, until they write again', async () => {
     const { t3, d } = waiting(ASKS('Accept A, B and C', 'Pick a colour'));
     t3.queues('words-1', 'accept on all, and take blue', 5, 'run-3');
@@ -586,6 +604,42 @@ describe('Lines with the numbers of the items', () => {
     const d = dusk(t3, { store, since: at(60) });
     await settled();
     onlyNewIsOpen(d);
+  });
+});
+
+describe('An ask with a message to somebody among its items', () => {
+  const [EMAIL, COLOUR] = ['Send the email to the client', 'Pick a colour'];
+  /** The agent asks for both, and waits. `sends` is what comes into its thread then. */
+  const asking = (how: Parameters<typeof dusk>[1] = {}) => {
+    const t3 = thread();
+    const d = dusk(t3, how);
+    t3.ends('ask-1', ASKS(EMAIL, COLOUR), 1);
+    expect(d.card('ask-1')).toMatchObject({ kind: 'outbound_draft', status: 'open' });
+    const sends = async (text: string, minute: number, id = `typed-${minute}`) => {
+      t3.says({ ...said(id, 'user', text, minute), runId: `run-${minute}` });
+      t3.run({ id: `run-${minute}`, status: 'running', startedAt: at(minute), userMessageId: id });
+      t3.lists();
+      await settled();
+    };
+    return { d, sends };
+  };
+
+  it.each([true, false])('is answered one by one with their numbers, on a card of another computer or in T3 (a plan can read: %s)', async (withPlan) => {
+    const { d, sends } = asking({ withPlan });
+    await sends(`[Re: ${EMAIL}]\n\n1. Done.`, 5, answerTo('ask-1'));
+    expect([d.list(), d.ask('ask-1')]).toEqual([[['ask-1', [2]]], 'open']);
+    await sends('2. The blue one', 6);
+    expect([d.list(), d.card('ask-1')?.status]).toEqual([[], 'done']);
+    expect(d.asked).toEqual([]);
+  });
+
+  it('has a plan read any other words, and only what they answer closes', async () => {
+    const { d, sends } = asking();
+    await sends('take the blue one', 5);
+    expect(d.list()).toEqual([['ask-1', [1, 2]]]);
+    d.says({ 2: 'take the blue one' });
+    await soon(() => expect(d.list()).toEqual([['ask-1', [1]]]));
+    expect(d.ask('ask-1')).toBe('open');
   });
 });
 
@@ -910,6 +964,75 @@ describe('An ask that the person moves to another day', () => {
     t3.shows();
     await settled();
     expect(d.list()).toEqual([['ask-1', [1, 2, 3, 4, 5]]]);
+  });
+
+  /** An ask with this one item, which the person moved in T3, and the agent is done with. `sends` is what comes into its thread then. */
+  const movedAlone = async (item: string, withPlan: boolean) => {
+    const t3 = thread();
+    const d = dusk(t3, { withPlan });
+    const sends = async (text: string, minute: number, id = `typed-${minute}`) => {
+      t3.says({ ...said(id, 'user', text, minute), runId: `run-${minute}` });
+      t3.run({ id: `run-${minute}`, status: 'running', startedAt: at(minute), userMessageId: id });
+      t3.lists();
+      await settled();
+    };
+    t3.ends('ask-1', ASKS(item), 11);
+    await sends('Move it to Tuesday next week.', 20);
+    if (withPlan) d.asked[0].answer({ asksBack: false, items: [{ number: 1, settled: 'moved', words: 'Move it to Tuesday next week.', day: day(5), time: '' }] });
+    t3.ends('done', DONE, 22, 'run-20');
+    await settled();
+    expect([d.list(), days(d)]).toEqual([[['ask-1', [1]]], withPlan ? [[1, day(5)]] : []]);
+    return { t3, d, sends };
+  };
+
+  it.each([true, false])('stays also when it has nothing but a message to somebody (a plan can read: %s)', async (withPlan) => {
+    const { t3, d, sends } = await movedAlone('Reply to Dana Reyes about the offer', withPlan);
+    expect(d.card('ask-1')?.kind).toBe('outbound_draft');
+    t3.lists();
+    t3.shows();
+    await settled();
+    expect(d.list()).toEqual([['ask-1', [1]]]);
+    // No plan reads what else is said of it, and that it went out closes it.
+    const asked = d.asked.length;
+    await sends('1. Done.', 30);
+    expect([d.list(), d.asked.length]).toEqual([[], asked]);
+  });
+
+  it('is closed by an answer without a number from the card of its only item, also without a plan, and by no words in T3', async () => {
+    const { d, sends } = await movedAlone('Publish the page now?', false);
+    for (const [i, words] of ['Great, thanks.', 'Yes, publish it.'].entries()) {
+      await sends(words, 30 + i);
+      expect(d.list()).toEqual([['ask-1', [1]]]);
+    }
+    // One that it cannot tell leaves it open too, and so does one that moves it once more.
+    for (const [i, words] of ['Not yet', 'Move it to Friday next week.'].entries()) {
+      await sends(`[Re: Publish the page now?]\n\n${words}`, 40 + i, answerTo('ask-1', words));
+      expect(d.list()).toEqual([['ask-1', [1]]]);
+    }
+    await sends('[Re: Publish the page now?]\n\nYes, publish it.', 50, answerTo('ask-1', 'yes'));
+    expect([d.list(), d.card('ask-1')?.status]).toEqual([[], 'done']);
+    // The button for its default does the same, whatever that says.
+    const other = await movedAlone('Publish the page now?', false);
+    await other.sends('Go with your default: I wait for your word', 50, answerTo('ask-1', 'default'));
+    expect(other.d.list()).toEqual([]);
+  });
+
+  it('stays when that answer is from before the move, and Dusk hears of both at once', async () => {
+    const t3 = thread();
+    const d = dusk(t3, { withPlan: false });
+    t3.ends('ask-1', ASKS('Publish the page now?'), 11);
+    t3.away(() => {
+      for (const [id, text, minute] of [[answerTo('ask-1'), 'Yes, publish it.', 15], ['typed', 'Move it to Tuesday next week.\n\nI am away until then.', 20]] as const) {
+        t3.says({ ...said(id, 'user', text, minute), runId: `run-${minute}` });
+        t3.run({ id: `run-${minute}`, status: 'completed', startedAt: at(minute), completedAt: at(minute + 1), userMessageId: id });
+      }
+    });
+    for (let pass = 0; pass < 3; pass += 1) {
+      d.hears(t3.snapshot());
+      t3.shows();
+      await settled();
+      expect(d.list()).toEqual([['ask-1', [1]]]);
+    }
   });
 
   it('takes an answer after the DONE', async () => {

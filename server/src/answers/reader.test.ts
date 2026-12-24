@@ -629,7 +629,7 @@ it('leaves to the rules what is no answer to read, and what is too much for one 
   open.push(later);
   expect(how(answers, card, wrote('yes', { at: hoursAgo(1) }))).toEqual(['rules']);
   expect(how(later, card, wrote('yes', { at: hoursAgo(13) }))).toEqual(['rules']);
-  expect(how(answers, file('ask-2', { threadId: 'thread-2', kind: 'outbound_draft' }), wrote('yes'))).toEqual(['rules']);
+  expect(how(answers, file('ask-2', { threadId: 'thread-2', kind: 'outbound_draft', items: [item('Send it to Dana Reyes?')] }), wrote('yes'))).toEqual(['rules']);
   expect(how(answers, file('ask-3', { threadId: 'thread-3', metadata: { t3RuntimeRequest: { requestId: 'r', type: 'user_input_request' } } }), wrote('yes'))).toEqual(['rules']);
   expect(asked).toHaveLength(0);
   const many = Array.from({ length: 31 }, (_, i) => wrote(`and number ${i}`));
@@ -666,6 +666,13 @@ it('takes nothing from words that are for another ask, and leaves those from bef
   const failed = file('ask-2', { kind: 'failed_run', items: [] });
   expect(how(answers, failed, wrote('Try it again.', { isElsewhere: true }), wrote('1. Done.', { isElsewhere: true, to: card }))).toEqual(['rules', 'read']);
   expect(asked).toEqual([]);
+});
+
+it('takes no answer for the ask before when no plan can read, and leaves a run that failed after it to the word rules', () => {
+  const { answers, file } = reader({ canRead: () => false });
+  const card = file('ask-1');
+  expect(how(answers, card, wrote('Yes', { isForAnother: true }), wrote('Yes'))).toEqual(['read', 'rules']);
+  expect(how(answers, file('ask-2', { kind: 'failed_run', items: [] }), wrote('Yes', { isForAnother: true, to: card }))).toEqual(['rules']);
 });
 
 it('keeps an ask put off when the words begin with a move and the plan finds none in them', async () => {

@@ -5,7 +5,7 @@ import { keeping } from '../long-texts.js';
 import { extractDecisionProgress } from '../services/decisions.js';
 import { closedByThread } from '../t3-host/linked-source.js';
 import type { InboxCard } from '../types.js';
-import { numberedAnswers } from './numbered.js';
+import { numberedAnswers, onlyAnswer } from './numbered.js';
 import { answerQuestion, beginning, checked, itemsOf, momentOn, ownWords, safeWords, type AnswerQuestion, type AnswerReading, type AskItem } from './question.js';
 import { AnswerReadings, isPutOffBy, type Reading, type Verdict } from './readings.js';
 
@@ -24,6 +24,11 @@ export interface PersonsWords {
   isElsewhere?: true;
   /** They say that they are for the ask at hand, or went out from its card. What the agent asked since does not matter then. */
   isForIt?: true;
+  /**
+   * They went out from the card of another ask before the agent had written the one at hand to its end. So they are for `to`, when
+   * that is known, and here they answer only what this one repeats of it.
+   */
+  isForAnother?: true;
   /** They count for another ask, or for none, and can be meant for the ask at hand all the same. So that one stays when they move something. */
   isMaybe?: true;
 }
@@ -288,17 +293,19 @@ export class AnswerReader {
   }
 
   /**
-   * Whether an answer to this ask can be read at all. A question of T3 itself has a form of its own, a draft of a message to
-   * somebody has the button that says it went out, and a run that failed without a word to the person asks nothing.
+   * Whether an answer to this ask can be read at all. A question of T3 itself has a form of its own, and a run that failed without
+   * a word to the person asks nothing.
    */
   private isAnswerable(ask: OpenAsk & { metadata?: InboxCard['metadata'] }): boolean {
-    return Boolean(ask.threadId && ask.askMessageId) && ask.kind !== 'outbound_draft' && !ask.metadata?.t3RuntimeRequest &&
-      (ask.kind !== 'failed_run' || ask.items.length > 0);
+    return Boolean(ask.threadId && ask.askMessageId) && !ask.metadata?.t3RuntimeRequest && (ask.kind !== 'failed_run' || ask.items.length > 0);
   }
 
-  /** Whether a plan may read an answer to this ask now. */
-  isReadable(ask: OpenAsk & { metadata?: InboxCard['metadata'] }): boolean {
-    if (!this.isAnswerable(ask)) return false;
+  /**
+   * Whether a plan may read an answer to this ask now. What a person writes to a draft of a message is about its text, and a button
+   * says that it went out. So a plan reads that only when it `moves` the ask to another day, or when the ask has more than the draft.
+   */
+  isReadable(ask: OpenAsk & { metadata?: InboxCard['metadata'] }, moves: boolean): boolean {
+    if (!this.isAnswerable(ask) || (ask.kind === 'outbound_draft' && ask.items.length < 2 && !moves)) return false;
     // A reader of T3 asks for every open ask, one after the other.
     if (performance.now() >= this.asked.until) this.asked = { can: this.deps.canRead(), until: performance.now() + 500 };
     return this.asked.can;
@@ -422,15 +429,15 @@ export class AnswerReader {
     let repeated: ClosedByWords | null = null;
     let isMoving = false;
     for (const found of words) {
-      const { messageId, isElsewhere = false } = found;
+      const { messageId, isElsewhere = false, isForAnother = false } = found;
       const isFor = isElsewhere ? found.to : ask;
       if (isFor) this.remember(isFor, found);
       if (found.isMaybe) this.noteMove(ask, { messageId, text: found.text, at: found.at, isMaybe: true });
       // The rules know nothing of days, and take a move to another one for an answer. Words for another ask are none here either. The rules
-      // keep their say on those from before this version. When nobody knows that ask, they also keep it on a failed run without a list,
-      // which any words end.
+      // keep their say on those from before this version. When nobody knows that ask, or the words are from before the one at hand, they
+      // also keep it on a failed run without a list, which any words end.
       const moves = movesAway(ownWords(found.text));
-      const isNone = isElsewhere && Date.parse(found.at) >= this.from && (found.to !== undefined || !(ask.kind === 'failed_run' && !ask.items.length));
+      const isNone = Date.parse(found.at) >= this.from && ((isElsewhere && found.to !== undefined) || ((isElsewhere || isForAnother) && this.isAnswerable(ask)));
       const byRules = moves || isNone ? 'read' : 'rules';
       if (this.isAside(ask, found)) {
         // A version before this one may have closed this ask with these words, and what they move may be meant for it.
@@ -444,7 +451,7 @@ export class AnswerReader {
       // Lines with the numbers of a later ask are the answer to that one.
       const isForAfter = found.after !== undefined && numberedAnswers(found.after, found.text, found.at) !== null;
       // What was read counts, also while no plan can be asked, such as right after a start.
-      const mayAsk = this.isAnswerable(ask) && !isForAfter && ((Date.parse(found.at) >= this.from && this.isReadable(ask)) || this.numberedOf(ask, found, null) !== null ||
+      const mayAsk = this.isAnswerable(ask) && !isForAfter && ((Date.parse(found.at) >= this.from && this.isReadable(ask, moves)) || this.numberedOf(ask, found, null) !== null ||
         (found.to !== undefined && this.numberedOf(found.to, asItsOwn(found), null) !== null));
       if (!this.isAnswerable(ask) || !(mayAsk || this.readings.has(ask.threadId!, messageId))) {
         if (ask.said && !isElsewhere) this.openByRule(ask, found);
@@ -531,8 +538,13 @@ export class AnswerReader {
   isPutOff({ threadId, askMessageId }: Pick<OpenAsk, 'threadId' | 'askMessageId'>): boolean {
     if (!threadId || !askMessageId) return false;
     return [...this.going].some((one) => one.threadId === threadId && one.asks.has(askMessageId) && !one.isUndone && movesAway(ownWords(one.text))) ||
-      (this.readings.hasAny(threadId) &&
-        this.readings.ofAsk(threadId, askMessageId).some(({ state, items }) => (state === 'read' || state === 'going') && Object.values(items).some(isPutOffBy)));
+      this.putOffs(threadId, askMessageId).length > 0;
+  }
+
+  /** What is known of the words that put something of an ask off. */
+  private putOffs(threadId: string, askMessageId: string): Reading[] {
+    return !this.readings.hasAny(threadId) ? [] : this.readings.ofAsk(threadId, askMessageId)
+      .filter(({ state, items }) => (state === 'read' || state === 'going') && Object.values(items).some(isPutOffBy));
   }
 
   /** The person takes back the day that their words gave an item. It stands where the agent had put it, and stays open. */
@@ -844,7 +856,7 @@ export class AnswerReader {
     const threadId = ask.threadId!;
     const numbered = this.numberedOf(ask, { text, at, after, isForIt }, rule);
     // Lines that go by the numbers of the items are read from any time, those that need a plan too.
-    const mayAsk = !numbered?.isWhole && (rule !== null || numbered !== null || Date.parse(at) >= this.from) && this.isReadable(ask);
+    const mayAsk = !numbered?.isWhole && (rule !== null || numbered !== null || Date.parse(at) >= this.from) && this.isReadable(ask, movesAway(ownWords(text)));
     if (!numbered && !mayAsk) return null;
     const one: Going = {
       threadId, messageId, text, wordsHash: hashOf(text), writtenAt: at, sentAt: at, since: new Date().toISOString(), ask, after, isForIt,
@@ -1009,10 +1021,15 @@ export class AnswerReader {
 
   /**
    * What a message says in lines with the numbers of the items. In T3 the person can have meant what the agent asked last, so
-   * there it counts for nothing older.
+   * there it counts for nothing older. The rules on words never close an ask that was moved to another day. So an answer without a
+   * number counts here too when it went out from the card of one with a single item after all such moves.
    */
   private numberedOf(ask: OpenAsk, { text, at, after, isElsewhere, isForIt }: Omit<PersonsWords, 'messageId'>, rule: WordRule | null): Numbered | null {
-    const said = after || isElsewhere ? null : numberedAnswers(ask, text, at);
+    let said = after || isElsewhere ? null : numberedAnswers(ask, text, at);
+    if (!said && isForIt) {
+      const moves = this.putOffs(ask.threadId!, ask.askMessageId!);
+      if (moves.length && moves.every(({ writtenAt }) => Date.parse(writtenAt) < Date.parse(at))) said = onlyAnswer(ask, text);
+    }
     if (!said || !(said.settled.size || said.moved.size || said.held.length)) return null;
     const card = rule || isForIt ? null : this.cardOf(ask);
     if (card && this.deps.store.asksAfter(card, at).length) return null;

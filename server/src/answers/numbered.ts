@@ -87,6 +87,18 @@ export function numberedAnswers(ask: Pick<InboxCard, 'kind' | 'items' | 'summary
   return said;
 }
 
+/** What the buttons on the card of an only item write: for its default, which can say "I wait", and for a draft that went out. */
+const BY_BUTTON = /^(?:(?:go with your default|approved|your default is fine)[:.]|sent message to )/i;
+
+/** The same for words without a number from the card of an ask with one item. Null when they could mean something else than an answer. */
+export function onlyAnswer(ask: Pick<InboxCard, 'kind' | 'items' | 'summary' | 'recommendedDefault'>, text: string): NumberedAnswers | null {
+  const [only, ...others] = itemsOf(ask);
+  const words = ownWords(text);
+  const isPress = BY_BUTTON.test(words) || words === only.default || words === ask.recommendedDefault;
+  if (others.length || movesAway(words) || !(isPress || isAnswer(only, words, isTheirs(ask, only)))) return null;
+  return { settled: new Map([[only.index, safeWords(words)]]), moved: new Map(), leftOpen: [], held: [], isWhole: true };
+}
+
 /** The day in a line that moves its item to an exact date and says nothing else, by the reader of dates for the words of agents. */
 function exactDay(words: string, writtenAt: string): { day: string; time: string | null } | null {
   // That one knows "31 Dec", and people write "Dec 31st" too.

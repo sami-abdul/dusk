@@ -5,7 +5,7 @@ import { hashReplyText, matchDispatchedReplies } from '../collectors/t3.js';
 import { T3HostAdapter } from '../t3-host/adapter.js';
 import { askOfReply, forAsk, isSameReply, replyIds } from '../t3-host/reply-ids.js';
 import type { InboxCard } from '../types.js';
-import { at, cleanUp, command, fakeT3, folder, later, NEEDS, pair, start, startInbox, type FakeT3 } from './fixtures/one-thread.js';
+import { at, cleanUp, command, fakeT3, folder, later, NEEDS, pair, start, startInbox, type FakeT3, type Inbox } from './fixtures/one-thread.js';
 
 /** Whether answers go out as in the version before this one, which did not put their ask into their ID. */
 const older = vi.hoisted(() => ({ is: false }));
@@ -376,6 +376,27 @@ describe('An answer to a card of this device is one message in T3', () => {
     expect(await reply('Use blue', 'r-1', { expectedAskMessageId: undefined })).toMatchObject({ status: 200, ok: true, askSuperseded: true });
     expect(inbox.store.getCardById(card.id)).toMatchObject({ status: 'open', askMessageId: again });
     expect(t3.answers()).toEqual(['Use blue']);
+  });
+
+  it.each(['approved_sent', 'request_revision'])('is found again after an update also when it is a note about a draft: %s', async (action) => {
+    for (const next of ['answer lost', 'command lost'] as const) {
+      const t3 = await fakeT3('studio', '', `**Draft for Dana Reyes, WhatsApp**\n\nHi Dana, the new header is live.\n\n${NEEDS('Send it')}`);
+      const presses = async (inbox: Inbox) => {
+        const draft = () => inbox.store.listComms().find(({ direction }) => direction === 'outbound_draft');
+        await vi.waitFor(() => expect(draft()).toBeTruthy(), { timeout: 5000 });
+        return inbox.post(`/api/comms/${draft()!.id}/action`, { action, revisionNote: 'Say Tuesday', clientRequestId: 'c-1' });
+      };
+      const inbox = await startInbox(t3, { rule: at(0) });
+      older.is = true;
+      t3.state.next = next;
+      expect(await presses(inbox)).toMatchObject({ status: 504 });
+      const [{ replyId }] = inbox.store.getRecentDispatchedReplies(null, '@studio/thread-1').get('@studio/thread-1')!;
+      expect(askOfReply(replyId!, [t3.askId])).toBeUndefined();
+      await inbox.close();
+      older.is = false;
+      expect(await presses(await startInbox(t3, { dbPath: inbox.dbPath }))).toMatchObject({ status: 200, ok: true });
+      expect(t3.answerIds()).toEqual([replyId]);
+    }
   });
 
   it.each(ANSWERS)('says in its ID in T3 which ask it is for: %s', async (_how, way, payload) => {
