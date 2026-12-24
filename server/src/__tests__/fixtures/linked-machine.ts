@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -81,6 +81,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     detailsAfterList: true,
     /** The first message of a connection, when a test sets it. */
     firstMessage: null as object | null,
+    /** T3 is slow to say what it holds of a thread that Dusk asks to follow. */
+    slowToTell: false,
     /** A thread's own list of its runs, when it says more than the thread's row. */
     runs: new Map<string, object[]>(),
     /** What Dusk asked for with the thread list, on each connection. */
@@ -180,6 +182,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
       if (tag === 'orchestration.subscribeThread') {
         streams.set(payload.threadId, frame.id);
         state.subscribed.push(payload.threadId);
+        if (state.slowToTell) return;
         return void chunk(payload.threadId, { kind: 'snapshot', snapshotSequence: state.sequence, projection: projection(payload.threadId) });
       }
       if (tag === 'orchestration.getThreadProjection') {
@@ -236,6 +239,11 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     updated: (row: Listed, sequence = ++state.sequence) => ({ kind: 'thread.updated', sequence, location: 'active', thread: row }),
     /** Sends an event on one thread's live stream, when Dusk still has it open. */
     live: (threadId: string, type: string, payload: object) => chunk(threadId, { kind: 'event', sequence: ++state.sequence, event: { type, payload } }),
+    /** T3 ends one thread's live stream, and nothing else. */
+    ends(threadId: string) {
+      put({ _tag: 'Exit', requestId: streams.get(threadId), exit: { _tag: 'Success' } });
+      streams.delete(threadId);
+    },
     /** What keeps a connection open and says nothing about T3. */
     ping: () => socket!.ping(),
     drop: () => socket!.terminate(),
@@ -257,6 +265,7 @@ const READER = `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
+fs.appendFileSync(path.join(__dirname, 'starts'), '.');
 if (fs.existsSync(path.join(__dirname, 'broken'))) {
   process.stderr.write('t3-history: SQLite: database is locked');
   process.exit(2);
@@ -302,16 +311,22 @@ export function ownHistory(id = 'studio') {
     /** Adds or changes a thread as T3 stores it. */
     hold(row: Listed, messages: readonly Said[]) {
       db.prepare(`INSERT OR REPLACE INTO orchestration_v2_projection_threads VALUES (?, 'project-1', ?, 'claudeAgent', 'claude', ?, ?, NULL, NULL)`)
-        .run(row.id, row.title, String(row.updatedAt), JSON.stringify({ createdBy: 'user' }));
+        .run(row.id, row.title, String(row.updatedAt), JSON.stringify({ createdBy: 'user', settledAt: row.settledAt }));
       db.prepare('DELETE FROM orchestration_v2_projection_messages WHERE thread_id = ?').run(row.id);
       for (const m of messages) {
         db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, NULL, ?, 0, ?, ?, ?)')
           .run(m.id, row.id, m.role, m.createdAt, m.updatedAt, JSON.stringify({ createdBy: m.createdBy, text: m.text }));
       }
     },
+    /** Changes T3's database itself, as another version of T3 does. */
+    change: (sql: string) => db.exec(sql),
     /** The reader stops reading, or reads again. */
     breaks: () => writeFileSync(path.join(dir, 'broken'), ''),
     works: () => rmSync(path.join(dir, 'broken'), { force: true }),
+    /** How often the reader was started. */
+    starts: () => statSync(path.join(dir, 'starts'), { throwIfNoEntry: false })?.size ?? 0,
+    /** T3 writes something that no card or conversation shows, now or so many milliseconds from now. */
+    stores: (inMs = 0) => utimesSync(path.join(dir, 'statev2.sqlite'), new Date(Date.now() + inMs), new Date(Date.now() + inMs)),
   };
 }
 

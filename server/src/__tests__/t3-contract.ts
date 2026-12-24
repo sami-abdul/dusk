@@ -26,7 +26,9 @@ const requestKind = z.enum([
   'command', 'file-read', 'file-change', 'mcp-elicitation', 'permission', 'dynamic_tool_call', 'user_input', 'auth_refresh',
 ]);
 export const LIVE_STATES = ['preparing', 'queued', 'starting', 'running', 'waiting'] as const;
-const RUN_STATES = [...LIVE_STATES, 'completed', 'interrupted', 'failed', 'cancelled', 'rolled_back'] as const;
+/** What a turn is once a person went back in the thread to before it. T3 deletes no message. */
+export const UNDONE = 'rolled_back';
+const RUN_STATES = [...LIVE_STATES, 'completed', 'interrupted', 'failed', 'cancelled', UNDONE] as const;
 
 /** What T3 says about a thread wherever it names one. */
 const thread = z.object({
@@ -98,6 +100,13 @@ export function inTurns(messages: { runId: string | null; createdAt: string }[],
   return known.every((one, i) => i === 0 || turn(known[i - 1])! < turn(one)!
     || (turn(known[i - 1]) === turn(one) && known[i - 1].createdAt <= one.createdAt));
 }
+/**
+ * Whether a read lists its messages as T3 does. T3 looks only at a thread's newest items, such as messages and uses
+ * of tools. What it adds from before those stands behind the rest, by when it was written.
+ */
+const asListed = ({ messages, runs }: { messages: { runId: string | null; createdAt: string }[]; runs: { id: string; ordinal: number }[] }) =>
+  inTurns(messages, runs) || messages.some((one, at) => one.createdAt < messages[0].createdAt && inTurns(messages.slice(0, at), runs)
+    && messages.slice(at + 1).every((next, i) => messages[at + i].createdAt <= next.createdAt));
 const once = (all: { id: string }[]) => new Set(all.map((one) => one.id)).size === all.length;
 /** Everything T3 can say about a thread. What a read did not ask for is there as an empty list. */
 export const threadRead = z.object({
@@ -107,7 +116,7 @@ export const threadRead = z.object({
   attempts: list, nodes: list, subagents: list, providerSessions: list, providerThreads: list, providerTurns: list, plans: list,
   turnItems: list, checkpointScopes: list, checkpoints: list, contextHandoffs: list, contextTransfers: list, visibleTurnItems: list,
   updatedAt: moment,
-}).refine((read) => inTurns(read.messages, read.runs), 'lists its messages turn by turn, and in a turn by when each was begun')
+}).refine(asListed, 'lists its messages turn by turn, and in a turn by when each was begun')
   .refine((read) => isSubagent(read.thread) || namesTurns(read.messages), 'names the turn its agent wrote each message in');
 const threadSnapshot = z.object({
   kind: z.literal('snapshot'), snapshotSequence: count, projection: threadRead,
@@ -198,6 +207,8 @@ export const settingsItem = (value: Json) => fits(settingsChange, value, 'the se
 
 /** What an agent does in a turn, one after the other. The agents of the rig in `scripts/t3-rig` take the same steps. */
 export type AgentStep = { say: string } | { fail: string } | { ask: { question: string; options: string[]; then: AgentStep[] } }
+  /** Uses a tool. */
+  | { command: string }
   /** Works for that many milliseconds. */
   | { wait: number };
 
@@ -215,6 +226,8 @@ export interface T3UnderTest {
   script(threadId: string, steps: AgentStep[]): Promise<void>;
   /** Answers the question that a thread waits on, as a person does in T3. */
   answer(threadId: string, text: string): Promise<void>;
+  /** Goes back in a thread to before its last turns, as a person does in T3 to write something else there. */
+  goBack(threadId: string, turns: number): Promise<void>;
   /** Makes T3 read its repositories again, which it tells everybody who has the list open. */
   readRepositories(): Promise<void>;
   /** Adds what months of work leave behind: a done subagent of a settled thread, and 26 threads settled after that. Names the first of those. */
@@ -410,6 +423,8 @@ async function follow(line: Line, threadId: string) {
   return { rows, stream };
 }
 const says = (...texts: string[]): AgentStep[] => texts.map((say) => ({ say }));
+/** More steps than T3 looks at when it is asked about a thread. */
+const LONG_WORK: AgentStep[] = Array.from({ length: 80 }, (_, i) => ({ command: `ls shelf-${i}` }));
 
 /* ---------- The checks ---------- */
 
@@ -779,6 +794,62 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
         await line.until('more after the acknowledgement', () => chunks() > held);
       }, { acknowledges: false });
     },
+  },
+  {
+    name: 'has the newest message of either side in a read, however many steps came after them, also while the turn runs',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const { open } = t3.threads;
+      const { stream } = await follow(line, open);
+      await t3.script(open, [...says('Which chairs go?'), { wait: 20 }, ...says('I put the lamps away meanwhile.'), ...LONG_WORK, { wait: 1000 }]);
+      const sent = message(open, 'Clear the shelves, please.');
+      await line.value(COMMAND, sent);
+      const read = async () => fits(threadRead, await line.value(THREAD, readOf(open)), 'a long thread');
+      // The last look before the end of the turn comes after all that work.
+      let during: Json;
+      let isOver = false;
+      const look = async () => {
+        while (!isOver) {
+          const now = await read();
+          if ((LIVE_STATES as readonly string[]).includes(now.runs.at(-1)!.status)) during = now;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      };
+      const [run] = await Promise.all([over(line, stream, sent.messageId).finally(() => { isOver = true; }), look()]);
+      assert.ok(during?.messages.some((one: Json) => one.runId === run.id && one.role === 'assistant' && !one.streaming),
+        'what the agent finished last is in a read while its turn runs');
+      const { messages, runs } = await read();
+      const newest = (role: string) => messages.filter((one) => one.role === role).reduce((a, b) => (b.createdAt > a.createdAt ? b : a));
+      assert.deepEqual([newest('user').id, newest('assistant').text, runs.at(-1)!.id], [sent.messageId, 'I put the lamps away meanwhile.', run.id]);
+    }),
+  },
+  {
+    name: 'names the newest of the turns that a person undid, and when that was, next to the last one that stands',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const { open } = t3.threads;
+      const { rows, stream } = await follow(line, open);
+      const turns: Json[] = [];
+      // The last one has more steps than T3 looks at, and still leaves the one that stands in sight.
+      for (const [text, ...steps] of [['Keep the blue one, please.', ...says('Kept.')], ['Throw the red one away.', ...says('It is gone.')],
+        ['And the green one.', ...says('Gone too.'), ...LONG_WORK]] as [string, ...AgentStep[]][]) {
+        await t3.script(open, steps);
+        const sent = message(open, text);
+        await line.value(COMMAND, sent);
+        turns.push(await over(line, stream, sent.messageId));
+      }
+      const [stands, , last] = turns;
+      await t3.goBack(open, 2);
+      await line.until('the undone turn', () => line.values(stream).some(({ event }) => event?.type === 'run.updated'
+        && event.payload.id === last.id && event.payload.status === UNDONE));
+      const row = await line.until('the undone turn in the list', () => rowsOf(line, rows, open).find((one) => one.status === UNDONE));
+      assert.deepEqual([row.latestRunId, row.activeRunId], [last.id, null]);
+      const { messages, runs } = fits(threadRead, await line.value(THREAD, readOf(open)), 'the thread after that');
+      assert.deepEqual(runs.slice(-2).map(({ id, status }) => [id, status]), [[stands.id, 'completed'], [last.id, UNDONE]]);
+      // All that is undone was written between the two ends.
+      const [before, until] = runs.slice(-2).map(({ completedAt }) => completedAt!);
+      const written = (turn: Json) => messages.filter(({ runId }) => runId === turn.id).map(({ createdAt }) => createdAt);
+      assert.ok(written(stands).every((at) => at <= before), 'what stands was written before its turn ended');
+      assert.ok(written(last).length && written(last).every((at) => at > before && at <= until), 'what is undone was written after that');
+    }),
   },
   {
     name: 'ends a stream the client interrupts, and only that one',

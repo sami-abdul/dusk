@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { planRoom, roomAgain } from '@/components/tidying/plans';
+import { planRoom, roomAgain, SOME_LESS } from '@/components/tidying/plans';
 import { pr11Api, type PlanQuota } from '@/lib/pr11-api';
 
 /** What the list of plans says of one: how much is left, or why it cannot run now. */
@@ -29,11 +29,8 @@ function whenAgain(iso: string): string {
 /** The words of the tidying cards, for each plan. One whose room T3 does not know has none. */
 export function planRooms(quotas: Readonly<Record<string, PlanQuota>>): PlanRooms {
   return Object.fromEntries(Object.entries(quotas).flatMap(([id, quota]) => {
-    const { text: said, tone, pct } = planRoom({ quota });
+    const { text: full, tone, pct } = planRoom({ quota });
     if (tone === 'unknown') return [];
-    // T3 counts some models apart, such as Claude's week for one of them, and those have less.
-    const upTo = quota.someLess && pct;
-    const full = upTo ? `Up to ${said}` : said;
     const text = SHORTER[full] ?? full;
     // A plan that is signed out does not run again when its room is back.
     const again = quota.note ? null : roomAgain({ quota });
@@ -41,7 +38,7 @@ export function planRooms(quotas: Readonly<Record<string, PlanQuota>>): PlanRoom
       text,
       tone,
       line: again ? `Room again ${whenAgain(quota.resetsAt!)}` : text,
-      full: again ? `${full}. ${again}` : upTo ? `${full}. Some of its models have less` : full,
+      full: again ? `${full}. ${again}` : quota.someLess && pct ? `${full}. ${SOME_LESS}` : full,
     }]];
   }));
 }

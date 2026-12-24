@@ -48,23 +48,28 @@ MARK="Written by scripts/keep-running.sh"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 ENTRY="$ROOT/server/dist/start.js"
 
-# A command of this folder as a person can type it where they are, the same as command() in lib/product.mjs.
+# A command of this folder as a person can type it in any folder, the same as command() in lib/product.mjs.
 typed() {
-  local short="${ROOT#"$HOME"/}"
-  if [ "$(pwd -P)" = "$ROOT" ]; then
-    echo "sh scripts/$1${2:+ $2}"
-    return
-  fi
-  case "$short" in
-    [!A-Za-z0-9_]* | *[!A-Za-z0-9_./-]*) echo "sh \"$(printf '%s' "$ROOT/scripts/$1" | sed 's/[\\"$`]/\\&/g')\"${2:+ $2}" ;;
-    *) echo "sh ~/$short/scripts/$1${2:+ $2}" ;;
+  local file="$ROOT/scripts/$1"
+  case "${file#"$HOME"/}" in
+    *[!A-Za-z0-9_./:=-]*)
+      case "$file" in
+        # In double quotes a terminal still takes ! for an earlier command.
+        *!*) file="'$(printf '%s' "$file" | sed "s/'/'\\\\''/g")'" ;;
+        *) file="\"$(printf '%s' "$file" | sed 's/[\\"$`]/\\&/g')\"" ;;
+      esac
+      ;;
+    "$file") ;;
+    *) file="~/${file#"$HOME"/}" ;;
   esac
+  echo "sh $file${2:+ $2}"
 }
 
-# What a person types to install this service again.
-INSTALL="install"
-[ "$NAME" = "command-inbox" ] || INSTALL="$INSTALL --name $NAME"
-INSTALL="$(typed keep-running.sh "$INSTALL")"
+# What a person types to install this service again, and to do once more what was asked for now.
+NAMED=""
+[ "$NAME" = "command-inbox" ] || NAMED=" --name $NAME"
+INSTALL="$(typed keep-running.sh "install$NAMED")"
+AGAIN="$(typed keep-running.sh "$ACTION$NAMED")"
 
 # The product name, from the brand file, so a rename reaches this script too.
 APP="$(sed -n "s/^  name: '\(.*\)',\$/\1/p" "$ROOT/packages/shared/src/brand.ts" 2>/dev/null || true)"
@@ -138,7 +143,8 @@ stop_mac() {
     # 36 and 37 say that launchd is still stopping it, 3 and 113 that the job is gone already.
     0 | 3 | 36 | 37 | 113) ;;
     *)
-      echo "launchd could not stop the $NAME job, so nothing was changed. Try again, or run: launchctl bootout gui/$uid/$NAME" >&2
+      echo "launchd could not stop the $NAME job, so nothing was changed. Run this again: $AGAIN" >&2
+      echo "If that does not help, stop the job with: launchctl bootout gui/$uid/$NAME" >&2
       exit 1
       ;;
   esac
@@ -146,7 +152,7 @@ stop_mac() {
   end=$((SECONDS + WAIT))
   while ! mac_loaded_from || [ -n "$LOADED_FROM" ]; do
     if [ "$SECONDS" -ge "$end" ]; then
-      echo "The $NAME job has not stopped after $WAIT seconds, so its file was left as it is. Try again in a moment." >&2
+      echo "The $NAME job has not stopped after $WAIT seconds, so its file was left as it is. Wait a moment, then run this again: $AGAIN" >&2
       exit 1
     fi
     sleep 0.2
@@ -173,14 +179,22 @@ load_mac() {
   done
 }
 
-find_node() {
-  local node
-  node="$(command -v node || true)"
-  if [ -z "$node" ]; then
-    echo "Node.js was not found on PATH. Install Node.js 24 or newer, then run this again." >&2
-    exit 1
+# The Node.js that the service will start with, or in words what is wrong with it.
+find_node() { sh "$ROOT/scripts/lib/run.sh" --which "$INSTALL"; }
+
+# Why the service cannot start again with the Node.js in its file, or nothing. $1 is that Node.js, and
+# empty when the file does not say it. $2 is the PATH in the file, which a wrapper around Node.js may need.
+node_problem() {
+  local version=""
+  [ -n "$1" ] || return 0
+  # Asked the way the service starts it: in this folder, and without what only this terminal sets.
+  version="$(exec 2>/dev/null; cd "$ROOT"; unset NODE_OPTIONS LD_LIBRARY_PATH; PATH="${2:-$PATH}" "$1" -v | sed -n '/^v[0-9]/p')" || true
+  [ -z "$version" ] || return 0
+  if [ -x "$1" ]; then
+    echo "the Node.js of the $NAME service at $1 does not start. Run: $INSTALL"
+  else
+    echo "the Node.js of the $NAME service is gone from $1. Run: $INSTALL"
   fi
-  printf '%s\n' "$node"
 }
 
 need_build() {
@@ -285,14 +299,26 @@ uninstall_linux() {
   echo "Removed the $NAME service. $APP no longer starts on its own."
 }
 
+# The other way round from systemd_quote, for what is between the quotes.
+systemd_plain() { sed -e 's/\$\$/$/g' -e 's/%%/%/g' -e 's/\\\(.\)/\1/g'; }
+
+# The Node.js that a unit of this script starts, and the PATH it starts it with.
+linux_node() {
+  grep -q "$MARK" "$1" || return 0
+  sed -n 's/^ExecStart="\(.*\)" ".*"$/\1/p' "$1" | systemd_plain
+}
+linux_path() { sed -n 's/^Environment="PATH=\(.*\)"$/\1/p' "$1" | systemd_plain; }
+
 status_linux() {
-  local unit
+  local unit why
   unit="$(linux_unit)"
   if [ ! -e "$unit" ]; then
     echo "No $NAME service is installed. Run: $INSTALL"
     return 0
   fi
   "$SYSTEMCTL" --user --no-pager status "$NAME.service" || true
+  why="$(node_problem "$(linux_node "$unit")" "$(linux_path "$unit")")"
+  [ -z "$why" ] || echo "$APP cannot start again: $why"
 }
 
 install_mac() {
@@ -364,16 +390,21 @@ uninstall_mac() {
   echo "Removed the $NAME service. $APP no longer starts on its own."
 }
 
+# The other way round from xml_escape.
+xml_plain() { sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e 's/&amp;/\&/g'; }
+
+# The PATH that a plist of this script starts Node.js with.
+mac_path() { sed -n '/<key>PATH<\/key>/{n;s/^[[:space:]]*<string>\(.*\)<\/string>$/\1/p;}' "$1" | xml_plain; }
+
 # The Node.js that a plist of this script starts: the first of its ProgramArguments. Nothing when that
 # is not a full path, since it then means a file in a folder that only launchd knows.
 mac_node() {
   grep -q "$MARK" "$1" || return 0
-  sed -n '/<key>ProgramArguments<\/key>/,/<\/array>/s/^[[:space:]]*<string>\(.*\)<\/string>$/\1/p' "$1" | sed -n '1{/^\//p;}' |
-    sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e 's/&amp;/\&/g'
+  sed -n '/<key>ProgramArguments<\/key>/,/<\/array>/s/^[[:space:]]*<string>\(.*\)<\/string>$/\1/p' "$1" | sed -n '1{/^\//p;}' | xml_plain
 }
 
 status_mac() {
-  local plist node gone job="" code=0
+  local plist why job="" code=0
   plist="$(mac_plist)"
   if [ ! -e "$plist" ]; then
     echo "No $NAME service is installed. Run: $INSTALL"
@@ -381,16 +412,15 @@ status_mac() {
   fi
   # 113 says that launchd has no such job. Any other failure says nothing about it.
   job="$("$LAUNCHCTL" print "gui/$(id -u)/$NAME" 2>/dev/null)" || code=$?
-  node="$(mac_node "$plist")"
-  if [ -n "$node" ] && [ ! -x "$node" ]; then
-    gone="the Node.js of the $NAME service is gone from $node. Run: $INSTALL"
+  why="$(node_problem "$(mac_node "$plist")" "$(mac_path "$plist")")"
+  if [ -n "$why" ]; then
     # What runs goes on without the file it was started from, until it is started again.
     if grep -Eq '^[[:space:]]*state = running' <<<"$job"; then
-      echo "$APP still runs, but it cannot start again: $gone"
+      echo "$APP still runs, but it cannot start again: $why"
     elif [ "$code" -eq 0 ] || [ "$code" -eq 113 ]; then
-      echo "$APP cannot start: $gone"
+      echo "$APP cannot start: $why"
     else
-      echo "launchctl could not say whether $APP still runs (exit $code), and it cannot start again: $gone"
+      echo "launchctl could not say whether $APP still runs (exit $code), and it cannot start again: $why"
     fi
     echo "Logs: $(mac_log)"
   elif [ "$code" -eq 0 ]; then

@@ -9,6 +9,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { isSetupService } from './api-keys.js';
 import { CONNECTOR_CATALOG, getConnectorCatalogEntry, isKnownConnectorId } from './catalog.js';
+import { savedCounts, TOKENLESS_AUTH_MODES } from './closed.js';
 import type { ConnectorHealthMonitor } from './health-monitor.js';
 import {
   confirmMcpImport,
@@ -17,7 +18,7 @@ import {
   registerRemoteMcpServer,
 } from './mcp-import.js';
 import { OAuthPkceError, type OAuthPkceManager } from './oauth-pkce.js';
-import { accountName, ConnectorSetupError, TOKENLESS_AUTH_MODES, type ConnectorSetup } from './machine-check.js';
+import { accountName, ConnectorSetupError, type ConnectorSetup } from './machine-check.js';
 import {
   ConfirmationRequiredError,
   ConnectorNotLinkedError,
@@ -25,7 +26,7 @@ import {
 } from './send-guard.js';
 import type { SignIn } from './sign-in/index.js';
 import type { ConnectorStore } from './store.js';
-import type { EncryptedTokenStore } from './token-store.js';
+import { nothingSaved, type EncryptedTokenStore } from './token-store.js';
 import type {
   ConnectorHealthResponse,
   ConnectorPrivacyPolicy,
@@ -63,6 +64,8 @@ export interface ConnectorRouteDeps {
   onRouted?: (connectorId: string) => void;
   /** Called after the person had an account checked and its service answered. */
   onChecked?: (connectorId: string) => void;
+  /** Called after the person started a new file for keys and sign-ins, as every tool in the old one now waits. */
+  onNewFile?: () => void;
   /** The workspace that takes what no other one claims. */
   defaultWorkspaceId?: () => string;
   defaultOrigin: string;
@@ -229,14 +232,16 @@ function sendConnectorError(reply: FastifyReply, err: unknown) {
 function buildPublicConnectorItems(deps: ConnectorRouteDeps): ConnectorPublicItem[] {
   return CONNECTOR_CATALOG.map((entry) => {
     const state = deps.connectorStore.getConnector(entry.id);
-    const tokenMeta = deps.tokenStore.getTokenMetadata(entry.id);
+    // Null while nobody can look at what is saved. The tool then stays as it was.
+    const saved = savedCounts(state) ? deps.tokenStore.lookUp(entry.id) : nothingSaved();
+    const tokenMeta = saved ?? nothingSaved();
     const routing = deps.connectorStore.getWorkspaceRoute(entry.id);
 
     let status = state?.status ?? 'disconnected';
     const tokenless = !tokenMeta.hasToken && state?.authMode != null && TOKENLESS_AUTH_MODES.has(state.authMode);
     if (tokenMeta.hasToken && tokenMeta.isExpired) {
       status = 'expired';
-    } else if (!tokenMeta.hasToken && !tokenless && (status === 'connected' || status === 'error')) {
+    } else if (saved && !tokenMeta.hasToken && !tokenless && (status === 'connected' || status === 'error')) {
       status = 'expired';
     }
 
@@ -308,6 +313,20 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
     if (!parsed.success) return reply.code(400).send({ error: 'Open the list of tools to scan this computer.' });
     try {
       await deps.setup.scan(parsed.data.consent);
+      return deps.setup.overview() satisfies ConnectorSetupResponse;
+    } catch (err) {
+      return sendConnectorError(reply, err);
+    }
+  });
+
+  // POST /api/connectors/new-file: starts a new file when the saved keys and sign-ins cannot be
+  // opened. The old one is kept beside it, and every tool in it asks to be connected again.
+  app.post('/api/connectors/new-file', async (_req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    try {
+      deps.setup.startNewFile();
+      deps.healthMonitor.scanAllConnectors();
+      deps.onNewFile?.();
       return deps.setup.overview() satisfies ConnectorSetupResponse;
     } catch (err) {
       return sendConnectorError(reply, err);

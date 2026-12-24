@@ -7,7 +7,7 @@ import {
 } from './code.mjs';
 import { keepCopy, nameCopy, putBack, removeOldCopies } from './copies.mjs';
 import { makeVersion, placeProblem } from './make.mjs';
-import { APP, CODE, command, ROOT, systemProblem, userProblem } from './product.mjs';
+import { again, APP, CODE, command, ROOT, systemProblem, typed, userProblem } from './product.mjs';
 import { answers, canStart, howItRuns, lastWords, letGo, start, stop, waitUntilItAnswers } from './running.mjs';
 import { run, tail } from './shell.mjs';
 import { agree, helpOf, main, options, say, step, Stop, toTheEnd } from './talk.mjs';
@@ -45,13 +45,31 @@ async function fromFolder(p, folder, here) {
   return { ...next, changed, inTheWay, gone: [...came].filter((name) => !next.files.includes(name)), unknown: !was };
 }
 
-async function findNext(p, given, here) {
-  const [named] = given.rest;
+/** The file or folder a person named. Safari takes the .gz off a file that it saves, and the guide names it with that. */
+function whatIsNamed(name) {
+  const saved = name.replace(/\.gz$/i, '');
+  if (fs.existsSync(name) || !fs.existsSync(saved)) return name;
+  say(`There is no ${name}. This takes ${saved}, the name that Safari gives it.`);
+  return saved;
+}
+
+/** Tells of a file that was saved after this one. While a name is taken, a browser saves dusk-2.tar or dusk (1).tar.gz. */
+function savedLater(named) {
+  if (!named || !fs.statSync(named).isFile()) return '';
+  const folder = path.dirname(named);
+  const plain = (name) => name.replace(/(?:-\d+| ?\(\d+\))?\.(?:tar\.gz|tgz|tar|zip)$/i, '');
+  const saved = (name) => fs.statSync(path.join(folder, name), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+  const its = path.basename(named);
+  const [last] = fs.readdirSync(folder).filter((name) => plain(name) !== name && plain(name) === plain(its)).toSorted((a, b) => saved(b) - saved(a));
+  return last && saved(last) > saved(its) ? `\nA later file is there too: ${path.join(folder, last)}` : '';
+}
+
+async function findNext(p, named, given, here) {
   if (isCheckout(p.root)) {
-    if (named || given.folder) throw new Stop(`${p.root} is a git checkout and gets a new version through git. Run in that folder: git pull && sh scripts/update.sh`);
+    if (named || given.folder) throw new Stop(`${p.root} is a git checkout and gets a new version through git. Run:\n  cd ${typed(p.root)} && git pull && sh scripts/update.sh`);
     return fromGit(p);
   }
-  return fromFolder(p, named ? await unpack(path.resolve(named)) : given.folder ? CODE : await newestArchive(p.root), here);
+  return fromFolder(p, named ? await unpack(named) : given.folder ? CODE : await newestArchive(p.root), here);
 }
 
 /** Copies files that a person changed to `backups`, each under its own path. */
@@ -205,23 +223,26 @@ const list = (files) => [...files.slice(0, 12).map((name) => `  ${name}`), ...(f
 async function update(p, given) {
   const here = currentVersion(p);
   const ran = here ? folderOf(p, here) : p.root;
-  if (hasHalfABuild(p)) throw new Stop(`The last build in ${p.root} did not finish. Run pnpm build there again, then run this again.`);
+  if (hasHalfABuild(p)) throw new Stop(`The last build in ${p.root} did not finish. Run these two again:\n  cd ${typed(p.root)} && pnpm build${again()}`);
   if (!inPlace(p)) throw new Stop(`${APP} is not installed in ${p.root} yet. Run: ${command(p.root, 'install.sh')}`);
   const build = buildOf(ran);
   const now = build?.commit ? build : here ? await versionOf(ran) : null;
+  const named = given.rest[0] && whatIsNamed(path.resolve(given.rest[0]));
   const looked = Date.now();
-  const next = await step('Looking for the newest version', () => findNext(p, given, here && ran));
-  if (now && !build?.changed && now.commit === next.version.commit) return say(`${APP} is already the newest version, ${describe(now)}. Nothing was changed.`);
+  const next = await step('Looking for the newest version', () => findNext(p, named, given, here && ran));
+  if (now && !build?.changed && now.commit === next.version.commit) {
+    return say(`${named ? `${named} holds the version in use` : `${APP} is already the newest version`}, ${describe(now)}. Nothing was changed.${savedLater(named)}`);
+  }
   // One with changes of its own that is brought in twice cannot take over from itself.
   if (here === next.name) return say(`${APP} is already at that version, ${next.words}. Nothing was changed.`);
   if (now && next.version.time < now.time) {
     throw new Stop(`That version, ${next.words}, is older than the one in use, ${describe(now)}. Nothing was changed. ` +
-      `To return to the version before the last update, run: ${command(p.root, 'update.sh --back')}`);
+      `To return to the version before the last update, run: ${command(p.root, 'update.sh --back')}${savedLater(named)}`);
   }
   const own = [...next.changed, ...next.inTheWay];
   if (own.length && !next.unknown && !given['set-aside']) {
     throw new Stop(['', 'You changed these files, and the new version would replace them:', ...list(own),
-      'Nothing was changed. To copy them to backups/ first and go on, run the same command with --set-aside.'].join('\n'));
+      `Nothing was changed. To copy them to backups/ first and go on, run:${again('--set-aside')}`].join('\n'));
   }
   const runner = await howItRuns(p);
 
@@ -253,7 +274,7 @@ async function update(p, given) {
     `Your inbox and settings from before are in ${path.join(p.backups, copy)}`);
   if (kept) say(`Your own files are in ${kept}`);
   if (fs.existsSync(path.join(p.root, 'voice', '.venv')) && differs(path.join(folder, 'voice', 'uv.lock'), path.join(folderOf(p, from), 'voice', 'uv.lock'))) {
-    say(`Dictation needs newer packages. Run: cd "${p.root}" && uv run --project voice voice/transcribe.py --prepare`);
+    say(`Dictation needs newer packages. Run: cd ${typed(p.root)} && uv run --project voice voice/transcribe.py --prepare`);
   }
   say(`To return to the version before, run: ${command(p.root, 'update.sh --back')}`);
 }

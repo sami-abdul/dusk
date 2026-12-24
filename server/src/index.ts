@@ -71,7 +71,7 @@ import {
   isAuthFollowUp,
   isExplicitAuthCompletion,
   isGeneralFollowUp,
-  isValidMessageId,
+  isMessageId,
   latestAssistantAt,
   lookupActiveT3Project,
   markOperatorMessages,
@@ -129,7 +129,7 @@ import {
   t3SettingsUnread,
   type ProviderCatalogEntry,
 } from './services/provider-catalog.js';
-import { readEnvValue } from './collectors/tracker-credentials.js';
+import { readEnvValue, readTrackerFileKey } from './collectors/tracker-credentials.js';
 import {
   applyPersonZone,
   maintenanceToAutomationPatch,
@@ -449,8 +449,10 @@ function extractDispatchedMessageId(stdout: string): string | null {
   return null;
 }
 
+/** Says which messages on a page the person sent from here. Calls `missing` when earlier ones it needs cannot be read. */
 async function attributeTimelinePage(
-  config: RuntimeConfig, threadId: string, page: ThreadMessageItem[], limit: number, receipts: DispatchedReplyRecord[]
+  config: RuntimeConfig, threadId: string, page: ThreadMessageItem[], limit: number, receipts: DispatchedReplyRecord[],
+  missing: () => void
 ): Promise<ThreadMessageItem[]> {
   if (!receipts.length || page.length < limit) return markOperatorMessages(page, receipts);
   const exactIds = new Set(receipts.map((r) => r.messageId).filter(Boolean));
@@ -475,6 +477,7 @@ async function attributeTimelinePage(
   while (Date.parse(history[0].createdAt) >= floor) {
     const { createdAt, id } = history[0];
     const batch = await getThreadTimelineMessagesWithMeta(config, threadId, 40, createdAt, id);
+    if (!batch || batch.partial) missing();
     if (!batch || batch.messages.some((m) => m.id === id)) {
       // An incomplete window still permits exact-ID attribution.
       return markOperatorMessages(page, receipts.filter((r) => r.messageId));
@@ -3979,39 +3982,42 @@ export async function createApp(opts?: {
     const beforeIso = !Number.isFinite(beforeMs) ? undefined
       : beforeId === undefined ? new Date(beforeMs).toISOString() : query?.before;
     const badCursor = beforeId !== undefined &&
-      (!beforeIso || typeof beforeId !== 'string' || !isValidMessageId(beforeId));
-    // Both reads in one start of the history reader. Nothing of the messages leaves before the policy is known.
-    const [msgExclusion, timeline] = await Promise.all([
-      checkThreadExclusionStatus(config, threadId),
-      badCursor ? null : getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId),
-    ]);
-    if (msgExclusion === 'unavailable') {
+      (!beforeIso || typeof beforeId !== 'string' || !isMessageId(beforeId));
+    const receipts = store.getRecentDispatchedReplies(null, threadId).get(threadId) ?? [];
+    const which = JSON.stringify([limit, beforeIso, beforeId, receipts]);
+    const conversation = await sync.conversations.get(threadId, which, async (missing) => {
+      // Both reads in one start of the history reader. Nothing of the messages leaves before the policy is known.
+      const [exclusion, timeline] = await Promise.all([
+        checkThreadExclusionStatus(config, threadId),
+        badCursor ? null : getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId),
+      ]);
+      if (exclusion !== 'allowed') return exclusion;
+      if (!timeline) return 'failed';
+      const { activeRun, partial, messages } = timeline;
+      if (partial) missing();
+      const attributed = await attributeTimelinePage(config, threadId, messages, limit, receipts, missing);
+      return { messages: await restoreTimelineLinks(config, threadId, attributed, missing), activeRun };
+    });
+    if (conversation === 'unavailable') {
       return reply.code(503).send({
         error: 'Could not verify thread policy right now because T3 history is unavailable. Retry shortly.',
       });
     }
-    if (msgExclusion === 'excluded') {
+    if (conversation === 'excluded') {
       return reply.code(403).send({ error: 'Thread is excluded by policy' });
     }
     if (badCursor) return reply.code(400).send({ error: 'Invalid thread history cursor' });
-    if (timeline === null) {
+    if (conversation === 'failed') {
       // The CLI does not redact credentials. Never use its full text as a timeline fallback.
       return reply.code(502).send({ error: 'Failed to load thread messages' });
     }
     reply.header('Cache-Control', 'private, no-store');
-    const receipts = store.getRecentDispatchedReplies(null, threadId).get(threadId) ?? [];
-    const messages = await attributeTimelinePage(config, threadId, timeline.messages, limit, receipts);
-    return {
-      ok: true,
-      threadId,
-      messages: await restoreTimelineLinks(config, threadId, messages),
-      activeRun: timeline.activeRun,
-    };
+    return { ok: true, threadId, ...conversation };
   });
 
   app.get('/api/threads/:threadId/messages/:messageId', async (req, reply) => {
     const { threadId, messageId } = req.params as { threadId: string; messageId: string };
-    if (!isValidThreadId(threadId) || !isValidMessageId(messageId)) {
+    if (!isValidThreadId(threadId) || !isMessageId(messageId)) {
       return reply.code(400).send({ error: 'Invalid thread or message identifier' });
     }
     const singleExclusion = await checkThreadExclusionStatus(config, threadId);
@@ -5069,6 +5075,8 @@ export async function createApp(opts?: {
 
     const item = store.getTrackerItemById(id);
     if (!item) return reply.code(404).send({ error: 'Tracker item not found' });
+    const closed = sync.linkedAccounts?.closed();
+    if (closed?.ids.includes(item.source) && !readTrackerFileKey(config, item.source)) throw closed.error;
 
     // An item read with a linked account's key is changed with that key too.
     let linkedTrackers: ReturnType<LinkedAccountsProvider['trackerAccess']> | null = null;
@@ -5340,6 +5348,10 @@ export async function createApp(opts?: {
       toolReads.again(connectorId);
       void sync.accountChanged(connectorId);
     },
+    // Every tool in the old file now asks to be connected again, so all are looked at together.
+    onNewFile: () => {
+      if (readsAtOnce) sync.syncInBackground('after a new file for keys and sign-ins');
+    },
     setup: {
       read: (id) => toolReads.of(id),
       noSignIn: (id) => unsortable(config, id),
@@ -5455,6 +5467,8 @@ export async function createApp(opts?: {
     foundWorkstreams.stop();
     stopReaders(config);
     pages.close();
+    // A press that waits for Tailscale holds its connection open.
+    ownAddress.close();
     if (syncInterval) clearInterval(syncInterval);
     if (fastWatchInterval) {
       clearInterval(fastWatchInterval);
