@@ -5,9 +5,9 @@ Studio the way a person links two machines in T3. Dusk runs on Laptop, as on a n
 threads are made up, and no machine of the rig can reach the internet.
 
 T3's program is not part of this repository. You give the rig its path, or let it download one from its
-maker. The rig mounts that one file read-only and never puts it into an image. It keeps a copy for
-itself on your computer, because T3 updates itself and deletes older versions, also while a rig runs on
-one.
+maker. The rig mounts it read-only, with the files of T3's own page that lie next to it, and never puts
+them into an image. It keeps a copy for itself on your computer, because T3 updates itself and deletes
+older versions, also while a rig runs on one.
 
 ## Two-minute start
 
@@ -185,7 +185,11 @@ the checkout that commits come from, and `T3_RIG_BASE` for another base image.
   older dates while T3 is stopped. Everything else is made through T3's own interface.
 - After `restart studio`, T3 ends the turns that were running. It takes back an approval that was open,
   and a question can then only be answered with a message. It does the same for a person.
-- T3 has no terminals and no page of its own in the rig.
+- T3 has no terminals in the rig. Its own page is there: `status` names the addresses for this host, and
+  `code laptop` gives a code to sign in with.
+- "Open in T3" on a card leads to `http://127.0.0.1:3773`, the address T3 has on Laptop. On this host that
+  is another T3 or none. Chrome finds Laptop's when you start it with
+  `--host-resolver-rules="MAP 127.0.0.1:3773 127.0.0.1:28011"`, with the port that `status` names.
 - The copies of T3's program are in `~/.cache/t3-rig/programs`, so `--t3 0.1.17` works after T3 deleted
   it. A copy goes when no rig used it for a week.
 - A machine's home is `~/.cache/t3-rig/rigs/<name>/<machine>/home`, with Dusk in `dusk` on Laptop.

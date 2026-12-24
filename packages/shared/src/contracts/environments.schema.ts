@@ -74,7 +74,7 @@ export const t3EnvironmentSchema = z.object({
   routes: z.array(environmentRouteSchema),
 }) satisfies z.ZodType<T3Environment>;
 
-/** How T3 stands, with the state of each machine and none of its addresses. */
+/** How T3 stands, with the state of each machine. Its only addresses are those of T3's own pages. */
 export const t3HealthSchema = z.object({
   state: z.enum(T3_LINK_STATES),
   otherProfile: z.boolean(),
@@ -87,6 +87,11 @@ export const t3HealthSchema = z.object({
     silent: z.boolean(),
     lastSuccessAt: z.string().nullable(),
   })),
+  openIn: z.object({
+    here: environmentIdSchema,
+    app: z.boolean(),
+    machines: z.record(environmentIdSchema, z.object({ linkOut: z.enum(LINK_OUT_TARGETS), pages: z.array(routeHintSchema), linked: z.boolean() })),
+  }).optional(),
 }) satisfies z.ZodType<T3Health>;
 
 export const environmentPatchSchema = t3EnvironmentSchema

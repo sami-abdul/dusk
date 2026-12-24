@@ -17,11 +17,19 @@ export type ServiceProblem =
   | 'unreachable' | 'busy' | 'signed_out' | 'forbidden' | 'unknown_app' | 'refused'
   | 'return_address' | 'unexpected' | 'no_such_tool' | 'tool_failed' | 'too_many' | 'no_site' | 'gone';
 
+/** How long a service is left alone that asks for a pause and does not say for how long. */
+export const USUAL_WAIT_MS = 60_000;
+
 export class ServiceError extends Error {
   /** `answered`: the service did answer, with a fault of its own. */
   constructor(readonly problem: ServiceProblem, readonly retryAfterMs: number | null = null, readonly answered = false) {
     super(`The service call ended with: ${problem}`);
     this.name = 'ServiceError';
+  }
+
+  /** How long the service asks to be left alone. */
+  get waitMs(): number | undefined {
+    return this.retryAfterMs ?? (this.problem === 'busy' ? USUAL_WAIT_MS : undefined);
   }
 
   /** Nothing was decided: the same call may work later. */
@@ -94,21 +102,38 @@ export async function callService(fetchImpl: typeof fetch, url: string, options:
   }
 }
 
-const MAX_WAIT_MS = 60 * 60_000;
+/** A service that asks for more is asked again after this. */
+export const MAX_WAIT_MS = 60 * 60_000;
+/** `X-RateLimit-Reset`, and what others call it, such as `RateLimit-ResetTime` and `X-RateLimit-Requests-Reset`. */
+const LIMIT_RESET = /^((?:x-)?ratelimit-(?:[a-z]+-)*)reset(?:time)?$/;
 
-/** How long the service asks to wait, from `Retry-After` in seconds or as a date. */
-export function retryAfterMs(headers: Headers, nowMs: number): number | null {
-  const raw = headers.get('retry-after')?.trim();
-  if (!raw) return null;
-  const ms = /^\d+$/.test(raw) ? Number(raw) * 1_000 : Date.parse(raw) - nowMs;
-  return Number.isFinite(ms) && ms > 0 ? Math.min(ms, MAX_WAIT_MS) : null;
+/** The time until a date, or a number of seconds from now, or of seconds or milliseconds since 1970. 0 when it is over. */
+function timeUntil(text: string | null, nowMs: number): number {
+  const number = /^\s*\d+\s*$/.test(text ?? '') ? Number(text) : null;
+  // Services round down, so 0 is less than a second.
+  if (number !== null && number < 1e9) return Math.max(1, number) * 1_000;
+  const at = number === null ? Date.parse(text ?? '') : number < 1e12 ? number * 1_000 : number;
+  return Number.isFinite(at) ? Math.max(0, at - nowMs) : 0;
+}
+
+/**
+ * How long the service asks to wait: `Retry-After`, or else the time until the last of its limits that
+ * are used up starts again. An hour at most.
+ */
+export function askedWaitMs(headers: Headers, nowMs: number): number | null {
+  const resets = [...headers].map(([name, value]) => {
+    const limit = LIMIT_RESET.exec(name)?.[1];
+    return limit && headers.get(`${limit}remaining`)?.trim() === '0' ? timeUntil(value, nowMs) : 0;
+  });
+  const ms = timeUntil(headers.get('retry-after'), nowMs) || Math.max(0, ...resets);
+  return ms > 0 ? Math.min(ms, MAX_WAIT_MS) : null;
 }
 
 /** The problem a status names by itself, or null when the body has to say. */
 export function statusProblem(answer: CallAnswer, nowMs: number): ServiceError | null {
   const { status } = answer;
-  if (status === 429) return new ServiceError('busy', retryAfterMs(answer.headers, nowMs));
-  if (status === 408 || status === 425 || status >= 500) return new ServiceError('unreachable', retryAfterMs(answer.headers, nowMs), true);
+  if (status === 429) return new ServiceError('busy', askedWaitMs(answer.headers, nowMs));
+  if (status === 408 || status === 425 || status >= 500) return new ServiceError('unreachable', askedWaitMs(answer.headers, nowMs), true);
   if (status >= 300 && status < 400) return new ServiceError('unexpected');
   return null;
 }

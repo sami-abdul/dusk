@@ -25,6 +25,8 @@ import type {
 } from './types.js';
 import type { WorkspaceRoute } from '../connectors/types.js';
 import { runGhApi } from '../adapters/gh-api.js';
+import { askedWaitMs } from '../connectors/sign-in/http.js';
+import { LESS_OFTEN, lessOftenWords } from '../connectors/sign-in/words.js';
 import { timedRead } from './timed-read.js';
 
 export const MAX_ITEMS_PER_ACCOUNT = 30;
@@ -70,6 +72,8 @@ export interface ReadOutcome {
   read: boolean;
   /** What the row says beside the count, or in place of it: what is missing, or why nothing came. */
   words?: string;
+  /** How long the service asks to be left alone. */
+  waitMs?: number;
 }
 
 export interface LinkedFeedDeps {
@@ -108,12 +112,11 @@ export const fetchLinkedHttp: LinkedHttp = async (req) => {
   } catch {
     body = null;
   }
-  const wholeNumber = (header: string) => {
-    const value = res.headers.get(header);
-    return value && /^\d+$/.test(value) ? Number(value) : undefined;
+  const total = res.headers.get('x-total');
+  return {
+    status: res.status, body, retryAfterMs: askedWaitMs(res.headers, Date.now()) ?? undefined,
+    total: total && /^\d+$/.test(total) ? Number(total) : undefined,
   };
-  const retryAfter = wholeNumber('retry-after');
-  return { status: res.status, body, retryAfterMs: retryAfter && retryAfter * 1000, total: wholeNumber('x-total') };
 };
 
 /** One account's read, stopped when its time is up or the caller no longer wants it. */
@@ -133,7 +136,6 @@ function readAccount(
       async ghApi(path) {
         signal.throwIfAborted();
         const result = await ctx.ghApi(path, signal);
-        // Stopped in the middle, it answers all the same, as if GitHub had failed.
         signal.throwIfAborted();
         return result;
       },
@@ -230,9 +232,10 @@ export async function collectLinkedAccounts(
       raiseSignIn(id, summary);
       continue;
     }
-    outcomes.set(id, { read: !res.error, words: res.error ? res.why : res.note });
+    const why = res.error === LESS_OFTEN ? lessOftenWords(connectorName(id)) : res.why;
+    outcomes.set(id, { read: !res.error, words: res.error ? why : res.note, waitMs: res.waitMs });
     if (res.error) {
-      health.push({ ...unreadHealthCheck(id, res.error, nowIso), detail: res.why ?? null });
+      health.push({ ...unreadHealthCheck(id, res.error, nowIso), detail: why ?? null });
       continue;
     }
     if (res.afterStored) acknowledgements.set(id, res.afterStored);

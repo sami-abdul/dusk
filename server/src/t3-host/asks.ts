@@ -610,6 +610,8 @@ export interface MessageMark {
   plain: PlainAsk | null;
   /** The text of a message that asks for something, which a card shows. */
   text: string | null;
+  /** A card may come from it, or close by it. Most of what an agent writes only tells how it gets on. */
+  forCards: boolean;
   /** The run that wrote it, when T3 says. */
   runId: string | null;
 }
@@ -643,6 +645,9 @@ export interface Aside {
   /** When T3 wrote it, or null while T3 has not shown it. */
   at: number | null;
 }
+
+/** What the history reader looks for in an agent's message: a closing block, a draft, and an answer to one ask of several. */
+const FOR_CARDS = /NEEDS YOU|RUNNING|FAILED|DONE|Draft for|\[Re: /;
 
 export const MAX_MARKS = 200;
 export const time = (value: string | null | undefined) => {
@@ -702,7 +707,8 @@ export function markOf(message: Message, threadId?: string, held?: MessageMark):
     human, agent: message.role === 'assistant', sent, streaming, length, closing, plain,
     // An agent that goes on after its thread moved names itself as the sender.
     byAgent: sent && Boolean(message.linkedSender || (message.senderThreadId && message.senderThreadId !== threadId)),
-    text: closing || plain ? message.text : null, runId: message.runId ?? null,
+    text: closing || plain ? message.text : null,
+    forCards: message.role !== 'assistant' || (finished && FOR_CARDS.test(message.text)), runId: message.runId ?? null,
   };
 }
 
