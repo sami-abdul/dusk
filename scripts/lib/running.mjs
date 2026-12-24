@@ -4,7 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
-import { APP } from './product.mjs';
+import { APP, command } from './product.mjs';
 import { run, tail } from './shell.mjs';
 import { Stop } from './talk.mjs';
 import { isAlive, places, readJson, writeWhole } from './versions.mjs';
@@ -149,7 +149,8 @@ export async function copyAt(port, root) {
 /** How a person stops the copy in another folder. */
 export function howToStop(folder) {
   const [service] = servicesOf(folder);
-  return service ? `run: sh "${folder}/scripts/keep-running.sh" uninstall${service.name === NAME ? '' : ` --name ${service.name}`}` : 'press Ctrl+C in the terminal it runs in.';
+  if (!service) return 'press Ctrl+C in the terminal it runs in.';
+  return `run: ${command(folder, `keep-running.sh uninstall${service.name === NAME ? '' : ` --name ${service.name}`}`)}`;
 }
 
 /** Whether any program has the inbox open. Asking takes the whole file for a moment, which no one else then has. */

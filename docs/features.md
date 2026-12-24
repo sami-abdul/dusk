@@ -1,0 +1,55 @@
+# What Dusk can do
+
+Dusk has four screens, **Needs you**, **Workstreams**, **Comms** and **Health**, and **Settings**. Every screen works in a browser, on a computer and on a phone. [Keyboard shortcuts](shortcuts.md) has all keys.
+
+## Needs you
+
+This is the inbox. Every question an agent asks you is a card here, and so is a run that failed, a tool that lost its sign-in and a task that is due. A card stays open until it is dealt with, also when the agent goes on writing in its thread. Two cards that ask the same become one.
+
+Open a card and you see the whole question with the conversation it comes from. When a card asks several things, you answer each on its own: take the answer the agent proposes, approve, write your own, or leave it open. One key takes every safe proposal at once, and your answers go back to the agent as one message.
+
+The reply field is always there. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread.
+
+Tables, code, pictures and small web pages that an agent sends look as they should. Nothing in a message runs by itself. A web page opens in a closed frame that reaches no network, and a picture from the internet loads only when you ask for it.
+
+You can give a card another priority, or hide it. Dusk offers to remember that as a rule and lists your rules in Settings.
+
+## Comms
+
+One row for each person who writes to you, over all channels, with whose turn it is and since when. Next to the conversation a panel lists what waits on you, what you wait for, which calls took place and which work belongs to that person.
+
+Dusk reads the accounts you connect in **Settings**, such as Gmail, Outlook, Slack and Missive. On a Mac it also reads the chats that the WhatsApp app keeps there, and shows you the steps.
+
+Nothing goes to a person by itself. A reply or a draft leaves only after you slide to confirm.
+
+The number at **Comms** counts the people who wait for an answer from you. Automatic mail, a closing thank you, calls and conversations that are answered or archived do not count. The tab **Waiting on you** lists exactly the people it counts.
+
+Slack can miss a mention in a reply when the first message of that thread is not among the 45 newest posts Dusk has seen in that public channel.
+
+## Workstreams
+
+Your projects in Plane and Linear with their issues, who has them and how far they are, and the GitHub pull requests that belong to them. A label says what each review waits on, such as `Review by you`. [Settings](settings.md#workstreams) says how to connect them.
+
+## Health
+
+Whether your tools, your computers and your subscriptions are in order, and how much of each plan is used. Dusk checks this on its own, so an alert stays when you close the thread that caused it.
+
+## Alerts
+
+Your browser or phone gets an alert when an agent waits for your answer, when a message is ready for you to send, and when you need to sign in again. It also gets one when an agent stopped with an error or Dusk can no longer read one of your tools. An agent that finished a step never sends one.
+
+**Settings** turns alerts on in each browser, lets you choose between these two kinds, and sets your quiet hours. In those only urgent cards alert you, and the others wait until the quiet hours end. An iPhone gets alerts only from a page that is on its Home Screen.
+
+## Dictation
+
+Hold `Space` or press the microphone and speak. Dusk turns speech into text on the computer it runs on, and the sound never leaves it. Dictation needs [uv](https://docs.astral.sh/uv/getting-started/installation/) and [ffmpeg](https://ffmpeg.org/download.html). Then run this once:
+
+```bash
+cd ~/dusk/voice && uv sync
+```
+
+The first time you dictate, Dusk fetches a speech model from Hugging Face.
+
+## Contexts
+
+A context is an area of work, such as one client or one product. You choose in Settings which ones the app shows. A hidden one keeps running in the background and is up to date when you show it again. [Settings](settings.md#contexts) says how to make your own.

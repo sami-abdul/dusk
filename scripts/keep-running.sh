@@ -37,10 +37,6 @@ case "$NAME" in
     ;;
 esac
 
-# What a person types to install this service again.
-INSTALL="scripts/keep-running.sh install"
-[ "$NAME" = "command-inbox" ] || INSTALL="$INSTALL --name $NAME"
-
 # Overridable so tests can run in a scratch HOME without reaching a real service manager.
 OS="${KEEP_RUNNING_OS:-$(uname -s)}"
 SYSTEMCTL="${KEEP_RUNNING_SYSTEMCTL:-systemctl}"
@@ -51,6 +47,24 @@ MARK="Written by scripts/keep-running.sh"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 ENTRY="$ROOT/server/dist/start.js"
+
+# A command of this folder as a person can type it where they are, the same as command() in lib/product.mjs.
+typed() {
+  local short="${ROOT#"$HOME"/}"
+  if [ "$(pwd -P)" = "$ROOT" ]; then
+    echo "sh scripts/$1${2:+ $2}"
+    return
+  fi
+  case "$short" in
+    [!A-Za-z0-9_]* | *[!A-Za-z0-9_./-]*) echo "sh \"$ROOT/scripts/$1\"${2:+ $2}" ;;
+    *) echo "sh ~/$short/scripts/$1${2:+ $2}" ;;
+  esac
+}
+
+# What a person types to install this service again.
+INSTALL="install"
+[ "$NAME" = "command-inbox" ] || INSTALL="$INSTALL --name $NAME"
+INSTALL="$(typed keep-running.sh "$INSTALL")"
 
 # The product name, from the brand file, so a rename reaches this script too.
 APP="$(sed -n "s/^  name: '\(.*\)',\$/\1/p" "$ROOT/packages/shared/src/brand.ts" 2>/dev/null || true)"
@@ -150,7 +164,7 @@ load_mac() {
     if mac_loaded_from && [ "$(canonical "$LOADED_FROM")" = "$(canonical "$plist")" ]; then return 0; fi
     if [ "$SECONDS" -ge "$end" ]; then
       echo "launchd did not take the $NAME job: $said" >&2
-      echo "$APP does not run in the background now. Wait a minute, then run: scripts/keep-running.sh install --name $NAME" >&2
+      echo "$APP does not run in the background now. Wait a minute, then run: $INSTALL" >&2
       exit 1
     fi
     [ -n "$waiting" ] || echo "launchd is not ready for $NAME yet. Trying again for up to $WAIT seconds."
@@ -171,7 +185,7 @@ find_node() {
 
 need_build() {
   if [ ! -f "$ENTRY" ]; then
-    echo "$APP is not built yet. Run: sh scripts/install.sh" >&2
+    echo "$APP is not built yet. Run: $(typed install.sh)" >&2
     exit 1
   fi
 }
