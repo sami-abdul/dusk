@@ -476,16 +476,22 @@ export class PushService {
     return isDue ? news : null;
   }
 
+  /** Names the machine whose one alert tells of a card, or null for a card that alerts by itself. */
+  toldWith(): (card: InboxCard) => string | null {
+    const grouped = new Set(this.grouped());
+    // By its ID, since two machines can have one name.
+    return (card) => (grouped.has(card.id) && linkedSource(card)?.environmentId) || null;
+  }
+
   /**
    * Splits cards into those that alert by themselves, those of each machine that alert together, and those whose day
    * has come. It notes which ones wait for their day, so that they alert then, also after a restart.
    */
   sortOut(cards: readonly InboxCard[], nowDate = new Date()): { alone: InboxCard[]; together: InboxCard[][]; ofTheDay: InboxCard[] } {
-    const grouped = new Set(this.grouped());
+    const machineOf = this.toldWith();
     const quietHours = this.quietHours();
     const alone: InboxCard[] = [];
     const ofTheDay: InboxCard[] = [];
-    // By its ID, since two machines can have one name.
     const machines = new Map<string, InboxCard[]>();
     for (const card of cards) {
       const day = askDay(card, nowDate.getTime(), quietHours);
@@ -498,7 +504,7 @@ export class PushService {
         ofTheDay.push(card);
         continue;
       }
-      const machine = grouped.has(card.id) && linkedSource(card)?.environmentId;
+      const machine = machineOf(card);
       if (!machine) alone.push(card);
       else machines.set(machine, [...(machines.get(machine) ?? []), card]);
     }

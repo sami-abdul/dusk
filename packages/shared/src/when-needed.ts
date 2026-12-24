@@ -5,6 +5,7 @@
  * time zone when omitted).
  */
 
+import type { AskRead } from './contracts/asks.js';
 import type { Needed } from './contracts/needed.js';
 import type { InboxCard, NeedsOperatorItem, RunFailure } from './types.js';
 
@@ -581,6 +582,12 @@ function remainingItemsOf(card: Pick<ScheduleCard, 'askMessageId' | 'items' | 'm
   );
 }
 
+/** Whether the picked plan read that this ask waits for nobody: what is left of it are offers. */
+function waitsForNobody({ askMessageId, metadata }: ScheduleCard): boolean {
+  const read = metadata?.askRead as Partial<AskRead> | undefined;
+  return read?.needsYou === false && (read.askMessageId ?? null) === (askMessageId ?? null);
+}
+
 /** True when an undated card holds nobody up and therefore belongs under `No date` rather than `Today`. */
 export function isNonBlockingUndatedCard(card: ScheduleCard, nowMs = Date.now()): boolean {
   if (card.priority === 'urgent') return false;
@@ -589,7 +596,7 @@ export function isNonBlockingUndatedCard(card: ScheduleCard, nowMs = Date.now())
   // An agent that has stopped is held up by all it asks, also by a review or a merge.
   if (card.kind === 'pr_review' && (!card.threadId || GOES_ON.has(card.metadata?.closingState))) return true;
   if (isOfferCard(card)) return true;
-  if (card.askReading?.needsYou === false) return true;
+  if (card.askReading?.needsYou === false || waitsForNobody(card)) return true;
   const remaining = remainingItemsOf(card);
   if (remaining.length > 0 && remaining.every((item) => item.reading?.kind === 'offer')) return true;
   return false;

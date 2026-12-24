@@ -205,6 +205,14 @@ describe('an ask for a later day', () => {
     });
   });
 
+  it('goes by the day that the picked plan read in the words of the agent', async () => {
+    ask('a', [null]);
+    const { askMessageId, metadata } = store.getCardById('a')!;
+    const needed = { 0: { ...on(TUESDAY), itemHash: hashDecisionItem(itemOf(null)), deadlinePkt: null, deadlineAt: null } };
+    store.updateCardMetadata('a', { ...metadata, askRead: { askMessageId, at: FRIDAY, by: 'Plan', needsYou: true, needed } });
+    expect([await look(), await look(`${TUESDAY}T09:00:00Z`)]).toEqual([[], ['Ask a: Needed today. Pick a date']]);
+  });
+
   it('is one alert with the others of its morning, which names them, and the one for a time of its own comes then', async () => {
     for (const id of ['a', 'b']) ask(id, [on(TUESDAY)]);
     ask('first', [on(TUESDAY, '12:00')]);

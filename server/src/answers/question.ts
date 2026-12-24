@@ -165,6 +165,23 @@ export const safeWords = (text: string, isPasswordAsked = false) => withoutPassw
 /** Whether nothing that may be a password has to be left out of these words. */
 export const saysAll = (text: string) => !safeWords(text).includes(LEFT_OUT);
 
+/** Whether one of these asks wants a password. */
+export const asksForPassword = (items: readonly { ask: string }[]) => items.some(({ ask }) => PASSWORD.test(ask));
+
+/** The person's words with `[redacted]` for each password, code and key in them. All else stays letter by letter, the links too. */
+export function withoutSecrets(text: string, isPasswordAsked: boolean): string {
+  const mark = '[redacted]';
+  const safe = safeWords(text, isPasswordAsked).replaceAll(LEFT_OUT, mark).replaceAll('[code]', mark);
+  // Each word of the text has one there.
+  const words = safe.split(/\s+/);
+  let at = 0;
+  const kept = text.replace(/\S+/g, (word) => {
+    const now = words[at++] ?? mark;
+    return now.includes(mark) ? now : word;
+  });
+  return at === words.length || !text.trim() ? kept : safe;
+}
+
 /** The items of an ask as the plan sees them, by the numbers the person sees. An ask without a list of items is one item. */
 export function itemsOf({ items, summary, recommendedDefault }: Pick<InboxCard, 'items' | 'summary' | 'recommendedDefault'>) {
   if (!items.length) {
@@ -184,7 +201,7 @@ export type AskItem = ReturnType<typeof itemsOf>[number];
 export function answerQuestion(items: readonly (AskItem & { settledBy?: string | null })[], asked: string, before: readonly string[], words: string,
   later: readonly string[] = [], writtenAt = new Date().toISOString()): AnswerQuestion | null {
   if (!items.length || items.length > MOST_ITEMS || words.length > LONGEST.words) return null;
-  const isPasswordAsked = items.some((item) => PASSWORD.test(item.ask));
+  const isPasswordAsked = asksForPassword(items);
   const safe = safeWords(words, isPasswordAsked);
   if (!safe) return null;
   // What the agent quotes is somebody else's, and nobody who writes it a mail has a say in what the person answered.
@@ -204,14 +221,16 @@ export function answerQuestion(items: readonly (AskItem & { settledBy?: string |
   };
 }
 
+/** Goes up when the words below find something in a message that they did not find before. */
+export const ANSWER_QUESTION_VERSION = 2;
 const INSTRUCTION = [
   'A person answers an AI agent that waits for them. "open" is what the agent waits for, each thing with its number and what the agent does if nobody answers.',
   '"agent_wrote" is the message that asked, "person_wrote_before" what the person wrote earlier, "person_writes_now" their newest words.',
   'Say for each number whether the newest words, together with the earlier ones, settle it.',
   '"yes": the agent now has what it waits for on this one and need not ask again. That is a yes or a no, a choice, a value, a go-ahead, taking the default, saying that it is done, dropping it, or telling the agent to do it another way.',
-  '"moved": the person will come back to this one on a day that they name or that follows from their words, such as "move to Tuesday next week", "not before Monday", "after the holidays, on 4 January", "remind me on the 31st" or "tomorrow".',
-  'Give that day in "day" as YYYY-MM-DD, counted from "written_at", the date and time where the person is, and in "time" as HH:MM the time, but only when they name one. Leave both empty for all others. A line such as "move to Tuesday" moves what the agent waits for. When the thing itself is what gets another date, as in an answer to "On which day shall I send it?", the agent has its answer, so that is "yes".',
-  '"no": the words do not speak of this one, only ask something, put it off without a day ("later", "soon", "let me think") or make it wait for something that is still open.',
+  '"moved": the person puts this one off and will come back to it. That is to a day that they name or that follows from their words, such as "move to Tuesday next week", "not before Monday", "after the holidays, on 4 January", "remind me on the 31st" or "tomorrow", or without a day, such as "not now", "later", "soon", "let me think" or "I will come back to it".',
+  'Give that day in "day" as YYYY-MM-DD, counted from "written_at", the date and time where the person is, and in "time" as HH:MM the time, but only when they name one. Leave both empty when they name no day, and for all others. A line such as "move to Tuesday" moves what the agent waits for. When the thing itself is what gets another date, as in an answer to "On which day shall I send it?", the agent has its answer, so that is "yes".',
+  '"no": the words do not speak of this one, only ask something, or make it wait for something that is still open.',
   '"unsure": nothing tells which of the two.',
   'How to tell what is meant:',
   'Words for all of them ("all defaults", "yes to everything", "all five are fine") settle each one they fit.',
@@ -228,7 +247,7 @@ const INSTRUCTION = [
 const ASKED_LATER = '"asked_later" is what the agent asked after that message and waits for as well. Words that fit it too, such as a bare yes, ' +
   'are meant for it: they settle nothing here, unless they name what they are about.';
 const SETTLED_BEFORE = '"settled_before" is what the person has answered already, each with their words in "they_said". Give each of these numbers too. ' +
-  '"open_again": the newest words ask something about it, take it back or put it off. "moved": they put it off to a day. "yes": they give it another answer. ' +
+  '"open_again": the newest words ask something about it or take it back. "moved": they put it off, to a day or without one. "yes": they give it another answer. ' +
   '"unsure": anything else, such as thanks or words about something else. Never "no". Leave "words" empty for "open_again".';
 
 /** What goes out. The texts of others come last, as quoted JSON. */
@@ -334,8 +353,8 @@ function settledBy(quote: string, words: string, number: number, numbers: Readon
 
 /**
  * What an answer of the plan comes to, by item number. A number it left out is unsure, and so is a "yes" whose words settle
- * nothing. One that was moved to no later day, or by words that the person did not write so, has no new day, but its ask stays as
- * for any that was moved. An item is open again only when earlier words had settled it. This holds for every answer, also for one
+ * nothing. One that was put off without a day, to no later one, or by words that the person did not write so, has no new day, but its
+ * ask stays as for any that was moved. An item is open again only when earlier words had settled it. This holds for every answer, also for one
  * of a stand-in.
  */
 export function checked(question: AnswerQuestion, reading: AnswerReading): Map<number, Verdict> {

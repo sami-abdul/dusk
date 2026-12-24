@@ -314,7 +314,7 @@ const YOU = /\byou(?:rs?|'\w+)?\b|(?<!\p{L})(?:dich|dir|deine?\p{L}?|ti|usted|to
  * What somebody else asked, or the person before, as the agent tells it: "The customer wrote: Can you send the invoice
  * again?" After "as you asked:" and "Here is what you asked for:" the agent speaks for itself.
  */
-const REPORTED = new RegExp("^(?!.*\\b(?:i|(?:as|like|what|which|that|all|everything) you) (?:\\w+ )?(?:wrote|asked)\\b|.*\\byou asked (?:me |us )?(?:to|for)\\b)"
+export const REPORTED = new RegExp("^(?!.*\\b(?:i|(?:as|like|what|which|that|all|everything) you) (?:\\w+ )?(?:wrote|asked)\\b|.*\\byou asked (?:me |us )?(?:to|for)\\b)"
   + "[^:]{1,60}\\b(?:(?:wrote|writes)(?! about\\b)|(?:asked|asks)(?!(?: (?:me|us|you|them))? (?:for|to|about)\\b)|replied(?! with\\b)|commented(?! on\\b))(?: [^:]{1,30})?: |^(?:and |so )?your (?:\\w+ )?question(?: \\w+)?: ");
 /** The agent tells what was asked before: "You asked whether it is safe?" A question about "the address you mentioned" is its own. */
 const TOLD = new RegExp('^(?:(?:and|so|but|then|now|also|first) )*(?:you (?:\\w+ )?(?:asked|wanted to know|wondered)(?: me| us)?'

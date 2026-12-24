@@ -272,6 +272,8 @@ describe('when-needed schedule rules', () => {
       ['undated linked item', { kind: 'linked_item', items: [] }, 'no_date'],
       ['maintenance offer', { kind: 'connector_alert', metadata: { checkId: 'maintenance-plan' }, items: [] }, 'no_date'],
       ['report with needsYou false', { kind: 'decision', askReading: { id: 'r1', title: 'Done', needsYou: false, by: 'p', at: '2026-12-24T08:00:00Z' }, items: [item()] }, 'no_date'],
+      ['ask that a plan read as one that waits for nobody', { kind: 'decision', askMessageId: 'ask-1', metadata: { askRead: { askMessageId: 'ask-1', needsYou: false, needed: {} } }, items: [item()] }, 'no_date'],
+      ['newer ask than the one that a plan read', { kind: 'decision', askMessageId: 'ask-2', metadata: { askRead: { askMessageId: 'ask-1', needsYou: false, needed: {} } }, items: [item()] }, 'today'],
       ['offer-only reading items', {
         kind: 'decision',
         items: [item({

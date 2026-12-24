@@ -27,6 +27,7 @@ import type { LetInAs } from './own-devices.js';
 import { latestTime } from './person-time.js';
 import { closedByThread, linkedSource } from './t3-host/linked-source.js';
 import { TriedAnswers } from './t3-host/tried-answers.js';
+import { AskReadings } from './asks/readings.js';
 import {
   parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
 } from './collectors/tracker-ownership.js';
@@ -81,8 +82,8 @@ function asksIn(itemsJson: string | null): string[] {
   }
 }
 
-/** A card that opens, or that something else closes, is no longer closed by the person's words. */
-const NOT_BY_WORDS = "metadata_json = json_remove(metadata_json, '$.closedByWords')";
+/** A card that opens, or that something else closes, is no longer closed by the person's words, or by what a plan read. */
+const NOT_BY_WORDS = "metadata_json = json_remove(metadata_json, '$.closedByWords', '$.closedByReading')";
 
 /** The answers a card has, and beside them those its reader brings for items that nobody has touched on it. */
 function withOthers(kept: ReturnType<typeof extractDecisionProgress>, input: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>) {
@@ -341,6 +342,8 @@ export class Store {
   readonly db: DatabaseSync;
   /** Answers to questions of T3 that set out, until T3 says what became of them. */
   readonly answers: TriedAnswers;
+  /** What the picked plan read in the conversations behind the cards. */
+  readonly asksRead: AskReadings;
   private txDepth = 0;
   private readonly keptCards: KeptRows<InboxCard>;
   private readonly keptComms: KeptRows<CommsItem>;
@@ -366,6 +369,7 @@ export class Store {
     this.db.exec('PRAGMA synchronous = NORMAL;');
     this.migrate();
     this.answers = new TriedAnswers(this.db);
+    this.asksRead = new AskReadings(this.db);
     keepStatements(this.db);
     this.keptCards = new KeptRows(this.db, 'cards', (row) => this.rowToCard(row));
     this.keptComms = new KeptRows(this.db, 'comms_items', (row) => this.rowToComms(row));
@@ -1052,6 +1056,7 @@ export class Store {
       )
       .run({ cutoff });
     this.answers.prune(retentionDays);
+    this.asksRead.prune(retentionDays);
     // The thread history remains pageable after card archival. Keep its attribution receipts.
     return Number(res.changes);
   }
@@ -1732,6 +1737,12 @@ export class Store {
     this.updateCardColumns(id, { ...next, updated_at: nextCardVersion(card.updatedAt) });
   }
 
+  /** The items of a card as its reader filed them, without the days that a plan or the person gave them. */
+  filedItems(id: string): InboxCard['items'] {
+    const row = this.db.prepare('SELECT * FROM cards WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return row ? this.rowToCard({ ...row, metadata_json: '{}' }).items : [];
+  }
+
   updateCardMetadata(id: string, metadata: Record<string, unknown>): InboxCard | null {
     const row = this.db.prepare('SELECT * FROM cards WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     if (!row) return null;
@@ -2017,6 +2028,8 @@ export class Store {
           ? { answeredDecisions: withOthers(preserved, input) }
           : {}),
         ...(keepStatus && existing.metadata.closedByWords ? { closedByWords: existing.metadata.closedByWords } : {}),
+        ...(keepStatus && existing.metadata.closedByReading ? { closedByReading: existing.metadata.closedByReading } : {}),
+        ...(sameAskMessage && existing.metadata.askRead ? { askRead: existing.metadata.askRead } : {}),
         ...(changedItemIndices ? { changedItemIndices } : {}),
       };
       if (finalStatus === 'done') {
@@ -3652,6 +3665,13 @@ export class Store {
       );
       for (const row of rows) insert.run(...row, stood(String(row[0]), String(row[1])));
     });
+  }
+
+  /** When something happened last in each of these threads of this computer, and whether its agent works, by the last read. */
+  threadActivity(threadIds: ReadonlySet<string>): Map<string, { at: string; isRunning: boolean }> {
+    const rows = this.db.prepare('SELECT thread_id, last_activity_at, has_active_run FROM workstreams WHERE thread_id IN (SELECT value FROM json_each(?))')
+      .all(JSON.stringify([...threadIds])) as { thread_id: string; last_activity_at: string; has_active_run: number }[];
+    return new Map(rows.map((row) => [row.thread_id, { at: row.last_activity_at, isRunning: Boolean(row.has_active_run) }]));
   }
 
   listWorkstreams(): Workstream[] {
