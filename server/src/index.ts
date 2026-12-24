@@ -3141,11 +3141,15 @@ export async function createApp(opts?: {
       // This answers no question of the same thread, so one still waits after it. Whatever the person writes sends a failed run on.
       const waiting = environments.openAsks().find(({ environmentId, threadId, card }) =>
         environmentId === piece.environmentId && threadId === piece.threadId && card.kind !== 'failed_run')?.card;
-      const openAsk = waiting ? linkedSource(waiting)?.askId ?? waiting.askMessageId ?? null : null;
+      const source = waiting ? linkedSource(waiting) : null;
+      const openAsk = source?.askId ?? waiting?.askMessageId ?? null;
+      // One that T3 itself waits for is answered as a question alone, and no message takes the place of that.
+      const comesFirst = source?.request || waiting?.metadata.t3RuntimeRequest
+        ? new HostError('The agent waits for your answer to something else there first. Answer that, then send this again.', 409) : null;
       const words = withReplyContext({ title: piece.thread, summary: piece.what, askCreatedAt: piece.at, buriedTurns: 0 }, withParts(message), openAsk !== null);
       const sent = await sendByName(req, reply, {
         attempt, ids, earlier, words, openAsk, to: { threadId: thread, askMessageId: null },
-        refused: environments.machineKeepsBack(piece.environmentId, piece.machine),
+        refused: environments.machineKeepsBack(piece.environmentId, piece.machine) ?? comesFirst,
         send: () => environments.write(piece, words, ids, () => {
           finished.look();
           return finished.find(id)?.isNewest ? null : new HostError('The agent has finished something newer there. Nothing was sent. Look at that first.', 409);
