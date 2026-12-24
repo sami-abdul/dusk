@@ -50,9 +50,12 @@ export function messageWorkspace(config: Pick<RuntimeConfig, 'workspaces'>, rout
   return routedWorkspaces(config, route)[0] ?? fallbackWorkspaceId(config);
 }
 
-/** Names an account on its cards without saying whose it is. Null when the service did not say. */
-export const linkedAccountMark = ({ connectorId, account }: Pick<LinkedCredential, 'connectorId' | 'account'>): string | null =>
-  account && createHash('sha256').update(JSON.stringify([connectorId, account])).digest('hex').slice(0, 16);
+/**
+ * Names an account on its cards without saying whose it is. One the service gave no name goes by its
+ * connection, as nothing else tells it from the next one.
+ */
+export const linkedAccountMark = ({ connectorId, account, generation }: Pick<LinkedCredential, 'connectorId' | 'account' | 'generation'>): string =>
+  createHash('sha256').update(JSON.stringify([connectorId, account ?? generation ?? null])).digest('hex').slice(0, 16);
 
 export const linkedItemTitle = ({ reason, title }: Pick<LinkedItem, 'reason' | 'title'>) => `${reason}: ${title}`;
 

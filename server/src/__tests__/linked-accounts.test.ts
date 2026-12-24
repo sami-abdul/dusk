@@ -404,6 +404,17 @@ describe('credentials from the connector store', () => {
     ]);
     expect(list[1].settings).toEqual({ workspace: 'team' });
   });
+
+  it('tells two accounts apart by the ID or the name the service gives, and knows when it gives neither', () => {
+    const tokenStore = new EncryptedTokenStore({ vaultDir: null, masterKey: crypto.randomBytes(32) });
+    const connectorStore = new ConnectorStore(':memory:');
+    tokenStore.setToken(token('github'));
+    // Two people can have this name at GitLab.
+    tokenStore.setToken(token('gitlab', { authMode: 'remote_oauth', accountLabel: 'Dana Reyes', signIn: { accountId: '7' } as StoredOAuthToken['signIn'] }));
+    tokenStore.setToken(token('outlook-zoho', { accountLabel: 'Outlook OAuth' }));
+    const accounts = new Map(connectorCredentialSource({ connectorStore, tokenStore }).list().map((c) => [c.connectorId, c.account]));
+    expect(accounts).toEqual(new Map([['github', 'me@github'], ['gitlab', '7'], ['outlook-zoho', null]]));
+  });
 });
 
 describe('Linear and Plane take a linked key only when no settings file has one', () => {
@@ -1190,14 +1201,14 @@ describe('follow-ups from the account-swap review', () => {
     const store = new Store(path.join(root, 'inbox.sqlite'));
     const mk = (site: string) => linkedItemCard(
       { connectorId: 'jira', externalId: `${site}/T-1`, reason: 'Due', title: 'T-1', where: null, url: `https://${site}/browse/T-1`, from: null, updatedAt: null },
-      'workspace-a', new Date().toISOString());
+      'workspace-a', new Date().toISOString(), 'dana');
     const a = mk('a.test');
     const b = mk('b.test');
     const first = store.upsertCard(a).card;
     store.updateCardStatus(first.id, 'done');
     store.upsertCard(b);
     // A full read of site B says nothing about site A's items.
-    store.resolveStaleLinkedItems(new Set([b.fingerprint]), new Set(['jira']), new Map([['jira', { scope: 'b.test/', account: null }]]));
+    store.resolveStaleLinkedItems(new Set([b.fingerprint]), new Set(['jira']), new Map([['jira', { scope: 'b.test/', account: 'dana' }]]));
     expect(store.upsertCard(a).card.status).toBe('done');
   });
 
@@ -1206,10 +1217,10 @@ describe('follow-ups from the account-swap review', () => {
     const store = new Store(path.join(root, 'inbox.sqlite'));
     const card = linkedItemCard(
       { connectorId: 'gitlab', externalId: 'git.example.test/sub/todo-1', reason: 'To do', title: 't', where: null, url: 'https://git.example.test/sub/x', from: null, updatedAt: null },
-      'workspace-a', new Date().toISOString());
+      'workspace-a', new Date().toISOString(), 'dana');
     const stored = store.upsertCard(card).card;
     store.updateCardStatus(stored.id, 'done');
-    store.resolveStaleLinkedItems(new Set(), new Set(['gitlab']), new Map([['gitlab', { scope: 'git.example.test/', account: null }]]));
+    store.resolveStaleLinkedItems(new Set(), new Set(['gitlab']), new Map([['gitlab', { scope: 'git.example.test/', account: 'dana' }]]));
     expect(store.upsertCard(card).card.status).toBe('done');
   });
 

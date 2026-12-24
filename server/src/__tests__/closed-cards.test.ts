@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { linkedItemCard } from '../linked-accounts/index.js';
 import { accountsBench, type AccountsBench } from './fakes/bench.js';
-import { make, type FakeRequest, type ServiceId } from './fakes/services.js';
+import { make, slackTs, type FakeRequest, type ServiceId } from './fakes/services.js';
 
 /** Cards the person closed, and changes to tracker items, over a disconnect and other accounts. Every service is made up. */
 
 let bench: AccountsBench;
 afterEach(async () => {
   await bench?.close();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -16,11 +17,31 @@ afterEach(async () => {
 const cardsWith = (text: string) => bench.store.listCards().filter((card) => card.title.includes(text));
 const statusOf = (text: string) => cardsWith(text).map((card) => card.status);
 
-/** Closes a card the way the screen does. */
-async function close(text: string) {
+/** Closes, hides or snoozes a card the way the screen does. */
+async function change(text: string, payload: { status: string; snoozedUntil?: string }) {
   const [card] = cardsWith(text);
-  const res = await bench.app.inject({ method: 'POST', url: `/api/cards/${card.id}/status`, payload: { status: 'done' } });
+  const res = await bench.app.inject({ method: 'POST', url: `/api/cards/${card.id}/status`, payload });
   expect(res.statusCode).toBe(200);
+}
+const close = (text: string) => change(text, { status: 'done' });
+
+/** Lee has a GitHub account of their own. `asked` is whether GitHub asks Lee for the same reviews. */
+function meetLee(asked: () => boolean) {
+  bench.services.services.github.instead = (req) => {
+    if (!req.headers.get('authorization')!.endsWith('key-of-lee')) return undefined;
+    if (req.url.pathname === '/user') return { body: { login: 'lee-park' } };
+    return asked() ? undefined : { body: { total_count: 0, items: [] } };
+  };
+}
+const LEE = { apiKey: 'key-of-lee' };
+
+/** The item leaves its service for one read, and comes back. */
+async function goneAndBack(id: 'github' | 'outlook-zoho') {
+  const list = id === 'github' ? bench.services.github.review : bench.services.outlook.messages;
+  const items = list.splice(0);
+  await bench.sync.syncNow(true);
+  list.push(...items);
+  await bench.sync.syncNow(true);
 }
 
 /** Connects an account and waits until it was read. */
@@ -48,15 +69,28 @@ describe('a card the person closed stays closed while its item is still open at 
     expect(statusOf(title)).toEqual(['done']);
   });
 
-  it('and one that was open comes back open after a disconnect', async () => {
+  it.each([['github', 'Pull request 1'], ['missive', 'Question 1']] as const)('and one that was open comes back open after a disconnect of %s', async (id, title) => {
     bench = await accountsBench();
     bench.services.fill();
-    await read('github');
-    await bench.disconnect('github');
+    await read(id);
+    await bench.disconnect(id);
     await bench.tick();
-    expect(statusOf('Pull request 1')).toEqual(['done']);
-    await read('github');
-    expect(statusOf('Pull request 1')).toEqual(['open']);
+    expect(statusOf(title)).toEqual(['done']);
+    await read(id);
+    expect(statusOf(title)).toEqual(['open']);
+  });
+
+  it.each([['github', 'Pull request 1'], ['missive', 'Question 1']] as const)('and one that was snoozed comes back snoozed after a disconnect of %s', async (id, title) => {
+    bench = await accountsBench();
+    bench.services.fill();
+    await read(id);
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    await change(title, { status: 'snoozed', snoozedUntil: until });
+    await bench.disconnect(id);
+    await bench.tick();
+    expect(cardsWith(title)).toEqual([expect.objectContaining({ status: 'done', snoozedUntil: null })]);
+    await read(id);
+    expect(cardsWith(title)).toEqual([expect.objectContaining({ status: 'snoozed', snoozedUntil: until })]);
   });
 
   it.each([
@@ -78,15 +112,92 @@ describe('a card the person closed stays closed while its item is still open at 
     expect(statusOf(title)).toEqual(['done']);
   });
 
-  it('and opens again once the item was gone for the same account and came back', async () => {
+  it('over a visit to an account that was asked the same, and is no more', async () => {
+    bench = await accountsBench();
+    bench.services.fill();
+    let asked = true;
+    meetLee(() => asked);
+    await read('github');
+    await close('Pull request 1');
+    await read('github', LEE);
+    asked = false;
+    await bench.sync.syncNow(true);
+    await read('github');
+    expect(statusOf('Pull request 1')).toEqual(['done']);
+  });
+
+  it('over a visit to another mailbox, though Outlook names neither', async () => {
+    bench = await accountsBench();
+    bench.services.fill();
+    await read('outlook-zoho');
+    await close('Mail 1');
+    const mails = bench.services.outlook.messages.splice(0);
+    await read('outlook-zoho');
+    bench.services.outlook.messages.push(...mails);
+    await read('outlook-zoho');
+    expect(statusOf('Mail 1')).toEqual(['done']);
+  });
+
+  it('over a visit to another account, when an earlier version closed it and noted no account', async () => {
+    bench = await accountsBench();
+    bench.services.fill();
+    meetLee(() => false);
+    await read('github');
+    await close('Pull request 1');
+    bench.store.db.exec("UPDATE cards SET metadata_json = json_remove(metadata_json, '$.linkedAccount')");
+    await read('github', LEE);
+    await read('github');
+    expect(statusOf('Pull request 1')).toEqual(['done']);
+  });
+
+  it.each([
+    ['github', 'Pull request 1', 'done', () => bench.services.github.review.pop()],
+    ['github', 'Pull request 1', 'hidden', () => bench.services.github.review.pop()],
+    ['missive', 'Question 1', 'done', () => bench.services.missive.conversations.pop()],
+    ['slack', 'Direct message', 'done', () => bench.services.slack.channels[0].messages.push({ ts: slackTs(0), user: bench.services.slack.me, text: 'Yes' })],
+  ] as const)('for as long as %s lists %s, and goes a month after it was %s once that ends', async (id, title, status, end) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    bench.services.fill();
+    await read(id);
+    await change(title, { status });
+    vi.setSystemTime(Date.now() + 31 * 86_400_000);
+    for (let round = 0; round < 2; round++) await bench.sync.syncNow(true);
+    expect(statusOf(title)).toEqual([status]);
+    end();
+    for (let round = 0; round < 2; round++) await bench.sync.syncNow(true);
+    expect(statusOf(title)).toEqual([]);
+  });
+
+  it.each([['github', 'Pull request 1'], ['outlook-zoho', 'Mail 1']] as const)('and opens again once the item was gone for the same account of %s and came back', async (id, title) => {
+    bench = await accountsBench();
+    bench.services.fill();
+    await read(id);
+    await close(title);
+    await goneAndBack(id);
+    expect(statusOf(title)).toEqual(['open']);
+  });
+
+  it('and opens again for a person who connected in another way while the item was gone', async () => {
     bench = await accountsBench();
     bench.services.fill();
     await read('github');
     await close('Pull request 1');
     const asked = bench.services.github.review.splice(0);
-    await bench.sync.syncNow(true);
+    // The same account, which goes by another name with another key.
+    bench.services.services.github.instead = (req) => (req.url.pathname === '/user' ? { body: { login: 'dana@example.test' } } : undefined);
+    await read('github', { apiKey: 'another-key' });
     bench.services.github.review.push(...asked);
     await bench.sync.syncNow(true);
+    expect(statusOf('Pull request 1')).toEqual(['open']);
+  });
+
+  it('and opens at once when the item of a snoozed card was gone and came back', async () => {
+    bench = await accountsBench();
+    bench.services.fill();
+    await read('github');
+    await change('Pull request 1', { status: 'snoozed', snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() });
+    await goneAndBack('github');
     expect(statusOf('Pull request 1')).toEqual(['open']);
   });
 

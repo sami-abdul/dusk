@@ -16,6 +16,7 @@ export interface LinkedCredential {
   token: string | null;
   /** Non-secret settings stored beside a pasted key, such as a Jira site or a GitLab address. */
   settings: Record<string, string>;
+  /** Tells this account from others of the same service, by its ID or name there. Null when the service gave neither. */
   account: string | null;
   /**
    * The connector's generation when the credential was listed. Each connect and disconnect starts a
@@ -113,10 +114,10 @@ export interface OldLinkedCard {
   title: string;
 }
 
-/** Whose items a whole read listed: the sites it read, and a name for the account, null when that is not known. */
+/** Whose items a whole read listed: the sites it read, and the mark of the account. */
 export interface LinkedReadFrom {
   scope?: string | LinkedSites;
-  account: string | null;
+  account: string;
 }
 
 export interface LinkedReadResult {
