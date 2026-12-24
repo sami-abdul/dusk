@@ -447,10 +447,10 @@ const DEFERRAL_STANDALONE_RE =
   /^(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?)|hold\s+(?:off|on)|on\s+hold|(?:please\s+)?wait(?:\s+(?:a\s+(?:bit|sec|moment)|for\s+now))?|later(?:\s+today)?|tomorrow|tbd|undecided|decide\s+(?:later|tomorrow))[.!,\s]*$/i;
 
 const DEFERRAL_HOLD_CORE_PATTERN =
-  String.raw`(?:(?:put(?:ting)?|placing)\s+(?:(?![\s.!?;])[^.!?;]{1,35}\s+)?on\s+hold\b|on\s+hold(?=[.!?,;:\s]*$|\s+(?:for\s+now|until\b|till\b|please\b))|hold\s+off|hold(?:ing)?\s+on(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|please|just|let['’]?s|let\s+us|we\s+should|i['’]?ll|we['’]?ll|will)\s+))hold(?:ing)?(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?![\s.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now|pending|open)\b)`;
+  String.raw`(?:(?:put(?:ting)?|placing)\s+(?:(?![\s.!?;])[^.!?;]{1,35}\s+)?on\s+hold\b|on\s+hold(?=[.!?,;:\s]*$|\s+(?:for\s+now|until\b|till\b|please\b))|hold\s+off|hold(?:ing)?\s+on(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|actually|please|just|let['’]?s|let\s+us|we\s+should|i['’]?ll|we['’]?ll|will)\s+))hold(?:ing)?(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?![\s.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now|pending|open)\b)`;
 
 const DEFERRAL_BASE_CORE_PATTERN =
-  String.raw`(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|no\s+(?:decision|choice|answer|call)(?=[.!?,;:\s]*$|\s+(?:yet|for\s+now|right\s+now|so\s+far|from\s+me|at\s+the\s+moment|on\b|for\b|about\b|regarding\b))|(?:more|additional|extra|some)\s+(?:context|info(?:rmation)?|details?|background|clarity)(?=[.!?,;:\s]*$|\s+(?:please|first|before\b))|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity|explanation)\b|(?:give|send|share|provide)\s+(?:me|us)\s+(?:more\s+|some\s+|additional\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity)\b|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind)\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+a\s+(?:choice|decision)|make\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind|make\s+up\s+(?:my|our)\s+mind)\b|(?:do\s+not|don['’]?t)\s+[a-z]+\b[^.!?;]{0,45}\byet\b|(?:is|are|stays?|remains?)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|(?:leave|keep)\s+(?:(?![\s.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?paus(?:e|ing)(?=[.!,\s]*$|\s+\S)|(?:please\s+)?wait(?:ing)?(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\b|on\b|until\b|till\b))|on\s+my\s+way\b|away\s+from\s+(?:my\s+|the\s+)?(?:laptop|computer|desk|keyboard)\b|be\s+(?:right\s+)?back\s+in\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|gonna|going\s+to))|\bwill)\s+(?:do|handle|check|look\s+at|take\s+care\s+of|answer|reply(?:\s+to)?|review|decide(?:\s+on)?|pick|choose|select|send|merge|deploy|ship|approve|confirm)\s+(?:it|this|that|them)\s+(?:in\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment|few\s+(?:secs?|seconds?|mins?|minutes?|hours?))|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+(?:secs?|seconds?|mins?|minutes?|hours?|days?))|later|soon|shortly|tomorrow|tonight|next\s+week|after\b|once\b|when\b)|(?:i|we)(?:['’]?ll|\s+(?:will|can|need\s+to|want\s+to|should|have\s+to|gonna|going\s+to|am\s+going\s+to|are\s+going\s+to|'m\s+going\s+to|'re\s+going\s+to))\s+(?:(?:decide|pick|choose|select|answer|reply|approve|confirm|proceed|go\s+ahead)(?=[.!,\s]*$|\s+(?:(?:on|about|between|for)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|shortly|next\s+week|after\b|once\b|when\b|in\s+(?:a\s+|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+)|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|consider\b|weigh\b|mull\b|think\s+(?:about|over|through)\b|check\s+(?:in\s+)?with\b|come\s+back\s+to\b|let\s+you\s+know\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:(?:it|this|that)\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|select|approve|answer|commit)\b|(?:(?:please|just)\s+)?(?:explain|summarize|compare|describe|outline|list|walk\s+(?:me|us)\s+through|show(?:\s+(?:me|us))?)\s+(?:(?:the|both|all|these|those|each)\s+)?(?:options?|choices?|trade-?offs?|pros\s+and\s+cons|risks?|differences?|implications?|impact|details?|alternatives?|option\s+[a-z0-9])\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check(?:\s+first|\s+with\b)?|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:(?:this|it|that)\s+)?(?:later|tomorrow|tonight|next\s+week|after\b)|(?:decide|pick|choose|select)\s+(?:later|tomorrow|tonight|next\s+week)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?:ring)?(?=[.!,\s]*$|\s+(?!to\s+(?:you|your)\b)\S))`;
+  String.raw`(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|no\s+(?:decision|choice|answer|call|verdict)(?=[.!?,;:\s]*$|\s+(?:yet|for\s+now|right\s+now|so\s+far|from\s+me|at\s+the\s+moment|on\b|for\b|about\b|regarding\b))|no\s+preference\s+(?:yet|so\s+far)\b|(?:more|additional|extra|some)\s+(?:context|info(?:rmation)?|details?|background|clarity)(?=[.!?,;:\s]*$|[,\s]+please\b|\s+(?:first|before\b))|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity|explanation)\b|(?:give|send|share|provide)\s+(?:me|us)\s+(?:more\s+|some\s+|additional\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity)\b|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind)\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+a\s+(?:choice|decision)|make\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind|make\s+up\s+(?:my|our)\s+mind)\b|(?:do\s+not|don['’]?t)\s+[a-z]+\b[^.!?;]{0,45}\byet\b|(?:is|are|stays?|remains?)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|(?:leave|keep)\s+(?:(?![\s.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?paus(?:e|ing)(?=[.!,\s]*$|\s+\S)|(?:please\s+)?wait(?:ing)?(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\b|on\b|until\b|till\b))|on\s+my\s+way\b|away\s+from\s+(?:my\s+|the\s+)?(?:laptop|computer|desk|keyboard)\b|be\s+(?:right\s+)?back\s+in\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|gonna|going\s+to))|\bwill)\s+(?:do|handle|check|look\s+at|take\s+care\s+of|answer|reply(?:\s+to)?|review|decide(?:\s+on)?|pick|choose|select|send|merge|deploy|ship|approve|confirm)\s+(?:it|this|that|them)\s+(?:in\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment|few\s+(?:secs?|seconds?|mins?|minutes?|hours?))|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+(?:secs?|seconds?|mins?|minutes?|hours?|days?))|later|soon|shortly|tomorrow|tonight|next\s+week|after\b|once\b|when\b)|(?:i|we)(?:['’]?ll|\s+(?:will|can|need\s+to|want\s+to|should|have\s+to|gonna|going\s+to|am\s+going\s+to|are\s+going\s+to|'m\s+going\s+to|'re\s+going\s+to))\s+(?:(?:decide|pick|choose|select|answer|reply|approve|confirm|proceed|go\s+ahead)(?=[.!,\s]*$|\s+(?:(?:on|about|between|for)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|shortly|next\s+week|after\b|once\b|when\b|in\s+(?:a\s+|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+)|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|consider\b|weigh\b|mull\b|think\s+(?:about|over|through)\b|check\s+(?:in\s+)?with\b|come\s+back\s+to\b|let\s+you\s+know\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:(?:it|this|that)\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|select|approve|answer|commit)\b|(?:(?:please|just)\s+)?(?:explain|summarize|compare|describe|outline|list|walk\s+(?:me|us)\s+through|show(?:\s+(?:me|us))?)\s+(?:(?:the|both|all|these|those|each)\s+)?(?:options?|choices?|trade-?offs?|pros\s+and\s+cons|risks?|differences?|implications?|impact|details?|alternatives?|option\s+[a-z0-9])\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check(?:\s+first|\s+with\b)?|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:(?:this|it|that)\s+)?(?:later|tomorrow|tonight|next\s+week|after\b)|(?:decide|pick|choose|select)\s+(?:later|tomorrow|tonight|next\s+week)|park\s+(?:this|that|it)\s+for\s+now|need\s+(?:a\s+(?:bit|little)\s+)?more\s+time(?:\s+to\s+decide)?|need\s+(?:some\s+)?time\s+to\s+(?:decide|think|check|review|read|look|consider|discuss|compare|choose|pick)\b|need\s+to\s+(?:think|discuss)(?=[.!?,;\s]*$|\s+(?:it|this|that|first)\b)|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?:ring)?(?=[.!,\s]*$|\s+(?!to\s+(?:you|your)\b)\S))`;
 
 const DEFERRAL_BASE_RE = new RegExp(String.raw`\b${DEFERRAL_BASE_CORE_PATTERN}\b`, 'i');
 const DEFERRAL_HOLD_RE = new RegExp(String.raw`\b${DEFERRAL_HOLD_CORE_PATTERN}\b`, 'i');
@@ -481,12 +481,39 @@ function stripDeferralPhraseClauses(text: string): string {
 const TRAILING_HARD_BLOCK_OR_REVERSAL_RE =
   /\b(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that|hold\b|on\s+hold\b|wait(?:ing)?\b|paus(?:e|ing)\b|defer(?:ring)?\b|park(?:ing)?\b|not\s+(?:yet|now|sure|ready|decided|chosen)\b|haven['’]?t\s+(?:decided|chosen|picked)\b|have\s+not\s+(?:decided|chosen|picked)\b|no\s+(?:decision|choice|answer)\b|(?:do\s+not|don['’]?t)\s+(?:act|proceed|send|merge|deploy|ship|do|start|run)\b|(?:keep|leave)\b[^.!?;]{0,30}\b(?:open|pending|on\s+hold|paused)\b|let\s+me\s+(?:check|review|think|see|verify|confirm|decide)\b|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should|going\s+to))\s+(?:decide|choose|pick|select|approve)\b)/i;
 
-function evaluateDecisionDeferralUnquoted(unquoted: string): {
+/** A second thought that starts a sentence or a clause. */
+const SECOND_THOUGHT_RE =
+  /(?:[.!?;,:—–]["'”’)\]]*\s*|\s-+\s+|\n\s*|\b(?:and|but|no|oh|hmm+|sorry|wait)\s+)(?:actually|never\s*mind|on\s+second\s+thoughts?|scratch\s+that)\b[\s,.!;:—–-]*/gi;
+/** Speaks of waiting and asks for none: "no need to wait for me", "never mind waiting for the tests". */
+const NO_WAIT_RE =
+  /\b(?:(?:no\s+(?:need|reason|point)|nothing|(?:do|does|should|will|would|need|must|can)(?:\s+not|n['’]?t)|won['’]?t|not|never)\s+(?:(?:need|have)\s+)?(?:(?:to|in)\s+)?(?:wait(?:ing)?|hold(?:ing)?|paus(?:e|ing)|defer(?:ring)?)|(?:without|instead\s+of|stop|never\s*mind(?:\s+about)?)\s+(?:waiting|holding|pausing|deferring))\b[^,.;!?]*/gi;
+/** "pause the old job" is a step of its own, and "pause it" stops what was said. */
+const PAUSES_ANOTHER_RE = /\bpaus(?:e|ing)\s+(?!(?:it|this|that|for|until|till|please|now)\b)\w+[^,.;!?]*/gi;
+/** A step that something is said of, such as "the deploy is broken", which decides nothing. */
+const STEP_IS_RE =
+  /\b(?:the|this|that|our|last)\s+(?:[\w-]+\s+)?(?:merge|deploy|release|rollback|restart|rebase)\s+(?:is|was|has|had|isn['’]?t|hasn['’]?t|did|didn['’]?t|failed|broke|looks|seems|still|keeps|went)\b/gi;
+
+/** Whether a message starts with a decision that nothing after it takes back. */
+function opensWithDecision(text: string): boolean {
+  const end = text.search(/(?:(?<=[.!?;,]["'”’)\]]?)|\s[—–-]+)\s/);
+  const [first, rest] = end < 0 ? [text, ''] : [text.slice(0, end), text.slice(end)];
+  return isExplicitConcreteDecisionSentence(first.replace(STEP_IS_RE, ' '), true) && !TRAILING_HARD_BLOCK_OR_REVERSAL_RE.test(rest);
+}
+
+function evaluateDecisionDeferralUnquoted(message: string): {
   deferred: boolean;
   hasDeferralCue: boolean;
 } {
-  if (!hasDecisionDeferralCue(unquoted)) {
+  if (!hasDecisionDeferralCue(message)) {
     return { deferred: false, hasDeferralCue: false };
+  }
+  let unquoted = message.replace(NO_WAIT_RE, ' ');
+  if (unquoted !== message && !hasDecisionDeferralCue(unquoted)) return { deferred: false, hasDeferralCue: false };
+  // What follows a second thought counts. When that neither decides nor asks to wait, what stands before it does.
+  for (const { 0: thought, index } of [...unquoted.matchAll(SECOND_THOUGHT_RE)].slice(-4).reverse()) {
+    if (opensWithDecision(unquoted.slice(index + thought.length))) return { deferred: false, hasDeferralCue: true };
+    if (hasDecisionDeferralCue(unquoted.slice(index).replace(PAUSES_ANOTHER_RE, ' '))) return { deferred: true, hasDeferralCue: true };
+    unquoted = unquoted.slice(0, index);
   }
   const firstBreak = unquoted.match(/(?<=[.!?;]["'”’)\]]{0,20})\s+|\r?\n+/);
   if (firstBreak && firstBreak.index !== undefined) {
@@ -498,9 +525,6 @@ function evaluateDecisionDeferralUnquoted(unquoted: string): {
         !TRAILING_HARD_BLOCK_OR_REVERSAL_RE.test(restJoined)
       ) {
         return { deferred: false, hasDeferralCue: true };
-      }
-      if (/^(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that)\b/i.test(restJoined)) {
-        return { deferred: true, hasDeferralCue: true };
       }
     }
   }
@@ -660,7 +684,26 @@ function hasDeclarativeConcreteDecision(
 }
 
 const STATUS_OR_PROGRESS_PROMPT_RE =
-  /\b(?:any\s+updates?|status\s+update|progress\s+update|progress\s+report|(?:give|send|share|provide)\s+(?:me|us)\s+(?:a\s+|an\s+|the\s+|your\s+)?(?:quick\s+|brief\s+|short\s+|current\s+|latest\s+)?(?:(?:status|progress)\s+)?(?:updates?|eta|estimate|summary|recap|status)|(?:share|provide)\s+(?:an?\s+|the\s+|your\s+)?eta|(?:tell|let)\s+(?:me|us)\s+(?:know\s+)?(?:how\s+(?:long|much\s+longer)\b|where\s+(?:things|we)\s+stand\b|(?:if|whether)\s+we(?:['’]re|\s+are)\s+(?:still\s+)?on\s+track\b|(?:the\s+|your\s+)?(?:current\s+)?(?:status|progress|eta)\b|what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?\b)|(?:want|need|would\s+like)\s+to\s+know\s+(?:if|whether|how\s+(?:long|much\s+longer|far)|when|where\s+(?:things|we)\s+stand)\b|(?:are\s+we|if\s+we(?:['’]re|\s+are)|whether\s+we(?:['’]re|\s+are))\s+(?:still\s+)?on\s+track\b|(?:summarize|summarise|recap)\s+(?:what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?|(?:the\s+|your\s+)?(?:current\s+)?(?:progress|status)(?:\s+so\s+far)?)|update\s+(?:me|us)(?:\s+on\s+(?:the\s+|your\s+)?(?:status|progress|eta|this|that|it))?(?=[.!?,;\s]*$|\s+(?:when|on|about|please|now|asap)\b)|where\s+(?:things|we)\s+stand)\b/i;
+  /\b(?:any\s+updates?|(?:status|progress)\s+(?:update|report)|(?:give|send|share|provide|drop)\s+(?:me|us)\s+(?:a\s+|an\s+|the\s+|your\s+)?(?:quick\s+|brief\s+|short\s+|current\s+|latest\s+)?(?:(?:status|progress)\s+)?(?:updates?|eta|estimate|summary|recap|status)|(?:share|provide)\s+(?:an?\s+|the\s+|your\s+)?eta|(?:tell|let)\s+(?:me|us)\s+(?:know\s+)?(?:how\s+(?:long|much\s+longer|far)\b|what(?:['’]?s|\s+is)\s+(?:left|remaining|done|happening|going\s+on)\b|where\s+(?:things|we|it|this)\s+stands?\b|(?:if|whether)\s+we(?:['’]re|\s+are)\s+(?:still\s+)?on\s+track\b|(?:the\s+|your\s+)?(?:current\s+)?(?:status|progress|eta)\b|what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?\b)|(?:want|need|would\s+like)\s+to\s+know\s+(?:if|whether|how\s+(?:long|much\s+longer|far)|when|where\s+(?:things|we)\s+stand)\b|(?:are\s+we|if\s+we(?:['’]re|\s+are)|whether\s+we(?:['’]re|\s+are))\s+(?:still\s+)?on\s+track\b|(?:summarize|summarise|recap)\s+(?:what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?|(?:the\s+|your\s+)?(?:current\s+)?(?:progress|status)(?:\s+so\s+far)?)|(?:report|outline)\s+(?:(?:on\s+)?(?:the|your)\s+)?(?:current\s+)?(?:progress|status|work\s+so\s+far)|brief\s+(?:me|us)|update\s+(?:me|us)(?:\s+on\s+(?:the\s+|your\s+)?(?:status|progress|eta|this|that|it))?(?=[.!?,;\s]*$|\s+(?:when|on|about|please|now|asap)\b)|where\s+(?:things|we)\s+stand)\b/i;
+
+/** Asks for something before there is an answer: "Explain why we need it.", "Details, please.", "I have a question." */
+const ASKS_FIRST_RE = new RegExp(
+  String.raw`(?:^|[.!;,:—–]\s+)(?:(?:please|just|first|so|ok(?:ay)?|sure|thanks|hi|hey|hello|well|but|and)[,.!\s]+){0,4}(?:` +
+    [
+      String.raw`explain\b(?![^.!?;]*\bin\s+(?:the|a|an|our|your|its)\s)`,
+      String.raw`compare\b`,
+      String.raw`walk\s+(?:me|us)\s+through\b`,
+      String.raw`(?:show|send)\s+(?:me|us)\b`,
+      String.raw`tell\s+(?:me|us)\s+(?:more|why|what|which|about)\b`,
+      String.raw`(?:i|we)(?:['’]?d|\s+would)?\s+(?:want|need|like)\s+to\s+(?:understand|know|see|hear)\b`,
+      String.raw`(?:info(?:rmation)?|details?|context|background)[,\s]+please\b`,
+      String.raw`(?:(?:i|we)\s+(?:(?:still|also|just)\s+)?(?:have|had|got)\s+)?(?:(?:an?|one|two|three|some|another|few|more|other|quick|small|short|last)\s+){0,4}questions?\b(?!\s*#?\d)`,
+      String.raw`(?:quick\s+)?status\s+check\b(?=[.!?,;\s]*$|\s+please\b)`,
+      String.raw`before\s+(?:approving|deciding|merging|deploying|shipping|sending)\b`,
+    ].join('|') +
+    String.raw`)|\bplease\s+(?:check|send\s+(?:me|us))\b|\b(?:i|we)\s+(?:still\s+|also\s+)?(?:need|want)\b[^.!?;]{0,30}\blinks?\b`,
+  'i'
+);
 
 /**
  * Questions, clarifications, status pings, or explicit keep-open directives that apply to any
@@ -683,7 +726,7 @@ export function isGeneralFollowUp(message: string): boolean {
   const deferral = evaluateDecisionDeferralUnquoted(unquoted);
   if (deferral.deferred) return true;
   const hasQuestionOrStatusPrompt =
-    /[?？]/.test(text) || LEADING_QUESTION_RE.test(text) || STATUS_OR_PROGRESS_PROMPT_RE.test(text);
+    /[?？]/.test(text) || LEADING_QUESTION_RE.test(text) || STATUS_OR_PROGRESS_PROMPT_RE.test(text) || ASKS_FIRST_RE.test(text);
   if (hasQuestionOrStatusPrompt) {
     return !hasDeclarativeConcreteDecision(text, {
       unquoted,
