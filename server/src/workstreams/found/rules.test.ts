@@ -784,6 +784,32 @@ describe('groups', () => {
     expect(list(given)).toEqual({ 'Fabrikam labs': ['Booking', 'Doors'], Personal: ['Lamps'] });
     const fab = sorted.groups.find(({ key }) => key === 'found:fabrikam-lab')!;
     expect(fab.threads).toEqual(['Studio:loose']);
+
+    // Even once the hidden client's last row finishes (0 rows left), its loose thread and repo home stay in its hidden group.
+    const finished = (hidden: Set<string>) => facts({
+      hidden,
+      machines: [machine('Studio', [
+        project('a', 'app', 'fabrikam-labs/app'), project('misc', 'projects'), project('s', 'shop', 'contoso/shop'), project('w', 'site', 'contoso/site'),
+      ], [
+        thread('a', 'Booking', { made: 20, moved: 1, settled: true }),
+        thread('a', 'Fix it', { by: 'agent', moved: 20, settled: true, merged: [['fabrikam-labs/app', 1, 'DO-1 Ring', 'fix/do-1'], ['fabrikam-labs/app', 2, 'DO-2 Lock', 'fix/do-2'], ['fabrikam-labs/app', 3, 'DO-3 Oil', 'fix/do-3']] }),
+        thread('misc', 'Why is this slow?', { id: 'loose', made: 1, issues: ['OLD-1'] }),
+        ...titled('s', 'Contoso: Shop'), ...titled('w', 'Contoso: Site'),
+      ])],
+      board: [
+        row('plane:planeProjects', 'Doors', null, [['DO-1', 'Ring', { state: 'completed', moved: 40 }], ['DO-2', 'Lock', { state: 'completed', moved: 40 }], ['DO-3', 'Oil', { state: 'completed', moved: 40 }]]),
+        row('plane:planeProjects', 'Old doors', null, [['OLD-1', 'Oil it', { state: 'completed', moved: 40 }]]),
+      ],
+    });
+    const sortedHidden = sortByRules(finished(new Set(['found:fabrikam-lab'])));
+    expect(sortedHidden.groups.find(({ key }) => key === 'found:fabrikam-lab')!.threads).toEqual(['Studio:loose']);
+    expect(sortedHidden.groups.find(({ name }) => name === 'Personal')?.threads ?? []).toEqual([]);
+    expect(sortedHidden.homes.get('repository:github.com/fabrikam-labs/app')).toBe('found:fabrikam-lab');
+    // With nothing hidden, no empty Fabrikam group is created and Contoso stays intact.
+    const sortedVisible = sortByRules(finished(new Set()));
+    expect(sortedVisible.groups.find(({ key }) => key === 'found:fabrikam-lab')).toBeUndefined();
+    expect(sortedVisible.groups.find(({ name }) => name === 'Personal')!.threads).toEqual(['Studio:loose']);
+    expect(list(finished(new Set()))).toEqual({ Contoso: ['Shop', 'Site'] });
   });
 
   it('keep a loose thread of one client out of another client\'s row in a shared folder or personal repo', () => {
@@ -805,6 +831,22 @@ describe('groups', () => {
       expect(sorted.groups.find(({ name }) => name === 'Fabrikam')!.threads).toEqual(['Studio:fab-loose']);
       expect(sorted.groups.find(({ name }) => name === 'Contoso')!.threads).toEqual([]);
     }
+
+    // Even when Fabrikam has no group in the list (only one row in Personal), its loose thread in projects goes to Personal, never Contoso.
+    const noGroup = facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fabrikam-labs/app'), project('c', 'shop', 'contoso/shop'), project('misc', 'projects'),
+      ], [
+        thread('a', 'Booking', { made: 20 }),
+        ...titled('c', 'Contoso: Shop'), thread('misc', 'Contoso: Menu', { made: 20 }),
+        thread('misc', 'Why is this slow?', { id: 'fab-loose', made: 1, pulls: [['fabrikam-labs/app', 1, 'Speed up']] }),
+        thread('misc', 'Check the notes', { id: 'plain-loose', made: 1 }),
+      ])],
+    });
+    const sortedNoGroup = sortByRules(noGroup);
+    expect(list(noGroup)).toEqual({ Contoso: ['Menu', 'Shop'], Personal: ['Booking'] });
+    expect(sortedNoGroup.groups.find(({ name }) => name === 'Personal')!.threads).toEqual(['Studio:fab-loose']);
+    expect(sortedNoGroup.groups.find(({ name }) => name === 'Contoso')!.threads).toEqual(['Studio:plain-loose']);
   });
 
   it('never duplicate Website 2 or produce Website 2 2 when a numbered row ranks first', () => {
@@ -910,6 +952,13 @@ describe('groups', () => {
     // Sub-area titles absorbed into the client group and "Fabrikam labs website" threads/repos drop the full prefix cleanly.
     expect(groupsOf({ app: 'fabrikam/app' }, titled('app', 'Fabrikam: Booking', 'Fabrikam: Wiki', 'Fabrikam mobile: Login', 'Fabrikam mobile: Sounds', 'Fabrikam labs website'), ['fabrikam/fabrikam-labs-portal']))
       .toEqual({ Fabrikam: ['Booking', 'Login', 'Portal', 'Sounds', 'Website', 'Wiki'], Personal: ['Lamps'] });
+
+    // Without a mark, only entity words (such as "labs") are stripped — "team" and "app" stay part of the workstream name.
+    expect(groupsOf(
+      { app: 'contoso/app' },
+      titled('app', 'Contoso team calendar', 'Contoso calendar', 'Contoso app redesign'),
+      ['contoso/contoso-app-portal', 'contoso/contoso-portal'],
+    )).toEqual({ Contoso: ['App portal', 'App redesign', 'Calendar', 'Lamps', 'Portal', 'Team calendar'] });
 
     // A small group falling into the catch-all group keeps its prefix so its rows stay identifiable.
     expect(list(facts({ board: [

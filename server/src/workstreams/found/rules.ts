@@ -1087,8 +1087,9 @@ class Sorter {
   /** The group of each place that somebody works in, for what none of its workstreams claims. */
   private homes(): Map<string, string> {
     const homes = new Map<string, string>();
-    const shownGroups = new Set(this.pieces.map((piece) => this.groupOf.get(piece)!));
-    const rest = this.groups.rest([...shownGroups].some((key) => this.groups.all.get(key)!.configured === null));
+    const listed = new Set(this.pieces.map((piece) => this.groupOf.get(piece)!));
+    const rest = this.groups.rest([...listed].some((key) => this.groups.all.get(key)!.configured === null));
+    const isShown = (key: string) => listed.has(key) || (this.facts.hidden.has(key) && this.groups.all.has(key));
     for (const place of this.work.places.values()) {
       const groups = this.pieces.filter((piece) => piece.at(place.id)).map((piece) => this.groupOf.get(piece)!);
       const { tasks } = this.here.get(place.id)!;
@@ -1097,8 +1098,8 @@ class Sorter {
       const often = (group: string) => groups.filter((one) => one === group).length;
       const [most] = [...new Set(groups)].sort((a, b) => often(b) - often(a));
       const known = this.groupOfPlace(place)?.[0] ?? this.groups.named(place.name)?.key ?? null;
-      const isKnown = known !== null && (shownGroups.has(known) || this.groups.all.get(known)!.configured !== null);
-      homes.set(place.id, place.setting ?? most ?? (isKnown ? known : this.homeOf(at(place), (key) => shownGroups.has(key)) ?? rest));
+      const isKnown = known !== null && (isShown(known) || this.groups.all.get(known)!.configured !== null);
+      homes.set(place.id, place.setting ?? most ?? (isKnown ? known : this.homeOf(at(place), isShown) ?? rest));
     }
     return homes;
   }
@@ -1172,7 +1173,7 @@ class Sorter {
     const { threads } = this.work;
     const placed = this.byThread();
     const held = new Set(workstreams.map(({ group }) => group.key));
-    const holds = (key: string) => held.has(key);
+    const holds = (key: string) => held.has(key) || (this.facts.hidden.has(key) && this.groups.all.has(key));
     const homeOf = (ref: string) => { const { place } = threads.get(ref)!; return this.settingOf([place]) === null ? this.homeOf({ threads: [ref], places: place ? [{ id: place, part: null }] : [] }, holds) : undefined; };
     // A group that only names speak of is none of the list without a workstream in it, so its main thread is with the rest too.
     for (const [key, refs] of [...this.heads]) {
@@ -1184,14 +1185,15 @@ class Sorter {
       }
     }
     // No open thread of the person's is lost. What nothing places stands under its group, also when the person made that in T3.
-    const groupsAt = Map.groupBy(workstreams.flatMap(({ piece, group }) => piece.places.map(({ id }) => ({ id, key: group.key }))), ({ id }) => id);
+    const groupsAt = Map.groupBy(workstreams.flatMap(({ piece, group }) => piece.places.map(({ id }) => ({ id, key: group.key, piece }))), ({ id }) => id);
     for (const { thread: { ref, place }, group, by } of this.unsure) {
       const known = this.groups.all.get(group ?? '');
       // Whose the place is, is a guess. When all work there is in one group, the thread is too.
       const isSaid = SAID.has(by) || (by === 'pattern' && !this.facts.ownWorkspaces) || this.isNamed(place);
       const [worked, another] = isSaid ? [] : new Set(groupsAt.get(place ?? '')?.map(({ key }) => key));
+      const isOther = () => !this.owners.accountOf(place ?? '') && (groupsAt.get(place ?? '') ?? []).some(({ piece }) => this.owners.areTwo({ threads: [ref], places: [] }, piece));
       // What stands with the rest, or in a shared folder or personal repository, says nothing against a thread's own client.
-      const key = worked && !another ? (worked === rest || !this.owners.accountOf(place ?? '') ? homeOf(ref) : undefined) ?? worked
+      const key = worked && !another ? (worked === rest || !this.owners.accountOf(place ?? '') ? homeOf(ref) : undefined) ?? (isOther() ? rest : worked)
         : known && (known.configured !== null || holds(known.key)) ? known.key : this.settingOf([place]) ?? (known?.made ? known.key : homeOf(ref) ?? rest);
       if (!placed.has(ref) && !this.heads.get(key)?.includes(ref)) this.heads.set(key, [...(this.heads.get(key) ?? []), ref]);
     }

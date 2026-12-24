@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { askPlan, busy, but, BY_RULES, dataOf, dice, FILED, studio, type Ids } from '../../__tests__/made-up-plan.js';
 import { facts, machine, project, row, thread, workspace } from '../../__tests__/made-up-work.js';
 import { layOver, type LastList } from './last.js';
+import { Owners } from './owners.js';
 import type { Sorted } from './rules.js';
 import { atOnce } from './slices.js';
 
@@ -256,54 +257,139 @@ describe('a second look', () => {
         threads: [...studioMac.threads, thread('d', 'Alerts', { made: 2 })],
       }],
     };
-    const hidden = new Set(['found:clinics']);
+    const hidden = new Set([result.last!.groups.find(({ name }) => name === 'Clinics')!.key]);
     const { list, question } = await askPlan(grown, () => null, { last: result.last, hidden, ask: silent });
     // New fl-care repo goes into hidden "Clinics", never into a visible "Fl care" group, and nothing of it goes to the plan.
     expect(list).toEqual({ Clinics: ['Alerts', 'Billing', 'Booking', 'Wiki'], Personal: ['Lamps'] });
     expect(question).toBe('');
-    // An unowned project sharing a tracker initiative with the hidden client must NOT be swallowed into the hidden group.
+    // An unowned project in a shared tracker must NOT be swallowed into the hidden group.
     const withUnowned = {
       ...base,
       board: [
-        row('plane:planeProjects', 'Clinic Notes', 'Fl care', [['CN-1', 'Write notes']]),
+        row('plane:planeProjects', 'Clinic Notes', null, [['CN-1', 'Write notes']]),
       ],
     };
     const afterUnowned = await askPlan(withUnowned, () => null, { last: result.last, hidden, ask: silent });
     expect(afterUnowned.list.Clinics).not.toContain('Clinic Notes');
   });
 
-  it('never pulls a new row of one client into another client\'s group through a shared tracker group', async () => {
+  it('keeps a hidden client row joined to a shared-tracker project with under three PRs inside its hidden group', async () => {
+    const base = facts({
+      machines: [machine('Studio', [
+        project('a', 'app', 'fl-care/app'), project('b', 'wiki', 'fl-care/wiki'), project('c', 'billing', 'fl-care/billing'), project('e', 'fl-care', 'fl-care/fl-care'), project('s', 'shop', 'contoso/shop'),
+      ], [
+        thread('a', 'Booking', { made: 20 }), thread('b', 'Wiki', { made: 20 }), thread('c', 'Billing', { made: 20 }),
+        thread('e', 'Why is it so slow?', { id: 'fl-loose', made: 1 }),
+        thread('s', 'Shop', { made: 20, pinned: true, pulls: [['contoso/shop', 1, 'CS-1 a'], ['contoso/shop', 2, 'CS-2 b'], ['contoso/shop', 3, 'CS-3 c']] }),
+      ])],
+      board: [row('plane:planeProjects', 'Shop', null, [['CS-1', 'One'], ['CS-2', 'Two'], ['CS-3', 'Three']])],
+    });
+    const { result } = await askPlan(base, (ids) => but(ids, ['Booking', 'Wiki', 'Billing'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })), [{ id: 'N1', name: 'Clinics' }]));
+    const [studioMac] = base.machines;
+    // New fl-care repo + shared-tracker project tied by only 1 PR: ownerOf is null (< 3 PRs), yet areOne is true.
+    const grown = {
+      ...base,
+      machines: [{
+        ...studioMac,
+        projects: [...studioMac.projects, project('d', 'alerts', 'fl-care/alerts')],
+        threads: [...studioMac.threads, thread('d', 'Alerts', { made: 2, pulls: [['fl-care/alerts', 1, 'AL-1 Add alerts', 'fix/al-1']] })],
+      }],
+      board: [...base.board, row('plane:planeProjects', 'Alerts', null, [['AL-1', 'Add alerts'], ['AL-2', 'Send alerts']])],
+    };
+    const clinicsKey = result.last!.groups.find(({ name }) => name === 'Clinics')!.key;
+    const hidden = new Set([clinicsKey]);
+    const afterHidden = await askPlan(grown, () => null, { last: result.last, hidden, ask: silent });
+    const alerts = afterHidden.rules.workstreams.find(({ name }) => name === 'Alerts')!;
+    expect(new Owners(grown, afterHidden.work).ownerOf(alerts)).toBeNull();
+    expect(afterHidden.list).toEqual({ Clinics: ['Alerts', 'Billing', 'Booking', 'Wiki'], Personal: ['Shop'] });
+    expect(afterHidden.sorted.groups.find(({ key }) => key === clinicsKey)!.threads).toEqual(['Studio:fl-loose']);
+    expect(afterHidden.question).toBe('');
+    // A project nobody is known for in the same shared tracker still stays out of hidden Clinics.
+    const withUnowned = { ...grown, board: [...grown.board, row('plane:planeProjects', 'Side notes', null, [['SN-1', 'Jot it down']])] };
+    const afterUnowned = await askPlan(withUnowned, () => null, { last: result.last, hidden, ask: silent });
+    expect(afterUnowned.list.Clinics).not.toContain('Side notes');
+    // With nothing hidden, Alerts still joins Clinics cleanly and visible rows stay intact.
+    const afterVisible = await askPlan(grown, () => null, { last: result.last, ask: silent });
+    expect(afterVisible.list).toEqual({ Clinics: ['Alerts', 'Billing', 'Booking', 'Wiki'], Personal: ['Shop'] });
+  });
+
+  it('sends a refused row in a shared tracker group to its own owner\'s old group, hidden or visible', async () => {
     const base = facts({
       machines: [machine('Studio', [
         project('a', 'app', 'fl-care/app'), project('b', 'core', 'boiler-shop/core'), project('s', 'shop', 'contoso/shop'),
       ], [
-        thread('a', 'Fix A', { by: 'agent', moved: 1, pulls: [['fl-care/app', 1, 'FL-1 one'], ['fl-care/app', 2, 'FL-2 two'], ['fl-care/app', 3, 'FL-3 three']] }),
-        thread('b', 'Fix B', { by: 'agent', moved: 1, pulls: [['boiler-shop/core', 1, 'BS-1 one'], ['boiler-shop/core', 2, 'BS-2 two'], ['boiler-shop/core', 3, 'BS-3 three']] }),
+        thread('a', 'App', { made: 20, pulls: [['fl-care/app', 1, 'FL-1 one'], ['fl-care/app', 2, 'FL-2 two'], ['fl-care/app', 3, 'FL-3 three']] }),
+        thread('b', 'Core', { made: 20, pulls: [['boiler-shop/core', 1, 'BS-1 one'], ['boiler-shop/core', 2, 'BS-2 two'], ['boiler-shop/core', 3, 'BS-3 three']] }),
         thread('s', 'Lamps', { made: 20, pinned: true }),
       ])],
       board: [
-        row('linear:linearProjects', 'Alpha', 'Migration', [['FL-1', 'One'], ['FL-2', 'Two'], ['FL-3', 'Three']]),
-        row('linear:linearProjects', 'Beta', 'Migration', [['FL-4', 'Four']]),
-        row('linear:linearProjects', 'Gamma', 'Migration', [['BS-1', 'One'], ['BS-2', 'Two'], ['BS-3', 'Three']]),
+        row('linear:linearProjects', 'App', null, [['FL-1', 'One'], ['FL-2', 'Two'], ['FL-3', 'Three']]),
+        row('linear:linearProjects', 'Core', null, [['BS-1', 'One'], ['BS-2', 'Two'], ['BS-3', 'Three']]),
+        row('linear:linearProjects', 'Alpha', 'Migration', [['FL-4', 'Four']]),
+        row('linear:linearProjects', 'Beta', 'Migration', [['FL-5', 'Five']]),
+        row('linear:linearProjects', 'Gamma', 'Migration', [['BS-4', 'Four']]),
       ],
     });
     const { result } = await askPlan(base, (ids) => but(ids, [
+      { name: 'App', group: 'N1', has: [ids.row('App')] },
       { name: 'Alpha', group: 'N1', has: [ids.row('Alpha')] },
       { name: 'Beta', group: 'N1', has: [ids.row('Beta')] },
       { name: 'Gamma', group: 'N2', has: [ids.row('Gamma')] },
+      { name: 'Core', group: 'N2', has: [ids.row('Core')] },
     ], [{ id: 'N1', name: 'Clinics' }, { id: 'N2', name: 'Retail' }]));
     // A new boiler-shop project arrives in the shared "Migration" initiative beside a new fl-care project.
     const grown = {
       ...base,
       board: [
         ...base.board,
-        row('linear:linearProjects', 'Delta', 'Migration', [['BS-4', 'Four']]),
-        row('linear:linearProjects', 'Epsilon', 'Migration', [['FL-5', 'Five']]),
+        row('linear:linearProjects', 'Delta', 'Migration', [['BS-5', 'Five']]),
+        row('linear:linearProjects', 'Epsilon', 'Migration', [['FL-6', 'Six']]),
       ],
     };
-    const { list } = await askPlan(grown, () => null, { last: result.last, ask: silent });
-    expect(list.Clinics).toEqual(['Alpha', 'Beta', 'Epsilon']);
-    expect(list.Clinics).not.toContain('Delta');
+    // With Retail visible: Delta joins Retail (no second group "Migration"), Epsilon joins Clinics.
+    const visible = await askPlan(grown, () => null, { last: result.last, ask: silent });
+    expect(visible.rules.workstreams.filter(({ group }) => group === 'found:migration').map(({ name }) => name).sort()).toEqual(['Alpha', 'App', 'Beta', 'Core', 'Delta', 'Epsilon', 'Gamma']);
+    expect(visible.list).toEqual({ Clinics: ['Alpha', 'App', 'Beta', 'Epsilon'], Retail: ['Core', 'Delta', 'Gamma'], Personal: ['Lamps'] });
+    // With Retail hidden: Delta joins hidden Retail (never leaks into a visible "Migration" group or Clinics).
+    const retailKey = result.last!.groups.find(({ name }) => name === 'Retail')!.key;
+    const hidden = await askPlan(grown, () => null, { last: result.last, hidden: new Set([retailKey]), ask: silent });
+    expect(hidden.list).toEqual({ Clinics: ['Alpha', 'App', 'Beta', 'Epsilon'], Retail: ['Core', 'Delta', 'Gamma'], Personal: ['Lamps'] });
+    expect(hidden.question).not.toContain('Delta');
+  });
+
+  it('does not hide new work of a client that still has a visible group from the same rules group', async () => {
+    const names = ['carts', 'orders', 'invoices', 'catalog', 'search'] as const;
+    const base = facts({
+      machines: [machine('Studio', [
+        ...names.map((name) => project(name, name, `contoso/${name}`)), project('f', 'app', 'fl-care/app'),
+      ], [
+        ...names.map((name) => thread(name, name, { made: 20 })),
+        thread('f', 'Lamps', { made: 20, pinned: true }),
+      ])],
+    });
+    const { result } = await askPlan(base, (ids) => but(ids, [
+      ...['Carts', 'Orders', 'Invoices'].map((name) => ({ name, group: 'N1', has: [ids.row(name)] })),
+      ...['Catalog', 'Search'].map((name) => ({ name, group: 'N2', has: [ids.row(name)] })),
+    ], [{ id: 'N1', name: 'Old shop' }, { id: 'N2', name: 'New shop' }]));
+    const [studioMac] = base.machines;
+    const grown = {
+      ...base,
+      machines: [{
+        ...studioMac,
+        projects: [...studioMac.projects, project('ret', 'returns', 'contoso/returns')],
+        threads: [...studioMac.threads, thread('ret', 'Returns', { made: 2 })],
+      }],
+    };
+    const oldShopKey = result.last!.groups.find(({ name }) => name === 'Old shop')!.key;
+    // Hiding only Old shop keeps new Contoso work visible instead of swallowing it into Old shop.
+    const partial = await askPlan(grown, () => null, { last: result.last, hidden: new Set([oldShopKey]), ask: silent });
+    expect(partial.list['Old shop']).toEqual(['Carts', 'Invoices', 'Orders']);
+    expect(partial.list['New shop']).toEqual(['Catalog', 'Search']);
+    expect(partial.list.Contoso).toEqual(['Returns']);
+    // With nothing hidden, Returns follows the majority into Old shop and no visible row vanishes.
+    const allVisible = await askPlan(grown, () => null, { last: result.last, ask: silent });
+    expect(allVisible.list['Old shop']).toEqual(['Carts', 'Invoices', 'Orders', 'Returns']);
+    expect(allVisible.list['New shop']).toEqual(['Catalog', 'Search']);
   });
 
   it('keeps Website 2 as Website 2 on plan layOver and numbers a fourth Website as Website 3', async () => {

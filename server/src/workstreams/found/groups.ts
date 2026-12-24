@@ -56,12 +56,13 @@ const ENTITY = new Set('lab hq inc co ltd llc gmbh ag company'.split(' '));
 export function withoutGroup(name: string, group: string): string {
   const [its, { area, name: last }] = [keyWords(group), partsOf(group)];
   if (!its.length || isFolder(group) || saysWhen(group) || nameKey(name) === its.join(' ')) return name;
-  const hasSuffix = (words: readonly string[]) => words.length > its.length && says(words.slice(0, its.length), its) && words.slice(its.length).every((word) => SUFFIX.has(word));
+  const hasSuffix = (words: readonly string[], allowed: ReadonlySet<string>) =>
+    words.length > its.length && says(words.slice(0, its.length), its) && words.slice(its.length).every((word) => allowed.has(word));
   const isPart = (words: readonly string[]) => [area, last].some((part) => part && nameKey(part) === words.join(' '))
-    || (words.length > its.length ? hasSuffix(words) : likeness(words, its) > 0 || says(its.slice(0, words.length), words));
+    || (words.length > its.length ? hasSuffix(words, SUFFIX) : likeness(words, its) > 0 || says(its.slice(0, words.length), words));
   const cut = withoutStart(name, (start, isMarked) => {
     const words = keyWords(start);
-    return numberIn(start) === numberIn(group) && (words.join('') === its.join('') || (isMarked ? isPart(words) : !/[:|/：｜／–—›»>·•]/u.test(start) && hasSuffix(words)));
+    return numberIn(start) === numberIn(group) && (words.join('') === its.join('') || (isMarked ? isPart(words) : !/[:|/：｜／–—›»>·•]/u.test(start) && hasSuffix(words, ENTITY)));
   });
   const left = keyWords(cut);
   return left.length > 0 && left.every((word) => ENTITY.has(word)) ? name : cut;
