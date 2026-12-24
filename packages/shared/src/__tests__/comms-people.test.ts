@@ -305,6 +305,9 @@ describe('a person', () => {
       messages: [said('Dana Reyes', 'Kommt das Logo?')], linkedReply: { connectorId: 'slack', generation: 1, recipient: 'D1', subject: '', answer: { text: 'Ja, morgen.', at: at(4) } } });
     expect(next(answered)).toEqual([['them', at(4)]]);
     expect(groupCommsPeople([answered])[0].lastLine).toEqual({ fromYou: true, text: 'Ja, morgen.', sender: null, unsent: false });
+    // Its words can be gone. Then the last ones that are known stand there.
+    const wordless = { ...answered, linkedReply: { ...answered.linkedReply!, answer: { text: '', at: at(4) } } };
+    expect(groupCommsPeople([wordless])[0]).toMatchObject({ next: 'them', waitingSince: at(4), lastLine: { fromYou: false, text: 'Kommt das Logo?' } });
     // Of a Slack channel only mentions are read. Nobody can say that no one answered there.
     expect(next({ ...answered, conversationKey: 'C1', subject: '#launch' })).toEqual([['none', null]]);
     expect(next(item({ contact: '#launch', channel: 'Slack', ...draft, state: 'approved' }))).toEqual([['none', null]]);
@@ -313,6 +316,22 @@ describe('a person', () => {
       item({ contact: 'Dana Reyes', ...mail('dana@northwind.example'), direction: 'waiting_external', waitReason: 'operator_replied', lastActivityAt: at(1) }),
       item({ contact: 'Dana Reyes', lastActivityAt: at(9) }),
     )).toEqual([['none', null]]);
+  });
+
+  it('stays open after an answer from here, until the operator puts the chat away', () => {
+    const mention = (day: number, answeredOn: number, patch: Partial<CommsItem> = {}) => item({
+      contact: 'Dana Reyes', channel: 'Slack', conversationKey: 'D1', state: 'archived', waitReason: null, lastActivityAt: at(day), updatedAt: at(answeredOn),
+      linkedReply: { connectorId: 'slack', generation: 1, recipient: 'D1', subject: '', answer: { text: 'Ja.', at: at(answeredOn) } }, ...patch,
+    });
+    const put = (...items: CommsItem[]) => groupCommsPeople(items)[0].conversations.map(({ archived }) => archived ?? false);
+    expect(put(mention(2, 3))).toEqual([false]);
+    // Archive writes its own moment on the last message, and what was answered before goes with it
+    expect(put(mention(2, 3), mention(4, 5))).toEqual([false, false]);
+    expect(put(mention(2, 3), mention(4, 5, { updatedAt: at(6) }))).toEqual([true, true]);
+    expect(put(mention(2, 3), item({ contact: 'Dana Reyes', channel: 'Slack', conversationKey: 'D1', state: 'archived', lastActivityAt: at(7), updatedAt: at(8) }))).toEqual([true, true]);
+    // An answer after that, or in another chat, is not part of it
+    expect(put(mention(2, 3, { updatedAt: at(4) }), mention(5, 6))).toEqual([false, true]);
+    expect(put(mention(2, 3), mention(4, 5, { conversationKey: 'D2', updatedAt: at(6) }))).toEqual([true, false]);
   });
 
   it('never shows an unsent draft as something you wrote', () => {

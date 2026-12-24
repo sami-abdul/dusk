@@ -531,6 +531,10 @@ function matchesDraftRecipient(
     (expectedChannel === undefined || draftChannelKey(draft.channel) === draftChannelKey(expectedChannel));
 }
 
+/** When a reply went out by the browser's clock: not before the message it answers, and not in the future. */
+const replySentAt = (at: string, item: CommsItem) =>
+  new Date(Math.min(Date.now(), Math.max(Date.parse(at), Date.parse(item.lastInboundAt ?? '') || 0))).toISOString();
+
 const uncertainConfirm = {
   error:
     'Previous T3 confirmation for this draft had an uncertain outcome. Check the thread, then use Retry T3 confirmation if the agent was not notified.',
@@ -4608,9 +4612,13 @@ export async function createApp(opts?: {
       store.releaseDraft(item.id);
 
       const nextState = body.action === 'approved_sent' ? 'approved' : 'archived';
+      const arrived = body.action === 'archive' && item.linkedReply ? body.arrivedReply : undefined;
       try {
         store.transaction(() => {
-          store.updateCommsState(item.id, nextState);
+          if (arrived) {
+            // Closed meanwhile, by the account or from another tab: nobody asked to put it away
+            if (item.state === 'needs_reply') store.markReplySent(item.id, arrived.text, replySentAt(arrived.at, item));
+          } else store.updateCommsState(item.id, nextState);
           if (body.action === 'approved_sent') store.closeDraftCards(item, 'confirmed_sent_in_comms', { resolvedAt: sentAt });
           else store.closeDraftCards(item, 'draft_archived_in_comms', { onlyAsk: true });
           if (confirmReceiptKeys.length > 0) {
@@ -4639,7 +4647,7 @@ export async function createApp(opts?: {
           action: `comms_${body.action}`,
           targetType: 'comms',
           targetId: item.id,
-          summary: `${body.action === 'approved_sent' ? 'Confirmed sent' : 'Archived'}: ${item.contact}`,
+          summary: `${body.action === 'approved_sent' ? 'Confirmed sent' : arrived ? 'Answered' : 'Archived'}: ${item.contact}`,
           detail: item.channel,
         });
       } catch (err) {
