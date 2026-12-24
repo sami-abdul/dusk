@@ -222,6 +222,8 @@ describe('A question that T3 waits on, over the link', () => {
     expect(await press(d, await shown(d), { colour: chosen })).toMatchObject({ status: 200 });
     expect((await closed(d)).note).toBe(note);
     await later();
+    // The yes of T3 can come before its news, and then only the answer closed the card.
+    d.store.db.prepare("UPDATE cards SET metadata_json = json_remove(metadata_json, '$.closedByThread')").run();
     asks(t3, [question]);
     t3.live('header', 'runtime-request.updated', t3.rows.get('header')!.pendingRuntimeRequest as object);
     t3.live('header', 'turn-item.updated', { id: 'item-request-header', threadId: 'header', type: 'user_input_request', requestId: 'request-header', questions: [question], status: 'waiting' });
