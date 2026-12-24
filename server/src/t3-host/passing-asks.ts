@@ -1,23 +1,22 @@
 import { plainLines, readClosingAsk, type ClosingAsk } from '../collectors/closing-card.js';
 import type { PlainAsk } from '../collectors/plain-ask.js';
-import { isAskedIn, takesOver, type Turn } from '../collectors/reports.js';
+import { asksAllOf, isAskedIn, type Turn } from '../collectors/reports.js';
 import {
-  answersAsk, asksAgent, canBeFor, isForAsk, PER_THREAD_OPEN_ASK_CAP, quotesAsk, supersedesOpenAskInThread, type ComparedAsk, type ParsedClosingBlock,
+  answersAsk, asksAgent, canBeFor, isForAsk, quotesAsk, supersedesOpenAskInThread, type ComparedAsk, type ParsedClosingBlock,
 } from '../collectors/t3.js';
 import { readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
 import {
-  asksForSomething, isDoneWith, isUndone, ledTo, plainAsks, settles, time,
+  asksForSomething, isDoneWith, isUndone, ledTo, plainAsks, settles, time, OVER, REPLACED,
   type Closable, type Closed, type MessageMark, type ThreadEvidence,
 } from './asks.js';
 
 /**
  * What an agent asks without stopping for it, on a thread that the connection to T3 reads: a report asks while
- * the agent goes on, a wish once it is done. Several of them can wait at the same time, so one walk through the
- * messages says which still do. Its rules are those of the history reader in `evaluateT3ThreadAsks`.
+ * the agent goes on, a wish once it is done. The newest of them waits, beside a draft and what a person opened
+ * again, until the agent stops for something. One walk through the messages says which. Its rules are those of the
+ * history reader in `evaluateT3ThreadAsks`.
  */
-
-const REPLACED: Closed = { note: 'superseded_in_t3' };
 
 type ClosingMark = MessageMark & { closing: ParsedClosingBlock };
 
@@ -37,7 +36,7 @@ function linesOf(plain: PlainAsk): ParsedClosingBlock {
   return lines;
 }
 
-/** A question that waits. The agent stopped for a `closing` one, also in plain words, and there is one of them at a time. */
+/** A question that waits. The agent stopped for a `closing` one, also in plain words. */
 interface Waiting {
   id: string;
   kind: 'report' | 'wish' | 'closing';
@@ -70,20 +69,15 @@ function fromInbox({ askId: id, askAt, content }: Pick<Closable, 'askId' | 'cont
   return waiting({ id, closing, text: content?.body ?? '', writtenAt: content?.writtenAt ?? askAt ?? '' } as ClosingMark, kind);
 }
 
-/**
- * Whether a message asks all of an older question again. A newer text of a draft takes the place of the older one,
- * whatever words ask for the yes to it. A wish that asks for that yes without the text leaves it to the one that has it.
- */
-function asksAgain(newer: Waiting, older: Waiting): boolean {
-  if (newer.hasDraft && supersedesOpenAskInThread(older.asked, newer.asked)) return true;
-  return takesOver(newer.items, older.items, 'DONE') && !(newer.kind === 'wish' && older.hasDraft && !newer.hasDraft);
-}
+/** Whether a message has the newest text of an older draft, whatever words ask for the yes to it. */
+const bringsText = (newer: Waiting, older: Waiting) => newer.hasDraft && supersedesOpenAskInThread(older.asked, newer.asked);
 
 /** Whether a message that the agent did not stop for has the newest text of a draft that it did stop for. */
 export function bringsItsDraft(mark: MessageMark, ask: Pick<Closable, 'askId' | 'content'>, own: MessageMark | undefined): boolean {
   if (mark.passing !== 'wish' || (own && !own.closing)) return false;
   const newer = waiting(mark as ClosingMark, 'wish');
-  return newer.hasDraft && asksAgain(newer, own ? waiting(own as ClosingMark, 'closing') : fromInbox(ask, 'closing'));
+  const older = own ? waiting(own as ClosingMark, 'closing') : fromInbox(ask, 'closing');
+  return newer.hasDraft && (bringsText(newer, older) || asksAllOf(newer.items, older.items));
 }
 
 /** Whether people only asked something back before a message with closing lines, or how it all stands. */
@@ -96,7 +90,7 @@ function askedBefore({ marks, sent }: ThreadEvidence, at: number): 'all' | 'back
 /** What a message says is needed: nothing when it says so, null when it does not say. */
 function neededIn(evidence: ThreadEvidence, at: number): readonly NeedsOperatorItem[] | null {
   const { closing } = evidence.marks[at];
-  if (!closing || closing.items.length) return closing?.items ?? null;
+  if (!closing || closing.items.length || closing.leavesOpen) return closing?.items.length ? closing.items : null;
   // "None" in the answer to a question back says nothing about what was open before it.
   return closing.hadExplicitAskLine && askedBefore(evidence, at) !== 'back' ? [] : null;
 }
@@ -107,22 +101,12 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
   const plain = plainAsks(evidence);
   const closed = new Map<string, Closed>();
   let open: Waiting[] = [];
-  /** Wishes that other questions ask already, together. Those have the cards. Once they go unanswered, these wait by themselves. */
-  let behind: Waiting[] = [];
-  let stopped: Waiting | null = null;
+  /** The newest question that the agent stopped for, and a report on a failure after it that asks for nothing. */
+  let stopped: Waiting[] = [];
   const close = (ask: Waiting, how: Closed) => {
-    if (ask === stopped) stopped = null;
-    else closed.set(ask.id, how);
+    if (open.includes(ask)) closed.set(ask.id, how);
     open = open.filter((one) => one !== ask);
-    behind = behind.filter((one) => one !== ask);
-    // Whoever answers a question answers all that ask the same.
-    if (how.answered) for (const one of behind) if (one.items.every((item) => isAskedIn(item, ask.items))) close(one, how);
-  };
-  /** The questions on the list that ask all of a wish already, together, without `left`. */
-  const askedBy = (wish: Waiting, left: readonly Waiting[] = []): Waiting[] => {
-    const cards = [...open.filter((ask) => !left.includes(ask)), ...(stopped && !stopped.isHeard ? [stopped] : [])]
-      .filter((ask) => wish.items.some((item) => isAskedIn(item, ask.items)));
-    return wish.items.every((item) => cards.some((ask) => isAskedIn(item, ask.items))) ? cards : [];
+    stopped = stopped.filter((one) => one !== ask);
   };
   const reopenedAt = stored?.reopenedAt ?? null;
   const held = (since: number, isCurrent: boolean): Waiting =>
@@ -131,41 +115,32 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
   else if (stored && !marks.some((m) => m.id === stored.askId)) open.push(held(time(stored.askAt), false));
 
   const stopsFor = (mark: ClosingMark) => {
-    for (const ask of [...open, ...behind]) if (ask.kind === 'wish') ask.isCurrent = false;
-    return waiting(mark, 'closing');
+    for (const ask of open) ask.isCurrent = false;
+    stopped.push(waiting(mark, 'closing'));
   };
 
   /** A person answered on a card, or typed something in T3. */
   const hear = (mark: MessageMark, words: string) => {
     const answer: Closed = { note: 'answered_in_t3', answered: true, by: mark.id };
-    const all = stopped ? [...open, stopped] : open;
+    const all = [...open, ...stopped];
     if (sent?.has(mark.id)) {
-      const its = [...all, ...behind].find(({ id }) => id === sent.get(mark.id));
+      const its = all.find(({ id }) => id === sent.get(mark.id));
       if (its) close(its, answer);
       return;
     }
-    if (stopped) stopped.isHeard = true;
+    for (const ask of stopped) ask.isHeard = true;
     const asked = all.filter((ask) => mark.at > ask.since);
     const named = asked.filter((ask) => isForAsk(ask.asked, words));
-    // Words that name none are for what the agent asked last: what it stopped for, or else its report.
+    // Words that name none are for what the agent asked last: what it stopped for, or else what it asked in passing.
     const current = quotesAsk(words) ? [] : asked.filter(({ isCurrent }) => isCurrent);
-    const last = current.find(({ kind }) => kind === 'closing') ?? current.findLast(({ kind }) => kind === 'report')
+    const last = current.findLast(({ kind }) => kind === 'closing') ?? current.findLast(({ hasDraft, isReopened }) => !hasDraft && !isReopened)
       ?? (current.length === 1 ? current[0] : undefined);
-    const its = named.length === 1 ? named[0] : last && (last === stopped || canBeFor(last.asked, words)) ? last : undefined;
+    const its = named.length === 1 ? named[0] : last && (stopped.includes(last) || canBeFor(last.asked, words)) ? last : undefined;
     if (its && answersAsk(its.asked, words)) close(its, answer);
-  };
-
-  /** What no other question on the list asks any more, though nobody answered it. */
-  const comeUp = () => {
-    for (const wish of behind.filter((ask) => !askedBy(ask).length)) {
-      behind = behind.filter((ask) => ask !== wish);
-      open.push(wish);
-    }
   };
 
   for (const [at, mark] of marks.entries()) {
     const { closing } = mark;
-    comeUp();
     if (!mark.agent) {
       if (mark.human && mark.words !== null) hear(mark, mark.words);
       continue;
@@ -173,71 +148,67 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
     const isStored = mark.id === stored?.askId;
     if (mark.streaming || !closing) {
       if (isStored && reopenedAt === null) open.push(held(-Infinity, true));
-      if (plain.has(mark)) stopped = stopsFor({ ...mark, closing: linesOf(mark.plain!) });
+      if (plain.has(mark)) {
+        stopped = [];
+        stopsFor({ ...mark, closing: linesOf(mark.plain!) });
+      }
       continue;
     }
-    if (stopped && settles(evidence, { askId: stopped.id }, at)) stopped = null;
+    stopped = stopped.filter(({ id }) => !settles(evidence, { askId: id }, at));
     const needed = neededIn(evidence, at);
-    const earlier = [...open, ...behind].filter((ask) => mark.at > ask.since);
+    const earlier = open.filter((ask) => mark.at > ask.since);
     if (closing.state === 'DONE') {
       const asked = askedBefore(evidence, at);
       const isOld = !(mark.at >= doneRuleFrom);
       for (const ask of earlier) {
-        const isNamed = needed !== null && (ask.kind === 'report' || takesOver(needed, ask.items, 'DONE'));
-        const isSettled = asked === 'all' || (!ask.isReopened && isDoneWith(marks, { askId: ask.id, content: { items: [...ask.items] } }, at));
-        if (isOld || (!isNamed && isSettled)) close(ask, REPLACED);
+        // Its lines say what is left of that: they ask for it, or for something else in its place, or for nothing.
+        const isNamed = needed?.length ? asksAllOf(needed, ask.items) || (!ask.hasDraft && !ask.isReopened)
+          : needed !== null && ask.kind === 'report';
+        const isSettled = !closing.leavesOpen &&
+          (asked === 'all' || (!ask.isReopened && isDoneWith(marks, { askId: ask.id, content: { items: [...ask.items] } }, at)));
+        if (isOld || (!isNamed && isSettled)) close(ask, OVER);
         else if (asked !== 'back') ask.isCurrent = false;
       }
-      if (stopped && asked === 'all') stopped = null;
-      else if (stopped && asked !== 'back') stopped.isCurrent = false;
+      if (asked === 'all' && !closing.leavesOpen) stopped = [];
+      else if (asked !== 'back') for (const ask of stopped) ask.isCurrent = false;
       if (isOld && !isStored) continue;
     }
-    const left = earlier.filter((ask) => open.includes(ask) || behind.includes(ask));
-    if (needed !== null || closing.state === 'NEEDS YOU') for (const ask of left) if (ask.kind === 'report') close(ask, REPLACED);
-    const asked = closing.items.length ? waiting({ ...mark, closing }, mark.passing ?? 'closing') : null;
-    /** Older wishes that this message asks again in full. */
-    const again = asked && asked.kind !== 'report' ? left.filter((ask) => ask.kind === 'wish' && asksAgain(asked, ask)) : [];
-    const its = mark.passing && !(isStored && reopenedAt !== null) ? asked : null;
-    // What other cards ask already, together, gets none of its own, unless it brings a text to send. Those keep their
-    // priority, and are what was asked last.
-    const cards = its?.kind === 'wish' && !its.hasDraft ? askedBy(its, again) : [];
-    if (its && cards.length) {
+    const left = earlier.filter((ask) => open.includes(ask));
+    const isQuestion = closing.items.length > 0 || (closing.state === 'NEEDS YOU' && asksForSomething(closing));
+    const saysNone = needed?.length === 0 || (closing.state === 'NEEDS YOU' && !isQuestion && !closing.leavesOpen);
+    if (saysNone) for (const ask of left) if (ask.kind === 'report') close(ask, OVER);
+    const asked = isQuestion ? waiting({ ...mark, closing }, mark.passing ?? 'closing') : null;
+    // The newest question takes the place of what was asked in passing. A draft waits for an answer of its own, and so
+    // does what a person opened again.
+    if (asked) for (const ask of left) if (bringsText(asked, ask) || (!ask.hasDraft && !ask.isReopened)) close(ask, REPLACED);
+    if (asksForSomething(closing)) stopsFor({ ...mark, closing });
+    if (!asked || !mark.passing || (isStored && reopenedAt !== null)) continue;
+    // What stays open and asks all of it already leaves no question that would need a card of its own. A text to send does.
+    const cards = asked.hasDraft ? [] : [...open, ...stopped.filter(({ isHeard }) => !isHeard)]
+      .filter((ask) => asked.items.some((item) => isAskedIn(item, ask.items)));
+    if (cards.length && asked.items.every((item) => cards.some((ask) => isAskedIn(item, ask.items)))) {
       for (const ask of cards) ask.isCurrent = true;
-      for (const ask of again) if (behind.includes(ask)) close(ask, REPLACED);
-      behind.push(its);
-      continue;
-    }
-    for (const ask of again) close(ask, REPLACED);
-    if (asksForSomething(closing)) stopped = stopsFor({ ...mark, closing });
-    if (its) open.push(its);
-    // An agent that is done every hour, each time with another wish, does not fill the inbox. The oldest gives way.
-    const wishes = open.filter((ask) => ask.kind === 'wish' && !ask.isReopened);
-    if (wishes.length > PER_THREAD_OPEN_ASK_CAP) close(wishes[0], REPLACED);
+    } else open.push(asked);
   }
-  comeUp();
-  return { open, behind, closed };
+  return { open, closed };
 }
 
-/**
- * What the agent asked in passing that nobody answered, and no later message replaced or was done with. `behind` is
- * what other questions ask already, so it has no card while theirs are on the list.
- */
-export function openInPassing(evidence: ThreadEvidence): Record<'open' | 'behind', MessageMark[]> {
-  if (!evidence.marks.some((mark) => mark.passing)) return { open: [], behind: [] };
-  const { open, behind } = follow(evidence);
-  const those = (asks: readonly Waiting[]) => evidence.marks.filter((mark) => asks.some(({ id }) => id === mark.id));
-  return { open: those(open), behind: those(behind) };
+/** What the agent asked in passing that nobody answered, and no later message replaced or was done with. */
+export function openInPassing(evidence: ThreadEvidence): MessageMark[] {
+  if (!evidence.marks.some((mark) => mark.passing)) return [];
+  const { open } = follow(evidence);
+  return evidence.marks.filter((mark) => open.some(({ id }) => id === mark.id));
 }
 
 /** Why such a question that waits in the inbox is closed, and how, or null while nothing shows that it was dealt with. */
 export function closureInPassing(ask: Closable, evidence: ThreadEvidence): Closed | null {
   const own = evidence.marks.find((mark) => mark.id === ask.askId);
   // The message itself says something else now. One that cannot be read does not show that.
-  if (own && !own.streaming && !own.unread && !own.passing && !ask.reopenedAt) return REPLACED;
+  if (own && !own.streaming && !own.unread && !own.passing && !ask.reopenedAt) return OVER;
   const how = follow(evidence, ask).closed.get(ask.askId);
   if (how) return how;
   const wentBack = isUndone(evidence, ask.content?.writtenAt ?? ask.askAt) && !(evidence.undone.until <= time(ask.reopenedAt));
-  return wentBack ? REPLACED : null;
+  return wentBack ? OVER : null;
 }
 
 /** The thread as the rules for reports read it. */

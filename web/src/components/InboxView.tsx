@@ -632,7 +632,6 @@ export function InboxView({
   const coverageIncomplete = Boolean(
     snapshot.t3Coverage &&
       (snapshot.t3Coverage.incomplete ||
-        snapshot.t3Coverage.asksOmitted > 0 ||
         snapshot.t3Coverage.threadsOmitted > 0 ||
         snapshot.t3Coverage.messageWindowsTruncated > 0)
   );

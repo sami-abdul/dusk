@@ -3,7 +3,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '../db.js';
 import { extractValidAnsweredDecisions } from '../services/decisions.js';
-import { closedIn, closureOf, emptyEvidence, noteWindow, openClosingAsk, withAsides } from '../t3-host/asks.js';
+import { closedIn, closureOf, emptyEvidence, noteWindow, openClosingAsks, withAsides } from '../t3-host/asks.js';
 import type { Message } from '../t3-host/types.js';
 import type { InboxCard } from '../types.js';
 import { at, cleanUp, fakeT3, folder, later, NEEDS, pair, startInbox, type FakeT3, type Inbox } from './fixtures/one-thread.js';
@@ -133,16 +133,16 @@ describe('a DONE closes only the card it answers, on a linked machine too', { ti
     expect(t3.answers().at(-1)).toBe(`[Re: ${COLOUR}]\n\nBlue`);
   });
 
-  it.each<[string, string, (t3: FakeT3) => void]>([
-    ['asked and was done in one go', NEEDS(COLOUR), (t3) => { t3.agent(DONE); }],
+  it.each<[string, string, (t3: FakeT3) => void, string]>([
+    ['asked and was done in one go', NEEDS(COLOUR), (t3) => { t3.agent(DONE); }, 'superseded_in_t3'],
     ['went on by itself after the default was due', `Ready.\n\n${block('NEEDS YOU', COLOUR, 'use blue at 14:03 PKT')}`,
-      (t3) => { t3.otherAgent('Go on.'); t3.agent(DONE); }],
-    ['asks something else', NEEDS(COLOUR), (t3) => { t3.otherAgent('Go on.'); t3.agent(NEEDS('Pick a size')); }],
-  ])('closes the question when the agent %s', async (_what, text, happens) => {
+      (t3) => { t3.otherAgent('Go on.'); t3.agent(DONE); }, 'superseded_in_t3'],
+    ['asks something else', NEEDS(COLOUR), (t3) => { t3.otherAgent('Go on.'); t3.agent(NEEDS('Pick a size')); }, 'asked_again_later'],
+  ])('closes the question when the agent %s', async (_what, text, happens, why) => {
     const { t3, inbox } = await studio({ text });
     await vi.waitFor(() => expect(cardOf(inbox, t3.askId)?.status).toBe('open'), { timeout: 5000 });
     happens(t3);
-    await closes(inbox, t3.askId, 'superseded_in_t3');
+    await closes(inbox, t3.askId, why);
     await looks(t3, inbox);
     expect(cardOf(inbox, t3.askId).status).toBe('done');
   });
@@ -231,7 +231,7 @@ describe.each([
     ['replaced by another question', (t3, inbox) => {
       t3.otherAgent('Go on.');
       t3.agent(NEEDS('Pick a size'));
-      return closes(inbox, t3.askId, 'superseded_in_t3');
+      return closes(inbox, t3.askId, 'asked_again_later');
     }],
     ['closed by the DONE of the same run', (t3, inbox) => { t3.agent(DONE); return closes(inbox, t3.askId, 'superseded_in_t3'); }],
   ];
@@ -403,7 +403,7 @@ describe('what the messages of a thread say of its question', () => {
     const evidence = { ...emptyEvidence(), doneRuleFrom };
     noteWindow(evidence, sent);
     const held = withAsides(evidence, asides);
-    return { holds: reopenedAt ? undefined : openClosingAsk(held)?.id === 'm0', weighs: closureOf(ask, held) === null,
+    return { holds: reopenedAt ? undefined : openClosingAsks(held).some(({ id }) => id === 'm0'), weighs: closureOf(ask, held) === null,
       answers: closedIn(ask, sent, [], { ...emptyEvidence(), doneRuleFrom }, asides) === null };
   };
   const all = (stand: boolean) => ({ holds: stand, weighs: stand, answers: stand });

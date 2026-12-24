@@ -236,13 +236,13 @@ describe.each(SIDES)('a question that the agent stops for, %s', { timeout: 60_00
     expect(asks()).toEqual([[DAY_AGAIN, LOGO]]);
   });
 
-  it('leaves the card of a report alone when it names nothing of it, and closes it as the agent went on', async () => {
+  it('takes the place of a report that names nothing of it, and leaves its card as it was', async () => {
     await reports([DAY, LIST]);
     const { id } = only();
     await agent('NEEDS YOU', [LOGO]);
     expect(asks()).toEqual([[LOGO]]);
     expect(only().id).not.toBe(id);
-    expect(side.dusk.store.getCardById(id)).toMatchObject({ status: 'done', resolutionNote: 'superseded_in_t3' });
+    expect(side.dusk.store.getCardById(id)).toMatchObject({ status: 'done', resolutionNote: 'asked_again_later', items: [{ ask: DAY }, { ask: LIST }] });
   });
 
   it('comes on a card of its own when a run failed, and the report stays', async () => {
@@ -264,7 +264,8 @@ describe.each(SIDES)('a question that the agent stops for, %s', { timeout: 60_00
 
   it.each<[string, string, () => Promise<unknown>]>([
     ['the person answered in T3', 'answered_in_t3', () => types('Green, please.')],
-    ['a newer message of the agent asks the same', 'superseded_in_t3', () => agent('NEEDS YOU', [COLOUR_AGAIN, LOGO])],
+    ['a newer message of the agent asks the same', 'asked_again_later', () => agent('NEEDS YOU', [COLOUR_AGAIN, LOGO])],
+    ['a newer message of the agent asks something else', 'asked_again_later', () => agent('NEEDS YOU', [LOGO])],
     ['the agent is done without it', 'superseded_in_t3', () => agent('DONE', [], { to: side.turn() })],
   ])('says why it closed: %s', async (_why, resolutionNote, goesOn) => {
     await agent('NEEDS YOU', [COLOUR]);
@@ -286,36 +287,44 @@ describe.each(SIDES)('a question that the agent stops for, %s', { timeout: 60_00
 describe.each(SIDES)('what an agent asks when it is done, %s', { timeout: 60_000 }, (_where, make) => {
   happens(make);
 
-  it('waits quietly, goes on in other words, and does not leave with a report', async () => {
+  it('waits quietly, and goes on in other words, also with what a report asks', async () => {
     await agent('DONE', [LIST]);
     const card = only();
     expect(card).toMatchObject({ status: 'open', priority: 'low' });
     await agent('DONE', [LIST_AGAIN, DAY]);
-    expect(only()).toMatchObject({ id: card.id, items: [{ ask: LIST_AGAIN }, { ask: DAY }] });
+    expect(only()).toMatchObject({ id: card.id, priority: 'low', items: [{ ask: LIST_AGAIN }, { ask: DAY }] });
     await reports([LIST, LOGO]);
-    expect(asks()).toEqual([[LIST_AGAIN, DAY], [LOGO]]);
-    await reports([]);
-    expect(only().id).toBe(card.id);
-    await agent('NEEDS YOU', [LIST, DAY_AGAIN]);
-    expect(only()).toMatchObject({ id: card.id, items: [{ ask: LIST }, { ask: DAY_AGAIN }] });
+    expect(only()).toMatchObject({ id: card.id, priority: 'normal', items: [{ ask: LIST }, { ask: LOGO }] });
+    await agent('DONE', [LOGO]);
+    expect(only()).toMatchObject({ id: card.id, priority: 'low', items: [{ ask: LOGO }] });
+    await agent('NEEDS YOU', [LOGO, DAY_AGAIN]);
+    expect(only()).toMatchObject({ id: card.id, items: [{ ask: LOGO }, { ask: DAY_AGAIN }] });
     expect(only().priority).not.toBe('low');
+    expect(all()).toHaveLength(1);
+  });
+
+  it('does not leave with a report that needs nothing', async () => {
+    await agent('DONE', [LIST]);
+    const { id } = only();
+    await reports([]);
+    expect(only().id).toBe(id);
   });
 });
 
 describe.each(SIDES)('what an agent stopped for and asks again when it is done, %s', { timeout: 60_000 }, (_where, make) => {
   happens(make);
 
-  it('is on the list once, and stays there when the agent stops for something else', async () => {
+  it('is on the list once, until the agent stops for something else', async () => {
     await agent('NEEDS YOU', [LIST]);
     const { id, priority } = only();
     expect(priority).not.toBe('low');
     await agent('DONE', [LIST]);
     expect(only()).toMatchObject({ id, priority });
     await agent('NEEDS YOU', [LOGO]);
-    expect(asks().flat().sort()).toEqual([LIST, LOGO].sort());
-    expect(waiting().map((card) => card.id)).toContain(id);
+    expect(asks()).toEqual([[LOGO]]);
+    expect(side.dusk.store.getCardById(id)).toMatchObject({ status: 'done', resolutionNote: 'asked_again_later' });
     await side.restart();
-    expect(asks().flat().sort()).toEqual([LIST, LOGO].sort());
+    expect(asks()).toEqual([[LOGO]]);
   });
 
   it.each<[string, (card: InboxCard) => Promise<unknown>]>([
@@ -497,16 +506,6 @@ describe('only on this computer', { timeout: 60_000 }, () => {
     // What is asked besides that shows.
     await reports([MERGE, LIST]);
     expect(only()).toMatchObject({ items: [{ ask: MERGE }, { ask: LIST }] });
-  });
-
-  it('counts a report among the ten cards that a thread shows', async () => {
-    const other = (i: number) => `Pick colour ${i} for room ${i}.`;
-    for (let i = 0; i < 10; i += 1) await agent('NEEDS YOU', [other(i)]);
-    await reports([DAY]);
-    await reports([DAY_AGAIN]);
-    expect(waiting()).toHaveLength(10);
-    while (!asks().flat().includes(DAY_AGAIN)) await decides(waiting().at(-1)!, waiting().at(-1)!.items[0].ask).then(() => side.read());
-    expect(waiting().length).toBeGreaterThan(0);
   });
 
   const LISTED = ['NEEDS YOU', 'Needs operator:', `1. ${DAY}`, `2. ${LIST}`, 'Default: 1. Tuesday. 2. Print it on Friday.'].join('\n');

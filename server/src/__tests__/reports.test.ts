@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { closingCard, readClosingAsk } from '../collectors/closing-card.js';
-import { planAsk, repeats, takesOver, talkOf, type Talk, type Turn } from '../collectors/reports.js';
+import { asksAllOf, goesOnWith, planAsk, repeats, talkOf, type Talk, type Turn } from '../collectors/reports.js';
 import { parseClosingBlock } from '../collectors/t3.js';
 import { hashDecisionItem } from '../services/decisions.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
@@ -38,7 +38,7 @@ const answers = (askMessageId: string, given: Record<number, [item: NeedsOperato
   answeredDecisions: {
     askMessageId,
     items: Object.fromEntries(Object.entries(given).map(([i, [one, answeredAt]]) =>
-      [i, { choice: 'default', text: 'Yes.', answeredAt, itemHash: hashDecisionItem(one), itemNumber: Number(i) + 1 }])),
+      [i, { choice: 'override', text: 'Yes.', answeredAt, itemHash: hashDecisionItem(one), itemNumber: Number(i) + 1 }])),
     revisions: {},
   },
 });
@@ -108,34 +108,49 @@ describe('the card of a report', () => {
     expect(plan.link?.card ?? null).toBeNull();
   });
 
-  it('stays the same, with the words of the next one', () => {
+  it('stays the same, with the words of the next one that goes on with it', () => {
     const card = stored(first);
-    const plan = planAsk(next, [card], talk([agent(first), agent(next)]));
+    const plan = planAsk(next, [card], talk([agent(first), agent(next)]), [card]);
     expect(asks(plan)).toEqual([DAY_AGAIN, LIST_AGAIN]);
     expect(plan.link).toEqual({ card, askedAgain: false });
   });
 
   it('loses what the next one no longer names', () => {
     const later = found('m2', 'RUNNING', LIST_AGAIN);
-    expect(asks(planAsk(later, [stored(first)], talk([agent(first), agent(later)])))).toEqual([LIST_AGAIN]);
+    const card = stored(first);
+    expect(asks(planAsk(later, [card], talk([agent(first), agent(later)]), [card]))).toEqual([LIST_AGAIN]);
+  });
+
+  it('is left alone by one that does not go on with it, which gets its own', () => {
+    const later = found('m2', 'RUNNING', LOGO);
+    const card = stored(first);
+    expect(planAsk(later, [card], talk([agent(first), agent(later)]))).toEqual({ items: later.items, link: { card: null, askedAgain: false }, retired: card });
+  });
+
+  it('stays as a newer question left it when its words are asked again', () => {
+    const card = done(first, 'asked_again_later');
+    const turns = talk([agent(first), agent(found('m1b', 'RUNNING', LOGO)), agent(next)]);
+    expect(planAsk(next, [card], turns)).toEqual({ items: next.items, link: { card: null, askedAgain: false }, retired: card });
+    // The very message can come back, such as after the person went back to it in T3.
+    expect(planAsk(first, [card], turns).link).toEqual({ card, askedAgain: true });
   });
 
   it('stays snoozed until something new is asked, also when the words changed a lot', () => {
     const card = stored(first, { status: 'snoozed' });
     const reworded = found('m2', 'RUNNING', 'The Northwind workshop: Tuesday, Thursday or another day in March?', LIST_AGAIN);
-    expect(planAsk(reworded, [card], talk([agent(first), agent(reworded)])).link).toEqual({ card, askedAgain: false });
+    expect(planAsk(reworded, [card], talk([agent(first), agent(reworded)]), [card]).link).toEqual({ card, askedAgain: false });
     const more = found('m2', 'RUNNING', DAY_AGAIN, LIST_AGAIN, LOGO);
-    expect(planAsk(more, [card], talk([agent(first), agent(more)])).link).toEqual({ card, askedAgain: true });
+    expect(planAsk(more, [card], talk([agent(first), agent(more)]), [card]).link).toEqual({ card, askedAgain: true });
   });
 
   it('counts as asked now once it asks for a sign-in, and not again for a new link', () => {
     const signIn = (code: string) => `Sign in to the registry: https://registry.example/login?code=${code}`;
     const card = stored(first);
     const asked = found('m2', 'RUNNING', DAY_AGAIN, signIn('AB12'));
-    expect(planAsk(asked, [card], talk([agent(first), agent(asked)])).link).toEqual({ card, askedAgain: true });
+    expect(planAsk(asked, [card], talk([agent(first), agent(asked)]), [card]).link).toEqual({ card, askedAgain: true });
     const again = found('m3', 'RUNNING', DAY_AGAIN, signIn('CD34'));
     const shown = stored(asked);
-    expect(planAsk(again, [shown], talk([agent(first), agent(asked), agent(again)])).link).toEqual({ card: shown, askedAgain: false });
+    expect(planAsk(again, [shown], talk([agent(first), agent(asked), agent(again)]), [shown]).link).toEqual({ card: shown, askedAgain: false });
   });
 
   it('keeps its questions while it shows that very message', () => {
@@ -159,7 +174,8 @@ describe('the card of a report', () => {
   it('keeps what it shows, although an older card asks it by now', () => {
     const older = stored(found('m0', 'NEEDS YOU', LIST));
     const turns = [agent(older), agent(first), agent(next)];
-    expect(asks(planAsk(next, [stored(first), older], talk(turns)))).toEqual([DAY_AGAIN, LIST_AGAIN]);
+    const card = stored(first);
+    expect(asks(planAsk(next, [card, older], talk(turns), [card]))).toEqual([DAY_AGAIN, LIST_AGAIN]);
     expect(asks(planAsk(next, [older], talk(turns)))).toEqual([DAY_AGAIN]);
   });
 
@@ -221,7 +237,7 @@ describe('what the person dealt with', () => {
     // A later report of that run cannot know the words either. The next run does.
     const open = stored(more, { id: card.id, items: plan.items, metadata: { ...more.metadata, answeredBefore: plan.answeredBefore } });
     const again = found('m4', 'RUNNING', DAY_AGAIN, LIST_AGAIN, LOGO);
-    const shows = (runId: string) => asks(planAsk(again, [open], talk([...turns, agent(more, 'r1'), agent(again, runId)], { [card.id]: 1 })));
+    const shows = (runId: string) => asks(planAsk(again, [open], talk([...turns, agent(more, 'r1'), agent(again, runId)], { [card.id]: 1 }), [open]));
     expect(shows('r1')).toEqual([LOGO]);
     expect(shows('r2')).toEqual([DAY_AGAIN, LIST_AGAIN, LOGO]);
   });
@@ -230,27 +246,27 @@ describe('what the person dealt with', () => {
     const LATER = '2026-12-01T09:00:00.000Z';
     const card = stored(first, { metadata: { ...first.metadata, ...answers('m1', { 0: [first.items[0], AT], 1: [first.items[1], LATER] }) } });
     const turns = [agent(first, 'r1'), person('p1', 'r2'), person('p2', 'r3'), agent(next, 'r2')];
-    expect(asks(planAsk(next, [card], talk(turns, { [card.id]: [[AT, 1], [LATER, 2]] })))).toEqual([DAY_AGAIN]);
+    expect(asks(planAsk(next, [card], talk(turns, { [card.id]: [[AT, 1], [LATER, 2]] }), [card]))).toEqual([DAY_AGAIN]);
   });
 
   it('stays away when only one point was answered, over every report of that run', () => {
     const card = stored(first, { metadata: { ...first.metadata, ...answers('m1', { 0: [first.items[0], AT] }) } });
     const turns = [agent(first, 'r1'), person('p1', 'r2'), agent(next, 'r1')];
-    const plan = planAsk(next, [card], talk(turns, { [card.id]: 1 }));
+    const plan = planAsk(next, [card], talk(turns, { [card.id]: 1 }), [card]);
     expect(asks(plan)).toEqual([LIST_AGAIN]);
     expect(plan.link).toEqual({ card, askedAgain: false });
     // The card moves on to the next report and keeps what was answered on it.
     const moved = stored(next, { id: card.id, items: plan.items, metadata: { ...next.metadata, answeredBefore: plan.answeredBefore } });
     const third = found('m3', 'RUNNING', DAY, LIST);
-    expect(asks(planAsk(third, [moved], talk([...turns, agent(third, 'r1')], { [card.id]: 1 })))).toEqual([LIST]);
+    expect(asks(planAsk(third, [moved], talk([...turns, agent(third, 'r1')], { [card.id]: 1 }), [moved]))).toEqual([LIST]);
     // The next run had the answer and asks all the same.
-    expect(asks(planAsk(third, [moved], talk([...turns, agent(third, 'r3')], { [card.id]: 1 })))).toEqual([DAY, LIST]);
+    expect(asks(planAsk(third, [moved], talk([...turns, agent(third, 'r3')], { [card.id]: 1 }), [moved]))).toEqual([DAY, LIST]);
   });
 
   it('closes the card when nothing else is left on it', () => {
     const card = stored(first, { metadata: { ...first.metadata, ...answers('m1', { 0: [first.items[0], AT] }) } });
     const later = found('m2', 'RUNNING', DAY_AGAIN);
-    expect(planAsk(later, [card], talk([agent(first, 'r1'), person('p1', 'r2'), agent(later, 'r1')], { [card.id]: 1 }))).toEqual({ items: [], over: [card] });
+    expect(planAsk(later, [card], talk([agent(first, 'r1'), person('p1', 'r2'), agent(later, 'r1')], { [card.id]: 1 }), [card])).toEqual({ items: [], over: [card] });
   });
 
   it('stays away as long as every message with the line names it', () => {
@@ -307,7 +323,7 @@ describe('what the person dealt with', () => {
     // It was put away, dropped by the agent and asked again. The message that dropped it is out of sight by now.
     const old = { ...done(found('m0', 'RUNNING', DAY)), fingerprint: 'left to the card after it' };
     const card = stored(first);
-    expect(asks(planAsk(next, [old, card], talk([agent(first), agent(next)])))).toEqual([DAY_AGAIN, LIST_AGAIN]);
+    expect(asks(planAsk(next, [old, card], talk([agent(first), agent(next)]), [card]))).toEqual([DAY_AGAIN, LIST_AGAIN]);
   });
 
   it('says nothing about a card that a rule or a merged pull request closed', () => {
@@ -361,14 +377,29 @@ describe('a question of a finished agent', () => {
     expect(plan).toEqual({ items: wish.items, link: { card: open, askedAgain: false }, retired: before });
   });
 
-  it('is taken over only when the newer message names all of it', () => {
+  it('is asked again only by a message that names all of it', () => {
     const { items } = found('m1', 'RUNNING', DAY, LIST);
-    const newer = (...pairs: Pair[]) => found('m2', 'NEEDS YOU', ...pairs).items;
-    expect(takesOver(newer(LIST_AGAIN), items, 'DONE')).toBe(false);
-    expect(takesOver(newer(LOGO, LIST_AGAIN, DAY_AGAIN), items, 'DONE')).toBe(true);
-    // One question is enough for the card of a report, since the newer message replaces the rest.
-    expect(takesOver(newer(LIST_AGAIN), items, 'RUNNING')).toBe(true);
-    expect(takesOver(newer(LOGO), items, 'RUNNING')).toBe(false);
+    const newer = (...pairs: Pair[]) => found('m2', 'DONE', ...pairs).items;
+    expect(asksAllOf(newer(LIST_AGAIN), items)).toBe(false);
+    expect(asksAllOf(newer(LOGO, LIST_AGAIN, DAY_AGAIN), items)).toBe(true);
+    expect(asksAllOf(newer(LOGO), [])).toBe(false);
+  });
+});
+
+describe('whether a newer message goes on with a card', () => {
+  const card = stored(found('m1', 'DONE', DAY, LIST));
+
+  it('takes one question that both ask', () => {
+    for (const inPassing of [true, false]) {
+      expect(goesOnWith(found('m2', 'RUNNING', LOGO, LIST_AGAIN), card, inPassing)).toBe(true);
+      expect(goesOnWith(found('m2', 'RUNNING', LOGO), card, inPassing)).toBe(false);
+    }
+  });
+
+  it('takes one thing that both speak of, in quite other words, unless the agent stops for it', () => {
+    const reworded = found('m2', 'RUNNING', 'The Northwind workshop: Tuesday, Thursday or another day in March?');
+    expect(goesOnWith(reworded, card, true)).toBe(true);
+    expect(goesOnWith(reworded, card, false)).toBe(false);
   });
 });
 
@@ -395,7 +426,6 @@ describe('an agent that stops for a question of a report', () => {
     const wish = found('m3', 'DONE', LIST_AGAIN);
     const turns = [agent(report), agent(stop), agent(wish)];
     expect(planAsk(wish, [stored(stop)], talk(turns), [report])).toEqual({ items: [], over: [report] });
-    const closed = done(stop, 'superseded_in_t3');
-    expect(planAsk(wish, [closed], talk(turns))).toEqual({ items: wish.items, link: { card: closed, askedAgain: true } });
+    expect(planAsk(wish, [done(stop, 'superseded_in_t3')], talk(turns))).toEqual({ items: wish.items, link: { card: null, askedAgain: false } });
   });
 });

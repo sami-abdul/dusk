@@ -349,6 +349,8 @@ export interface AuditEntry {
   summary: string;
   detail: string | null;
   createdAt: string;
+  /** The cards that closed by themselves with this and still are, as they were, for "Undo". */
+  closed?: CardStateSnapshot[];
 }
 
 export type UserMessageDeliveryState = 'queued' | 'sent';
@@ -495,7 +497,6 @@ export interface T3Coverage {
   threadsScanned: number;
   threadsOmitted: number;
   messageWindowsTruncated: number;
-  asksOmitted: number;
   /** Threads that hold something that cannot be read. Their cards stay as they were. */
   threadsUnread?: number;
 }

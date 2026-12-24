@@ -1,6 +1,6 @@
 import { readClosingAsk } from '../../collectors/closing-card.js';
 import { evaluateT3ThreadAsks, parseClosingBlock, type CardMark, type DispatchedReplyRecord, type ThreadEvalMessage } from '../../collectors/t3.js';
-import { emptyEvidence, noteWindow, openClosingAsk, type ThreadEvidence } from '../../t3-host/asks.js';
+import { emptyEvidence, noteWindow, openClosingAsks, type ThreadEvidence } from '../../t3-host/asks.js';
 import { openInPassing } from '../../t3-host/passing-asks.js';
 
 const block = (state: string, asks = ['none'], byDefault = 'none') =>
@@ -44,10 +44,14 @@ export function thread({ named = true, ruleFrom = 0 } = {}) {
       turn('agent', 'Go on.');
       asked.set('failure', say('assistant', 'agent', `The import stopped.\n\n${block('FAILED', [ask])}`, run));
     },
-    /** The person answers on the card, which closes, or asks something back there, and it stays open. */
-    card(ask: string, words: string, { closes = true } = {}) {
-      if (closes) mark(ask, false);
-      dispatches.set(messages.length, { cardId: ask, askMessageId: asked.get(ask), messageHash: '', messageId: `m-${messages.length}`, createdAtMs: 0 });
+    /**
+     * The person answers on the card, which closes, or asks something back there, and it stays open. So does a card that asks
+     * more than this: `on` names all that it asks.
+     */
+    card(ask: string, words: string, { on = [ask], closes = on.length === 1 }: { on?: string[]; closes?: boolean } = {}) {
+      const its = on.join();
+      if (closes) mark(its, false);
+      dispatches.set(messages.length, { cardId: its, askMessageId: asked.get(its), messageHash: '', messageId: `m-${messages.length}`, createdAtMs: 0 });
       return turn('user', `[Re: ${ask}]\n\n${words}`);
     },
     types: (words: string, id?: string) => turn('user', words, id),
@@ -85,7 +89,7 @@ const READERS = {
   'on this computer': (t: Thread, from?: number) => t.read(from).unresolvedAsks.map((ask) => ask.messageId),
   'over a connection to T3': (t: Thread, from?: number) => {
     const evidence = t.evidence(from);
-    return [...openInPassing(evidence).open, openClosingAsk(evidence)].map((mark) => mark?.id);
+    return [...openInPassing(evidence), ...openClosingAsks(evidence)].map((mark) => mark.id);
   },
 };
 /** What waits, one list of questions for each message that asked, oldest first. */

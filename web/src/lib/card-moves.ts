@@ -343,6 +343,12 @@ export function sayTidied(left: CardStateSnapshot[], show: Show, { card, ...rest
   });
 }
 
+/** Opens again what closed by itself, and says so. `left` says how each card was and how it stands now, `cards` are those of the page. */
+export function openAgain(left: CardStateSnapshot[], cards: readonly InboxCard[], show: Show): Promise<void> {
+  const card = left.length === 1 ? cards.find(({ id }) => id === left[0].id) : undefined;
+  return takeBack({ id: newId(), card, from: left[0].status, staying: 0, left: [...left], total: left.length, back: 0, show });
+}
+
 /** Gives a card another priority and says so. */
 export async function prioritizeCard(card: InboxCard, priority: Priority, show: Show, id = newId()): Promise<void> {
   const before = ranked.get(card.id);

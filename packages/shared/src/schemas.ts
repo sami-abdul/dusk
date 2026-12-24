@@ -17,7 +17,7 @@ import type { StateChanges } from './state-changes.js';
 import {
   HOST_CAPABILITY_NAMES, LONGEST_BROUGHT, REPLY_MAX_CHARS,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState,
-  type AutomationTaskConfig, type CommsItem, type CommsMessage, type DashboardSnapshot, type HealthCheck,
+  type AutomationTaskConfig, type CardStateSnapshot, type CommsItem, type CommsMessage, type DashboardSnapshot, type HealthCheck,
   type HealthResponse, type HostCapabilities, type InboxCard, type LiveEventMap, type LiveEventName,
   type NeedsOperatorItem, type OpenPullRequest, type PreferenceRule, type SubscriptionStatus,
   type T3Coverage, type T3Project, type ThreadMessageItem, type TimelineUpdatedEvent, type TrackerItem,
@@ -213,7 +213,6 @@ export const t3CoverageSchema = z.object({
   threadsScanned: count,
   threadsOmitted: count,
   messageWindowsTruncated: count,
-  asksOmitted: count,
   threadsUnread: count.optional(),
 }) satisfies z.ZodType<T3Coverage>;
 
@@ -339,6 +338,18 @@ export const preferenceRuleSchema = z.object({
   createdAt: z.string(),
 }) satisfies z.ZodType<PreferenceRule>;
 
+const cardStateSnapshotSchema = z.object({
+  id: z.string(),
+  status: cardStatus,
+  snoozedUntil: nullableText,
+  resolvedAt: nullableText,
+  resolutionNote: nullableText,
+  expectedStatus: cardStatus.optional(),
+  expectedSnoozedUntil: nullableText.optional(),
+  expectedResolutionNote: nullableText.optional(),
+  expectedAskMessageId: nullableText.optional(),
+}) satisfies z.ZodType<CardStateSnapshot>;
+
 export const auditEntrySchema = z.object({
   id: z.string(),
   action: z.string(),
@@ -347,6 +358,7 @@ export const auditEntrySchema = z.object({
   summary: z.string(),
   detail: nullableText,
   createdAt: z.string(),
+  closed: z.array(cardStateSnapshotSchema).optional(),
 }) satisfies z.ZodType<AuditEntry>;
 
 // ---- Automation ----

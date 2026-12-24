@@ -12,9 +12,9 @@ import { isImplicitReferenceApproval, ownDefault, pointsToOtherDefaults, propose
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
-import { closingCard, draftLines, isSignIn, readClosingAsk, reportFingerprint } from './closing-card.js';
-import { asksNothing, closingRow, inlineNumbered, readClosingPairs, type ClosingPair, type ClosingPoint } from './closing-lines.js';
-import { asksInPassing, hadRead, isAskedIn, takesOver, type Turn } from './reports.js';
+import { closingCard, draftLines, isSignIn, passingFingerprint, readClosingAsk } from './closing-card.js';
+import { asksNothing, asksNothingNew, closingRow, inlineNumbered, readClosingPairs, type ClosingPair, type ClosingPoint } from './closing-lines.js';
+import { asksAllOf, asksInPassing, goesOnWith, hadRead, isAskedIn, type Turn } from './reports.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { outOfTime, readTogether, type Row, type T3Answer } from './t3-joined-reads.js';
@@ -45,6 +45,8 @@ export interface ParsedClosingBlock {
   state: 'NEEDS YOU' | 'DONE' | 'RUNNING' | 'FAILED';
   items: NeedsOperatorItem[];
   hadExplicitAskLine: boolean;
+  /** Its line says that there is nothing new, so what was open before it still is. */
+  leavesOpen?: boolean;
 }
 
 export function classifyDefaultAction(
@@ -2314,7 +2316,7 @@ function readClosingBlock(
   const state = rows[stateIdx].text as ParsedClosingBlock['state'];
   // Under these two "none" is the usual word, in many shapes.
   const goesOn = state === 'RUNNING' || state === 'DONE';
-  const isNothing = (ask: string, said = ask) => (goesOn ? asksNothing(said) : isNoOpAsk(ask));
+  const isNothing = (ask: string, said = ask) => asksNothingNew(said) || (goesOn ? asksNothing(said) : isNoOpAsk(ask));
 
   const pairs = readClosingPairs(rows.slice(stateIdx + 1), goesOn);
   const hadExplicitAskLine = pairs.some((pair) => pair.points.length > 0);
@@ -2400,7 +2402,8 @@ function readClosingBlock(
     }
   }
 
-  return { state, items, hadExplicitAskLine };
+  const leavesOpen = !items.length && pairs.some((pair) => pair.points.some((point) => asksNothingNew(point.said)));
+  return { state, items, hadExplicitAskLine, ...(leavesOpen ? { leavesOpen } : {}) };
 }
 
 const STATE_LINE = /^\s*(\*\*)?(?:NEEDS YOU|DONE|RUNNING|FAILED)\1\s*$/;
@@ -4224,6 +4227,7 @@ export interface ThreadEvalMessage {
 
 /** A question that was closed on its card, or opened again there by hand. */
 export interface CardMark {
+  cardId?: string;
   fingerprint: string;
   askMessageId: string | null;
   draftId?: string | null;
@@ -4231,6 +4235,15 @@ export interface CardMark {
   open: boolean;
   /** It closed with its pull request, at the time a sync saw that. The agent can have asked the same again before. */
   thisMessageOnly?: boolean;
+}
+
+/** A card that the person put to Later. Nothing that the agent asked up to `until` takes its place. */
+export interface LaterCard {
+  cardId: string;
+  fingerprint: string;
+  askMessageId: string | null;
+  /** When it came back, in milliseconds. Infinity while it is still there. */
+  until: number;
 }
 
 /** How the messages of a thread are read, beside what they say. */
@@ -4241,6 +4254,7 @@ export interface ThreadReadingRules {
    */
   doneRuleFrom?: number;
   cardMarks?: readonly CardMark[];
+  laterCards?: readonly LaterCard[];
   /** T3's data on the runs could not be read, so nothing here tells what people wrote. */
   metadataUnavailable?: boolean;
 }
@@ -4255,6 +4269,7 @@ export interface StoredCardForEval {
   askMessageId?: string | null;
   askCreatedAt: string;
   items: NeedsOperatorItem[];
+  metadata?: Record<string, unknown>;
 }
 
 export interface EvaluatedThreadAsk {
@@ -4271,9 +4286,13 @@ export interface EvaluatedThreadAsk {
   bodyText: string;
   /** The closing lines of its message, when that was read. */
   block?: ParsedClosingBlock;
+  /** The word that its closing lines began with. */
+  state?: ParsedClosingBlock['state'];
   items: NeedsOperatorItem[];
   cardId?: string;
   resolvedAt: string | null;
+  /** It closed because the agent asked something after it. */
+  askedAgain?: boolean;
   /** The first words that the person typed in T3 while this was the newest question and that name no other, by index. */
   typedUnder?: number;
   /** When the person opened it again on its card. */
@@ -4334,7 +4353,6 @@ export interface T3CollectionResult {
   finishedDraftIds?: Set<string>;
   threadEvalInputsByThread?: Map<string, ThreadEvalInput>;
   recoveredReplyIds?: string[];
-  omittedAskFingerprintsByThread?: Map<string, string[]>;
   /** The threads longer than one read whose every open ask this read saw, in this pass or one before it. */
   readWhole?: Set<string>;
   metadataUnavailable?: boolean;
@@ -4353,24 +4371,19 @@ export interface LocallyClosedCardMeta {
 
 export interface CollectFromT3Options {
   reconcileCards?: boolean;
-  /** Card fingerprints already closed locally (status IN ('done', 'hidden')) excluded before the per-thread 10-card cap. */
+  /** Card fingerprints already closed locally (status IN ('done', 'hidden')). */
   locallyClosedAskKeys?: ReadonlySet<string>;
   /** Optional metadata for locally-closed cards so fresh re-asked episodes still reopen cleanly. */
   locallyClosedCardsByFingerprint?: ReadonlyMap<string, LocallyClosedCardMeta>;
   /** Whether a draft is already dealt with in Comms, so that it opens no closed card again. */
   isDraftClosed?: (draftId: unknown) => boolean;
-  /** Active preference rules evaluated to determine effective priority & suppression before the per-thread 10-card cap. */
+  /** The rules of the person that are active. A question that one hides does not count for the row of its thread. */
   rules?: readonly PreferenceRule[];
-  /** Persisted one-off manual priority overrides (open/snoozed/capped cards) keyed by fingerprint. */
-  manualPriorityByFingerprint?: ReadonlyMap<string, Priority>;
-  /** Persisted open/capped card state keyed by fingerprint so per-thread cap ranking uses only unresolved items. */
-  storedOpenCardsByFingerprint?: ReadonlyMap<
-    string,
-    Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
-  >;
   doneRuleFrom?: number;
   /** What was done on the cards of each thread. */
   cardMarksByThread?: ReadonlyMap<string, readonly CardMark[]>;
+  /** The cards of each thread that were put to Later. */
+  laterCardsByThread?: ReadonlyMap<string, readonly LaterCard[]>;
   /** Up to when a long thread needs no second look, for each of them: it was read whole then, and no question from before that waits. */
   readUntil?: ReadonlyMap<string, number>;
   /**
@@ -4412,115 +4425,6 @@ const DEEP_BACKFILL_MAX_ROWS_PER_BATCH = 850;
 const DEEP_BACKFILL_MAX_THREADS_PER_BATCH = 20;
 const T3_SQL_BATCH_CONCURRENCY = 4;
 const MAX_DEEP_SCAN_CACHE_ENTRIES = 500;
-
-export const PER_THREAD_OPEN_ASK_CAP = 10;
-
-type CapRankableCard = Pick<
-  InboxCard,
-  'priority' | 'dueAt' | 'defaultDeadlinePkt' | 'askCreatedAt' | 'items'
-> &
-  Partial<Pick<InboxCard, 'askMessageId' | 'metadata'>>;
-
-const CAP_PRIO_RANK: Record<Priority, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
-
-function getAnsweredIndicesForCap(
-  card: Pick<CapRankableCard, 'askMessageId' | 'metadata'>
-): Record<string, unknown> {
-  const raw = card.metadata?.answeredDecisions;
-  if (!raw || typeof raw !== 'object') return {};
-  const obj = raw as Record<string, unknown>;
-  if ('items' in obj && obj.items && typeof obj.items === 'object') {
-    const storedAskId = typeof obj.askMessageId === 'string' ? obj.askMessageId : null;
-    const currentAskId = card.askMessageId ?? null;
-    if (storedAskId !== currentAskId) return {};
-    return obj.items as Record<string, unknown>;
-  }
-  return obj;
-}
-
-/**
- * Shared deadline-first urgency comparator for the per-thread 10-card cap:
- * overdue explicit dueAt < explicit Now < future explicit dueAt < undated urgent <
- * undated high < undated normal < undated low, with oldest-first (createdAt ASC) tie-break.
- * Uses only unresolved items (matching browser `sortOpenCards` / `effectiveDeadline`).
- */
-export function compareOpenT3CardsForCap(
-  a: CapRankableCard,
-  b: CapRankableCard,
-  nowRankMs: number
-): number {
-  const keyOf = (card: CapRankableCard) => {
-    const rawItems = Array.isArray(card.items) ? card.items : [];
-    const answered = getAnsweredIndicesForCap(card);
-    const hasAnswered = Object.keys(answered).length > 0;
-    const remainingItems =
-      rawItems.length > 0
-        ? rawItems.filter(
-            (it, idx) => Boolean(it && typeof it === 'object') && (!hasAnswered || !(String(idx) in answered))
-          )
-        : [];
-    let dueMs: number | null = null;
-    let isNow = false;
-    const consider = (at: string | null | undefined, pkt: string | null | undefined) => {
-      const ts = at ? Date.parse(at) : NaN;
-      if (Number.isFinite(ts) && (dueMs === null || ts < dueMs)) {
-        dueMs = ts;
-        isNow = false;
-      }
-      if (pkt?.trim().toLowerCase() === 'now' && (dueMs === null || nowRankMs < dueMs)) {
-        dueMs = nowRankMs;
-        isNow = true;
-      }
-    };
-    if (rawItems.length === 0) {
-      consider(card.dueAt, card.defaultDeadlinePkt);
-    } else {
-      for (const it of remainingItems) {
-        consider(it.deadlineAt, it.deadlinePkt);
-      }
-      const anyRawHadDeadline = rawItems.some(
-        (it) =>
-          Boolean(it && typeof it === 'object') &&
-          (Boolean(it.deadlineAt) || it.deadlinePkt?.trim().toLowerCase() === 'now')
-      );
-      if (remainingItems.length > 0 && !anyRawHadDeadline) {
-        consider(card.dueAt, card.defaultDeadlinePkt);
-      }
-    }
-    const isOverdue = dueMs !== null && !isNow && dueMs < nowRankMs;
-    const isImmediate = isNow || (dueMs !== null && dueMs === nowRankMs);
-    const isDated = dueMs !== null && !isOverdue && !isImmediate;
-    const tier = isOverdue
-      ? 0
-      : isImmediate
-        ? 1
-        : isDated
-          ? 2
-          : card.priority === 'urgent'
-            ? 3
-            : card.priority === 'high'
-              ? 4
-              : card.priority === 'normal'
-                ? 5
-                : 6;
-    const createdMs = Number.isFinite(Date.parse(card.askCreatedAt))
-      ? Date.parse(card.askCreatedAt)
-      : 0;
-    return {
-      tier,
-      dueMs: dueMs ?? Number.POSITIVE_INFINITY,
-      prioRank: CAP_PRIO_RANK[card.priority] ?? 3,
-      createdMs,
-    };
-  };
-  const ka = keyOf(a);
-  const kb = keyOf(b);
-  if (ka.tier !== kb.tier) return ka.tier - kb.tier;
-  if (ka.dueMs !== kb.dueMs) return ka.dueMs - kb.dueMs;
-  if (ka.prioRank !== kb.prioRank) return ka.prioRank - kb.prioRank;
-  if (ka.createdMs !== kb.createdMs) return ka.createdMs - kb.createdMs;
-  return 0;
-}
 
 interface DeepThreadScanCacheEntry {
   signature: string;
@@ -5319,19 +5223,34 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     if (lastHumanIdx !== -1 && lastAuthConfirmIdx !== -1) break;
   }
 
-  const reportKey = reportFingerprint(threadId);
-  /** What the agent asked in a message that says it goes on. The next such message takes its place. */
-  const isReport = (ask: EvaluatedThreadAsk): boolean => ask.dedupKey === reportKey;
-  /** What it asked when it was done. */
-  const isWish = (ask: EvaluatedThreadAsk): boolean => ask.block?.state === 'DONE';
-  /** What it did not stop for: also a draft that waits for a yes while the agent goes on. */
-  const isInPassing = (ask: EvaluatedThreadAsk): boolean => isWish(ask) || ask.block?.state === 'RUNNING';
+  const passingKey = passingFingerprint(threadId);
+  /** What the agent did not stop for: also a draft that waits for a yes while the agent goes on. */
+  const isInPassing = (ask: EvaluatedThreadAsk): boolean => ask.state === 'RUNNING' || ask.state === 'DONE';
+  /** The same without a draft. The next such message takes its place. */
+  const isPassing = (ask: EvaluatedThreadAsk): boolean => isInPassing(ask) && !hasDraft(ask);
+  /** The same in a message that says the agent goes on. */
+  const isReport = (ask: EvaluatedThreadAsk): boolean => isPassing(ask) && ask.state === 'RUNNING';
+  /** A run that failed, and a report on it that asks nothing. */
+  const isFailureOnly = (ask: EvaluatedThreadAsk): boolean => ask.state === 'FAILED' && !ask.items.length;
   /**
    * Whether the agent can say by itself that this is dealt with. What it asked in passing can hold a sign-in among
    * other questions, which nobody answered with that.
    */
-  const isSignInAlone = (ask: EvaluatedThreadAsk): boolean =>
-    ask.isAuthAsk && (!(isReport(ask) || isInPassing(ask)) || ask.items.every(isSignIn));
+  const isSignInAlone = (ask: EvaluatedThreadAsk): boolean => ask.isAuthAsk && (!isInPassing(ask) || ask.items.every(isSignIn));
+  const laterCardOf = (ask: EvaluatedThreadAsk): LaterCard | undefined => args.laterCards?.find((card) =>
+    card.cardId === ask.cardId || (card.askMessageId !== null && ask.mergedMessageIds.has(card.askMessageId)));
+  /** Whether a newer question leaves this one alone: the person opened it again, or had put it to Later until after that. */
+  const isKept = (ask: EvaluatedThreadAsk, newer: EvaluatedThreadAsk): boolean => {
+    const later = laterCardOf(ask);
+    return ask.openedAtMs !== undefined || (later !== undefined && !(newer.createdAtMs > later.until));
+  };
+  /**
+   * Whether a newer question takes the place of an older one. A conversation has one question that the agent stopped for
+   * at a time, the newest, and beside it one that it asked in passing. A draft waits for an answer of its own.
+   */
+  const givesWay = (older: EvaluatedThreadAsk, newer: EvaluatedThreadAsk): boolean => !isKept(older, newer) &&
+    (isFailureOnly(older) || isFailureOnly(newer) ? isFailureOnly(older) && isFailureOnly(newer)
+      : !hasDraft(older) && (isInPassing(older) || !isInPassing(newer)));
 
   // Pre-parse timeline asks so we can match stored SQLite cards against timeline messages accurately
   const parsedByIdx = new Map<number, ParsedClosingBlock>();
@@ -5369,7 +5288,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const createdAtMs = Date.parse(msg.created_at);
     const named = parsed.items.length > 0;
     const waits = parsed.state === 'FAILED' || (parsed.state === 'NEEDS YOU' && !parsed.hadExplicitAskLine);
-    if (parsed.hadExplicitAskLine && !named) talk[i].asks = [];
+    if (parsed.hadExplicitAskLine && !named && !parsed.leavesOpen) talk[i].asks = [];
     if (named || waits) {
       const classified = readClosingAsk(threadId, threadTitle, msg.text, parsed);
       if (named) talk[i].asks = classified.items;
@@ -5388,6 +5307,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         askText: classified.askText,
         bodyText: msg.text,
         block: parsed,
+        state: parsed.state,
         items: classified.items,
         resolvedAt: null,
       };
@@ -5424,6 +5344,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       dedupKey: c.fingerprint,
       askText: c.items.length > 0 ? c.items.map((it) => it.ask).join('\n') : c.summary,
       bodyText: c.body,
+      state: c.metadata?.closingState as EvaluatedThreadAsk['state'],
       items: c.items,
       cardId: c.id,
       resolvedAt: null,
@@ -5434,12 +5355,12 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
    * Questions that a DONE left open. What a person types after it is a new task as often as an answer, so
    * these take only words that are all about one of them. The others are the questions of the current talk.
    */
-  const leftOpen: EvaluatedThreadAsk[] = preWindowAsks.filter((ask) => ask.createdAtMs >= doneRuleFrom || isReport(ask));
+  const leftOpen: EvaluatedThreadAsk[] = preWindowAsks.filter((ask) => ask.createdAtMs >= doneRuleFrom || isPassing(ask));
   const openAsks: EvaluatedThreadAsk[] = preWindowAsks.filter((ask) => !leftOpen.includes(ask));
-  /** The report of the current talk. It stands beside what the agent stopped for, and changes nothing there. */
-  let report = null as EvaluatedThreadAsk | null;
+  /** What the agent asked in passing in the current talk. It stands beside what it stopped for, and changes nothing there. */
+  let passing = null as EvaluatedThreadAsk | null;
   /** What takes only words that are all about it. */
-  const apart = (): EvaluatedThreadAsk[] => (report ? [...leftOpen, report] : leftOpen);
+  const apart = (): EvaluatedThreadAsk[] => (passing ? [...leftOpen, passing] : leftOpen);
   let cycleAsks: EvaluatedThreadAsk[] = [...openAsks];
   const distinctiveTracker = new CycleDistinctiveTracker();
   for (const ask of openAsks) distinctiveTracker.upsert(ask);
@@ -5483,10 +5404,19 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     return ask.msgIdx >= 0 && eventIdx > ask.msgIdx;
   };
 
-  const openReport = (): EvaluatedThreadAsk | undefined => apart().find(isReport);
+  /** The one that the next such message takes the place of. One that is kept beside a newer one has a key of its own. */
+  const openPassing = (): EvaluatedThreadAsk | undefined => apart().find((ask) => ask.dedupKey === passingKey);
+  const standsApart = (ask: EvaluatedThreadAsk): void => {
+    ask.dedupKey = `${passingKey}:${ask.cardId ?? laterCardOf(ask)?.cardId ?? ask.messageId}`;
+  };
+  /** Whether the closing lines of a message say themselves what is left of this: they ask something else, or a report's say "none". */
+  const isUpTo = (i: number, ask: EvaluatedThreadAsk): boolean => {
+    const { asks } = talk[i];
+    return isPassing(ask) && asks !== null && (asks.length > 0 ? ask.openedAtMs === undefined : isReport(ask));
+  };
   const takeOut = (ask: EvaluatedThreadAsk): boolean => {
-    if (ask === report) {
-      report = null;
+    if (ask === passing) {
+      passing = null;
       return true;
     }
     return [openAsks, leftOpen, resolvedAsks].some((list) => list.includes(ask) && list.splice(list.indexOf(ask), 1));
@@ -5530,7 +5460,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   const isLastAsked = (ask: EvaluatedThreadAsk, i: number): boolean =>
     !messages.slice(ask.msgIdx + 1, i).some((m) => m.role === 'assistant' && m.text?.includes('?'));
 
-  /** Whether words name a question that a DONE left open, or one of a report, and none of the current talk. */
+  /** Whether words name a question that a DONE left open, or one asked in passing, and none of the current talk. */
   const isForLeftOpen = (words: string): boolean => {
     const topics = [...tokenizeTopicText(stripReplyEnvelope(words))].filter((t) => !SOLE_ASK_GENERIC_ACTION_VERBS.has(t));
     const name = (asks: readonly EvaluatedThreadAsk[]): boolean =>
@@ -5542,16 +5472,21 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     .map((mark) => ({ ...mark, atMs: Date.parse(mark.at) }))
     .filter((mark) => Number.isFinite(mark.atMs))
     .sort((a, b) => a.atMs - b.atMs);
+  /** Whether an earlier reading took this message for the answer to a card. It says nothing of what was open beside that. */
+  const wasForACard = (atMs: number): boolean => cardMarks.some((mark) => !mark.open && mark.atMs === atMs);
+  /** The words of the person that were for one of several questions, by index. */
+  const forOne = new Set<number>();
   /** Takes in what was done on the cards before this time. */
   const readCardMarks = (beforeMs: number): void => {
     while (cardMarks.length > 0 && cardMarks[0].atMs < beforeMs) {
       const mark = cardMarks.shift()!;
-      const isMarked = (ask: EvaluatedThreadAsk): boolean =>
-        ask.dedupKey === mark.fingerprint &&
-        (!mark.askMessageId ||
-          ask.messageId === mark.askMessageId ||
-          // A later report can ask what the card did not show.
-          (!mark.thisMessageOnly && ask.kind !== 'outbound_draft' && !isReport(ask) && ask.mergedMessageIds.has(mark.askMessageId)));
+      const isMarked = (ask: EvaluatedThreadAsk): boolean => {
+        const isItsMessage = Boolean(mark.askMessageId) && ask.messageId === mark.askMessageId;
+        // A later message can ask in passing what the card did not show. That card may have left its words to a newer one.
+        if (isPassing(ask)) return isItsMessage || (!mark.askMessageId && ask.dedupKey === mark.fingerprint);
+        return ask.dedupKey === mark.fingerprint && (!mark.askMessageId || isItsMessage ||
+          (!mark.thisMessageOnly && ask.kind !== 'outbound_draft' && ask.mergedMessageIds.has(mark.askMessageId)));
+      };
       if (!mark.open) {
         for (const ask of [...apart(), ...openAsks].filter(isMarked)) resolveAsk(ask, mark.at);
         if (openAsks.length === 0) resetCycleAsks();
@@ -5559,11 +5494,19 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       }
       if (mark.draftId) for (const ids of [notedDraftIds, answeredDraftIds, finishedDraftIds]) ids.delete(mark.draftId);
       const ask = [...openAsks, ...apart(), ...resolvedAsks].filter(isMarked).at(-1);
-      if (!ask || (isReport(ask) && ask !== openReport() && openReport())) continue;
+      if (!ask) continue;
       takeOut(ask);
-      Object.assign(ask, { resolvedAt: null, typedUnder: undefined, openedAtMs: mark.atMs });
-      if (isReport(ask)) report = ask;
-      else addToTalk(ask);
+      Object.assign(ask, { resolvedAt: null, askedAgain: undefined, typedUnder: undefined, openedAtMs: mark.atMs, cardId: ask.cardId ?? mark.cardId });
+      if (!isPassing(ask)) addToTalk(ask);
+      else if (mark.fingerprint === passingKey && !openPassing()) {
+        ask.dedupKey = passingKey;
+        if (passing) leftOpen.push(passing);
+        passing = ask;
+      } else {
+        if (mark.fingerprint === passingKey) standsApart(ask);
+        else ask.dedupKey = mark.fingerprint;
+        leftOpen.push(ask);
+      }
     }
   };
 
@@ -5587,18 +5530,19 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
    */
   const settle = (i: number, doneMs: number): void => {
     const { before, answered, askedForAll, askedBack } = ledTo(i);
-    // What this DONE asks again stays open, and its own line says what is left of a report.
+    // What this DONE asks again stays open.
     const again = talk[i].asks ?? [];
     // A reading that begins in the middle of what led to this DONE, or lacks what people wrote, does not show who did.
     const isCut = answered.length === 0 && (args.metadataUnavailable ||
       (messages[0].run_id && messages[i].run_id ? inOneRun(0, i) : before < 0));
     const onItsOwn = !isCut && !answered.some(operatorTurn);
     for (const ask of [...apart(), ...openAsks]) {
-      if (!canResolveDone(ask, i, doneMs) || takesOver(again, ask.items, 'DONE') || (talk[i].asks && isReport(ask))) continue;
+      if (!canResolveDone(ask, i, doneMs) || asksAllOf(again, ask.items) || isUpTo(i, ask)) continue;
       const inOneGo = ask.msgIdx >= 0 && inOneRun(ask.msgIdx, i) &&
         !userTurns.some((j) => j > ask.msgIdx && inOneRun(j, i));
       const dealtWith = ask.typedUnder !== undefined && hadRead(talk, ask.typedUnder, i);
-      if (askedForAll || dealtWith || (!ask.openedAtMs && (inOneGo || (onItsOwn && isOver(ask, doneMs))))) {
+      const isDoneWith = askedForAll || (!ask.openedAtMs && (inOneGo || (onItsOwn && isOver(ask, doneMs))));
+      if (dealtWith || (isDoneWith && !parsedByIdx.get(i)?.leavesOpen)) {
         resolveAsk(ask, messages[i].created_at);
       }
     }
@@ -5606,8 +5550,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       if (openAsks.length === 0) resetCycleAsks();
       return;
     }
-    leftOpen.push(...openAsks.splice(0), ...(report ? [report] : []));
-    report = null;
+    leftOpen.push(...openAsks.splice(0), ...(passing ? [passing] : []));
+    passing = null;
     resetCycleAsks();
   };
 
@@ -5652,21 +5596,27 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       } else {
         pendingInventoryQuestionIdx = -1;
       }
+      if (wasForACard(msgMs)) {
+        forOne.add(i);
+        readCardMarks(msgMs + 1);
+        continue;
+      }
       const named = apart().length === 0 ? [] : [...apart(), ...openAsks].filter((ask) =>
         canResolve(ask, i, msgMs) &&
         (scopedHeaderMatch
           ? doesScopedHeaderMatchAsk(scopedHeaderMatch[1], ask)
           : isAllAbout(ask, msgText) || (isQuotedIn(ask, msgText) && isLastAsked(ask, i))));
       if (named.length === 1 && apart().includes(named[0])) {
+        forOne.add(i);
         if (isAnswerTo(named[0], i, scopedHeaderMatch ? strippedReplyBody : undefined)) {
           resolveAsk(named[0], msg.created_at);
         }
         continue;
       }
       // Words that name none are for what the agent asked last, unless it stopped for an answer.
-      if (openAsks.length === 0 || (report && !scopedHeaderMatch && named.length !== 1 && openAsks.every(isInPassing))) {
-        if (report && !scopedHeaderMatch && canResolve(report, i, msgMs) && canBeFor(report, msgText) && isAnswerTo(report, i)) {
-          resolveAsk(report, msg.created_at);
+      if (openAsks.length === 0 || (passing && !scopedHeaderMatch && named.length !== 1 && openAsks.every(isInPassing))) {
+        if (passing && !scopedHeaderMatch && canResolve(passing, i, msgMs) && canBeFor(passing, msgText) && isAnswerTo(passing, i)) {
+          resolveAsk(passing, msg.created_at);
         }
         continue;
       }
@@ -5925,7 +5875,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
             isAuthoritativeInventory));
       if (shouldResetInventory) {
         for (const ask of [...apart(), ...openAsks]) {
-          if (ask.msgIdx < invIdx && !(isReport(ask) && talk[i].asks)) {
+          if (ask.msgIdx < invIdx && !isUpTo(i, ask)) {
             resolveAsk(ask, msg.created_at);
             leaveCycle(ask);
           }
@@ -5940,8 +5890,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     // cancelled. Ignore my previous question.") retires earlier open asks immediately, whether
     // standalone or accompanied by a new question on a different topic.
     if (openAsks.length + apart().length > 0 && EXPLICIT_PREVIOUS_ASK_CANCEL_RE.test(msg.text)) {
-      for (const prev of openAsks.length > 0 ? [...openAsks, ...(report ? [report] : [])] : apart().slice(-1)) {
-        if (prev.msgIdx < i && !(isReport(prev) && talk[i].asks)) {
+      for (const prev of openAsks.length > 0 ? [...openAsks, ...(passing ? [passing] : [])] : apart().slice(-1)) {
+        if (prev.msgIdx < i && !isUpTo(i, prev)) {
           resolveAsk(prev, msg.created_at);
           leaveCycle(prev);
         }
@@ -5965,7 +5915,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       if (msgMs >= doneRuleFrom) {
         settle(i, msgMs);
       } else if (!scopedReply) {
-        for (const ask of [...openAsks, ...apart().filter(isReport)]) {
+        for (const ask of [...openAsks, ...apart().filter(isPassing)]) {
           if (canResolveDone(ask, i, msgMs) && !(answersDraftNote && holdsUnansweredDraft(ask))) {
             resolveAsk(ask, msg.created_at);
           }
@@ -5978,18 +5928,20 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       if (!(msgMs >= doneRuleFrom)) continue;
     }
 
-    const signIns = talk[i].asks ? undefined : openReport();
-    if (
-      signIns && isSignInAlone(signIns) && canResolve(signIns, i, msgMs) &&
-      evaluateAssistantAuthConfirmation(msg.text, parsed, [signIns], [signIns], () => computeDistinctiveTokens([signIns])).size > 0
-    ) {
-      resolveAsk(signIns, msg.created_at);
+    const isConfirming = !wasForACard(msgMs);
+    for (const ask of apart().filter((one) => isPassing(one) && isSignInAlone(one) && !isUpTo(i, one))) {
+      if (
+        isConfirming && canResolve(ask, i, msgMs) &&
+        evaluateAssistantAuthConfirmation(msg.text, parsed, [ask], [ask], () => computeDistinctiveTokens([ask])).size > 0
+      ) {
+        resolveAsk(ask, msg.created_at);
+      }
     }
     if (openAsks.length + leftOpen.length > 0) {
       // 1. Explicit assistant auth verification (e.g., "Copper login complete. I verified the connection.")
-      const leftAuth = leftOpen.filter((a) => isSignInAlone(a) && !isReport(a));
+      const leftAuth = leftOpen.filter((a) => isSignInAlone(a) && !isPassing(a));
       const eligibleAuth = [...leftAuth, ...openAsks].filter((a) => isSignInAlone(a) && canResolve(a, i, msgMs));
-      if (eligibleAuth.length > 0) {
+      if (isConfirming && eligibleAuth.length > 0) {
         const allAsks = [...leftAuth, ...cycleAsks];
         const confirmedKeys = evaluateAssistantAuthConfirmation(
           msg.text,
@@ -6038,7 +5990,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
             }
           }
           if (isPureStatusOrLaneHousekeeping(operatorText(j))) continue;
-          priorHumanIdx = j;
+          if (!forOne.has(j)) priorHumanIdx = j;
           break;
         }
         if (
@@ -6117,61 +6069,70 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     }
 
     const asked = timelineAskByIdx.get(i);
-    const standing = asked ? [...leftOpen, ...openAsks].filter((ask) => !isReport(ask)) : [];
-    /** What asks for a yes without the text to say it to leaves that to the open question which has the text. */
-    const isWithoutText = (ask: EvaluatedThreadAsk) => isWish(asked!) && hasDraft(ask) && !hasDraft(asked!);
-    /** Older wishes that this message asks again in full. */
-    const wishes = asked && !isReport(asked)
-      ? standing.filter((ask) => isWish(ask) && takesOver(asked.items, ask.items, 'DONE') && !isWithoutText(ask)) : [];
-    // What another open question asks already makes no wish, unless it brings a text to send, which can be a newer one.
-    // That question keeps its priority.
-    const asking = asked && isWish(asked) && !hasDraft(asked) ? standing.filter((ask) => !wishes.includes(ask) &&
-      (ask.dedupKey === asked.dedupKey || asked.items.some((item) => isAskedIn(item, ask.items)))) : [];
-    const isKnown = asking.some((ask) => ask.dedupKey === asked?.dedupKey) ||
-      (asking.length > 0 && asked!.items.every((item) => asking.some((ask) => isAskedIn(item, ask.items))));
-    for (const ask of isKnown ? asking : []) if (leftOpen.includes(ask) && takeOut(ask)) addToTalk(ask);
-    const newAsk = isKnown ? undefined : asked;
-
-    // Every message that says what is needed replaces the report before it. The question that goes on has its card.
-    const before = talk[i].asks || parsed?.state === 'NEEDS YOU' ? openReport() : undefined;
-    if (before) {
-      if (newAsk && before.msgIdx >= 0 && (isReport(newAsk) || takesOver(newAsk.items, before.items, 'RUNNING'))) {
-        for (const id of before.mergedMessageIds) newAsk.mergedMessageIds.add(id);
-        takeOut(before);
-      } else resolveAsk(before, msg.created_at);
+    if (talk[i].asks?.length === 0 || (!asked && parsed?.state === 'NEEDS YOU' && !parsed.leavesOpen)) {
+      // Nothing is left of a report then. What the agent asked once it was done stays.
+      for (const report of apart().filter(isReport)) if (canResolve(report, i, msgMs)) resolveAsk(report, msg.created_at);
     }
-    if (newAsk && isReport(newAsk)) report = newAsk;
-    else if (newAsk) {
-      for (const wish of wishes) {
-        for (const id of wish.mergedMessageIds) newAsk.mergedMessageIds.add(id);
-        takeOut(wish);
-        leaveCycle(wish);
-      }
-      // Once the agent stops for something, words that name nothing are for that alone.
-      for (const ask of isInPassing(newAsk) ? [] : openAsks.filter(isInPassing)) {
-        takeOut(ask);
-        leaveCycle(ask);
-        leftOpen.push(ask);
-      }
-      const askedAgain = leftOpen.find((a) => a.dedupKey === newAsk.dedupKey);
-      if (askedAgain && takeOut(askedAgain)) addToTalk(askedAgain);
-      const existingOpen = openAsks.find((a) => a.dedupKey === newAsk.dedupKey);
-      if (existingOpen) {
-        for (const id of newAsk.mergedMessageIds) existingOpen.mergedMessageIds.add(id);
-        const { mergedMessageIds } = existingOpen;
-        Object.assign(existingOpen, newAsk, { mergedMessageIds, typedUnder: undefined, openedAtMs: undefined });
-        distinctiveTracker.upsert(existingOpen);
-      } else {
-        // Retire any open ask on the same thread that this newer message directly restates/supersedes
-        // (same grant permission set, same quoted choice, same draft target, or same-issue restatement).
-        for (const prev of isWish(newAsk) && !hasDraft(newAsk) ? [] : [...leftOpen, ...openAsks]) {
-          if (!isReport(prev) && supersedesOpenAskInThread(prev, newAsk)) {
-            resolveAsk(prev, newAsk.createdAt);
-            leaveCycle(prev);
-          }
+    if (!asked) continue;
+
+    const others = [...apart(), ...openAsks].filter((ask) => isPassing(asked) || ask.dedupKey !== asked.dedupKey);
+    /** What was asked in passing and is asked again here, in whatever words. It keeps its card, unless that is left alone. */
+    const before = others.filter((ask) => isPassing(ask) && (ask.dedupKey === passingKey || !isKept(ask, asked)) &&
+      goesOnWith(asked, ask, isPassing(asked)));
+    const replaced = others.filter((ask) => !before.includes(ask) && givesWay(ask, asked));
+    // What stays open and asks all of it already leaves no question that would need a card of its own.
+    const asking = !isPassing(asked) ? [] : others.filter((ask) => !before.includes(ask) && !replaced.includes(ask) &&
+      asked.items.some((item) => isAskedIn(item, ask.items)));
+    const isKnown = asking.length > 0 && asked.items.every((item) => asking.some((ask) => isAskedIn(item, ask.items)));
+    for (const ask of isKnown ? [...before, ...replaced] : replaced) {
+      ask.askedAgain = !isFailureOnly(asked);
+      resolveAsk(ask, asked.createdAt);
+      leaveCycle(ask);
+    }
+    if (isKnown) {
+      // The question from before is what the agent asked last again.
+      if (openAsks.length === 0) for (const ask of asking) if (!isPassing(ask) && takeOut(ask)) addToTalk(ask);
+      continue;
+    }
+    for (const ask of before) {
+      for (const id of ask.mergedMessageIds) asked.mergedMessageIds.add(id);
+      takeOut(ask);
+      leaveCycle(ask);
+    }
+    if (isPassing(asked)) {
+      const kept = openPassing();
+      if (kept) standsApart(kept);
+      if (passing) leftOpen.push(passing);
+      passing = asked;
+      continue;
+    }
+
+    // Once the agent stops for something, words that name nothing are for that alone.
+    const isAside = (ask: EvaluatedThreadAsk) => isInPassing(ask) || isFailureOnly(ask) || isKept(ask, asked);
+    for (const ask of isInPassing(asked) || isFailureOnly(asked) ? [] : openAsks.filter(isAside)) {
+      takeOut(ask);
+      leaveCycle(ask);
+      leftOpen.push(ask);
+    }
+    const askedAgain = leftOpen.find((a) => a.dedupKey === asked.dedupKey);
+    if (askedAgain && takeOut(askedAgain)) addToTalk(askedAgain);
+    const existingOpen = openAsks.find((a) => a.dedupKey === asked.dedupKey);
+    if (existingOpen) {
+      for (const id of asked.mergedMessageIds) existingOpen.mergedMessageIds.add(id);
+      const { mergedMessageIds } = existingOpen;
+      Object.assign(existingOpen, asked, { mergedMessageIds, typedUnder: undefined, openedAtMs: undefined });
+      distinctiveTracker.upsert(existingOpen);
+    } else {
+      // Of what stays beside it, it can still restate one: the same grant, or a newer text of the same draft. What the
+      // agent did not stop for only brings a newer text.
+      for (const prev of [...leftOpen, ...openAsks].filter((ask) => !isPassing(ask) && (!isInPassing(asked) || hasDraft(ask)))) {
+        if (supersedesOpenAskInThread(prev, asked)) {
+          prev.askedAgain = true;
+          resolveAsk(prev, asked.createdAt);
+          leaveCycle(prev);
         }
-        addToTalk(newAsk);
       }
+      addToTalk(asked);
     }
   }
   readCardMarks(Infinity);
@@ -6269,6 +6230,11 @@ export async function evaluateT3ThreadAsksAsync(
     }
   }
 }
+
+/** Whether a stored card closed at that time because its agent asked something newer. */
+export const isAskedAgain = (read: ThreadAskEvalResult, card: StoredCardForEval, resolvedAt: string): boolean =>
+  read.resolvedAsks.some((ask) => ask.askedAgain && ask.resolvedAt === resolvedAt &&
+    (ask.cardId === card.id || ask.dedupKey === card.fingerprint || ask.mergedMessageIds.has(card.askMessageId ?? '')));
 
 /**
  * Reuse an existing pure `evaluateT3ThreadAsks` result for warm sync when zero new mid-sync
@@ -7395,7 +7361,7 @@ export async function collectFromT3(...args: Parameters<typeof readT3History>): 
     return { ...pass.insists ? result : failedRead(result.coverage, result.pullRequestsByThread, outOfTime().error!), late: true };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    return failedRead({ incomplete: true, threadsScanned: 0, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 0 },
+    return failedRead({ incomplete: true, threadsScanned: 0, threadsOmitted: 0, messageWindowsTruncated: 0 },
       new Map(), 'the reader answered rows the sync cannot read (' + reason + ')');
   }
 }
@@ -7496,7 +7462,7 @@ async function readT3History(
   const parentTitleExclSql = buildSqlExclusionClauses(config, 'pt.title');
 
   const coverage: T3Coverage = {
-    incomplete: true, threadsScanned: 0, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 0,
+    incomplete: true, threadsScanned: 0, threadsOmitted: 0, messageWindowsTruncated: 0,
   };
   const pullRequestsByThread = new Map<string, PullRequestState[]>();
   const openThreadSet = new Set(openThreadIds.filter(isValidThreadId));
@@ -7712,7 +7678,6 @@ async function readT3History(
   const latestDoneAtByThread = new Map<string, string>();
   const finishedDraftIds = new Set<string>();
   const threadEvalInputsByThread = new Map<string, ThreadEvalInput>();
-  const omittedAskFingerprintsByThread = new Map<string, string[]>();
 
   if (activeThreads.length === 0) {
     coverage.incomplete = coverage.threadsOmitted > 0;
@@ -8111,6 +8076,7 @@ async function readT3History(
     const reading: ThreadReadingRules = {
       doneRuleFrom,
       cardMarks: options?.cardMarksByThread?.get(th.thread_id),
+      laterCards: options?.laterCardsByThread?.get(th.thread_id),
       metadataUnavailable: filterMeta.metadataUnavailable || filterMeta.metadataUnavailableThreads.has(th.thread_id),
     };
     const evalResult = await evaluateT3ThreadAsksAsync({
@@ -8151,9 +8117,9 @@ async function readT3History(
       coverage.messageWindowsTruncated++;
     }
 
-    const unresolvedAsks: { idx: number; block: ParsedClosingBlock }[] = evalResult.unresolvedAsks
+    const unresolvedAsks: { idx: number; block: ParsedClosingBlock; fingerprint: string }[] = evalResult.unresolvedAsks
       .filter((a): a is EvaluatedThreadAsk & { block: ParsedClosingBlock } => a.msgIdx >= 0 && Boolean(a.block))
-      .map((a) => ({ idx: a.msgIdx, block: a.block }));
+      .map((a) => ({ idx: a.msgIdx, block: a.block, fingerprint: a.dedupKey }));
     const latestDraftByKey = new Map<string, CommsItem>();
     const lastHumanMs = Date.parse(threadMsgs[lastHumanIdx]?.created_at ?? '');
 
@@ -8243,7 +8209,7 @@ async function readT3History(
         if (threadMsgs[j].role === 'assistant') buriedTurns++;
       }
 
-      const ask = readClosingAsk(th.thread_id, th.title, askMsg.text ?? '', entry.block);
+      const ask = { ...readClosingAsk(th.thread_id, th.title, askMsg.text ?? '', entry.block), fingerprint: entry.fingerprint };
       const primaryDraft = ask.drafts[0] ?? null;
       if (seenFingerprints.has(ask.fingerprint)) continue;
       seenFingerprints.add(ask.fingerprint);
@@ -8288,8 +8254,7 @@ async function readT3History(
     }
 
     // Exclude asks already closed locally (done/hidden or actively snoozed in Command Inbox,
-    // unless a fresher re-asked episode should reopen a done card) BEFORE applying the
-    // per-thread 10-card cap so completed/hidden/snoozed cards never consume active open slots.
+    // unless a fresher re-asked episode should reopen a done card).
     const isLocallyClosedCandidate = (card: (typeof openCandidates)[number]): boolean => {
       const meta = options?.locallyClosedCardsByFingerprint?.get(card.fingerprint);
       if (meta) {
@@ -8316,76 +8281,19 @@ async function readT3History(
 
     const activeOpenCandidates = openCandidates.filter((card) => {
       if (!isLocallyClosedCandidate(card)) return true;
-      // A later report can ask what its closed or snoozed card does not show, so it goes on without a slot.
+      // A later message can ask in passing what its closed or snoozed card does not show.
       if (asksInPassing(card)) cards.push(card);
       return false;
     });
 
-    // Apply preference rules + persisted manual priority overrides to compute each candidate's
-    // effective priority (and exclude rule-suppressed cards from active open slots) BEFORE
-    // ranking for the per-thread 10-card cap, while keeping each emitted card's raw basePriority
-    // intact so sync.ts re-evaluates fresh rules cleanly on upsert.
-    const capRules = options?.rules ? [...options.rules] : [];
-    const manualOverrides = options?.manualPriorityByFingerprint;
-    const storedOpenByFp = options?.storedOpenCardsByFingerprint;
-    const rankableOpen: {
-      card: (typeof activeOpenCandidates)[number];
-      rankCard: CapRankableCard;
-      origIdx: number;
-    }[] = [];
-    for (let origIdx = 0; origIdx < activeOpenCandidates.length; origIdx++) {
-      const card = activeOpenCandidates[origIdx];
-      const evaluated = capRules.length > 0 ? evaluateCardWithRules(card, capRules) : null;
-      if (evaluated && evaluated.status === 'hidden') {
-        cards.push(card);
-        continue;
-      }
-      const manualPrio = manualOverrides?.get(card.fingerprint);
-      const effectivePriority: Priority =
-        manualPrio ?? (evaluated ? evaluated.priority : card.priority);
-      const storedOpen = storedOpenByFp?.get(card.fingerprint);
-      const storedAnswered =
-        storedOpen &&
-        (storedOpen.askMessageId ?? null) === (card.askMessageId ?? null) &&
-        storedOpen.metadata?.answeredDecisions
-          ? storedOpen.metadata.answeredDecisions
-          : undefined;
-      const rankCard: CapRankableCard = {
-        ...card,
-        priority: effectivePriority,
-        ...(storedAnswered
-          ? { metadata: { ...card.metadata, answeredDecisions: storedAnswered } }
-          : {}),
-      };
-      rankableOpen.push({ card, rankCard, origIdx });
-    }
-
-    // Rank all open asks from the fetched message window deadline-first (matching browser UI
-    // sortOpenCards): overdue explicit dueAt < explicit Now < future explicit dueAt <
-    // undated urgent < undated high < undated normal < undated low, with oldest-first
-    // (createdAt ASC) tie-breaking BEFORE applying the per-thread 10-card cap.
-    const nowRankMs = Date.now();
-    const rankedOpen = rankableOpen.sort((a, b) => {
-      const cmp = compareOpenT3CardsForCap(a.rankCard, b.rankCard, nowRankMs);
-      if (cmp !== 0) return cmp;
-      return b.origIdx - a.origIdx;
-    });
-    let outstanding = 0;
-    const threadOmittedFingerprints: string[] = [];
-    for (const { card } of rankedOpen) {
-      if (outstanding >= PER_THREAD_OPEN_ASK_CAP) {
-        coverage.asksOmitted++;
-        threadOmittedFingerprints.push(card.fingerprint);
-        continue;
-      }
-      outstanding++;
+    // The rules are read here only for what the thread's row says. What a rule hides is no wait of the person.
+    const rules = options?.rules ? [...options.rules] : [];
+    for (const card of activeOpenCandidates) {
       cards.push(card);
+      if (rules.length > 0 && evaluateCardWithRules(card, rules).status === 'hidden') continue;
       for (const ask of card.items.length ? card.items.map((it) => it.ask) : [card.summary]) {
         if (!blockedOnMeSummary.includes(ask)) blockedOnMeSummary.push(ask);
       }
-    }
-    if (threadOmittedFingerprints.length > 0) {
-      omittedAskFingerprintsByThread.set(th.thread_id, threadOmittedFingerprints);
     }
 
     const hasActiveRun = th.has_active_run === 1;
@@ -8484,7 +8392,7 @@ async function readT3History(
       Object.assign(coverage, before.coverage, { threadsUnread: (coverage.threadsUnread ?? 0) + 1 });
       for (const found of [
         threadEvalInputsByThread, latestHumanReplyByThread, latestHumanMessageByThread, latestAuthConfirmByThread, latestDoneAtByThread,
-        latestProgressAfterReplyByThread, omittedAskFingerprintsByThread,
+        latestProgressAfterReplyByThread,
       ]) found.delete(id);
       scannedIds.delete(id);
       readWhole.delete(id);
@@ -8496,7 +8404,6 @@ async function readT3History(
     filterMeta.metadataUnavailable ||
     coverage.threadsOmitted > 0 ||
     coverage.messageWindowsTruncated > 0 ||
-    coverage.asksOmitted > 0 ||
     Boolean(coverage.threadsUnread);
   return {
     cards,
@@ -8515,7 +8422,6 @@ async function readT3History(
     finishedDraftIds,
     threadEvalInputsByThread,
     recoveredReplyIds,
-    omittedAskFingerprintsByThread,
     readWhole,
     metadataUnavailable: filterMeta.metadataUnavailable,
     coverage, pullRequestsByThread, t3Error: null,

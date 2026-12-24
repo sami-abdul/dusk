@@ -3,6 +3,9 @@ import type { AuditEntry, CardStatus, InboxCard, PreferenceRule } from './types.
 
 type Named = Pick<InboxCard, 'title' | 'threadTitle'> | null;
 
+/** The reason of a card whose agent asked something newer, which took its place. */
+export const ASKED_AGAIN = 'asked_again_later';
+
 const PRESSED: Record<CardStatus, string> = { done: 'Done', hidden: 'Hidden', snoozed: 'Snoozed', open: 'Reopened' };
 
 /** What Recent activity says of a press that moved cards. The press comes first, because a long title gets cut. */

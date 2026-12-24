@@ -57,7 +57,7 @@ import { useRefusal } from '@/hooks/useRefusal';
 import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
 import { useAgainWhenBack, useAway } from '@/lib/away';
-import { noticesWithRoom, openCardsWith, takeBackLast } from '@/lib/card-moves';
+import { noticesWithRoom, openAgain, openCardsWith, takeBackLast } from '@/lib/card-moves';
 import { cardOfThread } from '@/lib/card-search';
 import { followGroups, forgetEndedAnswers, preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { useRememberDusk } from '@/lib/dusk-about';
@@ -1426,6 +1426,7 @@ export function App() {
                     onSelectCard={handleJumpToCard}
                     // Most entries are of a conversation that was archived just then. With its list named, it opens to be read.
                     onSelectComms={(commsId) => handleJumpToComms(commsId, 'all')}
+                    onUndo={(closed) => void openAgain(closed, snapshot.cards, setSnapshot)}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

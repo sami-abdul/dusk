@@ -6,6 +6,7 @@ const REASONS: Record<string, string> = {
   answered_in_dusk: 'answered here',
   answered_in_t3: 'answered in T3',
   superseded_in_t3: 'the agent went on',
+  asked_again_later: 'asked again later',
   behind_another_ask: 'the thread waits for something else first',
   saved_in_t3: 'saved in T3',
   declined_in_t3: 'declined in T3',
@@ -40,10 +41,9 @@ const REASONS: Record<string, string> = {
   cleared_at_source: 'settled where it came from',
   all_due_items_cleared: 'nothing on it is due any more',
   superseded_duplicate: 'another card has the same',
-  capped_by_per_thread_limit: 'newer cards of its thread took its place',
 };
 /** Ends that nobody here or in T3 brought about with an answer, so "Done" would be untrue. */
-const BY_ITSELF = /^(?:t3_request_|not_connected_in_t3$|superseded_in_t3$|behind_another_ask$|run_recovered$|archived_or_deleted$|settled_in_t3$|machine_removed$|superseded_duplicate$|capped_by_per_thread_limit$|non_user_thread_filtered$|no_operator_action_needed$)/;
+const BY_ITSELF = /^(?:t3_request_|not_connected_in_t3$|superseded_in_t3$|asked_again_later$|behind_another_ask$|run_recovered$|archived_or_deleted$|settled_in_t3$|machine_removed$|superseded_duplicate$|non_user_thread_filtered$|no_operator_action_needed$)/;
 
 /** What a closed card says it is: "Done" for what a person did or answered, "Closed" for what ended without them. */
 export const doneLabel = (note: string | null): 'Done' | 'Closed' => (note && BY_ITSELF.test(note) ? 'Closed' : 'Done');

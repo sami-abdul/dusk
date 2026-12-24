@@ -1,11 +1,13 @@
+import { ASKED_AGAIN } from '../activity.js';
 import { READER_BOUNDS, localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
-import { closingCard, draftLines, plainLines, readClosingAsk, readPlainQuestion, withItems, type ClosingAsk } from '../collectors/closing-card.js';
-import { asksInPassing, isAskedIn, planAsk, takesOver, talkOf, REPLY_SHOWS_MS, type Plan, type Talk } from '../collectors/reports.js';
+import { closingCard, draftLines, passingFingerprint, plainLines, readClosingAsk, readPlainQuestion, withItems, type ClosingAsk } from '../collectors/closing-card.js';
+import { asksAllOf, asksInPassing, goesOnWith, isAskedIn, planAsk, talkOf, REPLY_SHOWS_MS, type Plan, type Talk } from '../collectors/reports.js';
 import { parseClosingBlock } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import { readableText } from '../long-texts.js';
 import { personTimeZone } from '../person-time.js';
+import { noteAskedAgain, type Replaced } from '../services/asked-again.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { askPushAlias, pushKey, runKey } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
@@ -23,10 +25,9 @@ export const MACHINE_REMOVED = 'machine_removed';
 const FAILED_RUN = 'Run failed';
 /**
  * How the history reader closes a card without anybody having dealt with it: the thread left T3's
- * list, a request left T3 with its thread or its row, or the thread had more open asks than are shown
- * at once.
+ * list, a request left T3 with its thread or its row, or the agent asked something newer.
  */
-const PUT_AWAY_BY_READER = ['settled_in_t3', 't3_request_archived', 't3_request_removed', 'capped_by_per_thread_limit'];
+const PUT_AWAY_BY_READER = ['settled_in_t3', 't3_request_archived', 't3_request_removed', ASKED_AGAIN];
 /** How long a closed ask is left to a reader that may have just stopped: two of its checks, each with its bound. */
 const READER_CLOSES_MS = 45_000;
 /** How long the card of a question or a sign-in waits for its words, which T3 sends right after it says that one waits. */
@@ -55,6 +56,7 @@ export function whyClosed(note: string | null, machine: string): string {
     case REQUEST_ENDS.cancelled: return 'The agent was stopped before it got an answer.';
     case REQUEST_ENDS.expired: return 'The agent\'s session ended before it got an answer.';
     case RECOVERED: return 'The agent has gone on since this run failed.';
+    case ASKED_AGAIN: return 'The agent has asked something newer since.';
     case BEHIND: return 'This thread waits for something else first. This question comes back after that.';
     case OUT_OF_SIGHT: return 'So much happened in this thread since that nothing shows whether somebody answered. Look in T3, and answer there.';
     case MAYBE_ASKED_SINCE:
@@ -71,6 +73,8 @@ export interface Filed {
   changed: boolean;
   /** How long until an ask that waits for the history reader wants another look, in milliseconds. */
   next: number | null;
+  /** The cards that a newer question of their agent closed. */
+  replaced: Replaced[];
 }
 
 /**
@@ -106,7 +110,7 @@ export class LinkedCards {
 
   /** Brings the card of every ask that changed up to date. */
   file(): Filed {
-    const result: Filed = { opened: [], changed: false, next: null };
+    const result: Filed = { opened: [], changed: false, next: null, replaced: [] };
     const due = this.asks.due();
     if (!due.length) return result;
     const reader = localHistoryState(this.config);
@@ -120,6 +124,7 @@ export class LinkedCards {
           console.warn('[cards] a paired machine\'s ask could not be filed:', (error as Error).message);
         }
       }
+      noteAskedAgain(this.store, result.replaced);
     });
     // Only the threads of this computer are stored with a count of their open cards.
     if (result.changed && due.some((ask) => ask.environmentId === this.config.t3EnvironmentId)) this.store.reconcileWorkstreamsFromOpenCards();
@@ -234,6 +239,8 @@ export class LinkedCards {
       if (!card && !evidence.marks.length) return 0;
       // A card that shows another question by now is that one's.
       const own = card && shows(card, ask) ? card : null;
+      // Opened again beside a newer one, it has a key of its own.
+      if (own && ask.reopenedAt) words = { ...words, fingerprint: own.fingerprint };
       if (!own && this.waitsBehind(ask, words)) return this.done(ask, null);
       const cards = this.store.listThreadCards(threadId);
       const plan = planAsk(words, cards, this.talk(ask, threadId, evidence, cards), this.takenOver(ask, words, cards, own));
@@ -300,30 +307,37 @@ export class LinkedCards {
       const left = time(ask.updatedAt) + READER_CLOSES_MS - Date.now();
       return left > 0 ? left : this.done(ask, null);
     }
+    result.replaced.push({ id: card.id, before: card });
     this.finish(card, ask.resolutionNote ?? 'superseded_in_t3', ask);
     result.changed = true;
     return this.done(ask, null);
   }
 
-  /** Does to the other cards of a thread what a question asked in passing leaves to do. */
-  private leave({ over = [], retired }: Plan, result: Filed) {
-    for (const card of over) this.finish(card, 'superseded_in_t3');
+  /** Does to the other cards of a thread what a question asked in passing leaves to do. One that shows nothing took no place. */
+  private leave({ items, over = [], retired }: Plan, result: Filed) {
+    for (const card of over) {
+      result.replaced.push({ id: card.id, before: card });
+      this.finish(card, items.length ? ASKED_AGAIN : 'superseded_in_t3');
+    }
     if (retired) this.store.giveUpFingerprint(retired.id);
     result.changed ||= over.length > 0 || Boolean(retired);
   }
 
   /**
    * The open cards that a question goes on with, the newest first: `own`, and those of what the agent had asked
-   * in passing before it asked this. What it asks in passing goes on with the same question in plain words too.
+   * in passing before it asked this, also when a person opened one again. One that stands beside a newer one since then
+   * is left alone. What it asks in passing goes on with the same question in plain words too.
    */
-  private takenOver(ask: StoredAsk, { items }: NewCard, cards?: readonly InboxCard[], own: InboxCard | null = null): InboxCard[] {
+  private takenOver(ask: StoredAsk, words: NewCard, cards?: readonly InboxCard[], own: InboxCard | null = null): InboxCard[] {
+    const nextInLine = passingFingerprint(this.threadOf(ask));
     const isTaken = (card: InboxCard) => {
       const before = this.asks.get(shownAsk({ environmentId: ask.environmentId, threadId: ask.nativeThreadId,
         askId: linkedSource(card)?.askId ?? card.askMessageId ?? '' }));
-      if (before?.resolutionNote !== 'superseded_in_t3') return false;
-      if (before.kind === 'plain') return isInPassing(ask) && takesOver(items, card.items, 'DONE');
-      const state = card.metadata.closingState as 'RUNNING' | 'DONE';
-      return asksInPassing(card) && (ask.kind === 'report' ? state === 'RUNNING' : takesOver(items, before.content.items, state));
+      if (!before || !(time(before.askAt) < time(ask.askAt))) return false;
+      const gaveWay = before.resolutionNote === 'superseded_in_t3' || before.resolutionNote === ASKED_AGAIN;
+      if (!gaveWay && !(before.status === 'open' && card.fingerprint === nextInLine)) return false;
+      if (before.kind === 'plain') return isInPassing(ask) && asksAllOf(words.items, card.items);
+      return asksInPassing(card) && goesOnWith(words, before.content, asksInPassing(words));
     };
     return (cards ?? this.store.listThreadCards(this.threadOf(ask)))
       .filter((card) => (card.status === 'open' || card.status === 'snoozed') && (card.id === own?.id || isTaken(card)))

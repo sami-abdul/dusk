@@ -104,6 +104,7 @@ import { workSource } from './workstreams/found/source.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
 import { readableText } from './long-texts.js';
+import { showNewestPutAway } from './services/asked-again.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
 import { askVersions, tidyingProblem } from './services/automation-llm.js';
 import { isImplicitReferenceApproval, ownDefault } from './services/decision-policy.js';
@@ -702,6 +703,8 @@ export async function createApp(opts?: {
     if (withToken) return kind === withToken.kind && value === withToken.value;
     return kind === 'computer' || (kind === 'tailscale' && !signIns.keepsOut(value) && ownDevices.still(value));
   };
+  // Before the alerts look at what is open.
+  showNewestPutAway(store);
   const push = new OnboardingAwarePushService(store, config, dbPath === ':memory:' ? null : dataDir, {
     still: stillLetIn,
     recheck: async () => {
@@ -1045,6 +1048,7 @@ export async function createApp(opts?: {
     const rules = {
       doneRuleFrom: store.doneRuleFrom(),
       cardMarks: store.cardMarks(store.listClosedT3Asks(card.threadId)).get(card.threadId),
+      laterCards: store.laterCards(card.threadId).get(card.threadId),
     };
     let live: Awaited<ReturnType<typeof checkLiveT3ThreadAskState>>;
     try {

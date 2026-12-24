@@ -150,6 +150,15 @@ export function asksNothing(text: string): boolean {
   return Boolean(nothing) && !ASKS_ALL_THE_SAME.test(plain.slice(nothing![0].length).replace(/\bplease\s+(?=(?:ignore|disregard)\b)/gi, ''));
 }
 
+/**
+ * Whether the words behind `Needs operator:` only say that this message brings no question, such as "nothing new" or
+ * "nothing beyond the two above". What was open before it still is.
+ */
+export function asksNothingNew(text: string): boolean {
+  const plain = withoutMarks(text);
+  return /^nothing\s+(?:new|beyond|for\s+this)\b/i.test(plain) && !/[?\uff1f]/.test(plain);
+}
+
 // ---- Lists ----
 
 interface Mark {

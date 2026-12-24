@@ -64,10 +64,10 @@ export interface ClosingAsk {
 }
 
 /**
- * Names what an agent asks while it goes on. All that such messages of a thread ask stands on one card,
- * because an agent that reports every hour words its questions anew each time.
+ * Names what an agent asks in passing: while it goes on, or once it is done. A thread has one card for that, which
+ * shows the newest such message, because an agent that reports every hour words its questions anew each time.
  */
-export const reportFingerprint = (threadId: string) => fingerprintAsk(threadId, 'report', '');
+export const passingFingerprint = (threadId: string) => fingerprintAsk(threadId, 'report', '');
 
 export function readClosingAsk(
   threadId: string,
@@ -97,7 +97,8 @@ export function readClosingAsk(
 
   const askText = items.length > 1 ? items.map((item) => item.ask).join('\n') : summary;
   // A draft waits for an answer of its own, whatever the agent does meanwhile.
-  const fingerprint = block.state === 'RUNNING' && !drafts.length ? reportFingerprint(threadId) : fingerprintAsk(
+  const isPassing = (block.state === 'RUNNING' || block.state === 'DONE') && !drafts.length;
+  const fingerprint = isPassing ? passingFingerprint(threadId) : fingerprintAsk(
     threadId,
     kind,
     askText.length > 140 ? crypto.createHash('sha256').update(askText).digest('hex') : askText

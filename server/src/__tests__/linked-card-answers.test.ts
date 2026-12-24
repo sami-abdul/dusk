@@ -1016,7 +1016,7 @@ describe('An answer to a machine that cannot take it now', () => {
     const card = cardOf(t3, inbox);
     t3.agent(NEEDS('Pick a size'));
     await inbox.shows('Pick a size');
-    expect(await send(inbox, card, 'reply', { message: 'Use blue' })).toMatchObject({ status: 409, error: 'The agent has moved on from this question.' });
+    expect(await send(inbox, card, 'reply', { message: 'Use blue' })).toMatchObject({ status: 409, error: 'The agent has asked something newer since.' });
     const size = inbox.store.listCards('open').find((one) => one.threadId === THREAD)!;
     t3.state.archivedAt = new Date().toISOString();
     t3.update();

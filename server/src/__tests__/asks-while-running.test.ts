@@ -142,19 +142,15 @@ describe.each(WAYS)('what an agent asks when it is done, %s', (_way, given, open
     expect(open(again)).toEqual([]);
   });
 
-  it('takes the place of a report, and of the same wish before it', () => {
+  it('takes the place of what it asked in passing before, and leaves it to the next such message, whichever word that ends with', () => {
     const t = after(given, (t) => reports(t, DAY, LIST), (t) => wishes(t, LIST_AGAIN), (t) => wishes(t, LIST, LOGO));
     expect(open(t)).toEqual([[LIST, LOGO]]);
-    // This one asks for less, so the other question would be lost.
     wishes(t, LOGO);
-    expect(open(t)).toEqual([[LIST, LOGO]]);
-  });
-
-  it('is not replaced by a report, and goes on in a question that names all of it', () => {
-    const t = after(given, (t) => wishes(t, LOGO), (t) => reports(t, DAY));
-    expect(open(t)).toEqual([[LOGO], [DAY]]);
-    t.asks([DAY_AGAIN, LOGO]);
-    expect(open(t)).toEqual([[DAY_AGAIN, LOGO]]);
+    expect(open(t)).toEqual([[LOGO]]);
+    reports(t, DAY);
+    expect(open(t)).toEqual([[DAY]]);
+    wishes(t, SIGN_IN);
+    expect(open(t)).toEqual([[SIGN_IN]]);
   });
 
   it.each([
@@ -165,11 +161,16 @@ describe.each(WAYS)('what an agent asks when it is done, %s', (_way, given, open
     expect(open(after(given, (t) => wishes(t, LOGO), (t) => t.types(words)))).toEqual(left);
   });
 
-  it('leaves the talk when the agent stops for something, so that a yes is for that', () => {
-    const t = after(given, (t) => wishes(t, DAY), (t) => t.asks(LIST), (t) => t.types('ok'));
-    expect(open(t)).toEqual([[DAY]]);
-    t.types('Thursday.');
+  it('is gone once the agent stops for something, and does not come back after that', () => {
+    const t = after(given, (t) => wishes(t, DAY), (t) => t.asks(LIST));
+    expect(open(t)).toEqual([[LIST]]);
+    t.types('ok');
     expect(open(t)).toEqual([]);
+  });
+
+  it('leaves the question that the agent stopped for before it, and a yes is for that one', () => {
+    const t = after(given, (t) => t.asks(LIST), (t) => { t.otherAgent(); wishes(t, DAY); });
+    expect(open(t)).toEqual([[LIST], [DAY]]);
   });
 
   it('is what was asked last once more when a later DONE asks it again', () => {
@@ -181,13 +182,13 @@ describe.each(WAYS)('what an agent asks when it is done, %s', (_way, given, open
     expect(open(t)).toEqual([]);
   });
 
-  it('stays when the agent had stopped for it before and now stops for something else', () => {
+  it('has no card beside the question that asks the same, and goes with that one when the agent stops for something else', () => {
     const t = after(given, (t) => t.asks(LIST), (t) => wishes(t, LIST));
     expect(open(t)).toEqual([[LIST]]);
     t.asks(LOGO);
-    expect(open(t)).toEqual([[LIST], [LOGO]]);
+    expect(open(t)).toEqual([[LOGO]]);
     t.types('The new one.');
-    expect(open(t)).toEqual([[LIST]]);
+    expect(open(t)).toEqual([]);
   });
 
   it('is gone with the question that asked it too, once somebody answers that one', () => {
@@ -258,11 +259,15 @@ describe('the card of a report on this computer', () => {
     expect(open(t)).toEqual([]);
   });
 
-  it('opens again by hand, unless a newer report took its place', () => {
+  it('opens again by hand, and stays beside what the agent asks then', () => {
     const t = after({}, (t) => reports(t, DAY), (t) => t.closesCard(DAY), (t) => t.opensCard(DAY));
     expect(open(t)).toEqual([[DAY]]);
     const later = after({}, (t) => reports(t, DAY), (t) => t.closesCard(DAY), (t) => reports(t, LIST), (t) => t.opensCard(DAY));
-    expect(open(later)).toEqual([[LIST]]);
+    expect(open(later)).toEqual([[DAY], [LIST]]);
+    reports(later, LOGO);
+    expect(open(later)).toEqual([[DAY], [LOGO]]);
+    later.asks(SIGN_IN);
+    expect(open(later)).toEqual([[DAY], [SIGN_IN]]);
   });
 
   it('is found again when its message is read no more', () => {
@@ -270,7 +275,7 @@ describe('the card of a report on this computer', () => {
     const [ask] = t.read().unresolvedAsks;
     const card = {
       id: 'card', fingerprint: ask.dedupKey, kind: ask.kind, priority: ask.priority, summary: ask.askText, body: ask.bodyText,
-      askMessageId: ask.messageId, askCreatedAt: ask.createdAt, items: ask.items,
+      askMessageId: ask.messageId, askCreatedAt: ask.createdAt, items: ask.items, metadata: { closingState: 'RUNNING' },
     };
     const closes = (happens: (t: Thread) => unknown) => {
       const from = t.messages.length;
@@ -341,15 +346,16 @@ describe('a question of a linked thread that waits in the inbox', () => {
   it('says how it closed, and which message did that', () => {
     expect(closure(after({}, (t) => reports(t, DAY)))).toBeNull();
     expect(closure(after({}, (t) => reports(t, DAY), (t) => t.types('Thursday.')))).toEqual({ note: 'answered_in_t3', answered: true, by: 'm-2' });
-    expect(closure(after({}, (t) => reports(t, DAY), (t) => reports(t, LIST)))).toEqual({ note: 'superseded_in_t3' });
+    expect(closure(after({}, (t) => reports(t, DAY), (t) => reports(t, LIST)))).toEqual({ note: 'asked_again_later' });
+    expect(closure(after({}, (t) => reports(t, DAY), (t) => { t.otherAgent(); t.says('Needs nothing.'); }))).toEqual({ note: 'superseded_in_t3' });
   });
 
   it('is found again when T3 shows its message no more', () => {
     const last = (happens: (t: Thread) => unknown, count: number) => closure(after({}, (t) => reports(t, DAY), happens), count)?.note;
     expect(last((t) => { t.otherAgent(); t.progress('Page 3 is written.\n\nRUNNING'); }, 2)).toBeUndefined();
-    expect(last((t) => reports(t, DAY_AGAIN), 2)).toBe('superseded_in_t3');
+    expect(last((t) => reports(t, DAY_AGAIN), 2)).toBe('asked_again_later');
     expect(last((t) => { t.otherAgent(); t.done(); }, 2)).toBe('superseded_in_t3');
-    expect(last((t) => t.asks(LOGO), 2)).toBe('superseded_in_t3');
+    expect(last((t) => t.asks(LOGO), 2)).toBe('asked_again_later');
     // Without the question nothing shows whether the agent asked something else since, so it needs words of its own.
     expect(last((t) => t.types('Thursday.'), 1)).toBe('answered_in_t3');
     expect(last((t) => t.types('Yes, go ahead.'), 1)).toBeUndefined();
@@ -363,21 +369,22 @@ describe('a question of a linked thread that waits in the inbox', () => {
     expect(closure(t, Infinity, { reopenedAt })).toEqual({ note: 'answered_in_t3', answered: true, by: 'm-3' });
   });
 
-  it('is one of the ten newest wishes, so that an agent with another one every hour fills no inbox', () => {
+  it('is the newest alone, so that an agent with another one every hour fills no inbox', () => {
     const t = after({}, ...Array.from({ length: 12 }, (_, day) => (one: Thread) => wishes(one, `Look at the numbers of day ${day + 1}.`)));
-    expect(open(t, undefined, 'over a connection to T3').flat().map((ask) => ask.match(/\d+/)![0])).toEqual(['3', '4', '5', '6', '7', '8', '9', '10', '11', '12']);
-    expect(closure(t)).toEqual({ note: 'superseded_in_t3' });
+    expect(open(t, undefined, 'over a connection to T3')).toEqual([['Look at the numbers of day 12.']]);
+    expect(closure(t)).toEqual({ note: 'asked_again_later' });
     // One that a person opened again stays.
     expect(closure(t, Infinity, { reopenedAt: t.messages.at(-1)!.created_at })).toBeNull();
   });
 
-  it('waits behind the question that asks it too, and of several such wishes only the newest does', () => {
+  it('is none while the question that the agent stopped for asks it too', () => {
     const t = after({}, (t) => t.asks(LIST), (t) => wishes(t, LIST), (t) => wishes(t, LIST_AGAIN));
-    const ids = () => Object.values(openInPassing(t.evidence())).map((marks) => marks.map(({ id }) => id));
-    expect(ids()).toEqual([[], ['m-5']]);
-    expect(closure(t)).toEqual({ note: 'superseded_in_t3' });
-    t.asks(LOGO);
-    expect(ids()).toEqual([['m-5'], []]);
+    const ids = () => openInPassing(t.evidence()).map(({ id }) => id);
+    expect(ids()).toEqual([]);
+    // Whatever the person says closes that card, and then the wish is all that still asks it.
+    t.types('Thanks!');
+    wishes(t, LIST);
+    expect(ids()).toEqual(['m-8']);
   });
 
   it('closes when its message says something else by now', () => {
