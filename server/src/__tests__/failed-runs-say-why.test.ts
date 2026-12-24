@@ -68,6 +68,22 @@ describe('The card of a run that failed', () => {
     expect(alerted()).toEqual([`The run stopped: ${CERTIFICATE}`]);
   });
 
+  it('says why from the first moment too when the run was over before Dusk began to follow it', async () => {
+    const t3 = await anotherMachine();
+    // T3's list says so only a moment later.
+    t3.hold(atWork(), [TASK]);
+    t3.state.runs.set('build', [run('failed')]);
+    t3.state.wentWrong.set('build', [{ type: 'command_execution' }, step(CERTIFICATE), step('Your answer may not have reached the agent.', { node: 'question' })]);
+    const d = await dusk(t3);
+    await opens(d, `The run stopped: ${CERTIFICATE}`);
+    t3.hold(failed(CERTIFICATE));
+    t3.send(t3.updated(t3.rows.get('build')!));
+    await later();
+    await d.sync.syncNow(true);
+    expect(await says(d)).toEqual(['open', `The run stopped: ${CERTIFICATE}`]);
+    expect(alerted()).toEqual([`The run stopped: ${CERTIFICATE}`]);
+  });
+
   it('says that T3 does not say why when it does not, also when a step before that went wrong', async () => {
     const t3 = await anotherMachine();
     const d = await followed(t3);
@@ -141,11 +157,28 @@ describe('The card of a run that failed', () => {
     t3.hold(failed(DISK), [TASK]);
     const d = await dusk(t3);
     await opens(d, `The run stopped: ${DISK}`);
+    // What went wrong the first time is still among all that T3 lists.
+    t3.state.wentWrong.set('build', [step(DISK)]);
     t3.hold(atWork());
     t3.send(t3.updated(t3.rows.get('build')!));
     await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['build']), { timeout: 5000 });
     t3.live('build', 'run.updated', run('failed'));
     await opens(d, 'The run stopped');
+  });
+
+  it('forgets it too when the connection broke after the thread told it and before the run was over', async () => {
+    const t3 = await anotherMachine();
+    const d = await followed(t3);
+    t3.live('build', 'turn-item.updated', step(DISK));
+    await later();
+    t3.hold(failed(DISK));
+    t3.drop();
+    await opens(d, `The run stopped: ${DISK}`);
+    t3.hold(atWork());
+    t3.send(t3.updated(t3.rows.get('build')!));
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['build', 'build']), { timeout: 5000 });
+    t3.live('build', 'run.updated', run('failed'));
+    await vi.waitFor(async () => expect(await says(d)).toEqual(['open', 'The run stopped']), { timeout: 5000 });
   });
 
   it('has the start of a long reason in the list and all of it inside, with its tokens hidden', async () => {

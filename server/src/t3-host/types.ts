@@ -165,6 +165,7 @@ export const failure = z.object({
 }).transform(({ runId = null, nodeId = null, failure: { class: kind, message, resetAt } }) => (
   { runId, nodeId, reason: message, limitEndsAt: kind === 'usage_limit' ? resetAt ?? null : null }));
 export type Failure = z.infer<typeof failure>;
+const failures = z.array(z.unknown()).transform((items) => items.flatMap((item) => failure.safeParse(item).data ?? []));
 export const projection = z.object({
   // The origin fields come along so a reply can check, on a fresh read, that a person started the thread.
   thread: shellThread.pick({
@@ -173,6 +174,8 @@ export const projection = z.object({
   }).optional(),
   messages: z.array(message).default([]), runtimeRequests: z.array(runtimeRequest).default([]),
   runs: z.array(run).default([]),
+  /** What went wrong in its runs. T3 lists all that an agent did, and only for who follows the thread. */
+  turnItems: failures.optional().catch(undefined),
 });
 export type Projection = z.infer<typeof projection>;
 /**

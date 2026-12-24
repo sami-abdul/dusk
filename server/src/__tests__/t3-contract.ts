@@ -154,7 +154,7 @@ const OTHER_EVENTS = new Set([
   'checkpoint.captured', 'checkpoint.rollback-requested', 'context-handoff.updated', 'context-transfer.created', 'context-transfer.updated',
 ]);
 /** Whether an event tells of something that went wrong. Of all else that an agent does this app reads only what it says. */
-const wentWrong = ({ type, payload }: Json) => type === 'turn-item.updated' && payload.type === 'error' && payload.status === 'failed';
+export const wentWrong = ({ type, payload }: Json) => type === 'turn-item.updated' && payload.type === 'error' && payload.status === 'failed';
 const threadEvent = z.object({
   kind: z.literal('event'), sequence: count, event: z.object({ id, threadId: id, type: id, occurredAt: moment, payload: z.unknown() }),
 });
@@ -762,6 +762,10 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       assert.deepEqual([runs.at(-1)!.id, runs.at(-1)!.status], [run.id, 'failed']);
       const last = messages.at(-1)!;
       assert.deepEqual([last.runId, last.text, last.streaming], [run.id, 'Half of it is built.', false]);
+      const again = line.request(WATCH, { threadId: open, acceptBoundedSnapshot: true });
+      const { projection } = await line.until('the thread for who watches it after that', () => line.values(again)[0]);
+      const lists = projection.turnItems.filter((payload: Json) => wentWrong({ type: 'turn-item.updated', payload }));
+      assert.deepEqual(fits(threadFailure, lists.at(-1), 'why it failed, for who watches it after that'), fits(threadFailure, told[why].payload, 'why it failed'));
     }),
   },
   {

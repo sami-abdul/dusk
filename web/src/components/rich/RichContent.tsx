@@ -282,8 +282,8 @@ const COMPONENTS = {
 
 const REMARK_PLUGINS = [remarkGfm, remarkLocalMedia];
 
-/** A web address among plain words, without the sign that ends their sentence. */
-const WEB_ADDRESS = /(https?:\/\/[^\s<>"'`]*[^\s<>"'`.,:;!?)\]}])/;
+/** A web address among plain words, without the sign that ends their sentence. Brackets that it opens and closes are part of it. */
+const WEB_ADDRESS = /(https?:\/\/(?:[^\s<>"'`()]|\([^\s<>"'`()]*\))*(?:[^\s<>"'`().,:;!?\]}]|\([^\s<>"'`()]*\)))/;
 
 /** A text as it was written, line by line. With `links`, its web addresses open. */
 function AsWritten({ text, links = false }: { text: string; links?: boolean }) {

@@ -8,7 +8,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import * as address from '../t3-host/address.js';
 import type { ShellThread } from '../t3-host/types.js';
 import { COMMAND, LIVE_STATES, REFRESH, SCOPE_FOR, SETTINGS, SHELL, THREAD, UNDONE, WATCH, fits, isSubagent, listItem, listRow, settingsItem,
-  threadItem, threadRead, type AgentStep } from './t3-contract.js';
+  threadItem, threadRead, wentWrong, type AgentStep } from './t3-contract.js';
 
 /*
  * A stand-in for T3's server and its `t3` command. What it allows, refuses and answers is what T3
@@ -38,7 +38,7 @@ type Fields = Record<string, any>;
  * A thread as this T3 holds it: what a test said of its row, what was said and done in it, how many tools the agent
  * used after a message and before the next, and which message it listed ahead of which.
  */
-interface Held { told: Fields; messages: Fields[]; runs: Fields[]; requests: Fields[]; tools: Map<string, number>;
+interface Held { told: Fields; messages: Fields[]; runs: Fields[]; requests: Fields[]; tools: Map<string, number>; wentWrong: Fields[];
   place: 'list' | 'archived' | 'deleted'; ahead: Set<string> }
 
 const project = { id: 'project-1', title: 'website', workspaceRoot: '/work/website', createdAt: date, updatedAt: date };
@@ -206,7 +206,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
   /** T3's number of the last thing that happened. */
   let sequence = 1;
   const isNew = (threadId: string): Held =>
-    ({ told: { ...row, id: threadId }, messages: [], runs: [], requests: [], tools: new Map(), place: 'list', ahead: new Set() });
+    ({ told: { ...row, id: threadId }, messages: [], runs: [], requests: [], tools: new Map(), wentWrong: [], place: 'list', ahead: new Set() });
   hold(row);
   const main = threads.get(row.id)!;
   let links: Link[] = [];
@@ -483,7 +483,9 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     const { messages, runs } = inSight(held.messages.map((one) => written(threadId, one, turns)), turns, tools, watched, whole);
     const all = { ...NOTHING, thread: { ...own, ...(held === main ? state.thread : {}) }, updatedAt: row.updatedAt,
       ...asked('messages', messages), ...asked('runtimeRequests', requests.map(requested)),
-      ...asked('runs', runs.map((one) => ran(threadId, one))) };
+      ...asked('runs', runs.map((one) => ran(threadId, one))),
+      // Of what an agent does, this app reads only that. T3 lists it for who watches, and for who asks for it.
+      ...(watched && { turnItems: held.wentWrong }) };
     fits(threadRead, all, 'a thread');
     return all;
   }
@@ -515,6 +517,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     if (type === 'message.updated') { putMessage(held, payload); said = written(threadId, known(held.messages)!, turnsOf(held)); }
     if (type.startsWith('run.')) { held.runs = put(held.runs, payload); said = ran(threadId, known(turnsOf(held))!); }
     if (type === 'runtime-request.updated') { held.requests = put(held.requests, payload); said = requested(known(held.requests)!); }
+    if (wentWrong({ type, payload })) held.wentWrong = put(held.wentWrong, payload);
     return { kind: 'event', sequence: ++sequence, event: { id: randomUUID(), threadId, type, occurredAt: date, payload: said } };
   }
   const CHECKS: Record<string, (value: Fields) => unknown> = { [SHELL]: listItem, [WATCH]: threadItem, [SETTINGS]: settingsItem };

@@ -91,6 +91,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     slowToTell: false,
     /** A thread's own list of its runs, when it says more than the thread's row. */
     runs: new Map<string, Run[]>(),
+    /** What went wrong in a thread, which T3 lists for who begins to follow it. */
+    wentWrong: new Map<string, object[]>(),
     /** How many commands an agent ran after a message, by the message's ID. */
     work: new Map<string, number>(),
     /** How many entries of a thread, commands and all, T3 has in its newest part and looks through for one before. */
@@ -241,7 +243,8 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
         streams.set(payload.threadId, frame.id);
         state.subscribed.push(payload.threadId);
         if (state.slowToTell) return;
-        return void chunk(payload.threadId, { kind: 'snapshot', snapshotSequence: state.sequence, projection: projection(payload.threadId) });
+        return void chunk(payload.threadId, { kind: 'snapshot', snapshotSequence: state.sequence,
+          projection: { ...projection(payload.threadId), turnItems: state.wentWrong.get(payload.threadId) ?? [] } });
       }
       if (tag === 'orchestration.getThreadProjection') {
         state.reads.push(payload.threadId);

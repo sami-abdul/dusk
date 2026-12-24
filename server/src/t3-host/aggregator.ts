@@ -173,13 +173,14 @@ const ERROR_LIMIT = 20;
 /**
  * Notes why a thread's latest run failed, now that the thread itself said how that run goes. A step of a run can
  * go wrong, such as a question whose answer got lost, and that is not why the run did. T3 says the end of a run
- * twice, so with `known` the reason from before stays.
+ * twice, so with `known`, when the run had failed by then, the reason from before stays. T3 can also try it again.
+ * `read` is what a read of the thread lists. Of a run that goes on, that is from before T3 tried it again.
  */
-function noteWhy(state: Thread, run: Run, known: boolean) {
+function noteWhy(state: Thread, run: Run, known: boolean, read: readonly Failure[] = []) {
   if (state.row.latestRunId !== run.id || state.row.status !== run.status) return;
-  const own = state.errors.findLast((error) => error.runId === run.id && (!error.nodeId || error.nodeId === run.rootNodeId));
+  const own = [...state.errors, ...read].findLast((error) => error.runId === run.id && (!error.nodeId || error.nodeId === run.rootNodeId));
   state.why = run.status === 'failed' ? own ?? (known ? state.why : null) : null;
-  if (!active.has(run.status)) state.errors = state.errors.filter((error) => error.runId !== run.id);
+  if (known || !active.has(run.status)) state.errors = state.errors.filter((error) => error.runId !== run.id);
 }
 
 /**
@@ -217,10 +218,13 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   if (row.latestVisibleMessage) noteMessage(evidence, row.latestVisibleMessage);
   noteHuman(evidence, row.latestUserAuthoredMessageAt, row.updatedAt);
   const latestVisibleMessage = row.latestVisibleMessage ?? existing?.row.latestVisibleMessage;
+  // T3 tries a failed run again. What went wrong in it before is not why it fails the next time.
+  const again = existing?.row.status === 'failed' && row.status !== 'failed' && existing.row.latestRunId === row.latestRunId;
+  const errors = existing?.errors.filter((error) => !again || error.runId !== row.latestRunId) ?? [];
   const state: Thread = {
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
     queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(),
-    runStates: existing?.runStates ?? new Map(), errors: existing?.errors ?? [], why: late ? existing.why : whyIn(row, existing?.why), said,
+    runStates: existing?.runStates ?? new Map(), errors, why: late ? existing.why : whyIn(row, existing?.why), said,
     news: existing && sequence < Infinity && sameConversation(existing.row, row) ? existing.news : ++lastNews,
   };
   noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt, status: row.status }]);
@@ -278,7 +282,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
         const began = (r: Run) => (active.has(r.status) ? Infinity : r.status === 'queued' ? -Infinity : time(r.startedAt));
         const latest = projection.runs.reduce((a, b) => (began(b) > began(a) ? b : a), ended);
         setRun(row, latest);
-        noteWhy(state, latest, false);
+        noteWhy(state, latest, false, projection.turnItems);
         // Only T3's list says whether a run that began since counts as the latest, so its next row does.
         if (latest === ended) said.run = event.sequence ?? said.run;
       }
