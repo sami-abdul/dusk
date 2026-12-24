@@ -55,21 +55,24 @@ const WINDOWS = '[role="dialog"], [role="menu"], [role="listbox"], dialog[open]'
 /** A field for words. What a person ticks or picks is done with the press, and a time saves itself. */
 const WORDS = ':read-write:not([type="time"])';
 const TOUCHES = ['pointerdown', 'touchmove', 'wheel', 'keydown'] as const;
+const WRITES = ['beforeinput', 'input'] as const;
 
 let touchedAt = 0;
-/** The fields somebody wrote in, as long as they are on the page. */
-const written = new Set<HTMLInputElement>();
+/** The fields somebody wrote in, with what each of them held before, as long as they are on the page. */
+const written = new Map<HTMLInputElement, string>();
 
 const touch = () => { touchedAt = Date.now(); };
-const write = ({ target }: Event) => {
-  for (const field of written) if (!field.isConnected) written.delete(field);
-  if ((target as Element).matches(WORDS)) written.add(target as HTMLInputElement);
+const write = ({ type, target }: Event) => {
+  const field = target as HTMLInputElement;
+  for (const one of written.keys()) if (!one.isConnected) written.delete(one);
+  // What a browser fills in by itself is told only once it is there.
+  if (field.matches(WORDS) && !written.has(field)) written.set(field, type === 'beforeinput' ? field.value : '');
 };
 
 /** Whether somebody is in the middle of something that ends when the page is loaded anew. */
 const isInUse = (): boolean =>
   Date.now() - touchedAt < PAUSE_MS || document.activeElement?.matches(WORDS) || hasUnsentWork() || isChanging() ||
-  [...written].some((field) => field.isConnected && field.value !== '') || document.querySelector(WINDOWS) !== null;
+  [...written].some(([field, before]) => field.isConnected && !['', before].includes(field.value)) || document.querySelector(WINDOWS) !== null;
 
 async function sayVersion(): Promise<void> {
   const about = await apiFetch<AboutResponse>('/api/about').catch(() => null);
@@ -116,10 +119,10 @@ export function useNewestPage(busy: boolean, refused: boolean, address: () => st
 
   useEffect(() => {
     for (const event of TOUCHES) document.addEventListener(event, touch, { capture: true, passive: true });
-    document.addEventListener('input', write, true);
+    for (const event of WRITES) document.addEventListener(event, write, true);
     return () => {
       for (const event of TOUCHES) document.removeEventListener(event, touch, true);
-      document.removeEventListener('input', write, true);
+      for (const event of WRITES) document.removeEventListener(event, write, true);
     };
   }, []);
 

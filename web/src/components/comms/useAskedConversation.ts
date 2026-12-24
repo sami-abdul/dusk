@@ -9,18 +9,21 @@ export interface Asked {
   /** The message to show in it. */
   messageId: string | null;
   nonce: number;
-  /** The list a link names. */
   tab?: PeopleTab;
   /** `link`: a card, a link or the search over everything. `panel`: a point about the open person. */
   from: 'link' | 'panel';
 }
 
-/** A card or a link asks for a conversation, next to all people when it names no list. */
+/** A card or a link asks for a conversation, next to all people. */
 export interface CommsJump {
   commsId: string;
   nonce: number;
+  /** The list it was next to, when a page that was loaded anew comes back to what it showed. */
   tab?: PeopleTab;
 }
+
+/** What a point stands for can be over, and so can what the page showed before. Both are read where they were. */
+const isReadClosed = ({ from, tab }: { from: Asked['from']; tab?: PeopleTab }) => from === 'panel' || tab !== undefined;
 
 export interface AskedOptions {
   jumpRequest: CommsJump | null;
@@ -45,7 +48,9 @@ export function useAskedConversation({ jumpRequest, onJumpHandled, directory, as
   tryAgain: () => void;
 } {
   const [asked, setAsked] = useState<Asked | null>(null);
-  const [lost, setLost] = useState(() => (jumpRequest ? lostConversation(directory, jumpRequest.commsId) : null));
+  const [lost, setLost] = useState(() =>
+    jumpRequest ? lostConversation(directory, jumpRequest.commsId, { closedToo: isReadClosed({ ...jumpRequest, from: 'link' }) }) : null
+  );
   const nonce = useRef(0);
   const handled = useRef<number | null>(null);
   const waitsFor = useRef<Asked | null>(null);
@@ -65,8 +70,7 @@ export function useAskedConversation({ jumpRequest, onJumpHandled, directory, as
       if (asked.from === 'panel') onPointLost();
       else setLost(result);
     };
-    // What a point stands for can be over. It is read where it was said
-    const closedToo = asked.from === 'panel';
+    const closedToo = isReadClosed(asked);
     const here = lostConversation(directory, asked.itemId, { closedToo });
     if (!here) {
       waitsFor.current = null;
