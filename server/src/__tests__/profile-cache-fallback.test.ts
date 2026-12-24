@@ -89,7 +89,7 @@ describe('nothing from one T3 profile is used under another', () => {
     const store = new Store(':memory:');
     const candidate = { providerInstanceId: 'first', recommendedModel: 'm', recommendedEffort: null, displayName: 'First', driver: 'codex',
       models: [{ id: 'm', label: 'm', options: [] }], quota: { healthy: true, headroomPct: 50, exhausted: false, note: null, source: 't3' } };
-    const auto = new AutomationService(store, config(), () => ({}) as never, { candidates: async () => ({ candidates: [candidate], notes: [] }) } as never);
+    const auto = new AutomationService(store, config(), () => ({}) as never, { candidates: async () => ({ candidates: [candidate], leftOut: [], notes: [] }) } as never);
     await auto.choosePlan();
     expect(store.getCardById(PICK_CARD_ID)?.metadata).toMatchObject({ checkId: 'pick-tidying-plan', alert: { fix: { to: 'tidying-plan' } } });
   });
