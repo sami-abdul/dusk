@@ -235,9 +235,14 @@ describe('Removing', () => {
     const settings = read(product.home, SETTINGS);
     fs.writeFileSync(path.join(product.home, '.config/command-inbox/linear.env'), 'LINEAR_API_KEY=made-up\n');
     const older = copies(folder);
+    const store = path.join(product.dir, 'elsewhere');
+    fs.mkdirSync(store);
+    fs.writeFileSync(path.join(folder, '.versions/current/node_modules/.modules.yaml'), JSON.stringify({ storeDir: path.join(store, 'v10') }, null, 2));
 
     expect(await product.run(folder, 'remove')).toMatchObject({ code: 2, out: expect.stringContaining('Nothing was changed. Run it again with --yes to go on.') });
-    expect(await product.works(folder, 'remove', '--yes')).toContain(`These files did not come with Small and are still in ${folder}:\n  dist\n  ${own.slice(1).join('\n  ')}\n`);
+    const said = await product.works(folder, 'remove', '--yes');
+    expect(said).toContain(`These files did not come with Small and are still in ${folder}:\n  dist\n  ${own.slice(1).join('\n  ')}\n`);
+    expect(said).toContain(`\n  The packages it fetched, which pnpm keeps for every project: ${store}\n`);
     const copy = fs.readdirSync(product.home).find((name) => name.startsWith('small-copy-'))!;
     expect(files(product.home).filter((name) => !name.startsWith(`${copy}/`))).toEqual(own.map((name) => `my copy/${name}`));
     expect(await product.answers()).toBe(false);

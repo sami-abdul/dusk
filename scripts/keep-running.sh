@@ -174,12 +174,16 @@ load_mac() {
 }
 
 # The Node.js that the service will start with, or in words what is wrong with it.
-find_node() { sh "$ROOT/scripts/lib/run.sh" --which; }
+find_node() { sh "$ROOT/scripts/lib/run.sh" --which "$INSTALL"; }
 
 # Why the service cannot start again with the Node.js in its file, or nothing. $1 is that Node.js, and
 # empty when the file does not say it.
 node_problem() {
-  if [ -z "$1" ] || [ -n "$(exec 2>/dev/null; "$1" -v | head -n 1)" ]; then return 0; fi
+  local version=""
+  [ -n "$1" ] || return 0
+  # Asked the way the service starts it: in this folder, and without what only this terminal sets.
+  version="$(exec 2>/dev/null; cd "$ROOT"; unset NODE_OPTIONS LD_LIBRARY_PATH; "$1" -v | sed -n '/^v[0-9]/p')" || true
+  [ -z "$version" ] || return 0
   if [ -x "$1" ]; then
     echo "the Node.js of the $NAME service at $1 does not start. Run: $INSTALL"
   else

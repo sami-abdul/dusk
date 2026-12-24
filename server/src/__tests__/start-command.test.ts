@@ -41,20 +41,24 @@ describe('A command in a terminal whose Node.js', () => {
   beforeEach(() => {
     bin = path.join(path.dirname(root), 'bin');
     fs.mkdirSync(bin);
-    for (const tool of ['dirname', 'head', 'sed', 'sh']) fs.symlinkSync(execFileSync('/bin/sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).trim(), path.join(bin, tool));
+    for (const tool of ['basename', 'dirname', 'head', 'sed', 'sh']) {
+      fs.symlinkSync(execFileSync('/bin/sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).trim(), path.join(bin, tool));
+    }
   });
   const program = (name: string, script: string) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
   /** A Node.js that only says this. */
   const broken = (words: string) => program('node', `printf '%s\\n' '${words.replaceAll("'", `'\\''`)}' >&2\nexit 127`);
   /** What a command says, and the code it ends with. */
-  const type = (name: string) => new Promise<string>((resolve) => {
-    execFile('/bin/sh', [path.join('scripts', name)], { cwd: root, env: { PATH: bin, HOME: path.dirname(root) } }, (err, stdout, stderr) => resolve(`${stdout}${stderr}(${err ? err.code : 0})`));
+  const type = (name: string, ...args: string[]) => new Promise<string>((resolve) => {
+    execFile('/bin/sh', [path.join('scripts', name), ...args], { cwd: root, env: { PATH: bin, HOME: path.dirname(root) } }, (err, stdout, stderr) => resolve(`${stdout}${stderr}(${err ? err.code : 0})`));
   });
+  /** The command as it works in a new terminal, in a folder whose name needs quotes. */
+  const again = (name: string) => `\n  sh "${fs.realpathSync(root)}/scripts/${name}"\n(1)`;
 
   it('is missing or too old names the one it needs', async () => {
-    expect(await type('install.sh')).toBe(`${BRAND.name} needs Node.js 24 or newer, and there is none on this computer. Get it from https://nodejs.org, then run this again.\n(1)`);
+    expect(await type('install.sh')).toBe(`${BRAND.name} needs Node.js 24 or newer, and there is none on this computer. Get it from https://nodejs.org. Then open a new terminal and run:${again('install.sh')}`);
     program('node', 'echo v22.21.1');
-    expect(await type('install.sh')).toBe(`${BRAND.name} needs Node.js 24 or newer, and this is Node.js 22.21.1. Get the new one from https://nodejs.org, then run this again.\n(1)`);
+    expect(await type('install.sh')).toBe(`${BRAND.name} needs Node.js 24 or newer, and this is Node.js 22.21.1. Get the new one from https://nodejs.org. Then open a new terminal and run:${again('install.sh')}`);
   });
 
   it('does not start says why, and what to type on this system', async () => {
@@ -63,26 +67,35 @@ describe('A command in a terminal whose Node.js', () => {
     const commands = fs.readdirSync(path.join(root, 'scripts')).filter((name) => name.endsWith('.sh') && name !== 'keep-running.sh');
     expect(commands).toContain('update.sh');
     for (const name of commands) {
-      expect(await type(name), name).toBe(`The Node.js at ${bin}/node does not start. It says:\n  ${MISSING}\nRun this first, then your command again:\n  sudo apt install libatomic1\n(1)`);
+      expect(await type(name), name).toBe(`The Node.js at ${bin}/node does not start. It says:\n  ${MISSING}\nRun this first:\n  sudo apt install libatomic1\nThen run your command again:${again(name)}`);
     }
   });
 
   it.each([
-    ['with another package manager', MISSING, '  sudo dnf install libatomic'],
-    ['after Homebrew replaced a library', 'dyld[4711]: Library not loaded: /opt/homebrew/opt/llhttp/lib/libllhttp.9.3.dylib\n  Referenced from: <2A5C> /opt/homebrew/Cellar/node@24/24.9.0/bin/node\n  Reason: tried: nothing', '  brew reinstall node@24'],
-    ['on a system that is too old', "node: /lib/libc.so.6: version `GLIBC_2.28' not found (required by node)", 'It is made for a newer system than this one. Update the system, then run this again.'],
-    ['for a reason that only its own words tell', 'node: --fast is not allowed in NODE_OPTIONS', 'Put that right, or get one made for this computer from https://nodejs.org. When node --version prints a number, run this again.'],
-    ['without a word', '', 'Put that right, or get one made for this computer from https://nodejs.org. When node --version prints a number, run this again.'],
+    ['with another package manager', MISSING, 'Run this first:\n  sudo dnf install libatomic\nThen run your command again:'],
+    ['after Homebrew replaced a library', 'dyld[4711]: Library not loaded: /opt/homebrew/opt/llhttp/lib/libllhttp.9.3.dylib\n  Referenced from: <2A5C> /opt/homebrew/Cellar/node@24/24.9.0/bin/node\n  Reason: tried: nothing', 'Run this first:\n  brew reinstall node@24\nThen run your command again:'],
+    ['on a system that is too old', "node: /lib/libc.so.6: version `GLIBC_2.28' not found (required by node)", 'It is made for a newer system than this one. Update the system, then run this again:'],
+    ['for a reason that only its own words tell', 'node: --fast is not allowed in NODE_OPTIONS', 'Put that right, or get one made for this computer from https://nodejs.org. When node --version prints a number, run this again:'],
+    ['without a word', '', 'Put that right, or get one made for this computer from https://nodejs.org. When node --version prints a number, run this again:'],
   ])('does not start %s says what helps', async (_, words, help) => {
     broken(words);
     program('dnf', '');
-    const said = (await type('install.sh')).split('\n');
-    expect(said[1]).toBe(`  ${words.split('\n')[0] || 'nothing'}`);
-    expect(said.at(-2)).toBe(help);
+    expect(await type('install.sh')).toBe(`The Node.js at ${bin}/node does not start. It says:\n  ${words.split('\n')[0] || 'nothing'}\n${help}${again('install.sh')}`);
+  });
+
+  it('is missing ends with a line to copy that does the same as the one that was typed', async () => {
+    const home = fs.realpathSync(path.dirname(root));
+    fs.renameSync(root, path.join(home, 'apps'));
+    root = path.join(home, 'apps');
+    const line = (await type('update.sh', '--folder', path.join(home, 'my "old" $copy'), path.join(home, 'new.tar.gz'), '--yes')).split('\n').at(-2)!;
+    expect(line).toBe(`  sh ~/apps/scripts/update.sh --folder "${home}/my \\"old\\" \\$copy" ~/new.tar.gz --yes`);
+    // The shell of a person makes the same words of it.
+    expect(execFileSync('/bin/sh', ['-c', line.replace('sh', "printf '%s\\n'")], { encoding: 'utf8', env: { HOME: home } }).trim().split('\n'))
+      .toEqual([`${root}/scripts/update.sh`, '--folder', `${home}/my "old" $copy`, `${home}/new.tar.gz`, '--yes']);
   });
 
   it('says more than its number is used all the same', async () => {
-    program('node', `[ "$1" != -v ] || echo 'A new release is out'\nexec '${process.execPath}' "$@"`);
+    program('node', `[ "$1" != -v ] || printf '%s\\n' 'A new release is out:' 'v1.2.3 of the wrapper'\nexec '${process.execPath}' "$@"`);
     expect(await type('start.sh')).toBe(`${BRAND.name} is not built yet. Run: sh scripts/install.sh\n(1)`);
   });
 });
