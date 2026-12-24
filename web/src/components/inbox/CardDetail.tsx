@@ -20,6 +20,7 @@ import { AnswerElsewhere } from '@/components/environments/EnvironmentCard';
 import { answeredElsewhere, listsDecisions, PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES, trackersOf } from '@/components/inbox/card-actions';
 import { NewerInThread, newerInThread } from '@/components/inbox/NewerInThread';
 import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
+import { SideCardHead } from '@/components/inbox/SideCardHead';
 import { fieldIn, fieldKeeper, footIn, placeKeeper } from '@/components/inbox/place-keeper';
 import {
   hasMultipleDecisionAsksInPlay,
@@ -215,13 +216,18 @@ export interface CardDetailProps {
   onOpenConnectors?: (toolId: string) => void;
   /** Opens another card, in its tab. */
   onOpenCard?: (id: string) => void;
+  /** It stands in a narrow column beside a list, such as the panel of a workstream, whatever the window has room for. */
+  side?: boolean;
+  /** Which of several it is, such as "2 of 5". It stands first under the name. */
+  count?: string | null;
 }
 
 /**
  * One card, as three stacked rows that never overlap: a responsive header with the card's actions,
  * the conversation with the ask opened in full, and a dock with the decisions and the reply
- * field. On a phone the decisions stand in the conversation, and the dock keeps the reply field
- * with the answers that are ready. Mount it with `key={card.id}` so each card starts from its own state.
+ * field. On a phone and in a narrow column (`side`) the decisions stand in the conversation, and the
+ * dock keeps the reply field with the answers that are ready. Mount it with `key={card.id}` so each
+ * card starts from its own state.
  */
 export function CardDetail({
   card,
@@ -242,6 +248,8 @@ export function CardDetail({
   onOpenComms,
   onOpenConnectors,
   onOpenCard,
+  side = false,
+  count = null,
 }: CardDetailProps) {
   const open = card.status === 'open';
   const newer = useMemo(() => newerInThread(snapshot.cards, card), [snapshot.cards, card]);
@@ -249,6 +257,8 @@ export function CardDetail({
   const source = (card.metadata.environment as Source | undefined) ?? null;
   const { environmentName, stale = false } = card as Partial<Source>;
   const phone = usePhoneLayout();
+  /** There is little room, so what it asks for stands in the conversation, after the question, and the rest of its actions behind "More". */
+  const tight = phone || side;
   const touch = useFinger();
   const nudge = useMemo(
     () =>
@@ -738,7 +748,7 @@ export function CardDetail({
     const viewport = askRef.current?.closest<HTMLElement>('[role="region"]');
     const content = viewport?.querySelector<HTMLElement>('[role="log"]');
     if (!viewport || !content || typeof ResizeObserver === 'undefined') return;
-    const place = phone ? placeKeeper(viewport, () => detailRef.current?.clientHeight ?? 0) : null;
+    const place = tight ? placeKeeper(viewport, () => detailRef.current?.clientHeight ?? 0) : null;
     const field = fieldKeeper(viewport);
     field.note();
     typing.current = field;
@@ -785,7 +795,7 @@ export function CardDetail({
       viewport.removeEventListener('focusin', field.used);
       viewport.removeEventListener('input', field.used);
     };
-  }, [card.id, alignAsk, phone]);
+  }, [card.id, alignAsk, tight]);
 
   const loadEarlier = () => {
     const viewport = askRef.current?.closest<HTMLElement>('[role="region"]');
@@ -801,13 +811,13 @@ export function CardDetail({
   // ── Card actions ──
   const [priorityOpen, setPriorityOpen] = useState(false);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
-  /** The sheet with every action but Done, on a phone. */
+  /** Every action but Done, in a sheet on a phone and in a menu in a narrow column. */
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
-    // A turned tablet has no such sheet, and turning it back must not bring it up again
-    if (!phone) setMoreOpen(false);
-  }, [phone]);
+    // A turned tablet has none of it, and turning it back must not bring it up again
+    if (!tight) setMoreOpen(false);
+  }, [tight]);
 
   const markDone = useCallback(
     () => actions.runAction('header:done', 'done', () => moveCards([card], 'done', { show: onSnapshot })),
@@ -961,7 +971,7 @@ export function CardDetail({
   useCardKeys(keysEnabled && open && !leaving, {
     e: () => void markDone(),
     p: () => {
-      if (phone) return setMoreOpen(true);
+      if (tight) return setMoreOpen(true);
       setSnoozeOpen(false);
       setPriorityOpen((value) => !value);
     },
@@ -984,7 +994,7 @@ export function CardDetail({
 
   const where = threadPlace && `In ${threadPlace}`;
   // First, because a narrow line loses its end, and nothing else says it.
-  const about = [where, KIND_META[card.kind].label, workspaceLabel, environmentName];
+  const about = [count, where, KIND_META[card.kind].label, workspaceLabel, environmentName];
   const meta = [...about, formatLocalTime(card.askCreatedAt)].filter(Boolean).join(' · ');
   const closed = closedReason(card.resolutionNote);
   const statusLabel = card.status === 'done' ? doneLabel(card.resolutionNote) : STATUS_LABELS[card.status];
@@ -997,7 +1007,7 @@ export function CardDetail({
   const headerReopenBusy = actions.isBusy('header:reopen');
   const anyHeaderBusy = headerDoneBusy || headerSnoozeBusy || headerPriorityBusy || headerHideBusy;
 
-  // What the card asks for. On a phone it stands in the conversation, after the question. Elsewhere in the dock.
+  // What the card asks for. Where there is little room it stands in the conversation, after the question. Elsewhere in the dock.
   const nudgeChip = nudge && connectorNudges && onOpenConnectors && (
     <ConnectorNudgeChip
       match={nudge}
@@ -1046,9 +1056,13 @@ export function CardDetail({
       }}
       keysEnabled={keysEnabled}
       phone={phone}
+      inTalk={tight}
       sendSlot={sendSlot}
     />
   );
+
+  /** The room at both sides of the conversation, where the window has more than a phone. */
+  const edge = side && !phone ? null : 'sm:px-5';
 
   return (
     <div ref={detailRef} data-card-detail data-card-id={card.id} data-card-kind={card.kind} className="relative flex min-h-0 flex-1 flex-col">
@@ -1087,6 +1101,26 @@ export function CardDetail({
             onSnooze={(until) => void snooze(until)}
             onPriority={(priority) => void setPriority(priority)}
             onHide={() => void hide()}
+          />
+        ) : side ? (
+          <SideCardHead
+            title={cardSource(card)}
+            meta={meta}
+            stale={stale}
+            level={level}
+            open={open}
+            priority={card.priority}
+            busy={anyHeaderBusy}
+            finishing={headerDoneBusy}
+            threadLink={threadLink}
+            threadInBrowser={threadInBrowser}
+            more={moreOpen}
+            onMore={setMoreOpen}
+            onDone={() => void markDone()}
+            onSnooze={(until) => void snooze(until)}
+            onPriority={(priority) => void setPriority(priority)}
+            onHide={() => void hide()}
+            keys={keysEnabled && !touch}
           />
         ) : (
           <header
@@ -1254,7 +1288,7 @@ export function CardDetail({
         data-card-body
         className={cn(
           'flex min-h-0 flex-1 flex-col overflow-hidden',
-          !phone && '[@media(max-height:500px)]:overflow-y-auto max-sm:[@media(max-height:680px)]:overflow-y-auto'
+          !tight && '[@media(max-height:500px)]:overflow-y-auto max-sm:[@media(max-height:680px)]:overflow-y-auto'
         )}
       >
       {/* Row 2: the conversation */}
@@ -1264,14 +1298,14 @@ export function CardDetail({
         label="Conversation"
         className={cn(
           'min-h-0 flex-1',
-          phone && 'group/talk',
-          !phone &&
+          tight && 'group/talk',
+          !tight &&
             '[@media(max-height:500px)]:min-h-[120px] [@media(max-height:500px)]:max-h-[55dvh] [@media(max-height:500px)]:shrink-0 max-sm:[@media(max-height:680px)]:min-h-[120px] max-sm:[@media(max-height:680px)]:max-h-[38dvh] max-sm:[@media(max-height:680px)]:shrink-0'
         )}
-        viewportClassName={cn('px-3 pt-3 pb-4 sm:px-5', waits && question && 'pb-[max(16px,env(safe-area-inset-bottom))]')}
+        viewportClassName={cn('px-3 pt-3 pb-4', edge, waits && question && 'pb-[max(16px,env(safe-area-inset-bottom))]')}
       >
         <MessageScrollerContent
-          className={cn('mx-auto w-full max-w-[820px]', phone && '[&_button]:scroll-mb-20')}
+          className={cn('mx-auto w-full max-w-[820px]', tight && '[&_button]:scroll-mb-20')}
           aria-busy={timeline.state === 'loading'}
         >
           {timeline.state === 'ready' && timeline.earlier !== 'none' && timeline.messages.length > 0 && (
@@ -1458,14 +1492,14 @@ export function CardDetail({
             onCancelEdit={messageQueue.cancelEdit}
             onCancelQueued={messageQueue.cancelQueued}
           />
-          {phone && (decisionPanel || draftBar) && (
+          {tight && (decisionPanel || draftBar) && (
             // Off, because the log around it would read out every change a choice makes to its rows
             <div ref={answersRef} data-card-answers aria-live="off" className="mt-4 scroll-mt-2">
               {decisionPanel}
               {draftBar}
             </div>
           )}
-          {phone && nudgeChip && <div className="mt-3 flex">{nudgeChip}</div>}
+          {tight && nudgeChip && <div className="mt-3 flex">{nudgeChip}</div>}
           {timeline.state === 'loading' && (
             <div data-thread-state="loading" className="pt-3">
               {timeline.slowLoading && (
@@ -1497,10 +1531,11 @@ export function CardDetail({
             </div>
           )}
         </MessageScrollerContent>
-        {phone ? (
+        {tight ? (
           <WaitsBelow
             label={waitsBelow({ decisions: showDecisions ? unchosen : 0, draft: open && isDraftCard })}
             target={answersRef}
+            roomy={phone}
           />
         ) : (
           <JumpToLatest />
@@ -1508,7 +1543,7 @@ export function CardDetail({
       </MessageScroller>
 
       {reply.missingFiles.length > 0 && (
-        <div className="shrink-0 px-3 pt-2.5 sm:px-5">
+        <div className={cn('shrink-0 px-3 pt-2.5', edge)}>
           <Banner role="alert" status="warning" size="compact" className="mx-auto max-w-[820px]" data-missing-attachments>
             <BannerTitle>Reloading cleared your attachments</BannerTitle>
             <BannerDescription className="max-h-16 overflow-y-auto [overflow-wrap:anywhere]">
@@ -1528,14 +1563,14 @@ export function CardDetail({
       <div
         data-detail-dock
         className={
-          phone
+          tight
             ? 'flex max-h-[62%] shrink-0 flex-col overflow-y-auto overscroll-contain border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2 pb-[max(8px,env(safe-area-inset-bottom))] has-[>div:empty]:hidden'
             : 'flex max-h-[min(60dvh,500px)] shrink-0 flex-col border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5 [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:overflow-visible [@media(max-height:500px)]:py-2 max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:overflow-visible has-[>div:empty]:hidden'
         }
       >
-        {/* On a phone the dock scrolls, so its column keeps its height, and the padding at the foot with it */}
-        <div className={cn('mx-auto flex w-full max-w-[820px] flex-col gap-2.5', phone ? 'shrink-0' : 'min-h-0')}>
-          {!phone && nudgeChip}
+        {/* Where there is little room the dock scrolls, so its column keeps its height, and the padding at the foot with it */}
+        <div className={cn('mx-auto flex w-full max-w-[820px] flex-col gap-2.5', tight ? 'shrink-0' : 'min-h-0')}>
+          {!tight && nudgeChip}
           {!open && (
             <div
               data-reopen-bar
@@ -1670,7 +1705,7 @@ export function CardDetail({
               />
             </div>
           )}
-          {!phone && draftBar}
+          {!tight && draftBar}
           {askCut && askFullText === null && askFullFailedId === askItem?.id && (
             <div
               role="alert"
@@ -1725,7 +1760,7 @@ export function CardDetail({
                 </Button>
               </div>
             )}
-          {phone ? !waits && <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
+          {tight ? !waits && <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
           {waits && !question && !runtimeRequest ? (
             <AnswerInT3 why={source ? null : 'This question cannot be shown here.'} threadLink={card.threadLink} />
           ) : elsewhere ? open && !inT3 && <AnswerElsewhere source={elsewhere} />

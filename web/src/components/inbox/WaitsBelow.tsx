@@ -36,10 +36,11 @@ function useIsBelow(target: RefObject<HTMLElement | null>, active: boolean): boo
 }
 
 /**
- * The foot of the conversation on a phone. A long question hides what it asks for, so a label
- * names it and leads there. With nothing to answer below it is the plain way back to the end.
+ * The foot of the conversation on a phone and in a narrow column, where the answers stand in it. A long question
+ * hides what it asks for, so a label names it and leads there. With nothing to answer below it is the plain way
+ * back to the end. `roomy` is for a thumb.
  */
-export function WaitsBelow({ label, target }: { label: string | null; target: RefObject<HTMLElement | null> }) {
+export function WaitsBelow({ label, target, roomy = true }: { label: string | null; target: RefObject<HTMLElement | null>; roomy?: boolean }) {
   const { atEnd } = useMessageScroller();
   const below = useIsBelow(target, label !== null);
   const still = useReducedMotion() ?? false;
@@ -51,7 +52,8 @@ export function WaitsBelow({ label, target }: { label: string | null; target: Re
       <div
         aria-hidden
         className={cn(
-          'absolute -inset-x-3 bottom-0 h-[76px] bg-gradient-to-t from-[var(--surface)] from-35% to-transparent transition-opacity duration-150 sm:-inset-x-5',
+          'absolute -inset-x-3 bottom-0 bg-gradient-to-t from-[var(--surface)] from-35% to-transparent transition-opacity duration-150',
+          roomy ? 'h-[76px] sm:-inset-x-5' : 'h-[60px]',
           atEnd && 'opacity-0'
         )}
       />
@@ -61,8 +63,9 @@ export function WaitsBelow({ label, target }: { label: string | null; target: Re
             type="button"
             variant="primary"
             trailingIcon={ArrowDown}
+            size={roomy ? 'default' : 'compact'}
             data-go-below
-            className="pointer-events-auto h-11 px-4"
+            className={cn('pointer-events-auto', roomy && 'h-11 px-4')}
             // Taking the focus would close the keyboard, and the change of height would stop the scroll halfway
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => target.current?.scrollIntoView({ block: 'start', behavior: still ? 'auto' : 'smooth' })}
@@ -71,7 +74,7 @@ export function WaitsBelow({ label, target }: { label: string | null; target: Re
           </Button>
         </div>
       ) : (
-        <MessageScrollerButton className="mr-1 ml-auto size-11" />
+        <MessageScrollerButton className={cn('mr-1 ml-auto', roomy && 'size-11')} />
       )}
     </div>
   );
