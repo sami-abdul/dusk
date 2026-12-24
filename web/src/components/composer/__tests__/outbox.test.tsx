@@ -78,7 +78,7 @@ describe('Send on a linked card', () => {
     await write('Red, and bold.');
     expect(await press()).toBe(true);
     expect(outgoing()).toMatchObject([{
-      cardId: 'card-1', title: 'Alpha: pick a banner colour', asked: 'Pick red or blue for the synthetic banner.', machine: 'Studio',
+      cardId: 'card-1', title: 'Pick red or blue for the synthetic banner.', machine: 'Studio',
       ask: askOf(one()), text: 'Red, and bold.', tries: 0,
       request: {
         to: 'reply', message: 'Red, and bold.',
@@ -221,7 +221,7 @@ describe('Edit of a message', () => {
     expect([pane.reply.files, vi.mocked(cardToast.warning).mock.calls]).toEqual([[file], []]);
     await on(() => pane.reply.setFiles([]));
     // Sent by a page that was closed since.
-    const { id: _, at, tries, nextAt, ...message } = { ...outgoing()[0], cardId: 'card-1', title: '', asked: '', machine: 'Studio', ask: askOf(one()), text: '', draft: '{}',
+    const { id: _, at, tries, nextAt, ...message } = { ...outgoing()[0], cardId: 'card-1', title: '', machine: 'Studio', ask: askOf(one()), text: '', draft: '{}',
       request: { to: 'reply' as const, message: 'See the attached files.', options: { expectedAskMessageId: 'ask-1', attachments: [{ path: '/uploads/old.pdf' }] } } };
     await on(() => send(message));
     await edit(outgoing()[0]);

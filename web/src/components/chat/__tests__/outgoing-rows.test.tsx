@@ -13,7 +13,7 @@ vi.mock('@/lib/cardToast', async (load) => ({ ...(await load<object>()), cardToa
 
 const shown = card('card-1', 'ask-1');
 const write = (text: string, more: Partial<Outgoing> = {}) => send({
-  cardId: 'card-1', title: 'Alpha', asked: 'Red or blue?', machine: 'Studio', ask: askOf(shown), text, draft: '',
+  cardId: 'card-1', title: 'Alpha', machine: 'Studio', ask: askOf(shown), text, draft: '',
   request: { to: 'reply', message: text, options: { expectedAskMessageId: 'ask-1' } }, ...more,
 });
 const later = (id: string, more: Partial<Outgoing>) => act(async () => void change(id, (message) => ({ ...message, ...more })));

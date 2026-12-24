@@ -18,9 +18,8 @@ export interface Outgoing {
   /** T3 takes each ID once, so a message can go out again until T3 has it. */
   id: string;
   cardId: string;
-  /** The card and its question in a few words, for a line about them while another card is open. */
+  /** What a notice calls the card, also while another one is open. */
   title: string;
-  asked: string;
   /** The name of the machine that has the thread, or null for this computer. */
   machine: string | null;
   /** The ask it answers, as `askOf` names it. Messages for one ask go out in their order. */

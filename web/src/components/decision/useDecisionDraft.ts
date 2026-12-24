@@ -52,6 +52,9 @@ function readStored(card: InboxCard, question: string | null): DecisionDraft {
   }
 }
 
+/** Whether something is typed or chosen for a card, open or not, that was not sent. */
+export const hasDraft = (card: InboxCard): boolean => !isDraftEmpty(readStored(card, questionOf(card)));
+
 /** Keeps what is typed for a card, for the next look at it. `items` and `question` are the ones it was typed for. */
 export function writeStored(cardId: string, draft: DecisionDraft, items: InboxCard['items'], question: string | null = null): void {
   writeCardDraft(draftStorageKey(cardId), isDraftEmpty(draft) ? null : storedDraft(question ? { ...draft, question } : draft, items));

@@ -22,9 +22,9 @@ const busy = new Set<string>();
 const linkTo = ({ cardId, title }: Outgoing) => ({ cardId, cardTitle: title });
 
 /** What stays to do on a card after an answer. Without anything it closes, and the next one opens. */
-function leftOn(cardId: string, { cards }: DashboardSnapshot): string | null {
+function leftOn(cardId: string, { cards }: DashboardSnapshot): string | undefined {
   const card = cards.find(({ id }) => id === cardId);
-  if (card?.status !== 'open') return null;
+  if (card?.status !== 'open') return undefined;
   const left = getRemainingDecisionItems(card).length;
   return left === 0 ? 'This card stays open.' : `${left} ${left === 1 ? 'item is' : 'items are'} still open on this card.`;
 }
@@ -33,7 +33,7 @@ function sayArrived(message: Outgoing, result: CardReplyResult | CardDecideResul
   const answers = message.request.to === 'decide' ? message.request.options.decisions.length : 0;
   const what = answers === 0 ? 'Reply sent' : answers === 1 ? 'Answer sent' : `${answers} answers sent`;
   cardToast.success(message.machine ? `${what} to ${message.machine}` : what, {
-    ...linkTo(message), description: leftOn(message.cardId, result.snapshot) ?? message.asked,
+    ...linkTo(message), description: leftOn(message.cardId, result.snapshot),
   });
   if (result.askSuperseded) {
     cardToast.warning('The agent asked again meanwhile', {

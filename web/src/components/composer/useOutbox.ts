@@ -96,7 +96,6 @@ export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'd
     const id = send({
       cardId: card.id,
       title: cardToastRef(card).cardTitle ?? '',
-      asked: card.summary.slice(0, 80),
       machine: source?.environmentName ?? null,
       ask: askOf(card),
       text: outgoingText,

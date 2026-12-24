@@ -63,7 +63,7 @@ type Page = Awaited<ReturnType<typeof openWindow>>;
 
 const write = (page: Page, message: string, more: Partial<Outgoing> = {}) =>
   page.send({
-    cardId: 'card', title: 'Alpha', asked: 'Red or blue?', machine: 'Studio', ask: 'ask-1', text: message, draft: '',
+    cardId: 'card', title: 'Alpha', machine: 'Studio', ask: 'ask-1', text: message, draft: '',
     request: { to: 'reply', message, options: { expectedAskMessageId: 'ask-1' } }, ...more,
   });
 const pass = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
@@ -145,7 +145,7 @@ describe('a message from the Inbox', () => {
     expect(new Set(requests.map(({ clientRequestId }) => clientRequestId)).size).toBe(1);
     expect([page.outgoing(), entries.size, page.shown.length]).toEqual([[], 0, 1]);
     expect(page.arrived()).toMatchObject([{ cardId: 'card', text: 'Red', messageId: `t3-${requests[0].clientRequestId}` }]);
-    expect(page.toast.success.mock.calls).toEqual([['Reply sent to Studio', { cardId: 'card', cardTitle: 'Alpha', description: 'Red or blue?' }]]);
+    expect(page.toast.success.mock.calls).toEqual([['Reply sent to Studio', { cardId: 'card', cardTitle: 'Alpha' }]]);
     expect(page.toast.error).not.toHaveBeenCalled();
   });
 

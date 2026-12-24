@@ -62,6 +62,8 @@ Use an installed component before writing a control by hand.
 - Day pills ride the top of the conversation while the reader scrolls and fade once the view rests. A scroll the app makes, as when a card opens, does not raise them.
 - The jump-to-latest button sits in the right corner of the conversation, clear of the text.
 - Notices leave the work in view. On a computer they stand in the sidebar, right above its foot and as wide as its rows, so no row of the list, action of the card or reply field is covered. On a phone they stand top-centre, and under the head of an open card. The page stays still as one arrives: `gather` is off.
+- A notice says what happened and to which card. The card's name stands in quotes, by its headline, or by its thread where the headline is a state such as "Run failed", so it never reads as the result. It opens the card. Done, Snooze, Hide and Reopen go through `lib/card-moves.ts`, for one card or many: each has Undo in its notice, and `Z` takes them back one after the other, also once the notice is gone. The notice that `Z` takes back shows the key.
+- A failed action says what did not happen, why in plain words, and offers `Try again` where that can help. A card that somebody else changed first is no error: the notice says so, and the page shows it as it is now.
 - A draft for a person is copied and sent by the operator, then confirmed with the slider. The app never sends it.
 
 ### A card on a phone
@@ -114,7 +116,7 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 
 - Focus rings follow `:focus-visible`. The Fluid tabs draw their ring from script, and Radix focuses a tab from script on mouse down, which the browser reports as visible once any key has been pressed. `web/src/lib/focus-source.ts` marks `<html data-focus-from>` and the stylesheet keeps that ring for focus that arrived by keyboard.
 - Key hints are hidden on touch-first devices.
-- The shortcut guide (`?`) renders `SHORTCUT_GROUPS` from `web/src/components/ShortcutsModal.tsx`. `docs/shortcuts.md` lists the same, and a test compares the two.
+- The shortcut guide (`?`) renders `SHORTCUT_GROUPS` from `web/src/components/ShortcutsModal.tsx`, without the keys that do nothing on the open card (`shortcutsFor`). `docs/shortcuts.md` lists all of them, and a test compares the two. Single keys that act on the open card go through `web/src/hooks/useCardKeys.ts`.
 
 ## Craft floor rules
 
