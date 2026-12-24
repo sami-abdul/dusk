@@ -12,6 +12,9 @@
 @custom-variant low (@container comms (max-height: 460px));
 @custom-variant flat (@container comms (max-height: 260px));
 
+/* A phone that lies on its side has room for a few lines alone, whatever stands beside it. */
+@custom-variant turned (@media (max-height: 500px) and (pointer: coarse));
+
 @theme inline {
   --font-sans: "Geist Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-display: "Geist Variable", system-ui, -apple-system, sans-serif;
@@ -471,6 +474,15 @@ body {
 #root {
   position: relative;
   z-index: 1;
+}
+
+/* Unseen: the part of the screen that nothing covers, for scripts that place a menu (`lib/safe-area.ts`). */
+#safe-area {
+  position: fixed;
+  inset: max(var(--away-height, 0px), env(safe-area-inset-top, 0px)) env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  visibility: hidden;
+  pointer-events: none;
 }
 
 input,
