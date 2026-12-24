@@ -8,6 +8,7 @@ import {
   useCardOutboxBadges,
   type CardOutboxBadge,
 } from '@/components/composer/useMessageQueue';
+import { useOutboxBadges } from '@/components/composer/useOutbox';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { SectionLabel, type SectionTone } from '@/components/SectionLabel';
@@ -109,6 +110,7 @@ function QueueRow({
         ? getRemainingDecisionItems(card).length
         : card.items.length;
   const outboxUnconfirmed =
+    outboxBadge?.status === 'unconfirmed' ||
     (outboxBadge?.status === 'failed' &&
       getCardOutboxItems(card.id).some((item) => item.delivery === 'failed' && item.timedOut)) ||
     (!outboxBadge && hasPersistedUnconfirmedSend(card));
@@ -131,7 +133,7 @@ function QueueRow({
       data-card-id={card.id}
       data-urgency={open ? level : undefined}
       className={cn(
-        'relative flex w-full scroll-my-2 gap-2.5 rounded-xl py-2.5 pr-3 pl-2.5 text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)]',
+        'relative flex w-full scroll-my-2 gap-2.5 rounded-xl py-2.5 pr-3 pl-2.5 text-left focus-ring-on-top',
         // The first row of a group brings the group's heading into view with it.
         '[[data-queue-section]+&]:scroll-mt-10',
         (selected || checked) && 'z-10'
@@ -464,7 +466,8 @@ export function InboxQueue({
   onBatch,
   onOpenCard,
 }: InboxQueueProps) {
-  const outboxBadges = useCardOutboxBadges();
+  const olderBadges = useCardOutboxBadges();
+  const outboxBadges = useOutboxBadges();
   const touch = useFinger();
   const noneSelected = batchBusy || selectedCount === 0;
   const filter = `${threadFilter?.threadId ?? ''}|${query.trim().toLowerCase()}`;
@@ -481,7 +484,7 @@ export function InboxQueue({
       selectMode={selectMode}
       checked={selectedIds.has(card.id)}
       workspaceLabel={workspaceLabelFor ? workspaceLabelFor(card) : null}
-      outboxBadge={outboxBadges.get(card.id) ?? null}
+      outboxBadge={outboxBadges.get(card.id) ?? olderBadges.get(card.id) ?? null}
       registerItem={registerItem}
       onSelect={() => (selectMode ? onToggleSelected(card.id) : onOpenCard(card.id))}
     />

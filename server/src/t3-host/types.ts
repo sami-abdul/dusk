@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod';
+import { readQuestions } from '@dusk/shared/t3-asks';
 import {
   ROUTE_KINDS, type EnvironmentPatch, type EnvironmentRoute, type HostStatus, type PairRequest, type RouteHealth,
   type RouteKind, type T3Environment,
@@ -9,6 +10,7 @@ import {
   pairingCredentialSchema, pairRequestSchema, routeKindSchema, t3EnvironmentSchema,
 } from '@dusk/shared/schemas';
 import { shortTitle } from '../long-texts.js';
+import type { T3ProviderLimits } from './provider-limits.js';
 
 // The records the browser sees are shared contracts (`@dusk/shared`). The rest of this file models
 // T3's own protocol, which only the server speaks.
@@ -43,7 +45,13 @@ export const MACHINE_SCOPES = [...BASE_SCOPES, 'relay:read'] as const;
 export const LOCAL_SCOPES = [...BASE_SCOPES, 'access:read'] as const;
 export type Descriptor = z.infer<typeof descriptor>;
 const token = z.string().min(1).max(16384).regex(/^[!-~]+$/);
-export const authSession = z.object({ token, expiresAt: z.number(), scopes: z.array(z.string()) });
+export const authSession = z.object({
+  token, expiresAt: z.number(), scopes: z.array(z.string()),
+  /** What T3 lists it by, for the day a person has to find it there. This computer can have another name by then. An earlier version kept none. */
+  name: z.string().optional(),
+  /** The same of every other one T3 on another machine still keeps, with the time the last of each name ends. */
+  earlier: z.record(z.string(), z.number()).optional(),
+});
 export type AuthSession = z.infer<typeof authSession>;
 export const ticket = z.object({ ticket: token });
 export const dispatchPayload = z.object({
@@ -120,7 +128,7 @@ const pull = z.object({
 const pulls = z.array(z.unknown()).transform((all) => all.flatMap((one) => pull.safeParse(one).data ?? []).sort());
 export const shellThread = z.object({
   id: threadId, title: spoken.transform(shortTitle), updatedAt: z.string(), status: z.string(),
-  providerInstanceId: z.string(), modelSelection: z.object({ model: z.string() }),
+  providerInstanceId: z.string(), modelSelection: z.object({ model: z.string(), options: z.unknown() }),
   createdBy: z.string().nullish(), parentThreadId: z.string().nullish(), lineage,
   delegatedFrom: z.unknown().optional(),
   activeRunId: threadId.nullish(), latestRunId: z.string().max(512).nullish(),
@@ -142,7 +150,50 @@ export const provider = z.object({
   models: z.array(z.object({ slug: z.string(), name: z.string() })).default([]),
 });
 export type Provider = z.infer<typeof provider>;
-export const runtimeRequest = pending.extend({ status: z.string() });
+/** A plan, one of its models and the choices for it. They go back to T3 as they came. */
+export const modelSelection = z.object({ instanceId: z.string().min(1).max(200), model: z.string().min(1).max(200), options: z.unknown() });
+export type ModelSelection = z.infer<typeof modelSelection>;
+/** What T3 is set to do with a new thread. A choice that cannot be read counts as none. */
+const newThreadChoices = z.object({
+  defaultModelSelection: modelSelection.nullish().catch(undefined),
+  fallbackModelSelection: modelSelection.nullish().catch(undefined),
+  /** How much an agent may do without asking, such as `full-access`. Empty when it cannot be read: what is set for all may be more, so nothing stands in for it. */
+  defaultRuntimeMode: z.string().min(1).max(80).nullish().catch(''),
+  /** `worktree`, or `local` for the project's folder. */
+  defaultThreadEnvMode: z.string().max(80).nullish().catch(undefined),
+  newWorktreesStartFromOrigin: z.boolean().optional().catch(undefined),
+});
+export type NewThreadChoices = z.infer<typeof newThreadChoices>;
+/** The part of T3's settings that a new thread takes, with what is set for single projects, by their ID. What cannot be read for one of them may ask for less freedom, so none starts there. */
+export const newThreadSettings = newThreadChoices.extend({
+  projectSettingsOverrides: z.record(z.string(), newThreadChoices.nullish().catch({ defaultRuntimeMode: '' })).nullish(),
+  /** The projects' own rows say nothing more: T3 has moved what they said into the settings above. */
+  projectSettingsFolded: z.boolean().optional().catch(undefined),
+});
+export type NewThreadSettings = z.infer<typeof newThreadSettings>;
+/** A project of T3's list. Its folder names the person's home, so it stays on this server. */
+export const project = newThreadChoices.pick({ defaultModelSelection: true, defaultThreadEnvMode: true }).extend({
+  id: threadId, title: z.string().transform(shortTitle), archivedAt: z.string().nullish(), deletedAt: z.string().nullish(),
+  workspaceRoot: z.string().min(1).max(4096).optional().catch(undefined),
+});
+export type Project = z.infer<typeof project>;
+/** What T3 keeps of a question or an approval that an agent waits on. The words are in an entry of the thread. */
+export const runtimeRequest = pending.extend({
+  status: z.string(),
+  /** Whether an answer still finds the agent. `message` is one that goes on with a new turn. */
+  responseCapability: z.object({ type: z.string() }).optional().catch(undefined),
+  /** What was answered, by the ID of the question. */
+  answers: z.record(z.string(), z.unknown()).nullish().catch(null),
+});
+export type RuntimeRequest = z.infer<typeof runtimeRequest>;
+/** The entry of a thread with the words of a question. `questions` is null when a card cannot show every one of them whole. */
+export const questionItem = z.object({
+  id: threadId, type: z.literal('user_input_request'), requestId: threadId, questions: z.unknown().transform(readQuestions),
+  status: z.string().nullish().catch(null),
+  questionAnswer: z.object({ answers: z.record(z.string(), z.unknown()) }).nullish().catch(null),
+}).transform(({ id, requestId, questions, status, questionAnswer }) => ({
+  id, requestId, questions, status: status ?? null, answers: questionAnswer?.answers ?? null }));
+export type QuestionItem = z.infer<typeof questionItem>;
 export const run = z.object({
   id: threadId, status: z.string(), startedAt: z.string().nullish(), completedAt: z.string().nullish(),
   /** The message that started the run. T3 lists it after it stopped sending the message itself. */
@@ -160,6 +211,8 @@ export const projection = z.object({
   }).optional(),
   messages: z.array(message).default([]), runtimeRequests: z.array(runtimeRequest).default([]),
   runs: z.array(run).default([]),
+  // Of the entries of a thread only the questions are read here. A window always has those that wait.
+  turnItems: z.array(z.unknown()).transform((items) => items.flatMap((one) => questionItem.safeParse(one).data ?? [])).optional().catch(undefined),
 });
 export type Projection = z.infer<typeof projection>;
 /**
@@ -194,11 +247,17 @@ export const streamEvent = z.discriminatedUnion('type', [
   // T3's full thread list. `unread` names the threads it holds in a row that could not be read: they
   // did not leave the list, so what is known of them stays.
   z.object({ type: z.literal('snapshot'), threads: z.array(shellThread), unread: z.array(threadId).optional() }),
+  // Its projects come with that list, and are told of apart from it, since either can be read without the other.
+  z.object({ type: z.literal('projects'), projects: z.array(project) }),
+  z.object({ type: z.literal('project.updated'), project }),
+  z.object({ type: z.literal('project.removed'), projectId: threadId }),
+  z.object({ type: z.literal('settings'), settings: newThreadSettings }),
   z.object({ type: z.literal('thread.updated'), thread: shellThread, sequence }),
   z.object({ type: z.literal('thread.removed'), threadId }),
-  z.object({ type: z.literal('catalog'), providers: z.array(provider) }),
+  z.object({ type: z.literal('catalog'), providers: z.array(provider), plans: z.custom<readonly T3ProviderLimits[]>().optional() }),
   z.object({ type: z.literal('message.updated'), threadId, message }),
   z.object({ type: z.literal('runtime-request.updated'), threadId, request: runtimeRequest, sequence }),
+  z.object({ type: z.literal('question.updated'), threadId, item: z.custom<QuestionItem>() }),
   z.object({ type: z.literal('run.updated'), threadId, run, sequence }),
   z.object({ type: z.literal('queue.updated'), threadId, run }),
   z.object({ type: z.literal('projection'), threadId, projection, sequence }),
@@ -213,7 +272,8 @@ export type StreamEvent = z.infer<typeof streamEvent>;
  */
 export type ForCards = 'certain' | 'perhaps' | null;
 export class HostError extends Error {
-  constructor(message: string, readonly status = 400) { super(message); }
+  /** `said` is what T3 itself gave as the reason. It can name folders, so it is read here and never shown. */
+  constructor(message: string, readonly status = 400, readonly said?: string) { super(message); }
 }
 /** T3 gave no part of a thread from before the ones that are known. */
 export const notGiven = () => new HostError('T3 did not give the earlier messages.', 502);

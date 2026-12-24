@@ -417,6 +417,8 @@
   color: var(--ok-ink);
   border-color: var(--ok-edge);
 }
+/* It says that something is done, so it does not fade like a button that cannot be pressed yet. */
+.onb-btn[data-variant="ok"]:disabled { opacity: 1; }
 .onb-btn[data-size="xs"] {
   padding: 4px 9px;
   font-size: 11.5px;
@@ -560,6 +562,38 @@
 .onb-progress-item[data-done] { color: var(--ok-ink); font-weight: 600; }
 .onb-progress-count { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink-secondary); }
 
+/* The message that waits for an answer, as the app's card shows it */
+.onb-ask {
+  margin: 10px 0 8px;
+  padding: 9px 11px 11px;
+  border: 1px solid var(--u-high-edge);
+  border-radius: 12px 12px 12px 4px;
+  background: var(--surface-raised);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+.onb-ask[data-tone="urgent"] { border-color: var(--u-urgent-edge); }
+.onb-ask-from { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; font-size: 11.5px; font-weight: 600; color: var(--ink-secondary); }
+.onb-ask-list { display: grid; gap: 8px; margin: 9px 0 0; padding: 0; list-style: none; }
+.onb-ask-list > li { display: flex; gap: 9px; }
+.onb-ask-list strong { font-weight: 600; }
+.onb-ask-safe { display: block; color: var(--ink-secondary); }
+.onb-ask-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.onb-ask-number[data-done] { background: var(--ok-soft); color: var(--ok-ink); }
+.onb-ask-number svg { width: 12px; height: 12px; }
+
 .onb-bubble {
   font-size: 12px;
   line-height: 1.45;
@@ -569,7 +603,7 @@
 }
 .onb-bubble[data-side="in"] { background: var(--bubble-in); border-bottom-left-radius: 4px; margin-right: 28px; }
 .onb-bubble[data-side="out"] { background: var(--bubble-out); border-bottom-right-radius: 4px; margin-left: 28px; }
-.onb-bubble-meta { display: block; font-size: 10.5px; font-weight: 600; color: var(--ink-tertiary); margin-bottom: 2px; }
+.onb-bubble-meta { display: block; font-size: 11.5px; font-weight: 600; color: var(--ink-tertiary); margin-bottom: 2px; }
 
 .onb-composer {
   border-radius: 12px;
@@ -580,18 +614,7 @@
 }
 .onb-composer-text { font-size: 12px; min-height: 22px; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
 .onb-composer-text[data-placeholder] { color: var(--ink-tertiary); }
-.onb-composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.onb-model-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  font-weight: 560;
-  padding: 2px 8px 2px 3px;
-  border-radius: 99px;
-  background: var(--surface-subtle);
-  color: var(--ink-secondary);
-}
+.onb-composer-bar { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .onb-avatar {
   width: 18px;
   height: 18px;
@@ -624,44 +647,13 @@
 .onb-input::placeholder { color: var(--ink-muted); }
 
 .onb-teach {
+  min-height: 78px;
   background: var(--surface-subtle);
   border-radius: 12px;
   padding: 10px;
   font-size: 12.5px;
-  margin-bottom: 10px;
+  line-height: 18px;
 }
-
-.onb-dock {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 99px;
-  background: var(--surface-raised);
-  border: 1px solid var(--hairline-strong);
-  box-shadow: 0 4px 16px rgb(18 24 42 / 0.1);
-}
-.onb-dock-btn {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--ink);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 560;
-  padding: 5px 10px;
-  border-radius: 99px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  white-space: nowrap;
-}
-.onb-dock-btn:hover { background: var(--surface-subtle); }
-.onb-dock-btn[data-active] { background: var(--selected); color: var(--brand-ink); }
-.onb-dock-btn[data-ok] { background: var(--ok-soft); color: var(--ok-ink); }
-.onb-dock-btn svg { width: 13px; height: 13px; }
 
 .onb-confetti { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
 .onb-confetti > span { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; border-radius: 2px; }
@@ -1015,16 +1007,19 @@
   .onb-skeleton { animation: onb-shimmer 1.6s linear infinite; }
 }
 
-/* Phones and narrow windows: one column, the window fills the screen */
-@media (max-width: 760px) {
+/* On a phone held either way, and in a narrow or a low window, setup has no frame and takes the full height */
+@media (max-width: 760px), (max-height: 520px) {
   .onb-overlay { padding: 0; }
   .onb-window {
-    width: 100%;
     height: 100%;
     border-radius: 0;
     border: 0;
     padding: var(--edge-top, env(safe-area-inset-top)) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
+}
+
+/* Phones and narrow windows: one column */
+@media (max-width: 760px) {
   .onb-chrome { grid-template-columns: 1fr auto auto; gap: 8px; padding: 10px 10px 6px 14px; }
   .onb-crumb { display: none; }
   .onb-dashes { display: none; }
@@ -1056,10 +1051,32 @@
     background: var(--surface-raised);
   }
   .onb-float .plan-none { padding-bottom: 14px; }
-  /* A card brought into view, by a pick or the Tab key, stops above that foot, also where a narrow phone breaks its sentence into more lines */
-  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action) { scroll-margin-bottom: 250px; }
+  /* A card brought into view, by a pick or the Tab key, stops above that foot */
+  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action, .plan-options select) { scroll-margin-bottom: calc(var(--foot-height, 200px) + 6px); }
   .onb-foot-plan { flex: none; }
   .onb-float-foot[data-has-plan] > .onb-btn { justify-content: center; min-height: 44px; }
+}
+
+/* A small phone, or one held sideways: that foot would leave the plans no room, so it comes after them */
+@media (max-width: 760px) and (max-height: 640px), (max-width: 340px) {
+  .onb-float[data-onb-tidying] > .onb-float-foot { position: static; }
+  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action, .plan-options select) { scroll-margin-block: 12px; }
+}
+/* A low window, as on a phone held sideways: the list alone would have less than one plan of room, so the whole card
+   scrolls, beside a bar that says so. A browser leaves such a phone 290px, and the sentence with its button needs 180. */
+@media (width > 760px) and (max-height: 520px) {
+  .onb-chrome { padding-block: 4px; }
+  .onb-unpaired { margin-bottom: 0; padding-block: 2px; }
+  .onb-stage { padding-bottom: 10px; }
+  .onb-scenic { padding-block: 10px; }
+  .onb-scenic-content:has([data-onb-tidying]) { scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / 0.65) transparent; }
+  /* The same bar in a Safari that does not know those two yet */
+  .onb-scenic-content:has([data-onb-tidying])::-webkit-scrollbar { display: block; width: 6px; }
+  .onb-scenic-content:has([data-onb-tidying])::-webkit-scrollbar-thumb { border-radius: 3px; background: rgb(255 255 255 / 0.65); }
+  .onb-float[data-onb-tidying] { flex: none; max-height: none; }
+  .onb-float[data-onb-tidying] > .onb-float-body { overflow: visible; -webkit-mask-image: none; mask-image: none; }
+  /* Room for the ring around its button, once that is brought into view */
+  .onb-float[data-onb-tidying] > .onb-float-foot { scroll-margin-bottom: 12px; }
 }
 
 /* The connect screen: the list of T3 machines, one row each, and the two ways on */

@@ -11,6 +11,7 @@ import {
   extractSnapshotClock,
   extractVaultFileDate,
 } from './collectors/comms.js';
+import { shownEntry } from './activity.js';
 import {
   classifyDefaultAction, fingerprintAsk, inferCardKindAndPriority, withoutClosingLines, type CardMark, type DispatchedReplyRecord,
 } from './collectors/t3.js';
@@ -20,7 +21,9 @@ import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3
 import { classifyWorkspace } from './config.js';
 import { KeptRows, keepStatements } from './kept-rows.js';
 import type { LetInAs } from './own-devices.js';
+import { latestTime } from './person-time.js';
 import { closedByThread, linkedSource } from './t3-host/linked-source.js';
+import { TriedAnswers } from './t3-host/tried-answers.js';
 import {
   parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
 } from './collectors/tracker-ownership.js';
@@ -73,7 +76,11 @@ const commsEventAt = (item: CommsItem) => item.keyAt ?? commsShownAt(item);
 
 /** Whether a conversation as its source has it now is an older copy of what is stored. */
 function isOlderCopy(item: CommsItem, stored: CommsItem): boolean {
-  const older = (at: typeof commsShownAt) => Date.parse(at(item) ?? '') < Date.parse(at(stored) ?? '');
+  const older = (at: typeof commsShownAt) => {
+    const before = Date.parse(at(stored) ?? '');
+    // A stored time that is still to come was a broken one. It would keep every later copy out until then.
+    return before <= latestTime() && Date.parse(at(item) ?? '') < before;
+  };
   if (older(commsEventAt) === older(commsShownAt)) return older(commsShownAt);
   // The person's zone moved one of the times. The messages tell: an older copy ends with one that has others behind it.
   return item.sourceMessageId !== stored.sourceMessageId &&
@@ -226,6 +233,8 @@ export class Store {
   /** Held drafts that a newer one replaced. They close when their time is over, also if that one is finished by then. */
   private replacedDrafts = new Set<string>();
   readonly db: DatabaseSync;
+  /** Answers to questions of T3 that set out, until T3 says what became of them. */
+  readonly answers: TriedAnswers;
   private txDepth = 0;
   private readonly keptCards: KeptRows<InboxCard>;
   private readonly keptComms: KeptRows<CommsItem>;
@@ -250,6 +259,7 @@ export class Store {
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA synchronous = NORMAL;');
     this.migrate();
+    this.answers = new TriedAnswers(this.db);
     keepStatements(this.db);
     this.keptCards = new KeptRows(this.db, 'cards', (row) => this.rowToCard(row));
     this.keptComms = new KeptRows(this.db, 'comms_items', (row) => this.rowToComms(row));
@@ -859,6 +869,7 @@ export class Store {
              AND EXISTS (SELECT 1 FROM comms_items WHERE comms_items.id = cards.fingerprint AND state != 'needs_reply')))`
       )
       .run({ cutoff });
+    this.answers.prune(retentionDays);
     // The thread history remains pageable after card archival. Keep its attribution receipts.
     return Number(res.changes);
   }
@@ -891,22 +902,24 @@ export class Store {
     return out;
   }
 
-  hasWaitingNativePrompt(threadId: string, targetCardId = ''): boolean {
+  hasWaitingNativePrompt(threadId: string): boolean {
     return Boolean(this.db.prepare(
-      `SELECT 1 FROM cards WHERE thread_id = ? AND id != ? AND status IN ('open', 'snoozed', 'hidden')
+      `SELECT 1 FROM cards WHERE thread_id = ? AND status IN ('open', 'snoozed', 'hidden')
          AND COALESCE(json_extract(metadata_json, '$.t3RuntimeRequest.type'),
                       json_extract(metadata_json, '$.t3RuntimeRequest.kind')) = 'user_input_request'
        LIMIT 1`
-    ).get(threadId, targetCardId));
+    ).get(threadId));
   }
 
   // The route holds its in-memory lock. Check a different worker's liveness
   // before reclaiming its reservation, then compare the owner in the same write.
-  reserveClientRequest(key: string, retry?: 'interrupted' | 'uncertain' | 'draft'): boolean {
+  // After a restart of the computer another program may have the worker's number,
+  // so 'repeatable' does not ask: its receiver does the same request only once.
+  reserveClientRequest(key: string, retry?: 'interrupted' | 'uncertain' | 'draft' | 'repeatable'): boolean {
     const owner = retry ? this.db.prepare(
       "SELECT owner_pid FROM client_request_reservations WHERE request_key = ? AND status = 'in_flight'"
     ).get(key)?.owner_pid ?? null : null;
-    if (owner !== null && owner !== process.pid) {
+    if (owner !== null && owner !== process.pid && retry !== 'repeatable') {
       if (typeof owner !== 'number' || owner <= 0) return false;
       try {
         process.kill(owner, 0); // Existence check only. No signal is sent.
@@ -922,7 +935,7 @@ export class Store {
        VALUES (@key, 'in_flight', @now, @pid) ON CONFLICT(request_key) DO UPDATE
        SET status = 'in_flight', created_at = excluded.created_at, owner_pid = excluded.owner_pid
        WHERE (@retry IS NOT NULL AND status = 'in_flight' AND owner_pid IS @owner)
-          OR (@retry IN ('uncertain', 'draft') AND status = 'uncertain')
+          OR (@retry IN ('uncertain', 'draft', 'repeatable') AND status = 'uncertain')
           OR (@retry = 'draft' AND status = 'reserved')`
     ).run({ key, now: new Date().toISOString(), pid: process.pid, owner, retry: retry ?? null });
     return result.changes === 1;
@@ -939,6 +952,11 @@ export class Store {
   isClientRequestConfirmed(key: string): boolean {
     return this.db.prepare("SELECT 1 FROM client_request_reservations WHERE request_key = ? AND status = 'confirmed'")
       .get(key) !== undefined;
+  }
+
+  /** Whether anything is on record of the request with this key: it is on its way, went out, or may have. */
+  hasClientRequest(key: string): boolean {
+    return this.db.prepare('SELECT 1 FROM client_request_reservations WHERE request_key = ?').get(key) !== undefined;
   }
 
   releaseClientRequest(key: string): void {
@@ -1523,7 +1541,8 @@ export class Store {
       const requestDiffers = closedRequest && (
         previousRequest.type !== nextRequest.type || previousRequest.requestId !== nextRequest.requestId ||
         previousRequest.questionsHash !== nextRequest.questionsHash ||
-        existing.summary !== input.summary || existing.body !== input.body ||
+        // The line for a list is cut from the words of a question, which are compared whole below.
+        (nextRequest.type !== 'user_input_request' && existing.summary !== input.summary) || existing.body !== input.body ||
         existing.items.length !== input.items.length ||
         input.items.some((item, index) => item.ask !== existing.items[index].ask) ||
         computeQuestionsHash(normalizeRuntimeQuestions(previousRequest.questions)) !==
@@ -1715,6 +1734,8 @@ export class Store {
       };
       if (finalStatus === 'done') {
         delete mergedMetadata.remainingCount;
+        // It says what was answered, which a reader that still lists the question does not know.
+        if (existing.metadata.t3Question) mergedMetadata.t3Question = existing.metadata.t3Question;
       }
 
       const nextAskCreatedAt = isReopenedEpisode
@@ -4430,7 +4451,7 @@ export class Store {
           : 'SELECT * FROM audit_log ORDER BY created_at DESC, rowid DESC LIMIT ?'
       )
       .all(...hiddenWorkspaces, limit) as Record<string, unknown>[];
-    return rows.map((r) => ({
+    return rows.map((r) => shownEntry({
       id: String(r.id),
       action: String(r.action),
       targetType: String(r.target_type),

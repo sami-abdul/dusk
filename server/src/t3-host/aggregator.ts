@@ -1,13 +1,14 @@
 import { isDeepStrictEqual } from 'node:util';
 import { localHistoryState } from '../adapters/t3-history.js';
-import { classifyWorkspace } from '../config.js';
+import { classifyWorkspace, isExcludedThreadTitle } from '../config.js';
 import { filterCardsForView, filterItemsByVisibleWorkspaces, isWorkspaceHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
-import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
+import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, T3Project, Workstream } from '../types.js';
 import type { T3HostAdapter } from './adapter.js';
 import { alertInfo, isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
 import { planMachine } from '@dusk/shared/sorting';
+import { questionsText } from '@dusk/shared/t3-asks';
 import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
   anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, isHeld, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
@@ -18,8 +19,14 @@ import {
 } from './asks.js';
 import { LinkedCards, scoped, shownAsk } from './linked-cards.js';
 import { linkedSource, type LinkedSource } from './linked-source.js';
+import { listedProject, setupOf } from './new-thread.js';
 import type { MachinePlans } from './plan-checks.js';
-import { says, type ForCards, type Projection, type Provider, type Run, type ShellThread, type StreamEvent } from './types.js';
+import type { T3ProviderLimits } from './provider-limits.js';
+import { headline, howItEnded, keep, told, UNREAD_QUESTION, type KeptQuestion } from './questions.js';
+import {
+  says, type ForCards, type NewThreadSettings, type Project, type Projection, type Provider, type QuestionItem, type Run, type RuntimeRequest,
+  type ShellThread, type StreamEvent,
+} from './types.js';
 import type { MachineWork, WorkProject } from './work-list.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
@@ -31,6 +38,12 @@ type Thread = {
   requestsKnown: boolean;
   /** Requests T3 reported as no longer pending. */
   finished: Set<string>;
+  /** Requests that were over and that T3 waits on once more, until their asks are open again. */
+  again: Set<string>;
+  /** What T3 said of how requests ended, until their asks have it. */
+  ends: Map<string, RuntimeRequest>;
+  /** The words of its questions, by the ID of the request. Null for words that a card cannot show. */
+  questions: Map<string, KeptQuestion | null>;
   queue: Set<string>;
   evidence: ThreadEvidence;
   /** When each run T3 has listed started, by run ID. */
@@ -97,6 +110,8 @@ function waitingOn(thread: Workstream, cards: readonly InboxCard[]): Workstream 
 }
 type Host = {
   adapter: T3HostAdapter; threads: Map<string, Thread>; providers: Provider[];
+  /** What a new thread there goes by, as T3 last sent it: its projects, its plans and its settings. */
+  projects: Map<string, Project>; plans: readonly T3ProviderLimits[]; settings: NewThreadSettings | null;
   /** When T3 last sent its list of plans, or 0. */
   plansAt: number;
   /** When T3 last sent anything. What it holds is known up to then. */
@@ -183,7 +198,7 @@ function gotTo(state: Thread | undefined): string {
 /** Whether what T3 said may open or close a card of this computer, by what the thread's cards rested on `before`. */
 function mayChangeCards(event: StreamEvent, before: string | null, state: Thread | undefined): ForCards {
   const certain = (is: unknown) => (is ? 'certain' : null);
-  if (event.type === 'snapshot' || event.type === 'runtime-request.updated') return 'certain';
+  if (event.type === 'snapshot' || event.type === 'runtime-request.updated' || event.type === 'question.updated') return 'certain';
   if (event.type === 'thread.removed') return certain(before !== null);
   if (event.type === 'run.updated' && !well.has(event.run.status)) return 'certain';
   // Something else than a message. Right after one, it can be the step by which the history reader takes that message
@@ -215,12 +230,28 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const latestVisibleMessage = row.latestVisibleMessage ?? existing?.row.latestVisibleMessage;
   const state: Thread = {
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
-    queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(),
-    runStates: existing?.runStates ?? new Map(), said,
+    again: existing?.again ?? new Set(), ends: existing?.ends ?? new Map(), questions: existing?.questions ?? new Map(),
+    queue: existing?.queue ?? new Set<string>(), evidence,
+    runStarts: existing?.runStarts ?? new Map(), runStates: existing?.runStates ?? new Map(), said,
     news: existing && sequence < Infinity && sameConversation(existing.row, row) ? existing.news : ++lastNews,
   };
   noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt, status: row.status }]);
   return state;
+}
+
+/** Takes in the words of a question. Once it is over, nobody needs them any more. */
+function hear(state: Thread, { id, requestId, questions }: QuestionItem) {
+  if (state.finished.has(requestId)) state.questions.delete(requestId);
+  else state.questions.set(requestId, questions && keep(requestId, id, questions));
+}
+
+/** Takes in that a question or an approval no longer waits, and how it ended. */
+function close(state: Thread, request: RuntimeRequest) {
+  state.requests.delete(request.id);
+  state.questions.delete(request.id);
+  state.finished.add(request.id);
+  state.again.delete(request.id);
+  state.ends.set(request.id, request);
 }
 
 /**
@@ -230,11 +261,25 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
  */
 function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean; window?: MessageMark[] } {
   const touched = (ids: string[]) => ({ ids, fresh: false });
-  if (event.type === 'catalog') { Object.assign(host, { providers: event.providers, plansAt: host.heardAt }); return touched([]); }
+  switch (event.type) {
+    case 'catalog':
+      Object.assign(host, { providers: event.providers, plans: event.plans ?? host.plans, plansAt: host.heardAt });
+      return touched([]);
+    case 'settings': host.settings = event.settings; return touched([]);
+    case 'projects': host.projects = new Map(event.projects.map((project) => [project.id, project])); return touched([]);
+    case 'project.updated': host.projects.set(event.project.id, event.project); return touched([]);
+    case 'project.removed': host.projects.delete(event.projectId); return touched([]);
+  }
   if (event.type === 'snapshot') {
     // A thread listed in a row that could not be read stays as it was.
     const unread = new Set(event.unread);
     const kept = [...host.threads].filter(([id]) => unread.has(id));
+    // The whole list is the newest word. A request that it names waits again, also one that was over before the
+    // connection went away.
+    for (const { id, pendingRuntimeRequest: named } of event.threads) {
+      const known = host.threads.get(id);
+      if (named && known?.finished.delete(named.id)) known.again.add(named.id);
+    }
     host.threads = new Map([...kept, ...event.threads.map((row) => [row.id, thread(row, host.threads.get(row.id))] as const)]);
     return touched(event.threads.map((row) => row.id));
   }
@@ -277,13 +322,10 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       }
     }
     for (const request of projection.runtimeRequests) {
-      if (request.status !== 'pending') {
-        state.requests.delete(request.id);
-        state.finished.add(request.id);
-      } else if (!state.finished.has(request.id)) {
-        state.requests.set(request.id, request);
-      }
+      if (request.status !== 'pending') close(state, request);
+      else if (!state.finished.has(request.id)) state.requests.set(request.id, request);
     }
+    for (const item of projection.turnItems ?? []) hear(state, item);
     // When a run started does not change, so even a late read says it.
     noteRuns(state, projection.runs, late || (event.sequence ?? Infinity) < said.run);
     const messages = noteRead(state.evidence, projection);
@@ -292,11 +334,14 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     return { ids: [event.threadId], fresh: !late && messages.length > 0, window: finishedInTurn(messages.map(markOf)) };
   } else if (event.type === 'runtime-request.updated') {
     said.requests = event.sequence ?? said.requests;
-    if (event.request.status === 'pending') state.requests.set(event.request.id, event.request);
-    else {
-      state.requests.delete(event.request.id);
-      state.finished.add(event.request.id);
-    }
+    if (event.request.status === 'pending') {
+      // What a thread itself sends comes in T3's order. An approval that was given waits again under its ID when the
+      // agent needs a yes to its next step.
+      if (state.finished.delete(event.request.id)) state.again.add(event.request.id);
+      state.requests.set(event.request.id, event.request);
+    } else close(state, event.request);
+  } else if (event.type === 'question.updated') {
+    hear(state, event.item);
   } else if (event.type === 'message.updated') {
     noteMessage(state.evidence, event.message);
     if (event.message.updatedAt >= (row.latestVisibleMessage?.updatedAt ?? '')) {
@@ -361,10 +406,13 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
     content: { ...content, title: row.title, threadTitle: row.title },
   });
   const asks: AskInput[] = [...state.requests.values()].map((request) => {
-    const summary = request.kind === 'user_input' ? 'Input requested in T3' : 'Review ' + request.kind.replaceAll('_', ' ') + ' in T3';
-    return make('request', request.id, request.createdAt, {
-      cardKind: 'decision', summary, body: summary, items: [], priority: 'high',
-    });
+    if (request.kind !== 'user_input') {
+      const summary = 'Review ' + request.kind.replaceAll('_', ' ') + ' in T3';
+      return make('request', request.id, request.createdAt, { cardKind: 'decision', summary, body: summary, items: [], priority: 'high' });
+    }
+    const question = state.questions.get(request.id) ?? null;
+    return make('request', request.id, request.createdAt, { cardKind: 'decision', items: [], priority: 'high', question,
+      summary: question ? headline(question.questions) : UNREAD_QUESTION, body: question ? questionsText(question.questions) : UNREAD_QUESTION });
   });
   if (asks.length) return asks;
   const closing = openClosingAsk(state.evidence);
@@ -476,6 +524,8 @@ export class EnvironmentAggregator {
   onOpened?: (card: InboxCard) => void;
   /** Called when cards changed with no news from a machine, so the inbox is sent again. */
   onChanged?: () => void;
+  /** Called when T3 no longer waits for an answer to a question and did not say how that ended. */
+  onUnclear?: (environmentId: string, threadId: string, requestId: string, itemId: string | null) => void;
   /** Files again the asks that wait for the history reader. */
   private later?: NodeJS.Timeout;
 
@@ -494,6 +544,7 @@ export class EnvironmentAggregator {
     // One that is paired again counts as heard, so its work has to stay until the new connection sends its list.
     if (prior && prior.adapter !== adapter) adapter.work.goOnFrom(prior.adapter.work);
     this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
+      projects: prior?.projects ?? new Map(), plans: prior?.plans ?? [], settings: prior?.settings ?? null,
       plansAt: prior?.plansAt ?? 0, heardAt: prior?.heardAt ?? -Infinity, listed: prior?.listed ?? false });
   }
 
@@ -598,6 +649,26 @@ export class EnvironmentAggregator {
     while (this.removed.size > REMOVED_LIMIT) this.removed.delete(this.removed.keys().next().value!);
   }
 
+  /** A project a thread can start in on a machine, or null when that T3 no longer lists it or this inbox leaves it out. */
+  project(id: string, projectId: string): Project | null {
+    const project = this.hosts.get(id)?.projects.get(projectId);
+    return project && !project.archivedAt && !project.deletedAt && !isExcludedThreadTitle(this.config, project.title) ? project : null;
+  }
+
+  /** A machine's plans as T3 last named them, also while it is away. */
+  lastPlans(id: string): readonly T3ProviderLimits[] { return this.hosts.get(id)?.plans ?? []; }
+
+  /** The projects of every machine where threads start over the connection, by their title, with the plan T3 would pick now. */
+  private projects(): T3Project[] {
+    const now = Date.now();
+    return [...this.hosts].filter(([, { adapter }]) => adapter.startsThreads).flatMap(([id, { projects, plans, settings, threads }]) => {
+      const machine = settings && setupOf(settings, plans, [...threads.values()].map(({ row }) => row));
+      return [...projects.keys()].flatMap((projectId) => this.project(id, projectId) ?? [])
+        .sort((a, b) => a.title.localeCompare(b.title))
+        .map((project) => listedProject(machine, project, classifyWorkspace(this.config, project.title), id, now));
+    });
+  }
+
   /** The threads this inbox holds of a machine, by T3's ID. */
   threads(id: string): ReadonlyMap<string, Thread> { return this.hosts.get(id)?.threads ?? new Map(); }
 
@@ -619,7 +690,7 @@ export class EnvironmentAggregator {
     for (const threadId of new Set(ids)) {
       const held = host.threads.get(threadId);
       if (!held) {
-        for (const ask of this.asks.open(environmentId, threadId)) this.asks.resolve(ask.id, LEFT_LIST);
+        for (const ask of this.asks.open(environmentId, threadId)) this.leave(ask);
         continue;
       }
       // What a person sent from this inbox without answering, such as a question back, closes nothing.
@@ -627,6 +698,7 @@ export class EnvironmentAggregator {
       const asides = this.asides(environmentId, threadId);
       const state = { ...held, evidence: { ...withAsides(held.evidence, asides), doneRuleFrom } };
       const window = read && notAnswers(read, asides);
+      this.closeRequests(environmentId, threadId, state.ends);
       const stored = this.asks.standing(environmentId, threadId);
       const runs = runList(state);
       const stillFailed = state.row.status === 'failed';
@@ -734,12 +806,18 @@ export class EnvironmentAggregator {
       }
       const live = found.filter((ask) => !answers.has(ask));
       for (const ask of live) {
+        // After a start T3 names a question before it sends the words, which are known from before. Words that it did
+        // send and that no card can show take the place of those.
+        const before = ask.content.question === null && !state.questions.has(ask.askId) ? stored.find(({ id }) => id === ask.id)?.content : undefined;
+        if (before?.question) ask.content = { ...ask.content, summary: before.summary, body: before.body, question: before.question };
         // A full read may open again an ask that an inference closed: a closing block, or the
         // agent's own report on a failed run that is still the thread's latest word. A run's
         // placeholder, once its report replaced it, never opens again. An ask a person answered opens
         // again only when all the answer was is a message of the ask's own moment that reached this
-        // inbox after the ask, and the read lists that very message before it.
-        const reopen = fresh && (ask.kind === 'closing' || (ask.kind === 'failed' && !isPlaceholder(ask)));
+        // inbox after the ask, and the read lists that very message before it. A question or an approval
+        // opens again however it ended, once T3 says that it waits for an answer to it anew.
+        const reopen = ask.kind === 'request' ? state.again.delete(ask.askId)
+          : fresh && (ask.kind === 'closing' || (ask.kind === 'failed' && !isPlaceholder(ask)));
         this.asks.record(ask, reopen, first(ask.askId));
       }
       const current = new Set(live.map((ask) => ask.id));
@@ -751,7 +829,8 @@ export class EnvironmentAggregator {
         if (current.has(ask.id)) continue;
         if (ask.kind === 'request') {
           if (state.finished.has(ask.askId) || (state.requestsKnown && !state.requests.has(ask.askId))) {
-            this.asks.resolve(ask.id, NOT_PENDING);
+            this.forgetTyped(ask);
+            if (this.asks.over(ask.id, NOT_PENDING)) this.onUnclear?.(environmentId, threadId, ask.askId, ask.content.question?.itemId ?? null);
           }
           continue;
         }
@@ -789,9 +868,20 @@ export class EnvironmentAggregator {
     }
     if (listed) {
       for (const ask of this.asks.open(environmentId)) {
-        if (!listed.has(ask.nativeThreadId)) this.asks.resolve(ask.id, LEFT_LIST);
+        if (!listed.has(ask.nativeThreadId)) this.leave(ask);
       }
     }
+  }
+
+  /** The thread of an open ask is no longer in T3's list. */
+  private leave(ask: StoredAsk) {
+    this.asks.resolve(ask.id, LEFT_LIST);
+    this.forgetTyped(ask);
+  }
+
+  /** T3 no longer waits for an answer to this ask. What a person typed for one goes. */
+  private forgetTyped({ environmentId, nativeThreadId, kind, askId }: StoredAsk) {
+    if (kind === 'request') this.store.answers.settle(this.keyOf(environmentId, nativeThreadId), askId);
   }
 
   /** The agent went on after an open ask that is not its last word. The answers to it quote it from then on. */
@@ -813,6 +903,19 @@ export class EnvironmentAggregator {
     if (!Number.isFinite(at)) return;
     this.asks.reopen(ask.id, new Date(at).toISOString());
     this.noteWentOn(ask, marks);
+  }
+
+  /** Closes the questions and approvals of which T3 said how they ended, also one that closed before T3 said so. */
+  private closeRequests(environmentId: string, threadId: string, ends: Thread['ends']) {
+    if (!ends.size) return;
+    for (const ask of this.asks.unclear(environmentId, threadId)) {
+      const end = ends.get(ask.askId);
+      if (!end) continue;
+      const tried = this.store.answers.get(this.keyOf(environmentId, threadId), ask.askId);
+      this.asks.over(ask.id, howItEnded(end, tried), told(ask.content.question?.questions ?? [], end.answers ?? {}));
+      this.forgetTyped(ask);
+    }
+    ends.clear();
   }
 
   /** Whether an ask waits for the history reader: to file its card, or to close it. */
@@ -1203,10 +1306,13 @@ export class EnvironmentAggregator {
         activeItemCount: context.activeItemCount - away.filter((c) => context.workspaceIds.includes(c.workspace)).length,
       })),
     };
+    // The history reader lists the projects of this computer alone, and a thread starts in those through the `t3` command.
+    const projects = [...(active && !local?.startsThreads ? base.projects : []),
+      ...filterItemsByVisibleWorkspaces(this.projects(), hiddenWorkspaceIds)];
     // The machines' lists ride along for the browser. They are not part of the stored snapshot type.
     const result = {
       ...base, counts, contextVisibility, cards: [...cards, ...added], workstreams: [...workstreams, ...streams],
-      activeRunsByThread,
+      activeRunsByThread, projects,
       environments: feed.environments, environmentProviders: feed.providers, environmentSubscriptions: feed.subscriptions,
     };
     return result;

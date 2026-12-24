@@ -17,6 +17,7 @@ import { CLOSED_WHY, keptInFile, savedCounts, TOKENLESS_AUTH_MODES } from './clo
 import { waitsForFile, type HealthProbeTransport } from './health-monitor.js';
 import type { OAuthPkceManager } from './oauth-pkce.js';
 import { isSignInServiceId } from './sign-in/services.js';
+import { LESS_OFTEN } from './sign-in/words.js';
 import type { ConnectorStore } from './store.js';
 import { nothingSaved, type EncryptedTokenStore } from './token-store.js';
 
@@ -386,8 +387,8 @@ export class ConnectorSetup {
     }
     const verdict = apiKeyVerdict(id, response, settings);
     if (!verdict.ok) {
-      throw new ConnectorSetupError(400, verdict.refused
-        ? `${entry.name} did not accept that key. Check it and try again.`
+      throw new ConnectorSetupError(400, verdict.refused ? `${entry.name} did not accept that key. Check it and try again.`
+        : verdict.tooMany ? `${entry.name} ${LESS_OFTEN}. Try again later.`
         : `${entry.name} answered with an error (HTTP ${response.status}). Check the details and try again.`);
     }
     assertMayStillSave();

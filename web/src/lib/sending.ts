@@ -1,0 +1,196 @@
+import { api, ApiError, replyFailure, type CardDecideResult, type CardReplyResult } from './api';
+import { cardToast } from './cardToast';
+import type { Source } from './environments-api';
+import { change, LIMIT_MS, nextOf, noteArrival, outgoing, subscribeOutgoing, TURN_MS, underWay, type Outgoing } from './outgoing';
+import { canReach, subscribeReach } from './reach';
+import type { DashboardSnapshot, InboxCard } from './types';
+import { getRemainingDecisionItems } from './urgency';
+
+/**
+ * Brings the messages of `outgoing.ts` to the server, one card at a time and in their order, until T3 has them.
+ * A try without an answer is made again under the same ID, so nobody has to find out what became of it.
+ */
+
+/** The time between two tries. The last one counts for all that follow. */
+const WAITS_MS = [2_000, 5_000, 10_000, 20_000, 30_000];
+
+/** Shows the state that an answer brings, before it returns. Null while nobody is let in, and then nothing goes out. */
+let onSnapshot: ((snapshot: DashboardSnapshot) => void) | null = null;
+let timer: ReturnType<typeof setTimeout> | undefined;
+/** The cards that this window is at, or waits in line for. */
+const busy = new Set<string>();
+
+const linkTo = ({ cardId, title }: Outgoing) => ({ cardId, cardTitle: title });
+
+/** What stays to do on a card after an answer. Without anything it closes, and the next one opens. */
+function leftOn(cardId: string, { cards }: DashboardSnapshot): string | undefined {
+  const card = cards.find(({ id }) => id === cardId);
+  if (card?.status !== 'open') return undefined;
+  const left = getRemainingDecisionItems(card).length;
+  return left === 0 ? 'This card stays open.' : `${left} ${left === 1 ? 'item is' : 'items are'} still open on this card.`;
+}
+
+function sayArrived(message: Outgoing, result: CardReplyResult | CardDecideResult): void {
+  const answers = message.request.to === 'decide' ? message.request.options.decisions.length : 0;
+  const what = answers === 0 ? 'Reply sent' : answers === 1 ? 'Answer sent' : `${answers} answers sent`;
+  cardToast.success(message.machine ? `${what} to ${message.machine}` : what, {
+    ...linkTo(message), description: leftOn(message.cardId, result.snapshot),
+  });
+  if (result.askSuperseded) {
+    cardToast.warning('The agent asked again meanwhile', {
+      ...linkTo(message), description: 'Your reply went through. The card stays open with the newer ask.',
+    });
+  }
+}
+
+function sayStopped(message: Outgoing, status: number): void {
+  cardToast.error(message.mayHaveArrived ? 'Your reply may have arrived' : 'Your reply was not sent', {
+    ...linkTo(message), description: message.reason,
+  });
+  // The card is no longer what the person answered, so the page shows what it says now.
+  if (status === 409) void api.getSnapshot().then((snapshot) => onSnapshot?.(snapshot), () => undefined);
+}
+
+/** One try. The card closes with the last message that waits for its ask, because a closed card takes no more. */
+async function bring(message: Outgoing): Promise<CardReplyResult | CardDecideResult> {
+  const { id, cardId, ask, at, request, sentAnyway } = message;
+  const more = outgoing().some((other) => other.cardId === cardId && other.ask === ask && other.at > at);
+  const each = {
+    clientRequestId: id,
+    markDone: request.options.markDone !== false && !more,
+    signal: AbortSignal.timeout(LIMIT_MS),
+    ...(sentAnyway && { confirmNotDelivered: true }),
+  };
+  return request.to === 'reply'
+    ? api.replyCard(cardId, request.message, { ...request.options, ...each })
+    : api.decideCard(cardId, { ...request.options, ...each });
+}
+
+/** What another window wrote last can be here a moment after its lock. */
+const WRITTEN_MS = 250;
+
+async function tryNext(cardId: string, alone: boolean): Promise<void> {
+  if (nextOf(cardId)?.since !== undefined) await new Promise((done) => setTimeout(done, WRITTEN_MS));
+  let message = nextOf(cardId);
+  if (message?.since !== undefined && (alone || !underWay(message))) {
+    // The window that made this try went away before an answer came.
+    message = change(message.id, (one) => ({ ...one, since: undefined, mayHaveArrived: true }));
+  }
+  if (!message || message.since !== undefined || !onSnapshot || !canReach() || message.nextAt > Date.now()) return;
+  const { id } = message;
+  change(id, (one) => ({ ...one, since: Date.now() }));
+  let result: CardReplyResult | CardDecideResult;
+  try {
+    result = await bring(message);
+  } catch (err) {
+    const status = err instanceof ApiError ? err.status : 0;
+    const { error, repeat, mayHaveArrived } = replyFailure(err);
+    const failed = change(id, (one) => ({
+      ...one,
+      since: undefined,
+      tries: one.tries + 1,
+      nextAt: Date.now() + WAITS_MS[Math.min(one.tries, WAITS_MS.length - 1)],
+      mayHaveArrived: one.mayHaveArrived || mayHaveArrived,
+      // Whoever is not let in is asked to sign in, and that says nothing of the message.
+      ...(status !== 401 && { reason: error, stopped: !repeat }),
+    }));
+    if (failed?.stopped) sayStopped(failed, status);
+    return;
+  }
+  try {
+    // The card first, so what was answered does not stand open again until it comes.
+    onSnapshot?.(result.snapshot);
+  } finally {
+    noteArrival(message, result.messageId);
+  }
+  sayArrived(message, result);
+}
+
+/** Missing on a page without https. Two windows then send the same message, which T3 takes once. */
+const locks = () => (typeof navigator === 'undefined' ? undefined : navigator.locks);
+
+/** Runs `work` while no other window is at this card, and says whether that is sure. */
+async function inTurn(cardId: string, work: (alone: boolean) => Promise<void>): Promise<void> {
+  let begun = false;
+  const begin = (alone: boolean) => {
+    begun = true;
+    return work(alone);
+  };
+  try {
+    // A window that the device put to sleep can hold its lock for good.
+    const signal = AbortSignal.timeout(TURN_MS);
+    await (locks()?.request(`ci.sending.${cardId}`, { signal }, () => begin(true)) ?? begin(false));
+  } catch (err) {
+    if (begun) throw err;
+    await begin(false);
+  }
+}
+
+/** How long until the next message of a card has something to do. */
+function waitOf(message: Outgoing): number {
+  // Another window is at it. With a lock this one stands in line, and otherwise it lets that try run out.
+  if (message.since !== undefined) return locks() ? 0 : message.since + TURN_MS - Date.now();
+  return canReach() ? message.nextAt - Date.now() : Infinity;
+}
+
+function look(): void {
+  clearTimeout(timer);
+  if (!onSnapshot) return;
+  let soonest = Infinity;
+  for (const cardId of new Set(outgoing().map((message) => message.cardId))) {
+    const message = busy.has(cardId) ? null : nextOf(cardId);
+    if (!message) continue;
+    const wait = waitOf(message);
+    if (wait > 0) {
+      soonest = Math.min(soonest, wait);
+      continue;
+    }
+    busy.add(cardId);
+    void inTurn(cardId, (alone) => tryNext(cardId, alone)).catch((err) => console.warn('[sending]', err)).finally(() => {
+      busy.delete(cardId);
+      look();
+    });
+  }
+  if (soonest < Infinity) timer = setTimeout(look, soonest);
+}
+
+/** Nothing has to wait longer for what stood in its way until now. */
+function hurry(): void {
+  for (const { id } of outgoing()) {
+    change(id, (one) => (one.stopped || one.since !== undefined || one.nextAt === 0 ? one : { ...one, tries: 0, nextAt: 0 }));
+  }
+}
+
+/** The machines that could not be reached last time. */
+let machinesAway = '';
+/** Looks which machines the cards call away. One that is back gets at once what waits for it. */
+export function noteMachines(cards: readonly InboxCard[]): void {
+  const away = new Set(cards.map((card) => card as Partial<Source>).flatMap(({ stale, environmentId }) => (stale ? [environmentId] : [])));
+  const now = [...away].sort().join();
+  if (now === machinesAway) return;
+  machinesAway = now;
+  hurry();
+}
+
+/** Sends as long as the page is let in, whichever of its views is open. Returns how to stop. */
+export function startSending(take: (snapshot: DashboardSnapshot) => void): () => void {
+  onSnapshot = take;
+  let could = canReach();
+  const leave = [
+    subscribeOutgoing(look),
+    subscribeReach(() => {
+      const can = canReach();
+      if (can && !could) hurry();
+      could = can;
+      look();
+    }),
+  ];
+  hurry();
+  look();
+  return () => {
+    for (const end of leave) end();
+    if (onSnapshot !== take) return;
+    onSnapshot = null;
+    clearTimeout(timer);
+  };
+}

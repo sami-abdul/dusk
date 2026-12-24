@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { slackProbeVerdict } from '../connectors/health-monitor.js';
-import { missingWords } from '../connectors/sign-in/words.js';
+import { USUAL_WAIT_MS } from '../connectors/sign-in/http.js';
+import { LESS_OFTEN, missingWords } from '../connectors/sign-in/words.js';
 import { readableText } from '../long-texts.js';
 import type { CommsItem } from '../types.js';
 import { rec, UNREADABLE } from './ask.js';
@@ -60,7 +61,6 @@ interface SlackPage {
   cursor: string;
   remaining?: string[];
   names: Map<string, string>;
-  retryAt: number;
   conversations: Map<string, SlackConversation>;
   joined: Set<string>;
   threadTurn: number;
@@ -720,30 +720,26 @@ export function messageReaders(
     let authFailed = false;
     /** Whether the service answered at all, so its fault is not taken for a computer without a network. */
     let answered = false;
-    /** The service asked for a pause, so nothing more is asked in this read. */
-    let limited = false;
+    /** How long the service asks to be left alone, and what was asked of it when it said so. Each of Slack's methods has its own limit. */
+    let waitMs: number | undefined;
     const limitedMethods = new Set<string>();
     try {
       const read: Read = async (path, allowMissing) => {
         ctx.signal?.throwIfAborted();
         if (!cred.token || generation !== generationOf(id) || authFailed) throw new Error();
-        // Finish other methods for successful histories in this pass. A new
-        // pass still observes the whole Retry-After delay before starting.
+        // Slack's other methods still finish what this read has begun.
         const method = path.split('?', 1)[0];
-        if (id === 'slack' && slackPage && slackPage.retryAt > Date.now() &&
-            (!limitedMethods.size || limitedMethods.has(method))) throw new RateLimited();
+        if (limitedMethods.has(method)) throw new RateLimited();
         const res = await ctx.http({
           url: messageServices[id] + path, method: path === 'auth.test' ? 'POST' : 'GET', headers: { Authorization: `Bearer ${cred.token}` },
         });
         answered = true;
-        if (id === 'slack' && slackPage && slackPage.generation === generation &&
-            (res.status === 429 || (res.body as { error?: string } | null)?.error === 'ratelimited')) {
-          slackPage.retryAt = Math.max(slackPage.retryAt, Date.now() + (res.retryAfterMs || 60_000));
+        const limited = res.status === 429 || (id === 'slack' && rec(res.body).error === 'ratelimited');
+        const asked = res.retryAfterMs ?? (limited ? USUAL_WAIT_MS : 0);
+        // One that is out of order may say when to come back too.
+        if (asked && (limited || res.status >= 500)) waitMs = Math.max(waitMs ?? 0, asked);
+        if (limited) {
           limitedMethods.add(method);
-          throw new RateLimited();
-        }
-        if (res.status === 429) {
-          limited = true;
           throw new RateLimited();
         }
         if (id === 'slack' && (res.body as { error?: string } | null)?.error === 'invalid_cursor') throw new ExpiredCursor();
@@ -774,7 +770,7 @@ export function messageReaders(
         for (const row of pending) {
           if (row.linkedReply?.generation !== generation && row.conversationKey) scanned.push(id === 'slack' ? row.id : row.conversationKey);
         }
-        if (id !== 'slack' && !limited) {
+        if (id !== 'slack' && waitMs === undefined) {
           try {
             offsets[id] = await checkOlderMail(id, read, pending, scanned, offsets[id]);
           } catch {
@@ -787,12 +783,12 @@ export function messageReaders(
       if (authFailed || generation !== generationOf(id)) throw new Error();
       const result = items.map(m => messageItem(id, generation, m)).filter(m => m !== null);
       const note = missingWords(missing, ONE[id]);
-      return { items: result, scanned, afterStored: commit, ...(note ? { note, partial: true } : {}) };
+      return { items: result, scanned, afterStored: commit, waitMs, ...(note ? { note, partial: true } : {}) };
     } catch (error) {
       if (authFailed && generation === generationOf(id)) return { items: [], authFailed: true };
-      if (error instanceof RateLimited || limitedMethods.size > 0) return { items: [], error: 'is rate limited for now' };
-      if (timeIsUp(ctx.signal)) return { items: [], error: 'timed out' };
-      return { items: [], error: answered ? UNREADABLE : 'could not be read' };
+      if (limitedMethods.size > 0) return { items: [], error: LESS_OFTEN, waitMs };
+      if (timeIsUp(ctx.signal)) return { items: [], error: 'timed out', waitMs };
+      return { items: [], error: answered ? UNREADABLE : 'could not be read', waitMs };
     }
   };
   const readers: Record<Provider, LinkedReader> = {
@@ -800,8 +796,7 @@ export function messageReaders(
       const generation = generationOf('slack');
       if (slackPage?.generation !== generation) {
         slackPage = {
-          generation, cursor: '', names: new Map(), retryAt: 0,
-          conversations: new Map(), joined: new Set(), threadTurn: 0,
+          generation, cursor: '', names: new Map(), conversations: new Map(), joined: new Set(), threadTurn: 0,
         };
       }
       const page = slackPage;
@@ -833,7 +828,7 @@ export function messageReaders(
           method => !histories.signal.aborted && !limitedMethods.has(method),
           () => profiles.signal.aborted || limitedMethods.has('users.info'));
         return { ...result, commit: () => {
-          if (slackPage === page) slackPage = { ...staged, retryAt: page.retryAt };
+          if (slackPage === page) slackPage = staged;
         } };
       } catch (error) {
         // Cursors may expire between polls. Restart listing with the next sync.
@@ -851,11 +846,5 @@ export function messageReaders(
     missive: reader('missive', missive),
     'outlook-zoho': reader('outlook-zoho', outlook),
   };
-  return {
-    readers,
-    /** Lets the next read ask the service, also while it had asked for a pause. */
-    askAgain(id: string): void {
-      if (id === 'slack' && slackPage) slackPage.retryAt = 0;
-    },
-  };
+  return readers;
 }
