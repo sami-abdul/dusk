@@ -8,8 +8,9 @@
 
 - [x] 2.1 Each screen, each part of Settings, dark and light mode, and the list of keys
 - [x] 2.2 Each machine and each tool by its name
-- [x] 2.3 A part of Settings opens at that part, also when Settings is open already
+- [x] 2.3 A part of Settings opens at that part, also when Settings is open already, and what was begun there stays
 - [x] 2.4 The number of hits that are left out
+- [x] 2.5 Words that cards say too find a place below the cards
 
 ## 3. Keys as they are on the computer in use
 
