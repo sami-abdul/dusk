@@ -131,11 +131,13 @@ interface Notice {
   line?: string;
   type?: 'error' | 'warning' | 'loading';
   action?: { label: string; onAction: () => Promise<void> };
+  /** A second button, for a way to somewhere else. */
+  cancel?: { label: string; onCancel: () => void };
   /** What a person may want to do next. */
   offer?: ToastOffer;
 }
 
-function say(id: string, title: string, { card, line, type, action, offer }: Notice = {}): void {
+function say(id: string, title: string, { card, line, type, action, cancel, offer }: Notice = {}): void {
   // A notice keeps its place when its words change. Where nobody sees that place, it comes to the front.
   if (toast.toasts().findIndex((shown) => shown.id === id) >= room) toast.dismiss(id);
   toast(title, {
@@ -145,6 +147,7 @@ function say(id: string, title: string, { card, line, type, action, offer }: Not
     description: line,
     // The button waits for the answer, which then stands in the same notice.
     action: action && { ...action, dismiss: false },
+    cancel,
     data: card && { ...cardToastRef(card), offer },
   });
   noticesWithRoom(room);
@@ -329,6 +332,15 @@ function hideLater(step: Step, card: InboxCard, page: DashboardSnapshot): ToastO
     },
   };
   return offer;
+}
+
+/** Says which cards tidying closed. They come back like those that a person closed. */
+export function sayTidied(left: CardStateSnapshot[], show: Show, { card, ...rest }: Pick<Notice, 'card' | 'line' | 'type' | 'cancel'>): void {
+  const step: Step = { id: newId(), card, from: left[0].status, staying: 0, left, total: left.length, back: 0, show };
+  steps = [...steps, step].slice(-KEPT);
+  say(step.id, `${left.length} card${left.length === 1 ? '' : 's'} closed`, {
+    ...rest, card, action: undo(step),
+  });
 }
 
 /** Gives a card another priority and says so. */

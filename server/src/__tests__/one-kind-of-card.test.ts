@@ -227,7 +227,8 @@ describe('A card of a paired machine', () => {
     t3.hold(...waiting('header', 'Header'));
     const d = await dusk(t3);
     await have(d, 'Nightly digest', 'Header');
-    await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
+    // What a machine brings at once makes one alert.
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
     const card = (await d.board())['Nightly digest'];
     await press(d, card, 'hidden', { note: 'hidden_by_operator' });
     const thread = { matchField: 'thread_id', matchValue: card.threadId, matchName: card.threadTitle };
@@ -241,7 +242,7 @@ describe('A card of a paired machine', () => {
     // The question that nobody has seen comes back when the rule goes, and the one hidden by hand stays.
     await d.call('DELETE', `/rules/${rule.id}`);
     expect(statuses()).toEqual({ 'header-ask': 'open', 'digest-ask': 'hidden', 'digest-again': 'open' });
-    expect(d.alerts).toHaveLength(2);
+    expect(d.alerts).toHaveLength(1);
   });
 
   it('is looked at with the same few reads, however many cards there are', async () => {
