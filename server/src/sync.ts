@@ -1484,12 +1484,17 @@ export class SyncEngine {
 
   /** Looks again at what one alert is about: at the tool, at a plan in T3, or at what this computer says of itself. */
   async checkAgain(checkId: string): Promise<void> {
+    const pass = () => this.syncAll(false, { accounts: false, cached: true });
     const machine = planMachine(checkId);
-    const ofKit = this.store.listSubscriptions().find((sub) => checkId === `sub-auth:${sub.name}`);
     if (machine) await this.environmentCheckPlan?.(machine, checkId.slice(checkId.indexOf('/') + 1));
-    // The readings of the kit decide about its own plans. T3 may know more by now, and need not be there.
-    else if (ofKit) await this.environmentCheckPlan?.(this.config.t3EnvironmentId, ofKit.providerId).catch(() => undefined);
-    if (!this.accountReads.ownsHealthRow(checkId)) await this.syncAll(false, { accounts: false, cached: true });
+    else if (checkId.startsWith('sub-auth:')) {
+      // The kit's own readings decide about its plans, and are there at once. T3 may know more by now, and need not be there.
+      await pass();
+      const plan = this.store.listSubscriptions().find((sub) => sub.state === 'signed_out' && checkId === `sub-auth:${sub.name}`);
+      if (!plan) return;
+      await this.environmentCheckPlan?.(this.config.t3EnvironmentId, plan.providerId).catch(() => undefined);
+    }
+    if (!this.accountReads.ownsHealthRow(checkId)) await pass();
     else if (checkId === 'linked:collection') await this.accountReads.start({ notify: false });
     else await this.accountReads.lookAgain(checkId.slice(checkId.indexOf(':') + 1));
   }

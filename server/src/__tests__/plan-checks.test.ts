@@ -88,6 +88,11 @@ describe('Which plans are signed out, by what T3 says', () => {
       expect([n, report.signedOut, report.overrules(reading('signed_out', n))]).toEqual([n, [], false]);
     }
     signOut(20);
+    // What T3 said counts no more against the kit once this computer is turned off in Connections, where Dusk hears nothing new of it.
+    const last = says('unauthenticated', off);
+    const overruled = (n: number, machines: MachinePlans[]) => checks().read(machines, [], START + n * MINUTE).overrules(reading('signed_out', n));
+    expect([overruled(30, last), overruled(40, last), overruled(50, [{ ...last[0], connected: false }])]).toEqual([true, true, true]);
+    expect(overruled(60, [{ ...last[0], enabled: false, connected: false }])).toBe(false);
   });
 
   it.each([
@@ -101,6 +106,10 @@ describe('Which plans are signed out, by what T3 says', () => {
     expect([read(4), read(18), read(19)]).toEqual([[1, false], [1, false], [0, true]]);
     // It is not forgotten. Back again, it is still signed out.
     expect(at(60, says('unauthenticated'))).toEqual(CODEX_OUT);
+    // A computer that went to sleep meanwhile has not said it for so long.
+    const asleep = [machine('studio', providers, { connected: false })];
+    expect([at(61, gone), at(63, asleep), at(600, asleep), at(601, gone), at(616, gone)]).toEqual([...Array(4).fill(CODEX_OUT), {}]);
+    expect(at(700, asleep)).toEqual({});
   });
 
   it('are none until T3 says it again after the minute, however long it was not there or did not know', () => {
@@ -379,18 +388,25 @@ describe('Beside the readings of this computer', () => {
     expect([await d.open(), d.pushed()]).toEqual([['Sign in to Codex again'], ['Sign in to Work again', 'Sign in to Codex again']]);
   });
 
-  it('has T3 look at the plan on Check again, also for the alert of an old reading', async () => {
+  it('has T3 look at the plan on Check again, once its own reading says the same as before', async () => {
     read('signed_out');
     const host = await t3('studio', 'Studio', { ...CODEX, ...SIGNED_OUT });
     const d = await dusk(host, { wattsonDir: kit });
+    const asked = () => host.state.calls.filter((tag) => tag === 'server.refreshProviders').length;
     await d.later(120);
     const alert = card('Sign in to Work again', await d.alerts());
     expect(await checkAgain(d, alert)).toMatchObject({ status: 200, body: { state: 'same' } });
     // The person signed in, and T3 has not looked since.
     host.state.program = { status: 'ready', auth: { status: 'authenticated' } };
     expect(await checkAgain(d, alert)).toMatchObject({ status: 200, body: { state: 'works' } });
-    expect(host.state.calls.filter((tag) => tag === 'server.refreshProviders')).toHaveLength(2);
-    expect(await d.open()).toEqual([]);
+    expect([await d.open(), asked()]).toEqual([[], 2]);
+    read('signed_out');
+    await d.tick();
+    expect(await d.open()).toEqual(['Sign in to Work again']);
+    vi.setSystemTime(Date.now() + MINUTE);
+    read('ok');
+    expect(await checkAgain(d, alert)).toMatchObject({ status: 200, body: { state: 'works' } });
+    expect(asked()).toBe(2);
   });
 
   describe('that say only that some plan is signed out', () => {
@@ -423,16 +439,21 @@ describe('Beside the readings of this computer', () => {
       expect(await d.shown()).toEqual({ inbox: [VAGUE], health: 1 });
     });
 
-    it('are over with the plan that the person turned off, and also when nothing can read them any more', async () => {
+    it('are over with the plan that the person turned off, also when nothing can read them any more', async () => {
       const d = await start('studio');
       rmSync(file());
       await d.signsOut();
       expect(await d.shown()).toEqual({ inbox: ['Sign in to Codex again'], health: 1 });
       await d.tells({ ...CODEX, ...SIGNED_OUT, enabled: false, status: 'disabled' });
       await d.later(1);
+      expect(await d.shown()).toEqual({ inbox: [], health: 0 });
+      // Said anew, it can be about another plan. The person can press Done if it is not.
       sayLogins();
       await d.tick();
-      expect(await d.shown()).toEqual({ inbox: [], health: 0 });
+      const { id } = card(VAGUE, await d.alerts());
+      expect((await d.call('POST', `/cards/${encodeURIComponent(id)}/status`, { status: 'done' })).status).toBe(200);
+      for (let round = 0; round < 2; round++) { sayLogins(); await d.later(1); }
+      expect((await d.shown()).inbox).toEqual([]);
     });
 
     it('stay beside a plan on another machine, which is another matter', async () => {

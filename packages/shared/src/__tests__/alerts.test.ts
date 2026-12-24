@@ -110,11 +110,11 @@ describe('what an alert lets the person do', () => {
     expect([alert('pick-tidying-plan'), machine, agentAsk].map(isHostAlert)).toEqual([true, true, false]);
   });
 
-  it('is done only when its cause is gone, except one that says no more than that nothing new came', () => {
-    const quiet = [alert('connector:whatsapp-bridge'), alert('wattson:stale')];
+  it('is done only when its cause is gone, except one that may be about something the person no longer uses', () => {
+    const quiet = [alert('connector:whatsapp-bridge'), alert('wattson:stale'), alert('wattson:logins', 'auth_grant')];
     expect([alert('linked:github', 'auth_grant'), alert('connector:linear'), machine].map(onlyClosesByItself)).toEqual([true, true, true]);
-    expect([...quiet, alert('pick-tidying-plan'), agentAsk].map(onlyClosesByItself)).toEqual([false, false, false, false]);
-    expect(quiet.map(closesByItself)).toEqual([true, true]);
+    expect([...quiet, alert('pick-tidying-plan'), agentAsk].map(onlyClosesByItself)).toEqual([false, false, false, false, false]);
+    expect(quiet.map(closesByItself)).toEqual([true, true, true]);
   });
 
   it('is looked at again only where a second look can find something else', () => {

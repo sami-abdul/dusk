@@ -109,7 +109,9 @@ export function alertWords(check: Pick<HealthCheck, 'id' | 'name' | 'summary' | 
 
   switch (check.id) {
     case 'wattson:logins':
-      return words('A plan needs a new sign-in', SIGN_IN.line, { who: 'Your plans', steps: SIGN_IN.steps });
+      return words('A plan needs a new sign-in', SIGN_IN.line, {
+        who: 'Your plans', steps: `${SIGN_IN.steps} If it is a plan you no longer use, press Done.`,
+      });
     case 't3:history-reader':
       return words("T3's history could not be read", `Some cards may be missing. ${AGAIN}`, { who: 'T3' });
     case 't3:runtime-requests':
@@ -178,8 +180,8 @@ export function isHostAlert(card: Pick<InboxCard, 'source' | 'metadata'>): boole
 
 /** Cards about the plan for tidying. Whoever wants no tidying may be done with them. */
 const TIDYING = new Set<unknown>(['pick-tidying-plan', 'maintenance-plan']);
-/** Alerts that say only that nothing new came. Nobody can tell a fault from something the person no longer uses. */
-const SILENT = new Set<unknown>(['connector:whatsapp-bridge', 'wattson:stale']);
+/** Alerts that say only that nothing new came, or that some plan is signed out. Nobody can tell a fault there from something the person no longer uses. */
+const UNSURE = new Set<unknown>(['connector:whatsapp-bridge', 'wattson:stale', 'wattson:logins']);
 
 /** Whether the card closes once its cause is gone. */
 export function closesByItself(card: Pick<InboxCard, 'source' | 'metadata'>): boolean {
@@ -191,7 +193,7 @@ export function closesByItself(card: Pick<InboxCard, 'source' | 'metadata'>): bo
  * still signed out, so such a card can only be put off.
  */
 export function onlyClosesByItself(card: Pick<InboxCard, 'source' | 'metadata'>): boolean {
-  return closesByItself(card) && !SILENT.has(card.metadata.checkId);
+  return closesByItself(card) && !UNSURE.has(card.metadata.checkId);
 }
 
 /** Whether looking again now can find it works. A tool that refused is not asked again until it is connected again. */

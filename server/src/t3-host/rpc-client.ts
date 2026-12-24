@@ -543,7 +543,9 @@ export class RpcClient {
   async refreshPlan(instanceId: string): Promise<void> {
     // T3 finishes what it began, so a slow program is not interrupted.
     const raw = await this.call('server.refreshProviders', { instanceId }, { interrupt: false, ms: PROGRAM_MS });
-    this.plans(z.object({ providers: z.array(z.unknown()) }).parse(raw).providers);
+    // What it found comes with its own news too, so an answer of another shape is no fault.
+    const answer = z.object({ providers: z.array(z.unknown()) }).safeParse(raw);
+    if (answer.success) this.plans(answer.data.providers);
   }
 
   /**

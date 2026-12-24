@@ -93,7 +93,7 @@ describe('the card of an alert', () => {
     expect(words(html)).toMatch(/^Gemini\nSince Monday\n/);
     expect(html).toContain('>Sign in to Gemini again</h3>');
     expect(html).toContain('>Your agents cannot use this plan until then. Sign in to it in T3.</p>');
-    expect(html).toContain('>In T3, open Settings, then Providers. If you no longer use this plan, turn it off there, and this card closes.</p>');
+    expect(html).toContain('>In T3, open Settings, then Providers.</p>');
   });
 
   it('gives the time it was found when nobody knows when it last worked', async () => {
