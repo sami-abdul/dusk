@@ -63,8 +63,8 @@ describe.skipIf(!isCheckout)('NOTICES.md', () => {
 
   it('says of each piece where it is from, whose it is and which licence it has, and gives the text of that', () => {
     const titles = entries.map((entry) => entry.split('\n')[0]!);
-    // The logos belong to their companies, and the icons of the app are its own.
-    const without = ['Logos of tools and plans', 'The app icons'];
+    // The logos belong to their companies. The icons of the app and the picture of it are its own.
+    const without = ['Logos of tools and plans', 'The app icons', 'The picture in the README'];
     const pieces = entries.filter((entry, i) => /^- (Files|Part of|Packages?): /m.test(entry) && !without.includes(titles[i]!));
     expect(pieces.length).toBeGreaterThan(0);
     for (const piece of pieces) {
