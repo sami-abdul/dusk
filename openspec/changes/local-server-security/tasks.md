@@ -28,4 +28,4 @@
 
 - [x] 4.1 Failing tests: a frame on another site, and every API route asked by a page of another site, of another port of this computer and of no site at all
 - [x] 4.2 Tell the browser with every answer that no other site may show or load it, and refuse what a page of the same site sends as well
-- [ ] 4.3 Proof in Chrome: frames, forms, pictures, scripts, streams and windows, from another site and from another port
+- [x] 4.3 Proof in Chrome: frames, forms, pictures, scripts, streams and windows, from another site and from another port
