@@ -2395,6 +2395,26 @@ describe('durable client request IDs', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('finds a late confirmation with a very long word in it, and sends it no second time', async () => {
+    const db = fixtureProjection();
+    const { send, submit } = await fixture();
+    server!.store.upsertCard({
+      ...cardInput(), kind: 'outbound_draft',
+      metadata: { draftId: 'draft-one', draftBody: 'Body', draftChannel: 'Email', draftContact: 'Recipient' },
+    });
+    const message = `Confirmed sent, with the photo data:image/png;base64,${'iVBOR'.repeat(2_000)}`;
+    const action = { url: mutations[1].url, body: { message, confirmSent: true } };
+    send.mockResolvedValueOnce(lost);
+    expect((await submit(action)).statusCode).toBe(502);
+    // As a version before notes about drafts left it.
+    server!.store.db.prepare('UPDATE dispatched_replies SET draft_id = NULL, message_hash = ?').run(t3.hashReplyText(message));
+    echo(db, 'late-echo', message);
+    const retry = await submit({ ...action, body: { ...action.body, confirmNotDelivered: true } });
+    expect(retry.statusCode).toBe(200);
+    expect(server!.store.getCardById('card-one')?.status).toBe('done');
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it.each(cardSends)('retries $url once when only older and sibling-owned echoes exist', async (action) => {
     const db = fixtureProjection();
     const { send, submit } = await fixture();
