@@ -10,6 +10,7 @@ import {
   deriveStoredConversationKey,
   extractSnapshotClock,
   extractVaultFileDate,
+  isFromSomebodyElse,
 } from './collectors/comms.js';
 import { shownEntry } from './activity.js';
 import {
@@ -87,6 +88,25 @@ function isOlderCopy(item: CommsItem, stored: CommsItem): boolean {
   // The person's zone moved one of the times. The messages tell: an older copy ends with one that has others behind it.
   return item.sourceMessageId !== stored.sourceMessageId &&
     Boolean(stored.messages?.some((message) => message.id === item.sourceMessageId));
+}
+
+/**
+ * How a copy compares with the stored row when it became known better since who wrote a message. Their keys and times
+ * say nothing then, and only a message that came since counts. Null when both agree on who wrote.
+ */
+function comparedByMessages(item: CommsItem, stored: CommsItem): { changed: boolean; older: boolean } | null {
+  const now = item.messages ?? [];
+  const here = new Set(now.map(({ id }) => id));
+  // A mail that was taken for the person's own stood with the one it went to. It is in a row of its writer's now.
+  const before = (stored.messages ?? []).filter(({ id, isOperator, sender }) => here.has(id) || isOperator || !isFromSomebodyElse(stored, sender));
+  const marks = new Map(before.map(({ id, isOperator }) => [id, isOperator]));
+  const agree = before.length === (stored.messages ?? []).length && now.every(({ id, isOperator }) => (marks.get(id) ?? isOperator) === isOperator);
+  if (agree || now.length === 0) return null;
+  const newer = now.slice(now.findLastIndex(({ id }) => marks.has(id)) + 1);
+  return {
+    changed: newer.some(({ isOperator }) => !isOperator),
+    older: newer.length === 0 && now.at(-1)!.id !== before.at(-1)!.id,
+  };
 }
 
 function legacyCommsEventKey(item: CommsItem): string {
@@ -523,6 +543,14 @@ export class Store {
         message_id TEXT NOT NULL,
         created_at TEXT NOT NULL,
         PRIMARY KEY (thread_id, message_id)
+      );
+
+      -- Threads of this device's T3 in which a person answered T3's own question from here, and when first and last.
+      -- T3 notes an answer that its tool or its command brings as an agent's, so only this says whose it was.
+      CREATE TABLE IF NOT EXISTS answered_t3_threads (
+        thread_id TEXT PRIMARY KEY,
+        first_at TEXT NOT NULL,
+        last_at TEXT NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS client_request_reservations (
@@ -1153,6 +1181,19 @@ export class Store {
       .run(threadId, messageId, new Date().toISOString());
   }
 
+  /** A person sent T3 an answer to its own question in this thread from here. */
+  noteAnsweredThread(threadId: string, answeredAt: string): void {
+    this.db.prepare(`INSERT INTO answered_t3_threads (thread_id, first_at, last_at) VALUES (?, ?, ?)
+      ON CONFLICT (thread_id) DO UPDATE SET last_at = excluded.last_at`).run(threadId, answeredAt, answeredAt);
+  }
+
+  /** The threads of this device's T3 in which a person did that, the last one first, each with its first time. */
+  answeredThreads(): Map<string, string> {
+    const rows = this.db.prepare('SELECT thread_id, first_at FROM answered_t3_threads ORDER BY last_at DESC')
+      .all() as { thread_id: string; first_at: string }[];
+    return new Map(rows.map((row) => [row.thread_id, row.first_at]));
+  }
+
   /** The IDs of every message this server is known to have written into a thread, newest first. */
   ownT3MessageIds(threadId: string): string[] {
     const rows = this.db.prepare(
@@ -1449,23 +1490,29 @@ export class Store {
     return new Map(rows.map((row) => [row.thread_id, Date.parse(row.asked_at)]));
   }
 
-  /** `settledAt` is when T3 closed each thread. Without it that is now. A card opened again after that stays open. */
+  /**
+   * Closes the open cards of threads that ended in T3 or no longer count here. `settledAt` is when T3 closed each
+   * thread. Without it that is now. A card opened again after that stays open. With `keepRequests` what T3 itself waits
+   * for in them stays too, and the thread with it.
+   */
   pruneCardsForThreadIds(
     threadIds: ReadonlySet<string>,
     reason: 'non_user_thread_filtered' | 'settled_in_t3' = 'non_user_thread_filtered',
-    settledAt?: ReadonlyMap<string, string>
+    settledAt?: ReadonlyMap<string, string>,
+    keepRequests = false
   ): number {
     if (!threadIds.size) return 0;
     const now = new Date().toISOString();
     return this.transaction(() => {
       const close = this.db.prepare(`UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = ?,
         snoozed_until = NULL, updated_at = ? WHERE thread_id = ? AND status IN ('open', 'snoozed')
-        AND COALESCE(reopened_at, '') <= ?`);
+        AND COALESCE(reopened_at, '') <= ?${keepRequests
+    ? " AND json_extract(metadata_json, '$.t3RuntimeRequest') IS NULL AND json_extract(metadata_json, '$.environment.request') IS NOT 1" : ''}`);
       const remove = this.db.prepare('DELETE FROM workstreams WHERE thread_id = ?');
       let pruned = 0;
       for (const threadId of threadIds) {
         pruned += Number(close.run(now, reason, now, threadId, settledAt ? settledAt.get(threadId) ?? '' : now).changes);
-        remove.run(threadId);
+        if (!keepRequests) remove.run(threadId);
       }
       return pruned;
     });
@@ -2213,19 +2260,37 @@ export class Store {
     return rows.filter((r) => r.id !== draft.id && to(r) === to(draft)).map((r) => r.full_text);
   }
 
+  /** What nobody answered on a card: all of it, what says it is about a draft, and how the drafts of its message stand. */
+  private unanswered(card: InboxCard): { left: number; aboutDrafts: number; drafts: number; waiting: number } {
+    const { items: answered } = extractDecisionProgress(card);
+    const left = card.items.filter((_, i) => !answered[i]);
+    const aboutDrafts = left.filter(({ ask }) =>
+      /\bdrafts?\b/i.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask, false).kind === 'outbound_draft');
+    const { drafts, waiting } = this.db.prepare(
+      `SELECT count(*) AS drafts, count(CASE WHEN state = 'pending_review' THEN 1 END) AS waiting FROM comms_items
+       WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`
+    ).get(card.threadId ?? null, card.askMessageId ?? null) as { drafts: number; waiting: number };
+    return { left: left.length, aboutDrafts: aboutDrafts.length, drafts, waiting };
+  }
+
   /**
    * Whether a card asks for more than the drafts of its message: something that nobody answered and that does
    * not say it is about a draft, or more that do than there are drafts.
    */
   private asksBesideDrafts(card: InboxCard): boolean {
-    const { items: answered } = extractDecisionProgress(card);
-    const left = card.items.filter((_, i) => !answered[i]);
-    const aboutDrafts = left.filter(({ ask }) =>
-      /\bdrafts?\b/i.test(ask) || inferCardKindAndPriority('NEEDS YOU', ask, false).kind === 'outbound_draft');
-    const { drafts } = this.db.prepare(
-      `SELECT count(*) AS drafts FROM comms_items WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`
-    ).get(card.threadId ?? null, card.askMessageId ?? null) as { drafts: number };
-    return aboutDrafts.length < left.length || aboutDrafts.length > drafts;
+    const { left, aboutDrafts, drafts } = this.unanswered(card);
+    return aboutDrafts < left || aboutDrafts > drafts;
+  }
+
+  /**
+   * Whether more than one question of a card still waits. The one about a draft does not once that draft was
+   * confirmed, sent back or put away in Comms.
+   */
+  asksSeveral(card: InboxCard): boolean {
+    const { left, aboutDrafts, drafts, waiting } = this.unanswered(card);
+    // A card that shows a draft asks about it, also when no question says so.
+    const asked = aboutDrafts || (card.kind === 'outbound_draft' && left === card.items.length ? 1 : 0);
+    return left - Math.max(0, Math.min(asked, drafts) - waiting) > 1;
   }
 
   /**
@@ -3550,11 +3615,19 @@ export class Store {
           ? prior.event_key
           : commsEventKey(existing))
       : null;
-    const changed = Boolean(existing && existingEventKey !== eventKey);
-    if (changed && existing && isOlderCopy(item, existing)) return;
+    const compared = existing ? comparedByMessages(item, existing) : null;
+    const changed = compared?.changed ?? Boolean(existing && existingEventKey !== eventKey &&
+      // A row whose messages were marked again does not know what time its newest one has in keys.
+      (existing.keyAt || existingEventKey !== commsEventKey({ ...item, keyAt: undefined })));
+    if (compared?.older ?? (changed && existing && isOlderCopy(item, existing))) return;
 
     const suppression = suppressionKey({ ...item, channel: normalizedChannel, conversationKey });
-    const storedSuppression = this.getMeta(suppression);
+    let storedSuppression = this.getMeta(suppression);
+    if (!changed && storedSuppression !== null && storedSuppression === existingEventKey && storedSuppression !== eventKey) {
+      // The same messages under another key: what was settled stays settled.
+      this.setMeta(suppression, eventKey);
+      storedSuppression = eventKey;
+    }
     const suppressed = Boolean(
       inbound &&
       (storedSuppression === eventKey ||
@@ -3825,6 +3898,35 @@ export class Store {
       changed++;
     }
     return changed;
+  }
+
+  /**
+   * Goes through every stored conversation after it became known better who the person is. `repaired` returns the
+   * same object for one that stays as it is. What was put away or settled stays so.
+   */
+  repairOwnMessages(repaired: (item: CommsItem) => CommsItem): void {
+    const rows = this.db.prepare(`SELECT id FROM comms_items WHERE direction <> 'outbound_draft' AND messages_json LIKE '%"isOperator":%'`).all();
+    const write = this.db.prepare(`UPDATE comms_items SET messages_json = ?, direction = ?, state = ?, wait_reason = ?,
+      source_message_id = ?, last_inbound_at = ?, key_at = ?, event_key = ? WHERE id = ?`);
+    for (const id of idsOf(rows)) {
+      const before = this.getCommsById(id)!;
+      const item = repaired(before);
+      if (item === before) continue;
+      // A message from an account that it no longer lists waits for nothing, and gives no reason.
+      const settled = before.state === 'archived' || before.state === 'approved' || before.waitReason === 'resolved_by_reconciler' ||
+        Boolean(before.linkedReply && before.state === 'waiting' && !before.waitReason);
+      const { direction, state, waitReason } = settled ? before : item;
+      // Without this the next read would take it for a new message, and bring back what was put away.
+      const key = commsEventKey(item);
+      const suppression = suppressionKey(before);
+      if (this.getMeta(suppression) === commsEventKey(before)) this.setMeta(suppression, key);
+      write.run(JSON.stringify(item.messages), direction, state, waitReason ?? null, item.sourceMessageId ?? null, item.lastInboundAt ?? null,
+        item.keyAt ?? null, key, id);
+      if (!item.linkedReply || state === before.state) continue;
+      const card = this.getCardByFingerprint(id);
+      if (state !== 'needs_reply') this.closeLinkedCommsCard(id);
+      else if (card?.resolutionNote === 'comms_closed') this.updateCardStatus(card.id, 'open');
+    }
   }
 
   /**
