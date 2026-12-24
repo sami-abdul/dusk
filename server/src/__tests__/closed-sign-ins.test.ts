@@ -149,7 +149,7 @@ describe('saved keys and sign-ins that cannot be opened', () => {
       summary: `Dusk cannot open your saved keys and sign-ins. ${WHY.damaged} Linear, GitLab and Slack are not read until that is put right.`,
     });
     // Nobody has to sign in again for this, so no card asks for it.
-    expect(bench.openCards().filter((title) => title.startsWith('Sign in'))).toEqual([]);
+    expect(bench.openCards().filter((title) => /^Connect .+ again$/.test(title))).toEqual([]);
     fs.writeFileSync(vault(), good);
     await bench.tick();
     expect(await bench.until(() => bench.health('linked:collection') === undefined && repair().length === 0)).toBe(true);
@@ -220,7 +220,7 @@ describe('the way back', () => {
     if (old) expect(fs.readFileSync(path.join(folder(), aside)).equals(old)).toBe(true);
     for (const id of ['gitlab', 'linear', 'outlook-zoho']) expect(await tool(id)).toMatchObject({ status: 'expired', gone: true });
     // What each tool brought in stays, and each asks for itself.
-    expect(await bench.until(() => shows('Sign in to GitLab')() && repair().length === 0)).toBe(true);
+    expect(await bench.until(() => shows('Connect GitLab again')() && repair().length === 0)).toBe(true);
     expect(shows('To-do 1')()).toBe(true);
     expect(bench.store.listTrackerItems()).toHaveLength(1);
 

@@ -78,7 +78,7 @@ export function createLinkedAccountsProvider(
     ...messages.readers,
     ...opts.readers,
   };
-  const closed = () => {
+  const closed: LinkedAccountsProvider['closed'] = () => {
     const error = runtime.tokenStore.closed();
     return error && { error, ids: SETUP_SERVICE_ORDER.filter((id) => keptInFile(runtime.connectorStore.getConnector(id))) };
   };
