@@ -191,6 +191,11 @@ export const settingsItem = (value: Json) => fits(settingsChange, value, 'the se
 
 /* ---------- A client that hides nothing ---------- */
 
+/** What an agent does in a turn, one after the other. The agents of the rig in `scripts/t3-rig` take the same steps. */
+export type AgentStep = { say: string } | { fail: string } | { ask: { question: string; options: string[]; then: AgentStep[] } }
+  /** Works for that many milliseconds. */
+  | { wait: number };
+
 /** A T3 server to check. */
 export interface T3UnderTest {
   /** Where it answers, for example `http://127.0.0.1:3773`. */
@@ -201,8 +206,10 @@ export interface T3UnderTest {
   threads: { open: string; archived: string; deleted: string };
   /** A machine this T3 links to with full access, or null when there is none. */
   linked: string | null;
-  /** What the agent will say in the next turn of a thread, one message each, and how many milliseconds it works before each. */
-  answers(threadId: string, texts: string[], pause?: number): Promise<void>;
+  /** Writes down what the agent will do in the next turn of a thread. */
+  script(threadId: string, steps: AgentStep[]): Promise<void>;
+  /** Answers the question that a thread waits on, as a person does in T3. */
+  answer(threadId: string, text: string): Promise<void>;
   /** Makes T3 read its repositories again, which it tells everybody who has the list open. */
   readRepositories(): Promise<void>;
 }
@@ -378,10 +385,20 @@ const ASKED: Record<string, object> = {
   [WATCH]: { threadId: 'any' }, [THREAD]: { threadId: 'any' }, [COMMAND]: message('any', 'Hello'), 'peerLinks.pairClient': { environmentId: 'any' },
 };
 
-/** Waits until the turn that a message started is over. The one before it can still have news then. */
-const over = (line: Line, stream: string, messageId: string) => line.until('the end of the turn', () => line.values(stream)
+/** Waits until the turn that a message started is over, and says how it ended. The one before it can still have news then. */
+const over = (line: Line, stream: string, messageId: string): Promise<Json> => line.until('the end of the turn', () => line.values(stream)
   .flatMap(({ projection, event }) => projection?.runs ?? (event.type.startsWith('run.') ? [event.payload] : []))
-  .some((run) => run.userMessageId === messageId && !(LIVE_STATES as readonly string[]).includes(run.status)), 60_000);
+  .find((run) => run.userMessageId === messageId && !(LIVE_STATES as readonly string[]).includes(run.status)), 60_000);
+/** What the list has said of a thread since it was opened, oldest first. */
+const rowsOf = (line: Line, rows: string, threadId: string): Json[] =>
+  line.values(rows).filter((one) => one.kind === 'thread.updated' && one.thread.id === threadId).map((one) => fits(listRow, one.thread, 'a thread in the list'));
+/** Opens the list and one thread, and waits for what T3 has so far. */
+async function follow(line: Line, threadId: string) {
+  const [rows, stream] = [line.request(SHELL), line.request(WATCH, { threadId, acceptBoundedSnapshot: true })];
+  await line.until('the list and the thread so far', () => line.values(rows)[0] && line.values(stream)[0]);
+  return { rows, stream };
+}
+const says = (...texts: string[]): AgentStep[] => texts.map((say) => ({ say }));
 
 /* ---------- The checks ---------- */
 
@@ -572,21 +589,17 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
     name: 'tells a client that watches a thread everything so far, and then each step of a turn in its order',
     check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
       const { open } = t3.threads;
-      const [rows, stream] = [line.request(SHELL), line.request(WATCH, { threadId: open, acceptBoundedSnapshot: true })];
-      const first = threadItem(await line.until('the thread so far', () => line.values(stream)[0]));
+      const { rows, stream } = await follow(line, open);
+      const first = threadItem(line.values(stream)[0]);
       const before = await line.value(THREAD, readOf(open));
       assert.deepEqual(first.projection.messages.map((one: Json) => one.id), before.messages.map((one: Json) => one.id));
 
-      await t3.answers(open, ['Halfway there.', 'All of it is done.']);
+      await t3.script(open, says('Halfway there.', 'All of it is done.'));
       const sent = message(open, 'Go on, please.');
       const { sequence } = await line.value(COMMAND, sent);
       assert.ok(Number.isInteger(sequence) && sequence > 0);
       await over(line, stream, sent.messageId);
-      const row = await line.until('the end of the turn in the list', () => {
-        const last = line.values(rows).filter((one) => one.kind === 'thread.updated' && one.thread.id === open).at(-1)?.thread;
-        return last?.status === 'completed' && last;
-      });
-      fits(listRow, row, 'the thread in the list');
+      await line.until('the end of the turn in the list', () => rowsOf(line, rows, open).at(-1)?.status === 'completed');
 
       const steps = line.values(stream).slice(1);
       steps.forEach(threadItem);
@@ -601,7 +614,7 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
         assert.ok(next > at, `"${step}" comes in its turn: ${told.join(' | ')}`);
         at = next;
       }
-      const states = line.values(rows).filter((one) => one.kind === 'thread.updated' && one.thread.id === open).map((one) => [one.thread.status, Boolean(one.thread.activeRunId)]);
+      const states = rowsOf(line, rows, open).map((one) => [one.status, Boolean(one.activeRunId)]);
       assert.ok(states.some(([status, active]) => status !== 'completed' && active), 'the list shows the turn while it runs');
       assert.deepEqual(states.at(-1), ['completed', false]);
 
@@ -618,17 +631,19 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
     name: 'keeps a message that comes during a turn until that is over, and lists it after that turn with the time it was written',
     check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
       const { open } = t3.threads;
-      const stream = line.request(WATCH, { threadId: open, acceptBoundedSnapshot: true });
-      await line.until('the thread so far', () => line.values(stream)[0]);
+      const { rows, stream } = await follow(line, open);
       // Long enough that the next message is sent and read before the turn is over, on a busy computer too.
-      await t3.answers(open, ['The big ones.', 'And the small ones.'], 3000);
+      await t3.script(open, [{ say: 'The big ones.' }, { wait: 3000 }, { say: 'And the small ones.' }]);
       await line.value(COMMAND, message(open, 'Which chairs are there?'));
       await line.until('the first answer', () => line.values(stream).some(({ event }) => event?.payload.text === 'The big ones.'), 60_000);
-      await t3.answers(open, ['Four.']);
+      await t3.script(open, says('Four.'));
       const sent = message(open, 'And how many?', { dispatchMode: { type: 'queue_after_active' } });
       await line.value(COMMAND, sent);
       const waiting = fits(threadRead, await line.value(THREAD, readOf(open)), 'the thread while a message waits');
-      assert.deepEqual([waiting.runs.at(-1)!.status, waiting.runs.at(-1)!.userMessageId, waiting.messages.at(-1)!.id], ['queued', sent.messageId, sent.messageId]);
+      const [running, queued] = waiting.runs.slice(-2);
+      assert.deepEqual([queued.status, queued.userMessageId, waiting.messages.at(-1)!.id], ['queued', sent.messageId, sent.messageId]);
+      const row = await line.until('the message that waits in the list', () => rowsOf(line, rows, open).find((one) => one.status === 'queued'));
+      assert.deepEqual([row.latestRunId, row.activeRunId], [queued.id, running.id], 'the list tells of the newest turn, and names the one that runs');
       await over(line, stream, sent.messageId);
       const { messages } = fits(threadRead, await line.value(THREAD, readOf(open)), 'the thread after both turns');
       assert.deepEqual(messages.slice(-5).map((one) => one.text), ['Which chairs are there?', 'The big ones.', 'And the small ones.', 'And how many?', 'Four.']);
@@ -636,12 +651,51 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
     }),
   },
   {
+    name: 'says of a turn that it failed, in the thread and in the list, and keeps what its agent wrote',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const { open } = t3.threads;
+      const { rows, stream } = await follow(line, open);
+      await t3.script(open, [{ say: 'Half of it is built.' }, { fail: 'The build stopped.' }]);
+      const sent = message(open, 'Build it, please.');
+      await line.value(COMMAND, sent);
+      const run = await over(line, stream, sent.messageId);
+      assert.equal(run.status, 'failed');
+      const row = await line.until('the failed turn in the list', () => rowsOf(line, rows, open).find((one) => one.status === 'failed'));
+      assert.deepEqual([row.latestRunId, row.activeRunId, row.latestRunStartedAt], [run.id, null, run.startedAt]);
+      const { messages, runs } = fits(threadRead, await line.value(THREAD, readOf(open)), 'the thread after that');
+      assert.deepEqual([runs.at(-1)!.id, runs.at(-1)!.status], [run.id, 'failed']);
+      const last = messages.at(-1)!;
+      assert.deepEqual([last.runId, last.text, last.streaming], [run.id, 'Half of it is built.', false]);
+    }),
+  },
+  {
+    name: 'says in the thread and in the list which question a turn waits on, until a person answers it',
+    check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
+      const { open } = t3.threads;
+      const { rows, stream } = await follow(line, open);
+      await t3.script(open, [{ ask: { question: 'Which colour?', options: ['Blue', 'Green'], then: says('Blue it is.') } }]);
+      const sent = message(open, 'Paint it, please.');
+      await line.value(COMMAND, sent);
+      const asking = await line.until('the question in the list', () => rowsOf(line, rows, open).find((one) => one.pendingRuntimeRequest), 60_000);
+      assert.deepEqual([asking.status, asking.pendingRuntimeRequest.kind], ['running', 'user_input']);
+      const { id: question } = asking.pendingRuntimeRequest;
+      const asked = async () => fits(threadRead, await line.value(THREAD, readOf(open)), 'the thread').runtimeRequests.find((one) => one.id === question);
+      assert.equal((await asked())?.status, 'pending');
+      await t3.answer(open, 'Blue');
+      assert.equal((await over(line, stream, sent.messageId)).status, 'completed');
+      const told = line.values(stream).filter(({ event }) => event?.type === 'runtime-request.updated' && event.payload.id === question);
+      assert.deepEqual([told[0].event.payload.status, told.at(-1).event.payload.status], ['pending', 'resolved']);
+      const answered = await asked();
+      assert.ok(answered?.status === 'resolved' && answered.resolvedAt);
+      await line.until('the end of the question in the list', () => rowsOf(line, rows, open).at(-1)?.pendingRuntimeRequest === null);
+    }),
+  },
+  {
     name: 'takes a command once, whatever a second one with its ID says',
     check: async (t3) => onLine(t3, await session(t3, READ, OPERATE), async (line) => {
       const { open } = t3.threads;
-      const stream = line.request(WATCH, { threadId: open, acceptBoundedSnapshot: true });
-      await line.until('the thread so far', () => line.values(stream)[0]);
-      await t3.answers(open, ['Once.']);
+      const { stream } = await follow(line, open);
+      await t3.script(open, says('Once.'));
       const sent = message(open, 'Only once, please.');
       const first = await line.value(COMMAND, sent);
       assert.deepEqual(await line.value(COMMAND, { ...sent, messageId: randomUUID(), text: 'Twice?' }), first);
@@ -658,7 +712,7 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       await onLine(t3, token, async (line) => {
         const stream = line.request(WATCH, { threadId: open, acceptBoundedSnapshot: true });
         await line.until('the thread so far', () => line.values(stream)[0]);
-        await t3.answers(open, ['One.', 'Two.', 'Three.', 'Four.']);
+        await t3.script(open, says('One.', 'Two.', 'Three.', 'Four.'));
         const sent = message(open, 'Count, please.');
         await line.value(COMMAND, sent);
         await onLine(t3, token, async (other) => {
