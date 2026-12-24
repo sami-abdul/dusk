@@ -14,16 +14,15 @@ export interface PhoneSendRowProps {
   previewText: string;
   canPreview: boolean;
   canSend: boolean;
-  sending: boolean;
   onSend: () => void;
 }
 
 /** The chosen answers on a phone, right above the reply field: what happens, the exact text, and Send. */
-export function PhoneSendRow({ outcome, sends, sendLabel, previewText, canPreview, canSend, sending, onSend }: PhoneSendRowProps) {
+export function PhoneSendRow({ outcome, sends, sendLabel, previewText, canPreview, canSend, onSend }: PhoneSendRowProps) {
   const [open, setOpen] = useState(false);
   const previewRef = useRef<HTMLButtonElement>(null);
   const send = (
-    <Button type="button" variant="primary" className="h-11 min-w-0 flex-1" data-send-decisions disabled={!canSend} loading={sending} onClick={() => { setOpen(false); onSend(); }}>
+    <Button type="button" variant="primary" className="h-11 min-w-0 flex-1" data-send-decisions disabled={!canSend} onClick={() => { setOpen(false); onSend(); }}>
       <span className="truncate">{sendLabel}</span>
     </Button>
   );

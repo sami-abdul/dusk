@@ -63,9 +63,11 @@ describe('What shows once the server refused the page', () => {
 describe('A browser with alerts that opens the page', () => {
   /** The server's key, whose bytes are 251 and 255. */
   const KEY = '-_8';
-  const given = { endpoint: 'https://fcm.googleapis.com/fcm/send/phone', keys: { p256dh: 'key', auth: 'auth' } };
+  const own = { endpoint: 'https://fcm.googleapis.com/fcm/send/phone', keys: { p256dh: 'key', auth: 'auth' } };
+  /** What the server gets of it, from a browser in which nobody chose a sound. */
+  const given = { ...own, sound: false };
   const made = (...forKey: number[]) => ({
-    toJSON: () => ({ ...given, expirationTime: null }),
+    toJSON: () => ({ ...own, expirationTime: null }),
     options: { applicationServerKey: forKey.length ? new Uint8Array(forKey).buffer : null },
   });
   const browser = (subscription: object | null) => vi.stubGlobal('navigator', {

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
-  computeNativeQuestionsHash, computeQuestionsHash, hashDecisionItem, legacyHashDecisionItem,
+  computeQuestionsHash, hashDecisionItem, legacyHashDecisionItem,
   matchesDraftBodyHash, normalizeDraftReceiptBodyHash, normalizeRuntimeQuestions, sha1Hex, sha256Hex,
   simpleTextHash,
 } from '../index.js';
@@ -57,6 +57,7 @@ describe('decision hashes', () => {
 });
 
 describe('question hashes', () => {
+  const hash = (raw: unknown) => computeQuestionsHash(normalizeRuntimeQuestions(raw));
   const raw = [{
     id: 'q1', header: 'Region', question: 'Which region?', multiSelect: false,
     options: [{ label: 'East', description: 'Cheaper' }, { value: 'West' }, { description: 'no label' }],
@@ -67,27 +68,20 @@ describe('question hashes', () => {
       id: 'q1', header: 'Region', question: 'Which region?', multiSelect: false,
       options: [{ label: 'East', description: 'Cheaper' }, { label: 'West', description: '' }],
     }];
-    expect(computeQuestionsHash(normalizeRuntimeQuestions(raw))).toBe(node('sha256', JSON.stringify(canonical)));
+    expect(hash(raw)).toBe(node('sha256', JSON.stringify(canonical)));
   });
 
-  it('gives the browser and the server the same hash for a list or its JSON text', () => {
-    const server = computeQuestionsHash(normalizeRuntimeQuestions(raw));
-    expect(computeNativeQuestionsHash(raw)).toBe(server);
-    expect(computeNativeQuestionsHash(JSON.stringify(raw))).toBe(server);
-  });
-
-  it('agrees when a long question is cut right after a space', () => {
-    const long = [{ question: `${'x'.repeat(3999)} tail` }];
-    expect(computeNativeQuestionsHash(long)).toBe(computeQuestionsHash(normalizeRuntimeQuestions(long)));
+  it('is the same for a list and its JSON text', () => {
+    expect(hash(JSON.stringify(raw))).toBe(hash(raw));
   });
 
   it('changes when an option changes meaning', () => {
     const changed = [{ ...raw[0], options: [{ label: 'East', description: 'Closer' }, { value: 'West' }] }];
-    expect(computeNativeQuestionsHash(changed)).not.toBe(computeNativeQuestionsHash(raw));
+    expect(hash(changed)).not.toBe(hash(raw));
   });
 
-  it.each([null, undefined, '', 'not json', '{}', [], [{}], [{ question: '   ' }]])('has no hash for %j', (value) => {
-    expect(computeNativeQuestionsHash(value)).toBeNull();
+  it.each([null, undefined, '', 'not json', '{}', [], [{}], [{ question: '   ' }]])('finds no question in %j', (value) => {
+    expect(normalizeRuntimeQuestions(value)).toEqual([]);
   });
 });
 

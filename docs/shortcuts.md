@@ -1,12 +1,12 @@
 # Keyboard shortcuts
 
-Press `?` in the app for the same list. There it leaves out what does nothing on the open card: an alert, for example, has no priority and no reply. On any computer but a Mac, `Ctrl` takes the place of `⌘`.
+Press `?` in the app for the same list. There it leaves out what does nothing on the open card: an alert, for example, has no priority and no reply. On any computer but a Mac, `Ctrl` takes the place of `⌘`, and the list says so.
 
 ## Anywhere
 
 | Key | What it does |
 |---|---|
-| `⌘K` | Search and commands |
+| `⌘K` | Search, and go to any place |
 | `1` `2` `3` `4` `5` | Needs you, Workstreams, Comms, Health, Settings |
 | `?` | Show or hide this list |
 | `Esc` | Close a dialog, or leave Select mode |
@@ -64,7 +64,7 @@ On a card with two or more questions the digits pick one and no longer change th
 
 | Key | What it does |
 |---|---|
-| `R` `/` | Put the caret in the reply |
+| `R` `/` | Write a reply |
 | `↵` | Send |
 | `⇧↵` | New line |
 | `↑` | Bring back your last reply |

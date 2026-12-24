@@ -10,6 +10,22 @@ export type SettingsSectionId = 'general' | 'connections' | 'connectors' | 'abou
 
 /** Tab order in the Settings header. */
 export const SETTINGS_SECTIONS: readonly SettingsSectionId[] = ['general', 'connections', 'connectors', 'about'];
+
+/** The parts of the first tab that a card, Health or Search can open, by the mark each carries on the page. */
+export const SETTINGS_PARTS = {
+  setup: 'data-onb-settings',
+  alerts: 'data-settings-alerts',
+  'signed-in': 'data-settings-signed-in',
+  groups: 'data-context-visibility',
+  tidying: 'data-settings-tidying',
+  'tidying-plan': 'data-tidying-plan',
+  'tidying-parts': 'data-tidying-parts',
+  rules: 'data-settings-rules',
+  voice: 'data-settings-voice',
+} as const;
+export type SettingsPart = keyof typeof SETTINGS_PARTS;
+export type SettingsPlace = SettingsSectionId | SettingsPart;
+export const isSettingsPart = (place: SettingsPlace): place is SettingsPart => place in SETTINGS_PARTS;
 const VIEWS: readonly ViewId[] = ['inbox', 'workstreams', 'comms', 'health', 'settings'];
 const COMMS_TABS: readonly PeopleTab[] = ['waiting_on_you', 'drafts', 'all'];
 

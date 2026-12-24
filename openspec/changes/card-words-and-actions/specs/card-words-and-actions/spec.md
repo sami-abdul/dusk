@@ -287,10 +287,3 @@ A message of an agent SHALL show the agent's name and logo. A card from an accou
 #### Scenario: Older message of an agent
 - **WHEN** a conversation holds an older message that ends with "DONE", "Needs operator: none" and "Default: none"
 - **THEN** the message shows without those lines
-
-### Requirement: An Inbox Without T3 Says So
-When no T3 is connected, an empty Inbox SHALL say that nothing can arrive yet and lead to connecting one.
-
-#### Scenario: Setup skipped
-- **WHEN** a person skips setup and no T3 is connected
-- **THEN** the empty Inbox offers to connect T3 and does not say that they are caught up

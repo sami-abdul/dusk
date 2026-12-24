@@ -363,9 +363,9 @@ describe('live workspace and queue rendering', () => {
       from('here-read', 'This device', {})];
     const { row } = list('open', cards, '2026-12-18T10:30:00Z');
     expect(row('there')).toBe('Checkout page · Laptop 30m Summary');
-    expect(row('away')).toBe('Checkout page · Studio · Out of date 30m Summary');
+    expect(row('away')).toBe('Checkout page · Studio 30m Summary Out of reach');
     expect(row('here')).toBe('Checkout page 30m Summary');
-    expect(row('here-away')).toBe('Checkout page · Out of date 30m Summary');
+    expect(row('here-away')).toBe('Checkout page 30m Summary Desk is out of reach');
     expect(row('here-read')).toBe(row('here'));
   });
 

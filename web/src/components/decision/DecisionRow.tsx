@@ -84,7 +84,6 @@ export interface DecisionRowProps {
   /** The row the keyboard is on. */
   active: boolean;
   disabled: boolean;
-  sending?: boolean;
   /**
    * Sends the default, for the only question that is still open. "Approve default" then does it at one press, until
    * something is chosen or typed for the question. Elsewhere it makes a choice, as every other button does.
@@ -114,20 +113,19 @@ const TAKE_PLACE = { sm: 'h-8 min-w-38', md: 'h-10 min-w-44', lg: 'h-12 min-w-50
  * with a tick, and a click opens it again.
  */
 export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function DecisionRow(
-  { row, draft, pending, stale = false, staleReason = null, multi, roomy = false, active, disabled, sending = false, onTake, taking = false, notSent = 'Not sent', resetKey, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
+  { row, draft, pending, stale = false, staleReason = null, multi, roomy = false, active, disabled, onTake, taking = false, notSent = 'Not sent', resetKey, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
   ref
 ) {
   const touch = useFinger();
   if (!pending && row.answered) {
     const { onItsWay } = row.answered;
-    const going = onItsWay === 'held' ? 'Waiting' : 'On its way';
     return (
       <div ref={ref} data-decision-row data-index={row.index} data-state={onItsWay ? 'on-its-way' : 'answered'} className="group/answered">
         <button
           type="button"
           onClick={onReopen}
           disabled={disabled || Boolean(onItsWay)}
-          aria-label={`${multi ? `Question ${row.number}` : 'Question'} answered. ${answerWords(row.answered)}. ${onItsWay ? going : 'Change the answer'}`}
+          aria-label={`${multi ? `Question ${row.number}` : 'Question'} answered. ${answerWords(row.answered)}. ${onItsWay ? 'On its way' : 'Change the answer'}`}
           className={cn(
             'flex w-full items-center gap-2 rounded-lg px-2.5 text-left transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none',
             roomy ? 'min-h-11 py-2.5' : 'py-1.5'
@@ -156,7 +154,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               !roomy && !onItsWay && 'opacity-0 transition-opacity group-hover/answered:opacity-100 group-focus-within/answered:opacity-100'
             )}
           >
-            {onItsWay ? going : 'Change'}
+            {onItsWay ? 'On its way' : 'Change'}
           </span>
         </button>
       </div>
@@ -257,7 +255,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                   key={choice}
                   size={takeSize}
                   data-choice-button={choice}
-                  disabled={!taking && (disabled || sending)}
+                  disabled={disabled && !taking}
                   resetKey={resetKey}
                   pendingLabel="Sending"
                   successLabel="Sent"
@@ -277,8 +275,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                   aria-pressed={selected}
                   data-choice-button={choice}
                   title={choice === 'hold' ? 'Tells the agent to wait. The card stays open.' : undefined}
-                  loading={sending && selected}
-                  disabled={disabled || sending}
+                  disabled={disabled || taking}
                   onClick={() => onChoice(choice)}
                 >
                   {choiceLabel(choice, row)}

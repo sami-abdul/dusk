@@ -9,6 +9,7 @@ import { ChatMessage } from '@/components/ui/chat-message';
 import type { DecisionSelection } from '@/lib/api';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { KeyCaps } from '@/lib/key-cap';
+import { keysHere } from '@/lib/keys';
 import { claimDecisionDigits, isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
@@ -38,9 +39,8 @@ import type { DecisionDraftState } from './useDecisionDraft';
 
 export interface DecisionPanelProps {
   state: DecisionDraftState;
-  /** The card cannot take answers right now (a send is in flight, or the card is closed). */
+  /** The card cannot take answers right now. */
   disabled: boolean;
-  sending: boolean;
   /** The composer holds text that will ride along as a note. */
   hasNote: boolean;
   /** Files attached in the composer that will ride along. */
@@ -74,7 +74,6 @@ export interface DecisionPanelProps {
 export function DecisionPanel({
   state,
   disabled,
-  sending,
   hasNote,
   fileCount,
   lane = null,
@@ -112,7 +111,6 @@ export function DecisionPanel({
   const [atOnce, setAtOnce] = useState(false);
   /** What it says when that did not get them out. */
   const [notSent, setNotSent] = useState('Not sent');
-  const busy = sending || atOnce;
   /** A button that sends at once is as new when this changes. */
   const resetKey = `${draft.askMessageId ?? 'none'}/${gone}`;
   const safeUnset = useMemo(
@@ -156,7 +154,7 @@ export function DecisionPanel({
 
   useEffect(() => {
     ensureShortcutGuardInstalled();
-    if (!keysEnabled || disabled || busy) return;
+    if (!keysEnabled || disabled || atOnce) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || !isPlainKey(event)) return;
       if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
@@ -207,7 +205,7 @@ export function DecisionPanel({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [keysEnabled, disabled, busy, pending, activeRow, safeUnset.length, selectSafe, choose, folded]);
+  }, [keysEnabled, disabled, atOnce, pending, activeRow, safeUnset.length, selectSafe, choose, folded]);
 
   // The preview closes on Escape and on a click anywhere outside the footer.
   useEffect(() => {
@@ -331,7 +329,7 @@ export function DecisionPanel({
           <div data-approve-defaults className="ml-auto max-w-full shrink-0">
             <GlassActionButton
               size={phone ? 'lg' : touch ? 'md' : 'sm'}
-              disabled={!atOnce && (disabled || sending || staleRows.length > 0)}
+              disabled={!atOnce && (disabled || staleRows.length > 0)}
               resetKey={resetKey}
               pendingLabel="Sending"
               successLabel="Sent"
@@ -347,7 +345,7 @@ export function DecisionPanel({
               type="button"
               size="compact"
               variant="tertiary"
-              disabled={disabled || busy}
+              disabled={disabled || atOnce}
               aria-keyshortcuts={touch ? undefined : 'Shift+D'}
               data-safe-defaults
               className={cn(
@@ -398,7 +396,6 @@ export function DecisionPanel({
             roomy={phone}
             active={activeRow?.index === row.index && pending.length > 1}
             disabled={disabled}
-            sending={busy}
             onTake={allSafe && pending.length === 1 ? takeDefaults : undefined}
             taking={atOnce}
             notSent={notSent}
@@ -430,7 +427,6 @@ export function DecisionPanel({
             previewText={previewText}
             canPreview={selections.length > 0}
             canSend={canSend}
-            sending={sending}
             onSend={onSend}
           />
         ),
@@ -473,8 +469,7 @@ export function DecisionPanel({
                 variant="primary"
                 data-send-decisions
                 disabled={!canSend}
-                loading={sending}
-                shortcut={touch ? undefined : '⌘↵'}
+                shortcut={touch ? undefined : keysHere('⌘↵')}
                 onClick={onSend}
               >
                 {sendLabel}
