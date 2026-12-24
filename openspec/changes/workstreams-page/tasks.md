@@ -27,4 +27,5 @@
 - [x] 4.1 Shortcut guide and `docs/shortcuts.md`
 - [ ] 4.2 `docs/features.md`, loading skeleton, smoke test, capture script, `DESIGN.md`
 - [ ] 4.3 Looked at in a browser at 1440, 1100, 768 and 390 pixels, light and dark, by keyboard and by touch, in every state
-- [ ] 4.4 The older board, its filters and its workspace menu leave, with their tests
+- [x] 4.4 The older board, its filters and its workspace menu leave, with their tests
+- [x] 4.5 The search of the page finds what belongs to no workstream, and the search of the app finds workstreams

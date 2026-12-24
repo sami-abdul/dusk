@@ -41,9 +41,9 @@ A workspace is an area of work, such as one client or one product. **Settings** 
 
 What no pattern names goes to the workspace with `"fallback": true`, or to the second one when none has it. `venture` is the older name of `context` and still works. When a workspace has both, `context` wins.
 
-Hiding a workspace takes its cards, conversations, projects and counts out of the app, and its cards send no alerts. Nothing else changes, so it is up to date when you show it again. Alerts about the computer, such as a broken connection, always show. `GET /api/snapshot?includeHidden=1` answers with the hidden rows too.
+Hiding a workspace takes its cards, conversations, workstreams and counts out of the app, and its cards send no alerts. Nothing else changes, so it is up to date when you show it again. Alerts about the computer, such as a broken connection, always show. `GET /api/snapshot?includeHidden=1` answers with the hidden rows too.
 
-In **Workstreams** you can give a project another workspace from the menu on its row. That counts for this screen only. Cards and conversations stay where they are. To undo it, pick the one marked default.
+In **Workstreams** each workspace is a group, next to the groups that Dusk found and those you made there. You can move work to another group from the menu on its row. That counts for this screen only. Cards and conversations stay where they are. When you hide a workspace there, it is hidden everywhere.
 
 ## Linear, Jira, Plane and GitLab
 
@@ -55,9 +55,9 @@ A key still works, behind **Use a key instead**. You need one for Plane or GitLa
 
 ## Workstreams
 
-Connect Linear and Plane in **Settings** under **Connectors**, and the screen shows their issues. Until you connect one there, Dusk uses the key in its key file.
+Connect Linear and Plane in **Settings** under **Connectors**, and their issues stand under the work they belong to. Until you connect one there, Dusk uses the key in its key file.
 
-A GitHub account that you connect there adds the open pull requests that wait on you. Those are the reviews asked of you or your team, and your own once they have changes requested, failing checks or a merge conflict, or are approved or ready to merge. Of each kind Dusk looks at the 50 that changed last. One that names a listed issue goes under that issue. The others go to the project their repository belongs to, or get a row for the repository. The pull requests of the repositories you name below come in through the sign-in of the `gh` command.
+A GitHub account that you connect there adds the open pull requests that wait on you. Those are the reviews asked of you or your team, and your own once they have changes requested, failing checks or a merge conflict, or are approved or ready to merge. Of each kind Dusk looks at the 50 that changed last. One that names a listed issue goes under that issue. The others go to the workstream their repository belongs to. When several workstreams use that repository, they stand in one line at the end of the group. The pull requests of the repositories you name below come in through the sign-in of the `gh` command.
 
 | Setting | Goes in | Holds |
 |---|---|---|
