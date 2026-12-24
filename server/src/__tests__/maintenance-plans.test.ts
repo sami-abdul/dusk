@@ -207,6 +207,43 @@ describe('tidying plan at run time', () => {
     expect(next.settings.providerNote).toBe(NONE_NOTE);
   });
 
+  it('says in today\'s words why an earlier version\'s run failed, and passes over what is no run', () => {
+    const { store } = setup(() => null);
+    const said = [
+      ['The automation provider failed or timed out.', 'The plan gave no answer in time, or its program stopped with an error.'],
+      ['The model returned an invalid structured response.', 'The answer of the plan could not be read.'],
+      ['The selected automation provider is unavailable or unsupported.', 'Tidying could not start this plan. Check it in T3, or pick another plan.'],
+      ['Automation was interrupted.', 'Tidying was stopped before it was done.'],
+      ['This Codex uses a model provider or address that tidying cannot use. Pick another subscription.',
+        'This Codex uses a model provider or address that tidying cannot use. Pick another plan.'],
+    ];
+    const saved = JSON.parse(store.getMeta('automation_settings')!);
+    store.setMeta('automation_settings', JSON.stringify({
+      ...saved, tasks: saved.tasks.map((task: object, i: number) => ({ ...task, lastSummary: 7, lastError: said[i][0] })),
+      recentRuns: [null, 'a run', ...said.map(([error], i) => ({ id: String(i), summary: 7, error }))],
+    }));
+
+    const { tasks, recentRuns } = setup(() => null, store).automation.settings;
+    const now = said.map(([, words]) => [null, words]);
+    expect(recentRuns.map((run) => [run.summary, run.error])).toEqual(now);
+    expect(tasks.map((task) => [task.lastSummary, task.lastError])).toEqual(now.slice(0, tasks.length));
+  });
+
+  it('lets go of the note that no plan can serve, also one written while the product had another name', async () => {
+    const plans = () => [limits('claude-main', 40)];
+    const { automation, store } = setup(plans);
+    automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(config()) });
+    store.setMeta('automation_settings', JSON.stringify({
+      ...JSON.parse(store.getMeta('automation_settings')!),
+      providerNote: 'No T3 subscription can tidy right now, so only the fixed rules run. Oldname shows a card in Needs You until a plan can.',
+    }));
+
+    const next = setup(plans, store).automation;
+    expect(next.settings.providerNote).toBe('None of your plans can tidy right now. Oldname shows a card in Needs You until one can.');
+    await next.choosePlan();
+    expect(next.settings.providerNote).toBeNull();
+  });
+
   it('keeps a plan the operator picks while T3 is still answering', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });

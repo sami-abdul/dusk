@@ -162,6 +162,13 @@ describe('A tidying run can only answer', () => {
     fs.writeFileSync(at('settings.json'), '{');
     expect(await run()).toEqual(couldNot);
   });
+
+  it.each(['claudeAgent', 'codex'] as const)('names the disk and not the plan when it cannot write its own files: %s', async (driver) => {
+    profile(driver);
+    vi.stubEnv('TMPDIR', at('not-there'));
+    expect(await run()).toEqual({ ok: false, error: 'Tidying could not write its files on this computer. The disk may be full.' });
+    expect(fs.existsSync(at('started.json'))).toBe(false);
+  });
 });
 
 // On a Mac, Claude Code names its sign-in in the Keychain after the text of CLAUDE_CONFIG_DIR, and has

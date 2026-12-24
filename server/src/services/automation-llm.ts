@@ -21,9 +21,12 @@ export type LlmResult<T> = { ok: true; data: T } | { ok: false; error: string; r
 
 /** What the list of runs says of one that ended early. */
 export const INTERRUPTED = 'Tidying was stopped before it was done.';
-const NO_ANSWER = 'The plan gave no answer in time, or its program stopped with an error.';
+export const NO_ANSWER = 'The plan gave no answer in time, or its program stopped with an error.';
+export const UNREADABLE = 'The answer of the plan could not be read.';
 /** Nothing went out: T3 does not name a program for the plan, or it is not where T3 says. */
-const NOT_STARTED = 'Tidying could not start this plan. Check it in T3, or pick another plan.';
+export const NOT_STARTED = 'Tidying could not start this plan. Check it in T3, or pick another plan.';
+/** Nothing went out either, and no other plan would do better. */
+const NO_FILES = 'Tidying could not write its files on this computer. The disk may be full.';
 
 /** Why a call may not go out now, or null when it may. Called right before the process starts. */
 export type SendCheck = () => string | null;
@@ -134,12 +137,15 @@ export function codexRouting(settings: string): string[] | null {
   return args;
 }
 
+/** Codex settings that are there and cannot be read: nobody knows where a request would go. */
+class UnknownSettings extends Error {}
+
 async function codexSettings(file: string): Promise<string> {
   try {
     return await readFile(file, 'utf8');
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return '';
-    throw err;
+    throw new UnknownSettings();
   }
 }
 
@@ -230,10 +236,10 @@ export async function runStructuredLlm<T>(
     } catch {
       // Invalid or non-JSON results fail closed.
     }
-    return { ok: false, error: 'The answer of the plan could not be read.', sent: true, ...(answered ? { unusable: true } : {}) };
-  } catch {
+    return { ok: false, error: UNREADABLE, sent: true, ...(answered ? { unusable: true } : {}) };
+  } catch (error) {
     // Only what comes before the start can throw to here.
-    return { ok: false, error: signal?.aborted ? INTERRUPTED : NOT_STARTED };
+    return { ok: false, error: signal?.aborted ? INTERRUPTED : error instanceof UnknownSettings ? NOT_STARTED : NO_FILES };
   } finally {
     if (directory) await rm(directory, { recursive: true, force: true });
   }
