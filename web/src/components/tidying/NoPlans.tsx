@@ -27,8 +27,9 @@ export function NoPlans({ offer, checks, children }: {
       </p>
       <LeftOutPlans plans={listed} />
       <div className="plan-check">
-        {children}
+        {/* First, since on a phone the bar at the bottom covers what is below the button that was pressed. */}
         <CheckLine checking={checks.checking} at={checks.at} found={none ? 'No plan can tidy yet.' : undefined} />
+        {children}
       </div>
     </div>
   );
