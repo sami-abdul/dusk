@@ -761,7 +761,8 @@ describe('What a thread on another machine runs on', () => {
     const { status, snapshot } = await runOn('work', 'big', { options: { effort: 'high' } });
     expect([status, shown(snapshot)]).toEqual([200, ['work', 'big', { effort: 'high' }]]);
     expect(sent()).toEqual([['same-thread', { instanceId: 'work', model: 'big', options: [{ id: 'effort', value: 'high' }] }]]);
-    expect(inbox.store.listRecentAudit()).toContainEqual(expect.objectContaining({ action: 'switch_subscription', targetId: thread, summary: 'Switched thread to work (big)' }));
+    // Recent activity names the thread, and the plan as the list of that machine does.
+    expect(inbox.store.listRecentAudit()).toContainEqual(expect.objectContaining({ action: 'switch_subscription', targetId: thread, summary: 'Model set for Build a layout', detail: 'Work, Big, High' }));
     // Nobody wrote anything there.
     expect(studio.state.sent).toEqual([]);
     goOn();
@@ -803,7 +804,7 @@ describe('What a thread on another machine runs on', () => {
     const { studio, runOn, shown, sent } = await studioWith({ providerInstanceId: 'work', modelSelection: { model: 'big' }, status: 'running', latestRunId: 'run-9', activeRunId: 'run-9' });
     expect(await runOn('provider', 'model-1')).toEqual({ status: 409, error: 'The agent is at work in this thread. Change the plan or the model when it is done.' });
     expect(shown()).toEqual(['work', 'big', undefined]);
-    // T3 takes another model of the same plan at any time.
+    // Another model of the same plan needs no new session with some agents. T3 takes it meanwhile then.
     expect((await runOn('work', 'small')).status).toBe(200);
     studio.update(SHELL, { kind: 'thread.updated', thread: { ...studio.state.shell, status: 'completed', activeRunId: null } });
     expect((await runOn('provider', 'model-1')).status).toBe(200);
@@ -831,6 +832,13 @@ describe('What a thread on another machine runs on', () => {
     expect(await runOn('work', 'big')).toEqual({ status: 503, error: 'Studio cannot be reached right now.' });
     await inbox.online(studio);
     await vi.waitFor(() => expect(shown()).toEqual(['work', 'big', undefined]), PATIENT);
+  });
+
+  it('counts as set, also when Recent activity cannot take the entry', async () => {
+    const { inbox, runOn, sent } = await studioWith();
+    vi.spyOn(inbox.store, 'recordAudit').mockImplementation(() => { throw new Error('The disk is full.'); });
+    expect((await runOn('work', 'big')).status).toBe(200);
+    expect(sent()).toHaveLength(1);
   });
 
   it('is only shown while this device may read that T3, and not answer', async () => {

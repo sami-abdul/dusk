@@ -31,6 +31,11 @@ const WORDS_WAIT_MS = 5_000;
 
 /** A paired machine's thread as a card names it. */
 export const scoped = (environmentId: string, threadId: string) => '@' + environmentId + '/' + threadId;
+/** The machine and the thread in such a name, or null for T3's own ID alone, as a thread of this computer can have it. */
+export function unscoped(name: string): { environmentId: string; threadId: string } | null {
+  const [, environmentId, threadId] = /^@([^/]+)\/(.+)$/.exec(name) ?? [];
+  return environmentId && threadId ? { environmentId, threadId } : null;
+}
 /** The ask a linked card shows, by the ID it has in the ask store. */
 export const shownAsk = (source: Pick<LinkedSource, 'environmentId' | 'threadId' | 'askId'>) =>
   scoped(source.environmentId, source.threadId) + '/' + source.askId;

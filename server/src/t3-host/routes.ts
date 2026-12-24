@@ -23,7 +23,7 @@ import { EnvironmentAskStore, oldAsksUntil } from './asks.js';
 import { ConnectOffers } from './connect-offers.js';
 import { Connector, hasTailscale, onTailscale } from './connector.js';
 import type { Conversation } from './conversation.js';
-import { scoped, shownAsk, whyClosed } from './linked-cards.js';
+import { scoped, shownAsk, unscoped, whyClosed } from './linked-cards.js';
 import { linkedSource, type LinkedSource } from './linked-source.js';
 import { SILENT_MS as AWAY_MS, t3Health } from './machine-health.js';
 import type { NewThread, PickedPlan } from './new-thread.js';
@@ -1147,12 +1147,17 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     registerLocal: () => checkPass(true),
     /** The check the 15-second refresh runs for this device, which keeps to the waits between tries. */
     checkLocal: () => checkPass(false),
+    /** The title of a thread on a connected machine, by the name a page has for it: `@machine/thread`. */
+    titleOf(name: string): string | undefined {
+      const thread = unscoped(name);
+      return thread ? aggregate.lookup(thread.environmentId, thread.threadId)?.row.title : undefined;
+    },
     /** The conversation of a thread, by the name a page has for it: `@machine/thread`, or this device's by its own ID. */
     conversation(name: string): Conversation {
-      const [, id = config.t3EnvironmentId, thread = name] = /^@([^/]+)\/(.+)$/.exec(name) ?? [];
-      const adapter = hosts.get(id);
+      const linked = unscoped(name);
+      const adapter = hosts.get(linked?.environmentId ?? config.t3EnvironmentId);
       if (!adapter?.host.enabled) throw new HostError('This machine is not connected.', 404);
-      return adapter.conversation(threadId.parse(thread));
+      return adapter.conversation(threadId.parse(linked?.threadId ?? name));
     },
     /** The look at each machine's route in use, which runs every few seconds. */
     watchRoutes,

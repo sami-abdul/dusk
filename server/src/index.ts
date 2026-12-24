@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { T3_ASKS } from './t3-host/adapter.js';
 import { ANOTHER_ON_ITS_WAY, NO_WORD } from './t3-host/answer-question.js';
 import { REWORDED } from './t3-host/asks.js';
-import { scoped, whyClosed } from './t3-host/linked-cards.js';
+import { scoped, unscoped, whyClosed } from './t3-host/linked-cards.js';
 import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linked-source.js';
 import { refusalOf, type NewThread } from './t3-host/new-thread.js';
 import type { T3ProviderLimits } from './t3-host/provider-limits.js';
@@ -129,6 +129,7 @@ import { registerAccessRoutes } from './access/routes.js';
 import { SignIns } from './access/sign-ins.js';
 import { isHere } from './access/where-from.js';
 import { WrongTries } from './access/wrong-tries.js';
+import { cardCount, dayWords, planWords, pressed, sentFrom } from './activity.js';
 import { OwnDevices, type LetInAs } from './own-devices.js';
 import { draftNote, namesItsAsk, needsReplyContext, withReplyContext } from './services/reply-context.js';
 import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
@@ -170,7 +171,7 @@ import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, WorkstreamSource,
 } from './types.js';
 import { registerAlertRoutes } from './alert-routes.js';
-import { folderOf, isBeingUpdated, quote, readBuildId, readVersion } from './build-info.js';
+import { commandOf, folderOf, isBeingUpdated, readBuildId, readVersion } from './build-info.js';
 import { LinkedWork } from './comms/linked-work.js';
 import { registerCommsPeopleRoutes } from './comms/routes.js';
 import { CommsSummaries } from './comms/summaries.js';
@@ -1545,12 +1546,14 @@ export async function createApp(opts?: {
     if (sent) store.finalizeDispatchedReply(sent.id, null);
     const card = store.getCardById(cardId);
     const keptOpen = card?.status === 'open';
+    const askSuperseded = Boolean(card && sent && (itemsChanged || (card.askMessageId ?? null) !== sent.askMessageId));
     if (!wentOut(key) && reserveRequest(key, { retryUncertain: true })) {
       recordOutcome(key, 'confirmed');
       // The earlier try never heard that T3 took it, so nothing has told of it yet.
       store.recordAudit({
         action: { reply: 't3_reply', decide: 'card_decide', default: 'take_default' }[kind], targetType: 'card', targetId: cardId,
-        summary: `Replied to ${card?.threadTitle ?? sent?.threadId ?? cardId}`,
+        // A card that is open or shows another ask by now has the title of that one, which nobody answered.
+        summary: sentFrom[askSuperseded || keptOpen ? 'reply' : kind](card),
         detail: card?.kind === 'auth_grant' ? null : message.slice(0, 240),
       });
       if (sent) sync.emitTimelineUpdated({ threadIds: [sent.threadId], dbChanged: true, updatedAt: new Date().toISOString() });
@@ -1559,7 +1562,7 @@ export async function createApp(opts?: {
       ok: true,
       keptOpen,
       allResolved: !keptOpen,
-      askSuperseded: Boolean(card && sent && (itemsChanged || (card.askMessageId ?? null) !== sent.askMessageId)),
+      askSuperseded,
       dispatchedMessage: message,
       messageId: sent?.messageId ?? messageId,
       snapshot: sync.emitSnapshot(),
@@ -2149,7 +2152,7 @@ export async function createApp(opts?: {
 
   app.get('/api/about', async (_req, reply): Promise<AboutResponse> => {
     reply.header('Cache-Control', 'private, no-store');
-    return { version, updateCommand: `cd ${quote(folderOf(REPO_ROOT))} && sh scripts/update.sh` };
+    return { version, updateCommand: commandOf(folderOf(REPO_ROOT), 'update.sh') };
   });
 
   registerRestartRoutes(app, createRestarter({ close: () => app.close(), root: REPO_ROOT, ...opts?.restart }));
@@ -2532,7 +2535,7 @@ export async function createApp(opts?: {
         if (!sent) return reply;
         const shown = keptOpen ? stillShows(store.getCardById(id), card) : finish(card, unquotedMessage, sent.sentAt);
         store.recordAudit({
-          action: 't3_reply', targetType: 'card', targetId: id, summary: `Replied to ${card.threadTitle ?? card.threadId}`,
+          action: 't3_reply', targetType: 'card', targetId: id, summary: sentFrom.reply(card),
           detail: card.kind === 'auth_grant' ? null : finalMessage.slice(0, 240),
         });
         const snapshot = sync.emitSnapshot();
@@ -2830,7 +2833,7 @@ export async function createApp(opts?: {
           action: 't3_reply',
           targetType: 'card',
           targetId: card.id,
-          summary: `Replied to ${card.threadTitle ?? card.threadId}`,
+          summary: sentFrom.reply(card),
           detail: card.kind === 'auth_grant' ? null : finalMessage.slice(0, 240),
         });
       } catch (err) {
@@ -3132,7 +3135,7 @@ export async function createApp(opts?: {
         action: 'card_decide',
         targetType: 'card',
         targetId: card.id,
-        summary: `${resolvedNow ? 'Decided' : stillSameAsk ? 'Partially answered' : 'Dispatched reply (ask superseded)'} ${card.title.slice(0, 60)}`,
+        summary: resolvedNow || (!stillSameAsk && composed.allResolved) ? sentFrom.decide(card) : `Answered in part: ${card.title}`,
         detail: composed.message.slice(0, 280),
       });
 
@@ -3424,7 +3427,7 @@ export async function createApp(opts?: {
         action: 'take_default',
         targetType: 'card',
         targetId: card.id,
-        summary: `${stillSameAsk ? 'Accepted default on' : 'Dispatched default (ask superseded) on'} ${card.title}`,
+        summary: sentFrom.default(card),
         detail: dispatchMsg.slice(0, 280),
       });
       const snapshot = sync.emitSnapshot();
@@ -3501,8 +3504,10 @@ export async function createApp(opts?: {
       action: `card_${body.status}`,
       targetType: 'card',
       targetId: card.id,
-      summary: `Marked "${card.title.slice(0, 60)}" as ${body.status}`,
-      detail: body.rememberRule?.reason ?? body.note ?? body.snoozedUntil ?? null,
+      summary: pressed(body.status, card.title),
+      detail: createdRuleId
+        ? 'Cards like it are hidden from now on. The rule is in Settings.'
+        : body.snoozedUntil ?? body.note ?? null,
     });
 
     return { ok: true, createdRuleId, snapshot: sync.emitSnapshot() };
@@ -3583,8 +3588,8 @@ export async function createApp(opts?: {
       action: `batch_card_${body.status}`,
       targetType: 'card',
       targetId: res.updatedIds[0],
-      summary: `Updated ${res.updatedIds.length} card${res.updatedIds.length === 1 ? '' : 's'} to ${body.status}`,
-      detail: body.note ?? body.snoozedUntil ?? null,
+      summary: pressed(body.status, cardCount(res.updatedIds.length)),
+      detail: body.snoozedUntil ?? body.note ?? null,
     });
 
     return {
@@ -3628,12 +3633,12 @@ export async function createApp(opts?: {
 
     if (restoredCount > 0) {
       store.recordAudit({
-        action: 'batch_card_undo',
+        action: body.entries.length === 1 ? 'card_undo' : 'batch_card_undo',
         targetType: 'card',
         targetId: body.entries[0].id,
         summary: body.entries.length === 1
-          ? `Put "${store.getCardById(body.entries[0].id)?.title.slice(0, 60)}" back in ${CARD_TAB[body.entries[0].status]}`
-          : `Put ${restoredCount} card${restoredCount === 1 ? ' back where it was' : 's back where they were'}`,
+          ? `Back in ${CARD_TAB[body.entries[0].status]}: ${store.getCardById(body.entries[0].id)?.title}`
+          : `Put ${cardCount(restoredCount)} back where ${restoredCount === 1 ? 'it was' : 'they were'}`,
         detail: skippedCount > 0 ? `${skippedCount} had changed since and stayed as ${skippedCount === 1 ? 'it was' : 'they were'}` : null,
       });
     }
@@ -3653,7 +3658,8 @@ export async function createApp(opts?: {
     }
 
     const priorityRank = { low: 0, normal: 1, high: 2, urgent: 3 } as const;
-    if (body.remember && (card.threadId || card.sender)) {
+    const remembered = Boolean(body.remember && (card.threadId || card.sender));
+    if (remembered) {
       const matchField = card.threadId ? 'thread_id' : 'sender';
       const matchValue = card.threadId ?? card.sender ?? card.title;
       const isBoost = priorityRank[body.priority] >= priorityRank[card.basePriority];
@@ -3683,14 +3689,18 @@ export async function createApp(opts?: {
       action: 'priority_change',
       targetType: 'card',
       targetId: card.id,
-      summary: `Set priority to ${body.priority} on ${card.title.slice(0, 60)}`,
-      detail: body.remember ? 'Saved preference rule' : 'One-off override',
+      summary: `Priority set to ${body.priority}: ${card.title}`,
+      detail: remembered ? 'Remembered for future asks from this source.' : null,
     });
 
     return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
   // ---- Thread Start, Inspect, Configure (Subscription/Model switch) & Lane ----
+
+  /** What Recent activity calls a thread. */
+  const threadName = (threadId: string) =>
+    store.listWorkstreams().find((w) => w.threadId === threadId)?.title ?? environments.titleOf(threadId) ?? 'a thread';
 
   /** The machine a list of plans is asked for, or null for this computer as its files and its `t3` command describe it. */
   function planMachine(query: unknown) {
@@ -4076,7 +4086,7 @@ export async function createApp(opts?: {
       if (!result.ok) return reply.code(result.timedOut ? 504 : 502).send({ error: result.error });
       try {
         store.recordAudit({
-          action: 'settle_thread', targetType: 'thread', targetId: threadId, summary: 'Settled thread in T3', detail: null,
+          action: 'settle_thread', targetType: 'thread', targetId: threadId, summary: `Settled in T3: ${threadName(threadId)}`, detail: null,
         });
       } catch {
         console.warn('[threads/settle] Could not record settlement in the audit log');
@@ -4098,19 +4108,27 @@ export async function createApp(opts?: {
     options: modelOptions,
     skipSync: z.boolean().optional().default(false),
   });
-  const noteRunsOn = (threadId: string, { provider, model }: z.infer<typeof runsOn>) => store.recordAudit({
-    action: 'switch_subscription', targetType: 'thread', targetId: threadId, summary: `Switched thread to ${provider} (${model})`, detail: null,
-  });
+  function noteRunsOn(threadId: string, picked: z.infer<typeof runsOn>, plans: ProviderCatalogEntry[]) {
+    try {
+      store.recordAudit({
+        action: 'switch_subscription', targetType: 'thread', targetId: threadId,
+        summary: `Model set for ${threadName(threadId)}`, detail: planWords(plans, picked),
+      });
+    } catch (err) {
+      console.warn('[threads/configure] recordAudit failed after T3 took the change:', err);
+    }
+  }
 
   app.post('/api/threads/:threadId/configure', async (req, reply) => {
     const { threadId } = req.params as { threadId: string };
-    const [, environmentId, thread] = /^@([^/]+)\/(.+)$/.exec(threadId) ?? [];
-    if (environmentId && thread) {
+    const linked = unscoped(threadId);
+    if (linked) {
       // Its own T3 takes the change, for the plans of that machine.
+      const { environmentId } = linked;
       const picked = runsOn.parse(req.body);
-      await environments.setModel(environmentId, thread, picked, (plans) =>
+      await environments.setModel(environmentId, linked.threadId, picked, (plans) =>
         validateOptionsAgainstCatalog(plansOn(environmentId, plans), picked.provider, picked.model, picked.options).ok);
-      noteRunsOn(threadId, picked);
+      noteRunsOn(threadId, picked, plansOn(environmentId, environments.machinePlans(environmentId)?.plans ?? []));
       return { ok: true, snapshot: sync.emitSnapshot() };
     }
     if (!isValidThreadId(threadId)) {
@@ -4144,7 +4162,7 @@ export async function createApp(opts?: {
       return reply.code(502).send({ error: res.stderr || 'Failed to configure thread' });
     }
     store.updateWorkstreamProvider(threadId, body.provider, body.model, body.options);
-    noteRunsOn(threadId, body);
+    noteRunsOn(threadId, body, catalogService.getCachedCatalog(store));
     const snapshot = body.skipSync ? sync.emitSnapshot() : await sync.syncNow(false, { accounts: false });
     return { ok: true, snapshot };
   });
@@ -4194,7 +4212,7 @@ export async function createApp(opts?: {
       action: 'switch_lane',
       targetType: 'thread',
       targetId: threadId,
-      summary: `Switched thread lane to ${body.lane}`,
+      summary: `Lane set to ${body.lane} for ${threadName(threadId)}`,
       detail: null,
     });
     const snapshot = await sync.syncNow(false, { accounts: false });
@@ -4519,20 +4537,6 @@ export async function createApp(opts?: {
         }
       }
 
-      try {
-        store.recordAudit({
-          action: 't3_pending_request_respond',
-          targetType: 'thread',
-          targetId: threadId,
-          summary: stillPending
-            ? 'Submitted answer to pending T3 question (still pending in T3)'
-            : 'Answered pending T3 question',
-          detail: null,
-        });
-      } catch (err) {
-        console.warn('[requests/respond] recordAudit failed:', err);
-      }
-
       return result(200, {
         ok: true,
         resolved: !stillPending,
@@ -4636,7 +4640,17 @@ export async function createApp(opts?: {
         if (isOut) sync.emitSnapshot();
         return refuse(error.status, error.message, isOut);
       }
-      if (!told) return { ok: true, snapshot: sync.emitSnapshot() };
+      const noted = (detail: string | null) => {
+        try {
+          store.recordAudit({ action: 't3_question_answered', targetType: 'card', targetId: id, summary: sentFrom.decide(card), detail });
+        } catch (err) {
+          console.warn('[cards/answer] recordAudit failed after the answer went out:', err);
+        }
+      };
+      if (!told) {
+        noted('T3 still shows the question.');
+        return { ok: true, snapshot: sync.emitSnapshot() };
+      }
       const { environmentId, threadId } = source ?? { environmentId: config.t3EnvironmentId, threadId: card.threadId };
       store.answers.settle(card.threadId, requestId);
       const fresh = store.getCardById(id);
@@ -4651,8 +4665,7 @@ export async function createApp(opts?: {
         });
       }
       if (isSame) environments.answered({ environmentId, threadId, askId: requestId });
-      store.recordAudit({ action: 't3_question_answered', targetType: 'card', targetId: id,
-        summary: `Answered a question of ${card.threadTitle ?? card.threadId}`, detail: null });
+      noted(null);
       sync.emitTimelineUpdated({ threadIds: [card.threadId], dbChanged: true, updatedAt: new Date().toISOString() });
       return { ok: true, snapshot: sync.emitSnapshot() };
     } finally {
@@ -4924,7 +4937,7 @@ export async function createApp(opts?: {
             action: 'draft_revision',
             targetType: 'comms',
             targetId: item.id,
-            summary: `Requested revision on draft for ${item.contact}`,
+            summary: `Asked for changes to the draft for ${item.contact}`,
             detail: note,
           });
         } catch (err) {
@@ -5049,7 +5062,7 @@ export async function createApp(opts?: {
           action: `comms_${body.action}`,
           targetType: 'comms',
           targetId: item.id,
-          summary: `${body.action === 'approved_sent' ? 'Confirmed sent' : arrived ? 'Answered' : 'Archived'}: ${item.contact}`,
+          summary: `${body.action === 'approved_sent' ? 'Marked sent' : arrived ? 'Answered' : 'Archived'}: ${item.contact}`,
           detail: item.channel,
         });
       } catch (err) {
@@ -5107,7 +5120,7 @@ export async function createApp(opts?: {
         close: z.boolean().optional(),
         dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       })
-      .refine((v) => v.close !== undefined || v.dueDate !== undefined, {
+      .refine((v) => v.close || v.dueDate !== undefined, {
         message: 'Must provide close or dueDate',
       })
       .parse(req.body);
@@ -5144,10 +5157,8 @@ export async function createApp(opts?: {
       action: body.close ? 'tracker_close' : 'tracker_reschedule',
       targetType: 'tracker',
       targetId: item.issueKey,
-      summary: body.close
-        ? `Closed ${item.issueKey} on ${item.source}`
-        : `Moved ${item.issueKey} due date to ${body.dueDate}`,
-      detail: item.title,
+      summary: `${body.dueDate && !body.close ? `Due ${dayWords(body.dueDate)}` : 'Closed'}: ${item.issueKey} ${item.title}`,
+      detail: null,
     });
     return { ok: true, snapshot: sync.trackerItemChanged(item, body) };
   });
