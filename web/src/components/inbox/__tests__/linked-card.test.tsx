@@ -195,7 +195,7 @@ describe('the card of a paired machine', () => {
 
     // Away again, with nothing else going on: what was read stays, and the line above it says why there is no more.
     read = cannotRead;
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const passes = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
     const show = async (card: InboxCard) => {
       let shown = false;
@@ -215,11 +215,17 @@ describe('the card of a paired machine', () => {
     expect(page.markup()).not.toContain('data-thread-state="error"');
     read = cannotRead;
     await show(away);
-    read = () => json({ ok: true, threadId: '@studio/colours', messages: TALK, activeRun: null });
+    const works = () => json({ ok: true, threadId: '@studio/colours', messages: TALK, activeRun: { runId: 'run-1', status: 'running', startedAt: at(12) } });
+    read = works;
     await show(linkedCard());
-    read = cannotRead;
-    await passes(10_000);
-    expect(page.markup()).not.toContain('data-thread-state="error"');
+    // The same while the agent works, when the page looks for news all the time.
+    for (const looks of [cannotRead, works, cannotRead]) {
+      read = looks;
+      await passes(2_500);
+      expect(page.markup()).not.toContain('data-thread-state="error"');
+    }
+    await passes(2_500);
+    expect(words(page.markup())).toContain('Could not refresh this thread. Showing saved messages.');
   });
 
   it('sends a reply again that failed before the link brought the card, and leaves its words out of the box', async () => {

@@ -72,8 +72,6 @@ import { cn } from '@/lib/utils';
 import { useThreadTimeline } from './useThreadTimeline';
 
 const HIDE_TITLE = "Why didn't this need you?";
-/** How long a machine has to be away before an open card says so in a line of its own. */
-const AWAY_MS = 3_000;
 const STATUS_LABELS: Record<InboxCard['status'], string> = {
   open: 'Open',
   snoozed: 'Snoozed',
@@ -306,11 +304,8 @@ export function CardDetail({
   useEffect(() => {
     if (wasStale.current === stale) return;
     wasStale.current = stale;
-    // What could not be read while the machine was away is read as soon as it is back.
-    if (!stale) return void refreshTimeline();
-    // While it is away a read fails, and the page says why. A connection that comes right back needs no such line.
-    const timer = setTimeout(() => void refreshTimeline(), AWAY_MS);
-    return () => clearTimeout(timer);
+    // While the machine is away the reads fail, and the page says why. As soon as it is back they work again.
+    void refreshTimeline();
   }, [stale, refreshTimeline]);
   const decision = useDecisionDraft(card);
   const cardRef = useRef(card);

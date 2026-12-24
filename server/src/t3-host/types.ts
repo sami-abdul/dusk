@@ -56,11 +56,17 @@ const TOKEN = '(?:' + [
   String.raw`gh[pousr]_[A-Za-z0-9]{30,}`, String.raw`github_pat_\w{22,}`, String.raw`glpat-[\w-]{20,}`, String.raw`npm_[A-Za-z0-9]{36}`,
   String.raw`sk-(?=[\w-]*\d)[\w-]{20,}`, String.raw`[prs]k_(?:live|test)_[A-Za-z0-9]{16,}`, String.raw`xox[abposr]-[\w-]{10,}`,
   String.raw`AIza[\w-]{35}`, String.raw`ya29\.[\w-]{20,}`, String.raw`(?:AKIA|ASIA)[A-Z0-9]{16}`, String.raw`lin_(?:api|oauth)_[A-Za-z0-9]{20,}`,
-  String.raw`plane_api_[A-Za-z0-9]{20,}`, String.raw`eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+`,
+  String.raw`plane_api_[A-Za-z0-9]{20,}`, String.raw`eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+`, String.raw`xapp-[\w-]{20,}`, String.raw`hf_[A-Za-z0-9]{30,}`,
+  String.raw`SG\.[\w-]{16,}\.[\w-]{16,}`, String.raw`whsec_[\w+/=]{24,}`, String.raw`shp(?:at|ca|pa|ss)_[A-Za-z0-9]{32}`,
+  String.raw`do[opr]_v1_[a-f0-9]{40,}`, String.raw`dckr_[op]at_[\w-]{20,}`, String.raw`pypi-[\w-]{50,}`, String.raw`tskey-[\w-]{20,}`,
+  String.raw`ntn_[A-Za-z0-9]{30,}`, String.raw`gsk_[A-Za-z0-9]{40,}`, String.raw`\d{8,10}:AA[\w-]{30,}`,
 ].join('|') + ')';
+/** A private key, also one that was cut off before its last line. */
+const KEY = String.raw`-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----`
+  + String.raw`(?:(?:(?!-----BEGIN )[^])*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|(?:(?:\s|\\n)+[\w+/=]{20,})+)`;
 /** A web address, which a list with commas can go on after, a private key, or a token. */
 const SECRETS = new RegExp(String.raw`https?://(?:[^\s<>"'\x60()[\]{}\\|,;]|[,;](?!${TOKEN}))+`
-  + String.raw`|-----BEGIN [A-Z ]*PRIVATE KEY-----[^]*?-----END [A-Z ]*PRIVATE KEY-----|\b${TOKEN}`, 'g');
+  + String.raw`|${KEY}|\b${TOKEN}`, 'g');
 /**
  * What was said in a thread. Tokens and keys in it are hidden, as T3's history reader does for this computer. A link
  * keeps what it carries, since it leads nowhere without, except for a password or a token before its host.

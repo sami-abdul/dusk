@@ -184,9 +184,13 @@ describe('Slice 2 — Web timeline SSE refresh, polling across progress updates,
     // After much news they come so again. What was said in between may be missing, so the person keeps what was there.
     const before = [...rows];
     rows.push(...['f', 'g', 'h'].map((id) => makeMsg({ id })));
-    fetchPage.mockResolvedValueOnce({ messages: rows.slice(-2), more: true });
-    await ctrl.refresh();
-    expect(ctrl.getState()).toMatchObject({ error: 'refresh', messages: before });
+    for (const error of [null, 'refresh']) {
+      fetchPage.mockResolvedValueOnce({ messages: rows.slice(-2), more: true });
+      await ctrl.refresh();
+      expect(ctrl.getState()).toMatchObject({ error, messages: before });
+      // One look that fails is tried again before the page says so.
+      expect(ctrl.isPolling()).toBe(error === null);
+    }
     await ctrl.refresh();
     expect(ctrl.getState()).toMatchObject({ error: null, messages: rows });
     ctrl.dispose();

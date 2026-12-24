@@ -102,7 +102,7 @@ const once = (all: { id: string }[]) => new Set(all.map((one) => one.id)).size =
  * Everything T3 can say about a thread. What a read did not ask for is there as an empty list. A turn that runs
  * comes with all its messages, and those from before the thread's newest part stand after all others.
  */
-const longThreadRead = z.object({
+export const longThreadRead = z.object({
   thread, runtimeRequests: z.array(threadRequest),
   runs: z.array(threadRun).refine((all) => all.every((run, i) => i === 0 || all[i - 1].ordinal < run.ordinal), 'come in the order they were asked for'),
   messages: z.array(threadMessage).refine(once, 'come once each'),

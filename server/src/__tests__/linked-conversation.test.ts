@@ -236,10 +236,14 @@ describe('The conversation of a thread on another machine', () => {
 
   it('hides the tokens and keys in what was said, near and far back and on the card, and leaves links and words', async () => {
     const some = 'a1B2'.repeat(10);
+    const key = (what: string) => [`-----BEGIN ${what}-----`, some, `-----END ${what}-----`].join('\n');
     const hidden = ['ghp_' + some, 'sk-' + 'proj-' + some, 'xoxb-' + some, 'AKIA' + 'A1B2'.repeat(4), 'eyJ' + [some, some, some].join('.'),
-      `-----BEGIN ${'PRIVATE'} KEY-----\n${some}\n-----END ${'PRIVATE'} KEY-----`];
+      'xapp-' + '1-' + some, 'hf_' + some, ['SG', some, some].join('.'), 'whsec_' + some + '=', 'shpat_' + some.slice(8), 'dop_v1_' + some.toLowerCase(),
+      'dckr_' + 'pat_' + some, 'pypi-' + some + some, 'tskey-' + 'auth-' + some, 'ntn_' + some, 'gsk_' + some, '1234567890:AA' + some,
+      key('PRIVATE' + ' KEY'), key('PGP PRIVATE' + ' KEY BLOCK'), key('PRIVATE' + ' KEY').split('\n').slice(0, 2).join('\n'),
+      key('PRIVATE' + ' KEY').split('\n').slice(0, 2).join('\\n')];
     const kept = [`https://files.example/report?token=${'ghp_' + some}`, `https://files.example/sign-in?scope=read,write&state=${hidden[4]}`,
-      'task-list-of-2026-with-many-words', 'pk_orders_of_2026_by_customer', some.toLowerCase()];
+      'task-list-of-2026-with-many-words', 'pk_orders_of_2026_by_customer', some.toLowerCase(), `-----BEGIN ${'PRIVATE'} KEY----- in its first line`];
     // A token next to an address is no part of it, whatever stands between them.
     const beside = (token: string) => [`{"url":"https://api.example","token":"${token}"}`, `live,https://api.example,${token}`,
       `|https://api.example|${token}|`, `[the page](https://api.example)${token}`, `https://deploy:${token}@git.example/shop.git`,
@@ -379,7 +383,8 @@ describe('The conversation of a thread on another machine', () => {
     const { messages } = hold(t3, 'launch', 4);
     t3.state.window = 6;
     let arrives = () => {};
-    t3.state.parts = new Promise((done) => { arrives = done; });
+    const line = new Promise<void>((done) => { arrives = done; });
+    t3.state.parts = () => line;
     const d = await dusk(t3);
     await d.shows('Launch the site');
     const newest = async () => {
@@ -401,6 +406,34 @@ describe('The conversation of a thread on another machine', () => {
     arrives();
     expect(texts((await earlier).messages)).toEqual(texts(messages.slice(0, -7)));
     expect(await newest()).toEqual({ more: undefined, shown: texts(messages.slice(-16)) });
+  });
+
+  it('shows all that a run has said while what was before it does not come, also after long work without a word', async () => {
+    const t3 = await anotherMachine();
+    const { messages, runs } = hold(t3, 'launch', 3);
+    Object.assign(runs[2], { status: 'running', completedAt: null });
+    t3.state.work.set(messages.at(-1)!.id, 30);
+    t3.state.window = 12;
+    const d = await dusk(t3);
+    await d.shows('Launch the site');
+    const newest = async () => {
+      const { status, more, messages: shown } = await read(d, '@studio/launch');
+      return { status, more, shown: texts(shown) };
+    };
+
+    // T3's newest part holds nothing but commands. The one before it fails, and then it hangs.
+    const whatTheRunSaid = { status: 200, more: true, shown: texts(messages.slice(-5)) };
+    t3.state.parts = async (kind) => { if (kind === 'history') throw new Error('No answer'); };
+    expect([await newest(), await newest()]).toEqual([whatTheRunSaid, whatTheRunSaid]);
+    Object.assign(CONVERSATION_BOUNDS, { newestMs: 200 });
+    let arrives = () => {};
+    const line = new Promise<void>((done) => { arrives = done; });
+    t3.state.parts = async (kind) => (kind === 'history' ? line : undefined);
+    expect(await newest()).toEqual(whatTheRunSaid);
+
+    arrives();
+    Object.assign(CONVERSATION_BOUNDS, { slowMs: 0 });
+    expect(await newest()).toEqual({ status: 200, more: undefined, shown: texts(messages) });
   });
 
   it('has no gap when a part failed and more was said since, in the middle of long work', async () => {

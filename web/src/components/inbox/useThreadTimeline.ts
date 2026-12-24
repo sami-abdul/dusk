@@ -130,8 +130,13 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
   let epoch = 0;
 
   let loaded = Boolean(cached);
-  /** The last read got no answer. The page says so on its own line, and reads go on until one succeeds. */
-  let unanswered = false;
+  /** The last read worked. */
+  let worked = false;
+  /**
+   * The last read got no answer, which the page says on its own line, or it was the first to fail after one that
+   * worked, as when a connection comes right back. Reads go on until one succeeds.
+   */
+  let again = false;
   let disposed = false;
   let pendingEarlier = false;
   let inFlight = false;
@@ -168,7 +173,7 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
     const shouldPoll = Boolean(
       !disposed &&
         threadId &&
-        (effectiveActiveRun() !== null || hasQueuedMessages() || awaitingReply || unanswered)
+        (effectiveActiveRun() !== null || hasQueuedMessages() || awaitingReply || again)
     );
     if (shouldPoll) {
       if (pollTimer === null) {
@@ -246,7 +251,8 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       earlier = (trim || page.length === limit || res.more) && earlier !== 'none' ? 'more' : 'none';
       cache.set(threadId, { messages, activeRun: rawActiveRun, exhausted: earlier === 'none' });
       state = 'ready';
-      unanswered = false;
+      worked = true;
+      again = false;
       if (error !== 'earlier' || earlier === 'none') error = null;
       if (!loaded) {
         loaded = true;
@@ -256,11 +262,12 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       emit();
     } catch (err) {
       if (disposed || gen !== readGeneration) return;
-      unanswered = err instanceof NoAnswerError;
+      again = err instanceof NoAnswerError || worked;
+      worked = false;
       if (!loaded) {
         error = 'initial';
         state = 'error';
-      } else if (!unanswered) error = 'refresh';
+      } else if (!again) error = 'refresh';
       syncPolling();
       emit();
     } finally {

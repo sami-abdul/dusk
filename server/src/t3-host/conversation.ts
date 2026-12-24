@@ -138,7 +138,7 @@ export class Conversation {
       };
       let more = false;
       try {
-        await this.readBack(() => there().length >= limit, () => !before && there().length > 0);
+        await this.readBack(asked, () => there().length >= limit, () => !before && there().length > 0);
       } catch (error) {
         // The newest messages show without the ones before them, which the page can ask for again.
         if (before || !there().length) throw error;
@@ -160,7 +160,7 @@ export class Conversation {
     return this.next(async (asked) => {
       const line = () => [...this.lines, ...this.waiting].find((l) => l.id === id);
       if (!line()) await this.readNewest(asked);
-      await this.readBack(() => Boolean(line()));
+      await this.readBack(asked, () => Boolean(line()));
       const found = line();
       return found ? { ...found, text: found.text.slice(0, WHOLE_TEXT), truncated: found.text.length > WHOLE_TEXT } : null;
     });
@@ -181,17 +181,15 @@ export class Conversation {
     const began = now();
     const newest = await this.reader.newest();
     const { said, waiting } = newestLines(newest);
-    const named = new Set(said.map((line) => line.id));
-    const meets = this.lines.findIndex((line) => named.has(line.id));
-    if (meets >= 0) {
-      // What is known to come after that and is not among them was taken out in T3.
-      this.lines = [...this.lines.slice(0, meets), ...said].sort(inOrder);
-    } else if (said.length || began - this.newestAt >= CONVERSATION_BOUNDS.silentMs) {
-      // Between them and what is known there may be more, so it starts over from the end.
-      this.lines = said;
-      this.cursor = undefined;
+    if (said.length || began - this.newestAt >= CONVERSATION_BOUNDS.silentMs) {
+      const named = new Set(said.map((line) => line.id));
+      const meets = this.lines.findIndex((line) => named.has(line.id));
+      // When none of them is known, there may be more in between, so it starts over from the end.
+      if (meets < 0) this.cursor = undefined;
+      // What is known to come after the first of them and is not among them was taken out in T3.
+      this.lines = [...this.lines.slice(0, Math.max(meets, 0)), ...said].sort(inOrder);
+      this.newestAt = began;
     }
-    if (meets >= 0 || this.cursor === undefined) this.newestAt = began;
     this.waiting = waiting;
     this.activeRun = workingRun(newest, this.activeRun);
     this.readAt = began;
@@ -201,7 +199,7 @@ export class Conversation {
    * Reads the parts before, one after the other, until there is enough or nothing is before them. With `newest`
    * there is something to show without them, so it does not wait long.
    */
-  private async readBack(enough: () => boolean, newest = () => false) {
+  private async readBack(asked: number, enough: () => boolean, newest = () => false) {
     const { newestMs, readBackMs, slowMs } = CONVERSATION_BOUNDS;
     const began = now();
     while (!enough() && this.cursor !== null) {
@@ -214,8 +212,11 @@ export class Conversation {
         const part = await this.reader.part(this.cursor ?? null, short ? left : undefined);
         const lines = partLines(part);
         const named = new Set(lines.map((line) => line.id));
-        // The part at the end stands next to what is known only when they share a message.
-        const known = this.cursor !== undefined || this.lines.some((line) => named.has(line.id)) ? this.lines : [];
+        // The part at the end stands next to what is known when they share a message. After long work it names none,
+        // and then stands next to what T3 has just given as the newest.
+        const meets = this.cursor !== undefined || this.lines.some((line) => named.has(line.id))
+          || (!lines.length && this.newestAt >= asked);
+        const known = meets ? this.lines : [];
         const ids = new Set(known.map((line) => line.id));
         this.lines = [...lines.filter((line) => !ids.has(line.id)), ...known].sort(inOrder);
         this.cursor = part.cursor;
