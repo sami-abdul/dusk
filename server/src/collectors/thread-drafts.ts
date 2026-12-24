@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import type { DraftLaterActivity } from '@dusk/shared';
-import { asCollectedText, beforeCut, isCut } from '@dusk/shared/long-text';
+import { beforeCut, isCut } from '@dusk/shared/long-text';
 import { normalizeCommsChannel } from '../db.js';
+import { readableText } from '../long-texts.js';
 import type { CommsItem } from '../types.js';
 import { maskCount, sameStart, sameWords } from './masked-words.js';
 import {
@@ -276,7 +277,7 @@ export type DraftCheck =
 
 /** Whether a message holds this draft, as T3 has it or as the collector shortens it. */
 export const holdsDraft = (text: string, draft: Omit<CheckedDraft, 'threadId' | 'sourceMessageId'>): boolean =>
-  [asCollectedText(text), text].some((t) => extractDraftBlocks(t).some((d) => forSame(d, draft) && hasWords(d, String(draft.fullText ?? ''))));
+  [readableText(text), text].some((t) => extractDraftBlocks(t).some((d) => forSame(d, draft) && hasWords(d, String(draft.fullText ?? ''))));
 
 /**
  * Candidate rows read per kind, newest first. One more is read to tell a full list from a short one:
@@ -322,9 +323,9 @@ export function judgeDraft(draft: CheckedDraft, source: { text: string | null; l
   // them, since SQLite's lower() and a plain search miss names outside ASCII.
   const draftRows = pick('draft');
   const firstLine = (body: string) => excerptOf(body.split('\n').find((l) => l.trim()) ?? '');
-  const newerDraft = draftRows.slice(0, LATER_CANDIDATES).find((r) => extractDraftBlocks(asCollectedText(r.text)).some(forThem));
+  const newerDraft = draftRows.slice(0, LATER_CANDIDATES).find((r) => extractDraftBlocks(readableText(r.text)).some(forThem));
   if (newerDraft) {
-    const newer = extractDraftBlocks(asCollectedText(newerDraft.text)).find(forThem)!;
+    const newer = extractDraftBlocks(readableText(newerDraft.text)).find(forThem)!;
     found.push({
       reason: 'draft', messageId: newerDraft.id, excerpt: firstLine(newer.body),
       at: newerDraft.at, row: newerDraft.row, contact: newer.contact, channel: normalizeCommsChannel(newer.channel),
@@ -333,7 +334,7 @@ export function judgeDraft(draft: CheckedDraft, source: { text: string | null; l
     // More later drafts than one read holds, none of them for this person and channel: an older one
     // might be. Ask about the newest rather than send.
     const r = draftRows[0];
-    const shown = extractDraftBlocks(asCollectedText(r.text))[0];
+    const shown = extractDraftBlocks(readableText(r.text))[0];
     found.push({
       reason: 'draft', messageId: r.id, excerpt: shown ? firstLine(shown.body) : null, at: r.at, row: r.row,
       ...(shown ? { contact: shown.contact, channel: normalizeCommsChannel(shown.channel) } : {}),
@@ -341,7 +342,7 @@ export function judgeDraft(draft: CheckedDraft, source: { text: string | null; l
   }
   const doneRows = pick('done');
   const done = doneRows.slice(0, LATER_CANDIDATES).find((r) =>
-    parseClosingBlock(asCollectedText(r.text), r.at ?? undefined)?.state === 'DONE');
+    parseClosingBlock(readableText(r.text), r.at ?? undefined)?.state === 'DONE');
   // As above: a full list with no DONE in it asks about its newest row.
   const doneRow = done ?? (doneRows.length > LATER_CANDIDATES ? doneRows[0] : undefined);
   if (doneRow) found.push({ reason: 'done', messageId: doneRow.id, excerpt: null, at: doneRow.at, row: doneRow.row });

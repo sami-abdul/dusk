@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { asCollectedText } from '@dusk/shared/long-text';
 import { isOver, isScheduledPrompt, parseClosingBlock } from '../collectors/t3.js';
 import type { Store } from '../db.js';
+import { readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
 import type { Message, Run } from './types.js';
 
@@ -656,14 +656,14 @@ export function markOf(message: Message): MessageMark {
   const human = message.role === 'user' && message.createdBy !== 'agent' && message.createdBy !== 'system' && !isScheduledPrompt(message.id);
   const finished = message.role === 'assistant' && !message.streaming;
   const writtenAt = message.createdAt ?? message.updatedAt;
-  const closing = finished ? parseClosingBlock(message.text, writtenAt) : null;
+  const closing = finished ? parseClosingBlock(readableText(message.text), writtenAt) : null;
   const draft = finished && message.text.includes('**Draft for');
   // A person's message counts from when it was written; an ask from when it was finished.
   return {
     id: message.id, updatedAt: message.updatedAt, writtenAt, finishedAt: message.updatedAt,
     at: time(human ? writtenAt : message.updatedAt),
     human, agent: message.role === 'assistant', streaming: Boolean(message.streaming), closing, draft,
-    text: closing || draft ? message.text : message.role === 'user' ? asCollectedText(message.text) : null,
+    text: closing || draft ? message.text : message.role === 'user' ? readableText(message.text) : null,
     runId: message.runId ?? null,
   };
 }

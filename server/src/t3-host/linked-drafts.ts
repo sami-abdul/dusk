@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
-import { asCollectedText } from '@dusk/shared/long-text';
 import { localHistoryState } from '../adapters/t3-history.js';
 import { draftNames, waitingDrafts, type DraftMessage, type DraftThread, type StoredDraft } from '../collectors/thread-drafts.js';
 import { evaluateT3ThreadAsks, matchDispatchedReplies } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
+import { readableText } from '../long-texts.js';
 import type { CommsItem, InboxCard, RuntimeConfig } from '../types.js';
 import { asBegun, isTakenBack, time, type MessageMark, type ThreadEvidence } from './asks.js';
 import { scoped } from './linked-cards.js';
@@ -163,7 +163,7 @@ export class LinkedDrafts {
     const { threadId } = thread;
     const messages = asBegun(marks).map((m): DraftMessage => ({
       message_id: m.id, role: m.agent ? 'assistant' : 'user', created_by: m.human ? 'user' : 'agent',
-      created_at: m.writtenAt, msg_updated_at: m.updatedAt, text: asCollectedText(m.text!), run_id: m.runId,
+      created_at: m.writtenAt, msg_updated_at: m.updatedAt, text: readableText(m.text!), run_id: m.runId,
     }));
     const sent = this.store.getRecentDispatchedReplies(14, threadId).get(threadId)?.filter((one) => !takenBack.has(one.messageId ?? ''));
     const notes = matchDispatchedReplies(messages, sent, true);

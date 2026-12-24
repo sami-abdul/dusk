@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
 import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, type ThreadOrigin } from '../config.js';
+import { cutText, keeping, readableText, shortTitle, withoutLongBlanks } from '../long-texts.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
 import { isImplicitReferenceApproval, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
@@ -19,7 +20,7 @@ import {
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { readTogether, type Row } from './t3-joined-reads.js';
 import { KeptThreads, T3_READ_ALL_MS } from './t3-kept-threads.js';
-import { asCollectedText, asCut, beforeCut, CUT_MARK } from '@dusk/shared/long-text';
+import { asCut, beforeCut, CUT_MARK } from '@dusk/shared/long-text';
 import type {
   ActiveRunInfo,
   CardKind,
@@ -144,7 +145,7 @@ function splitInlineNumbered(text: string): string[] | null {
   for (let i = 0; i < matches.length; i++) {
     const start = (matches[i].index ?? 0) + matches[i][0].length;
     const end = i + 1 < matches.length ? (matches[i + 1].index ?? trimmed.length) : trimmed.length;
-    const seg = trimmed.slice(start, end).replace(/[;\s]+$/, '').trim();
+    const seg = trimmed.slice(start, end).replace(/(?<![;\s])[;\s]+$/, '').trim();
     if (seg) parts.push(seg);
   }
   // If any intermediate segment ends with "or" / "vs", this is a single-question choice list, not N decisions
@@ -262,7 +263,7 @@ function extractBodyNumberedDecisions(
             /^(?:[-*]\s+)?\*\*(?:Proposed\s+)?Default(?:\s+action)?:\*\*\s*(.+)$/i
           );
         if (defLineMatch && rawDefault === null && defLineMatch[1].trim().length > 0) {
-          rawDefault = defLineMatch[1].replace(/^\*+|\*+$/g, '').trim();
+          rawDefault = defLineMatch[1].replace(/^\*+|(?<!\*)\*+$/g, '').trim();
           explicitDefaultCount++;
           readingWrappedDefault = true;
           continue;
@@ -272,7 +273,7 @@ function extractBodyNumberedDecisions(
           rawDefault !== null &&
           !/^(?:[-*]\s+|#{1,3}\s+|(?:Deadline|Context|Note|Why|Risk|Impact|Option)\s*:)/i.test(trimmedSub)
         ) {
-          rawDefault = `${rawDefault} ${trimmedSub.replace(/^\*+|\*+$/g, '').trim()}`.trim();
+          rawDefault = `${rawDefault} ${trimmedSub.replace(/^\*+|(?<!\*)\*+$/g, '').trim()}`.trim();
           continue;
         }
         readingWrappedDefault = false;
@@ -384,8 +385,9 @@ export function isNoOpAsk(ask: string): boolean {
 const NEGATIVE_OR_UNRESOLVED_AUTH_RE =
   /\b(?:(?:not|never|nobody|no\s+one|don['’]?t|doesn['’]?t|isn['’]?t|wasn['’]?t|aren['’]?t|weren['’]?t|haven['’]?t|hasn['’]?t|didn['’]?t|won['’]?t|cannot|can['’]?t|couldn['’]?t)\b[^.!?;]{0,35}\b(?:signed|logged|done|approved|granted|requested|filed|submitted|renewed|complete(?:d)?|finished|did|re-?auth(?:ed|enticated)?|added|updated|rotated|set|saved|working|ready|able|succeeded|successful|verified|confirmed|active|live|restored|established|connected)|(?:will|shall|['’]ll)\s+(?:be\s+)?(?:all\s+)?(?:signed|logged|done|approved|granted|renewed|completed|finished|re-?auth(?:ed|enticated)?|ready|set|add|update|rotate|save|sign|log|approve|grant|renew|do|tell|let|ping|reply|confirm|look|check|handle|try|continue\s+(?:after|once|when)\b)|not\s+(?:yet|now|done)|never\s+(?:signed|logged|done|approved|granted|requested|filed|submitted|renewed|completed|finished|did)|nobody\b|no\s+one\b|don['’]?t\b|doesn['’]?t\b|isn['’]?t\b|wasn['’]?t\b|aren['’]?t\b|weren['’]?t\b|haven['’]?t|hasn['’]?t|didn['’]?t|won['’]?t|cannot|can['’]?t|couldn['’]?t|unable\s+to|still\s+(?:cannot|can['’]?t|not|broken|failing|blocked|stuck|unable|waiting|pending|need|wants?|asks?|asking|prompt(?:s|ing)?|shows?|showing|says?|saying|redirects?|redirecting|loads?|loading)|(?:wants?|asks?\s+for|asking\s+for|prompt(?:s|ing)?\s+for)\s+(?:a\s+|my\s+)?(?:password|login|sign-?in|code|otp|mfa|2fa|token|passkey)|(?:logged|signed|kicked)\s+(?:me|us|you)\s+out\b|(?:got|been|was|am|were|are)\s+(?:logged|signed|kicked)\s+out\b|who\s+(?:approved|signed|logged|granted|renewed|did)\b|you\s+said\b|it\s+said\b|wrong\s+(?:account|tenant|workspace|profile|email|org|user|role|project|env(?:ironment)?|subscription|region)|instead\s+of\b|except\b|done\s+for\s+(?:today|the\s+day|now)\b|(?:tell|ping|notify|let|get\s+back\s+to|back\s+to)\s+(?:me|you)\s+(?:know\s+)?(?:when|once)\b|(?:after|until|till|once|when)\s+(?:(?:i|we|you|it|they)(?:['’]?(?:m|re|s|ve)|\s+(?:am|are|is|have|has))?\s+)?(?:been\s+)?(?:done|signed(?:\s+in)?|logged(?:\s+in)?|ready|renewed|granted|approved|re-?auth(?:ed|enticated)?)\b|wait\s+(?:until|till)\b|going\s+to\b|about\s+to\b|do\s+(?:this|it)\s+later|later\b|tomorrow\b|blank\b|white\s+screen|empty\s+page|spinning|hangs?|hanging|freez(?:e|ing)|froze|says?\s+['"“‘]|but\s+(?:the\s+)?(?:page|screen|site|app|login|it|nothing)\b|failed|error|broken|blocked|stuck|nope|no\s+(?:luck|access|good|longer)|wait(?:ing)?\s+for|hold(?:\s+on)?\s+(?:this|that|it|off)\b|before\s+(?:approving|signing|logging|granting|renewing))\b/i;
 
+/** What leads to somebody else's words, up to the mark that opens them. */
 const REPORTED_SPEECH_RE =
-  /\b(?:you|it|agent|assistant|they|he|she)\s+(?:(?:previously|earlier|already|just|originally)\s+)?(?:said|wrote|suggested|recommended|proposed|mentioned|asked|quoted)\s*[:,-]?\s*(?:“[^”]*”|"[^"]*"|‘[^’]*’|'[^']*')/gi;
+  /\b(?:you|it|agent|assistant|they|he|she)\s+(?:(?:previously|earlier|already|just|originally)\s+)?(?:said|wrote|suggested|recommended|proposed|mentioned|asked|quoted)\s*[:,-]?\s*(["'“‘])/gi;
 
 function normalizeSpaces(text: string): string {
   const trimmed = text.trim();
@@ -394,7 +396,24 @@ function normalizeSpaces(text: string): string {
 }
 
 function stripReportedSpeech(text: string): string {
-  return /["'“‘]/.test(text) ? text.replace(REPORTED_SPEECH_RE, ' ') : text;
+  if (!/["'“‘]/.test(text)) return text;
+  let own = '';
+  let from = 0;
+  // A mark that does not close once closes nothing later either, so it is looked for no more.
+  const unclosed = new Set<string>();
+  REPORTED_SPEECH_RE.lastIndex = 0;
+  for (let lead; (lead = REPORTED_SPEECH_RE.exec(text)); ) {
+    const mark = lead[1] === '“' ? '”' : lead[1] === '‘' ? '’' : lead[1];
+    const end = unclosed.has(mark) ? -1 : text.indexOf(mark, REPORTED_SPEECH_RE.lastIndex);
+    if (end < 0) {
+      unclosed.add(mark);
+      continue;
+    }
+    own += `${text.slice(from, lead.index)} `;
+    from = end + 1;
+    REPORTED_SPEECH_RE.lastIndex = from;
+  }
+  return own + text.slice(from);
 }
 
 const CONCRETE_DECISION_ACTION_RE =
@@ -428,10 +447,10 @@ const DEFERRAL_STANDALONE_RE =
   /^(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?)|hold\s+(?:off|on)|on\s+hold|(?:please\s+)?wait(?:\s+(?:a\s+(?:bit|sec|moment)|for\s+now))?|later(?:\s+today)?|tomorrow|tbd|undecided|decide\s+(?:later|tomorrow))[.!,\s]*$/i;
 
 const DEFERRAL_HOLD_CORE_PATTERN =
-  String.raw`(?:(?:put(?:ting)?|placing)\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?on\s+hold\b|on\s+hold(?=[.!?,;:\s]*$|\s+(?:for\s+now|until\b|till\b|please\b))|hold\s+off|hold(?:ing)?\s+on(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|please|just|let['’]?s|let\s+us|we\s+should|i['’]?ll|we['’]?ll|will)\s+))hold(?:ing)?(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now|pending|open)\b)`;
+  String.raw`(?:(?:put(?:ting)?|placing)\s+(?:(?![\s.!?;])[^.!?;]{1,35}\s+)?on\s+hold\b|on\s+hold(?=[.!?,;:\s]*$|\s+(?:for\s+now|until\b|till\b|please\b))|hold\s+off|hold(?:ing)?\s+on(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|please|just|let['’]?s|let\s+us|we\s+should|i['’]?ll|we['’]?ll|will)\s+))hold(?:ing)?(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?![\s.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now|pending|open)\b)`;
 
 const DEFERRAL_BASE_CORE_PATTERN =
-  String.raw`(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|no\s+(?:decision|choice|answer|call)(?=[.!?,;:\s]*$|\s+(?:yet|for\s+now|right\s+now|so\s+far|from\s+me|at\s+the\s+moment|on\b|for\b|about\b|regarding\b))|(?:more|additional|extra|some)\s+(?:context|info(?:rmation)?|details?|background|clarity)(?=[.!?,;:\s]*$|\s+(?:please|first|before\b))|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity|explanation)\b|(?:give|send|share|provide)\s+(?:me|us)\s+(?:more\s+|some\s+|additional\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity)\b|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind)\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+a\s+(?:choice|decision)|make\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind|make\s+up\s+(?:my|our)\s+mind)\b|(?:do\s+not|don['’]?t)\s+[a-z]+\b[^.!?;]{0,45}\byet\b|(?:is|are|stays?|remains?)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|(?:leave|keep)\s+(?:(?![.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?paus(?:e|ing)(?=[.!,\s]*$|\s+\S)|(?:please\s+)?wait(?:ing)?(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\b|on\b|until\b|till\b))|on\s+my\s+way\b|away\s+from\s+(?:my\s+|the\s+)?(?:laptop|computer|desk|keyboard)\b|be\s+(?:right\s+)?back\s+in\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|gonna|going\s+to))|\bwill)\s+(?:do|handle|check|look\s+at|take\s+care\s+of|answer|reply(?:\s+to)?|review|decide(?:\s+on)?|pick|choose|select|send|merge|deploy|ship|approve|confirm)\s+(?:it|this|that|them)\s+(?:in\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment|few\s+(?:secs?|seconds?|mins?|minutes?|hours?))|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+(?:secs?|seconds?|mins?|minutes?|hours?|days?))|later|soon|shortly|tomorrow|tonight|next\s+week|after\b|once\b|when\b)|(?:i|we)(?:['’]?ll|\s+(?:will|can|need\s+to|want\s+to|should|have\s+to|gonna|going\s+to|am\s+going\s+to|are\s+going\s+to|'m\s+going\s+to|'re\s+going\s+to))\s+(?:(?:decide|pick|choose|select|answer|reply|approve|confirm|proceed|go\s+ahead)(?=[.!,\s]*$|\s+(?:(?:on|about|between|for)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|shortly|next\s+week|after\b|once\b|when\b|in\s+(?:a\s+|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+)|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|consider\b|weigh\b|mull\b|think\s+(?:about|over|through)\b|check\s+(?:in\s+)?with\b|come\s+back\s+to\b|let\s+you\s+know\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:(?:it|this|that)\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|select|approve|answer|commit)\b|(?:(?:please|just)\s+)?(?:explain|summarize|compare|describe|outline|list|walk\s+(?:me|us)\s+through|show(?:\s+(?:me|us))?)\s+(?:(?:the|both|all|these|those|each)\s+)?(?:options?|choices?|trade-?offs?|pros\s+and\s+cons|risks?|differences?|implications?|impact|details?|alternatives?|option\s+[a-z0-9])\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check(?:\s+first|\s+with\b)?|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:(?:this|it|that)\s+)?(?:later|tomorrow|tonight|next\s+week|after\b)|(?:decide|pick|choose|select)\s+(?:later|tomorrow|tonight|next\s+week)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?:ring)?(?=[.!,\s]*$|\s+(?!to\s+(?:you|your)\b)\S))`;
+  String.raw`(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|no\s+(?:decision|choice|answer|call)(?=[.!?,;:\s]*$|\s+(?:yet|for\s+now|right\s+now|so\s+far|from\s+me|at\s+the\s+moment|on\b|for\b|about\b|regarding\b))|(?:more|additional|extra|some)\s+(?:context|info(?:rmation)?|details?|background|clarity)(?=[.!?,;:\s]*$|\s+(?:please|first|before\b))|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity|explanation)\b|(?:give|send|share|provide)\s+(?:me|us)\s+(?:more\s+|some\s+|additional\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity)\b|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind)\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+a\s+(?:choice|decision)|make\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind|make\s+up\s+(?:my|our)\s+mind)\b|(?:do\s+not|don['’]?t)\s+[a-z]+\b[^.!?;]{0,45}\byet\b|(?:is|are|stays?|remains?)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|(?:leave|keep)\s+(?:(?![\s.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?paus(?:e|ing)(?=[.!,\s]*$|\s+\S)|(?:please\s+)?wait(?:ing)?(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\b|on\b|until\b|till\b))|on\s+my\s+way\b|away\s+from\s+(?:my\s+|the\s+)?(?:laptop|computer|desk|keyboard)\b|be\s+(?:right\s+)?back\s+in\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|gonna|going\s+to))|\bwill)\s+(?:do|handle|check|look\s+at|take\s+care\s+of|answer|reply(?:\s+to)?|review|decide(?:\s+on)?|pick|choose|select|send|merge|deploy|ship|approve|confirm)\s+(?:it|this|that|them)\s+(?:in\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment|few\s+(?:secs?|seconds?|mins?|minutes?|hours?))|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+(?:secs?|seconds?|mins?|minutes?|hours?|days?))|later|soon|shortly|tomorrow|tonight|next\s+week|after\b|once\b|when\b)|(?:i|we)(?:['’]?ll|\s+(?:will|can|need\s+to|want\s+to|should|have\s+to|gonna|going\s+to|am\s+going\s+to|are\s+going\s+to|'m\s+going\s+to|'re\s+going\s+to))\s+(?:(?:decide|pick|choose|select|answer|reply|approve|confirm|proceed|go\s+ahead)(?=[.!,\s]*$|\s+(?:(?:on|about|between|for)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|shortly|next\s+week|after\b|once\b|when\b|in\s+(?:a\s+|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+)|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|consider\b|weigh\b|mull\b|think\s+(?:about|over|through)\b|check\s+(?:in\s+)?with\b|come\s+back\s+to\b|let\s+you\s+know\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:(?:it|this|that)\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|select|approve|answer|commit)\b|(?:(?:please|just)\s+)?(?:explain|summarize|compare|describe|outline|list|walk\s+(?:me|us)\s+through|show(?:\s+(?:me|us))?)\s+(?:(?:the|both|all|these|those|each)\s+)?(?:options?|choices?|trade-?offs?|pros\s+and\s+cons|risks?|differences?|implications?|impact|details?|alternatives?|option\s+[a-z0-9])\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check(?:\s+first|\s+with\b)?|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:(?:this|it|that)\s+)?(?:later|tomorrow|tonight|next\s+week|after\b)|(?:decide|pick|choose|select)\s+(?:later|tomorrow|tonight|next\s+week)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?:ring)?(?=[.!,\s]*$|\s+(?!to\s+(?:you|your)\b)\S))`;
 
 const DEFERRAL_BASE_RE = new RegExp(String.raw`\b${DEFERRAL_BASE_CORE_PATTERN}\b`, 'i');
 const DEFERRAL_HOLD_RE = new RegExp(String.raw`\b${DEFERRAL_HOLD_CORE_PATTERN}\b`, 'i');
@@ -469,7 +488,7 @@ function evaluateDecisionDeferralUnquoted(unquoted: string): {
   if (!hasDecisionDeferralCue(unquoted)) {
     return { deferred: false, hasDeferralCue: false };
   }
-  const firstBreak = unquoted.match(/(?<=[.!?;]["'”’)\]]*)\s+|\r?\n+/);
+  const firstBreak = unquoted.match(/(?<=[.!?;]["'”’)\]]{0,20})\s+|\r?\n+/);
   if (firstBreak && firstBreak.index !== undefined) {
     const firstSentence = unquoted.slice(0, firstBreak.index).trim();
     const restJoined = unquoted.slice(firstBreak.index + firstBreak[0].length).trim();
@@ -485,7 +504,7 @@ function evaluateDecisionDeferralUnquoted(unquoted: string): {
       }
     }
   }
-  const sepMatch = unquoted.match(/\s*(?:[,;—–]|\s+-\s+)\s*/);
+  const sepMatch = unquoted.match(/(?<!\s)(?:\s*[,;—–]\s*|\s+-\s+)/);
   if (sepMatch && sepMatch.index !== undefined && sepMatch.index > 0) {
     const firstClause = unquoted.slice(0, sepMatch.index).trim();
     const restClause = unquoted.slice(sepMatch.index + sepMatch[0].length).trim();
@@ -519,7 +538,7 @@ const EXPLICIT_AUTH_COMPLETION_PREFIX_RE =
   /^(?:all\s+done|done|granted|approved|renewed)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on|thanks|thank\s+you)\b|^(?:ok(?:ay)?)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|(?:all\s+)?done)\b/i;
 
 const EXPLICIT_AUTH_COMPLETION_BODY_RE =
-  /\b(?:signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|(?:i(?:\s+have|['’]ve)?\s+)?(?:approved|granted|completed|finished|renewed|did)\s+(?:it|that|this|(?:the\s+|that\s+|this\s+|my\s+)?(?:aws|sso|oauth|grant|login|sign[ -]?in|auth(?:entication)?|access))|(?:i(?:\s+have|['’]ve)?\s+)?(?:filed|requested|submitted)\s+(?:the\s+|that\s+|this\s+|my\s+|today['’]s\s+)?(?:(?!not\b|never\b|yet\b|whether\b|if\b)[\w:-]+\s+){0,5}grant\b|(?:the\s+|that\s+|this\s+|my\s+|today['’]s\s+)?(?:(?!not\b|never\b|yet\b|whether\b|if\b)[\w:-]+\s+){0,5}grant\s+(?:(?:for|to|into|on|in)\s+(?:the\s+|your\s+|this\s+|my\s+|our\s+)?(?:(?!not\b|never\b|still\b|pending\b|needed\b|required\b|expired\b|failed\b|failing\b|waiting\b|blocked\b)[\w./-]+\s+){1,5})?(?:is\s+|has\s+been\s+)?(?:filed|requested|submitted)\b|(?:added|updated|set|rotated|saved)\s+(?:the\s+)?(?:api\s+)?(?:key|token|secret|credentials?)|(?:aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth(?:entication)?|access)\s+(?:(?:for|to|into|on|in)\s+(?:the\s+|your\s+|this\s+|my\s+|our\s+)?(?:(?!not\b|never\b|still\b|pending\b|needed\b|required\b|expired\b|failed\b|failing\b|waiting\b|blocked\b)[\w./-]+\s+){1,5})?(?:is\s+|has\s+(?:been\s+)?)?(?:done|completed?|approved|granted|renewed|active|working|ready|fixed|resolved|succeeded|successful)|(?:it(?:['’]?s|s|\s+is)|that(?:['’]?s|s|\s+is)|i(?:['’]?m|\s+am))\s+(?:all\s+)?(?:done|signed\s+in|logged\s+in|all\s+set|re-?authenticated))\b/i;
+  /\b(?:signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|(?:i(?:\s+have|['’]ve)?\s+)?(?:approved|granted|completed|finished|renewed|did)\s+(?:it|that|this|(?:the\s+|that\s+|this\s+|my\s+)?(?:aws|sso|oauth|grant|login|sign[ -]?in|auth(?:entication)?|access))|(?:i(?:\s+have|['’]ve)?\s+)?(?:filed|requested|submitted)\s+(?:the\s+|that\s+|this\s+|my\s+|today['’]s\s+)?(?:(?!not\b|never\b|yet\b|whether\b|if\b)[\w:-]+\s+){0,5}grant\b|grant\s+(?:(?:for|to|into|on|in)\s+(?:the\s+|your\s+|this\s+|my\s+|our\s+)?(?:(?!not\b|never\b|still\b|pending\b|needed\b|required\b|expired\b|failed\b|failing\b|waiting\b|blocked\b)[\w./-]+\s+){1,5})?(?:is\s+|has\s+been\s+)?(?:filed|requested|submitted)\b|(?:added|updated|set|rotated|saved)\s+(?:the\s+)?(?:api\s+)?(?:key|token|secret|credentials?)|(?:aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth(?:entication)?|access)\s+(?:(?:for|to|into|on|in)\s+(?:the\s+|your\s+|this\s+|my\s+|our\s+)?(?:(?!not\b|never\b|still\b|pending\b|needed\b|required\b|expired\b|failed\b|failing\b|waiting\b|blocked\b)[\w./-]+\s+){1,5})?(?:is\s+|has\s+(?:been\s+)?)?(?:done|completed?|approved|granted|renewed|active|working|ready|fixed|resolved|succeeded|successful)|(?:it(?:['’]?s|s|\s+is)|that(?:['’]?s|s|\s+is)|i(?:['’]?m|\s+am))\s+(?:all\s+)?(?:done|signed\s+in|logged\s+in|all\s+set|re-?authenticated))\b/i;
 
 const EXPLICIT_AUTH_BODY_PREFILTER_RE =
   /\b(?:signed|logged|re-?auth|carry\s+on|approved|granted|completed|finished|renewed|did|filed|requested|submitted|added|updated|set|rotated|saved|aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth|access|done|all\s+set)\b/i;
@@ -582,10 +601,10 @@ function isExplicitConcreteDecisionSentence(
   if ((hints?.wholeHasConcreteAction ?? true) || /^\d+\s*:/.test(effective)) {
     if (CONCRETE_DECISION_ACTION_RE.test(effective)) return true;
   }
-  const cleaned = effective.replace(/^[\s.,;:!?*_`'"“‘()\[\]-]+|[\s.,;:!?*_`'"“‘()\[\]-]+$/g, '').trim();
+  const cleaned = effective.replace(/^[\s.,;:!?*_`'"“‘()\[\]-]+|(?<![\s.,;:!?*_`'"“‘()\[\]-])[\s.,;:!?*_`'"“‘()\[\]-]+$/g, '').trim();
   if (!cleaned || !/[a-z0-9]/i.test(cleaned)) return false;
   const cleanedChoice = /(?:for\s+now|to\s+start|for\s+today)$/i.test(cleaned)
-    ? cleaned.replace(/\s+(?:for\s+now|to\s+start|for\s+today)$/i, '').trim()
+    ? cleaned.replace(/(?<!\s)\s+(?:for\s+now|to\s+start|for\s+today)$/i, '').trim()
     : '';
   const looksConcreteChoice =
     EXPLICIT_YES_NO_OR_ACTION_OPENER_RE.test(cleaned) ||
@@ -621,7 +640,7 @@ function hasDeclarativeConcreteDecision(
     wholeHasConcreteAction,
   };
   const sentences = unquoted
-    .split(/(?<=[.!?;]["'”’)\]]*)\s+|\r?\n+/)
+    .split(/(?<=[.!?;]["'”’)\]]{0,20})\s+|\r?\n+/)
     .map((s) => s.trim())
     .filter(Boolean);
   if (sentences.length > 8) {
@@ -811,7 +830,7 @@ const LONG_HOUSEKEEPING_PREFIX_RE =
 
 /** A question about how the whole thing stands, so the DONE that answers it speaks of the whole. */
 const HOW_THINGS_STAND_RE =
-  /^(?:(?:status|updates?|eta|any\s+updates?(?:\s+on\s+(?:this|that|it))?|update\s+and\s+eta|status\s+update|update\s+me(?:\s+on(?:\s+the)?\s+status)?|are\s+you\s+done|anything\s+blocked(?:\s+on\s+me)?|what\s+do\s+you\s+need(?:\s+from\s+me)?|what(?:['’]?s|\s+is)\s+left|what(?:['’]?s|\s+is)\s+(?:the\s+)?(?:current\s+)?status|how(?:['’]?s|\s+is)\s+(?:it|this|that)\s+going|where\s+are\s+we(?:\s+on\s+this)?)[.!?]*|all\s+done\s*[?!]*\?[?!]*)$/i;
+  /^(?:(?:status|updates?|eta|any\s+updates?(?:\s+on\s+(?:this|that|it))?|update\s+and\s+eta|status\s+update|update\s+me(?:\s+on(?:\s+the)?\s+status)?|are\s+you\s+done|anything\s+blocked(?:\s+on\s+me)?|what\s+do\s+you\s+need(?:\s+from\s+me)?|what(?:['’]?s|\s+is)\s+left|what(?:['’]?s|\s+is)\s+(?:the\s+)?(?:current\s+)?status|how(?:['’]?s|\s+is)\s+(?:it|this|that)\s+going|where\s+are\s+we(?:\s+on\s+this)?)[.!?]*|all\s+done\s*!*\?[?!]*)$/i;
 
 function isPureStatusOrLaneHousekeeping(txt: string): boolean {
   const trimmedRaw = txt.trim();
@@ -826,7 +845,7 @@ function isPureStatusOrLaneHousekeeping(txt: string): boolean {
   const trimmed = /\s{2,}|[\r\n\t]/.test(trimmedRaw) ? trimmedRaw.replace(/\s+/g, ' ') : trimmedRaw;
   return (
     HOW_THINGS_STAND_RE.test(trimmed) ||
-    /^(?:ping|checking\s+in|are\s+you\s+there|hello[?!.,\s]*(?:are\s+you\s+there)?)[.!?]*$/i.test(trimmed) ||
+    /^(?:(?:ping|checking\s+in|are\s+you\s+there)[.!?]*|hello[?!.,\s]*(?:are\s+you\s+there[.!?]*)?)$/i.test(trimmed) ||
     /^(?:use\s+|switch(?:\s+to)?\s+)?(?:min|max)\s+lane[.!]*$/i.test(trimmed) ||
     /^Sent message to .+\.$/i.test(trimmed) ||
     /^Revise the draft for /i.test(trimmed) ||
@@ -1216,8 +1235,8 @@ function splitSentenceClauses(sentence: string): string[] {
 
 function splitIntoClauses(text: string): TextClause[] {
   const sentences = text
-    .split(/(?<=[.!?;]["'”’)\]]*)\s+|\r?\n+/)
-    .map((s) => s.trim())
+    .split(/(?<=[.!?;]["'”’)\]]{0,20})\s+|\r?\n+/)
+    .map(normalizeSpaces)
     .filter(Boolean);
   const clauses: TextClause[] = [];
   for (let sIdx = 0; sIdx < sentences.length; sIdx++) {
@@ -1453,8 +1472,8 @@ function evaluateMultiAskUserMessage(
       seenRepeatedClauses.add(clauseSig);
     }
     const unquoted = stripReportedSpeech(cl.text).trim();
-    const unquotedCore = unquoted.replace(/^[\s.,;:!?-]+|[\s.,;:!?-]+$/g, '');
-    const originalCore = cl.text.replace(/^[\s.,;:!?-]+|[\s.,;:!?-]+$/g, '');
+    const unquotedCore = unquoted.replace(/^[\s.,;:!?-]+|(?<![\s.,;:!?-])[\s.,;:!?-]+$/g, '');
+    const originalCore = cl.text.replace(/^[\s.,;:!?-]+|(?<![\s.,;:!?-])[\s.,;:!?-]+$/g, '');
     const isPureReportedQuote = unquotedCore !== originalCore && unquotedCore.length === 0;
     if (isPureReportedQuote) {
       continue;
@@ -1631,7 +1650,7 @@ function evaluateMultiAskUserMessage(
 
       // (b) Short reply sharing meaningful domain/option tokens with the remaining ask
       const shortWords = stripped
-        .replace(/^[\s.,;:!?]+|[\s.,;:!?]+$/g, '')
+        .replace(/^[\s.,;:!?]+|(?<![\s.,;:!?])[\s.,;:!?]+$/g, '')
         .split(/\s+/)
         .filter(Boolean);
       if (shortWords.length === 0 || shortWords.length > 6) return false;
@@ -1873,8 +1892,9 @@ function isUnrelatedCompletionForChoiceAsk(askText: string, replyText: string): 
   return true;
 }
 
+/** The same for a text and for what the collector shows of it. */
 export function hashReplyText(text: string): string {
-  return crypto.createHash('sha1').update(text.trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 20);
+  return crypto.createHash('sha1').update(readableText(text).trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 20);
 }
 
 const FENCED_CODE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
@@ -1897,13 +1917,18 @@ const OBSOLETE_BLOCK_PROSE_RE =
 const ACTIVE_REPLACEMENT_PROSE_RE =
   /\b(?:only\s+this\s+replacement|replacement\s+remains|use\s+this\s+(?:one|instead|replacement)|updated\s+(?:request|grant|window)|new\s+(?:request|grant|window)\s+instead)\b/i;
 
+/** A permission set, an account or a time is a few words, and they are written into the ask that means them. */
+const MAX_GRANT_FIELD = 300;
+
 function cleanGrantFieldValue(raw: string): string {
-  return raw
+  const value = raw
     .trim()
-    .replace(/^(?:[*_`"'“‘]+)|(?:[*_`"'”’]+)$/g, '')
+    .replace(/^[*_`"'“‘]+/, '')
+    .replace(/(?<![*_`"'”’])[*_`"'”’]+$/, '')
     .replace(/[*_`]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+  return cutText(value, MAX_GRANT_FIELD);
 }
 
 function stripClosingTailForBodyScan(text: string): string {
@@ -1935,7 +1960,7 @@ function parseGrantFieldLine(
     .trim();
   if (!stripped) return null;
   const m = stripped.match(
-    /^(?:[*_`]+)?(Account|Permission\s+set|Permission|Role|Length|Duration|Start(?:\s+time)?|Starts|Window|Time|Expires(?:\s+at)?|Expiry|Valid\s+until|End|Until|Justification|Reason|Ticket|Issue|Region|Profile)(?:[*_`]+)?\s*:(?:[*_`]+)?\s*(.+)$/i
+    /^(?:[*_`]+)?(Account|Permission\s+set|Permission|Role|Length|Duration|Start(?:\s+time)?|Starts|Window|Time|Expires(?:\s+at)?|Expiry|Valid\s+until|End|Until|Justification|Reason|Ticket|Issue|Region|Profile)(?:[*_`]+)?\s*:(?:[*_`]+)?\s*([^]+)$/i
   );
   if (!m) return null;
   const label = m[1].toLowerCase().replace(/\s+/g, ' ').trim();
@@ -2188,7 +2213,7 @@ export function resolveDeicticAskText(
   // 1. Expand "the [ordinal] grant above" / "the grant using the text/details in my earlier message"
   // strictly bound to a single unambiguous grant specification block.
   const grantRefRe =
-    /\b(?:the|this|that)\s+(?:(first|1st|second|2nd|third|3rd|fourth|4th|last|latest|final|updated|new|replacement)\s+)?grant(?:\s+above(?:\s*,?\s+(?:using\s+(?:the\s+(?:text|details?|justification|info(?:rmation)?|block|spec(?:ification)?)\s+(?:in|from)\s+)?my\s+(?:last|earlier|previous)\s+message))?|\s*,?\s+using\s+(?:the\s+(?:text|details?|justification|info(?:rmation)?|block|spec(?:ification)?)\s+(?:in|from)\s+)?my\s+(?:last|earlier|previous)\s+message)\b/i;
+    /\b(?:the|this|that)\s+(?:(first|1st|second|2nd|third|3rd|fourth|4th|last|latest|final|updated|new|replacement)\s+)?grant(?:\s+above(?:(?:\s*,)?\s+(?:using\s+(?:the\s+(?:text|details?|justification|info(?:rmation)?|block|spec(?:ification)?)\s+(?:in|from)\s+)?my\s+(?:last|earlier|previous)\s+message))?|(?:\s*,)?\s+using\s+(?:the\s+(?:text|details?|justification|info(?:rmation)?|block|spec(?:ification)?)\s+(?:in|from)\s+)?my\s+(?:last|earlier|previous)\s+message)\b/i;
   const grantMatch = out.match(grantRefRe);
   if (grantMatch) {
     const ordinalWord = grantMatch[1];
@@ -2220,7 +2245,7 @@ export function resolveDeicticAskText(
       if (block.account && !accountAlreadyNamed) details.push(block.account);
       if (rawTiming && !askAlreadyHasDeadline) details.push(rawTiming);
       const concrete = `the ${normLen ? `${normLen} ` : ''}${block.permissionSet} grant${details.length > 0 ? ` (${details.join(', ')})` : ''}`;
-      out = out.replace(new RegExp(grantRefRe.source, 'gi'), concrete);
+      out = readableText(out.replace(new RegExp(grantRefRe.source, 'gi'), () => concrete));
     } else {
       unresolvedGrantRef = true;
       const pointer =
@@ -2271,7 +2296,7 @@ export function resolveDeicticAskText(
   }
 
   // Clean double spaces/punctuation and capitalize leading lowercase verb ONLY when a rewrite happened
-  out = out.replace(/\s{2,}/g, ' ').replace(/\s+([.,;!?])/g, '$1').trim();
+  out = out.replace(/\s{2,}/g, ' ').replace(/(?<!\s)\s+([.,;!?])/g, '$1').trim();
   if (out !== original && /^[a-z]/.test(out)) {
     out = out.charAt(0).toUpperCase() + out.slice(1);
   }
@@ -2284,7 +2309,6 @@ export function parseClosingBlock(
   fallbackGrantContext?: string
 ): ParsedClosingBlock | null {
   if (!text || !/(?:NEEDS YOU|DONE|RUNNING|FAILED)/.test(text)) return null;
-  text = forQuestions(text);
   const cleaned = stripFencedCodeBlocks(text);
   const tailOffset = Math.max(0, cleaned.length - 3500);
   const tail = cleaned.slice(tailOffset);
@@ -2489,9 +2513,8 @@ export function extractDraftBlocks(text: string): DraftBlock[] {
 // sign-in / SSO / OAuth / grant / credential match while subtracting PR reviews,
 // login UI/page/copy/design tasks, negations, future conditionals, and credential shares.
 function asksForAuthentication(text: string): boolean {
-  const cleaned = text
-    .replace(/[*`_]/g, '')
-    .replace(/\[\s*(?:pr|pull request)\s+#\d+[^\]]*\]/gi, '')
+  const cleaned = withoutLongBlanks(text.replace(/[*`_]/g, ''))
+    .replace(/\[\s*(?:pr|pull request)\s+#\d+[^\]]{0,300}\]/gi, '')
     .replace(/\b(?:pr|pull request)\s+#\d+\s*:\s*[^\n.!?]+/gi, '');
   const clauses = cleaned.split(
     /(?:\n|[.!?;]\s+|:\s+(?=(?:sign|log|re-?auth|run|open|use|follow|visit|click|complete|finish|approve|grant|enter|paste|submit|aws|sso|oauth))|,\s+(?:then\s+)?|\s+and\s+then\s+)/i
@@ -2760,15 +2783,6 @@ export function t3ChangeMarkSql(watched?: T3WatchedRows): string {
     length(payload_json) AS size FROM orchestration_v2_projection_messages
     WHERE message_id IN (${messages}) ORDER BY message_id))` : `''`} AS watched_messages`;
 }
-
-/**
- * A message as its questions are looked for: a wide gap counts for what it is, a space, a line end or an
- * empty line, and no other character stands more than 40 times in a row. The patterns that read questions
- * take longer and longer with such a run. Words that someone could send never come from here.
- */
-export const forQuestions = (text: string): string => text
-  .replace(/\s{40,}/g, (gap) => gap.replace(/[^\n]+/g, '').slice(0, 2) || ' ')
-  .replace(/(\S)\1{40,}/g, (run) => run.slice(0, 40));
 
 /**
  * Whether a message row is still part of the thread: not deleted, cancelled or rolled back, itself or
@@ -3283,6 +3297,12 @@ const MESSAGE_COLUMNS = [
   'message_id', 'thread_id', 'role', 'created_by', 'created_at', 'run_id', 'is_streaming', 'msg_started_at', 'msg_queue_position',
   'msg_input_intent', 'msg_status', 'msg_deleted_at', 'msg_cancelled_at', 'msg_canceled_at', 'msg_updated_at', 'text',
 ] as const satisfies readonly (keyof RawCollectedMsgRow)[];
+
+/** Rows with their text as the rules read it. */
+function withCollectedTexts<T extends { text: string | null }>(rows: T[]): T[] {
+  for (const row of rows) if (typeof row?.text === 'string') row.text = readableText(row.text);
+  return rows;
+}
 
 /** A thread whose steps T3 keeps, and whether an agent's messages are among them. */
 interface StepsOfThread {
@@ -4090,8 +4110,6 @@ export interface ThreadEvalMessage {
   created_by: string | null;
   created_at: string;
   text: string | null;
-  /** All of the message, when `text` leaves something out. Its drafts are read from here. */
-  whole?: string | null;
   /** The run T3 names on it. Words of a person and what the agent answers to them carry the same one. */
   run_id?: string | null;
 }
@@ -4145,8 +4163,6 @@ export interface EvaluatedThreadAsk {
   dedupKey: string;
   askText: string;
   bodyText: string;
-  /** All of its message, when `bodyText` leaves something out. */
-  whole?: string;
   block?: ParsedClosingBlock;
   /** What it asks for, when its message was not read. */
   items?: NeedsOperatorItem[];
@@ -4568,24 +4584,24 @@ function extractGrantPermissionSets(askText: string, bodyText: string): Set<stri
   return perms;
 }
 
-function extractEnvTagSet(text: string): Set<string> {
+const extractEnvTagSet = keeping((text): ReadonlySet<string> => {
   const low = text.toLowerCase();
   const envs = new Set<string>();
   if (/\b(?:prod|production|live)\b/.test(low)) envs.add('prod');
   if (/\b(?:staging|stage|preview|sandbox|qa|dev|development|local)\b/.test(low)) envs.add('nonprod');
   return envs;
-}
+});
 
-function extractScopeTagSet(text: string): Set<string> {
+const extractScopeTagSet = keeping((text): ReadonlySet<string> => {
   const low = text.toLowerCase();
   const scopes = new Set<string>();
   for (const m of low.matchAll(/\b(?:us-east(?:-\d)?|us-west(?:-\d)?|east|west|north|south|central|eu-[a-z0-9-]+|ap-[a-z0-9-]+|ios|android|mobile|desktop|primary|secondary|canary)\b/g)) {
     scopes.add(m[0]);
   }
   return scopes;
-}
+});
 
-function extractQuotedChoices(text: string): Set<string> {
+const extractQuotedChoices = keeping((text): ReadonlySet<string> => {
   const choices = new Set<string>();
   for (const m of text.matchAll(/["“]([^"”\n]{3,40})["”]/g)) {
     const norm = m[1].trim().toLowerCase().replace(/\s+/g, ' ');
@@ -4600,7 +4616,7 @@ function extractQuotedChoices(text: string): Set<string> {
     }
   }
   return choices;
-}
+});
 
 const SUBJECT_STOPWORDS = new Set([
   'the', 'this', 'that', 'these', 'those', 'your', 'our', 'my', 'their', 'today', 'tomorrow',
@@ -4609,7 +4625,7 @@ const SUBJECT_STOPWORDS = new Set([
   'production', 'staging', 'preview', 'deployment', 'account', 'profile', 'workspace', 'team',
 ]);
 
-function extractExplicitNamedSubjects(text: string): Set<string> {
+const extractExplicitNamedSubjects = keeping((text): ReadonlySet<string> => {
   const subjects = new Set<string>();
   for (const m of text.matchAll(
     /\b(?:for|on|in)\s+(?:the\s+)?([A-Z][A-Za-z0-9_-]{2,24})(?=\s+(?:on|in|for|account|profile|workspace|team|release|deploy|grant)\b|\s*[,.:;!?]|$)/g
@@ -4620,7 +4636,7 @@ function extractExplicitNamedSubjects(text: string): Set<string> {
     }
   }
   return subjects;
-}
+});
 
 function extractIssueKeysFromText(text: string): Set<string> {
   const keys = new Set<string>();
@@ -4650,13 +4666,13 @@ function scopesAndEnvsCompatible(olderText: string, newerText: string): boolean 
   return true;
 }
 
-function extractArtifactKeysFromText(text: string): Set<string> {
+const extractArtifactKeysFromText = keeping((text): ReadonlySet<string> => {
   const keys = new Set<string>();
   for (const m of text.matchAll(/\b([a-z]{2,15}_\d{4,12})\b/gi)) {
     keys.add(m[1].toLowerCase());
   }
   return keys;
-}
+});
 
 const GRANT_ACCOUNT_STOPWORDS = new Set([
   'the', 'this', 'that', 'my', 'your', 'our', 'new', 'updated', 'next', 'current',
@@ -4671,7 +4687,7 @@ const GRANT_ACCOUNT_STOPWORDS = new Set([
 ]);
 
 function extractGrantAccount(askText: string, bodyText: string): string | null {
-  const m = bodyText.match(/^\s*(?:>\s*)*(?:[-*•]\s+)?(?:[*_`]+)?Account(?:[*_`]+)?\s*:(?:[*_`]+)?\s*([^\n\r]+)/im);
+  const m = bodyText.match(/^[^\S\n\r\u2028\u2029]*(?:>[^\S\n\r\u2028\u2029]*)*(?:[-*•]\s+)?(?:[*_`]+)?Account(?:[*_`]+)?\s*:(?:[*_`]+)?\s*([^\n\r]+)/im);
   if (m) return cleanGrantFieldValue(m[1]).toLowerCase();
   const combined = `${askText}\n${bodyText}`;
   const inline = combined.match(
@@ -4725,21 +4741,22 @@ function extractGrantTimeTag(text: string): string | null {
 
 /** Keeps what was read in an ask and its message, because each new ask is compared with each open one of its thread. */
 function perAsk<T>(read: (ask: EvaluatedThreadAsk) => T): (ask: EvaluatedThreadAsk) => T {
-  const kept = new WeakMap<EvaluatedThreadAsk, { askText: string; message: string; found: T }>();
+  const kept = new WeakMap<EvaluatedThreadAsk, { askText: string; bodyText: string; found: T }>();
   return (ask) => {
-    const message = messageOf(ask);
     const known = kept.get(ask);
-    if (known && known.askText === ask.askText && known.message === message) return known.found;
+    if (known && known.askText === ask.askText && known.bodyText === ask.bodyText) return known.found;
     const found = read(ask);
-    kept.set(ask, { askText: ask.askText, message, found });
+    kept.set(ask, { askText: ask.askText, bodyText: ask.bodyText, found });
     return found;
   };
 }
 
-/** The message of an ask as it was written, for the drafts in it. */
-export const messageOf = (ask: Pick<EvaluatedThreadAsk, 'bodyText' | 'whole'>): string => ask.whole ?? ask.bodyText;
-
-const draftsOf = perAsk((ask) => extractDraftBlocks(messageOf(ask)));
+const issuesOf = perAsk((ask) => extractIssueKeysFromText(`${ask.askText}\n${ask.bodyText.slice(0, 600)}`));
+const grantAccountOf = perAsk((ask) => extractGrantAccount(ask.askText, ask.bodyText));
+const grantDateOf = perAsk((ask) => extractGrantDateTag(ask.askText, ask.bodyText));
+const grantTimeOf = perAsk((ask) => extractGrantTimeTag(`${ask.askText}\n${ask.bodyText}`));
+const grantPermissionsOf = perAsk((ask) => extractGrantPermissionSets(ask.askText, ask.bodyText));
+const draftsOf = perAsk((ask) => extractDraftBlocks(ask.bodyText));
 
 /** The draft that an ask is about, when it is about that one and nothing else. */
 const askedDraftOf = perAsk((ask) => {
@@ -4748,12 +4765,25 @@ const askedDraftOf = perAsk((ask) => {
   return draft && !another && asks < 2 && !ask.isAuthAsk && asksAbout(ask.askText, draft) ? draft : null;
 });
 
+const asksForAnotherGrant = perAsk((ask) =>
+  /\b(?:separate\s+(?:[\w-]+\s+){0,3}(?:request|grant|window|slot)|another\s+(?:[\w-]+\s+){0,3}(?:request|grant|window|slot)|second\s+(?:[\w-]+\s+){0,2}(?:request|grant|window|slot)|additional\s+(?:[\w-]+\s+){0,2}(?:request|grant|window|slot)|also\s+(?:file|submit|request|need|approve|create)\b|again\s+(?:tomorrow|later|tonight|this\s+afternoon|this\s+evening))\b/i.test(
+    `${ask.askText}\n${ask.bodyText}`
+  ));
+
+const replacesAGrant = perAsk((ask) =>
+  /\b(?:using\s+the\s+text\s+in\s+my\s+(?:last|earlier|previous)\s+message|same\s+justification|grant\s+above|updated\s+start\s+time|instead\b|replaces?|supersedes?|rescheduled|moved\s+to|still\s+needs?\s+(?:the\s+|that\s+)?grant)\b/i.test(
+    `${ask.askText}\n${ask.bodyText}`
+  ));
+
+const pointsToAnEarlierGrant = perAsk((ask) =>
+  /\b(?:using\s+the\s+text\s+in\s+my\s+(?:last|earlier|previous)\s+message|same\s+justification|grant\s+above)\b/i.test(ask.bodyText));
+
 function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedThreadAsk): boolean {
-  const oldAccount = older.isAuthAsk ? extractGrantAccount(older.askText, older.bodyText) : null;
-  const newAccount = newer.isAuthAsk ? extractGrantAccount(newer.askText, newer.bodyText) : null;
+  const oldAccount = older.isAuthAsk ? grantAccountOf(older) : null;
+  const newAccount = newer.isAuthAsk ? grantAccountOf(newer) : null;
   if (oldAccount && newAccount && oldAccount !== newAccount) return false;
-  const oldIssues = extractIssueKeysFromText(`${older.askText}\n${older.bodyText.slice(0, 600)}`);
-  const newIssues = extractIssueKeysFromText(`${newer.askText}\n${newer.bodyText.slice(0, 600)}`);
+  const oldIssues = issuesOf(older);
+  const newIssues = issuesOf(newer);
   if (oldIssues.size > 0 && newIssues.size > 0 && ![...oldIssues].some((k) => newIssues.has(k))) {
     return false;
   }
@@ -4781,22 +4811,13 @@ function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedTh
   // 1. Same AWS/IAM permission-set grant restatement on the same thread (e.g. repeated
   // DeploymentMaintenance / ProductionMaintenance grant updates or back-reference restatements)
   if (older.isAuthAsk && newer.isAuthAsk) {
-    if (
-      /\b(?:separate\s+(?:[\w-]+\s+){0,3}(?:request|grant|window|slot)|another\s+(?:[\w-]+\s+){0,3}(?:request|grant|window|slot)|second\s+(?:[\w-]+\s+){0,2}(?:request|grant|window|slot)|additional\s+(?:[\w-]+\s+){0,2}(?:request|grant|window|slot)|also\s+(?:file|submit|request|need|approve|create)\b|again\s+(?:tomorrow|later|tonight|this\s+afternoon|this\s+evening))\b/i.test(
-        `${newer.askText}\n${newer.bodyText}`
-      )
-    ) {
-      return false;
-    }
+    if (asksForAnotherGrant(newer)) return false;
 
-    const explicitReplacementCue =
-      /\b(?:using\s+the\s+text\s+in\s+my\s+(?:last|earlier|previous)\s+message|same\s+justification|grant\s+above|updated\s+start\s+time|instead\b|replaces?|supersedes?|rescheduled|moved\s+to|still\s+needs?\s+(?:the\s+|that\s+)?grant)\b/i.test(
-        `${newer.askText}\n${newer.bodyText}`
-      );
-    const oldDate = extractGrantDateTag(older.askText, older.bodyText);
-    const newDate = extractGrantDateTag(newer.askText, newer.bodyText);
-    const oldTime = extractGrantTimeTag(`${older.askText}\n${older.bodyText}`);
-    const newTime = extractGrantTimeTag(`${newer.askText}\n${newer.bodyText}`);
+    const explicitReplacementCue = replacesAGrant(newer);
+    const oldDate = grantDateOf(older);
+    const newDate = grantDateOf(newer);
+    const oldTime = grantTimeOf(older);
+    const newTime = grantTimeOf(newer);
     const olderMs = Date.parse(older.createdAt);
     const newerMs = Date.parse(newer.createdAt);
     const relativeDaySplit =
@@ -4815,8 +4836,8 @@ function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedTh
           Number.isFinite(newerMs) &&
           Math.abs(newerMs - olderMs) > 18 * 60 * 60 * 1000));
 
-    const oldPerms = extractGrantPermissionSets(older.askText, older.bodyText);
-    const newPerms = extractGrantPermissionSets(newer.askText, newer.bodyText);
+    const oldPerms = grantPermissionsOf(older);
+    const newPerms = grantPermissionsOf(newer);
     if (!separateDayWithoutReplacementCue && oldPerms.size > 0 && newPerms.size > 0) {
       const samePerms =
         oldPerms.size === newPerms.size && [...oldPerms].every((p) => newPerms.has(p));
@@ -4828,9 +4849,7 @@ function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedTh
       !separateDayWithoutReplacementCue &&
       /\bgrant\b/i.test(older.askText) &&
       /\bgrant\b/i.test(newer.askText) &&
-      /\b(?:using\s+the\s+text\s+in\s+my\s+(?:last|earlier|previous)\s+message|same\s+justification|grant\s+above)\b/i.test(
-        newer.bodyText
-      )
+      pointsToAnEarlierGrant(newer)
     ) {
       return true;
     }
@@ -5024,6 +5043,11 @@ export function isOver(ask: Pick<EvaluatedThreadAsk, 'kind' | 'block' | 'items'>
 /** Whether T3's scheduler sent this prompt. T3 names the person who made the schedule as its author. */
 export const isScheduledPrompt = (messageId: string): boolean => messageId.startsWith('scheduled-task-message:');
 
+// Each message is compared with each question that a DONE left open, so what it is compared by is kept.
+const withoutEndMark = keeping((text) => stripReplyEnvelope(text).replace(/(?<![.!])[.!]+$/, '').trim());
+const topicsOfMessage = keeping((text): readonly string[] => [...tokenizeTopicText(
+  stripReplyEnvelope(text).replace(/\bgo\s+ahead\b|n['’]t\b|['’](?:ve|re|ll|s|m|d)\b/gi, ''))]);
+
 interface EvaluateT3ThreadAsksArgs extends ThreadReadingRules {
   threadId: string;
   threadTitle?: string;
@@ -5033,8 +5057,7 @@ interface EvaluateT3ThreadAsksArgs extends ThreadReadingRules {
 }
 
 function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<void, ThreadAskEvalResult, void> {
-  const { threadId, dispatches, storedCards, doneRuleFrom = Infinity, nameDrafts = draftNames(args.threadId) } = args;
-  const messages = args.messages.map((m) => (m.text ? { ...m, text: forQuestions(m.text), whole: m.whole ?? m.text } : m));
+  const { threadId, messages, dispatches, storedCards, doneRuleFrom = Infinity, nameDrafts = draftNames(args.threadId) } = args;
   const threadTitle = args.threadTitle ?? threadId;
 
   const operatorTurn = (i: number) =>
@@ -5042,7 +5065,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     (messages[i].created_by === 'user' || dispatches.has(i)) &&
     !(isScheduledPrompt(messages[i].message_id) && Date.parse(messages[i].created_at) >= doneRuleFrom);
   const operatorText = (i: number) =>
-    (messages[i].text ?? '').replace(/^(?:(?:min|max)\s+lane\s+)?\[Re:\s*[^\n\]]+\](?:\r?\n)+/i, '');
+    (messages[i].text ?? '').replace(/^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?[^\n\]]+\](?:\r?\n)+/i, '');
 
   // Per-message memoization avoids re-running space normalization and regex classifiers across
   // the reverse scan, forward resolution pass, and RUNNING causal progress check on large threads.
@@ -5174,7 +5197,6 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         dedupKey: classified.fingerprint,
         askText: classified.askText,
         bodyText: msg.text,
-        ...(msg.whole ? { whole: msg.whole } : {}),
         block: parsed,
         resolvedAt: null,
       };
@@ -5210,8 +5232,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       isAuthAsk: c.kind === 'auth_grant',
       dedupKey: c.fingerprint,
       askText: c.items.length > 0 ? c.items.map((it) => it.ask).join('\n') : c.summary,
-      bodyText: forQuestions(c.body),
-      whole: c.body,
+      bodyText: c.body,
       items: c.items,
       cardId: c.id,
       resolvedAt: null,
@@ -5299,7 +5320,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
 
   /** Whether these are the very words that the question asks for, such as in: Reply "ship it" to release. */
   const isQuotedIn = (ask: EvaluatedThreadAsk, words: string): boolean => {
-    const command = stripReplyEnvelope(words).replace(/(?<![.!])[.!]+$/, '').trim();
+    const command = withoutEndMark(words);
     return command.length >= 2 && command.length <= 40 &&
       new RegExp(`["“]${escapeRegExp(command)}["”]`, 'i').test(ask.askText);
   };
@@ -5323,9 +5344,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
 
   /** Whether each topic word of the message is one of the question's own. */
   const isAllAbout = (ask: EvaluatedThreadAsk, i: number): boolean => {
-    const words = stripReplyEnvelope(messages[i].text ?? '')
-      .replace(/\bgo\s+ahead\b|n['’]t\b|['’](?:ve|re|ll|s|m|d)\b/gi, '');
-    const topics = [...tokenizeTopicText(words)];
+    const topics = topicsOfMessage(messages[i].text ?? '');
     if (topics.length === 0) return ask.isAuthAsk && isMsgAuthCompletion(i);
     const own = getAskOnlyTokens(ask);
     return topics.every((t) => own.has(t)) && topics.some((t) => !SOLE_ASK_GENERIC_ACTION_VERBS.has(t));
@@ -5422,7 +5441,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       if (dispatchRec?.answeredDraftId) for (const id of withItsMessage(dispatchRec.answeredDraftId)) answeredDraftIds.add(id);
       answersDraftNote = Boolean(dispatchRec?.draftId);
       const rawMsgText = msg.text ?? '';
-      const scopedHeaderMatch = rawMsgText.match(/^(?:(?:min|max)\s+lane\s+)?\[Re:\s*([^\n\]]+)\]\r?\n/i);
+      const scopedHeaderMatch = rawMsgText.match(/^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?([^\n\]]+)\]\r?\n/i);
       let strippedReplyBody = '';
       let isKeepOpenScopedReply = false;
       if (scopedHeaderMatch) {
@@ -5511,11 +5530,12 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
             }
             if (targetAsks.length === 1) {
               const target = targetAsks[0];
+              const cleanCmd = strippedReplyBody.replace(/(?<![.!])[.!]+$/, '').trim();
+              // What an ask puts in quotation marks to choose from is a few words.
               const exactQuotedCmd =
-                Boolean(strippedReplyBody) &&
-                new RegExp(`["“]${escapeRegExp(strippedReplyBody.replace(/(?<![.!])[.!]+$/, '').trim())}["”]`, 'i').test(
-                  target.askText
-                );
+                cleanCmd.length > 0 &&
+                cleanCmd.length <= 300 &&
+                new RegExp(`["“]${escapeRegExp(cleanCmd)}["”]`, 'i').test(target.askText);
               const answered = target.isAuthAsk
                 ? isExplicitAuthCompletion(strippedReplyBody)
                 : exactQuotedCmd ||
@@ -5638,8 +5658,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
               }
               // (c) Multi-item numbered answers ("1. ... 2. ...") directly replying to an immediately preceding numbered ask
               if (
-                /(?:^|\n)\s*1\.\s+/.test(cleanedUserText) &&
-                /(?:^|\n)\s*2\.\s+/.test(cleanedUserText) &&
+                /(?:^|\n)[^\S\n]*1\.\s/.test(cleanedUserText) &&
+                /(?:^|\n)[^\S\n]*2\.\s/.test(cleanedUserText) &&
                 !isGeneralFollowUp(cleanedUserText)
               ) {
                 const latestEligible = eligible.at(-1);
@@ -5732,7 +5752,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     const waiting = [...leftOpen, ...openAsks];
     const cancelled = waiting.length > 0 && EXPLICIT_PREVIOUS_ASK_CANCEL_RE.test(msg.text)
       ? openAsks.length > 0 ? [...openAsks] : leftOpen.slice(-1) : [];
-    const newer = newerDrafts(msg.text, waiting.length > 0 ? extractDraftBlocks(msg.whole ?? msg.text) : []);
+    const newer = newerDrafts(msg.text, waiting.length > 0 ? extractDraftBlocks(msg.text) : []);
     if (cancelled.length > 0 || newer.whom.size > 0) {
       for (const prev of waiting) {
         const isCancelled = cancelled.includes(prev);
@@ -5923,7 +5943,6 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         existingOpen.block = newAsk.block;
         existingOpen.askText = newAsk.askText;
         existingOpen.bodyText = newAsk.bodyText;
-        existingOpen.whole = newAsk.whole;
         existingOpen.kind = newAsk.kind;
         existingOpen.priority = newAsk.priority;
         existingOpen.isAuthAsk = newAsk.isAuthAsk;
@@ -6542,7 +6561,7 @@ export async function checkLiveT3ThreadAskState(
       role: m.role,
       created_by: m.created_by,
       created_at: m.created_at,
-      text: m.text,
+      text: readableText(m.text ?? ''),
       run_id: m.run_id,
     });
   }
@@ -6551,7 +6570,7 @@ export async function checkLiveT3ThreadAskState(
   const dispatches = matchDispatchedReplies(activeMessages, storedDispatches, true);
   const evalRes = await evaluateT3ThreadAsksAsync({
     threadId,
-    threadTitle: thread.title ?? threadId,
+    threadTitle: shortTitle(thread.title ?? threadId),
     messages: activeMessages,
     dispatches,
     ...reading,
@@ -7310,7 +7329,7 @@ async function readT3History(
     for (let offset = 0; ; offset += pageSize) {
       const page = await runT3SqlDetailed<RawThreadRow>(config, `${threadQuery(numbers)} OFFSET ${offset}`, pageSize, { columns: THREAD_COLUMNS });
       if (page.error) return { error: page.error, stderr: page.stderr };
-      for (const row of page.rows) threads.set(row.thread_id, row);
+      for (const row of page.rows) threads.set(row.thread_id, { ...row, title: shortTitle(row.title ?? '') });
       if (page.rows.length < pageSize || offset + pageSize >= page.rows[0].total_threads) return null;
     }
   };
@@ -7566,7 +7585,9 @@ async function readT3History(
         GROUP BY thread_id`,
         batch.length, { columns: ['thread_id', 'has_assistant'] }
       );
-      return { batch, batchRes: await messages, stepsRes: await steps };
+      const batchRes = await messages;
+      withCollectedTexts(batchRes.rows);
+      return { batch, batchRes, stepsRes: await steps };
     }
   );
 
@@ -7720,7 +7741,7 @@ async function readT3History(
       }
       return { rows: [...left.rows, ...right.rows], error: null };
     }
-    return { rows: res.rows, error: null };
+    return { rows: withCollectedTexts(res.rows), error: null };
   };
 
   const deepBatchResults = await runWithConcurrency(
@@ -7827,7 +7848,7 @@ async function readT3History(
     const operatorTurn = (i: number) => threadMsgs[i].role === 'user' &&
       (threadMsgs[i].created_by === 'user' || dispatches.has(i));
     const operatorText = (i: number) =>
-      forQuestions(threadMsgs[i].text ?? '').replace(/^(?:(?:min|max)\s+lane\s+)?\[Re:\s*[^\n\]]+\](?:\r?\n)+/i, '');
+      (threadMsgs[i].text ?? '').replace(/^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?[^\n\]]+\](?:\r?\n)+/i, '');
 
     // Detect lane strictly from operator user directives (never assistant quotes of docs/rulebooks)
     let lane: Workstream['lane'] = 'unknown';

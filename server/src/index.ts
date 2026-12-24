@@ -65,7 +65,6 @@ import {
   type DispatchedReplyRecord,
   extractDraftBlocks,
   findOwnT3Message,
-  forQuestions,
   getT3DbChangeSignature,
   getThreadSingleMessage,
   getThreadTimelineMessages,
@@ -78,7 +77,6 @@ import {
   latestAssistantAt,
   lookupActiveT3Project,
   markOperatorMessages,
-  messageOf,
   parseClosingBlock,
   runT3Sql,
 } from './collectors/t3.js';
@@ -100,6 +98,7 @@ import { registerFoundWorkstreamsRoutes } from './workstreams/found/routes.js';
 import { FoundWorkstreams } from './workstreams/found/service.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
+import { readableText } from './long-texts.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
 import { listTidyingPlans, MaintenancePlanner } from './services/maintenance-plans.js';
 import {
@@ -1219,7 +1218,7 @@ export async function createApp(opts?: {
         ? normalizeCommsChannel(draft.channel).toLowerCase()
         : '';
       if (expectedDraftBody) {
-        const liveDrafts = extractDraftBlocks(messageOf(live.ask));
+        const liveDrafts = extractDraftBlocks(live.ask.bodyText);
         const matchingDraft = liveDrafts.find(
           (d) =>
             hasWords(d, expectedDraftBody) &&
@@ -2066,20 +2065,21 @@ export async function createApp(opts?: {
     if (filteredExpected.length === 0) return false;
     try {
       const TIMELINE_LIMIT = 20;
-      const timeline = await getThreadTimelineMessages(config, threadId, TIMELINE_LIMIT);
+      const timeline = (await getThreadTimelineMessages(config, threadId, TIMELINE_LIMIT))
+        ?.map((m) => ({ ...m, text: readableText(m.text) }));
       if (!timeline || timeline.length === 0) return false;
       const expectedNorms = new Set(
-        filteredExpected.map((m) => m.trim().replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)
+        filteredExpected.map((m) => readableText(m).trim().replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)
       );
       const isDraftLikeAssistant = (text: string): boolean => {
         if (extractDraftBlocks(text).length > 0) return true;
         const parsed = parseClosingBlock(text);
         if (parsed && parsed.state === 'NEEDS YOU') {
-          return /\b(?:draft|outbound|copy\s+and\s+send|ready\s+to\s+send|confirm\s+send(?:ing)?|send\s+(?:this|the|a|an)?\s*(?:message|email|whatsapp|reply|note|draft)|(?:email|whatsapp|message)\s+to\s+[a-z])\b/i.test(
+          return /\b(?:draft|outbound|copy\s+and\s+send|ready\s+to\s+send|confirm\s+send(?:ing)?|send\s+(?:(?:this|the|a|an)\s*)?(?:message|email|whatsapp|reply|note|draft)|(?:email|whatsapp|message)\s+to\s+[a-z])\b/i.test(
             text
           );
         }
-        const plain = forQuestions(text.replace(/[*_>#`]/g, ''));
+        const plain = text.replace(/[*_>#`]/g, '');
         return (
           /^---\s*draft\b/im.test(text) ||
           /^\s*draft(?:\s+(?:for|to|message|email|reply|whatsapp))?\s*[:,-]/im.test(plain) ||
@@ -2105,7 +2105,7 @@ export async function createApp(opts?: {
         remaining += text.slice(lastIdx);
         const plain = remaining.replace(/[*_>#`]/g, '');
         for (const pm of plain.matchAll(
-          /\bdraft(?:\s+(?:email|whatsapp|message|reply|note))?\s+(?:for|to)\s+([^,\n:]{2,60}?)(?=\s*\((?:via\s+)?(?:email|whatsapp|slack|missive|sms|linkedin|teams|message|chat)\)|[,\n:]|$)/gi
+          /\bdraft(?:\s+(?:email|whatsapp|message|reply|note))?\s+(?:for|to)\s+(?=\S)([^,\n:]{2,60}?)(?=\s*\((?:via\s+)?(?:email|whatsapp|slack|missive|sms|linkedin|teams|message|chat)\)|[,\n:]|$)/gi
         )) {
           const c = pm[1].trim().toLowerCase();
           if (c) contacts.push(c);

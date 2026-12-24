@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SIGNED_OUT } from '../access/asker.js';
 import { SignIns } from '../access/sign-ins.js';
 import type { Asked } from '../access/where-from.js';
+import { readableText } from '../long-texts.js';
 import { extractValidAnsweredDecisions } from '../services/decisions.js';
 import { T3HostAdapter } from '../t3-host/adapter.js';
 import { closedIn, emptyEvidence, inOrder, noteHuman, noteWindow, OUT_OF_SIGHT, type Aside } from '../t3-host/asks.js';
@@ -781,6 +782,16 @@ describe('An answer is for the ask that the person read', () => {
     }
     expect(t3.answers()).toEqual([]);
     expect(await press(cardOf(t3, inbox))).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toHaveLength(1);
+  });
+
+  it('and for all the words of one that is hard to read, of which its card has a few', async () => {
+    const text = THREE.replace('.', `.${' \n'.repeat(50_000)}`);
+    const { t3, inbox } = await studio({}, text);
+    const card = cardOf(t3, inbox);
+    expect(card).toMatchObject({ body: readableText(text), metadata: { environment: { textHash: sha256Hex(text) } } });
+    expect(card.body.length).toBeLessThan(THREE.length + 200);
+    expect(await send(inbox, card, 'reply', { message: 'Go ahead.', expectedTextHash: askTextHash(card) })).toMatchObject({ status: 200, ok: true });
     expect(t3.answers()).toHaveLength(1);
   });
 
