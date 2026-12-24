@@ -123,7 +123,7 @@ describe('Installing', () => {
     process.kill(product.running(folder)!.pid, 'SIGSTOP');
     // From where the service is stopped for the trial, Ctrl+C waits for the end.
     const install = product.open(folder, 'install', '--yes');
-    await install.says('it tells you where to delete them.');
+    await install.says('it tells you how to delete them.');
     install.child.kill('SIGINT');
     expect(await install.ended).toBe(0);
     expect(install.out()).toMatch(/One moment\. This has to finish first\.[^]*Small runs at \S+ and starts by itself/);
