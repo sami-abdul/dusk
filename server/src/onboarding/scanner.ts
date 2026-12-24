@@ -1,6 +1,6 @@
 import os from 'node:os';
 import type { ScanMachine } from '@dusk/shared/types';
-import { checkLocalHistory, runT3Sql, SETTLED_THREAD_SQL } from '../collectors/t3.js';
+import { checkLocalHistory, OWN_THREAD_SQL, runT3Sql, SETTLED_THREAD_SQL } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isMetaThreadTitle, t3ProfileOnDisk } from '../config.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
 import { resolveProviderHomePath } from '../services/provider-catalog.js';
@@ -204,12 +204,7 @@ export class OnboardingScanner {
       `SELECT bucket, COUNT(*) AS n FROM (
         SELECT CASE
           WHEN t.archived_at IS NOT NULL THEN 'archived'
-          WHEN t.thread_id LIKE 'thread:subagent:%'
-            OR t.thread_id LIKE 'thread:delegated-task:%'
-            OR t.thread_id LIKE 'thread:project:%'
-            OR json_extract(t.payload_json, '$.parentThreadId') IS NOT NULL
-            OR json_extract(t.payload_json, '$.lineage.parentThreadId') IS NOT NULL
-            OR COALESCE(json_extract(t.payload_json, '$.createdBy'), '') != 'user' THEN 'agent'
+          WHEN NOT ${OWN_THREAD_SQL} THEN 'agent'
           WHEN ${SETTLED_THREAD_SQL} THEN 'settled'
           ELSE 'active'
         END AS bucket
@@ -224,13 +219,8 @@ export class OnboardingScanner {
     const since = new Date(this.now().getTime() - BURIED_WINDOW_DAYS * 86_400_000).toISOString();
     const eligible = `t.deleted_at IS NULL
         AND t.archived_at IS NULL
-        AND json_extract(t.payload_json, '$.createdBy') = 'user'
-        AND json_extract(t.payload_json, '$.parentThreadId') IS NULL
-        AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
-        AND t.thread_id NOT LIKE 'thread:project:%'
-        AND t.thread_id NOT LIKE 'thread:delegated-task:%'
-        AND t.thread_id NOT LIKE 'thread:subagent:%'
-        AND NOT ${SETTLED_THREAD_SQL}`;
+        AND NOT ${SETTLED_THREAD_SQL}
+        AND ${OWN_THREAD_SQL}`;
     const lastMessage = (role: string, extra = '') =>
       `(SELECT MAX(m.created_at) FROM orchestration_v2_projection_messages m
           WHERE m.thread_id = t.thread_id AND m.role = '${role}' AND m.created_at >= '${since}'${extra})`;

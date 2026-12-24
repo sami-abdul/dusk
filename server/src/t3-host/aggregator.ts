@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { classifyWorkspace } from '../config.js';
+import { classifyWorkspace, isOperatorRootThread } from '../config.js';
 import { filterCardsForView, filterItemsByVisibleWorkspaces, isWorkspaceHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
@@ -310,8 +310,8 @@ function leftToRun(state: Thread, report: MessageMark): boolean {
   return status === 'failed' || active.has(status ?? '');
 }
 
-/** The asks a thread waits on now, from what T3 has sent. */
-function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
+/** The asks a thread waits on now, from what T3 has sent. In one that is not the person's `own`, only T3 itself asks them. */
+function liveAsks(adapter: T3HostAdapter, state: Thread, own: boolean): AskInput[] {
   const { row } = state;
   const environmentId = adapter.host.id;
   const make = (kind: AskInput['kind'], askId: string, askAt: string, content: Omit<AskContent, 'threadTitle' | 'title'>) => ({
@@ -324,7 +324,7 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
       cardKind: 'decision', summary, body: summary, items: [], priority: 'high',
     });
   });
-  if (asks.length) return asks;
+  if (asks.length || !own) return asks;
   const closing = openClosingAsk(state.evidence);
   /** How far the agent went on after a message, and when it wrote it. */
   const wrote = (mark: MessageMark) => ({ writtenAt: mark.writtenAt,
@@ -409,6 +409,9 @@ function askOf(card: InboxCard): string | null {
   const request = card.metadata?.t3RuntimeRequest as { requestId?: unknown } | undefined;
   return card.askMessageId ?? (typeof request?.requestId === 'string' ? request.requestId : null);
 }
+
+/** Why an ask closes with a thread that is no longer here. An agent's thread is here only while T3 itself asks in it. */
+const goneWith = ({ kind }: StoredAsk) => (kind === 'request' ? NOT_PENDING : LEFT_LIST);
 
 /** Whether a snooze that T3 ends then still lasts. */
 const lasts = (snoozedUntil: string | null | undefined) => time(snoozedUntil) > Date.now();
@@ -555,7 +558,7 @@ export class EnvironmentAggregator {
     for (const threadId of new Set(ids)) {
       const held = host.threads.get(threadId);
       if (!held) {
-        for (const ask of this.asks.open(environmentId, threadId)) this.asks.resolve(ask.id, LEFT_LIST);
+        for (const ask of this.asks.open(environmentId, threadId)) this.asks.resolve(ask.id, goneWith(ask));
         continue;
       }
       // What a person sent from this inbox without answering, such as a question back, closes nothing.
@@ -590,7 +593,7 @@ export class EnvironmentAggregator {
       // filed later is the newer one when both were written the same moment.
       const newest = this.asks.newestReport(environmentId, threadId);
       const latest = latestRun(state);
-      const found = liveAsks(host.adapter, state).flatMap((ask): AskInput[] => {
+      const found = liveAsks(host.adapter, state, isOperatorRootThread(this.config, state.row)).flatMap((ask): AskInput[] => {
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
         if (ask.kind === 'closing' && tellsOfFailure(ask) && this.asks.get(ask.id)?.kind === 'failed') return [];
         if (ask.kind !== 'failed') return [ask];
@@ -715,7 +718,7 @@ export class EnvironmentAggregator {
     }
     if (listed) {
       for (const ask of this.asks.open(environmentId)) {
-        if (!listed.has(ask.nativeThreadId)) this.asks.resolve(ask.id, LEFT_LIST);
+        if (!listed.has(ask.nativeThreadId)) this.asks.resolve(ask.id, goneWith(ask));
       }
     }
   }
@@ -871,9 +874,9 @@ export class EnvironmentAggregator {
   }
 
   /**
-   * Each paired machine's live thread list, read from memory. The wire filter has already kept only
-   * threads a person started that are not archived, settled or deleted. A machine turned off in
-   * Connections is listed with none, so setup can say it is off.
+   * Each paired machine's live thread list, read from memory. The wire filter has already kept only the
+   * person's threads that are not archived, settled or deleted, and an agent's while T3 waits for a person in
+   * it. A machine turned off in Connections is listed with none, so setup can say it is off.
    */
   threadLists(): MachineThreadList[] {
     return [...this.hosts.values()].map(({ adapter, threads, listed }) => ({

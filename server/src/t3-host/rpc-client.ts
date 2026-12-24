@@ -6,8 +6,8 @@ import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js
 import { socketOptions } from './address.js';
 import { socketUrl, type Target } from './transport.js';
 import {
-  AuthError, HostError, UnknownOutcome, dispatchPayload, message, projection, provider, run, runtimeRequest, sequence, shellThread,
-  threadId, type AuthSession, type Dispatch, type ShellThread, type StreamEvent,
+  AuthError, HostError, UnknownOutcome, dispatchPayload, message, messageStep, projection, provider, run, runtimeRequest, sequence,
+  shellThread, threadId, type AuthSession, type Dispatch, type ShellThread, type StreamEvent,
 } from './types.js';
 
 interface Options {
@@ -16,8 +16,10 @@ interface Options {
   session: AuthSession;
   onEvent(event: StreamEvent): void;
   onChange(connected: boolean, authRejected?: boolean): void;
-  /** Whether a thread may raise cards. Agent-made threads, forks and excluded titles stay out. */
-  accepts(thread: ShellThread): boolean;
+  /** Whose a thread is, or null for one that never shows. All of the person's threads come in. An agent's does while T3 waits for a person in it. */
+  owner(thread: ShellThread): 'person' | 'agent' | null;
+  /** Which threads T3's own command opened, as far as T3 was asked. It outlives the connection. */
+  openers?: Map<string, boolean>;
   /** The threads the inbox holds, each with its last row, to keep up with one whose new row cannot be read. */
   held?(): ReadonlyMap<string, { row: ShellThread }>;
   onDiscovery?(hints: { kind: 'lan' | 'tailnet'; httpBaseUrl: string }[]): void;
@@ -63,8 +65,8 @@ const step = z.object({ type: z.string(), status: z.string() });
 /** T3 cannot be asked now, so nothing was read or sent. */
 export const offline = () => new HostError('T3 is not answering right now.', 503);
 const READ_AGAIN_MS = [5_000, 15_000];
-// T3 leaves these out of its list: agent-made threads that are idle, and settled ones but the newest.
-// The inbox shows neither, and after months of work they are most of the list.
+// T3 leaves these out of its list: idle threads of subagents, and settled ones but the newest. The inbox
+// shows neither, and after months of work they are most of the list.
 const SHORT_LIST = { omitIdleSubagents: true, omitOlderSettled: true };
 /** How many heartbeats in a row may bring nothing of a first list before it is given up. About a minute. */
 const QUIET_BEATS = 5;
@@ -116,6 +118,16 @@ export function reconnectDelay(attempt: number, random = Math.random) {
   return Math.floor(Math.min(30_000, 400 * 2 ** Math.min(attempt, 8)) * (0.75 + random() * 0.25));
 }
 
+/**
+ * Whether T3's list leaves open who opened a thread. Its command, `t3 thread start`, and the tool with which an agent
+ * opens one make the same thread. Only its first message tells them apart, and before the first run there is none.
+ */
+const leavesOpen = ({ id, creationSource, latestRunId }: ShellThread) =>
+  creationSource === 'mcp' && Boolean(latestRunId) && /^mcp:[^:]+$/.test(id);
+
+/** What a row of T3's list says: which thread it is, and `thread` when it belongs in the inbox or `left` when it does not. */
+interface Row { id?: string; thread?: ShellThread; left?: boolean }
+
 let connections = 0;
 
 /** T3 protocol 2 uses Effect RPC JSON frames. Stream chunks require explicit acknowledgement. */
@@ -149,6 +161,9 @@ export class RpcClient {
   private outdated = new Set<string>();
   /** Threads whose last read failed: how many tries that makes, and the timer of the next one. */
   private failed = new Map<string, { tries: number; timer: NodeJS.Timeout }>();
+  /** The newest row of each thread of which T3 has yet to say who opened it, and those of them that it is asked about now. */
+  private unopened = new Map<string, { raw: unknown; sequence?: number }>();
+  private asking = new Set<string>();
   private requests = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
   /** Each provider's health and quota as T3 sent them last. It sends them again with each change. */
   sentLimits: readonly T3ProviderLimits[] = [];
@@ -202,6 +217,7 @@ export class RpcClient {
     this.watching.clear();
     this.following.clear();
     this.forgetReads();
+    this.unopened.clear();
     this.linkListRefused = false;
     for (const pending of this.requests.values()) pending.reject(offline());
     this.requests.clear();
@@ -248,6 +264,7 @@ export class RpcClient {
           if (this.ready ? !this.pong && !this.moving : this.quiet >= QUIET_BEATS) return lost();
           this.pong = false;
           this.send({ _tag: 'Ping' });
+          this.askOpeners();
         }, heartbeatMs).unref();
         this.subscribe('orchestration.subscribeShell', SHORT_LIST, (data) => {
           this.options.onList?.(data, !this.shellReady);
@@ -294,6 +311,7 @@ export class RpcClient {
         this.attempt = 0;
         this.options.onChange(true);
       }
+      this.askOpeners();
       this.readIdleThreads();
     } else if (frame._tag === 'Exit') {
       const request = this.requests.get(id);
@@ -355,16 +373,67 @@ export class RpcClient {
   }
 
   /**
-   * Reads a thread row: `thread` when it belongs in the inbox and `left` when it does not. With neither,
-   * the row cannot be read. Then `id` still says which thread it is, unless not even that can be read.
+   * Reads a row of T3's list. With neither `thread` nor `left`, it cannot be read, or T3 has yet to say who opened the
+   * thread. Then `id` still says which one it is, unless not even that can be read.
    */
-  private row(raw: unknown): { id?: string; thread?: ShellThread; left?: boolean } {
-    const thread = shellThread.safeParse(raw).data;
-    const part = thread ?? rowPart.safeParse(raw).data;
-    if (part?.archivedAt || part?.settledAt || part?.deletedAt || (thread && !this.options.accepts(thread))) {
-      return { id: part?.id, left: true };
+  private row(raw: unknown, sequence?: number): Row {
+    const read = shellThread.safeParse(raw).data;
+    const part = read ?? rowPart.safeParse(raw).data;
+    const id = part?.id;
+    if (id) this.unopened.delete(id);
+    if (part?.archivedAt || part?.settledAt || part?.deletedAt) return { id, left: true };
+    if (!read) return { id };
+    const thread = { ...read, byCommand: this.options.openers?.get(read.id) };
+    const owner = this.options.owner(thread);
+    if (owner === 'person' || (owner === 'agent' && thread.pendingRuntimeRequest)) return { id, thread };
+    if (owner !== 'agent' || thread.byCommand === false || !leavesOpen(thread)) return { id, left: true };
+    this.unopened.set(read.id, { raw, sequence });
+    return { id };
+  }
+
+  /** Takes a single row of T3's list. */
+  private take({ id, thread, left }: Row, sequence?: number) {
+    if (!id) return this.unread();
+    if (left) return this.remove(id);
+    if (!thread) return this.follow(id, true);
+    this.options.onEvent({ type: 'thread.updated', thread, sequence });
+    this.track(thread);
+  }
+
+  /** Asks T3 who opened the threads whose rows leave it open, a few at a time, and then takes the row each has by now. */
+  private askOpeners() {
+    if (!this.ready) return;
+    for (const id of this.unopened.keys()) {
+      if (this.asking.size >= 4) return;
+      if (this.asking.has(id)) continue;
+      this.asking.add(id);
+      void this.openedByCommand(id).then((byCommand) => {
+        this.asking.delete(id);
+        const row = this.unopened.get(id);
+        this.unopened.delete(id);
+        // Without an answer T3 has not written the first message yet, and the next row of the thread asks again.
+        if (byCommand !== null) this.options.openers?.set(id, byCommand);
+        if (row && byCommand !== null) this.take(this.row(row.raw, row.sequence), row.sequence);
+        this.askOpeners();
+        this.readIdleThreads();
+      }, () => {
+        // Asked again at the next heartbeat, behind the others, so that it holds up none of them.
+        this.asking.delete(id);
+        const row = this.unopened.get(id);
+        if (row && this.unopened.delete(id)) this.unopened.set(id, row);
+      });
     }
-    return { id: part?.id, thread };
+  }
+
+  /**
+   * Whether T3's own command opened a thread, by its first message, which goes by the thread's name. T3 notes the thread
+   * that sent it, or the scheduled task. Without either, somebody typed the command. Null when there is no such message.
+   */
+  private async openedByCommand(id: string): Promise<boolean | null> {
+    const { item } = messageStep.parse(await this.call('orchestration.getTurnItem', {
+      threadId: id, itemId: 'turn-item:message:' + encodeURIComponent(id),
+    }, { waits: SLOW_WAITS }));
+    return item && !item.senderThreadId && !item.linkedSender && !item.scheduledTaskId;
   }
 
   private shell(raw: unknown) {
@@ -384,12 +453,8 @@ export class RpcClient {
         return;
       }
       case 'thread.updated': {
-        const { id, thread, left } = this.row(item.thread);
-        if (!id) return this.unread();
-        if (left || item.location === 'archive') return this.remove(id);
-        if (!thread) return this.follow(id, true);
-        this.options.onEvent({ type: 'thread.updated', thread, sequence: item.sequence });
-        return this.track(thread);
+        const row = this.row(item.thread, item.sequence);
+        return this.take(item.location === 'archive' ? { ...row, left: true } : row, item.sequence);
       }
       case 'thread.removed':
         return item.threadId ? this.remove(item.threadId) : this.unread();
@@ -420,6 +485,7 @@ export class RpcClient {
    * it brings the rows it holds, and takes away only the threads it says have left.
    */
   private list(raw: readonly unknown[]) {
+    this.unopened.clear();
     const rows = raw.map((row) => this.row(row));
     const threads = rows.flatMap((row) => row.thread ?? []);
     const unread = rows.flatMap((row) => (row.id && !row.thread && !row.left ? [row.id] : []));
@@ -442,6 +508,7 @@ export class RpcClient {
   }
 
   private remove(id: string) {
+    this.unopened.delete(id);
     this.hydration.delete(id);
     this.reading.delete(id);
     this.outdated.delete(id);

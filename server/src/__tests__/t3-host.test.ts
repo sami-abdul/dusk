@@ -474,7 +474,7 @@ describe('Authenticated RPC and environment routes', () => {
     const host = await mockServer('home-lab');
     host.state.answerHeartbeat = false;
     const client = new RpcClient({ session: host.auth, environmentId: host.id,
-      target: transport.target(host.origin, 'local'), heartbeatMs: 35, accepts: () => true, onEvent: vi.fn(), onChange: vi.fn() });
+      target: transport.target(host.origin, 'local'), heartbeatMs: 35, owner: () => 'person', onEvent: vi.fn(), onChange: vi.fn() });
     cleanup.push(() => client.stop());
     client.start();
     await vi.waitFor(() => expect(host.state.sockets).toBeGreaterThan(1), { timeout: 2500 });

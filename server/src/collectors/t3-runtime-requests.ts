@@ -3,7 +3,7 @@ import { isValidThreadId } from '../actions/t3-dispatch.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
-import { buildSqlExclusionClauses, cardDeadline, itemDeadline, runT3Sql, SETTLED_THREAD_SQL, withT3KeptReads } from './t3.js';
+import { buildSqlExclusionClauses, cardDeadline, itemDeadline, runT3Sql, SETTLED_THREAD_SQL, TOP_THREAD_SQL, withT3KeptReads } from './t3.js';
 import { eligibleThread, restoreThreadLinks, safeRequestUrl } from './t3-sign-in-links.js';
 
 export { unmaskThreadLinksViaCli } from './t3-sign-in-links.js';
@@ -203,6 +203,7 @@ async function restoreRequestLinks(config: RuntimeConfig, rows: RuntimeRow[]): P
   }
 }
 
+/** Every question, approval and sign-in T3 itself waits for a person in, also in a thread that an agent opened. */
 export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<RuntimeCollection> {
   const rows = new Map<string, RuntimeRow>();
   const exclusions = buildSqlExclusionClauses(config, 't.title');
@@ -227,12 +228,7 @@ export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<R
       CROSS JOIN orchestration_v2_projection_turn_items i ON i.thread_id = t.thread_id
       WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
         AND NOT ${SETTLED_THREAD_SQL}
-        AND json_extract(t.payload_json, '$.createdBy') = 'user'
-        AND json_extract(t.payload_json, '$.parentThreadId') IS NULL
-        AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
-        AND t.thread_id NOT LIKE 'thread:project:%'
-        AND t.thread_id NOT LIKE 'thread:delegated-task:%'
-        AND t.thread_id NOT LIKE 'thread:subagent:%'
+        AND ${TOP_THREAD_SQL}
         ${exclusions}
         AND i.type IN ${REQUEST_TYPES}
         AND i.status IN ${ACTIVE_STATES}

@@ -914,9 +914,8 @@ export class SyncEngine {
       const inactive = await this.findInactive(t3Res, openThreadIds);
       for (const threadId of inactive.settled) this.settledDuringSync.add(threadId);
       this.store.pruneCardsForThreadIds(inactive.settled, 'settled_in_t3');
-      if (inactive.nonUser.size > 0) {
-        this.store.pruneCardsForThreadIds(inactive.nonUser);
-      }
+      this.store.pruneCardsForThreadIds(inactive.nonUser);
+      this.store.pruneCardsForThreadIds(inactive.agents, 'non_user_thread_filtered', true);
     }
     this.store.resolveNoOpOpenT3Cards(isNoOpAsk);
 
@@ -1760,7 +1759,10 @@ export class SyncEngine {
     ]);
     for (const threadId of inactive.settled) this.settledDuringSync.add(threadId);
     this.store.pruneCardsForThreadIds(inactive.settled, 'settled_in_t3');
-    if (!t3Res.t3Error) this.store.pruneCardsForThreadIds(inactive.nonUser);
+    if (!t3Res.t3Error) {
+      this.store.pruneCardsForThreadIds(inactive.nonUser);
+      this.store.pruneCardsForThreadIds(inactive.agents, 'non_user_thread_filtered', true);
+    }
     // Without the history reader there is nothing to repair: T3 is read through its own interface.
     const historyReader = t3HistoryAvailable(this.config);
     if (runtime.error && historyReader) {

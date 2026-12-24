@@ -1292,20 +1292,23 @@ export class Store {
     return rows.map((r) => String(r.thread_id));
   }
 
+  /** Closes the open cards of threads that no longer count here. With `keepRequests`, what T3 itself waits for in them stays, and the thread with it. */
   pruneCardsForThreadIds(
     threadIds: ReadonlySet<string>,
-    reason: 'non_user_thread_filtered' | 'settled_in_t3' = 'non_user_thread_filtered'
+    reason: 'non_user_thread_filtered' | 'settled_in_t3' = 'non_user_thread_filtered',
+    keepRequests = false
   ): number {
     if (!threadIds.size) return 0;
     const now = new Date().toISOString();
     return this.transaction(() => {
       const close = this.db.prepare(`UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = ?,
-        snoozed_until = NULL, updated_at = ? WHERE thread_id = ? AND status IN ('open', 'snoozed')`);
+        snoozed_until = NULL, updated_at = ? WHERE thread_id = ? AND status IN ('open', 'snoozed')${keepRequests
+    ? " AND json_extract(metadata_json, '$.t3RuntimeRequest') IS NULL AND json_extract(metadata_json, '$.environment.request') IS NOT 1" : ''}`);
       const remove = this.db.prepare('DELETE FROM workstreams WHERE thread_id = ?');
       let pruned = 0;
       for (const threadId of threadIds) {
         pruned += Number(close.run(now, reason, now, threadId).changes);
-        remove.run(threadId);
+        if (!keepRequests) remove.run(threadId);
       }
       return pruned;
     });

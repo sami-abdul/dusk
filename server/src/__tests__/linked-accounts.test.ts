@@ -42,7 +42,7 @@ vi.mock('../collectors/t3.js', async (importOriginal) => {
       latestHumanReplyByThread: new Map(), latestHumanMessageByThread: new Map(), latestAuthConfirmByThread: new Map(),
       latestProgressAfterReplyByThread: new Map(), latestDoneAtByThread: new Map(), t3Error: null,
     })),
-    findInactiveThreadIds: vi.fn(async () => ({ settled: new Set(), nonUser: new Set() })),
+    findInactiveThreadIds: vi.fn(async () => ({ settled: new Set(), nonUser: new Set(), agents: new Set() })),
     getT3DbChangeSignature: vi.fn(() => null),
   };
 });

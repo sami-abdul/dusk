@@ -1,7 +1,7 @@
 import { getT3ThreadMessages, isValidThreadId } from '../actions/t3-dispatch.js';
 import { isExcludedThreadTitle, isMetaThreadTitle } from '../config.js';
 import type { RuntimeConfig, ThreadMessageItem } from '../types.js';
-import { runT3Sql } from './t3.js';
+import { runT3Sql, TOP_THREAD_SQL } from './t3.js';
 
 const MASK = '[masked:high-entropy]';
 const HTTPS_LINK = /https:\/\/(?:\[masked:[a-z-]+\]|[^\s<>"'`()[\]\\])+/gi;
@@ -12,10 +12,10 @@ const PUBLIC_FIELDS = new Set([
 ]);
 const RESTORABLE = new Set(['client_id', 'code_challenge', 'nonce', 'state', 'user_code']);
 const DEVICE_CODE = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;
-const NON_USER_ID = /^thread:(?:project|delegated-task|subagent):/i;
+const WORKER_ID = /^thread:(?:delegated-task|subagent):/i;
 
 export function eligibleThread(config: RuntimeConfig, id: string, title: string): boolean {
-  return isValidThreadId(id) && !NON_USER_ID.test(id) &&
+  return isValidThreadId(id) && !WORKER_ID.test(id) &&
     !isExcludedThreadTitle(config, title) && !isMetaThreadTitle(config, title);
 }
 
@@ -96,16 +96,14 @@ function linksIn(text: string): string[] {
 export async function restoreThreadLinks(
   config: RuntimeConfig, threadId: string, texts: string[], runIds: (string | null | undefined)[] = [], missing?: () => void
 ): Promise<string[]> {
-  if (!isValidThreadId(threadId) || NON_USER_ID.test(threadId) ||
+  if (!isValidThreadId(threadId) || WORKER_ID.test(threadId) ||
       !texts.some((text) => text.includes(MASK) && linksIn(text).some((url) => url.includes(MASK)))) {
     return texts;
   }
   const eligible = await runT3Sql<{ title: string }>(config, `SELECT title
-    FROM orchestration_v2_projection_threads
+    FROM orchestration_v2_projection_threads t
     WHERE thread_id = '${threadId}' AND archived_at IS NULL AND deleted_at IS NULL
-      AND json_extract(payload_json, '$.createdBy') = 'user'
-      AND json_extract(payload_json, '$.parentThreadId') IS NULL
-      AND json_extract(payload_json, '$.lineage.parentThreadId') IS NULL LIMIT 1`);
+      AND ${TOP_THREAD_SQL} LIMIT 1`);
   if (eligible.error) missing?.();
   const title = eligible.rows[0]?.title;
   if (eligible.error || typeof title !== 'string' || !eligibleThread(config, threadId, title)) return texts;
@@ -115,11 +113,11 @@ export async function restoreThreadLinks(
     return texts;
   }
   const data = response.data as {
-    thread?: { threadId?: string; title?: string; createdBy?: string; archived?: boolean; parentThreadId?: string };
+    thread?: { threadId?: string; title?: string; archived?: boolean; parentThreadId?: string };
     messages?: { role?: string; text?: unknown; runId?: string | null }[];
   } | null;
   const thread = data?.thread;
-  if (!thread || thread.threadId !== threadId || thread.createdBy !== 'user' || thread.archived !== false ||
+  if (!thread || thread.threadId !== threadId || thread.archived !== false ||
       thread.parentThreadId || typeof thread.title !== 'string' || !eligibleThread(config, threadId, thread.title) ||
       !Array.isArray(data?.messages)) return texts;
 

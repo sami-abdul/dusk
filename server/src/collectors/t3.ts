@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
-import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, type ThreadOrigin } from '../config.js';
+import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, threadOwner, type ThreadOrigin } from '../config.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
 import { isImplicitReferenceApproval, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
@@ -2995,10 +2995,10 @@ export async function t3DraftCheck(
 
 /**
  * Whether an alert for a card from this device's T3 may go out now, read by ID right before the
- * push: its thread is there, not archived, deleted or settled, started by the operator under an
- * allowed title, as the sync's check of open threads requires before it keeps a card open, and,
- * for a request card, the request is still active. A read that fails is 'unreadable', and the
- * alert waits for a later check.
+ * push: its thread is there, not archived, deleted or settled, the person's under an allowed title,
+ * as the sync's check of open threads requires before it keeps a card open. For a request card the
+ * thread may be an agent's, and the request is still active. A read that fails is 'unreadable', and
+ * the alert waits for a later check.
  */
 export async function t3AlertStillDue(
   config: RuntimeConfig,
@@ -3014,15 +3014,11 @@ export async function t3AlertStillDue(
   // The first row always comes back, with nulls for a thread that is gone.
   const { rows, error } = await withT3KeptReads(null, () => runT3Sql<{
     title: string | null; deleted: number | null; archived: number | null; settled: number | null;
-    created_by: string | null; parent_id: string | null; lineage_parent_id: string | null;
-    request_status: string | null;
+    asks: number | null; request_status: string | null;
   }>(
     config,
     `SELECT t.title, t.deleted_at IS NOT NULL AS deleted, t.archived_at IS NOT NULL AS archived,
-      ${SETTLED_THREAD_SQL} AS settled,
-      json_extract(t.payload_json, '$.createdBy') AS created_by,
-      json_extract(t.payload_json, '$.parentThreadId') AS parent_id,
-      json_extract(t.payload_json, '$.lineage.parentThreadId') AS lineage_parent_id,
+      ${SETTLED_THREAD_SQL} AS settled, ${requestId ? TOP_THREAD_SQL : OWN_THREAD_SQL} AS asks,
       ${request} AS request_status
       FROM (SELECT 1) LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = '${thread}'`,
     1
@@ -3031,9 +3027,7 @@ export async function t3AlertStillDue(
   const row = rows[0];
   if (row.title === null || row.title === undefined || Number(row.deleted) === 1) return 'gone';
   if (Number(row.archived) === 1 || Number(row.settled) === 1) return 'gone';
-  // As in the sync's check of open threads: a thread the operator did not start closes its cards.
-  if (row.created_by !== 'user' || row.parent_id || row.lineage_parent_id ||
-      /^thread:(?:project|delegated-task|subagent):/.test(card.threadId)) return 'gone';
+  if (Number(row.asks) !== 1) return 'gone';
   if (isExcludedThreadTitle(config, row.title) || isMetaThreadTitle(config, row.title)) return 'gone';
   if (card.requestId && !['waiting', 'pending', 'in_progress'].includes(String(row.request_status))) return 'gone';
   return 'due';
@@ -3305,6 +3299,38 @@ export const SETTLED_THREAD_SQL = `(
       json_extract(t.payload_json, '$.unsettledAt') IS NULL
       OR julianday(json_extract(t.payload_json, '$.unsettledAt')) < julianday(json_extract(t.payload_json, '$.settledAt'))
     )
+  )
+)`;
+
+/** `threadOwner` in the reader's words, but for the titles: a thread that no other one opened a part of its work in, and that is still here. */
+export const TOP_THREAD_SQL = `(
+  json_extract(t.payload_json, '$.parentThreadId') IS NULL
+  AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
+  AND json_extract(t.payload_json, '$.delegatedFrom') IS NULL
+  AND COALESCE(json_extract(t.payload_json, '$.handoff.state'), '') != 'departed'
+  AND t.thread_id NOT LIKE 'thread:delegated-task:%'
+  AND t.thread_id NOT LIKE 'thread:subagent:%'
+)`;
+
+/**
+ * One of those that is the person's: they opened it in T3, they wrote in it, or they opened it with T3's command. The
+ * first message of the last kind has the thread's name and nobody who sent it. T3 writes some messages in the person's
+ * name by itself, and marks them: those of a scheduled task, and the one that makes a long conversation shorter.
+ */
+export const OWN_THREAD_SQL = `(
+  ${TOP_THREAD_SQL}
+  AND (
+    (json_extract(t.payload_json, '$.createdBy') = 'user' AND t.thread_id NOT LIKE 'thread:project:%')
+    OR EXISTS (SELECT 1 FROM orchestration_v2_projection_messages own
+      WHERE own.thread_id = t.thread_id AND own.role = 'user'
+        AND json_extract(own.payload_json, '$.createdBy') = 'user'
+        AND json_extract(own.payload_json, '$.scheduledTaskId') IS NULL
+        AND json_extract(own.payload_json, '$.idleCompaction') IS NULL)
+    OR EXISTS (SELECT 1 FROM orchestration_v2_projection_messages own
+      WHERE own.message_id = t.thread_id AND own.thread_id = t.thread_id AND own.role = 'user'
+        AND json_extract(own.payload_json, '$.senderThreadId') IS NULL
+        AND json_extract(own.payload_json, '$.linkedSender') IS NULL
+        AND json_extract(own.payload_json, '$.scheduledTaskId') IS NULL)
   )
 )`;
 
@@ -4092,13 +4118,15 @@ export async function getThreadSingleMessage(
 
 /**
  * Validate cached IDs against T3. Only explicit settlement or an excluded origin
- * closes an ask. An absent row can also mean a partial history read.
+ * closes an ask. An absent row can also mean a partial history read. In the threads of `agents`
+ * only T3 itself asks a person.
  */
 export async function findInactiveThreadIds(
   config: RuntimeConfig,
   threadIds: string[]
-): Promise<{ nonUser: Set<string>; settled: Set<string> }> {
+): Promise<{ nonUser: Set<string>; agents: Set<string>; settled: Set<string> }> {
   const nonUser = new Set<string>();
+  const agents = new Set<string>();
   const settled = new Set<string>();
   // Sorted, so the same threads make the same queries and a kept answer can be reused.
   const validIds = Array.from(new Set(threadIds)).filter((id) => isValidThreadId(id)).sort();
@@ -4109,9 +4137,8 @@ export async function findInactiveThreadIds(
     const res = await runT3Sql<{
       thread_id: string;
       title: string | null;
-      created_by: string | null;
-      parent_id: string | null;
-      lineage_parent_id: string | null;
+      top: number;
+      own: number;
       archived_at: string | null;
       deleted_at: string | null;
       settled: number;
@@ -4120,9 +4147,8 @@ export async function findInactiveThreadIds(
       `SELECT
         thread_id,
         title,
-        json_extract(payload_json, '$.createdBy') AS created_by,
-        json_extract(payload_json, '$.parentThreadId') AS parent_id,
-        json_extract(payload_json, '$.lineage.parentThreadId') AS lineage_parent_id,
+        ${TOP_THREAD_SQL} AS top,
+        ${OWN_THREAD_SQL} AS own,
         archived_at,
         deleted_at,
         ${SETTLED_THREAD_SQL} AS settled
@@ -4133,23 +4159,16 @@ export async function findInactiveThreadIds(
     for (const r of res.rows) {
       const title = r.title ?? '';
       const isArchivedOrDeleted = r.archived_at != null || r.deleted_at != null;
-      const isNonUserOrigin =
-        r.created_by !== 'user' ||
-        Boolean(r.parent_id) ||
-        Boolean(r.lineage_parent_id) ||
-        r.thread_id.startsWith('thread:project:') ||
-        r.thread_id.startsWith('thread:delegated-task:') ||
-        r.thread_id.startsWith('thread:subagent:') ||
-        isExcludedThreadTitle(config, title) ||
-        isMetaThreadTitle(config, title);
       if (r.settled === 1 || isArchivedOrDeleted) {
         settled.add(r.thread_id);
-      } else if (isNonUserOrigin) {
+      } else if (r.top !== 1 || isExcludedThreadTitle(config, title) || isMetaThreadTitle(config, title)) {
         nonUser.add(r.thread_id);
+      } else if (r.own !== 1) {
+        agents.add(r.thread_id);
       }
     }
   }
-  return { nonUser, settled };
+  return { nonUser, agents, settled };
 }
 
 export interface LatestHumanMessageInfo {
@@ -7031,13 +7050,8 @@ async function readT3History(
     FROM orchestration_v2_projection_threads t
     WHERE t.deleted_at IS NULL
       AND t.archived_at IS NULL
-      AND json_extract(t.payload_json, '$.createdBy') = 'user'
-      AND json_extract(t.payload_json, '$.parentThreadId') IS NULL
-      AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
-      AND t.thread_id NOT LIKE 'thread:project:%'
-      AND t.thread_id NOT LIKE 'thread:delegated-task:%'
-      AND t.thread_id NOT LIKE 'thread:subagent:%'
       AND NOT ${SETTLED_THREAD_SQL}
+      AND ${OWN_THREAD_SQL}
       ${titleExclSql}
     ORDER BY CASE
       WHEN t.updated_at < '${since14d}' THEN 4
@@ -7151,15 +7165,14 @@ async function readT3History(
     if (!isValidThreadId(t.thread_id)) return false;
     if (t.archived_at != null || t.deleted_at != null) return false;
     try {
-      // Paired machines apply the same rule to the threads they stream.
+      // The query says that it is the person's. Paired machines apply the same rule to the threads they stream.
       const payload = JSON.parse(t.payload_json) as Record<string, unknown>;
       const lineage = payload.lineage && typeof payload.lineage === 'object'
         ? (payload.lineage as ThreadOrigin['lineage']) : null;
-      return isOperatorRootThread(config, {
+      return threadOwner(config, {
         id: t.thread_id, title: t.title ?? '', lineage, delegatedFrom: payload.delegatedFrom,
-        createdBy: typeof payload.createdBy === 'string' ? payload.createdBy : null,
         parentThreadId: payload.parentThreadId ? String(payload.parentThreadId) : null,
-      });
+      }) !== null;
     } catch {
       return false;
     }
