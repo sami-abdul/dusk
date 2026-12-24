@@ -526,7 +526,7 @@ function unread(ask: AskInput, summary: string): ClosingAsk {
 
 /** What a card notes of its ask that the link does not know itself, such as what the history reader read. */
 function otherFacts(card: InboxCard): Record<string, unknown> {
-  const { environment, closingState, draftId, draftIds, draftBody, draftContact, draftChannel, runFailed, failure, answeredDecisions,
+  const { environment, closingState, draftId, draftIds, draftBody, draftContact, draftChannel, runId, runFailed, failure, answeredDecisions,
     changedItemIndices, remainingCount, closedByThread: before, closedByWords, ...facts } = card.metadata;
   return facts;
 }

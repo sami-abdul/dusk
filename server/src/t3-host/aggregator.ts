@@ -320,14 +320,10 @@ function mayChangeCards(event: StreamEvent, before: string | null, state: Thread
   return certain(restsOn(state) !== before);
 }
 
-/** Why the latest run failed, as a row of T3's list says it. An older T3 says nothing there, so what the thread itself said stays for that failure. */
+/** Why the latest run failed, as a row of T3's list says it. An older T3 says nothing there, so what the thread itself said stays for that run. */
 function whyIn(row: ShellThread, existing?: Thread): Why | null {
   if (row.status !== 'failed') return null;
-  if (row.lastError === undefined) {
-    return existing && existing.row.latestRunId === row.latestRunId &&
-      (!existing.row.latestRunCompletedAt || existing.row.latestRunCompletedAt === row.latestRunCompletedAt)
-      ? existing.why : null;
-  }
+  if (row.lastError === undefined) return existing && existing.row.latestRunId === row.latestRunId ? existing.why : null;
   return row.lastError ? { runId: row.latestRunId ?? null, reason: row.lastError, limitEndsAt: row.usageLimitResetAt ?? null } : null;
 }
 

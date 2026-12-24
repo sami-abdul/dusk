@@ -1746,7 +1746,7 @@ export class Store {
    * account that lists the item, and is not stored.
    */
   upsertCard(
-    input: Omit<InboxCard, 'id' | 'updatedAt'> & { id?: string; linkedAccount?: string },
+    input: Omit<InboxCard, 'id' | 'updatedAt'> & { id?: string; linkedAccount?: string; runMessageIds?: readonly string[] },
     link?: { card: InboxCard | null; askedAgain: boolean }
   ): { card: InboxCard; isNew: boolean; changed: boolean } {
     const nowMs = Date.now();
@@ -1786,7 +1786,7 @@ export class Store {
           .all(input.threadId, input.askMessageId) as Record<string, unknown>[];
         for (const row of candidateRows) {
           const cand = this.rowToCard(row);
-          const listsNone = !input.items.length && !cand.items.length;
+          const listsNone = !input.items.length && !cand.items.length && cand.kind === input.kind && !linkedSource(cand);
           if (listsNone || cand.items.some((item) => inputHashes.has(hashDecisionItem(item)))) {
             existing = cand;
             break;
@@ -1846,12 +1846,15 @@ export class Store {
       const restored = (before?.status === 'hidden' && before.note !== 'suppressed_by_rule') ||
         (before?.status === 'snoozed' && !(Date.parse(before.snoozedUntil ?? '') <= nowMs)) ? before : undefined;
       // A later run that fails in the same words as an open card is news too, as it is over the link. Only a
-      // FAILED report names its run, and both cards have to name theirs so an upgrade or a repeated question
-      // does not alert as a new failure.
+      // FAILED report names its run. When an older card carries no runId yet, runMessageIds tells whether its
+      // message belonged to this same run so a repeat stays quiet while a newer run still alerts.
       const nextRunId = input.metadata.runId;
-      const prevRunId = existing.metadata.runId ?? linkedSource(existing)?.runId;
+      const prevRunId = linkedSource(existing)?.runId ?? existing.metadata.runId;
+      const sameRun = typeof prevRunId === 'string'
+        ? nextRunId === prevRunId
+        : Boolean(existing.askMessageId && input.runMessageIds?.includes(existing.askMessageId));
       const isFailedAnew = existing.status === 'open' && input.status === 'open' &&
-        typeof nextRunId === 'string' && typeof prevRunId === 'string' && nextRunId !== prevRunId &&
+        typeof nextRunId === 'string' && !sameRun &&
         input.askMessageId !== existing.askMessageId && inputAskMs > existingAskMs;
       const isFreshT3AskEpisode = link ? link.askedAgain : isFailedAnew || (
         !input.metadata.t3RuntimeRequest &&
@@ -1942,7 +1945,7 @@ export class Store {
         !snoozeExpired &&
         (existing.status === 'done' || existing.status === 'hidden' || existing.status === 'snoozed');
 
-      if (!isReopenedEpisode) reopenedAt = existing.reopenedAt ?? null;
+      if (!isReopenedEpisode || isFailedAnew) reopenedAt = existing.reopenedAt ?? null;
       // A rule, a merged pull request or a newer card like it is nothing new about a card the person opened again.
       const nextStatus: CardStatus = keepStatus ? existing.status : reopenedAt ? 'open' : restored?.status ?? input.status;
 

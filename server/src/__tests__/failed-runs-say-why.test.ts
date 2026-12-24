@@ -248,7 +248,7 @@ describe('The card of a run that failed', () => {
     t3.live('build', 'turn-item.updated', step(DISK));
     t3.live('build', 'run.updated', run('failed'));
     await vi.waitFor(async () => expect((await cardOf(d))?.metadata.failure).toEqual({ reason: DISK }), { timeout: 5000 });
-    t3.hold(failed(null, { ...older, title: 'Build and upload', updatedAt: at(2) }), messages);
+    t3.hold(failed(null, { ...older, title: 'Build and upload', latestRunCompletedAt: at(2), updatedAt: at(2) }), messages);
     t3.send(t3.updated(t3.rows.get('build')!));
     await later();
     expect((await d.board())['Build and upload']?.metadata.failure).toEqual({ reason: DISK });
@@ -402,6 +402,14 @@ describe('The card of a run that failed on this computer, whose history Dusk rea
     expect((await cardOf(d)).metadata.runFailed).toBeUndefined();
   });
 
+  it('says why on a reader report card when the failure is held under an untied placeholder ask', async () => {
+    const messages = [TASK, said('build-end', 'assistant', FAILED('Check the build'), 1)];
+    const { d } = await here(failed(CERTIFICATE, { latestRunStartedAt: null }), messages);
+    await vi.waitFor(async () => expect((await cardOf(d))?.metadata.failure).toEqual({ reason: CERTIFICATE }), { timeout: 5000 });
+    expect(await cardOf(d)).toMatchObject({ kind: 'failed_run', askMessageId: 'build-end', summary: 'Check the build' });
+    expect(stored(d).map(linkedSource)).toEqual([null]);
+  });
+
   it('has the time and an alert of each later run that fails in the same words, as long as it is open', async () => {
     const { history, d, read } = await here(failed(DISK), [TASK, reports(1, 1)]);
     const { id } = await cardOf(d);
@@ -435,7 +443,7 @@ describe('The card of a run that failed on this computer, whose history Dusk rea
     expect(await now()).toEqual([id, 'done', 'build-end-5', at(7), 3]);
   });
 
-  it('has no alert after an update for a later failure that it tells of already, or when that run repeats it', async () => {
+  it('has no alert after an update for a later failure that it tells of already or a same-run repeat, and still alerts for a newer run', async () => {
     const { history, d, read } = await here(failed(DISK), [TASK, reports(1, 1)]);
     // The version before gave the later one the time of the first, with no runId stored.
     d.store.db.exec("UPDATE cards SET ask_message_id = 'build-end-2', metadata_json = json_remove(metadata_json, '$.runId')");
@@ -449,6 +457,24 @@ describe('The card of a run that failed on this computer, whose history Dusk rea
     await read();
     expect(await cardOf(d)).toMatchObject({ status: 'open', askMessageId: 'build-end-3', askCreatedAt: at(1), metadata: { runId: 'run:build:2' } });
     expect(d.alerts).toHaveLength(1);
+    // An older card without runId still alerts when a different, later run fails in the same words.
+    d.store.db.exec("UPDATE cards SET metadata_json = json_remove(metadata_json, '$.runId')");
+    history.hold(failed(DISK, { updatedAt: at(7) }), [TASK, reports(1, 1), goOn(3), reports(2, 4), reports(3, 5, 'run:build:2'), goOn(6), reports(4, 7, 'run:build:3')]);
+    await read();
+    expect(await cardOf(d)).toMatchObject({ status: 'open', askMessageId: 'build-end-4', askCreatedAt: at(7), metadata: { runId: 'run:build:3' } });
+    expect(d.alerts).toHaveLength(2);
+    // Prefer the link's runId over any stale top-level runId when checking whether a later message is from the same run.
+    d.store.db.exec("UPDATE cards SET metadata_json = json_set(metadata_json, '$.runId', 'run:build:1', '$.environment', json('{\"environmentId\":\"local\",\"environmentName\":\"Local\",\"environmentKind\":\"desktop\",\"threadId\":\"build\",\"askId\":\"build-end-4\",\"request\":false,\"runId\":\"run:build:3\"}'))");
+    history.hold(failed(DISK, { updatedAt: at(8) }), [TASK, reports(1, 1), goOn(3), reports(2, 4), reports(3, 5, 'run:build:2'), goOn(6), reports(4, 7, 'run:build:3'), reports(5, 8, 'run:build:3')]);
+    await read();
+    expect(await cardOf(d)).toMatchObject({ status: 'open', askMessageId: 'build-end-5', askCreatedAt: at(7), metadata: { runId: 'run:build:3' } });
+    expect(d.alerts).toHaveLength(2);
+    // Keep reopenedAt when a later run fails on an open card that the person had reopened.
+    d.store.db.exec("UPDATE cards SET reopened_at = '2026-12-24T10:02:00.000Z'");
+    history.hold(failed(DISK, { updatedAt: at(10) }), [TASK, reports(1, 1), goOn(3), reports(2, 4), reports(3, 5, 'run:build:2'), goOn(6), reports(4, 7, 'run:build:3'), reports(5, 8, 'run:build:3'), goOn(9), reports(6, 10, 'run:build:4')]);
+    await read();
+    expect(await cardOf(d)).toMatchObject({ status: 'open', askMessageId: 'build-end-6', askCreatedAt: at(10), reopenedAt: '2026-12-24T10:02:00.000Z', metadata: { runId: 'run:build:4' } });
+    expect(d.alerts).toHaveLength(3);
   });
 
   it.each([
@@ -508,5 +534,25 @@ describe('The card of a run that failed on this computer, whose history Dusk rea
     await d.call('POST', `/cards/${id}/status`, { status: 'done' });
     history.hold(listed('build', 'Publish it'), messages);
     expect(await now('Publish it')).toMatchObject([[id, expect.any(String), 'done']]);
+  });
+
+  it('does not adopt a done card of another kind on the same message when migrating an itemless ask', async () => {
+    const history = ownHistory();
+    const messages = [TASK, said('build-end', 'assistant', 'FAILED\nNeeds operator: none\nDefault: none', 1)];
+    history.hold(listed('build', TITLE), messages);
+    const d = await dusk(null, database(), history.config);
+    d.store.upsertCard({
+      fingerprint: 'other-kind-same-message', kind: 'outbound_draft', workspace: 'ws-alpha',
+      priority: 'normal', basePriority: 'normal', score: 1, status: 'done',
+      title: 'Draft message', summary: 'Draft message', body: 'Draft message',
+      recommendedDefault: null, defaultDeadlinePkt: null, reversibleDefault: true,
+      items: [], threadId: 'build', threadTitle: TITLE, threadLink: null, sourceRef: null,
+      sender: null, channel: null, buriedTurns: 0, askMessageId: 'build-end', askCreatedAt: at(1),
+      snoozedUntil: null, resolvedAt: at(2), resolutionNote: 'manual_done', appliedRuleIds: [], metadata: {},
+    });
+    await d.sync.syncNow(true);
+    const cards = stored(d);
+    expect(cards.find((c) => c.kind === 'outbound_draft')?.status).toBe('done');
+    expect(cards.find((c) => c.kind === 'failed_run')).toMatchObject({ status: 'open', summary: 'The run stopped' });
   });
 });

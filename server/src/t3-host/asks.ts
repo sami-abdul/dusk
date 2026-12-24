@@ -296,16 +296,25 @@ export class EnvironmentAskStore {
   }
 
   /**
-   * What T3 said of the failed runs behind a machine's open asks, by the thread and the ID of the ask. The
-   * database picks them out itself, so that a full inbox is not read ask by ask.
+   * What T3 said of the failed runs behind a machine's open asks, by the thread and the ID of the ask
+   * (and by the message ID of an untied FAILED report held under a placeholder ask). The database picks
+   * them out itself, so that a full inbox is not read ask by ask.
    */
   failures(environmentId: string): Map<string, Pick<AskContent, 'runFailed' | 'failure'>> {
-    const rows = this.db.prepare(`SELECT native_thread_id || '/' || ask_id AS ask, json_extract(content_json, '$.runFailed', '$.failure') AS told
-      FROM environment_asks WHERE environment_id = ? AND status = 'open' AND told != '[null,null]'`).all(environmentId) as { ask: string; told: string }[];
-    return new Map(rows.map(({ ask, told }) => {
+    const rows = this.db.prepare(`SELECT native_thread_id AS thread, ask_id AS ask,
+      json_extract(content_json, '$.untiedReport') AS untied,
+      json_extract(content_json, '$.runFailed', '$.failure') AS told
+      FROM environment_asks WHERE environment_id = ? AND status = 'open' AND told != '[null,null]'`).all(environmentId) as {
+      thread: string; ask: string; untied: string | null; told: string;
+    }[];
+    const found = new Map<string, Pick<AskContent, 'runFailed' | 'failure'>>();
+    for (const { thread, ask, untied, told } of rows) {
       const [runFailed, failure] = JSON.parse(told) as [true | null, RunFailure | null];
-      return [ask, { ...(runFailed && { runFailed }), ...(failure && { failure }) }];
-    }));
+      const info = { ...(runFailed && { runFailed }), ...(failure && { failure }) };
+      found.set(thread + '/' + ask, info);
+      if (untied) found.set(thread + '/' + untied, info);
+    }
+    return found;
   }
 
   /** A thread's asks that nothing shows were dealt with, oldest first: open, or only put away. */
