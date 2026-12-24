@@ -198,14 +198,14 @@ export function WorkstreamsPage({
   // ---- Nothing moves under the mouse ----
   const holding = useRef(0);
   const letGo = useRef(() => {});
-  /** The line that something was dropped on. The browser says nothing of the mouse until it moves again. */
-  const dropped = useRef<HTMLElement | null>(null);
+  /** The line under what is dragged. */
+  const underDrag = useRef<HTMLElement | null>(null);
   useIsoLayoutEffect(() => {
     commit.current = (change) => {
       const list = listRef.current;
       const edge = list?.getBoundingClientRect().top ?? 0;
       // The line under the mouse, or else the first one in sight once somebody has scrolled
-      const line = list && (dropped.current ?? list.querySelector<HTMLElement>(UNDER_MOUSE)
+      const line = list && (underDrag.current ?? list.querySelector<HTMLElement>(UNDER_MOUSE)
         ?? (list.scrollTop > 0 ? [...list.querySelectorAll<HTMLElement>(LINES)].find((el) => el.getBoundingClientRect().bottom > edge) : null));
       const before = line?.getBoundingClientRect().top;
       const focused = document.activeElement;
@@ -551,14 +551,12 @@ export function WorkstreamsPage({
     nameOf: ({ kind, id }) => (kind === 'work' ? workOf(id) : placeOf(id))?.name,
     // A pinned one keeps its group, so nothing can be put among the pinned ones
     takes: ({ kind, id }, target) => (kind === 'place' ? target !== panelRow?.id : target !== workOf(id)?.groupId && groupOf(target) !== undefined),
-    onDrop: ({ kind, id }, target, at) => {
-      dropped.current = at;
+    onDrop: ({ kind, id }, target) => {
       const place = kind === 'place' ? placeOf(id) : undefined;
       if (kind === 'work') act({ kind, id, from: 'row' }, { do: 'move', groupId: target });
       else if (place && panelRow) act({ kind: 'work', id: panelRow.id, from: 'panel' }, { do: 'place', place, into: target });
-      dropped.current = null;
     },
-  });
+  }, underDrag);
   // One in a hidden group is not in the list
   const everyRow = useMemo(() => shownWork(answer).rows, [answer]);
   useWorkBack(everyRow, nowMs);

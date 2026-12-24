@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type DragEvent as DragStart } from 'react';
+import { useCallback, useEffect, useRef, type DragEvent as DragStart, type RefObject } from 'react';
 
 /** A workstream out of the list, or a repository or project out of the panel. */
 export interface Dragged {
@@ -11,8 +11,7 @@ export interface WorkDragActs {
   nameOf: (what: Dragged) => string | null | undefined;
   /** Whether it can be put on this group, or on this workstream. */
   takes: (what: Dragged, target: string) => boolean;
-  /** `at` is the line under the mouse. */
-  onDrop: (what: Dragged, target: string, at: HTMLElement) => void;
+  onDrop: (what: Dragged, target: string) => void;
 }
 
 /** A workstream goes onto a group, a repository or project onto a workstream. */
@@ -22,8 +21,9 @@ const LINE = '[data-work-group-line], .work-row, .work-fold';
 /**
  * Dragging with the browser's own means, so that it scrolls the list and Escape ends it. The marks go straight onto the
  * lines: a drag crosses many of them, and nothing in them changes. Give what it returns to the page as `onDragStart`.
+ * `under` holds the line under the mouse until the drag is over, because the browser says nothing else of the mouse then.
  */
-export function useWorkDrag(acts: WorkDragActs): (event: DragStart<HTMLElement>) => void {
+export function useWorkDrag(acts: WorkDragActs, under: RefObject<HTMLElement | null>): (event: DragStart<HTMLElement>) => void {
   const latest = useRef(acts);
   latest.current = acts;
   const stop = useRef(() => {});
@@ -66,16 +66,16 @@ export function useWorkDrag(acts: WorkDragActs): (event: DragStart<HTMLElement>)
       begun = true;
       const target = targetOf(moved);
       mark(target?.found ?? null);
-      if (!target) return;
+      under.current = moved.target instanceof Element ? moved.target.closest<HTMLElement>(LINE) : null;
+      // Also where nothing takes it, or else a repository that is let go there opens in place of the page in some browsers
       moved.preventDefault();
-      if (moved.dataTransfer) moved.dataTransfer.dropEffect = 'move';
+      if (moved.dataTransfer) moved.dataTransfer.dropEffect = target ? 'move' : 'none';
     };
     const onDrop = (dropped: DragEvent) => {
-      const target = targetOf(dropped);
-      end();
-      if (!target) return;
       dropped.preventDefault();
-      latest.current.onDrop(what, target.id, (dropped.target as Element).closest<HTMLElement>(LINE) ?? target.found);
+      const target = targetOf(dropped);
+      if (target) latest.current.onDrop(what, target.id);
+      end();
     };
     // Nobody reports the end when the dragged line left the page meanwhile, but the mouse moves again only then
     const onMove = () => { if (begun) end(); };
@@ -89,6 +89,7 @@ export function useWorkDrag(acts: WorkDragActs): (event: DragStart<HTMLElement>)
       cancelAnimationFrame(drawn);
       card.remove();
       mark(null);
+      under.current = null;
       delete page.dataset.workDragging;
       delete line.dataset.workTaken;
       document.removeEventListener('dragover', onOver);
@@ -102,5 +103,5 @@ export function useWorkDrag(acts: WorkDragActs): (event: DragStart<HTMLElement>)
     document.addEventListener('drop', onDrop);
     document.addEventListener('dragend', end);
     document.addEventListener('mousemove', onMove);
-  }, []);
+  }, [under]);
 }
