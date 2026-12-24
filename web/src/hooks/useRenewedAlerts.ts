@@ -33,7 +33,8 @@ function renewSignUp(vapidPublicKey: string, tried: () => void): () => void {
       if (sub && chosenAlerts() === 'off') {
         // The browser did not name it when the person chose that, so it ends now.
         await alertsApi.unsubscribe(sub.endpoint);
-        await sub.unsubscribe().catch(() => false);
+        // Turned on again meanwhile, in this window or another, the browser would end the new sign-up in its place.
+        if (chosenAlerts() === 'off') await sub.unsubscribe().catch(() => false);
       } else if (sub && !alertsTurnedOff()) {
         // Whoever had alerts before there was a choice keeps them, without a sound.
         if (chosenAlerts() === null) chooseAlerts('notices');
