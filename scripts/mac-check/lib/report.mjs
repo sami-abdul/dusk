@@ -12,6 +12,10 @@ export function check(truth, message) {
   if (!truth) throw new Error(message);
 }
 
+let trying = '';
+/** The point that is tried at this moment, so that a fault a page meets can name it. */
+export const pointNow = () => trying;
+
 export class Report {
   constructor(part, out) {
     this.part = part;
@@ -38,6 +42,7 @@ export class Report {
    * names points that must have passed first.
    */
   async point(title, work, { needs = [] } = {}) {
+    trying = title;
     const started = Date.now();
     const point = { title, state: 'ok', saw: '' };
     const missing = [needs].flat().filter((name) => this.points.find((p) => p.title === name)?.state !== 'ok');

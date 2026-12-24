@@ -44,3 +44,30 @@ The server reads texts that other people, their agents and linked machines wrote
 
 - **WHEN** a message has no more than 24,000 characters, and holds blanks and links as people write them
 - **THEN** every character of it stays
+
+### Requirement: One broken value costs only itself
+
+Dusk reads dates and numbers that other programs keep in their files. A date that no calendar has, a date more than a day ahead on something that already came, and a number that is too large to hold SHALL count as missing. The message, the chat or the note around it SHALL still be read, and so SHALL everything next to it.
+
+#### Scenario: A date in WhatsApp that no calendar has
+
+- **WHEN** one message or one chat in WhatsApp's file has such a date
+- **THEN** every chat that the person chose is still listed
+- **AND** a later message is still the newest of its chat
+- **AND** the chat goes by its own date, or by the newest date in it that can be read
+
+#### Scenario: No date in WhatsApp's file can be read
+
+- **WHEN** neither a chat nor a message in it has a date that can be read
+- **THEN** Dusk says that the chats cannot be read, and does not show an empty list
+
+#### Scenario: A mail without a time
+
+- **WHEN** the note on a shared mailbox gives one mail a time that is none
+- **THEN** that mail and the others of its conversation are still listed
+- **AND** it keeps its place between them, so a later answer closes it and an earlier one does not
+
+#### Scenario: A message dated years ahead
+
+- **WHEN** a conversation was stored with a time that is still to come
+- **THEN** the next message in it still comes in
