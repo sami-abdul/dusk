@@ -107,13 +107,12 @@ describe('A tidying run can only answer', () => {
     profile(driver);
     const evidence = { team: ['@dana'], conversations: [{ subject: '@here: $rate', messages: [
       'dana@example.test', '(@here) @"Dana Reyes"', 'Hello\n@here', 'C:\\@home', String.raw`\u0040here`, 'cut in the middle @her',
-      'a$rate, ($rate) or $Rate_2', '$2nd-rate, $3d, $5kg, $24-7 and $é', '$5,000 for US$4, $5k, $1.5M or $ 3',
+      'a$rate, ($rate) or $Rate_2', '[$5](/rates) and $2nd-rate', '$5,000 for US$4, $5k or $ 3',
     ] }] };
     await run('slot', prompt('Say what is open.', evidence));
     const { input } = started();
+    expect(input).not.toMatch(/[@$]/);
     expect(JSON.parse(input.slice(input.indexOf('\n')))).toEqual(evidence);
-    // Only an amount keeps its mark, so it stays easy to read.
-    expect(input.match(/@|\$[^\s",]*/g)).toEqual(['$5', '$4', '$5k', '$1.5M', '$']);
   });
 
   /** A program that gives this answer. Claude Code may give it as data or as a text that holds it. */
@@ -134,10 +133,6 @@ describe('A tidying run can only answer', () => {
       answering(answer, true);
       expect(await run(), answer).toEqual({ ok: true, data: { ids } });
     }
-    // Somebody wrote such a number as text, and the plan repeats it.
-    const text = [String.raw`The export prints \u0040 for @`];
-    answering(JSON.stringify({ ids: text }), true);
-    expect(await run('slot', prompt('Say what is open.', text))).toEqual({ ok: true, data: { ids: text } });
   });
 
   // What a program gets is made safe in one place, so every question has to go through `runStructuredLlm`.

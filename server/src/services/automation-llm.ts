@@ -157,21 +157,13 @@ async function codexSettings(file: string): Promise<string> {
 /**
  * A question in the form that every program passes on word for word. Two marks mean something to the
  * programs themselves. What people wrote stands in a question as JSON, where a mark says the same when
- * it is written as its number. An amount, such as $5,000 or $5k, stays easy to read.
+ * it is written as its number.
  */
-const asPlainText = (question: string) =>
-  question.replace(/@|\$(?=[\p{L}\w:-])(?!\d+[kmb]?(?![\p{L}\w:-]))/giu, (mark) => (mark === '@' ? '\\u0040' : '\\u0024'));
+const asPlainText = (question: string) => question.replace(/[@$]/g, (mark) => (mark === '@' ? '\\u0040' : '\\u0024'));
 
-/**
- * Reads an answer. A model that copied such a number letter by letter means the mark, unless somebody
- * wrote that very text in a message.
- */
-function readAnswer(answer: string, question: string): unknown {
-  const number = /\\u00(40|24)/g;
-  const isText = question.search(number) >= 0;
-  return JSON.parse(answer, (_key, value) => (typeof value !== 'string' || isText ? value
-    : value.replace(number, (_, code) => (code === '40' ? '@' : '$'))));
-}
+/** Reads an answer. Where a model copied such a number letter by letter, it means the mark. */
+const readAnswer = (answer: string): unknown => JSON.parse(answer, (_key, value) => (typeof value !== 'string' ? value
+  : value.replace(/\\u00(40|24)/g, (_, code) => (code === '40' ? '@' : '$'))));
 
 /** How long an answer may take. A larger model on medium effort reads a full question and thinks before it writes. */
 const ANSWER_MS = 180_000;
@@ -260,7 +252,7 @@ export async function runStructuredLlm<T>(
       if (envelope?.is_error) return { ok: false, error: NO_ANSWER, sent: true };
       answered = true;
       const value = envelope?.structured_output ?? envelope?.result ?? envelope;
-      const parsed = validator.safeParse(readAnswer(typeof value === 'string' ? value : JSON.stringify(value), prompt));
+      const parsed = validator.safeParse(readAnswer(typeof value === 'string' ? value : JSON.stringify(value)));
       if (parsed.success) return { ok: true, data: parsed.data };
     } catch {
       // Invalid or non-JSON results fail closed.
