@@ -1,8 +1,10 @@
 import { BRAND, TIDYING_ASK, TIDYING_DISCLOSURE, type ScanMachineState } from '@dusk/shared';
-import { readFileSync } from 'node:fs';
 import { act, useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectorSetupResponse, ConnectorSetupService } from '@dusk/shared';
+import { OnThisPhone } from '@/components/access/HomeScreenSteps';
+import { PhoneCode } from '@/components/access/PhoneCode';
+import { onDevice } from '@/components/access/__tests__/browser';
 import { ToolList } from '../../connectors/ToolRow';
 import { ToolScan } from '../../connectors/ToolScan';
 import type { Tools, ToolsApi } from '../../connectors/useTools';
@@ -19,7 +21,6 @@ import {
   type OnboardingPreferences,
   type OnboardingPreferencesPatch,
 } from '../onboarding-types';
-import { phoneAddress } from '../phone-address';
 import { PhoneDialog, PhoneReminder } from '../PhoneReminder';
 import { QuietHoursMobileStep } from '../QuietHoursMobileStep';
 import { TidyingStep } from '../TidyingStep';
@@ -510,7 +511,6 @@ describe('screen 6: alerts, quiet hours and mobile', () => {
         touch: false,
         finishing: false,
         finishError: null,
-        phoneAddress: null,
         onFinish,
         onBack: vi.fn(),
         ...extra,
@@ -548,63 +548,54 @@ describe('screen 6: alerts, quiet hours and mobile', () => {
     expect(saving.screen.markup()).toContain('Setup was not saved. Try again.');
   });
 
-  it('offers what exists: this Dusk in the phone browser, on the Home Screen', async () => {
-    const { screen } = await mountAlerts({ phoneAddress: 'https://studio.example.ts.net' });
-    const text = screen.markup().replace(/<[^>]+>/g, ' ');
-    expect(text).toContain('https://studio.example.ts.net');
-    expect(text).toContain('with Tailscale on and signed in as you');
-    expect(text).toContain('Add to Home Screen');
-    expect(text).toContain('turn on alerts in Settings');
-    expect(text).not.toMatch(/App Store|TestFlight|code|pair|Approve|Snooze/i);
-    expect(http).not.toHaveBeenCalled();
-  });
-
-  it('promises no alerts over an address where a browser allows none', async () => {
-    const { screen } = await mountAlerts({ phoneAddress: 'http://192.168.1.20:8470' });
-    expect(screen.markup()).toContain('Add to Home Screen');
-    expect(screen.markup()).toContain('only over an address that starts with https');
-    expect(screen.markup()).not.toContain('Tailscale');
-    expect(screen.markup()).not.toContain('turn on alerts');
-  });
-
-  it('says what is missing when no address reaches a phone', async () => {
-    const { screen } = await mountAlerts();
-    expect(screen.markup()).toContain('Your phone needs an address that reaches this computer');
-    expect(screen.markup()).not.toContain('Add to Home Screen');
-    // The heading the sentence sends people to.
-    expect(readFileSync(new URL('../../../../../README.md', import.meta.url), 'utf8')).toMatch(/^#+ Access from another machine$/m);
+  it('has the code for a phone on a computer, and the Home Screen steps on the phone itself', async () => {
+    onDevice('mac');
+    const computer = await mountAlerts();
+    expect(computer.screen.markup()).toContain(`${BRAND.name} on your phone</h2>`);
+    expect(findAll(computer.screen.view(), (el) => el.type === PhoneCode)).toHaveLength(1);
+    expect(findAll(computer.screen.view(), (el) => el.type === OnThisPhone)).toHaveLength(0);
+    onDevice('iphone');
+    const phone = await mountAlerts();
+    expect(findAll(phone.screen.view(), (el) => el.type === PhoneCode)).toHaveLength(0);
+    expect(findAll(phone.screen.view(), (el) => el.type === OnThisPhone)).toHaveLength(1);
+    expect(phone.screen.markup()).toContain('Add to Home Screen');
   });
 });
 
 describe('Dusk on a phone', () => {
-  it.each([
-    ['the address in the settings', 'https://studio.example.ts.net/', 'https://studio.example.ts.net'],
-    ['an address on the local network', 'http://192.168.1.20:8470', 'http://192.168.1.20:8470'],
-    ['nothing on a new install', 'http://127.0.0.1:8470', null],
-    ['nothing for a server that listens everywhere', 'http://0.0.0.0:8470', null],
-    ['nothing without a word in the settings', undefined, null],
-    ['nothing for a word that is no address', 'studio', null],
-  ])('finds %s', (_, configured, expected) => {
-    expect(phoneAddress(configured)).toBe(expected);
-  });
-
-  it('opens the steps from the reminder, and hides the reminder on request', async () => {
+  it('opens the code from the reminder, and hides the reminder on request', async () => {
     const onDismiss = vi.fn();
-    const pill = await mount(() => PhoneReminder({ address: 'https://studio.example.ts.net', onDismiss }));
+    const pill = await mount(() => PhoneReminder({ show: true, onDismiss }));
     expect(pill.markup()).toContain(`${BRAND.name} on your phone`);
-    expect(pill.markup()).not.toContain('studio.example.ts.net');
+    expect(pill.markup()).not.toContain('role="dialog"');
     await click(byAttr(pill.view(), 'data-onb-phone-open', true));
     expect(pill.markup()).toContain('role="dialog"');
-    expect(pill.markup()).toContain('https://studio.example.ts.net');
+    expect(pill.markup()).toContain('data-phone-code="loading"');
     await call(byType(pill.view(), PhoneDialog).onClose);
     expect(pill.markup()).not.toContain('role="dialog"');
     await click(byAttr(pill.view(), 'data-onb-phone-dismiss', true));
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 
+  it('goes once a phone is signed in, but never closes the window that says so', async () => {
+    let show = true;
+    let again = () => {};
+    const pill = await mount(() => {
+      const [, setTurn] = useState(0);
+      again = () => setTurn((turn) => turn + 1);
+      return PhoneReminder({ show, onDismiss: vi.fn() });
+    });
+    await click(byAttr(pill.view(), 'data-onb-phone-open', true));
+    show = false;
+    await call(again);
+    expect(pill.markup()).toContain('role="dialog"');
+    await call(byType(pill.view(), PhoneDialog).onClose);
+    expect(pill.markup()).toBe('');
+  });
+
   it('closes the window with Escape', async () => {
     const onClose = vi.fn();
-    await mount(() => PhoneDialog({ address: null, onClose }));
+    await mount(() => PhoneDialog({ onClose }));
     await settle();
     const { prevented } = await press(win, 'keydown', { key: 'Escape' });
     expect(prevented).toBe(true);

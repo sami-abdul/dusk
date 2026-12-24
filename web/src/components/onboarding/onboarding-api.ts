@@ -22,7 +22,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
   });
   if (!res.ok) {
-    if (res.status === 401) notifyUnauthorized();
+    if (res.status === 401) notifyUnauthorized(res);
     let message = `HTTP ${res.status}`;
     let serverMessage = false;
     let current: unknown;

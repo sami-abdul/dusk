@@ -25,6 +25,7 @@ import { SettingsSkeleton } from '@/components/LoadingSkeleton';
 import { SectionLabel } from '@/components/SectionLabel';
 import { AlertsSection } from '@/components/settings/AlertsSection';
 import { ContextsSection } from '@/components/settings/ContextsSection';
+import { SignedInSection } from '@/components/settings/SignedInSection';
 import { ToggleSwitch } from '@/components/settings/ToggleSwitch';
 import { VoiceSection } from '@/components/settings/VoiceSection';
 import { TidyingPlanSection, type PlanChange } from '@/components/settings/TidyingPlanSection';
@@ -652,6 +653,8 @@ export function AutomationSettingsView({
         {intro}
 
         <AlertsSection pushStatus={snapshot.pushStatus} alerts={alerts} onSnapshot={onSnapshot} />
+
+        <SignedInSection />
 
         <ContextsSection visibility={snapshot.contextVisibility} onSnapshot={onSnapshot} />
 

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { answerFor, SIGNED_OUT } from '../access/asker.js';
 import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
 import { T3_FOLDER_ACTION, t3CliBaseArgs, t3CliProblem } from '../adapters/t3-cli.js';
 import { T3_PROFILE_MISMATCH, T3_PROFILE_UNREADABLE } from '../config.js';
@@ -2051,6 +2052,15 @@ describe('A message to a thread of this device', () => {
     expect(await environments.localReply(row.id, 'Sent.', { ids })).toMatchObject({ failedBeforeDelivery: true, refused: true, repeat: false });
     host.state.beforeRead = () => host.drop();
     expect(await environments.localReply(row.id, 'Sent.', { ids })).toMatchObject({ failedBeforeDelivery: true, refused: false, repeat: true });
+    expect(host.state.sent).toEqual([]);
+  });
+
+  it('asks again right before it is sent whether the browser behind it is still let in', async () => {
+    const { host, environments, ids } = await online();
+    let isIn = true;
+    host.state.beforeRead = () => { isIn = false; };
+    expect(await new Promise((resolve) => answerFor(() => isIn, () => resolve(environments.localReply(row.id, 'Sent.', { ids })))))
+      .toMatchObject({ ok: false, stderr: SIGNED_OUT, failedBeforeDelivery: true, refused: true });
     expect(host.state.sent).toEqual([]);
   });
 

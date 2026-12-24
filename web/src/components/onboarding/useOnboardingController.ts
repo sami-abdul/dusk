@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BRAND } from '@dusk/shared/brand';
+import { useSignInChanges } from '@/components/access/usePhoneCode';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { restartWithToast } from '@/components/restart/restart-toast';
+import { letInByCode } from '@/lib/access-api';
 import { useAgainWhenBack } from '@/lib/away';
 import { onboardingApi } from './onboarding-api';
 import type { OnboardingFinish, OnboardingMode, OnboardingStateDto } from './onboarding-types';
@@ -24,11 +26,12 @@ export function withoutPreviewParam(href: string): string | null {
 
 /**
  * What opens on load: a requested preview, else setup for a brand-new install that has not
- * finished or skipped it. An install that already had live data is never sent into setup.
+ * finished or skipped it. An install that already had live data is never sent into setup. Neither is
+ * a phone that got in with a code: setup is open where that code was shown.
  */
-export function initialMode(state: OnboardingStateDto | null, preview: boolean): OnboardingMode | null {
+export function initialMode(state: OnboardingStateDto | null, preview: boolean, byCode = false): OnboardingMode | null {
   if (preview) return 'preview';
-  return state?.shouldAutoStart ? 'first-run' : null;
+  return state?.shouldAutoStart && !byCode ? 'first-run' : null;
 }
 
 export interface OnboardingController {
@@ -60,7 +63,7 @@ export function useOnboardingController({ enabled }: { enabled: boolean }): Onbo
         if (cancelled) return;
         setUnread(false);
         setState(next);
-        setMode((current) => current ?? initialMode(next, preview));
+        setMode((current) => current ?? initialMode(next, preview, letInByCode()));
       },
       () => {
         if (cancelled) return;
@@ -74,6 +77,11 @@ export function useOnboardingController({ enabled }: { enabled: boolean }): Onbo
     };
   }, [enabled, reads]);
   useAgainWhenBack(unread, () => setReads((n) => n + 1));
+
+  // Once a phone is signed in, wherever its code was shown, the reminder has nothing left to say.
+  useSignInChanges(() => {
+    if (enabled && stateRef.current?.mobile.showPill) onboardingApi.getState().then(setState, () => undefined);
+  });
 
   const close = useCallback(() => {
     setMode(null);

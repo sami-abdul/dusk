@@ -188,6 +188,10 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     healthMonitor,
     sendGuard,
     signIn,
+    endSignIns() {
+      oauthManager.endAll();
+      signIn.attempts.endAll();
+    },
     onConnected: opts.onConnected,
     onRouted: opts.onRouted,
     onChecked: opts.onChecked,
