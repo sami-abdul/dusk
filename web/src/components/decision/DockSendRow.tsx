@@ -14,6 +14,8 @@ export interface DockSendRowProps {
   roomy: boolean;
   /** What sending does to the card, or what is still missing. */
   outcome: string;
+  /** The words that go out, or how many answers. Null while nothing can go. */
+  sends: string | null;
   sendLabel: string;
   /** The exact message the agent will receive. */
   previewText: string;
@@ -24,7 +26,7 @@ export interface DockSendRowProps {
 }
 
 /** The chosen answers where they stand in the conversation, right above the reply field: what happens, the exact text, and Send. */
-export function DockSendRow({ roomy, outcome, sendLabel, previewText, canPreview, canSend, keysEnabled = true, onSend }: DockSendRowProps) {
+export function DockSendRow({ roomy, outcome, sends, sendLabel, previewText, canPreview, canSend, keysEnabled = true, onSend }: DockSendRowProps) {
   const [open, setOpen] = useState(false);
   const previewRef = useRef<HTMLButtonElement>(null);
   const touch = useFinger();
@@ -74,6 +76,9 @@ export function DockSendRow({ roomy, outcome, sendLabel, previewText, canPreview
           <p className="mb-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">The agent receives exactly this.</p>
           <div className="max-h-[180px] overflow-y-auto">{preview}</div>
         </div>
+      )}
+      {sends && (
+        <p data-send-summary className={cn('truncate px-1 pb-0.5 text-[var(--ink)]', roomy ? 'text-[13px] leading-[18px]' : 'text-[12px] leading-[16px]')}>{sends}</p>
       )}
       <p data-decision-outcome role="status" className="px-1 pb-1.5 text-[12px] leading-[16px] text-[var(--ink-secondary)]">
         {outcome}
