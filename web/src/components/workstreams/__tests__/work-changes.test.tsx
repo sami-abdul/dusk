@@ -1,0 +1,112 @@
+import { act } from 'react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { installBrowser, mount } from '@/components/comms/__tests__/harness';
+import { answer, group, row } from '@/lib/__tests__/work-builders';
+import { ApiError } from '@/lib/api';
+import * as api from '@/lib/found-workstreams-api';
+import type { WorkstreamsAnswer, WorkstreamsChanged } from '@/lib/types';
+import { describeWork, moveWork, pinWork } from '@/lib/workstreams-changes';
+import type { Commit } from '../useFoundWork';
+import { useWorkChanges, type WorkNote } from '../useWorkChanges';
+
+vi.mock('@/lib/found-workstreams-api');
+const sent = vi.mocked(api.changeWorkstream);
+const undone = vi.mocked(api.undoWorkstreams);
+
+const [north, lumen] = [group('north', 'Northwind'), group('lumen', 'Lumen')];
+const shop = row('shop', 'north', { name: 'Online shop' });
+const list = answer([north, lumen], [shop, row('billing', 'lumen')]);
+const inLumen = answer([north, lumen], [{ ...shop, groupId: 'lumen' }, row('billing', 'lumen')]);
+const commit = { current: null as Commit | null };
+
+let known: WorkstreamsAnswer;
+let notes: (WorkNote | null)[];
+const again = vi.fn();
+/** The part of `useFoundWork` that sends: the server's answer becomes the list. */
+const change = async (send: () => Promise<WorkstreamsChanged>, also?: (changed: WorkstreamsChanged) => void) => {
+  const changed = await send();
+  known = changed;
+  also?.(changed);
+  return changed;
+};
+const hook = () => useWorkChanges({ answer: known, change, again }, commit, (note) => notes.push(note));
+let view: Awaited<ReturnType<typeof mount<ReturnType<typeof hook>>>>;
+const groupOfShop = () => view.now().answer.workstreams.find(({ id }) => id === 'shop')?.groupId;
+/** Lets what is on its way arrive, and draws again as the page does when the list is a new one. */
+const settle = async () => {
+  await act(async () => void (await new Promise((done) => setTimeout(done, 0))));
+  await view.again(hook);
+};
+
+beforeEach(async () => {
+  installBrowser();
+  known = list;
+  notes = [];
+  vi.clearAllMocks();
+  view = await mount(hook);
+});
+afterEach(async () => {
+  await view.unmount();
+  vi.unstubAllGlobals();
+});
+
+it('shows a change at once, keeps it once the server has answered, and takes it back on a press', async () => {
+  let answered = (_: WorkstreamsChanged) => {};
+  sent.mockReturnValue(new Promise((done) => { answered = done; }));
+  const [also, back] = [vi.fn(), vi.fn()];
+  await act(async () => void view.now().make({ ...moveWork(shop, lumen), also, undone: back }));
+  expect([groupOfShop(), also.mock.calls.length, notes]).toEqual(['lumen', 1, []]);
+
+  await act(async () => answered({ ...inLumen, undo: 'token' }));
+  await settle();
+  expect(groupOfShop()).toBe('lumen');
+  expect(notes).toEqual([{ title: '“Online shop” moved to Lumen', refused: false, undo: expect.any(Function) }]);
+
+  undone.mockResolvedValue(list);
+  await act(async () => notes[0]!.undo!());
+  await settle();
+  expect([undone.mock.calls, groupOfShop(), back.mock.calls.length, notes.at(-1)]).toEqual([[['token']], 'north', 1, null]);
+  // There is nothing left to take back
+  expect(view.now().undo()).toBe(false);
+});
+
+it('goes back when the server refuses it, says why, and reads the list again', async () => {
+  sent.mockRejectedValue(new ApiError('This workstream is no longer in the list.', 404));
+  const back = vi.fn();
+  let result: unknown;
+  await act(async () => { result = await view.now().make({ ...pinWork(shop, 'Northwind'), undone: back }); });
+  await settle();
+  expect(result).toBeInstanceOf(ApiError);
+  expect([view.now().answer.workstreams[0].pinned, back.mock.calls.length, again.mock.calls.length]).toEqual([false, 1, 1]);
+  expect(notes).toEqual([{ title: '“Online shop” could not be pinned', description: 'This workstream is no longer in the list.', refused: true }]);
+});
+
+it('sends one after the other, and the last one is what ⌘Z takes back', async () => {
+  const waiting: ((changed: WorkstreamsChanged) => void)[] = [];
+  sent.mockImplementation(() => new Promise((done) => { waiting.push(done); }));
+  await act(async () => { void view.now().make(moveWork(shop, lumen)); void view.now().make(pinWork(shop, 'Northwind')); });
+  expect(sent).toHaveBeenCalledTimes(1);
+  expect(view.now().answer.workstreams[0]).toMatchObject({ groupId: 'lumen', pinned: true });
+  await act(async () => waiting[0]({ ...inLumen, undo: 'first' }));
+  await settle();
+  expect(sent).toHaveBeenCalledTimes(2);
+  // The second one shows on top of the answer to the first
+  expect(view.now().answer.workstreams[0]).toMatchObject({ groupId: 'lumen', pinned: true });
+  await act(async () => waiting[1]({ ...inLumen, undo: 'second' }));
+  await settle();
+  undone.mockRejectedValue(new ApiError('This can no longer be taken back.', 404));
+  await act(async () => expect(view.now().undo()).toBe(true));
+  await settle();
+  expect(undone.mock.calls).toEqual([['second']]);
+  expect(notes.at(-1)).toEqual({ title: 'This could not be taken back', description: 'This can no longer be taken back.', refused: true });
+});
+
+it('leaves it to the field of a context to say how the saving went', async () => {
+  sent.mockResolvedValueOnce({ ...list, undo: 'token' });
+  await act(async () => expect(await view.now().make(describeWork('work', 'shop', 'Mine', null))).toBeNull());
+  // The note of the change before leaves, because its press would now take back this one
+  expect(notes).toEqual([null]);
+  sent.mockRejectedValueOnce(new ApiError('Another window changed this text while you wrote.', 409));
+  await act(async () => expect(await view.now().make(describeWork('work', 'shop', 'Mine', null))).toMatchObject({ status: 409 }));
+  expect(notes).toEqual([null]);
+});

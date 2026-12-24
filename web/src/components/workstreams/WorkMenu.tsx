@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { CalendarX, ChevronLeft, CircleX, Copy, EyeOff, FolderInput, Merge, NotebookPen, Pencil, Pin, PinOff, Plus, Unlink, type LucideIcon } from 'lucide-react';
 import { Menu, MenuItem, useFingers } from '@/components/comms/controls';
-import { DropdownContent, DropdownEmpty, DropdownLabel, DropdownSearch, DropdownSeparator, DropdownTrigger } from '@/components/ui/dropdown';
+import { MenuContent } from '@/components/Menu';
+import { DropdownEmpty, DropdownLabel, DropdownSearch, DropdownSeparator, DropdownTrigger } from '@/components/ui/dropdown';
 import type { FoundWorkstream, WorkGroup, WorkstreamDismiss } from '@/lib/types';
 import { groupsNamed, otherWork } from '@/lib/workstreams-list';
 import { DISMISS_WORDS, GOES_ON } from '@/lib/workstreams-words';
@@ -33,6 +34,8 @@ export interface WorkMenuProps {
   menu: OpenMenu | null;
   groups: readonly WorkGroup[];
   rows: readonly FoundWorkstream[];
+  /** What the place that shows it has no room for. */
+  without?: readonly ('context' | 'pin')[];
   onClose: () => void;
   onAct: (menu: OpenMenu, act: WorkAct) => void;
 }
@@ -40,7 +43,7 @@ export interface WorkMenuProps {
 const TITLES = { move: 'Move', merge: 'Merge', dismiss: 'Dismiss', duplicate: 'Part of which one?' };
 
 /** Everything that can be done with one workstream or one group. */
-export function WorkMenu({ menu, groups, rows, onClose, onAct }: WorkMenuProps) {
+export function WorkMenu({ menu, groups, rows, without = [], onClose, onAct }: WorkMenuProps) {
   // What it showed stays while it goes away
   const kept = useRef(menu);
   const serial = useRef(0);
@@ -50,14 +53,15 @@ export function WorkMenu({ menu, groups, rows, onClose, onAct }: WorkMenuProps) 
   return (
     <Menu open={menu !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
       <DropdownTrigger render={<span aria-hidden className="pointer-events-none fixed" style={now?.at ?? { left: 0, top: 0 }} />} />
-      <DropdownContent align={now?.end ? 'end' : 'start'} sideOffset={4} collisionPadding={12} className="w-[272px] max-w-[calc(100vw-24px)] max-md:w-[320px]">
-        {now && <Pages key={serial.current} menu={now} groups={groups} rows={rows} onAct={(act) => onAct(now, act)} />}
-      </DropdownContent>
+      <MenuContent align={now?.end ? 'end' : 'start'} sideOffset={4} collisionPadding={12} className="w-[272px] max-w-[calc(100vw-24px)] max-md:w-[320px]">
+        {now && <MenuPages key={serial.current} menu={now} groups={groups} rows={rows} without={without} onAct={(act) => onAct(now, act)} />}
+      </MenuContent>
     </Menu>
   );
 }
 
-function Pages({ menu, groups, rows, onAct }: Pick<WorkMenuProps, 'groups' | 'rows'> & { menu: OpenMenu; onAct: (act: WorkAct) => void }) {
+/** What stands in the menu. */
+export function MenuPages({ menu, groups, rows, without, onAct }: Required<Pick<WorkMenuProps, 'groups' | 'rows' | 'without'>> & { menu: OpenMenu; onAct: (act: WorkAct) => void }) {
   const [page, setPage] = useState(menu.page);
   const [query, setQuery] = useState('');
   const box = useRef<HTMLDivElement>(null);
@@ -127,7 +131,7 @@ function Pages({ menu, groups, rows, onAct }: Pick<WorkMenuProps, 'groups' | 'ro
       return (
         <>
           {line(Pencil, 'Rename the group', { do: 'rename' }, key('R'))}
-          {line(NotebookPen, group.context ? 'Edit context' : 'Add context', { do: 'context' }, key('C'))}
+          {!without.includes('context') && line(NotebookPen, group.context ? 'Edit context' : 'Add context', { do: 'context' }, key('C'))}
           <DropdownSeparator />
           {line(EyeOff, 'Hide the group', { do: 'hide' })}
         </>
@@ -179,8 +183,8 @@ function Pages({ menu, groups, rows, onAct }: Pick<WorkMenuProps, 'groups' | 'ro
     return (
       <>
         {line(Pencil, 'Rename', { do: 'rename' }, key('R'))}
-        {line(NotebookPen, row.context ? 'Edit context' : 'Add context', { do: 'context' }, key('C'))}
-        {line(row.pinned ? PinOff : Pin, row.pinned ? 'Take the pin off' : 'Pin to the top', { do: 'pin' }, key('P'))}
+        {!without.includes('context') && line(NotebookPen, row.context ? 'Edit context' : 'Add context', { do: 'context' }, key('C'))}
+        {!without.includes('pin') && line(row.pinned ? PinOff : Pin, row.pinned ? 'Take the pin off' : 'Pin to the top', { do: 'pin' }, key('P'))}
         {line(FolderInput, 'Move to a group', 'move', key('G'))}
         {line(Merge, 'Merge into another', 'merge', key('M'))}
         <DropdownSeparator />

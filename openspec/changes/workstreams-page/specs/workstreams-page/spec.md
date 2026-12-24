@@ -41,6 +41,7 @@ Each row SHALL say the workstream's name, its standing in a word and a mark, whe
 #### Scenario: Nothing is known but when it moved
 - **WHEN** a workstream has no place, no task and no pull request
 - **THEN** its row says when it last moved, and its panel has no part about where it lives
+
 #### Scenario: Nothing to say
 - **WHEN** the server has no line for a workstream with three open tasks
 - **THEN** the row says that three tasks are open
@@ -65,7 +66,7 @@ A press on a row SHALL choose it and unfold its open tasks and pull requests in 
 - **THEN** the next workstream is chosen and the panel is about it, and Enter unfolds it and folds it again
 
 ### Requirement: The Panel About A Workstream
-Beside the list a panel SHALL say about the chosen workstream: what it is, where it stands, what waits on the person, what waits on others with their names, the next step, and where it lives. Open asks SHALL be a number that leads to Needs you. Of a kind that has many entries it SHALL show the first few and a way to all of them. From 1280 pixels the panel SHALL stand beside the list. Below that a button SHALL open it over the page. On a phone a press on a row SHALL open one page with the panel and the tasks, and the back gesture SHALL close it.
+Beside the list a panel SHALL say about the chosen workstream: its group, what it is about, where it stands, what waits on the person, what waits on others with their names, the next step, and where it lives. Open asks SHALL be a number that leads to Needs you. Of a kind that has many entries it SHALL show the first few and a way to all of them. From 1280 pixels the panel SHALL stand beside the list. Below that a button SHALL open it over the page. On a phone a press on a row SHALL open one page with the panel and the tasks, and the back gesture SHALL close it. A press on the name of a group SHALL show the group in the same panel: what it is about, and what belongs to none of its workstreams.
 
 #### Scenario: A part of a shared project
 - **WHEN** a workstream holds those tasks of a project that start with "Prices:"
@@ -83,8 +84,27 @@ Beside the list a panel SHALL say about the chosen workstream: what it is, where
 - **WHEN** the person opens Workstreams in a wide window
 - **THEN** the first workstream that needs them is chosen, the panel is about it, and no row is unfolded
 
+### Requirement: The Person Says What It Is About
+The person SHALL be able to write in their own words what a workstream or a group is about and what belongs to it, as plain text of up to 2,000 characters with its line breaks. It SHALL stand first in the panel under "Context". While it is empty, the panel SHALL show what a tool says about the work, and a way to add a context, with the hint what to write and that Dusk reads it when it sorts. It SHALL be saved when the person leaves the field, without a button. A text that could not be saved SHALL stay in the field, with the reason and a way to try again, also after the panel was closed or the page was loaded again. When another window changed the text meanwhile, the page SHALL show both and SHALL save neither over the other until the person picks one.
+
+#### Scenario: The first words
+- **WHEN** the person opens a workstream without a context, writes two lines and presses somewhere else
+- **THEN** both lines stand in the panel under "Context", the field says that they are saved, and the page says that it sorts again without moving a row
+
+#### Scenario: Dusk does not answer
+- **WHEN** the person leaves the field and the text cannot be saved
+- **THEN** the text stays in the field, a line says why, and "Save it" tries again
+
+#### Scenario: Two windows
+- **WHEN** the person wrote in one window what another window has changed since they began
+- **THEN** the page shows the text of the other window beside theirs and offers "Keep mine" and "Take the other one"
+
+#### Scenario: A context is found
+- **WHEN** the words of a search stand only in the context of a workstream
+- **THEN** its row shows, with the part of the context that holds them
+
 ### Requirement: Put The Work In Order
-The person SHALL be able to rename, pin, hide and merge a workstream, move it to another or a new group, rename and hide a group, and move a repository or project to another workstream or make it one of its own. Each SHALL be in a menu behind three dots. On a computer a right-click, a key and, for moves, dragging SHALL do the same. A change SHALL show at once, and a refused one SHALL go back and say why. Wherever the names of workstreams stand alone, as in the lists to move and to merge, each SHALL have its group beside it.
+The person SHALL be able to rename, pin and merge a workstream, move it to another or a new group, rename and hide a group, and move a repository or project to another workstream or make it one of its own. Each SHALL be in a menu behind three dots. On a computer a right-click, a key and, for moves, dragging SHALL do the same, and on a phone the menu SHALL also open while a finger rests on the row. A change SHALL show at once, and a refused one SHALL go back and say why. A note SHALL offer Undo, and a key SHALL take back the last change. Wherever the names of workstreams stand alone, as in the lists to move and to merge, each SHALL have its group beside it.
 
 #### Scenario: Merge
 - **WHEN** the person merges "Price list" into "Online shop"
@@ -98,6 +118,14 @@ The person SHALL be able to rename, pin, hide and merge a workstream, move it to
 - **WHEN** the person presses Undo in that note
 - **THEN** both workstreams stand as they did before
 
+#### Scenario: A new group
+- **WHEN** the person moves a workstream and types the name of a group that is not there
+- **THEN** the group is made with the workstream in it
+
+#### Scenario: The found name again
+- **WHEN** the person renames a workstream that they had named before and leaves the field empty
+- **THEN** it has the name again that Dusk found
+
 #### Scenario: A repository of its own
 - **WHEN** the person makes a repository a workstream of its own
 - **THEN** it stands in the list and its name can be typed at once
@@ -106,19 +134,42 @@ The person SHALL be able to rename, pin, hide and merge a workstream, move it to
 - **WHEN** a change is refused or Dusk does not answer
 - **THEN** the list is as it was before the change and a note says what went wrong
 
+### Requirement: Dismiss A Workstream
+The person SHALL be able to dismiss a workstream for one of three reasons. "Out of date" SHALL take it out of the list. "Duplicate" SHALL ask which one it belongs to and put everything there. "Wrong" SHALL take it apart. Each SHALL say before the press what it does. A dismissed workstream SHALL leave the list, the counts and the search, and the next row SHALL be chosen. The note after it SHALL say that its threads go on and their asks still come up, and offer Undo. The foot of the page SHALL list the dismissed ones, the last one first, each with its name, group, reason and day and a way to bring it back. One that came back by itself, because the person wrote in it again, SHALL be said once.
+
+#### Scenario: Through thirty rows by keyboard
+- **WHEN** the person presses D and picks a reason
+- **THEN** the row leaves, the next one is chosen, and D opens the reasons for that one
+
+#### Scenario: A duplicate, weeks later
+- **WHEN** the person opens the list of dismissed ones and brings back a duplicate
+- **THEN** it stands in the list again with what belonged to it
+
+#### Scenario: The last one of a group
+- **WHEN** the person dismisses the only workstream of a group in which nothing else is open
+- **THEN** the group leaves the list as an empty group does, and its dismissed one stands at the foot
+
+#### Scenario: Out of date, and then there is news
+- **WHEN** the person writes in a thread of a workstream that they had dismissed as out of date
+- **THEN** it stands in the list again, and the page says once that it is back and why
+
 ### Requirement: Hidden Work Goes On
-A hidden workstream and the workstreams of a hidden group SHALL NOT show in the list, the counts or the search. The foot of the page SHALL say how many are hidden, with a way to show them. Hiding SHALL NOT stop the work, its cards or its reading.
+The workstreams of a hidden group SHALL NOT show in the list, the counts or the search. The foot of the page SHALL list the hidden groups, each with a way to show it again. Hiding SHALL NOT stop the work, its cards or its reading.
 
 #### Scenario: A group is hidden in Settings
 - **WHEN** the person hides a group in Settings
-- **THEN** its workstreams leave the page at once, and the foot of the page names the way back
+- **THEN** its workstreams leave the page at once, and the foot of the page has the way back
 
 ### Requirement: Where The List Comes From
-The page SHALL say above the list, and only then, that the list is being sorted, that no plan sorted it and why, that the last sort failed, that the threads of a machine have not arrived, or that a tool waits for a new sign-in. Each line SHALL offer the step that helps, where there is one. It SHALL say when the list was last checked, and offer to check again. Things that came since the last sort SHALL be counted at the foot with a way to sort them. As long as nothing was looked for yet, the page SHALL show the board of tracker projects.
+The page SHALL say above the list, and only then, that no plan sorted it and why, that the last sort failed, that the threads of a machine have not arrived, or that a tool waits for a new sign-in. Each line SHALL offer the step that helps, where there is one. While the list is being sorted, the bar above it SHALL say so where nothing moves by it. The page SHALL say when the list was last checked, and offer to check again. Things that came since the last sort SHALL be counted at the foot with a way to sort them. As long as nothing was looked for yet, the page SHALL show the board of tracker projects.
 
 #### Scenario: Without a plan
 - **WHEN** no plan is picked
 - **THEN** a line says why the list is sorted by rules, and leads to the plans
+
+#### Scenario: Sorting again
+- **WHEN** a look begins while the person reads the list
+- **THEN** the bar above it says "Sorting", and no row moves
 
 #### Scenario: The server does not answer
 - **WHEN** Dusk cannot be reached while the list is open
@@ -137,7 +188,7 @@ The page SHALL say above the list, and only then, that the list is being sorted,
 - **THEN** a line says that three are missing here, and that they are in Linear
 
 ### Requirement: Find And Narrow
-The page SHALL have tabs for all workstreams, those that need the person, moving ones and waiting ones, each with its count, and a search over names, groups, tasks, pull requests, people, repositories and projects. The group picked in the menu SHALL narrow the list and the counts. A search or a tab SHALL show matching quiet ones too.
+The page SHALL have tabs for all workstreams, those that need the person, moving ones and waiting ones, each with its count, and a search over names, groups, contexts, tasks, pull requests, people, repositories and projects. The group picked in the menu SHALL narrow the list and the counts. A search or a tab SHALL show matching quiet ones too.
 
 #### Scenario: Search for a person
 - **WHEN** the person types "mira"

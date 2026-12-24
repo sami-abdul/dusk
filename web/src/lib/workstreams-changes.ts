@@ -1,10 +1,13 @@
-import { WORKSTREAM_STANDINGS } from '@dusk/shared';
-import type { FoundWorkstream, WorkGroup, WorkstreamDismiss, WorkstreamsAnswer } from './types';
+import { BRAND, WORKSTREAM_STANDINGS } from '@dusk/shared';
+import { changeWorkGroup, changeWorkstream, dismissWorkstream, mergeWorkstream, restoreWorkstream } from './found-workstreams-api';
+import type { DismissedWorkstream, FoundWorkstream, WorkGroup, WorkstreamDismiss, WorkstreamsAnswer, WorkstreamsChanged } from './types';
+import { GOES_ON } from './workstreams-words';
 
-/**
- * What a change does to the list, so that it shows before the server has answered. Each one leaves a list alone
- * that has it already, because the server's own answer can come in before the change is taken off again.
- */
+/** What a person changes in their work. No screen. */
+
+// ---- What it does to the list, so that it shows before the server has answered ----
+
+/** Each one leaves a list alone that has it already, because the server's own answer can come in before it is taken off again. */
 export type WorkEdit = (answer: WorkstreamsAnswer) => WorkstreamsAnswer;
 
 /** Stands for a new group until the server has given it an ID. */
@@ -19,7 +22,7 @@ export const withGroup = (id: string, change: Partial<WorkGroup>): WorkEdit => (
 });
 
 export const intoNewGroup = (id: string, name: string): WorkEdit => (answer) => {
-  const there = answer.groups.find((group) => group.name === name)?.id;
+  const there = answer.groups.find((group) => !group.hidden && group.name === name)?.id;
   const group: WorkGroup = { id: NEW_GROUP, name, hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 } };
   return withRow(id, { groupId: there ?? NEW_GROUP })(there ? answer : { ...answer, groups: [...answer.groups, group] });
 };
@@ -64,3 +67,94 @@ export const dismissed = (id: string, how: WorkstreamDismiss, at: string): WorkE
 };
 
 export const restored = (id: string): WorkEdit => (answer) => ({ ...answer, dismissed: answer.dismissed.filter((one) => one.id !== id) });
+
+// ---- What goes to the server, and what the page says about it ----
+
+export interface WorkChange {
+  send: () => Promise<WorkstreamsChanged>;
+  /** What the list looks like meanwhile. Left out where only the server knows. */
+  edit?: WorkEdit;
+  /** Drawn together with `edit`, such as going on to the next one. */
+  also?: () => void;
+  /** The note once it is done. */
+  said?: { title: string; description?: string };
+  /** The title of the note when it was refused. Null where the page says so in another place. */
+  refused: string | null;
+  /** Drawn together with the server's list. */
+  arrived?: (changed: WorkstreamsChanged) => void;
+  /** Goes back to where the person was, once it was refused or taken back. */
+  undone?: () => void;
+}
+
+/** Null when the name is the same. An empty one brings the name back that was found, and a group has no other. */
+export function renameWork(own: FoundWorkstream | WorkGroup, name: string): WorkChange | null {
+  const work = 'namedBy' in own;
+  if (name === own.name || (!name && !(work && own.namedBy === 'person'))) return null;
+  return {
+    send: () => (work ? changeWorkstream(own.id, { name: name || null }) : changeWorkGroup(own.id, { name })),
+    edit: !name ? undefined : work ? withRow(own.id, { name, namedBy: 'person' }) : withGroup(own.id, { name }),
+    said: { title: name ? `Renamed “${own.name}” to “${name}”` : `“${own.name}” has the name again that ${BRAND.name} found` },
+    refused: `“${own.name}” could not be renamed`,
+  };
+}
+
+/** What the person says about it. The field where they wrote it says how that went. `was` is the text that they saw when they began. */
+export const describeWork = (kind: 'work' | 'group', id: string, context: string | null, was: string | null): WorkChange => ({
+  send: () => (kind === 'work' ? changeWorkstream : changeWorkGroup)(id, { context, contextWas: was }),
+  edit: (kind === 'work' ? withRow : withGroup)(id, { context }),
+  refused: null,
+});
+
+export const pinWork = ({ id, name, pinned }: FoundWorkstream, groupName: string): WorkChange => ({
+  send: () => changeWorkstream(id, { pinned: !pinned }),
+  edit: withRow(id, { pinned: !pinned }),
+  said: { title: pinned ? `“${name}” is back in ${groupName}` : `“${name}” is pinned to the top` },
+  refused: pinned ? `The pin of “${name}” could not be taken off` : `“${name}” could not be pinned`,
+});
+
+export const moveWorkToNewGroup = ({ id, name }: FoundWorkstream, newGroup: string): WorkChange => ({
+  send: () => changeWorkstream(id, { newGroup }),
+  edit: intoNewGroup(id, newGroup),
+  said: { title: `“${name}” moved to the new group ${newGroup}` },
+  refused: `“${name}” could not be moved`,
+});
+
+/** A group that was made a moment ago has no ID yet, only its name. */
+export const moveWork = (own: FoundWorkstream, to: Pick<WorkGroup, 'id' | 'name'>): WorkChange => (to.id === NEW_GROUP ? moveWorkToNewGroup(own, to.name) : {
+  send: () => changeWorkstream(own.id, { groupId: to.id }),
+  edit: withRow(own.id, { groupId: to.id }),
+  said: { title: `“${own.name}” moved to ${to.name}` },
+  refused: `“${own.name}” could not be moved`,
+});
+
+const partOf = (own: string, into: string) => ({ title: `“${own}” is part of “${into}” now` });
+
+export const mergeWork = ({ id, name }: FoundWorkstream, into: FoundWorkstream): WorkChange => ({
+  send: () => mergeWorkstream(id, into.id),
+  edit: merged(id, into.id),
+  said: partOf(name, into.name),
+  refused: `“${name}” could not be merged`,
+});
+
+/** `into` is the one that a duplicate belongs to. */
+export const dismissWork = ({ id, name }: FoundWorkstream, how: WorkstreamDismiss, into: FoundWorkstream | undefined, at: string): WorkChange => ({
+  send: () => dismissWorkstream(id, how),
+  edit: dismissed(id, how, at),
+  said: into ? partOf(name, into.name) : { title: `“${name}” is ${how.why === 'wrong' ? 'taken apart' : 'dismissed'}`, description: GOES_ON },
+  refused: `“${name}” could not be dismissed`,
+});
+
+/** `hiddenIn` is the name of its group, when the page does not show that one. */
+export const restoreWork = ({ id, name }: DismissedWorkstream, hiddenIn?: string): WorkChange => ({
+  send: () => restoreWorkstream(id),
+  edit: restored(id),
+  said: { title: `“${name}” is back`, description: hiddenIn && `Its group ${hiddenIn} is hidden.` },
+  refused: `“${name}” could not be brought back`,
+});
+
+export const hideGroup = ({ id, name }: WorkGroup, hidden: boolean): WorkChange => ({
+  send: () => changeWorkGroup(id, { hidden }),
+  edit: withGroup(id, { hidden }),
+  said: hidden ? { title: `${name} is hidden`, description: 'The work in it goes on.' } : { title: `${name} shows again` },
+  refused: `${name} could not be ${hidden ? 'hidden' : 'shown'}`,
+});

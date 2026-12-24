@@ -45,10 +45,6 @@ export const dismissWorkstream = (id: string, why: WorkstreamDismiss) => send('P
 /** Brings a dismissed one back, a duplicate too, with the ID it had. */
 export const restoreWorkstream = (id: string) => send('POST', at(id, 'restore'));
 export const mergeWorkstream = (id: string, into: string) => send('POST', at(id, 'merge'), { into } satisfies WorkstreamMerge);
-/** Out of date, a duplicate of another one, or no workstream at all. */
-export const dismissWorkstream = (id: string, how: WorkstreamDismiss) => send('POST', at(id, 'dismiss'), how);
-/** Brings a dismissed one back, a duplicate too. */
-export const restoreWorkstream = (id: string) => send('POST', at(id, 'restore'));
 export const movePlace = (placeId: string, to: WorkPlaceMove) => send('PATCH', at('places', placeId), to);
 export const makeWorkGroup = (name: string) => send('POST', at('groups'), { name } satisfies WorkGroupMake);
 export const changeWorkGroup = (id: string, change: WorkGroupChange) => send('PATCH', at('groups', id), change);

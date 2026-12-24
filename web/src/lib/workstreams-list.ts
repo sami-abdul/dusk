@@ -11,7 +11,7 @@ export type WorkTab = (typeof WORK_TABS)[number];
 
 /** What a search found inside a workstream, when what the row shows does not hold the words. */
 export interface WorkFound {
-  kind: 'task' | 'pull_request' | 'place';
+  kind: 'task' | 'pull_request' | 'place' | 'context';
   ref: string | null;
   text: string;
 }
@@ -34,6 +34,8 @@ export interface WorkSection {
   quiet: WorkHit[];
   /** What belongs to the group and to none of its workstreams. */
   loose: WorkGroup['loose'] | null;
+  /** The words of a search, where the person wrote them about the group. */
+  found: string | null;
 }
 
 export const PINNED = 'pinned';
@@ -56,11 +58,11 @@ export interface ShownWork {
   rows: FoundWorkstream[];
 }
 
-/** The groups and workstreams that are not hidden, of one group or of all. */
+/** The groups that are not hidden and their workstreams, of one group or of all. */
 export function shownWork({ groups: all, workstreams }: Pick<WorkstreamsAnswer, 'groups' | 'workstreams'>, groupId: string | null = null): ShownWork {
   const groups = all.filter((group) => !group.hidden && (groupId === null || group.id === groupId));
   const ids = new Set(groups.map(({ id }) => id));
-  return { groups, rows: workstreams.filter((row) => !row.hidden && ids.has(row.groupId)) };
+  return { groups, rows: workstreams.filter((row) => ids.has(row.groupId)) };
 }
 
 const inTab = (row: FoundWorkstream, tab: WorkTab) => tab === 'all' || row.standing === tab;
@@ -77,6 +79,19 @@ const holds = (words: readonly string[], texts: readonly (string | null | undefi
   return words.every((word) => all.some((text) => text.includes(word)));
 };
 
+/** How much of a text stands before the words that were found in it. */
+const BEFORE = 28;
+/** The part of a longer text that holds the first of these words. */
+export function partWith(words: readonly string[], text: string): string {
+  const line = text.replace(/\s+/g, ' ').trim();
+  // Without their accents some letters are more than one, so the place is looked up word by word
+  const parts = line.split(' ');
+  const at = parts.findIndex((part) => words.some((word) => plain(part).includes(word)));
+  let from = Math.max(0, at);
+  for (let room = BEFORE; from > 0 && parts[from - 1].length < room; from -= 1) room -= parts[from - 1].length + 1;
+  return `${from > 0 ? '… ' : ''}${parts.slice(from).join(' ')}`;
+}
+
 const taskTexts = (task: FoundTask) => [task.issueKey, task.title, task.assigneeName, ...task.labels];
 const pullTexts = ({ title, repository, number, reviewers }: TrackerPullRequest) => [title, repository, `#${number}`, ...reviewers];
 
@@ -92,12 +107,13 @@ function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[
   if (words.length === 0) return { row, found: null };
   const seen = [row.name, groupName, row.status, row.next?.text, ...row.waitsOn];
   if (holds(words, seen)) return { row, found: null };
-  const behind = [row.about, ...row.places.map(({ name }) => name)];
+  const behind = [row.context, row.about, ...row.places.map(({ name }) => name)];
   const tasks = inside?.tasks ?? [];
   const pulls = inside?.pullRequests ?? [];
   if (!holds(words, [...seen, ...behind, ...tasks.flatMap(taskTexts), ...pulls.flatMap(pullTexts)])) return null;
   // The thing that explains it best: one that holds every word the row does not show
   const missing = words.filter((word) => !holds([word], seen));
+  if (row.context && holds(missing, [row.context])) return { row, found: { kind: 'context', ref: null, text: partWith(missing, row.context) } };
   const task = tasks.find((one) => holds(missing, taskTexts(one)));
   if (task) return { row, found: { kind: 'task', ref: task.issueKey, text: task.title } };
   const pull = pulls.find((one) => holds(missing, pullTexts(one)));
@@ -127,10 +143,11 @@ export function listWork({ groups, rows }: ShownWork, { tab, query, inside }: Li
   const sections = groups.flatMap((group): WorkSection[] => {
     const own = hits.filter(({ row }) => row.groupId === group.id && !row.pinned).sort(byStanding);
     const loose = whole && (group.loose.tasks > 0 || group.loose.pullRequests > 0) ? group.loose : null;
-    if (own.length === 0 && !loose) return [];
+    const found = words.length > 0 && tab === 'all' && group.context && holds(words, [group.context]) ? partWith(words, group.context) : null;
+    if (own.length === 0 && !loose && !found) return [];
     const quiet = folds ? own.filter(({ row }) => row.standing === 'quiet') : [];
     return [{
-      id: group.id, name: group.name, pinned: false, count: own.length, rows: own.filter((hit) => !quiet.includes(hit)), quiet, loose,
+      id: group.id, name: group.name, pinned: false, count: own.length, rows: own.filter((hit) => !quiet.includes(hit)), quiet, loose, found,
     }];
   });
   const best = ({ rows: shown, quiet }: WorkSection) =>
@@ -139,7 +156,7 @@ export function listWork({ groups, rows }: ShownWork, { tab, query, inside }: Li
 
   const pinned = hits.filter(({ row }) => row.pinned).sort(byStanding);
   return pinned.length === 0 ? sections : [
-    { id: PINNED, name: 'Pinned', pinned: true, count: pinned.length, rows: pinned, quiet: [], loose: null }, ...sections,
+    { id: PINNED, name: 'Pinned', pinned: true, count: pinned.length, rows: pinned, quiet: [], loose: null, found: null }, ...sections,
   ];
 }
 
@@ -151,6 +168,38 @@ export const rowsInOrder = (sections: readonly WorkSection[], unfolded: Readonly
 export function firstToShow(sections: readonly WorkSection[]): string | null {
   const hits = sections.flatMap(({ rows, quiet }) => [...rows, ...quiet]);
   return [...hits].sort(byStanding)[0]?.row.id ?? null;
+}
+
+// ---- What a person picks one from ----
+
+/** The groups that a name may mean, and whether one of them is called just that. */
+export function groupsNamed(groups: readonly WorkGroup[], query: string): { found: WorkGroup[]; same: boolean } {
+  const words = searchWords(query);
+  const visible = groups.filter(({ hidden }) => !hidden);
+  return { found: visible.filter(({ name }) => holds(words, [name])), same: visible.some(({ name }) => plain(name) === plain(query.trim())) };
+}
+
+export interface OtherWork {
+  row: FoundWorkstream;
+  groupName: string;
+}
+
+/** Words that say which work it is. Short ones such as "and" say nothing. */
+const tellingWords = (name: string) => plain(name).split(/[^\p{L}\p{N}]+/u).filter((word) => word.length > 3);
+const alike = (a: string, b: string) => {
+  const [one, other] = [plain(a), plain(b)];
+  return one.includes(other) || other.includes(one) || tellingWords(a).some((word) => tellingWords(b).includes(word));
+};
+
+/** The ones that a workstream may be part of: those with a like name first, then those of its own group, then the others. */
+export function otherWork(row: FoundWorkstream, rows: readonly FoundWorkstream[], groups: readonly WorkGroup[], query = ''): OtherWork[] {
+  const words = searchWords(query);
+  const names = new Map(groups.filter(({ hidden }) => !hidden).map(({ id, name }) => [id, name]));
+  const near = (other: FoundWorkstream) => (alike(row.name, other.name) ? 0 : other.groupId === row.groupId ? 1 : 2);
+  return rows
+    .filter((other) => other.id !== row.id && names.has(other.groupId) && holds(words, [other.name, names.get(other.groupId)]))
+    .sort((a, b) => near(a) - near(b))
+    .map((other) => ({ row: other, groupName: names.get(other.groupId)! }));
 }
 
 // ---- What one workstream holds ----
