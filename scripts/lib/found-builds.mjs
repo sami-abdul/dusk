@@ -47,7 +47,7 @@ export function addBuilds(workstreams, nowMs) {
       })),
     });
     for (const task of row.tasks) task.module = inModule[task.issueKey] ?? null;
-    for (const wait of row.waits) wait.about = wait.ref?.startsWith('#') ? idOf(about[wait.ref]) : wait.ref && `task:${wait.ref}`;
+    for (const wait of row.waits) wait.about = wait.ref?.startsWith('#') ? idOf(about[wait.ref]) : wait.ref && `task:${wait.ref.toLowerCase()}`;
   };
 
   say('shop', {

@@ -111,7 +111,7 @@ export interface WorkLineProps {
   saysTitle?: string;
   bad?: boolean;
   /** What its tool calls it, and the way there. */
-  out?: { label: string; href: string; about?: string } | null;
+  out?: { label: string; href: string | null; about?: string } | null;
   /** In place of `out`: something to press. */
   act?: ReactNode;
   index: number;
@@ -123,17 +123,18 @@ export interface WorkLineProps {
 /** One line of what goes on in a workstream: its mark, what it is, how it stands, and at the end the way to its tool. */
 export function WorkLine({ mark, title, says, saysTitle, bad = false, out, act, index, register, fold, ...data }: WorkLineProps & { [key: `data-${string}`]: string | undefined }) {
   const ref = useRef<HTMLDivElement>(null);
-  useRegisterFluidHoverItem(fold || out ? register : NOTHING, index, ref);
-  const end = out && <>{out.label}<ArrowUpRight strokeWidth={1.8} aria-hidden /></>;
+  const href = out?.href;
+  useRegisterFluidHoverItem(fold || href ? register : NOTHING, index, ref);
+  const end = out && <>{out.label}{href && <ArrowUpRight strokeWidth={1.8} aria-hidden />}</>;
   return (
     <div className="work-build" data-work-open={fold?.open ? '' : undefined} {...data}>
       <div ref={ref} className="work-build-line">
         <span className="work-build-mark">{mark}</span>
         {fold ? <button type="button" className="work-build-name" aria-expanded={fold.open} title={title} onClick={fold.onToggle}>{title}</button>
-          : out ? <a className="work-build-name" href={out.href} {...tab} title={title}>{title}</a> : <span className="work-build-name" title={title}>{title}</span>}
-        {act ?? (out && (fold
-          ? <a className="work-build-out" href={out.href} {...tab} title={out.about} aria-label={`Open ${out.label}`}>{end}</a>
-          : <span className="work-build-out" aria-hidden>{end}</span>))}
+          : href ? <a className="work-build-name" href={href} {...tab} title={title}>{title}</a> : <span className="work-build-name" title={title}>{title}</span>}
+        {act ?? (end && (fold && href
+          ? <a className="work-build-out" href={href} {...tab} title={out.about} aria-label={`Open ${out.label}`}>{end}</a>
+          : <span className="work-build-out">{end}</span>))}
         {says && <span className="work-build-says" data-bad={bad ? '' : undefined} title={saysTitle || undefined}>{says}</span>}
       </div>
       {fold && <Fold open={fold.open}>{fold.inside}</Fold>}
@@ -148,7 +149,6 @@ export function BuildLine({ build, index, register, open, onToggle, nowMs, task,
   const { pull } = build;
   const turn = turnOf(build);
   const card = build.holds.find(({ kind, on }) => kind === 'ask' && on === 'you')?.card;
-  const href = pull && safeHttpUrl(pull.url);
   return (
     <WorkLine
       data-work-build={build.id}
@@ -158,7 +158,7 @@ export function BuildLine({ build, index, register, open, onToggle, nowMs, task,
       says={buildWords(build, nowMs, among)}
       saysTitle={fullMoment(build.holds[0]?.since ?? build.landedAt ?? build.movedAt)}
       bad={turn === 'stuck'}
-      out={href ? { label: `#${pull.number}`, href, about: `${pull.repository}#${pull.number}` } : null}
+      out={pull && { label: `#${pull.number}`, href: safeHttpUrl(pull.url) ?? null, about: `${pull.repository}#${pull.number}` }}
       act={card && onOpenCard && <button type="button" className="work-build-out" onClick={() => onOpenCard(card)}>Answer<ChevronRight strokeWidth={1.8} aria-hidden /></button>}
       index={index}
       register={register}
@@ -218,8 +218,7 @@ export function ModuleRow({ line: { id, name, progress, stages, builds, tasks },
       <Fold open={open}>
         {going.map(children)}
         {tasks.map((task) => {
-          const href = safeHttpUrl(task.url);
-          return <WorkLine key={task.id} data-work-begun="no" mark={<TaskMark {...task} />} title={task.title} says={task.stateName} out={href ? { label: task.issueKey, href } : null} index={0} register={NOTHING} />;
+          return <WorkLine key={task.id} data-work-begun="no" mark={<TaskMark {...task} />} title={task.title} says={task.stateName} out={{ label: task.issueKey, href: safeHttpUrl(task.url) ?? null }} index={0} register={NOTHING} />;
         })}
         <MergedLines builds={builds.filter((build) => build.stage === 'landed')} open={mergedOpen} onToggle={onMerged} nowMs={nowMs}>{children}</MergedLines>
       </Fold>

@@ -141,7 +141,6 @@ export function WorkPanel({
   let index = 0;
   const wait = (one: WorkstreamWait, at: number) => {
     const Icon = WAIT_ICON[one.kind];
-    const href = safeHttpUrl(one.url);
     return (
       <WorkLine
         key={`${one.kind}:${one.ref}:${at}`}
@@ -151,28 +150,31 @@ export function WorkPanel({
         says={waitLineWords(one, nowMs)}
         saysTitle={fullMoment(one.since)}
         bad={one.kind === 'late'}
-        out={href ? { label: one.ref ?? '', href } : null}
+        out={{ label: one.ref ?? '', href: safeHttpUrl(one.url) ?? null }}
         index={index++}
         register={hover.registerItem}
       />
     );
   };
-  const build = (one: WorkBuild, place = 'list') => (
-    <BuildLine
-      key={one.id}
-      build={one}
-      index={index++}
-      register={hover.registerItem}
-      open={opened.has(`${place}:${one.id}`)}
-      onToggle={() => toggle(`${place}:${one.id}`)}
-      nowMs={nowMs}
-      task={one.task ? tasks.get(one.task) : undefined}
-      messages={messages?.filter(({ about }) => about === one.id || (one.task !== null && about === aboutTask(one.task)))}
-      beside={waitsOn}
-      among={place !== 'list'}
-      onOpenCard={onOpenCard}
-    />
-  );
+  const build = (one: WorkBuild, place = 'list') => {
+    const task = one.task ? tasks.get(one.task) : undefined;
+    return (
+      <BuildLine
+        key={one.id}
+        build={one}
+        index={index++}
+        register={hover.registerItem}
+        open={opened.has(`${place}:${one.id}`)}
+        onToggle={() => toggle(`${place}:${one.id}`)}
+        nowMs={nowMs}
+        task={task}
+        messages={messages?.filter(({ about }) => about === one.id || (task && about === aboutTask(task)))}
+        beside={waitsOn}
+        among={place !== 'list'}
+        onOpenCard={onOpenCard}
+      />
+    );
+  };
   const line = (one: TurnLine, at: number) => (one.build ? build(one.build) : wait(one.wait, at));
   const turn = (which: Exclude<BuildTurn, 'landed'>) => lines[which].length > 0 && (
     <SideSection title={TURN_TITLES[which]} count={lines[which].length}>

@@ -59,8 +59,10 @@ export type BuildTurn = (typeof BUILD_TURNS)[number];
 export function turnOf({ stage, holds }: Pick<WorkBuild, 'stage' | 'holds'>): BuildTurn {
   if (stage === 'landed') return 'landed';
   if (holds.some(({ on }) => on === 'you')) return 'you';
-  if (stage === 'held' || stage === 'review') return holds[0]?.on ? 'others' : 'stuck';
-  return stage;
+  if (stage === 'running' || stage === 'ready') return stage;
+  // A task that is held up in the tracker makes no build "held", and still somebody has to do something
+  if (holds[0]?.on) return 'others';
+  return stage === 'idle' ? stage : 'stuck';
 }
 
 /** What the person has to do comes first, then what is stuck, then what others have to do, and the merged ones last. */
@@ -142,7 +144,7 @@ export const CHECK_WORDS: Record<NonNullable<WorkBuild['checks']>, string> = { p
 export function reviewWords({ by, agent, said, rounds }: WorkReview): string {
   if (said === 'rounds' && rounds) {
     const { count, found, fixed } = rounds;
-    return `Reviewed by an agent in ${counted(count, 'round')}, ${found === 0 ? 'nothing found' : found === fixed ? `all ${found} findings repaired` : `${fixed} of ${found} findings repaired`}`;
+    return `Reviewed by an agent in ${counted(count, 'round')}, ${found === 0 ? 'nothing found' : found > fixed ? `${fixed} of ${found} findings repaired` : found === 1 ? 'its one finding repaired' : `all ${found} findings repaired`}`;
   }
   const who = agent ? 'An agent' : by;
   return said === 'approved' ? `${who} approved it` : said === 'changes' ? `${who} asked for changes` : `${who} commented on it`;
