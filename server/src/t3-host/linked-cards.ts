@@ -280,6 +280,14 @@ export class LinkedCards {
     return { status: 'open', snoozedUntil: null };
   }
 
+  /** Whether the card of an ask is off the list because a person, or a rule of theirs, put it there. The ask itself still stands. */
+  isPutAway(id: string): boolean {
+    const cardId = this.asks.get(id)?.cardId;
+    if (!cardId) return false;
+    const card = this.store.getCardById(cardId);
+    return !card || card.status === 'hidden' || (card.status === 'done' && !this.comesBack(card));
+  }
+
   /** Whether the history reader brings the asks of this one's machine: it is this computer's, and nothing says the reader fails. */
   private keptByReader(ask: StoredAsk, reader: LocalHistoryState): boolean {
     return ask.environmentId === this.config.t3EnvironmentId && reader !== 'unreadable';

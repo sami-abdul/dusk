@@ -46,6 +46,8 @@ type Thread = {
   said: { run: number; requests: number };
   /** Runs that its row called over, whose last messages may not be here yet. They come with the next read. */
   behind: Set<string>;
+  /** The ask whose card a question in plain words waits behind, until a person puts that card away, or null. */
+  waitsBehind: string | null;
   /** Another number each time T3 said something that the thread's conversation may show. */
   news: number;
 };
@@ -205,7 +207,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const state: Thread = {
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
     queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(),
-    runStates: existing?.runStates ?? new Map(), said, behind,
+    runStates: existing?.runStates ?? new Map(), said, behind, waitsBehind: existing?.waitsBehind ?? null,
     news: existing && sequence < Infinity && sameConversation(existing.row, row) ? existing.news : ++lastNews,
   };
   noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt, status: row.status }]);
@@ -372,8 +374,8 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
       cardKind: 'decision', summary, body: summary, items: [], priority: 'high',
     });
   });
-  if (asks.length) return asks;
-  const closing = openClosingAsk(state.evidence);
+  // While T3 asks something itself, closing lines and a failed run wait. `settle` says whether a question in plain words does.
+  const closing = asks.length ? null : openClosingAsk(state.evidence);
   const last = latestClosing(state.evidence);
   const run = latestRun(state);
   // The run that began last. While a message waits, the latest run is the one it will begin.
@@ -646,6 +648,11 @@ export class EnvironmentAggregator {
     // The kit is gone, so what its agents asked since counts, also in a thread that T3 says nothing new of.
     if (this.leftToKit && !leftToKit) for (const host of this.hosts.values()) this.settle(host, [...host.threads.keys()], null);
     this.leftToKit = leftToKit;
+    // Somebody put the card away that a question waits behind, so that one has its turn.
+    for (const host of this.hosts.values()) {
+      const free = [...host.threads].filter(([, { waitsBehind }]) => waitsBehind && this.cards.isPutAway(waitsBehind)).map(([id]) => id);
+      this.settle(host, free, null);
+    }
     if (this.file() || changed) this.onChanged?.();
   }
 
@@ -854,12 +861,19 @@ export class EnvironmentAggregator {
       // Of a thread's questions in plain words one is on the list. A stored one counts as long as nothing dealt with
       // it, also when T3 does not send its message any more.
       const [question] = [...found, ...open].filter((ask) => ask.kind === 'plain').sort(firstPlain);
-      // One card for one stop. A run that failed later is a stop of its own, so the question stays next to it. What that
-      // run asked itself is on its card, and an offer can wait.
+      const isNewest = (ask: StoredAsk) => this.asks.newestClosing(environmentId, threadId)?.id === ask.id;
+      // Closing lines that closed with their thread open again below, with a full read that shows the thread is back.
       const others = [...found.filter((ask) => ask.kind !== 'plain' && !answers.has(ask)),
-        ...open.filter((ask) => ask.kind === 'closing' && ask.status === 'open')];
+        ...open.filter((ask) => ask.kind === 'closing' && (ask.status === 'open' || (fresh && isNewest(ask))))];
       const asked = question && (state.evidence.marks.find((m) => m.id === question.askId) ?? { runId: null, at: time(question.askAt) });
-      const isUp = !others.length || (others.every((ask) => ask.kind === 'failed') && asked && !question.content.offer && !onRun(asked, latest));
+      // One card for one stop. A run that failed later is a stop of its own, so the question stays next to it. What that
+      // run asked itself is on its card, and an offer can wait. What asks something is in front only while its card is.
+      const onlyFailed = (ask: AskInput) => ask.kind === 'failed' || (tellsOfFailure(ask) && !ask.content.items.length);
+      const inFront = question ? others.filter((ask) => (onlyFailed(ask)
+        ? question.content.offer || onRun(asked!, ask.kind === 'failed' ? latest : resolveRun(failedRunOf(ask), runs))
+        : !stored.some((s) => s.id === ask.id && s.reopenedAt) && !this.cards.isPutAway(ask.id))) : [];
+      const isUp = !inFront.length;
+      held.waitsBehind = inFront.find((ask) => !onlyFailed(ask))?.id ?? null;
       const live = found.filter((ask) => (ask.kind === 'plain' ? isUp && ask.id === question?.id : others.includes(ask)));
       for (const ask of live) {
         // A full read may open again an ask that an inference closed: a closing block, or the
@@ -894,9 +908,10 @@ export class EnvironmentAggregator {
           const isMovable = ask.kind === 'plain' && !ask.reopenedAt;
           if (closed) this.asks.resolve(ask.id, closed.note, closed);
           else if (isMovable && ask.id !== question?.id) this.asks.resolve(ask.id, 'superseded_in_t3');
-          // The thread waits for something else first. The question stands, and comes back after that.
+          // The thread waits for something else first. The question stands, and comes back after that. So does one whose
+          // thread is back in the list, once a full read says that nothing dealt with it.
           else if (isMovable && !isUp) {
-            if (ask.status === 'open') this.asks.resolve(ask.id, BEHIND);
+            if (ask.status === 'open' || (fresh && ask.resolutionNote === LEFT_LIST)) this.asks.resolve(ask.id, BEHIND);
           } else if (ask.kind === 'plain' && ask.status === 'done') {
             // Only a full read says what became of a question while its thread was not in the list.
             if (fresh || (ask.resolutionNote === BEHIND && !held.behind.size)) this.asks.restore(ask.id);
@@ -904,8 +919,8 @@ export class EnvironmentAggregator {
           // A closing block that closed with its thread, and a full read shows nothing that dealt with
           // it. It stands, as it would had the thread stayed, unless a later one stored here replaced it.
           else if (fresh && ask.kind === 'closing' && ask.status === 'done') {
-            if (this.asks.newestClosing(environmentId, threadId)?.id !== ask.id) this.asks.resolve(ask.id, 'superseded_in_t3');
-            else this.asks.restore(ask.id);
+            if (isNewest(ask)) this.asks.restore(ask.id);
+            else this.asks.resolve(ask.id, 'superseded_in_t3');
           } else if (ask.status === 'open') {
             // The agent went on so far, also without a word, that the read does not hold the ask any more.
             const outOfSight = fresh && ask.kind !== 'failed' && window && !window.some((m) => m.id === ask.askId);

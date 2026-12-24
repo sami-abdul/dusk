@@ -895,10 +895,11 @@ const GOES_ON: ReadonlySet<string | undefined> = new Set(['queued', 'preparing',
 const CUT_SHORT: ReadonlySet<string | undefined> = new Set(['failed', 'interrupted', 'cancelled']);
 
 /**
- * Whether a closing block can deal with a question in plain words that was asked before it. RUNNING never did: it only
- * says that the agent goes on, unless it asks for something.
+ * Whether a closing block can deal with a question in plain words that was asked before it. RUNNING only says that the
+ * agent goes on, and FAILED that something broke, unless they ask for something themselves.
  */
-const takesOver = (closing: NonNullable<MessageMark['closing']>) => closing.state !== 'RUNNING' || asksForSomething(closing);
+const takesOver = (closing: NonNullable<MessageMark['closing']>) =>
+  closing.state === 'DONE' || closing.state === 'NEEDS YOU' || (asksForSomething(closing) && closing.items.length > 0);
 
 /** Whether another agent sent the message that the run of this one is about, so that what it asks is for that agent. */
 function isForAgent(mark: MessageMark, earlier: readonly MessageMark[]): boolean {
