@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { dataOf } from '../../__tests__/made-up-plan.js';
 import { facts, machine, project, pull, reviews, row, thread } from '../../__tests__/made-up-work.js';
+import { MARKS_AS_NUMBERS } from '../../services/automation-llm.js';
 import { gather, type WorkFacts } from './facts.js';
 import { asking, QUESTION_CHARS, type Asked } from './question.js';
 import { sortByRules } from './rules.js';
@@ -40,6 +41,14 @@ describe('what a plan is asked', () => {
       ],
     });
     expect(text).not.toMatch(/danareyes|dana reyes|studio mac|thread-|github|https?:|linear|NW-/i);
+  });
+
+  it('tells how to read the marks that go out as numbers, and has none of them in its own words', () => {
+    const { text } = ask(facts({ machines: [machine('Studio', [project('p', 'shop')], [thread('p', 'Save $500 on hosting', { made: 20, pinned: true })])] }));
+    const words = text.slice(0, text.lastIndexOf('\n'));
+    expect(words).toContain(MARKS_AS_NUMBERS);
+    expect(words).not.toMatch(/[@$]/);
+    expect(text.slice(words.length)).toContain('$500');
   });
 
   it.each([
