@@ -40,10 +40,10 @@ if (unknown.length || (!asked.words && (!asked.plan || !asked.with.length))) {
 }
 
 /** The question of a case, as the app puts it. */
-function questionOf({ ask, before = [], words }) {
+function questionOf({ ask, before = [], words, later = [] }) {
   const { asked: body, items } = ASKS[ask];
   const onCard = items.map((one, at) => ({ itemNumber: at + 1, ask: one.ask, context: one.context, defaultAction: one.default ?? '', hasDefault: one.default !== null }));
-  return answerQuestion(itemsOf({ items: onCard, summary: body, recommendedDefault: null }), body, before, words);
+  return answerQuestion(itemsOf({ items: onCard, summary: body, recommendedDefault: null }), body, before, words, later);
 }
 
 if (asked.words) {
