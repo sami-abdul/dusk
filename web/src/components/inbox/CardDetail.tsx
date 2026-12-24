@@ -303,7 +303,7 @@ export function CardDetail({
     };
   }, []);
 
-  const lastClearedDecisionDraftRef = useRef<{ cardId: string; draft: DecisionDraft; items: InboxCard['items'] } | null>(null);
+  const lastClearedDecisionDraftRef = useRef<{ cardId: string; draft: DecisionDraft } | null>(null);
   const handledDecisionConflictIdsRef = useRef<Set<string>>(new Set());
   const [decisionConflict, setDecisionConflict] = useState<{
     cardId: string;
@@ -328,7 +328,7 @@ export function CardDetail({
     disableInternalPolling: true,
     online,
     onClearComposer: () => {
-      lastClearedDecisionDraftRef.current = { cardId: card.id, draft: decisionRef.current.draft, items: card.items };
+      lastClearedDecisionDraftRef.current = { cardId: card.id, draft: decisionRef.current.draft };
       decision.clear();
       clearAfterEnqueueRef.current();
     },
@@ -438,7 +438,7 @@ export function CardDetail({
         submittedDecisions,
         submittedNote,
         submittedAskId: failedConflict.payload.expectedAskMessageId,
-        submittedItems: cleared?.items ?? card.items,
+        submittedItems: failedConflict.payload.itemNumbers?.map((itemNumber) => ({ itemNumber })) ?? card.items,
         refreshedCard: freshCard,
       });
       decisionRef.current.replaceDraft(reconciled);

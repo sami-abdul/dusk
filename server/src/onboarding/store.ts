@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { consentFor, mergePreferences as mergeDraft, onboardingStepNumber } from '@dusk/shared/types';
 import type { Store } from '../db.js';
@@ -168,33 +167,6 @@ export function alertAllows(alerts: AlertSettings['alerts'], kind: CardKind): bo
   return alerts[alertSwitch(kind)];
 }
 
-// No 0/O, 1/I/L: the code is read off a screen and typed on a phone.
-const SHORT_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-
-function generateShortCode(): string {
-  let out = '';
-  for (let i = 0; i < 8; i++) out += SHORT_CODE_ALPHABET[crypto.randomInt(SHORT_CODE_ALPHABET.length)];
-  return `${out.slice(0, 4)}-${out.slice(4)}`;
-}
-
-export function normalizeShortCode(input: string): string {
-  return input.toUpperCase().replace(/[\s-]/g, '');
-}
-
-function sha256(value: string): string {
-  return crypto.createHash('sha256').update(value).digest('hex');
-}
-
-export interface PairCodeIssue {
-  id: string;
-  /** Long secret carried by the QR code. Stored only as a hash. */
-  token: string;
-  /** `XXXX-XXXX` for typing by hand. Stored only as a hash. */
-  shortCode: string;
-  createdAt: string;
-  expiresAt: string;
-}
-
 export interface OnboardingStoreOptions {
   /** Open onboarding on load for a brand-new install. Fixtures that seed after startup turn it off. */
   autoStartFreshInstall?: boolean;
@@ -208,7 +180,7 @@ const QUIET_ZONE_PINNED_KEY = 'onboarding_quiet_zone_pinned';
 const TIDYING_STEP_KEY = 'onboarding_tidying_step';
 
 /**
- * Onboarding progress and the operator's choices. It owns its own two tables, and two markers in
+ * Onboarding progress and the operator's choices. It owns its own table, and two markers in
  * kv_meta, and never writes any other table, so replaying onboarding cannot disturb live inbox data.
  */
 export class OnboardingStore {
@@ -251,17 +223,7 @@ export class OnboardingStore {
         completed_at TEXT
       );
 
-      CREATE TABLE IF NOT EXISTS onboarding_pair_codes (
-        id TEXT PRIMARY KEY,
-        token_hash TEXT NOT NULL UNIQUE,
-        short_code_hash TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        expires_at TEXT NOT NULL,
-        consumed_at TEXT,
-        revoked_at TEXT
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_onboarding_pair_codes_short ON onboarding_pair_codes (short_code_hash);
+      DROP TABLE IF EXISTS onboarding_pair_codes;
     `);
   }
 
@@ -501,75 +463,10 @@ export class OnboardingStore {
     return committed ? alertAllows(committed.alerts, card.kind) : true;
   }
 
-  /**
-   * Issues a single-use pairing secret for the phone app. Issuing revokes every earlier code that
-   * was not used, so at most one code can pair at a time.
-   */
-  issuePairCode(ttlSeconds: number): PairCodeIssue {
-    return this.store.transaction(() => {
-      const now = this.now();
-      const nowIso = now.toISOString();
-      const purgeBefore = new Date(now.getTime() - 24 * 3_600_000).toISOString();
-      this.db.prepare('DELETE FROM onboarding_pair_codes WHERE expires_at < ?').run(purgeBefore);
-      this.db
-        .prepare('UPDATE onboarding_pair_codes SET revoked_at = ? WHERE consumed_at IS NULL AND revoked_at IS NULL')
-        .run(nowIso);
-      const issue: PairCodeIssue = {
-        id: crypto.randomUUID(),
-        token: crypto.randomBytes(32).toString('base64url'),
-        shortCode: generateShortCode(),
-        createdAt: nowIso,
-        expiresAt: new Date(now.getTime() + ttlSeconds * 1000).toISOString(),
-      };
-      this.db
-        .prepare(
-          `INSERT INTO onboarding_pair_codes (id, token_hash, short_code_hash, created_at, expires_at)
-           VALUES (?, ?, ?, ?, ?)`
-        )
-        .run(issue.id, sha256(issue.token), sha256(normalizeShortCode(issue.shortCode)), issue.createdAt, issue.expiresAt);
-      return issue;
-    });
-  }
-
-  /**
-   * Redeems a pairing secret, the QR token or the typed short code, once. A used, revoked or
-   * expired secret returns false. Marks the phone app as paired.
-   */
-  redeemPairCode(secret: string): boolean {
-    const trimmed = secret.trim();
-    if (!trimmed || trimmed.length > 128) return false;
-    const short = normalizeShortCode(trimmed);
-    const shortHash = short.length === 8 ? sha256(short) : null;
-    return this.store.transaction(() => {
-      const nowIso = this.nowIso();
-      const row = this.db
-        .prepare(
-          `SELECT id FROM onboarding_pair_codes
-           WHERE (token_hash = ? OR short_code_hash = ?)
-             AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > ?
-           LIMIT 1`
-        )
-        .get(sha256(trimmed), shortHash ?? '-', nowIso) as { id: string } | undefined;
-      if (!row) return false;
-      this.db.prepare('UPDATE onboarding_pair_codes SET consumed_at = ? WHERE id = ?').run(nowIso, row.id);
-      // The version guards the draft. Pairing the phone mid-setup must not make the setup window's
-      // next save look stale, so the flag is written without moving it. read() recreates a row that
-      // was deleted by hand.
-      this.read();
-      this.db.prepare('UPDATE onboarding_state SET mobile_app_paired = 1, updated_at = ? WHERE id = 1').run(nowIso);
-      return true;
-    });
-  }
-
-  /** The code that can pair right now, if any. For status displays; never returns a secret. */
-  activePairCode(): { id: string; expiresAt: string } | null {
-    const row = this.db
-      .prepare(
-        `SELECT id, expires_at FROM onboarding_pair_codes
-         WHERE consumed_at IS NULL AND revoked_at IS NULL AND expires_at > ?
-         ORDER BY created_at DESC LIMIT 1`
-      )
-      .get(this.nowIso()) as { id: string; expires_at: string } | undefined;
-    return row ? { id: String(row.id), expiresAt: String(row.expires_at) } : null;
+  /** A phone signed in with a code. The version guards the draft, so a setup window that is open can still save. */
+  phoneSignedIn(): void {
+    // Recreates a row that was deleted by hand.
+    this.read();
+    this.db.prepare('UPDATE onboarding_state SET mobile_app_paired = 1, updated_at = ? WHERE id = 1').run(this.nowIso());
   }
 }
