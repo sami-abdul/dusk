@@ -8,7 +8,7 @@ const base = '/api/workstreams';
 const at = (...parts: string[]) => [base, ...parts.map(encodeURIComponent)].join('/');
 
 function whole<T extends WorkstreamsAnswer>(answer: T): T {
-  if (!Array.isArray(answer?.groups) || !Array.isArray(answer.workstreams) || !answer.finding) {
+  if (!Array.isArray(answer?.groups) || !Array.isArray(answer.workstreams) || !answer.finding || !Array.isArray(answer.tools?.configured)) {
     throw new Error('Incomplete answer from the server');
   }
   return answer;
@@ -24,10 +24,10 @@ export async function readFoundWorkstreams(signal?: AbortSignal): Promise<Workst
   return whole(await apiFetch<WorkstreamsAnswer>(base, { signal }));
 }
 
-/** One workstream with its tasks and pull requests. */
+/** One workstream with what waits in it, its tasks and its pull requests. */
 export async function readFoundWorkstream(id: string, signal?: AbortSignal): Promise<FoundWorkstreamDetail> {
   const detail = await apiFetch<FoundWorkstreamDetail>(at(id), { signal });
-  if (detail?.id !== id || !Array.isArray(detail.tasks) || !Array.isArray(detail.pullRequests)) {
+  if (detail?.id !== id || ![detail.waits, detail.tasks, detail.pullRequests].every(Array.isArray)) {
     throw new Error('Incomplete answer from the server');
   }
   return detail;
@@ -40,5 +40,5 @@ export const mergeWorkstream = (id: string, into: string) => send('POST', at(id,
 export const movePlace = (placeId: string, to: WorkPlaceMove) => send('PATCH', at('places', placeId), to);
 export const makeWorkGroup = (name: string) => send('POST', at('groups'), { name } satisfies WorkGroupMake);
 export const changeWorkGroup = (id: string, change: WorkGroupChange) => send('PATCH', at('groups', id), change);
-/** Takes back a merge or a moved place, with the `undo` that it answered. */
+/** Takes the last change back, with the `undo` that it answered. */
 export const undoWorkstreams = (undo: string) => send('POST', at('undo'), { undo } satisfies WorkstreamsUndo);

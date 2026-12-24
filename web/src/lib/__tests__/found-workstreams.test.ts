@@ -10,6 +10,7 @@ const list: WorkstreamsAnswer = {
   groups: [{ id: 'work', name: 'Work', hidden: false }],
   workstreams: [],
   finding: { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null, missing: [] },
+  tools: { configured: [], unavailable: [], syncedAt: null },
   unsorted: 0,
 };
 
@@ -52,7 +53,12 @@ describe('the calls for found workstreams', () => {
     await expect(makeWorkGroup(' ')).rejects.toThrow('Type a name first.');
     http.mockResolvedValueOnce(Response.json({ groups: [] }));
     await expect(readFoundWorkstreams()).rejects.toThrow('Incomplete answer');
-    http.mockResolvedValueOnce(Response.json({ id: 'other', tasks: [], pullRequests: [] }));
+    const { tools: _tools, ...withoutTools } = list;
+    http.mockResolvedValueOnce(Response.json(withoutTools));
+    await expect(readFoundWorkstreams()).rejects.toThrow('Incomplete answer');
+    http.mockResolvedValueOnce(Response.json({ id: 'other', waits: [], tasks: [], pullRequests: [] }));
+    await expect(readFoundWorkstream('one')).rejects.toThrow('Incomplete answer');
+    http.mockResolvedValueOnce(Response.json({ id: 'one', tasks: [], pullRequests: [] }));
     await expect(readFoundWorkstream('one')).rejects.toThrow('Incomplete answer');
   });
 });

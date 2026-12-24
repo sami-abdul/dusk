@@ -25,7 +25,7 @@ const other: TrackerPullRequest = {
 const issue: TrackerIssue = {
   id: '1', issueKey: 'PAY-4', title: 'Add customer search', priority: 'High', stateName: 'In Review',
   stateGroup: 'started', stateColor: '#1188cc', url: 'https://linear.example.test/issue/PAY-4',
-  assigneeName: 'Dana', labels: ['Search'], updatedAt: '2026-06-01T12:00:00Z', pullRequests: [pull],
+  assigneeName: 'Dana', labels: ['Search'], updatedAt: '2026-06-01T12:00:00Z', dueDate: null, pullRequests: [pull],
 };
 const row: TrackerWorkstream = {
   id: 'one:linear:payments', workspaceId: 'one', workspaceLabel: 'Studio', contextId: 'one', contextLabel: 'Studio',
@@ -208,6 +208,8 @@ describe('tracker tab', () => {
     expect(none).not.toContain('out of date');
     expect(waits({ workstreams: [sibling] })).not.toContain('Its issues here');
     expect(waits({ unavailable: ['linear', 'github'] })).toContain('Could not refresh GitHub.');
+    expect(waits({ ...onlyGitHub, unavailable: ['github'], signedOut: ['github'] }))
+      .toContain(`${BRAND.name} can no longer read GitHub. Connect it again in Settings, Connectors. Its pull requests here may be out of date.`);
     expect(waits({}, contextsHiding('one', 'care'))).toContain('No matching workstreams');
     // Disconnecting it takes the line off at once, before the next read.
     expect(waits(withoutSources({ ...data, unavailable: ['linear'], signedOut: ['linear'] }, ['linear']))).not.toMatch(/can no longer read|Payments/);

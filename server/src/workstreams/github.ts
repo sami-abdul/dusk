@@ -226,7 +226,7 @@ export const MERGE_STATE_MS = 3_000;
 const undecided = (pr: GitHubPr) => pr.waitsFor === 'step' && !pr.isDraft && pr.mergeStateStatus === 'UNKNOWN';
 
 /** The open pull requests that wait on the person whose GitHub account is connected. `previous` is the last such read. */
-export async function readWaiting(ask: LinkedGitHub['ask'], config: ReviewConfig, previous: GitHubPr[] = []): Promise<GitHubPr[]> {
+export async function readWaiting(ask: NonNullable<LinkedGitHub['ask']>, config: ReviewConfig, previous: GitHubPr[] = []): Promise<GitHubPr[]> {
   async function read(): Promise<GitHubPr[]> {
     const answer = await ask(waitingQuery);
     // The account is the GitHub CLI's, and this computer has none any more.

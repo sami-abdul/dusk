@@ -1,4 +1,4 @@
-import type { TrackerIssue, TrackerPullRequest } from './workstreams.js';
+import type { TrackerIssue, TrackerPullRequest, TrackerReading } from './workstreams.js';
 
 /**
  * What the person is working on, as Dusk found it over their machines, repositories and trackers.
@@ -30,6 +30,32 @@ export interface WorkPlace {
   url: string | null;
 }
 
+/** The next step in a workstream, and where it opens. */
+export interface WorkstreamStep {
+  text: string;
+  url: string | null;
+}
+
+/**
+ * `review`: a pull request waits for a review. `answer`: a task is held up. `late` and `due`: the day of
+ * a task has passed, or is today.
+ */
+export const WORKSTREAM_WAIT_KINDS = ['review', 'answer', 'late', 'due'] as const;
+
+/** One thing that waits in a workstream. The asks of its threads are not here: they are in the Inbox. */
+export interface WorkstreamWait {
+  /** `you` for the person, or else the name of whoever it waits on. */
+  on: string;
+  kind: (typeof WORKSTREAM_WAIT_KINDS)[number];
+  /** The title of the task or the pull request. */
+  text: string;
+  /** What its tool calls it, such as "NW-131" or "#214". */
+  ref: string | null;
+  /** When it last moved, or the day it was due. */
+  since: string | null;
+  url: string | null;
+}
+
 /** One thing the person is working on. */
 export interface FoundWorkstream {
   /** Stays the same for good. It is never made from the name. */
@@ -39,14 +65,16 @@ export interface FoundWorkstream {
   name: string;
   /** Who gave it that name. */
   namedBy: 'person' | 'plan' | 'rule';
+  /** What it is, in one sentence. Null when no tool describes it. */
+  about: string | null;
   pinned: boolean;
   hidden: boolean;
   standing: WorkstreamStanding;
   /** Where it stands, in one line. Null when there is nothing to say. */
   status: string | null;
-  /** The next step, when a task or a pull request names one. */
-  next: string | null;
-  /** The people it waits on. */
+  /** Null when no task, pull request or ask names a next step. */
+  next: WorkstreamStep | null;
+  /** The people it waits on. The person is never among them. */
   waitsOn: string[];
   /** How many asks of its threads are open in the Inbox. */
   asks: number;
@@ -58,8 +86,11 @@ export interface FoundWorkstream {
   movedAt: string | null;
 }
 
-/** Why the plan did not sort the list on screen. */
-export const WORKSTREAMS_WITHOUT_PLAN = ['no_plan', 'no_room', 'no_answer'] as const;
+/**
+ * Why the plan did not sort the list on screen. `not_agreed`: one is picked, and the person has not said
+ * yet that it may read the names.
+ */
+export const WORKSTREAMS_WITHOUT_PLAN = ['no_plan', 'not_agreed', 'no_room', 'no_answer'] as const;
 
 export interface WorkstreamsFinding {
   /**
@@ -87,6 +118,8 @@ export interface WorkstreamsAnswer {
   /** In the order to show them within their group. Hidden ones too. */
   workstreams: FoundWorkstream[];
   finding: WorkstreamsFinding;
+  /** What GitHub, Linear and Plane said at their last read, and which of them could not be read. */
+  tools: TrackerReading;
   /** How many threads and projects came since and wait for the next look. */
   unsorted: number;
 }
@@ -103,13 +136,20 @@ export interface WorkstreamsFoundEvent {
 export interface WorkstreamsChanged extends WorkstreamsAnswer {
   /** The ID of the group or workstream that this call made. */
   made?: string;
-  /** Takes a merge or a moved place back, sent to `POST /api/workstreams/undo`, until the next change. */
+  /** Takes this change back, sent to `POST /api/workstreams/undo`, until the next one. */
   undo?: string;
+}
+
+export interface FoundTask extends TrackerIssue {
+  /** Whether it is the person's own, as in the Inbox. */
+  mine: boolean;
 }
 
 /** `GET /api/workstreams/:id`, read when one is opened. */
 export interface FoundWorkstreamDetail extends FoundWorkstream {
-  tasks: TrackerIssue[];
+  /** What waits, the person's own first. */
+  waits: WorkstreamWait[];
+  tasks: FoundTask[];
   /** All of them, those that belong to a task too. */
   pullRequests: TrackerPullRequest[];
 }
@@ -122,6 +162,8 @@ export interface WorkstreamChange {
   /** Null goes back to the name that Dusk found. */
   name?: string | null;
   groupId?: string;
+  /** Moves it into a new group of this name, in place of `groupId`. */
+  newGroup?: string;
   pinned?: boolean;
   hidden?: boolean;
 }
@@ -132,7 +174,7 @@ export interface WorkstreamMerge {
 }
 
 /** `PATCH /api/workstreams/places/:placeId`: into another workstream, or into a new one. */
-export type WorkPlaceMove = { workstreamId: string } | { newName: string; groupId: string };
+export type WorkPlaceMove = { workstreamId: string } | { newName: string; groupId: string } | { newName: string; newGroup: string };
 
 /** `POST /api/workstreams/groups` */
 export interface WorkGroupMake {

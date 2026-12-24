@@ -6,14 +6,19 @@ import { Store } from '../../db.js';
 import { createApp } from '../../index.js';
 import type { MachineThreadList } from '../../t3-host/aggregator.js';
 import type { WorkstreamsFoundEvent } from '../../types.js';
+import type { SourceSnapshot } from '../service.js';
 import { registerFoundWorkstreamsRoutes } from './routes.js';
 import { FoundWorkstreams } from './service.js';
 
 const machine = (label: string, state: MachineThreadList['state'], arrived = false): MachineThreadList =>
   ({ environmentId: `env-${label.toLowerCase()}`, label, state, arrived, threads: [] });
+const noTools: SourceSnapshot = { configured: [], unavailable: [], workstreams: [], syncedAt: null };
+const without = { held: () => noTools, read: async () => noTools };
 
 describe('the calls for found workstreams', () => {
   let machines: MachineThreadList[];
+  let held: SourceSnapshot;
+  const read = vi.fn(async () => held);
   let told: WorkstreamsFoundEvent[];
   let app: ReturnType<typeof Fastify>;
   let store: Store;
@@ -21,11 +26,14 @@ describe('the calls for found workstreams', () => {
 
   beforeEach(() => {
     machines = [];
+    held = noTools;
+    read.mockClear();
     told = [];
     app = Fastify();
     store = new Store(':memory:');
     found = new FoundWorkstreams({
-      store, config: { workspaces: STARTING_WORKSPACES }, machines: () => machines, announce: (event) => told.push(event),
+      store, config: { workspaces: STARTING_WORKSPACES }, machines: () => machines, tools: { held: () => held, read },
+      announce: (event) => told.push(event),
     });
     registerFoundWorkstreamsRoutes(app, found);
   });
@@ -35,7 +43,7 @@ describe('the calls for found workstreams', () => {
     return app.close();
   });
 
-  const read = async () => workstreamsAnswerSchema.strict().parse((await app.inject('/api/workstreams')).json());
+  const open = async () => workstreamsAnswerSchema.strict().parse((await app.inject('/api/workstreams')).json());
   const send = async (method: 'POST' | 'PATCH', url: string, payload: object = {}) =>
     app.inject({ method, url: `/api/workstreams${url}`, payload });
 
@@ -45,13 +53,30 @@ describe('the calls for found workstreams', () => {
       // Its threads arrived before it went away.
       machine('Porch', 'offline', true),
     ];
-    expect(await read()).toEqual({
+    expect(await open()).toEqual({
       groups: [{ id: 'work', name: 'Work', hidden: false }, { id: 'personal', name: 'Personal', hidden: false }],
       workstreams: [],
       finding: { state: 'never', by: null, plan: null, reason: null, note: null, foundAt: null, missing: ['Studio', 'Desk'] },
+      tools: { configured: [], unavailable: [], syncedAt: null },
       unsorted: 0,
     });
     expect((await app.inject('/api/workstreams')).headers['cache-control']).toBe('private, no-store');
+  });
+
+  it('answers at once with what the tools last said, and has them read again meanwhile', async () => {
+    held = {
+      configured: ['github', 'linear', 'plane'], unavailable: ['github', 'plane'], signedOut: ['github'], unreadable: { linear: 2 },
+      syncedAt: '2026-08-01T12:00:00.000Z', workstreams: [],
+    };
+    read.mockReturnValueOnce(new Promise(() => {}));
+    const { workstreams: _rows, ...said } = held;
+    expect((await open()).tools).toEqual(said);
+    expect(read).toHaveBeenCalledTimes(1);
+    read.mockRejectedValueOnce(new Error('Private detail'));
+    expect((await open()).tools).toEqual(said);
+    // Looking at the list in between asks nobody.
+    found.answer();
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it('tells the open windows once a missing machine sent its threads, and of nothing that changed no list', async () => {
@@ -76,15 +101,17 @@ describe('the calls for found workstreams', () => {
     await send('PATCH', '/groups/personal', { name: 'Home' });
     expect(told).toHaveLength(3);
 
-    const again = new FoundWorkstreams({ store, config: { workspaces: STARTING_WORKSPACES }, machines: () => [] });
+    const again = new FoundWorkstreams({ store, config: { workspaces: STARTING_WORKSPACES }, machines: () => [], tools: without });
     expect(again.answer().groups).toEqual([
       { id: 'work', name: 'Work', hidden: false },
       { id: 'personal', name: 'Home', hidden: false },
       { id: added.made, name: 'Northwind', hidden: true },
     ]);
     // The settings file no longer has one that the person renamed. It goes, and its name comes back with it.
-    const without = new FoundWorkstreams({ store, config: { workspaces: STARTING_WORKSPACES.slice(0, 1) }, machines: () => [] });
-    expect(without.answer().groups.map(({ name }) => name)).toEqual(['Work', 'Northwind']);
+    const shorter = new FoundWorkstreams({
+      store, config: { workspaces: STARTING_WORKSPACES.slice(0, 1) }, machines: () => [], tools: without,
+    });
+    expect(shorter.answer().groups.map(({ name }) => name)).toEqual(['Work', 'Northwind']);
   });
 
   it.each([
@@ -122,6 +149,8 @@ describe('the found workstreams in the whole app', () => {
       expect(await refused('North\u202Ewind')).toContain('nobody can see');
       expect(await refused('x'.repeat(61))).toContain('60');
       expect(await refused(undefined)).toBeTruthy();
+      const both = await app.inject({ method: 'PATCH', url: '/api/workstreams/any', payload: { groupId: 'work', newGroup: 'Northwind' } });
+      expect([both.statusCode, both.json().error]).toEqual([400, expect.stringContaining('not both')]);
       expect((await app.inject('/api/workstreams')).json()).toMatchObject({ workstreams: [], finding: { state: 'never' } });
       expect((await app.inject('/api/workstreams/tracker')).json()).toMatchObject({ configured: [], workstreams: [] });
     } finally {

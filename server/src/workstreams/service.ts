@@ -27,6 +27,8 @@ export interface TrackerDependencies {
   warn?: (message: string, details: Record<string, unknown>) => void;
   /** Called when a source failed with nothing cached, with the time until it should be read again. */
   retrySoon?: (delayMs: number) => void;
+  /** Called after each read of the trackers. */
+  onRead?: () => void;
 }
 
 export const CACHE_MS = 120_000;
@@ -138,7 +140,8 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     // A browser sign-in has no key to choose. It reads by itself, and only for its own account.
     const signedIn = new Map<Tracker, SignedInTracker>();
     // An account that waits for a new sign-in or key keeps the rows read with it, as in Needs You.
-    const signedOut = new Set<Tracker>();
+    const signedOut = new Set<WorkstreamSource>();
+    if (github && !github.ask) signedOut.add('github');
     for (const tracker of ['plane', 'linear'] as const) {
       const access = linked?.[tracker];
       if (!access || !enabled(tracker) || (tracker === 'plane' ? planeFileKey : linearFileKey)) continue;
@@ -166,12 +169,13 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       sources.set('plane', async () => ({ rows: await readPlane(read.config, read.key, pinned('plane'), deps.plane) }));
     }
     if (linear) sources.set('linear', async () => ({ rows: await readLinear(config, linear, pinned('linear')) }));
-    if (account) {
-      sources.set('github', async () => ({ rows: [], prs: await readWaiting(account.ask, config, previous.get('github')?.prs) }));
+    const ask = account?.ask;
+    if (ask) {
+      sources.set('github', async () => ({ rows: [], prs: await readWaiting(ask, config, previous.get('github')?.prs) }));
     }
     for (const [tracker, read] of signedIn) sources.set(tracker, () => readSignedIn(config, tracker, read));
     for (const tracker of signedOut) {
-      sources.set(tracker, () => Promise.reject(new TrackerReadError('The tracker waits for a new sign-in', 'signed_out')));
+      sources.set(tracker, () => Promise.reject(new TrackerReadError('The account waits for a new sign-in', 'signed_out')));
     }
     const configured = [...sources.keys()];
     // Rows read with another account, or a source no longer read, are never shown again.
@@ -214,7 +218,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       } else {
         unavailable.push(tracker);
         // Asking again changes nothing for one that waits for the person, and its own row says so.
-        if (tracker === 'github' || !signedOut.has(tracker)) {
+        if (!signedOut.has(tracker)) {
           // The other sources still show. One with nothing cached shows nothing, so it is asked again soon.
           if (!previous.has(tracker)) cold = true;
           asked = Math.max(asked, retryAfterOf(result.reason));
@@ -280,6 +284,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
         expiresAt = now() + retryMs;
         coolUntil = cold ? expiresAt : 0;
         if (cold) deps.retrySoon?.(retryMs);
+        deps.onRead?.();
         return result;
       }
       // Whatever was kept belongs to accounts that changed since, so it goes too.
@@ -313,6 +318,9 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     reload,
     /** The last read, however old. Asks the trackers only when there has been none. */
     latest: () => snapshot && snapshotCurrent() ? Promise.resolve(snapshot) : get(),
+    /** The same without asking. Before the first read it says only what is connected. */
+    held: (): SourceSnapshot => snapshot && snapshotCurrent() ? snapshot
+      : { configured: [...chooseKeys().accounts.keys()], workstreams: [], syncedAt: null, unavailable: [] },
     /**
      * Whether a source that failed with nothing cached is still waiting out its retry. Only a
      * person's refresh asks the trackers before then; the server's own schedule waits.

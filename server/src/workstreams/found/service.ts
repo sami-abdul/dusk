@@ -2,9 +2,10 @@ import type { Store } from '../../db.js';
 import { listContexts } from '../../contexts/service.js';
 import type { MachineThreadList } from '../../t3-host/aggregator.js';
 import type {
-  FoundWorkstream, FoundWorkstreamDetail, RuntimeConfig, WorkGroup, WorkGroupChange, WorkPlaceMove, WorkstreamChange,
-  WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFinding, WorkstreamsFoundEvent,
+  FoundWorkstream, FoundWorkstreamDetail, RuntimeConfig, TrackerReading, WorkGroup, WorkGroupChange, WorkPlaceMove,
+  WorkstreamChange, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamsFinding, WorkstreamsFoundEvent,
 } from '../../types.js';
+import type { SourceSnapshot } from '../service.js';
 import { FoundStore } from './store.js';
 
 export interface FoundDependencies {
@@ -12,6 +13,13 @@ export interface FoundDependencies {
   config: Pick<RuntimeConfig, 'workspaces'>;
   /** Every connected machine with how far its thread list is. */
   machines: () => readonly MachineThreadList[];
+  /** The board's own read of GitHub, Linear and Plane, so that nothing is asked twice. */
+  tools: {
+    /** What the last read brought, without asking again. */
+    held: () => SourceSnapshot;
+    /** Reads them again unless the last read still counts. */
+    read: () => Promise<unknown>;
+  };
   /** Tells every open window that the list changed. */
   announce?: (event: WorkstreamsFoundEvent) => void;
   /** A group was hidden or shown, which changes what every other screen shows. */
@@ -42,11 +50,19 @@ export class FoundWorkstreams {
   }
 
   answer(): WorkstreamsAnswer {
-    return { groups: this.groups(), workstreams: this.workstreams(), finding: this.finding(), unsorted: 0 };
+    return {
+      groups: this.groups(), workstreams: this.workstreams(), finding: this.finding(), tools: this.tools(), unsorted: 0,
+    };
+  }
+
+  /** For someone who opens the list: the tools are read again meanwhile, and open windows hear when that is done. */
+  look(): WorkstreamsAnswer {
+    this.deps.tools.read().catch(() => undefined);
+    return this.answer();
   }
 
   detail(id: string): FoundWorkstreamDetail {
-    return { ...this.require(id), tasks: [], pullRequests: [] };
+    return { ...this.require(id), waits: [], tasks: [], pullRequests: [] };
   }
 
   /** Looks again. It returns at once, and open windows hear how far it is. */
@@ -95,7 +111,7 @@ export class FoundWorkstreams {
     this.deps.announce?.({ state: answer.finding.state });
   }
 
-  /** To call on any news from the machines or the Inbox. Open windows hear of it when it changed the list. */
+  /** To call on any news from the machines, the Inbox or the tools. Open windows hear of it when it changed the list. */
   noticed(): void {
     this.looking ??= setTimeout(() => {
       this.looking = undefined;
@@ -122,6 +138,11 @@ export class FoundWorkstreams {
       return named || !name ? [] : [{ id, name }];
     });
     return [...configured, ...own].map((group) => ({ ...group, hidden: hidden.has(group.id) }));
+  }
+
+  private tools(): TrackerReading {
+    const { workstreams: _rows, ...reading } = this.deps.tools.held();
+    return reading;
   }
 
   private workstreams(): FoundWorkstream[] {

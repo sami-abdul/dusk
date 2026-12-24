@@ -17,7 +17,7 @@ export function registerFoundWorkstreamsRoutes(app: FastifyInstance, found: Foun
 
   app.get(url, async (_req, reply) => {
     fresh(reply);
-    return found.answer();
+    return found.look();
   });
   app.get(`${url}/:id`, async (req, reply) => {
     fresh(reply);

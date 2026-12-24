@@ -2,12 +2,13 @@
 
 import { z } from 'zod';
 import {
-  WORK_NAME_MAX, WORK_PLACE_KINDS, WORKSTREAM_STANDINGS, WORKSTREAMS_WITHOUT_PLAN,
-  type FoundWorkstream, type FoundWorkstreamDetail, type WorkGroup, type WorkGroupChange, type WorkGroupMake,
-  type WorkPlace, type WorkPlaceMove, type WorkstreamChange, type WorkstreamMerge, type WorkstreamsAnswer,
-  type WorkstreamsChanged, type WorkstreamsFoundEvent, type WorkstreamsUndo,
+  WORK_NAME_MAX, WORK_PLACE_KINDS, WORKSTREAM_STANDINGS, WORKSTREAM_WAIT_KINDS, WORKSTREAMS_WITHOUT_PLAN,
+  type FoundTask, type FoundWorkstream, type FoundWorkstreamDetail, type WorkGroup, type WorkGroupChange,
+  type WorkGroupMake, type WorkPlace, type WorkPlaceMove, type WorkstreamChange, type WorkstreamMerge,
+  type WorkstreamsAnswer, type WorkstreamsChanged, type WorkstreamsFoundEvent, type WorkstreamsUndo,
+  type WorkstreamWait,
 } from './found-workstreams.js';
-import { trackerIssueSchema, trackerPullRequestSchema } from './workstreams.schema.js';
+import { trackerIssueSchema, trackerPullRequestSchema, trackerReadingSchema } from './workstreams.schema.js';
 
 const count = z.number().int().nonnegative();
 
@@ -29,11 +30,12 @@ export const foundWorkstreamSchema = z.object({
   groupId: z.string(),
   name: z.string(),
   namedBy: z.enum(['person', 'plan', 'rule']),
+  about: z.string().nullable(),
   pinned: z.boolean(),
   hidden: z.boolean(),
   standing: z.enum(WORKSTREAM_STANDINGS),
   status: z.string().nullable(),
-  next: z.string().nullable(),
+  next: z.object({ text: z.string(), url: z.string().nullable() }).nullable(),
   waitsOn: z.array(z.string()),
   asks: count,
   askCards: z.array(z.string()),
@@ -42,8 +44,20 @@ export const foundWorkstreamSchema = z.object({
   movedAt: z.string().nullable(),
 }) satisfies z.ZodType<FoundWorkstream>;
 
+export const workstreamWaitSchema = z.object({
+  on: z.string(),
+  kind: z.enum(WORKSTREAM_WAIT_KINDS),
+  text: z.string(),
+  ref: z.string().nullable(),
+  since: z.string().nullable(),
+  url: z.string().nullable(),
+}) satisfies z.ZodType<WorkstreamWait>;
+
+export const foundTaskSchema = trackerIssueSchema.extend({ mine: z.boolean() }) satisfies z.ZodType<FoundTask>;
+
 export const foundWorkstreamDetailSchema = foundWorkstreamSchema.extend({
-  tasks: z.array(trackerIssueSchema),
+  waits: z.array(workstreamWaitSchema),
+  tasks: z.array(foundTaskSchema),
   pullRequests: z.array(trackerPullRequestSchema),
 }) satisfies z.ZodType<FoundWorkstreamDetail>;
 
@@ -63,6 +77,7 @@ export const workstreamsAnswerSchema = z.object({
     foundAt: z.string().nullable(),
     missing: z.array(z.string()),
   }),
+  tools: trackerReadingSchema,
   unsorted: count,
 }) satisfies z.ZodType<WorkstreamsAnswer>;
 
@@ -89,15 +104,19 @@ const id = z.string().min(1).max(200);
 export const workstreamChangeSchema = z.object({
   name: name.nullable().optional(),
   groupId: id.optional(),
+  newGroup: name.optional(),
   pinned: z.boolean().optional(),
   hidden: z.boolean().optional(),
-}).strict() satisfies z.ZodType<WorkstreamChange, z.ZodTypeDef, unknown>;
+}).strict().refine(({ groupId, newGroup }) => groupId === undefined || newGroup === undefined, {
+  message: 'Send a group or the name of a new one, not both.', path: ['newGroup'],
+}) satisfies z.ZodType<WorkstreamChange, z.ZodTypeDef, unknown>;
 
 export const workstreamMergeSchema = z.object({ into: id }).strict() satisfies z.ZodType<WorkstreamMerge>;
 
 export const workPlaceMoveSchema = z.union([
   z.object({ workstreamId: id }).strict(),
   z.object({ newName: name, groupId: id }).strict(),
+  z.object({ newName: name, newGroup: name }).strict(),
 ]) satisfies z.ZodType<WorkPlaceMove, z.ZodTypeDef, unknown>;
 
 export const workGroupMakeSchema = z.object({ name }).strict() satisfies z.ZodType<WorkGroupMake, z.ZodTypeDef, unknown>;

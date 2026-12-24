@@ -84,7 +84,7 @@ const linearFetch: typeof fetch = async (url, init) => {
 
 const issueRow = (issueKey: string) => ({
   id: issueKey, issueKey, title: issueKey, url: '', stateName: 'Todo', stateGroup: 'unstarted' as const,
-  stateColor: null, priority: 'none', assigneeName: null, labels: [], updatedAt: null, pullRequests: [],
+  stateColor: null, priority: 'none', assigneeName: null, labels: [], updatedAt: null, dueDate: null, pullRequests: [],
 });
 
 const pr: GitHubPr = {
@@ -100,7 +100,7 @@ describe('tracker workstreams', () => {
     expect(rows[0].issues[0]).toMatchObject({
       issueKey: 'PAY-4', title: 'Tune alerts', stateName: 'In Review', stateGroup: 'started', stateColor: state.color,
       assigneeName: 'Morgan', labels: ['Design'], priority: 'low', updatedAt: timestamp,
-      url: 'https://plane.example.test/studio/projects/p/issues/1',
+      url: 'https://plane.example.test/studio/projects/p/issues/1', dueDate: null,
     });
     expect(rows[1].issues[0]).toMatchObject({ stateName: 'Released', stateGroup: 'completed', issueKey: 'PAY-42' });
     const scoped = { ...config, workspaces: [{ ...config.workspaces[0], planeProjects: ['PAY'] }] };
@@ -117,6 +117,21 @@ describe('tracker workstreams', () => {
       return planeFetch(url, init);
     });
     expect(result[0]).toMatchObject({ title: 'Alerts', issues: [{ assigneeName: 'Casey', labels: ['QA'] }] });
+  });
+
+  it('names the day an issue is due, whatever time stands behind it', async () => {
+    const due = async (target_date: unknown) => (await readPlane(config, readKey(), async (url, init) => (
+      String(url).includes('/work-items/') ? Response.json([{ ...planeIssue, target_date }]) : planeFetch(url, init)
+    )))[0].issues[0].dueDate;
+    expect([await due('2026-08-03'), await due('2026-08-03T00:00:00Z'), await due('soon'), await due(null)])
+      .toEqual(['2026-08-03', '2026-08-03', null, null]);
+    const linear = await readLinear(config, readKey(), async (url, init) => {
+      const { data } = await (await linearFetch(url, init)).json();
+      for (const node of data.issues.nodes) if (node.id === 'i') node.dueDate = '2026-08-04';
+      return Response.json({ data });
+    });
+    expect(linear.flatMap(row => row.issues.map(issue => [issue.issueKey, issue.dueDate])))
+      .toEqual([['APP-31', '2026-08-04'], ['APP-32', null]]);
   });
 
   it('resolves references when Plane rejects expansion and omits priority', async () => {
@@ -1139,6 +1154,24 @@ describe('Workstreams after a failed read', () => {
     });
     expect(await get()).toEqual({ configured: ['linear'], unavailable: ['linear'], signedOut: ['linear'], workstreams: [], syncedAt: null });
     for (const quiet of [retrySoon, warn, request]) expect(quiet).not.toHaveBeenCalled();
+  });
+
+  it('holds the last read without asking again, and says what is connected before the first', async () => {
+    const onRead = vi.fn();
+    const request = vi.fn<typeof fetch>(linearFetch);
+    let generation = 3;
+    const service = createTrackerWorkstreamsService({
+      config, readKey: () => null, request, runGh: async () => noPrs(), onRead,
+      linkedAccess: () => ({ linear: { authorization: 'fixture', generation }, plane: null }),
+    });
+    expect(service.held()).toEqual({ configured: ['linear'], unavailable: [], workstreams: [], syncedAt: null });
+    expect(request).not.toHaveBeenCalled();
+    const read = await service.get();
+    expect(service.held()).toBe(read);
+    expect(onRead).toHaveBeenCalledTimes(1);
+    // What another account brought is never held for this one.
+    generation = 4;
+    expect(service.held()).toMatchObject({ configured: ['linear'], workstreams: [], syncedAt: null });
   });
 
   it('keeps the full cache time when the failed source still shows its last good rows', async () => {

@@ -2224,11 +2224,13 @@ export async function createApp(opts?: {
     broadcast: (event) => pages.send('workstreams_updated', event),
     listening: () => pages.size > 0,
     refreshMs: opts?.disableTimer ? 0 : WORKSTREAMS_REFRESH_MS,
+    onRead: () => foundWorkstreams.noticed(),
     ...opts?.trackerDeps,
   });
   const foundWorkstreams = new FoundWorkstreams({
     store, config,
     machines: () => environments.threadLists(),
+    tools: trackerWorkstreams,
     announce: (event) => pages.send('workstreams_found', event),
     visibilityChanged: () => sync.emitSnapshot(),
   });

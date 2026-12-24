@@ -189,7 +189,7 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
         {data?.signedOut?.map(source => (
           <p key={source} role="status" className={notice}>
             {BRAND.name} can no longer read {sourceNames[source]}. Connect it again in Settings, Connectors.
-            {rows.some(row => row.tracker === source) && ' Its issues here may be out of date.'}
+            {rows.some(row => row.tracker === source) && ` Its ${source === 'github' ? 'pull requests' : 'issues'} here may be out of date.`}
           </p>
         ))}
         {(['plane', 'linear'] as const).map(source => {
