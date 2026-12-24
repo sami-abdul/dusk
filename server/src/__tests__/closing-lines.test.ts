@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { readClosingAsk } from '../collectors/closing-card.js';
 import { parseClosingBlock } from '../collectors/t3.js';
 
 const AT = '2026-12-01T08:00:00.000Z';
@@ -7,10 +6,6 @@ const read = (...lines: string[]) => parseClosingBlock(['The site is up.', '', .
 /** Each point as `number. question -> default`. */
 const points = (...lines: string[]) =>
   read(...lines).items.map((i) => `${i.itemNumber}. ${i.ask} -> ${i.hasDefault ? i.defaultAction : '-'}`);
-const card = (...lines: string[]) => {
-  const text = ['The site is up.', '', ...lines].join('\n');
-  return readClosingAsk('thread-1', 'Studio site', text, parseClosingBlock(text, AT)!);
-};
 
 describe('the list below the line', () => {
   it('reads two numbered lists, each number with its own default', () => {
@@ -53,7 +48,7 @@ describe('the list below the line', () => {
     const { items } = read('NEEDS YOU', 'Needs operator:', '1. Pick the picture for the top', '   of the page.', '   - the harbour', '   - the workshop',
       '2. Pick the day.');
     expect(items.map((i) => i.ask)).toEqual(['Pick the picture for the top of the page.', 'Pick the day.']);
-    expect(items[0].context).toBe('the harbour\nthe workshop');
+    expect(items[0].context).toBe('- the harbour\n- the workshop');
   });
 
   it('reads one question that runs over two plain lines as one', () => {
@@ -86,7 +81,7 @@ describe('the list below the line', () => {
     expect(points('NEEDS YOU', 'Needs operator:', '', PAGE)).toHaveLength(1);
 
     const { items } = read('RUNNING', 'Needs operator:', 'Pick the name.', '', 'The import goes well.', 'Page 3 is in.', '', 'Which day fits?');
-    expect(items.map((i) => [i.ask, i.context ?? null])).toEqual([['Pick the name.', 'The import goes well.\nPage 3 is in.'], ['Which day fits?', null]]);
+    expect(items.map((i) => [i.ask, i.context ?? i.beside ?? null])).toEqual([['Pick the name.', 'The import goes well.\nPage 3 is in.'], ['Which day fits?', null]]);
     // What stands above a default is still a question.
     expect(points('RUNNING', 'Needs operator:', 'The name, old or new.', '', 'The day, Monday or Tuesday.', '', 'Default:', 'Old.', 'Monday.')).toEqual([
       '1. The name, old or new. -> Old.', '2. The day, Monday or Tuesday. -> Monday.']);
@@ -161,12 +156,6 @@ describe('asks under RUNNING and DONE', () => {
       '1. Pick the name -> Keep the old name', '2. pick the day -> use Monday']);
   });
 
-  it('reads the numbered questions above only when the line speaks of them', () => {
-    const body = ['1. Pick the name.', '   Default: keep the old one', '2. Pick the day.', '   Default: use Monday', ''];
-    expect(points(...body, 'RUNNING', 'Needs operator: decisions 1 and 2 above')).toHaveLength(2);
-    expect(points(...body, 'RUNNING', 'Needs operator: Say which printer to use.')).toEqual(['1. Say which printer to use. -> -']);
-  });
-
   it('takes "none until" and its like for nothing, but not under NEEDS YOU', () => {
     for (const words of ['none', 'none right now', 'nothing', 'None until the import has ended.', 'none unless the test fails',
       'nothing for now, once the import ends the numbers follow', 'None, unless you want another colour.', '(none)', '[none]', '- none', '— none',
@@ -185,22 +174,166 @@ describe('asks under RUNNING and DONE', () => {
     }
     expect(read('NEEDS YOU', 'Needs operator: none until the test fails').items).toHaveLength(1);
   });
+});
 
-  it('gives them a calm priority, except a sign-in while the agent goes on', () => {
-    expect(card('RUNNING', 'Needs operator: Review and merge the pull request, it is blocked.')).toMatchObject({ kind: 'pr_review', priority: 'normal' });
-    expect(card('RUNNING', 'Needs operator: Pick the name.')).toMatchObject({ kind: 'decision', priority: 'normal' });
-    expect(card('RUNNING', 'Needs operator: Sign in to the shop account.')).toMatchObject({ kind: 'auth_grant', priority: 'urgent' });
-    expect(card('DONE', 'Needs operator: One listen to the recording, whenever convenient.')).toMatchObject({ kind: 'decision', priority: 'low' });
-    expect(card('DONE', 'Needs operator: Sign in to the shop account.')).toMatchObject({ kind: 'auth_grant', priority: 'low' });
-    expect(card('NEEDS YOU', 'Needs operator: Review and merge the pull request, it is blocked.')).toMatchObject({ kind: 'pr_review', priority: 'urgent' });
+describe('closing lines with the words below them', () => {
+  /** Each ask with its default, or with the words that say that there is none, then what belongs to it, and behind a "+" what stands beside it. */
+  const asks = (lines: string, state = 'NEEDS YOU') => {
+    const { items, ...block } = parseClosingBlock(`The welcome page is ready.\n\n${state}\n${lines}`, AT)!;
+    return { ...block, items: items.map(({ ask, defaultAction, defaultNote, context, beside }) => `${ask} | ${defaultAction || (defaultNote ?? '-')}${context ? ` | ${context}` : ''}${beside ? ` + ${beside}` : ''}`) };
+  };
+  const [PRICE, HEADLINE] = ['Approve the new price', 'Say which headline you like'];
+  const each = [`${PRICE} | the old price`, `${HEADLINE} | the first one`];
+  const none = [`${PRICE} | none`, `${HEADLINE} | none`];
+
+  it.each<[string, string, string[]]>([
+    ['one text', 'Needs operator:\nApprove the new price\nand the headline.\nDefault: the old ones stay', ['Approve the new price and the headline. | the old ones stay']],
+    ['a list, with one default for all of it', `Needs operator:\n- ${PRICE}\n- ${HEADLINE}\nDefault: all stays as it is`, [`${PRICE} | all stays as it is`, `${HEADLINE} | all stays as it is`]],
+    ['two lists', `Needs operator:\n1. ${PRICE}\n2. ${HEADLINE}\nDefault:\n1. the old price\n2. the first one`, each],
+    ['two lists with blank lines in them', `Needs operator:\n1. ${PRICE}\n\n2. ${HEADLINE}\n\nDefault:\n1. the old price\n\n2. the first one`, each],
+    ['a list with a default for each on one line', `Needs operator:\n- ${PRICE}\n- ${HEADLINE}\nDefault: (1) the old price (2) the first one`, each],
+    ['a default below each point', `Needs operator:\n1. ${PRICE}\n   Default: the old price\n2. ${HEADLINE}\n   Default: the first one`, each],
+    ['a default below each point, and a blank line', `Needs operator:\n1. ${PRICE}\n   Default: the old price\n\n2. ${HEADLINE}\n   Default: the first one`, each],
+    ['the same without room before it', `Needs operator:\n- ${PRICE}\nDefault: the old price\n\n- ${HEADLINE}\nDefault: the first one`, each],
+    ['a second one below the first on the line', `Needs operator: ${PRICE}\nDefault: the old price\n\n2. ${HEADLINE}\nDefault: the first one`, each],
+    ['words above the list', `Needs operator:\nTwo decisions:\n\n1. ${PRICE}\n2. ${HEADLINE}\nDefault: none`, none],
+    ['several lines above the list', `Needs operator:\nTwo decisions.\nThe shop opens on Monday.\n\n1. ${PRICE}\n2. ${HEADLINE}\nDefault: none`, none.map((one) => `${one} | Two decisions. The shop opens on Monday.`)],
+    ['a choice below a blank line', 'Needs operator:\nPick a headline:\n\n- Red\n- Blue\nDefault: Red', ['Pick a headline: | Red | - Red\n- Blue']],
+    ['bold numbers', `Needs operator:\n\n**1.** ${PRICE}\n\n**2.** ${HEADLINE}\n\nDefault: none`, none],
+    ['numbers in headings', `Needs operator:\n\n### 1. ${PRICE}\n\nIt counts from Monday.\n\n### 2. ${HEADLINE}\n\nDefault: none`, [`${none[0]} | It counts from Monday.`, none[1]]],
+    ['bold', `**Needs operator:**\n- [ ] ${PRICE}\n\n**Default:**\nthe old price`, [each[0]]],
+    ['whole lines in bold', '**Needs operator: approve the new price**\n**Default: none**', ['approve the new price | none']],
+    ['headings', `### Needs operator:\n\n${PRICE}\n\n### Default:\n\nnone`, [none[0]]],
+    ['a list that goes on below a paragraph', `Needs operator:\n- The new price\n\nIt counts from Monday.\n\n- The headline\nDefault: none`, ['The new price | none + It counts from Monday.', 'The headline | none']],
+    ['numbers that go on below a list of something else', `Needs operator:\n1. ${PRICE}\n\nWhat it changes:\n- the footer\n- the bill\n\n2. The headline\nDefault: none`, [`${none[0]} | What it changes:\n- the footer\n- the bill`, 'The headline | none']],
+    ['a list in a list', `- Needs operator:\n  - ${PRICE}\n- Default: none`, [none[0]]],
+    ['a choice below a point', `Needs operator:\n1. Pick a headline:\n   - Red\n   - Blue\n2. ${PRICE}\nDefault: none`, ['Pick a headline: | none | - Red\n- Blue', none[0]]],
+    ['a point that needs nothing', `Needs operator:\n- none right now\n- ${PRICE}\nDefault: none`, [none[0]]],
+    ['a default below each point, and a line above them that only counts', `Needs operator: Decisions below\n1. ${PRICE}\n   Default: the old price\n2. ${HEADLINE}\n   Default: the first one`, each],
+    ['the same with one default', 'Needs operator: Decisions below\n1. The new price\n   Default: the old price\n2. The headline', ['The new price | the old price', 'The headline | -']],
+    ['a line with its details below it', `Needs operator: ${PRICE}\n- it is 5 euros more\n- it starts on Monday\n  Default: the old price`, [`${each[0]} | - it is 5 euros more\n- it starts on Monday`]],
+    ['a line above points that need nothing', `Needs operator: ${PRICE}\n1. none for the code\n   Default: none\n2. none, I go on\n   Default: none`, [`${PRICE} 1. none for the code | none + 2. none, I go on\nDefault: none`]],
+    ['the same below the label', `Needs operator:\n${PRICE}\n- none for the code\n- none, I go on\nDefault: none`, [`${none[0]} | - none for the code\n- none, I go on`]],
+    ['a list that begins on the line', `Needs operator: 1. ${PRICE}\n2. ${HEADLINE}\n3. The date\nDefault: none`, [...none, 'The date | none']],
+    ['a list that begins on the line, with a default each', `Needs operator: Two things: 1. ${PRICE}\nDefault: the old price\n2. ${HEADLINE}\nDefault: the first one`, each],
+    ['dashes that begin on the line', `Needs operator: - ${PRICE}\n- ${HEADLINE}\nDefault: none`, none],
+    ['a question right below the default of the first', `Needs operator: ${PRICE}\nDefault: the old price\n${HEADLINE}\nDefault: the first one`, each],
+    ['the same below a long default without a full stop', `Needs operator: ${PRICE}\nDefault: I keep the old price on the page for now and write to the paper about it on Monday\nMay I also drop the old page?\nDefault: I keep it`,
+      [`${PRICE} | I keep the old price on the page for now and write to the paper about it on Monday`, 'May I also drop the old page? | I keep it']],
+    ['the same with no word on the line', `Needs operator:\n${PRICE}\nDefault: I keep the old price on the page for now and write to the paper about it on Monday\nMay I also drop the old page?\nDefault: I keep it`,
+      [`${PRICE} | I keep the old price on the page for now and write to the paper about it on Monday`, 'May I also drop the old page? | I keep it']],
+    ['an order above points that ask', `Needs operator: ${PRICE}.\n- check the March letter\n- Which headline do you like?\nDefault: none`, [`${PRICE}. | none`, 'check the March letter | none', 'Which headline do you like? | none']],
+    ['a need below a point that says "none"', 'Needs operator:\n- None.\n\nI still need your VAT number.', ['I still need your VAT number. | -']],
+    ['a topic with a default of its own', `Needs operator: ${PRICE}\nDefault: the old price\n\nThe day of the letter\nDefault: Monday`, [each[0], 'The day of the letter | Monday']],
+    ['a second question past a remark', `Needs operator: ${PRICE}\nDefault: the old price\n\nThe tests are green.\n\n${HEADLINE}\nDefault: the first one`, [`${each[0]} + The tests are green.`, each[1]]],
+    ['topics below a line that only says that they follow', 'Needs operator: Decisions below\n- The new price\n- The headline\nDefault: none', ['The new price | none', 'The headline | none']],
+    ['numbers below a heading', 'Needs operator: Before Friday\n1. The new price\n2. The headline\nDefault: none', ['The new price | none | Before Friday', 'The headline | none | Before Friday']],
+    ['numbers below a question', `Needs operator: ${PRICE}\n1. it is 5 euros more\n2. it starts on Monday\nDefault: none`, [`${none[0]} | 1. it is 5 euros more\n2. it starts on Monday`]],
+    ['a number before "none"', 'Needs operator:\n- 1. none\n- The headline\nDefault: none', ['The headline | none']],
+    ['one question below "none for the code"', `Needs operator: none for the code.\n- ${PRICE}\nDefault: none`, [`${none[0]} | none for the code.`]],
+    ['a list below "nothing urgent"', `Needs operator:\nNothing urgent.\n\n1. ${PRICE}\n2. ${HEADLINE}\nDefault: none`, none],
+    ['a list below "none for the code"', `Needs operator: none for the code.\n\n1. ${PRICE}\n2. ${HEADLINE}\nDefault: none`, none.map((one) => `${one} | none for the code.`)],
+    ['numbers of the agent behind some of the dashes', 'Needs operator:\n- Points 1 to 9 still stand\n- 10. Which clock the list uses\n- 11. Whether to pause the import\nDefault: all stays as it is',
+      ['Points 1 to 9 still stand', '10. Which clock the list uses', '11. Whether to pause the import'].map((ask) => `${ask} | all stays as it is`)],
+    ['numbers behind all of the dashes', `Needs operator:\n- 1. ${PRICE}\n- 2. The headline\nDefault:\n- 2. the first one\n- 1. the old price`, [each[0], 'The headline | the first one']],
+    ['a table', `Needs operator:\n| Question | Now |\n|---|:--|\n| ${PRICE} | 5 euros |\nDefault: none`, ['| Question | Now | | none', `| ${PRICE} | 5 euros | | none`]],
+    ['code alone', 'Needs operator:\n```bash\npnpm login\n```\nDefault: none', ['`pnpm login` | none']],
+    ['code below a question', `Needs operator: Run this on the Studio:\n\`\`\`bash\npnpm login\npnpm publish\n\`\`\`\nDefault: none`, ['Run this on the Studio: | none | `pnpm login`\n`pnpm publish`']],
+    ['code below a point', `Needs operator:\n- Run this on the Studio:\n  \`\`\`\n  pnpm login\n  \`\`\`\n- ${PRICE}\nDefault: none`, ['Run this on the Studio: | none | `pnpm login`', none[0]]],
+  ])('ask what stands there: %s', (_how, lines, items) => {
+    for (const state of ['NEEDS YOU', 'DONE']) expect(asks(lines, state), state).toMatchObject({ hadExplicitAskLine: true, items });
   });
 
-  it('names what is asked in passing by its thread alone, and everything else by its words', () => {
-    const asked = (state: string, words: string, ...above: string[]) => card(...above, state, `Needs operator: ${words}`).fingerprint;
-    expect(asked('RUNNING', 'Pick the name.')).toBe(asked('DONE', 'Pick the launch day.'));
-    expect(asked('NEEDS YOU', 'Pick the name.')).not.toBe(asked('NEEDS YOU', 'Pick the launch day.'));
-    // A draft waits for its own answer.
-    const draft = ['**Draft for Dana Reyes, email**', '', 'Hello Dana, the pictures are ready.', ''];
-    expect(asked('RUNNING', 'Send the draft.', ...draft)).not.toBe(asked('RUNNING', 'Pick the name.'));
+  it.each<[string, string, string[]]>([
+    ['a remark between a question and its default', `Needs operator:\n${PRICE}\n\nThe tests are tidy as well.\nDefault: none`, [`${none[0]} + The tests are tidy as well.`]],
+    ['a list of what was done', `Needs operator:\n- ${PRICE}\n\nWhat I did:\n- tidied the tests\n- moved the logo`, [`${PRICE} | - + What I did:\n- tidied the tests\n- moved the logo`]],
+    ['what follows the default', `Needs operator: ${PRICE}\nDefault: none\n\nPR: https://example.com/7\n---\nWritten by the shop agent`, [`${none[0]} + PR: https://example.com/7\n\nWritten by the shop agent`]],
+    ['a question right below the default', `Needs operator: ${PRICE}\nDefault: the old price\nWhich day fits?`, [`${each[0]} + Which day fits?`]],
+    ['what stands above the question', `The import took nine hours.\nNeeds operator: ${PRICE}\nDefault: none`, [`${none[0]} + The import took nine hours.`]],
+    ['defaults that fit no question', `Needs operator:\n- ${PRICE}\n- ${HEADLINE}\n- Name the day\nDefault:\n- the old price\n- the first one`,
+      [PRICE, HEADLINE, 'Name the day'].map((ask) => `${ask} | the old price; the first one`)],
+    ['words above the defaults', `Needs operator:\n1. ${PRICE}\n2. ${HEADLINE}\nDefault: As in the old shop:\n1. the old price\n2. the first one`, each.map((one) => `${one} + Default: As in the old shop:`)],
+  ])('show at the question above it what is none: %s', (_what, lines, items) => {
+    expect(asks(lines).items).toEqual(items);
+  });
+
+  it('need nothing when they say so there', () => {
+    for (const lines of ['Needs operator:\nnone\nDefault: none', '**Needs operator:**\n- None.\n**Default:**\n- none', 'Needs operator:\n\nnothing right now\n\nDefault: none']) {
+      expect(asks(lines), lines).toMatchObject({ hadExplicitAskLine: true, items: [] });
+    }
+    for (const lines of ['none\nPR: https://example.com/7', 'nothing. The note of the shop must give the path and say whether the tool may read it.']) expect(asks(`Needs operator: ${lines}`, 'DONE').items, lines).toEqual([]);
+  });
+
+  it('say nothing of what is needed when nothing stands there', () => {
+    for (const lines of ['Needs operator:\nDefault: none', '**Needs operator:**\n**Default:** none', 'Needs operator:']) expect(asks(lines), lines).toMatchObject({ hadExplicitAskLine: false, items: [] });
+  });
+
+  it('ask something when a question or a request stands behind "none"', () => {
+    for (const [nothing, ask] of [['Nothing now.', 'Which of the two headlines do you prefer?'], ['None.', 'Tell me which colour you want.'], ['None tonight.', 'The release waits for your word.']]) {
+      for (const state of ['RUNNING', 'DONE']) expect(asks(`Needs operator: ${nothing} ${ask}\nDefault: none`, state).items, ask).toEqual([`${ask} | none`]);
+    }
+    expect(asks('Needs operator: None. Please say what the price is.\nDefault: none').items).toEqual(['Please say what the price is. | none']);
+  });
+
+  it('ask under NEEDS YOU whatever is more than "none", and what begins with it is no new question under RUNNING and DONE', () => {
+    for (const [words, ask] of [
+      ['nothing new. Two things are still open: send the text, and say yes or no to the three posts.', 'Two things are still open: send the text, and say yes or no to the three posts.'],
+      ['Nothing beyond your word on the new price'], ['None. I still need your VAT number.', 'I still need your VAT number.'], ['None. Let me know which headline you like.', 'Let me know which headline you like.'],
+      ['None for the code. The price is still yours.'], ['No action needed for the code, the price is still yours.'], ['None. I tell you when it is live.', 'I tell you when it is live.'], ['Nothing for now, all checks are green.'],
+      ['nothing new'], ['Nothing else.'], ['No approval yet.'], ['No reply from you so far.'], ['No decision yet. The shop waits.'],
+    ]) {
+      for (const state of ['NEEDS YOU', 'FAILED']) expect(asks(`Needs operator: ${words}`, state).items, words).toEqual([`${ask ?? words} | -`]);
+    }
+    for (const words of ['none', 'None.', 'nothing right now', 'No action needed.', 'No approval needed.', 'no open decisions', 'n/a', '-']) expect(asks(`Needs operator: ${words}\nDefault: none`).items, words).toEqual([]);
+    for (const words of ['nothing new. Two things are still open.', 'Nothing beyond the two above', 'none until the import has ended', 'None. I tell you when it is live.', 'Nothing needed from you on these two points:\n- the price\n- the headline', 'none\n- tidied the tests\n- moved the logo']) {
+      for (const state of ['RUNNING', 'DONE']) expect(asks(`Needs operator: ${words}\nDefault: none`, state).items, words).toEqual([]);
+    }
+  });
+
+  it('ask under NEEDS YOU for what stands below "none" and its default, unless that is only a link', () => {
+    expect(asks('Needs operator: none\nDefault: none\n\nI still need your VAT number.').items).toEqual(['I still need your VAT number. | -']);
+    expect(asks(`Needs operator: none\nDefault: none\n\nPR: https://example.com/7\n\nTwo things:\n1. ${PRICE}\n2. ${HEADLINE}`).items).toEqual([`${PRICE} | - + PR: https://example.com/7`, `${HEADLINE} | -`]);
+    expect(asks('Needs operator: none\nDefault: none\n\nPR: https://example.com/7').items).toEqual([]);
+  });
+
+  it('ask about what they name after "nothing needs your approval"', () => {
+    for (const words of ['Nothing needs your approval except pricing.', 'Nothing needs your approval but pricing.', 'Nothing requires your input besides Dana.']) {
+      for (const state of ['NEEDS YOU', 'RUNNING', 'DONE']) expect(asks(`Needs operator: ${words}`, state).items, `${state} ${words}`).toEqual([`${words} | -`]);
+    }
+    expect(asks('Needs operator: Nothing needs your approval until Monday').items).toHaveLength(1);
+    expect(asks('Needs operator: Nothing needs your sign-off right now.').items).toEqual([]);
+  });
+
+  it('are read in no time when somebody builds a list that never ends', () => {
+    const { items } = parseClosingBlock(`NEEDS YOU\nNeeds operator:\n${'- a\n'.repeat(1500)}Default:\n${'- b\n'.repeat(1400)}`, AT)!;
+    expect(items).toHaveLength(1500);
+  });
+
+  it('lose no word, however they are mixed', () => {
+    let seed = 20261225;
+    const pick = <T>(all: readonly T[]): T => {
+      seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
+      return all[(seed >>> 16) % all.length];
+    };
+    for (let round = 0; round < 1500; round++) {
+      let count = 0;
+      const word = () => `w${++count}w`;
+      const mark = pick(['- ', '* ', '1. ', '']);
+      const inline = (leads: string[]) => `${pick(leads)}(1) take ${word()}; (2) ${pick(['none for', 'pick', 'nothing now,'])} ${word()}${pick([() => '', () => `; (3) say ${word()}`])()}`;
+      const kinds: (() => string)[] = [
+        () => `${mark && pick([mark, mark, '- ', `${count}. `])}${pick(['Approve the', 'Which', 'Please pick the', 'The'])} ${word()}${pick(['', '.', '?'])}`,
+        () => `${pick(['', '   ', '- '])}Default: ${pick(['take', 'I use', ''])} ${word()}`, () => 'Default:', () => `**Default:** ${word()}`,
+        () => '', () => '', () => `${pick(['About', 'For'])} ${word()}:`, () => `The tests of ${word()} are green.`, () => `   and ${word()} with it`,
+        () => `PR: https://example.com/${word()}`, () => `\`\`\`\nrun ${word()}\n${word()}\n\`\`\``, () => '---', () => `### ${count}. Say yes to ${word()}`,
+        () => `Needs operator: ${pick(['Which', 'Approve the'])} ${word()}`, () => 'Needs operator: none', () => `Needs operator: ${inline(['', 'About the shop: '])}`,
+        () => `${mark}${pick(['none for', 'none until', 'Nothing. It is'])} ${word()}`, () => `Default: ${inline(['', 'As before: '])}`, () => `Default: ${pick(['none,', 'wait', 'nothing.'])} ${word()}`,
+        () => `Default ${1 + (count % 3)}: ${word()}`, () => `Proposed default: ${word()}`, () => `${1 + (count % 3)}. ${word()} (default: ${word()})`, () => `Pick a ${word()}:`,
+        () => `I go on with ${word()}.`, () => `| ${word()} | ${word()} |`, () => `> ${word()} said so`, () => `**${word()}**`, () => `(a) ${word()} by 18:00 today`,
+      ];
+      const lines = [`Needs operator:${pick([() => '', () => ` Approve ${word()}`, () => ` ${inline([''])}`, () => ` ${pick(['', 'Two things: '])}${mark}Approve ${word()}`])()}`, `${mark}Approve the ${word()}`, ...Array.from({ length: 1 + (round % 9) }, () => pick(kinds)())];
+      const text = `${pick(['NEEDS YOU', 'FAILED', 'RUNNING', 'DONE'])}\n${lines.join('\n')}`;
+      const shown = parseClosingBlock(text, AT)!.items.map(({ ask, context, beside, defaultAction, defaultNote }) => [ask, context, beside, defaultAction, defaultNote].join('\n')).join('\n');
+      expect(Array.from({ length: count }, (_, i) => `w${i + 1}w`).filter((one) => !shown.includes(one)), text).toEqual([]);
+    }
   });
 });

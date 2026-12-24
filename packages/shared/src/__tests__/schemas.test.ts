@@ -364,7 +364,9 @@ describe('requests', () => {
   });
 
   it('knows no message action that sends', () => {
-    expect(schemas.commsActionRequestSchema.shape.action.options).toEqual(['approved_sent', 'archive', 'request_revision']);
+    expect(schemas.commsActionRequestSchema.shape.action.options).toEqual([
+      'approved_sent', 'archive', 'request_revision', 'dismiss', 'undismiss',
+    ]);
     expect(schemas.commsActionRequestSchema.safeParse({ action: 'send' }).success).toBe(false);
   });
 });

@@ -11,7 +11,7 @@ import {
   type StoredAnsweredDecisionsState,
 } from '@dusk/shared/decisions';
 import { dueItems, isPutOff } from '@dusk/shared/sorting';
-import { calmPriority } from '../collectors/closing-card.js';
+import { calmPriority, headingOfDefault, ownWords } from '../collectors/closing-card.js';
 import { classifyDefaultAction, inferCardKindAndPriority, type ParsedClosingBlock } from '../collectors/t3.js';
 import { endOfPersonDay, personClock } from '../person-time.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
@@ -164,11 +164,11 @@ export function extractValidAnsweredDecisions(
 }
 
 export function isDecisionItemSensitive(
-  item: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction'>
+  item: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'beside'>
 ): boolean {
   const classified = inferCardKindAndPriority(
     'NEEDS YOU',
-    [item.ask, item.context, item.defaultAction].filter(Boolean).join('\n'),
+    [item.ask, item.context, headingOfDefault(item), item.defaultAction].filter(Boolean).join('\n'),
     false
   );
   return classified.kind === 'auth_grant' || classified.kind === 'outbound_draft';
@@ -186,7 +186,7 @@ const withoutMerges = (text: string): string => text.replace(/\bmerg(?:e|es|ed|i
  * never takes away what the rules know. `sensitiveCard`: the whole card is a draft or an access.
  */
 export function asksOnceMore(
-  { ask, context, defaultAction, reading }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'reading'>,
+  { ask, context, defaultAction, beside, reading }: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'beside' | 'reading'>,
   offered: DecisionSelectionInput['offered'],
   sensitiveCard = false
 ): boolean {
@@ -202,7 +202,7 @@ export function asksOnceMore(
     does = reading.default!.does;
     if (reading.default!.waits && !proposedDefaultAction(does)) return false;
   }
-  return sensitiveCard || isDecisionItemSensitive({ ask: `${ask}\n${reading.quote}`, context, defaultAction: `${defaultAction}\n${does}` }) ||
+  return sensitiveCard || isDecisionItemSensitive({ ask: `${ask}\n${reading.quote}`, context, beside, defaultAction: `${defaultAction}\n${does}` }) ||
     [ask, reading.quote].some((asked) => !classifyDefaultAction(withoutMerges(does), withoutMerges(asked)).reversible);
 }
 
@@ -217,9 +217,8 @@ export function remainingDecisionSummary(card: InboxCard) {
   const first = waiting[0] ?? remaining[0];
   const earliest = dueItems(remaining).filter((item) => item.deadlineAt && Number.isFinite(Date.parse(item.deadlineAt)))
     .sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!))[0];
-  const classes = waiting.map((item) => inferCardKindAndPriority(
-    'NEEDS YOU', [item.ask, item.context, item.defaultAction].join(' '), false
-  ));
+  const classes = ownWords(card.items).flatMap((words, i) =>
+    (waiting.includes(card.items[i]) ? [inferCardKindAndPriority('NEEDS YOU', words, false)] : []));
   const has = (asked: Priority) => classes.some(({ priority }) => priority === asked);
   const priority = calmPriority(
     card.metadata.closingState as ParsedClosingBlock['state'] | undefined,
@@ -368,7 +367,7 @@ export function validateAndComposeDecisions(
     if (olderPage || (d.choice === 'offered' && (!press || !card.askReading || d.reading !== card.askReading.id))) {
       return { ok: false, status: 409, error: `Question ${itemNum} offers other answers by now. Pick one again.` };
     }
-    const defaultInfo = classifyDefaultAction(item.defaultAction, item.ask + ' ' + (item.context ?? ''));
+    const defaultInfo = classifyDefaultAction(item.defaultAction, [item.ask, item.context, headingOfDefault(item)].filter(Boolean).join(' '));
     const hasRealDefault = Boolean(item.hasDefault && defaultInfo.hasDefault);
     // A default that names no step, such as "wait". Agreeing with one that rests grants nothing and sends nothing to
     // anybody, so it answers a sign-in too, and never says that it was done.

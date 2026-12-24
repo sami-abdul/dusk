@@ -835,9 +835,8 @@ function passingIn(closing: ParsedClosingBlock | null, text: string): MessageMar
 type ReadMessage = Pick<MessageMark, 'closing' | 'plain' | 'passing' | 'asksBeside' | 'unread' | 'text' | 'drafts'>;
 const SAYS_NOTHING: ReadMessage = { closing: null, plain: null, passing: null, text: null };
 
-/** Whether these closing lines say DONE, ask for nothing, leave nothing open, and name nothing that the agent goes on with by itself. */
-const isDone = (closing: MessageMark['closing']): boolean =>
-  closing?.state === 'DONE' && !closing.items.length && !closing.leavesOpen && !closing.goesOn;
+/** Whether these closing lines say DONE and that nothing is needed, and no more than that. */
+const isDone = (closing: MessageMark['closing']): boolean => closing?.state === 'DONE' && !closing.items.length && !closing.saysMore;
 
 /**
  * What a message says, and what the agent asks in it. One on which a rule fails asks nothing, so it keeps no other
@@ -850,7 +849,11 @@ function asksOf({ id, role, text }: Message, writtenAt: string): ReadMessage {
     // The closing lines decide alone where a message has them. Whether its work is done is another matter.
     return {
       ...read, closing, plain: closing || role !== 'assistant' ? null : readPlainAsk(besideDrafts(read)), passing: passingIn(closing, text),
-      asksBeside: isDone(closing) && besideClosing(besideDrafts(read)).map((part) => readPlainAsk(part, { isDone: true })).some((ask) => ask?.sure && !ask.offer),
+      // A question that ends the message is for the person, whatever it asks.
+      asksBeside: isDone(closing) && besideClosing(besideDrafts(read)).some((part, below) => {
+        const ask = readPlainAsk(part, { isDone: true });
+        return ask !== null && !ask.offer && (ask.sure || (below > 0 && /[?\uff1f][^\p{L}\p{N}]*$/u.test(part)));
+      }),
     };
   } catch (error) {
     tellUnread(`message ${id}`, error);
@@ -1082,9 +1085,11 @@ export function withAsides(evidence: ThreadEvidence, asides: readonly Aside[]): 
  */
 export const asksForSomething = (closing: MessageMark['closing']) =>
   closing?.state === 'FAILED' || (closing?.state === 'NEEDS YOU' && !(closing.hadExplicitAskLine && !closing.items.length));
+/** Whether a block stops for somebody and says only that there is nothing new. It is a question of its own while nothing from before it waits. */
+export const saysNothingNew = (closing: MessageMark['closing'] | undefined): boolean => closing?.state === 'NEEDS YOU' && closing.leavesOpen === true;
 /** Whether an ask is a report on a failure that asks for nothing. */
 const isFailureOnly = (own: MessageMark['closing'] | undefined, content?: Partial<Pick<AskContent, 'items' | 'cardKind'>>) =>
-  (own ? own.state === 'FAILED' && !own.items.length : content?.cardKind === 'failed_run' && !content.items?.length);
+  (own ? own.state === 'FAILED' && (!own.items.length || own.leavesOpen === true) : content?.cardKind === 'failed_run' && !content.items?.length);
 
 /** What came before a message with closing lines and led to it: in its run where T3 names that, or since the one before. */
 export function ledTo(marks: readonly MessageMark[], at: number): MessageMark[] {
@@ -1121,6 +1126,7 @@ function settledBy({ marks, doneRuleFrom = Infinity }: ThreadEvidence, ask: Pick
   const { closing, at: writtenAt } = marks[at];
   const own = marks.find((m) => m.id === ask.askId);
   const isFailure = isFailureOnly(own?.closing, ask.content);
+  if (saysNothingNew(closing)) return isFailure ? OVER : saysNothingNew(own?.closing) ? REPLACED : null;
   if (asksForSomething(closing) && !isFailureOnly(closing)) return isFailure ? OVER : REPLACED;
   if (!(writtenAt >= doneRuleFrom)) return OVER;
   // A report on a failure takes the place of the one before it, and of no question. "Nothing new" takes that of nothing.
@@ -1158,9 +1164,10 @@ export function openClosingAsks(evidence: ThreadEvidence, weigh: Weigh = () => (
   for (const mark of evidence.marks.filter((m) => !m.streaming && asksForSomething(m.closing)).reverse()) {
     const { asides = [], stays = false } = weigh(mark);
     if (stays || isLeftOpen(mark, asides)) open.push(mark);
-    if (!isFailureOnly(mark.closing)) break;
+    if (!isFailureOnly(mark.closing) && !saysNothingNew(mark.closing)) break;
   }
-  return open;
+  const news = open.filter((mark) => !saysNothingNew(mark.closing));
+  return news.some((mark) => !isFailureOnly(mark.closing)) ? news : open;
 }
 
 /** What T3 calls a run that goes on or has yet to begin. */
@@ -1172,7 +1179,8 @@ const CUT_SHORT: ReadonlySet<string | undefined> = new Set(['failed', 'interrupt
  * Whether a closing block can deal with a question in plain words that was asked before it. RUNNING only says that the
  * agent goes on, and FAILED that something broke, unless they ask for something themselves.
  */
-const dealsWithPlain = (closing: ParsedClosingBlock) => closing.state === 'DONE' || closing.state === 'NEEDS YOU' || closing.items.length > 0;
+const dealsWithPlain = (closing: ParsedClosingBlock) =>
+  !saysNothingNew(closing) && (closing.state === 'DONE' || closing.state === 'NEEDS YOU' || closing.items.length > 0);
 
 /** Whether another agent sent the message that the run of this one is about, so that what it asks is for that agent. */
 function isForAgent(mark: MessageMark, earlier: readonly MessageMark[]): boolean {
@@ -1271,7 +1279,7 @@ export function lastSaid(marks: readonly MessageMark[]): MessageMark | null {
   for (const mark of marks) if (mark.agent && !mark.streaming && mark.length && !(last && isAfter(last.writtenAt, mark.writtenAt))) last = mark;
   return last;
 }
-/** Whether a message ends with DONE, asks the person for nothing, and leaves nothing that the agent goes on with by itself. */
+/** Whether a message ends with DONE, asks the person for nothing, and says nothing that could still be open. */
 export const saysDone = ({ closing, asksBeside }: MessageMark): boolean => isDone(closing) && !asksBeside;
 
 /**

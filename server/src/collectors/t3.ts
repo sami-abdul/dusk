@@ -19,7 +19,9 @@ import { askOfReply } from '../t3-host/reply-ids.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
 import { closingCard, doneByWords, isSignIn, passingFingerprint, readClosingAsk, readPlainQuestion, type ClosingAsk } from './closing-card.js';
-import { asksNothing, asksNothingNew, closingRow, inlineNumbered, readClosingPairs, type ClosingPair, type ClosingPoint } from './closing-lines.js';
+import {
+  asksNothing, asksNothingNew, behindNothing, closingRow, codeInRows, FENCED_CODE, inlineNumbered, isBareNothing, isPlace, needsNothing, readClosingPairs, type ClosingPair, type ClosingPoint,
+} from './closing-lines.js';
 import { readPlainAsk } from './plain-ask.js';
 import { asksAllOf, asksInPassing, goesOnWith, isAskedIn, type Turn } from './reports.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
@@ -58,10 +60,10 @@ export interface ParsedClosingBlock {
   state: 'NEEDS YOU' | 'DONE' | 'RUNNING' | 'FAILED';
   items: NeedsOperatorItem[];
   hadExplicitAskLine: boolean;
-  /** Its line says that there is nothing new, so what was open before it still is. */
+  /** All it says is that there is nothing new, so what was open before it still is. */
   leavesOpen?: boolean;
-  /** In a block that asks for nothing: by its default the agent does something next by itself. */
-  goesOn?: boolean;
+  /** In a block that asks for nothing: it says more than that, such as what the agent does next. So nobody knows whether all is over. */
+  saysMore?: boolean;
 }
 
 export function classifyDefaultAction(
@@ -316,7 +318,7 @@ function extractBodyNumberedDecisions(
         ctxParts.push(trimmedSub);
       }
 
-      if (!askRaw || isNoOpAsk(askRaw)) continue;
+      if (!askRaw || isBareNothing(askRaw)) continue;
       const defInfo = classifyDefaultAction(rawDefault, `${askRaw} ${ctxParts.join(' ')}`);
       // Never turn an explicitly informational numbered update (e.g. "In-progress live updates
       // (no decision needed yet)") into an actionable decision item when it has no proposed default.
@@ -361,13 +363,13 @@ const PARENTHETICAL_NON_DECISION_RE =
   /\(\s*(?:no\s+(?:operator\s+)?(?:decision|action|approval|input|response|reply)\s+(?:is\s+)?(?:needed|required)(?:\s+(?:yet|now|for\s+now))?|fyi(?:\s+only)?|for\s+your\s+info(?:rmation)?|info\s+only|status\s+only|update\s+only|already\s+(?:resolved|done|completed))\s*\)\s*[.!]?$/i;
 
 const STANDALONE_INFO_SENTENCE_RE =
-  /^(?:for\s+(?:your\s+)?info(?:rmation)?\s+only|fyi|info(?:rmation)?\s+only|(?:status|progress|live)\s+updates?\s+only|update\s+only|nothing\s+(?:else\s+)?(?:for\s+you\s+)?(?:to\s+do|needed|required)(?:\s+(?:yet|now|for\s+now|here))?|no\s+(?:operator\s+)?(?:decision|action|approval|input|response|reply)\s+(?:is\s+)?(?:needed|required)(?:\s+(?:yet|now|for\s+now|here|(?:on|for|about)\s+[^.!?]+))?)\s*[.!]?$/i;
+  /^(?:for\s+(?:your\s+)?info(?:rmation)?\s+only|fyi|info(?:rmation)?\s+only|(?:status|progress|live)\s+updates?\s+only|update\s+only)\s*[.!]?$/i;
 
 function isInformationalSentence(sentence: string): boolean {
   const s = sentence.trim();
   if (!s) return true;
   if (/[?？]/.test(s)) return false;
-  if (isNoOpAsk(s)) return true;
+  if (isBareNothing(s)) return true;
   if (STANDALONE_INFO_SENTENCE_RE.test(s)) return true;
   if (PARENTHETICAL_NON_DECISION_RE.test(s)) {
     const beforeParen = s.replace(PARENTHETICAL_NON_DECISION_RE, '').trim();
@@ -390,32 +392,6 @@ export function isInformationalOnlyAsk(ask: string): boolean {
     .map((s) => s.trim())
     .filter(Boolean);
   return sentences.length > 0 && sentences.every(isInformationalSentence);
-}
-
-export function isNoOpAsk(ask: string): boolean {
-  const trimmed = ask.trim();
-  if (!trimmed) return true;
-  // Require a clause boundary (end of string or punctuation) right after the no-op phrase
-  // so real asks like "None of the migrations applied; pick rollback" or "Nothing builds..." are never dropped.
-  const noOpLeadRe =
-    /^(?:none(?:\s+(?:right\s+now|for\s+now|yet|pending|needed|required|on\s+your\s+side|from\s+you))?|nothing(?:\s+(?:right\s+now|now|for\s+now|yet|pending|needed|required|to\s+do|on\s+your\s+side|from\s+you))?|no\s+(?:operator\s+)?action(?:\s+(?:needed|required))?(?:\s+(?:right\s+now|for\s+now|yet))?|n\/a)(?:$|\s*[.,;:—–\-(/])/i;
-  const leadMatch = trimmed.match(noOpLeadRe);
-  if (!leadMatch) return false;
-
-  const remainder = trimmed.slice(leadMatch[0].length).trim();
-  if (!remainder) return true;
-
-  // Never treat a trailing question, contrast, command, URL, or concrete operator action as a no-op
-  if (/[?\uff1f\u061f]|`[^`]+`|https?:\/\//i.test(remainder)) return false;
-  if (/\b(?:but|except|however|unless|if|until|only)\b/i.test(remainder)) return false;
-  if (
-    /\b(?:confirm|approve|override|reply|decide|choose|pick|select|press\s+\w+|run|login|log\s+in|sign\s+in|grant|auth(?:orize|enticate)?|reauth|oauth|sso|token|credential|send|review|merge|deploy|restart|fix|share|provide|upload|click|accept|enable|disable|rotate|revoke|tell(?!\s+you\b)|say|want|prefer)\b/i.test(
-      remainder
-    )
-  ) {
-    return false;
-  }
-  return true;
 }
 
 const NEGATIVE_OR_UNRESOLVED_AUTH_RE =
@@ -1984,8 +1960,6 @@ export function hashReplyText(text: string): string {
   return crypto.createHash('sha1').update(readableText(text).trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 20);
 }
 
-const FENCED_CODE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
-
 function stripFencedCodeBlocks(text: string): string {
   return text.replace(FENCED_CODE, '');
 }
@@ -2390,20 +2364,16 @@ export function resolveDeicticAskText(
   return out;
 }
 
+/** The words of a default where nothing is asked. Right under "Default: none" can stand where the work is, which is no part of it. */
+const withoutPlaces = ([first, ...below]: readonly string[]) => below.reduce(
+  (said, line) => (/^(?:none|nothing|wait)?\W*$/i.test(plainDefault(said)) && isPlace(line) ? said : `${said} ${line}`.trim()), first);
+
 const CLOSING_WORDS = new Set<string>(['NEEDS YOU', 'DONE', 'RUNNING', 'FAILED'] satisfies ParsedClosingBlock['state'][]);
+const isClosingWord = (line: string) => CLOSING_WORDS.has(closingRow(line).text);
 /** How much of the end of a message is searched for the closing word. */
 const CLOSING_CHARS = 3500;
 /** Many long questions below it push the word further up. */
 const LONG_CLOSING_CHARS = 12_000;
-
-/** A link or "#12" with a few words before it, or a path alone behind a colon: "PR: https://…, checks green", "Branch: feat/new-price". */
-const NAMES_PLACE = /^[^\p{L}\p{N}]*(?:[\p{L}\p{N}]+[^\p{L}\p{N}]+){0,6}?(?:https?:\/\/|#\d)|^[^:]{1,40}:\s*`?[\w.-]+\/[\w./-]+`?\.?$/iu;
-const NAMES_STEP = /\b(?:I|we|will|then|next|once|after|when|until|tonight|tomorrow|later|soon|at \d+)\b/i;
-/** Whether a line says where something is, and nothing that the agent does with it. */
-const isPlace = (line: string) => NAMES_PLACE.test(line) && !NAMES_STEP.test(line.replace(/https?:\/\/\S+/g, ' '));
-/** The words of a default where nothing is asked. Right under "Default: none" can stand where the work is, which is no part of it. */
-const withoutPlaces = ([first, ...below]: readonly string[]) => below.reduce(
-  (said, line) => (/^(?:none|nothing|wait)?\W*$/i.test(plainDefault(said)) && isPlace(line) ? said : `${said} ${line}`.trim()), first);
 
 export function parseClosingBlock(
   text: string,
@@ -2412,48 +2382,52 @@ export function parseClosingBlock(
 ): ParsedClosingBlock | null {
   if (!text || !/(?:NEEDS YOU|DONE|RUNNING|FAILED)/.test(text)) return null;
   const cleaned = stripFencedCodeBlocks(text);
-  const block = readClosingBlock(text, cleaned, CLOSING_CHARS, anchorIso, fallbackGrantContext);
-  if (block || cleaned.length <= CLOSING_CHARS || !/Needs operator/i.test(cleaned)) return block;
-  // That far up the word can also be a heading, so it counts only with several questions below it.
-  const long = readClosingBlock(text, cleaned, LONG_CLOSING_CHARS, anchorIso, fallbackGrantContext);
-  return long && long.items.length > 1 ? long : null;
-}
-
-function readClosingBlock(
-  text: string,
-  cleaned: string,
-  chars: number,
-  anchorIso?: string,
-  fallbackGrantContext?: string
-): ParsedClosingBlock | null {
-  const tailOffset = Math.max(0, cleaned.length - chars);
+  const tailOffset = Math.max(0, cleaned.length - LONG_CLOSING_CHARS);
   const lines = cleaned.slice(tailOffset).split(/\r?\n/);
-  const rows = lines.map(closingRow);
-  const stateIdx = rows.findLastIndex((row) => CLOSING_WORDS.has(row.text));
+  const stateIdx = lines.findLastIndex(isClosingWord);
   if (stateIdx === -1) return null;
-  const state = rows[stateIdx].text as ParsedClosingBlock['state'];
+  const state = closingRow(lines[stateIdx]).text as ParsedClosingBlock['state'];
   // Under these two "none" is the usual word, in many shapes.
   const inPassing = state === 'RUNNING' || state === 'DONE';
-  const isNothing = (ask: string, said = ask) => asksNothingNew(said) || (inPassing ? asksNothing(said) : isNoOpAsk(ask));
+  // An agent that waits for somebody has to say so in as many words: whatever else stands there is its question.
+  const isNothing = (ask: string, said = ask) => (inPassing ? asksNothingNew(said) || asksNothing(said) : isBareNothing(ask));
 
-  const pairs = readClosingPairs(rows.slice(stateIdx + 1), inPassing);
-  const hadExplicitAskLine = pairs.some((pair) => pair.points.length > 0);
+  const shown = codeInRows(text).split(/\r?\n/);
+  const rows = shown.slice(shown.findLastIndex(isClosingWord) + 1).map(closingRow);
+  const pairs = readClosingPairs(rows, inPassing);
   const numbers = pairs.flatMap((pair) => pair.points.map((point) => point.number));
-  const keepsNumbers = pairs.length === 1 && !numbers.includes(null) && new Set(numbers).size === numbers.length;
+  const hadExplicitAskLine = numbers.length > 0;
+  const keepsNumbers = pairs.filter((pair) => pair.points.length).length === 1 && !numbers.includes(null) && new Set(numbers).size === numbers.length;
 
   const items: NeedsOperatorItem[] = [];
+  /** Whether it asks for more than "nothing new". An agent that waits has that as its question too, since what it asked before may be closed by now. */
+  let asksMore = false;
+  /** What stands above the first question. The page shows the questions in place of all these lines, so no word may be lost. */
+  const above: string[] = [];
+  const addWords = (to: NeedsOperatorItem | undefined, lines: readonly (string | null | undefined)[]) => {
+    const words = lines.filter((line) => line === '' || (line && !isBareNothing(line))).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (!to) above.push(words);
+    else if (words) to.beside = to.beside ? `${to.beside}\n\n${words}` : words;
+  };
   const addPoint = (point: ClosingPoint, { intro, defaultIntro, isChoice }: ClosingPair) => {
-    if (isNothing(point.ask, point.said)) return;
-    const ask = resolveDeicticAskText(point.ask, text, fallbackGrantContext);
-    const defInfo = classifyDefaultAction(point.rawDefault, [ask, ...point.more].join(' '));
-    if (!defInfo.hasDefault && isInformationalOnlyAsk([ask, ...point.more].join('\n'))) return;
-    const context = [intro, ...point.more, defaultIntro && `Default: ${defaultIntro}`].filter(Boolean).join('\n');
+    if (isNothing([point.ask, ...point.more].join(' '), point.said)) {
+      return addWords(items.at(-1), [...point.lines, point.rawDefault && !isBareNothing(point.rawDefault) ? `Default: ${point.rawDefault}` : null]);
+    }
+    // Below a bare "none" stands what is needed all the same.
+    const lines = [point.ask, ...point.more];
+    const at = Math.max(0, lines.findIndex((line) => !isBareNothing(line)));
+    const more = lines.slice(at + 1);
+    const ask = resolveDeicticAskText(behindNothing(at ? lines[at].replace(/^(?:-|\d{1,2}\.) /, '') : point.ask), text, fallbackGrantContext);
+    const defInfo = classifyDefaultAction(point.rawDefault, [ask, ...more, defaultIntro ?? ''].join(' '));
+    if (!defInfo.hasDefault && isInformationalOnlyAsk([ask, ...more].join('\n').replace(/^- /gm, ''))) return addWords(items.at(-1), point.lines);
+    const context = [intro, ...more].filter(Boolean).join('\n');
     // A question without a time of its own has the one that stands around it. What one can choose has times of its own.
     const own = itemDeadline(ask, point.rawDefault, anchorIso);
     const around = own.deadlinePkt || !context
-      ? own : itemDeadline([...(isChoice ? [] : point.more), intro ?? ''].join('\n'), defaultIntro, anchorIso);
+      ? own : itemDeadline([...(isChoice ? [] : more), intro ?? ''].join('\n'), defaultIntro, anchorIso);
+    asksMore ||= !asksNothingNew(point.said);
     items.push({
-      itemNumber: keepsNumbers ? point.number! : items.length + 1,
+      itemNumber: (keepsNumbers ? point.number : null) ?? items.length + 1,
       ask,
       ...(context ? { context } : {}),
       defaultAction: defInfo.defaultAction,
@@ -2462,15 +2436,34 @@ function readClosingBlock(
       reversible: defInfo.reversible,
       ...(around.deadlinePkt ? around : own),
     });
+    addWords(items.at(-1), [defaultIntro && `Default: ${defaultIntro}`, ...point.beside]);
   };
-  for (const pair of pairs) for (const point of pair.points) addPoint(point, pair);
+  const addPair = (pair: ClosingPair) => {
+    const before = items.length;
+    for (const point of pair.points) addPoint(point, pair);
+    // What stands above a list and its defaults goes with its questions, and stays here when it has none.
+    const around = items.length > before ? [] : [pair.intro, pair.defaultIntro && `Default: ${pair.defaultIntro}`];
+    // Below "none" and its default an agent that waits can still say what it needs.
+    const at = state === 'NEEDS YOU' && pair.points.length && !items.length ? pair.rest.findIndex((line) => !isBareNothing(line) && !isPlace(line)) : -1;
+    addWords(items.at(-1), [...around, ...(at < 0 ? pair.rest : pair.rest.slice(0, at))]);
+    if (at >= 0) readClosingPairs(['Needs operator:', ...pair.rest.slice(at)].map((line) => ({ depth: 0, text: line })), inPassing).forEach(addPair);
+  };
+  pairs.forEach(addPair);
+  if (items.length && above.some(Boolean)) items[0].beside = [...above, items[0].beside].filter(Boolean).join('\n\n');
+  // That far up the word can also be a heading, so it counts only with several questions below it.
+  if (items.length < 2 && lines.slice(stateIdx).join('\n').length > CLOSING_CHARS) return null;
 
   // Upgrade single-summary closing block into granular per-decision items when body or inline text enumerates them
-  if (items.length === 1 ? state !== 'FAILED' : state === 'NEEDS YOU' && !items.length && !hadExplicitAskLine) {
+  if (items.length === 1 ? state !== 'FAILED' && asksMore : state === 'NEEDS YOU' && !items.length && !hadExplicitAskLine) {
     const closingAsk = items[0]?.ask ?? null;
     const closingDef = items[0]?.defaultAction ?? '';
     const closingDeadlinePkt = items[0]?.deadlinePkt ?? null;
     const closingDeadlineAt = items[0]?.deadlineAt ?? null;
+    /** What stands with the closing ask goes on to the last one that is made of it. */
+    const keepWords = (last: NeedsOperatorItem, more: string[] = []) => {
+      if (items[0]?.context) last.context = [last.context, items[0].context].filter(Boolean).join('\n');
+      addWords(last, [items[0]?.beside, ...more]);
+    };
     // "Use the defaults above" says nothing about a question that has none.
     const closingNote = pointsToOtherDefaults(items[0]?.defaultNote) ? undefined : items[0]?.defaultNote;
 
@@ -2478,15 +2471,21 @@ function readClosingBlock(
     const inline = closingAsk ? inlineNumbered(closingAsk) : null;
     if (inline) {
       const inlineAsks = inline.parts;
-      const inlineDefs = closingDef ? inlineNumbered(closingDef)?.parts ?? null : null;
+      const given = closingDef ? inlineNumbered(closingDef) : null;
+      // One default is for all of them, and so is a list that has more defaults than there are questions.
+      const inlineDefs = given && given.parts.length <= inlineAsks.length ? given.parts : null;
+      const heading = inlineDefs ? given?.lead : null;
+      const left: string[] = [];
       const commonDeadline = !inlineDefs && !inlineAsks.some((line) => itemDeadline(line, null).deadlinePkt);
       const expanded: NeedsOperatorItem[] = [];
       for (let i = 0; i < inlineAsks.length; i++) {
         const subAsk = inlineAsks[i];
-        if (isNothing(subAsk)) continue;
-        const subRawDef = inlineDefs ? (inlineDefs[i] ?? null) : null;
-        const defInfo = classifyDefaultAction(subRawDef, subAsk);
-        if (!defInfo.hasDefault && isInformationalOnlyAsk(subAsk)) continue;
+        const subRawDef = inlineDefs ? (inlineDefs[i] ?? null) : closingDef || null;
+        const defInfo = classifyDefaultAction(subRawDef, [subAsk, heading].filter(Boolean).join(' '));
+        if (isNothing(subAsk) || (!defInfo.hasDefault && isInformationalOnlyAsk(subAsk))) {
+          left.push(subAsk, inlineDefs?.[i] && !isBareNothing(inlineDefs[i]) ? `Default: ${inlineDefs[i]}` : '');
+          continue;
+        }
         const own = itemDeadline(subAsk, subRawDef, anchorIso);
         const inherit = !own.deadlinePkt && commonDeadline;
         expanded.push({
@@ -2500,30 +2499,35 @@ function readClosingBlock(
           deadlinePkt: inherit ? closingDeadlinePkt : own.deadlinePkt,
           deadlineAt: inherit ? closingDeadlineAt : own.deadlineAt,
         });
+        addWords(expanded.at(-1), [heading && `Default: ${heading}`]);
       }
-      if (expanded.length >= 2) return { state, items: expanded, hadExplicitAskLine };
+      if (expanded.length >= 2) {
+        keepWords(expanded.at(-1)!, left);
+        return { state, items: expanded, hadExplicitAskLine };
+      }
     }
 
     // 2. Check numbered decision blocks in the message body before the closing block. An agent that goes on
     // often numbers what it does, so there the ask has to speak of the numbers.
-    if (!inPassing || namesNumberedItems(closingAsk)) {
-      const bodyBeforeClosing = cleaned.slice(0, tailOffset) + lines.slice(0, stateIdx).join('\n');
-      const bodyDecisions = extractBodyNumberedDecisions(
-        bodyBeforeClosing,
-        closingAsk,
-        closingDeadlinePkt,
-        closingDeadlineAt,
-        closingNote,
-        anchorIso
-      );
-      if (bodyDecisions && bodyDecisions.length >= 1) return { state, items: bodyDecisions, hadExplicitAskLine };
+    const bodyBeforeClosing = cleaned.slice(0, tailOffset) + lines.slice(0, stateIdx).join('\n');
+    const bodyDecisions = inPassing && !namesNumberedItems(closingAsk) ? null : extractBodyNumberedDecisions(
+      bodyBeforeClosing,
+      closingAsk,
+      closingDeadlinePkt,
+      closingDeadlineAt,
+      closingNote,
+      anchorIso
+    );
+    if (bodyDecisions && bodyDecisions.length >= 1) {
+      keepWords(bodyDecisions.at(-1)!);
+      return { state, items: bodyDecisions, hadExplicitAskLine };
     }
   }
 
-  const leavesOpen = !items.length && pairs.some((pair) => pair.points.some((point) => asksNothingNew(point.said)));
-  // Where nothing is asked, the default can still say what the agent does next.
-  const goesOn = !items.length && pairs.some((pair) => pair.defaults.some((said) => namesStep(withoutPlaces(said))));
-  return { state, items, hadExplicitAskLine, ...(leavesOpen ? { leavesOpen } : {}), ...(goesOn ? { goesOn } : {}) };
+  const leavesOpen = !asksMore && pairs.some((pair) => pair.points.some((point) => asksNothingNew(point.said)));
+  // The default can say what the agent does next, and what stands behind "none" can be anything.
+  const saysMore = !items.length && (!needsNothing(rows) || pairs.some((pair) => pair.defaults.some((said) => namesStep(withoutPlaces(said)))));
+  return { state, items, hadExplicitAskLine, ...(leavesOpen ? { leavesOpen } : {}), ...(saysMore ? { saysMore } : {}) };
 }
 
 const STATE_LINE = /^\s*(\*\*)?(?:NEEDS YOU|DONE|RUNNING|FAILED)\1\s*$/;
@@ -2555,14 +2559,14 @@ export function withoutClosingLines(draft: string, endsMessage = false): string 
   return draft.split('\n').slice(0, end).join('\n').trim();
 }
 
-const CLOSING_LINE = /^\s*(?:(?:[-*\u2022]|#{1,6})\s+)?(?:\*\*)?(?:Needs operator|Default)(?:\*\*)?:/i;
+const CLOSING_LABEL = /^\s*(?:(?:[-*\u2022]|#{1,6})\s+)?(?:\*\*)?(?:Needs operator|Default)(?:\*\*)?:(?:\*\*)?/i;
 
-/** What the agent says above its closing lines, and what below them. */
+/** What the agent says above its closing word, and what below it. */
 export function besideClosing(text: string): string[] {
   const lines = text.split('\n');
   const seen = text.replace(FENCED_CODE, (code) => code.replace(/[^\n]/g, 'x')).split('\n');
   const at = seen.findLastIndex((line) => STATE_LINE.test(line));
-  return at < 0 ? [text] : [lines.slice(0, at), lines.slice(at + 1).filter((line) => !CLOSING_LINE.test(line))].map((part) => part.join('\n'));
+  return at < 0 ? [text] : [lines.slice(0, at), lines.slice(at + 1).map((line) => line.replace(CLOSING_LABEL, ''))].map((part) => part.join('\n'));
 }
 
 /** A draft in an agent's message. `raw` still has the closing lines, as older versions stored it. One that was cut ends with the mark of that. */
@@ -2675,7 +2679,7 @@ export function inferCardKindAndPriority(
   hasDraft: boolean
 ): { kind: CardKind; priority: Priority } {
   const low = askText.toLowerCase();
-  const isUrgent = /\b(urgent|asap|overdue|blocked|outage|incident|revoke|expir(?:es|ing|ed))\b/.test(low);
+  const isUrgent = /\b(urgent|asap|overdue|blocked|outage|incident|revoke|expir(?:es|ing|ed))\b/.test(low.replace(/\b(?:nothing|not|no)\s+(?:is\s+)?(?:urgent|blocked)\b/g, ' '));
   if (state === 'FAILED') {
     return { kind: 'failed_run', priority: isUrgent ? 'urgent' : 'high' };
   }
@@ -5480,7 +5484,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   /** The same in a message that says the agent goes on. */
   const isReport = (ask: EvaluatedThreadAsk): boolean => isPassing(ask) && ask.state === 'RUNNING';
   /** A run that failed, and a report on it that asks nothing. */
-  const isFailureOnly = (ask: EvaluatedThreadAsk): boolean => ask.state === 'FAILED' && !ask.items.length;
+  const isFailureOnly = (ask: EvaluatedThreadAsk): boolean => ask.state === 'FAILED' && (!ask.items.length || ask.block?.leavesOpen === true);
   /**
    * Whether the agent can say by itself that this is dealt with. What it asked in passing can hold a sign-in among
    * other questions, which nobody answered with that.
@@ -5547,7 +5551,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     if (named || waits) {
       const classified = readClosingAsk(threadId, threadTitle, msg.text, parsed, msg.drafts);
       saidByIdx.set(i, classified);
-      if (named) talk[i].asks = classified.items;
+      if (named && !parsed.leavesOpen) talk[i].asks = classified.items;
       // What stood under a DONE from before the rule for it made no card then.
       if (parsed.state === 'DONE' && !(createdAtMs >= doneRuleFrom)) continue;
       const ask: EvaluatedThreadAsk = {
@@ -6028,8 +6032,8 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       answersDraftNote = Boolean(dispatchRec?.draftId);
       const rawMsgText = msg.text ?? '';
       const scopedHeaderMatch = rawMsgText.match(LINE_ABOVE_RE);
-      const sentFor = scopedHeaderMatch ? answeredBy(msg.message_id) : undefined;
-      /** Whether the line above the words is about this ask. The ID of an answer says it better than its line. */
+      const sentFor = answeredBy(msg.message_id);
+      /** Whether an answer from a card is for this ask. Its ID says that better than the line above its words. */
       const isAbout = (ask: EvaluatedThreadAsk): boolean =>
         (sentFor === undefined ? doesScopedHeaderMatchAsk(scopedHeaderMatch![1], ask) : ask.mergedMessageIds.has(sentFor ?? ''));
       let strippedReplyBody = '';
@@ -6063,13 +6067,13 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       }
       leftToPlan = new Set([...apart(), ...openAsks].filter((ask) => canResolve(ask, i, msgMs) && (isLeftToPlan(ask, i) || isPutOff(ask))));
       // Lines with the numbers of what it asked in passing last are for that, so what it stopped for waits on.
-      if (passing && !scopedHeaderMatch && canResolve(passing, i, msgMs) && numberedAnswers(asShown(passing), msgText, msg.created_at)) {
+      if (passing && !scopedHeaderMatch && (sentFor === undefined || isAbout(passing)) && canResolve(passing, i, msgMs) && numberedAnswers(asShown(passing), msgText, msg.created_at)) {
         forOne.add(i);
         continue;
       }
       const named = apart().length === 0 ? [] : [...apart(), ...openAsks].filter((ask) =>
         canResolve(ask, i, msgMs) &&
-        (scopedHeaderMatch
+        (scopedHeaderMatch || sentFor !== undefined
           ? isAbout(ask)
           : isAllAbout(ask, msgText) || (isQuotedIn(ask, msgText) && isLastAsked(ask, i))));
       if (named.length === 1 && apart().includes(named[0])) {
@@ -6081,7 +6085,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       }
       // Words that name none are for what the agent asked last, unless it stopped for an answer.
       if (openAsks.length === 0 || (passing && !scopedHeaderMatch && named.length !== 1 && openAsks.every(isInPassing))) {
-        if (passing && !scopedHeaderMatch && canResolve(passing, i, msgMs) && canBeFor(passing, msgText) && isAnswerTo(passing, i)) {
+        if (passing && !scopedHeaderMatch && sentFor === undefined && canResolve(passing, i, msgMs) && canBeFor(passing, msgText) && isAnswerTo(passing, i)) {
           resolveAsk(passing, msg.created_at);
         }
         continue;
@@ -6552,6 +6556,11 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     if (!asked) continue;
 
     const others = [...apart(), ...openAsks].filter((ask) => stoodBefore(ask, asked) && (isPassing(asked) || ask.dedupKey !== asked.dedupKey));
+    // "Nothing new" is a question of its own only while nothing from before it waits.
+    if (asked.state === 'NEEDS YOU' && parsed?.leavesOpen && others.some((ask) => !isFailureOnly(ask))) {
+      for (const known of [timelineAskByIdx, saidByIdx, askedByIdx]) known.delete(i);
+      continue;
+    }
     /** What a person opened again, when the agent stops for all of it. */
     const isBack = (ask: EvaluatedThreadAsk): boolean =>
       ask.openedAtMs !== undefined && !hasDraft(ask) && !isInPassing(asked) && asksAllOf(asked.items, ask.items);

@@ -3460,7 +3460,7 @@ if (args[0] === 'sql') {
         `NEEDS YOU\n${fyiLine}\n${choiceA}\n${choiceB}`,
         `NEEDS YOU\n${choiceA}\n${fyiLine}\n${choiceB}`,
         `NEEDS YOU\n${choiceA}\n${choiceB}\n${fyiLine}`,
-        `NEEDS YOU\n${choiceA}\n${askLine('No action needed for the billing changes.')}\n${choiceB}`,
+        `NEEDS YOU\n${choiceA}\n${askLine('No action needed.')}\n${choiceB}`,
       ]) {
         const p = parseClosingBlock(mixedText, '2026-12-20T06:00:00.000Z');
         expect(p?.items.map((i) => i.ask)).toEqual([
@@ -3468,6 +3468,9 @@ if (args[0] === 'sql') {
           'Choose a format for the export.',
         ]);
       }
+      // "For the billing changes" says more than "none", and no rule can tell what that leaves open.
+      const partOnly = `NEEDS YOU\n${choiceA}\n${askLine('No action needed for the billing changes.')}\n${choiceB}`;
+      expect(parseClosingBlock(partOnly, '2026-12-20T06:00:00.000Z')?.items).toHaveLength(3);
 
       for (const infoOnly of [
         `NEEDS YOU\n${fyiLine}`,

@@ -23,7 +23,7 @@ import type { EnvironmentSource, HostStatus, RunFailure, ScanMachineState } from
 import {
   anchorOf, asksForSomething, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, holdsDraft, isHeld, isInPassing, isPlaceholder,
   lastSaid, latestClosing, laterHuman, newestAsking, newestOf, notAnswers, noteGap, noteHuman, noteMessage, noteRead, onRun, openClosingAsks,
-  openPlainAsk, replyCovers, resolveRun, runMovedOn, sameFailure, sameMomentBefore, saysDone, stands, stopped, takenBackBy, tellsOfFailure, time,
+  openPlainAsk, replyCovers, resolveRun, runMovedOn, sameFailure, sameMomentBefore, saysDone, saysNothingNew, stands, stopped, takenBackBy, tellsOfFailure, time,
   wasAnswered, withAsides, wordedAt, BEHIND, LEFT_LIST, NOT_PENDING, RECOVERED, UNDONE,
   type AskContent, type AskInput, type Aside, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
@@ -776,7 +776,9 @@ function liveAsks(adapter: T3HostAdapter, state: Thread, isPutAway: (id: string)
     return make(mark.passing!, mark.id, mark.finishedAt, { cardKind: 'decision', summary: items[0].ask, body: mark.text!, items,
       priority: mark.passing === 'report' ? 'normal' : 'low', ...wrote(mark) });
   };
-  return [...asks, ...openInPassing(state.evidence, (mark) => weigh(inPassing(mark))).map(inPassing)];
+  const passing = openInPassing(state.evidence, (mark) => weigh(inPassing(mark)));
+  const waitsBefore = closing && saysNothingNew(closing.closing) && [question, ...passing].some((mark) => mark && mark.at < closing.at);
+  return [...asks.filter(({ askId }) => !waitsBefore || askId !== closing.id), ...passing.map(inPassing)];
 }
 
 /** How old a question in plain words may be when Dusk first reads its machine. Older ones have waited too long to be news. */
@@ -1598,7 +1600,9 @@ export class EnvironmentAggregator {
   /** Gives messages of the person the ask that they are for, when that is another one than this. */
   private withTheirAsk({ evidence: { marks } }: Talk, ask: AskInput): (words: MessageMark) => PersonsWords {
     const { environmentId, nativeThreadId, askId } = ask;
-    const shown = marks.filter(isAsking).map((mark) => askIn(mark, ask));
+    // "Nothing new" is a question of its own only where it has a card.
+    const shown = marks.filter(isAsking).map((mark) => ({ mark, one: askIn(mark, ask) }))
+      .filter(({ mark, one }) => !saysNothingNew(mark.closing) || this.asks.get(one.id)).map(({ one }) => one);
     // T3 no longer sends the message of one that has waited for its day for long.
     const stored = this.asks.standing(environmentId, nativeThreadId)
       .filter((one) => one.kind !== 'request' && one.kind !== 'failed' && !shown.some(({ id }) => id === one.id));

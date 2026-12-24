@@ -8,9 +8,10 @@ import { collected } from '../collectors/thread-drafts.js';
 import { cutText, readableText } from '../long-texts.js';
 import type { NeedsOperatorItem } from '../types.js';
 import {
-  asksForSomething, isDoneWith, isUndone, ledTo, plainAsks, settles, time, withAsides, OVER, REPLACED,
+  asksForSomething, isDoneWith, isUndone, ledTo, plainAsks, saysNothingNew, settles, time, withAsides, OVER, REPLACED,
   type Closable, type Closed, type MessageMark, type ThreadEvidence, type Weigh,
 } from './asks.js';
+import { askOfReply } from './reply-ids.js';
 
 /**
  * What an agent asks without stopping for it, on a thread that the connection to T3 reads: a report asks while
@@ -94,7 +95,8 @@ function askedBefore({ marks, sent }: ThreadEvidence, at: number): 'all' | 'back
 /** What a message says is needed: nothing when it says so, null when it does not say. */
 function neededIn(evidence: ThreadEvidence, at: number): readonly NeedsOperatorItem[] | null {
   const { closing } = evidence.marks[at];
-  if (!closing || closing.items.length || closing.leavesOpen) return closing?.items.length ? closing.items : null;
+  if (!closing || closing.leavesOpen) return null;
+  if (closing.items.length) return closing.items;
   // "None" in the answer to a question back says nothing about what was open before it.
   return closing.hadExplicitAskLine && askedBefore(evidence, at) !== 'back' ? [] : null;
 }
@@ -127,9 +129,12 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
   const hear = (mark: MessageMark, words: string) => {
     const answer: Closed = { note: 'answered_in_t3', answered: true, by: mark.id };
     const all = [...open, ...stopped];
-    if (sent?.has(mark.id)) {
-      const its = all.find(({ id }) => id === sent.get(mark.id));
-      if (its) close(its, answer);
+    // An answer from a card is for its question. That of another inbox names it in its ID.
+    const isOwn = sent?.has(mark.id) === true;
+    const sentFor = isOwn ? sent!.get(mark.id) : askOfReply(mark.id, all.map(({ id }) => id));
+    if (isOwn || sentFor !== undefined) {
+      const its = all.find(({ id }) => id === sentFor);
+      if (its && (isOwn || answersAsk(its.asked, words))) close(its, answer);
       return;
     }
     for (const ask of stopped) ask.isHeard = true;
@@ -178,6 +183,7 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
       if (isOld && !isStored) continue;
     }
     const left = earlier.filter((ask) => open.includes(ask));
+    if (saysNothingNew(closing) && (left.length || stopped.some(({ isHeard }) => !isHeard))) continue;
     const isQuestion = closing.items.length > 0 || (closing.state === 'NEEDS YOU' && asksForSomething(closing));
     const saysNone = needed?.length === 0 || (closing.state === 'NEEDS YOU' && !isQuestion && !closing.leavesOpen);
     if (saysNone) for (const ask of left) if (ask.kind === 'report') close(ask, OVER);
@@ -229,6 +235,6 @@ export function closureInPassing(ask: Closable, evidence: ThreadEvidence): Close
 export function turnsOf(evidence: ThreadEvidence): Turn[] {
   return evidence.marks.map((mark, at) => ({
     id: mark.id, at: mark.writtenAt, runId: mark.runId, person: mark.words !== null,
-    asks: mark.closing?.items.length ? askOf({ ...mark, closing: mark.closing }).items : neededIn(evidence, at),
+    asks: mark.closing?.items.length && !mark.closing.leavesOpen ? askOf({ ...mark, closing: mark.closing }).items : neededIn(evidence, at),
   }));
 }

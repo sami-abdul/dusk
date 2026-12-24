@@ -36,7 +36,7 @@ function iconForAction(action: string) {
   if (action.includes('priority')) return SlidersHorizontal;
   if (action.includes('snoozed')) return Clock;
   if (action.includes('hidden')) return EyeOff;
-  if (/card_(open|undo)$/.test(action)) return RotateCcw;
+  if (/(?:card_(?:open|undo)|comms_undismiss)$/.test(action)) return RotateCcw;
   return CheckCheck;
 }
 

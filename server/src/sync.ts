@@ -15,6 +15,7 @@ import {
 } from './collectors/health.js';
 import { ASKED_AGAIN } from './activity.js';
 import { passingFingerprint, withItems } from './collectors/closing-card.js';
+import { isBareNothing } from './collectors/closing-lines.js';
 import { asksInPassing, goesOnWith, planAsk, talkOf, REPLY_SHOWS_MS, type Plan } from './collectors/reports.js';
 import {
   collectFromT3,
@@ -24,7 +25,6 @@ import {
   fingerprintAsk,
   getT3DbChangeSignature,
   isAskedAgain,
-  isNoOpAsk,
   matchDispatchedReplies,
   readT3ChangeMark,
   forgetKeptThreads,
@@ -830,7 +830,7 @@ export class SyncEngine {
     }
     // Positive-evidence pruning: close ONLY open cards whose thread_id T3 explicitly reports as settled or non-user
     await this.closeInactive(t3Res, this.store.listOpenT3ThreadIds());
-    this.store.resolveNoOpOpenT3Cards(isNoOpAsk);
+    this.store.resolveNoOpOpenT3Cards(isBareNothing);
 
     // Re-check ONLY newly reserved dispatched_replies recorded while collectFromT3 was in flight,
     // preserving collectFromT3's chronological 1-to-1 matching for earlier echoes so a direct

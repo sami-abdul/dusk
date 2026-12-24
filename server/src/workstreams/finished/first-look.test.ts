@@ -32,7 +32,15 @@ describe('what the first look finds without a plan', () => {
     ['it says so in a list', { messages: [ORDER, report('The new price is ready.\n\nDONE\n- Needs operator: approve the new price\n- Default: none')] }],
     ['it says so on the lines below', { messages: [ORDER, report('The new price is ready.\n\nDONE\nNeeds operator:\n- Approve the new price\nDefault: none')] }],
     ['it says so below a line in bold', { messages: [ORDER, report('The new price is ready.\n\nDONE\n**Needs operator:**\n\nApprove the new price.\n\n**Default:** none')] }],
+    ['only code stands on the lines below', { messages: [ORDER, report('The new price is ready.\n\nDONE\nNeeds operator:\n```\npnpm login\n```\nDefault: none')] }],
     ['it needs nothing and then asks', { messages: [ORDER, report(closing('DONE', 'Nothing now. Which of the two headlines do you prefer?'))] }],
+    ['it needs nothing and then wants to hear something', { messages: [ORDER, report(closing('DONE', 'None. Let me know which headline you like.'))] }],
+    ['it needs nothing and then needs something', { messages: [ORDER, report(closing('DONE', 'None. I still need your VAT number.'))] }],
+    ...['nothing new', 'Nothing urgent.', 'nothing beyond the two above', 'None for the code. The price is still yours to approve.', 'none, only the merge of #12 is left',
+      'none. I merge it tonight', 'none until the import has ended', 'No approval yet.', 'none\nApprove https://example.com/shop/pull/7', '\nNothing urgent.\n\n- Pay invoice 12\n- Call Dana about the price',
+      'Nothing needs your approval but pricing.', '\nLanding page: yes/no', '\nNew video: A/B/C']
+      .map((needs): [string, Ending] => [`it needs ${JSON.stringify(needs)}`, { messages: [ORDER, report(closing('DONE', needs))] }]),
+    ['a line without a default stands below a blank one', { messages: [ORDER, report('The new price is ready.\n\nDONE\n**Needs operator:**\n\nPay invoice 12')] }],
     ['it only sounds done', { messages: [ORDER, report('All done, everything is finished!')] }],
     ['it wrote something after that', { messages: [ORDER, report(REPORT), wrote('more', 'assistant', 'One more look at the menu.', 11)] }],
     ['the person wrote since', { messages: [ORDER, report(REPORT), wrote('next', 'user', 'And the menu?', 12, { runId: 'run-2' })], runs: [RUN, { id: 'run-2', status: 'running' }] }],
@@ -97,6 +105,9 @@ describe('the default in the closing block', () => {
     'Needs operator: none\nDefault: no default.', 'Needs operator: No decision needed.\nDefault: none', '- Needs operator: none\n- **Default:** none',
     `Needs operator: none\nDefault: none\nPR ${PULL}, checks green`, 'Needs operator: none\nDefault: none\nPull request: #7', 'Needs operator: none\nDefault: none\nBranch: `feat/faster-start`',
     'Needs operator:\nnone\nDefault:\nnone', `**Needs operator:**\n- none\n**Default:**\n\n${PULL}`, 'Needs operator: none\nDefault: none\nbecause it is live already',
+    `Needs operator: none\nPR: ${PULL}`, `Needs operator: none\nDefault: none\nLanding page: ${PULL}`, `Needs operator: none\n\n[Preview](${PULL})\nBranch: feat/faster-start`,
+    'Needs operator: No further action needed.\nDefault: none', 'Needs operator: nothing right now\nDefault: none', 'Needs operator: none (merged as #7)\nDefault: none',
+    `Needs operator: none\nDefault: none\n\nPR ${PULL}, head 1a2b3c4, checks and reviews green`, 'Needs operator: none\nReport: /shop/report.md\nBranch: fix/header\nDefault: none',
   ])('leaves the work done when it names nothing that the agent does next: %j', (lines) => {
     expect(block(lines)).toMatchObject({ messageId: 'report' });
   });
@@ -109,6 +120,7 @@ describe('the default in the closing block', () => {
     'Needs operator: No decision needed\nDefault: wait until the tests are green, then merge it', '- Needs operator: none\n- Default: I publish it at 18:00',
     'Needs operator: none\nDefault: none\nI merge it at 18:00 once main is green.', `Needs operator: none\nDefault: none\nPR ${PULL}, I merge it tonight`,
     'Needs operator: none\nDefault: none\nPR: #7\nI look at the live page at 12:00.', '**Needs operator:** none\n**Default:**\n- I merge it at 18:00.', 'Needs operator: none\nDefault:\n\nmerge it tonight',
+    'Needs operator: none\nProposed default: I merge it tonight', 'Needs operator: none\nDefault: none\nPR #7: merge on green', 'Needs operator: none\nDefault: none\nMerging #7 on green.', `Needs operator: none\nDefault: none\nMerging ${PULL} on green.`,
   ])('says that the agent goes on: %j', (lines) => {
     expect(block(lines)).toBeNull();
   });
@@ -121,6 +133,9 @@ describe('a question beside the closing block', () => {
     'The new page is ready. Should I delete the old one, or keep it?', 'The new page is ready.\n\nWhich of the two headlines do you prefer?', 'The new page is ready. I need your VAT number for the footer.',
     'The new page is ready. Shall I merge it?', 'The new page is ready. Can you have a look? And should the old one stay?', 'The new page is ready. Try both headlines and tell me which one you prefer.',
     'The new page is ready. Once you have looked at it, I will merge it.', 'The new page is ready. Test it and tell me when I can merge it.',
+    'The new page is ready. Can you review the letter and send it to the bank?', 'The new page is ready. Please test it, and then add the prices.',
+    'The new page is ready. Can you review the letter and if it is fine send it to the bank?', 'The new page is ready. Can you review the letter and, if it is fine, send it to the bank?', 'The new page is ready. Have a look and invite Dana.',
+    'The new page is ready. Can you review and merge the pull request?', 'The new page is ready. Have a look and tell me the price you want.',
   ])('keeps the work from being done: %j', (text) => {
     expect(said(text)).toBeNull();
     expect(said('The new page is ready.', `\n\n${text}`)).toBeNull();
@@ -131,10 +146,15 @@ describe('a question beside the closing block', () => {
     'Why was it slow? Because it loaded every picture. That is over.', '```\nShould I delete it?\n```\nThat question is gone from the new page.',
     // The look is what finished work waits for.
     'The new page is ready. Can you have a look?', 'The new page is ready. Please review the pull request.', 'The new page is ready. Does it look right to you?', 'The new page is ready. What do you think?',
-    'The new page is ready. Try it on your phone and tell me what you think.', 'The new page is ready. I am waiting for your review.', 'The new page is ready. Is this what you had in mind?',
+    'The new page is ready. Try it on your phone and tell me what you think.', 'The new page is ready. Please look at the header and the footer, and check whether they fit.', 'The new page is ready. I am waiting for your review.', 'The new page is ready. Is this what you had in mind?',
   ])('leaves it done when that asks for nothing but a look: %j', (text) => {
     expect(said(text)).toMatchObject({ messageId: 'report' });
     expect(said('The new page is ready.', `\n\n${text}`)).toMatchObject({ messageId: 'report' });
+  });
+
+  it.each(['Which day fits?', 'Say which headline you like', '- Approve the new price\n- The old one goes on Monday', 'Please review the letter and send it to the bank.'])('keeps the work from being done below the default too: %j', (text) => {
+    expect(said('The new page is ready.', `\n\n${text}`)).toBeNull();
+    expect(said('The new page is ready.', `\n${text}`)).toBeNull();
   });
 
   it('counts for nothing in a draft for somebody else', () => {

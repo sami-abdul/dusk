@@ -36,7 +36,7 @@ function standIn(words: readonly string[], text: readonly string[]): boolean {
  * The closing word is the last one outside a code block, as for the server. With words of another kind below it, it is
  * no closing word.
  */
-export function askWords(body: string, decisions: readonly Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction' | 'defaultNote'>[]): string {
+export function askWords(body: string, decisions: readonly Pick<NeedsOperatorItem, 'ask' | 'context' | 'beside' | 'defaultAction' | 'defaultNote'>[]): string {
   if (!decisions.length) return body;
   const lines = linesOf(body.replace(/\r\n/g, '\n'));
   const at = lines.findLastIndex(({ line, fenced }) => !fenced && CLOSING_WORD.test(line.trim()));
@@ -45,7 +45,7 @@ export function askWords(body: string, decisions: readonly Pick<NeedsOperatorIte
   if (closing.join('\n').length > MAX_CLOSING_CHARS) return body;
   if (!closing.some((line) => CLOSING_LABEL.test(line)) && closing.some((line) => line.trim())) return body;
 
-  const listed = decisions.map((item) => wordsIn([item.ask, item.context, item.defaultAction, item.defaultNote].join(' ')));
+  const listed = decisions.map((item) => wordsIn([item.ask, item.context, item.defaultAction, item.defaultNote, item.beside].join(' ')));
   let inDefault = false;
   /** The first line below all that the list says. */
   let end = 0;
