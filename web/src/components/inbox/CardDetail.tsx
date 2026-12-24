@@ -925,9 +925,12 @@ export function CardDetail({
   ));
   // Drafts in a list take more room than the dock has.
   const answersInTalk = tight || listed !== null;
-  /** Takes back what the person's own words moved: the day of one question, or with null all that keeps the card open for them. */
+  /**
+   * Takes back what the person's own words moved: the day of one question, or with null all that keeps the card open for
+   * them. What the agent of this card asks has a card of its own, and those words are on that one.
+   */
   const undoMove = (index: number | null, { day, messageId }: { day?: string; messageId: string | null }) => void actions.runAction(`move:${index}`, 'undo', async () => {
-    onSnapshot((await api.undoMove(card.id, index === null ? { messageId } : { index, day, messageId })).snapshot);
+    onSnapshot((await api.undoMove(request?.ask?.id ?? card.id, index === null ? { messageId } : { index, day, messageId })).snapshot);
   }, { onError: (err) => cardToast.error(index === null ? 'Not undone' : 'Not moved back', { ...toastLink, description: failureText(err) }) });
   const movingBack = (index: number | null) => actions.isBusy(`move:${index}`);
   const decisionPanel = showDecisions && (
@@ -943,7 +946,7 @@ export function CardDetail({
       onSend={() => reply.submit()}
       onSendSelections={sendAtOnce}
       gone={gone}
-      kept={card.keptBy}
+      kept={asked.keptBy}
       onUndoMove={undoMove}
       movingBack={movingBack}
       keysEnabled={keysEnabled}
@@ -1597,9 +1600,9 @@ export function CardDetail({
             </div>
           )}
           {tight ? !waits && showDecisions && <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
-          {open && !showDecisions && card.keptBy && (
+          {open && !showDecisions && asked.keptBy && (
             <div data-kept-open className="shrink-0 px-1">
-              <KeptLine kept={card.keptBy} roomy={phone} disabled={movingBack(null)} onUndo={() => undoMove(null, card.keptBy!)} />
+              <KeptLine kept={asked.keptBy} roomy={phone} disabled={movingBack(null)} onUndo={() => undoMove(null, asked.keptBy!)} />
             </div>
           )}
           {waits && !hasForm && !approval ? (

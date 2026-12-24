@@ -16,7 +16,7 @@
 
 ## 3. A card that such words keep open
 
-- [x] 3.1 The card says which words keep it, with Undo
+- [x] 3.1 The card says which words keep it, with Undo, also when the question of an agent stands in a card of due tasks
 - [x] 3.2 Undo closes a card with nothing left open, and one whose only item the words had answered. Any other goes on as if the words had not been written
 - [x] 3.3 The line comes and goes only when no hand is at the items
 - [x] 3.4 Beside Send stands that such words can keep the card
