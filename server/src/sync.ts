@@ -121,7 +121,7 @@ function isAutomationTaskEnabled(store: Store, taskId: string): boolean {
 
 /** How long a sync that has read T3 still waits for accounts, so its answer holds the quick ones. */
 const ACCOUNTS_GRACE_MS = 2000;
-/** How long a thread on T3's list counts as open. A sync that waited longer for something else asks T3 again. */
+/** How long a thread on T3's list counts as open after T3 was read. A sync that waited longer for something else asks T3 again. */
 const T3_LIST_PROVES_MS = 2000;
 /** How often T3 is read while accounts are still being read, as with a window open. */
 const T3_DURING_ACCOUNTS_MS = 2000;
@@ -212,8 +212,8 @@ export class SyncEngine {
   private lastT3DbSignature: string | null = null;
   /** The last one that pages with an open conversation were told of. */
   private toldT3DbSignature: string | null = null;
-  /** When T3's thread list was last asked for. */
-  private t3ListedAt = -Infinity;
+  /** When the last read of T3 ended, which has the list of its threads. */
+  private t3ReadAt = -Infinity;
   /** When the last read of T3 began. */
   private t3ReadFrom = '';
   /** When the history reader last began to look for changes. */
@@ -1348,7 +1348,6 @@ export class SyncEngine {
 
   /** What T3's threads wait for and say. The first questions of both go to the history reader in one start. */
   private async readT3(dispatchedReplies: ReturnType<Store['getRecentDispatchedReplies']>) {
-    this.t3ListedAt = performance.now();
     this.t3ReadFrom = new Date().toISOString();
     const requests = collectT3RuntimeRequests(this.config);
     // What was typed since a question that still waits, and what led to a DONE since, can lie before the newest messages.
@@ -1374,7 +1373,9 @@ export class SyncEngine {
         readUntil,
       }
     );
-    return { runtime: await requests, t3Res, autoReconcileEnabled };
+    const runtime = await requests;
+    this.t3ReadAt = performance.now();
+    return { runtime, t3Res, autoReconcileEnabled };
   }
 
   /**
@@ -1382,7 +1383,7 @@ export class SyncEngine {
    * proves its threads open.
    */
   private async closeInactive(t3Res: T3CollectionResult, threadIds: readonly string[]): Promise<void> {
-    const isNew = performance.now() - this.t3ListedAt < T3_LIST_PROVES_MS;
+    const isNew = performance.now() - this.t3ReadAt < T3_LIST_PROVES_MS;
     const listed = new Set(isNew ? t3Res.workstreams.map((workstream) => workstream.threadId) : []);
     const { settled, nonUser, settledAt = new Map() } =
       await findInactiveThreadIds(this.config, threadIds.filter((id) => !listed.has(id)));
@@ -1619,6 +1620,7 @@ export class SyncEngine {
 
   private async syncAll(notifyPush: boolean, { cached = false, accounts = true } = {}): Promise<void> {
     const startedAt = performance.now();
+    if (!cached) this.adapters.watch.forgetStatus();
     const reads = accounts ? this.accountReads.start({ notify: notifyPush, timed: cached }) : null;
     await this.runOrJoinPass(notifyPush, cached);
     if (!reads || this.closing) return;

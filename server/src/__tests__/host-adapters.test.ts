@@ -249,6 +249,45 @@ describe('a tool that appears while the server is running', () => {
   });
 });
 
+describe('the watch bridge', () => {
+  it('is asked once in five minutes, and at once when a person syncs', async () => {
+    const { store, sync, config } = await start();
+    const { now } = performance;
+    let minutes = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now.call(performance) + minutes * 60_000);
+    /** What Health says of it after a sync by the timer, or by a person. */
+    const says = async (person = false) => {
+      await (person ? sync.syncNow(false) : sync.syncNow(false, { cached: true }));
+      return store.listHealthChecks().find(({ id }) => id === 'watch:t3-watch');
+    };
+    installWatch(config);
+    const first = await says();
+    expect(first).toMatchObject({ state: 'ok', summary: 'running, 3 checks, 0 failing' });
+    installWatch(config, "console.log('running, 3 checks, 1 failing');");
+    minutes = 4;
+    // The line is as old as Health says it is.
+    expect(await says()).toEqual(first);
+    minutes = 6;
+    expect(await says()).toMatchObject({ state: 'degraded', summary: 'running, 3 checks, 1 failing' });
+    installWatch(config);
+    expect(await says()).toMatchObject({ state: 'degraded' });
+    expect(await says(true)).toMatchObject({ state: 'ok' });
+  });
+
+  it('is asked again by each sync while it does not answer', async () => {
+    const config = t3OnlyConfig();
+    const { watch } = createSourceAdapters(config);
+    installWatch(config);
+    const { line } = (await watch.readStatus())!;
+    installWatch(config, 'process.exit(3);');
+    watch.forgetStatus();
+    await expect(watch.readStatus()).rejects.toThrow();
+    await expect(watch.readStatus()).rejects.toThrow();
+    installWatch(config);
+    expect((await watch.readStatus())?.line).toBe(line);
+  });
+});
+
 describe('a tool that is installed but broken', () => {
   it('throws from the adapter, so it is never mistaken for a missing one', async () => {
     const config = t3OnlyConfig({ vaultDir: inHome('notes') });
