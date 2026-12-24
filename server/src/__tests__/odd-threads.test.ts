@@ -2,17 +2,18 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '../db.js';
 import { localHistoryState } from '../adapters/t3-history.js';
-import { closedIn, emptyEvidence, MAX_MARKS, noteWindow } from '../t3-host/asks.js';
+import { closedBy, closedIn, emptyEvidence, MAX_MARKS, noteWindow } from '../t3-host/asks.js';
 import { createHarness, minsAgo } from './fixtures/inbox-harness.js';
 import { anotherMachine, at, cleanUp, database, DONE, dusk, listed, ownHistory, said } from './fixtures/linked-machine.js';
 
 vi.mock('../collectors/health.js', async () => (await import('./fixtures/quiet-sources.js')).quietHealth());
 vi.mock('../collectors/trackers.js', async () => (await import('./fixtures/quiet-sources.js')).quietTrackers('2026-12-20'));
 vi.mock('../services/push.js', async () => (await import('./fixtures/quiet-sources.js')).quietPush());
-// Rules that fail for one text, as a rule nobody knows of yet may: one that reads what a message asks, one that
-// compares the questions of a thread after that, and one that weighs a stored card again.
-const { UNREADABLE, NOT_COMPARED, NOT_WEIGHED } = vi.hoisted(() => ({
-  UNREADABLE: 'in a year that no calendar has', NOT_COMPARED: 'in a colour that no screen has', NOT_WEIGHED: 'in a size that no paper has',
+// Rules that fail for one text, as a rule nobody knows of yet may: two that read what a message asks, in its closing
+// lines and in plain words, one that compares the questions of a thread after that, and one that weighs a stored card again.
+const { UNREADABLE, NOT_HEARD, NOT_COMPARED, NOT_WEIGHED } = vi.hoisted(() => ({
+  UNREADABLE: 'in a year that no calendar has', NOT_HEARD: 'in a tone that no ear hears',
+  NOT_COMPARED: 'in a colour that no screen has', NOT_WEIGHED: 'in a size that no paper has',
 }));
 vi.mock('../collectors/deadlines.js', async (original) => {
   const real = await original<typeof import('../collectors/deadlines.js')>();
@@ -21,6 +22,14 @@ vi.mock('../collectors/deadlines.js', async (original) => {
     return real.itemDeadline(ask, ...rest);
   };
   return { ...real, itemDeadline };
+});
+vi.mock('../collectors/plain-ask.js', async (original) => {
+  const real = await original<typeof import('../collectors/plain-ask.js')>();
+  const readPlainAsk: typeof real.readPlainAsk = (text) => {
+    if (text.includes(NOT_HEARD)) throw new RangeError('Invalid tone');
+    return real.readPlainAsk(text);
+  };
+  return { ...real, readPlainAsk };
 });
 vi.mock('../services/card-dedup.js', async (original) => {
   const real = await original<typeof import('../services/card-dedup.js')>();
@@ -162,7 +171,9 @@ describe('a thread on this computer with something in it that cannot be read', (
 });
 
 describe('a thread on a linked machine', () => {
-  it('keeps no other thread away when a rule fails on a message in it, and is listed as T3 lists it', async () => {
+  it.each([
+    ['the closing lines', asks(`Pick a font ${UNREADABLE}`)], ['the plain words', `Which font should the page have, ${NOT_HEARD}?`],
+  ])('keeps no other thread away when a rule fails on %s of a message in it, and is listed as T3 lists it', async (_, text) => {
     const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const t3 = await anotherMachine();
     const working = { status: 'running', activeRunId: 'run:odd:1', latestRunCompletedAt: null };
@@ -172,7 +183,7 @@ describe('a thread on a linked machine', () => {
     const inbox = await dusk(t3);
     await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['first', 'last']), { timeout: 5000 });
 
-    const odd = said('ask-odd', 'assistant', asks(`Pick a font ${UNREADABLE}`), 5);
+    const odd = said(`ask-odd-${text.length}`, 'assistant', text, 5);
     t3.hold(t3.rows.get('odd')!, [...t3.messages.get('odd')!, odd]);
     expect(t3.live('odd', 'message.updated', odd)).toBe(true);
     t3.hold(listed('new', 'Alpha new'), [said('ask-new', 'assistant', asks('Pick a colour for the new page'), 6)]);
@@ -180,7 +191,7 @@ describe('a thread on a linked machine', () => {
     // It is still the first connection.
     await vi.waitFor(async () => expect([await inbox.cards(), t3.state.sockets]).toEqual([['first', 'last', 'new'], 1]), { timeout: 3000 });
     expect(await inbox.threads()).toEqual(['first', 'last', 'new', 'odd']);
-    expect(log.mock.calls.filter(([line]) => String(line).includes('could not be read'))).toEqual([['[t3] message ask-odd could not be read:', 'RangeError']]);
+    expect(log.mock.calls.filter(([line]) => String(line).includes('could not be read'))).toEqual([[`[t3] message ${odd.id} could not be read:`, 'RangeError']]);
   });
 
   it('keeps its questions as they are when a message in it cannot be read any more, and the inbox says so until the person writes there', async () => {
@@ -250,6 +261,16 @@ describe('a thread on a linked machine', () => {
     expect([localHistoryState(history.config), await unread()]).toEqual(['readable', 1]);
     history.replaces();
     expect([localHistoryState(history.config), await unread()]).toEqual(['unknown', 1]);
+  });
+
+  it('keeps a question in plain words whose message cannot be read any more, and closes one that asks nothing any more', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const closed = (text: string) => {
+      const evidence = emptyEvidence();
+      noteWindow(evidence, [said('ask-odd', 'assistant', text, 5)]);
+      return closedBy({ kind: 'plain', askId: 'ask-odd', askAt: at(1) }, evidence);
+    };
+    expect([closed(`Which font should it have, ${NOT_HEARD}?`), closed('The font is there.')]).toEqual([null, 'superseded_in_t3']);
   });
 
   it('takes the answer to a question that cannot be read any more, as long as its words are the same', () => {

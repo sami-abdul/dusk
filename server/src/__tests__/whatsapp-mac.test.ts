@@ -113,8 +113,10 @@ interface OddRows {
 function addOddRows({ chats = [], messages = [] }: OddRows): void {
   const db = new DatabaseSync(paths.dbPath);
   const chat = db.prepare("INSERT INTO ZWACHATSESSION (Z_PK, ZCONTACTJID, ZPARTNERNAME, ZLASTMESSAGEDATE, ZSESSIONTYPE) VALUES (?, ?, 'Riley Example', ?, 0)");
-  for (const row of chats) chat.run(...row);
   const message = db.prepare('INSERT INTO ZWAMESSAGE (Z_PK, ZCHATSESSION, ZTEXT, ZMESSAGEDATE, ZISFROMME) VALUES (?, ?, ?, ?, ?)');
+  // `run` gives back the number of the new row, and Node.js 26 throws when JavaScript cannot hold it as a number.
+  for (const insert of [chat, message]) insert.setReadBigInts(true);
+  for (const row of chats) chat.run(...row);
   for (const [pk, session, text, date, own = 0] of messages) message.run(pk, session, text, date, own);
   db.close();
 }
