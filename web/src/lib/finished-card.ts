@@ -1,3 +1,4 @@
+import { machineIn } from './open-in-t3';
 import type { FinishedWork, InboxCard } from './types';
 
 /**
@@ -13,8 +14,6 @@ export const isFinishedCard = (cardId: string) => cardId.startsWith(FINISHED_CAR
 
 /** The name of what is finished in a sentence, which has a full stop of its own. */
 export const quoted = (what: string) => `“${what.trim().replace(/\.+$/, '')}”`;
-
-const machineIn = (link: string) => /^t3-thread:\/\/v2\/([^/]+)\//.exec(link)?.[1];
 
 /** `here` is T3's ID of this computer. Only an agent on it can open a file that goes along. */
 export function finishedCard({ id, threadId, thread, link, machine, what, at }: FinishedWork, groupId: string, here: string | undefined): InboxCard {
