@@ -24,6 +24,7 @@ import {
   matchDispatchedReplies,
   PER_THREAD_OPEN_ASK_CAP,
   readT3ChangeMark,
+  forgetKeptThreads,
   t3AlertStillDue,
   t3FilesAtRest,
   resolveStoredCardsFromThreadEval,
@@ -31,6 +32,7 @@ import {
   T3_KEPT_READ_MAX_AGE_MS,
   T3_MARK_TO_COME,
   T3_WATCHED_ROWS_MAX,
+  tellUnread,
   type T3WatchedRows,
   withT3KeptReads,
   type CardMark,
@@ -121,7 +123,10 @@ function isAutomationTaskEnabled(store: Store, taskId: string): boolean {
 
 /** How long a sync that has read T3 still waits for accounts, so its answer holds the quick ones. */
 const ACCOUNTS_GRACE_MS = 2000;
-/** How long a thread on T3's list counts as open. A sync that waited longer for something else asks T3 again. */
+/**
+ * How long the threads on T3's list count as open once all of that read is done. A sync that waited longer for something else asks
+ * T3 again. What is settled while Dusk reads changes T3's files, so the next look finds it.
+ */
 const T3_LIST_PROVES_MS = 2000;
 /** So many reads of T3 in a row may run out of time and change nothing. The next one brings what it can get, and says what it could not. */
 const T3_LATE_READS = 5;
@@ -169,6 +174,10 @@ export class SyncEngine {
   environmentHealth?: () => T3Health;
   /** The plan picked for tidying while it cannot run. */
   tidyingFault?: (subscriptions: readonly SubscriptionStatus[]) => TidyingFault | null;
+  /** When tidying last ran or was changed. */
+  tidyingUpdatedAt?: () => string | null;
+  /** Whether tidying runs now. */
+  tidies?: () => boolean;
   /** WhatsApp on the Mac: the chats the user chose, as Comms conversations. */
   whatsapp?: Pick<WhatsAppIntake, 'collect' | 'keepChosen'> & Partial<Pick<WhatsAppIntake, 'health'>>;
   /** Accounts linked in Settings, Connectors. Their items and sign-in alerts reach Needs You. */
@@ -217,8 +226,8 @@ export class SyncEngine {
   private lastT3DbSignature: string | null = null;
   /** The last one that pages with an open conversation were told of. */
   private toldT3DbSignature: string | null = null;
-  /** When T3's thread list was last asked for. */
-  private t3ListedAt = -Infinity;
+  /** When the last read of T3 ended, which has the list of its threads. */
+  private t3ReadAt = -Infinity;
   /** When the last read of T3 began. */
   private t3ReadFrom = '';
   /** How many reads of T3 in a row ran out of time. */
@@ -444,7 +453,8 @@ export class SyncEngine {
       // First, because Tailscale can take seconds to answer, and the read below is the last word on the card.
       await this.push.recheck?.();
       const requestId = card.metadata?.t3RuntimeRequest ? String((card.metadata.t3RuntimeRequest as { turnItemId?: unknown }).turnItemId ?? '') : null;
-      const now = await t3AlertStillDue(this.config, { threadId: card.threadId!, requestId }).catch(() => 'unreadable' as const);
+      const answered = this.store.answeredThreads().has(card.threadId!);
+      const now = await t3AlertStillDue(this.config, { threadId: card.threadId!, requestId, answered }).catch(() => 'unreadable' as const);
       if (now !== 'due') return false;
     }
     return this.push.notifyForCard(card);
@@ -937,6 +947,7 @@ export class SyncEngine {
         Boolean(t3Res.metadataUnavailable) ||
         t3Res.coverage.threadsOmitted > 0 ||
         t3Res.coverage.messageWindowsTruncated > 0 ||
+        Boolean(t3Res.coverage.threadsUnread) ||
         actualAsksOmitted > 0,
     };
     this.store.setMeta('t3_coverage', JSON.stringify(reconciledCoverage));
@@ -1049,16 +1060,29 @@ export class SyncEngine {
             resolvedCardIds.set(cardId, resolvedAt);
           }
         } else {
-          const evalResult = await evaluateT3ThreadAsksAsync({
-            threadId: tid,
-            threadTitle: cards[0]?.threadTitle ?? tid,
-            messages: evalInput.messages,
-            dispatches: mergedDispatches,
-            storedCards: cards,
-            doneRuleFrom: evalInput.doneRuleFrom,
-            cardMarks: evalInput.cardMarks,
-            metadataUnavailable: evalInput.metadataUnavailable,
-          });
+          let evalResult: ThreadAskEvalResult;
+          try {
+            evalResult = await evaluateT3ThreadAsksAsync({
+              threadId: tid,
+              threadTitle: cards[0]?.threadTitle ?? tid,
+              messages: evalInput.messages,
+              dispatches: mergedDispatches,
+              storedCards: cards,
+              doneRuleFrom: evalInput.doneRuleFrom,
+              cardMarks: evalInput.cardMarks,
+              metadataUnavailable: evalInput.metadataUnavailable,
+            });
+          } catch (error) {
+            // A rule failed on a card from before what was read. The cards and drafts of this thread stay as they are,
+            // and the next pass reads it whole again, since what is older was not weighed.
+            tellUnread(`thread ${tid}`, error);
+            t3Res.coverage.threadsUnread = (t3Res.coverage.threadsUnread ?? 0) + 1;
+            threadEvalInputs.delete(tid);
+            t3Res.latestDoneAtByThread.delete(tid);
+            for (const id of evalInput.evalResult?.finishedDraftIds ?? []) t3Res.finishedDraftIds?.delete(id);
+            t3Res.readWhole?.delete(tid);
+            continue;
+          }
           if (hasNewDispatches) {
             refreshedEvalByThread.set(tid, evalResult);
           }
@@ -1096,16 +1120,18 @@ export class SyncEngine {
     this.store.retireSupersededThreadDrafts(t3Res.draftComms, doneAt, t3Res.finishedDraftIds);
   }
 
-  private reconcileSettlements(t3Res: T3CollectionResult): void {
+  private reconcileSettlements(t3Res: T3CollectionResult, requests: readonly RuntimeCard[]): void {
     // collectFromT3 only includes unsettled projection rows, and lastActivityAt
     // is the thread's updated_at. A pass already reading at settle time cannot
     // attest to reopening, even if the source clock is ahead of this process.
     if (!t3Res.t3Error && this.localSettlements.size) {
-      for (const row of t3Res.workstreams) {
-        const settledAt = this.localSettlements.get(row.threadId);
-        if (settledAt !== undefined && !this.settledDuringSync.has(row.threadId) &&
-            Date.parse(row.lastActivityAt) > settledAt) {
-          this.localSettlements.delete(row.threadId);
+      const active = t3Res.workstreams.map((row) => ({ id: row.threadId, at: row.lastActivityAt }));
+      // An agent's own thread is not among those rows. What T3 asks in it shows that it is open again.
+      const asking = requests.map((card) => ({ id: card.threadId, at: card.askCreatedAt }));
+      for (const { id, at } of [...active, ...asking]) {
+        const settledAt = this.localSettlements.get(id);
+        if (settledAt !== undefined && !this.settledDuringSync.has(id) && Date.parse(at) > settledAt) {
+          this.localSettlements.delete(id);
         }
       }
     }
@@ -1367,7 +1393,6 @@ export class SyncEngine {
 
   /** What T3's threads wait for and say. The first questions of both go to the history reader in one start. */
   private async readT3(dispatchedReplies: ReturnType<Store['getRecentDispatchedReplies']>) {
-    this.t3ListedAt = performance.now();
     this.t3ReadFrom = new Date().toISOString();
     const requests = collectT3RuntimeRequests(this.config);
     // What was typed since a question that still waits, and what led to a DONE since, can lie before the newest messages.
@@ -1392,10 +1417,12 @@ export class SyncEngine {
         storedOpenCardsByFingerprint: this.collectStoredOpenCardsForCap(),
         doneRuleFrom: this.store.doneRuleFrom(),
         readUntil,
+        answeredThreads: this.store.answeredThreads(),
         insists,
       }
     );
     const runtime = await requests;
+    this.t3ReadAt = performance.now();
     this.t3LateReads = t3Res.late || runtime.late ? this.t3LateReads + 1 : 0;
     // A part that is still missing now counts as one that cannot be read.
     if (insists) t3Res.late = runtime.late = false;
@@ -1403,17 +1430,19 @@ export class SyncEngine {
   }
 
   /**
-   * Closes the cards of those threads that T3 says are closed, or not a person's own. A list read a moment ago
-   * proves its threads open.
+   * Closes the cards of those threads that T3 says are closed, or not a person's own. In an agent's thread what T3
+   * itself waits for stays. A list read a moment ago proves its threads open.
    */
   private async closeInactive(t3Res: T3CollectionResult, threadIds: readonly string[]): Promise<void> {
-    const isNew = performance.now() - this.t3ListedAt < T3_LIST_PROVES_MS;
+    const isNew = performance.now() - this.t3ReadAt < T3_LIST_PROVES_MS;
     const listed = new Set(isNew ? t3Res.workstreams.map((workstream) => workstream.threadId) : []);
-    const { settled, nonUser, settledAt = new Map() } =
-      await findInactiveThreadIds(this.config, threadIds.filter((id) => !listed.has(id)));
+    const { settled, nonUser, agents, settledAt = new Map() } =
+      await findInactiveThreadIds(this.config, threadIds.filter((id) => !listed.has(id)), this.store.answeredThreads());
     for (const threadId of settled) this.settledDuringSync.add(threadId);
     this.store.pruneCardsForThreadIds(settled, 'settled_in_t3', settledAt);
-    if (!t3Res.t3Error) this.store.pruneCardsForThreadIds(nonUser, 'non_user_thread_filtered', new Map());
+    if (t3Res.t3Error) return;
+    this.store.pruneCardsForThreadIds(nonUser, 'non_user_thread_filtered', new Map());
+    this.store.pruneCardsForThreadIds(agents, 'non_user_thread_filtered', new Map(), true);
   }
 
   private async runFastT3Pass(
@@ -1469,7 +1498,7 @@ export class SyncEngine {
       }
 
       const rules = this.store.listRules();
-      this.reconcileSettlements(t3Res);
+      this.reconcileSettlements(t3Res, runtime.cards);
       if (!runtime.error) {
         this.liveRequests = new Map(
           runtime.cards
@@ -1612,11 +1641,11 @@ export class SyncEngine {
    * Only the 30-second timer passes `cached`: its T3 reads reuse the answers kept against an unchanged
    * fingerprint, and it has no use for the state. A sync a person or an event asks for reads T3 again
    * and returns the state after it. `accounts: false` is for what happened in T3 and says nothing about
-   * an account.
+   * an account. `everything` is for the person who presses Sync: nothing that is kept counts for them.
    */
   syncNow(notifyPush: boolean, opts: { cached: true }): Promise<void>;
-  syncNow(notifyPush?: boolean, opts?: { cached?: false; accounts?: boolean }): Promise<DashboardSnapshot>;
-  async syncNow(notifyPush = true, opts?: { cached?: boolean; accounts?: boolean }): Promise<DashboardSnapshot | void> {
+  syncNow(notifyPush?: boolean, opts?: { cached?: false; accounts?: boolean; everything?: boolean }): Promise<DashboardSnapshot>;
+  async syncNow(notifyPush = true, opts?: { cached?: boolean; accounts?: boolean; everything?: boolean }): Promise<DashboardSnapshot | void> {
     await this.syncAll(notifyPush, opts);
     if (!opts?.cached) return this.buildSnapshot();
   }
@@ -1643,8 +1672,12 @@ export class SyncEngine {
     void this.syncAll(false).catch((err) => console.warn(`[sync] sync ${when} failed:`, err));
   }
 
-  private async syncAll(notifyPush: boolean, { cached = false, accounts = true } = {}): Promise<void> {
+  private async syncAll(notifyPush: boolean, { cached = false, accounts = true, everything = false } = {}): Promise<void> {
     const startedAt = performance.now();
+    if (everything) {
+      forgetKeptThreads(this.config);
+      this.adapters.watch.forgetStatus();
+    }
     const reads = accounts ? this.accountReads.start({ notify: notifyPush, timed: cached }) : null;
     await this.runOrJoinPass(notifyPush, cached);
     if (!reads || this.closing) return;
@@ -2260,7 +2293,7 @@ export class SyncEngine {
 
     // Read fresh preference rules AFTER slow async collectors complete so mid-sync rule edits are never undone
     const rules = this.store.listRules();
-    this.reconcileSettlements(t3Res);
+    this.reconcileSettlements(t3Res, runtime.cards);
     const activeRequests = runtime.cards.filter((card) => !this.settledDuringSync.has(card.threadId));
     // Requests there was no time to read keep their links and codes.
     if (!runtime.late) {
@@ -2364,13 +2397,12 @@ export class SyncEngine {
         rules
       );
       const keepManual = Boolean(card.manualPriorityOverride) && evaluated.appliedRuleIds.length === 0;
-      this.store.updateCardPriorityAndScore(
-        card.id,
-        keepManual ? card.priority : evaluated.priority,
-        keepManual ? card.score : evaluated.score,
-        evaluated.appliedRuleIds,
-        keepManual
-      );
+      const { priority, score } = keepManual ? card : evaluated;
+      // A write makes a card newer than the one a page shows, so one that the rules leave as it is gets none.
+      if (priority !== card.priority || score !== card.score || keepManual !== Boolean(card.manualPriorityOverride) ||
+        evaluated.appliedRuleIds.join() !== card.appliedRuleIds.join()) {
+        this.store.updateCardPriorityAndScore(card.id, priority, score, evaluated.appliedRuleIds, keepManual);
+      }
       if (!isCapped && evaluated.status !== card.status) {
         this.store.updateCardStatus(card.id, evaluated.status, {
           resolutionNote: evaluated.status === 'hidden' ? 'suppressed_by_rule' : null,
@@ -2431,7 +2463,10 @@ export class SyncEngine {
     const subscriptions = this.store.listSubscriptions();
     const tidyingFault = this.tidyingFault?.(subscriptions);
     const trackers = outsideHidden(allTrackers, hidden);
-    const rules = outsideHidden(allRules, hidden);
+    const groupOf = this.threadGroups();
+    // A rule about a thread names it, so it stands where the thread does, or else where it stood last.
+    const rules = hidden.size === 0 ? allRules : allRules.filter(({ matchField, matchValue, groupId }) =>
+      !isHidden({ groupId: (matchField === 'thread_id' ? groupOf(matchValue) : null) ?? groupId }, hidden));
     const recentAudit = this.store.listRecentAudit(30, hiddenIds);
 
     const openCards = cards.filter((c) => c.status === 'open');
@@ -2447,7 +2482,6 @@ export class SyncEngine {
 
     const coverage = this.store.getMeta('t3_coverage');
     // A hidden group's runs stay out too: their thread and run IDs would name its work.
-    const groupOf = this.threadGroups();
     const activeRunsByThread = Object.fromEntries(
       [...this.activeRunsByThread].filter(([threadId]) => !hidden.size || !isHidden({ groupId: groupOf(threadId) }, hidden))
     );
@@ -2482,6 +2516,8 @@ export class SyncEngine {
       health,
       ...(t3 ? { t3 } : {}),
       ...(tidyingFault ? { tidyingFault } : {}),
+      tidyingUpdatedAt: this.tidyingUpdatedAt?.() ?? null,
+      ...(this.tidies?.() ? { tidying: true as const } : {}),
       subscriptions,
       trackers,
       rules,

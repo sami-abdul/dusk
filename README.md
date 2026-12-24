@@ -39,11 +39,14 @@ The command builds Dusk and starts it, which takes a few minutes. It ends with t
 Dusk begins with a sample inbox to try. Then choose **Set up mine**:
 
 1. Dusk connects to T3 Code.
-2. You pick a plan for tidying. A plan is the subscription your agents run on, such as Claude or ChatGPT. Tidying closes cards that no longer need you and sums up who waits for you. Without it nothing goes to a plan, and you close more cards yourself.
+2. You pick a plan for tidying. A plan is the subscription your agents run on, such as Claude or ChatGPT. Tidying sorts your work, closes cards that no longer need you and sums up who waits for you. Without it nothing goes to a plan, Dusk sorts only by T3 project, and you close more cards yourself.
 3. You connect the tools you use: GitHub, GitLab, Linear, Jira, Plane, Slack, Missive and, on a Mac, WhatsApp.
-4. Dusk shows what comes in. You turn on alerts in your browser and choose when they may come.
+4. Dusk shows what you work on, sorted into groups. You rename, move or merge what is not right, and dismiss what is over.
+5. You turn on alerts in your browser and choose when they may come.
 
 **Skip** leaves the rest for later. You find it again in **Settings** under **Run setup again**.
+
+Dusk shows your own threads and not those that agents open for each other. To T3, a script or an agent that types `t3 thread start` looks like you, so what it asks shows up too. [Which threads show up](docs/t3.md#which-threads-show-up) has the whole rule.
 
 [What Dusk can do](docs/features.md) goes through the screens.
 
@@ -151,4 +154,7 @@ If none of this helps, [open an issue](https://github.com/sami-abdul/dusk/issues
 - [Settings](docs/settings.md)
 - [Install by hand, keep Dusk running, bring an old copy up to date](docs/running.md)
 - [Work on the code](docs/development.md)
-- [The work of others in Dusk](NOTICES.md)
+
+## Licence
+
+Dusk is under the [MIT License](LICENSE), so anybody may use it, change it and pass it on together with that text. The parts made by others keep their own licences, the logos of tools and plans belong to the companies they name, and [NOTICES.md](NOTICES.md) lists them all.
