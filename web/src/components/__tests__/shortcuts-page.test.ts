@@ -29,9 +29,13 @@ it('the list leaves out the keys that do nothing on the open card', () => {
   const reply = 'Reply: R /, ↵, ⇧↵, ↑, Esc, Hold Space';
   expect(shortcutsFor(null)).toBe(SHORTCUT_GROUPS);
   expect(keysOn({})).toEqual([queue, questions, reply]);
-  // Below these there is no question to decide: a draft, and what T3 itself asks in a form.
+  // Below a draft there is no question to decide.
   expect(keysOn({ kind: 'outbound_draft' })).toEqual([queue, reply]);
-  expect(keysOn({ metadata: { t3RuntimeRequest: { kind: 'user_input_request', question: 'Which one?' } } })).toEqual([queue, reply]);
+  // A question of T3 itself is answered in its form, with and without a link. An approval still has the reply box.
+  const asked = (kind: string) => keysOn({ metadata: { t3RuntimeRequest: { kind } } });
+  expect(asked('user_input_request')).toEqual([queue]);
+  expect(asked('approval_request')).toEqual([queue, reply]);
+  expect(keysOn({ metadata: { environment: { request: true } } })).toEqual([queue]);
   // No agent reads an answer to these: the items of a tracker have rows of their own, and a linked account is answered there.
   expect(keysOn({ kind: 'tracker_triage', source: undefined, threadId: null, metadata: { trackerItemIds: ['item-1'] } })).toEqual([queue]);
   expect(keysOn({ kind: 'linked_item', source: undefined, threadId: null, channel: 'GitHub' })).toEqual([queue]);

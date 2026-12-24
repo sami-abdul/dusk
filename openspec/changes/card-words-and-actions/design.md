@@ -13,6 +13,7 @@
 | **Yes or no, and the agent waits** (`Default: wait` or `none`) | The question. Under it "The agent waits for your answer", with its reason if it gave one | **Approve**, **Answer**, **Not now** | Approve shows the words, Send posts them. The word "wait" is never sent as an answer | As above |
 | **Open question** | The same | **Answer**, **Not now**. No Approve, because a yes answers nothing | As above | As above |
 | **Several questions** | The first one still open, and how many there are | The same per question. **Take all defaults** only when every default can be undone | One message with all answers | Answered ones show the answer. The card closes with the last one |
+| **Question in T3's own form** | The question in the agent's words | The form: the agent's choices, a field for an own answer, **Send answer** | T3's own answer | Closed when T3 is done with it, with the answer. Made in `one-kind-of-card` |
 | **Approval** (T3) | What the agent wants to run | **Allow**, **Deny** | T3's own answer | Closed when T3 has it. Made in `one-kind-of-card` |
 | **Failed run** | What the agent needs to go on, or "The run stopped" with the reason when it asks nothing. Small above it: "Failed run" | As the question it asks. The reply box says that a reply starts the agent again | Posts to the same thread | As a question. One turn makes one card, also when the run failed and the agent asked |
 | **Draft to send** | "Send this to Dana Reyes on WhatsApp" | **Copy** | Puts the text on the clipboard. Nothing is sent | "Copied" |

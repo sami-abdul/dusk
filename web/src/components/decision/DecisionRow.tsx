@@ -247,7 +247,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           )}
 
           </div>
-          <div className={cn('flex shrink-0 flex-wrap items-center @2xl:max-w-[52%] @2xl:justify-end', roomy ? 'gap-2' : 'gap-1.5')}>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5 @2xl:max-w-[52%] @2xl:justify-end">
             {choices.map((choice) => {
               const selected = draft.choice === choice;
               const inPlace = choice === 'default' && onTake !== undefined;
@@ -270,7 +270,8 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                   key={choice}
                   type="button"
                   size={roomy ? 'default' : 'compact'}
-                  className={cn(roomy && 'h-11 px-3.5', inPlace && 'w-full')}
+                  // Narrow enough that the three of a default stand in one line on most phones
+                  className={cn(roomy && 'h-11 px-3', inPlace && 'w-full')}
                   variant={selected ? 'primary' : 'tertiary'}
                   aria-pressed={selected}
                   data-choice-button={choice}

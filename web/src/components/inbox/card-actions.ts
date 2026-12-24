@@ -1,4 +1,4 @@
-import { parseT3RuntimeRequest } from '@/components/inbox/SecretRequestBanner';
+import { asksInT3 } from '@/components/inbox/T3Question';
 import { tomorrowMorningIso } from '@/lib/api';
 import { cardFace } from '@/lib/card-kinds';
 import type { Source } from '@/lib/environments-api';
@@ -38,5 +38,4 @@ export function answeredElsewhere({ metadata }: InboxCard, typed: boolean): Sour
  * its own, and what T3 itself asks has its form.
  */
 export const listsDecisions = (card: InboxCard): boolean =>
-  card.status === 'open' && card.items.length > 0 && cardFace(card).agent && card.kind !== 'outbound_draft' &&
-  !parseT3RuntimeRequest(card.metadata);
+  card.status === 'open' && card.items.length > 0 && cardFace(card).agent && card.kind !== 'outbound_draft' && !asksInT3(card);

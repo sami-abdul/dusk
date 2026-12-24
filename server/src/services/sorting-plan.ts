@@ -39,23 +39,26 @@ export function sortingPlan({ config, onboarding, automation }: SortingPlanDeps)
 }
 
 /**
- * Whether the plan that may sort is still the same one. Two T3 profiles can each have a plan of the same
- * ID, and a pick made before T3 named its profile goes to the first one it names.
+ * Whether the same plan may still sort with the same model, or none may for the same reason. Two T3 profiles can
+ * each have a plan of the same ID, and a pick made before T3 named its profile goes to the first one it names.
  */
 function sameSorter(before: SortingPlan, now: SortingPlan): boolean {
-  return before.plan !== null && now.plan !== null && before.plan.providerInstanceId === now.plan.providerInstanceId
-    && (before.profile === now.profile || before.profile === 'local');
+  if (!before.plan || !now.plan) return !before.plan && !now.plan && before.why === now.why;
+  const { plan, profile } = before;
+  return (['providerInstanceId', 'model', 'effort'] as const).every((key) => plan[key] === now.plan[key]) && (profile === now.profile || profile === 'local');
 }
 
 /**
- * Answers with what to call after every save that can change which plan may sort. As soon as one may
- * that could not before, `sort` runs, so the work is sorted by the time the person comes to it.
+ * Answers with what to call after every save that can change which plan may sort. `changed` runs when another
+ * plan or model may than before, or none any more. So the work is sorted by the time the person comes to it, and
+ * nothing goes on that they turned off.
  */
-export function sortOnceAgreed(deps: SortingPlanDeps, sort: () => void): () => void {
+export function watchSorter(deps: SortingPlanDeps, changed: () => void): () => void {
   let before = sortingPlan(deps);
   return () => {
     const now = sortingPlan(deps);
-    if (now.plan && !sameSorter(before, now)) sort();
+    const isSame = sameSorter(before, now);
     before = now;
+    if (!isSame) changed();
   };
 }

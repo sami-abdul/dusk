@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { questionsMark, readQuestions } from '@dusk/shared/t3-asks';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { ThreadRows } from '@/components/inbox/PhoneCardHead';
 import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
@@ -28,19 +29,22 @@ const linked = (channel: string, threadLink: string | null, metadata = {}) =>
   without({ kind: 'linked_item', title: 'Waiting for your review: Colours of the shop', channel, sender: 'dana-reyes', threadLink, metadata });
 const alert = (patch: Partial<InboxCard>) => without({ kind: 'connector_alert', source: 'health', channel: 'Health', sender: 'Studio', ...patch });
 
-const REQUEST = { requestId: 'request-1', nativeAnswerSupported: true };
+const REQUEST = { requestId: 'request-1', type: 'user_input_request' };
+const QUESTIONS = readQuestions([{ id: 'shelf', question: 'Which shelf goes first?', options: [{ label: 'The upper one', description: '' }] }])!;
+const ASKED = { requestId: 'request-1', mark: questionsMark('request-1', QUESTIONS), questions: QUESTIONS };
 const PULL = 'https://github.com/northwind/shop/pull/7';
 
 /**
- * Every kind of card: the word for it, and all of these that it has to offer: a list of its `questions`, a reply `box`, a `tip` to
- * connect a tool that it names, and the button to where it is answered instead.
+ * Every kind of card: the word for it, and all of these that it has to offer: a list of its `questions`, the `form` that T3 asks
+ * with, a reply `box`, a `tip` to connect a tool that it names, and the button to where it is answered instead.
  */
 const TABLE: [string, InboxCard, kind: string, offers: string[]][] = [
   ['an agent that asks', card(), 'Question', ['questions', 'box', 'tip']],
   ['a message to somebody', card({ kind: 'outbound_draft', items: [], metadata: { draftBody: 'Hi Dana.', draftContact: 'Dana Reyes', draftChannel: 'email' } }), 'Draft to send', ['box', 'tip']],
   ['a sign-in that an agent waits for', card({ kind: 'auth_grant', items: [item('Sign in to the registry')] }), 'Sign-in or access', ['questions', 'box', 'tip']],
-  ['a question in a form of T3', card({ metadata: { t3RuntimeRequest: { ...REQUEST, type: 'user_input_request', question: 'Which one?' } } }), 'Question', ['box', 'tip']],
-  ['a command that needs a yes', card({ kind: 'auth_grant', metadata: { t3RuntimeRequest: { ...REQUEST, type: 'approval_request', command: 'npm test' } } }), 'Approval', ['box', 'tip']],
+  ['a question in a form of T3', card({ metadata: { t3RuntimeRequest: REQUEST, t3Question: ASKED } }), 'Question', ['form', 'tip']],
+  ['a question that only T3 can show', card({ metadata: { t3RuntimeRequest: REQUEST } }), 'Question', ['tip', 'Open in T3']],
+  ['a command that needs a yes', card({ kind: 'auth_grant', metadata: { t3RuntimeRequest: { ...REQUEST, type: 'approval_request', command: 'npm test' } } }), 'Approval', ['box', 'tip', 'Open in T3 to approve or deny']],
   ['a pull request to merge', card({ kind: 'pr_review', summary: 'Merge pull request 7?', items: [item('Merge pull request 7?')] }), 'Pull request', ['questions', 'box']],
   ['a deploy that names no pull request', card({ kind: 'pr_review', summary: 'Deploy the shop?', items: [item('Deploy the shop?')] }), 'Question', ['questions', 'box']],
   ['a run that failed', card({ kind: 'failed_run', items: [] }), 'Failed run', ['box', 'tip']],
@@ -91,9 +95,10 @@ describe('what a card is and what it has to offer', () => {
     expect(cardFace(c).kind).toBe(kind);
     for (const phone of [false, true]) {
       const html = page(c, phone);
-      const there = [...html.matchAll(/<(a|button)[^>]*>(?:(?!<\/\1>).)*<\/\1>/gs)].map(([button]) => text(button)).filter((words) => /^(Open (on|in) (?!T3)|Reply in )/.test(words));
+      const there = [...html.matchAll(/<(a|button)[^>]*>(?:(?!<\/\1>).)*<\/\1>/gs)].map(([button]) => text(button)).filter((words) => /^(Open (on|in) |Reply in )/.test(words));
       expect([
         ...(html.includes('data-decision-panel') ? ['questions'] : []),
+        ...(html.includes('data-question-form') ? ['form'] : []),
         ...(html.includes('data-prompt-composer') ? ['box'] : []),
         ...(html.includes('data-connector-nudge=') ? ['tip'] : []),
         ...there,
