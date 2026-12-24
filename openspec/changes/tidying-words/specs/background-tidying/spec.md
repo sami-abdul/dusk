@@ -19,8 +19,8 @@ What a person reads about tidying in Settings, in Needs You and in the list of r
 - **WHEN** the program of the plan stops with an error or gives no answer in time
 - **THEN** the list of runs says "The plan gave no answer in time, or its program stopped with an error."
 
-#### Scenario: A program that is not there
-- **WHEN** the program of the plan cannot be started
+#### Scenario: A program that does not start
+- **WHEN** the program of the plan is there and cannot be started
 - **THEN** the list of runs says "Tidying could not start this plan. Check it in T3, or pick another plan."
 
 #### Scenario: Update from an earlier version

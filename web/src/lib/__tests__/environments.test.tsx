@@ -12,7 +12,7 @@ import { CardDetail } from '@/components/inbox/CardDetail';
 import * as toastModule from '@/components/liquid-glass/glass-toast';
 import { linkedMachine, machine, setupMap } from '@/components/onboarding/__tests__/fixtures';
 import {
-  byAttr, byType, call, click, findAll, json, mount, reply, settle, stubWindow, type, unmountAll, type Mounted, type Props,
+  byAttr, byType, call, click, findAll, json, mount, press, reply, settle, stubWindow, target, type, unmountAll, type Mounted,
 } from '@/components/onboarding/__tests__/harness';
 import { Tabs } from '@/components/ui/tabs';
 import { MACHINES_MOVING_MS } from '@/hooks/use-machines';
@@ -42,7 +42,7 @@ const laptop: Machine = {
 const here = machine();
 const paired = machine({ environmentId: 'env-studio', label: 'Studio', source: 'paired', connection: overTailscale });
 const attic = linkedMachine('Attic');
-const asleep = linkedMachine('Barn', { state: 'asleep', reason: 'Asleep or offline. Wake it, then try again.' });
+const asleep = linkedMachine('Barn', { state: 'asleep', reason: 'Asleep, offline, or T3 is closed there. Check it, then try again.' });
 
 const listOf = (...environments: Machine[]): MachineList => ({
   environments, links: [], profile: { state: 'bound', boundEnvironmentId: laptop.id, message: null },
@@ -100,7 +100,7 @@ describe('Connections', () => {
     const html = (await open()).markup();
     for (const text of ['Your T3 machines', '2 of 4 connected', 'Laptop', 'This device', 'Studio', 'Connected over Tailscale',
       'Attic', 'Connects over Tailscale. After that, T3 Connect works too, if it is on there.', 'Barn',
-      'Asleep or offline. Wake it, then try again.', 'A green line is the route in use.']) {
+      'Asleep, offline, or T3 is closed there. Check it, then try again.', 'A green line is the route in use.']) {
       expect(html).toContain(text);
     }
     expect(html).toContain('aria-label="Connect, Attic"');
@@ -380,8 +380,8 @@ describe('a card from another machine', () => {
     };
 
     /** The box under the conversation of a card. */
-    const openBox = (card: InboxCard) =>
-      mount(() => LinkedReply({ card, decision: useDecisionDraft(card), threadUrl: null, onSnapshot: () => {} }));
+    const openBox = (card: InboxCard, keysEnabled = true) =>
+      mount(() => LinkedReply({ card, keysEnabled, decision: useDecisionDraft(card), threadUrl: null, onSnapshot: () => {} }));
 
     /** A card on the page. The server gives the answers in turn, and `sent` holds what the page asked of it. */
     const opened = async (answers: (Response | Error)[], first = askCard()) => {
@@ -400,7 +400,7 @@ describe('a card from another machine', () => {
       const open = () => mount(() => {
         const [, count] = useState(0);
         now.redraw = () => count((n) => n + 1);
-        return LinkedReply({ card: now.card, decision: useDecisionDraft(now.card), threadUrl: null, onSnapshot: shown });
+        return LinkedReply({ card: now.card, keysEnabled: true, decision: useDecisionDraft(now.card), threadUrl: null, onSnapshot: shown });
       });
       return { sent, told, shown, now, open, page: await open() };
     };
@@ -410,6 +410,27 @@ describe('a card from another machine', () => {
       await click(button(page, 'Review reply'));
       await click(button(page, last));
     };
+
+    it('gets the caret with R or /, unless something else has the keyboard, and gives the keys back with Esc', async () => {
+      vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+      const win = stubWindow();
+      const field = { focus: vi.fn(), setSelectionRange: vi.fn(), blur: vi.fn() };
+      const typed = async (keysEnabled: boolean, at: 'none' | 'input') => {
+        const page = await openBox(askCard(), keysEnabled);
+        (box(page).ref as { current: unknown }).current = field;
+        const acted: boolean[] = [];
+        for (const key of ['r', '/']) acted.push((await press(win, 'keydown', { key, target: target(at) })).prevented);
+        await call(box(page).onKeyDown, { key: 'Escape', currentTarget: field });
+        await unmountAll();
+        return acted;
+      };
+      expect(await typed(false, 'none')).toEqual([false, false]);
+      expect(await typed(true, 'input')).toEqual([false, false]);
+      expect(field.focus).not.toHaveBeenCalled();
+      expect(await typed(true, 'none')).toEqual([true, true]);
+      expect(field.focus).toHaveBeenCalledTimes(2);
+      expect(field.blur).toHaveBeenCalledTimes(3);
+    });
 
     it('sends a reply as every other card does, for the ask the card shows, which may be newer than the card', async () => {
       const answered = taken({ ...askCard(), status: 'done' });
