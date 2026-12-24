@@ -135,7 +135,7 @@ A person's browser gets into Dusk by itself, whichever page is open in it. The s
 
 #### Scenario: A link to Dusk
 
-- **WHEN** a person follows a link to Dusk from another site, with any address after the host
+- **WHEN** a person follows a link to Dusk from another site, with any address after the host outside the API
 - **THEN** Dusk opens as usual and changes nothing
 
 #### Scenario: The way back from a sign-in

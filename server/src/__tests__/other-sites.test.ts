@@ -46,7 +46,13 @@ describe('Pages of other sites', () => {
       expect(res.statusCode, url).toBe(status);
       expect(res.headers['content-security-policy'], url).toContain("frame-ancestors 'none'");
       expect(res.headers['x-frame-options'], url).toBe('DENY');
+      expect(res.headers['cross-origin-resource-policy'], url).toBe('same-origin');
     }
+    const stream = await fetch(`${await app.listen({ port: 0, host: '127.0.0.1' })}/api/events`);
+    expect(stream.headers.get('content-type')).toBe('text/event-stream');
+    expect(stream.headers.get('x-frame-options')).toBe('DENY');
+    expect(stream.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+    await stream.body!.cancel();
   });
 
   it('run no route, also when they come from another port of this computer', async () => {

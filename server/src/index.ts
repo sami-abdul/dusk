@@ -448,6 +448,8 @@ const OPEN_ROUTES: ReadonlySet<string> = new Set([
   `GET ${SIGN_IN_RETURN_ROUTE}`,
 ]);
 const OAUTH_CALLBACK_ROUTE = '/api/connectors/:id/oauth/callback';
+/** A browser shows an answer with these in no frame of another page, and loads it there as no picture or script. */
+const NOT_FOR_OTHER_PAGES = { 'X-Frame-Options': 'DENY', 'Cross-Origin-Resource-Policy': 'same-origin' };
 
 function computeSessionCookieValue(apiToken: string): string {
   return crypto.createHmac('sha256', apiToken).update('command-inbox-session-v1').digest('hex');
@@ -1268,8 +1270,7 @@ export async function createApp(opts?: {
   app.addHook('onSend', async (_req, reply, payload) => {
     const policy = String(reply.getHeader('content-security-policy') ?? "frame-src 'none'");
     if (!policy.includes('frame-ancestors')) reply.header('Content-Security-Policy', `${policy}; frame-ancestors 'none'`);
-    reply.header('X-Frame-Options', 'DENY');
-    reply.header('Cross-Origin-Resource-Policy', 'same-origin');
+    reply.headers(NOT_FOR_OTHER_PAGES);
     return payload;
   });
   compressAnswers(app);
@@ -2340,6 +2341,8 @@ export async function createApp(opts?: {
       return reply.code(429).send({ error: 'Too many active event streams' });
     }
     reply.hijack();
+    // No hook sees this answer.
+    for (const [name, value] of Object.entries(NOT_FOR_OTHER_PAGES)) reply.raw.setHeader(name, value);
     // A page from before an update of the server names nothing and gets whole states, as it knows them.
     const { changes, since } = req.query as { changes?: unknown; since?: unknown };
     pages.open(req.raw, reply.raw, { changes: changes === '1', since });
