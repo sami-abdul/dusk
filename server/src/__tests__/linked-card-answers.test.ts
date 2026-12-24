@@ -365,7 +365,9 @@ describe('The card of a linked machine', () => {
     await vi.waitFor(() => expect(cardOf(t3, inbox).buriedTurns).toBe(1), { timeout: 5000 });
     // Asked again after that, it is a question of its own.
     for (let times = 1; times <= 2; times++) expect(await ask('And on a phone?')).toMatchObject({ status: 200, ok: true });
-    expect(t3.answers()).toEqual(['What does it look like now?', 'And on a phone?', expect.stringMatching(/Pick a colour[\s\S]*And on a phone\?$/)]);
+    // Both times it says what it is about, because the agent began a run for the first question since its ask.
+    const phone = expect.stringMatching(/Pick a colour[\s\S]*And on a phone\?$/);
+    expect(t3.answers()).toEqual(['What does it look like now?', phone, phone]);
     expect(cardOf(t3, inbox).status).toBe('open');
   });
 
