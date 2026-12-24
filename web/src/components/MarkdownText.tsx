@@ -5,7 +5,7 @@ function renderInline(text: string, keyPrefix: string, plainLinks = false): Reac
   const nodes: ReactNode[] = [];
   // Matches: `code`, **bold**, *italic*, [label](url), or bare https?://url
   const tokenRe =
-    /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[([^[\]]+)\]\(([^)\s]{1,4000})\)|(https?:\/\/[^\s<>)`"]+))/g;
+    /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[([^[\]]+)\]\(([^)\s]{1,2000})\)|(https?:\/\/[^\s<>)`"]+))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let idx = 0;

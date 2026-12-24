@@ -67,6 +67,21 @@ export function stripDraftBlock(body: string, draft: string): string {
   return body;
 }
 
+/** The lines of a text, and whether each stands in a fenced block. The marks of the block count as in it. */
+function linesOf(body: string): { line: string; fenced: boolean }[] {
+  let fence: { char: string; len: number } | null = null;
+  return body.split('\n').map((line) => {
+    const trimmed = line.trim();
+    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
+    if (!fenceMatch) return { line, fenced: fence !== null };
+    const char = fenceMatch[1][0];
+    const len = fenceMatch[1].length;
+    if (!fence) fence = { char, len };
+    else if (char === fence.char && len >= fence.len && trimmed.slice(len).trim() === '') fence = null;
+    return { line, fenced: true };
+  });
+}
+
 /**
  * Messages from chat apps often list with a typed bullet (`•`), which Markdown reads as plain
  * text. Rewrite those to `-` so they render as a list. Lines inside a fenced block are left
@@ -74,28 +89,15 @@ export function stripDraftBlock(body: string, draft: string): string {
  */
 export function normalizeTypedBullets(body: string): string {
   if (!body.includes('•')) return body;
-  let fence: { char: string; len: number } | null = null;
-  return body
-    .split('\n')
-    .map((line) => {
-      const trimmed = line.trim();
-      const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
-      if (fenceMatch) {
-        const char = fenceMatch[1][0];
-        const len = fenceMatch[1].length;
-        if (!fence) fence = { char, len };
-        else if (char === fence.char && len >= fence.len && trimmed.slice(len).trim() === '') fence = null;
-        return line;
-      }
-      return fence ? line : line.replace(/^(\s*)•\s+/, '$1- ');
-    })
-    .join('\n');
+  return linesOf(body).map(({ line, fenced }) => (fenced ? line : line.replace(/^(\s*)•\s+/, '$1- '))).join('\n');
 }
 
 /** The longest text drawn as Markdown. A longer one is a log or a whole file. */
 export const MAX_MARKDOWN_CHARS = 60_000;
 /** A line whose quotes, lists and footnotes stand a hundred deep in each other, or one of a list that has as many steps of indent. */
-const DEEP_LINE = /^(?:[ \t]{200,}(?:>|[-+*][ \t]|\d{1,9}[.)][ \t])|(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t])|\[\^[^\]\s]+\]:)){100})/m;
+const DEEP_LINE = /^(?:[ \t]{200,}(?:>|[-+*][ \t]|\d{1,9}[.)][ \t])|(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t])|\[\^[^\]\s]+\]:)){100})/;
+/** A line of nothing but `- - -` or `* * *`, which is a rule and no list. */
+const RULE = /^[ \t]*([-*])[ \t]*(?:\1[ \t]*)+$/;
 /** Each closing bracket with no opening one before it makes the reader of Markdown look through the whole text. */
 const MAX_LOOSE_BRACKETS = 1_000;
 /** Each block of code gets a frame with buttons of its own. */
@@ -108,7 +110,8 @@ const MAX_FENCES = 600;
  * end keeps the browser busy for as long as it takes.
  */
 export function isTooMuchMarkdown(text: string): boolean {
-  if (text.length > MAX_MARKDOWN_CHARS || DEEP_LINE.test(text)) return true;
+  if (text.length > MAX_MARKDOWN_CHARS) return true;
+  if (linesOf(text).some(({ line, fenced }) => !fenced && DEEP_LINE.test(line) && !RULE.test(line))) return true;
   if ((text.match(FENCES)?.length ?? 0) > MAX_FENCES) return true;
   let open = 0;
   let loose = 0;

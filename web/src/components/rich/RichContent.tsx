@@ -276,8 +276,8 @@ export class MessageBoundary extends Component<{ text: string; children: ReactNo
     console.error('[RichContent]', error);
   }
 
-  componentDidUpdate(before: { text: string }) {
-    if (this.state.failed && before.text !== this.props.text) this.setState({ failed: false });
+  componentDidUpdate(before: { text: string }, { failed }: { failed: boolean }) {
+    if (failed && before.text !== this.props.text) this.setState({ failed: false });
   }
 
   render() {
