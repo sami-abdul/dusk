@@ -6,7 +6,7 @@
 - [x] 1.4 The second line of what somebody types on an item can move something else, and the first stays the answer
 - [x] 1.5 An item that was answered and then moved in one message stands open under its new day
 - [x] 1.6 Words by themselves can move an item that a button had answered
-- [x] 1.7 Words that Dusk had begun to read when it stopped are read after the start, and the card stays until then
+- [x] 1.7 When Dusk stops while such words are read, the card stays and says why. Those of a linked computer are read after the start
 
 ## 2. The day
 
