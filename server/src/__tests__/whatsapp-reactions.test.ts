@@ -16,8 +16,6 @@ import { loadConfig } from '../config.js';
 import { commsEventKey, Store } from '../db.js';
 import type { CommsMessage, RuntimeConfig } from '../types.js';
 import { WhatsAppIntake } from '../whatsapp/intake.js';
-// @ts-expect-error plain ESM diagnostic script beside mac-check tools
-import { inspectWhatsAppReactions } from '../../../scripts/mac-check/whatsapp-reactions-shape.mjs';
 
 const CORE_DATA_EPOCH_S = 978_307_200;
 const coreData = (ms: number) => ms / 1000 - CORE_DATA_EPOCH_S;
@@ -203,6 +201,23 @@ describe('dealtWithUpTo and attention classification', () => {
       parsed: { lastSender: 'Dana Reyes', lastLine: messages[1]!.text, tailBlock: '', isOperatorLast: false, messages },
     });
     expect(result).toEqual({ direction: 'inbound', state: 'needs_reply', waitReason: null });
+  });
+
+  it('settles a group question asked by somebody else when the operator reacts to it or a later group message', () => {
+    const messages: CommsMessage[] = [
+      msg('m1', 'Mira Holt', false, 'Can you sign off on the launch checklist?'),
+      msg('m2', 'Dana Reyes', false, 'I uploaded the final screenshots too.', [
+        { emoji: '✅', by: 'you', at: '2026-12-24T19:40:00.000Z' },
+      ]),
+    ];
+    expect(dealtWithUpTo(messages)).toBe(1);
+    expect(
+      classifyCommsAttention({
+        channel: 'WhatsApp',
+        operatorNames: ['Operator'],
+        parsed: { lastSender: 'Dana Reyes', lastLine: messages[1]!.text, tailBlock: '', isOperatorLast: false, messages },
+      })
+    ).toEqual({ direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted' });
   });
 });
 
@@ -420,35 +435,47 @@ describe('WhatsApp desktop reactions end-to-end', () => {
     const after = await mac.collect(NOW);
     for (const item of after.items) store.upsertCommsItem(item);
     expect(store.getCommsById(groupRow.id)).toMatchObject({ state: 'waiting', waitReason: 'operator_reacted' });
+
+    // Retracting the reaction on that older (>7d) chat brings it back to needs_reply
+    const db2 = new DatabaseSync(paths.dbPath);
+    db2.prepare('UPDATE ZWAMESSAGEINFO SET ZRECEIPTINFO = ? WHERE Z_PK = 2').run(encodeFlatReaction('', ''));
+    db2.close();
+    const later = new Date(Date.now() + 12000);
+    fs.utimesSync(paths.dbPath, later, later);
+
+    const retracted = await mac.collect(NOW + 60_000);
+    for (const item of retracted.items) store.upsertCommsItem(item);
+    expect(store.getCommsById(groupRow.id)).toMatchObject({ state: 'needs_reply', waitReason: null });
   });
 
-  it('diagnostic script prints shapes and counts only, with zero text, names, numbers, JIDs, or emojis', () => {
-    createDb({
-      receiptByMsgPk: {
-        2: encodeFlatReaction(`${OWN_LID}@lid`, '🔥', { unixSeconds: Math.floor(NOW / 1000) }),
-        3: encodeNestedReaction(DANA_JID, '👍', NOW),
-      },
+  it('parses nested map-value reaction blobs without a timestamp cleanly without control bytes', () => {
+    // Nested protobuf { 1: '🔥' } starts with 0x0a 0x04 which is valid UTF-8 if not guarded against control chars.
+    const nestedValue = encodeBytes(1, utf8.encode('🔥'));
+    const entry = concat(encodeBytes(1, utf8.encode(DANA_JID)), encodeBytes(2, nestedValue));
+    const blob = encodeBytes(7, entry);
+    expect(parseReceiptInfoReactions(blob)).toEqual({
+      ok: true,
+      reactions: [{ senderJid: DANA_JID, emoji: '🔥', at: null }],
     });
-    const report = inspectWhatsAppReactions(paths.dbPath, 100);
-    const serialized = JSON.stringify(report);
-    expect(report.ok).toBe(true);
-    expect(report.schema.joinMode).toBe('ZWAMESSAGE.ZMESSAGEINFO=ZWAMESSAGEINFO.Z_PK');
-    expect(report.counts).toMatchObject({
-      messagesScanned: 3,
-      nonEmptyBlobs: 2,
-      validProtobufBlobs: 2,
-      blobsWithField7Bytes: 2,
-      field7EntriesTotal: 2,
-    });
-    expect(report.field7EntryKinds).toEqual({ emoji_flat: 1, emoji_nested: 1 });
-    expect(report.field7SenderKinds).toEqual({ lid: 1, phone_jid: 1 });
-    // Strict privacy check: zero message text, names, numbers, JIDs, or emoji characters
-    expect(serialized).not.toContain('Launch Crew');
-    expect(serialized).not.toContain('Dana Reyes');
-    expect(serialized).not.toContain('Friday');
-    expect(serialized).not.toContain(OWN_LID);
-    expect(serialized).not.toContain('15550001111');
-    expect(serialized).not.toContain('🔥');
-    expect(serialized).not.toContain('👍');
+  });
+
+  it('counts any emoji from the operator as an answer, including flags, keycaps, skin tones, and symbols', () => {
+    for (const emoji of ['👍', '❤️', '🔥', '😂', '🙏', '💯', '1️⃣', '🇩🇪', '👍🏽', '🫡', '🆗', '👀']) {
+      const msg: CommsMessage = {
+        id: 'm1',
+        sender: 'Mira Holt',
+        isOperator: false,
+        sentAt: '2026-12-24T19:00:00.000Z',
+        text: 'Can you approve the deck?',
+        reactions: [{ emoji, by: 'you', at: '2026-12-24T19:05:00.000Z' }],
+      };
+      expect(
+        classifyCommsAttention({
+          channel: 'WhatsApp',
+          parsed: { lastSender: 'Mira Holt', lastLine: msg.text, tailBlock: msg.text, isOperatorLast: false, messages: [msg] },
+        }),
+        emoji
+      ).toEqual({ direction: 'inbound', state: 'waiting', waitReason: 'operator_reacted' });
+    }
   });
 });

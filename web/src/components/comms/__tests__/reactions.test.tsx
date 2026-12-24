@@ -1,9 +1,9 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ChatBubble } from '@/components/chat/ChatBubble';
-import { buildCommsChat, findThread } from '@/lib/comms-people';
+import { buildCommsChat, findThread, waitingSinceOf } from '@/lib/comms-people';
 import { standingOf } from '@/lib/comms-words';
-import { ago, chat, directoryOf, NOW } from '@/lib/__tests__/comms-builders';
+import { ago, chat, DAY, directoryOf, NOW } from '@/lib/__tests__/comms-builders';
 
 describe('WhatsApp reaction display in Comms', () => {
   it('renders grouped own and others reaction pills under chat bubbles with accessible labels', () => {
@@ -65,5 +65,18 @@ describe('WhatsApp reaction display in Comms', () => {
       lead: 'Nothing open',
       detail: 'You reacted with 👍.',
     });
+  });
+
+  it('starts waitingSince after an older message that the operator already reacted to', () => {
+    const item = chat({
+      id: 'wa-old-reaction',
+      contact: 'Dana Reyes',
+      lines: [
+        [2 * DAY, 'them', 'Morning!'],
+        [20, 'them', 'Can we move Friday to 14:00?'],
+      ],
+    });
+    item.messages![0]!.reactions = [{ emoji: '👋', by: 'you', at: ago(2 * DAY - 5) }];
+    expect(waitingSinceOf(item)).toBe(ago(20));
   });
 });

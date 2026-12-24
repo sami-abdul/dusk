@@ -92,6 +92,13 @@ export type WhatsAppReadFailure =
  */
 export type WhatsAppRead<T> = { ok: true; value: T; namesLocked?: true; reactionsUnreadable?: true } | WhatsAppReadFailure;
 
+export interface WhatsAppOlderChecks {
+  /** Older waiting chats: include in the result only when a reaction is now present on their messages. */
+  ifReacted?: readonly string[];
+  /** Older chats that already hold a stored reaction: always re-read so a retracted reaction is noticed. */
+  always?: readonly string[];
+}
+
 export interface WhatsAppMacAdapter {
   readonly platform: NodeJS.Platform;
   readonly paths: WhatsAppMacPaths;
@@ -102,12 +109,12 @@ export interface WhatsAppMacAdapter {
   check(now?: boolean): Promise<WhatsAppRead<true>>;
   listChats(now?: boolean): Promise<WhatsAppRead<WhatsAppChat[]>>;
   /**
-   * The newest `perChat` messages of each chosen chat with a message since `sinceMs`, plus any chat
-   * explicitly named in `alwaysInclude` (for example a waiting chat whose reaction changed without moving its chat date).
+   * The newest `perChat` messages of each chosen chat with a message since `sinceMs`, plus any older
+   * chats named in `olderChecks` when reactions are readable (since a reaction does not move a chat's date).
    * `chatIds: null` means every chat. Reuses the last result while neither the database nor its write-ahead log changed.
    */
   readConversations(
-    chatIds: readonly string[] | null, sinceMs: number, perChat: number, alwaysInclude?: readonly string[]
+    chatIds: readonly string[] | null, sinceMs: number, perChat: number, olderChecks?: WhatsAppOlderChecks
   ): Promise<WhatsAppRead<WhatsAppConversation[]>>;
 }
 
@@ -509,13 +516,15 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
     installed: () => paths.appPaths.some(exists) || exists(path.dirname(paths.dbPath)),
     check: (now) => withDatabase(() => true as const, now),
     listChats: (now) => withDatabase((db, columns) => readChats(db, columns).map((row) => row.chat), now),
-    async readConversations(chatIds, sinceMs, perChat, alwaysInclude) {
-      const extra = alwaysInclude && alwaysInclude.length > 0 ? new Set(alwaysInclude) : null;
+    async readConversations(chatIds, sinceMs, perChat, olderChecks) {
+      const alwaysSet = olderChecks?.always?.length ? new Set(olderChecks.always) : null;
+      const ifReactedSet = olderChecks?.ifReacted?.length ? new Set(olderChecks.ifReacted) : null;
       // A day boundary moves `sinceMs` slowly, so it is rounded to the hour for the cache key.
       const keyNow = () => [
         ...[paths.dbPath, ...nextTo].flatMap((file) => [fileSignature(file), fileSignature(`${file}-wal`)]),
         chatIds === null ? '*' : [...chatIds].sort().join(','),
-        extra ? [...extra].sort().join(',') : '',
+        alwaysSet ? [...alwaysSet].sort().join(',') : '',
+        ifReactedSet ? [...ifReactedSet].sort().join(',') : '',
         Math.floor(sinceMs / 3_600_000), perChat,
       ].join('|');
       // Before the first read nothing here looks at the file: macOS may still have to ask about it.
@@ -530,38 +539,49 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
         const wanted = chatIds === null ? null : new Set(chatIds);
         const receiptJoin = receiptInfoJoin(columns);
         reactionsUnreadable = receiptJoin === null;
-        const conversations: RawConversation[] = [];
+        const conversations: (RawConversation & { fromOlderCheck?: boolean })[] = [];
         const chats = readChats(db, columns);
         let undated = false;
         for (const chat of chats) {
           if (wanted && !wanted.has(chat.chat.id)) continue;
-          const keepOpen = Boolean(extra?.has(chat.chat.id));
           const lastMs = chat.chat.lastMessageAt ? Date.parse(chat.chat.lastMessageAt) : NaN;
-          if (!keepOpen && Number.isFinite(lastMs) && lastMs < sinceMs) continue;
+          const withinWindow = !Number.isFinite(lastMs) || lastMs >= sinceMs;
+          const olderReason = !withinWindow && !reactionsUnreadable
+            ? (alwaysSet?.has(chat.chat.id) ? 'always' : ifReactedSet?.has(chat.chat.id) ? 'ifReacted' : null)
+            : null;
+          if (!withinWindow && !olderReason) continue;
           const read = readMessages(db, columns, chat, perChat, reactionsUnreadable ? null : receiptJoin);
           if (read.reactionsUnreadable) reactionsUnreadable = true;
           const { messages } = read;
           const last = messages.at(-1);
           if (!last) continue;
+          if (olderReason === 'ifReacted' && (reactionsUnreadable || !messages.some((m) => m.rawReactions && m.rawReactions.length > 0))) {
+            continue;
+          }
+          if (olderReason === 'always' && reactionsUnreadable) continue;
           // A broken date does not make the newest message old, as long as its chat or another message has one that can be read.
-          const recent = keepOpen || (last.sentAt ? Date.parse(last.sentAt) >= sinceMs : chat.chat.lastMessageAt ?? messages.some(({ sentAt }) => sentAt));
-          if (recent) conversations.push({ ...chat, messages });
+          const recent = Boolean(olderReason) || (last.sentAt ? Date.parse(last.sentAt) >= sinceMs : chat.chat.lastMessageAt ?? messages.some(({ sentAt }) => sentAt));
+          if (recent) conversations.push({ ...chat, messages, ...(olderReason ? { fromOlderCheck: true } : {}) });
           else undated ||= !last.sentAt;
         }
         // When nothing in the file has a date, WhatsApp writes them in another way now. That is no quiet week.
         if (undated && conversations.length === 0 && !chats.some(({ chat }) => chat.lastMessageAt)) {
           throw new Error('No message has a date that can be read');
         }
-        // When any blob failed validation, read nothing of reactions rather than trusting partial parses.
+        // When any blob failed validation, read nothing of reactions rather than trusting partial parses,
+        // and leave older-only chats untouched so their stored state is not overwritten without reaction data.
+        const kept = reactionsUnreadable
+          ? conversations.filter((conversation) => !conversation.fromOlderCheck)
+          : conversations;
         if (reactionsUnreadable) {
-          for (const conversation of conversations) {
+          for (const conversation of kept) {
             for (const message of conversation.messages) delete message.rawReactions;
           }
         }
-        const people = peopleOf(conversations, own);
+        const people = peopleOf(kept, own);
         isComplete = people.lookUp(fileOf(db), nextTo, BUSY_WAIT_MS);
         locked = isComplete ? 0 : locked + 1;
-        return conversations.map((conversation) => withPeople(conversation, people));
+        return kept.map((conversation) => withPeople(conversation, people));
       }, false, async () => { own = await userIds(); });
       // The names that are stored are better than none, so this read waits like one of the chats themselves.
       if (result.ok && !isComplete && locked < NAMES_WAIT_READS) return { ok: false, reason: 'busy' };

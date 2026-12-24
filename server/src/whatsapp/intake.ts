@@ -177,16 +177,22 @@ export class WhatsAppIntake {
     const settings = this.settings();
     if (!this.adapter.isMac() || settings.connectedAt === null) return { items: [], ok: false };
     if (!settings.allChats && settings.chatIds.length === 0) return { items: [], ok: true };
-    // A reaction does not move a chat's last-message date, so also re-read stored chats that wait
-    // or were settled by a reaction even if their newest message aged past the 7-day window.
+    // A reaction does not move a chat's last-message date, so also watch older stored chats that wait
+    // (only emitted when a reaction appears) or already hold reactions (re-read to notice retractions).
     const chosenSet = settings.allChats ? null : new Set(settings.chatIds);
-    const openChatIds = this.store
-      .commsByConversationPrefix(WHATSAPP_MAC_KEY_PREFIX)
-      .filter((item) => item.state === 'needs_reply' || item.waitReason === 'operator_reacted')
-      .map((item) => item.conversationKey!.slice(WHATSAPP_MAC_KEY_PREFIX.length))
-      .filter((chatId) => !chosenSet || chosenSet.has(chatId));
+    const always: string[] = [];
+    const ifReacted: string[] = [];
+    for (const item of this.store.commsByConversationPrefix(WHATSAPP_MAC_KEY_PREFIX)) {
+      const chatId = item.conversationKey!.slice(WHATSAPP_MAC_KEY_PREFIX.length);
+      if (chosenSet && !chosenSet.has(chatId)) continue;
+      const hasStoredReactions = item.waitReason === 'operator_reacted' ||
+        Boolean(item.messages?.some((message) => message.reactions && message.reactions.length > 0));
+      if (hasStoredReactions) always.push(chatId);
+      else if (item.state === 'needs_reply') ifReacted.push(chatId);
+    }
+    const olderChecks = always.length > 0 || ifReacted.length > 0 ? { always, ifReacted } : undefined;
     const result = await this.adapter.readConversations(
-      settings.allChats ? null : settings.chatIds, nowMs - WINDOW_MS, MESSAGES_PER_CHAT, openChatIds
+      settings.allChats ? null : settings.chatIds, nowMs - WINDOW_MS, MESSAGES_PER_CHAT, olderChecks
     );
     if (this.settings().connectedAt === null) return { items: [], ok: false };
     if (!result.ok) {

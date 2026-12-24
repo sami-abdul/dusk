@@ -28,10 +28,9 @@ const UTF8_STRICT = new TextDecoder('utf-8', { fatal: true });
 const SENDER_JID_RE = /^[\w+.:@-]{1,128}$/;
 
 function isReactionEmoji(value) {
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 32) return false;
-  if (/[\p{L}\s]/u.test(trimmed)) return false;
-  return /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3/u.test(trimmed);
+  if (!value || value.length > 32) return false;
+  if (/[\x00-\x1f\x7f-\x9f\p{L}\s]/u.test(value)) return false;
+  return /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3/u.test(value);
 }
 
 function startsWithBplist(buf) {

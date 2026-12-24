@@ -121,15 +121,14 @@ function decodeUtf8(bytes: Uint8Array): string | null {
 /** Valid sender identifier in a reaction entry: empty (self) or a JID / phone / LID token. */
 const SENDER_JID_RE = /^[\w+.:@-]{1,128}$/;
 
-/** Emoji reaction string: 1-32 UTF-16 code units containing a pictographic/flag/keycap emoji and no prose letters. */
+/** Emoji reaction string: 1-32 UTF-16 code units containing a pictographic/flag/keycap emoji and no prose letters or control bytes. */
 export function isReactionEmoji(value: string): boolean {
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 32) return false;
-  if (/[\p{L}\s]/u.test(trimmed)) return false;
-  return /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3/u.test(trimmed);
+  if (!value || value.length > 32) return false;
+  if (/[\x00-\x1f\x7f-\x9f\p{L}\s]/u.test(value)) return false;
+  return /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3/u.test(value);
 }
 
-const isEmptyOrEmoji = (value: string): boolean => value.trim() === '' || isReactionEmoji(value);
+const isEmptyOrEmoji = (value: string): boolean => value === '' || isReactionEmoji(value);
 
 function numberToReactionIso(value: number): string | null {
   if (!Number.isFinite(value) || value <= 0) return null;
@@ -239,9 +238,11 @@ export function parseReceiptInfoReactions(blob: Uint8Array): ReceiptReactionsPar
 
   const reactions = [...byReactor.values()]
     .sort((a, b) => {
-      const aMs = a.reaction.at ? Date.parse(a.reaction.at) : NaN;
-      const bMs = b.reaction.at ? Date.parse(b.reaction.at) : NaN;
-      if (Number.isFinite(aMs) && Number.isFinite(bMs) && aMs !== bMs) return aMs - bMs;
+      const aMs = a.reaction.at ? Date.parse(a.reaction.at) : Infinity;
+      const bMs = b.reaction.at ? Date.parse(b.reaction.at) : Infinity;
+      const aKey = Number.isFinite(aMs) ? aMs : Infinity;
+      const bKey = Number.isFinite(bMs) ? bMs : Infinity;
+      if (aKey !== bKey) return aKey - bKey;
       return a.order - b.order;
     })
     .map(({ reaction }) => reaction);

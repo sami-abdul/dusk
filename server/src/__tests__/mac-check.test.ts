@@ -5,6 +5,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { BRAND } from '@dusk/shared/brand';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -322,5 +323,51 @@ describe('the parts of the Mac check', () => {
     expect(JSON.parse(/^machines=(.*)$/m.exec(plan('readme', 'macos-26'))![1])).toEqual([{ name: 'readme', mac: 'macos-26', parts: 'readme' }]);
     const wrong = spawnSync(process.execPath, [path.join(folder, 'plan.mjs'), 'toaster'], { encoding: 'utf8', env: {} });
     expect(wrong).toMatchObject({ status: 2, stderr: expect.stringContaining('no part named toaster') });
+  });
+
+  it('whatsapp-reactions-shape prints schema shapes and counts only, with zero text, names, numbers, JIDs, or emojis', async () => {
+    const { inspectWhatsAppReactions } = await import(new URL('../../../scripts/mac-check/whatsapp-reactions-shape.mjs', import.meta.url).href);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mac-check-wa-reactions-'));
+    try {
+      const dbPath = path.join(tmp, 'ChatStorage.sqlite');
+      const db = new DatabaseSync(dbPath);
+      db.exec(`
+        CREATE TABLE ZWAMESSAGE (Z_PK INTEGER PRIMARY KEY, ZTEXT TEXT, ZMESSAGEINFO INTEGER);
+        CREATE TABLE ZWAMESSAGEINFO (Z_PK INTEGER PRIMARY KEY, ZRECEIPTINFO BLOB);
+      `);
+      const utf8 = new TextEncoder();
+      const field = (num: number, bytes: Uint8Array) => Uint8Array.from([(num << 3) | 2, bytes.length, ...bytes]);
+      const lid = '123450000000099@lid';
+      const phone = '15550001111@s.whatsapp.net';
+      const flat = field(7, Uint8Array.from([...field(1, utf8.encode(lid)), ...field(2, utf8.encode('🔥'))]));
+      const nested = field(7, Uint8Array.from([...field(1, utf8.encode(phone)), ...field(2, field(1, utf8.encode('👍')))]));
+      db.prepare('INSERT INTO ZWAMESSAGEINFO VALUES (1, ?)').run(flat);
+      db.prepare('INSERT INTO ZWAMESSAGEINFO VALUES (2, ?)').run(nested);
+      db.prepare('INSERT INTO ZWAMESSAGE VALUES (1, ?, 1)').run('Secret project note');
+      db.prepare('INSERT INTO ZWAMESSAGE VALUES (2, ?, 2)').run('Dana Reyes private');
+      db.close();
+
+      const report = inspectWhatsAppReactions(dbPath, 100);
+      const serialized = JSON.stringify(report);
+      expect(report.ok).toBe(true);
+      expect(report.schema.joinMode).toBe('ZWAMESSAGE.ZMESSAGEINFO=ZWAMESSAGEINFO.Z_PK');
+      expect(report.counts).toMatchObject({
+        messagesScanned: 2,
+        nonEmptyBlobs: 2,
+        validProtobufBlobs: 2,
+        blobsWithField7Bytes: 2,
+        field7EntriesTotal: 2,
+      });
+      expect(report.field7EntryKinds).toEqual({ emoji_flat: 1, emoji_nested: 1 });
+      expect(report.field7SenderKinds).toEqual({ lid: 1, phone_jid: 1 });
+      expect(serialized).not.toContain('Secret');
+      expect(serialized).not.toContain('Dana Reyes');
+      expect(serialized).not.toContain('123450000000099');
+      expect(serialized).not.toContain('15550001111');
+      expect(serialized).not.toContain('🔥');
+      expect(serialized).not.toContain('👍');
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

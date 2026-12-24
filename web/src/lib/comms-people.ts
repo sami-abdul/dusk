@@ -706,7 +706,10 @@ export function waitingSinceOf(item: CommsItem): string | null {
   if (!isWaitingOnOperator(item)) return null;
   const messages = (item.messages ?? []).filter((message) => !isComment(item, message));
   let since: string | null = null;
-  for (let i = messages.length - 1; i >= 0 && !messages[i].isOperator; i -= 1) since = messages[i].sentAt ?? since;
+  for (let i = messages.length - 1; i >= 0 && !messages[i].isOperator; i -= 1) {
+    if (messages[i].reactions?.some((reaction) => reaction.by === 'you')) break;
+    since = messages[i].sentAt ?? since;
+  }
   return since ?? item.lastInboundAt ?? item.lastActivityAt ?? item.updatedAt;
 }
 
