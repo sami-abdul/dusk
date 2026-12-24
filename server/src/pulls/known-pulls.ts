@@ -52,6 +52,8 @@ interface Entry {
   notBefore: number;
   /** How often GitHub had trouble with it since it last answered. */
   failed: number;
+  /** Whether it has a row in the table, and whether that says what is known here. */
+  hasRow: boolean;
   isKept: boolean;
   /** The settings file names its repository. Null until somebody looks. */
   isNamed: boolean | null;
@@ -68,9 +70,11 @@ interface Pace { until: number; wait: number; size: number }
 
 const CLI = 'cli';
 const MINUTE_MS = 60_000;
-/** What comes within this time goes out as one piece of news, and into one question. */
+/** What comes within this time goes out as one piece of news. */
 const NEWS_MS = 150;
+/** And into one question. T3 tells one after the other of those that moved, and nobody sits and waits for these. */
 const GATHER_MS = 300;
+const GATHER_MOVED_MS = 3_000;
 /** GitHub is asked about the same one no sooner than this. */
 const AGAIN_MS = 20_000;
 /** And about one that it does not show. */
@@ -115,7 +119,7 @@ export class KnownPulls implements PullSource {
 
   constructor(private readonly deps: KnownPullsDependencies) {
     this.now = deps.now ?? Date.now;
-    for (const { id, t3, told } of deps.store.all()) Object.assign(this.entry(id), { t3: new Map(Object.entries(t3)), told });
+    for (const { id, t3, told } of deps.store.all()) Object.assign(this.entry(id), { t3: new Map(Object.entries(t3)), told, hasRow: true });
   }
 
   known(ids: Iterable<string>, { inFull = false } = {}): ReadonlyMap<string, KnownPull> {
@@ -223,7 +227,7 @@ export class KnownPulls implements PullSource {
     if (!one) {
       one = {
         id, address: addressOf(id), t3: new Map(), board: null, told: null, known: null, text: '', until: 0, wanted: false, inFull: false,
-        leftOutAt: '', askedAt: 0, askedFor: '', notBefore: 0, failed: 0, isKept: true, isNamed: null,
+        leftOutAt: '', askedAt: 0, askedFor: '', notBefore: 0, failed: 0, hasRow: false, isKept: true, isNamed: null,
       };
       this.entries.set(id, one);
     }
@@ -246,14 +250,13 @@ export class KnownPulls implements PullSource {
   /** Something else was seen of these. */
   private changed(some: Iterable<Entry>): void {
     const now = this.now();
-    let isWanted = false;
+    let counts = false;
     for (const one of some) {
       one.until = 0;
-      if (!one.wanted) continue;
-      isWanted = true;
-      if (this.renew(one, now)) this.news.add(one.id);
+      counts ||= one.wanted || one.hasRow;
+      if (one.wanted && this.renew(one, now)) this.news.add(one.id);
     }
-    if (!isWanted) return;
+    if (!counts) return;
     this.tellSoon();
     this.plan();
   }
@@ -270,10 +273,10 @@ export class KnownPulls implements PullSource {
   }
 
   private save(): void {
-    const some = [...this.entries.values()].filter(({ wanted, isKept }) => wanted && !isKept);
+    const some = [...this.entries.values()].filter(({ wanted, hasRow, isKept }) => !isKept && (wanted || hasRow));
     try {
       this.deps.store.keep(some.map(({ id, t3, told }) => ({ id, t3: Object.fromEntries(t3), told })));
-      for (const one of some) one.isKept = true;
+      for (const one of some) Object.assign(one, { hasRow: true, isKept: true });
     } catch (err) {
       this.deps.warn?.({ reason: `not kept: ${(err as Error).name}`, pulls: some.length });
     }
@@ -336,7 +339,7 @@ export class KnownPulls implements PullSource {
   private plan(): void {
     if (this.isClosed || this.isAsking || !this.deps.listening()) return;
     const now = this.now();
-    const at = Math.max(this.due().reduce((first, one) => Math.min(first, one.at), Infinity), now + GATHER_MS);
+    const at = this.due().reduce((first, { one, at: due }) => Math.min(first, Math.max(due, now + (one.told ? GATHER_MOVED_MS : GATHER_MS))), Infinity);
     // One that rings too early only looks again.
     if (at >= this.asksAt) return;
     clearTimeout(this.asking);

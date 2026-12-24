@@ -219,6 +219,21 @@ describe('how often GitHub is asked', () => {
     expect(github.questions.length).toBeLessThanOrEqual(6);
   });
 
+  it('asks one question about several that T3 sees move one after the other', async () => {
+    const all = upTo(6);
+    const github = new StandInGitHub(...all.map((number) => pullAtGitHub(number)));
+    const { pulls, settle } = bench(github);
+    pulls.hear('studio', sights(...all.map((number) => sight(number))));
+    pulls.known(all.map((number) => idOf(number)));
+    await settle(MINUTE_MS);
+    for (const number of all) {
+      pulls.hear('studio', sights(sight(number, { movedAt: at('09:32'), seenAt: at('09:32') })));
+      await settle(400);
+    }
+    await settle(MINUTE_MS);
+    expect(github.questions).toEqual([all, all]);
+  });
+
   it('asks for the last word when one lands', async () => {
     const github = new StandInGitHub(pullAtGitHub(7));
     const { pulls, of, settle } = bench(github);
@@ -420,5 +435,23 @@ describe('what the T3 of each machine said', () => {
     expect([later.of(7), later.of(8)]).toEqual([undefined, undefined]);
     await later.settle();
     expect(db.db.prepare('SELECT id FROM known_pulls').all()).toEqual([]);
+  });
+
+  it('goes from the table too when nobody asked for it since the start', async () => {
+    const { pulls, db, settle } = bench(new StandInGitHub(pullAtGitHub(7)));
+    const rows = () => db.db.prepare('SELECT id FROM known_pulls ORDER BY id').all().map((row) => (row as { id: string }).id);
+    pulls.hear('studio', sights(sight(8)));
+    pulls.known([idOf(7), idOf(8)]);
+    await settle();
+    pulls.close();
+    expect(rows()).toEqual([idOf(7), idOf(8)]);
+    // The account that spoke of 7 was disconnected, and then the machine that spoke of 8.
+    const later = bench(new StandInGitHub(), { db, account: () => null });
+    later.pulls.takeBoard([]);
+    await later.settle();
+    expect(rows()).toEqual([idOf(8)]);
+    later.pulls.forget('studio');
+    await later.settle();
+    expect(rows()).toEqual([]);
   });
 });

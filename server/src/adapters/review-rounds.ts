@@ -8,7 +8,7 @@ import type { WorkReview } from '../types.js';
  *     Round 1: 9 found (1 high, 5 medium, 3 low), 8 fixed, 1 not fixed. Reviewed `8fd77c4`.
  *     Round 2: clean. Reviewed `4f9165a`. 1 nitpick left as they are.
  */
-const MARK = /<!--\s*review-loop\s+round=(\d{1,2})\b[^>]*-->/;
+const MARK = /<!--\s*review-loop\s+round=(\d{1,2})\b[^>]{0,200}-->/;
 const ROUND = /^Round (\d{1,2}): (?:clean\b|(\d{1,3}) found\b[^\r\n]*?, (\d{1,3}) fixed\b)/gm;
 
 /** How often agents looked, and what they found and repaired. Null for a text that does not say it in this way. */

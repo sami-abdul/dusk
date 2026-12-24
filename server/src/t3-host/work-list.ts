@@ -111,13 +111,7 @@ const project = z.object({
 });
 const pull = z.object({
   host: maybe(text), repository: text, number: z.number().int().positive(), url: text, repositoryWebUrl: maybe(text),
-  source: maybe(text), reviewTarget: maybe(z.boolean()),
-  snapshot: maybe(z.object({
-    state: maybe(text), title: maybe(text), headBranch: maybe(text), updatedAt: maybe(text), mergedAt: maybe(text), closedAt: maybe(text), syncedAt: maybe(text),
-    isDraft: maybe(z.boolean()), author: maybe(z.object({ login: text, name: maybe(text), isBot: maybe(z.boolean()) })), mergeability: maybe(text),
-    // Null says that it has none, and an older T3 leaves them out.
-    checksState: z.unknown(), reviewDecision: z.unknown(),
-  })),
+  source: maybe(text), reviewTarget: maybe(z.boolean()), snapshot: z.unknown(),
 });
 type LinkedPull = z.output<typeof pull>;
 const issue = z.object({ key: maybe(text), displayKey: maybe(text), title: maybe(text) });
@@ -144,6 +138,26 @@ export function readWorkProject(raw: unknown): WorkProject | null {
   return { id, title: title.trim(), named: hasCustomTitle === true, repository: at && repositoryAt(at.canonicalKey, at.webUrl) };
 }
 
+const fieldsOf = (value: unknown) => (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
+const textOf = (value: unknown) => (typeof value === 'string' && value.length > 0 && value.length <= 2_000 ? value : null);
+
+/**
+ * What T3 saw of a pull request, with null for what cannot be read. A long list has thousands of these with many fields each.
+ * Read by hand they cost next to nothing.
+ */
+function snapshotOf(raw: unknown) {
+  const { author, isDraft, checksState, reviewDecision, ...said } = fieldsOf(raw);
+  const { login, name, isBot } = fieldsOf(author);
+  const by = textOf(login);
+  return {
+    state: textOf(said.state), title: textOf(said.title), branch: textOf(said.headBranch), draft: typeof isDraft === 'boolean' ? isDraft : null,
+    author: by === null ? null : { login: by, name: textOf(name), isBot: isBot === true }, mergeability: said.mergeability,
+    // Null says that it has none, and an older T3 leaves them out.
+    checksState, reviewDecision,
+    updatedAt: textOf(said.updatedAt), mergedAt: textOf(said.mergedAt), closedAt: textOf(said.closedAt), syncedAt: textOf(said.syncedAt),
+  };
+}
+
 const STATES = { open: 'open', merged: 'merged', closed: 'closed' } as const;
 const CHECKS = { passing: 'passing', failing: 'failing', pending: 'running' } as const;
 const DECISIONS = { approved: 'approved', 'changes-requested': 'changes', 'review-required': 'required' } as const;
@@ -151,16 +165,16 @@ const DECISIONS = { approved: 'approved', 'changes-requested': 'changes', 'revie
 const wordOf = <W extends string>(words: Readonly<Record<string, W>>, said: unknown): W | null => (typeof said === 'string' && Object.hasOwn(words, said) ? words[said] : null);
 
 /** How T3 saw a pull request when it last looked. Null when it never did, and for an address that may not open from here. */
-function sightOf({ url, repository, number, snapshot }: LinkedPull): PullSight | null {
-  const seenAt = momentOf(snapshot?.syncedAt);
-  if (!snapshot || !seenAt || !webUrl(url)) return null;
-  const { author, checksState, reviewDecision, mergeability } = snapshot;
+function sightOf({ url, repository, number }: LinkedPull, seen: ReturnType<typeof snapshotOf>): PullSight | null {
+  const seenAt = momentOf(seen.syncedAt);
+  if (!seenAt || !webUrl(url)) return null;
+  const { author, checksState, reviewDecision, mergeability } = seen;
   return {
-    url, repository, number, title: lineOf(snapshot.title), branch: snapshot.headBranch, state: wordOf(STATES, snapshot.state), draft: snapshot.isDraft,
+    url, repository, number, title: lineOf(seen.title), branch: seen.branch, state: wordOf(STATES, seen.state), draft: seen.draft,
     author: author && { login: author.login, name: lineOf(author.name), kind: author.isBot ? 'agent' : 'person' },
     checks: checksState === null ? 'none' : wordOf(CHECKS, checksState), decision: reviewDecision === null ? 'none' : wordOf(DECISIONS, reviewDecision),
     conflict: mergeability === 'conflicting' ? true : mergeability === 'mergeable' ? false : null,
-    movedAt: momentOf(snapshot.updatedAt), mergedAt: momentOf(snapshot.mergedAt), closedAt: momentOf(snapshot.closedAt), seenAt,
+    movedAt: momentOf(seen.updatedAt), mergedAt: momentOf(seen.mergedAt), closedAt: momentOf(seen.closedAt), seenAt,
   };
 }
 
@@ -176,12 +190,13 @@ function readThread(raw: unknown): { thread: WorkThread; sights: Map<string, Pul
   for (const one of [...more.pullRequests, more.linkedPullRequest, more.branchPullRequest]) {
     const repository = one && URL.canParse(one.url) ? repositoryAt(`${one.host ?? new URL(one.url).host}/${one.repository}`, one.repositoryWebUrl) : null;
     if (!one || !repository || dismissed.has(one.url) || pulls.has(one.url)) continue;
-    const { state = null, title: name = null, headBranch = null, updatedAt = null, mergedAt = null, closedAt = null } = one.snapshot ?? {};
+    const seen = snapshotOf(one.snapshot);
     pulls.set(one.url, {
-      repository, number: one.number, url: one.url, title: name, branch: headBranch, open: state === null || state === 'open', movedAt: updatedAt ?? mergedAt ?? closedAt,
+      repository, number: one.number, url: one.url, title: seen.title, branch: seen.branch, open: seen.state === null || seen.state === 'open',
+      movedAt: seen.updatedAt ?? seen.mergedAt ?? seen.closedAt,
       source: one.source, ofBranch: one.url === more.branchPullRequest?.url, underReview: one.reviewTarget === true,
     });
-    const sight = sightOf(one);
+    const sight = sightOf(one, seen);
     if (sight) sights.set(pullBuild(one.url), sight);
   }
   return {
