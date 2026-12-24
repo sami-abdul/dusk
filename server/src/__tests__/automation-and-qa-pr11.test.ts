@@ -130,7 +130,8 @@ describe('Automation API and schedule', () => {
     server.sync.subscribe(emit);
     const all = await run();
     expect(all.ok).toBe(true);
-    expect(all.runs.map((r: { taskId: string }) => r.taskId)).toEqual(['reconcile_cards', 'triage_degraded_health', 'summarize_comms']);
+    // The summaries need a plan, and none is picked here.
+    expect(all.runs.map((r: { taskId: string }) => r.taskId)).toEqual(['reconcile_cards', 'triage_degraded_health']);
     expect(all.run.trigger).toBe('run_all');
     expect(emit).toHaveBeenCalled();
     expect(all.snapshot.snapshotSeq).toEqual(expect.any(Number));
@@ -143,8 +144,10 @@ describe('Automation API and schedule', () => {
     await server.app.close();
     server = await start(true, file('data.db'));
     // The T3 profile is read from the folder, which names none here, not from the stored row. Whether a plan
-    // may sort is kept beside it, for each profile.
-    expect(await settings()).toEqual({ ...saved, profile: 'local', sorting: false });
+    // may sort is kept beside it, for each profile. What a task waits for is made of all that.
+    const tasks = saved.tasks.map((task: { id: string }) =>
+      (task.id === 'summarize_comms' ? { ...task, waitsFor: 'Pick a plan to get summaries.' } : task));
+    expect(await settings()).toEqual({ ...saved, tasks, profile: 'local', sorting: false });
   });
 
   it('rejects unknown tasks, invalid effort, model flags and out-of-range intervals', async () => {
@@ -411,6 +414,74 @@ describe('Health triage', () => {
     expect(JSON.parse(server.store.getMeta('t3_coverage')!)).toEqual(recovered.t3Coverage);
   });
 
+  it('says nothing of a history read that ran out of time until the sixth in a row, and keeps the runs the last one counted', async () => {
+    /** The accounts that are read, and any other that had runs. */
+    let accounts = ['slot', 'idle'];
+    vi.spyOn(healthCollector, 'collectHealthAndUsage').mockImplementation(async (_config, counted) => ({
+      health: [], alertCards: [], failedSourcePrefixes: [],
+      subscriptions: [...new Set([...accounts, ...counted.keys()])].map((providerId) => {
+        const { runs, failed } = counted.get(providerId) ?? { runs: 0, failed: 0 };
+        return { ...subscription('can_serve'), id: providerId, name: providerId, providerId, runs24h: runs, failedRuns24h: failed };
+      }),
+    }));
+    vi.spyOn(trackers, 'collectLinearTrackers').mockResolvedValue({ items: [], error: null });
+    vi.spyOn(trackers, 'collectPlaneTrackers').mockResolvedValue({ items: [], error: null });
+    stubEmptyHistory();
+    const requests = vi.spyOn(runtimeCollector, 'collectT3RuntimeRequests');
+    const read = await t3Collector.collectFromT3(server.config);
+    const history = vi.spyOn(t3Collector, 'collectFromT3');
+    /**
+     * Syncs while T3's history and its requests answer so. Gives which of both Health complains about, and
+     * whether this read says something, so that what shows is as new as it.
+     */
+    const syncWith = async (outcome: 'read' | 'failed' | 'late') => {
+      const [t3Error, late] = [outcome === 'read' ? null : 'timed out', outcome === 'late'];
+      history.mockResolvedValueOnce({
+        ...read, t3Error, late, coverage: { ...read.coverage, incomplete: outcome !== 'read' },
+        providerRuns24h: new Map(late ? [] : [['slot', { runs: 3, failed: 1 }]]),
+      });
+      requests.mockResolvedValueOnce({ cards: [], activeRuntimeRequestIds: new Set(), error: t3Error, late });
+      const before = server.sync.syncedAt;
+      const { health, cards, subscriptions, syncedAt } = await server.sync.syncNow(false);
+      const alerts = cards.filter(({ kind, status }) => kind === 'connector_alert' && status === 'open').map(({ id }) => id);
+      return {
+        complaints: [...health.map(({ id }) => id), ...alerts].filter((id) => id.includes('t3:')).sort(),
+        says: syncedAt > before,
+        runs: subscriptions.map(({ name, runs24h, failedRuns24h }) => [name, runs24h, failedRuns24h]),
+      };
+    };
+    const runs = [['slot', 3, 1]];
+    const alarm = ['auto-health:t3:history-reader', 't3:history-reader', 't3:runtime-requests'];
+    expect(await syncWith('read')).toEqual({ complaints: [], says: true, runs: [['idle', 0, 0], ...runs] });
+    const coverage = server.store.getMeta('t3_coverage');
+    // An account that is gone goes, whether or not there was time to count.
+    accounts = ['slot'];
+    expect(await syncWith('late')).toEqual({ complaints: [], says: false, runs });
+    expect(server.store.getMeta('t3_coverage')).toBe(coverage);
+    expect(await syncWith('failed')).toEqual({ complaints: alarm, says: true, runs });
+    // Nor does it say that the reader works again.
+    for (let n = 0; n < 2; n += 1) expect(await syncWith('late')).toEqual({ complaints: alarm, says: false, runs });
+    for (let time = 0; time < 2; time += 1) {
+      // The row of a reader that works again says so, and the card is closed.
+      expect(await syncWith('read')).toEqual({ complaints: ['t3:history-reader'], says: true, runs });
+      for (let n = 0; n < 5; n += 1) expect(await syncWith('late')).toEqual({ complaints: ['t3:history-reader'], says: false, runs });
+      for (let n = 0; n < 2; n += 1) expect(await syncWith('late')).toMatchObject({ complaints: alarm, says: true });
+    }
+  });
+
+  it('asks T3 nothing more after a read that ran out of time', async () => {
+    stubEmptyHistory();
+    const more = [vi.spyOn(t3Collector, 'findInactiveThreadIds'), vi.spyOn(runtimeCollector, 'resolveFinishedRuntimeRequests')];
+    const read = await t3Collector.collectFromT3(server.config);
+    const history = vi.spyOn(t3Collector, 'collectFromT3').mockResolvedValue({ ...read, t3Error: 'timed out', late: true });
+    const both = async () => [await server.sync.syncT3Fast({ force: true }), await server.sync.syncNow(false)];
+    await both();
+    for (const asked of more) expect(asked).not.toHaveBeenCalled();
+    history.mockResolvedValue(read);
+    await both();
+    for (const asked of more) expect(asked).toHaveBeenCalled();
+  });
+
   it('distinguishes transient limits and sign-outs, requires evidence of recovery and reopens recurrences', async () => {
     const { store, config } = server;
     const checks = [health('login', 'degraded', 'HTTP 401 session expired'), health('bridge', 'broken', 'Unavailable'),
@@ -490,25 +561,33 @@ describe('Guarding writes from stale tabs', () => {
     expect((await post('/api/cards/login/reply', { message: 'Done', markDone: false })).json().keptOpen).toBe(true);
   });
 
-  it('checks stale versions before any batch or rule mutation and limits learned suppression by workspace and kind', async () => {
+  it('checks stale versions before any change and limits a rule that hides by workspace and kind', async () => {
     seed('target', 'Initial');
     seed('sibling', 'Sibling');
     seed('outside', 'Other', { workspace: 'other' });
     seed('auth', 'Grant', { kind: 'auth_grant' });
     seed('alert', 'Alert', { kind: 'connector_alert' });
-    const hide = { status: 'hidden', rememberRule: { matchField: 'sender', matchValue: 'Inbox', reason: 'test' } };
-    const url = '/api/cards/target/status';
-    expect((await post(url, { ...hide, expectedAskMessageId: 'old' })).statusCode).toBe(409);
+    expect((await post('/api/cards/target/status', { status: 'hidden', expectedAskMessageId: 'old' })).statusCode).toBe(409);
     const batch = { status: 'done', ids: ['target', 'sibling'] };
     expect((await post('/api/cards/batch-status', { ...batch, expectedAskMessageId: 'ask-target' })).statusCode).toBe(409);
     expect((await post('/api/cards/batch-status', { ...batch, expectedAskMessageIds: {
       target: 'ask-target', sibling: null,
     } })).statusCode).toBe(409);
     expect(server.store.listCards('open')).toHaveLength(5);
-    expect(server.store.listRules()).toHaveLength(0);
-    expect((await post(url, { ...hide, expectedAskMessageId: 'ask-target' })).statusCode).toBe(200);
-    expect(server.store.listRules()[0].workspace).toBe('test');
+    const rule = { ruleType: 'suppress', workspace: 'test', matchField: 'sender', matchValue: 'Inbox' };
+    expect((await post('/api/rules', rule)).statusCode).toBe(200);
     expect(server.store.listCards('open').map((card) => card.id).sort()).toEqual(['alert', 'auth', 'outside']);
+  });
+
+  it('keeps when a card was hidden, by itself or with others, until it is opened again', async () => {
+    const ids = ['alone', 'left', 'right'];
+    for (const id of ids) seed(id, `Pick a colour for ${id}`);
+    const before = new Date().toISOString();
+    expect((await post('/api/cards/alone/status', { status: 'hidden' })).statusCode).toBe(200);
+    expect((await post('/api/cards/batch-status', { ids: ['left', 'right'], status: 'hidden' })).statusCode).toBe(200);
+    for (const id of ids) expect(server.store.getCardById(id)?.resolvedAt ?? 'nothing kept').toSatisfy((at: string) => at >= before && at < '3');
+    await post('/api/cards/alone/status', { status: 'open' });
+    expect(server.store.getCardById('alone')).toMatchObject({ status: 'open', resolvedAt: null });
   });
 
   it('checks the full draft hash and closes only the matching contact in this thread', async () => {
@@ -1054,23 +1133,17 @@ describe('Final QA hardening regressions', () => {
     expect(send).toHaveBeenCalledTimes(2);
 
     // 4. runtimeCardForStorage strips embedded device code and URL from label
+    const label = 'Sign in at https://auth.example.test/pair code ABCD-1234';
     const storedRuntime = runtimeCollector.runtimeCardForStorage({
       ...nativeCard,
       threadId: nativeCard.threadId ?? 'thread-native-1',
-      title: 'Thread: Sign in at https://auth.example.test/pair code ABCD-1234',
-      summary: 'Sign in at https://auth.example.test/pair code ABCD-1234',
+      title: `Thread: ${label}`,
+      summary: label,
       body: 'Open https://auth.example.test/pair code ABCD-1234',
       metadata: {
-        t3RuntimeRequest: {
-          turnItemId: 'ti-2',
-          type: 'secret_request',
-          label: 'Sign in at https://auth.example.test/pair code ABCD-1234',
-          reason: 'Enter ABCD-1234',
-          url: 'https://auth.example.test/pair',
-          deviceCode: 'ABCD-1234',
-          placeholder: null,
-          status: 'waiting',
-        },
+        t3RuntimeRequest: { turnItemId: 'ti-2', type: 'secret_request', status: 'waiting', label },
+        t3SignIn: { id: 'ti-2', kind: 'secret', label, words: {
+          reason: 'Enter ABCD-1234', url: 'https://auth.example.test/pair', code: 'ABCD-1234', fields: [], isWhole: true } },
       },
     });
     expect(JSON.stringify(storedRuntime)).not.toContain('ABCD-1234');

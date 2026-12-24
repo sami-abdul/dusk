@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  contentsOf, countWork, firstToShow, listWork, pickedGroup, pillsInOrder, placesInOrder, rowsInOrder, shownWork, type ListedWork, type WorkSection,
+  contentsOf, countWork, firstToShow, groupsNamed, listWork, otherPlaces, otherWork, partWith, pillsInOrder, placesInOrder, rowsInOrder, shownWork,
+  type ListedWork, type WorkSection,
 } from '@/lib/workstreams-list';
 import { group, pill, place, pull, row, task, waitsOn } from './work-builders';
 
@@ -27,11 +28,7 @@ describe('which workstreams stand on the page', () => {
     expect(countWork(shown.rows)).toEqual({ all: 5, needs_you: 1, moving: 1, waiting: 1 });
   });
 
-  it('keeps to one group when the app is set to it, by the ID of the context or by one of its workspaces', () => {
-    const contexts = [{ contextId: 'north', label: 'Northwind', workspaceIds: ['north-shop'], visibility: 'visible' }] as never;
-    expect(pickedGroup('all', contexts)).toBeNull();
-    expect(pickedGroup('north-shop', contexts)).toBe('north');
-    expect(pickedGroup('made-1', contexts)).toBe('made-1');
+  it('keeps to one group when the app is set to it', () => {
     expect(names(list({}, shownWork({ groups, workstreams: rows }, 'harbor')))).toEqual(['harbor archive (letter)']);
   });
 
@@ -85,9 +82,99 @@ describe('a search', () => {
     expect(found('northwind/prices')).toEqual([['prices', 'northwind/prices']]);
   });
 
+  it('finds a workstream by somebody who has something to do in it, whom its row does not name', () => {
+    const review = { ...pull(214, 'Checkout in one step'), reviewers: ['tlindqvist'] };
+    const waits = [{ on: 'Theo', kind: 'review' as const, text: review.title, ref: '#214', since: null, url: review.url, about: null }];
+    const hits = list({ query: 'theo', inside: (id) => (id === 'shop' ? { tasks: [], pullRequests: [review], waits } : undefined) }).flatMap(({ rows: shown }) => shown);
+    expect(hits.map(({ row: { id }, found: by }) => [id, by])).toEqual([['shop', { kind: 'pull_request', ref: '#214', text: 'Checkout in one step' }]]);
+  });
+
   it('finds a workstream by what it is about without a line for it, and nothing for other words', () => {
     expect(found('1998')).toEqual([['archive', null]]);
     expect(found('zebra')).toEqual([]);
+  });
+
+  it('shows the words that the person wrote about a workstream, before a task that holds them too', () => {
+    const written = rows.map((one) => (one.id === 'shop' ? { ...one, context: 'The new shop.\nEverything about the return of a parcel belongs here, and Mira writes the texts.' } : one));
+    const hits = list({ query: 'shop return', inside }, shownWork({ groups, workstreams: written })).flatMap(({ rows: shown }) => shown);
+    expect(hits.map(({ row: { id }, found: by }) => [id, by])).toEqual([['shop', { kind: 'context', ref: null, text: '… shop. Everything about the return of a parcel belongs here, and Mira writes the texts.' }]]);
+  });
+
+  it('shows a group by what the person wrote about it, with none of its workstreams', () => {
+    const told = [group('north', 'Northwind', { context: 'The coffee roasters' }), groups[1]];
+    const sections = list({ query: 'roasters' }, shownWork({ groups: told, workstreams: rows }));
+    expect(sections.map(({ id, count, found: by }) => [id, count, by])).toEqual([['north', 0, 'The coffee roasters']]);
+    expect(list({ query: 'roasters', tab: 'moving' }, shownWork({ groups: told, workstreams: rows }))).toEqual([]);
+  });
+
+  it('finds what belongs to no workstream, names the newest of it, and counts only what has the words', () => {
+    const big = [group('north', 'Northwind', { loose: { tasks: 3, pullRequests: 1 } }), groups[1]];
+    const without = (id: string) => (id === 'north' ? {
+      tasks: [task('NW-140', 'Renew the certificate'), task('NW-90', 'Old certificate'), task('NW-12', 'Clean up')], pullRequests: [pull(41, 'Certificate from a file')],
+    } : undefined);
+    const looseOf = (query: string, tab: ListedWork['tab'] = 'all') => list({ query, without, tab }, shownWork({ groups: big, workstreams: rows }))
+      .filter(({ loose }) => loose).map(({ id, loose, looseFound }) => [id, loose, looseFound]);
+    const first = { kind: 'task', ref: 'NW-140', text: 'Renew the certificate' };
+    expect(looseOf('certificate')).toEqual([['north', { tasks: 2, pullRequests: 1 }, { first, words: 'certificate' }]]);
+    expect(looseOf('certificate', 'moving')).toEqual([]);
+  });
+
+  it('lets the name of a group narrow down what belongs to no workstream, and finds by that name only what has it too', () => {
+    const big = [groups[0], group('harbor', 'Harbor Studio', { loose: { tasks: 2, pullRequests: 0 } })];
+    const without = (id: string) => (id === 'harbor' ? { tasks: [task('HS-3', 'Studio lights'), task('HS-4', 'Door sign')], pullRequests: [] } : undefined);
+    const looseOf = (query: string, all = big) => list({ query, without }, shownWork({ groups: all, workstreams: rows })).flatMap(({ looseFound }) => (looseFound ? [[looseFound.first.ref, looseFound.words]] : []));
+    expect(looseOf('harbor sign')).toEqual([['HS-4', 'sign']]);
+    expect(looseOf('stud')).toEqual([['HS-3', 'stud']]);
+    expect(looseOf('harbor')).toEqual([]);
+    // All of it went to workstreams since it was read
+    expect(looseOf('sign', groups)).toEqual([]);
+    // Letters from the middle of the name are no word of it
+    expect([looseOf('tudi sign'), looseOf('stud sign')]).toEqual([[], [['HS-4', 'sign']]]);
+  });
+
+  it('cuts a long text before the words that it was found by, whatever their accents', () => {
+    expect(partWith(['cafe'], 'Alles über das Café')).toBe('Alles über das Café');
+    expect(partWith(['billing'], 'One two three four five six seven eight nine billing and the rest')).toBe('… five six seven eight nine billing and the rest');
+    expect(partWith(['nowhere'], 'Short')).toBe('Short');
+  });
+});
+
+describe('what a person picks one from', () => {
+  it('finds a group by a part of its name, never a hidden one, and knows a name that is there already', () => {
+    const named = (query: string) => { const { found, same } = groupsNamed(groups, query); return [found.map(({ id }) => id), same]; };
+    expect(named('')).toEqual([['north', 'harbor'], false]);
+    expect(named('studio')).toEqual([['harbor'], false]);
+    expect(named(' HARBOR studio ')).toEqual([['harbor'], true]);
+    // One that is hidden cannot be picked, so its name makes a new one
+    expect(named('old')).toEqual([[], false]);
+  });
+
+  it('puts those with a like name first, then those of the same group, and leaves out itself and what is hidden', () => {
+    const all = [
+      row('texts', 'harbor', { name: 'Texts' }), row('own', 'north', { name: 'Online shop' }), row('near', 'north', { name: 'Billing' }),
+      row('like', 'harbor', { name: 'Shop for partners' }), row('hidden', 'old', { name: 'Online shop' }),
+    ];
+    expect(otherWork(all[1], all, groups).map(({ row: { id }, groupName }) => [id, groupName])).toEqual([['like', 'Harbor Studio'], ['near', 'Northwind'], ['texts', 'Harbor Studio']]);
+    expect(otherWork(all[1], all, groups, 'harbor te').map(({ row: { id } }) => id)).toEqual(['texts']);
+    // Enter takes the first one, so the one that is called just that stands before a longer name
+    const billing = [row('own', 'north', { name: 'Bill reader' }), row('long', 'north', { name: 'Billing app' }), row('exact', 'harbor', { name: 'Billing' })];
+    expect(otherWork(billing[0], billing, groups, 'billing').map(({ row: { id } }) => id)).toEqual(['exact', 'long']);
+    expect(groupsNamed([group('labs', 'Lumen Labs'), group('lumen', 'Lumen')], 'lumen').found.map(({ id }) => id)).toEqual(['lumen', 'labs']);
+  });
+
+  it('shows a repository or project of others once, those of the same group first, and none that is there already or hidden', () => {
+    const shared = place('api', 'northwind/api', { shared: true });
+    const all = [
+      row('texts', 'harbor', { name: 'Texts', places: [place('board', 'Texts', { kind: 'plane' }), place('web', 'harbor/web')] }),
+      row('own', 'north', { places: [place('shop', 'northwind/shop')] }),
+      row('near', 'north', { name: 'Billing', places: [shared, place('shop', 'northwind/shop'), place('app', 'northwind/web-app')] }),
+      row('next', 'north', { places: [shared] }), row('past', 'old'),
+    ];
+    const found = (query?: string) => otherPlaces(all[1], all, groups, query).map(({ place: { id }, holder }) => `${id} of ${holder.id}`);
+    expect(found()).toEqual(['api of near', 'app of near', 'web of texts', 'board of texts']);
+    expect(found('harbor texts')).toEqual(['web of texts', 'board of texts']);
+    // Enter takes the first one, so the one that is called just that stands before a longer name
+    expect(found('web')).toEqual(['web of texts', 'app of near']);
   });
 });
 

@@ -6,9 +6,13 @@ import { CommandPalette } from '@/components/CommandPalette';
 import { healthEntries } from '@/components/health/health-words';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { clearDraft, EMPTY_FORM, forgetPendingStart, send, writeDraft } from '@/components/new-thread/starts';
+import { answer, group, place, row } from '@/lib/__tests__/work-builders';
 import { cardOfThread, cardText } from '@/lib/card-search';
+import { readFoundWorkstreams } from '@/lib/found-workstreams-api';
 import { pr11Api } from '@/lib/pr11-api';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
+
+vi.mock('@/lib/found-workstreams-api');
 
 const site = { id: 'p-site', title: 'Northwind site', workspace: 'work', defaultProvider: null, defaultModel: null };
 const nothing = () => {};
@@ -29,6 +33,7 @@ const typeWords = (value: string) => act(async () => {
 });
 
 const onSelectCard = vi.fn();
+const onSelectWork = vi.fn();
 const card = (id: string, status: InboxCard['status'], more: Partial<InboxCard> = {}) => ({
   id, status, workspace: 'work', kind: 'decision', title: id, summary: id, body: '', items: [], metadata: {}, priority: 'normal', dueAt: null,
   sender: null, threadId: null, threadTitle: null, askMessageId: null, updatedAt: '2026-12-24T09:00:00.000Z', ...more,
@@ -44,7 +49,7 @@ async function open(projects: DashboardSnapshot['projects'], threads: string[] =
     const [open, change] = useState(true);
     setOpen = change;
     tree = CommandPalette({
-      open, snapshot, onClose: nothing, onNavigate: nothing, onSelectCard, onSelectComms: nothing,
+      open, snapshot, onClose: nothing, onNavigate: nothing, onSelectCard, onSelectWork, onSelectComms: nothing,
       onSyncNow: nothing, onOpenActivity: nothing, onNewWorkstream: nothing,
     });
     return null;
@@ -52,7 +57,10 @@ async function open(projects: DashboardSnapshot['projects'], threads: string[] =
   await act(async () => root.render(<Harness />));
 }
 
+const foundWork = vi.mocked(readFoundWorkstreams);
+
 beforeEach(() => {
+  foundWork.mockReset().mockResolvedValue(answer([], []));
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('window', {
     HTMLIFrameElement: class {}, removeEventListener: nothing, addEventListener: (_: string, run: typeof press) => { press = run; },
@@ -165,7 +173,7 @@ describe('the command palette', () => {
 
   it('names what is behind a command in plain words', async () => {
     await open([]);
-    expect(shown().act_settings).toMatchObject({ label: 'Settings', sublabel: 'Alerts, your phone, workspaces, and the plan that tidies your inbox' });
+    expect(shown().act_settings).toMatchObject({ label: 'Settings', sublabel: 'Alerts, your phone, groups, and the plan that tidies your inbox' });
     expect(shown().act_history).toMatchObject({ label: 'Open recent activity', sublabel: 'What you sent, changed and closed' });
     expect(shown().act_sync).toMatchObject({ label: 'Check everything now', sublabel: 'Read T3, your trackers and your messages again' });
   });
@@ -173,7 +181,34 @@ describe('the command palette', () => {
   it('describes Workstreams without a tool that only some computers have', async () => {
     await open([]);
     await typeWords('issues');
-    expect(shown().nav_workstreams.sublabel).toBe('Browse issues from your trackers and pull request reviews');
+    expect(shown().nav_workstreams.sublabel).toBe('What you work on, where it stands and what comes next');
+  });
+
+  it('finds a workstream by its name, its context or its repository, with its group beside it, and opens it', async () => {
+    foundWork.mockResolvedValue(answer([group('north', 'Northwind'), group('lumen', 'Lumen'), group('old', 'Old', { hidden: true })], [
+      row('own', 'north', { name: 'Security', status: 'One review waits for you.' }), row('other', 'lumen', { name: 'Security', status: null }),
+      row('shop', 'north', { name: 'Online shop', context: 'Theo knows the tax rules.', places: [place('p1', 'northwind/security-headers')] }),
+      row('hidden', 'old', { name: 'Security of old' }),
+    ]));
+    await open([], ['Repair the shop']);
+    // All of them would leave no room for the threads
+    expect(Object.values(shown()).map(({ group: kind }) => kind)).toEqual(['Action', 'Action', 'Navigation', 'Thread']);
+    await typeWords('security');
+    const lines = () => Object.values(shown()).map(({ id, group: kind, sublabel }) => [id, kind, sublabel]);
+    expect(lines()).toEqual([
+      ['own', 'Workstream', 'Northwind · One review waits for you.'], ['other', 'Workstream', 'Lumen · Nothing is open.'], ['shop', 'Workstream', 'Northwind · northwind/security-headers'],
+    ]);
+    await typeWords('tax rules');
+    expect(lines()).toEqual([['shop', 'Workstream', 'Northwind · Theo knows the tax rules.']]);
+    shown().shop.onSelect();
+    expect(onSelectWork).toHaveBeenLastCalledWith('shop');
+  });
+
+  it('finds everything else also when the workstreams cannot be read', async () => {
+    foundWork.mockRejectedValue(new TypeError('Failed to fetch'));
+    await open([], ['Repair the shop']);
+    await typeWords('shop');
+    expect(Object.keys(shown())).toEqual(['Repair the shop']);
   });
 
   it('finds snoozed and closed cards once words are typed, says where they are, and opens them', async () => {
@@ -211,13 +246,15 @@ describe('the command palette', () => {
     expect(Object.keys(shown())).toEqual(['Pay for the checkout redesign', 'Checkout redesign', 'Send the letter']);
   });
 
-  it('lists the open cards as the Inbox does, and finds them by the ID of a workspace without a name', async () => {
+  it('lists the open cards as the Inbox does, and finds them by the name of their group', async () => {
     const cards = [
-      card('Older', 'open', { workspace: 'side-lab', askCreatedAt: '2026-12-10T09:00:00.000Z' }),
-      card('High', 'open', { workspace: 'side-lab', priority: 'high', askCreatedAt: '2026-12-11T09:00:00.000Z' }),
+      card('Older', 'open', { groupId: 'group_h', askCreatedAt: '2026-12-10T09:00:00.000Z' }),
+      card('High', 'open', { groupId: 'group_h', priority: 'high', askCreatedAt: '2026-12-11T09:00:00.000Z' }),
+      card('Of another group', 'open'), card('Of no group', 'open', { groupId: null }),
     ];
-    await open([], [], { cards });
-    await typeWords('side-lab');
+    const contexts = [['work', 'Work'], ['group_h', 'Harbor Goods']].map(([contextId, label]) => ({ contextId, label, workspaceIds: [], hidden: false }));
+    await open([], [], { cards, contextVisibility: { contexts } as unknown as DashboardSnapshot['contextVisibility'] });
+    await typeWords('harbor');
     expect(Object.keys(shown())).toEqual(['High', 'Older']);
   });
 
@@ -257,7 +294,7 @@ describe('the command palette', () => {
 });
 
 describe('what a card is found by', () => {
-  it('is what it says, who asks, its machine and workspace, and the issues it is about', () => {
+  it('is what it says, who asks, its machine and group, and the issues it is about', () => {
     const issue = { id: 'i1', issueKey: 'PAY-42', title: 'Retry the payment' } as DashboardSnapshot['trackers'][number];
     const text = cardText(card('Tax rounding', 'done', {
       body: 'Up or down?', sender: 'Dana Reyes', threadTitle: 'Checkout', items: [{ ask: 'Which way?', defaultAction: '', reversible: true, deadlinePkt: null }],
@@ -272,10 +309,13 @@ describe('what a card is found by', () => {
     const at = (day: number) => `2026-12-${day}T09:00:00.000Z`;
     const of = (id: string, status: InboxCard['status'], day: number, change: Partial<InboxCard> = {}) => card(id, status, { threadId: 't', updatedAt: at(day), ...change });
     // The old one has changed since it was closed.
-    const cards = [of('old', 'done', 21, { resolvedAt: at(10) }), of('newest', 'hidden', 20), of('later', 'snoozed', 11), of('waits', 'open', 12), card('other', 'open', { threadId: 'x' })];
+    const cards = [of('old', 'done', 21, { resolvedAt: at(10) }), of('newest', 'hidden', 20, { resolvedAt: at(20) }),
+      // A rule hid it as it came in, and another rule has written to it since.
+      of('ruled', 'hidden', 22, { askCreatedAt: at(12) }),
+      of('later', 'snoozed', 11, { snoozedUntil: at(27) }), of('sooner', 'snoozed', 10, { snoozedUntil: at(26) }), of('waits', 'open', 12), card('other', 'open', { threadId: 'x' })];
     const first = (...ids: string[]) => cardOfThread(cards.filter(({ id }) => ids.includes(id)), 't')?.id;
-    expect([first('old', 'newest', 'later', 'waits', 'other'), first('old', 'newest', 'later'), first('old', 'newest'), first('other')])
-      .toEqual(['waits', 'later', 'newest', undefined]);
+    expect([first('old', 'newest', 'later', 'waits', 'other'), first('old', 'newest', 'later'), first('later', 'sooner'), first('old', 'newest', 'ruled'), first('other')])
+      .toEqual(['waits', 'later', 'sooner', 'newest', undefined]);
   });
 
   it('leads from a thread to the card that waits at the top of the list, not to the first of the server or the one that changed last', () => {
@@ -287,7 +327,7 @@ describe('what a card is found by', () => {
     expect(cardOfThread(cards, 't')?.id).toBe('high');
   });
 
-  it('is not the workspace that an alert is filed under, because an alert names none', () => {
+  it('is not the group that an alert is filed under, because an alert names none', () => {
     expect(cardText(card('Linear does not work', 'open', { source: 'health' }), new Map(), 'Studio')).not.toContain('studio');
   });
 

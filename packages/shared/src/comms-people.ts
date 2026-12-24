@@ -9,6 +9,7 @@
 import type {
   CommsChannelGroup, CommsLastLine, CommsNextMove, CommsPerson, CommsPersonConversation, CommsSendWay,
 } from './contracts/comms.js';
+import { inGroup } from './groups.js';
 import { isPendingDraft, isWaitingOnOperator } from './sorting.js';
 import type { CommsItem, CommsMessage } from './types.js';
 import { isWhatsAppMacConversation, WHATSAPP_MAC_KEY_PREFIX, whatsappPhoneFromChatId } from './whatsapp.js';
@@ -230,6 +231,8 @@ export function commsSendWay(
 
 // What a log says when it does not know who wrote.
 const NO_NAME_RE = /^(?:contact|email|missive|system|teammate|unknown|whatsapp)$/i;
+/** Somebody of whom only the end of their ID is known. The words say nothing about who it is. */
+const UNNAMED_MEMBER_RE = /^Group member(?: (\d{4}))?$/;
 
 function groupOf(item: CommsItem, channelGroup: CommsChannelGroup, isSomeoneElse: (sender: string) => boolean): string | null {
   const key = item.conversationKey ?? '';
@@ -243,8 +246,9 @@ function groupOf(item: CommsItem, channelGroup: CommsChannelGroup, isSomeoneElse
     .filter((message) => !message.isOperator && message.external !== false && !message.automatedEvidence)
     .map((message) => message.sender));
   const senders = [...wrote].filter((sender) => !NO_NAME_RE.test(sender) && !isSomeoneElse(sender)).map(commsDisplayName);
-  const unnamed = new Set(senders.map((sender) => phoneNumberIn(sender) ?? emailAddressIn(sender)).filter(Boolean));
-  return unnamed.size > 1 || tellsTwoPeople(senders.map((sender) => nameWords(ownName(sender)))) ? key || item.id : null;
+  const unnamed = new Set(senders.map((sender) => UNNAMED_MEMBER_RE.exec(sender)?.[1] ?? phoneNumberIn(sender) ?? emailAddressIn(sender)).filter(Boolean));
+  const named = senders.filter((sender) => !UNNAMED_MEMBER_RE.test(sender));
+  return unnamed.size > 1 || tellsTwoPeople(named.map((sender) => nameWords(ownName(sender)))) ? key || item.id : null;
 }
 
 /** The other side in a mail thread's key, `email:<account>:<subject>:<address or name>`. A subject can hold colons. */
@@ -361,6 +365,7 @@ export function readCommsRow(
       lastActivityAt: at,
       next,
       canSend: commsSendWay(item),
+      ...(item.groupId === undefined ? {} : { groupId: item.groupId }),
       ...(putAway ? { archived: true as const } : {}),
     },
     lastLine: lastLineOf(item, name, group !== null, channelGroup, isSomeoneElse),
@@ -561,9 +566,13 @@ export function findCommsPerson(
   return null;
 }
 
-/** How many people wait on the operator, and how many have a draft to check. One person can be both. */
-export function countCommsPeople(people: readonly CommsPerson[]): { waiting: number; drafts: number; all: number } {
-  const having = (next: CommsNextMove) =>
-    people.filter((person) => person.conversations.some((conversation) => conversation.next === next)).length;
-  return { waiting: having('you'), drafts: having('draft'), all: people.length };
+/** The conversations of a person that stand in this group, or with `all` every one. */
+export const conversationsIn = ({ workspace, conversations }: CommsPerson, filter: string): readonly CommsPersonConversation[] =>
+  conversations.filter(({ groupId }) => inGroup({ workspace, groupId }, filter));
+
+/** How many people wait on the operator in this group, and how many have a draft to check. One person can be both. */
+export function countCommsPeople(people: readonly CommsPerson[], filter = 'all'): { waiting: number; drafts: number; all: number } {
+  const here = people.map((person) => conversationsIn(person, filter)).filter((conversations) => conversations.length > 0);
+  const having = (next: CommsNextMove) => here.filter((conversations) => conversations.some((one) => one.next === next)).length;
+  return { waiting: having('you'), drafts: having('draft'), all: here.length };
 }

@@ -627,12 +627,12 @@ it('hides a context on every paired machine while their feeds keep running, and 
   expect(raw.cards.map((c: InboxCard) => c.threadId)).toEqual(['@workstation-alpha/same-thread']);
   expect(raw.activeRuns).toEqual([]);
 
-  // A machine to pair again holds up every context, so its card shows wherever it was filed.
+  // A machine to pair again holds up every context, so its card shows wherever it was filed, and names no group.
   other.state.reject = true;
   await app.inject({ method: 'POST', url: '/api/environments/probe-all' });
-  expect((await feed()).cards.find((c: InboxCard) => c.kind === 'auth_grant')).toMatchObject({ workspace: 'alpha' });
+  expect((await feed()).cards.find((c: InboxCard) => c.kind === 'auth_grant')).toMatchObject({ groupId: null });
   expect(sync.buildSnapshot().cards.filter((c) => c.kind === 'auth_grant')).toMatchObject([
-    { title: 'Connect workstation-alpha again', workspace: 'alpha' },
+    { title: 'Connect workstation-alpha again', groupId: null },
   ]);
 
   const restored = await setHidden(false);
@@ -679,11 +679,11 @@ describe('Paired-machine asks are stored and reconciled', () => {
       expect((await call('GET', '/feed')).body.cards).toEqual([]);
       expect((await reply(askCardId('ask-id'))).status).toBe(409);
     }
-    // Seventy newer resolved cards push the local one past the snapshot's 60-row archive.
+    // Seventy cards that were closed after it push the local one past the snapshot's 60-row archive.
     store.updateCardStatus(local.id, 'done', { resolutionNote: 'manual_done' });
     for (let i = 0; i < 70; i++) {
       store.upsertCard({ ...local, id: 'other-' + i, fingerprint: 'other-' + i, threadId: 'other-' + i, askMessageId: 'm-' + i,
-        status: 'done', resolvedAt: at(5), resolutionNote: 'manual_done' });
+        status: 'done', resolvedAt: new Date(Date.now() + 1000).toISOString(), resolutionNote: 'manual_done' });
     }
     const snapshot = sync.buildSnapshot();
     expect(snapshot.cards.some((c) => c.id === local.id)).toBe(false);

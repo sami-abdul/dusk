@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import { fallbackWorkspaceId, t3ProfileOnDisk, t3ProfileProblem } from '../config.js';
-import { classifyStoredCommsItem, countsAsUserAnswer, isOperatorSender } from '../collectors/comms.js';
+import { classifyStoredCommsItem, countsAsUserAnswer, isTeammate } from '../collectors/comms.js';
 import type { Store } from '../db.js';
 import type {
-  AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CommsItem, CommsMessage,
-  HealthCheck, InboxCard, RuntimeConfig,
+  AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CardStateSnapshot, CommsItem, CommsMessage,
+  HealthCheck, InboxCard, RuntimeConfig, TidyingHold, TidyingOutcome,
 } from '../types.js';
 import { alertKind, isOwnTool, passesByItself, PICK_PLAN, type AlertFix, type AlertInfo } from '@dusk/shared/alerts';
 import { BRAND } from '@dusk/shared/brand';
@@ -15,13 +15,15 @@ import {
   type AutomationSuggestedPlan, type MaintenanceModelCandidate, type MaintenanceModelConfig, type PlanProblem,
 } from '@dusk/shared/types';
 import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
-import { summarizeWhoWaits, type CommsAccess } from '../comms/summaries.js';
+import type { AboutDeps } from '../comms/about.js';
+import { summarizeWhoWaits } from '../comms/summaries.js';
+import { isHidden } from '../contexts/service.js';
 import { alertCard, resolveRecoveredHealth, type AlertCard } from './alert-cards.js';
 import {
-  arrayOf, EFFORT_PATTERN, INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, runStructuredLlm, stringSchema, UNREADABLE,
-  withoutLinksAndKeys, type LlmResult, type SendCheck,
+  arrayOf, EFFORT_PATTERN, INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, questionSize, runStructuredLlm, stringSchema,
+  UNREADABLE, withoutLinksAndKeys, type LlmResult, type SendCheck,
 } from './automation-llm.js';
-import { canSafelySupersede, eligibleCard, groupedCards, reconcileCards } from './card-dedup.js';
+import { canSafelySupersede, eligibleCard, groupedCards, putAway, reconcileCards } from './card-dedup.js';
 import { candidateChoice, rankPlans, type MaintenancePlanner } from './maintenance-plans.js';
 
 const SETTINGS_KEY = 'automation_settings';
@@ -49,14 +51,19 @@ const STOPPED_GONE = 'Something in this batch changed or was removed during the 
 export const PLAN_CARD_ID = 'auto-health:maintenance-plan';
 /** The Needs You card that asks the person to pick a plan while none is saved. */
 export const PICK_CARD_ID = 'auto-health:pick-tidying-plan';
-/** Settings' note while tidying waits for the person's pick. The Needs You card says it too. */
-export const WAITING_NOTE = 'Tidying waits for you to pick a plan. Nothing is sent to a model until you do.';
+/**
+ * Settings' note while tidying waits for the person's pick. The Needs You card says it too. It speaks of tidying
+ * alone: a plan agreed to in a setup that is still open sorts the person's work already.
+ */
+export const WAITING_NOTE = 'Tidying waits for you to pick a plan. It sends nothing until you do.';
 const NONE_CAN = 'None of your plans can tidy right now';
 /** Settings' note while no plan can serve. */
 export const NONE_NOTE = `${NONE_CAN}. ${BRAND.name} shows a card in Needs You until one can.`;
 const NO_PICK = 'The plan was no longer picked, so nothing more was sent to a model.';
 const PUT_RIGHT = 'Fix one of them in T3, or wait until one has room again.';
 const STOPPED_SHORT = `${BRAND.name} stopped during this run.`;
+/** A run that takes longer than this is shown in every window. */
+const SHOWN_AFTER_MS = 300;
 const THREW = 'It stopped with an error. The next run tries again.';
 
 /** Sentences one after the other. An empty one is left out. */
@@ -75,6 +82,7 @@ function toolCards(added: number, closed: number): string {
 
 /** What earlier versions stored, and what is said now. The name of the product is in none of them, since it may change. */
 const OLD_WORDS: readonly (readonly [string, string])[] = [
+  ['Tidying waits for you to pick a plan. Nothing is sent to a model until you do.', WAITING_NOTE],
   ['Tidying waits for you to pick a plan. Until then only the fixed rules run, and nothing is sent to a model.', WAITING_NOTE],
   ['Tidying waits for you to pick a T3 plan. Until you do, only the fixed rules run and nothing is sent to a model.', WAITING_NOTE],
   ['No T3 subscription can tidy right now, so only the fixed rules run.', `${NONE_CAN}.`],
@@ -149,12 +157,33 @@ interface TaskContext {
   signal: AbortSignal;
   /** Why no model call may go out now, or null. Checked before each batch and right before it starts. */
   permit: SendCheck;
-  comms?: CommsAccess;
-  /** The workspaces a plan may read of: those in the person's settings that they did not hide. The fixed rules read all. */
-  shown: () => ReadonlySet<string>;
+  /** A person pressed for this run. */
+  byHand: boolean;
+  comms?: AboutDeps;
+  /**
+   * Which rows a plan may read now: those of a workspace in the person's settings that stand in no group they hid.
+   * The fixed rules read all. Ask before a row is read, because that brings its group up to date.
+   */
+  mayRead: () => (row: { workspace: string; groupId?: string | null }) => boolean;
+  /** The cards that this run closed. They are kept here, so they are known also when the rest of a part fails. */
+  closed: CardStateSnapshot[];
 }
 
-type TaskResult = { summary: string; error?: string };
+/** `did` is empty when there was nothing to do, and `stopped` says why a part went no further, though nothing failed. */
+type TaskResult = { summary: string; did?: string; stopped?: string; error?: string };
+/** How a part ended. One that stopped early cannot say that there was `nothing` to do. */
+const ended = (did: string, nothing: string, stopped = ''): TaskResult =>
+  ({ summary: joined(did || (stopped ? '' : nothing), stopped), did, stopped });
+
+/** What the summaries wait for. The other three have fixed rules, which need no plan. */
+const WAITS: Record<Exclude<TidyingHold, 'parts'>, string> = {
+  pause: 'Tidying is paused, so no summaries are written.',
+  off: 'Turn tidying on to get summaries.',
+  pick: 'Pick a plan to get summaries.',
+  room: 'None of your plans can write summaries right now.',
+};
+/** What earlier versions stored as the result of a run that had only waited. */
+const ONLY_WAITED: readonly unknown[] = [WAITS.pick, 'Tidying is off, so no summary was written.'];
 
 const tasks = [
   { id: 'reconcile_cards', label: 'Clear old asks',
@@ -226,10 +255,11 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
     // An unreadable preferences row cannot authorize a provider call.
   }
   const defaults = tasks.map(({ id, label, description }): AutomationTaskConfig => {
-    const previous = Array.isArray(saved.tasks) ? saved.tasks.find((entry) => entry?.id === id) : undefined;
+    const stored = Array.isArray(saved.tasks) ? saved.tasks.find((entry) => entry?.id === id) : undefined;
+    const previous = ONLY_WAITED.includes(stored?.lastSummary) ? undefined : stored;
     const interrupted = previous?.lastStatus === 'running';
     return {
-      id, label, description, enabled: previous?.enabled ?? true,
+      id, label, description, enabled: stored?.enabled ?? true,
       lastRunAt: previous?.lastRunAt ?? null, lastStatus: interrupted ? 'error' : previous?.lastStatus ?? 'idle',
       lastSummary: storedWords(previous?.lastSummary, Boolean(previous?.lastError)),
       lastError: interrupted ? STOPPED_SHORT : storedWords(previous?.lastError),
@@ -272,7 +302,8 @@ function initialSettings(store: Store): { state: AutomationSettingsState; picks:
   }
   const state: AutomationSettingsState = {
     enabled: options.enabled ?? true, ...plan, intervalMinutes: options.intervalMinutes ?? 15, tasks: defaults,
-    recentRuns: (Array.isArray(saved.recentRuns) ? saved.recentRuns : []).filter((run) => run && typeof run === 'object').slice(0, 20)
+    recentRuns: (Array.isArray(saved.recentRuns) ? saved.recentRuns : [])
+      .filter((run) => run && typeof run === 'object' && !ONLY_WAITED.includes(run.summary)).slice(0, 20)
       .map((run) => ({
         ...run, taskLabel: storedWords(run.taskLabel) ?? run.taskId,
         summary: storedWords(run.summary, Boolean(run.error)), error: storedWords(run.error),
@@ -300,6 +331,8 @@ function suggestedFrom(value: unknown): AutomationSuggestedPlan | null {
 export class AutomationService {
   private readonly active = new Map<string, AbortController>();
   private stopping = false;
+  /** A run of everything goes on. It is at one part at a time, so `active` alone does not tell. */
+  private whole = false;
   /** The names T3 gave its plans, by their IDs. */
   private readonly planNames = new Map<string, string>();
   /** Its plan is the newest pick, whichever profile that was made under. Read `settings` for the plan that counts now. */
@@ -316,7 +349,7 @@ export class AutomationService {
     /** Picks the subscription each run uses. Without it, runs use the saved one as it is. */
     private readonly planner?: MaintenancePlanner,
     /** The people in Comms and their summaries. Without it, none are written. */
-    private readonly comms?: CommsAccess
+    private readonly comms?: AboutDeps
   ) {
     ({ state: this.state, picks: this.picks } = initialSettings(store));
     // Reworded in place: a card the person closed stays closed when the next pass writes it again.
@@ -365,7 +398,16 @@ export class AutomationService {
     // Settings shows the pause as soon as the T3 folder changes profile, not only after a pass.
     const refused = t3ProfileProblem(this.config);
     if (refused) Object.assign(settings, { providerNote: PAUSED + refused, suggestedPlan: null });
+    for (const task of settings.tasks) {
+      const waits = waitsFor(task.id, settings);
+      if (waits) task.waitsFor = waits;
+    }
     return settings;
+  }
+
+  /** Whether tidying runs now, all of it or one part. */
+  get busy(): boolean {
+    return this.whole || this.active.size > 0;
   }
 
   close() {
@@ -633,8 +675,28 @@ export class AutomationService {
     if (card && !over) this.store.updateCardStatus(id, 'done', { resolutionNote });
   }
 
-  async run(taskId?: string, scheduled = false) {
+  /** One run of everything at a time, whoever starts it. One part by itself is left out only while that part runs. */
+  async run(taskId?: string, scheduled = false): Promise<Awaited<ReturnType<typeof this.runParts>>> {
+    const outcome: TidyingOutcome = { closed: [], did: '', unfinished: '', hold: null };
+    if (!taskId && this.busy) {
+      const runs: AutomationRunRecord[] = [];
+      return { ...outcome, already: true, ok: true, summary: 'Tidying is running already.', settings: this.settings, runs, run: runs[0] };
+    }
+    if (!taskId) this.whole = true;
+    // Most runs have ended before anybody could read that they began.
+    const shown = setTimeout(this.announce, SHOWN_AFTER_MS);
+    try {
+      return await this.runParts(outcome, taskId, scheduled);
+    } finally {
+      clearTimeout(shown);
+      if (!taskId) this.whole = false;
+      this.announce();
+    }
+  }
+
+  private async runParts(outcome: TidyingOutcome, taskId: string | undefined, scheduled: boolean) {
     const runs: AutomationRunRecord[] = [];
+    let waiting = '';
     let plan: Plan | undefined;
     // The pick this run starts from. A model call goes out only while it is still the person's pick.
     let basis: Basis | null = null;
@@ -649,15 +711,20 @@ export class AutomationService {
         basis = pick && { ...pick, profile: profileOnDisk(this.config) };
         plan = chosen ?? pick ?? NO_PLAN;
       }
-      runs.push(await this.runOne(task, trigger, plan, basis));
+      const waits = waitsFor(task.id, { ...this.settings, ...plan });
+      // One that can do nothing is not run, so nothing says that it did. A press on it alone is told why.
+      if (!waits) runs.push(await this.runOne(task, trigger, outcome, plan, basis));
+      else if (taskId) runs.push(notRun(task, trigger, waits));
+      else waiting = waits;
     }
     this.store.reconcileWorkstreamsFromOpenCards();
-    this.announce();
     return {
+      ...outcome,
+      hold: this.state.tasks.some((task) => task.enabled) ? holdOf({ ...this.settings, ...plan }) : 'parts' as const,
       // One that runs already is none that failed.
       ok: runs.every((run) => run.status !== 'error'),
       // Why one failed goes along. Without its plan each fails for the same reason, which is said once.
-      summary: joined(...new Set(runs.flatMap((run) => [run.summary, run.error]))) || 'Everything that tidying does is turned off.',
+      summary: joined(...new Set(runs.flatMap((run) => [run.summary, run.error]))) || waiting || 'Everything that tidying does is turned off.',
       settings: this.settings, runs, run: runs[0],
     };
   }
@@ -665,20 +732,20 @@ export class AutomationService {
   private async runOne(
     task: AutomationTaskConfig,
     trigger: AutomationRunRecord['trigger'],
+    outcome: TidyingOutcome,
     plan?: Plan,
     basis: Basis | null = null
   ) {
     const start = Date.now();
     const settings = { ...this.settings, ...plan };
     const record: AutomationRunRecord = {
-      id: randomUUID(), taskId: task.id, taskLabel: task.label, trigger,
-      startedAt: new Date(start).toISOString(), finishedAt: null, status: 'running', summary: null,
-      error: null, durationMs: null, provider: settings.provider || null,
-      model: settings.model || null, effort: settings.effort,
+      ...notRun(task, trigger, null), startedAt: new Date(start).toISOString(), finishedAt: null, status: 'running', durationMs: null,
+      provider: settings.provider || null, model: settings.model || null, effort: settings.effort,
     };
     if (this.active.has(task.id)) {
       record.status = 'skipped';
       record.summary = `“${task.label}” is running already.`;
+      outcome.unfinished = joined(outcome.unfinished, record.summary);
     } else {
       const controller = new AbortController();
       this.active.set(task.id, controller);
@@ -688,22 +755,28 @@ export class AutomationService {
       try {
         this.save();
         const definition = tasks.find((entry) => entry.id === task.id)!;
-        const result = await definition.run({
+        const result: TaskResult = await definition.run({
+          closed: outcome.closed,
           store: this.store, config: this.config, settings, signal: controller.signal,
           planName: this.planNames.get(settings.provider) ?? settings.provider,
-          permit: () => this.permit(basis, controller.signal), comms: this.comms,
-          shown: () => {
-            const hidden = this.comms?.hiddenWorkspaces() ?? [];
-            return new Set(this.config.workspaces.map(({ id }) => id).filter((id) => !hidden.includes(id)));
+          permit: () => this.permit(basis, controller.signal), byHand: trigger !== 'scheduled', comms: this.comms,
+          mayRead: () => {
+            const hidden = this.comms?.hiddenGroups() ?? new Set<string>();
+            return (row) => this.config.workspaces.some(({ id }) => id === row.workspace) && !isHidden(row, hidden);
           },
         });
         record.status = result.error ? 'error' : 'ok';
         record.summary = result.summary || null;
         record.error = result.error ?? null;
+        outcome.did = joined(outcome.did, result.did ?? '');
+        // Without its plan each part ends for the same reason, which is said once.
+        const why = result.error ?? result.stopped ?? '';
+        if (!outcome.unfinished.includes(why)) outcome.unfinished = joined(outcome.unfinished, why);
       } catch {
         record.status = 'error';
         record.error = THREW;
         record.summary = `“${task.label}” did not finish.`;
+        outcome.unfinished = joined(outcome.unfinished, record.summary, THREW);
       } finally {
         this.active.delete(task.id);
       }
@@ -721,6 +794,29 @@ export class AutomationService {
     this.save();
     return record;
   }
+}
+
+/** A run that did nothing, with the reason. */
+function notRun(task: AutomationTaskConfig, trigger: AutomationRunRecord['trigger'], summary: string | null): AutomationRunRecord {
+  const now = new Date().toISOString();
+  return {
+    id: randomUUID(), taskId: task.id, taskLabel: task.label, trigger, startedAt: now, finishedAt: now, status: 'skipped', summary,
+    error: null, durationMs: 0, provider: null, model: null, effort: null,
+  };
+}
+
+/** Why no plan takes part in tidying now, or null when one does. */
+function holdOf({ enabled, provider, model, providerNote }: AutomationSettingsState): keyof typeof WAITS | null {
+  if (providerNote?.startsWith(PAUSED)) return 'pause';
+  if (!enabled) return 'off';
+  if (providerNote?.startsWith(NONE_CAN)) return 'room';
+  return provider && model ? null : 'pick';
+}
+
+/** What has to happen before this part can do anything, or null when it can run now. */
+function waitsFor(taskId: string, settings: AutomationSettingsState): string | null {
+  const hold = taskId === 'summarize_comms' ? holdOf(settings) : null;
+  return hold && WAITS[hold];
 }
 
 /** Why a plan cannot serve, to finish a sentence that starts with its name. `saved` is the plan the person picked. */
@@ -750,52 +846,55 @@ function currentCard(store: Store, original: InboxCard) {
 }
 
 /**
- * The run's result after a model call: a refused call ends the task quietly with its reason. `summary` is
+ * The run's result after a model call: a refused call ends the task quietly with its reason. `did` is
  * what was done until then, or empty: a run that stopped early cannot say that there was nothing to do.
  */
-function afterCall<T>(result: LlmResult<T>, signal: AbortSignal, summary: string): TaskResult | null {
+function afterCall<T>(result: LlmResult<T>, signal: AbortSignal, did: string): TaskResult | null {
   if (result.ok && !signal.aborted) return null;
   // Stopped by the send check before anything started: quiet, with the reason.
-  if (!result.ok && result.refused && !signal.aborted) return { summary: joined(summary, result.error) };
-  return { summary, error: result.ok ? INTERRUPTED : result.error };
+  if (!result.ok && result.refused && !signal.aborted) return ended(did, '', result.error);
+  return { summary: did, did, error: result.ok ? INTERRUPTED : result.error };
 }
 
-async function reconcileOpenCards({ store, config, settings, signal, permit, shown }: TaskContext): Promise<TaskResult> {
-  let count = reconcileCards(store);
-  const summary = () => asksCleared(count);
-  const soFar = () => (count ? summary() : '');
-  if (!configured(settings)) return { summary: summary() };
+async function reconcileOpenCards({ store, config, settings, signal, permit, mayRead, closed }: TaskContext): Promise<TaskResult> {
+  closed.push(...reconcileCards(store));
+  // What it did is not said once more in words: the closed cards themselves tell.
+  const end = ({ did, ...result }: TaskResult): TaskResult => result;
+  const soFar = () => (closed.length ? asksCleared(closed.length) : '');
+  if (!configured(settings)) return end(ended(soFar(), asksCleared(0)));
 
   const groups = groupedCards(store.listCards('open').filter((card) =>
     card.kind !== 'auth_grant' && !card.metadata.answeredDecisions)).filter((group) => group.length > 1);
   for (const group of groups) {
-    const { workspace } = group[0];
-    if (!shown().has(workspace)) continue;
+    if (!group.every(mayRead())) continue;
     const byId = new Map(group.map((card) => [card.id, card]));
     const id = z.string().refine((value) => byId.has(value));
     const validator = z.object({
       duplicates: z.array(z.object({ olderId: id, newerId: id }).strict()).max(group.length),
     }).strict();
-    const allow = () => permit() ?? (shown().has(workspace) && group.every((card) => currentCard(store, card)) ? null : STOPPED_GONE);
+    const allow = () => {
+      const may = mayRead();
+      return permit() ?? (group.every((card) => currentCard(store, card) && may(store.getCardById(card.id)!)) ? null : STOPPED_GONE);
+    };
     const before = allow();
-    if (before) return { summary: joined(soFar(), before) };
+    if (before) return end(ended(soFar(), '', before));
     const result = await runStructuredLlm(config, settings,
       prompt('Find older asks fully superseded by a newer ask in this thread. Keep distinct actions, accounts and reviews.',
         group.map((card) => ({ id: card.id, at: card.askCreatedAt, kind: card.kind,
           asks: card.items.length ? card.items.map((item) => excerpt(item.ask)) : [excerpt(card.summary)] }))),
       objectSchema({ duplicates: arrayOf(objectSchema({ olderId: stringSchema, newerId: stringSchema })) }), validator, signal, allow);
+    if (!result.ok && result.tooLong) continue;
     const stop = afterCall(result, signal, soFar());
-    if (stop || !result.ok) return stop!;
+    if (stop || !result.ok) return end(stop!);
     for (const pair of result.data.duplicates) {
       const older = byId.get(pair.olderId)!;
       const newer = byId.get(pair.newerId)!;
       if (older === newer || older.reopenedAt || !(Date.parse(older.askCreatedAt) < Date.parse(newer.askCreatedAt)) ||
           !canSafelySupersede(older, newer) || !currentCard(store, older) || !currentCard(store, newer)) continue;
-      store.updateCardStatus(older.id, 'done', { resolutionNote: 'superseded_duplicate' });
-      count++;
+      closed.push(putAway(store, older, 'superseded_duplicate'));
     }
   }
-  return { summary: summary() };
+  return end(ended(soFar(), asksCleared(0)));
 }
 
 const DIRECT_UNANSWERED_ASK_RE =
@@ -869,6 +968,30 @@ interface ReconcileCommsEvidence {
     | string;
 }
 
+interface Pending {
+  item: CommsItem;
+  evidence: ReconcileCommsEvidence;
+}
+
+/**
+ * The conversations of one workspace in as many questions as they need: 12 in one, or fewer when they are long, since
+ * a plan may cut a long question. One that is too long by itself goes alone, so it holds up no other.
+ */
+export function inQuestions(entries: readonly Pending[]): Pending[][] {
+  const questions: Pending[][] = [];
+  let room = 0;
+  for (const entry of entries) {
+    const size = questionSize(JSON.stringify(entry.evidence.messages));
+    if (size > room || questions.at(-1)?.length === 12) {
+      questions.push([]);
+      room = 150_000;
+    }
+    questions.at(-1)!.push(entry);
+    room -= size;
+  }
+  return questions;
+}
+
 export function buildReconcileCommsEvidence(item: CommsItem): ReconcileCommsEvidence {
   const msgs = item.messages ?? [];
   if (msgs.length === 0) {
@@ -926,21 +1049,20 @@ export function buildReconcileCommsEvidence(item: CommsItem): ReconcileCommsEvid
   };
 }
 
-/** Whether each conversation is still stored, inbound, waiting for a reply, and as it was read. */
-function stillWaiting(store: Store, batch: readonly CommsItem[]): boolean {
+/** Whether each conversation is still stored, inbound, waiting for a reply, as it was read, and one a plan may read. */
+function stillWaiting(store: Store, batch: readonly CommsItem[], may: (item: CommsItem) => boolean): boolean {
   const stored = new Map(store.listComms().map((item) => [item.id, item]));
   return batch.every((sent) => {
     const now = stored.get(sent.id);
-    return now?.state === 'needs_reply' && now.direction === 'inbound' && now.fullText === sent.fullText &&
+    return now?.state === 'needs_reply' && now.direction === 'inbound' && may(now) && now.fullText === sent.fullText &&
       JSON.stringify(now.messages ?? []) === JSON.stringify(sent.messages ?? []);
   });
 }
 
-async function reconcileComms({ store, config, settings, signal, permit, shown }: TaskContext): Promise<TaskResult> {
+async function reconcileComms({ store, config, settings, signal, permit, mayRead }: TaskContext): Promise<TaskResult> {
   let count = 0;
-  const summary = () => conversationsCleared(count);
-  const soFar = () => (count ? summary() : '');
-  const pending = new Map<string, Array<{ item: CommsItem; evidence: ReconcileCommsEvidence }>>();
+  const soFar = () => (count ? conversationsCleared(count) : '');
+  const pending = new Map<string, Pending[]>();
   for (const item of store.listComms()) {
     if (item.state !== 'needs_reply' || item.direction !== 'inbound') continue;
     const team = config.workspaces.find((ws) => ws.id === item.workspace)?.teamMemberNames;
@@ -957,21 +1079,24 @@ async function reconcileComms({ store, config, settings, signal, permit, shown }
     batch.push({ item, evidence });
     pending.set(item.workspace, batch);
   }
-  if (!configured(settings)) return { summary: summary() };
-  for (const [workspace, entries] of pending) {
-    if (!shown().has(workspace)) continue;
+  if (!configured(settings)) return ended(soFar(), conversationsCleared(0));
+  for (const [workspace, all] of pending) {
+    const may = mayRead();
+    const entries = all.filter(({ item }) => may(item));
     const team = config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames ?? [];
-    for (let i = 0; i < entries.length; i += 12) {
-      const batch = entries.slice(i, i + 12);
+    for (const batch of inQuestions(entries)) {
       const byId = new Map(batch.map((entry) => [entry.item.id, entry]));
       // Checked before each batch and again right before it starts: a chat removed, answered or
       // disconnected since the run began is never sent.
-      const allow = () => permit() ?? (shown().has(workspace) && stillWaiting(store, batch.map((entry) => entry.item)) ? null : STOPPED_GONE);
+      const allow = () => {
+        const mayNow = mayRead();
+        return permit() ?? (stillWaiting(store, batch.map((entry) => entry.item), mayNow) ? null : STOPPED_GONE);
+      };
       const before = allow();
-      if (before) return { summary: joined(soFar(), before) };
+      if (before) return ended(soFar(), '', before);
       // Of the colleagues in the settings, only those who are part of these conversations go along.
       const isPart = (member: string) => batch.some(({ item }) =>
-        item.messages?.some(({ sender }) => isOperatorSender(sender, [member])) || item.fullText?.toLowerCase().includes(member.toLowerCase()));
+        item.messages?.some(({ sender }) => isTeammate(sender, [member])) || item.fullText?.toLowerCase().includes(member.toLowerCase()));
       const result = await runStructuredLlm(config, settings,
         prompt('Return resolvedIds only when the operator or a teammate already answered every pending request publicly to the requester. Internal comments (visibility: "internal_comment") are private team notes NOT sent to the external contact and NEVER answer an external contact question. A question followed by thanks alone remains open.', {
           team: team.filter(isPart), conversations: batch.map(({ item, evidence }) => ({
@@ -982,6 +1107,7 @@ async function reconcileComms({ store, config, settings, signal, permit, shown }
         }),
         objectSchema({ resolvedIds: arrayOf(stringSchema) }),
         z.object({ resolvedIds: z.array(z.string().refine((id) => byId.has(id))).max(batch.length) }).strict(), signal, allow);
+      if (!result.ok && result.tooLong) continue;
       const stop = afterCall(result, signal, soFar());
       if (stop || !result.ok) return stop!;
       for (const id of result.data.resolvedIds) {
@@ -991,15 +1117,14 @@ async function reconcileComms({ store, config, settings, signal, permit, shown }
       }
     }
   }
-  return { summary: summary() };
+  return ended(soFar(), conversationsCleared(0));
 }
 
 /** Writes nothing without a plan. The panel then shows what is found without one. */
-async function summarizeComms({ config, settings, planName, signal, permit, shown, comms }: TaskContext): Promise<TaskResult> {
-  if (!settings.enabled) return { summary: 'Tidying is off, so no summary was written.' };
-  if (!comms || !configured(settings)) return { summary: 'Pick a plan to get summaries.' };
+async function summarizeComms({ config, settings, planName, signal, permit, byHand, mayRead, comms }: TaskContext): Promise<TaskResult> {
+  if (!comms) return { summary: '' };
   return summarizeWhoWaits(comms, {
-    name: planName, permit, shown, signal,
+    name: planName, id: `${settings.provider} ${settings.model}`, permit, byHand, mayRead: (person) => mayRead()(person), signal,
     ask: (question, schema, validator, allow) => runStructuredLlm(config, settings, question, schema, validator, signal, allow),
   });
 }
@@ -1031,8 +1156,7 @@ async function triageHealth({ store, config, settings, signal, permit }: TaskCon
   }
   let filed = 0;
   for (const card of alerts.values()) if (store.upsertCard(card).isNew) filed++;
-  const summary = () => toolCards(filed, recovered);
-  const soFar = () => (filed || recovered ? summary() : '');
+  const soFar = () => (filed || recovered ? toolCards(filed, recovered) : '');
   if (configured(settings) && ambiguous.size) {
     /** The checks that still are what the question to the model says of them. */
     const still = () => new Set(store.listHealthChecks().flatMap((now) => {
@@ -1042,7 +1166,7 @@ async function triageHealth({ store, config, settings, signal, permit }: TaskCon
     const unchanged = () => still().size === ambiguous.size;
     const allow = () => permit() ?? (unchanged() ? null : STOPPED_GONE);
     const before = allow();
-    if (before) return { summary: joined(soFar(), before) };
+    if (before) return ended(soFar(), '', before);
     const result = await runStructuredLlm(config, settings,
       prompt('Flag only confirmed login failures or broken connections. Omit transient limits and informational notices.',
         [...ambiguous.values()].map((c) => ({ id: c.id, state: c.state, summary: excerpt(c.summary) }))),
@@ -1061,5 +1185,5 @@ async function triageHealth({ store, config, settings, signal, permit }: TaskCon
       if (store.upsertCard(alertCard(config, check, kind)).isNew) filed++;
     }
   }
-  return { summary: summary() };
+  return ended(soFar(), toolCards(0, 0));
 }

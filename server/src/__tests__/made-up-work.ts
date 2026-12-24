@@ -1,6 +1,6 @@
 import { isOperatorRootThread, STARTING_WORKSPACES } from '../config.js';
 import { readWorkProject, readWorkThread, type WorkProject, type WorkThread } from '../t3-host/work-list.js';
-import type { RuntimeConfig, StateGroup, TrackerPullRequest } from '../types.js';
+import type { RuntimeConfig, StateGroup, TrackerPullRequest, WorkspaceDefinition } from '../types.js';
 import type { BoardRow, WorkFacts } from '../workstreams/found/facts.js';
 import type { Away, WorkSource } from '../workstreams/found/source.js';
 
@@ -34,6 +34,8 @@ interface ThreadLine {
   from?: string;
   /** A schedule wrote in it, and not the person. */
   byClock?: boolean;
+  /** An agent works in it now. */
+  running?: boolean;
 }
 
 let count = 0;
@@ -50,7 +52,7 @@ export function thread(project: string, title: string, line: ThreadLine = {}): W
       snapshot: { title: name, headBranch: branch ?? null, ...(i < (line.pulls?.length ?? 0) ? { state: 'open' } : { state: 'merged', mergedAt: ago(moved) }) },
     })),
     issues: line.issues?.map((key) => ({ key, displayKey: key, title: key })),
-    group: line.group ? { id: line.group, name: line.group } : null, pinnedAt: line.pinned ? ago(made) : null, status: 'idle', activeRunId: null,
+    group: line.group ? { id: line.group, name: line.group } : null, pinnedAt: line.pinned ? ago(made) : null, status: line.running ? 'running' : 'idle', activeRunId: line.running ? 'run-1' : null,
     settledAt: line.settled ? ago(moved) : null, archivedAt: null, deletedAt: null,
     createdAt: ago(made), latestRunCompletedAt: ago(moved), latestUserMessageAt: ago(said),
     latestUserAuthoredMessageAt: !line.byClock && (by === 'user' || line.said !== undefined) ? ago(said) : null,
@@ -64,7 +66,7 @@ export const project = (id: string, title: string, repository?: string, named = 
 
 export const machine = (label: string, projects: WorkProject[], threads: WorkThread[]) => ({ environmentId: label, label, projects, threads });
 
-type IssueLine = [key: string, title: string, more?: { state?: StateGroup; by?: string | null; moved?: number; due?: string; pulls?: TrackerPullRequest[] }];
+type IssueLine = [key: string, title: string, more?: { state?: StateGroup; called?: string; by?: string | null; moved?: number; due?: string; pulls?: TrackerPullRequest[] }];
 
 export const pull = (repository: string, number: number, title: string, forMe = false): TrackerPullRequest => ({
   repository, number, title, url: `https://github.com/${repository}/pull/${number}`, reviewers: [],
@@ -76,7 +78,7 @@ export const row = (at: `${'linear' | 'plane'}:${string}`, title: string, over: 
   id: `${workspace}:${at}:${title.toLowerCase().replace(/\W+/g, '-')}`, workspaceId: workspace, workspaceLabel: workspace, contextId: workspace,
   tracker: at.split(':')[0] as 'linear' | 'plane', title, parent: over, unmatchedPrs: [],
   issues: issues.map(([issueKey, name, more]) => ({
-    id: issueKey, issueKey, title: name, url: `https://example.com/${issueKey}`, stateName: more?.state ?? 'started', stateGroup: more?.state ?? 'started', stateColor: null,
+    id: issueKey, issueKey, title: name, url: `https://example.com/${issueKey}`, stateName: more?.called ?? more?.state ?? 'started', stateGroup: more?.state ?? 'started', stateColor: null,
     priority: 'normal', assigneeName: more?.by ?? null, labels: [], updatedAt: ago(more?.moved ?? 2), dueDate: more?.due ?? null, pullRequests: more?.pulls ?? [],
   })),
 });
@@ -172,6 +174,73 @@ export const scattered = () => facts({
   ],
 });
 
+/** Two pieces of work in one repository, whose threads name tasks of one project, and none of them the same. A third one shares the other repositories. */
+export const neighbours = () => facts({
+  machines: [
+    machine('Studio', [project('pf', 'platform', 'northwind/platform'), project('api', 'api', 'northwind/api'), project('site', 'site', 'northwind/site')], [
+      thread('pf', 'Northwind: Order desk', { id: 'orders', made: 30, issues: ['NW-1', 'NW-2', 'REL-1'] }), thread('pf', 'Northwind: Staff rota', { id: 'rota', made: 20, issues: ['NW-3', 'NW-4'] }),
+      thread('api', 'Northwind: Price list', { id: 'prices', made: 12 }), ...many(2, (letter, i) => thread('site', `Price table, part ${letter}`, { by: 'agent', from: 'Studio:prices', moved: i })),
+      ...many(3, (letter, i) => thread('api', `Order slip, part ${letter}`, { by: 'agent', from: 'Studio:orders', moved: i })), ...many(2, (letter, i) => thread('site', `Order form, part ${letter}`, { by: 'agent', from: 'Studio:orders', moved: i })),
+      ...many(2, (letter, i) => thread('pf', `Holidays, part ${letter}`, { by: 'agent', from: 'Studio:rota', moved: i })),
+    ]),
+  ],
+  board: [
+    row('linear:linearProjects', 'Order desk', 'Northwind', [['OD-1', 'Take orders by phone', { by: 'Dana Reyes' }], ['OD-2', 'Sum up the day']]),
+    row('linear:linearProjects', 'Autumn', 'Northwind', [['NW-1', 'Print the slips'], ['NW-2', 'Sound for a new slip'], ['NW-3', 'Swap two shifts'], ['NW-4', 'Show the holidays'], ['NW-5', 'Move the servers']]),
+    row('plane:planeModules', 'First release', 'Northwind', [['REL-1', 'A logo on the slips'], ['REL-2', 'Terms of use'], ['REL-3', 'Help pages'], ['REL-4', 'Mail to everybody']]),
+  ],
+});
+
+/** A group of a settings file. */
+export const workspace = (id: string, label: string, more: object = {}): WorkspaceDefinition => ({
+  id, label, description: '', threadTitlePatterns: [], commsFilePatterns: [], trackerSources: [], isolated: false, ...more,
+} as WorkspaceDefinition);
+
+/** A client that the settings file calls by three letters and keeps apart, with repositories under a longer name, and a product beside it. */
+export const mixed = () => facts({
+  ownWorkspaces: true,
+  workspaces: [
+    workspace('abc', 'ABC', { threadTitlePatterns: ['^abc'], trackerSources: ['plane'], isolated: true }),
+    workspace('globex', 'Globex', { threadTitlePatterns: ['globex', 'portal'], trackerSources: ['linear'], githubOrgs: ['globex'], fallback: true }),
+  ],
+  machines: [machine('Studio', [
+    project('api', 'abc-api', 'abc-laboratories/abc-api'), project('web', 'abc-web', 'abc-laboratories/abc-web'), project('rec', 'recorder', 'abc-laboratories/recorder'),
+    project('portal', 'patient-portal', 'abc-laboratories/patient-portal'), project('bill', 'billing-service', 'globex/billing-service'), project('engine', 'engine-core', 'globex/engine-core'),
+    project('cli', 'cli', 'orbit-tools/cli'), project('docs', 'docs', 'orbit-tools/docs'), project('forms', 'abc-forms', 'abc-laboratories/abc-forms'),
+  ], [
+    thread('api', 'WIKI HQ', { id: 'wiki', pinned: true, made: 60 }), ...many(9, (letter) => thread('api', `Page ${letter}`, { by: 'agent', from: 'Studio:wiki' })),
+    ...['ABC: Intake', 'ABC: Lab orders', 'ABC: Insurance', 'ABC: Consent'].map((title, i) => thread('api', title, { made: 20, ...(i ? {} : { id: 'intake' }) })),
+    thread('api', 'Checking the old exports: what is left', { by: 'agent', made: 45, said: 1 }), thread('web', 'Look at the fonts', { made: 2 }),
+    ...many(4, (letter) => thread('rec', `Cut part ${letter}`, { by: 'agent' })), ...many(6, (letter) => thread('portal', `Form ${letter}`, { by: 'agent', from: 'Studio:intake' })),
+    thread('bill', 'Globex: Invoices', { id: 'invoices', made: 30 }), ...many(3, (letter) => thread('bill', `Invoice table ${letter}`, { by: 'agent', from: 'Studio:invoices' })),
+    thread('api', 'Copy the login', { by: 'agent', from: 'Studio:invoices', pulls: [['abc-laboratories/abc-api', 70, 'Copy the login']] }),
+    thread('engine', 'Rocket HQ', { made: 40, moved: 6, settled: true }), thread('engine', 'Tidy the core', { by: 'agent', pulls: [['globex/engine-core', 8, 'Tidy the core']] }),
+    thread('cli', 'Add a flag', { by: 'agent', pulls: [['orbit-tools/cli', 9, 'Add a flag']] }), thread('docs', 'Correct a page', { by: 'agent', pulls: [['orbit-tools/docs', 5, 'Correct a page']] }),
+  ])],
+  board: [
+    row('plane:planeProjects', 'What Wiki knows', null, [['WIKI-1', 'Collect the pages'], ['WIKI-2', 'Ask the nurses']], 'abc'),
+    row('plane:planeProjects', 'ABC Command Centre', null, [['ABC-1', 'Plan the week', { by: 'Dana Reyes' }]], 'abc'),
+    row('plane:planeProjects', 'Recorder', null, [['REC-1', 'Longer recordings'], ['REC-2', 'Intake: old import', { state: 'completed' }]], 'abc'),
+    row('plane:planeProjects', 'Rollout', null, [['RO-1', 'Pick a date'], ['RO-2', 'Tell everyone']], 'abc'), row('plane:planeProjects', 'Rollout - Labels', null, [['LAB-1', 'Print them']], 'abc'),
+    row('plane:planeProjects', 'Rollout - Training', null, many(4, (letter, i) => [`TRA-${i}`, `Lesson ${letter}`]), 'abc'),
+    row('plane:planeProjects', 'Rollout - Devices', null, many(5, (letter, i) => [`DEV-${i}`, `Order device ${letter}`]), 'abc'),
+    row('plane:planeProjects', 'Old forms', null, [['OLD-1', 'Throw them away', { state: 'completed', moved: 3 }]], 'abc'),
+    row('linear:linearProjects', 'Money flows', null, [['GLO-1', 'Invoices: retry'], ['GLO-2', 'Invoices: reminders'], ['GLO-3', 'Invoices: VAT'], ['GLO-4', 'Ask the bank', { pulls: [pull('globex/billing-service', 3, 'GLO-4 Ask the bank')] }]], 'globex'),
+    row('linear:linearProjects', 'Orbit tools', null, [['GLO-7', 'Name the release']], 'globex'),
+  ],
+});
+
+/** The same with something private, when the settings file names the repositories of that client too. */
+export const apart = () => {
+  const { workspaces, machines: [one], ...rest } = mixed();
+  return {
+    ...rest, workspaces: workspaces.map((group) => (group.id === 'abc' ? { ...group, githubOrgs: ['abc-laboratories'] } : group)),
+    machines: [{ ...one, threads: [
+      ...one.threads, thread('home', 'Lisbon trip', { made: 6 }), thread('portal', 'Form fields', { by: 'agent', from: 'Studio:intake', pulls: [['abc-laboratories/patient-portal', 12, 'Form fields']] }),
+    ] }],
+  };
+};
+
 /** Nothing is away but this. */
 export const away = (these: Partial<Away> = {}): Away => ({ machines: new Set(), tools: new Set(), accounts: new Map(), isNameless: false, ...these });
 
@@ -181,7 +250,7 @@ export function source(given: Partial<WorkFacts> = {}, more: Partial<WorkSource>
   let revision = 0;
   return {
     facts: () => facts(known), stamp: () => `${revision}`, away: () => away(), isRead: () => true, isThere: () => true,
-    asks: () => [], placeOf: () => null, ...more,
+    asks: () => [], threadNow: () => null, ...more,
     now(news: Partial<WorkFacts>) {
       known = { ...known, ...news };
       revision++;

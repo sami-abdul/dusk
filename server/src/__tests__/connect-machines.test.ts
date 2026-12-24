@@ -1299,7 +1299,10 @@ describe('A machine that was paired before', () => {
     await dusk.until('studio', 'connected');
     expect((await dusk.reply('studio')).status).toBe(200);
     // It counts as connected from then on, so what its agents asked in between alerts nobody.
-    expect(Date.parse((await dusk.environment('studio'))!.addedAt)).toBeGreaterThanOrEqual(pressed);
+    const { addedAt, firstAddedAt } = (await dusk.environment('studio'))!;
+    expect(Date.parse(addedAt)).toBeGreaterThanOrEqual(pressed);
+    // Their questions still have a card, so when it was connected first is kept.
+    expect(firstAddedAt).toBe(date);
   });
 
   it('still takes a pairing link when T3 dropped its link and a press finds that out', async () => {

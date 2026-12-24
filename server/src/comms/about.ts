@@ -149,6 +149,7 @@ function restingLine(item: CommsItem | undefined): string {
   switch (item.waitReason) {
     case 'acknowledged': return 'Their last message needs no answer.';
     case 'handled_by_team': return 'Your team answered. Nobody waits for you.';
+    case 'for_someone_else': return 'The last message was for somebody else. Nobody waits for you.';
     case 'automated': return 'The last message came from a machine. It needs no answer.';
     case 'call': return 'You had a call. There are no messages.';
     case 'archive_backfill': return 'These are old messages. Nobody waits for an answer.';
@@ -168,6 +169,8 @@ export interface AboutDeps {
   summaries: CommsSummaries;
   linkedWork: LinkedWork;
   config: Pick<RuntimeConfig, 'operatorNames'>;
+  /** The groups the person hid. Nothing that stands in one of those is said. */
+  hiddenGroups: () => ReadonlySet<string>;
 }
 
 /** The newest conversation. Without one, whatever there is. */
@@ -202,8 +205,9 @@ export function openWith({ person, own }: PersonDetails, { store, people, config
  * wrote before is shown while it is about their messages as they are. Takes a person's or a
  * conversation's ID. What it does not know is left out.
  */
-export function aboutPerson(id: string, { store, people, summaries, linkedWork, config }: AboutDeps): CommsAbout | null {
-  const found = people.detailsOf(id);
+export function aboutPerson(id: string, { store, people, summaries, linkedWork, config, hiddenGroups }: AboutDeps): CommsAbout | null {
+  const hidden = hiddenGroups();
+  const found = people.detailsOf(id, hidden);
   if (!found) return null;
   const { person, own } = found;
   const isGroup = person.kind === 'group';
@@ -240,7 +244,7 @@ export function aboutPerson(id: string, { store, people, summaries, linkedWork, 
     waitingOnThem: onThem.map(shown),
     draft,
     calls: { next: null, last: lastCall(store, calls) },
-    work: linkedWork.of(person.workspace, own, linkedWork.namesOf(isGroup ? [] : own, found.fullNames)),
+    work: linkedWork.of(person.workspace, own, linkedWork.namesOf(isGroup ? [] : own, found.fullNames), hidden),
     summary,
   };
 }
@@ -262,10 +266,10 @@ function askedOfThem(
     const item = kind === 'chat' ? items.get(itemId) : undefined;
     if (!item) continue;
     const key = `${channelGroup}:${item.conversationKey ?? itemId}`;
-    // Newest first, so the first one says whether the thread is over. "Thanks" and a sticker answer nothing.
+    // Newest first, so the first one says whether the thread is over. "Thanks", a sticker and a word to somebody else answer nothing.
     // An answer in a Slack channel may not have reached Dusk.
     const open = !isSlackChannel(item) &&
-      (next === 'you' || next === 'them' || item.waitReason === 'acknowledged' || item.waitReason === 'bridge_stub');
+      (next === 'you' || next === 'them' || ['acknowledged', 'bridge_stub', 'for_someone_else'].includes(item.waitReason ?? ''));
     const thread = threads.get(key) ?? { messages: [], key: item.conversationKey ?? null, channelGroup, open };
     threads.set(key, thread);
     const answer = item.linkedReply?.answer;

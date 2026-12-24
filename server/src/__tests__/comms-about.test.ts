@@ -94,7 +94,7 @@ const issue = (issueKey: string, title: string, patch: Partial<TrackerItem> = {}
 });
 
 function about(id: string | { id: string }): CommsAbout {
-  const answer = aboutPerson(typeof id === 'string' ? id : id.id, { store, people, summaries: new CommsSummaries(store), linkedWork, config });
+  const answer = aboutPerson(typeof id === 'string' ? id : id.id, { store, people, summaries: new CommsSummaries(store), linkedWork, config, hiddenGroups: () => new Set() });
   // The page checks nothing, so the shape is held here.
   return commsAboutSchema.parse(answer);
 }
@@ -211,6 +211,7 @@ describe('where things stand with a person', () => {
     expect(line({ waitReason: 'automated' })).toBe('The last message came from a machine. It needs no answer.');
     expect(line({ waitReason: 'bridge_stub' })).toBe('Dusk cannot show the last message, such as a photo or a voice note. Open the app to see it.');
     expect(line({ waitReason: 'resolved_by_reconciler' })).toBe('This was answered already. Nobody waits for you.');
+    expect(line({ waitReason: 'for_someone_else' })).toBe('The last message was for somebody else. Nobody waits for you.');
     // Answered in the app itself: the account only says that it is no longer open.
     expect(line({ waitReason: null })).toBe('Nobody waits for an answer.');
   });
@@ -277,6 +278,13 @@ describe('what you asked that they did not answer', () => {
     const shared = said('Dana Reyes', ['> Can you send me the logo?', '@Lee Park: The poster is on its way to you.']);
     expect(texts(about(chat('Dana Reyes', ['Hello'], { channel: 'Missive', conversationKey: 'missive:1', messages: shared, state: 'waiting', waitReason: 'acknowledged' })).waitingOnThem))
       .toEqual(['Can you send me the logo?']);
+  });
+
+  it('keeps your question in a group open while somebody speaks to another one there', () => {
+    const group = about(chat('Launch crew', ['> Can you send me the logo?', '@Dana Reyes: @Lee Park can you print the posters?'], {
+      conversationKey: 'whatsapp-mac:1203630002@g.us', subject: 'Launch crew (group)', state: 'waiting', waitReason: 'for_someone_else',
+    }));
+    expect(texts(group.waitingOnThem)).toEqual(['Can you send me the logo?']);
   });
 
   it('claims nothing about a Slack channel, where only mentions are read', () => {

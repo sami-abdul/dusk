@@ -1,5 +1,4 @@
 import { isHostAlert } from '@dusk/shared';
-import { MachineBadge } from '@/components/environments/EnvironmentCard';
 import { useCallback, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
 import { AnimatePresence, LayoutGroup, motion, useIsPresent } from 'motion/react';
 import { AlertCircle, AlertTriangle, Check, CheckCheck, Clock, Loader2, RotateCcw, Search, X } from 'lucide-react';
@@ -18,8 +17,11 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem } from '@/components/ui/tabs';
 import { useFluidHover, useRegisterFluidHoverItem, type UseFluidHoverReturn } from '@/hooks/use-fluid-hover';
 import { useFinger } from '@/hooks/useMediaQuery';
-import { tomorrowMorningIso } from '@/lib/api';
+import { formatLocalTime, tomorrowMorningIso } from '@/lib/api';
 import { cardHeadline, cardSource } from '@/lib/card-kinds';
+import { closedAt, howClosed } from '@/lib/closed-reason';
+import { plannedWords } from '@/lib/comms-words';
+import type { Source } from '@/lib/environments-api';
 import { spring } from '@/lib/springs';
 import type { CardStatus, InboxCard } from '@/lib/types';
 import {
@@ -75,7 +77,7 @@ function QueueRow({
   selected: boolean;
   selectMode: boolean;
   checked: boolean;
-  /** Shown when the queue mixes workspaces. */
+  /** The group it stands in, shown when the queue mixes groups. */
   workspaceLabel: string | null;
   outboxBadge: CardOutboxBadge | null;
   registerItem: RegisterItem;
@@ -98,13 +100,27 @@ function QueueRow({
   const open = card.status === 'open';
   // An alert has no deadline, and its sender is the machine or the tool itself.
   const alert = isHostAlert(card);
-  const due = !alert && (open || card.dueAt) ? formatDueChip(card, nowMs) : null;
+  const { environmentName, stale } = card as Partial<Source>;
+  // Only a card that came over a link has a source. What this computer read by itself names no machine, and neither does its own link.
+  const source = card.metadata?.environment as Source | undefined;
+  const machine = !alert && source && !source.thisDevice ? environmentName : undefined;
+  const closed = card.status === 'done' || card.status === 'hidden';
+  const at = closed ? closedAt(card) : card.askCreatedAt;
+  const back = card.status === 'snoozed' ? card.snoozedUntil : null;
+  const deadline = formatDueChip(card, nowMs);
+  // A card in Later shows its deadline only when that passes before the card is back.
+  const due = !alert && deadline.ms !== null &&
+    (open || (back !== null && deadline.ms > nowMs && deadline.ms < Date.parse(back))) ? deadline : null;
+  // Under "Urgent" the heading says it.
+  const urgentPill = open && urgency.showPill && deadline.ms !== null;
+  const how = closed ? howClosed(card) : null;
   const trackerCount =
     card.kind === 'tracker_triage' && Array.isArray(card.metadata?.trackerItemIds)
       ? card.metadata.trackerItemIds.length
       : 0;
-  const remainingDecisions =
-    card.kind === 'tracker_triage' && trackerCount > 0
+  const remainingDecisions = closed
+    ? 0
+    : card.kind === 'tracker_triage' && trackerCount > 0
       ? trackerCount
       : card.items.length > 1
         ? getRemainingDecisionItems(card).length
@@ -133,7 +149,7 @@ function QueueRow({
       data-card-id={card.id}
       data-urgency={open ? level : undefined}
       className={cn(
-        'relative flex w-full scroll-my-2 gap-2.5 rounded-xl py-2.5 pr-3 pl-2.5 text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)]',
+        'relative flex w-full scroll-my-2 gap-2.5 rounded-xl py-2.5 pr-3 pl-2.5 text-left focus-ring-on-top',
         // The first row of a group brings the group's heading into view with it.
         '[[data-queue-section]+&]:scroll-mt-10',
         (selected || checked) && 'z-10'
@@ -183,10 +199,18 @@ function QueueRow({
 
       <span className="relative z-10 flex min-w-0 flex-1 flex-col gap-1">
         <span className="flex items-baseline justify-between gap-2">
-          <span className="truncate text-[12px] leading-[19px] text-[var(--ink-secondary)]">{cardSource(card)} {!alert && <MachineBadge item={card} />}</span>
-          <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]">
-            {formatElapsedShort(card.askCreatedAt, nowMs)}
+          <span className="flex min-w-0 items-baseline gap-1 text-[12px] leading-[19px] text-[var(--ink-secondary)]">
+            <span className="truncate">{cardSource(card)}</span>
+            {machine && <span className="max-w-[45%] shrink-0 truncate">· {machine}</span>}
+            {!alert && !closed && stale && <strong className="shrink-0 text-[var(--u-high-ink)]">· Out of date</strong>}
           </span>
+          <time
+            dateTime={at}
+            title={`${closed ? 'Closed' : 'Asked'} ${formatLocalTime(at)}`}
+            className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]"
+          >
+            {formatElapsedShort(at, nowMs)}
+          </time>
         </span>
         {/* One weight for every row: a bolder open row would wrap and push the list down. */}
         <span
@@ -195,7 +219,7 @@ function QueueRow({
         >
           <InlineMarkdown plainLinks text={cardHeadline(card)} />
         </span>
-        {((open && urgency.showPill) || due || workspaceLabel || remainingDecisions > 1 || outboxBadge || outboxUnconfirmed) && (
+        {(urgentPill || due || back || how || workspaceLabel || remainingDecisions > 1 || outboxBadge || outboxUnconfirmed) && (
           <span className="mt-0.5 flex flex-wrap items-center gap-1">
             {outboxBadge?.status === 'sending' && (
               <ToneBadge
@@ -229,7 +253,13 @@ function QueueRow({
                 Send failed
               </ToneBadge>
             )}
-            {open && urgency.showPill && <ToneBadge tone="urgent">Urgent</ToneBadge>}
+            {urgentPill && <ToneBadge tone="urgent">Urgent</ToneBadge>}
+            {back && (
+              <ToneBadge data-queue-back tone="neutral" numeric icon={<Clock className="size-2.5" strokeWidth={2} aria-hidden />}>
+                Back {plannedWords(back, nowMs)}
+              </ToneBadge>
+            )}
+            {how && <ToneBadge data-queue-closed tone="neutral">{how}</ToneBadge>}
             {due && (
               <ToneBadge
                 data-queue-deadline
@@ -256,7 +286,7 @@ function QueueRow({
 const SECTION_TONE: Record<string, SectionTone> = { urgent: 'urgent', due: 'high', waiting: 'muted' };
 
 /**
- * The cards of one tab in one workspace, narrowed down by a filter. Another list is another
+ * The cards of one tab in one group, narrowed down by a filter. Another list is another
  * `QueueList`, so it is there at once instead of moving its rows out of the last one.
  */
 function QueueList({

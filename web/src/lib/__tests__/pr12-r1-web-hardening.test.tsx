@@ -2880,7 +2880,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
     expect(onlyUnansweredSelected.previewText).toBe('2. Default: alerts');
     expect(onlyUnansweredSelected.outgoingText).toBe('2. Default: alerts');
 
-    // Take all defaults on reopened item 0 (stamped baseAnsweredAt: t1) + unanswered item 1 -> outgoingText includes [Re: Pick deployment region]
+    // Approve all defaults on reopened item 0 (stamped baseAnsweredAt: t1) + unanswered item 1 -> outgoingText includes [Re: Pick deployment region]
     const takeAllBoth = await runWithDraft(
       { rows: { '0': { choice: null, text: '', baseAnsweredAt: t1, baseAsk: 'Pick deployment region' } }, reopened: [0] },
       [
@@ -4348,7 +4348,7 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
     // Options expose their visible label, sublabel, urgency badge, and group directly without a mismatched aria-label
     expect(html).not.toContain('aria-label="Task 1,');
     expect(html).toContain('>Settings<');
-    expect(html).toContain('Alerts, your phone, workspaces, and the plan that tidies your inbox');
+    expect(html).toContain('Alerts, your phone, groups, and the plan that tidies your inbox');
     expect(html).toContain('>Source 1<');
     expect(html).toContain('>Normal<');
     expect(html).toContain('>Needs you<');
@@ -4572,10 +4572,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     const appSrc = readFileSync(new URL('../../App.tsx', import.meta.url), 'utf8');
     expect(appSrc).toContain('data-app-layout');
     expect(appSrc).toContain('inert={anyOverlayOpen || undefined}');
-    expect(appSrc).toContain('label="Command Palette"');
-    expect(appSrc).toContain('label="Activity Drawer"');
-    expect(appSrc).toContain('label="Start a new thread"');
-    expect(appSrc).toContain('label="Keyboard shortcuts"');
+    expect(appSrc.match(/<ViewSkeleton\s+view="(?:overlay|drawer|modal)"\s+label="[^"]+"\s+onCancel=/g)).toHaveLength(4);
     const paletteSrc = readFileSync(new URL('../../components/CommandPalette.tsx', import.meta.url), 'utf8');
     expect(paletteSrc).toContain('useLayoutEffect');
     expect(paletteSrc).toContain('inputRef.current?.focus()');
@@ -5994,7 +5991,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     expect(src).toContain('expectedDraftChannel: string | null = draftMetaChannel');
   });
 
-  it('15. implicit-approve.mjs: hides Approve/Approve default for unshown earlier-message defaults while keeping concrete proposals approvable', () => {
+  it('15. implicit-approve.mjs: hides Approve for unshown earlier-message defaults, and offers the default that the text gives', () => {
     const blockedAsks = [
       { ask: 'Confirm the four defaults from the earlier message.', def: 'Use the defaults above.' },
       { ask: 'Approve the defaults we discussed yesterday.', def: '' },
@@ -6021,7 +6018,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
       const [row] = buildRowModels(card);
       expect(row.hasDefault, ask).toBe(false);
       expect(row.requiresAnswer, ask).toBe(true);
-      expect(choicesFor(row), ask).toEqual(['override', 'hold']);
+      expect(choicesFor(row), ask).toEqual(def ? ['default', 'override', 'hold'] : ['override', 'hold']);
     }
 
     const explicitCard = makeCard({

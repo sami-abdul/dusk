@@ -30,36 +30,49 @@ const withPulls = (row: BoardRow, pulls: (known: TrackerPullRequest[], at: strin
   issues: row.issues.map((issue) => ({ ...issue, pullRequests: pulls(issue.pullRequests, `${row.tracker}:${issue.id}`) })),
 });
 
-/** Only GitHub knows the pull requests, and the rows of the trackers carry them. So each of them can be missing without the other. */
+/** One row for each ID, with all that is in those rows. What comes first counts. */
+const joined = (rows: readonly BoardRow[]): BoardRow[] => [...Map.groupBy(rows, ({ id }) => id).values()].map((same) => ({
+  ...same[0], issues: same.flatMap(({ issues }) => issues),
+  unmatchedPrs: same.flatMap(({ unmatchedPrs }) => unmatchedPrs).filter(({ url }, i, all) => all.findIndex((one) => one.url === url) === i),
+}));
+
+/**
+ * Only GitHub knows the pull requests, and the rows of the trackers carry them. So each of them can be missing without the
+ * other. A tracker can send a part of its list too. That counts, and the rest is as it was before.
+ */
 function boardWith({ workspaces, board }: Pick<WorkFacts, 'workspaces' | 'board'>, seen: readonly BoardRow[], away: ReadonlySet<string>): BoardRow[] {
   const contexts = listContexts(workspaces);
   // The settings file can be another one since.
   const before = seen.filter(({ workspaceId, contextId }) => contexts.some(({ id }) => id === contextId) && contexts.some(({ workspaceIds }) => workspaceIds.includes(workspaceId)));
-  const missing = before.filter(({ tracker }) => away.has(tracker));
+  const came = new Set(board.flatMap(({ tracker, issues }) => issues.map(({ id }) => `${tracker}:${id}`)));
+  const missing = before.filter(({ tracker }) => away.has(tracker))
+    .map((row) => ({ ...row, issues: row.issues.filter(({ id }) => !came.has(`${row.tracker}:${id}`)) }));
   if (away.has('github')) {
     const last = new Map<string, TrackerPullRequest[]>();
     for (const row of before) withPulls(row, (known, at) => { last.set(at, known); return known; });
-    return [...board.map((row) => withPulls(row, (known, at) => (known.length ? known : last.get(at) ?? []))), ...missing];
+    return joined([...board.map((row) => withPulls(row, (known, at) => (known.length ? known : last.get(at) ?? []))), ...missing]);
   }
   const open = new Map(board.flatMap(pullsOf).map((one) => [one.url, one]));
   const held = new Set(missing.flatMap(pullsOf).map(({ url }) => url));
-  return [
-    ...board.map((row) => (row.tracker === 'github' ? withPulls(row, (known) => known.filter(({ url }) => !held.has(url))) : row)),
+  return joined([
+    ...board.map((row) => ({ ...row, unmatchedPrs: row.unmatchedPrs.filter(({ url }) => !held.has(url)) })),
     ...missing.map((row) => withPulls(row, (known) => known.flatMap(({ url }) => open.get(url) ?? []))),
-  ];
+  ]);
 }
 
 /** A machine that cannot be asked now. Nobody knows whether an agent is still at work there. */
 export const unasked = (machine: MachineWork): MachineWork => ({ ...machine, threads: machine.threads.map((thread) => (thread.running ? { ...thread, running: false } : thread)) });
 
-/** The facts, with what was last known of all that sent nothing since the start. */
+/** The facts, with what was last known of all that sent nothing since the start, or only a part. */
 function withSeen(facts: WorkFacts, { machines, tools, accounts, isNameless }: Away, seen: Seen): WorkFacts {
   const before = new Map(seen.machines.map((one) => [one.environmentId, one]));
   // The rows of another account go as soon as the new one was asked. Until then nobody knows: the person may have signed in to the same one again.
   const same = new Set([...tools].filter((tool) => !accounts.has(tool) || accounts.get(tool) === seen.accounts.get(tool)));
+  const logins = tools.has('github') || isNameless ? [...new Set([...facts.me.logins, ...seen.logins])] : facts.me.logins;
+  const isUnsure = !logins.length && tools.has('github') && !accounts.has('github') && !seen.accounts.has('github');
   return {
     ...facts,
-    me: tools.has('github') || isNameless ? { ...facts.me, logins: [...new Set([...facts.me.logins, ...seen.logins])] } : facts.me,
+    me: { names: facts.me.names, logins, ...(isUnsure ? { isUnsure } : {}) },
     machines: facts.machines.map((one) => {
       const last = machines.has(one.environmentId) ? before.get(one.environmentId) : undefined;
       return last ? { ...unasked(last), label: one.label } : one;

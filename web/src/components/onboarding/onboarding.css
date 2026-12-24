@@ -331,8 +331,8 @@
   padding: 0 9px 12px;
   scrollbar-width: thin;
   scrollbar-color: var(--hairline-strong) transparent;
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 12px), transparent);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 12px), transparent);
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top, 0px), #000 calc(100% - 12px), transparent);
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top, 0px), #000 calc(100% - 12px), transparent);
 }
 .onb-float[data-fit] > .onb-float-foot {
   margin-top: 0;
@@ -417,6 +417,8 @@
   color: var(--ok-ink);
   border-color: var(--ok-edge);
 }
+/* It says that something is done, so it does not fade like a button that cannot be pressed yet. */
+.onb-btn[data-variant="ok"]:disabled { opacity: 1; }
 .onb-btn[data-size="xs"] {
   padding: 4px 9px;
   font-size: 11.5px;
@@ -560,6 +562,38 @@
 .onb-progress-item[data-done] { color: var(--ok-ink); font-weight: 600; }
 .onb-progress-count { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink-secondary); }
 
+/* The message that waits for an answer, as the app's card shows it */
+.onb-ask {
+  margin: 10px 0 8px;
+  padding: 9px 11px 11px;
+  border: 1px solid var(--u-high-edge);
+  border-radius: 12px 12px 12px 4px;
+  background: var(--surface-raised);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+.onb-ask[data-tone="urgent"] { border-color: var(--u-urgent-edge); }
+.onb-ask-from { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; font-size: 11.5px; font-weight: 600; color: var(--ink-secondary); }
+.onb-ask-list { display: grid; gap: 8px; margin: 9px 0 0; padding: 0; list-style: none; }
+.onb-ask-list > li { display: flex; gap: 9px; }
+.onb-ask-list strong { font-weight: 600; }
+.onb-ask-safe { display: block; color: var(--ink-secondary); }
+.onb-ask-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.onb-ask-number[data-done] { background: var(--ok-soft); color: var(--ok-ink); }
+.onb-ask-number svg { width: 12px; height: 12px; }
+
 .onb-bubble {
   font-size: 12px;
   line-height: 1.45;
@@ -569,7 +603,7 @@
 }
 .onb-bubble[data-side="in"] { background: var(--bubble-in); border-bottom-left-radius: 4px; margin-right: 28px; }
 .onb-bubble[data-side="out"] { background: var(--bubble-out); border-bottom-right-radius: 4px; margin-left: 28px; }
-.onb-bubble-meta { display: block; font-size: 10.5px; font-weight: 600; color: var(--ink-tertiary); margin-bottom: 2px; }
+.onb-bubble-meta { display: block; font-size: 11.5px; font-weight: 600; color: var(--ink-tertiary); margin-bottom: 2px; }
 
 .onb-composer {
   border-radius: 12px;
@@ -580,18 +614,7 @@
 }
 .onb-composer-text { font-size: 12px; min-height: 22px; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
 .onb-composer-text[data-placeholder] { color: var(--ink-tertiary); }
-.onb-composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.onb-model-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  font-weight: 560;
-  padding: 2px 8px 2px 3px;
-  border-radius: 99px;
-  background: var(--surface-subtle);
-  color: var(--ink-secondary);
-}
+.onb-composer-bar { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .onb-avatar {
   width: 18px;
   height: 18px;
@@ -624,44 +647,13 @@
 .onb-input::placeholder { color: var(--ink-muted); }
 
 .onb-teach {
+  min-height: 78px;
   background: var(--surface-subtle);
   border-radius: 12px;
   padding: 10px;
   font-size: 12.5px;
-  margin-bottom: 10px;
+  line-height: 18px;
 }
-
-.onb-dock {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 99px;
-  background: var(--surface-raised);
-  border: 1px solid var(--hairline-strong);
-  box-shadow: 0 4px 16px rgb(18 24 42 / 0.1);
-}
-.onb-dock-btn {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--ink);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 560;
-  padding: 5px 10px;
-  border-radius: 99px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  white-space: nowrap;
-}
-.onb-dock-btn:hover { background: var(--surface-subtle); }
-.onb-dock-btn[data-active] { background: var(--selected); color: var(--brand-ink); }
-.onb-dock-btn[data-ok] { background: var(--ok-soft); color: var(--ok-ink); }
-.onb-dock-btn svg { width: 13px; height: 13px; }
 
 .onb-confetti { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
 .onb-confetti > span { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; border-radius: 2px; }
@@ -743,21 +735,6 @@
 .onb-pair-row { display: flex; align-items: center; gap: 6px; width: 100%; }
 .onb-pair-panel > .onb-input { width: 100%; }
 
-/* The import screen: the machines the threads came from */
-.onb-section-label { font-size: 11.5px; font-weight: 600; color: var(--ink-secondary); margin: 2px 0 6px; }
-.onb-origins { margin-bottom: 12px; }
-.onb-origins > ul { list-style: none; margin: 0; padding: 0; }
-.onb-origins > p { margin-top: 4px; }
-/* A long name moves the text beside it to a line of its own, and nothing is cut off. */
-.onb-origin { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; padding: 5px 0; font-size: 12px; line-height: 17px; }
-.onb-origin + .onb-origin { border-top: 1px solid var(--hairline); }
-.onb-origin-dot { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; border: 1.5px solid var(--ink-muted); }
-.onb-origin[data-state="read"] .onb-origin-dot { border-color: var(--ok); background: var(--ok); }
-.onb-origin[data-state="sending"] .onb-origin-dot { border-color: var(--brand); background: var(--brand); }
-.onb-origin[data-state="signed_out"] .onb-origin-dot { border-color: var(--u-high); background: var(--u-high); }
-.onb-origin-name { min-width: 0; font-weight: 560; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.onb-origin-text { margin-left: auto; color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
-
 .onb-icon-btn {
   appearance: none;
   border: 0;
@@ -775,16 +752,6 @@
 .onb-icon-btn:hover { background: var(--hover); color: var(--ink); }
 .onb-icon-btn svg { width: 12px; height: 12px; }
 
-.onb-switch-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 9px;
-  border-radius: 11px;
-  background: var(--surface-subtle);
-  font-size: 12px;
-}
 .onb-switch {
   appearance: none;
   position: relative;
@@ -820,6 +787,8 @@
 
 /* The tidying plan */
 .onb-float[data-onb-tidying] { max-width: 448px; }
+/* One line where there is room for it, so that the plans under it are in sight on a small phone */
+.onb-check { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .onb-tidy-note { margin: 8px 0 0; font-size: 12px; line-height: 17px; color: var(--ink); }
 .onb-float .plan-none { padding: 14px 0 6px; }
 .onb-link[aria-disabled="true"] { cursor: default; opacity: 0.6; }
@@ -846,7 +815,89 @@
 .onb-svc-form .onb-btn { align-self: flex-start; }
 .onb-foot-note { font-size: 11px; color: var(--ink-tertiary); }
 
+/* The workstreams: a box for each group, a row for each workstream. The page of that name calls its own rows
+   `work-row`, and both can be open in one visit, so these have names of their own. */
+.onb-float[data-onb-work] { max-width: 452px; }
+.onb-float[data-onb-work] .onb-float-title { flex: none; }
+/* What scrolls fades out below the title, in the room that the first group has above it */
+.onb-float[data-onb-work] > .onb-float-body { --fade-top: 12px; padding-top: 12px; }
+.onb-float[data-onb-work] .onb-pill { min-width: 0; }
+.onb-work-pill { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.onb-work-group ~ .onb-work-group { margin-top: 14px; }
+.onb-work-head { position: relative; display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 5px 0 11px; }
+.onb-work-head > h2 { flex: 1; min-width: 0; margin: 0; font-size: 12px; font-weight: 600; line-height: 18px; color: var(--ink-secondary); }
+.onb-work-list {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: var(--surface-raised);
+}
+.onb-work-row { position: relative; min-width: 0; padding: 7px 5px 7px 11px; }
+.onb-work-row + .onb-work-row { border-top: 1px solid var(--hairline); }
+.onb-work-line { position: relative; display: flex; align-items: center; min-width: 0; }
+.onb-work-line > div { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; margin-right: 6px; }
+.onb-work-row .onb-work-name { font-size: 13px; font-weight: 600; line-height: 18px; color: var(--ink); }
+.onb-work-counts { max-width: 100%; font-size: 11.5px; line-height: 16px; color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
+.onb-work-loose { padding: 7px 11px; font-size: 11.5px; line-height: 16px; color: var(--ink-secondary); }
+/* A long name is cut and has its whole text as a tooltip. The button reaches past its words, so it is easy to hit. */
+.onb-work-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.onb-work-name {
+  appearance: none;
+  border: 0;
+  min-height: 0;
+  margin: 0 -5px;
+  max-width: calc(100% + 10px);
+  padding: 0 5px;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: text;
+}
+button.onb-work-name:hover { background: var(--hover); }
+.onb-icon-btn.onb-work-btn { width: 26px; height: 26px; border-radius: 8px; }
+.onb-icon-btn.onb-work-btn svg { width: 15px; height: 15px; }
+.onb-icon-btn.onb-work-btn[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
+/* The field takes the place of the name, letter on letter, so nothing moves */
+input.onb-work-field { display: block; width: calc(100% + 6px); height: 20px; margin: -1px 0 -1px -6px; padding: 0 5px; border-radius: 6px; font: inherit; font-size: 13px; font-weight: 600; line-height: 18px; }
+.onb-work-head input.onb-work-field { font-size: 12px; }
+.onb-work-context { margin: 0 3px 3px -8px; }
+.onb-work-head + .onb-work-context { margin: 0 3px 10px; }
+/* The row that was just changed lights up once */
+:is(.onb-work-row, .onb-work-head)[data-changed] { isolation: isolate; }
+:is(.onb-work-row, .onb-work-head)[data-changed]::before { content: ""; position: absolute; z-index: -1; inset: 1px; border-radius: 10px; background: var(--selected); opacity: 0; }
+/* What the person took out, folded at the end */
+.onb-work-away:not(:first-child) { margin-top: 14px; }
+.onb-work-away > .onb-link { padding-left: 8px; }
+.onb-work-away > .onb-link svg { transition: transform 140ms ease; }
+.onb-work-away > .onb-link[aria-expanded="true"] svg { transform: rotate(90deg); }
+.onb-work-away > ul { margin-top: 6px; }
+.onb-work-away .onb-work-row { padding-right: 8px; }
+.onb-work-away .onb-work-name { color: var(--ink-secondary); }
+.onb-work-waits { display: flex; flex-direction: column; gap: 8px; }
+.onb-work-waits > div { display: flex; flex-direction: column; gap: 7px; padding: 11px; border: 1px solid var(--hairline); border-radius: 12px; }
+.onb-work-none { padding: 2px 0 4px; font-size: 12.5px; line-height: 18px; color: var(--ink-secondary); }
+.onb-status.onb-work-none { display: flex; align-items: flex-start; }
+.onb-status.onb-work-none svg { margin-top: 2px; }
+/* What came of a change, by the main button */
+.onb-work-said { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; font-size: 12px; line-height: 16px; color: var(--ink); }
+.onb-work-said > div { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.onb-work-said p { margin: 0; overflow-wrap: anywhere; text-wrap: pretty; }
+.onb-work-said p:empty { display: none; }
+.onb-work-said [role="alert"] { color: var(--u-urgent-ink); }
+.onb-work-said > .onb-btn { flex: none; }
+.onb-float[data-onb-work] > .onb-float-foot > .onb-btn { flex: none; }
+/* Why the list is as it is, under the copy on the left */
+.onb-work-why { margin: 0; max-width: 290px; font-size: 12.5px; line-height: 1.5; color: var(--ink-secondary); }
+.onb-work-why > p { margin: 0 0 8px; }
+
 /* Alerts and the phone */
+.onb-alerts { width: 100%; }
+/* Nothing said yet: no gap for it either. It stays in the page, so a screen reader hears the first word. */
+.onb-alerts > .onb-status:empty { margin-top: -8px; }
 .onb-quiet {
   display: flex;
   flex-wrap: wrap;
@@ -1000,10 +1051,11 @@
 @keyframes onb-drift-rev { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(-9px); } }
 @keyframes onb-glow { 0%, 100% { opacity: 0.55; transform: scale(1); } 50% { opacity: 0.95; transform: scale(1.05); } }
 @keyframes onb-wave { 0%, 100% { transform: scaleY(0.4); } 50% { transform: scaleY(1.15); } }
+@keyframes onb-work-changed { 0% { opacity: 0; } 12%, 45% { opacity: 1; } 100% { opacity: 0; } }
 @keyframes onb-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 
 @media (prefers-reduced-motion: no-preference) {
-  .onb-origin[data-state="sending"] .onb-origin-dot { animation: onb-glow 1.6s ease-in-out infinite; }
+  :is(.onb-work-row, .onb-work-head)[data-changed]::before { animation: onb-work-changed 1.8s ease-out both; }
   .onb-cloud-a { animation: onb-drift 11s ease-in-out infinite; }
   .onb-cloud-b { animation: onb-drift-rev 14s ease-in-out infinite; }
   .onb-sun { animation: onb-glow 7s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
@@ -1042,11 +1094,11 @@
   .onb-float[data-fit] { max-height: none; }
   .onb-float-body { overflow: visible; padding-bottom: 0; -webkit-mask-image: none; mask-image: none; }
   .onb-float[data-fit] > .onb-float-foot { padding-top: 12px; }
-  /* Narrow: the page scrolls past the plans, and the sentence with the button below it stays at the
-     bottom of the screen, so a picked plan names itself there at once */
-  .onb-scenic:has([data-onb-tidying]) { overflow: clip; }
-  .onb-float[data-onb-tidying] { padding-bottom: 0; overflow: clip; }
-  .onb-float[data-onb-tidying] > .onb-float-foot {
+  /* Narrow: the page scrolls past the plans or the workstreams, and the foot with the main button stays at
+     the bottom of the screen. A picked plan names itself there at once, and so does a change of the list. */
+  .onb-scenic:has([data-onb-tidying], [data-onb-work]) { overflow: clip; }
+  .onb-float:is([data-onb-tidying], [data-onb-work]) { padding-bottom: 0; overflow: clip; }
+  .onb-float:is([data-onb-tidying], [data-onb-work]) > .onb-float-foot {
     position: sticky;
     z-index: 1;
     bottom: 0;
@@ -1059,12 +1111,22 @@
     background: var(--surface-raised);
   }
   .onb-float .plan-none { padding-bottom: 14px; }
-  /* A card brought into view, by a pick or the Tab key, stops above that foot */
+  /* A card or a row brought into view, by a pick or the Tab key, stops above that foot */
   .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action, .plan-options select) { scroll-margin-bottom: calc(var(--foot-height, 200px) + 6px); }
+  .onb-float[data-onb-work] :is(button, input, textarea) { scroll-margin-block: 12px calc(var(--foot-height, 130px) + 6px); }
+  .onb-float[data-onb-work] .onb-float-body { padding-bottom: 14px; }
+  .onb-float[data-onb-work] > .onb-float-foot > .onb-btn { justify-content: center; min-height: 44px; }
+  .onb-work-said { flex: none; justify-content: space-between; }
+  .onb-work-said:not(:has(p:not(:empty))) { display: none; }
+  .onb-work-why { max-width: none; }
   .onb-foot-plan { flex: none; }
   .onb-float-foot[data-has-plan] > .onb-btn { justify-content: center; min-height: 44px; }
 }
 
+/* The narrowest phone, in a preview of setup: beside its tag there is no room for the name, and the logo stands for it */
+@media (max-width: 300px) {
+  .onb-chrome:has(.onb-preview-tag) .onb-brand > span { display: none; }
+}
 /* A small phone, or one held sideways: that foot would leave the plans no room, so it comes after them */
 @media (max-width: 760px) and (max-height: 640px), (max-width: 340px) {
   .onb-float[data-onb-tidying] > .onb-float-foot { position: static; }
@@ -1077,14 +1139,27 @@
   .onb-unpaired { margin-bottom: 0; padding-block: 2px; }
   .onb-stage { padding-bottom: 10px; }
   .onb-scenic { padding-block: 10px; }
-  .onb-scenic-content:has([data-onb-tidying]) { scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / 0.65) transparent; }
+  .onb-scenic-content:has([data-onb-tidying], [data-onb-work]) { scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / 0.65) transparent; }
   /* The same bar in a Safari that does not know those two yet */
-  .onb-scenic-content:has([data-onb-tidying])::-webkit-scrollbar { display: block; width: 6px; }
-  .onb-scenic-content:has([data-onb-tidying])::-webkit-scrollbar-thumb { border-radius: 3px; background: rgb(255 255 255 / 0.65); }
-  .onb-float[data-onb-tidying] { flex: none; max-height: none; }
-  .onb-float[data-onb-tidying] > .onb-float-body { overflow: visible; -webkit-mask-image: none; mask-image: none; }
+  .onb-scenic-content:has([data-onb-tidying], [data-onb-work])::-webkit-scrollbar { display: block; width: 6px; }
+  .onb-scenic-content:has([data-onb-tidying], [data-onb-work])::-webkit-scrollbar-thumb { border-radius: 3px; background: rgb(255 255 255 / 0.65); }
+  .onb-float:is([data-onb-tidying], [data-onb-work]) { flex: none; max-height: none; }
+  .onb-float:is([data-onb-tidying], [data-onb-work]) > .onb-float-body { overflow: visible; -webkit-mask-image: none; mask-image: none; }
   /* Room for the ring around its button, once that is brought into view */
-  .onb-float[data-onb-tidying] > .onb-float-foot { scroll-margin-bottom: 12px; }
+  .onb-float[data-onb-tidying] > .onb-float-foot { scroll-margin-bottom: 6px; }
+  /* A list of work can be long, so the way on stays in sight */
+  .onb-float[data-onb-work] { padding-bottom: 0; }
+  .onb-float[data-onb-work] > .onb-float-foot {
+    position: sticky;
+    z-index: 1;
+    bottom: 0;
+    margin: 0 -15px;
+    padding: 8px 15px 9px;
+    border-top: 1px solid var(--hairline);
+    border-radius: 0 0 15px 15px;
+    background: var(--surface-raised);
+  }
+  .onb-float[data-onb-work] :is(button, input, textarea) { scroll-margin-block: 12px calc(var(--foot-height, 60px) + 6px); }
 }
 
 /* The connect screen: the list of T3 machines, one row each, and the two ways on */
@@ -1122,6 +1197,18 @@
 .onb-connect-foot > .onb-btn { margin-left: auto; }
 /* Every button is tall enough for a thumb, and a field does not zoom the page */
 @media (pointer: coarse) {
+  .onb-icon-btn.onb-work-btn { width: 44px; height: 44px; margin-block: -8px; }
+  .onb-work-line > .onb-work-btn:last-child, .onb-work-head > .onb-work-btn { margin-right: -5px; }
+  .onb-work-line > div { margin-right: 0; }
+  .onb-work-head { min-height: 32px; }
+  /* All of a row but its buttons is the name to press */
+  .onb-work-row button.onb-work-name::after { content: ""; position: absolute; inset: -7px 83px -7px -11px; }
+  .onb-work-head button.onb-work-name { padding-block: 7px; margin-block: -7px; }
+  /* The field is as high as the name and what stands under it, so the row stays as it is */
+  input.onb-work-field { height: 44px; margin-block: -5px -4px; }
+  .onb-work-line input.onb-work-field + .onb-work-counts { display: none; }
+  .onb-work-head input.onb-work-field { margin-block: -6px; }
+  .onb-work-away > .onb-link, .onb-work-away .onb-btn, .onb-work-said > .onb-btn { min-height: 44px; }
   :is(.onb-machines, .onb-connect-foot) :is(.onb-btn, .onb-link), [data-onb-pair-toggle],
   .onb-pair-panel :is(.onb-btn, .onb-input, .onb-segment > button) { min-height: 44px; }
   .onb-pair-panel .onb-segment > button { padding-inline: 16px; }

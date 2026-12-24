@@ -22,6 +22,24 @@ Press `?` in the app for the same list. There it leaves out what does nothing on
 | `X` | Hide it |
 | `Z` | Undo Done, Snooze, Hide or Reopen |
 
+## Workstreams
+
+C and R work on a group too, once a press on its name has chosen it.
+
+| Key | What it does |
+|---|---|
+| `J` `↓` | Next workstream |
+| `K` `↑` | Previous workstream |
+| `↵` | Show its tasks and pull requests |
+| `C` | Write what it is about |
+| `R` | Rename it |
+| `P` | Pin it to the top |
+| `G` | Move it to another group |
+| `M` | Merge it into another one |
+| `D` | Dismiss it |
+| `⌘Z` | Take back the last change |
+| `/` | Search the page |
+
 ## Comms
 
 | Key | What it does |
@@ -36,7 +54,7 @@ On a card with two or more questions the digits pick one and no longer change th
 | Key | What it does |
 |---|---|
 | `1` `…` `9` | Pick a decision, on a card with two or more |
-| `D` | Stage approval |
+| `D` | Choose the first answer, such as the default |
 | `O` | Override with your own answer |
 | `H` | Defer and keep the ask open |
 | `⇧D` | Use every safe default |

@@ -1,9 +1,8 @@
-import type { WorkspaceDefinition } from '../types.js';
 import { gather, type WorkFacts } from '../workstreams/found/facts.js';
-import { sortByPlan, type PlanAsked } from '../workstreams/found/plan.js';
+import { sortByPlan, type PlanAsked, type Theirs } from '../workstreams/found/plan.js';
 import { sortByRules, type Sorted, type SortedWorkstream } from '../workstreams/found/rules.js';
 import { shareOut } from '../workstreams/found/shares.js';
-import { facts, machine, project, pull, reviews, row, thread } from './made-up-work.js';
+import { facts, machine, project, pull, reviews, row, thread, workspace } from './made-up-work.js';
 
 /** A plan for the tests. It says of the person's work whatever a test has it say. */
 
@@ -50,12 +49,12 @@ const written = ({ groups, workstreams }: Sorted) => Object.fromEntries(groups.m
   [name, workstreams.filter(({ group }) => group === key).map((one) => one.name).sort()] as const).filter(([, names]) => names.length));
 
 /** Asks a plan that answers with what `say` makes of the question, and tells what became of the list. */
-export async function askPlan(given: WorkFacts, say: (ids: Ids) => unknown, more: Partial<PlanAsked> = {}) {
+export async function askPlan(given: WorkFacts, say: (ids: Ids) => unknown, { settled, ...more }: Partial<PlanAsked & Pick<Theirs, 'settled'>> = {}) {
   const work = gather(given);
   const rules = sortByRules(given, work);
   let question = '';
   const result = await sortByPlan(given, work, rules, {
-    last: null, settled: () => undefined, hidden: new Set(),
+    last: null, hidden: new Set(), ...(settled ? { saying: (sorted) => ({ sorted, settled, was: (one) => one }) } : {}),
     ask: async (text, _schema, validator) => {
       question = text;
       const read = validator.safeParse(say(new Ids(dataOf(text))));
@@ -119,9 +118,6 @@ export const but = (ids: Ids, workstreams: Say[], groups: unknown[] = [], forgot
   return { groups, workstreams: [...workstreams, ...ids.same().workstreams.filter(({ has: [id] }) => !named.has(id))] };
 };
 
-export const workspace = (id: string, label: string, more: object = {}): WorkspaceDefinition => ({
-  id, label, description: null, threadTitlePatterns: [], commsFilePatterns: [], trackerSources: [], isolated: false, ...more,
-} as unknown as WorkspaceDefinition);
 /** Has a settings file with a client that is kept apart, a client, and what they make themself. */
 export const studio = (more: Partial<WorkFacts> = {}) => facts({
   ownWorkspaces: true,

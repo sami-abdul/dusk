@@ -10,7 +10,6 @@ import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import { AlertCard } from '@/components/inbox/AlertCard';
 import { buildCardChat, CardDetail } from '@/components/inbox/CardDetail';
-import { HideCardForm } from '@/components/inbox/HideCardForm';
 import { clearThreadTimelineCache } from '@/components/inbox/useThreadTimeline';
 import { InboxView } from '@/components/InboxView';
 import * as toastModule from '@/components/liquid-glass/glass-toast';
@@ -393,7 +392,8 @@ describe('the card of a paired machine', () => {
 
   it('has no Reopen once the agent no longer waits, and says why', () => {
     for (const [note, says] of Object.entries({ answered_in_t3: 'Done · answered in T3', answered_in_dusk: 'Done · answered here',
-      superseded_in_t3: 'Closed · the agent went on', machine_removed: 'Closed · its machine was taken out of Connections' })) {
+      superseded_in_t3: 'Closed · the agent went on', behind_another_ask: 'Closed · the thread waits for something else first',
+      machine_removed: 'Closed · its machine was taken out of Connections' })) {
       const closed = markup(linkedCard({ status: 'done', resolutionNote: note }, {}, { closedByThread: { note } }));
       expect(closed).toContain('Status: ' + says);
       expect(closed).not.toContain('Reopen');
@@ -407,7 +407,7 @@ describe('the card of a paired machine', () => {
     }
   });
 
-  it('has the keys of every card: E is done with it, P opens its priorities and X opens Hide', async () => {
+  it('has the keys of every card: E is done with it, P opens its priorities and X hides it', async () => {
     const card = linkedCard();
     const sent: string[] = [];
     const talk = read;
@@ -426,9 +426,8 @@ describe('the card of a paired machine', () => {
     await type('p');
     expect(opened()).toBe(1);
     await type('x');
-    expect(findAll(page.view(), (el) => el.type === HideCardForm)).toHaveLength(1);
     await type('e');
-    expect(sent).toEqual(['done']);
+    expect(sent).toEqual(['hidden', 'done']);
   });
 
   it('changes by its own ID as it is shown, and Undo takes Done and Snooze back', async () => {

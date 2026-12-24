@@ -26,8 +26,8 @@ function cards(...rows: [id: string, extra?: Partial<InboxCard>][]): InboxCard[]
   }) as unknown as InboxCard);
 }
 
-const snapshotOf = (list: InboxCard[]) => ({
-  syncedAt: '2026-01-01T00:00:00Z', workspaces: Object.values(WS).map((id) => ({ id, label: id })),
+const snapshotOf = (list: InboxCard[], groups: string[] = Object.values(WS)) => ({
+  syncedAt: '2026-01-01T00:00:00Z', workspaces: groups.map((id) => ({ id, label: id })),
   cards: list, trackers: [], workstreams: [], comms: [], health: [], subscriptions: [], projects: [], rules: [],
 }) as unknown as DashboardSnapshot;
 
@@ -40,7 +40,7 @@ const OFFER = { source: 'health', kind: 'connector_alert', metadata: { checkId: 
 let root: Root | undefined;
 let view: ReactNode;
 let page: {
-  receive: (list: InboxCard[]) => void;
+  receive: (list: InboxCard[], groups?: string[]) => void;
   setWorkspace: (id: string) => void;
   jump: (cardId: string) => void;
 };
@@ -53,7 +53,7 @@ function Page({ list, workspace: first, chosen }: { list: InboxCard[]; workspace
   const [selectedCardId, setSelectedCardId] = useState(chosen);
   const [jumpRequest, setJumpRequest] = useState<{ cardId: string; nonce: number } | null>(null);
   page = {
-    receive: (next) => setSnapshot(snapshotOf(next)),
+    receive: (next, groups) => setSnapshot(snapshotOf(next, groups)),
     setWorkspace,
     jump: (cardId) => {
       setSelectedCardId(cardId);
@@ -62,7 +62,7 @@ function Page({ list, workspace: first, chosen }: { list: InboxCard[]; workspace
   };
   view = InboxView({
     snapshot, workspaceFilter: workspace, selectedCardId, jumpRequest, paletteOpen: false,
-    onJumpHandled: () => setJumpRequest(null), onSelectCard: setSelectedCardId,
+    onJumpHandled: () => setJumpRequest(null), onSelectCard: setSelectedCardId, onJumpToCard: page.jump,
     onSnapshot: setSnapshot, onOpenHealth: () => undefined,
   });
   return null;
@@ -110,6 +110,9 @@ const openAlert = () => find<ComponentProps<typeof AlertCard>>(AlertCard, view)?
 const press = (id: string) => act(async () => queue().onOpenCard(id));
 const tab = (name: 'open' | 'later' | 'closed') => act(async () => queue().onStatusTab(name));
 const receive = (list: InboxCard[]) => act(async () => page.receive(list));
+const openLabel = () => find<ComponentProps<typeof CardDetail>>(CardDetail, view)?.workspaceLabel ?? null;
+/** The list as the server sends it once the thread of these cards is in the other group. */
+const move = (list: InboxCard[], ...ids: string[]) => list.map((card) => (ids.includes(card.id) ? { ...card, groupId: WS.shop } : card));
 /** The list as the server sends it once these cards have another status. */
 const change = (list: InboxCard[], status: CardStatus, ...ids: string[]) =>
   list.map((card) => (ids.includes(card.id) ? { ...card, status } : card));
@@ -190,7 +193,7 @@ describe('which card opens', () => {
     }
   });
 
-  it('shows an alert as one, with no workspace, and every other card as before', async () => {
+  it('shows an alert as one, with no group, and every other card as before', async () => {
     await mount(cards(['a'], ['pair', PAIR], ['alert', ALERT], ['pick', PICK]));
     expect([openCard(), openAlert()]).toEqual(['a', null]);
     for (const id of ['pair', 'alert', 'pick']) {
@@ -243,6 +246,57 @@ describe('which card opens', () => {
     expect(openCard()).toBe('c');
     await press('d');
     await returnFromAnotherView(list);
+    expect(openCard()).toBe('b');
+  });
+
+  it('has the card that returns first at the top of Later, and the one closed last at the top of Closed', async () => {
+    const back = (snoozedUntil: string | null): Partial<InboxCard> => ({ status: 'snoozed', snoozedUntil });
+    const closed = (status: CardStatus, resolvedAt: string | null, updatedAt: string): Partial<InboxCard> => ({ status, resolvedAt, updatedAt });
+    await mount(cards(
+      ['tomorrow', back('2026-01-02T09:00:00.000Z')], ['no time', back(null)], ['tonight', back('2026-01-01T19:00:00.000Z')],
+      // It was closed first, and the server has written it anew since.
+      ['first', closed('done', '2026-01-01T06:00:00.000Z', '2026-01-01T09:00:00.000Z')],
+      ['last', closed('hidden', '2026-01-01T08:00:00.000Z', '2026-01-01T08:00:00.000Z')],
+      ['between', closed('done', null, '2026-01-01T07:00:00.000Z')]
+    ));
+    const shown = () => queue().cards.map((card) => card.id);
+    await tab('later');
+    expect(shown()).toEqual(['tonight', 'tomorrow', 'no time']);
+    await tab('closed');
+    expect(shown()).toEqual(['last', 'between', 'first']);
+  });
+
+  it('stays open when its thread goes to another group, names that one, and is followed by the next in the list', async () => {
+    const list = cards(['a'], ['b'], ['c'], ['z', { workspace: WS.shop }]);
+    await mount(list, WS.studio);
+    await press('b');
+    expect(openLabel()).toBeNull();
+    await receive(move(list, 'b'));
+    expect([openCard(), openLabel(), queue().cards.map(({ id }) => id)]).toEqual(['b', 'shop', ['a', 'c']]);
+    await receive(change(move(list, 'b'), 'done', 'b'));
+    expect(openCard()).toBe('c');
+
+    // Nobody looks at it in another view, and a filter that the person changes leaves it.
+    await receive(move(list, 'c'));
+    expect(openCard()).toBe('c');
+    await act(async () => page.setWorkspace(WS.shop));
+    await act(async () => page.setWorkspace(WS.studio));
+    expect(openCard()).toBe('a');
+    await receive(move(list, 'a', 'c'));
+    await returnFromAnotherView(move(list, 'a', 'c'), WS.studio);
+    expect(openCard()).toBe('b');
+  });
+
+  it('stays open when the filter goes where its group went', async () => {
+    const list = cards(['a'], ['b'], ['z', { workspace: WS.shop }]);
+    await mount(list);
+    await act(async () => page.setWorkspace(WS.studio));
+    await press('b');
+    // Another window hides the other group. With one left there is no filter any more.
+    await act(async () => {
+      page.receive(list.slice(0, 2), [WS.studio]);
+      page.setWorkspace('all');
+    });
     expect(openCard()).toBe('b');
   });
 
@@ -452,6 +506,16 @@ describe('a link that opens a card', () => {
     expect([openCard(), queue().query, queue().statusTab]).toEqual(['x', '', 'later']);
     await act(async () => page.jump('a'));
     expect([openCard(), queue().statusTab]).toEqual(['a', 'open']);
+  });
+
+  it('leads from a closed card to the newer question of its thread, past a filter', async () => {
+    const list = cards(['first', { threadId: 'labels', status: 'done' }], ['second', { threadId: 'labels' }], ['other']);
+    await mount(list);
+    await tab('closed');
+    await act(async () => queue().onQuery('first'));
+    expect(openCard()).toBe('first');
+    await act(async () => find<ComponentProps<typeof CardDetail>>(CardDetail, view)!.onOpenCard!('second'));
+    expect([openCard(), queue().statusTab, queue().query]).toEqual(['second', 'open', '']);
   });
 
   it('leads from a card that is gone to the Open tab', async () => {

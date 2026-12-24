@@ -5,6 +5,7 @@
  * Host settings such as file paths and tokens are not here. They stay in `server/src/types.ts`.
  */
 
+import type { AskItem, AskReading } from './contracts/asks.js';
 import type { CommsPerson } from './contracts/comms.js';
 import type { ContextVisibilityState } from './contracts/contexts.js';
 import type { T3Health } from './contracts/environments.js';
@@ -14,6 +15,7 @@ import type { WorkstreamsUpdatedEvent } from './contracts/workstreams.js';
 import type { StateChanges } from './state-changes.js';
 
 export * from './contracts/access.js';
+export * from './contracts/asks.js';
 export * from './contracts/comms.js';
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
@@ -67,13 +69,15 @@ export interface NeedsOperatorItem {
   context?: string | null;
   defaultAction: string;
   hasDefault?: boolean;
-  /** The agent's default line when it proposes no action but says more than "wait", such as why. */
+  /** The agent's default line when it proposes no step, such as "wait". */
   defaultNote?: string | null;
   reversible: boolean;
   /** Requires a human action. A plan approval must leave this item open. */
   sensitive?: boolean;
   deadlinePkt: string | null;
   deadlineAt?: string | null;
+  /** What the picked plan read of this item. Only on a card with `askReading`. */
+  reading?: AskItem;
 }
 
 export interface InboxCard {
@@ -81,6 +85,16 @@ export interface InboxCard {
   fingerprint: string;
   kind: CardKind;
   workspace: string;
+  /**
+   * The group it stands in, as on the Workstreams page. Null when it stands in none, so that only All shows
+   * it. Only a server from before the groups leaves it out.
+   */
+  groupId?: string | null;
+  /**
+   * The group of each due task that it counts, by the ID of the task. With tasks of several groups it stands in none
+   * and shows under each of those.
+   */
+  taskGroups?: Record<string, string | null>;
   priority: Priority;
   basePriority: Priority;
   manualPriorityOverride?: boolean;
@@ -114,6 +128,10 @@ export interface InboxCard {
   updatedAt: string;
   /** When the person opened this card again by hand. Only what came later closes it. */
   reopenedAt?: string;
+  /** What the picked plan read in the message behind this card. Without it, the card is as the rules made it. */
+  askReading?: AskReading;
+  /** Since when the picked plan reads that message. The buttons wait for it for `ASK_READ_WAIT_MS` at most. */
+  askReadSince?: string;
 }
 
 export interface OpenPullRequest {
@@ -150,6 +168,8 @@ export interface TimelineUpdatedEvent {
 export interface Workstream {
   id: string;
   workspace: string;
+  /** The group it stands in, as on `InboxCard`. */
+  groupId?: string | null;
   title: string;
   threadId: string;
   threadLink: string;
@@ -192,6 +212,10 @@ export interface CommsMessage {
   truncated?: boolean;
   /** True when `id` was synthesized locally rather than read from an explicit source event ID. */
   syntheticId?: boolean;
+  /** The text it has in keys. Set when names stand in `text` for the numbers that WhatsApp writes in a mention. */
+  keyText?: string;
+  /** Whom somebody else's message in a group speaks to by a mention. Not set when that is everybody, or nobody can tell. */
+  speaksTo?: 'you' | 'others';
 }
 
 /**
@@ -200,7 +224,7 @@ export interface CommsMessage {
  */
 export type CommsWaitReason =
   | 'operator_replied' | 'automated' | 'acknowledged' | 'call' | 'unparsed'
-  | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler';
+  | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler' | 'for_someone_else';
 
 export interface CommsItem {
   /** Set only for messages read from a linked account. The server owns the reply destination. */
@@ -217,6 +241,8 @@ export interface CommsItem {
   };
   id: string;
   workspace: string;
+  /** The group it stands in, as on `InboxCard`. */
+  groupId?: string | null;
   channel: string;
   direction: 'inbound' | 'outbound_draft' | 'waiting_external';
   state: 'needs_reply' | 'pending_review' | 'approved' | 'waiting' | 'archived';
@@ -278,6 +304,8 @@ export interface TrackerItem {
   id: string;
   source: 'linear' | 'plane';
   workspace: string;
+  /** The group it stands in, as on `InboxCard`. */
+  groupId?: string | null;
   issueKey: string;
   title: string;
   stateName: string;
@@ -297,11 +325,17 @@ export interface TrackerItem {
 
 export interface PreferenceRule {
   id: string;
+  /** The one context it holds in. One about a thread holds wherever that is, and is left out with this one. */
   workspace?: string | null;
+  /** The group of the card that it was made from. A hidden group's rule is hidden too, since it can name what it is about. */
+  groupId?: string | null;
   ruleType: 'boost' | 'demote' | 'suppress';
   matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
   matchValue: string;
+  /** What the thread or the sender was called. A rule of an earlier version may have none and go by a part of the sender. */
+  matchName?: string | null;
   priorityOverride: Priority | null;
+  /** What a person wrote about it, or empty. */
   reason: string;
   active: boolean;
   createdAt: string;
@@ -342,6 +376,8 @@ export interface T3Project {
   id: string;
   title: string;
   workspace: string;
+  /** The group it stands in, as on `InboxCard`. */
+  groupId?: string | null;
   /** The plan and the model T3 would pick for a new thread, or null when that is not known. */
   defaultProvider: string | null;
   defaultModel: string | null;
@@ -368,6 +404,8 @@ export interface AutomationTaskConfig {
   lastSummary: string | null;
   lastError: string | null;
   lastDurationMs: number | null;
+  /** Set while it can do nothing: what it waits for, in words that stand where a result would. It is not run until then. */
+  waitsFor?: string;
 }
 
 export interface AutomationRunRecord {
@@ -384,6 +422,38 @@ export interface AutomationRunRecord {
   provider: string | null;
   model: string | null;
   effort: string | null;
+}
+
+/** A card as it was, and how it has to stand now for that to come back. */
+export interface CardStateSnapshot {
+  id: string;
+  status: CardStatus;
+  snoozedUntil: string | null;
+  resolvedAt: string | null;
+  resolutionNote: string | null;
+  expectedStatus?: CardStatus;
+  expectedSnoozedUntil?: string | null;
+  expectedResolutionNote?: string | null;
+  expectedAskMessageId?: string | null;
+}
+
+/**
+ * What keeps tidying from doing all it could: it is paused or off, no plan is picked, none of the plans has
+ * room, or every part of it is turned off.
+ */
+export type TidyingHold = 'pause' | 'off' | 'pick' | 'room' | 'parts';
+
+/** What came of a run of everything, as the notice after "Tidy now" says it. */
+export interface TidyingOutcome {
+  /** The cards it closed, as they were, for "Undo". */
+  closed: CardStateSnapshot[];
+  /** What else it did, in sentences. Empty when that was nothing. */
+  did: string;
+  /** Why a part did not get to its end, in sentences. Empty when all did. */
+  unfinished: string;
+  hold: TidyingHold | null;
+  /** Tidying ran already, so this run did nothing. */
+  already?: true;
 }
 
 export interface AutomationSettingsState {
@@ -426,6 +496,8 @@ export interface T3Coverage {
   threadsOmitted: number;
   messageWindowsTruncated: number;
   asksOmitted: number;
+  /** Threads that hold something that cannot be read. Their cards stay as they were. */
+  threadsUnread?: number;
 }
 
 export interface DashboardSnapshot {
@@ -468,6 +540,8 @@ export interface DashboardSnapshot {
   t3?: T3Health;
   /** Set while the plan picked for tidying cannot run. */
   tidyingFault?: TidyingFault;
+  /** Set while tidying runs, whoever started it: this window, another one or the clock. */
+  tidying?: true;
   subscriptions: SubscriptionStatus[];
   trackers: TrackerItem[];
   rules: PreferenceRule[];

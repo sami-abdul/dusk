@@ -23,12 +23,12 @@
 
 ## 4. The person's changes
 
-- [ ] 4.1 Rename, move, merge, pin, new groups, and taking a change back
-- [ ] 4.2 They win over the rules and the plan at every later look, and IDs stay
-- [ ] 4.3 The person's own context of a workstream decides what goes there, before titles, repositories and projects
-- [ ] 4.4 Dismiss as out of date, duplicate or wrong, for good, and bring one back
+- [x] 4.1 Rename, move, merge, pin, new groups, and taking a change back
+- [x] 4.2 They win over the rules and the plan at every later look, and IDs stay
+- [x] 4.3 The person's own context of a workstream decides what goes there, before titles, repositories and projects
+- [x] 4.4 Dismiss as out of date, duplicate or wrong, for good, and bring one back
 
 ## 5. The same groups everywhere
 
-- [ ] 5.1 Cards and conversations go under the group of their thread's workstream
-- [ ] 5.2 The person's rules in the settings file win over that
+- [x] 5.1 Cards and conversations go under the group of their thread's workstream
+- [x] 5.2 The person's rules in the settings file win over that

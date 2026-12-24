@@ -6,7 +6,7 @@
 - **Soft Light (`:root`, the default):** warm paper canvas `#F7F5F0`, fog rail `#F6F5F2`, surfaces `#FEFEFE` / `#FFFFFF` / `#F4F4F7`, selection `#EAEEF7`, hairlines `rgba(17,25,48,0.075)` and `rgba(17,25,48,0.13)`, ink `#12182A` / `#4A5266` / `#767E94`, slate-indigo brand `#3F5F9A`.
 - **Soft Velvet Charcoal (`.dark`, by toggle):** canvas `#1A1C1F`, rail `#202226`, surfaces `#24262A` / `#2C2F34` / `#1F2125`, selection `#30333A`, hairlines `rgba(255,255,255,0.09)` and `rgba(255,255,255,0.16)`, ink `#EDEEF0` / `#B4B8C0` / `#848993`, brand `#8FB2EA`.
 - The choice is stored under `command-inbox-theme-v2`. A script in `web/index.html` applies it and sets `theme-color` (`#F7F5F0` light, `#1A1C1F` dark) before the first paint. There is no ambient aura and no third theme.
-- **Shell:** a fog sidebar holds Search (`⌘K`) at the top, 30px navigation rows with rolling counters at the right edge, the workspace filter and a utility footer. The work area is one inset rounded card (`rounded-2xl`, 1px hairline, `--surface`). Phones get a top bar and a bottom tab bar.
+- **Shell:** a fog sidebar holds Search (`⌘K`) at the top, 30px navigation rows with rolling counters at the right edge, the filter by group and a utility footer. The work area is one inset rounded card (`rounded-2xl`, 1px hairline, `--surface`). Phones get a top bar and a bottom tab bar.
 
 ## Brand
 
@@ -28,7 +28,7 @@ Priority reads from a four-bar signal meter together with colour, never from col
 | Low | 1 | `#8A91A3` | `#7B8190` |
 | Done, healthy | none | `#2E8540` | `#6DCB84` |
 
-- An urgent row also carries a faint tint wash (`--u-urgent-wash`) and an `Urgent` badge.
+- An urgent row also carries a faint tint wash (`--u-urgent-wash`). One with a deadline stands under "Due" and has an `Urgent` badge as well. Under "Urgent" the heading says it.
 - Each level has a fill (`--u-*`), a text colour that passes on its own soft fill (`--u-*-ink`), a soft fill (`--u-*-soft`) and an edge (`--u-*-edge`).
 - `web/src/lib/__tests__/contrast.test.ts` holds every text and pill pair to WCAG AA, 4.5:1, in both themes. Add the pair there when adding a colour.
 
@@ -44,25 +44,29 @@ Priority reads from a four-bar signal meter together with colour, never from col
 Use an installed component before writing a control by hand.
 
 - **Fluid Functionalism (`web/src/components/ui/`, installed from the `@fluid` registry with the shadcn CLI and kept stock):** `button`, `badge`, `tabs`, `tooltip`, `dropdown`, `table`, `code-block`, `banner`, `confirmation`, `scroll-area`, `message-scroller`, `chat-message`, `input-message` and `file-thumbnail`, with `FluidProvider` at the root. Project behaviour goes in wrappers such as `ToneBadge`, `JumpToLatest` and `PromptComposer`, never in these files, so an update is a rerun of the CLI.
-- **Liquid Glass (`web/src/components/liquid-glass/`, verbatim, never hand-edited):** `GlassCounter` on navigation badges, `GlassTabs` for the workspace filter on phones, `GlassButtonGroup` for a card's `Done`, `Snooze`, `Priority` and `Hide`, `GlassActionButton` for a send that waits on a promise, `GlassSlideToConfirm` for confirming a draft was sent by hand, and `GlassToaster` for confirmations with Undo. Change them through props, `className` and `--glass-tint` only.
+- **Liquid Glass (`web/src/components/liquid-glass/`, verbatim, never hand-edited):** `GlassCounter` on navigation badges, `GlassTabs` for the filter by group on phones, `GlassButtonGroup` for a card's `Done`, `Snooze`, `Priority` and `Hide`, `GlassActionButton` for a send that waits on a promise, `GlassSlideToConfirm` for confirming a draft was sent by hand, and `GlassToaster` for confirmations with Undo. Change them through props, `className` and `--glass-tint` only.
 - `pdfjs-dist` is aliased to `web/src/lib/pdfjs-stub.ts`. The file thumbnail imports it, the app never renders a PDF, and the stub keeps the library out of the bundle.
 - No chunk may pass 500 kB. `web/vite.config.ts` splits the vendors, and the image viewer, CSV table and HTML preview load on demand.
 
 ## The card list
 
-- Headings and rows are one list. Whatever leaves fades at once and gives up its place, and all that stood below moves up together. Another tab, workspace or filter shows its list without motion.
+- Headings and rows are one list. Whatever leaves fades at once and gives up its place, and all that stood below moves up together. Another tab, group or filter shows its list without motion.
 - The plate alone marks the open row, and it glides from row to row. Every headline has the same weight, so opening a card never changes the height of its row.
 - The list keeps its place. When the open card leaves, the next one below opens. The list scrolls only when the open row is out of sight.
+- A row says what sets its card apart, and nothing that would stand on every row: another machine than the computer the app runs on, a deadline when there is one, in Later when the card is back, in Closed how it was closed when that was not a plain Done. The time at the right is how long ago the question was asked, and in Closed how long ago the card was closed.
 
 ## Card canvas
 
 - A card is three stacked rows that never overlap: a 48px header with the action group, the conversation, and a docked decision list above the reply field.
 - The ask is always open, at full column width, with a soft urgency border. A card opens scrolled to its ask, with the message before it in view.
 - The reply field is always on screen and never takes focus by itself.
+- When the thread asks something newer while its older card is open, a strip under the header says what, and leads there. The words a person reads stay where they are on the screen.
 - Day pills ride the top of the conversation while the reader scrolls and fade once the view rests. A scroll the app makes, as when a card opens, does not raise them.
 - The jump-to-latest button sits in the right corner of the conversation, clear of the text.
 - Notices leave the work in view. On a computer they stand in the sidebar, right above its foot and as wide as its rows, so no row of the list, action of the card or reply field is covered. On a phone they stand top-centre, and under the head of an open card. The page stays still as one arrives: `gather` is off.
 - A notice says what happened and to which card. The card's name stands in quotes, by its headline, or by its thread where the headline is a state such as "Run failed", so it never reads as the result. It opens the card. Done, Snooze, Hide and Reopen go through `lib/card-moves.ts`, for one card or many: each has Undo in its notice, and `Z` takes them back one after the other, also once the notice is gone. The notice that `Z` takes back shows the key.
+- Hide asks nothing first. The card goes at once, and the notice offers the next step, `Always hide this thread`, as a second button below the words and `Undo`, as wide as the notice. One `Undo` then takes back the card and the rule. An offer names what it will do and stands only where a person may want it next.
+- A rule reads as a sentence with the name of its thread, such as “Cards from the thread “Nightly digest” are hidden.”, never as fields and IDs. `lib/rules.ts` writes it.
 - A failed action says what did not happen, why in plain words, and offers `Try again` where that can help. A card that somebody else changed first is no error: the notice says so, and the page shows it as it is now.
 - A draft for a person is copied and sent by the operator, then confirmed with the slider. The app never sends it.
 
@@ -97,6 +101,18 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 - The logo of a tool (`web/src/components/logos`) stands only beside its name: in the channel tabs and in the channel filter. Avatars and messages carry the quiet icon of the channel's kind.
 - Buttons are 28px high beside a mouse. Where a finger works the screen, on a phone and on a tablet, every target is at least 44px high. `web/src/components/comms/controls.tsx` holds both sizes. Where that makes the row short, the person's name comes before the smaller words beside it.
 - On a phone the conversation is a container named `comms`, as high as the visible part of the page. `low:` (up to 460px) is a phone on its side: the channels stand beside the line about whose turn it is, and the last two rows of the composer are one. `flat:` (up to 260px) is the same phone with its keyboard up: the name and that line go, the field and the newest message stay. Both are defined in `web/src/index.css`.
+
+## Workstreams
+
+- One wide list, with the panel about one workstream (300 to 344px) beside it from 1280px. Below that a button in the title bar opens the panel over the page. On a phone a press on a row opens one page with all of it.
+- A row says four things: how it stands, where it stands with what comes next, who it waits on, and when it last moved. In a list under 600px of width the sentences stand under the name. A press folds it open for its tasks and pull requests, one row at a time.
+- `web/src/lib/workstreams-words.ts` holds the sentences of the list and the panel, and `web/src/lib/workstreams-list.ts` what is listed and in which order.
+- Each standing has a mark and a word. "Needs you" is the only one in the brand colour.
+- What would push the rest of the list away is one line: the quiet ones of a group, what belongs to none of its workstreams, the dismissed ones and the hidden groups. Hundreds of tasks open in the panel, 40 at a time and with a search.
+- The list never jumps. A new answer or a change of the person is drawn through `commit` of the page, which keeps the line under the mouse where it is.
+- Above the list stands only what somebody has to know to read it right, such as a machine that is missing. That the work is being sorted stands in the title bar, where it moves nothing.
+- Each workstream, group, repository and project has one menu: behind its three dots, on a right-click, and on a long press. Another page takes the place of the first one, so nothing opens beside it. Whatever dragging does is in the menu too.
+- A change shows at once and has Undo in its notice. A refused one goes back, and the notice says why in the words of the server. What somebody writes about their work saves when they leave the field, and the field says so.
 
 ## Motion
 

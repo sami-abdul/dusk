@@ -8,14 +8,14 @@ import {
 } from '../config.js';
 import { cutText, keeping, readableText, shortTitle, withoutLongBlanks } from '../long-texts.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
-import { isImplicitReferenceApproval, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
+import { isImplicitReferenceApproval, ownDefault, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
 import { closingCard, draftLines, readClosingAsk } from './closing-card.js';
 import { extractDeadlineLabel, itemDeadline } from './deadlines.js';
 import { READER_BOUNDS, noteHistoryRead, readerProfileKey, recordLocalHistoryCheck, runReader, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
-import { readTogether, type Row } from './t3-joined-reads.js';
+import { outOfTime, readTogether, type Row, type T3Answer } from './t3-joined-reads.js';
 import { KeptThreads, T3_READ_ALL_MS } from './t3-kept-threads.js';
 import { asCollectedText } from '@dusk/shared/long-text';
 import type {
@@ -115,9 +115,12 @@ export function classifyDefaultAction(
   };
 }
 
-/** The default line as the agent wrote it, when it proposes no action but says more than "wait". */
+/** The default line as the agent wrote it, when it proposes no step and says more than that there is none. */
 function defaultNote(rawDef: string | null | undefined): Pick<NeedsOperatorItem, 'defaultNote'> {
-  return readDefaultNote(rawDef) ? { defaultNote: rawDef!.trim().slice(0, 500) } : {};
+  const text = rawDef?.trim() ?? '';
+  if (proposedDefaultAction(text) || !(ownDefault({ defaultAction: '', defaultNote: text }) ?? readDefaultNote(text))) return {};
+  // The mark tells `ownDefault` that a part is missing, which can hold a step.
+  return { defaultNote: text.length > 500 ? `${text.slice(0, 499)}…` : text };
 }
 
 function splitInlineNumbered(text: string): string[] | null {
@@ -291,7 +294,7 @@ function extractBodyNumberedDecisions(
       const own = itemDeadline(wording, rawDefault, anchorIso);
       // A question that names no time takes the closing lines' one, when they speak for it: with the
       // default it takes or the note it takes over, or with a deadline for every answer.
-      const takesClosing = defInfo.hasDefault || (rawDefault === null && Boolean(closingNote));
+      const takesClosing = defInfo.hasDefault || (rawDefault === null && readDefaultNote(closingNote) !== null);
       const closing = takesClosing ? { deadlinePkt: closingDeadlinePkt, deadlineAt: closingDeadlineAt } : answersBy;
 
       parsed.push({
@@ -540,8 +543,12 @@ const EXPLICIT_AUTH_COMPLETION_BODY_RE =
 const EXPLICIT_AUTH_BODY_PREFILTER_RE =
   /\b(?:signed|logged|re-?auth|carry\s+on|approved|granted|completed|finished|renewed|did|filed|requested|submitted|added|updated|set|rotated|saved|aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth|access|done|all\s+set)\b/i;
 
+/** What the person says in a reply that agrees with a default to wait. The agent's own words in it, such as "leave it open", are not theirs. */
+const personsWords = (message: string): string =>
+  normalizeSpaces(message).replace(/\bdefault is fine: .{1,4000}? Leave it so and ask again only when something changes\./gi, 'default is fine.');
+
 export function isExplicitAuthCompletion(message: string): boolean {
-  const text = normalizeSpaces(message);
+  const text = personsWords(message);
   if (!text || (text.length <= 32 && /^see the attached files\.?$/i.test(text))) return false;
   const matched =
     (text.length <= 160 && EXPLICIT_AUTH_COMPLETION_FULL_RE.test(text)) ||
@@ -662,7 +669,7 @@ const STATUS_OR_PROGRESS_PROMPT_RE =
  * "Use PostgreSQL. What else do you need?", or "Use PostgreSQL. Any update on the rest?".
  */
 export function isGeneralFollowUp(message: string): boolean {
-  const text = normalizeSpaces(message);
+  const text = personsWords(message);
   if (text.length <= 20 && /^(?:status|updates?)[.!]*$/i.test(text)) return true;
   if (
     /\b(?:clarif(?:y|ication)|without approval|still broken|(?:do not|don['’]?t) mark)\b/i.test(
@@ -687,7 +694,7 @@ export function isGeneralFollowUp(message: string): boolean {
 }
 
 export function isAuthFollowUp(message: string): boolean {
-  const text = normalizeSpaces(message);
+  const text = personsWords(message);
   if (isGeneralFollowUp(text)) return true;
   if (NEGATIVE_OR_UNRESOLVED_AUTH_RE.test(text)) return true;
   if (/\b(?:expir(?:ed|ing)|timed? out|no longer works?|does(?:n't| not) work)\b/i.test(text)) return true;
@@ -851,9 +858,11 @@ function isPureStatusOrLaneHousekeeping(txt: string): boolean {
   );
 }
 
+const HOLDS_BACK_RE = /\b(?:without\s+approval|(?:do\s+not|don['’]?t)\s+mark)\b/i;
+
 function isHousekeepingText(txt: string): boolean {
   if (isPureStatusOrLaneHousekeeping(txt)) return true;
-  return /\b(?:without\s+approval|(?:do\s+not|don['’]?t)\s+mark)\b/i.test(txt);
+  return HOLDS_BACK_RE.test(txt) && HOLDS_BACK_RE.test(personsWords(txt));
 }
 
 function stripReplyEnvelope(txt: string): string {
@@ -3161,6 +3170,8 @@ export class T3KeptReads {
 }
 
 const keptReadScope = new AsyncLocalStorage<T3KeptReads | null>();
+/** For a pass over T3's history: whether the reader ran out of time for a part of it, and whether it goes on all the same. */
+const passScope = new AsyncLocalStorage<{ late: boolean; insists: boolean }>();
 
 /** Runs `fn` with its T3 history reads answered from `kept` where it holds them, and kept there. */
 export function withT3KeptReads<T>(kept: T3KeptReads | null, fn: () => Promise<T>): Promise<T> {
@@ -3178,10 +3189,11 @@ export async function readT3ChangeMark(config: RuntimeConfig, watched?: T3Watche
   const profile = readerProfileKey(config);
   if (!profile) return null;
   const query = t3ChangeMarkSql(watched);
-  const { rows, error } = along
-    ? { rows: await readWithOthers(config, { query, columns: T3_CHANGE_MARK_COLUMNS, maxRows: 1, ofAll: true }), error: null }
+  const answer = along
+    ? await readWithOthers(config, { query, columns: T3_CHANGE_MARK_COLUMNS, maxRows: 1, ofAll: true })
     : await withT3KeptReads(null, () => runT3SqlDetailed<Row>(config, query, 1));
-  if (!rows) return null;
+  if (!answer) return null;
+  const { rows, error } = answer;
   const parts = error || rows.length !== 1 ? [] : T3_CHANGE_MARK_COLUMNS.map((column) => rows[0][column])
     .filter((value) => typeof value === 'string' || typeof value === 'number');
   const worked = parts.length === T3_CHANGE_MARK_COLUMNS.length;
@@ -3189,20 +3201,13 @@ export async function readT3ChangeMark(config: RuntimeConfig, watched?: T3Watche
   return worked ? `${profile}\0${JSON.stringify(parts)}` : null;
 }
 
-interface T3Answer<T> {
-  rows: T[];
-  error: string | null;
-  stderr: string;
-}
-
 /** Reads in one start with the others of the same moment. Null when this one has to go alone. */
 const readWithOthers = (config: RuntimeConfig, read: Parameters<typeof readTogether>[1], ms = READER_BOUNDS.runMs) =>
-  readTogether(config, read, async (all, maxRows) => {
-    const { rows, error } = await startReader(config, all, maxRows, ms);
-    if (error === null) return rows;
+  readTogether(config, read, async (query, maxRows) => {
+    const answer = await startReader(config, query, maxRows, ms);
     // A reader that hangs also keeps each of them waiting now, so the next check of it does not wait for that.
-    noteHistoryRead(config, false);
-    return null;
+    if (answer.error !== null) noteHistoryRead(config, false);
+    return answer;
   });
 
 /**
@@ -3219,14 +3224,18 @@ async function runT3SqlDetailed<T>(
   // A host without the reader reads T3 through its own interface. Starting a missing program on
   // every sync only fails, and an error, never an empty answer, keeps every stored card as it is.
   if (!t3HistoryAvailable(config)) return { rows: [], error: 't3-history is not installed', stderr: '' };
+  const pass = passScope.getStore();
+  // A pass that lacks a part changes nothing, so it asks a busy computer for nothing more.
+  if (pass?.late && !pass.insists) return outOfTime();
   // Inside a watch tick or the 30-second sync, an answer read under the same fingerprint is reused.
   // The check of the reader always runs: it tests the reader, not T3.
   const kept = query === LOCAL_HISTORY_CHECK ? null : keptReadScope.getStore() ?? null;
   const keptKey = `${clampedMaxRows}\0${query}`;
   const keptRows = kept?.get(keptKey);
   if (keptRows) return { rows: keptRows as T[], error: null, stderr: '' };
-  const together = columns && await readWithOthers(config, { query, columns, maxRows: clampedMaxRows }, ms);
-  const answer = together ? { rows: together, error: null, stderr: '' } : await startReader(config, query, clampedMaxRows, ms);
+  const together = columns && await readWithOthers(config, { query, columns, maxRows: clampedMaxRows, insists: pass?.insists }, ms);
+  const answer = together || await startReader(config, query, clampedMaxRows, ms);
+  if (pass && answer.late) pass.late = true;
   if (answer.error === null) {
     kept?.set(keptKey, answer.rows);
   } else {
@@ -3240,13 +3249,14 @@ async function runT3SqlDetailed<T>(
 async function startReader(config: RuntimeConfig, query: string, maxRows: number, ms: number): Promise<T3Answer<Row>> {
   const failed = (error: string, stderr = '') => ({ rows: [], error, stderr });
   // The reader's own limit ends a slow query a few seconds inside the bound that kills it.
-  const seconds = String(Math.max(1, Math.floor(ms / 1000) - 3));
+  const seconds = Math.max(1, Math.floor(ms / 1000) - 3);
+  const started = performance.now();
   const run = await runReader(
     config,
-    ['sql', '--json', ...t3HistoryDbArgs(config), '--max-rows', String(maxRows), '--timeout', seconds, query],
+    ['sql', '--json', ...t3HistoryDbArgs(config), '--max-rows', String(maxRows), '--timeout', String(seconds), query],
     ms
   );
-  if (run.failure) return failed(run.failure === 'timeout' ? 't3-history sql timed out' : 't3-history sql failed');
+  if (run.failure) return run.failure === 'timeout' ? outOfTime() : failed('t3-history sql failed');
   const stderr = run.stderr.trim();
   if (run.code === 0) {
     try {
@@ -3259,6 +3269,8 @@ async function startReader(config: RuntimeConfig, query: string, maxRows: number
   // t3-history sql --json exits with code 1, empty stderr, and explicit '[]' JSON stdout when a valid SELECT returns 0 rows.
   // A silent exit 1 with empty stdout ("") is an execution error, never zero rows.
   if (run.code === 1 && !stderr && run.stdout.trim() === '[]') return { rows: [], error: null, stderr: '' };
+  // At its own limit the reader ends with an error in its own words, so the clock tells.
+  if (performance.now() - started >= seconds * 1000) return { ...outOfTime(), stderr };
   // Errors can include a CLI command or a fragment of the response.
   return failed('t3-history sql failed', stderr);
 }
@@ -3301,9 +3313,9 @@ export async function runT3Sql<T>(
   query: string,
   maxRows = 400,
   columns?: readonly (keyof T & string)[]
-): Promise<{ rows: T[]; error: string | null }> {
-  const res = await runT3SqlDetailed<T>(config, query, maxRows, { columns });
-  return { rows: res.rows, error: res.error };
+): Promise<Omit<T3Answer<T>, 'stderr'>> {
+  const { rows, error, late } = await runT3SqlDetailed<T>(config, query, maxRows, { columns });
+  return { rows, error, late };
 }
 
 function isLegacyRunsSchemaError(stderr: string): boolean {
@@ -3798,6 +3810,9 @@ export async function getThreadTimelineMessagesWithMeta(
   return { messages: messages.reverse(), activeRun: activeRun ?? null, partial };
 }
 
+/** The threads whose runs the reader had no time for when they were read last. */
+const withoutRuns = new Set<string>();
+
 async function readTimelineBatch(
   config: RuntimeConfig, threadId: string, safeLimit: number, beforeIso?: string, beforeId?: string
 ) {
@@ -3899,7 +3914,14 @@ async function readTimelineBatch(
       1, ['present']
     ),
   ]);
-  if (res.error) return null;
+  // Without its steps a message that was taken back would show again.
+  if (res.error || turnItemsRes.late || presenceRes.late) return null;
+  // Without its runs an agent at work would show at rest, so the thread is read again first.
+  if (!runsRes.late) withoutRuns.delete(threadId);
+  else if (!withoutRuns.has(threadId)) {
+    withoutRuns.add(threadId);
+    return null;
+  }
 
   const runsByRunId = new Map<string, RawRunMetaRow>();
   const runsByUserMsgId = new Map<string, RawRunMetaRow[]>();
@@ -4178,6 +4200,8 @@ export async function findInactiveThreadIds(
       FROM orchestration_v2_projection_threads t
       WHERE thread_id IN (${idList})`
     );
+    // A computer that has no time for one of them has none for the next.
+    if (res.late) break;
     if (res.error) continue;
     for (const r of res.rows) {
       const title = r.title ?? '';
@@ -4322,14 +4346,16 @@ export interface T3CollectionResult {
   /** Human reply timestamp on threads where the agent already moved past the reply into a later closing block (e.g. RUNNING). */
   latestProgressAfterReplyByThread: Map<string, string>;
   latestDoneAtByThread: Map<string, string>;
-  finishedDraftIds?: ReadonlySet<string>;
+  finishedDraftIds?: Set<string>;
   threadEvalInputsByThread?: Map<string, ThreadEvalInput>;
   recoveredReplyIds?: string[];
   omittedAskFingerprintsByThread?: Map<string, string[]>;
   /** The threads longer than one read whose every open ask this read saw, in this pass or one before it. */
-  readWhole?: ReadonlySet<string>;
+  readWhole?: Set<string>;
   metadataUnavailable?: boolean;
   t3Error: string | null;
+  /** The reader ran out of time. Nothing is here then, except from a pass that insists. */
+  late?: boolean;
 }
 
 export interface LocallyClosedCardMeta {
@@ -4362,6 +4388,8 @@ export interface CollectFromT3Options {
   cardMarksByThread?: ReadonlyMap<string, readonly CardMark[]>;
   /** Up to when a long thread needs no second look, for each of them: it was read whole then, and no question from before that waits. */
   readUntil?: ReadonlyMap<string, number>;
+  /** Brings what can be read when the reader runs out of time for a part. Without this such a pass brings nothing. */
+  insists?: boolean;
 }
 
 export interface DispatchedReplyRecord {
@@ -5538,7 +5566,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
             isHousekeepingText(strippedReplyBody) ||
             isGeneralFollowUp(strippedReplyBody) ||
             /\b(?:keep\s+(?:it|this|that|the\s+\w+)?\s*open|leave\s+(?:it|this|that|the\s+\w+)?\s*open|defer\s+for\s+now)\b/i.test(
-              strippedReplyBody
+              personsWords(strippedReplyBody)
             );
         }
         scopedReply = Boolean((dispatchRec?.cardId || cycleAsks.length >= 2) && !isKeepOpenScopedReply);
@@ -6592,7 +6620,7 @@ export async function checkLiveT3ThreadAskState(
       (ti?.turn_id ? runById.get(ti.turn_id) : undefined) ??
       runsByUserMsgId.get(m.message_id)?.find((r) => !INACTIVE_TURN_STATUSES.has(r.status.trim().toLowerCase())) ??
       runsByUserMsgId.get(m.message_id)?.[0];
-    const msgStatus = (m.msg_status ?? '').trim().toLowerCase();
+    const msgStatus = String(m.msg_status ?? '').trim().toLowerCase();
     const tiStatus = (ti?.status ?? '').trim().toLowerCase();
     const runStatus = (run?.status ?? '').trim().toLowerCase();
     if (
@@ -7171,7 +7199,7 @@ async function filterInactiveAndQueuedT3Messages(
         }
       }
 
-      const msgStatus = (m.msg_status ?? '').trim().toLowerCase();
+      const msgStatus = String(m.msg_status ?? '').trim().toLowerCase();
       const tiStatus = (ti?.status ?? '').trim().toLowerCase();
       const runStatus = (run?.status ?? '').trim().toLowerCase();
 
@@ -7255,8 +7283,12 @@ async function filterInactiveAndQueuedT3Messages(
  * reader as broken and keeps every stored card, and never throws.
  */
 export async function collectFromT3(...args: Parameters<typeof readT3History>): Promise<T3CollectionResult> {
+  const pass = { late: false, insists: args[4]?.insists ?? false };
   try {
-    return await readT3History(...args);
+    const result = await passScope.run(pass, () => readT3History(...args));
+    if (!pass.late) return result;
+    // Without a part of it agents would show at rest and helpers gone, so such a pass changes nothing. The next one gets further.
+    return { ...pass.insists ? result : failedRead(result.coverage, result.pullRequestsByThread, outOfTime().error!), late: true };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return failedRead({ incomplete: true, threadsScanned: 0, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 0 },
@@ -7325,6 +7357,18 @@ const T3_NUMBERS = `(SELECT MAX(e.sequence) FROM orchestration_events e WHERE e.
         AND e.aggregate_kind = 'thread' AND e.stream_id = t.thread_id) AS last_event,
       (SELECT MAX(migration_id) FROM effect_sql_migrations) AS tables_version`;
 const NO_T3_NUMBERS = 'NULL AS last_event, NULL AS tables_version';
+
+/** What the log said that it could not be read. The same is read again every few seconds. */
+const toldUnread = new Set<string>();
+/** So many things are named at most. A rule can fail on every message, and a linked machine names those itself. */
+export const MOST_TOLD = 1000;
+/** Says once in the log that a rule failed on something of T3's: which one it is and how it failed, and no word of it. */
+export function tellUnread(what: string, error: unknown): void {
+  if (toldUnread.has(what) || toldUnread.size >= MOST_TOLD) return;
+  toldUnread.add(what);
+  console.warn(`[t3] ${what} could not be read:`, (error as Error).name);
+  if (toldUnread.size === MOST_TOLD) console.warn('[t3] Whatever else could not be read is not named here before the next start.');
+}
 
 async function readT3History(
   config: RuntimeConfig,
@@ -7405,7 +7449,7 @@ async function readT3History(
     threads.clear();
     for (let offset = 0; ; offset += pageSize) {
       const page = await runT3SqlDetailed<RawThreadRow>(config, `${threadQuery(numbers)} OFFSET ${offset}`, pageSize, { columns: THREAD_COLUMNS });
-      if (page.error) return { error: page.error, stderr: page.stderr };
+      if (page.error) return page;
       for (const row of page.rows) threads.set(row.thread_id, { ...row, title: shortTitle(row.title ?? '') });
       if (page.rows.length < pageSize || offset + pageSize >= page.rows[0].total_threads) return null;
     }
@@ -7463,11 +7507,12 @@ async function readT3History(
   ]);
   let failure = unread;
   if (failure) {
-    withEventLog.clear();
+    // A computer that was only busy still has the same T3. One that never gets to the end may have a T3 that lost its index.
+    if (!failure.late || options?.insists) withEventLog.clear();
     // T3 updated itself and has other tables now. The threads can still be read without the numbers.
     if (numbered && /no such (?:table|column)/i.test(failure.stderr)) failure = await readThreads(NO_T3_NUMBERS);
   }
-  if (failure) return failedRead(coverage, pullRequestsByThread, failure.error);
+  if (failure) return failedRead(coverage, pullRequestsByThread, failure.error!);
   // What is read from here on is as new as the numbers in the list, unless a kept answer stands for it.
   const keptReads = keptReadScope.getStore();
   const reusedBefore = keptReads?.reused;
@@ -7721,7 +7766,13 @@ async function readT3History(
     const bounding = Date.parse(existing[0].created_at) <= (readUntil?.get(th.thread_id) ?? -Infinity)
       ? existing
       : existing.filter((m) => !(Date.parse(m.created_at) >= doneRuleFrom));
-    if (hasUnscopedDoneBoundary(bounding, mayHavePreWindowScopedReply, dispatchedRepliesByThread.get(th.thread_id))) {
+    let endsWithDone = false;
+    try {
+      endsWithDone = hasUnscopedDoneBoundary(bounding, mayHavePreWindowScopedReply, dispatchedRepliesByThread.get(th.thread_id));
+    } catch {
+      // Something in it cannot be read. The pass over all threads below says so.
+    }
+    if (endsWithDone) {
       deepThreadScanCache.delete(getDeepScanCacheKey(config, th.thread_id));
       readWhole.add(th.thread_id);
       return false;
@@ -7869,6 +7920,8 @@ async function readT3History(
     initialBatchResults.map(({ stepsRes }) => stepsRes),
     liveRuns.runsMetadataError
   );
+  // What follows only works through what was read.
+  if (passScope.getStore()?.late && !options?.insists) return failedRead(coverage, pullRequestsByThread, outOfTime().error!);
   if (filterMeta.metadataUnavailable) {
     console.warn(
       '[t3] turn_items/projection_runs metadata unavailable; withholding unverified user replies:',
@@ -7884,11 +7937,7 @@ async function readT3History(
     rawScannedCountByThread.set(id, scanned);
   }
 
-  for (let threadIdx = 0; threadIdx < activeThreads.length; threadIdx++) {
-    if (threadIdx > 0) {
-      await yieldToEventLoop();
-    }
-    const th = activeThreads[threadIdx];
+  const readThread = async (th: RawThreadRow, threadMsgs: RawCollectedMsgRow[]): Promise<void> => {
     let payload: Record<string, unknown> = {};
     try {
       payload = JSON.parse(th.payload_json) as Record<string, unknown>;
@@ -7897,7 +7946,6 @@ async function readT3History(
     }
     const workspace = classifyWorkspace(config, th.title, 'thread');
     const threadLink = `t3-thread://v2/${config.t3EnvironmentId}/${th.thread_id}`;
-    const threadMsgs = msgsByThread.get(th.thread_id) ?? [];
 
     const modelSelection = (payload.modelSelection ?? {}) as Record<string, unknown>;
     const activeProvider = String(
@@ -7907,9 +7955,8 @@ async function readT3History(
     const activeOptions = readT3Options(modelSelection.options);
 
     // Open PRs from thread payload (T3 stores state and CI/review details under pr.snapshot)
-    const rawPrs = Array.isArray(payload.pullRequests)
-      ? (payload.pullRequests as Record<string, unknown>[])
-      : [];
+    const rawPrs = (Array.isArray(payload.pullRequests) ? payload.pullRequests : [])
+      .filter((pr): pr is Record<string, unknown> => Boolean(pr) && typeof pr === 'object');
     const openPrs: OpenPullRequest[] = normalizeOpenPullRequests(rawPrs, config);
     const tracked = trackedPullRequests(rawPrs);
     pullRequestsByThread.set(th.thread_id, tracked);
@@ -7986,7 +8033,6 @@ async function readT3History(
 
     // Only flag a truncated message window when older messages were cut off WITHOUT a closing DONE
     // boundary inside the scanned window, so finished long threads do not cause false warnings.
-    for (const id of evalResult.finishedDraftIds) finishedDraftIds.add(id);
     if (hasOlderUnscanned && !latestDoneAtByThread.has(th.thread_id) && !evalResult.hadDoneToNote) {
       coverage.messageWindowsTruncated++;
     }
@@ -8270,6 +8316,8 @@ async function readT3History(
             ? 'waiting_others'
             : 'idle';
 
+    // Only now that the whole thread was read: these drafts close, with their cards.
+    for (const id of evalResult.finishedDraftIds) finishedDraftIds.add(id);
     workstreams.push({
       id: `ws_${th.thread_id}`,
       workspace,
@@ -8292,15 +8340,40 @@ async function readT3History(
       blockedOnMeSummary,
       waitingOnOthersSummary,
       runningSummary,
-      lastActivityAt: th.updated_at,
+      lastActivityAt: th.updated_at ?? new Date(0).toISOString(),
     });
+  };
+
+  for (const [index, th] of activeThreads.entries()) {
+    if (index > 0) await yieldToEventLoop();
+    const id = th.thread_id;
+    const before = { cards: cards.length, drafts: draftComms.length, replies: recoveredReplyIds.length, coverage: { ...coverage } };
+    try {
+      await readThread(th, msgsByThread.get(id) ?? []);
+    } catch (error) {
+      // Something in this thread cannot be read, which must not keep the others away. Nothing is said about its asks,
+      // so their cards stay as they are, and its row shows what T3's list says.
+      tellUnread(`thread ${id}`, error);
+      cards.length = before.cards;
+      draftComms.length = before.drafts;
+      recoveredReplyIds.length = before.replies;
+      Object.assign(coverage, before.coverage, { threadsUnread: (coverage.threadsUnread ?? 0) + 1 });
+      for (const found of [
+        threadEvalInputsByThread, latestHumanReplyByThread, latestHumanMessageByThread, latestAuthConfirmByThread, latestDoneAtByThread,
+        latestProgressAfterReplyByThread, omittedAskFingerprintsByThread,
+      ]) found.delete(id);
+      scannedIds.delete(id);
+      readWhole.delete(id);
+      await readThread(th, []).catch(() => {});
+    }
   }
 
   coverage.incomplete =
     filterMeta.metadataUnavailable ||
     coverage.threadsOmitted > 0 ||
     coverage.messageWindowsTruncated > 0 ||
-    coverage.asksOmitted > 0;
+    coverage.asksOmitted > 0 ||
+    Boolean(coverage.threadsUnread);
   return {
     cards,
     workstreams,

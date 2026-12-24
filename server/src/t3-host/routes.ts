@@ -141,16 +141,16 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const profile = sessions.profile();
   if (profile) config.t3BoundEnvironmentId = config.t3EnvironmentId = profile;
   const hosts = new Map<string, T3HostAdapter>();
-  const oldUntil = { asks: oldAsksUntil(deps.store), reports: oldAsksUntil(deps.store, 'reports') };
+  const oldUntil = { asks: oldAsksUntil(deps.store), reports: oldAsksUntil(deps.store, 'reports'), plain: oldAsksUntil(deps.store, 'plain') };
   const asks = new EnvironmentAskStore(deps.store.db);
-  const aggregate = new EnvironmentAggregator(config, asks, deps.store);
+  const aggregate = new EnvironmentAggregator(config, asks, deps.store, () => sync.groupOf());
   aggregate.oldUntil = oldUntil;
   const closing = new AbortController();
   const signal = (ms = 8000) => AbortSignal.any([closing.signal, AbortSignal.timeout(ms)]);
-  sync.environmentFeed = (base, hiddenWorkspaceIds) => aggregate.merge(base, hiddenWorkspaceIds);
-  sync.environmentShows = (card) => aggregate.shows(card);
+  sync.environmentFeed = (base, hiddenGroups) => aggregate.merge(base, hiddenGroups);
+  sync.environmentShows = (card) => aggregate.shows(card) && !aggregate.holds(card);
   sync.environmentAlerts = () => aggregate.refused();
-  sync.environmentThreadWorkspace = (key) => aggregate.workspaceOf(key);
+  sync.environmentThreadGroup = (key) => aggregate.groupOfThread(key);
   const planChecks = new PlanChecks(deps.store, config);
   sync.environmentPlans = (subscriptions) => planChecks.read(aggregate.plans(), subscriptions);
   sync.environmentCheckPlan = async (machine, plan) => {
@@ -172,12 +172,20 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     openIn: openIn(),
   });
   aggregate.onOpened = (card) => sync.notifyCards([card]);
+  aggregate.onHeld = (card) => sync.bringTogether([card]);
+  aggregate.untold = (id) => sync.untold(id);
+  aggregate.onReturned = (cards) => (cards.length > 1 ? sync.notifyTogether(cards) : sync.notifyCards(cards));
   aggregate.onChanged = () => publish(config.t3EnvironmentId);
   // T3 said no more than that a question is over, as its list does after a reconnect. One look says how.
   aggregate.onUnclear = (id, threadId, requestId, itemId) => {
     void hosts.get(id)?.question(threadId, requestId, itemId).then((now) => {
       if (now && now.status !== 'pending') publish(id, { type: 'runtime-request.updated', threadId, request: now });
     }, () => undefined);
+  };
+
+  aggregate.onUnread = async (id, threadId, signInId) => {
+    const signIn = await hosts.get(id)?.signIn(threadId, signInId);
+    if (signIn) publish(id, { type: 'sign-in.updated', threadId, item: signIn });
   };
 
   let flush: NodeJS.Timeout | undefined;
@@ -806,6 +814,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       localFallback: !to || (prior?.localFallback ?? (kind === 'local' && localHistoryReadable(config))),
       // When the person last connected it. What an agent asked there before then alerts nobody.
       addedAt: prior && !found.operator ? prior.addedAt : now, t3Version: info?.serverVersion ?? prior?.t3Version ?? null,
+      firstAddedAt: prior?.firstAddedAt ?? prior?.addedAt ?? now,
       linkOut: prior?.linkOut ?? 'app', preferredRoute: prior?.preferredRoute ?? null,
       activeRoute: prior?.activeRoute ?? null, switchedAt: prior?.switchedAt ?? 0,
     });
@@ -1048,7 +1057,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       for (const id of ids) void connector.connect(id, seen.get(id));
       return setupMap();
     });
-    api.get('/feed', async () => aggregate.publicFeed(sync.hiddenWorkspaceIds()));
+    api.get('/feed', async () => aggregate.publicFeed(sync.hiddenGroups()));
     api.post('/discover-local', async () => {
       const result = await discover(signal(3500));
       return { detected: true, environmentId: result?.info.environmentId ?? config.t3EnvironmentId,
@@ -1122,12 +1131,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
 
   // Keep the existing receipt, stale-ask and duplicate protections for upgraded local cards.
   return {
-    /** Paired machines' live thread lists, for setup's import preview. */
+    /** Paired machines' live thread lists, for setup and the search for workstreams. */
     threadLists: () => aggregate.threadLists(),
     /** What each machine's T3 says of its projects and threads, for the finding of workstreams, and a text that changes with it. */
     workLists: () => aggregate.workLists(),
     workStamp: () => aggregate.workStamp(),
-    projectOf: (environmentId: string, thread: string) => aggregate.projectOf(environmentId, thread),
+    threadNow: (environmentId: string, thread: string) => aggregate.threadNow(environmentId, thread),
     openAsks: () => aggregate.openAsks(),
     /** Those of their threads that pass, as they are now, for the panel about a person in Comms. */
     liveThreads: (passes: (thread: { id: string; title: string }) => boolean) => aggregate.liveThreads(passes),

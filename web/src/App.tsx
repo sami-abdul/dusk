@@ -9,7 +9,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { flushSync } from 'react-dom';
-import { BRAND, brandPageTitle, findCommsPerson } from '@dusk/shared';
+import { BRAND, brandPageTitle, conversationsIn, findCommsPerson, inGroup } from '@dusk/shared';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -37,6 +37,7 @@ import { recallList, rememberList } from '@/components/inbox/queue-place';
 import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
 import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
 import { PhoneReminder } from '@/components/onboarding/PhoneReminder';
+import { TidyNowButton, type TidyNow } from '@/components/tidying/TidyNowButton';
 import { useOnboardingController } from '@/components/onboarding/useOnboardingController';
 import { useConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { AllContextsHidden } from '@/components/settings/AllContextsHidden';
@@ -47,6 +48,7 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
+import { useChosenInSight } from '@/hooks/useChosenInSight';
 import { useElementHeight } from '@/hooks/useElementHeight';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
@@ -57,13 +59,12 @@ import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api'
 import { useAgainWhenBack, useAway } from '@/lib/away';
 import { noticesWithRoom, openCardsWith, takeBackLast } from '@/lib/card-moves';
 import { cardOfThread } from '@/lib/card-search';
-import { forgetEndedAnswers, preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
+import { followGroups, forgetEndedAnswers, preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { useRememberDusk } from '@/lib/dusk-about';
 import {
   followDusk,
   notifyLiveSnapshot,
   notifyTimelineUpdated,
-  notifyWorkstreamsUpdated,
   SSE_HEARTBEAT_WATCHDOG_MS,
 } from '@/lib/live-events';
 import { FluidProvider } from '@/lib/fluid-provider';
@@ -85,7 +86,8 @@ import {
   isSnapshotStale,
 } from '@/lib/badges';
 import { HealthStrip } from '@/components/health/HealthStrip';
-import { allWorkspacesLabel, areAllContextsHidden } from '@/lib/contexts-api';
+import { allGroupsLabel, areAllContextsHidden } from '@/lib/contexts-api';
+import { resolveFilter, shownGroups } from '@/lib/groups';
 import { lazyPart, loadAhead } from '@/lib/chunk-recovery';
 import { follow, openThread, T3State } from '@/lib/open-in-t3';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
@@ -95,6 +97,7 @@ import { noteMachines, startSending } from '@/lib/sending';
 import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
 import { THEME_KEY } from '@/lib/theme';
+import { tidyNow, useTidying, type TidyingPlace } from '@/lib/tidy-now';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -220,7 +223,7 @@ function NavItem({
       onClick={onClick}
       aria-current={active ? 'page' : undefined}
       data-nav={id}
-      className={`relative flex min-w-0 outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)] ${
+      className={`focus-ring-on-top relative flex min-w-0 transition-colors ${
         row
           ? 'h-[30px] w-full items-center gap-2.5 rounded-lg px-2 text-[13px]'
           : 'h-12 w-full flex-col items-center justify-center gap-0.5 rounded-xl text-[10.5px]'
@@ -254,8 +257,13 @@ function NavItem({
 
 export const BOOT_STALL_TIMEOUT_MS = 12_000;
 
-export function resolveWorkspaceFilter(selected: string, workspaces?: DashboardSnapshot['workspaces']): string {
-  return selected === 'all' || !workspaces || workspaces.some((ws) => ws.id === selected) ? selected : 'all';
+/**
+ * Whether a page has nothing to show because every group is hidden. What stands in no group is shown all the same, and
+ * Workstreams lists the hidden groups itself.
+ */
+function hidesEverything(snapshot: DashboardSnapshot, view: ViewId): boolean {
+  if (!areAllContextsHidden(snapshot)) return false;
+  return (view === 'inbox' && snapshot.cards.length === 0) || (view === 'comms' && snapshot.comms.length === 0);
 }
 
 export function App() {
@@ -286,8 +294,10 @@ export function App() {
     const href = withoutParams(window.location.href, ['view', 'tab', 'comms']);
     if (href !== null) window.history.replaceState(window.history.state, '', href);
   }, []);
-  // Set when a card asks Settings to open on the tidying plan picker; cleared on leaving Settings.
-  const [settingsFocus, setSettingsFocus] = useState<'tidying-plan' | null>(null);
+  // Set when a card or a notice asks Settings to open at a part of tidying; cleared on leaving Settings.
+  const [settingsFocus, setSettingsFocus] = useState<TidyingPlace | null>(null);
+  // Counts up each time something opens Settings at a place, also while Settings is open.
+  const [settingsVisit, setSettingsVisit] = useState(0);
   // The tool that a suggestion in the inbox or Health named, for Settings to open at its row.
   const [toolToConnect, setToolToConnect] = useState<string | null>(null);
   useEffect(() => {
@@ -297,10 +307,12 @@ export function App() {
       setToolToConnect(null);
     }
   }, [view]);
-  const openSettingsAt = useCallback((place: SettingsSectionId | 'tidying-plan', toolId: string | null = null) => {
-    setSettingsSection(place === 'tidying-plan' ? 'general' : place);
-    setSettingsFocus(place === 'tidying-plan' ? place : null);
+  const openSettingsAt = useCallback((place: SettingsSectionId | TidyingPlace, toolId: string | null = null) => {
+    const tidying = place === 'tidying' || place === 'tidying-plan' || place === 'tidying-parts';
+    setSettingsSection(tidying ? 'general' : place);
+    setSettingsFocus(tidying ? place : null);
     setToolToConnect(toolId);
+    setSettingsVisit((count) => count + 1);
     setView('settings');
   }, []);
   const openTidyingPlan = useCallback(() => openSettingsAt('tidying-plan'), [openSettingsAt]);
@@ -308,19 +320,19 @@ export function App() {
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
   // The T3 profile the catalog was read under, so Settings can tell when its plans are out of date.
   const [providerCatalogProfile, setProviderCatalogProfile] = useState<string | null>(null);
-  // A link opens its card in whichever workspace it is. A reload comes back to the last one.
+  // One of the groups of Workstreams, or all of them. A link opens its card in whichever it is. A reload comes back to the last one.
   const [selectedWorkspace, setWorkspaceFilter] = useState(() =>
     new URLSearchParams(window.location.search).has('card') ? 'all' : (recallList().workspace ?? 'all')
   );
   useEffect(() => rememberList({ workspace: selectedWorkspace }), [selectedWorkspace]);
   // Derive the effective filter before children render so they never see a transient empty queue.
-  const workspaceFilter = resolveWorkspaceFilter(selectedWorkspace, snapshot?.workspaces);
+  const workspaceFilter = resolveFilter(selectedWorkspace, snapshot);
   const previousSnapshot = useRef<DashboardSnapshot | null>(null);
   useLayoutEffect(() => {
     if (snapshot && previousSnapshot.current) preserveRetiredWorkspaceDrafts(previousSnapshot.current, snapshot);
     if (snapshot) forgetEndedAnswers(snapshot);
     previousSnapshot.current = snapshot;
-    if (selectedWorkspace !== workspaceFilter) setWorkspaceFilter('all');
+    if (selectedWorkspace !== workspaceFilter) setWorkspaceFilter(workspaceFilter);
   }, [snapshot, selectedWorkspace, workspaceFilter]);
   const [selectedCardId, setSelectedCardId] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
@@ -342,6 +354,7 @@ export function App() {
   const [commsJumpRequest, setCommsJumpRequest] = useState<CommsJump | null>(() =>
     linkedComms.itemId ? { commsId: linkedComms.itemId, tab: linkedComms.tab, nonce: 1 } : null
   );
+  const [workJump, setWorkJump] = useState<{ id: string } | null>(null);
   /** What Comms shows, for a page that is loaded anew. At first it is what the link names. */
   const commsPlace = useRef(linkedComms);
   const noteCommsPlace = useCallback((place: CommsPlace) => { commsPlace.current = place; }, []);
@@ -363,6 +376,10 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [newWorkstreamOpen, setNewWorkstreamOpen] = useState(false);
+  useLayoutEffect(() => {
+    // A window that is open goes on writing where it began. Its text follows once it is closed.
+    if (snapshot && !newWorkstreamOpen) followGroups(snapshot);
+  }, [snapshot, newWorkstreamOpen]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [inboxBusy, setInboxBusy] = useState(false);
   const [commsBusy, setCommsBusy] = useState(false);
@@ -655,13 +672,6 @@ export function App() {
           // ignore parse glitch
         }
       },
-      onWorkstreamsUpdatedData: (rawData) => {
-        try {
-          if (active) notifyWorkstreamsUpdated(JSON.parse(rawData) as unknown);
-        } catch {
-          // ignore parse glitch
-        }
-      },
       onCatalogData: (rawData) => {
         try {
           const parsed = JSON.parse(rawData) as unknown;
@@ -742,6 +752,8 @@ export function App() {
       if (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen || modalDialogOpen()) return;
       if (isOverlayTarget(target) || target?.closest('[role="slider"]')) return;
       if (undo) {
+        // The Workstreams page took its own last change back with this press
+        if (e.defaultPrevented) return;
         if (e.repeat || takeBackLast(view === 'inbox')) e.preventDefault();
         return;
       }
@@ -799,9 +811,7 @@ export function App() {
     (cardId: string) => {
       if (snapshot) {
         const card = snapshot.cards.find((c) => c.id === cardId);
-        if (card && workspaceFilter !== 'all' && card.workspace !== workspaceFilter) {
-          setWorkspaceFilter('all');
-        }
+        if (card && !inGroup(card, workspaceFilter)) setWorkspaceFilter('all');
       }
       setView('inbox');
       setSelectedCardId(cardId);
@@ -840,35 +850,41 @@ export function App() {
   );
 
   const handleJumpToComms = useCallback(
-    (commsId: string) => {
+    (commsId: string, tab?: CommsJump['tab']) => {
       if (snapshot) {
-        const workspace = snapshot.comms.find((c) => c.id === commsId)?.workspace
-          ?? findCommsPerson(snapshot.people ?? [], commsId)?.person.workspace;
-        if (workspace && workspaceFilter !== 'all' && workspace !== workspaceFilter) setWorkspaceFilter('all');
+        const person = findCommsPerson(snapshot.people ?? [], commsId)?.person;
+        const item = snapshot.comms.find((c) => c.id === commsId);
+        const listed = person ? conversationsIn(person, workspaceFilter).length > 0 : !item || inGroup(item, workspaceFilter);
+        if (!listed) setWorkspaceFilter('all');
       }
       setSelectedCommsId(commsId);
-      setCommsJumpRequest({ commsId, nonce: Date.now() });
+      setCommsJumpRequest({ commsId, tab, nonce: Date.now() });
       setView('comms');
     },
     [snapshot, workspaceFilter]
   );
 
+  const handleJumpToWork = useCallback((id: string) => {
+    setWorkJump({ id });
+    setView('workstreams');
+  }, []);
+  const handleWorkJumped = useCallback(() => setWorkJump(null), []);
+  // Whoever left before the page was there does not land on it the next time
+  useEffect(() => {
+    if (view !== 'workstreams') setWorkJump(null);
+  }, [view]);
+
   const navRef = useRef<HTMLDivElement>(null);
   const navHover = useFluidHover(navRef, { axis: 'y' });
 
-  const workspaceTabs = useMemo(() => {
-    const base = [
-      { value: 'all', label: allWorkspacesLabel(snapshot) },
-    ];
-    if (!snapshot) return base;
-    return [
-      ...base,
-      ...snapshot.workspaces.map((w) => ({
-        value: w.id,
-        label: w.label,
-      })),
-    ];
+  /** The groups to choose from. None while there is only one, which shows everything anyway. */
+  const groupTabs = useMemo(() => {
+    const all = { value: 'all', label: allGroupsLabel(snapshot) };
+    if (!snapshot) return [all];
+    const groups = shownGroups(snapshot);
+    return groups.length < 2 ? [] : [all, ...groups.map(({ contextId, label }) => ({ value: contextId, label }))];
   }, [snapshot]);
+  const groupRow = useChosenInSight(groupTabs.find(({ value }) => value === workspaceFilter)?.value, groupTabs);
 
   const [clockMs, setClockMs] = useState(() => Date.now());
   useEffect(() => {
@@ -946,7 +962,7 @@ export function App() {
       <span className="flex size-6 shrink-0 items-center justify-center">
         <DuskLogo />
       </span>
-      <span className={cn('truncate text-[14px] leading-none text-[var(--ink)]', reconnecting && 'max-sm:hidden')} style={{ fontVariationSettings: '"wght" 620' }}>
+      <span className={cn('truncate text-[14px] leading-none text-[var(--ink)] max-[339px]:hidden', reconnecting && 'max-sm:hidden')} style={{ fontVariationSettings: '"wght" 620' }}>
         {BRAND.name}
       </span>
       {reconnecting && (
@@ -960,10 +976,15 @@ export function App() {
       )}
     </span>
   );
+  // What the server said last counts only while it can still say that a run has ended.
+  const tidying = useTidying(Boolean(snapshot?.tidying) && !sseDisconnected);
+  const tidyNowButton: TidyNow = { tidying, onClick: () => void tidyNow({ show: setSnapshot, openSettings: openSettingsAt }) };
   const utilities = (
     <TooltipGroup>
       {!authRequired && (
         <>
+          {/* A narrow phone has no room for it next to "Reconnecting", and no run starts then. */}
+          {!isDesktop && <TidyNowButton {...tidyNowButton} iconOnly variant="ghost" className={cn(reconnecting && 'max-[379px]:hidden')} data-tidy-now />}
           <Tooltip content="Recent activity">
             <Button type="button" size="icon-compact" variant="ghost" aria-label="Recent activity" onClick={() => setActivityOpen(true)}>
               <History />
@@ -1021,7 +1042,7 @@ export function App() {
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] md:flex-row"
         >
         {isDesktop ? (
-          /* Fog sidebar: brand, search, the four destinations, the workspace, utilities */
+          /* Fog sidebar: brand, search, the four destinations, the groups, utilities */
           <aside aria-label="Sidebar" data-sidebar inert={barsCovered || undefined} className="flex w-[236px] shrink-0 flex-col px-2.5 pt-[max(12px,var(--edge-top,env(safe-area-inset-top)))] pb-[max(10px,env(safe-area-inset-bottom))]">
             <div className="flex h-8 shrink-0 items-center px-1.5">{brand}</div>
 
@@ -1038,7 +1059,7 @@ export function App() {
                   {!touch && <KeyCaps keys="⌘K" />}
                 </button>
 
-                {/* With enough room only the workspaces scroll. In a low window all of these rows do, so a
+                {/* With enough room only the groups scroll. In a low window all of these rows do, so a
                     notice covers none of them. */}
                 <div data-sidebar-rows className="mt-3 flex min-h-10 grow shrink-[99] flex-col overflow-y-auto">
                   <nav aria-label="Primary navigation" className="shrink-0">
@@ -1048,12 +1069,12 @@ export function App() {
                     </div>
                   </nav>
 
-                  <div className="mt-5 min-h-16 grow basis-16 overflow-y-auto">
+                  <div hidden={groupTabs.length === 0} className="mt-5 min-h-16 grow basis-16 overflow-y-auto">
                     <div className="px-2 pb-1 text-[11px] leading-[16px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 560' }}>
-                      Workspace
+                      Groups
                     </div>
-                    <div role="radiogroup" aria-label="Workspace filter" className="flex flex-col gap-0.5">
-                      {workspaceTabs.map((tab) => {
+                    <div role="radiogroup" aria-label="Groups" className="flex flex-col gap-0.5">
+                      {groupTabs.map((tab) => {
                         const on = workspaceFilter === tab.value;
                         return (
                           <button
@@ -1111,11 +1132,12 @@ export function App() {
                   <PhoneReminder show={onboarding.showPill && !phone} onDismiss={onboarding.dismissPill} />
                 </div>
               )}
+              {!authRequired && <TidyNowButton {...tidyNowButton} variant="secondary" className="mb-2 h-8 w-full" data-tidy-now />}
               <div className="flex items-center justify-between gap-1 px-0.5">{utilities}</div>
             </div>
           </aside>
         ) : (
-          /* Phone: a slim top bar, the workspace switch under it, the tab bar at the foot */
+          /* Phone: a slim top bar, the groups under it, the tab bar at the foot */
           <header data-topbar inert={barsCovered || undefined} className="shrink-0 px-2.5 pt-[max(8px,var(--edge-top,env(safe-area-inset-top)))] pb-1.5">
             <div className="flex min-h-8 items-center justify-between gap-2 px-1">
               {brand}
@@ -1128,14 +1150,14 @@ export function App() {
                 {utilities}
               </span>
             </div>
-            {!authRequired && (
-              <div className="scrollbar-hide -mx-2.5 mt-1.5 overflow-x-auto px-2.5">
+            {!authRequired && groupTabs.length > 0 && (
+              <div ref={groupRow} className="scrollbar-hide -mx-2.5 mt-1.5 overflow-x-auto px-2.5 motion-safe:scroll-smooth">
                 <GlassTabs
-                  aria-label="Workspace filter"
+                  aria-label="Groups"
                   size={touch ? 'lg' : 'sm'}
                   value={workspaceFilter}
                   onValueChange={setWorkspaceFilter}
-                  options={workspaceTabs}
+                  options={groupTabs}
                 />
               </div>
             )}
@@ -1202,7 +1224,7 @@ export function App() {
                   setAuthNonce((n) => n + 1);
                 }}
               />
-            ) : view !== 'health' && view !== 'settings' && areAllContextsHidden(snapshot) ? (
+            ) : hidesEverything(snapshot, view) ? (
               <AllContextsHidden onOpenSettings={() => setView('settings')} />
             ) : view === 'inbox' ? (
               <ChunkErrorBoundary key="inbox" label="Inbox" resetKey={`${selectedCardId} ${jumpRequest?.nonce}`}>
@@ -1214,6 +1236,7 @@ export function App() {
                   onJumpHandled={() => setJumpRequest(null)}
                   paletteOpen={paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen}
                   onSelectCard={setSelectedCardId}
+                  onJumpToCard={handleJumpToCard}
                   onSnapshot={setSnapshot}
                   onOpenHealth={() => setView('health')}
                   onOpenTidyingPlan={openTidyingPlan}
@@ -1238,9 +1261,10 @@ export function App() {
                     onOpenCard={handleJumpToCard}
                     onOpenConnectors={openConnectors}
                     onOpenPlan={openTidyingPlan}
-                    onOpenSettings={() => openSettingsAt('general')}
                     onWorkspaceFilter={setWorkspaceFilter}
                     onCover={setBarsCovered}
+                    jump={workJump}
+                    onJumped={handleWorkJumped}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1286,10 +1310,12 @@ export function App() {
               <ChunkErrorBoundary key="settings" label="Settings">
                 <Suspense fallback={<ViewSkeleton view="settings" />}>
                   <AutomationSettingsView
-                    key={settingsSection}
+                    key={`${settingsSection} ${settingsVisit}`}
                     initialSection={settingsSection}
                     onSection={setShownSection}
+                    tidyNow={tidyNowButton}
                     focusTidyingPlan={settingsFocus === 'tidying-plan'}
+                    focusTidying={settingsFocus === 'tidying' ? 'switch' : settingsFocus === 'tidying-parts' ? 'parts' : null}
                     openTool={toolToConnect}
                     snapshot={snapshot}
                     providerCatalogProfile={providerCatalogProfile}
@@ -1330,7 +1356,7 @@ export function App() {
           <>
             {(paletteEverOpened || paletteOpen) && (
               <ChunkErrorBoundary
-                label="Command Palette"
+                label="search"
                 inline
                 resetKey={String(paletteOpen)}
                 onDismiss={() => {
@@ -1343,7 +1369,7 @@ export function App() {
                     paletteOpen ? (
                       <ViewSkeleton
                         view="overlay"
-                        label="Command Palette"
+                        label="search"
                         onCancel={() => {
                           setPaletteOpen(false);
                           setPaletteEverOpened(false);
@@ -1360,6 +1386,7 @@ export function App() {
                     onNavigate={setView}
                     onSelectCard={handleJumpToCard}
                     onSelectWorkstream={handleJumpToThread}
+                    onSelectWork={handleJumpToWork}
                     onSelectComms={handleJumpToComms}
                     onSyncNow={() => void handleSync()}
                     onOpenActivity={() => setActivityOpen(true)}
@@ -1370,7 +1397,7 @@ export function App() {
             )}
             {(activityEverOpened || activityOpen) && (
               <ChunkErrorBoundary
-                label="Activity Drawer"
+                label="recent activity"
                 inline
                 resetKey={String(activityOpen)}
                 onDismiss={() => {
@@ -1383,7 +1410,7 @@ export function App() {
                     activityOpen ? (
                       <ViewSkeleton
                         view="drawer"
-                        label="Activity Drawer"
+                        label="recent activity"
                         onCancel={() => {
                           setActivityOpen(false);
                           setActivityEverOpened(false);
@@ -1395,7 +1422,10 @@ export function App() {
                   <ActivityDrawer
                     open={activityOpen}
                     onClose={() => setActivityOpen(false)}
-                    entries={snapshot.recentAudit}
+                    snapshot={snapshot}
+                    onSelectCard={handleJumpToCard}
+                    // Most entries are of a conversation that was archived just then. With its list named, it opens to be read.
+                    onSelectComms={(commsId) => handleJumpToComms(commsId, 'all')}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1415,7 +1445,7 @@ export function App() {
                     newWorkstreamOpen ? (
                       <ViewSkeleton
                         view="modal"
-                        label="Start a new thread"
+                        label="the new thread window"
                         onCancel={() => {
                           setNewWorkstreamOpen(false);
                           setNewWorkstreamEverOpened(false);
@@ -1480,6 +1510,8 @@ export function App() {
                     mode={onboarding.mode}
                     fromSettings={onboarding.fromSettings}
                     state={onboarding.state}
+                    pushStatus={snapshot.pushStatus}
+                    alerts={alerts}
                     dark={dark}
                     onToggleTheme={toggleTheme}
                     onDone={onboarding.finish}
