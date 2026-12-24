@@ -127,12 +127,13 @@ export class Finder {
     return { state, by, plan, reason: null, note, foundAt };
   }
 
-  /** How many threads and projects in the list no plan has placed since they came. */
+  /** How many threads and projects in the list no plan has placed since they came. What the person put somewhere themself, or named, waits for none. */
   get unsorted(): number {
-    const { now: { list, fresh }, planning, deps: { saved } } = this;
+    const { now: { list, kept, fresh }, planning, deps: { saved } } = this;
     if (!list || !fresh.size || !planning.counts) return 0;
     const hidden = saved.hiddenGroups();
-    const rows = list.rows.filter(({ one }) => !hidden.has(one.group)).flatMap(({ one }) => keysOf(one));
+    const foundIn = new Map(kept.filter(({ given }) => !given?.name && !given?.group).map((one) => [one.id, new Set(keysOf(one))]));
+    const rows = list.rows.filter(({ one }) => !hidden.has(one.group)).flatMap(({ one }) => keysOf(one).filter((key) => foundIn.get(one.id)?.has(key)));
     const heads = [...list.heads].filter(([, group]) => !hidden.has(group)).map(([ref]) => ref);
     return new Set([...rows, ...heads].filter((key) => fresh.has(key))).size;
   }
@@ -303,7 +304,7 @@ export class Finder {
   /** The list of a look, with the last answer of the plan and all that the person said by now over it. */
   private listFor(sight: Sight, more: Pick<Before, 'kept' | 'away' | 'asked'>): Pick<Stand, 'fresh'> & { list: FoundList } {
     const groups = this.deps.saved.groups();
-    const { sight: laid, fresh } = this.planning.lay(sight, { kept: more.kept, groups });
+    const { sight: laid, fresh } = this.planning.lay(sight, { groups });
     return { list: listOf(laid, { ...more, groups, rows: this.now.rows }), fresh };
   }
 

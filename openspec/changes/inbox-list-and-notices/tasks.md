@@ -12,6 +12,7 @@
 - [x] 2.2 One Undo for Done, Snooze, Hide, Reopen and a batch, that restores the exact state and opens the card
 - [x] 2.3 Plain words for what happened, for a failed action and for being offline
 - [x] 2.4 Submit answer says that it is sending
+- [x] 2.5 Hide hides at once on every card, its notice offers the rule for later ones, and Settings says in a sentence what each rule does
 
 ## 3. Keys, filter and search
 
@@ -23,9 +24,10 @@
 
 ## 4. Words on rows
 
-- [ ] 4.1 The thread and the machine apart, a deadline only when there is one, no "Urgent" under its own heading
-- [ ] 4.2 Later says when a card returns, Closed says when and how it was closed, on the row and on the card
-- [ ] 4.3 The open card says when its thread has a newer question
+- [x] 4.1 The thread and the machine apart, a deadline only when there is one, no "Urgent" under its own heading
+- [x] 4.2 On its row, a card in Later says when it returns, and one in Closed when and how it was closed
+- [x] 4.3 The open card says when its thread has a newer question
+- [ ] 4.4 The open card in Closed says when it was closed. Its bar at the foot belongs to `card-words-and-actions`
 
 ## 5. Checks
 

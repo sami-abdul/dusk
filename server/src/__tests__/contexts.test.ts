@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { groupsOf } from '@dusk/shared/groups';
 import { stateName } from '@dusk/shared/state-changes';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../index.js';
@@ -330,6 +331,11 @@ describe('snapshot of a hidden context', () => {
         workspace: ws, ruleType: 'boost', matchField: 'keyword', matchValue: ws, priorityOverride: 'high',
         reason: `${ws} rule`, active: true,
       });
+      // A changed priority is remembered for the thread and names it.
+      store.addRule({
+        ruleType: 'demote', matchField: 'thread_id', matchValue: `t-${ws}`, matchName: ws, priorityOverride: 'low',
+        reason: `${ws} thread`, active: true,
+      });
       addAudit('card', `${ws}-open`);
       addAudit('comms', `${ws}-question`);
       addAudit('tracker', `${ws}-1`);
@@ -372,7 +378,7 @@ describe('snapshot of a hidden context', () => {
     expect(hidden.counts).toMatchObject({ needsYou: 1, urgent: 1, pendingDrafts: 1, dueTrackerMe: 1 });
     expect(hidden.counts.commsActionableByWorkspace).toEqual({ alpha: 1 });
     expect(hidden.counts.waitingOnOthers).toBe(before.counts.waitingOnOthers / 3);
-    expect(hidden.rules.map((rule) => rule.reason).sort()).toEqual(['alpha rule', 'shared rule']);
+    expect(hidden.rules.map((rule) => rule.reason).sort()).toEqual(['alpha rule', 'alpha thread', 'shared rule']);
     expect(hidden.recentAudit.map((entry) => entry.targetId).sort()).toEqual([
       'alpha-1', 'alpha-open', 'alpha-question', 'app', 'old-alpha', 't-alpha',
     ]);
@@ -386,6 +392,28 @@ describe('snapshot of a hidden context', () => {
     const rows = ({ snapshotSeq: _seq, contextVisibility: _state, ...rest }: Snapshot) => rest;
     expect(rows(await snapshot('?includeHidden=1'))).toEqual(rows(before));
     expect(rows(await setHidden('Studio', false))).toEqual(rows(before));
+  });
+
+  it('leaves out a rule about a thread of it that is long gone', async () => {
+    for (const ws of ['alpha', 'services']) {
+      server.store.addRule({
+        ruleType: 'suppress', workspace: ws, matchField: 'thread_id', matchValue: `gone-${ws}`, matchName: `Launch in ${ws}`,
+        priorityOverride: null, reason: '', active: true,
+      });
+    }
+    const names = (snap: DashboardSnapshot) => snap.rules.map((rule) => rule.matchName).sort();
+    expect(names(await snapshot())).toEqual(['Launch in alpha', 'Launch in services']);
+    expect(names(await setHidden('Studio', true))).toEqual(['Launch in alpha']);
+  });
+
+  it('leaves out a rule that has moved there, though the closed cards of its thread still name a workspace that is gone', async () => {
+    addCard('retired-done', 'retired', { status: 'done', resolvedAt: minutesAgo(1), threadId: 'split' });
+    server.store.addRule({
+      ruleType: 'suppress', workspace: 'services', matchField: 'thread_id', matchValue: 'split', matchName: 'Launch notes',
+      priorityOverride: null, reason: '', active: true,
+    });
+    expect((await snapshot()).rules).toHaveLength(1);
+    expect((await setHidden('Studio', true)).rules).toEqual([]);
   });
 
   it('gives the rows it frees to visible contexts', async () => {
@@ -530,9 +558,12 @@ describe('a card that counts due tasks of a shown and of a hidden group', () => 
     sources.trackers = [tracker('APP-1', 'alpha'), tracker('SHOP-1', 'alpha')];
     const [card] = (await server.sync.syncNow()).cards;
     expect(card).toMatchObject({ kind: 'tracker_triage', title: '1 tracker item due (1 overdue)' });
-    const rememberRule = { matchField: 'sender', matchValue: card.sender, reason: 'No due tasks' };
-    const hidden = await server.app.inject({ method: 'POST', url: `/api/cards/${card.id}/status`, payload: { status: 'hidden', rememberRule } });
-    expect(hidden.json().snapshot.rules).toMatchObject([{ reason: 'No due tasks', groupId: 'Studio' }]);
+    const rulesAfter = async (url: string, payload: object) =>
+      ((await server.app.inject({ method: 'POST', url, payload })).json().snapshot as DashboardSnapshot).rules;
+    expect(await rulesAfter(`/api/cards/${card.id}/priority`, { priority: 'low', remember: true })).toMatchObject([{ groupId: 'Studio' }]);
+    // The page says under which group it shows the card.
+    const hide = { ruleType: 'suppress', matchField: 'sender', matchValue: card.sender, workspace: card.workspace, groupId: groupsOf(card)[0] };
+    expect(await rulesAfter('/api/rules', hide)).toMatchObject([{ ruleType: 'suppress', groupId: 'Studio' }, { ruleType: 'demote' }]);
   });
 
   it.each(['alone', 'with others'] as const)('stays closed when the person closed it %s, until that group is shown', async (how) => {
