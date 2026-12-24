@@ -4,7 +4,9 @@ import webpush from 'web-push';
 import { THIS_COMPUTER } from '../own-devices.js';
 import { setPersonTimeZone } from '../person-time.js';
 import { forAsk, replyIds } from '../t3-host/reply-ids.js';
+import type { ReadAnswer } from '../answers/question.js';
 import { Store } from '../db.js';
+import { plan as answerPlan } from './fixtures/answers.js';
 import { askPlan, item, when } from './fixtures/asks.js';
 import { anotherMachine, at, cleanUp, database, dusk, later, listed, NEEDS, ownHistory, said, type Said } from './fixtures/linked-machine.js';
 
@@ -27,7 +29,7 @@ const MERGED = said('merged', 'assistant', 'The branch is merged, the build is g
 type Where = 'a paired machine' | 'this computer';
 
 /** T3 with one thread, whose agent asks once Dusk is there, and a plan that reads it. */
-async function shop(where: Where, withPlan = true, asks: Said = ASKS) {
+async function shop(where: Where, withPlan = true, asks: Said = ASKS, readAnswer?: ReadAnswer) {
   const t3 = where === 'a paired machine' ? await anotherMachine() : null;
   const own = t3 ? null : ownHistory();
   const dbPath = database();
@@ -54,7 +56,7 @@ async function shop(where: Where, withPlan = true, asks: Said = ASKS) {
     // The reader looks a moment after the last change.
     await new Promise((resolve) => { setTimeout(resolve, 600); });
   };
-  const start = (isAsked = withPlan) => dusk(t3, dbPath, own?.config, undefined, isAsked ? { readAsk: plan.readAsk } : {});
+  const start = (isAsked = withPlan) => dusk(t3, dbPath, own?.config, undefined, { ...(isAsked && { readAsk: plan.readAsk }), readAnswer });
   holds(...TASK);
   if (own) {
     // Signed up before the ask, so that this alerts it.
@@ -180,6 +182,26 @@ describe.each(['a paired machine', 'this computer'] as const)('an ask of %s that
     d.says((say) => ({ guesses: [{ guess: 1, is: 'settled', line: say('Yes, go on')[0] }] }));
     await d.passes();
     expect((await d.card()).status).toBe('open');
+  });
+
+  it('leaves what the person put off without a day to their own next words, whatever the agent writes', async () => {
+    const answers = answerPlan();
+    const d = await shop(where, true, ASKS, answers.readAnswer);
+    d.says((say) => [item(say(ASK))]);
+    const later = 'Not now, I will come back to it.';
+    await d.writes(said('later', 'user', later, 8));
+    expect(answers.asked).toHaveLength(1);
+    answers.says({}, { moved: { 1: { words: later, day: '' } } });
+    await d.writes(said('fine', 'assistant', 'Fine, nothing is needed until then.', 9));
+    // Dusk looks at once after a start, and otherwise a minute after somebody's words were read.
+    await d.restarts();
+    expect(d.asked.at(-1)!.question.messages.at(-1)).toMatchObject({ id: 'fine' });
+    d.says((say) => ({ guesses: [{ guess: 1, is: 'settled', line: say('Fine, nothing')[0] }] }));
+    await d.passes();
+    expect(await d.card()).toMatchObject({ status: 'open', items: [{ ask: ASK }] });
+    await d.writes(said('go', 'user', 'Merge it now.', 10));
+    answers.says({ 1: 'Merge it now.' });
+    await vi.waitFor(async () => expect(await d.card()).toMatchObject({ status: 'done', resolutionNote: 'Merge it now.' }));
   });
 
   it('leaves the cards as the rules made them while no plan may read, and rings at once', async () => {
