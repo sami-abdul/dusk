@@ -73,10 +73,14 @@ interface Way {
   /** The GitHub CLI may say what a team is called. */
   withTeams: boolean;
 }
-interface Pace { until: number; wait: number; size: number }
+interface Pace { until: number; wait: number }
 
 const CLI = 'cli';
 const MINUTE_MS = 60_000;
+/** How many go into the first question. It doubles after a fast answer up to `MOST_AT_ONCE`, and halves after a lost one. */
+const FIRST_AT_ONCE = 20;
+/** An answer faster than this lets the next question take twice as many. */
+const FAST_MS = 8_000;
 /** What comes within this time goes out as one piece of news. */
 const NEWS_MS = 150;
 /** And into one question. T3 tells one after the other of those that moved, and nobody sits and waits for these. */
@@ -109,6 +113,8 @@ export class KnownPulls implements PullSource {
   onNews?: (ids: ReadonlySet<string>) => void;
   private readonly entries = new Map<string, Entry>();
   private readonly paces = new Map<string, Pace>();
+  /** How many pull requests go into the next question. */
+  private batchSize = FIRST_AT_ONCE;
   private news = new Set<string>();
   private telling?: NodeJS.Timeout;
   /** The clock of the next question, and when it rings. */
@@ -328,7 +334,7 @@ export class KnownPulls implements PullSource {
   }
 
   private paceOf(by: string): Pace {
-    const pace = this.paces.get(by) ?? { until: 0, wait: FIRST_WAIT_MS, size: MOST_AT_ONCE };
+    const pace = this.paces.get(by) ?? { until: 0, wait: FIRST_WAIT_MS };
     this.paces.set(by, pace);
     return pace;
   }
@@ -391,13 +397,15 @@ export class KnownPulls implements PullSource {
     if (!due.length) return this.plan();
     const { way } = due[0];
     const pace = this.paceOf(way.by);
-    const some = due.filter((other) => other.way.by === way.by).slice(0, pace.size).map(({ one }) => ({ one, move: moveOf(one) }));
+    const some = due.filter((other) => other.way.by === way.by).slice(0, this.batchSize).map(({ one }) => ({ one, move: moveOf(one) }));
     const addresses = some.map(({ one }) => one.address!);
     this.isAsking = true;
     for (const { one } of some) one.askedAt = now;
     let retryAfterMs = 0;
     try {
       const answer = await ask(() => way.ask(questionAbout(addresses, way.withTeams)));
+      const doneAt = this.now();
+      const took = doneAt - now;
       retryAfterMs = answer.retryAfterMs ?? 0;
       const { body } = answer;
       // What the account said goes with the account, also when that went meanwhile.
@@ -415,40 +423,42 @@ export class KnownPulls implements PullSource {
         } else if (missing.includes(one.id)) {
           // The connected account may be another one, and is asked next.
           if (way.by === CLI && this.linked()?.ask) Object.assign(one, { isHiddenFromCli: true, askedAt: 0 });
-          else Object.assign(one, { isHiddenFromCli: false, notBefore: now + UNSEEN_MS });
-        } else this.failed(one, now);
+          else Object.assign(one, { isHiddenFromCli: false, notBefore: doneAt + UNSEEN_MS });
+        } else this.failed(one, doneAt);
       }
       const isShort = left !== null && left.remaining < LEFT_FOR_OTHERS;
-      pace.until = now + Math.max(retryAfterMs, isShort ? Math.min(Date.parse(left.resetAt) - now || 0, 60 * MINUTE_MS) : 0);
+      pace.until = doneAt + Math.max(retryAfterMs, isShort ? Math.min(Date.parse(left.resetAt) - doneAt || 0, 60 * MINUTE_MS) : 0);
       pace.wait = FIRST_WAIT_MS;
-      pace.size = Math.min(pace.size * 2, MOST_AT_ONCE);
+      if (some.length >= this.batchSize && took >= 0 && took < FAST_MS) this.batchSize = Math.min(this.batchSize * 2, MOST_AT_ONCE);
       this.changed(new Set([...this.newRules(), ...some.map(({ one }) => one).filter(({ id }) => found.has(id))]));
     } catch (err) {
+      const doneAt = this.now();
       if (err instanceof NoTeamNames && way.withTeams) {
-        this.noTeamsUntil = now + UNSEEN_MS;
+        this.noTeamsUntil = doneAt + UNSEEN_MS;
         for (const { one } of some) one.askedAt = 0;
         return;
       }
       const { message, kind = null, waitMs = 0 } = err as ReadStopped;
       // Without that program, or without its login, the connected account answers for its repositories too.
       if (kind && way.by === CLI) {
-        this.noCliUntil = now + UNSEEN_MS;
+        this.noCliUntil = doneAt + UNSEEN_MS;
         if (kind !== 'missing') this.deps.warn?.({ reason: message, pulls: some.length });
         for (const { one } of some) one.askedAt = 0;
         return;
       }
-      if (kind !== 'missing') this.deps.warn?.({ reason: err instanceof ReadStopped ? message : (err as Error).name, pulls: some.length });
+      const reason = err instanceof ReadStopped ? (message === 'timed out' ? 'took longer than 20 seconds' : message) : (err as Error).name;
+      if (kind !== 'missing') this.deps.warn?.({ reason, pulls: some.length });
       const wait = Math.max(waitMs, retryAfterMs);
       if (err instanceof ReadStopped && message === LESS_OFTEN) {
-        pace.until = now + Math.max(pace.wait, wait);
+        pace.until = doneAt + Math.max(pace.wait, wait);
         if (wait <= USUAL_WAIT_MS) pace.wait = Math.min(pace.wait * 2, MOST_WAIT_MS);
         return;
       }
-      if (some.length === 1) this.failed(some[0].one, now);
+      if (some.length === 1) this.failed(some[0].one, doneAt);
       else for (const { one } of some) one.failed++;
-      pace.until = now + Math.max(pace.wait, wait);
+      pace.until = doneAt + Math.max(pace.wait, wait);
       pace.wait = Math.min(pace.wait * 2, MOST_WAIT_MS);
-      pace.size = Math.max(1, some.length >> 1);
+      if (some.length > 1) this.batchSize = Math.max(1, some.length >> 1);
     } finally {
       this.isAsking = false;
       this.plan();

@@ -342,7 +342,7 @@ describe('the reviewer of the settings file', () => {
 });
 
 describe('how often GitHub is asked', () => {
-  it('asks about fifty at once, one question after the other, and about none twice', async () => {
+  it('starts with twenty, grows up to fifty while answers are fast, and asks about none twice', async () => {
     const all = upTo(120);
     const github = new StandInGitHub(...all.map((number) => pullAtGitHub(number)));
     const { pulls, settle } = bench(github);
@@ -355,11 +355,11 @@ describe('how often GitHub is asked', () => {
     await settle(200);
     expect(github.questions).toHaveLength(1);
     await settle(2_000);
-    expect(github.questions.map((one) => one.length)).toEqual([50, 50, 20]);
+    expect(github.questions.map((one) => one.length)).toEqual([20, 40, 50, 10]);
     expect(new Set(github.questions.flat()).size).toBe(120);
     pulls.known(ids);
     await settle(10 * MINUTE_MS);
-    expect(github.questions).toHaveLength(3);
+    expect(github.questions).toHaveLength(4);
   });
 
   it('asks about what is over only when somebody looks at it, and then once, also after a restart', async () => {
@@ -597,10 +597,80 @@ describe('whom GitHub answers', () => {
     github.instead = async () => ({ status: 502, body: null });
     pulls.known(all.map((number) => idOf(number)));
     await settle(10_000);
-    expect(github.questions.map((one) => one.length)).toEqual([50]);
-    expect(warn.mock.calls).toEqual([[{ reason: 'answered with HTTP 502', pulls: 50 }]]);
+    expect(github.questions.map((one) => one.length)).toEqual([20]);
+    expect(warn.mock.calls).toEqual([[{ reason: 'answered with HTTP 502', pulls: 20 }]]);
     await settle(MINUTE_MS);
-    expect(github.questions.map((one) => one.length)).toEqual([50, 25, 25]);
+    expect(github.questions.map((one) => one.length)).toEqual([20, 10, 20, 20]);
+  });
+
+  it('begins with twenty, doubles only after a fast answer, and keeps the halved size for later questions', async () => {
+    const [cli, account] = [
+      new StandInGitHub(...upTo(50).map((number) => pullAtGitHub(number))),
+      new StandInGitHub(...upTo(10).map((number) => pullAtGitHub(number, { repository: 'dana/notes' }))),
+    ];
+    const sizes: number[] = [];
+    let delayMs = 10_000;
+    const slow = (source: StandInGitHub) => async (query: string) => {
+      sizes.push(query.match(/pullRequest\(number:/g)?.length ?? 0);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return source.ask(query);
+    };
+    const { pulls, settle } = bench(account, {
+      config: named,
+      account: () => ({ generation: 1, route: {} as LinkedGitHub['route'], ask: slow(account) }),
+      ghApi: (_path, _signal, query) => {
+        // The second question is lost; every other one takes 10 s, too slow to grow.
+        if (sizes.length === 1) {
+          sizes.push(query!.match(/pullRequest\(number:/g)?.length ?? 0);
+          return new Promise((_resolve, reject) => setTimeout(() => reject(new DOMException('gh took too long', 'TimeoutError')), 20_000));
+        }
+        return slow(cli)(query!);
+      },
+    });
+    pulls.known([...upTo(50).map((number) => idOf(number)), ...upTo(10).map((number) => idOf(number, 'dana/notes'))]);
+    await settle(3 * MINUTE_MS);
+    expect(sizes).toEqual([20, 20, 10, 10, 10, 10]);
+    // A small fast question afterwards does not grow the remembered size back up.
+    cli.put(...upTo(18).map((number) => pullAtGitHub(100 + number)));
+    delayMs = 1_000;
+    pulls.known([101, 102, 103].map((number) => idOf(number)));
+    await settle(MINUTE_MS);
+    delayMs = 10_000;
+    pulls.known(upTo(15).map((number) => idOf(103 + number)));
+    await settle(MINUTE_MS);
+    expect(sizes.slice(6)).toEqual([3, 10, 5]);
+  });
+
+  it('keeps pull requests of a lost question as not known yet and asks again, never counting them as unseen', async () => {
+    const [cli, account] = [new StandInGitHub(...upTo(20).map((number) => pullAtGitHub(number))), new StandInGitHub()];
+    let lost = true;
+    const { pulls, of, settle } = bench(account, {
+      config: named,
+      ghApi: (_path, _signal, query) => {
+        if (lost) {
+          lost = false;
+          return new Promise((_resolve, reject) => setTimeout(() => reject(new DOMException('gh took too long', 'TimeoutError')), 20_000));
+        }
+        return cli.ask(query!);
+      },
+    });
+    const ids = upTo(20).map((number) => idOf(number));
+    pulls.known(ids);
+    await settle(25_000);
+    expect([of(1), account.questions]).toEqual([undefined, []]);
+    // Asked again well before the one-hour unseen wait, through the same CLI, and never sent to the other account.
+    await settle(MINUTE_MS);
+    expect([account.questions, cli.questions.map((one) => one.length)]).toEqual([[], [10, 10]]);
+    expect(ids.every((id) => pulls.known([id]).get(id)?.state === 'open')).toBe(true);
+  });
+
+  it('reports when a question took longer than 20 seconds', async () => {
+    const github = new StandInGitHub(...upTo(20).map((number) => pullAtGitHub(number)));
+    github.instead = () => new Promise((_resolve, reject) => setTimeout(() => reject(new DOMException('gh took too long', 'TimeoutError')), 20_000));
+    const { pulls, warn, settle } = bench(github);
+    pulls.known(upTo(20).map((number) => idOf(number)));
+    await settle(25_000);
+    expect(warn.mock.calls).toEqual([[{ reason: 'took longer than 20 seconds', pulls: 20 }]]);
   });
 
   it('leaves one alone for longer each time when GitHub has trouble with it only', async () => {
@@ -639,7 +709,7 @@ describe('whom GitHub answers', () => {
   });
 
   it('keeps the reset time when GraphQL says the questions are used up, and counts none as failed', async () => {
-    const all = upTo(50);
+    const all = upTo(20);
     const github = new StandInGitHub(...all.map((number) => pullAtGitHub(number)));
     const { pulls, settle } = bench(github);
     github.instead = async () => ({ status: 200, body: { data: null, errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] }, retryAfterMs: 10 * MINUTE_MS });
@@ -647,7 +717,7 @@ describe('whom GitHub answers', () => {
     await settle(9 * MINUTE_MS);
     expect(github.questions).toHaveLength(1);
     await settle(2 * MINUTE_MS);
-    expect(github.questions.map((one) => one.length)).toEqual([50, 50]);
+    expect(github.questions.map((one) => one.length)).toEqual([20, 20]);
     // A single pull request that hits the limit repeatedly is not held back past the reset time.
     const single = new StandInGitHub(pullAtGitHub(7));
     const one = bench(single);

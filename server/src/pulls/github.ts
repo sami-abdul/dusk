@@ -153,7 +153,7 @@ export function readAnswers(body: unknown, pulls: readonly PullAddress[], seenAt
   const has = (which: string) => errors.some(({ type }) => type === which);
   if (!Object.keys(data).length) throw has('RATE_LIMITED') ? new ReadStopped(LESS_OFTEN, null, USUAL_WAIT_MS) : has('INSUFFICIENT_SCOPES') ? new NoTeamNames() : new ReadStopped(UNREADABLE);
   const inTrouble = (some: typeof errors) => new Set(some.map(({ path }) => list(path)[0]));
-  const unseen = inTrouble(errors.filter(({ type }) => type === 'NOT_FOUND' || type === 'FORBIDDEN'));
+  const unseen = inTrouble(errors.filter(({ type, path }) => (type === 'NOT_FOUND' || type === 'FORBIDDEN') && list(path).length <= 2));
   // Tests that this account may not see are null as well, as if there were none.
   const untold = inTrouble(errors.filter(({ path }) => list(path).includes('statusCheckRollup')));
   const answers = pulls.map(({ id }, i) => ({ id, answer: read(rec(data[`p${i}`]).pullRequest, seenAt, !untold.has(`p${i}`)), isUnseen: unseen.has(`p${i}`) }));
