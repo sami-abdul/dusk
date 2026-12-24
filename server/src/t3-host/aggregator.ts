@@ -733,8 +733,8 @@ export class EnvironmentAggregator {
   attach(adapter: T3HostAdapter) {
     const prior = this.hosts.get(adapter.host.id);
     // One that is paired again counts as heard, so its work has to stay until the new connection sends its list.
-    if (prior && prior.adapter !== adapter) adapter.work.goOnFrom(prior.adapter.work);
-    adapter.work.onPulls = (sights) => this.pulls?.hear(adapter.host.id, sights);
+    if (prior && prior.adapter !== adapter && adapter.work && prior.adapter.work) adapter.work.goOnFrom(prior.adapter.work);
+    if (adapter.work) adapter.work.onPulls = (sights) => this.pulls?.hear(adapter.host.id, sights);
     this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
       projects: prior?.projects ?? new Map(), plans: prior?.plans ?? [], settings: prior?.settings ?? null,
       plansAt: prior?.plansAt ?? 0, heardAt: prior?.heardAt ?? -Infinity, listed: prior?.listed ?? false, back: prior?.back });
