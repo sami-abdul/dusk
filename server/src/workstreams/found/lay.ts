@@ -266,8 +266,17 @@ class Overlaying {
 
   /** What is still there of all that one had, and that nobody else has. */
   private leftOf(one: KeptWorkstream, taken: ReadonlySet<string>): Things {
+    const { work } = this;
     const { threads, places } = without(one, taken);
-    return { threads: threads.filter((ref) => this.work.threads.has(ref)), places: places.filter((place) => this.work.places.has(place.id) && (isTracker(place) || place.main)) };
+    /** Whether a thread left it with a repository that the person gave to another one. */
+    const wentAlong = (ref: string) => {
+      const claim = this.places.get(work.threads.get(ref)!.place ?? '');
+      return claim?.isAlone === true && this.endOf(claim.one) !== one && one.had?.threads.includes(ref) === false;
+    };
+    return {
+      threads: threads.filter((ref) => work.threads.has(ref) && !wentAlong(ref)),
+      places: places.filter((place) => work.places.has(place.id) && (isTracker(place) || place.main)),
+    };
   }
 
   /** Whether something in these is open. */
