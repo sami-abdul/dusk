@@ -26,7 +26,7 @@ function about(inbox: Inbox, id: string) {
     .map(([index, { choice, text, by }]) => [Number(index) + 1, by ?? choice, text]);
   const reply = (message: string, more: object = {}) =>
     inbox.post(`${url}/reply`, { message, clientRequestId: randomUUID(), expectedAskMessageId: now().askMessageId, ...more });
-  const press = (index: number, choice: 'approve' | 'override', waitedMs?: number, more: object = {}) => inbox.post(`${url}/decide`, {
+  const press = (index: number, choice: 'approve' | 'override' | 'hold', waitedMs?: number, more: object = {}) => inbox.post(`${url}/decide`, {
     decisions: [{ index, choice, expectedAsk: now().items[index].ask, ...(choice === 'override' ? { overrideText: 'no' } : {}), ...more }],
     clientRequestId: randomUUID(), expectedAskMessageId: now().askMessageId, waitedMs });
   /** The card as a page gets it. */
@@ -60,8 +60,9 @@ describe('What a person writes folds what it settles, at once', () => {
     reads.says({ 1: 'accept on all' });
     await soon(() => expect(answered()).toHaveLength(1));
     await reply('send it, and I am signed in', { markDone: false });
-    // What is settled is no part of the next question, and the words before go along.
-    expect(reads.asked[1].question).toMatchObject({ before: ['accept on all'], items: [{ number: 2 }, { number: 3 }] });
+    // What is settled goes along as such, so that the person can take it back.
+    expect(reads.asked[1].question).toMatchObject({ before: ['accept on all'], items: [
+      { number: 1, settledBy: 'accept on all' }, { number: 2, settledBy: null }, { number: 3, settledBy: null }] });
     reads.says({ 2: 'send it', 3: 'I am signed in' });
     await soon(() => expect(now().status).toBe('done'));
     expect(closedBy()).toBe('send it, and I am signed in');
@@ -208,7 +209,7 @@ describe('The person goes on while their words are read, or after they closed th
   });
 
   it('takes a second message on a card that the first one closed, and opens it for a question back', async () => {
-    const { inbox, t3, reads, reply, answered, now } = await laptop();
+    const { inbox, t3, reads, reply, answered, now, shown } = await laptop();
     await reply('all of it, I am signed in too', { markDone: false });
     reads.says({ 1: 'all of it', 2: 'all of it', 3: 'I am signed in too' });
     await soon(() => expect(now().status).toBe('done'));
@@ -219,15 +220,47 @@ describe('The person goes on while their words are read, or after they closed th
     expect(now().status).toBe('done');
 
     expect(await reply('wait, what does B cost?')).toMatchObject({ status: 200, keptOpen: false });
-    expect(reads.asked.at(-1)!.question.items.map(({ number }) => number)).toEqual([1, 2, 3]);
-    const { question, answer } = reads.asked.at(-1)!;
-    answer({ asksBack: true, items: question.items.map(({ number }) => ({ number, settled: number === 1 ? 'no' : 'unsure', words: '' })) });
+    expect(reads.asked.at(-1)!.question.items.map(({ settledBy }) => settledBy)).toEqual(['all of it', 'all of it', 'I am signed in too']);
+    // The page keeps the card while they are read.
+    expect((await shown()).reading?.since).toBeTruthy();
+    reads.says({}, { again: [1] });
     await soon(() => expect(now().status).toBe('open'));
+    expect(await shown()).not.toHaveProperty('reading');
     expect(answered().map(([number]) => number)).toEqual([2, 3]);
     // What the first message had settled stays open for the reader of T3 too.
     const words = t3.answerIds().map((messageId, index) => ({ messageId, text: t3.answers()[index], at: at(3 + index) }));
     expect(inbox.answers.look(now(), words)).toMatchObject({ closed: null, answered: { items: { 1: {}, 2: {} } } });
     expect(t3.answers()).toHaveLength(3);
+  });
+
+  it('opens a card that words have just closed when an item goes on Hold', async () => {
+    const { inbox, t3, reads, reply, press, answered, now, shown, closedBy } = await laptop();
+    await reply('all of it, I am signed in too', { markDone: false });
+    reads.says({ 1: 'all of it', 2: 'all of it', 3: 'I am signed in too' });
+    await soon(() => expect(now().status).toBe('done'));
+    // The page had not heard of it yet.
+    expect(await press(1, 'hold', 0)).toMatchObject({ status: 200, allResolved: false });
+    expect(await shown()).toMatchObject({ status: 'open', resolutionNote: null });
+    expect(closedBy()).toBeUndefined();
+    expect(answered()).toEqual([[1, 'words', 'all of it'], [3, 'words', 'I am signed in too']]);
+    expect(t3.answers()).toHaveLength(2);
+    // The same words settle it no more for the reader of T3, which may date them later.
+    const look = inbox.answers.look(now(), [{ messageId: t3.answerIds()[0], text: t3.answers()[0], at: new Date().toISOString() }]);
+    expect(look.closed).toBeNull();
+    expect(Object.keys(look.answered!.items)).toEqual(['0', '2']);
+    // It counts as soon as they say more.
+    await reply('fine, send it', { markDone: false });
+    reads.says({ 2: 'send it' });
+    await soon(() => expect(now().status).toBe('done'));
+  });
+
+  it('keeps an item on Hold that was pressed while the words before it were read', async () => {
+    const { reads, reply, press, answered, now } = await laptop();
+    await reply('all of it, I am signed in too', { markDone: false });
+    expect(await press(1, 'hold', 0)).toMatchObject({ status: 200 });
+    reads.says({ 1: 'all of it', 2: 'all of it', 3: 'I am signed in too' });
+    await soon(() => expect(answered()).toEqual([[1, 'words', 'all of it'], [3, 'words', 'I am signed in too']]));
+    expect(now().status).toBe('open');
   });
 });
 
@@ -277,8 +310,7 @@ describe('A card of a linked computer', () => {
     await soon(() => expect(now().status).toBe('done'));
     await inbox.shows();
     await reply('wait, what does B cost?');
-    const { question, answer } = reads.asked.at(-1)!;
-    answer({ asksBack: true, items: question.items.map(({ number }) => ({ number, settled: number === 1 ? 'no' : 'unsure', words: '' })) });
+    reads.says({}, { again: [1] });
     await soon(() => expect(now().status).toBe('open'));
     await inbox.shows('Accept A, B and C');
     expect(answered().map(([number]) => number)).toEqual([2, 3]);
@@ -290,6 +322,20 @@ describe('A card of a linked computer', () => {
     reads.says({ 1: 'accept on all' });
     await soon(() => expect(now().status).toBe('done'));
     await inbox.shows();
+  });
+
+  it('opens it again, on the link too, when an item goes on Hold', async () => {
+    const { t3, inbox, reads, reply, press, now, answered } = await studio();
+    await reply('all of it, I am signed in too', { markDone: false });
+    reads.says({ 1: 'all of it', 2: 'all of it', 3: 'I am signed in too' });
+    await soon(() => expect(now().status).toBe('done'));
+    await inbox.shows();
+    expect(await press(1, 'hold', 0)).toMatchObject({ status: 200 });
+    await inbox.shows('Send it to Dana Reyes?');
+    expect(answered().map(([number]) => number)).toEqual([1, 3]);
+    t3.agent('One moment.');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(now().status).toBe('open');
   });
 
   it('opens one with a single item again when the plan is sure that nothing was settled', async () => {

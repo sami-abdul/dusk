@@ -3436,7 +3436,7 @@ interface RawCollectedMsgRow extends RawMsgRow {
   msg_deleted_at?: string | null;
   msg_cancelled_at?: string | null;
   msg_canceled_at?: string | null;
-  /** When an agent's message was finished. */
+  /** When an agent's message was finished, or when a person changed one of theirs that waited in T3's queue. */
   msg_updated_at?: string | null;
   /** Set on words that no agent has: they wait in T3's queue, or T3 took them back before one began on them. */
   reach?: 'waits' | 'never';
@@ -4274,7 +4274,7 @@ export interface ThreadEvalMessage {
   text: string | null;
   /** The run T3 names on it. Words of a person and what the agent answers to them carry the same one. */
   run_id?: string | null;
-  /** When an agent's message was finished. */
+  /** When an agent's message was finished, or when a person changed one of theirs that waited in T3's queue. */
   msg_updated_at?: string | null;
 }
 
@@ -4680,7 +4680,10 @@ async function runWithConcurrency<T, R>(
   );
   return results;
 }
-type DispatchTurn = Omit<RawMsgRow, 'thread_id'>;
+type DispatchTurn = Omit<RawMsgRow, 'thread_id'> & Pick<RawCollectedMsgRow, 'msg_updated_at'>;
+
+/** When a person wrote the words of a message. One that waits in T3's queue can be changed there, and T3 keeps its first time too. */
+const wordedAt = ({ created_at: first, msg_updated_at: changed }: DispatchTurn): string => (Date.parse(changed ?? '') > Date.parse(first) ? changed! : first);
 
 /**
  * One receipt per message. T3 knows a reply by its ID. Only the `t3` command leaves one without, and it
@@ -4727,8 +4730,13 @@ export function matchDispatchedReplies(
 /** What the person wrote of the messages that T3 holds back, and which of it went out from a card of this inbox. */
 function wordsThatWait(held: readonly DispatchTurn[], dispatched: DispatchedReplyRecord[] | undefined): NonNullable<ThreadReadingRules['waiting']> {
   const sent = matchDispatchedReplies([...held], dispatched, true);
-  return held.flatMap(({ message_id: messageId, created_by, created_at: at, text }, i) =>
-    text?.trim() && !isScheduledPrompt(messageId) && (created_by === 'user' || sent.has(i)) ? [{ messageId, text, at, own: sent.has(i) }] : []);
+  return held.flatMap((message, i) => {
+    const { message_id: messageId, created_by, created_at, text } = message;
+    if (!text?.trim() || isScheduledPrompt(messageId) || !(created_by === 'user' || sent.has(i))) return [];
+    const at = wordedAt(message);
+    // What was changed since is no answer from a card any more.
+    return [{ messageId, text, at, own: sent.has(i) && at === created_at }];
+  });
 }
 
 export function findDispatchedMessageIndices(
@@ -5607,10 +5615,11 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       body: ask.bodyText, recommendedDefault: card?.recommendedDefault ?? null, workspace: card?.workspace ?? workspace, ...more,
     };
   };
-  /** T3 may date a message by when its run began, and this inbox knows when it sent one. */
+  /** T3 may date a message by when its run began, and this inbox knows when it sent one that nobody has changed since. */
   const wordsAt = (i: number): PersonsWords => {
-    const { message_id: messageId, text, created_at: at } = messages[i];
-    const sentMs = dispatches.get(i)?.createdAtMs ?? NaN;
+    const { message_id: messageId, text, created_at } = messages[i];
+    const at = wordedAt(messages[i]);
+    const sentMs = at === created_at ? dispatches.get(i)?.createdAtMs ?? NaN : NaN;
     return { messageId, text: text ?? '', at: sentMs < Date.parse(at) ? new Date(sentMs).toISOString() : at };
   };
   /** Whether a plan has read what the person typed for this ask, or reads it now. The rules on words pass over it then. */
@@ -6406,6 +6415,7 @@ interface LiveMessage {
   msg_deleted_at: string | null;
   msg_cancelled_at: string | null;
   msg_canceled_at: string | null;
+  msg_updated_at: string | null;
   text: string | null;
 }
 
@@ -6437,6 +6447,7 @@ async function readLiveMessages(
       json_extract(m.payload_json, '$.deletedAt') AS msg_deleted_at,
       json_extract(m.payload_json, '$.cancelledAt') AS msg_cancelled_at,
       json_extract(m.payload_json, '$.canceledAt') AS msg_canceled_at,
+      json_extract(m.payload_json, '$.updatedAt') AS msg_updated_at,
       COALESCE(json_extract(m.payload_json, '$.text'), '') AS text
     FROM orchestration_v2_projection_messages m
     WHERE m.thread_id = '${threadId.replace(/'/g, "''")}' AND ${which}`,
@@ -6817,6 +6828,7 @@ export async function checkLiveT3ThreadAskState(
       created_at: m.created_at,
       text: readableText(m.text ?? ''),
       run_id: m.run_id,
+      msg_updated_at: m.msg_updated_at,
     });
   }
 

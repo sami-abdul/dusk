@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { NeedsOperatorItem } from '../types.js';
-import { answerPrompt, answerQuestion, answerValidator, checked, itemsOf, ownWords, safeWords, type AnswerQuestion, type AnswerReading } from './question.js';
+import { answerPrompt, answerQuestion, answerSchema, answerValidator, checked, itemsOf, ownWords, safeWords, type AnswerQuestion, type AnswerReading } from './question.js';
 
 const item = (ask: string, defaultAction = '', more: Partial<NeedsOperatorItem> = {}): NeedsOperatorItem =>
   ({ ask, defaultAction, hasDefault: Boolean(defaultAction), reversible: true, deadlinePkt: null, ...more });
 const ITEMS = itemsOf({ items: [item('Publish it today?', 'Yes, at 18:00.'), item('Which colour?'), item('Delete the old pages?')], summary: '', recommendedDefault: null });
-const ask = (words: string, { asked = 'Ready.', before = [] as string[], ...more }: { asked?: string; before?: string[]; later?: string[]; isMore?: boolean } = {}) =>
-  answerQuestion(ITEMS, asked, before, words, more)!;
+/** `settledBy`: what the person wrote before to an item, by its number. */
+const ask = (words: string, { asked = 'Ready.', before = [] as string[], later = [] as string[], settledBy = {} as Record<number, string> } = {}) =>
+  answerQuestion(ITEMS.map((one) => ({ ...one, settledBy: settledBy[one.number] ?? null })), asked, before, words, later)!;
 /** What an answer comes to that says "yes" to each of these, with these words. */
 const settled = (words: string, quotes: Record<number, string>) => {
   const reading: AnswerReading = { asksBack: false, items: Object.entries(quotes).map(([number, quote]) => ({ number: Number(number), settled: 'yes', words: quote })) };
@@ -116,9 +117,17 @@ describe('The question', () => {
     });
     expect(text).not.toContain('asked_later');
     expect(answerPrompt(ask('yes', { later: ['Order the banner?'] }))).toContain('"asked_later":["Order the banner?"]');
-    // Only a second message is told that all of it was settled before.
-    const isTold = (more: object) => answerPrompt(ask('what does it cost?', more)).includes('was settled by what the person wrote earlier');
-    expect([isTold({}), isTold({ isMore: true })]).toEqual([false, true]);
+  });
+
+  it('tells apart what earlier words had settled, and only then offers to open it again', () => {
+    const data = (question: AnswerQuestion) => { const text = answerPrompt(question); return JSON.parse(text.slice(text.indexOf('\n') + 1)); };
+    const [first, second] = [ask('blue'), ask('wait, what does it cost?', { before: ['yes to 1'], settledBy: { 1: 'yes to 1' } })];
+    expect(data(second)).toMatchObject({ open: [{ number: 2 }, { number: 3 }], settled_before: [{ number: 1, ask: 'Publish it today?', they_said: 'yes to 1' }] });
+    expect(data(first)).not.toHaveProperty('settled_before');
+    const isTold = [first, second].map((question) => [answerPrompt(question), JSON.stringify(answerSchema(question))].map((text) => text.includes('open_again')));
+    expect(isTold).toEqual([[false, false], [true, true]]);
+    // What they wrote before goes out like all their words.
+    expect(ask('hm', { settledBy: { 1: 'yes, the password is hunter' } }).items[0].settledBy).toBe('yes, the password is [left out]');
   });
 });
 
@@ -137,6 +146,8 @@ describe('The answer of a plan', () => {
   it('settles nothing with a word that was left out, which may be a password and may be "gone"', () => {
     expect(settled('the password is gone', { 1: 'the password is [left out]' })).toEqual({});
     expect(settled('blue, and the password is hunter', { 2: 'blue' })).toEqual({ 2: 'blue' });
+    // Nor with what stands right beside it, since nobody can tell what the clause says.
+    expect(settled('publish it when the password is gone. blue', { 1: 'publish it', 2: 'blue' })).toEqual({ 2: 'blue' });
     expect(settled('the code is 829133', { 1: 'the code is [code]' })).toEqual({ 1: 'the code is [code]' });
   });
 
@@ -168,6 +179,16 @@ describe('The answer of a plan', () => {
   it('is unsure about what it left out', () => {
     expect([...checked(ask('blue'), { asksBack: false, items: [{ number: 2, settled: 'no', words: '' }] })]
       .map(([number, { settled }]) => [number, settled])).toEqual([[1, 'unsure'], [2, 'no'], [3, 'unsure']]);
+  });
+
+  it('opens again only what earlier words had settled, and only when it says so', () => {
+    const said = (settledBy: Record<number, string>, ...settled: AnswerReading['items'][number]['settled'][]) =>
+      [...checked(ask('wait, 1 and 2', { settledBy }), { asksBack: true, items: settled.map((one, i) => ({ number: i + 1, settled: one, words: one === 'yes' ? '1 and 2' : '' })) }).values()]
+        .map((verdict) => verdict.settled);
+    const both = { 1: 'yes to 1', 2: 'blue' };
+    expect(said(both, 'open_again', 'no', 'open_again')).toEqual(['again', 'unsure', 'no']);
+    expect(said(both, 'yes', 'unsure', 'yes')).toEqual(['yes', 'unsure', 'yes']);
+    expect(said({}, 'open_again', 'open_again', 'open_again')).toEqual(['no', 'no', 'no']);
   });
 
   it('counts only when it keeps to the numbers that were asked about', () => {
