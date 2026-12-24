@@ -187,6 +187,8 @@ export class Finder {
       this.deps.warn?.(err);
       if (!this.isAsked) this.finding = { ...this.finding, state: 'failed', note: failedNote(this.finding.foundAt !== null) };
     }
+    // The store can be closed by now, and telling the windows reads it.
+    if (this.isStopped) return;
     this.lookedAt = Date.now();
     this.nextAt = this.lookedAt + Math.max(PAUSE_MS, PAUSE_TIMES * (performance.now() - began));
     this.deps.changed();

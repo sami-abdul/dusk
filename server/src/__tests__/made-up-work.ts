@@ -2,7 +2,7 @@ import { isOperatorRootThread, STARTING_WORKSPACES } from '../config.js';
 import { readWorkProject, readWorkThread, type WorkProject, type WorkThread } from '../t3-host/work-list.js';
 import type { RuntimeConfig, StateGroup, TrackerPullRequest } from '../types.js';
 import type { BoardRow, WorkFacts } from '../workstreams/found/facts.js';
-import type { WorkSource } from '../workstreams/found/source.js';
+import type { Away, WorkSource } from '../workstreams/found/source.js';
 
 /** Made-up lists for the tests, in the shapes that T3 and the trackers send. */
 
@@ -172,12 +172,15 @@ export const scattered = () => facts({
   ],
 });
 
+/** Nothing is away but this. */
+export const away = (these: Partial<Away> = {}): Away => ({ machines: new Set(), tools: new Set(), accounts: new Map(), isNameless: false, ...these });
+
 /** What the server knows, made up. `now` takes what is new, and `more` says the rest of a source otherwise. */
 export function source(given: Partial<WorkFacts> = {}, more: Partial<WorkSource> = {}) {
   let known = given;
   let revision = 0;
   return {
-    facts: () => facts(known), stamp: () => `${revision}`, away: () => ({ machines: new Set<string>(), tools: new Set<string>() }), isRead: () => true, isThere: () => true,
+    facts: () => facts(known), stamp: () => `${revision}`, away: () => away(), isRead: () => true, isThere: () => true,
     asks: () => [], placeOf: () => null, ...more,
     now(news: Partial<WorkFacts>) {
       known = { ...known, ...news };

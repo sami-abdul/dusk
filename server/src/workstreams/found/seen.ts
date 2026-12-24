@@ -17,6 +17,8 @@ export interface Seen {
   board: readonly BoardRow[];
   /** What GitHub calls the person. Without it, a repository of their own reads like one of a client. */
   logins: readonly string[];
+  /** The account that each tool said it with. */
+  accounts: ReadonlyMap<string, string>;
 }
 
 /** The pull requests that a row of the board carries. */
@@ -47,37 +49,48 @@ function boardWith({ workspaces, board }: Pick<WorkFacts, 'workspaces' | 'board'
   ];
 }
 
+/** A machine that cannot be asked now. Nobody knows whether an agent is still at work there. */
+export const unasked = (machine: MachineWork): MachineWork => ({ ...machine, threads: machine.threads.map((thread) => (thread.running ? { ...thread, running: false } : thread)) });
+
 /** The facts, with what was last known of all that sent nothing since the start. */
-function withSeen(facts: WorkFacts, { machines, tools }: Away, seen: Seen): WorkFacts {
+function withSeen(facts: WorkFacts, { machines, tools, accounts, isNameless }: Away, seen: Seen): WorkFacts {
   const before = new Map(seen.machines.map((one) => [one.environmentId, one]));
+  // The rows of another account go as soon as the new one was asked. Until then nobody knows: the person may have signed in to the same one again.
+  const same = new Set([...tools].filter((tool) => !accounts.has(tool) || accounts.get(tool) === seen.accounts.get(tool)));
   return {
     ...facts,
-    me: tools.has('github') ? { ...facts.me, logins: [...new Set([...facts.me.logins, ...seen.logins])] } : facts.me,
+    me: tools.has('github') || isNameless ? { ...facts.me, logins: [...new Set([...facts.me.logins, ...seen.logins])] } : facts.me,
     machines: facts.machines.map((one) => {
       const last = machines.has(one.environmentId) ? before.get(one.environmentId) : undefined;
-      return last ? { ...last, label: one.label } : one;
+      return last ? { ...unasked(last), label: one.label } : one;
     }),
-    board: tools.size ? boardWith(facts, seen.board, tools) : facts.board,
+    board: tools.size ? boardWith(facts, seen.board, same) : facts.board,
   };
 }
 
 const MACHINE = 'machine:';
-/** Each part by the name that it is stored under. A machine comes before its threads. */
-const partsOf = ({ machines, board, logins }: Seen): (readonly [source: string, list: readonly unknown[]])[] => [
-  ['board', board], ['logins', logins], ...machines.map(({ threads, ...machine }) => [`${MACHINE}${machine.environmentId}`, [machine, ...threads]] as const),
+/** A machine before its threads. A title that the settings file keeps out of Dusk is never stored. */
+function* linesOf({ threads, ...machine }: MachineWork, leftOut: WorkFacts['leftOut']): Generator<unknown> {
+  yield machine;
+  for (const thread of threads) if (!leftOut(thread.title)) yield thread;
+}
+
+/** Each part by the name that it is stored under. */
+const partsOf = ({ machines, board, logins, accounts }: Seen, leftOut: WorkFacts['leftOut']): (readonly [source: string, list: Iterable<unknown>])[] => [
+  ['board', board], ['logins', logins], ['accounts', accounts], ...machines.map((machine) => [`${MACHINE}${machine.environmentId}`, linesOf(machine, leftOut)] as const),
 ];
 
 function read(stored: ReadonlyMap<string, unknown[]>): Seen {
   const machines = [...stored].filter(([source]) => source.startsWith(MACHINE)).map(([, list]) => {
     const [machine, ...threads] = list as [Omit<MachineWork, 'threads'>, ...MachineWork['threads']];
-    // Nobody knows whether an agent is still at work there.
-    return { ...machine, threads: threads.map((thread) => ({ ...thread, running: false })) };
+    return { ...machine, threads };
   });
-  return { machines, board: (stored.get('board') ?? []) as BoardRow[], logins: (stored.get('logins') ?? []) as string[] };
+  const [board, logins, accounts] = ['board', 'logins', 'accounts'].map((source) => stored.get(source) ?? []);
+  return { machines, board: board as BoardRow[], logins: logins as string[], accounts: new Map(accounts as [string, string][]) };
 }
 
 /** A long list as text, a piece at a time: one machine can have thousands of threads. */
-function* asText(all: readonly unknown[]): Slices<string> {
+function* asText(all: Iterable<unknown>): Slices<string> {
   const lines: string[] = [];
   yield* each(all, (one) => { lines.push(JSON.stringify(one)); }, 100);
   return `[${lines.join(',')}]`;
@@ -86,6 +99,7 @@ function* asText(all: readonly unknown[]): Slices<string> {
 /** Remembers what the last look knew, and stores it now and then. */
 export class Memory {
   private seen?: Seen;
+  private leftOut: WorkFacts['leftOut'] = () => false;
   private sources = '';
   private storedAt = 0;
 
@@ -93,16 +107,19 @@ export class Memory {
 
   /** The facts of a look, with all that is missing in them. They are remembered for the next one. */
   complete(facts: WorkFacts, away: Away): WorkFacts {
-    const all = away.machines.size + away.tools.size > 0 ? withSeen(facts, away, this.seen ?? read(this.saved.seen())) : facts;
-    this.seen = { machines: all.machines, board: all.board, logins: all.me.logins };
+    const isWhole = away.machines.size + away.tools.size === 0 && !away.isNameless;
+    const before = isWhole ? null : this.seen ?? read(this.saved.seen());
+    const all = before ? withSeen(facts, away, before) : facts;
+    this.leftOut = facts.leftOut;
+    this.seen = { machines: all.machines, board: all.board, logins: all.me.logins, accounts: new Map([...before?.accounts ?? [], ...away.accounts]) };
     return all;
   }
 
-  /** Stores it when that is long ago, and at once when a machine or a tool came or went, since nothing is kept of one that went. */
+  /** Stores it when that is long ago, and at once when a machine, a tool or an account came or went, since nothing is kept of one that went. */
   async store(isOver: () => boolean): Promise<void> {
     if (!this.seen) return;
-    const parts = partsOf(this.seen);
-    const sources = JSON.stringify([...parts.map(([source]) => source), ...new Set(this.seen.board.map(({ tracker }) => tracker))]);
+    const parts = partsOf(this.seen, this.leftOut);
+    const sources = JSON.stringify([...parts.map(([source]) => source), ...new Set(this.seen.board.map(({ tracker }) => tracker)), ...this.seen.accounts]);
     if (sources === this.sources && Date.now() < this.storedAt + this.everyMs) return;
     [this.sources, this.storedAt] = [sources, Date.now()];
     for (const [source, list] of parts) {
@@ -116,7 +133,7 @@ export class Memory {
   /** The same at once, before the store closes. */
   storeNow(): void {
     if (!this.seen) return;
-    const parts = partsOf(this.seen);
+    const parts = partsOf(this.seen, this.leftOut);
     for (const [source, list] of parts) this.saved.keepSeen(source, atOnce(asText(list)));
     this.saved.forgetSeen(parts.map(([source]) => source));
   }
