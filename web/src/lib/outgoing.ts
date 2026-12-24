@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { sha256Hex } from '@dusk/shared';
+import { askTextHash } from '@dusk/shared';
 import { newTryId } from './access-api';
 import type { api } from './api';
 import type { InboxCard } from './types';
@@ -50,8 +50,8 @@ export interface Outgoing {
 }
 
 /** What an open card asks now. The words belong to it, because an agent can change them under one ID. */
-export const askOf = ({ askMessageId, body }: Pick<InboxCard, 'askMessageId' | 'body'>): string =>
-  `${askMessageId ?? ''}/${sha256Hex(body)}`;
+export const askOf = (card: Pick<InboxCard, 'askMessageId' | 'body' | 'metadata'>): string =>
+  `${card.askMessageId ?? ''}/${askTextHash(card)}`;
 
 const PREFIX = 'ci.message.';
 /** What the browser had no room for. It lasts as long as the page. */

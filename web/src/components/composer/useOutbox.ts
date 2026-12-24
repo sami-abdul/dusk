@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { sha256Hex } from '@dusk/shared';
+import { askTextHash } from '@dusk/shared';
 import {
   parseStoredDraft,
   questionsOf,
@@ -72,7 +72,7 @@ export function useOutbox(card: InboxCard, decision: Pick<DecisionDraftState, 'd
   const source = card.metadata?.environment as Source | undefined;
 
   const enqueue = ({ text, outgoingText, expectedAskMessageId, expectedItems, attachments, decisions, files }: QueueDispatchPayload) => {
-    const about = { expectedAskMessageId, expectedTextHash: sha256Hex(card.body), attachments };
+    const about = { expectedAskMessageId, expectedTextHash: askTextHash(card), attachments };
     const id = send({
       cardId: card.id,
       title: cardToastRef(card).cardTitle ?? '',

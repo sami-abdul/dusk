@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { getNativeUserInputQuestionsHash, readCardDraft, sha256Hex, writeCardDraft } from '@/lib/draft-store';
+import { askTextHash } from '@dusk/shared';
+import { getNativeUserInputQuestionsHash, readCardDraft, writeCardDraft } from '@/lib/draft-store';
 import type { DecisionChoice, DecisionSelection } from '@/lib/api';
 import type { InboxCard } from '@/lib/types';
 import {
@@ -32,7 +33,7 @@ import {
  * closed one, whose text arrives cut short.
  */
 const questionOf = (card: InboxCard | null): string | null =>
-  card?.status === 'open' && card.metadata?.environment ? sha256Hex(card.body) : null;
+  card?.status === 'open' && card.metadata?.environment ? askTextHash(card) : null;
 
 function readStored(card: InboxCard, question: string | null): DecisionDraft {
   const askMessageId = card.askMessageId ?? null;

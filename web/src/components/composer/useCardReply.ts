@@ -14,6 +14,7 @@ import { writeStored, type DecisionDraftState } from '@/components/decision/useD
 import type { DraftLaterActivity } from '@dusk/shared';
 import { api, ApiError, type DecisionSelection, type ExpectedReplyItem } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
+import type { Source } from '@/lib/environments-api';
 import { canReach, unreachable } from '@/lib/reach';
 import {
   fileKey,
@@ -818,7 +819,8 @@ export function useCardReply({
   const maxChars = maxCharsWith(decision.selections.length);
 
   // The agent can ask something else on this card in the moment before a press. That press was for what stood here before.
-  const asks = useMemo(() => JSON.stringify([askId, card.body, card.items]), [askId, card.body, card.items]);
+  const words = (card.metadata?.environment as Partial<Source> | undefined)?.textHash ?? card.body;
+  const asks = useMemo(() => JSON.stringify([askId, words, card.items]), [askId, words, card.items]);
   const onScreen = useRef({ cardId: card.id, asks, since: -Infinity });
   useLayoutEffect(() => {
     const before = onScreen.current;

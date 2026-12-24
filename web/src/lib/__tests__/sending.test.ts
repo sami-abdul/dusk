@@ -147,6 +147,20 @@ describe('a message from the Inbox', () => {
     expect(page.toast.error).not.toHaveBeenCalled();
   });
 
+  it('leaves once the page has the state that its answer brought, whatever the page makes of it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const page = await openWindow();
+    page.stop();
+    const stood: string[][] = [];
+    page.startSending(() => {
+      stood.push(waiting(page));
+      throw new Error('This view broke.');
+    });
+    write(page, 'Red');
+    await pass(60_000);
+    expect([stood, waiting(page), words()]).toEqual([[['Red']], [], ['Red']]);
+  });
+
   it('is tried every thirty seconds in the end', async () => {
     answers = Array.from({ length: 9 }, () => away);
     write(await openWindow(), 'Red');
