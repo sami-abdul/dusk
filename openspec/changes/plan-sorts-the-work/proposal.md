@@ -4,7 +4,7 @@ Rules can tie a repository to a thread by a name or an issue key. They cannot kn
 
 ## What Changes
 
-- The plan that the person let sort their work gets the rules' list as a first guess, once for each look, and gives back which rows belong together, what each is called and which group each is in. No other plan stands in for it.
+- The plan that the person let sort their work gets the rules' list as a first guess and gives back which rows belong together, what each is called and which group each is in. No other plan stands in for it.
 - It gets names and numbers only: titles of threads, tasks and pull requests, names of groups, workstreams, projects and repositories, and how much is open in each. No message, link, address, sign-in name, folder or ID of ours goes along. A group that the person hid stays out, and a ceiling holds the size.
 - Its answer is checked like a stranger's. What is wrong in it falls back to the rules row by row, so one bad row costs one row.
 - What the settings file names itself stays in its group, nothing crosses the border of an isolated one, two clients never share a row, and what the person changed is settled before the plan is asked.
@@ -22,4 +22,4 @@ Rules can tie a repository to a thread by a name or an issue key. They cannot kn
 
 - `server/src/workstreams/found/`: the question, the check of the answer, the last answer laid over today's list, the one way to ask, and one function for what the settings file names itself, which cards can share
 - `server/src/services/automation-llm.ts`: an answer with words around it, or one that breaks off, reaches the caller's own check. Tidying refuses such an answer as before.
-- `server/src/workstreams/found/service.ts` calls it. That is part of `find-workstreams`.
+- When it is asked comes with `plan-asked-by-the-finder`.
