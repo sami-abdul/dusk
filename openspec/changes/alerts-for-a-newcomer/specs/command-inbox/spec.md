@@ -28,6 +28,7 @@ In setup, in Settings and on a phone, one press SHALL lead to the browser's own 
 - **WHEN** Edge or Chrome asks with a crossed-out bell beside the address alone, and tells the page after some seconds that nobody answered
 - **THEN** the page names that bell
 - **AND** when the person allows notifications there later, alerts turn on and the test alert comes with no further press
+- **AND** a person who comes back when the bell is gone reads that they turn alerts on again, which brings it back
 
 #### Scenario: The question was clicked away
 - **WHEN** the person clicks the browser's question away and presses the button again

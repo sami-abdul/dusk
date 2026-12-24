@@ -247,7 +247,7 @@ describe('alerts in this browser', () => {
     expect(text().includes('beside the address')).toBe(sign !== '');
     await act(async () => questions[0]('default'));
     expect(text()).toContain('Off. Nothing appears in this browser.');
-    expect(text()).toContain(`Your browser asked and got no answer. ${sign ? `If you saw no question, press the ${sign} beside the address and allow notifications there. Otherwise turn` : 'Turn'} alerts on again and choose Allow.`);
+    expect(text()).toContain(`Your browser asked and got no answer. ${sign ? `If you see a ${sign} beside the address, press it and allow notifications there. If not, turn` : 'Turn'} alerts on again and choose Allow.`);
     expect(isOn('browser-alerts')).toBe(false);
     expect(subscribe).not.toHaveBeenCalled();
   });

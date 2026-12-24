@@ -85,8 +85,9 @@ export function alertStateText(state: BrowserAlertState): string {
 export const ALERTS_STOPPED = 'Alerts stopped coming to this browser. Turn them on again.';
 
 /**
- * What stands beside the address when no question does. Edge asks with it alone for many a page, Chrome
- * for a person who often says no, and Firefox puts a question there that was clicked away.
+ * What stands beside the address when no question does. Edge asks with it alone for many a page, and takes
+ * it away after a while. Chrome does so for a person who often says no, and Firefox puts a question there
+ * that was clicked away.
  */
 function signOfTheQuestion(): string | null {
   const { device, browser } = thisDevice();
@@ -107,7 +108,7 @@ export function asks(): AlertMessage {
 
 export function noAnswer(): AlertMessage {
   const sign = signOfTheQuestion();
-  return high(`Your browser asked and got no answer. ${sign ? `If you saw no question, press the ${sign} beside the address and allow notifications there. Otherwise turn` : 'Turn'} alerts on again and choose Allow.`);
+  return high(`Your browser asked and got no answer. ${sign ? `If you see a ${sign} beside the address, press it and allow notifications there. If not, turn` : 'Turn'} alerts on again and choose Allow.`);
 }
 
 export const SIGNS_UP = ok('Your browser signs up for alerts. The first time can take half a minute.');
