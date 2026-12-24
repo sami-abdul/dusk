@@ -1,38 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { ClosedByWords, StoredAnsweredDecisionsState } from '@dusk/shared/decisions';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AnswerQuestion, AnswerReading, ReadAnswer } from '../answers/question.js';
 import { SyncEngine } from '../sync.js';
 import type { InboxCard } from '../types.js';
-import { at, cleanUp, fakeT3, startInbox, type FakeT3, type Inbox } from './fixtures/one-thread.js';
+import { askCard, item, plan } from './fixtures/answers.js';
+import { at, cleanUp, fakeT3, startInbox, type Inbox } from './fixtures/one-thread.js';
 
 afterEach(cleanUp);
-
-/** A plan that answers when the test says so. */
-function plan() {
-  const asked: { question: AnswerQuestion; signal: AbortSignal; answer: (reading: AnswerReading | null) => void }[] = [];
-  const readAnswer: ReadAnswer = (question, signal) => new Promise((answer) => { asked.push({ question, signal, answer }); });
-  /** Answers the newest question: these items are settled by these words, and the rest is not. */
-  const says = (settled: Record<number, string>, { rest = 'no' as 'no' | 'unsure', asksBack = false } = {}) => {
-    const { question, answer } = asked.at(-1)!;
-    answer({ asksBack, items: question.items.map(({ number }) => (
-      number in settled ? { number, settled: 'yes', words: settled[number] } : { number, settled: rest, words: '' })) });
-  };
-  return { asked, readAnswer, says };
-}
-
-const item = (ask: string, defaultAction = '') => ({ ask, defaultAction, hasDefault: Boolean(defaultAction), reversible: true, deadlinePkt: null });
-const THREE = [item('Accept A, B and C', ''), item('Send it to Dana Reyes?', 'I keep it.'), item('Sign in to the shop once')];
-const NEEDS = 'Ready.\n\nNEEDS YOU\n1. Accept A, B and C\n2. Send it to Dana Reyes?\n3. Sign in to the shop once';
-
-/** The card this device's reader files for the thread's ask. */
-const filed = (t3: FakeT3, over: Partial<InboxCard> = {}): never => ({
-  fingerprint: 'ask-' + (over.askMessageId ?? t3.askId), kind: 'auth_grant', workspace: 'general', priority: 'normal', basePriority: 'normal', score: 50,
-  status: 'open', title: 'The contract', summary: 'Accept A, B and C', body: NEEDS, recommendedDefault: null, defaultDeadlinePkt: null,
-  reversibleDefault: false, items: THREE, threadId: 'thread-1', threadTitle: 'The contract', threadLink: null, sourceRef: 't3:thread-1', sender: null,
-  channel: 'T3 Thread', buriedTurns: 0, askCreatedAt: at(2), snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [],
-  askMessageId: t3.askId, metadata: {}, ...over,
-}) as never;
 
 /** Dusk on the computer whose T3 asks, with a plan that can read. */
 async function laptop(over: Partial<InboxCard> = {}, withPlan = true) {
@@ -41,7 +15,7 @@ async function laptop(over: Partial<InboxCard> = {}, withPlan = true) {
   // The history here holds no thread, and a read of it would take the card for one of a thread that is gone.
   vi.spyOn(SyncEngine.prototype, 'weighAgain').mockReturnValue();
   const inbox = await startInbox(t3, { own: true, ...(withPlan ? { readAnswer: reads.readAnswer } : {}) });
-  const { card } = inbox.store.upsertCard(filed(t3, over));
+  const { card } = inbox.store.upsertCard(askCard({ askMessageId: t3.askId, askCreatedAt: at(2), ...over }));
   return { t3, inbox, reads, ...about(inbox, card.id) };
 }
 
@@ -189,7 +163,7 @@ describe('The person goes on while their words are read, or after they closed th
     // The agent may have gone on with the words in the meantime.
     const revision = (now().metadata.answeredDecisions as StoredAnsweredDecisionsState).revisions![1];
     expect(await press(1, 'override', 90_000, { expectedPriorAnsweredAt: revision }))
-      .toMatchObject({ status: 409, error: expect.stringContaining('closed with what you wrote: “all of it, I am signed in too”') });
+      .toMatchObject({ status: 409, error: expect.stringContaining('You wrote “all of it, I am signed in too” meanwhile') });
     expect(t3.answers()).toHaveLength(1);
 
     // Pressed right after them, on a page that had not heard of it yet.
@@ -197,6 +171,33 @@ describe('The person goes on while their words are read, or after they closed th
     expect(answered()).toEqual([[1, 'words', 'all of it'], [2, 'override', 'no'], [3, 'words', 'I am signed in too']]);
     expect(now().status).toBe('done');
     expect(closedBy()).toBeUndefined();
+  });
+
+  it('sends no older answer after newer words, whatever a plan made of those', async () => {
+    const { inbox, t3, reads, reply, press, now } = await laptop();
+    await reply('wait with everything until tomorrow', { markDone: false });
+    reads.says({});
+    const waited = { waitedMs: 20 * 60_000, markDone: false };
+    const refused = (words: string) => ({ status: 409, dispatchFailedBeforeDelivery: true, error: expect.stringContaining(`You wrote “${words}” meanwhile`) });
+    expect(await reply('yes, send it', waited)).toMatchObject(refused('wait with everything until tomorrow'));
+    expect(await press(1, 'approve', waited.waitedMs)).toMatchObject(refused('wait with everything until tomorrow'));
+    // The same for words that were typed in T3.
+    inbox.answers.look(now(), [{ messageId: 'typed', text: 'no, keep it', at: new Date().toISOString() }]);
+    expect(await reply('yes, send it', waited)).toMatchObject(refused('no, keep it'));
+    expect(t3.answers()).toHaveLength(1);
+    expect(await reply('yes, send it now', { markDone: false, waitedMs: 0 })).toMatchObject({ status: 200 });
+  });
+
+  it('sends what waited together in its order, and older words not after a newer press', async () => {
+    const { t3, reply, press } = await laptop();
+    const ago = (seconds: number) => 20 * 60_000 - seconds * 1000;
+    expect(await reply('accept on all', { waitedMs: ago(0), markDone: false })).toMatchObject({ status: 200 });
+    expect(await reply('and take Friday', { waitedMs: ago(2), markDone: false })).toMatchObject({ status: 200 });
+    expect(await press(1, 'override', ago(4))).toMatchObject({ status: 200 });
+    expect(await press(2, 'override', 0)).toMatchObject({ status: 200 });
+    // One press says nothing of the item of another. Written words may.
+    expect(await reply('do not sign in there', { waitedMs: ago(6), markDone: false })).toMatchObject({ status: 409 });
+    expect(t3.answers()).toHaveLength(4);
   });
 
   it('takes a second message on a card that the first one closed, and opens it for a question back', async () => {
