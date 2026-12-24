@@ -82,7 +82,8 @@ export type WhatsAppReadFailure =
   | { ok: false; reason: 'schema_mismatch'; missing: string[] }
   | { ok: false; reason: 'unreadable'; error: string };
 
-export type WhatsAppRead<T> = { ok: true; value: T } | WhatsAppReadFailure;
+/** `namesLocked`: WhatsApp has a file with names locked, so some may be missing. */
+export type WhatsAppRead<T> = { ok: true; value: T; namesLocked?: true } | WhatsAppReadFailure;
 
 export interface WhatsAppMacAdapter {
   readonly platform: NodeJS.Platform;
@@ -346,7 +347,7 @@ export interface WhatsAppMacOptions {
 
 /** The user's own IDs change only with their account. */
 const USER_IDS_KEPT_MS = 3_600_000;
-/** How long a read counts in which something about the names could not be read. */
+/** How long an answer counts that lacks names or the user's own IDs. */
 const INCOMPLETE_KEPT_MS = 60_000;
 /** So many reads in a row wait for a name file that WhatsApp has locked. Then the chats are read without it. */
 const NAMES_WAIT_READS = 3;
@@ -357,7 +358,7 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
   const open = options.open ?? (async (file: string) => (await fs.promises.open(file, 'r')).close());
   const guardedOpen = createGuardedOpen(() => open(paths.dbPath));
   const nextTo = NAMES_DB_NAMES.map((name) => path.join(path.dirname(paths.dbPath), name));
-  let cache: { key: string; value: WhatsAppConversation[]; until: number } | null = null;
+  let cache: { key: string; user: string; until: number; result: WhatsAppRead<WhatsAppConversation[]> } | null = null;
   let user: { ids: Ids; until: number } | null = null;
   let locked = 0;
 
@@ -429,7 +430,8 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
         chatIds === null ? '*' : [...chatIds].sort().join(','), Math.floor(sinceMs / 3_600_000), perChat,
       ].join('|');
       // Before the first read nothing here looks at the file: macOS may still have to ask about it.
-      if (cache && Date.now() < cache.until && cache.key === keyNow()) return { ok: true, value: cache.value };
+      const last = cache;
+      if (last && Date.now() < last.until && last.key === keyNow() && last.user === JSON.stringify(await userIds())) return last.result;
       let key = '';
       let own: Ids = { linked: '', phone: '' };
       let isComplete = true;
@@ -462,8 +464,8 @@ export function createWhatsAppMacAdapter(options: WhatsAppMacOptions = {}): What
       }, false, async () => { own = await userIds(); });
       // The names that are stored are better than none, so this read waits like one of the chats themselves.
       if (result.ok && !isComplete && locked < NAMES_WAIT_READS) return { ok: false, reason: 'busy' };
-      const until = isComplete && (own.linked || own.phone) ? Infinity : Date.now() + INCOMPLETE_KEPT_MS;
-      cache = result.ok ? { key, value: result.value, until } : null;
+      if (result.ok && !isComplete) result.namesLocked = true;
+      cache = result.ok ? { key, user: JSON.stringify(own), until: isComplete ? Infinity : Date.now() + INCOMPLETE_KEPT_MS, result } : null;
       return result;
     },
   };

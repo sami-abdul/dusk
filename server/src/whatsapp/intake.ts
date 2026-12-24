@@ -51,7 +51,8 @@ export class WhatsAppIntake {
   private lastFailure: WhatsAppReadFailure | null = null;
   private lastFailureAt: string | null = null;
   private lastReadAt: string | null = null;
-  private olderAreNamed = false;
+  /** Reads that are left to name the older conversations. */
+  private olderReads = 5;
 
   constructor(
     private readonly store: Store,
@@ -181,13 +182,13 @@ export class WhatsAppIntake {
     this.lastFailure = null;
     this.lastReadAt = new Date(nowMs).toISOString();
     const items = result.value.map((conversation) => this.toItem(conversation));
-    if (!this.olderAreNamed) this.olderAreNamed = await this.nameOlder(new Set(items.map(({ id }) => id)));
+    if (this.olderReads > 0) this.olderReads = (await this.nameOlder(new Set(items.map(({ id }) => id)))) ? 0 : this.olderReads - 1;
     return { items, ok: true };
   }
 
   /**
    * Earlier versions took WhatsApp's own notes and numbers for names. The conversations of the last week get the right
-   * ones as they are read. This gives them to the older ones, once after each start. False when they could not be read.
+   * ones as they are read. This gives them to the older ones, once after each start. False when they could not be read yet.
    */
   private async nameOlder(read: ReadonlySet<string>): Promise<boolean> {
     const isOlder = (item: CommsItem) => !read.has(item.id) && hasUnnamed(item);
@@ -195,7 +196,7 @@ export class WhatsAppIntake {
       .map(({ conversationKey }) => conversationKey!.slice(WHATSAPP_MAC_KEY_PREFIX.length));
     if (chatIds.length === 0) return true;
     const result = await this.adapter.readConversations(chatIds, 0, MESSAGES_PER_CHAT);
-    if (!result.ok) return false;
+    if (!result.ok || result.namesLocked) return false;
     const named = new Map(result.value.map((conversation) => [itemId(conversation.chat.id), this.toItem(conversation)]));
     // The user can have archived one or taken it out during the read, so they are taken from the store again.
     for (const item of this.store.commsByConversationPrefix(WHATSAPP_MAC_KEY_PREFIX).filter(isOlder)) {

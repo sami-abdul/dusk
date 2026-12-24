@@ -143,7 +143,10 @@ describe('Whom a message in a group speaks to', () => {
     `${riley} can you print the posters?`, `Hi ${riley}, can you print them?`, `Good morning ${riley} are they ready?`, `Can you print them, ${riley}?`,
     `Thanks ${riley}`, `The deck is ready, ${riley} can you print it?`, `Done.\n${riley} please check`, `[Photo] ${riley} for you`, `${riley} ${lee} who is there?`,
     `All good 👍 ${riley} go ahead`, `The posters are ready\n${riley} bring them to the office`, `Thank you so much ${riley}`, `${riley} is it ready?`,
-    `Can you print these ${riley}?`, `Ok ${riley} did you print them?`,
+    `Can you print these ${riley}?`, `Ok ${riley} did you print them?`, `Please let me know, ${riley}`, `Please let me know ${riley}`, `Can you give me a call, ${riley}?`,
+    `Thanks for that ${riley}, can you print it?`, `${riley} and ${lee} can you print them?`, `${riley} and Sam, can you print them?`, `${riley} is the deck ready?`,
+    `${riley} I need the file, can you send it?`, `${riley} need the file, can you send it?`, `${riley} fixed it, thanks`, `${riley} the van is broken, can you call them?`,
+    `Kindly ${riley} share the file`, `Any update ${riley}?`, `Is it ready ${riley}?`, `Good to know ${riley}`, `${riley} or ${lee} can you print it?`,
   ])('to somebody else: %s', (text) => expect(to(text)).toBe('others'));
 
   it.each([`${user} can you print them?`, `I asked ${user} to print them`, `${riley} and ${user}, who is there?`])(
@@ -155,7 +158,18 @@ describe('Whom a message in a group speaks to', () => {
     `Write to info${riley}.example`, 'Who is there?', `The posters are from ${riley}`, `Can ${riley} bring them?`, `Did ${riley} send you the file?`,
     `If ${riley} is late, can you start without them?`, `Tomorrow ${riley} is away, can you drive?`, `${riley} is late, can you start?`,
     `${riley}'s van broke down, can you drive?`, `${riley} and I are late, can you start?`, `${riley} won't come. Can you drive?`, `Have you paid ${riley}?`,
+    `${riley} has the keys, can you open the door?`, `${riley} and ${lee} are late, can you start?`, `${riley} and Sam are late, can you start?`,
+    `${riley} broke the van, can you drive?`, `${riley} just called, can you ring back?`, `${riley} and ${lee} have the keys, can you open the door?`,
+    `${riley} is the one with the keys, can you open the door?`, `${riley} did it, can you check?`, `I gave the keys to ${riley}, can you open the door?`,
+    `Can you ask ${riley}, ${lee}?`, `Can you ask ${riley}, ${lee} and Sam?`, `Can you ask Sam & ${riley}?`, `Puoi chiedere a ${riley}?`, `${riley} ko bata do, will you?`,
+    `Thanks ${riley}! Can somebody send me the file?`, `Thanks ${riley}. Anyone up for lunch?`, `Can you bring ${riley}?`, `Can you pick up ${riley}?`, `Is it ${riley}?`,
+    `Where's ${riley}?`, `Can your team call ${riley}?`, `Who brings it, ${riley} or ${lee}?`, `${riley} brings the van. Can you bring the food?`,
   ])('to everybody: %s', (text) => expect(to(text)).toBeUndefined());
+
+  it('takes no longer for a long message', () => {
+    expect(to(`${'The posters are ready and '.repeat(20_000)}here. ${riley} can you bring them?`)).toBe('others');
+    expect(to(`${`${riley} and then `.repeat(4_000)}`)).toBe('others');
+  });
 
   it('to nobody who is known, when an ID could be the user', () => {
     expect(speaksTo(`${riley} can you print them?`, () => null)).toBeUndefined();
@@ -243,27 +257,32 @@ describe('Names of people in a group', () => {
     const reader = adapter();
     const read = async () => {
       const result = await reader.readConversations([GROUP], 0, 40);
-      return result.ok ? result.value[0].messages[0].sender : result.reason;
+      return result.ok ? `${result.value[0].messages[0].sender}${result.namesLocked ? ', for now' : ''}` : result.reason;
     };
-    expect([await read(), await read(), await read()]).toEqual(['busy', 'busy', 'Group member 0001']);
+    expect([await read(), await read(), await read()]).toEqual(['busy', 'busy', 'Group member 0001, for now']);
     whatsapp.close();
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
     expect(await read()).toBe('Riley Chen');
   });
 
-  it('looks for the IDs of the user again soon when they could not be read', async () => {
+  it('looks for the IDs of the user again soon when they could not be read, and reads the chats again only for new ones', async () => {
     build({ members: [[linked(1) + LID, 'Riley']], said: [[1, `@${linked(9)} can you print them?`, 5]] });
-    const userIds = vi.fn(async () => USER).mockResolvedValueOnce({ linked: '', phone: '' });
-    const reader = adapter({ userIds });
+    const none = { linked: '', phone: '' };
+    const userIds = vi.fn(async () => USER).mockResolvedValueOnce(none).mockResolvedValueOnce(none);
+    const open = vi.fn(async () => {});
+    const reader = adapter({ userIds, open });
     const text = async () => {
       const result = await reader.readConversations([GROUP], 0, 40);
       return result.ok && result.value[0].messages[0].text;
     };
-    expect(await text()).toBe(`@${linked(9)} can you print them?`);
-    expect(await text()).toBe(`@${linked(9)} can you print them?`);
+    const unknown = `@${linked(9)} can you print them?`;
+    expect([await text(), await text()]).toEqual([unknown, unknown]);
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
+    expect([await text(), await text()]).toEqual([unknown, unknown]);
+    expect([userIds.mock.calls.length, open.mock.calls.length]).toEqual([2, 1]);
+    vi.setSystemTime(Date.now() + 61_000);
     expect([await text(), await text()]).toEqual(['@You can you print them?', '@You can you print them?']);
-    expect(userIds).toHaveBeenCalledTimes(2);
+    expect([userIds.mock.calls.length, open.mock.calls.length]).toEqual([3, 2]);
   });
 
   it('reads again when only the contacts changed', async () => {
@@ -315,7 +334,9 @@ describe('Stored conversations of a group', () => {
   beforeEach(() => { store = new Store(':memory:'); });
   afterEach(() => store.close());
 
-  const riley: MadeUp = { members: [[linked(1) + LID, CODE], [linked(2) + LID, 'Lee Okafor']], ownNames: [[linked(1) + LID, 'Riley']] };
+  const riley: MadeUp = {
+    members: [[linked(1) + LID, CODE], [linked(2) + LID, 'Lee Okafor'], [linked(3) + LID, 'Alex Kim']], ownNames: [[linked(1) + LID, 'Riley']],
+  };
 
   /** Reads as a sync does, with a fresh start each time unless `intake` is given. */
   async function collect(options: { userIds?: WhatsAppMacOptions['userIds']; team?: string[]; intake?: WhatsAppIntake } = {}): Promise<WhatsAppIntake> {
@@ -339,18 +360,23 @@ describe('Stored conversations of a group', () => {
     expect(await verdict([[2, 'Can somebody send me the file?', 9], [2, toRiley, 5]])).toBe('for_someone_else');
     expect(await verdict([[2, toRiley, 5], [1, 'Thanks, will do', 4]])).toBe('acknowledged');
     expect(await verdict([[2, `Thanks @${linked(1)}!`, 5]])).toBe('for_someone_else');
+    // They have the first name of the user.
+    expect(await verdict([[2, `@${linked(3)} can you print the posters?`, 5]])).toBe('for_someone_else');
   });
 
-  it('waits on the user when a message is for them, for everybody, or was before', async () => {
-    const [toUser, toRiley] = [`@${linked(9)} can you send me the file?`, `@${linked(1)} can you print the posters?`];
-    expect(await verdict([[2, toUser, 5]])).toBe('needs_reply');
-    expect(await verdict([[2, toUser, 9], [1, toRiley, 5]])).toBe('needs_reply');
-    expect(await verdict([[2, `@${linked(9)} the file is broken`, 9], [1, toRiley, 5]])).toBe('needs_reply');
-    expect(await verdict([[2, 'Alex, can you send me the file?', 9], [1, toRiley, 5]])).toBe('needs_reply');
-    expect(await verdict([[2, toRiley, 9], [1, 'Can somebody send me the file?', 5]])).toBe('needs_reply');
-    expect(await verdict([[2, toUser, 9], [null, 'Here it is, sent the file', 8], [1, toRiley, 5]])).toBe('for_someone_else');
-    expect(await verdict([[2, `Thanks @${linked(9)}!`, 5]])).toBe('acknowledged');
-  });
+  const toUser = `@${linked(9)} can you send me the file?`;
+  const toRiley = `@${linked(1)} can you print the posters?`;
+  it.each<[about: string, said: Said[], verdict: string]>([
+    ['asked by a mention', [[2, toUser, 5]], 'needs_reply'],
+    ['asked by a mention before', [[2, toUser, 9], [1, toRiley, 5]], 'needs_reply'],
+    ['told by a mention before', [[2, `@${linked(9)} the file is broken`, 9], [1, toRiley, 5]], 'needs_reply'],
+    ['asked by name before', [[2, 'Alex, can you send me the file?', 9], [1, toRiley, 5]], 'needs_reply'],
+    ['asked by name after a thanks to somebody else', [[2, `Thanks @${linked(1)}! Alex, can you send me the file today?`, 5]], 'needs_reply'],
+    ['asked by name before a word to somebody else', [[2, `Alex, can you send me the file? @${linked(1)} please print the posters`, 9], [1, 'Will do', 5]], 'needs_reply'],
+    ['asked with everybody', [[2, toRiley, 9], [1, 'Can somebody send me the file?', 5]], 'needs_reply'],
+    ['who has answered already', [[2, toUser, 9], [null, 'Here it is, sent the file', 8], [1, toRiley, 5]], 'for_someone_else'],
+    ['who is thanked', [[2, `Thanks @${linked(9)}!`, 5]], 'acknowledged'],
+  ])('knows the turn of the user %s', async (_about, said, expected) => expect(await verdict(said)).toBe(expected));
 
   it('takes a mention for the user while nobody can tell, and never one of somebody who writes there', async () => {
     const userIds = async () => ({ linked: '', phone: '' });
@@ -358,14 +384,17 @@ describe('Stored conversations of a group', () => {
     expect(await verdict([[1, 'Morning', 9], [2, `@${linked(1)} can you print them?`, 5]], { userIds })).toBe('for_someone_else');
   });
 
-  it('keeps a teammate who is known only by the name they gave themselves', async () => {
-    const said: Said[] = [[2, 'Can you send me the file?', 9], [1, 'Sent the file', 5]];
-    expect(await verdict(said, { team: ['Riley'] })).toBe('handled_by_team');
-    // Their answer counts, and what they ask somebody else does not.
-    expect(await verdict([[2, 'Can you send me the file?', 9], [1, `@${linked(2)} sent the file. Can you check it?`, 5]], { team: ['Riley'] })).toBe('for_someone_else');
-    expect(await verdict([[1, `@${linked(9)} the file is broken`, 9], [2, `@${linked(1)} can you print the posters?`, 5]], { team: ['Riley'] })).toBe('needs_reply');
-    expect(isTeammate('~Riley', ['Riley'])).toBe(true);
-    expect(isTeammate('~Riley Chen', ['Riley'])).toBe(false);
+  it.each<[about: string, said: Said[], verdict: string]>([
+    ['answers', [[2, 'Can you send me the file?', 9], [1, 'Sent the file', 5]], 'handled_by_team'],
+    ['answers, and asks somebody else', [[2, 'Can you send me the file?', 9], [1, `Sent the file. @${linked(2)} can you check it?`, 5]], 'for_someone_else'],
+    ['told the user something', [[1, `@${linked(9)} the file is broken`, 9], [2, toRiley, 5]], 'needs_reply'],
+    ['comes back to the user once all is settled', [[2, 'Can you send me the file?', 9], [null, 'Sent the file', 8], [1, `@${linked(9)} the file is broken`, 5]], 'needs_reply'],
+  ])('knows a teammate only by the name they gave themselves, who %s', async (_about, said, expected) => {
+    expect(await verdict(said, { team: ['Riley'] })).toBe(expected);
+  });
+
+  it('takes nobody else for a teammate', () => {
+    expect([isTeammate('~Riley', ['Riley']), isTeammate('~Riley Chen', ['Riley'])]).toEqual([true, false]);
   });
 
   /** What an earlier version stored of the same messages: the code as a name and the digits in the text. */
@@ -411,6 +440,27 @@ describe('Stored conversations of a group', () => {
     expect(stored().messages!.map(({ sender }) => sender)).toEqual(['Lee Okafor', '~Riley']);
     // The second read covers this one alone, and is not made again.
     expect(reads.mock.calls.map(([chatIds]) => chatIds)).toEqual([null, [GROUP], null]);
+  });
+
+  it('leaves the names of an older one alone while WhatsApp has the contacts locked', async () => {
+    const contacts: MadeUp['contacts'] = [{ ZLID: linked(2) + LID, ZFULLNAME: 'Lee Okafor' }];
+    const madeUp: MadeUp = { ...riley, members: [[linked(1) + LID, CODE], [linked(2) + LID, CODE]] };
+    const old = said.map(([member, text, minutes]): Said => [member, text, minutes + 30 * DAY_MS / 60_000]);
+    build({ ...madeUp, said, contacts });
+    await collect();
+    storeAsBefore(said, 'needs_reply');
+    build({ ...madeUp, said: old, contacts: [{ ZLID: linked(8) + LID }] });
+    const reader = adapter();
+    const { readConversations } = reader;
+    const locked = vi.spyOn(reader, 'readConversations').mockImplementation(async (...asked) => ({ ...await readConversations(...asked), namesLocked: true }) as never);
+    const intake = new WhatsAppIntake(store, makeConfig(), reader);
+    const senders = () => stored().messages!.map(({ sender }) => sender);
+    await collect({ intake });
+    expect([locked.mock.calls.length, senders()]).toEqual([2, ['Lee Okafor', CODE]]);
+    locked.mockRestore();
+    build({ ...madeUp, said: old, contacts });
+    await collect({ intake });
+    expect(senders()).toEqual(['Lee Okafor', '~Riley']);
   });
 
   it('calls nobody by a code whose messages are gone from WhatsApp', async () => {

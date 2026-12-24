@@ -87,42 +87,79 @@ const CALLING = new Set(words(`
   hi hey hello hallo hej hoi moin servus hola ola olá oi ciao salut bonjour bonsoir coucou buongiorno buonasera salam salaam namaste merhaba selam привет
   good morning afternoon evening night guten morgen tag abend buenos buenas días dias tardes noches bom boa dia tarde noite buon giorno bon
   thanks thank thx ty tysm you so much very many a lot again danke dank vielen besten gracias muchas merci beaucoup grazie mille obrigado obrigada muito bedankt
-  please pls plz bitte dear all team everyone everybody folks guys there and but also now then
+  please kindly pls plz bitte dear all team everyone everybody folks guys there and but also now then
   ok okay yes yeah yep yup no nope sure sorry great nice perfect awesome cool well done bravo congrats congratulations happy birthday welcome fyi attn`));
 
-/** "Can you ask @Riley?" and "Who goes with @Riley?" speak of Riley. */
-const SPEAKS_OF_RE = new RegExp(`(?<!\\p{L})(?:${words(`
-  about ask asked asking add added and at before behind between by call called cc contact contacted email emailed for from give gave given got has have heard help helped
-  if in include inform informed invite invited is know knows like meet message messaged met near of on or paid pay phone phoned ping reach reached remind reminded
-  see seen saw send sent tell than text texted that to told towards via was what when where who whether with without`).join('|')})$`, 'iu');
-/** "@Riley is late", "@Riley's van" and "@Riley and I" do too. "@Riley is it ready?" speaks to Riley. */
-const SPOKEN_OF_RE = new RegExp(`^(?:['’]s(?!\\p{L})|\\s+(?:(?:and|&|or)\\s+(?:i|me|my|you)|said|says|told|asked|asks|wants|needs|knows|sent\\s+(?:me|us)|` +
-  `(?:is|was|has|had|will|would|can|could|should|does|did)(?:n['’]?t)?(?!\\s+(?:you|u|it|this|that|these|those|there|the|your|my|our|we|he|she|they|i|any|anyone|all|everything|everyone)(?!\\p{L}))|` +
-  `won['’]?t|can['’]?t|may|might|must)(?!\\p{L}))`, 'iu');
-/** "The deck is ready, @Riley can you print it?" */
-const REQUEST_RE = /^[\s,&+-]*(?:please|pls|plz|(?:(?:when|what|where|why|how|which|who)\s+)?(?:can|could|would|will|are|were|do|did|have|should)\s+(?:you|u))(?!\p{L})/iu;
+/** What one does with a person: "Can you ask @Riley?" */
+const VERBS = `(?:${words(`
+  add alert ask assist block brief bring call catch chase consult contact convince copy cover drive drop email fetch find follow forward get help hire inform introduce
+  invite involve join know leave loop meet mention message miss need notify nudge pay phone pick ping reach remind remove replace report see send show support tag take
+  teach tell text trust update visit want warn`).join('|')})`;
+/** "Can you ask @Riley?", "Who goes with @Riley?" and "Where's @Riley?" speak of Riley. A word too many here only leaves open whom it is for. */
+const SPEAKS_OF_RE = new RegExp(`(?:[&+]|['’]s|(?<!\\p{L})(?:${VERBS}(?:s|d|ed|ing)?(?:\\s+(?:off|out|up))?|(?:is|was)\\s+(?:he|it|she|that|this)|${words(`
+  about after against and around at because before behind besides between brought by caught cc during except for found from gave given got had has have heard hows if in
+  into is knew known left like met near not of on only or over paid saw seen sent shown since taken than thank through to told took towards under until via was what when
+  where wheres who whos whether with without a à an avec bei con de del di für mit par para per por pour von zu`).join('|')}))$`, 'iu');
+/** "Let me know @Riley", "Any update @Riley?" and "Give me a call @Riley" speak to Riley all the same. */
+const OWN_OBJECT_RE = new RegExp(`(?<!\\p{L})(?:(?:let\\s+(?:me|us)|good\\s+to|\\p{L}+n['’]?t)\\s+know|(?:a|an|any|my|no|our|the|your)\\s+${VERBS}s?)$|^\\P{L}*updates?$`, 'iu');
 
-const SENTENCE_END = '.!?\\n;:\\]。！？؟\\p{Extended_Pictographic}';
-const LAST_SENTENCE_RE = new RegExp(`[^${SENTENCE_END}]*$`, 'u');
-const ENDS_SENTENCE_RE = new RegExp(`^[ \\t,&+]*(?:[${SENTENCE_END}]|$)`, 'u');
+const YOU = '(?:you|u)(?!\\p{L})';
+/** A question to the one who is spoken to. */
+const ASKS_YOU = `(?:(?:how|what|when|where|which|who|why)\\s+)?(?:are|can|could|did|do|have|should|were|will|would)\\s+${YOU}`;
+const NOT = "(?:n['’]?t)?";
+/** "@Riley is it ready?" asks Riley. "@Riley is the one with the keys, can you" says something of them. */
+const NO_QUESTION = `(?!${NOT}\\s+(?:${YOU}|(?:${words(`
+  all any anybody anyone everyone everything he i it my one our she somebody someone that the there these they this those we your`).join('|')})(?!\\p{L})[^.,!?;\\n]*(?:\\?|$)))`;
+/** "@Riley and Sam just" */
+const AND_MORE = '(?:\\s+(?:&|and|or)(?:\\s+\\p{L}+){1,3})?(?:\\s+(?:already|also|always|finally|just|never|now|only|still))?\\s+';
+/** "@Riley is late", "@Riley's van" and "@Riley and I" speak of Riley, as do the words that Urdu and Hindi put behind a name. */
+const SPOKEN_OF_RE = new RegExp(`^(?:['’]s|\\s+(?:&|and|or)\\s+(?:i|me|my|you)` +
+  `|${AND_MORE}(?:asked|asks|brings|comes|gets|gives|goes|handles|keeps|knows|leads|leaves|makes|needs|said|says|sends|sent\\s+(?:me|us)|takes|thinks|told|wants|works|(?:had|has)${NOT}(?!\\s+${YOU})` +
+  `|(?:are|can|could|did|does|is|should|was|were|will|would)${NO_QUESTION}${NOT}|won['’]?t|can['’]?t|may|might|must|ka|ke|ki|ko|ne|se))(?!\\p{L})`, 'iu');
+/** "@Riley broke the van, can you drive?" asks everybody. "@Riley fixed it, thanks" can be said to Riley. */
+const DID_RE = new RegExp(`^${AND_MORE}(?!(?:indeed|need)(?!\\p{L}))(?:\\p{L}+ed|have(?!\\s+${YOU})|${words(`
+  bought broke brought built came did drove fell forgot found gave got kept left lost made met paid put ran saw sent set sold spoke took went wrote`).join('|')})(?!\\p{L})` +
+  `.*[\\s,.!;]${ASKS_YOU}`, 'isu');
+/** "The deck is ready, @Riley can you print it?" The end of "Give it to @Riley, will you?" asks nothing new. */
+const REQUEST_RE = new RegExp(`^[\\s,-]*(?:${ASKS_YOU}\\s+\\p{L}|(?:please|kindly|pls|plz)(?!\\p{L}))`, 'iu');
+
+const SENTENCE_END = '[.!?\\n;:\\]。！？؟\\p{Extended_Pictographic}]';
+const SENTENCE_END_RE = new RegExp(SENTENCE_END, 'u');
+const ENDS_SENTENCE_RE = new RegExp(`^[ \\t,]*(?:${SENTENCE_END}|$)`, 'u');
+/** So many characters on each side of a mention say whom it speaks to. */
+const NEAR = 500;
 
 /**
  * Whether a mention at this place speaks to the one it names. It does when it opens a sentence or closes one, when only
- * words that call somebody stand before it, and when a request follows it.
+ * words that call somebody stand before it, and when a request follows it. In doubt it does not: a question that nobody
+ * is asked by name stays one to everybody, and the user sees it.
  */
-function isAddressed(text: string, start: number, end: number): boolean {
-  // Several in a row are one: "@Riley @Sam can you".
-  const sentence = LAST_SENTENCE_RE.exec(text.slice(0, start).replace(MENTION_RE, ' '))![0].replace(/[\s,&+]+$/, '');
-  const after = text.slice(end).replace(MENTION_RE, ' ');
-  if (SPEAKS_OF_RE.test(sentence) || SPOKEN_OF_RE.test(after)) return false;
-  const before = sentence.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  return before.every((word) => CALLING.has(word)) || REQUEST_RE.test(after) || ENDS_SENTENCE_RE.test(after);
+function isAddressed(text: string, start: number, end: number, isChoice: boolean): boolean {
+  const before = text.slice(Math.max(0, start - NEAR), start).replace(MENTION_RE, ' ').split(SENTENCE_END_RE).at(-1)!.trimEnd();
+  const after = text.slice(end, end + NEAR);
+  if (SPOKEN_OF_RE.test(after) || DID_RE.test(after) || (SPEAKS_OF_RE.test(before) && !OWN_OBJECT_RE.test(before))) return false;
+  if (REQUEST_RE.test(after)) return true;
+  // "Who brings it, @Riley or @Sam?"
+  if (isChoice) return false;
+  return ENDS_SENTENCE_RE.test(after) || (before.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).every((word) => CALLING.has(word));
 }
 
+/** Several in a row are spoken to as one: "@Riley, @Sam and @Lee, can you". */
+const BETWEEN_RE = /^[^\S\n]*(?:(?:[,&+/]|and|e|et|or|oder|ou|und|y)[^\S\n]*)*$/iu;
+const CHOICE_RE = /^\W*(?:or|oder|ou)\W*$/iu;
+
 export function mentionsIn(text: string): Mention[] {
-  return [...text.matchAll(MENTION_RE)].map((match) => ({
-    digits: match[1], isAddressed: isAddressed(text, match.index, match.index + match[0].length),
-  }));
+  const found = [...text.matchAll(MENTION_RE)].map((match) => ({ digits: match[1], start: match.index, end: match.index + match[0].length }));
+  const mentions: Mention[] = [];
+  while (mentions.length < found.length) {
+    const first = mentions.length;
+    let last = first;
+    while (last + 1 < found.length && BETWEEN_RE.test(text.slice(found[last].end, found[last + 1].start))) last++;
+    const isChoice = last > first && CHOICE_RE.test(text.slice(found[last - 1].end, found[last].start));
+    const isTo = isAddressed(text, found[first].start, found[last].end, isChoice);
+    mentions.push(...found.slice(first, last + 1).map(({ digits }) => ({ digits, isAddressed: isTo })));
+  }
+  return mentions;
 }
 
 /** The text with a name for each mention that `nameOf` knows. The others stay as they are written. */
@@ -132,6 +169,9 @@ export const withNames = (text: string, nameOf: (digits: string) => string | nul
     return name ? `@${name}` : whole;
   });
 
+/** "Thanks @Riley! Can somebody send me the file?" */
+const ASKS_ANYBODY_RE = /(?:^|[.,!?;\n]\s*|(?<!\p{L})(?:can|could|did|does|has|is|was|will|would)\s+)(?:any|every|some)(?:body|one)(?!\p{L})/iu;
+
 /**
  * Whom the mentions in a message speak to. `isOwn` says of an ID whether it is the person's own, null when nobody can
  * tell, and undefined for a number that is no ID. Undefined when the message speaks to everybody, or nobody can tell.
@@ -139,6 +179,6 @@ export const withNames = (text: string, nameOf: (digits: string) => string | nul
 export function speaksTo(text: string, isOwn: (digits: string) => boolean | null | undefined): 'you' | 'others' | undefined {
   const mentions = mentionsIn(text).map((mention) => ({ ...mention, own: isOwn(mention.digits) }));
   if (mentions.some(({ own }) => own)) return 'you';
-  if (mentions.some(({ own }) => own === null)) return undefined;
-  return mentions.some((mention) => mention.own === false && mention.isAddressed) ? 'others' : undefined;
+  if (mentions.some(({ own }) => own === null) || ASKS_ANYBODY_RE.test(text)) return undefined;
+  return mentions.some(({ own, isAddressed }) => own === false && isAddressed) ? 'others' : undefined;
 }

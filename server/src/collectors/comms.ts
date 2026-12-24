@@ -639,6 +639,11 @@ function mentionsOperatorDirectly(text: string, operatorNames: string[] = []): b
   return false;
 }
 
+/** Whether a message speaks to somebody else and not to the operator as well: "Thanks @Riley! Alex, can you send it?" */
+const isForOthers = ({ speaksTo: to, keyText, text }: CommsMessage, operatorNames?: string[]): boolean =>
+  // Somebody else in the mention can have the operator's first name, so the text without names is read.
+  to === 'others' && !mentionsOperatorDirectly(keyText ?? text, operatorNames);
+
 const TEAM_DIRECT_ANSWER_RE =
   /\b(?:done|sent|shared|fixed|handled|resolved|updated|pushed|deployed|confirmed|scheduled|booked|approved|replied|answered|completed|taken\s+care|on\s+it|sorted|merged|uploaded|attached|emailed|messaged|called|yes|yep|yeah|here(?:'s| is)|noon|midnight|morning|afternoon|evening|tonight|today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next\s+week|this\s+week|\d{1,2}(?::\d{2})?\s*(?:am|pm|pkt|utc|gmt|est|pst|cet))\b/i;
 
@@ -991,7 +996,7 @@ function analyzeMessageAsks(
 ): { asks: PendingAsk[]; selfWithdrawn: boolean } {
   const { sender, text } = message;
   const isAsk = (part: string) => ACTIVE_ASK_RE.test(part) || (teamAsk && TEAM_DECISION_REQUEST_RE.test(part));
-  if (!isAsk(text) || message.speaksTo === 'others' || isAutomatedSender(sender) || message.automatedEvidence) {
+  if (!isAsk(text) || isForOthers(message, operatorNames) || isAutomatedSender(sender) || message.automatedEvidence) {
     return { asks: [], selfWithdrawn: false };
   }
 
@@ -1183,10 +1188,10 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
       if (!isOperator || !/^(?:will do|got it)\b/i.test(text)) continue;
     }
     // What somebody says to another one asks nothing here. They can still take back what they asked before.
-    if (externalSender && message.speaksTo === 'others' && !owned.length) continue;
+    if (externalSender && isForOthers(message, operatorNames) && !owned.length) continue;
     // A teammate follow-up statement after the conversation is already resolved (with no new ask
     // and no handoff/deferral to the operator) must not clear `resolution` and reopen the thread.
-    if (teammate && !pending.length && !lastExternal && resolution !== null) {
+    if (teammate && message.speaksTo !== 'you' && !pending.length && !lastExternal && resolution !== null) {
       const { asks: followUpAsks } = analyzeMessageAsks(message, messageIndex, true, operatorNames);
       if (!followUpAsks.length && !teamDefers(text, operatorNames)) {
         continue;
@@ -1408,7 +1413,7 @@ function classifyConversation(input: CommsAttentionInput): CommsAttention & { pe
   const lastSaid = parsed.messages.findLast((m) => !isBridgeStubText(m.text));
   const isPutToOperator = (index: number, text: string) =>
     parsed.messages[index].speaksTo === 'you' || mentionsOperatorDirectly(text, input.operatorNames);
-  if (lastSaid && !lastSaid.isOperator && lastSaid.speaksTo === 'others' &&
+  if (lastSaid && !lastSaid.isOperator && isForOthers(lastSaid, input.operatorNames) &&
       !pending.some(({ messageIndex, text }) => isPutToOperator(messageIndex, text)) &&
       !statements.some((index) => isPutToOperator(index, parsed.messages[index].text))) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'for_someone_else' };
@@ -1481,7 +1486,7 @@ function classifyConversation(input: CommsAttentionInput): CommsAttention & { pe
 
   // Every substantive inbound message since the operator last spoke must be an acknowledgment, so an
   // unanswered question followed by "thanks" or a media stub still counts as waiting.
-  const run = (substantiveRun.length > 0 ? substantiveRun : inboundRun).filter((m) => m.speaksTo !== 'others');
+  const run = (substantiveRun.length > 0 ? substantiveRun : inboundRun).filter((m) => !isForOthers(m, input.operatorNames));
   const nameFillers = [...(input.operatorNames ?? []), cutText(effectiveLastSender, MAX_NAME).replace(/<[^>]*>/g, ' ')];
   const runTexts =
     channel === 'Email'
