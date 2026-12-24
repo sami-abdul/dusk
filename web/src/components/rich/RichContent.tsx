@@ -1,4 +1,4 @@
-import { memo, Suspense, useMemo, type ComponentProps, type ReactNode } from 'react';
+import { Component, memo, Suspense, useMemo, type ComponentProps, type ReactNode } from 'react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
@@ -13,7 +13,7 @@ import { ImageGallery, resolveImage, type RichImage } from './ImageCard';
 import { MdTable, MdTbody, MdTd, MdTh, MdThead, MdTr } from './MdTable';
 import { localPathFromUrl, remarkLocalMedia } from './remarkLocalMedia';
 import { TABLE_FRAME } from './tableStyles';
-import { fileNameOf, looksLikeHtmlDocument, normalizeTypedBullets } from './text';
+import { fileNameOf, isTooMuchMarkdown, looksLikeHtmlDocument, normalizeTypedBullets } from './text';
 
 export const csvTableChunk = createRetryableLazy(() => import('./CsvTable'), {
   chunkName: 'CsvTable',
@@ -252,6 +252,39 @@ const COMPONENTS = {
 
 const REMARK_PLUGINS = [remarkGfm, remarkLocalMedia];
 
+/** A text as it was written, line by line. */
+function AsWritten({ text }: { text: string }) {
+  return (
+    <p data-as-written className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+      {text}
+    </p>
+  );
+}
+
+/**
+ * Keeps an error in the drawing of one message inside that message, which then shows as it was
+ * written. Without this, React takes the whole page away, and a message is there again after a reload.
+ */
+export class MessageBoundary extends Component<{ text: string; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error('[RichContent]', error);
+  }
+
+  componentDidUpdate(before: { text: string }) {
+    if (this.state.failed && before.text !== this.props.text) this.setState({ failed: false });
+  }
+
+  render() {
+    return this.state.failed ? <AsWritten text={this.props.text} /> : this.props.children;
+  }
+}
+
 export interface RichContentProps {
   content: string;
   className?: string;
@@ -263,7 +296,7 @@ export interface RichContentProps {
  * Agent and contact messages as rich content: GitHub-flavoured Markdown with tables in the
  * Fluid table, fenced CSV as a sortable table, images and local image paths as cards with a
  * viewer, code in the code frame and HTML in a locked preview. Raw HTML in a message is never
- * rendered: it shows as the text it is.
+ * rendered: it shows as the text it is. So does a whole message that is too much for Markdown.
  */
 export const RichContent = memo(function RichContent({ content, className, compact = false }: RichContentProps) {
   const source = useMemo(() => normalizeTypedBullets(content.replace(/\r\n?/g, '\n')), [content]);
@@ -272,9 +305,15 @@ export const RichContent = memo(function RichContent({ content, className, compa
       data-rich-content
       className={cn('typeset ci-prose min-w-0', compact && 'typeset-compact ci-prose-compact', className)}
     >
-      <Markdown remarkPlugins={REMARK_PLUGINS} components={COMPONENTS} urlTransform={urlTransform}>
-        {source}
-      </Markdown>
+      <MessageBoundary text={source}>
+        {isTooMuchMarkdown(source) ? (
+          <AsWritten text={source} />
+        ) : (
+          <Markdown remarkPlugins={REMARK_PLUGINS} components={COMPONENTS} urlTransform={urlTransform}>
+            {source}
+          </Markdown>
+        )}
+      </MessageBoundary>
     </div>
   );
 });

@@ -23,3 +23,9 @@
 - [x] 3.7 Failing tests: alerts for a browser from before, a person who is not let in any more, a phone that left, a changed token, the owner's own browsers and a browser that opens the page again
 - [x] 3.8 Ask the rule in front of the API again before every alert, and give the subscription again when the page is let in
 - [x] 3.9 Failing tests and fix: try again when the subscription could not be given, say so in Settings when that does not help, and replace a subscription made for an older key
+
+## 5. Texts from outside
+
+- [x] 5.1 Failing tests: messages whose marks stand thousands deep, a whole log, marks that never close, and an Inbox whose drawing fails
+- [x] 5.2 Keep an error inside its message, and show a text that is too much for Markdown as it was written
+- [ ] 5.3 Proof in Chrome with a made-up inbox full of long messages
