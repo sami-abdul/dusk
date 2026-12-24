@@ -1472,8 +1472,8 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       </FluidProvider>
     );
 
-    // 3a. Decision header wraps cleanly; "Use 2 safe defaults" allows wrapping at narrow widths and hides ⇧D below sm
-    expect(html).toContain('Use 2 safe defaults');
+    // 3a. Decision header wraps cleanly; "Approve all defaults" allows wrapping at narrow widths and hides ⇧D below sm
+    expect(html).toContain('Approve all defaults');
     expect(html).toMatch(
       /data-decision-panel[^>]*>[\s\S]*?<header[^>]*flex-wrap[^>]*items-center[^>]*gap-x-2[^>]*gap-y-1\.5/
     );
@@ -1763,7 +1763,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
     expect(replyTo(sseUpdatedCard, send).submit()).toBe(false);
     expect(send).not.toHaveBeenCalled();
     expect(warningSpy).toHaveBeenCalledWith(
-      'An item changed in another tab',
+      'A question was answered or changed meanwhile',
       expect.any(Object)
     );
 
@@ -1899,7 +1899,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       reopened: [],
     });
     expect(item4Only.previewText).toBe(
-      '[Re: Who is on call during the window?]\n\n4. Override: On-call engineer A'
+      '[Re: Who is on call during the window?]\n\n4. Answer: On-call engineer A'
     );
     expect(item4Only.outgoingText).toBe(item4Only.previewText);
 
@@ -1916,7 +1916,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       reopened: [0],
     });
     expect(reopenItem1.previewText).toBe(
-      '[Re: Pick deployment region for release]\n\n1. Override: ap-south'
+      '[Re: Pick deployment region for release]\n\n1. Answer: ap-south'
     );
     expect(reopenItem1.outgoingText).toBe(reopenItem1.previewText);
 
@@ -1940,7 +1940,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       reopened: [],
     });
     expect(items2And4.previewText).toBe(
-      '[Re: Confirm rollback window before deploy]\n\n2. Default: Keep 30 minute window\n4. Override: On-call engineer A'
+      '[Re: Confirm rollback window before deploy]\n\n2. Default: Keep 30 minute window\n4. Answer: On-call engineer A'
     );
     expect(items2And4.outgoingText).toBe(items2And4.previewText);
 
@@ -2096,7 +2096,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
     const send = vi.fn();
     expect(replyTo(cardWithTabBAnswer, send).submit()).toBe(false);
     expect(send).not.toHaveBeenCalled();
-    expect(warningSpy).toHaveBeenCalledWith('An item changed in another tab', expect.any(Object));
+    expect(warningSpy).toHaveBeenCalledWith('A question was answered or changed meanwhile', expect.any(Object));
   });
 
   it('2. detects deferred (hold) revision conflicts, renders Review latest even when row.answered is null, and recovers Send', () => {
@@ -2187,7 +2187,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       </FluidProvider>
     );
     expect(html).toContain('data-decision-row-conflict');
-    expect(html).toContain('This item changed in another tab. Review it before sending.');
+    expect(html).toContain('This question changed meanwhile. Review it before sending.');
     expect(html).toContain('data-review-latest-decision');
     expect(html).toContain('Review latest');
     const staleSendBtn = html.match(/<button[^>]*data-send-decisions[^>]*>/)?.[0] ?? '';
@@ -2430,7 +2430,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       },
       reopened: [0],
     });
-    expect(reopenedSelected.previewText).toBe('[Re: Pick deployment region]\n\n1. Override: eu-west');
+    expect(reopenedSelected.previewText).toBe('[Re: Pick deployment region]\n\n1. Answer: eu-west');
     expect(reopenedSelected.outgoingText).toBe(reopenedSelected.previewText);
 
     // Reopened item 0 unselected (modern reopen stamped baseAnsweredAt: t1), answering only item 1 -> neither preview nor dispatch adds [Re: ...]

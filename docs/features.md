@@ -4,21 +4,25 @@ Dusk has four screens, **Needs you**, **Workstreams**, **Comms** and **Health**,
 
 ## Needs you
 
-This is the inbox. Every question an agent asks you is a card here, and so is a run that failed, a tool that lost its sign-in and a task that is due. A card stays open until it is dealt with, also when the agent goes on writing in its thread. Two cards that ask the same become one. Your agents need no setup for this. [What your agents write](agents.md) says what becomes a card, and has a few lines for their instructions that make the cards exact.
+This is the inbox. Every question an agent asks you is a card here, and so is a run that failed, a tool that lost its sign-in and a task that is due. Open cards stand under headings by day on your own clock: **Overdue**, **Today**, **Tomorrow**, each later day that has something, then each month from the third week on, and **No date** last for offers and for reviews that no agent waits for. Today also holds what waits right now without a date. The number at **Needs you** counts Overdue and Today only, and when nothing is left for today a calm line at the top says when the next one comes. A card stays open until it is dealt with, also when the agent goes on writing in its thread. Two cards that ask the same become one. Your agents need no setup for this. [What your agents write](agents.md) says what becomes a card, and has a few lines for their instructions that make the cards exact.
 
-Open a card and you see the whole question with the conversation it comes from. When a card asks several things, you answer each on its own: take the answer the agent proposes, approve, write your own, or leave it open. One key takes every safe proposal at once, and your answers go back to the agent as one message.
+Open a card and you see the whole question with the conversation it comes from. **Approve default** sends what the agent proposes, at one press when that can be undone. Else you see the words before they go out, as with an answer of your own or **Not now**. When a card asks several things, you answer each on its own, and your answers go back to the agent as one message.
 
 Some agents ask with a form of T3. The card then has that form, with the agent's choices and what it says about each, and one press sends all answers. It closes once T3 is done with the question and says how that ended.
 
 An agent can also ask you to sign in somewhere, or for a key or a password. The card says what for and why, with a button that names the page it opens, the code for that page, and what T3 wants to have typed. You type it in T3. The alert on your phone names what it is for and never the link or the code, and Dusk stores neither.
 
-Every other card has a field for a reply. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread. A thread on another computer gets these in its own T3, and your files stay on the computer they are on.
+Every other card of an agent has a field for a reply. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread. A thread on another computer gets these in its own T3, and your files stay on the computer they are on.
 
 A reply to another computer waits in your browser while that computer is asleep or switched off. Once it is back, the reply goes out by itself. It does not when the question changed or was answered in the meantime. Dusk then says so and keeps your words.
+
+A card from a linked account, such as a review you were asked for on GitHub, has no reply field, because no agent waits for an answer. Its button opens it where it is.
 
 Tables, code, pictures and small web pages that an agent sends look as they should. Nothing in a message runs by itself. A web page opens in a closed frame that reaches no network, and a picture from the internet loads only when you ask for it.
 
 Dusk closes a card by itself once it no longer needs you, such as a question that a newer one in the same thread replaces, or a review whose pull request is merged. The clear cases close as soon as Dusk sees them. Tidying looks for the rest, with the plan you picked. It runs as often as you choose in **Settings**, and at once when you press **Tidy now** at the bottom of the sidebar, or the broom at the top of the page on a phone. Dusk then says how many cards it closed, and **Undo** brings them back.
+
+You can put a card off until a time you pick, and it comes back by itself then. Tasks that are due stay away until then too, also when that is days ahead.
 
 You can hide a card. The notice that follows offers to hide every later card of its thread too, or of its sender when it has no thread. A new priority for a card holds for later ones by itself. **Settings** lists these rules in plain words, and there you can switch one off, delete it or add one.
 
@@ -42,7 +46,9 @@ Slack can miss a mention in a reply when the first message of that thread is not
 
 What you are working on, as Dusk finds it in your T3 threads, your repositories and your projects in Linear and Plane. One line for each piece of work says where it stands, what comes next, who it waits on and when it last moved. In each group the work that needs you stands first, and what has been quiet for a while is folded into one line.
 
-Press a line, and the panel at the side shows what needs you there: how many questions wait, the reviews, and the tasks that are late or due. The button at the end of a line has the number of its open pull requests and lists all of them in the panel, those that wait on you first, each with who reviews it and when it last moved. The arrow at the start of a line unfolds its tasks. **About** in the panel says what the work waits on, what comes next, and in which repositories and projects it lives. Pull the edge of the panel to make it wider.
+Press a line, and the panel at the side shows what needs you there. You answer its questions right in the panel. Each is the same card as in **Needs you**, and after an answer the next one opens. Below the list of questions stand the reviews that wait on you and the tasks that are late or due. Press the name of a group for the questions of all its work.
+
+The button at the end of a line has the number of its open pull requests and lists all of them in the panel, those that wait on you first, each with who reviews it and when it last moved. The arrow at the start of a line unfolds its tasks. **About** in the panel says what the work waits on, what comes next, and in which repositories and projects it lives. Pull the edge of the panel to make it wider.
 
 With GitHub connected, the pull requests that wait on you are here too, also without Linear or Plane. [Settings](settings.md#workstreams) says how to connect them.
 

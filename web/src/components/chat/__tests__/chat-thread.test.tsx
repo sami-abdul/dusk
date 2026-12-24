@@ -61,7 +61,7 @@ it('keeps the day of the question on the page when its message turns out to be o
 it.each([
   ['the id that the card names', 'message-ask', false],
   ['the time of the card', null, false],
-  ['the words of a card from another computer', null, true],
+  ['the id that a card from another computer names', 'message-ask', true],
 ])('keeps the bubble of the question once its message is there, found by %s', (_how, askMessageId, linked) => {
   const at = '2026-12-01T09:30:00.000Z';
   const card = { id: 'card-1', kind: 'decision' as const, askMessageId, askCreatedAt: at, summary: 'Which size?', body: 'Which size?' };

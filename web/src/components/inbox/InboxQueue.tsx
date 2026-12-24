@@ -1,7 +1,9 @@
 import { isHostAlert } from '@dusk/shared';
+import { plainWords } from '@dusk/shared/markdown';
+import { useMachineAway } from '@/components/environments/MachineAway';
 import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
 import { AnimatePresence, LayoutGroup, motion, useIsPresent } from 'motion/react';
-import { AlertCircle, AlertTriangle, Check, CheckCheck, Clock, Loader2, RotateCcw, Search, X } from 'lucide-react';
+import { Check, CheckCheck, Clock, RotateCcw, Search, X } from 'lucide-react';
 import { useOutboxBadges, type CardOutboxBadge } from '@/components/composer/useOutbox';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { InlineMarkdown } from '@/components/MarkdownText';
@@ -22,12 +24,15 @@ import type { CardStatus, InboxCard } from '@/lib/types';
 import {
   formatDueChip,
   formatElapsedShort,
+  formatNextNeededLine,
   getRemainingDecisionItems,
   getUrgencyLevel,
   getUrgencyStyle,
   type OpenCardSection,
+  type WhenBucketKind,
 } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
+import { OutboxMark } from './OutboxMark';
 import { listScrolls, revealQueueRow } from './queue-place';
 
 export type QueueStatusTab = 'open' | 'later' | 'closed';
@@ -82,7 +87,9 @@ function QueueRow({
   const open = card.status === 'open';
   // An alert has no deadline, and its sender is the machine or the tool itself.
   const alert = isHostAlert(card);
-  const { environmentName, stale } = card as Partial<Source>;
+  const { environmentName } = card as Partial<Source>;
+  const away = useMachineAway(card);
+  const missed = open && away?.missed;
   // Only a card that came over a link has a source. What this computer read by itself names no machine, and neither does its own link.
   const source = card.metadata?.environment as Source | undefined;
   const machine = !alert && source && !source.thisDevice ? environmentName : undefined;
@@ -93,8 +100,8 @@ function QueueRow({
   // A card in Later shows its deadline only when that passes before the card is back.
   const due = !alert && deadline.ms !== null &&
     (open || (back !== null && deadline.ms > nowMs && deadline.ms < Date.parse(back))) ? deadline : null;
-  // Under "Urgent" the heading says it.
-  const urgentPill = open && urgency.showPill && deadline.ms !== null;
+  // Day headings replace "Urgent", so every open urgent card carries its own Urgent pill.
+  const urgentPill = open && urgency.showPill;
   const how = closed ? howClosed(card) : null;
   const trackerCount =
     card.kind === 'tracker_triage' && Array.isArray(card.metadata?.trackerItemIds)
@@ -178,7 +185,6 @@ function QueueRow({
           <span className="flex min-w-0 items-baseline gap-1 text-[12px] leading-[19px] text-[var(--ink-secondary)]">
             <span className="truncate">{cardSource(card)}</span>
             {machine && <span className="max-w-[45%] shrink-0 truncate">· {machine}</span>}
-            {!alert && !closed && stale && <strong className="shrink-0 text-[var(--u-high-ink)]">· Out of date</strong>}
           </span>
           <time
             dateTime={at}
@@ -195,40 +201,9 @@ function QueueRow({
         >
           <InlineMarkdown plainLinks text={cardHeadline(card)} />
         </span>
-        {(urgentPill || due || back || how || workspaceLabel || remainingDecisions > 1 || outboxBadge) && (
+        {(urgentPill || due || back || how || workspaceLabel || remainingDecisions > 1 || missed || outboxBadge) && (
           <span className="mt-0.5 flex flex-wrap items-center gap-1">
-            {outboxBadge?.status === 'sending' && (
-              <ToneBadge
-                tone="brand"
-                data-queue-outbox="sending"
-                icon={<Loader2 className="size-2.5 motion-safe:animate-spin" strokeWidth={2.2} aria-hidden />}
-              >
-                Sending
-              </ToneBadge>
-            )}
-            {outboxBadge?.status === 'queued' && (
-              <ToneBadge tone="neutral" data-queue-outbox="queued" numeric>
-                {outboxBadge.count} queued
-              </ToneBadge>
-            )}
-            {outboxBadge?.status === 'unconfirmed' && (
-              <ToneBadge
-                tone="high"
-                data-queue-outbox="unconfirmed"
-                icon={<AlertTriangle className="size-2.5" strokeWidth={2.2} aria-hidden />}
-              >
-                Unconfirmed
-              </ToneBadge>
-            )}
-            {outboxBadge?.status === 'failed' && (
-              <ToneBadge
-                tone="urgent"
-                data-queue-outbox="failed"
-                icon={<AlertCircle className="size-2.5" strokeWidth={2.2} aria-hidden />}
-              >
-                Send failed
-              </ToneBadge>
-            )}
+            {outboxBadge && <OutboxMark badge={outboxBadge} />}
             {urgentPill && <ToneBadge tone="urgent">Urgent</ToneBadge>}
             {back && (
               <ToneBadge data-queue-back tone="neutral" numeric icon={<Clock className="size-2.5" strokeWidth={2} aria-hidden />}>
@@ -248,8 +223,11 @@ function QueueRow({
             )}
             {remainingDecisions > 1 && (
               <ToneBadge tone="brand" numeric>
-                {remainingDecisions} {card.kind === 'tracker_triage' ? 'due items' : 'decisions'}
+                {remainingDecisions} {card.kind === 'tracker_triage' ? 'due items' : 'questions'}
               </ToneBadge>
+            )}
+            {missed && (
+              <ToneBadge tone="neutral" data-queue-away className="max-w-full truncate">{machine ? 'Out of reach' : `${away.name} is out of reach`}</ToneBadge>
             )}
             {workspaceLabel && <ToneBadge tone="neutral">{workspaceLabel}</ToneBadge>}
           </span>
@@ -259,7 +237,14 @@ function QueueRow({
   );
 }
 
-const SECTION_TONE: Record<string, SectionTone> = { urgent: 'urgent', due: 'high', waiting: 'muted' };
+const SECTION_TONE: Record<WhenBucketKind, SectionTone> = {
+  overdue: 'urgent',
+  today: 'high',
+  tomorrow: 'muted',
+  day: 'muted',
+  month: 'muted',
+  no_date: 'muted',
+};
 
 /**
  * The cards of one tab in one group, narrowed down by a filter. Another list is another
@@ -270,6 +255,7 @@ function QueueList({
   statusTab,
   cards,
   sections,
+  nothingToday,
   activeCardId,
   hidden,
   selectMode,
@@ -281,6 +267,8 @@ function QueueList({
   statusTab: QueueStatusTab;
   cards: InboxCard[];
   sections: OpenCardSection[] | null;
+  /** Shown at the top of the open list when no card is Overdue or Today. */
+  nothingToday: string | null;
   activeCardId: string | null;
   /** On a tablet the open card stands in place of the list. */
   hidden: boolean;
@@ -391,40 +379,52 @@ function QueueList({
           </p>
         )
       ) : (
-        <div
-          ref={listRef}
-          {...hover.handlers}
-          className={cn('relative flex flex-col gap-0.5', sections && '-mt-2')}
-        >
-          <FluidHoverHighlight hover={hover} className="rounded-xl" />
-          {/* Headings and rows are one list, so whatever leaves gives up its place at once and all
-              that stood below moves up together. */}
-          <AnimatePresence mode="popLayout" initial={false}>
-            {sections
-              ? sections.flatMap((section) => [
-                  <motion.div
-                    key={`section-${section.id}`}
-                    data-queue-section={section.id}
-                    layout="position"
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0, transition: spring.fast.exit }}
-                    transition={spring.moderate}
-                    className="px-2.5 pt-3 pb-1"
-                  >
-                    <SectionLabel
-                      as="div"
-                      tone={SECTION_TONE[section.id] ?? 'muted'}
-                      count={section.cards.length}
+        <>
+          {nothingToday && (
+            <p
+              data-nothing-today
+              role="status"
+              className="mb-1.5 rounded-xl border border-[var(--hairline)] bg-[var(--surface-raised)] px-3 py-2 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]"
+            >
+              {nothingToday}
+            </p>
+          )}
+          <div
+            ref={listRef}
+            {...hover.handlers}
+            className={cn('relative flex flex-col gap-0.5', sections && !nothingToday && '-mt-2')}
+          >
+            <FluidHoverHighlight hover={hover} className="rounded-xl" />
+            {/* Headings and rows are one list, so whatever leaves gives up its place at once and all
+                that stood below moves up together. */}
+            <AnimatePresence mode="popLayout" initial={false}>
+              {sections
+                ? sections.flatMap((section) => [
+                    <motion.div
+                      key={`section-${section.id}`}
+                      data-queue-section={section.id}
+                      data-queue-section-kind={section.kind}
+                      layout="position"
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0, transition: spring.fast.exit }}
+                      transition={spring.moderate}
+                      className="px-2.5 pt-3 pb-1"
                     >
-                      {section.label}
-                    </SectionLabel>
-                  </motion.div>,
-                  ...section.cards.map((card) => row(card, rowIndex++, hover.registerItem)),
-                ])
-              : cards.map((card, index) => row(card, index, hover.registerItem))}
-          </AnimatePresence>
-        </div>
+                      <SectionLabel
+                        as="div"
+                        tone={SECTION_TONE[section.kind] ?? 'muted'}
+                        count={section.cards.length}
+                      >
+                        {section.label}
+                      </SectionLabel>
+                    </motion.div>,
+                    ...section.cards.map((card) => row(card, rowIndex++, hover.registerItem)),
+                  ])
+                : cards.map((card, index) => row(card, index, hover.registerItem))}
+            </AnimatePresence>
+          </div>
+        </>
       )}
     </div>
   );
@@ -444,12 +444,14 @@ export interface InboxQueueProps {
   threadFilter: { threadId: string; title: string } | null;
   onClearThreadFilter: () => void;
   cards: InboxCard[];
-  /** The open queue in its Due, Urgent and Waiting groups. Null on the other tabs. */
+  /** The open queue grouped by day (Overdue, Today, Tomorrow, day, month, No date). Null on the other tabs. */
   sections: OpenCardSection[] | null;
   activeCardId: string | null;
   /** False where a finger works the list and it has the screen to itself: no card is open there. */
   marksOpenCard?: boolean;
   nowMs: number;
+  /** Hears of each sign that somebody is at work in the queue, with its moment, and of null once nobody is. No row moves under their hand. */
+  onHand?: (at: number | null) => void;
   workspaceLabelFor: ((card: InboxCard) => string | null) | null;
   selectMode: boolean;
   selectedIds: Set<string>;
@@ -480,6 +482,7 @@ export function InboxQueue({
   activeCardId,
   marksOpenCard = true,
   nowMs,
+  onHand,
   workspaceLabelFor,
   selectMode,
   selectedIds,
@@ -498,6 +501,18 @@ export function InboxQueue({
   const filter = `${threadFilter?.threadId ?? ''}|${query.trim().toLowerCase()}`;
   const filtered = filter !== '|';
   const listKey = `${placeKey}|${filter}`;
+  const hand = useRef({ pointer: false, touch: false, focus: false });
+  const handIs = useCallback((part: Partial<typeof hand.current>) => {
+    const { pointer, touch, focus } = Object.assign(hand.current, part);
+    onHand?.(pointer || touch || focus ? Date.now() : null);
+  }, [onHand]);
+  useEffect(() => () => onHand?.(null), [onHand]);
+
+  const nothingToday =
+    statusTab === 'open' && !filtered && cards.length > 0 && sections !== null &&
+    !sections.some((section) => section.kind === 'overdue' || section.kind === 'today')
+      ? formatNextNeededLine(cards[0], plainWords(cardHeadline(cards[0])), nowMs)
+      : null;
 
   const row = (card: InboxCard, index: number, registerItem: RegisterItem) => (
     <QueueRow
@@ -520,6 +535,17 @@ export function InboxQueue({
       data-inbox-queue
       aria-label="Needs you queue"
       inert={covered || undefined}
+      onPointerMove={({ pointerType }) => { if (pointerType !== 'touch') handIs({ pointer: true }); }}
+      onPointerLeave={() => handIs({ pointer: false })}
+      onWheel={() => handIs({ pointer: true })}
+      onTouchStart={() => handIs({ touch: true })}
+      onTouchEnd={() => handIs({ touch: false })}
+      onTouchCancel={() => handIs({ touch: false })}
+      onKeyDown={() => handIs({ focus: true })}
+      onFocus={() => handIs({ focus: true })}
+      onBlur={({ currentTarget, relatedTarget }) => {
+        if (!currentTarget.contains(relatedTarget as Node | null)) handIs({ focus: false });
+      }}
       className={cn(
         hiddenOnMobile ? 'hidden lg:flex' : 'flex',
         'min-h-0 w-full flex-1 flex-col border-[var(--hairline)] lg:w-[360px] lg:flex-none lg:border-r'
@@ -594,7 +620,7 @@ export function InboxQueue({
           {threadFilter && (
             <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--brand)]/30 bg-[var(--brand-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--brand-ink)] turned:order-4 turned:w-full">
               <span className="truncate" style={{ fontVariationSettings: '"wght" 560' }}>
-                Thread: {threadFilter.title} ({cards.length})
+                Thread: <InlineMarkdown plainLinks text={threadFilter.title} /> ({cards.length})
               </span>
               <button
                 type="button"
@@ -706,6 +732,7 @@ export function InboxQueue({
           statusTab={statusTab}
           cards={cards}
           sections={sections}
+          nothingToday={nothingToday}
           activeCardId={activeCardId}
           hidden={hiddenOnMobile}
           selectMode={selectMode}

@@ -351,6 +351,44 @@ describe('stored tracker rows of a retired workspace', () => {
     }
   });
 
+  it('leaves what the person put off until its time, beside the card of the day', () => {
+    const store = new Store(path.join(dir, 'inbox.sqlite'));
+    try {
+      store.replaceTrackerItems('linear', ['now', 'also-now', 'later', 'much-later'].map((id) => item(id)));
+      const snoozedUntil = new Date(Date.now() + 86_400_000).toISOString();
+      for (const id of ['now', 'also-now']) store.upsertCard(triage(`card-${id}`, [id]));
+      for (const id of ['later', 'much-later']) store.upsertCard({ ...triage(`card-${id}`, [id]), status: 'snoozed', snoozedUntil });
+
+      store.remapRetiredWorkspaces(runtime([visible]), today);
+
+      expect(store.listCards().map((card) => [card.id, card.workspace, card.status, card.snoozedUntil]).sort()).toEqual([
+        ['card-also-now', 'visible', 'done', null], ['card-later', 'visible', 'snoozed', snoozedUntil],
+        ['card-much-later', 'visible', 'snoozed', snoozedUntil], ['card-now', 'visible', 'open', null],
+      ]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('leaves the card of the day open beside one that the person put away in the workspace it goes to', () => {
+    const store = new Store(path.join(dir, 'inbox.sqlite'));
+    try {
+      store.replaceTrackerItems('linear', [item('now'), item('later', { workspace: 'visible' })]);
+      store.upsertCard({
+        ...triage('card-later', ['later']), workspace: 'visible', fingerprint: store.triageCardsOf('visible', today).next,
+        status: 'snoozed', snoozedUntil: new Date(Date.now() + 86_400_000).toISOString(),
+      });
+      store.upsertCard(triage('card-now', ['now']));
+
+      store.remapRetiredWorkspaces(runtime([visible]), today);
+
+      expect(store.triageCardsOf('visible', today).cards.map(({ id, status }) => [id, status]))
+        .toEqual([['card-later', 'snoozed'], ['card-now', 'open']]);
+    } finally {
+      store.close();
+    }
+  });
+
   it('moves a rule about a thread by the name of the thread, and leaves other rules where they are', () => {
     const store = new Store(path.join(dir, 'inbox.sqlite'));
     try {
