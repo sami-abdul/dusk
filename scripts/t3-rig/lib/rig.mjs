@@ -818,7 +818,8 @@ export class Rig {
    */
   async plan(machine, name, { used, week, signedOut } = {}) {
     const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-    const dir = path.join(this.agentDir(machine), 'plans', id);
+    // Dusk asks only a plan whose folder is in the home folder of the machine.
+    const dir = path.join(this.home(machine), '.plans', id);
     const file = path.join(dir, 'plan.json');
     fs.mkdirSync(dir, { recursive: true });
     const before = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
@@ -829,7 +830,7 @@ export class Rig {
       await client.call('server.updateSettings', {
         patch: { providerInstances: { ...providerInstances, [id]: {
           driver: 'codex', displayName: name, enabled: true,
-          config: { enabled: true, binaryPath: '/rig/codex.mjs', homePath: `/rig-agent/plans/${id}` },
+          config: { enabled: true, binaryPath: '/rig/codex.mjs', homePath: `${HOME}/.plans/${id}` },
         } } },
       });
     }
