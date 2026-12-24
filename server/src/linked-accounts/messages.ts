@@ -528,7 +528,7 @@ type Mailbox = z.infer<typeof mailbox>;
  * m&s@shop.example. A notice from a sender that is no address waits for no answer.
  */
 const answerable = (boxes: Mailbox[]) =>
-  boxes.map(box => box?.address).find((address): address is string => /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(address ?? ''));
+  boxes.map(box => box?.address).find((address): address is string => /^[^\s<>@]+@[^\s<>@][^\s<>@.]*\.[^\s<>@]+$/.test(address ?? ''));
 /** Where an answer goes. A mail that names a place for it which is no address is odd: its sender may read no mail. */
 function answerTo(sender: string, named: Mailbox[]): string {
   const to = answerable(named);

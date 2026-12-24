@@ -16,6 +16,7 @@ import {
 import { restoreThreadLinks } from '../collectors/t3-sign-in-links.js';
 import { Store } from '../db.js';
 import { linkedItemCard } from '../linked-accounts/index.js';
+import { messageReaders } from '../linked-accounts/messages.js';
 import { cutText, readableText } from '../long-texts.js';
 import { canSafelySupersede, cardResolutions } from '../services/card-dedup.js';
 import { readDefaultNote, requiresExplicitAnswer } from '../services/decision-policy.js';
@@ -327,6 +328,21 @@ describe('what a mail or a chat says', () => {
     const many = Array.from({ length: 1_000 }, (_, i) => `Did you send invoice ${i}?`).join(' ');
     expect(openQuestions({ conversationKey: 'k', messages: [said(many, true)] }, ['Operator'])).toHaveLength(1);
     expect(openMessages(talk([said(many)]), ['Operator']).map(({ asks }) => asks.length)).toEqual([1]);
+  });
+
+  it('reads the mails beside one whose sender has an address without an end', async () => {
+    const mail = (id: string, address: string) => ({
+      id, conversationId: id, from: { emailAddress: { address } }, subject: 'Review', bodyPreview: 'Could you confirm the date?',
+      receivedDateTime: AT, isRead: false, isDraft: false,
+    });
+    const value = [mail('m1', `a@${'.'.repeat(40_000)} `), mail('m2', 'dana@northwind.example')];
+    const before = process.cpuUsage();
+    const { items } = await messageReaders(() => 1).readers['outlook-zoho'](
+      { connectorId: 'outlook-zoho', via: 'oauth', token: 'made-up', settings: {}, account: null },
+      { http: async () => ({ status: 200, body: { value } }), ghApi: async () => null },
+    );
+    expect(process.cpuUsage(before).user / 1000).toBeLessThan(1_000);
+    expect(items.map(({ from }) => from)).toEqual(['dana@northwind.example']);
   });
 
   it('never takes a name without an end for the operator or for a machine', () => {
