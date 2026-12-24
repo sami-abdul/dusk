@@ -55,18 +55,21 @@ export function cardsForView(cards: readonly InboxCard[], hiddenGroups: Readonly
 }
 
 /**
- * A card that counts due tasks, as the app shows it: without the tasks of hidden groups, and with the groups of the
- * others when it does not stand in the only one. Null when each of its tasks is hidden.
+ * A card that counts due tasks, as the app shows it: without the tasks of hidden groups, also those that are done by
+ * now. Null when each of its tasks is hidden.
  */
 export function dueCardForView(
   card: InboxCard, tasks: ReadonlyMap<string, TrackerItem>, hiddenGroups: ReadonlySet<string>, rules: PreferenceRule[]
 ): InboxCard | null {
   const ids = Array.isArray(card.metadata.trackerItemIds) ? card.metadata.trackerItemIds.map(String) : [];
-  const kept = ids.filter((id) => !isHidden(tasks.get(id) ?? {}, hiddenGroups));
-  if (ids.length > 0 && kept.length === 0) return null;
-  const shown = kept.length === ids.length ? card : withDueItems(card, kept, kept.flatMap((id) => tasks.get(id) ?? []), rules);
-  const taskGroups = [...new Set(kept.flatMap((id) => tasks.get(id)?.groupId ?? []))];
-  return taskGroups.every((id) => id === card.groupId) ? shown : { ...shown, taskGroups };
+  const { taskGroups = {} } = card;
+  const kept = ids.filter((id) => !isHidden({ groupId: taskGroups[id] }, hiddenGroups));
+  if (kept.length === ids.length) return card;
+  if (kept.length === 0) return null;
+  return {
+    ...withDueItems(card, kept, kept.flatMap((id) => tasks.get(id) ?? []), rules),
+    taskGroups: Object.fromEntries(Object.entries(taskGroups).filter(([id]) => kept.includes(id))),
+  };
 }
 
 class UnknownGroupError extends Error {

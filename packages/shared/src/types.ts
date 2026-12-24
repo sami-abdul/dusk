@@ -86,8 +86,11 @@ export interface InboxCard {
    * it. Only a server from before the groups leaves it out.
    */
   groupId?: string | null;
-  /** The groups of the due tasks it counts, when those do not all stand in `groupId`. It shows under each of them. */
-  taskGroups?: string[];
+  /**
+   * The group of each due task that it counts, by the ID of the task. With tasks of several groups it stands in none
+   * and shows under each of those.
+   */
+  taskGroups?: Record<string, string | null>;
   priority: Priority;
   basePriority: Priority;
   manualPriorityOverride?: boolean;
@@ -311,6 +314,8 @@ export interface TrackerItem {
 export interface PreferenceRule {
   id: string;
   workspace?: string | null;
+  /** The group of the card that it was made from. A hidden group's rule is hidden too, since it can name what it is about. */
+  groupId?: string | null;
   ruleType: 'boost' | 'demote' | 'suppress';
   matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
   matchValue: string;

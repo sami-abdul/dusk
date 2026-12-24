@@ -81,9 +81,8 @@ export class ContextStore {
            SELECT group_id FROM cards WHERE status = 'open' AND COALESCE(source_ref, '') NOT LIKE 'health:%'
            UNION ALL SELECT group_id FROM comms_items WHERE direction = 'inbound' AND state = 'needs_reply'
            UNION ALL SELECT group_id FROM (
-             SELECT DISTINCT cards.id, tracker_items.group_id FROM cards, json_each(cards.metadata_json, '$.trackerItemIds') AS due
-             JOIN tracker_items ON tracker_items.id = due.value
-             WHERE cards.status = 'open' AND cards.kind = 'tracker_triage' AND cards.group_id IS NULL
+             SELECT DISTINCT cards.id, task.value AS group_id FROM cards, json_each(cards.task_groups_json) AS task
+             WHERE cards.status = 'open' AND cards.group_id IS NULL
            )
          ) WHERE group_id IS NOT NULL GROUP BY group_id`
       )

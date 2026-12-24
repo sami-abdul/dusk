@@ -2379,7 +2379,7 @@ export class SyncEngine {
     const subscriptions = this.store.listSubscriptions();
     const tidyingFault = this.tidyingFault?.(subscriptions);
     const trackers = outsideHidden(allTrackers, hidden);
-    const rules = allRules.filter((r) => !r.workspace || !hiddenWorkspaces.has(r.workspace));
+    const rules = outsideHidden(allRules, hidden);
     const recentAudit = this.store.listRecentAudit(30, hiddenIds);
 
     const openCards = cards.filter((c) => c.status === 'open');

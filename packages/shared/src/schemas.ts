@@ -84,7 +84,7 @@ export const inboxCardSchema = z.object({
   kind: cardKind,
   workspace: z.string(),
   groupId: nullableText.optional(),
-  taskGroups: z.array(z.string()).optional(),
+  taskGroups: z.record(z.string(), nullableText).optional(),
   priority,
   basePriority: priority,
   manualPriorityOverride: z.boolean().optional(),
@@ -317,6 +317,7 @@ export const trackerItemSchema = z.object({
 export const preferenceRuleSchema = z.object({
   id: z.string(),
   workspace: nullableText.optional(),
+  groupId: nullableText.optional(),
   ruleType: z.enum(['boost', 'demote', 'suppress']),
   matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
   matchValue: z.string(),

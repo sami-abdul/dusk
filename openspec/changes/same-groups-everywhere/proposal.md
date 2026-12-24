@@ -34,7 +34,7 @@ The workspace stays what it was: how the settings file files something. Typed te
 ## Impact
 
 - `server/src/contexts/`: asks the list, files the stored rows, and says which groups there are and which are hidden
-- `server/src/db.ts`: a column `group_id` on cards, conversations, threads, projects and tracker items
+- `server/src/db.ts`: a column `group_id` on cards, conversations, threads, projects, tracker items and rules, and on a card of due tasks the group of each task
 - `server/src/sync.ts`, `t3-host/aggregator.ts`, `comms/`, `services/automation.ts`: hidden goes by group
 - `server/src/workstreams/found/filing.ts`: the question that is asked of the list. The list itself is `find-workstreams`
 - `packages/shared`: `groupId` on the rows, and the groups in page order

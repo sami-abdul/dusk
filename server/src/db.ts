@@ -150,6 +150,9 @@ const groupOf = (row: Record<string, unknown>) => (row.group_id ? String(row.gro
 /** SQL for the rows that stand in none of these groups. What stands in no group at all is never hidden. */
 const outsideOf = (groups: readonly string[]) => `(group_id IS NULL OR group_id NOT IN (${groups.map(() => '?').join(',')}))`;
 
+/** Which of the cards that were closed in the same moment comes first. */
+const CLOSED_TOGETHER = 'status, score DESC, ask_created_at DESC, rowid';
+
 const archived = new WeakMap<InboxCard, InboxCard>();
 /** A closed card as the lists show it: a very long body is cut. The same card gives the same object. */
 function archivedCard(card: InboxCard): InboxCard {
@@ -215,7 +218,7 @@ const DRAFT_QUESTION_HOLD_MS = 30 * 60_000;
 const SYNC_READS_MS = 5 * 60_000;
 
 /** The tables whose rows stand in a group. */
-const GROUPED_TABLES = ['cards', 'comms_items', 'workstreams', 't3_projects', 'tracker_items'] as const;
+const GROUPED_TABLES = ['cards', 'comms_items', 'workstreams', 't3_projects', 'tracker_items', 'preference_rules'] as const;
 
 /** What a conversation is stored with after its ID and the time it was first seen, which never change. */
 const COMMS_COLUMNS = [
@@ -569,6 +572,11 @@ export class Store {
     if (!cols.some((c) => c.name === 'reopened_at')) {
       this.db.exec('ALTER TABLE cards ADD COLUMN reopened_at TEXT');
     }
+    if (!cols.some((c) => c.name === 'task_groups_json')) {
+      // The group of each due task that a card counts. A task that is done leaves the store, and the card still names it.
+      // Only `contexts/grouping.ts` writes it.
+      this.db.exec('ALTER TABLE cards ADD COLUMN task_groups_json TEXT');
+    }
     const commsCols = this.db.prepare('PRAGMA table_info(comms_items)').all() as { name: string }[];
     for (const column of ['source_message_id', 'last_inbound_at', 'last_activity_at', 'key_at', 'event_key', 'linked_reply_json']) {
       if (!commsCols.some((c) => c.name === column)) {
@@ -649,7 +657,7 @@ export class Store {
     // What each snapshot reads of every row. The group stands behind the long texts of a row, and reading past those takes long.
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_cards_listed
-        ON cards(status, updated_at, group_id, source_ref, resolution_note, priority, due_at, ask_created_at, thread_id, id);
+        ON cards(status, updated_at, group_id, source_ref, resolution_note, priority, score, due_at, ask_created_at, thread_id, id);
       CREATE INDEX IF NOT EXISTS idx_comms_listed ON comms_items(direction, state, updated_at, group_id, workspace, id);
     `);
 
@@ -834,7 +842,8 @@ export class Store {
 
   /**
    * Hidden groups are left out in SQL, ahead of the cap, so they never use up visible rows.
-   * Host alerts are kept whatever group they are filed under.
+   * Host alerts are kept whatever group they are filed under. Which group a card is in never
+   * decides its place, so the order says what comes first of the same moment.
    */
   listSnapshotCards(resolvedLimit = 60, hiddenGroups: readonly string[] = []): InboxCard[] {
     const shown = `(${outsideOf(hiddenGroups)} OR source_ref LIKE 'health:%')`;
@@ -855,7 +864,7 @@ export class Store {
         `SELECT id FROM cards
          WHERE status IN ('done', 'hidden')
            AND COALESCE(resolution_note, '') != 'capped_by_per_thread_limit' AND ${shown}
-         ORDER BY updated_at DESC LIMIT ?`
+         ORDER BY updated_at DESC, ${CLOSED_TOGETHER} LIMIT ?`
       )
       .all(...hiddenGroups, resolvedLimit);
     return [
@@ -1246,7 +1255,7 @@ export class Store {
     if (status && status !== 'done') {
       const rows = this.db.prepare(
         status === 'hidden'
-          ? 'SELECT id FROM cards WHERE status = ? ORDER BY updated_at DESC, ask_created_at DESC'
+          ? `SELECT id FROM cards WHERE status = ? ORDER BY updated_at DESC, ask_created_at DESC, ${CLOSED_TOGETHER}`
           : `SELECT id FROM cards WHERE status = ?
              ORDER BY
                CASE priority WHEN 'urgent' THEN 0 ELSE 1 END,
@@ -1257,7 +1266,7 @@ export class Store {
       return this.keptCards.list(idsOf(rows));
     }
     const rows = status
-      ? this.db.prepare('SELECT * FROM cards WHERE status = ? ORDER BY updated_at DESC, ask_created_at DESC').all(status)
+      ? this.db.prepare(`SELECT * FROM cards WHERE status = ? ORDER BY updated_at DESC, ask_created_at DESC, ${CLOSED_TOGETHER}`).all(status)
       : this.db.prepare(
           `SELECT * FROM cards
            ORDER BY
@@ -1274,7 +1283,7 @@ export class Store {
   listParkedCards(): InboxCard[] {
     return this.keptCards.list(idsOf(this.db.prepare(
       `SELECT id FROM cards WHERE status = 'done' AND resolution_note = 'capped_by_per_thread_limit'
-       ORDER BY updated_at DESC, ask_created_at DESC`
+       ORDER BY updated_at DESC, ask_created_at DESC, ${CLOSED_TOGETHER}`
     ).all()));
   }
 
@@ -1776,7 +1785,10 @@ export class Store {
     };
     // Compare the final card as it would be read, including normalized legacy
     // items and the summary of any decisions the operator has yet to answer.
-    const asCard = () => this.rowToCard({ ...columns, id, manual_priority_override: existing?.manualPriorityOverride, group_id: existing?.groupId });
+    const asCard = () => this.rowToCard({
+      ...columns, id, manual_priority_override: existing?.manualPriorityOverride,
+      group_id: existing?.groupId, task_groups_json: existing?.taskGroups && JSON.stringify(existing.taskGroups),
+    });
     if (input.metadata.answeredDecisions) Object.assign(columns, this.decisionSummaryColumns(asCard()));
     if (existing) {
       if (isDeepStrictEqual(existing, asCard())) return { card: existing, isNew: false, changed: false };
@@ -3205,6 +3217,7 @@ export class Store {
       kind: r.kind as InboxCard['kind'],
       workspace: String(r.workspace),
       groupId: groupOf(r),
+      ...(r.task_groups_json ? { taskGroups: JSON.parse(String(r.task_groups_json)) } : {}),
       priority: r.priority as Priority,
       basePriority: r.base_priority as Priority,
       manualPriorityOverride: Boolean(r.manual_priority_override),
@@ -3752,7 +3765,7 @@ export class Store {
         `SELECT id FROM comms_items
          WHERE ((direction = 'inbound' AND state = 'needs_reply')
             OR (direction = 'outbound_draft' AND state = 'pending_review')) AND ${shown}
-         ORDER BY updated_at DESC`
+         ORDER BY updated_at DESC, rowid`
       )
       .all(...hiddenGroups);
     const others = this.db
@@ -3762,7 +3775,7 @@ export class Store {
            (direction = 'inbound' AND state = 'needs_reply')
            OR (direction = 'outbound_draft' AND state = 'pending_review')
          ) AND ${shown}
-         ORDER BY updated_at DESC LIMIT 80`
+         ORDER BY updated_at DESC, rowid LIMIT 80`
       )
       .all(...hiddenGroups);
     return this.keptComms.list([...idsOf(active), ...idsOf(others)])
@@ -4128,8 +4141,8 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO preference_rules (id, rule_type, match_field, match_value, priority_override, reason, active, created_at, workspace)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO preference_rules (id, rule_type, match_field, match_value, priority_override, reason, active, created_at, workspace, group_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -4140,7 +4153,8 @@ export class Store {
         input.reason,
         input.active ? 1 : 0,
         now,
-        input.workspace ?? null
+        input.workspace ?? null,
+        input.groupId ?? null
       );
     return { ...input, id, createdAt: now };
   }
@@ -4152,6 +4166,7 @@ export class Store {
     return rows.map((r) => ({
       id: String(r.id),
       workspace: r.workspace == null ? null : String(r.workspace),
+      groupId: groupOf(r),
       ruleType: r.rule_type as PreferenceRule['ruleType'],
       matchField: r.match_field as PreferenceRule['matchField'],
       matchValue: String(r.match_value),

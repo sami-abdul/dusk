@@ -2,12 +2,16 @@
 export interface Grouped {
   workspace: string;
   groupId?: string | null;
-  taskGroups?: readonly string[];
+  taskGroups?: Readonly<Record<string, string | null>>;
 }
 
-/** The groups that something shows under. What says none at all is from before there were groups and goes by its workspace. */
+/**
+ * The groups that something shows under, for a card that counts due tasks those of its tasks. What says none at all is
+ * from before there were groups and goes by its workspace.
+ */
 export function groupsOf({ workspace, groupId = workspace, taskGroups }: Grouped): readonly string[] {
-  return taskGroups ?? (groupId === null ? [] : [groupId]);
+  if (groupId !== null) return [groupId];
+  return taskGroups ? [...new Set(Object.values(taskGroups))].filter((id) => id !== null) : [];
 }
 
 /** Whether something shows while the filter is on this group, or on `all`. */

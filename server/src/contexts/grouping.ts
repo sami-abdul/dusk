@@ -22,14 +22,19 @@ const FILED = {
   comms_items: ['id', 'thread_id', 'thread_link'],
   // After the tasks, because a card that counts due tasks stands where they stand.
   cards: ['fingerprint', 'thread_id', 'thread_link', 'kind', 'metadata_json'],
-} as const;
+  preference_rules: [],
+} as const satisfies Record<string, readonly string[]>;
 type Table = keyof typeof FILED;
 const TABLES = Object.keys(FILED) as Table[];
 type Says = readonly (string | null)[];
 
-/** The SQL for that. Only a card that counts due tasks is asked which ones, since the others can hold long texts there. */
-const saysOf = (table: Table, row: string) => FILED[table].map((column) =>
-  (column === 'metadata_json' ? `CASE ${row}.kind WHEN 'tracker_triage' THEN ${row}.metadata_json END` : `${row}.${column}`));
+/** The group of each task that a card counts. The other kinds of cards can hold long texts there, so nothing reads those. */
+const taskGroupsOf = (row: string) =>
+  `CASE ${row}.kind WHEN 'tracker_triage' THEN groups_of_tasks(${row}.metadata_json, ${row}.task_groups_json) END`;
+
+/** The SQL for what a row says. */
+const saysOf = (table: Table, row: string) =>
+  (FILED[table] as readonly string[]).map((column) => (column === 'metadata_json' ? taskGroupsOf(row) : `${row}.${column}`));
 
 /** Undefined while nobody can say, such as for a machine that is away. Null for what the list has nowhere. */
 type Found = string | null | undefined;
@@ -41,7 +46,10 @@ const NEWS_MS = 60_000;
 const SETTINGS_KEY = 'groups_filed_by';
 type Settings = Readonly<Record<string, string | null>>;
 
-/** A stored thread by its machine and its ID there. The key of a linked machine's thread begins with that machine. */
+/** Under which key a thread is stored. That of a linked machine begins with the machine. */
+const keyOf = ({ machine, id }: { machine: string; id: string }, thisDevice: string) => (machine === thisDevice ? id : `@${machine}/${id}`);
+
+/** A stored thread by its machine and its ID there. */
 function threadAt(key: string, link: string | null, thisDevice: string): [machine: string, id: string] {
   const [, machine, id] = /^@([^/]+)\/(.+)$/s.exec(key) ?? [];
   if (machine) return [machine, id];
@@ -75,6 +83,7 @@ export class Grouping {
     /** Which cards may alert, each by the group it is given with. */
     private readonly alertsNow: () => (card: InboxCard) => boolean
   ) {
+    store.db.function('groups_of_tasks', (metadata, had) => this.ofTasks(String(metadata), had as string | null));
     for (const table of TABLES) this.fileWhenWritten(table);
   }
 
@@ -107,8 +116,10 @@ export class Grouping {
   now(): GroupOf {
     const list = this.current();
     return (workspace, thread) => {
-      const filed = thread && list?.groupOf(thread.machine, thread.id);
-      return this.settle(filed ? filed.groupId : null, null, workspace);
+      if (!thread) return this.settle(null, null, workspace);
+      const filed = list?.groupOf(thread.machine, thread.id);
+      const stood = filed === undefined ? this.besides(keyOf(thread, this.config.t3EnvironmentId)) : null;
+      return this.settle(filed && filed.groupId, stood, workspace);
     };
   }
 
@@ -166,17 +177,20 @@ export class Grouping {
         return thread ? ofThread(thread, link) : this.ofAccount(list, id!, settle);
       }
       case 'cards': {
-        const [fingerprint, thread, link, kind, metadata] = says;
+        const [fingerprint, thread, link, _kind, taskGroups] = says;
         if (thread) return ofThread(thread, link);
-        if (kind !== 'tracker_triage') return this.ofAccount(list, fingerprint!, settle);
+        if (!taskGroups) return this.ofAccount(list, fingerprint!, settle);
         // One that counts tasks of several groups stands in none. The app shows it under each of those.
-        const groups = this.ofTasks(metadata!);
+        const groups = [...new Set<string | null>(Object.values(JSON.parse(taskGroups)))];
         return groups.length > 1 ? null : settle(groups[0]);
       }
+      case 'preference_rules':
+        // It was made from a card, and stays in the group that this one stood in.
+        return settle(undefined);
     }
   }
 
-  /** The group that the list gave another row of the same thread, for one that is written while nobody can say. */
+  /** The group that the list gave a stored row of this thread, for the time when nobody can say. */
   private besides(thread: string): string | null {
     const rows = this.store.db
       .prepare(
@@ -187,12 +201,23 @@ export class Grouping {
     return rows.find((row) => row.group_id !== this.contextOf(row.workspace))?.group_id ?? null;
   }
 
-  /** The groups of the tasks a card counts, as far as the tasks are still stored. */
-  private ofTasks(metadata: string): (string | null)[] {
-    const rows = this.store.db
-      .prepare(`SELECT DISTINCT group_id FROM tracker_items WHERE id IN (SELECT value FROM json_each(?, '$.trackerItemIds'))`)
-      .all(metadata) as { group_id: string | null }[];
-    return rows.map((row) => row.group_id);
+  /**
+   * The group of each task that a card counts, as JSON. One that is done has left the store. It keeps the group it `had`,
+   * also when that one is gone, because it can be a hidden one. A task that was never seen here is left out.
+   */
+  private ofTasks(metadata: string, had: string | null): string {
+    const before: Record<string, string | null> = JSON.parse(had ?? '{}');
+    const tasks = this.store.db
+      .prepare(
+        `SELECT due.value AS id, task.id IS NOT NULL AS is_stored, task.group_id FROM json_each(?, '$.trackerItemIds') AS due
+         LEFT JOIN tracker_items AS task ON task.id = due.value`
+      )
+      .all(metadata) as { id: string; is_stored: number; group_id: string | null }[];
+    return JSON.stringify(Object.fromEntries(tasks.flatMap(({ id, is_stored, group_id }) => {
+      if (is_stored) return [[id, group_id]];
+      const stood = before[id];
+      return stood === undefined ? [] : [[id, stood && (this.byNow(stood) ?? stood)]];
+    })));
   }
 
   /**
@@ -215,7 +240,8 @@ export class Grouping {
     db.function(name, { varargs: true }, (stood, workspace, ...says) =>
       this.groupOf(table, stood as string | null, String(workspace), says as Says, true));
     const of = (row: string) => [`${row}.workspace`, ...saysOf(table, row)].join(', ');
-    const file = (stood: string) => `BEGIN UPDATE ${table} SET group_id = ${name}(${stood}, ${of('NEW')}) WHERE id = NEW.id; END;`;
+    const more = table === 'cards' ? `, task_groups_json = ${taskGroupsOf('NEW')}` : '';
+    const file = (stood: string) => `BEGIN UPDATE ${table} SET group_id = ${name}(${stood}, ${of('NEW')})${more} WHERE id = NEW.id; END;`;
     db.exec(`
       CREATE TEMP TRIGGER ${table}_filed AFTER INSERT ON main.${table} ${file('NEW.group_id')}
       CREATE TEMP TRIGGER ${table}_filed_anew AFTER UPDATE OF ${['workspace', ...FILED[table]].join(', ')} ON main.${table}
@@ -226,9 +252,13 @@ export class Grouping {
   /** `settings` is where the settings file had the workspaces before, when that is not where it has them now. */
   private fileAgain(table: Table, settings: Settings): void {
     const { db } = this.store;
-    const says = saysOf(table, table).map((sql, index) => `${sql} AS says_${index}`).join(', ');
+    if (table === 'cards') {
+      const groups = taskGroupsOf(table);
+      db.exec(`UPDATE cards SET task_groups_json = ${groups} WHERE kind = 'tracker_triage' AND task_groups_json IS NOT ${groups}`);
+    }
+    const says = saysOf(table, table).map((sql, index) => `, ${sql} AS says_${index}`).join('');
     const waits = table === 'cards' ? "status IN ('open', 'snoozed')" : '0';
-    const rows = db.prepare(`SELECT id, group_id, workspace, ${waits} AS waits, ${says} FROM ${table}`).all() as Record<string, string | null>[];
+    const rows = db.prepare(`SELECT id, group_id, workspace, ${waits} AS waits${says} FROM ${table}`).all() as Record<string, string | null>[];
     const write = db.prepare(`UPDATE ${table} SET group_id = ? WHERE id = ?`);
     const mayAlert = this.alertsNow();
     for (const { id, group_id: stood, workspace, waits: isWaiting, ...rest } of rows) {

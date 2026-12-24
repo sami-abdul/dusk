@@ -27,8 +27,12 @@ Every card, draft, thread, task and T3 project SHALL stand in the group that the
 - **WHEN** a card counts due tasks of the groups "Acme" and "Northwind"
 - **THEN** it shows under each of them, and with "Northwind" hidden it counts and names only the task of "Acme"
 
+#### Scenario: A due task that is done
+- **WHEN** a closed card counts a task of the hidden group "Northwind" that has since left the tracker
+- **THEN** the card still leaves that task out
+
 ### Requirement: Cards Follow A Change
-When the list changes, everything stored SHALL be filed again once, and open pages SHALL show it with the next event, without a restart. Filing again SHALL NOT open, close, reorder or alert anything, and SHALL NOT mark a card as changed or new. A card that comes out of a hidden group this way SHALL NOT alert for what it asked more than a minute before. While a machine has sent nothing since the start, what it brought SHALL keep the group that the list gave it. The same SHALL hold for the first start after an update.
+When the list changes, everything stored SHALL be filed again once, and open pages SHALL show it with the next event, without a restart. Filing again SHALL NOT open, close, reorder or alert anything, and SHALL NOT mark a card as changed or new. A card that comes out of a hidden group this way SHALL NOT alert for what it asked more than a minute before. While the list cannot say where a thread belongs, such as before its machine has sent anything, the thread and what it brought SHALL keep the group that the list gave them. The same SHALL hold for the first start after an update.
 
 #### Scenario: The person moves a workstream
 - **WHEN** the person moves the workstream "Patient app" from "Acme" to "Northwind"
@@ -65,11 +69,15 @@ The menu, the phone, Settings, Command-K, Comms, the connectors and the form for
 - **THEN** the menu and the phone show no filter, and the Inbox shows every card
 
 ### Requirement: A Filter Never Leads To An Empty Inbox
-A chosen filter whose group went into another group SHALL follow it there. When the group is gone without that, or is hidden, the filter SHALL go back to All. This SHALL also hold after a reload. The card that is open SHALL stay open when it goes to another group, and text typed for a card, a conversation or a new thread SHALL stay.
+A chosen filter whose group went into another group SHALL follow it there. When the group is gone without that, or is hidden, the filter SHALL go back to All. This SHALL also hold after a reload. The card that is open SHALL stay open when it goes to another group, SHALL then name that group, and SHALL give way once the person goes on. Text typed for a card, a conversation or a new thread SHALL stay.
 
 #### Scenario: The chosen group is merged
 - **WHEN** the filter is on "Acme site" and all that is in it goes to "Acme"
 - **THEN** the filter is on "Acme"
+
+#### Scenario: The open card goes to another group
+- **WHEN** the filter is on "Acme", and the thread of the open card goes to "Northwind"
+- **THEN** the card leaves the list and stays open with what was typed, and names "Northwind"
 
 #### Scenario: The chosen group is hidden
 - **WHEN** another window hides the group that the filter is on
@@ -94,8 +102,12 @@ A draft that an agent wrote SHALL stand in the group of its thread. A chat, a ma
 - **THEN** Dana is one row under All, and stands under "Northwind" too
 
 ### Requirement: What The Person Taught And Typed Stays
-A taught rule, typed text, the history of what was sent and a conversation that was closed SHALL hold as before when groups change. A rule SHALL reach the same cards as before.
+A taught rule, typed text, the history of what was sent and a conversation that was closed SHALL hold as before when groups change. A rule SHALL reach the same cards as before. A rule that hides cards SHALL stand in the group of the card it was made from, and Settings SHALL list it for as long as that group is shown, also while the rule is off.
 
 #### Scenario: A rule and a moved workstream
 - **WHEN** the person hid cards like this one, and the workstream then goes to another group
 - **THEN** the same cards are hidden as before
+
+#### Scenario: A rule in a shown group
+- **WHEN** the settings file files a card under a hidden group, its workstream is in a shown one, and the person hides cards like it
+- **THEN** Settings lists the rule, and the person can switch it off or delete it there

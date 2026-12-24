@@ -209,6 +209,23 @@ describe('another list', () => {
     expect(rows()).toEqual(before);
   });
 
+  it('keeps the order of what was closed or written in the same moment', () => {
+    listed({ threads: { [`${HERE}/t-0`]: 'group_n', [`${HERE}/t-1`]: 'acme', [`${HERE}/t-2`]: 'group_h' } });
+    look();
+    const all = [0, 1, 2];
+    for (const i of all) {
+      addCard(`card-${i}`, here(`t-${i}`));
+      addComms(`draft-${i}`, { ...here(`t-${i}`), direction: 'outbound_draft', state: 'pending_review', updatedAt: minutesAgo(5) });
+    }
+    store.batchUpdateCardStatus(all.map((i) => `card-${i}`), 'done');
+    const order = () => [store.listSnapshotCards(), store.listCards('done'), store.listComms()].map((rows) => rows.map(({ id }) => id.split('-')[1]));
+    expect(order()).toEqual([['0', '1', '2'], ['0', '1', '2'], ['0', '1', '2']]);
+    listed({ threads: { [`${HERE}/t-0`]: 'group_h', [`${HERE}/t-1`]: 'group_n', [`${HERE}/t-2`]: 'acme' } });
+    look();
+    expect(cardGroups('card-0', 'card-1', 'card-2')).toEqual(['group_h', 'group_n', 'acme']);
+    expect(order()).toEqual([['0', '1', '2'], ['0', '1', '2'], ['0', '1', '2']]);
+  });
+
   it('is asked once, not once for each card and read', () => {
     seed();
     listed({ threads: { [`${HERE}/t-1`]: 'group_h' } });
@@ -247,6 +264,22 @@ describe('another list', () => {
     listed({ threads: { [`${HERE}/t-1`]: 'group_h' } });
     look();
     expect(cardGroups('first', 'second', 'new')).toEqual(['group_h', 'Studio', 'acme']);
+  });
+
+  it('leaves a thread that a machine has at the moment where its stored rows stand, while nobody can say', () => {
+    listed({ threads: { [`${HERE}/t-1`]: 'group_h', [`${LAPTOP}/t-2`]: 'group_h' } });
+    look();
+    contexts.update({ contextId: 'group_h', hidden: true });
+    store.replaceWorkstreams([stream('t-1')]);
+    addCard('laptop', onLaptop('t-2'));
+    listed({ away: [HERE, LAPTOP] });
+    restart();
+    const groupOf = contexts.groupOf();
+    const at = (machine: string, id: string) => groupOf('services', { machine, id });
+    expect([at(HERE, 't-1'), at(LAPTOP, 't-2'), at(HERE, 't-2'), at(LAPTOP, 't-1')]).toEqual(['group_h', 'group_h', 'Studio', 'Studio']);
+
+    listed({ threads: { [`${HERE}/t-1`]: 'group_n' } });
+    expect([contexts.groupOf()('services', { machine: HERE, id: 't-1' }), contexts.groupOf()('services', { machine: LAPTOP, id: 't-2' })]).toEqual(['group_n', 'Studio']);
   });
 
   it('leaves nothing behind that only its workspace had put somewhere, while nobody can say', () => {
@@ -414,18 +447,51 @@ describe('a card that counts due tasks', () => {
     addCard('due', { kind: 'tracker_triage', title: '2 tracker items due (2 overdue)', body: 'APP-1 and SHOP-1', metadata: { trackerItemIds: ['task-APP-1', 'task-SHOP-1'] } });
     const sync = engine();
     const [both] = sync.buildSnapshot().cards;
-    expect(both).toMatchObject({ groupId: null, taskGroups: ['group_n', 'group_h'], title: '2 tracker items due (2 overdue)' });
+    expect(both).toMatchObject({ groupId: null, taskGroups: { 'task-APP-1': 'group_n', 'task-SHOP-1': 'group_h' }, title: '2 tracker items due (2 overdue)' });
     expect(contexts.getState().contexts.map(({ contextId, activeItemCount }) => [contextId, activeItemCount]))
       .toEqual([['acme', 0], ['Studio', 0], ['group_n', 1], ['group_h', 1]]);
 
     contexts.update({ contextId: 'group_h', hidden: true });
     const shown = sync.buildSnapshot();
-    expect(shown.cards).toMatchObject([{ taskGroups: ['group_n'], title: '1 tracker item due (1 overdue)', metadata: { trackerItemIds: ['task-APP-1'] } }]);
+    expect(shown.cards).toMatchObject([{ title: '1 tracker item due (1 overdue)', metadata: { trackerItemIds: ['task-APP-1'] } }]);
+    expect(shown.cards[0]!.taskGroups).toEqual({ 'task-APP-1': 'group_n' });
     expect(JSON.stringify([shown.cards, shown.trackers])).not.toContain('SHOP-1');
     contexts.update({ contextId: 'group_n', hidden: true });
     expect(sync.buildSnapshot().cards).toEqual([]);
     // Hiding is only for the eye: the stored card still counts both.
     expect(store.getCardById('due')?.metadata.trackerItemIds).toEqual(['task-APP-1', 'task-SHOP-1']);
+  });
+
+  it('says nothing of a hidden one either once that is done and has left the tracker, also over a restart and a merge', () => {
+    listed({ places: { 'linear:APP-1': 'group_n', 'linear:SHOP-1': 'group_h' } });
+    look();
+    contexts.update({ contextId: 'group_h', hidden: true });
+    store.replaceTrackerItems('linear', [task('APP-1'), task('SHOP-1')]);
+    const metadata = { trackerItemIds: ['task-APP-1', 'task-SHOP-1', 'task-OLD-1'] };
+    addCard('due', { kind: 'tracker_triage', title: '3 tracker items due (3 overdue)', body: 'APP-1, SHOP-1 and OLD-1', metadata });
+    store.updateCardStatus('due', 'done');
+    const closed = () => engine().buildSnapshot().cards;
+
+    store.replaceTrackerItems('linear', [task('APP-1')]);
+    listed({ places: { 'linear:APP-1': 'group_n' } });
+    restart();
+    // Nobody knows any more whose OLD-1 was. It counts where the card stands, and has no title left.
+    expect(closed()).toMatchObject([{ id: 'due', status: 'done', title: '1 tracker item due (1 overdue)', metadata: { trackerItemIds: ['task-APP-1', 'task-OLD-1'] } }]);
+    expect(JSON.stringify(closed())).not.toContain('SHOP-1');
+
+    // Its group goes into one that is shown, and then the card is as it was.
+    listed({ groups: [ACME, STUDIO, NORTHWIND], places: { 'linear:APP-1': 'group_n' }, went: { group_h: 'group_n' } });
+    expect(closed()).toMatchObject([{ groupId: 'group_n', title: '3 tracker items due (3 overdue)', body: 'APP-1, SHOP-1 and OLD-1' }]);
+    expect(store.getCardById('due')?.updatedAt).toBe(closed()[0]!.updatedAt);
+  });
+
+  it('is not written again by a read that finds the same tasks', () => {
+    listed({ places: { 'linear:APP-1': 'group_n' } });
+    look();
+    store.replaceTrackerItems('linear', [task('APP-1')]);
+    const due = () => addCard('due', { kind: 'tracker_triage', metadata: { trackerItemIds: ['task-APP-1'] } });
+    expect([due().updatedAt, due().updatedAt]).toEqual([due().updatedAt, due().updatedAt]);
+    expect(due().taskGroups).toEqual({ 'task-APP-1': 'group_n' });
   });
 
   it('stands in the group of its tasks when that is one, and moves with them', () => {
@@ -437,6 +503,41 @@ describe('a card that counts due tasks', () => {
     listed({ places: { 'linear:APP-1': 'group_h', 'linear:APP-2': 'group_h' } });
     look();
     expect(cardGroup('due')).toBe('group_h');
+  });
+});
+
+describe('a rule that hides cards', () => {
+  const hiding = (matchValue: string, card: InboxCard) => store.addRule({
+    ruleType: 'suppress', workspace: card.workspace, groupId: card.groupId, matchField: 'keyword', matchValue, priorityOverride: null, reason: matchValue, active: true,
+  });
+  const inSettings = () => engine().buildSnapshot().rules.map(({ matchValue }) => matchValue).sort();
+
+  it('stands in Settings for as long as the group of its card is shown, whatever its workspace', () => {
+    // The settings file files both under Acme. One is work for Northwind.
+    listed({ threads: { [`${HERE}/t-1`]: 'group_n' } });
+    look();
+    contexts.update({ contextId: 'acme', hidden: true });
+    const northwind = hiding('northwind-report', addCard('report', { ...here('t-1'), workspace: 'acme' }));
+    hiding('acme-invoice', addCard('invoice', { ...here('t-2'), workspace: 'acme' }));
+    hiding('of-all', { workspace: null } as unknown as InboxCard);
+    expect(inSettings()).toEqual(['northwind-report', 'of-all']);
+    // One that is switched off reaches no card any more, and has to be there to be switched on again.
+    store.toggleRule(northwind.id, false);
+    expect(inSettings()).toEqual(['northwind-report', 'of-all']);
+    contexts.update({ contextId: 'group_n', hidden: true });
+    expect(inSettings()).toEqual(['of-all']);
+    // Its group goes into one that is shown.
+    listed({ groups: [ACME, STUDIO, HARBOR], went: { group_n: 'group_h' } });
+    expect(inSettings()).toEqual(['northwind-report', 'of-all']);
+  });
+
+  it('from before there were groups goes by its workspace', () => {
+    store.db.exec("DROP TRIGGER temp.preference_rules_filed");
+    hiding('acme-invoice', { workspace: 'acme' } as InboxCard);
+    hiding('launch-plan', { workspace: 'launch' } as InboxCard);
+    restart();
+    contexts.update({ contextId: 'acme', hidden: true });
+    expect(inSettings()).toEqual(['launch-plan']);
   });
 });
 
