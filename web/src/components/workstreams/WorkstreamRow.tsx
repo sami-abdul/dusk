@@ -28,7 +28,7 @@ function External({ url, title, children, className }: {
 
 /** What a finger may press around a title: the padding above it, and the 10px between it and a review below. */
 const TITLE_REACH = 'relative pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-top-3.5 pointer-coarse:after:-bottom-2.5';
-/** A review takes the press on the line below it, which nobody can press, and leaves the gap above to the title. */
+/** A review takes the press on the 18px below it, and leaves the gap above to the title. Rows of links keep that much apart. */
 const PILL_REACH = 'relative pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:top-0 pointer-coarse:after:-bottom-[18px]';
 
 function StatusDot({ color }: { color: string | null }) {
@@ -73,7 +73,7 @@ export function IssueRow({ issue }: { issue: TrackerIssue }) {
           </span>
         </External>
         {issue.pullRequests.length > 0 && (
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 pointer-coarse:mt-2.5 pointer-coarse:gap-2.5">
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 pointer-coarse:mt-2.5 pointer-coarse:gap-x-2.5 pointer-coarse:gap-y-[18px]">
             {issue.pullRequests.map(pr => <Reviews key={pr.url} pull={pr} />)}
           </div>
         )}
@@ -106,7 +106,7 @@ function Issues({ row }: { row: TrackerWorkstream }) {
       {row.unmatchedPrs.length > 0 && (
         <section className="border-hairline py-3.5 not-first:border-t">
           {row.issues.length > 0 && <h3 className="mb-2 text-caption font-semibold text-ink-secondary">Open PRs</h3>}
-          <ul className="space-y-2 pointer-coarse:space-y-4">
+          <ul className="space-y-2 pointer-coarse:space-y-8">
             {row.unmatchedPrs.map(pr => (
               <li key={pr.url} className="flex flex-wrap items-center gap-x-3 gap-y-1 pointer-coarse:gap-y-2.5">
                 <External url={pr.url} className={`min-w-0 underline-offset-2 hover:text-brand-ink hover:underline [overflow-wrap:anywhere] ${TITLE_REACH}`}>

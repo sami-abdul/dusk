@@ -108,7 +108,7 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 - The glass controls are drawn at fixed sizes. Give them a larger `size` while `useFinger()` is true.
 - A small drawing with letters in it sets `--least-text: 0px` for itself.
 - A phone on its side is about 390px high. The variant `turned:` is for it: put what takes a line of its own beside something else there.
-- The page reaches under the notch and the home bar. The shell and every layer that covers the page keep what can be read or pressed clear of them, with `env(safe-area-inset-…)`. At the top write `var(--edge-top,env(safe-area-inset-top))`: while Dusk is away, the line at the top keeps clear of the notch for them.
+- The page reaches under the notch and the home bar. The shell and every layer that covers the page keep what can be read or pressed clear of them, with `env(safe-area-inset-…)`. At the top write `var(--edge-top,env(safe-area-inset-top))`: while Dusk is away, the line at the top keeps clear of the notch for them. A menu comes from `MenuContent` in `components/Menu.tsx`, which keeps it inside the free part of the screen.
 
 ## Focus and keys
 

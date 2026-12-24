@@ -7,7 +7,8 @@ import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { SignalMeter } from '@/components/SignalMeter';
 import { Button } from '@/components/ui/button';
-import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
+import { MenuContent } from '@/components/Menu';
+import { DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { useFinger } from '@/hooks/useMediaQuery';
@@ -182,12 +183,12 @@ export function AlertCard({ card, nowMs, keysEnabled, onSnapshot, onOpenConnecto
                       </GlassButtonGroupItem>
                     }
                   />
-                  <DropdownContent align="end">
+                  <MenuContent align="end">
                     <DropdownLabel>Snooze until</DropdownLabel>
                     {SNOOZE_CHOICES.map((choice, index) => (
                       <MenuItem key={choice.label} index={index} label={choice.label} onSelect={() => snooze(choice.until())} />
                     ))}
-                  </DropdownContent>
+                  </MenuContent>
                 </DropdownMenu>
               )}
             </GlassButtonGroup>

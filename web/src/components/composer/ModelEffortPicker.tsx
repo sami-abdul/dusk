@@ -10,6 +10,7 @@ import type {
   ProviderModelOption,
   ProviderModelOptionChoice,
 } from '@/lib/pr11-types';
+import { safeArea } from '@/lib/safe-area';
 import { spring } from '@/lib/springs';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import {
@@ -567,22 +568,23 @@ export function ModelEffortPicker({
   const updatePopoverPosition = useCallback(() => {
     if (mode !== 'popover' || !open || !triggerRef.current || typeof window === 'undefined') return;
     const rect = triggerRef.current.getBoundingClientRect();
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
     const margin = 8;
-    const width = Math.max(240, Math.min(640, vw - margin * 2));
-    const maxHeight = Math.max(220, Math.min(420, vh - margin * 2));
+    const free = safeArea()?.getBoundingClientRect() ?? { top: 0, left: 0, bottom: window.innerHeight, right: window.innerWidth };
+    const first = { top: free.top + margin, left: free.left + margin };
+    const last = { bottom: free.bottom - margin, right: free.right - margin };
+    const width = Math.max(240, Math.min(640, last.right - first.left));
+    const maxHeight = Math.max(220, Math.min(420, last.bottom - first.top));
     const measuredH = popoverRef.current?.offsetHeight || Math.min(340, maxHeight);
     const height = Math.min(measuredH, maxHeight);
 
     const desiredLeft = align === 'end' ? rect.right - width : rect.left;
-    const left = Math.max(margin, Math.min(desiredLeft, vw - width - margin));
+    const left = Math.max(first.left, Math.min(desiredLeft, last.right - width));
 
-    const spaceAbove = rect.top - margin;
-    const spaceBelow = vh - rect.bottom - margin;
+    const spaceAbove = rect.top - first.top;
+    const spaceBelow = last.bottom - rect.bottom;
     const placeAbove = side === 'top' ? spaceAbove >= Math.min(height, 220) || spaceAbove >= spaceBelow : spaceBelow < Math.min(height, 220) && spaceAbove > spaceBelow;
     const desiredTop = placeAbove ? rect.top - height - 6 : rect.bottom + 6;
-    const top = Math.max(margin, Math.min(desiredTop, vh - height - margin));
+    const top = Math.max(first.top, Math.min(desiredTop, last.bottom - height));
     setPopoverStyle({ top, left, maxWidth: width, maxHeight });
   }, [mode, open, align, side]);
 

@@ -476,6 +476,15 @@ body {
   z-index: 1;
 }
 
+/* Unseen: the part of the screen that nothing covers, for scripts that place a menu (`lib/safe-area.ts`). */
+#safe-area {
+  position: fixed;
+  inset: max(var(--away-height, 0px), env(safe-area-inset-top, 0px)) env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  visibility: hidden;
+  pointer-events: none;
+}
+
 input,
 textarea {
   caret-color: var(--brand);

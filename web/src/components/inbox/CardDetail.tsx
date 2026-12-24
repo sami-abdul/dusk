@@ -36,7 +36,8 @@ import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } f
 import { ConnectorNudgeChip } from '@/components/connectors/ConnectorNudgeChip';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { Button } from '@/components/ui/button';
-import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
+import { MenuContent } from '@/components/Menu';
+import { DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import { MessageScroller, MessageScrollerContent } from '@/components/ui/message-scroller';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
@@ -1318,12 +1319,12 @@ export function CardDetail({
                           </GlassButtonGroupItem>
                         }
                       />
-                      <DropdownContent align="end">
+                      <MenuContent align="end">
                         <DropdownLabel>Snooze until</DropdownLabel>
                         {SNOOZE_CHOICES.map((choice, index) => (
                           <MenuItem key={choice.label} index={index} label={choice.label} onSelect={() => void snooze(choice.until())} />
                         ))}
-                      </DropdownContent>
+                      </MenuContent>
                     </DropdownMenu>
                     <DropdownMenu size="compact" open={priorityOpen} onOpenChange={setPriorityOpen}>
                       <DropdownTrigger
@@ -1334,7 +1335,7 @@ export function CardDetail({
                           </GlassButtonGroupItem>
                         }
                       />
-                      <DropdownContent align="end" checkedIndex={PRIORITIES.indexOf(card.priority)}>
+                      <MenuContent align="end" checkedIndex={PRIORITIES.indexOf(card.priority)}>
                         <DropdownLabel>Priority, remembered for this source</DropdownLabel>
                         {PRIORITIES.map((priority, index) => (
                           <MenuItem
@@ -1345,7 +1346,7 @@ export function CardDetail({
                             onSelect={() => void setPriority(priority)}
                           />
                         ))}
-                      </DropdownContent>
+                      </MenuContent>
                     </DropdownMenu>
                     <GlassButtonGroupItem
                       aria-label="Hide and teach"

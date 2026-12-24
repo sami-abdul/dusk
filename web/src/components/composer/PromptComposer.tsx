@@ -10,7 +10,8 @@ import {
 } from '@/components/composer/ModelEffortPicker';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
-import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
+import { MenuContent } from '@/components/Menu';
+import { DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
 import { InputMessage } from '@/components/ui/input-message';
 import { MenuItem } from '@/components/ui/menu-item';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
@@ -691,11 +692,11 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
                       </button>
                     }
                   />
-                  <DropdownContent side="top" align="start" checkedIndex={shownLane === 'max' ? 1 : shownLane === 'min' ? 0 : undefined}>
+                  <MenuContent side="top" align="start" checkedIndex={shownLane === 'max' ? 1 : shownLane === 'min' ? 0 : undefined}>
                     <DropdownLabel>Lane, sent with your reply</DropdownLabel>
                     <MenuItem index={0} label="min lane" checked={shownLane === 'min'} onSelect={() => pickLane('min')} />
                     <MenuItem index={1} label="max lane" checked={shownLane === 'max'} onSelect={() => pickLane('max')} />
-                  </DropdownContent>
+                  </MenuContent>
                 </DropdownMenu>
               )}
             </span>

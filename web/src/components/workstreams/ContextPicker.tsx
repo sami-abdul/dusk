@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { ToneBadge } from '@/components/ToneBadge';
-import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
+import { MenuContent } from '@/components/Menu';
+import { DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import type { ContextVisibilityEntry } from '@/lib/types';
 import type { TrackerWorkstream } from '@/lib/workstreams-api';
@@ -47,7 +48,7 @@ export function ContextPicker({ row, contexts, onAssign }: {
             </button>
           }
         />
-        <DropdownContent className="w-60" collisionPadding={12} checkedIndex={index < 0 ? undefined : index}>
+        <MenuContent className="w-60" collisionPadding={12} checkedIndex={index < 0 ? undefined : index}>
           <DropdownLabel>Workspace</DropdownLabel>
           {contexts.map((context, i) => (
             <MenuItem
@@ -58,7 +59,7 @@ export function ContextPicker({ row, contexts, onAssign }: {
               onSelect={() => void pick(context.contextId)}
             />
           ))}
-        </DropdownContent>
+        </MenuContent>
       </DropdownMenu>
     </span>
   );
