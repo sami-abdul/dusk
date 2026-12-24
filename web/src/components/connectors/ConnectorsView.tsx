@@ -266,22 +266,26 @@ export function ConnectorsView({
   const [connectValues, setConnectValues] = useState<Record<string, ConnectValues>>({});
   const [connectError, setConnectError] = useState<Record<string, string>>({});
 
+  /** The ways each tool can be connected here. */
+  const loadSetup = useCallback(async () => {
+    const { services } = await connectorsApi.getSetup();
+    const byId = Object.fromEntries((services ?? []).map((s) => [s.id, s]));
+    setSetupServices(byId);
+    return byId;
+  }, []);
+
   const refreshOverview = useCallback(async () => {
     try {
       setError(null);
       const data = await connectorsApi.getOverview();
       setOverview(data);
-      // The ways each service can be connected here. Without them, Connect starts OAuth as before.
-      connectorsApi.getSetup().then(
-        (setup) => Array.isArray(setup?.services) && setSetupServices(Object.fromEntries(setup.services.map((s) => [s.id, s]))),
-        () => undefined
-      );
+      void loadSetup().catch(() => undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load connectors');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadSetup]);
 
   useEffect(() => {
     if (initialOverview !== null) return;
@@ -360,6 +364,20 @@ export function ConnectorsView({
       }
     },
     [refreshOverview, setBusy]
+  );
+
+  /** A tool that can be connected here opens its own row. Only the others, such as Gmail, use `handleConnect`. */
+  const openConnect = useCallback(
+    async (connector: Pick<ConnectorPublicItem, 'id' | 'name'>) => {
+      const known = setupServices[connector.id] ? setupServices : await loadSetup().catch(() => null);
+      if (!known) return void toast.error(`Could not open ${connector.name}`, { description: `${BRAND.name} did not answer. Try again.` });
+      if (!known[connector.id]) return handleConnect(connector);
+      setConnectOpen(connector.id);
+      const row = globalThis.document?.querySelector<HTMLElement>(`[data-connector-row="${connector.id}"]`);
+      row?.scrollIntoView({ block: 'center' });
+      row?.focus({ preventScroll: true });
+    },
+    [handleConnect, loadSetup, setupServices]
   );
 
   const handleConnectWith = useCallback(
@@ -602,6 +620,7 @@ export function ConnectorsView({
       <div
         key={connector.id}
         data-connector-row={connector.id}
+        tabIndex={-1}
         className="flex flex-col gap-3 px-4 py-3.5 sm:px-5"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -684,6 +703,9 @@ export function ConnectorsView({
                   {connector.probe.error}
                 </p>
               )}
+              {[setup?.intake?.state === 'reading' ? null : setup?.intake?.line, setup?.leftover].map((line) => line && (
+                <p key={line} className="mt-1.5 text-[11.5px] text-[var(--ink-secondary)]">{line}</p>
+              ))}
             </div>
           </div>
 
@@ -734,7 +756,7 @@ export function ConnectorsView({
                 onClick={() =>
                   setupServices[connector.id]
                     ? setConnectOpen(connectOpen === connector.id ? null : connector.id)
-                    : void handleConnect(connector)
+                    : void openConnect(connector)
                 }
               >
                 {connectOpen === connector.id ? 'Close' : isExpired ? 'Reconnect' : 'Connect'}
@@ -878,7 +900,7 @@ export function ConnectorsView({
                   leadingIcon={KeyRound}
                   loading={busyIds.has(alert.connectorId)}
                   onClick={() =>
-                    void handleConnect({ id: alert.connectorId, name: alert.connectorName })
+                    void openConnect({ id: alert.connectorId, name: alert.connectorName })
                   }
                 >
                   {alert.actionLabel}

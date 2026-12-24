@@ -569,42 +569,97 @@ describe('ConnectorsView', () => {
     expect(html).toContain('Automation &amp; Rules');
   });
 
+  describe('a tool whose sign-in ran out', () => {
+    const alert = { ...SAMPLE_OVERVIEW.healthAlerts[0], connectorId: 'jira', connectorName: 'Jira', title: 'Reconnect Jira', actionLabel: 'Reconnect Jira' };
+    const overview: ConnectorsOverviewResponse = {
+      ...SAMPLE_OVERVIEW,
+      connectors: [{ ...SAMPLE_OVERVIEW.connectors[1], id: 'jira', name: 'Jira', status: 'expired', authMode: 'remote_oauth', accountLabel: 'Dana Reyes, Northwind' }],
+      healthAlerts: [alert],
+    };
+    const jira = { id: 'jira', name: 'Jira', status: 'expired', authMode: 'remote_oauth', methods: ['sign_in', 'api_key'], usedBy: [], intake: null };
+    const reconnect = () => findPropNode('variant', 'primary', findPropNode('data-connector-recovery-alert', 'jira', capturedView)?.children);
+    const panel = () => findPropNode('id', 'connect-panel-jira', capturedView);
+    const asked = () => http.mock.calls.map(([url]) => String(url));
+
+    it('is connected again in its own row, never by the older way', async () => {
+      const row = { scrollIntoView: vi.fn(), focus: vi.fn() };
+      const querySelector = vi.fn(() => row);
+      vi.stubGlobal('document', { querySelector });
+      http.mockImplementation(async () => Response.json({ services: [jira] }));
+      await mountView(overview);
+      expect(panel()).toBeUndefined();
+      await act(async () => reconnect()?.onClick?.());
+      expect(panel()?.service).toMatchObject({ id: 'jira', methods: ['sign_in', 'api_key'] });
+      expect(querySelector).toHaveBeenCalledWith('[data-connector-row="jira"]');
+      expect([row.scrollIntoView, row.focus].map((call) => call.mock.calls.length)).toEqual([1, 1]);
+      expect(asked()).toEqual(['/api/connectors/setup']);
+    });
+
+    it('is left as it is when Dusk does not answer', async () => {
+      http.mockImplementation(async () => new Response('', { status: 503 }));
+      await mountView(overview);
+      await act(async () => reconnect()?.onClick?.());
+      await act(async () => findPropNode('data-connect-connector', 'jira', capturedView)?.onClick?.());
+      expect(toast.error).toHaveBeenCalledTimes(2);
+      expect(asked()).toEqual(['/api/connectors/setup', '/api/connectors/setup']);
+    });
+  });
+
+  it('shows what came of a connected tool, and what an earlier sign-in left at its company', async () => {
+    const linear = {
+      id: 'linear', name: 'Linear', status: 'connected', authMode: 'remote_oauth', methods: ['sign_in'], usedBy: [],
+      intake: { state: 'failed', line: 'Linear sent an answer that could not be read.' }, leftover: 'Linear did not say that it ended your earlier sign-in.',
+    };
+    const text = () => renderToStaticMarkup(<FluidProvider>{capturedView}</FluidProvider>);
+    http.mockImplementation(async (url) => Response.json(String(url).endsWith('/setup') ? { services: [linear] } : SAMPLE_OVERVIEW));
+    await mountView();
+    await act(async () => findPropNode('data-connectors-refresh', true, capturedView)?.onClick?.());
+    expect(text()).toContain(linear.intake.line);
+    expect(text()).toContain(linear.leftover);
+    // This page does not ask again by itself, so it would say so for ever.
+    linear.intake = { state: 'reading', line: 'Reading what waits on you…' };
+    await act(async () => findPropNode('data-connectors-refresh', true, capturedView)?.onClick?.());
+    expect(text()).not.toContain(linear.intake.line);
+  });
+
   it('handles Tier B Connect (local demo flow), live probe, Disconnect, and Add Remote MCP modal', async () => {
     await mountView(SAMPLE_OVERVIEW);
 
-    // Connect Linear via local demo OAuth flow
+    // Connect Gmail, which is not on the list of tools with a way in here, via the local demo OAuth flow
     http
+      .mockResolvedValueOnce(Response.json({ services: [] }))
       .mockResolvedValueOnce(
         Response.json({
           ok: true,
-          connectorId: 'linear',
-          authorizationUrl: 'http://127.0.0.1:8470/api/connectors/linear/oauth/callback?code=demo&state=s1',
+          connectorId: 'gmail',
+          authorizationUrl: 'http://127.0.0.1:8470/api/connectors/gmail/oauth/callback?code=demo&state=s1',
           state: 's1',
           codeChallengeMethod: 'S256',
-          redirectUri: 'http://127.0.0.1:8470/api/connectors/linear/oauth/callback',
-          scopes: ['read'],
+          redirectUri: 'http://127.0.0.1:8470/api/connectors/gmail/oauth/callback',
+          scopes: ['gmail.readonly'],
           expiresAt: '2026-12-20T11:00:00Z',
           oauthConfigured: false,
           demoMode: true,
-          warning: 'DUSK_OAUTH_LINEAR_CLIENT_ID is not configured on this host.',
+          warning: 'DUSK_OAUTH_GMAIL_CLIENT_ID is not configured on this host.',
         })
       )
-      .mockResolvedValueOnce(Response.json({ ok: true, connectorId: 'linear', status: 'connected' }))
-      .mockResolvedValueOnce(Response.json(SAMPLE_OVERVIEW));
+      .mockResolvedValueOnce(Response.json({ ok: true, connectorId: 'gmail', status: 'connected' }))
+      .mockResolvedValueOnce(Response.json(SAMPLE_OVERVIEW))
+      .mockResolvedValueOnce(Response.json({ services: [] }));
 
-    const connectLinear = findPropNode('data-connect-connector', 'linear', capturedView);
-    expect(connectLinear).toBeDefined();
+    const connectGmail = findPropNode('data-connect-connector', 'gmail', capturedView);
+    expect(connectGmail).toBeDefined();
     await act(async () => {
-      connectLinear?.onClick?.();
+      connectGmail?.onClick?.();
     });
 
     expect(http).toHaveBeenCalledWith(
-      '/api/connectors/linear/oauth/start',
+      '/api/connectors/gmail/oauth/start',
       expect.objectContaining({ method: 'POST' })
     );
     const afterConnectHtml = renderToStaticMarkup(<FluidProvider>{capturedView}</FluidProvider>);
     expect(afterConnectHtml).toContain('data-oauth-notice');
-    expect(afterConnectHtml).toContain('DUSK_OAUTH_LINEAR_CLIENT_ID');
+    expect(afterConnectHtml).toContain('DUSK_OAUTH_GMAIL_CLIENT_ID');
 
     // Run live probe on GitHub
     http

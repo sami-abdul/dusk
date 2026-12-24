@@ -82,6 +82,8 @@ export interface LinkedSites {
   whole: readonly string[];
   /** Sites of the account that could not be read whole. Their cards stay as they are. */
   unread: readonly string[];
+  /** The account has more sites that nobody could name, so the open cards of a site on neither list stay too. */
+  more?: boolean;
 }
 
 export interface LinkedReadResult {
@@ -94,6 +96,8 @@ export interface LinkedReadResult {
   authFailed?: boolean;
   /** Any other failure, in words. Items from a failed read are left as they were. */
   error?: string | null;
+  /** The same failure as the tool's own row says it: what happened, and what to do. */
+  why?: string;
   /** Set when the service had more than one page held, so an item missing here may still be open. */
   truncated?: boolean;
   /**
@@ -104,6 +108,8 @@ export interface LinkedReadResult {
   scope?: string | LinkedSites;
   /** Said beside the count of items, such as a site that could not be read. */
   note?: string;
+  /** Items came that could not be read, so Health does not call this read a good one. */
+  partial?: boolean;
   /** Set when the tool it needs is not on this host, such as the GitHub CLI. Nothing is shown or closed. */
   unavailable?: boolean;
 }

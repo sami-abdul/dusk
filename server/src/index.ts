@@ -76,6 +76,7 @@ import {
   normalizeRuntimeQuestions,
 } from './collectors/t3-runtime-requests.js';
 import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
+import { unsortable } from './collectors/signed-in-trackers.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
 import { applyStartingWorkspaces, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
@@ -4708,6 +4709,7 @@ export async function createApp(opts?: {
     },
     setup: {
       read: (id) => toolReads.of(id),
+      noSignIn: (id) => unsortable(config, id),
       // Whether the file has a key, never the key: the connector keeps reading it from the file.
       settingsFileHasKey: (id) =>
         id === 'linear'

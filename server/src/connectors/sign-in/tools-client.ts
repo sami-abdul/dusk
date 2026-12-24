@@ -42,28 +42,36 @@ function findAnswer(value: unknown, id: number): RpcAnswer | null {
 /** Reads an event stream piece by piece and stops at the answer: a service may keep the stream open after it. */
 class StreamReader {
   answer: RpcAnswer | null = null;
-  private rest = '';
+  /** The event that is still coming, in the pieces it came in, so none of them is looked at twice. */
+  private event: string[] = [];
+  /** Its last characters: the blank line that ends an event may be split between two pieces. */
+  private end = '';
 
   constructor(private readonly id: number) {}
 
   /** True once the answer is there. */
   push(piece: string): boolean {
-    // An event ends with a blank line, which may be split between two pieces.
-    let from = Math.max(0, this.rest.length - 3);
-    this.rest += piece;
+    let rest = piece;
     while (!this.answer) {
-      const end = /\r\n\r\n|\n\n|\r\r/.exec(this.rest.slice(from));
-      if (!end) return false;
-      this.read(this.rest.slice(0, from + end.index));
-      this.rest = this.rest.slice(from + end.index + end[0].length);
-      from = 0;
+      const seen = this.end + rest;
+      const blank = /\r\n\r\n|\n\n|\r\r/.exec(seen);
+      if (!blank) {
+        this.event.push(rest);
+        this.end = seen.slice(-3);
+        return false;
+      }
+      const cut = blank.index + blank[0].length - this.end.length;
+      this.read(this.event.join('') + rest.slice(0, cut));
+      this.event = [];
+      this.end = '';
+      rest = rest.slice(cut);
     }
     return true;
   }
 
   /** The last event may end with the stream and no blank line. */
   finish(): RpcAnswer | null {
-    if (!this.answer) this.read(this.rest);
+    if (!this.answer) this.read(this.event.join(''));
     return this.answer;
   }
 

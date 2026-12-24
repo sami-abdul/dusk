@@ -14,7 +14,7 @@ import { connectorAlert } from '../services/connector-alert.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import type { RuntimeConfig, TrackerItem } from '../types.js';
 import { connectorName, linkedCheckId, linkedHealthCheck, signInAlertCard, type NewCard } from './cards.js';
-import { refusedSummary, type LinkedFeedResult } from './feed.js';
+import { refusedSummary, type LinkedFeedResult, type ReadOutcome } from './feed.js';
 import type { LinkedAccountsProvider } from './index.js';
 import { timedRead } from './timed-read.js';
 
@@ -84,7 +84,7 @@ interface Found {
   tracker?: { res: TrackerReadResult; refused: boolean; changes: readonly ItemChange[] };
 }
 
-export interface FiledAccount {
+export interface FiledAccount extends ReadOutcome {
   id: string;
   /** Whether anything the person can see is different now. */
   changed: boolean;
@@ -94,8 +94,6 @@ export interface FiledAccount {
   generation: number | undefined;
   /** The account's own Health row from this read. None when the read could not be made. */
   health: HealthCheck | undefined;
-  /** Whether it brought what waits there. A tracker's read that left odd items out did. */
-  read: boolean;
 }
 
 export interface AccountReadsDeps {
@@ -374,10 +372,9 @@ export class AccountReads {
       [this.clocks, rows] = store.transaction(() => this.store(id, found, nowIso));
     }
     const health = rows.find((row) => row.id === (isTracker(id) ? `connector:${id}` : linkedCheckId(id)));
-    this.deps.onFiled({
-      id, changed: store.linkedAccountState(id) !== before, notify: visit.notify, generation: found.generation,
-      health, read: found.tracker ? !found.tracker.res.error : health?.state === 'ok',
-    });
+    const res = found.tracker?.res;
+    const outcome: ReadOutcome = res ? { read: !res.error, words: res.error ? res.why : res.note } : found.linked?.outcomes.get(id) ?? { read: false };
+    this.deps.onFiled({ id, changed: store.linkedAccountState(id) !== before, notify: visit.notify, generation: found.generation, health, ...outcome });
   }
 
   /** Everything `file` stores. Returns the clocks as they are once this is committed, and the Health rows. */
@@ -523,7 +520,7 @@ export class AccountReads {
       delete clocks.failing;
       // Items that came incomplete keep their last good rows. Health says so, and turns ok on the next
       // complete read. That is not a failure, so it runs no clock toward a broken alert.
-      if (kept > 0 || res.incomplete) {
+      if (kept > 0 || res.incomplete || res.note) {
         return row('degraded', `${connectorName(source)} read partial: ${res.items.length} ${items} synced, and some it sent incomplete ` +
           (kept > 0 ? `keep their last good rows until ${connectorName(source)} sends them whole` : 'were left out'));
       }
@@ -587,7 +584,7 @@ function unstorable(id: string, found: Found): Found {
     linked: found.linked && {
       ...found.linked,
       cards: [], comms: [], scanned: undefined, alertCards: [], settledConnectorIds: new Set(), seenFingerprints: new Set(),
-      signInConnectorIds: new Set(), legacyFingerprints: new Map(), afterStored: undefined,
+      signInConnectorIds: new Set(), legacyFingerprints: new Map(), outcomes: new Map(), afterStored: undefined,
       health: [linkedHealthCheck(id, 'degraded', `${error}. Its cards stay as they were.`, nowIso)],
     },
   };

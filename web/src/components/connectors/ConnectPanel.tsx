@@ -45,6 +45,7 @@ export function ConnectPanel({
   return (
     <div className="onb-svc-panel" id={id} data-onb-connect-panel={service.id}>
       {methods.length === 0 && <p className="onb-svc-sub">Sign-in for {service.name} is not available yet.</p>}
+      {service.noSignIn && <p className="onb-svc-sub" data-onb-no-sign-in>{service.noSignIn}</p>}
       {methods.includes('sign_in') && <BrowserSignIn service={service} onSignedIn={onSignedIn} />}
       {methods.includes('oauth') && (
         <button type="button" className="onb-btn" data-size="xs" data-variant="ink" data-onb-method="oauth" disabled={busy} onClick={onSignIn}>

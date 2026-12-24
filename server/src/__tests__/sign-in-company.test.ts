@@ -1,12 +1,13 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { gitlabTodos } from '../connectors/sign-in/gitlab.js';
 import { callService, LIST_ANSWER, retryAfterMs, ServiceError, SMALL_ANSWER, type CallLimits } from '../connectors/sign-in/http.js';
 import { findIssuer, metadataUrl, registerApp, type OAuthDeps } from '../connectors/sign-in/oauth.js';
 import { isReadingCall, itemLink, serviceAddress, SIGN_IN_SERVICE_IDS, SIGN_IN_SERVICES } from '../connectors/sign-in/services.js';
 import { cleanDay, cleanId, cleanMoment, cleanText } from '../connectors/sign-in/text.js';
 import { ToolsClient } from '../connectors/sign-in/tools-client.js';
-import { FakeCompanies, fakeIssue } from './fake-company.js';
+import { FakeCompanies, fakeIssue, fakeTodo } from './fake-company.js';
 
 /** What a company may answer, and what Dusk then does and does not do. */
 
@@ -250,6 +251,32 @@ describe('asking a tool', () => {
     expect(await problemOf(client('jira').call('atlassianUserInfo', {}, { accessToken: access }))).toBe('unexpected');
     companies.jira.odd = { status: { tools: { status: 200, body: JSON.stringify({ jsonrpc: '2.0', id: 99, result: {} }) } } };
     expect(await problemOf(client('jira').call('atlassianUserInfo', {}, { accessToken: access }))).toBe('unexpected');
+  });
+
+  it('an answer in very many pieces, or a very long number, holds Dusk up for no longer than a short one', async () => {
+    const answer = `data: ${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { structuredContent: { text: 'x'.repeat(3_000_000) } } })}\n\n`;
+    const pieces = answer.match(/[^]{1,64}/g)!;
+    const greeting = JSON.stringify({ jsonrpc: '2.0', id: 0, result: { protocolVersion: '2025-06-18' } });
+    let asked = 0;
+    const slow: typeof fetch = async (_, init) => {
+      const { id, method } = JSON.parse(String(init?.body)) as { id?: number; method: string };
+      if (method !== 'tools/call') return new Response(id === undefined ? null : greeting.replace('"id":0', `"id":${id}`), { status: id === undefined ? 202 : 200, headers: { 'content-type': 'application/json' } });
+      asked = id!;
+      const body = new ReadableStream({
+        start(controller) {
+          for (const piece of pieces) controller.enqueue(new TextEncoder().encode(piece.replace('"id":1,', `"id":${asked},`)));
+        },
+      });
+      return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+    };
+    let began = performance.now();
+    expect(await new ToolsClient(SIGN_IN_SERVICES.gitlab, { fetch: slow, now: Date.now }).call('get_user', { me: true }, { accessToken: access })).toMatchObject({ text: expect.stringMatching(/^x/) });
+    expect(performance.now() - began).toBeLessThan(2_000);
+
+    began = performance.now();
+    const todos = [fakeTodo(1), fakeTodo(2, { id: `${'9'.repeat(200_000)}x` })];
+    expect(await gitlabTodos(async () => ({ nodes: todos, pageInfo: {} }), SIGN_IN_SERVICES.gitlab)).toMatchObject({ todos: [{ id: '5001' }], missing: 1 });
+    expect(performance.now() - began).toBeLessThan(200);
   });
 
   it('sends the session to the service\'s own address and nowhere else', async () => {

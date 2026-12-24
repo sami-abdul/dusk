@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ConnectorProbeResponse, TrackerSnapshot } from '@dusk/shared/types';
+import type { ConnectorProbeResponse, ConnectorSetupResponse, TrackerSnapshot } from '@dusk/shared/types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SIGN_IN_SERVICE_IDS } from '../connectors/sign-in/services.js';
+import { ConnectorStore, EncryptedTokenStore } from '../connectors/index.js';
+import { SIGN_IN_SERVICE_IDS, SIGN_IN_SERVICES } from '../connectors/sign-in/services.js';
+import { SignInSessions, type SignInToken } from '../connectors/sign-in/sessions.js';
 import { Browser, startSignInApp, type SignInApp } from './sign-in-app.js';
 
 vi.mock('../collectors/t3.js', async (real) => ({ ...(await real<object>()), ...(await import('./quiet-collectors.js')).quietT3 }));
@@ -19,6 +21,16 @@ const sync = () => dusk.read();
 /** The titles of the open cards that ask for a new sign-in. */
 const signInCards = () => dusk.store.listCards('open').filter((card) => card.id.startsWith('auto-health:')).map((card) => card.title);
 const rows = (source: string) => dusk.store.listTrackerItems().filter((item) => item.source === source).map((item) => item.issueKey).sort();
+/** What a tool's row says that an earlier sign-in left at its company. */
+const leftover = async (browser: Browser, id: string) =>
+  (await browser.ask<ConnectorSetupResponse>('GET', '/api/connectors/setup')).body.services.find((service) => service.id === id)!.leftover;
+/** A promise, and what ends it. */
+function held() {
+  let release!: () => void;
+  const until = new Promise<void>((resolve) => { release = resolve; });
+  return { until, release };
+}
+const ROBIN = { id: '66666666-6666-4666-8666-666666666666', name: 'Robin Okafor', email: 'robin@northwind.example' };
 
 describe('a session is renewed without anyone noticing', () => {
   it('shortly before it ends, once for all that reads at that moment, and it outlives a restart', async () => {
@@ -62,20 +74,55 @@ describe('a session is renewed without anyone noticing', () => {
     await start({ keep: true });
     await new Browser(dusk).signIn('plane');
     const { plane } = dusk.companies;
-    let answer!: () => void;
-    const slow = new Promise<void>((resolve) => { answer = resolve; });
-    plane.odd = { wait: (part) => (part === 'token' ? slow : undefined) };
+    const slow = held();
+    plane.odd = { wait: (part) => (part === 'token' ? slow.until : undefined) };
     dusk.pass(61 * MINUTE);
     void dusk.sync.syncNow(false);
     await vi.waitFor(() => expect(plane.count('POST /token')).toBe(2));
     const restarted = dusk.restart();
-    setTimeout(answer, 200);
+    setTimeout(slow.release, 200);
     await restarted;
     plane.odd = {};
     plane.issues.pop();
     dusk.pass(2 * MINUTE);
     await sync();
     expect(rows('plane')).toEqual(['WEB-1']);
+    expect(plane.count('POST /token')).toBe(2);
+    expect(signInCards()).toEqual([]);
+  });
+
+  it.each(['at the next read', 'when Dusk stops'])('also while it cannot be written: reads go on, and it is written %s', async (when) => {
+    await start({ keep: true });
+    const browser = new Browser(dusk);
+    await browser.signIn('plane');
+    const { plane } = dusk.companies;
+    const full = vi.spyOn(EncryptedTokenStore.prototype, 'setToken').mockImplementation(() => { throw Object.assign(new Error('no space left'), { code: 'ENOSPC' }); });
+    dusk.pass(61 * MINUTE);
+    await sync();
+    expect(rows('plane')).toEqual(['WEB-1', 'WEB-2']);
+    expect(full).toHaveBeenCalled();
+    dusk.pass(2 * MINUTE);
+    plane.issues.pop();
+    await sync();
+    expect(rows('plane')).toEqual(['WEB-1']);
+    expect(dusk.log()).toContain('the renewed session of plane could not be written and stays in memory: ENOSPC');
+    // Not at every request: each try may take the computer seconds.
+    const tries = full.mock.calls.length;
+    await browser.ask('POST', '/api/connectors/plane/probe');
+    expect(full.mock.calls.length).toBe(tries);
+
+    full.mockRestore();
+    if (when === 'at the next read') {
+      dusk.pass(2 * MINUTE);
+      await sync();
+      vi.spyOn(EncryptedTokenStore.prototype, 'setToken').mockImplementation(() => { throw new Error('nothing is left to write'); });
+    }
+    await dusk.restart();
+    plane.issues.length = 0;
+    dusk.pass(2 * MINUTE);
+    await sync();
+    expect(rows('plane')).toEqual([]);
+    // The one renewal: Plane takes each way to renew only once.
     expect(plane.count('POST /token')).toBe(2);
     expect(signInCards()).toEqual([]);
   });
@@ -188,6 +235,25 @@ describe('when a session cannot be renewed', () => {
     expect(dusk.companies.linear.liveSessions).toEqual([]);
   });
 
+  it.each(SIGN_IN_SERVICE_IDS)('%s: no other way leads to a stand-in that would take the place of the account', async (id) => {
+    await start();
+    const browser = new Browser(dusk);
+    await browser.signIn(id);
+    await sync();
+    dusk.companies[id].endSessions();
+    dusk.pass(2 * MINUTE);
+    await sync();
+    const before = dusk.store.listCards('open').map((card) => card.title).sort();
+    expect(before.length).toBeGreaterThan(1);
+    const older = await browser.ask<{ error: string; code: string }>('POST', `/api/connectors/${id}/oauth/start`, {});
+    const { name, status, authMode } = await browser.connector(id);
+    expect(older).toMatchObject({ status: 409, body: { code: 'USE_SIGN_IN', error: `${name} connects from its own row in Settings, Connectors.` } });
+    expect([status, authMode]).toEqual(['expired', 'remote_oauth']);
+    dusk.pass(2 * MINUTE);
+    await sync();
+    expect(dusk.store.listCards('open').map((card) => card.title).sort()).toEqual(before);
+  });
+
   it('the check in Settings says how it stands', async () => {
     await start();
     const browser = new Browser(dusk);
@@ -241,29 +307,179 @@ describe('Disconnect', () => {
     });
     await browser.signIn('plane');
     expect((await browser.disconnect('plane')).body).toMatchObject({
-      remoteRevoked: false, note: 'Dusk deleted this sign-in. That was the only copy, so there is nothing to remove at Plane.',
+      remoteRevoked: false,
+      note: 'Dusk deleted this sign-in. Plane offers no way to end it there too. If you updated Dusk while you were signed in, its backups folder still holds a copy. Delete that copy to be sure.',
     });
     expect((await browser.connector('plane')).status).toBe('disconnected');
+    // Said once. The row does not say it a second time.
+    expect(await leftover(browser, 'plane')).toBeUndefined();
   });
 
-  it('while a renewal is on its way: the new session is ended and nothing comes back', async () => {
+  it.each([
+    ['ended, and the person is told so', undefined, { remoteRevoked: true, note: null }],
+    ['not ended, and the person is told so', { revoke: { status: 500 } }, { remoteRevoked: false, note: expect.stringContaining('did not say that it ended it') }],
+  ] as const)('while a renewal is on its way: the session it brings is %s', async (_, status, told) => {
     await start();
     const browser = new Browser(dusk);
     await browser.signIn('jira');
     dusk.pass(56 * MINUTE);
-    let gone = false;
-    dusk.companies.jira.odd = {
+    const renewal = held();
+    const { jira } = dusk.companies;
+    jira.odd = { wait: (part) => (part === 'token' ? renewal.until : undefined) };
+    const check = browser.ask('POST', '/api/connectors/jira/probe');
+    await vi.waitFor(() => expect(jira.count('POST /token')).toBe(2));
+    const answer = browser.disconnect('jira');
+    // Nothing waits for the company before Dusk's own copy is gone.
+    await vi.waitFor(async () => expect((await browser.connector('jira')).status).toBe('disconnected'));
+    jira.odd = { ...jira.odd, status };
+    renewal.release();
+    expect((await answer).body).toMatchObject(told);
+    await check;
+    expect(jira.sessions).toHaveLength(2);
+    expect(jira.liveSessions).toHaveLength(status ? 1 : 0);
+    expect((await browser.connector('jira')).status).toBe('disconnected');
+    expect(signInCards()).toEqual([]);
+  });
+});
+
+describe('an earlier session the company did not say it ended', () => {
+  const WORDS = 'Dusk deleted its copy of your earlier sign-in, but Atlassian did not say that it ended it. To be sure, remove Dusk from that account at id.atlassian.com/manage-profile/apps.';
+
+  it.each(['a key', 'another person'])('is told in the row after %s took its place, for a day at most', async (way) => {
+    await start();
+    const browser = new Browser(dusk);
+    await browser.signIn('jira');
+    dusk.companies.jira.odd = { status: { revoke: { status: 500 } } };
+    if (way === 'a key') {
+      const { body } = await browser.ask<{ service: { leftover?: string } }>('POST', '/api/connectors/jira/connect', {
+        method: 'api_key', values: { apiKey: 'a-made-up-key', site: 'northwind.atlassian.net', email: 'dana@northwind.example' },
+      });
+      // At once, without another look at the list.
+      expect(body.service.leftover).toBe(WORDS);
+    } else {
+      dusk.companies.jira.me = ROBIN;
+      expect((await browser.signIn('jira')).page.body).toContain('Jira is connected');
+    }
+    expect((await browser.connector('jira')).status).toBe('connected');
+    expect(await leftover(browser, 'jira')).toBe(WORDS);
+    dusk.pass(23 * 60 * MINUTE);
+    expect(await leftover(browser, 'jira')).toBe(WORDS);
+    dusk.pass(2 * 60 * MINUTE);
+    expect(await leftover(browser, 'jira')).toBeUndefined();
+  });
+
+  it('says nothing when the company ended it, and nothing any more once the tool is disconnected', async () => {
+    await start();
+    const browser = new Browser(dusk);
+    await browser.signIn('jira');
+    await browser.useKey('jira');
+    expect(dusk.companies.jira.liveSessions).toEqual([]);
+    expect(await leftover(browser, 'jira')).toBeUndefined();
+    await browser.signIn('jira');
+    dusk.companies.jira.odd = { status: { revoke: { status: 500 } } };
+    await browser.useKey('jira');
+    expect(await leftover(browser, 'jira')).toBe(WORDS);
+    await browser.disconnect('jira');
+    expect(await leftover(browser, 'jira')).toBeUndefined();
+  });
+
+  it('Dusk waits for it when it stops, and not for ever', async () => {
+    await start();
+    const browser = new Browser(dusk);
+    await browser.signIn('jira');
+    const { jira } = dusk.companies;
+    const ending = held();
+    jira.odd = { wait: (part) => (part === 'revoke' ? ending.until : undefined) };
+    void browser.useKey('jira');
+    await vi.waitFor(() => expect(jira.count('POST /revoke')).toBeGreaterThan(0));
+    let stopped = false;
+    const stop = dusk.app.close().then(() => { stopped = true; });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(stopped).toBe(false);
+    ending.release();
+    await stop;
+    expect(jira.liveSessions).toEqual([]);
+
+    const tokenStore = new EncryptedTokenStore({ vaultDir: null });
+    const sessions = new SignInSessions({ fetch: () => new Promise(() => undefined), now: Date.now, services: SIGN_IN_SERVICES, connectorStore: new ConnectorStore(':memory:'), tokenStore });
+    tokenStore.setToken({
+      connectorId: 'jira', accessToken: 'a-made-up-session', refreshToken: null, tokenType: 'Bearer', scope: '', scopes: [], expiresAt: null, obtainedAt: '', accountLabel: null, authMode: 'remote_oauth',
+      signIn: { resource: '', issuer: '', tokenUrl: 'https://atlassian.com/token', revokeUrl: 'https://atlassian.com/revoke', clientId: 'a', clientSecret: null, clientMethod: 'none', accessEndsAt: null, accountId: null, facts: {} },
+    } satisfies SignInToken);
+    tokenStore.deleteToken('jira');
+    const began = performance.now();
+    await sessions.close(50);
+    expect(performance.now() - began).toBeLessThan(1_000);
+  });
+});
+
+describe('a company that ends every session of a person with one of them', () => {
+  it('a renewal that comes in after the same person signed in again takes nothing from the new sign-in', async () => {
+    await start();
+    const browser = new Browser(dusk);
+    await browser.signIn('linear');
+    const { linear } = dusk.companies;
+    const since = (await browser.connector('linear')).connectedAt;
+    dusk.pass(56 * MINUTE);
+    const { openPath } = await browser.panel('linear');
+    const back = await browser.press(openPath);
+    const renewal = held();
+    let tokens = 0;
+    linear.odd = {
+      endsAll: true,
       wait: async (part) => {
-        if (part !== 'token' || gone) return;
-        gone = true;
-        await browser.disconnect('jira');
+        // First the new sign-in's session, then the renewal. Linear ends sessions at this address too.
+        if (part !== 'token' || ++tokens > 2) return;
+        if (tokens === 2) return renewal.until;
+        // While the new sign-in gets its session, something reads with the one before.
+        void browser.ask('POST', '/api/connectors/linear/probe');
+        await vi.waitFor(() => expect(tokens).toBe(2));
       },
     };
-    await browser.ask('POST', '/api/connectors/jira/probe');
-    expect(gone).toBe(true);
-    expect((await browser.connector('jira')).status).toBe('disconnected');
-    expect(dusk.companies.jira.liveSessions).toEqual([]);
+    const page = browser.visit(back, 'cross-site');
+    await vi.waitFor(async () => expect((await browser.connector('linear')).connectedAt).not.toBe(since));
+    renewal.release();
+    expect((await page).body).toContain('Linear is connected');
+    dusk.pass(2 * MINUTE);
+    linear.issues.pop();
+    await sync();
+    expect(rows('linear')).toEqual(['WEB-1']);
+    expect((await browser.connector('linear')).status).toBe('connected');
     expect(signInCards()).toEqual([]);
+  });
+
+  it('a second sign-in that fails takes nothing from the first', async () => {
+    await start();
+    const browser = new Browser(dusk);
+    await browser.signIn('linear');
+    const { linear } = dusk.companies;
+    linear.odd = { endsAll: true, grant: { scope: 'read write' } };
+    expect((await browser.signIn('linear')).page.body).toContain('Linear gave more access than Dusk asked for');
+    linear.odd = {};
+    dusk.pass(2 * MINUTE);
+    linear.issues.pop();
+    await sync();
+    expect(rows('linear')).toEqual(['WEB-1']);
+    expect(signInCards()).toEqual([]);
+  });
+
+  it('a new sign-in waits until the one before it has ended', async () => {
+    await start();
+    const browser = new Browser(dusk);
+    await browser.signIn('jira');
+    const { jira } = dusk.companies;
+    const { openPath } = await browser.panel('jira');
+    const ending = held();
+    jira.odd = { endsAll: true, wait: (part) => (part === 'revoke' ? ending.until : undefined) };
+    const answer = browser.disconnect('jira');
+    await vi.waitFor(() => expect(jira.count('POST /revoke')).toBeGreaterThan(0));
+    const page = browser.visit(await browser.press(openPath), 'cross-site');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(jira.count('POST /token')).toBe(1);
+    ending.release();
+    expect((await answer).body).toMatchObject({ remoteRevoked: true });
+    expect((await page).body).toContain('Jira is connected');
+    expect(jira.liveSessions).toHaveLength(1);
   });
 });
 
@@ -314,7 +530,7 @@ describe('one way in at a time', () => {
     // Some companies end every session of a person with one of them.
     expect(dusk.companies.jira.count('POST /revoke')).toBe(0);
     expect(dusk.companies.jira.liveSessions).toHaveLength(2);
-    dusk.companies.jira.me = { id: '66666666-6666-4666-8666-666666666666', name: 'Robin Okafor', email: 'robin@northwind.example' };
+    dusk.companies.jira.me = ROBIN;
     await browser.signIn('jira');
     await vi.waitFor(() => expect(dusk.companies.jira.liveSessions).toHaveLength(2));
     expect((await browser.connector('jira')).accountLabel).toBe('Robin Okafor, northwind');

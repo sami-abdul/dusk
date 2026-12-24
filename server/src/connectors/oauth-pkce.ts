@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { BRAND } from '@dusk/shared/brand';
 import { getConnectorCatalogEntry } from './catalog.js';
+import { isSignInServiceId } from './sign-in/services.js';
 import type { ConnectorStore } from './store.js';
 import type { EncryptedTokenStore } from './token-store.js';
 import type { OAuthStartResult, StoredOAuthToken, TokenMetadataSummary } from './types.js';
@@ -164,6 +165,15 @@ export function deriveCodeChallenge(codeVerifier: string): string {
 
 export function generateOAuthState(): string {
   return crypto.randomBytes(32).toString('base64url');
+}
+
+/** No service hands out a session for longer than this. A number beyond it is a mistake, and so far off that no date can hold it. */
+const MOST_AHEAD_MS = 10 * 365 * 24 * 60 * 60_000;
+
+/** The moment `seconds` after `fromMs`, as a service writes the end of a session. Null when it says nothing that makes sense. */
+export function endOf(seconds: unknown, nowMs: number, fromMs = nowMs): string | null {
+  const ms = fromMs + Number(seconds) * 1_000;
+  return Number(seconds) > 0 && ms <= nowMs + MOST_AHEAD_MS ? new Date(ms).toISOString() : null;
 }
 
 function isLoopbackHost(hostname: string): boolean {
@@ -396,6 +406,11 @@ export class OAuthPkceManager {
           `Scope "${scope}" is not permitted for ${entry.name}. ${BRAND.name} only allows minimal read-only or draft-only scopes.`
         );
       }
+    }
+
+    // The stand-in would take the place of the person's real account.
+    if (isSignInServiceId(entry.id) && !this.isOAuthConfigured(entry.id)) {
+      throw new OAuthPkceError(409, 'USE_SIGN_IN', `${entry.name} connects from its own row in Settings, Connectors.`);
     }
 
     this.pruneExpired();
@@ -675,11 +690,7 @@ export class OAuthPkceManager {
         typeof payload.token_type === 'string' && payload.token_type.trim()
           ? payload.token_type.trim()
           : 'Bearer';
-      const expiresInSec = Number(payload.expires_in);
-      const expiresAt =
-        Number.isFinite(expiresInSec) && expiresInSec > 0
-          ? new Date(nowMs + expiresInSec * 1000).toISOString()
-          : null;
+      const expiresAt = endOf(payload.expires_in, nowMs);
       const accountLabel =
         typeof payload.account_email === 'string'
           ? payload.account_email
@@ -838,11 +849,7 @@ export class OAuthPkceManager {
       }
     }
 
-    const expiresInSec = Number(payload.expires_in);
-    const expiresAt =
-      Number.isFinite(expiresInSec) && expiresInSec > 0
-        ? new Date(nowMs + expiresInSec * 1000).toISOString()
-        : existing.expiresAt;
+    const expiresAt = endOf(payload.expires_in, nowMs) ?? existing.expiresAt;
 
     const updated: StoredOAuthToken = {
       ...existing,

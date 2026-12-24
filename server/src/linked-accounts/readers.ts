@@ -110,7 +110,7 @@ export const readGitHub: LinkedReader = async (cred, ctx) => {
   return { items: [...items.values()], truncated };
 };
 
-export const GITLAB_ACTIONS: Record<string, string> = {
+const GITLAB_ACTIONS: Record<string, string> = {
   assigned: 'Assigned',
   review_requested: 'Review requested',
   mentioned: 'Mentioned',
@@ -120,6 +120,9 @@ export const GITLAB_ACTIONS: Record<string, string> = {
   unmergeable: 'Cannot merge',
   marked: 'To do',
 };
+
+/** What a to-do asks for, in the words of its card. */
+export const gitlabReason = (action: string) => (Object.hasOwn(GITLAB_ACTIONS, action) ? GITLAB_ACTIONS[action] : 'To do');
 
 /**
  * The host, lower case, and the path a site's address names, or the address itself when it does not
@@ -170,7 +173,7 @@ export const readGitLab: LinkedReader = async (cred, ctx) => {
         externalId: `${server}/todo-${id}`,
         legacyExternalId: `todo-${id}`,
         legacyExternalIds: [`${lowerSiteOf(base)}/todo-${id}`],
-        reason: GITLAB_ACTIONS[action] ?? 'To do',
+        reason: gitlabReason(action),
         title,
         where: str(rec(row.project).path_with_namespace),
         url: str(row.target_url),

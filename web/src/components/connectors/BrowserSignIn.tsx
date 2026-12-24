@@ -112,6 +112,7 @@ export function BrowserSignIn({
           <button type="submit" className="onb-btn" data-size="xs" data-variant="ink" data-onb-finish-sign-in aria-disabled={sending || !address.trim() || undefined}>
             {sending ? 'Checking…' : 'Finish'}
           </button>
+          <p className="onb-svc-help">That address is for {BRAND.name} alone. Give it to nobody else.</p>
         </form>
       )}
       {problem && (

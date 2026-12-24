@@ -2453,7 +2453,7 @@ export class Store {
       const rest = row.fingerprint.slice(`linked:${connectorId}:`.length);
       // An id from before ids named the site has no slash, and goes as before.
       const site = rest.includes('/') ? rest.slice(0, rest.lastIndexOf('/') + 1) : null;
-      if (site && sites?.unread.includes(site)) continue;
+      if (site && (sites?.unread.includes(site) || (sites?.more && !sites.whole.includes(site)))) continue;
       if (row.status === 'done') {
         // A read of one site says nothing about a closed card from another site of the same
         // service, so switching sites and back leaves it closed.

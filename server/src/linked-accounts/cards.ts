@@ -125,7 +125,8 @@ export function linkedHealthCheck(
   connectorId: string,
   state: HealthCheck['state'],
   summary: string,
-  nowIso: string
+  nowIso: string,
+  repair = 'Open Settings, Connectors and connect it again.'
 ): HealthCheck {
   return {
     id: linkedCheckId(connectorId),
@@ -134,7 +135,7 @@ export function linkedHealthCheck(
     state,
     summary,
     detail: null,
-    repairHint: state === 'ok' ? null : 'Open Settings, Connectors and connect it again.',
+    repairHint: state === 'ok' ? null : repair,
     lastCheckedAt: nowIso,
     lastSuccessAt: state === 'ok' ? nowIso : null,
   };

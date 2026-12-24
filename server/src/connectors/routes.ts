@@ -320,10 +320,12 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
     const parsed = connectSchema.safeParse(req.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: 'Choose how to connect.' });
     try {
-      const service = await deps.setup.connect(id, parsed.data);
+      await deps.setup.connect(id, parsed.data);
       deps.healthMonitor.clearRecoveryAlert(id, false);
       deps.onConnected?.(id);
-      return { ok: true, service } satisfies ConnectResponse;
+      // A sign-in this replaces is ended at its service, and the row says so when that did not work.
+      await deps.signIn.sessions.settled(id);
+      return { ok: true, service: deps.setup.service(id) } satisfies ConnectResponse;
     } catch (err) {
       return sendConnectorError(reply, err);
     }

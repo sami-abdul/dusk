@@ -348,7 +348,7 @@ describe('connecting from a row', () => {
   it('names the account on that button only when the GitHub CLI gives one', async () => {
     const button = async (ghLogin: string | null) => {
       const panel = await mount(() => ConnectPanel({
-        id: 'panel', service: foundGitHub({ ghLogin }), values: {}, onValues: vi.fn(), busy: false, error: null, onConnect: vi.fn(), onSignIn: vi.fn(),
+        id: 'panel', service: foundGitHub({ ghLogin }), values: {}, onValues: vi.fn(), busy: false, error: null, onConnect: vi.fn(), onSignIn: vi.fn(), onSignedIn: vi.fn(),
       }));
       return panel.markup();
     };

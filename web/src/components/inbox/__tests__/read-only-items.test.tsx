@@ -38,7 +38,7 @@ const row = (html: string, key: string) => html.split('<li ').map((part) => part
 describe('due items on an inbox card', () => {
   it('an item read with a sign-in is opened at its tracker, and offers no change that would be refused', () => {
     const html = render([item(1, { readOnly: true }), item(2, { readOnly: true, id: 'plane:p:2', source: 'plane', url: 'https://app.plane.so/northwind/browse/WEB-2' })]);
-    expect(html).toContain('Due items. Open one to change it.');
+    expect(html).toContain('Due items. Change them in Linear and Plane.');
     expect(row(html, 'WEB-1')).toMatch(/<a [^>]*href="https:\/\/linear\.app\/northwind\/issue\/WEB-1"[^>]*aria-label="Open in Linear, WEB-1"/);
     expect(row(html, 'WEB-2')).toMatch(/<a [^>]*href="https:\/\/app\.plane\.so\/northwind\/browse\/WEB-2"[^>]*aria-label="Open in Plane, WEB-2"/);
     for (const key of ['WEB-1', 'WEB-2']) expect(row(html, key)).not.toContain('<button');
@@ -52,7 +52,9 @@ describe('due items on an inbox card', () => {
     expect(row(html, 'WEB-2')).toContain('Open in Linear');
   });
 
-  it('a link that is not a web address is left out', () => {
-    expect(row(render([item(1, { readOnly: true, url: 'javascript:alert(1)' })]), 'WEB-1')).not.toContain('<a ');
+  it.each([null, 'javascript:alert(1)'])('one without a usable link says where to change it, and offers nothing to press (%s)', (url) => {
+    const html = render([item(1, { readOnly: true, url })]);
+    expect(row(html, 'WEB-1')).not.toMatch(/<a |<button/);
+    expect(html).toContain('Due items. Change them in Linear.');
   });
 });

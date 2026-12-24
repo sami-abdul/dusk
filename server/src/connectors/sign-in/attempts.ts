@@ -5,7 +5,7 @@ import type { ConnectorStore } from '../store.js';
 import type { EncryptedTokenStore } from '../token-store.js';
 import type { StoredAppRegistration, StoredSignIn } from '../types.js';
 import { ServiceError } from './http.js';
-import { authorizeAddress, endSession, exchangeCode, findIssuer, registerApp, writesBeyond, type Grant, type Issuer, type OAuthDeps } from './oauth.js';
+import { authorizeAddress, exchangeCode, findIssuer, registerApp, writesBeyond, type Grant, type Issuer, type OAuthDeps } from './oauth.js';
 import type { SignedInPerson } from './reading.js';
 import { SERVICE_READS } from './service-reads.js';
 import type { SignedInReads } from './reads.js';
@@ -108,6 +108,8 @@ export interface SignInAttemptsDeps extends OAuthDeps {
   allowedOrigins: ReadonlySet<string>;
   /** Dusk's address on the computer it runs on. */
   localOrigin: string;
+  /** Why a sign-in could not bring in this tool's items here, or null when it can. */
+  noSignIn: (id: string) => string | null;
   /** A key in the tool's settings file no longer wins over this account. */
   holdFileKey: (id: string) => void;
   /** Called once the new account is stored. */
@@ -150,6 +152,8 @@ export class SignInAttempts {
   /** Makes a link for the panel. Nobody outside is asked anything before it is opened. */
   start(id: SignInServiceId, origin: string): { attempt: string; ticket: string; status: SignInStatus; endsAt: string } {
     if (!this.deps.allowedOrigins.has(origin)) throw new SignInRequestError(400, 'Open this page at the address you use for it, and try again.');
+    const reason = this.deps.noSignIn(id);
+    if (reason) throw new SignInRequestError(409, `${reason}.`);
     this.dropOld();
     const attempt = this.underWay(id, origin) ?? this.begin(id, origin);
     if (attempt.state === 'ready') attempt.back = this.returnsHere(id, origin) ? 'here' : 'paste';
@@ -407,8 +411,11 @@ export class SignInAttempts {
     if (query.error || !query.code) {
       if (query.error === 'access_denied') throw new SignInFailed('said_no');
       if (query.error === 'unauthorized_client' || query.error === 'invalid_client') this.forget(id, flow);
-      throw new SignInFailed(RETURNED_ERRORS[query.error ?? ''] ?? 'not_understood');
+      throw new SignInFailed(query.error && Object.hasOwn(RETURNED_ERRORS, query.error) ? RETURNED_ERRORS[query.error] : 'not_understood');
     }
+    // An earlier session that is just being ended, as after a Disconnect, ends before the new one is
+    // made: some services end every session of a person with one of them.
+    await this.deps.sessions.settled(id);
     const generation = connectorStore.getGeneration(id);
     let grant: Grant;
     try {
@@ -423,6 +430,7 @@ export class SignInAttempts {
       clientId: flow.app.clientId, clientSecret: flow.app.clientSecret, clientMethod: flow.app.clientMethod,
       accessEndsAt: grant.endsAt, accountId: null, facts: {},
     };
+    let account: string;
     try {
       if (writesBeyond(grant.scopes, service.scopes).length > 0) throw new SignInFailed('more_access');
       const ask = this.deps.sessions.trial(id, grant.accessToken);
@@ -441,12 +449,16 @@ export class SignInAttempts {
       });
       if (connectorStore.getDisconnectCount(id) !== disconnects) throw new SignInFailed('disconnected');
       if (connectorStore.getGeneration(id) !== generation) throw new SignInFailed('replaced');
-      return this.store(id, grant, signIn, who, first);
+      account = this.store(id, grant, signIn, who, first);
     } catch (error) {
       // Nothing was stored, so the session must not live on at the service.
-      await endSession(this.deps, signIn, grant);
+      await this.deps.sessions.drop({ connectorId: id, ...grant, signIn });
       throw error;
     }
+    // Someone else may have been signed in before. The tool's row can then say whether that session ended.
+    await this.deps.sessions.settled(id);
+    if (connectorStore.getDisconnectCount(id) !== disconnects) throw new SignInFailed('disconnected');
+    return account;
   }
 
   /** Stores the new account in one step, in place of whatever the tool was connected with. */
@@ -486,7 +498,7 @@ export class SignInAttempts {
 }
 
 /** Reasons a company names in the return address. Anything else is an answer Dusk does not know. */
-const RETURNED_ERRORS: Partial<Record<string, SignInProblem>> = {
+const RETURNED_ERRORS: Record<string, SignInProblem> = {
   temporarily_unavailable: 'no_answer',
   server_error: 'no_answer',
   unauthorized_client: 'not_recognised',

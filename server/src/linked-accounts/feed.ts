@@ -1,3 +1,4 @@
+import { BRAND } from '@dusk/shared/brand';
 import type { HealthCheck } from '@dusk/shared/types';
 import { classifyStoredCommsItem } from '../collectors/comms.js';
 import { fallbackWorkspaceId } from '../config.js';
@@ -54,6 +55,16 @@ export interface LinkedFeedResult {
   changedConnectorIds: Set<string>;
   /** Fingerprints an earlier version gave items read this pass, by the fingerprint they have now. */
   legacyFingerprints: Map<string, { fingerprint: string; fingerprints?: string[]; url: string }>;
+  /** How the read of each account asked this pass ended. */
+  outcomes: Map<string, ReadOutcome>;
+}
+
+/** How a read ended, for the tool's own row. */
+export interface ReadOutcome {
+  /** Whether it brought what waits there. One that had to leave something out did. */
+  read: boolean;
+  /** What the row says beside the count, or in place of it: what is missing, or why nothing came. */
+  words?: string;
 }
 
 export interface LinkedFeedDeps {
@@ -158,6 +169,7 @@ export async function collectLinkedAccounts(
   const changed = new Set<string>();
   const acknowledgements = new Map<string, () => void>();
   const legacy = new Map<string, { fingerprint: string; fingerprints?: string[]; url: string }>();
+  const outcomes = new Map<string, ReadOutcome>();
   const alertWorkspace = fallbackWorkspaceId(config);
   const ctx = { http: deps.http ?? fetchLinkedHttp, ghApi: deps.ghApi ?? runGhApi };
 
@@ -206,6 +218,7 @@ export async function collectLinkedAccounts(
       raiseSignIn(id, summary);
       continue;
     }
+    outcomes.set(id, { read: !res.error, words: res.error ? res.why : res.note });
     if (res.error) {
       health.push(linkedHealthCheck(id, 'degraded', `${connectorName(id)} ${res.error}. Its cards stay as they were.`, nowIso));
       continue;
@@ -256,7 +269,10 @@ export async function collectLinkedAccounts(
       if (res.scope) settledScopes.set(id, res.scope);
     }
     const summary = count === 1 ? '1 item needs you.' : `${count} items need you.`;
-    health.push(linkedHealthCheck(id, 'ok', res.note ? `${summary} ${res.note}` : summary, nowIso));
+    health.push(linkedHealthCheck(
+      id, res.partial ? 'degraded' : 'ok', res.note ? `${summary} ${res.note}` : summary, nowIso,
+      `${BRAND.name} tries again by itself. If this stays, connect ${connectorName(id)} with a key.`
+    ));
   }
 
   // Every account waiting for a new sign-in reaches Needs You, read here or by a tracker collector.
@@ -274,7 +290,7 @@ export async function collectLinkedAccounts(
 
   return {
     cards, comms, scanned, health, alertCards, settledConnectorIds: settled, settledScopes, seenFingerprints: seen, signInConnectorIds: signIn,
-    generations, changedConnectorIds: changed, legacyFingerprints: legacy,
+    generations, changedConnectorIds: changed, legacyFingerprints: legacy, outcomes,
     afterStored() {
       for (const [id, acknowledge] of acknowledgements) if (!changed.has(id)) acknowledge();
     },

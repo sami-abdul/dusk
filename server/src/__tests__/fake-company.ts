@@ -31,6 +31,10 @@ export interface FakeOdd {
   grants?: string;
   /** No session can be renewed. */
   noRenewal?: boolean;
+  /** Replaces fields of the answer that hands out a session, such as how long it lasts. */
+  grant?: Json;
+  /** Ends every session of the person with one of them, as some companies do. */
+  endsAll?: boolean;
   /** Refuses every `https` return address at registration, also where the company allows them. A text is the reason it gives. */
   noHttpsReturn?: boolean | string;
   /** Registers an app with one return address only, and gives this reason when there are more. */
@@ -44,7 +48,7 @@ export interface FakeOdd {
 }
 
 interface App { name: string; secret: string | null; method: string; redirects: string[] }
-interface Session { app: string; access: string; refresh: string | null; endsAt: number; scope: string; live: boolean }
+interface Session { app: string; person: string; access: string; refresh: string | null; endsAt: number; scope: string; live: boolean }
 
 export interface FakeIssue {
   id: string; key: string; title: string; state: string; stateType: string; priority: number; due: string | null;
@@ -186,9 +190,9 @@ export class FakeCompany {
 
   private newSession(app: string, scope: string): Json {
     const renewable = !this.odd.noRenewal && (this.id !== 'jira' || scope.includes('offline_access'));
-    const session: Session = { app, access: token(), refresh: renewable ? token() : null, endsAt: this.now() + this.lifetimeSec * 1_000, scope: this.odd.grants ?? scope, live: true };
+    const session: Session = { app, person: this.me.id, access: token(), refresh: renewable ? token() : null, endsAt: this.now() + this.lifetimeSec * 1_000, scope: this.odd.grants ?? scope, live: true };
     this.sessions.push(session);
-    return { access_token: session.access, token_type: 'Bearer', expires_in: this.lifetimeSec, scope: session.scope, ...(session.refresh ? { refresh_token: session.refresh } : {}) };
+    return { access_token: session.access, token_type: 'Bearer', expires_in: this.lifetimeSec, scope: session.scope, ...(session.refresh ? { refresh_token: session.refresh } : {}), ...this.odd.grant };
   }
 
   tokens(form: URLSearchParams, auth: string | undefined): { status: number; body: Json } {
@@ -215,7 +219,8 @@ export class FakeCompany {
     const app = this.appOf(form, auth);
     if (!app) return { status: 401, body: { error: 'invalid_client' } };
     const given = form.get('token');
-    for (const session of this.sessions) if (session.app === app && (session.access === given || session.refresh === given)) session.live = false;
+    const ended = this.sessions.filter((session) => session.app === app && (session.access === given || session.refresh === given));
+    for (const session of this.sessions) if (ended.includes(session) || (this.odd.endsAll && ended.some(({ person }) => person === session.person))) session.live = false;
     return { status: 200, body: {} };
   }
 

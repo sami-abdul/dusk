@@ -58,7 +58,7 @@ export function ServiceRow({
   place: string;
   tools: Pick<Tools, 'connect' | 'signIn' | 'signedIn' | 'disconnect' | 'toggle' | 'ask' | 'type' | 'replay'>;
 }) {
-  const { id, name, intake } = service;
+  const { id, name, intake, leftover } = service;
   const words = toolWords(service, place);
   const connected = words.state === 'connected';
   const atOnce = signsInAtOnce(service) && !tools.replay;
@@ -108,6 +108,7 @@ export function ServiceRow({
   };
 
   const opensPanel = words.main?.press.kind === 'open';
+  const left = leftover ?? (connected ? null : row.note);
   const waiting = row.signInUrl !== null && !connected;
   const working = row.busy && !panelOpen;
   // An answer that says it is disconnected can come before the Disconnect pressed here is done.
@@ -199,9 +200,9 @@ export function ServiceRow({
               onSignedIn={() => void tools.signedIn()}
             />
           )}
-          {row.note && !connected && (
+          {left && (
             <p className="onb-status tool-left" role="status" data-onb-left={id}>
-              {row.note}
+              {left}
             </p>
           )}
           {row.error && !panelOpen && (

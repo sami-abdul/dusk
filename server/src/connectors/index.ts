@@ -6,7 +6,7 @@ import {
   type HealthProbeTransport,
 } from './health-monitor.js';
 import { ConnectorSetup, type ConnectorSetupDeps } from './machine-check.js';
-import { createSignIn, disconnectNote, type SignInStandIns } from './sign-in/index.js';
+import { createSignIn, type SignInStandIns } from './sign-in/index.js';
 import {
   OAuthPkceManager,
   type OAuthHttpTransport,
@@ -68,7 +68,7 @@ export interface CreateConnectorRuntimeOptions {
   env?: NodeJS.ProcessEnv;
   now?: () => number;
   /** For the list of tools: the settings files, the GitHub CLI, the agent apps' files and what came in. */
-  setup?: Pick<ConnectorSetupDeps, 'settingsFileHasKey' | 'settingsFileUsable' | 'ghSignIn' | 'ghAccount' | 'readAgentFiles' | 'read' | 'computer'>;
+  setup?: Pick<ConnectorSetupDeps, 'settingsFileHasKey' | 'settingsFileUsable' | 'ghSignIn' | 'ghAccount' | 'readAgentFiles' | 'read' | 'computer' | 'noSignIn'>;
   /** Stand-ins for the companies a person signs in at, for tests. */
   signIn?: SignInStandIns;
 }
@@ -110,10 +110,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
       signIn.attempts.disconnected(connectorId);
       opts.onDisconnected?.(connectorId);
     },
-    endSignIn: async (token) => {
-      const ended = await signIn.sessions.end(token);
-      return { ended, note: ended ? null : disconnectNote(token.connectorId) };
-    },
+    endSignIn: ({ connectorId }) => signIn.sessions.disconnected(connectorId),
   });
   const signIn = createSignIn({
     ...opts.signIn,
@@ -122,6 +119,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     now,
     allowedOrigins: opts.allowedOrigins,
     localOrigin: opts.localOrigin ?? opts.defaultOrigin,
+    noSignIn: (id) => opts.setup?.noSignIn?.(id) ?? null,
     holdFileKey: (id) => setup.holdFileKey(id),
     onConnected: (id) => {
       healthMonitor.clearRecoveryAlert(id, false);
@@ -190,6 +188,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     oauthManager,
     probeTransport,
     now: opts.now,
+    leftover: (id) => signIn.sessions.leftover(id),
     ...opts.setup,
   });
 

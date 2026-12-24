@@ -48,18 +48,25 @@ export interface SignedInIssues {
   oddIds: string[];
   /** One came with no ID, or the list moved while it was read, so an issue that is missing may still be open. */
   incomplete: boolean;
+  /** How many came that could not be read. */
+  missing: number;
 }
 
 /** Collects issues by ID, the first copy winning, and what was wrong with the others. */
 export class IssueCollector {
   private readonly issues = new Map<string, SignedInIssue>();
   private readonly odd = new Set<string>();
+  /** Rows without an ID, in this list and in the list that had the most of them. The same one may be on both. */
+  private unnamed = 0;
+  private mostUnnamed = 0;
   incomplete = false;
 
   /** `issue` is null for one that came without something Dusk needs. */
   add(id: string | null, issue: SignedInIssue | null): void {
-    if (!id) this.incomplete = true;
-    else if (this.has(id)) return;
+    if (!id) {
+      this.unnamed++;
+      this.incomplete = true;
+    } else if (this.has(id)) return;
     else if (issue) this.issues.set(id, issue);
     else this.odd.add(id);
   }
@@ -68,8 +75,19 @@ export class IssueCollector {
     return id !== null && (this.issues.has(id) || this.odd.has(id));
   }
 
+  /** One list was read to its end. Issues came and none could be read: that must never look like an empty list. */
+  endList(): void {
+    this.mostUnnamed = Math.max(this.mostUnnamed, this.unnamed);
+    this.unnamed = 0;
+    if (this.issues.size === 0 && this.missing > 0) throw new ServiceError('unexpected');
+  }
+
+  private get missing(): number {
+    return this.odd.size + this.mostUnnamed;
+  }
+
   done(): SignedInIssues {
-    return { issues: [...this.issues.values()], oddIds: [...this.odd], incomplete: this.incomplete };
+    return { issues: [...this.issues.values()], oddIds: [...this.odd], incomplete: this.incomplete, missing: this.missing };
   }
 }
 

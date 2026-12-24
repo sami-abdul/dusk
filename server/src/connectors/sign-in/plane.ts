@@ -106,6 +106,8 @@ export async function planeIssues(ask: AskTool, me: string, facts: Record<string
     }
   };
   await list(true, MOST_OWN_PAGES);
+  found.endList();
   await list(false, TEAM_PAGES);
+  found.endList();
   return found.done();
 }

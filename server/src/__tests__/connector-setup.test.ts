@@ -38,6 +38,7 @@ function setup(opts: {
   files?: () => ReturnType<typeof readAgentMcpFiles>;
   settings?: (id: 'linear' | 'plane') => boolean;
   read?: (id: string) => ToolIntake | 'refused' | null;
+  noSignIn?: (id: string) => string | null;
   env?: NodeJS.ProcessEnv;
   oauth?: OAuthHttpTransport['postForm'];
   now?: () => number;
@@ -63,6 +64,7 @@ function setup(opts: {
       readAgentFiles: opts.files ?? (() => []),
       settingsFileHasKey: opts.settings ?? (() => false),
       read: opts.read,
+      noSignIn: opts.noSignIn,
       computer: () => ({ name: 'Studio', mac: true }),
     },
   });
@@ -256,6 +258,17 @@ describe('the list of tools and the scan', () => {
     // Signing in comes first where there is no app to set up beforehand.
     for (const id of ['plane', 'gitlab', 'jira']) expect(tool(body, id).methods).toEqual(['sign_in', 'api_key']);
     for (const id of ['slack', 'missive']) expect(tool(body, id).methods).not.toContain('sign_in');
+  });
+
+  it('offers no sign-in where it could not bring in the items, and gives the reason', async () => {
+    const noSignIn = (id: string) => (id === 'linear' || id === 'slack' ? 'A workspace here needs more than that' : null);
+    const body = await setup({ noSignIn }).list();
+    expect(tool(body, 'linear')).toMatchObject({ methods: ['api_key'], noSignIn: 'A workspace here needs more than that.' });
+    expect(tool(body, 'plane')).toMatchObject({ methods: ['sign_in', 'api_key'] });
+    // One tool can, one never had a sign-in, and an install with its own client ID reads another way.
+    const own = await setup({ noSignIn, env: { DUSK_OAUTH_LINEAR_CLIENT_ID: 'linear-client' } }).list();
+    expect(tool(own, 'linear').methods).toEqual(['api_key', 'oauth']);
+    for (const service of [tool(body, 'plane'), tool(body, 'slack'), tool(own, 'linear')]) expect(service).not.toHaveProperty('noSignIn');
   });
 
   it('says for each place what it found, that there was nothing, or that it could not be read', async () => {

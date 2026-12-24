@@ -23,6 +23,8 @@ export interface GitlabRead {
   todos: SignedInTodo[];
   /** The list went on, or an item came without its number, so what is missing may still wait. */
   truncated: boolean;
+  /** How many came without their number. */
+  missing: number;
 }
 
 export async function gitlabPerson(ask: AskTool): Promise<SignedInPerson> {
@@ -33,19 +35,25 @@ export async function gitlabPerson(ask: AskTool): Promise<SignedInPerson> {
   return { id, name: cleanText(user.name, 80) ?? username ?? 'You', place: null, facts: {} };
 }
 
+/** The number at the end, also when the ID is written as an address inside GitLab. An ID is never as long as what is cut off here. */
+const todoNumber = (raw: unknown) => /(\d+)$/.exec(String(raw ?? '').slice(-200))?.[1];
+
 export async function gitlabTodos(ask: AskTool, service: SignInService): Promise<GitlabRead> {
   const todos = new Map<string, SignedInTodo>();
-  let odd = false;
+  let missing = 0;
+  const done = (truncated: boolean): GitlabRead => {
+    // To-dos came and none could be read: that must never look like an empty list.
+    if (todos.size === 0 && missing > 0) throw new ServiceError('unexpected');
+    return { todos: [...todos.values()], truncated: truncated || missing > 0, missing };
+  };
   let after: string | null = null;
   for (let page = 1; ; page++) {
     const answer: Record<string, unknown> = needRecord(await ask('list_todos', { state: 'pending', first: PAGE, ...(after ? { after } : {}) }));
     for (const raw of needList(answer.nodes)) {
       const row = asRecord(raw);
-      // The number at the end, also when the ID is written as an address inside GitLab.
-      const id = /(\d+)$/.exec(String(row?.id ?? ''))?.[1];
+      const id = todoNumber(row?.id);
       if (!row || !id) {
-        // It still waits, so this read cannot say what is missing.
-        odd = true;
+        missing++;
         continue;
       }
       const author = asRecord(row.author);
@@ -60,9 +68,9 @@ export async function gitlabTodos(ask: AskTool, service: SignInService): Promise
       });
     }
     const info = asRecord(answer.pageInfo);
-    if (info?.hasNextPage !== true) return { todos: [...todos.values()], truncated: odd };
+    if (info?.hasNextPage !== true) return done(false);
     const next: string | null = typeof info.endCursor === 'string' ? info.endCursor : null;
-    if (page >= MOST_PAGES || !next || next === after) return { todos: [...todos.values()], truncated: true };
+    if (page >= MOST_PAGES || !next || next === after) return done(true);
     after = next;
   }
 }

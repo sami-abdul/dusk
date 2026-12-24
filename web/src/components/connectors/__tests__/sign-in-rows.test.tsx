@@ -18,7 +18,7 @@ const linear = (patch: Partial<ConnectorSetupService> = {}): ConnectorSetupServi
 const signedIn = (patch: Partial<ConnectorSetupService> = {}) =>
   linear({ status: 'connected', authMode: 'remote_oauth', accountLabel: 'Dana Reyes, Northwind', intake: { state: 'read', line: '3 open issues are assigned to you, 1 is due' }, ...patch });
 const ranOut = signedIn({ status: 'expired', intake: null });
-const setupOf = (services: ConnectorSetupService[]): ConnectorSetupResponse => ({ services, scanDue: false, computer: { name: 'Studio', mac: true }, lastCheck: { checkedAt: 'now', sources: [] } });
+const setupOf = (services: ConnectorSetupService[]): ConnectorSetupResponse => ({ services, scanAllowed: true, scanDue: false, computer: { name: 'Studio', mac: true }, lastCheck: { checkedAt: 'now', sources: [] } });
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -146,5 +146,13 @@ describe('a row with a sign-in', () => {
     await list.press('data-onb-connect');
     expect((await list.row()).markup()).not.toContain(left);
     await act(async () => undefined);
+  });
+
+  it('says what an earlier sign-in left at the company, also while the tool is connected another way', async () => {
+    const leftover = 'Dusk deleted its copy of your earlier sign-in, but Linear did not say that it ended it.';
+    const list = await open(signedIn({ authMode: 'api_key', accountLabel: 'dana@northwind.example', leftover }));
+    const html = (await list.row()).markup();
+    expect(html).toContain('data-status="connected"');
+    expect(html).toContain(leftover);
   });
 });

@@ -124,6 +124,10 @@ describe('Connectors OAuth sign-in window', () => {
 
   it('asks the provider to send the browser back to this page origin', async () => {
     await mount();
+    http.mockResolvedValueOnce(Response.json({ services: [{ id: 'linear', name: 'Linear', methods: ['api_key', 'oauth'], usedBy: [], intake: null }] }));
+    await act(async () => {
+      findPropNode('data-connect-connector', 'linear', view)?.onClick?.();
+    });
     http.mockResolvedValueOnce(
       Response.json({
         ok: true,
@@ -139,10 +143,9 @@ describe('Connectors OAuth sign-in window', () => {
         warning: null,
       })
     );
-    await act(async () => {
-      findPropNode('data-connect-connector', 'linear', view)?.onClick?.();
-    });
-    const [url, init] = http.mock.calls[0];
+    // This install has its own client ID, so the row's panel has the button for it.
+    await act(async () => (findPropNode('id', 'connect-panel-linear', view)?.onSignIn as () => void)());
+    const [url, init] = http.mock.calls[1];
     expect(url).toBe('/api/connectors/linear/oauth/start');
     expect(JSON.parse(String(init?.body))).toEqual({
       redirectUri: `${ORIGIN}/api/connectors/linear/oauth/callback`,

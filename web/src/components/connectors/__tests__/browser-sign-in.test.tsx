@@ -153,6 +153,7 @@ describe('signing in on the computer Dusk runs on', () => {
     expect(hasAttr(panel.screen.view(), 'data-onb-sign-in-address')).toBe(false);
     await click(byAttr(panel.screen.view(), 'data-onb-no-return'));
     expect(byAttr(panel.screen.view(), 'data-onb-sign-in-address').autoFocus).toBe(true);
+    expect(panel.text()).toContain('That address is for Dusk alone. Give it to nobody else.');
     panel.now.status = says('connected', { account: 'Dana Reyes' });
     await panel.finish('https://studio.example.ts.net/api/connectors/linear/sign-in/return?code=c&state=s');
     expect(panel.api.paste).toHaveBeenCalledWith('linear', 'attempt-1', 'https://studio.example.ts.net/api/connectors/linear/sign-in/return?code=c&state=s');
@@ -166,7 +167,7 @@ describe('signing in from another device', () => {
     const steps = "On this device it takes three steps: Sign in on Atlassian's page and agree. The page after that does not open here. That is expected. Copy its address and paste it here.";
     expect(panel.text()).toBe(`${steps} Sign in with Jira Pick your Jira site on the page that opens. Dusk only reads your issues. On the computer Dusk runs on, one press is enough.`);
     await panel.press();
-    expect(panel.text()).toBe(`${steps} Open Atlassian again Address of the page that did not open Finish`);
+    expect(panel.text()).toBe(`${steps} Open Atlassian again Address of the page that did not open Finish That address is for Dusk alone. Give it to nobody else.`);
     // Never `disabled`: a button that turns off while it works drops the keyboard.
     expect(byAttr(panel.screen.view(), 'data-onb-finish-sign-in')).toMatchObject({ 'aria-disabled': true });
     expect(byAttr(panel.screen.view(), 'data-onb-finish-sign-in').disabled).toBeUndefined();
@@ -271,6 +272,14 @@ describe('the panel under a row', () => {
     const onlyKey = await show({ id: 'slack', name: 'Slack', methods: ['api_key'] });
     expect(order(onlyKey.markup())).toEqual(['api_key']);
     expect(byAttr(onlyKey.view(), 'data-onb-key-field', 'apiKey').autoFocus).toBe(false);
+  });
+
+  it('says why only a key will do here, above the form for it', async () => {
+    const reason = 'A workspace here picks Linear issues by initiative, which Dusk can read only with a key.';
+    const panel = await show({ methods: ['api_key'], noSignIn: reason });
+    expect(order(panel.markup())).toEqual(['api_key']);
+    expect(panel.markup().indexOf(reason)).toBeGreaterThan(-1);
+    expect(panel.markup().indexOf(reason)).toBeLessThan(panel.markup().indexOf('Personal API key'));
   });
 
   it('keeps the key form when a key that was typed before is taken out to type another', async () => {

@@ -1,5 +1,7 @@
 import { BRAND } from '@dusk/shared/brand';
-import { readProblemWords, ServiceError, type SignedInIssue, type SignedInIssues, type SignIn, untilStopped } from '../connectors/sign-in/index.js';
+import {
+  failedReadWords, missingWords, readProblemWords, ServiceError, type SignedInIssue, type SignedInIssues, type SignIn, untilStopped, useKeyWords,
+} from '../connectors/sign-in/index.js';
 import type { RuntimeConfig, TrackerItem } from '../types.js';
 import { selectorsUse, trackerItemWorkspace, type TrackerGroup, type TrackerSelectors } from './tracker-ownership.js';
 import { getTodayPkt, trackerAccountStamp, type OwnedTrackerItem, type TrackerReadResult } from './trackers.js';
@@ -22,11 +24,12 @@ const NAMES = { linear: 'Linear', plane: 'Plane' } as const;
 /** What a workspace may pick issues by that a sign-in does not say. */
 const UNKNOWN_GROUPS = { linear: ['linearInitiatives', 'initiative'], plane: ['planeModules', 'module'] } as const;
 
-/** Why this sign-in cannot sort issues into the workspaces, or null when it can. */
-export function unsortable(config: { workspaces: readonly TrackerSelectors[] }, tracker: Tracker): string | null {
+/** Why a sign-in cannot sort this tracker's issues into the workspaces, or null when it can. */
+export function unsortable(config: { workspaces: readonly TrackerSelectors[] }, tracker: string): string | null {
+  if (tracker !== 'linear' && tracker !== 'plane') return null;
   const [scope, word] = UNKNOWN_GROUPS[tracker];
   return selectorsUse(config.workspaces, tracker, scope)
-    ? `${NAMES[tracker]} does not say which ${word} an issue is in when it is read with a sign-in, and a workspace here needs that`
+    ? `A workspace here picks ${NAMES[tracker]} issues by ${word}, which ${BRAND.name} can read only with a key`
     : null;
 }
 
@@ -62,7 +65,8 @@ export function signedInTracker(signIn: SignIn, tracker: Tracker, generation: nu
     issues,
     async read(config, signal) {
       const reason = unsortable(config, tracker);
-      if (reason) return { items: [], error: reason, repair: `Connect ${NAMES[tracker]} with a key in Settings, Connectors.` };
+      if (reason) return { items: [], error: reason, repair: useKeyWords(tracker), why: `${reason}. ${useKeyWords(tracker)}` };
+      const repair = `${BRAND.name} tries again by itself. If this stays, connect ${NAMES[tracker]} again or with a key in Settings, Connectors.`;
       let found: SignedInIssues;
       try {
         found = await untilStopped(issues(), signal);
@@ -71,8 +75,9 @@ export function signedInTracker(signIn: SignIn, tracker: Tracker, generation: nu
         // In the words of a refused key, so the account waits for a new sign-in as with one.
         return {
           items: [],
+          repair,
           error: error.problem === 'signed_out' ? `${NAMES[tracker]} HTTP 401` : `${NAMES[tracker]} ${readProblemWords(tracker, error)}`,
-          repair: `${BRAND.name} tries again by itself. If this stays, connect ${NAMES[tracker]} again in Settings, Connectors.`,
+          why: failedReadWords(tracker, error),
         };
       }
       const today = getTodayPkt();
@@ -82,6 +87,8 @@ export function signedInTracker(signIn: SignIn, tracker: Tracker, generation: nu
         // A Plane row is named by its project too, which an odd one may not say.
         keepIds: tracker === 'linear' ? found.oddIds.map((id) => `linear:${id}`) : [],
         incomplete: found.incomplete || (tracker === 'plane' && found.oddIds.length > 0),
+        note: missingWords(found.missing, 'open issue') ?? undefined,
+        repair,
         account: trackerAccountStamp(config, tracker, null, { generation, signedIn }),
       };
     },

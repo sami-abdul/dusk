@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { BrowserValue, ReturnAnswer, ReturnQuery, SignInAttempts } from './attempts.js';
 import { brokenPage, openPage, PAGE_HEADERS, renderPage, returnPage, type SignInPage } from './pages.js';
+import { within } from './reads.js';
 import { isSignInServiceId, type SignInServiceId } from './services.js';
 
 /**
@@ -52,14 +53,6 @@ function isVisit(req: FastifyRequest): boolean {
 function sendPage(reply: FastifyReply, page: SignInPage) {
   const { html, headers } = renderPage(page);
   return reply.code(page.status).headers(headers).send(html);
-}
-
-async function within<T>(work: Promise<T>, ms: number, late: T): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const waited = new Promise<T>((resolve) => {
-    timer = setTimeout(() => resolve(late), ms);
-  });
-  return Promise.race([work, waited]).finally(() => clearTimeout(timer));
 }
 
 export function registerSignInRoutes(app: FastifyInstance, { attempts, waitMs = WAIT_MS }: { attempts: SignInAttempts; waitMs?: number }): void {

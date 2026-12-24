@@ -136,7 +136,7 @@ describe('Dusk open from another device', () => {
     expect(panel.status.back).toBe('here');
     const opened = await phone.visit(panel.openPath, 'same-origin');
     expect(opened.statusCode).toBe(200);
-    expect(words(opened.body)).toBe("One more step on this device Sign in on Linear's page and agree. The page after that does not open here. That is expected. Copy its address and paste it into Dusk, under Linear. Go to Linear");
+    expect(words(opened.body)).toBe("One more step on this device Sign in on Linear's page and agree. The page after that does not open here. That is expected. Copy its address and paste it into Dusk, under Linear. That address is for Dusk alone. Give it to nobody else. Go to Linear");
     expect((await phone.status('linear', panel.attempt)).back).toBe('paste');
     const address = /href="([^"]+)"/.exec(opened.body)![1].replaceAll('&amp;', '&');
     const back = await pressOnPage(address);
@@ -191,7 +191,7 @@ describe('only the browser that went there finishes the sign-in', () => {
     const back = await browser.press(panel.openPath);
     const other = await new Browser(dusk).visit(back, 'cross-site');
     expect(other.statusCode).toBe(409);
-    expect(words(other.body)).toBe('One more step Copy the address of this page and paste it into Dusk, under Jira. Do that where you pressed “Sign in with Jira”. Copy the address');
+    expect(words(other.body)).toBe('One more step Copy the address of this page and paste it into Dusk, under Jira. Do that where you pressed “Sign in with Jira”. That address is for Dusk alone. Give it to nobody else. Copy the address');
     expect((await browser.status('jira', panel.attempt)).state).toBe('waiting');
     expect(dusk.companies.jira.count('POST /token')).toBe(0);
     const { body } = await browser.paste('jira', panel.attempt, back);
@@ -293,6 +293,7 @@ describe('when it does not work, the person reads why and what to press', () => 
     ['temporarily_unavailable', 'GitLab did not answer. Try again in a moment.'],
     ['unauthorized_client', 'GitLab did not recognise Dusk. Press the button again.'],
     ['<b>made up</b>', 'GitLab sent an answer Dusk does not understand, so nothing was connected. Try again, or use a key.'],
+    ['constructor', 'GitLab sent an answer Dusk does not understand, so nothing was connected. Try again, or use a key.'],
   ])('the company comes back with %s', async (error, message) => {
     await start();
     const browser = new Browser(dusk);
@@ -334,7 +335,7 @@ describe('when it does not work, the person reads why and what to press', () => 
     dusk.pass(16 * 60_000);
     const page = await browser.visit(back, 'cross-site');
     expect(page.statusCode).toBe(410);
-    expect(words(page.body)).toBe('This sign-in cannot be finished here Go back to Dusk and press “Sign in with Jira” again. If you pressed it on another device, copy the address of this page and paste it into Dusk there. Copy the address');
+    expect(words(page.body)).toBe('This sign-in cannot be finished here Go back to Dusk and press “Sign in with Jira” again. If you pressed it on another device, copy the address of this page and paste it into Dusk there. That address is for Dusk alone. Give it to nobody else. Copy the address');
     expect(dusk.companies.jira.count('POST /token')).toBe(0);
     expect((await browser.visit(await browser.press(openPath), 'cross-site')).body).toContain('Jira is connected');
     expect((await browser.status('jira', attempt)).state).toBe('connected');
@@ -407,6 +408,18 @@ describe('when it does not work, the person reads why and what to press', () => 
     expect((await browser.status('plane', attempt)).message).toBe('Plane did not recognise Dusk. Press the button again.');
     expect((await browser.visit(await browser.press(openPath), 'cross-site')).body).toContain('Plane is connected');
     expect(dusk.companies.plane.count('POST /register')).toBe(2);
+  });
+
+  it.each([1e300, 1e12, -5, 'soon', null])('a session that is said to last %s is kept, with no end known', async (expires_in) => {
+    await start();
+    dusk.companies.linear.odd = { grant: { expires_in } };
+    const browser = new Browser(dusk);
+    const { status } = await tryOnce(browser, 'linear');
+    expect(status.state).toBe('connected');
+    expect(dusk.companies.linear.liveSessions).toHaveLength(1);
+    dusk.pass(60_000);
+    expect((await browser.ask<{ ok: boolean }>('POST', '/api/connectors/linear/probe')).body.ok).toBe(true);
+    expect(dusk.companies.linear.count('POST /token')).toBe(1);
   });
 
   it('more access than asked for: nothing is stored, and the session is ended', async () => {

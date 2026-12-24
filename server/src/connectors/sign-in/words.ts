@@ -1,7 +1,7 @@
 import { BRAND } from '@dusk/shared/brand';
 import { getConnectorCatalogEntry } from '../catalog.js';
-import type { ServiceError } from './http.js';
-import { isSignInServiceId, SIGN_IN_SERVICES, type SignInServiceId } from './services.js';
+import type { ServiceError, ServiceProblem } from './http.js';
+import { SIGN_IN_SERVICES, type SignInServiceId } from './services.js';
 
 /** What a person reads about a sign-in: what happened, and what to do next. */
 
@@ -36,13 +36,18 @@ export function problemWords(id: SignInServiceId, problem: SignInProblem): strin
   }
 }
 
-/** After a Disconnect that ended no session at the service: what is left there, and what to do about it. */
-export function disconnectNote(id: string): string | null {
-  if (!isSignInServiceId(id)) return null;
+/**
+ * What is left of a sign-in that Dusk deleted and the service did not say it ended, and what to do
+ * about it. `earlier`: the tool is connected another way by now.
+ */
+export function leftoverWords(id: SignInServiceId, earlier = false): string {
   const { appsPlace } = SIGN_IN_SERVICES[id];
-  return appsPlace
-    ? `${BRAND.name} deleted its copy of this sign-in, but ${companyName(id)} did not say that it ended it. To be sure, remove ${BRAND.name} ${appsPlace}.`
-    : `${BRAND.name} deleted this sign-in. That was the only copy, so there is nothing to remove at ${toolName(id)}.`;
+  const which = earlier ? 'your earlier sign-in' : 'this sign-in';
+  if (appsPlace) {
+    return `${BRAND.name} deleted its copy of ${which}, but ${companyName(id)} did not say that it ended it. To be sure, remove ${BRAND.name}${earlier ? ' from that account' : ''} ${appsPlace}.`;
+  }
+  // An update keeps a copy of all that Dusk stores, with the key that opens it.
+  return `${BRAND.name} deleted ${which}. ${toolName(id)} offers no way to end it there too. If you updated ${BRAND.name} while you were signed in, its backups folder still holds a copy. Delete that copy to be sure.`;
 }
 
 /** The person has to sign in again. */
@@ -61,3 +66,20 @@ export function readProblemWords(id: SignInServiceId, error: ServiceError): stri
     default: return 'sent an answer that could not be read';
   }
 }
+
+/** What to do in the tool's own row when a key would do better. */
+export const useKeyWords = (id: SignInServiceId) => `Disconnect ${toolName(id)}, then connect it with a key.`;
+
+/** Problems that waiting may not solve, and that a key does not have: it is read another way. */
+const KEY_HELPS: readonly ServiceProblem[] = ['unexpected', 'forbidden', 'tool_failed', 'no_such_tool'];
+
+/** A failed read, as the tool's own row says it: what happened, and what to do. */
+export function failedReadWords(id: SignInServiceId, error: ServiceError): string {
+  const tool = toolName(id);
+  const said = `${tool} ${readProblemWords(id, error)}. ${BRAND.name} tries again by itself.`;
+  return KEY_HELPS.includes(error.problem) ? `${said} If this stays, disconnect ${tool}, then connect it with a key.` : said;
+}
+
+/** Items that came and could not be read, beside the count of those that were. */
+export const missingWords = (count: number, one: string): string | null =>
+  count > 0 ? `${count} ${one}${count === 1 ? '' : 's'} could not be read.` : null;

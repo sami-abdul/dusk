@@ -1029,7 +1029,7 @@ describe('Phase 4 — Tier A Paired-T3 MCP Reuse, Workspace Routing & Contextual
     try {
       const startRes = await app.inject({
         method: 'POST',
-        url: '/api/connectors/jira/oauth/start',
+        url: '/api/connectors/gmail/oauth/start',
         payload: {},
       });
       const started = startRes.json() as { authorizationUrl: string };
@@ -1058,17 +1058,17 @@ describe('Phase 4 — Tier A Paired-T3 MCP Reuse, Workspace Routing & Contextual
       });
       expect(browserNav.statusCode).toBe(200);
       expect(browserNav.headers['content-type']).toContain('text/html');
-      expect(browserNav.body).toContain('Jira connected');
+      expect(browserNav.body).toContain('Gmail connected');
       expect(browserNav.body).not.toContain('dusk_demo_tok_');
 
       // Revoking clears session and returns disconnected
       const revokeRes = await app.inject({
         method: 'POST',
-        url: '/api/connectors/jira/revoke',
+        url: '/api/connectors/gmail/revoke',
         payload: {},
       });
       expect(revokeRes.statusCode).toBe(200);
-      expect(revokeRes.json()).toMatchObject({ ok: true, connectorId: 'jira', revoked: true });
+      expect(revokeRes.json()).toMatchObject({ ok: true, connectorId: 'gmail', revoked: true });
     } finally {
       await app.close();
     }

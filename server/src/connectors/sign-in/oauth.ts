@@ -1,5 +1,5 @@
 import { BRAND } from '@dusk/shared/brand';
-import { parseGrantedScopes } from '../oauth-pkce.js';
+import { endOf, parseGrantedScopes } from '../oauth-pkce.js';
 import type { ClientMethod, StoredAppRegistration, StoredSignIn } from '../types.js';
 import { callService, parseRecord, ServiceError, SMALL_ANSWER, statusProblem, type CallAnswer } from './http.js';
 import { serviceAddress, type SignInService } from './services.js';
@@ -112,14 +112,13 @@ export async function registerApp(deps: OAuthDeps, service: SignInService, issue
   // The service decides how the app names itself. GitLab answers `none`, which its metadata does not list.
   const clientSecret = isToken(record.client_secret) ? record.client_secret : null;
   const given = isClientMethod(record.token_endpoint_auth_method) ? record.token_endpoint_auth_method : asked;
-  const secretEnds = Number(record.client_secret_expires_at);
   return {
     issuer: issuer.issuer,
     clientId: record.client_id,
     clientSecret,
     clientMethod: clientSecret ? given : 'none',
     redirectUris,
-    endsAt: clientSecret && Number.isFinite(secretEnds) && secretEnds > 0 ? new Date(secretEnds * 1_000).toISOString() : null,
+    endsAt: clientSecret ? endOf(record.client_secret_expires_at, deps.now(), 0) : null,
     registeredAt: new Date(deps.now()).toISOString(),
   };
 }
@@ -195,11 +194,10 @@ function readGrant(deps: OAuthDeps, answer: CallAnswer, asked: readonly string[]
   } catch {
     throw new ServiceError('unexpected');
   }
-  const seconds = Number(record.expires_in);
   return {
     accessToken: record.access_token,
     refreshToken: isToken(record.refresh_token) ? record.refresh_token : null,
-    endsAt: Number.isFinite(seconds) && seconds > 0 ? new Date(deps.now() + seconds * 1_000).toISOString() : null,
+    endsAt: endOf(record.expires_in, deps.now()),
     scopes,
   };
 }

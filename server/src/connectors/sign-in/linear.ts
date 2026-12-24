@@ -64,12 +64,15 @@ function group(raw: unknown, id: unknown, key?: string): IssueGroup | null {
   return { id: cleanId(record?.id ?? id) ?? name, name, ...(groupKey ? { key: groupKey } : {}) };
 }
 
-/** One issue from either set of tools. The older one keeps the issue's ID in `uuid` and its key in `id`. */
-function readIssue(row: Record<string, unknown>, id: string, service: SignInService, me: string, mine: boolean): SignedInIssue | null {
+/**
+ * One issue from either set of tools. The older one keeps the issue's ID in `uuid` and its key in
+ * `id`. `asked` is the kind of state that list was asked for, when it was asked for one.
+ */
+function readIssue(row: Record<string, unknown>, id: string, service: SignInService, me: string, mine: boolean, asked: string | null): SignedInIssue | null {
   const key = cleanText(row.identifier ?? (row.uuid ? row.id : null), 40);
   const title = cleanText(row.title);
   const stateName = cleanText(row.status, 80);
-  const stateType = cleanText(row.statusType, 40);
+  const stateType = cleanText(row.statusType, 40) ?? asked;
   const updatedAt = cleanMoment(row.updatedAt);
   const due = cleanDay(row.dueDate);
   if (!key || !title || !stateName || !stateType || !updatedAt || due === undefined) return null;
@@ -91,10 +94,10 @@ function readIssue(row: Record<string, unknown>, id: string, service: SignInServ
 
 export async function linearIssues(ask: AskTool, service: SignInService, me: string): Promise<SignedInIssues> {
   const found = new IssueCollector();
-  const add = (raw: unknown, mine: boolean) => {
+  const add = (raw: unknown, mine: boolean, asked: string | null = null) => {
     const row = asRecord(raw);
     const id = cleanId(row?.uuid ?? row?.id);
-    found.add(id, row && id ? readIssue(row, id, service, me, mine) : null);
+    found.add(id, row && id ? readIssue(row, id, service, me, mine, asked) : null);
   };
 
   const newer = async (mine: boolean, most: number) => {
@@ -107,8 +110,10 @@ export async function linearIssues(ask: AskTool, service: SignInService, me: str
         view: { type: 'All' }, filter, orderBy: 'updatedAt', orderDirection: 'DESC', limit: NEW_PAGE, skip, select: SELECT,
       }));
       const rows = needList(answer.issues);
-      if (mine && skip > 0 && !found.has(cleanId(asRecord(rows[0])?.id))) found.incomplete = true;
-      rows.forEach((row) => add(row, mine));
+      const again = skip > 0 ? cleanId(asRecord(rows[0])?.id) : null;
+      if (mine && skip > 0 && !found.has(again)) found.incomplete = true;
+      // Without an ID that row is still the last one of the page before, so it is not counted twice.
+      rows.slice(skip > 0 && !again ? 1 : 0).forEach((row) => add(row, mine));
       const before = read;
       read = skip + rows.length;
       const page = asRecord(answer.page);
@@ -132,7 +137,7 @@ export async function linearIssues(ask: AskTool, service: SignInService, me: str
           ...(mine ? { assignee: 'me' } : {}), state, limit: mine ? OLD_PAGE : TEAM_ISSUES / 2, orderBy: 'updatedAt', ...(cursor ? { cursor } : {}),
         }));
         const rows = needList(answer.issues);
-        rows.forEach((row) => add(row, mine));
+        rows.forEach((row) => add(row, mine, state));
         read += rows.length;
         const next: string | null = answer.hasNextPage === true && typeof answer.cursor === 'string' ? answer.cursor : null;
         if (!mine) break;
@@ -151,6 +156,8 @@ export async function linearIssues(ask: AskTool, service: SignInService, me: str
     list = older;
     await older(true, MOST_OWN);
   }
+  found.endList();
   await list(false, TEAM_ISSUES);
+  found.endList();
   return found.done();
 }

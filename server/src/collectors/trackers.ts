@@ -106,6 +106,10 @@ export interface TrackerReadResult {
   account?: string;
   /** What to do about `error`, when it is not a key to check. */
   repair?: string;
+  /** What the tool's own row says in place of `error`: what happened, and what to do. */
+  why?: string;
+  /** What this read had to leave out, for the tool's own row. */
+  note?: string;
 }
 
 /** Stamps written before they were keyed have no prefix and count as no stamp at all. */

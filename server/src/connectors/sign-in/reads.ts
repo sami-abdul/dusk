@@ -55,6 +55,15 @@ export class SignedInReads {
   }
 }
 
+/** What `work` comes to, or `late` when that takes longer than `ms`. The work itself goes on. */
+export async function within<T>(work: Promise<T>, ms: number, late: T): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const waited = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(late), ms);
+  });
+  return Promise.race([work, waited]).finally(() => clearTimeout(timer));
+}
+
 /** Waits for a read until `signal` ends the wait. The read itself goes on, and the next one who asks joins it. */
 export async function untilStopped<T>(read: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return read;

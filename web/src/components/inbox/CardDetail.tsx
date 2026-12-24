@@ -78,6 +78,8 @@ const STATUS_LABELS: Record<InboxCard['status'], string> = {
   hidden: 'Hidden',
 };
 
+const trackerName = (item: TrackerItem) => (item.source === 'plane' ? 'Plane' : 'Linear');
+
 function toChatMessage(item: ThreadMessageItem): ChatMessage {
   const operator =
     isOperatorTurn(item) ||
@@ -1535,14 +1537,16 @@ export function CardDetail({
                 blocks.push(
                   <div key="trackers" data-tracker-triage className="mt-3 border-t border-[var(--hairline)] pt-2.5">
                     <p className="text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
-                      {linkedTrackers.every((item) => item.readOnly) ? 'Due items. Open one to change it.' : 'Due items ready for one-tap triage'}
+                      {linkedTrackers.every((item) => item.readOnly)
+                        ? `Due items. Change them in ${[...new Set(linkedTrackers.map(trackerName))].join(' and ')}.`
+                        : 'Due items ready for one-tap triage'}
                     </p>
                     <ul className="mt-1.5 space-y-1">
                       {linkedTrackers.map((item) => {
                         const tKey = `tracker:${item.id}`;
                         const busy = actions.busyAction(tKey);
                         const confirmed = actions.getConfirmation(tKey);
-                        const tracker = item.source === 'plane' ? 'Plane' : 'Linear';
+                        const tracker = trackerName(item);
                         const openUrl = safeHttpUrl(item.url);
                         return (
                           <li key={item.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-[var(--surface-raised)] px-2.5 py-1.5">

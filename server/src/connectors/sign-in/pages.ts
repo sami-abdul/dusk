@@ -28,6 +28,8 @@ export interface SignInPage {
 }
 
 const closeLine = `You can close this tab and go back to ${BRAND.name}.`;
+/** Said wherever a page asks for the address of the last one, which holds a code that signs in once. */
+const forDuskAlone = `That address is for ${BRAND.name} alone. Give it to nobody else.`;
 const button = (id: SignInServiceId) => `“Sign in with ${toolName(id)}”`;
 
 const connected = (id: SignInServiceId, account: string | null): SignInPage => ({
@@ -51,7 +53,7 @@ export function openPage(id: SignInServiceId, answer: OpenAnswer, again: string)
         steps: [
           `Sign in on ${companyName(id)}'s page and agree.`,
           'The page after that does not open here. That is expected.',
-          `Copy its address and paste it into ${BRAND.name}, under ${toolName(id)}.`,
+          `Copy its address and paste it into ${BRAND.name}, under ${toolName(id)}. ${forDuskAlone}`,
         ],
         action: { label: `Go to ${companyName(id)}`, href: answer.address },
       };
@@ -80,6 +82,7 @@ export function returnPage(id: SignInServiceId, answer: ReturnAnswer, openPath: 
         lines: [
           `Copy the address of this page and paste it into ${BRAND.name}, under ${toolName(id)}.`,
           `Do that where you pressed ${button(id)}.`,
+          forDuskAlone,
         ],
       };
     case 'unknown':
@@ -87,7 +90,7 @@ export function returnPage(id: SignInServiceId, answer: ReturnAnswer, openPath: 
         status: 410, title: 'This sign-in cannot be finished here', copy: true,
         lines: [
           `Go back to ${BRAND.name} and press ${button(id)} again.`,
-          `If you pressed it on another device, copy the address of this page and paste it into ${BRAND.name} there.`,
+          `If you pressed it on another device, copy the address of this page and paste it into ${BRAND.name} there. ${forDuskAlone}`,
         ],
       };
     case 'nothing':
