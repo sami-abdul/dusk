@@ -188,7 +188,7 @@ describe('when a session cannot be renewed', () => {
       await sync();
     }
     expect((await browser.connector(id)).status).toBe('expired');
-    expect(signInCards()).toEqual([expect.stringMatching(/^Sign in to (Linear|Jira|Plane|GitLab)/)]);
+    expect(signInCards()).toEqual([expect.stringMatching(/^Connect (Linear|Jira|Plane|GitLab) again$/)]);
     expect(cards()).toEqual(before);
     if (isOnBoard) expect(rows(id)).toEqual(issues);
     expect(await board()).toEqual({ signedOut: isOnBoard ? [id] : [], issues });
@@ -244,7 +244,7 @@ describe('when a session cannot be renewed', () => {
     dusk.companies.gitlab.odd = { forbidReads: true };
     expect(await check()).toMatchObject({ ok: false, status: 'error', needsReconnect: false, summary: 'GitLab lets this sign-in read only when a group you are in allows it.' });
     dusk.companies.gitlab.odd = { status: { tools: { status: 502 } } };
-    expect(await check()).toMatchObject({ ok: false, status: 'error', summary: 'GitLab did not answer.' });
+    expect(await check()).toMatchObject({ ok: false, status: 'error', summary: 'GitLab sent an answer that could not be read.' });
     dusk.companies.gitlab.odd = {};
     dusk.companies.gitlab.endSessions();
     expect(await check()).toMatchObject({ ok: false, status: 'expired', needsReconnect: true, summary: 'GitLab no longer accepts this sign-in. Sign in again in Settings, Connectors.' });

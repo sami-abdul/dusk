@@ -4,7 +4,10 @@ import {
   mergePreferences,
   onboardingStepNumber,
   ONBOARDING_STEP_COUNT,
+  ONBOARDING_STEPS,
   samePlan,
+  savedStep,
+  stepSavedAs,
   type MaintenanceConsent,
   type MaintenanceModelCandidate,
   type MaintenanceModelConfig,
@@ -19,6 +22,8 @@ import {
 export const TIDYING_STEP = onboardingStepNumber('tidying');
 /** The screen that connects tools. */
 export const TOOLS_STEP = onboardingStepNumber('connectors');
+/** The screen that shows what came in from T3. */
+export const WORK_STEP = onboardingStepNumber('workstreams');
 
 /** The flow's state: where the operator is, the choices so far, the scan and the final save. */
 export interface FlowState {
@@ -65,8 +70,11 @@ export function clampStep(step: number): number {
 
 /** A first run picks up at the saved screen; a replay always starts at the sample inbox. */
 export function startStep(state: OnboardingStateDto | null, firstRun: boolean): number {
-  return firstRun && state?.status === 'in_progress' ? clampStep(state.currentStep) : 1;
+  return firstRun && state?.status === 'in_progress' ? onboardingStepNumber(stepSavedAs(state.currentStep)) : 1;
 }
+
+/** The number to save for the screen at this place. */
+export const savedPlace = (step: number): number => savedStep(ONBOARDING_STEPS[clampStep(step) - 1].id);
 
 /**
  * How setup opens. Only a setup picked up in the middle shows the plan the person agreed to in it as
@@ -196,7 +204,6 @@ export function preferencesPatch(prefs: OnboardingPreferences): OnboardingPrefer
     maintenanceConsent: prefs.maintenanceConsent,
     quietHours: { ...prefs.quietHours },
     alerts: { ...prefs.alerts },
-    workspaceOverrides: prefs.workspaceOverrides.map((o) => ({ ...o })),
   };
 }
 
@@ -227,8 +234,8 @@ export function errorMessage(err: unknown, fallback: string): string {
 }
 
 /** Choices kept as objects, which another window can change one key at a time. */
-const NESTED_CHOICES = new Set<string>(['quietHours', 'alerts']);
-const PREFERENCE_KEYS: readonly (keyof OnboardingPreferences)[] = ['quietHours', 'alerts', 'workspaceOverrides'];
+const NESTED_CHOICES = ['quietHours', 'alerts'] as const;
+const isNested = (key: string) => NESTED_CHOICES.some((nested) => nested === key);
 /** The tidying plan and the agreement to it. One without the other means nothing, so they travel as one. */
 const PLAN_KEYS = ['maintenanceModel', 'maintenanceConsent'] as const;
 
@@ -243,15 +250,10 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 export function newerChoices(base: OnboardingStateDto | undefined, current: OnboardingStateDto): OnboardingPreferencesPatch {
   if (!base) return preferencesPatch(current.preferences);
   const out: Record<string, unknown> = {};
-  for (const key of PREFERENCE_KEYS) {
-    const before: unknown = base.preferences[key];
-    const now: unknown = current.preferences[key];
-    if (same(before, now)) continue;
-    if (NESTED_CHOICES.has(key) && isObject(before) && isObject(now)) {
-      out[key] = Object.fromEntries(Object.entries(now).filter(([sub, value]) => !same(before[sub], value)));
-    } else {
-      out[key] = now;
-    }
+  for (const key of NESTED_CHOICES) {
+    const before: Record<string, unknown> = { ...base.preferences[key] };
+    const changed = Object.entries(current.preferences[key]).filter(([sub, value]) => !same(before[sub], value));
+    if (changed.length > 0) out[key] = Object.fromEntries(changed);
   }
   if (PLAN_KEYS.some((key) => !same(base.preferences[key], current.preferences[key]))) {
     for (const key of PLAN_KEYS) out[key] = current.preferences[key];
@@ -280,7 +282,7 @@ export function rebasePatch(
       out[key] = value;
     } else if (!(key in newer)) {
       out[key] = value;
-    } else if (NESTED_CHOICES.has(key) && isObject(value) && isObject(newer[key])) {
+    } else if (isNested(key) && isObject(value) && isObject(newer[key])) {
       const changed = newer[key] as Record<string, unknown>;
       const kept = Object.fromEntries(Object.entries(value).filter(([sub]) => !(sub in changed)));
       if (Object.keys(kept).length > 0) out[key] = kept;

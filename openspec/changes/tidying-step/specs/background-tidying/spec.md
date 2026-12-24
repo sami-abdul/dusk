@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Setup And Settings Ask The Same Way
-Settings, Automation & Rules SHALL ask for the tidying plan with the same sentence, cards, "Change model", sentence on what tidying sends, and button as setup's tidying step. The plan in use SHALL be picked and marked as in use. A change SHALL be saved only by the button, which names the plan, together with the T3 profile its list was read under. A plan in use that no card shows SHALL be named as missing in words, and stays until the person picks another. A list that could not be read again SHALL keep its cards and say so.
+Settings, Automation & Rules SHALL ask for the tidying plan with the same sentence, cards, "Change model", sentence on what tidying sends, and button as setup's tidying step. The plan in use SHALL be picked and marked as in use. A change SHALL be saved only by the button, which names the plan, together with the T3 profile its list was read under. A plan in use that no card shows SHALL be named as missing in words, and stays until the person picks another. A list that could not be read again SHALL keep its cards and say so. When a change could not be saved, the note about it and its Retry SHALL stay in sight at the top of the window for as long as the person is below the place where it stands on the page.
 
 #### Scenario: Another plan in Settings
 - **WHEN** the person picks another plan's card in Settings
@@ -14,6 +14,10 @@ Settings, Automation & Rules SHALL ask for the tidying plan with the same senten
 #### Scenario: Setting without a thinking level
 - **WHEN** the plan in use was saved without a thinking level
 - **THEN** its card says "Default effort" and stays picked, and opening Settings changes nothing
+
+#### Scenario: Save that did not come through
+- **WHEN** the person presses "Tidy with" a plan at the foot of the cards on a phone, and the save gets no answer and changed nothing
+- **THEN** a note at the top of the window says so and offers Retry, and the plan is still picked with its button
 
 #### Scenario: T3 uses another profile now
 - **WHEN** the T3 folder names another profile while Settings is open and the person presses "Check again"
@@ -169,7 +173,7 @@ Every model call SHALL pass one check right before its process starts, after all
 - **THEN** the pick does not count until the folder names A again
 
 #### Scenario: Plan arrives after the person left the import step
-- **WHEN** the scan finishes after the person moved on from the import step
+- **WHEN** the scan finishes after the person moved on from the step that started it
 - **THEN** the tidying step lists the plans, picks none, and records nothing until its button is pressed
 
 #### Scenario: Card picked, button not pressed

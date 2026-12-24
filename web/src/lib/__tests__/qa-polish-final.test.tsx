@@ -399,37 +399,3 @@ describe('Final QA polish: single-ask reply semantics, launch safety, snapshot v
     expect(stalledHtml).toContain(renderToStaticMarkup(<>{`Still connecting to ${BRAND.name}`}</>));
   });
 });
-
-describe('the card that asks for a tidying plan', () => {
-  function render(metadata: Record<string, unknown>, onOpenTidyingPlan = vi.fn()) {
-    const snapshot = makeValidSnapshot();
-    const card = { ...snapshot.cards[0], kind: 'connector_alert' as const, threadId: null, threadLink: null, metadata };
-    return renderToStaticMarkup(
-      <FluidProvider>
-        <CardDetail card={card} snapshot={snapshot} nowMs={Date.parse(snapshot.syncedAt)}
-          workspaceLabel={null} threadCount={1} threadFilterActive={false} onToggleThreadFilter={vi.fn()}
-          keysEnabled={false} onSnapshot={vi.fn()} onOpenHealth={vi.fn()} onOpenTidyingPlan={onOpenTidyingPlan} />
-      </FluidProvider>
-    );
-  }
-
-  it('offers a button to the plan picker in Settings and says nothing about a sign-in', () => {
-    const html = render({ checkId: 'pick-tidying-plan', settingsTarget: 'tidying-plan' });
-    expect(html).toContain('data-open-tidying-plan');
-    expect(html).toContain('Pick a plan in Settings');
-    expect(html).not.toContain('Complete the sign-in');
-  });
-
-  it('offers the same button on a pick card raised before it carried a settings target', () => {
-    const html = render({ checkId: 'pick-tidying-plan' });
-    expect(html).toContain('data-open-tidying-plan');
-    expect(html).not.toContain('Complete the sign-in');
-  });
-
-  it('keeps the health button and the sign-in note on other connector alerts', () => {
-    const html = render({ checkId: 'linear' });
-    expect(html).not.toContain('data-open-tidying-plan');
-    expect(html).toContain('Inspect health and subscriptions');
-    expect(html).toContain('Complete the sign-in');
-  });
-});

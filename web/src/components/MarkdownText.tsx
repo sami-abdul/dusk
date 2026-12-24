@@ -5,7 +5,7 @@ function renderInline(text: string, keyPrefix: string, plainLinks = false): Reac
   const nodes: ReactNode[] = [];
   // Matches: `code`, **bold**, *italic*, [label](url), or bare https?://url
   const tokenRe =
-    /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>)`"]+))/g;
+    /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[([^[\]]+)\]\(([^)\s]{1,4000})\)|(https?:\/\/[^\s<>)`"]+))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -57,12 +57,10 @@ function renderInline(text: string, keyPrefix: string, plainLinks = false): Reac
       }
     } else if (match[4]) {
       // Strip trailing sentence punctuation from bare URLs
-      let rawUrl = match[4];
-      let trailing = '';
-      while (/[.,;:!?]$/.test(rawUrl)) {
-        trailing = rawUrl.slice(-1) + trailing;
-        rawUrl = rawUrl.slice(0, -1);
-      }
+      let end = match[4].length;
+      while ('.,;:!?'.includes(match[4][end - 1])) end--;
+      const rawUrl = match[4].slice(0, end);
+      const trailing = match[4].slice(end);
       const href = safeHttpUrl(rawUrl);
       if (href && !plainLinks) {
         nodes.push(

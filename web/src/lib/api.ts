@@ -569,6 +569,13 @@ export const api = {
       }
     ).then(assertMutationResult),
 
+  /** Looks again now at what an alert is about. The card closes when it works. */
+  checkAlert: (id: string) =>
+    apiFetch<{ state: 'works' | 'same' | 'checking'; checkedAt: string | null; snapshot: DashboardSnapshot }>(
+      `/api/cards/${encodeURIComponent(id)}/check`,
+      { method: 'POST', body: '{}' }
+    ),
+
   setCardPriority: (
     id: string,
     priority: Priority,

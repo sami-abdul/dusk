@@ -1,10 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { consentFor, mergePreferences as mergeDraft, onboardingStepNumber } from '@dusk/shared/types';
+import { consentFor, mergePreferences as mergeDraft } from '@dusk/shared/types';
 import type { Store } from '../db.js';
 import type { CardKind } from '../types.js';
 import { EARLIER_QUIET_ZONE, quietHoursChosen } from './quiet-hours.js';
 import {
-  ONBOARDING_STEP_COUNT,
+  LAST_SAVED_STEP,
   alertPreferencesSchema,
   defaultOnboardingPreferences,
   installKindSchema,
@@ -14,7 +14,7 @@ import {
   onboardingPreferencesSchema,
   onboardingStatusSchema,
   quietHoursConfigSchema,
-  workspaceOverridesSchema,
+  savedStep,
   type AlertSettings,
   type AlertSettingsPatch,
   type InstallKind,
@@ -122,7 +122,6 @@ export function coercePreferences(raw: unknown): OnboardingPreferences {
   const maintenance = maintenanceModelConfigSchema.nullable().safeParse(upgradeStoredMaintenance(source.maintenanceModel ?? null));
   const quiet = quietHoursConfigSchema.safeParse({ ...defaults.quietHours, ...record(source.quietHours) });
   const alerts = alertPreferencesSchema.safeParse({ ...defaults.alerts, ...record(source.alerts) });
-  const overrides = workspaceOverridesSchema.safeParse(source.workspaceOverrides ?? []);
   const consent = maintenanceConsentSchema.nullable().safeParse(source.maintenanceConsent ?? null);
   return {
     maintenanceModel: maintenance.success ? maintenance.data : null,
@@ -131,7 +130,6 @@ export function coercePreferences(raw: unknown): OnboardingPreferences {
     maintenanceConsent: consentFor(consent.success ? consent.data : null, maintenance.success ? maintenance.data : null),
     quietHours: quiet.success ? quiet.data : defaults.quietHours,
     alerts: alerts.success ? alerts.data : defaults.alerts,
-    workspaceOverrides: overrides.success ? overrides.data : [],
   };
 }
 
@@ -260,12 +258,12 @@ export class OnboardingStore {
         | Pick<StateRow, 'status' | 'current_step' | 'draft_json'>
         | undefined;
       if (row) {
-        const tidying = onboardingStepNumber('tidying');
+        const tidying = savedStep('tidying');
         const step = Number(row.current_step);
         const left = row.status === 'completed' || row.status === 'skipped';
         const draft = parseStoredPreferences(String(row.draft_json)) ?? defaultOnboardingPreferences();
         this.db.prepare('UPDATE onboarding_state SET current_step = ?, draft_json = ? WHERE id = 1').run(
-          step < tidying ? step : left ? Math.min(step + 1, ONBOARDING_STEP_COUNT) : tidying,
+          step < tidying ? step : left ? Math.min(step + 1, savedStep('alerts')) : tidying,
           left ? String(row.draft_json) : JSON.stringify(withoutPlan(draft))
         );
       }
@@ -313,7 +311,7 @@ export class OnboardingStore {
       status: status.success ? status.data : 'not_started',
       // Unknown means existing: never take over the screen of someone already using the app.
       installKind: kind.success ? kind.data : 'existing',
-      currentStep: Number.isInteger(step) ? Math.min(Math.max(step, 1), ONBOARDING_STEP_COUNT) : 1,
+      currentStep: Number.isInteger(step) ? Math.min(Math.max(step, 1), LAST_SAVED_STEP) : 1,
       autoStart: Number(row.auto_start) === 1,
       version: Number(row.version) || 0,
       createdAt: String(row.created_at),
@@ -399,7 +397,7 @@ export class OnboardingStore {
       this.write({
         ...current,
         status: keepsCompletion ? 'completed' : skipped ? 'skipped' : 'completed',
-        currentStep: skipped ? current.currentStep : ONBOARDING_STEP_COUNT,
+        currentStep: skipped ? current.currentStep : savedStep('alerts'),
         autoStart: false,
         preferences: draft,
         committedPreferences: committed,
@@ -422,7 +420,7 @@ export class OnboardingStore {
       this.write({
         ...current,
         status: 'not_started',
-        currentStep: 1,
+        currentStep: savedStep('sample'),
         autoStart: true,
         preferences: withoutPlan(current.committedPreferences ?? defaultOnboardingPreferences()),
         completedAt: null,
