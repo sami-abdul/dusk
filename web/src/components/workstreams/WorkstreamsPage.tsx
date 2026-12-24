@@ -1,4 +1,4 @@
-import { BRAND } from '@dusk/shared';
+import { BRAND, WORK_NAME_MAX } from '@dusk/shared';
 import {
   useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject,
 } from 'react';
@@ -10,22 +10,31 @@ import { Button } from '@/components/comms/controls';
 import { useCommsLayout } from '@/components/comms/useCommsLayout';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
 import { useBackLayer } from '@/hooks/useBackLayer';
+import type { Point } from '@/hooks/useHold';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { spring } from '@/lib/springs';
-import type { ContextVisibilityEntry, WorkstreamsAnswer } from '@/lib/types';
+import type { ContextVisibilityEntry, DismissedWorkstream, FoundWorkstream, WorkGroup, WorkstreamsAnswer } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import {
+  describeWork, dismissWork, hideGroup, mergeWork, moveWork, moveWorkToNewGroup, pinWork, renameWork, restoreWork, type WorkChange,
+} from '@/lib/workstreams-changes';
 import { WORK_TABS, countWork, firstToShow, listWork, pickedGroup, rowsInOrder, shownWork, type WorkTab } from '@/lib/workstreams-list';
-import { counted } from '@/lib/workstreams-words';
-import { LoosePanel } from './LoosePanel';
+import { counted, lookingWords } from '@/lib/workstreams-words';
+import { DismissedList, HiddenGroups } from './AwayList';
+import { ContextField } from './ContextField';
+import { GroupPanel } from './GroupPanel';
 import { WorkItems } from './WorkItems';
 import { WorkList } from './WorkList';
+import { WorkMenu, type OpenMenu, type WorkAct } from './WorkMenu';
 import { WorkNotes } from './WorkNotes';
-import { WorkPanel } from './WorkPanel';
-import { FOLD_MS } from './WorkRow';
+import { PanelTitle, WorkPanel } from './WorkPanel';
+import { FOLD_MS, FOUND_NAME } from './WorkRow';
 import { WORK_TAB_PREFIX, WorkTitleBar } from './WorkTitleBar';
 import type { Commit, FoundWork } from './useFoundWork';
+import { useWorkBack } from './useWorkBack';
+import { useWorkChanges } from './useWorkChanges';
 import { useWorkDetails, type Chosen } from './useWorkDetails';
-import { useWorkKeys } from './useWorkKeys';
+import { useWorkKeys, type WorkLetter } from './useWorkKeys';
 import './work.css';
 
 const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
@@ -57,7 +66,9 @@ const UNDER_MOUSE = '[data-work-row]:hover, [data-work-loose]:hover';
 /** The mouse has to rest on a row before what it holds is read. Crossing the list reads nothing. */
 const REST_MS = 90;
 const lineOf = (list: HTMLElement | null, { kind, id }: Chosen) =>
-  list?.querySelector<HTMLElement>(kind === 'work' ? `[data-work-row="${CSS.escape(id)}"]` : `[data-work-loose="${CSS.escape(id)}"]`) ?? null;
+  list?.querySelector<HTMLElement>(kind === 'work' ? `[data-work-row="${CSS.escape(id)}"]` : `[data-work-group-line="${CSS.escape(id)}"]`) ?? null;
+const focusLine = (list: HTMLElement | null, one: Chosen) =>
+  lineOf(list, one)?.querySelector<HTMLElement>('.work-name, .work-group-name')?.focus({ preventScroll: true });
 
 export interface WorkstreamsPageProps {
   work: Omit<FoundWork, 'answer'> & { answer: WorkstreamsAnswer };
@@ -72,7 +83,6 @@ export interface WorkstreamsPageProps {
   onOpenCard?: (cardId: string) => void;
   onOpenConnectors?: (toolId: string | null) => void;
   onOpenPlan?: () => void;
-  onOpenSettings?: () => void;
   onWorkspaceFilter?: (filter: string) => void;
   /** On a phone an open workstream covers the app's own bars. */
   onCover?: (covered: boolean) => void;
@@ -81,9 +91,11 @@ export interface WorkstreamsPageProps {
 
 /** Everything the person works on, by group, the one that needs them first. */
 export function WorkstreamsPage({
-  work, commit, workspaceFilter, contexts, nowMs, offline = false, onOpenCard, onOpenConnectors, onOpenPlan, onOpenSettings, onWorkspaceFilter, onCover, onLeave,
+  work, commit, workspaceFilter, contexts, nowMs, offline = false, onOpenCard, onOpenConnectors, onOpenPlan, onWorkspaceFilter, onCover, onLeave,
 }: WorkstreamsPageProps) {
-  const { answer, round } = work;
+  const { round } = work;
+  const changes = useWorkChanges(work, commit);
+  const { answer } = changes;
   const layout = useCommsLayout();
   const phone = layout === 'phone';
   const wide = layout === 'wide';
@@ -102,6 +114,11 @@ export function WorkstreamsPage({
   const [side, setSide] = useState(false);
   const [slid, setSlid] = useState(false);
   const [moving, setMoving] = useState(false);
+  const [menu, setMenu] = useState<OpenMenu | null>(null);
+  /** The one whose name is being typed, and whether in the list or in the panel. */
+  const [naming, setNaming] = useState<(Chosen & Pick<OpenMenu, 'from'>) | null>(null);
+  /** The one whose context the menu or a key wants to have written. */
+  const [writing, setWriting] = useState<Chosen | null>(null);
   const words = useDeferredValue(query);
 
   // ---- What the page shows ----
@@ -114,12 +131,14 @@ export function WorkstreamsPage({
   const ids = useMemo(() => shown.rows.map(({ id }) => id), [shown]);
   const names = useMemo(() => new Map(answer.groups.map(({ id, name }) => [id, name])), [answer]);
   const groupName = (id: string) => names.get(id) ?? '';
-  const looking = answer.finding.state === 'reading' || answer.finding.state === 'asking';
+  const workOf = (id: string | null | undefined) => answer.workstreams.find((one) => one.id === id);
+  const groupOf = (id: string) => answer.groups.find((one) => one.id === id);
+  const looking = lookingWords(answer.finding);
   /** Nothing was found so far, in any group. */
   const nothing = answer.workstreams.length === 0 && answer.groups.every(({ loose }) => loose.tasks + loose.pullRequests === 0);
 
   const row = chosen?.kind === 'work' ? shown.rows.find(({ id }) => id === chosen.id) : undefined;
-  const group = chosen?.kind === 'group' ? shown.groups.find(({ id, loose }) => id === chosen.id && loose.tasks + loose.pullRequests > 0) : undefined;
+  const group = chosen?.kind === 'group' ? shown.groups.find(({ id }) => id === chosen.id) : undefined;
   const first = row || group || phone ? null : firstToShow(sections);
   const current = useMemo<Chosen | null>(() => (row || group ? chosen : first ? { kind: 'work', id: first } : null), [row, group, chosen, first]);
   // The one that is shown stays shown, also when the next answer puts another one first
@@ -236,7 +255,7 @@ export function WorkstreamsPage({
       setOpen((now) => (now === id ? null : id));
     });
   }, [steady]);
-  const openLoose = (id: string) => {
+  const openGroup = (id: string) => {
     setChosen({ kind: 'group', id });
     if (!wide) showSide();
   };
@@ -274,8 +293,7 @@ export function WorkstreamsPage({
     goingBack.current = false;
     if (sideShown) return sideRef.current?.focus({ preventScroll: true });
     // Only now, because the list takes no focus while a page covers it
-    const line = back && left.chosen ? lineOf(listRef.current, left.chosen) : null;
-    (line?.querySelector<HTMLElement>('.work-name') ?? line)?.focus({ preventScroll: true });
+    if (back && left.chosen) focusLine(listRef.current, left.chosen);
   }, [sideShown]);
 
   const search = (next: string) => {
@@ -295,24 +313,154 @@ export function WorkstreamsPage({
   };
 
   // ---- By keyboard ----
+  /** The line with the focus, or else the one that is chosen. */
+  const aimed = (): Chosen | null => {
+    const line = document.activeElement?.closest<HTMLElement>('[data-work-row], [data-work-group-line]')?.dataset;
+    return line?.workRow ? { kind: 'work', id: line.workRow } : line?.workGroupLine ? { kind: 'group', id: line.workGroupLine } : current;
+  };
   const goTo = (id: string) => {
-    if (!phone) setChosen({ kind: 'work', id });
-    const line = lineOf(listRef.current, { kind: 'work', id });
-    line?.querySelector<HTMLElement>('.work-name')?.focus({ preventScroll: true });
-    line?.querySelector<HTMLElement>('.work-row')?.scrollIntoView({ block: 'nearest' });
+    const one: Chosen = { kind: 'work', id };
+    if (!phone) setChosen(one);
+    focusLine(listRef.current, one);
+    lineOf(listRef.current, one)?.querySelector<HTMLElement>('.work-row')?.scrollIntoView({ block: 'nearest' });
   };
   const order = rowsInOrder(sections, quiet);
   const step = (by: 1 | -1) => {
     if (covered || order.length === 0) return;
-    const focused = document.activeElement?.closest<HTMLElement>('[data-work-row]')?.dataset.workRow;
-    const at = order.findIndex(({ id }) => id === (focused ?? (current?.kind === 'work' ? current.id : null)));
-    // The line of what belongs to no workstream stands under the last row of its group
-    const above = !focused && current?.kind === 'group'
-      ? rowsInOrder(sections.slice(0, sections.findIndex(({ id }) => id === current.id) + 1), quiet).length : 0;
+    const from = aimed();
+    const at = order.findIndex(({ id }) => from?.kind === 'work' && id === from.id);
+    // The name of a group stands above its first row
+    const above = from?.kind === 'group' ? rowsInOrder(sections.slice(0, Math.max(0, sections.findIndex(({ id }) => id === from.id))), quiet).length : 0;
     // The first press on a page where nobody chose anything goes to the first row
-    const to = at >= 0 ? at + by : above > 0 && by < 0 ? above - 1 : above;
+    const to = at >= 0 ? at + by : by < 0 ? above - 1 : above;
     goTo(order[Math.max(0, Math.min(order.length - 1, to))].id);
   };
+
+  // ---- What the person changes ----
+  /** Where the focus goes once the menu is closed. Null where a field takes it. */
+  const afterMenu = useRef<(() => void) | null>(null);
+  const panelDots = () => document.querySelector<HTMLElement>('[data-work-dots="panel"]');
+  const openMenu = (one: Chosen, at: HTMLElement | Point, more: Partial<Pick<OpenMenu, 'page' | 'from' | 'end'>> = {}) => {
+    const button = at instanceof HTMLElement ? at : null;
+    const { left: x, top, width, height } = button?.getBoundingClientRect() ?? new DOMRect((at as Point).x, (at as Point).y);
+    afterMenu.current = () => (more.from === 'panel' && button ? button.focus({ preventScroll: true }) : focusLine(listRef.current, one));
+    setMenu({ ...one, page: 'all', from: 'row', end: button !== null, ...more, at: { left: x, top, width, height } });
+  };
+  const closeMenu = () => {
+    setMenu(null);
+    const next = afterMenu.current;
+    afterMenu.current = null;
+    // The menu lets go of the focus first
+    if (next) requestAnimationFrame(next);
+  };
+
+  const startNaming = (one: Chosen, from: OpenMenu['from']) => {
+    const listed = !covered && lineOf(listRef.current, one) !== null;
+    if (!listed && !wide) showSide();
+    setNaming({ ...one, from: listed ? from : 'panel' });
+  };
+  const write = (one: Chosen) => {
+    setChosen(one);
+    if (!wide) showSide();
+    setWriting(one);
+  };
+  const rename = (one: Chosen, typed: string | null, byKey: boolean) => {
+    const from = naming?.from;
+    setNaming(null);
+    if (byKey) requestAnimationFrame(() => (from === 'panel' ? panelDots()?.focus({ preventScroll: true }) : focusLine(listRef.current, one)));
+    const own = one.kind === 'group' ? groupOf(one.id) : workOf(one.id);
+    const change = own && typed !== null ? renameWork(own, typed) : null;
+    if (change) void changes.make(change);
+  };
+  /** Drawn with a change: goes to another one, or to none. Once it is taken back, the person stands where they were. */
+  const goingTo = (to: Chosen | null, nowOpen: string | null): Pick<WorkChange, 'also' | 'undone'> => {
+    const [was, wasOpen] = [current, open];
+    return {
+      also: () => {
+        setChosen(to);
+        setOpen(nowOpen);
+        if (!to && phone) closeSide();
+      },
+      undone: () => {
+        setChosen(was);
+        setOpen(wasOpen);
+      },
+    };
+  };
+  /** Goes on to the next one, because this one leaves the list. */
+  const goingOn = ({ id }: FoundWorkstream) => {
+    const at = order.findIndex((one) => one.id === id);
+    const next = at < 0 ? undefined : order[at + 1] ?? order[at - 1];
+    if (next && !phone) afterMenu.current = () => goTo(next.id);
+    return goingTo(next ? { kind: 'work', id: next.id } : null, open === id ? null : open);
+  };
+  const move = (own: FoundWorkstream, change: WorkChange) =>
+    // Where the page shows one group, it leaves the list
+    void changes.make({ ...change, ...(groupId !== null && goingOn(own)) });
+  const hide = (own: WorkGroup, hidden: boolean) => {
+    const leaves = (one: Chosen | null) => hidden && one !== null && (one.kind === 'group' ? one.id : workOf(one.id)?.groupId) === own.id;
+    void changes.make({ ...hideGroup(own, hidden), ...goingTo(leaves(current) ? null : current, open && leaves({ kind: 'work', id: open }) ? null : open) });
+    if (hidden && groupId === own.id) onWorkspaceFilter?.('all');
+  };
+  const restore = (one: DismissedWorkstream) => {
+    const into = groupOf(one.groupId);
+    void changes.make({
+      ...restoreWork(one, into?.hidden ? into.name : undefined),
+      arrived: () => {
+        if (!phone) setChosen({ kind: 'work', id: one.id });
+      },
+    });
+  };
+
+  const act = ({ kind, id, from }: OpenMenu, what: WorkAct) => {
+    const one: Chosen = { kind, id };
+    if (what.do === 'rename' || what.do === 'context') {
+      afterMenu.current = null;
+      if (what.do === 'rename') startNaming(one, from);
+      else write(one);
+      return;
+    }
+    const group = kind === 'group' ? groupOf(id) : undefined;
+    if (group && what.do === 'hide') hide(group, true);
+    const own = kind === 'work' ? workOf(id) : undefined;
+    if (!own) return;
+    if (what.do === 'pin') void changes.make(pinWork(own, groupName(own.groupId)));
+    else if (what.do === 'newGroup') move(own, moveWorkToNewGroup(own, what.name));
+    else if (what.do === 'move') {
+      const to = groupOf(what.groupId);
+      if (to && to.id !== own.groupId) move(own, moveWork(own, to));
+    } else if (what.do === 'merge') {
+      const into = workOf(what.into);
+      if (!into) return;
+      if (!phone) afterMenu.current = () => goTo(into.id);
+      void changes.make({ ...mergeWork(own, into), ...goingTo({ kind: 'work', id: into.id }, phone ? null : into.id) });
+    } else if (what.do === 'dismiss') {
+      const into = what.how.why === 'duplicate' ? workOf(what.how.of) : undefined;
+      void changes.make({ ...dismissWork(own, what.how, into, new Date(nowMs).toISOString()), ...goingOn(own) });
+    }
+  };
+  /** A letter for the chosen one. The menus that it opens hang from its line. */
+  const letter = (what: WorkLetter): boolean => {
+    const one = aimed();
+    const own = one?.kind === 'work' ? workOf(one.id) : undefined;
+    if (!one || (one.kind === 'work' && !own)) return false;
+    if (what === 'rename') startNaming(one, 'row');
+    else if (what === 'context') write(one);
+    else if (!own) return false;
+    else if (what === 'pin') void changes.make(pinWork(own, groupName(own.groupId)));
+    else {
+      const line = covered ? null : lineOf(listRef.current, one);
+      line?.querySelector('.work-row')?.scrollIntoView({ block: 'nearest' });
+      const at = line?.querySelector<HTMLElement>('.work-end') ?? panelDots();
+      if (at) openMenu(one, at, { page: what, from: line ? 'row' : 'panel' });
+    }
+    return true;
+  };
+  // The lines of the list are drawn only when their own work changed, so what they call stays the same
+  const lineActs = useRef({ openMenu, rename });
+  lineActs.current = { openMenu, rename };
+  const onMenu = useCallback((one: Chosen, at: HTMLElement | Point) => lineActs.current.openMenu(one, at), []);
+  const onNamed = useCallback((one: Chosen, name: string | null, byKey: boolean) => lineActs.current.rename(one, name, byKey), []);
   useWorkKeys({
     step,
     search: () => searchRef.current?.focus(),
@@ -323,17 +471,49 @@ export function WorkstreamsPage({
       else return false;
       return true;
     },
+    change: letter,
+    undo: changes.undo,
   });
+  useWorkBack(answer.workstreams, nowMs);
 
   // ---- The parts ----
   const retry = () => current && ask(current);
+  const panelName = current?.kind === 'group' ? `About ${group?.name ?? ''}` : panelRow ? `About ${panelRow.name}` : 'About';
+  const titleFor = (one: Chosen, name: string, under: string) => (
+    <PanelTitle
+      name={name}
+      under={under}
+      moves={one.kind === 'work'}
+      page={phone}
+      closes={!phone && !wide}
+      onMenu={(menuPage, button) => openMenu(one, button, { page: menuPage, from: 'panel', end: menuPage === 'all' })}
+      renaming={naming?.from === 'panel' && same(naming, one) ? {
+        label: `New name for ${name}`, max: WORK_NAME_MAX, placeholder: one.kind === 'work' ? FOUND_NAME : undefined, onDone: (typed, byKey) => rename(one, typed, byKey),
+      } : null}
+    />
+  );
+  const title = current?.kind === 'group' && group ? titleFor(current, group.name, counted(shown.rows.filter((one) => one.groupId === group.id).length, 'workstream'))
+    : panelRow && titleFor({ kind: 'work', id: panelRow.id }, panelRow.name, groupName(panelRow.groupId));
+  const contextFor = (one: Chosen, { name, context }: WorkGroup | FoundWorkstream, about?: string | null) => (
+    <ContextField {...one} name={name} value={context} about={about} asked={same(writing, one)} onAsked={() => setWriting(null)} onSave={(text, was) => changes.make(describeWork(one.kind, one.id, text, was))} />
+  );
   const panel = current?.kind === 'group' && group ? (
-    <LoosePanel key={`group:${group.id}`} group={group} detail={details.group(group.id)} failed={details.failed(current)} onRetry={retry} nowMs={nowMs} page={phone} />
+    <GroupPanel
+      key={`group:${group.id}`}
+      group={group}
+      title={!phone && title}
+      context={contextFor(current, group)}
+      detail={details.group(group.id)}
+      failed={details.failed(current)}
+      onRetry={retry}
+      nowMs={nowMs}
+    />
   ) : panelRow && (
     <WorkPanel
       key={`work:${panelRow.id}`}
       row={panelRow}
-      groupName={groupName(panelRow.groupId)}
+      title={!phone && title}
+      context={contextFor({ kind: 'work', id: panelRow.id }, panelRow, panelRow.about)}
       detail={details.work(panelRow.id)}
       failed={details.failed({ kind: 'work', id: panelRow.id })}
       onRetry={() => ask({ kind: 'work', id: panelRow.id })}
@@ -342,10 +522,10 @@ export function WorkstreamsPage({
       page={phone}
     />
   );
-  const panelName = current?.kind === 'group' ? `Without a workstream in ${group?.name ?? ''}` : panelRow ? `About ${panelRow.name}` : 'About';
   const opened = open === null ? undefined : shown.rows.find(({ id }) => id === open);
   const oneGroup = groupId === null ? null : names.get(groupId) ?? contexts?.find(({ contextId }) => contextId === groupId)?.label ?? 'this group';
   const hiddenGroups = groupId === null ? answer.groups.filter(({ hidden }) => hidden) : [];
+  const gone = groupId === null ? answer.dismissed : answer.dismissed.filter((one) => one.groupId === groupId);
   const everyGroup = onWorkspaceFilter && (() => onWorkspaceFilter('all'));
 
   const empty = () => {
@@ -375,32 +555,42 @@ export function WorkstreamsPage({
         </CenterState>
       );
     }
-    return (
-      <CenterState data-work-empty="group" icon={ListChecks} tone="quiet" title={oneGroup ? `No work in ${oneGroup} yet` : shown.groups.length > 0 ? 'All of your work is hidden' : 'Every group is hidden'} line={oneGroup ? 'There is work in your other groups.' : 'Show a group in Settings, and its work comes up here.'}>
-        {oneGroup ? everyGroup && <Button type="button" size="default" variant="secondary" onClick={everyGroup}>See every group</Button>
-          : onOpenSettings && <Button type="button" size="default" variant="secondary" onClick={onOpenSettings}>Open Settings</Button>}
+    return oneGroup ? (
+      <CenterState
+        data-work-empty="group"
+        icon={ListChecks}
+        tone="quiet"
+        title={gone.length > 0 ? `No work is left in ${oneGroup}` : `No work in ${oneGroup} yet`}
+        line={gone.length > 0 ? 'What you dismissed stands below.' : 'There is work in your other groups.'}
+      >
+        {everyGroup && <Button type="button" size="default" variant="secondary" onClick={everyGroup}>See every group</Button>}
       </CenterState>
+    ) : (
+      <CenterState data-work-empty="hidden" icon={ListChecks} tone="quiet" title={shown.groups.length > 0 ? 'All of your work is hidden' : 'Every group is hidden'} line="Show a group again below, and its work comes up here." />
     );
   };
 
   const notes = (
-    <WorkNotes answer={answer} failed={work.failed} onReadAgain={work.again} onSort={work.sort} onOpenPlan={onOpenPlan} onOpenConnectors={onOpenConnectors} />
+    <WorkNotes answer={answer} failed={work.failed} listed={!nothing} onReadAgain={work.again} onSort={work.sort} onOpenPlan={onOpenPlan} onOpenConnectors={onOpenConnectors} />
   );
-  const unsorted = looking ? 0 : answer.unsorted;
-  const foot = tab === 'all' && !searched && (unsorted > 0 || hiddenGroups.length > 0) && (
-    <div data-work-foot className="mt-6 flex flex-wrap gap-x-5 gap-y-0.5 border-t border-[var(--hairline)] px-3 pt-3 text-[12.5px] leading-7 text-[var(--ink-tertiary)]">
+  const unsorted = looking || nothing ? 0 : answer.unsorted;
+  const foot = tab === 'all' && !searched && (unsorted > 0 || gone.length > 0 || hiddenGroups.length > 0) && (
+    <div data-work-foot className="mt-6 border-t border-[var(--hairline)] pt-1.5">
       {unsorted > 0 && (
-        <span data-work-unsorted={unsorted}>
+        <p data-work-unsorted={unsorted} className="px-3 text-[12.5px] leading-8 text-[var(--ink-tertiary)]">
           {unsorted === 1 ? 'One new thread or project is not sorted yet.' : `${unsorted} new threads and projects are not sorted yet.`}
           <Button type="button" variant="ghost" loading={work.asking} disabled={work.asking || offline} className="ml-0.5 text-[var(--brand-ink)]" onClick={work.sort}>Sort now</Button>
-        </span>
+        </p>
       )}
-      {hiddenGroups.length > 0 && (
-        <span data-work-hidden-groups={hiddenGroups.length}>
-          {hiddenGroups.length === 1 ? `The group ${hiddenGroups[0].name} is hidden.` : `${hiddenGroups.length} groups are hidden.`}
-          {onOpenSettings && <Button type="button" variant="ghost" className="ml-0.5 text-[var(--brand-ink)]" onClick={onOpenSettings}>Open Settings</Button>}
-        </span>
-      )}
+      <DismissedList
+        dismissed={gone}
+        nameOf={(id) => (workOf(id) ?? answer.dismissed.find((one) => one.id === id))?.name}
+        groupName={groupName}
+        nowMs={nowMs}
+        offline={offline}
+        onRestore={restore}
+      />
+      <HiddenGroups groups={hiddenGroups} offline={offline} onShow={(own) => hide(own, false)} />
     </div>
   );
 
@@ -418,6 +608,7 @@ export function WorkstreamsPage({
         nowMs={nowMs}
         checking={work.checking}
         onCheck={offline || answer.tools.configured.length === 0 ? null : work.checkNow}
+        looking={nothing ? null : looking}
         stacked={!wide && layout !== 'folded'}
         bare={nothing}
         inert={covered}
@@ -450,8 +641,8 @@ export function WorkstreamsPage({
               data-work-empty="nothing"
               icon={ListChecks}
               tone="quiet"
-              title="No workstreams yet"
-              line={answer.tools.configured.length > 0
+              title={gone.length > 0 ? 'No workstream is left' : 'No workstreams yet'}
+              line={gone.length > 0 ? 'What you dismissed stands below. New work comes up here on its own.' : answer.tools.configured.length > 0
                 ? 'Start a thread in T3, or an issue or a pull request, and your work comes up here.'
                 : 'Start a thread in T3, or connect GitHub, Linear or Plane, and your work comes up here.'}
             >
@@ -471,8 +662,12 @@ export function WorkstreamsPage({
               moving={moving}
               nowMs={nowMs}
               hoverRef={hoverRef}
+              held={menu?.from === 'row' ? menu : null}
+              naming={naming?.from === 'row' ? naming : null}
+              onMenu={onMenu}
+              onNamed={onNamed}
               onOpen={openWork}
-              onOpenLoose={openLoose}
+              onOpenGroup={openGroup}
               onNear={near}
               onUnfold={unfold}
             >
@@ -497,7 +692,7 @@ export function WorkstreamsPage({
               <Button type="button" variant="ghost" className="ml-0.5 text-[var(--brand-ink)]" onClick={() => askAll(ids)}>Try again</Button>
             </p>
           )}
-          {!nothing && foot}
+          {foot}
         </div>
         {WORK_TABS.map((key, index) => key !== tab && <div key={key} id={`${WORK_TAB_PREFIX}-panel-${index}`} role="tabpanel" aria-labelledby={`${WORK_TAB_PREFIX}-tab-${index}`} hidden />)}
         {wide && !nothing && (
@@ -535,10 +730,7 @@ export function WorkstreamsPage({
               {phone ? (
                 <header className="flex min-h-[52px] shrink-0 items-center gap-1 border-b border-[var(--hairline)] py-1 pr-3 pl-1">
                   <Button type="button" size="icon-compact" variant="ghost" aria-label="Back to all workstreams" onClick={() => closeSide()}><ChevronLeft /></Button>
-                  <div className="min-w-0 flex-1">
-                    <h2 className="line-clamp-2 text-[15.5px] leading-[20px] break-words" style={{ fontVariationSettings: '"wght" 620' }}>{current?.kind === 'group' ? 'Without a workstream' : panelRow?.name}</h2>
-                    <p className="truncate text-[12.5px] leading-[17px] text-[var(--ink-tertiary)]">{current?.kind === 'group' ? group?.name : panelRow && groupName(panelRow.groupId)}</p>
-                  </div>
+                  {title}
                 </header>
               ) : (
                 <Button type="button" size="icon-compact" variant="ghost" aria-label="Close" className="absolute top-2.5 right-2.5 z-10" onClick={() => closeSide()}><X /></Button>
@@ -548,6 +740,7 @@ export function WorkstreamsPage({
           )}
         </AnimatePresence>
       </div>
+      <WorkMenu menu={menu} groups={answer.groups} rows={answer.workstreams} onClose={closeMenu} onAct={act} />
     </div>
   );
 }

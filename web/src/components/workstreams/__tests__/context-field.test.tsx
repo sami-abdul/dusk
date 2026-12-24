@@ -1,0 +1,119 @@
+import { act } from 'react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { find, installBrowser, mount, press, withData, wordsOf } from '@/components/comms/__tests__/harness';
+import { ApiError } from '@/lib/api';
+import { typedContext } from '@/lib/work-context-typed';
+import { ContextField, type ContextFieldProps } from '../ContextField';
+
+const onSave = vi.fn<ContextFieldProps['onSave']>();
+const [onAsked, onDone] = [vi.fn(), vi.fn()];
+const field = (more: Partial<ContextFieldProps> = {}) => () =>
+  ContextField({ kind: 'work', id: 'shop', name: 'Online shop', value: null, asked: false, onAsked, onSave, onDone, ...more });
+type View = Awaited<ReturnType<typeof mount<ReturnType<typeof ContextField>>>>;
+let view: View;
+
+const shown = () => withData(view.now(), 'data-work-context')?.['data-work-context'];
+const textarea = () => withData(view.now(), 'data-work-context-field');
+const button = (words: string) => find(view.now(), (props) => props.onClick !== undefined && (props['aria-label'] ?? wordsOf(props.children)) === words);
+const type = async (text: string) => press(textarea(), 'onChange', { target: { value: text } });
+const leave = () => press(textarea(), 'onBlur');
+
+beforeEach(async () => {
+  installBrowser();
+  // The focus went to something else on the page
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false, activeElement: {} }));
+  vi.stubGlobal('requestAnimationFrame', () => 0);
+  vi.stubGlobal('cancelAnimationFrame', () => {});
+  vi.clearAllMocks();
+  onSave.mockResolvedValue(null);
+  view = await mount(field());
+});
+afterEach(async () => {
+  await view.unmount();
+  vi.unstubAllGlobals();
+});
+
+it('shows what a tool says until the person writes, and saves when they leave the field', async () => {
+  await view.again(field({ about: 'The shop where people order coffee.' }));
+  expect([shown(), wordsOf(view.now())]).toEqual(['empty', 'The shop where people order coffee.Add context']);
+  await press(button('Add context'));
+  expect(shown()).toBe('writing');
+  expect(textarea()?.placeholder).toMatch(/^What is this about, and what belongs to it\? .+ reads this when it sorts your work\.$/);
+
+  await type('  The new shop.\n\nTheo reviews.  ');
+  expect(typedContext('work', 'shop')).toEqual({ text: '  The new shop.\n\nTheo reviews.  ', was: null });
+  await leave();
+  expect(onSave.mock.calls).toEqual([['The new shop.\n\nTheo reviews.', null]]);
+  expect([typedContext('work', 'shop'), onDone.mock.calls.length]).toEqual([null, 1]);
+  await view.again(field({ value: 'The new shop.\n\nTheo reviews.' }));
+  expect([shown(), wordsOf(view.now())]).toEqual(['written', expect.stringContaining('The new shop.\n\nTheo reviews.')]);
+});
+
+it('sends nothing when nothing changed, and empties it on request', async () => {
+  await view.again(field({ value: 'Old' }));
+  await press(button('Edit context'));
+  expect(textarea()?.value).toBe('Old');
+  await leave();
+  expect([onSave.mock.calls.length, onDone.mock.calls.length, shown()]).toEqual([0, 1, 'written']);
+  await press(button('Edit context'));
+  await type('   ');
+  await leave();
+  expect(onSave.mock.calls).toEqual([[null, 'Old']]);
+});
+
+it('keeps the words of somebody whose save failed, also after the panel or the page went away', async () => {
+  onSave.mockResolvedValue(new ApiError('The server does not answer.', 502));
+  await press(button('Add context'));
+  await type('Mine');
+  await leave();
+  expect(wordsOf(withData(view.now(), 'data-work-context-failed'))).toBe('');
+  expect([shown(), textarea()?.value, onDone.mock.calls.length]).toEqual(['writing', 'Mine', 0]);
+  expect(find(view.now(), (props) => props.role === 'alert')).toBeTruthy();
+  // Leaving it once more asks nothing again
+  await leave();
+  expect(onSave).toHaveBeenCalledTimes(1);
+
+  await view.unmount();
+  view = await mount(field({ value: 'Older' }));
+  expect([shown(), textarea()?.value]).toEqual(['writing', 'Mine']);
+  onSave.mockResolvedValue(null);
+  await press(button('Save it'));
+  expect(onSave.mock.calls.at(-1)).toEqual(['Mine', null]);
+  expect([typedContext('work', 'shop'), onDone.mock.calls.length]).toEqual([null, 1]);
+});
+
+it('never writes over what another window saved meanwhile without asking', async () => {
+  await view.again(field({ value: 'Old' }));
+  await press(button('Edit context'));
+  await type('Mine');
+  onSave.mockResolvedValueOnce(new ApiError('Another window changed this text while you wrote.', 409));
+  await leave();
+  await view.again(field({ value: 'Theirs' }));
+  const changed = () => find(view.now(), (props) => props['data-work-context-changed'] !== undefined);
+  expect(wordsOf(changed()?.children)).toBe('Another window changed this while you wrote. It says there:TheirsKeep mineTake the other one');
+  await press(button('Keep mine'));
+  expect(onSave.mock.calls.at(-1)).toEqual(['Mine', 'Theirs']);
+
+  await view.again(field({ value: 'Mine' }));
+  await press(button('Edit context'));
+  await type('Mine again');
+  onSave.mockResolvedValueOnce(new ApiError('Another window changed this text while you wrote.', 409));
+  await leave();
+  await view.again(field({ value: null }));
+  expect(wordsOf(changed()?.children)).toBe('Another window emptied this while you wrote.Keep mineLeave it empty');
+  await press(button('Leave it empty'));
+  expect([shown(), typedContext('work', 'shop'), onSave.mock.calls.length]).toEqual(['empty', null, 3]);
+});
+
+it('opens when the menu or a key asks for it, and saves when the window goes out of sight', async () => {
+  await view.again(field({ asked: true }));
+  expect([shown(), onAsked.mock.calls.length]).toEqual(['writing', 1]);
+  await view.again(field());
+  await type('Half a sent');
+  // Another tab: the field keeps the focus and gets no blur
+  const page = document as unknown as { hidden: boolean; dispatchEvent: (event: Event) => void };
+  Object.assign(page, { hidden: true, activeElement: null });
+  await act(async () => page.dispatchEvent(new Event('visibilitychange')));
+  expect(onSave.mock.calls).toEqual([['Half a sent', null]]);
+  expect(shown()).toBe('writing');
+});

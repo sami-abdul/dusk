@@ -1184,7 +1184,6 @@ export function App() {
                     onOpenCard={handleJumpToCard}
                     onOpenConnectors={openConnectors}
                     onOpenPlan={openTidyingPlan}
-                    onOpenSettings={() => openSettingsAt('general')}
                     onWorkspaceFilter={setWorkspaceFilter}
                     onCover={setBarsCovered}
                     onLeave={() => setView('inbox')}

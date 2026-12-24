@@ -1,185 +1,210 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement, type RefObject } from 'react';
-import { ChevronLeft, Eye, EyeOff, FolderInput, Merge, Pencil, Pin, PinOff, Plus } from 'lucide-react';
-import { WORK_NAME_MAX } from '@dusk/shared';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { CalendarX, ChevronLeft, CircleX, Copy, EyeOff, FolderInput, Merge, NotebookPen, Pencil, Pin, PinOff, Plus, Unlink, type LucideIcon } from 'lucide-react';
 import { Menu, MenuItem, useFingers } from '@/components/comms/controls';
-import {
-  DropdownContent, DropdownEmpty, DropdownLabel, DropdownSearch, DropdownSeparator, DropdownTrigger,
-} from '@/components/ui/dropdown';
-import type { FoundWorkstream, WorkGroup } from '@/lib/types';
-import { matches, sameName } from './work-words';
+import { MenuContent } from '@/components/Menu';
+import { DropdownEmpty, DropdownLabel, DropdownSearch, DropdownSeparator, DropdownTrigger } from '@/components/ui/dropdown';
+import type { FoundWorkstream, WorkGroup, WorkstreamDismiss } from '@/lib/types';
+import { groupsNamed, otherWork } from '@/lib/workstreams-list';
+import { DISMISS_WORDS, GOES_ON } from '@/lib/workstreams-words';
 
-/** A row that leads on to a list in the same menu. */
-const LEADS_ON = "after:text-muted-foreground after:content-['›']";
+/** What the menu shows. Those behind the first one take its place, so that it works the same with a finger. */
+export type MenuPage = 'all' | 'move' | 'merge' | 'dismiss' | 'duplicate';
 
-interface MenuProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  /** The button that opens it. */
-  trigger: ReactElement;
+export interface OpenMenu {
+  kind: 'work' | 'group';
+  id: string;
+  page: MenuPage;
+  /** Where it hangs, in the window: under a button, or at the mouse. */
+  at: { left: number; top: number; width: number; height: number };
+  /** It hangs from the right edge of that place. */
+  end: boolean;
+  /** Whether a name that is changed from here is typed in the row or in the panel. */
+  from: 'row' | 'panel';
 }
 
-export interface WorkMenuProps extends MenuProps {
-  work: FoundWorkstream;
+/** What a person picks in it. */
+export type WorkAct =
+  | { do: 'rename' | 'context' | 'pin' | 'hide' }
+  | { do: 'move'; groupId: string }
+  | { do: 'newGroup'; name: string }
+  | { do: 'merge'; into: string }
+  | { do: 'dismiss'; how: WorkstreamDismiss };
+
+export interface WorkMenuProps {
+  menu: OpenMenu | null;
   groups: readonly WorkGroup[];
-  /** Every workstream, to pick the one that this one goes into. */
-  workstreams: readonly FoundWorkstream[];
-  onRename: () => void;
-  onMove: (to: { groupId: string } | { newGroup: string }) => void;
-  onMerge: (into: FoundWorkstream) => void;
-  onHide: () => void;
-  /** Left out where the order does not matter, as in setup. */
-  onPin?: () => void;
+  rows: readonly FoundWorkstream[];
+  /** What the place that shows it has no room for. */
+  without?: readonly ('context' | 'pin')[];
+  onClose: () => void;
+  onAct: (menu: OpenMenu, act: WorkAct) => void;
 }
 
-/**
- * What can be done with a workstream. "Move to a group" and "Merge into another" show their list in the
- * same menu: the first row leads back, and a field finds the others.
- */
-export function WorkMenu({
-  work, groups, workstreams, open, onOpenChange, trigger, onRename, onMove, onMerge, onHide, onPin,
-}: WorkMenuProps) {
-  const [wasOpen, setWasOpen] = useState(open);
-  const [list, setList] = useState<'move' | 'merge' | null>(null);
-  const [typed, setTyped] = useState('');
-  // It opens on what can be done, whatever list it was closed on. That one stays until the menu is gone.
-  if (open !== wasOpen) {
-    setWasOpen(open);
-    if (open) {
-      setList(null);
-      setTyped('');
-    }
-  }
+const TITLES = { move: 'Move', merge: 'Merge', dismiss: 'Dismiss', duplicate: 'Part of which one?' };
 
-  const fingers = useFingers();
-  const moveRow = useRef<HTMLDivElement>(null);
-  const mergeRow = useRef<HTMLDivElement>(null);
-  const backRow = useRef<HTMLDivElement>(null);
-  const firstFound = useRef<HTMLDivElement>(null);
-  /** Where the keyboard goes on once the other list is there. */
-  const goesOn = useRef<RefObject<HTMLDivElement | null> | null>(null);
-  useEffect(() => {
-    goesOn.current?.current?.focus({ preventScroll: true });
-    goesOn.current = null;
-  }, [list]);
-  const show = (next: 'move' | 'merge') => {
-    // The field takes the keyboard by itself, but on a phone its keys would lie over the list.
-    goesOn.current = fingers ? backRow : null;
-    setTyped('');
-    setList(next);
-  };
-  const back = () => {
-    goesOn.current = list === 'merge' ? mergeRow : moveRow;
-    setList(null);
-  };
-  const inField = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return;
-    const leaves = !typed && (event.key === 'Backspace' || event.key === 'ArrowLeft');
-    if (!leaves && event.key !== 'ArrowDown' && event.key !== 'Enter') return;
-    event.preventDefault();
-    event.stopPropagation();
-    // The row that leads back is the first of the menu, but not what was looked for. Enter only goes to the
-    // first row found, so nothing is moved or merged before it was seen lit.
-    if (leaves) back();
-    else firstFound.current?.focus();
-  };
-
-  const name = typed.trim();
-  // A hidden group is not on offer, except to somebody who types its name and would make a second one.
-  const found = groups.filter((group) => (group.hidden ? sameName(group.name, name) : matches(group.name, name)));
-  const isNew = name !== '' && !groups.some((group) => sameName(group.name, name));
-  const seen = new Set(groups.filter((group) => !group.hidden).map((group) => group.id));
-  const others = workstreams.filter((one) => one.id !== work.id && !one.hidden && seen.has(one.groupId));
-  const foundOthers = others.filter((one) => matches(one.name, name));
-  const inOrder = groups.map((group) => ({ group, rows: foundOthers.filter((one) => one.groupId === group.id) })).filter(({ rows }) => rows.length > 0);
-  const orderedOthers = inOrder.flatMap(({ rows }) => rows);
-  const current = found.findIndex((group) => group.id === work.groupId);
-  const pin = onPin ? 1 : 0;
-
+/** Everything that can be done with one workstream or one group. */
+export function WorkMenu({ menu, groups, rows, without = [], onClose, onAct }: WorkMenuProps) {
+  // What it showed stays while it goes away
+  const kept = useRef(menu);
+  const serial = useRef(0);
+  if (menu && menu !== kept.current) serial.current += 1;
+  if (menu) kept.current = menu;
+  const now = kept.current;
   return (
-    <Menu open={open} onOpenChange={onOpenChange}>
-      <DropdownTrigger render={trigger} />
-      <DropdownContent align="end" className="w-64" collisionPadding={12} checkedIndex={list === 'move' && current >= 0 ? current + 1 : undefined}>
-        {list === null ? (
-          <div key="all" className="contents">
-            <MenuItem index={0} icon={Pencil} label="Rename" onSelect={onRename} />
-            {onPin && <MenuItem index={1} icon={work.pinned ? PinOff : Pin} label={work.pinned ? 'Take the pin off' : 'Pin to the top'} onSelect={onPin} />}
-            <MenuItem ref={moveRow} index={1 + pin} icon={FolderInput} label="Move to a group" className={LEADS_ON} closeOnClick={false} onSelect={() => show('move')} />
-            {others.length > 0 && (
-              <MenuItem ref={mergeRow} index={2 + pin} icon={Merge} label="Merge into another" className={LEADS_ON} closeOnClick={false} onSelect={() => show('merge')} />
-            )}
-            <DropdownSeparator />
-            <MenuItem index={(others.length > 0 ? 3 : 2) + pin} icon={work.hidden ? Eye : EyeOff} label={work.hidden ? 'Show again' : 'Hide'} onSelect={onHide} />
-          </div>
-        ) : (
-          <div key={list} className="contents" data-work-list={list}>
-            <MenuItem
-              ref={backRow}
-              index={0}
-              icon={ChevronLeft}
-              label={list === 'move' ? `Move “${work.name}” to` : `Merge “${work.name}” into`}
-              aria-label={`${list === 'move' ? `Move “${work.name}” to a group` : `Merge “${work.name}” into another`}. Go back`}
-              closeOnClick={false}
-              onSelect={back}
-            />
-            <DropdownSearch
-              className="mt-0"
-              value={typed}
-              onValueChange={setTyped}
-              placeholder={list === 'move' ? 'Find or name a group' : 'Find a workstream'}
-              aria-label={list === 'move' ? 'Find or name a group' : 'Find a workstream'}
-              maxLength={WORK_NAME_MAX}
-              autoFocus={!fingers}
-              onKeyDown={inField}
-            />
-            {list === 'move' && found.map((group, i) => (
-              <MenuItem
-                key={group.id}
-                ref={i === 0 ? firstFound : undefined}
-                index={i + 1}
-                label={group.hidden ? `${group.name} (hidden)` : group.name}
-                checked={group.id === work.groupId}
-                onSelect={() => { if (group.id !== work.groupId) onMove({ groupId: group.id }); }}
-              />
-            ))}
-            {list === 'move' && isNew && (
-              <MenuItem
-                ref={found.length ? undefined : firstFound}
-                index={found.length + 1}
-                icon={Plus}
-                label={`New group “${name}”`}
-                onSelect={() => onMove({ newGroup: name })}
-              />
-            )}
-            {list === 'merge' && inOrder.map(({ group, rows }) => (
-              <div key={group.id} role="group" aria-label={group.name} className="contents">
-                <DropdownLabel aria-hidden="true" className="truncate pb-1">{group.name}</DropdownLabel>
-                {rows.map((one) => {
-                  const at = orderedOthers.indexOf(one);
-                  return <MenuItem key={one.id} ref={at === 0 ? firstFound : undefined} index={at + 1} label={one.name} onSelect={() => onMerge(one)} />;
-                })}
-              </div>
-            ))}
-            {list === 'merge' && !inOrder.length && <DropdownEmpty>No workstream has this in its name.</DropdownEmpty>}
-          </div>
-        )}
-      </DropdownContent>
+    <Menu open={menu !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DropdownTrigger render={<span aria-hidden className="pointer-events-none fixed" style={now?.at ?? { left: 0, top: 0 }} />} />
+      <MenuContent align={now?.end ? 'end' : 'start'} sideOffset={4} collisionPadding={12} className="w-[272px] max-w-[calc(100vw-24px)] max-md:w-[320px]">
+        {now && <MenuPages key={serial.current} menu={now} groups={groups} rows={rows} without={without} onAct={(act) => onAct(now, act)} />}
+      </MenuContent>
     </Menu>
   );
 }
 
-/** What can be done with a group. */
-export function GroupMenu({ group, open, onOpenChange, trigger, onRename, onHide }: MenuProps & {
-  group: WorkGroup;
-  onRename: () => void;
-  onHide: () => void;
-}) {
+/** What stands in the menu. */
+export function MenuPages({ menu, groups, rows, without, onAct }: Required<Pick<WorkMenuProps, 'groups' | 'rows' | 'without'>> & { menu: OpenMenu; onAct: (act: WorkAct) => void }) {
+  const [page, setPage] = useState(menu.page);
+  const [query, setQuery] = useState('');
+  const box = useRef<HTMLDivElement>(null);
+  const fingers = useFingers();
+  const row = menu.kind === 'work' ? rows.find(({ id }) => id === menu.id) : undefined;
+  const group = menu.kind === 'group' ? groups.find(({ id }) => id === menu.id) : undefined;
+  // It may have gone meanwhile, for example in another window
+  const name = useRef('');
+  name.current = row?.name ?? group?.name ?? name.current;
+
+  const first = useRef(true);
+  useEffect(() => {
+    // The menu itself takes care of the page it opens with, and a search field of its own focus
+    if (first.current) {
+      first.current = false;
+      return;
+    }
+    let inner = 0;
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => box.current?.querySelector<HTMLElement>('input, [data-work-pick]')?.focus());
+    });
+    return () => {
+      cancelAnimationFrame(outer);
+      cancelAnimationFrame(inner);
+    };
+  }, [page]);
+
+  const go = (to: MenuPage) => {
+    setQuery('');
+    setPage(to);
+  };
+  const back = page === menu.page ? null : page === 'duplicate' && menu.page !== 'duplicate' ? 'dismiss' : 'all';
+  const key = (letter: string) => (fingers ? undefined : letter);
+  let index = 0;
+
+  const title = (words: string) => (back
+    ? <MenuItem index={index++} icon={ChevronLeft} label={words} closeOnClick={false} data-work-menu-back="" onSelect={() => go(back)} />
+    : <DropdownLabel className="truncate">{words}</DropdownLabel>);
+  const line = (icon: LucideIcon, label: string, act: WorkAct | MenuPage, shortcut?: string) => (
+    <MenuItem
+      index={index++}
+      icon={icon}
+      label={label}
+      shortcut={shortcut}
+      data-work-pick={typeof act === 'string' ? act : act.do}
+      closeOnClick={typeof act !== 'string'}
+      onSelect={() => (typeof act === 'string' ? go(act) : onAct(act))}
+    />
+  );
+  /** Enter takes the first one that was found. */
+  const search = (placeholder: string, pickFirst: (() => void) | undefined) => (
+    <DropdownSearch
+      value={query}
+      onValueChange={setQuery}
+      placeholder={placeholder}
+      aria-label={placeholder}
+      onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
+        if (event.key !== 'Enter' || event.nativeEvent.isComposing || !query.trim() || !pickFirst) return;
+        event.preventDefault();
+        pickFirst();
+      }}
+    />
+  );
+
+  const pages = () => {
+    if (group) {
+      return (
+        <>
+          {line(Pencil, 'Rename the group', { do: 'rename' }, key('R'))}
+          {!without.includes('context') && line(NotebookPen, group.context ? 'Edit context' : 'Add context', { do: 'context' }, key('C'))}
+          <DropdownSeparator />
+          {line(EyeOff, 'Hide the group', { do: 'hide' })}
+        </>
+      );
+    }
+    if (!row) return <DropdownEmpty>This one is no longer in the list.</DropdownEmpty>;
+    if (page === 'move') {
+      const typed = query.replace(/\s+/g, ' ').trim();
+      const { found, same } = groupsNamed(groups, typed);
+      const fresh = typed !== '' && !same;
+      const pick = found[0] ? () => onAct({ do: 'move', groupId: found[0].id }) : fresh ? () => onAct({ do: 'newGroup', name: typed }) : undefined;
+      return (
+        <>
+          {title(`${TITLES.move} “${name.current}” to`)}
+          {search('Find or name a group', pick)}
+          {found.map(({ id, name: label }, at) => (
+            <MenuItem key={id} index={index++} label={label} checked={id === row.groupId} data-work-pick="group" shortcut={at === 0 && typed ? key('↵') : undefined} onSelect={() => onAct({ do: 'move', groupId: id })} />
+          ))}
+          {fresh && <MenuItem index={index++} icon={Plus} label={`New group “${typed}”`} data-work-pick="new-group" shortcut={found.length === 0 ? key('↵') : undefined} onSelect={() => onAct({ do: 'newGroup', name: typed })} />}
+        </>
+      );
+    }
+    if (page === 'merge' || page === 'duplicate') {
+      const take = (id: string) => onAct(page === 'merge' ? { do: 'merge', into: id } : { do: 'dismiss', how: { why: 'duplicate', of: id } });
+      const others = otherWork(row, rows, groups, query);
+      return (
+        <>
+          {title(page === 'merge' ? `${TITLES.merge} “${name.current}” into` : TITLES.duplicate)}
+          {search('Find a workstream', others[0] && (() => take(others[0].row.id)))}
+          {others.length === 0 && <DropdownEmpty>Nothing by that name.</DropdownEmpty>}
+          {others.map(({ row: other, groupName }, at) => (
+            <MenuItem key={other.id} index={index++} label={other.name} hint={groupName} data-work-pick={other.id} shortcut={at === 0 && query.trim() ? key('↵') : undefined} onSelect={() => take(other.id)} />
+          ))}
+        </>
+      );
+    }
+    if (page === 'dismiss') {
+      return (
+        <>
+          {title(`${TITLES.dismiss} “${name.current}”`)}
+          <MenuItem index={index++} icon={CalendarX} label={DISMISS_WORDS.out_of_date.label} description={DISMISS_WORDS.out_of_date.line} data-work-pick="out_of_date" onSelect={() => onAct({ do: 'dismiss', how: { why: 'out_of_date' } })} />
+          <MenuItem index={index++} icon={Copy} label={DISMISS_WORDS.duplicate.label} description={DISMISS_WORDS.duplicate.line} data-work-pick="duplicate" closeOnClick={false} onSelect={() => go('duplicate')} />
+          <MenuItem index={index++} icon={Unlink} label={DISMISS_WORDS.wrong.label} description={DISMISS_WORDS.wrong.line} data-work-pick="wrong" onSelect={() => onAct({ do: 'dismiss', how: { why: 'wrong' } })} />
+          <DropdownSeparator />
+          <p className="px-2 pt-1 pb-1.5 text-[12px] leading-[16px] text-[var(--ink-tertiary)]">{GOES_ON}</p>
+        </>
+      );
+    }
+    return (
+      <>
+        {line(Pencil, 'Rename', { do: 'rename' }, key('R'))}
+        {!without.includes('context') && line(NotebookPen, row.context ? 'Edit context' : 'Add context', { do: 'context' }, key('C'))}
+        {!without.includes('pin') && line(row.pinned ? PinOff : Pin, row.pinned ? 'Take the pin off' : 'Pin to the top', { do: 'pin' }, key('P'))}
+        {line(FolderInput, 'Move to a group', 'move', key('G'))}
+        {line(Merge, 'Merge into another', 'merge', key('M'))}
+        <DropdownSeparator />
+        {line(CircleX, 'Dismiss', 'dismiss', key('D'))}
+      </>
+    );
+  };
   return (
-    <Menu open={open} onOpenChange={onOpenChange}>
-      <DropdownTrigger render={trigger} />
-      <DropdownContent align="end" className="w-52" collisionPadding={12}>
-        <MenuItem index={0} icon={Pencil} label="Rename the group" onSelect={onRename} />
-        <MenuItem index={1} icon={group.hidden ? Eye : EyeOff} label={group.hidden ? 'Show the group' : 'Hide the group'} onSelect={onHide} />
-      </DropdownContent>
-    </Menu>
+    <div
+      ref={box}
+      data-work-menu={page}
+      className="contents"
+      onKeyDown={(event) => {
+        if (event.key !== 'ArrowLeft' || !back || event.target instanceof HTMLInputElement) return;
+        event.preventDefault();
+        event.stopPropagation();
+        go(back);
+      }}
+    >
+      {pages()}
+    </div>
   );
 }

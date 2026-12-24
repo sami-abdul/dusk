@@ -5,15 +5,26 @@ import { ensureShortcutGuardInstalled, isShortcutSuppressedAfterInvoluntaryBlur,
 /** Where the arrow keys scroll or move something of their own. */
 const OWN_ARROWS = '[role="tablist"], [role="slider"], [data-work-side]';
 
+/** What a letter does with the workstream or the group that is chosen. */
+const LETTERS = { r: 'rename', c: 'context', p: 'pin', g: 'move', m: 'merge', d: 'dismiss' } as const;
+export type WorkLetter = (typeof LETTERS)[keyof typeof LETTERS];
+
 export interface WorkKeys {
   /** Goes to the workstream above or below. */
   step: (by: 1 | -1) => void;
   search: () => void;
   /** Closes what lies on top. False when nothing does. */
   escape: () => boolean;
+  /** False when there is nothing that it could change. */
+  change: (letter: WorkLetter) => boolean;
+  /** Takes the last change back. False when there is none. */
+  undo: () => boolean;
 }
 
-/** J and K or the arrows walk through the list, / goes to the search, Escape closes what is open. */
+/**
+ * J and K or the arrows walk through the list, / goes to the search, Escape closes what is open. A letter changes
+ * the chosen one, and ⌘Z takes the last change back.
+ */
 export function useWorkKeys(keys: WorkKeys): void {
   const latest = useRef(keys);
   latest.current = keys;
@@ -21,9 +32,13 @@ export function useWorkKeys(keys: WorkKeys): void {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
     ensureShortcutGuardInstalled();
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || !isPlainKey(event) || event.shiftKey) return;
+      if (event.defaultPrevented || event.shiftKey || event.isComposing) return;
       if (isTypingTarget(event.target) || isOverlayTarget(event.target) || modalDialogOpen()) return;
-      const { step, search, escape } = latest.current;
+      const { step, search, escape, change, undo } = latest.current;
+      if (!isPlainKey(event)) {
+        if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'z' && undo()) event.preventDefault();
+        return;
+      }
       if (event.key === 'Escape') {
         if (escape()) event.preventDefault();
         return;
@@ -33,6 +48,11 @@ export function useWorkKeys(keys: WorkKeys): void {
       if (key === '/') {
         event.preventDefault();
         search();
+        return;
+      }
+      if (key in LETTERS) {
+        // A key that is held down would open a menu and press what stands in it
+        if (!event.repeat && change(LETTERS[key as keyof typeof LETTERS])) event.preventDefault();
         return;
       }
       const arrow = event.key === 'ArrowDown' || event.key === 'ArrowUp';

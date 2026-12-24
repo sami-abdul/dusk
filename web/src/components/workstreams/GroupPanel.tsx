@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useRef, useState, type ReactNode } from 'react';
 import { GitPullRequest } from 'lucide-react';
 import { Button, TabsItem, useTabSize } from '@/components/comms/controls';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
@@ -13,7 +13,7 @@ import { contentsOf, pillsInOrder, pullsWith, tasksWith } from '@/lib/workstream
 import { pillWords, taskState, todayKey, waitWords } from '@/lib/workstreams-words';
 import { SearchField } from './SearchField';
 import { TaskMark } from './WorkMarks';
-import { MORE_IN_PANEL, PanelFailed, PanelTitle, WAIT_ICON } from './WorkPanel';
+import { MORE_IN_PANEL, PanelFailed, WAIT_ICON } from './WorkPanel';
 
 /** How many lines are added at a time. A group can hold hundreds of them. */
 const STEP = 40;
@@ -36,17 +36,20 @@ function More({ left, onMore }: { left: number; onMore: () => void }) {
   return <Button ref={ref} type="button" variant="ghost" className={MORE_IN_PANEL} data-work-more={left} onClick={onMore}>{`Show ${left} more`}</Button>;
 }
 
-export interface LoosePanelProps {
+export interface GroupPanelProps {
   group: WorkGroup;
+  /** Its name, where the page has no title of its own for it. */
+  title?: ReactNode;
+  /** What the person says it is about. */
+  context?: ReactNode;
   detail: WorkGroupDetail | undefined;
   failed: boolean;
   onRetry: () => void;
   nowMs: number;
-  page?: boolean;
 }
 
-/** What belongs to a group and to none of its workstreams, the newest first. */
-export function LoosePanel({ group, detail, failed, onRetry, nowMs, page = false }: LoosePanelProps) {
+/** What a group is about, and what belongs to it and to none of its workstreams, the newest first. */
+export function GroupPanel({ group, title, context, detail, failed, onRetry, nowMs }: GroupPanelProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
   const [query, setQuery] = useState('');
@@ -100,9 +103,12 @@ export function LoosePanel({ group, detail, failed, onRetry, nowMs, page = false
 
   return (
     <div data-work-panel={group.id} data-work-loose-panel="">
-      {!page && <PanelTitle name="Without a workstream" under={group.name} />}
-      <p className="px-2 pt-1.5 text-[13px] leading-[19px] text-[var(--ink-secondary)]">
-        {`These belong to ${group.name} and to none of its workstreams.`}
+      {title}
+      {context}
+      <h3 className="px-2 pt-4 text-[12px] leading-[17px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>Without a workstream</h3>
+      <p className="px-2 pt-0.5 text-[12.5px] leading-[18px] text-[var(--ink-tertiary)]">
+        {group.loose.tasks + group.loose.pullRequests > 0
+          ? `These belong to ${group.name} and to none of its workstreams.` : `Everything in ${group.name} belongs to a workstream.`}
       </p>
       {detail && !few && (
         <div className="flex flex-col gap-2 px-2 pt-3 pb-1">

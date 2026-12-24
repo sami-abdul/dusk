@@ -21,6 +21,24 @@ Press `?` in the app for the same list. On any computer but a Mac, `Ctrl` takes 
 | `P` | Set its priority |
 | `X` | Hide it and save a rule |
 
+## Workstreams
+
+C and R work on a group too, once a press on its name has chosen it.
+
+| Key | What it does |
+|---|---|
+| `J` `↓` | Next workstream |
+| `K` `↑` | Previous workstream |
+| `↵` | Show its tasks and pull requests |
+| `C` | Write what it is about |
+| `R` | Rename it |
+| `P` | Pin it to the top |
+| `G` | Move it to another group |
+| `M` | Merge it into another one |
+| `D` | Dismiss it |
+| `⌘Z` | Take back the last change |
+| `/` | Search the page |
+
 ## Comms
 
 | Key | What it does |

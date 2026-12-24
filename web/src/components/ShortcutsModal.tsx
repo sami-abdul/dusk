@@ -37,8 +37,25 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     ],
   },
   {
-    title: 'Comms',
+    title: 'Workstreams',
     column: 0,
+    items: [
+      { keys: ['J', '↓'], label: 'Next workstream' },
+      { keys: ['K', '↑'], label: 'Previous workstream' },
+      { keys: ['↵'], label: 'Show its tasks and pull requests' },
+      { keys: ['C'], label: 'Write what it is about' },
+      { keys: ['R'], label: 'Rename it' },
+      { keys: ['P'], label: 'Pin it to the top' },
+      { keys: ['G'], label: 'Move it to another group' },
+      { keys: ['M'], label: 'Merge it into another one' },
+      { keys: ['D'], label: 'Dismiss it' },
+      { keys: ['⌘Z'], label: 'Take back the last change' },
+      { keys: ['/'], label: 'Search the page' },
+    ],
+  },
+  {
+    title: 'Comms',
+    column: 1,
     items: [
       { keys: ['J', '↓'], label: 'Next person' },
       { keys: ['K', '↑'], label: 'Previous person' },
@@ -70,7 +87,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   },
   {
     title: 'Image viewer',
-    column: 0,
+    column: 1,
     items: [
       { keys: ['←', '→'], label: 'Previous and next image' },
       { keys: ['+', '−'], label: 'Zoom in and out' },

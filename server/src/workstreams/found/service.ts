@@ -40,7 +40,7 @@ class ChangedMeanwhileError extends Error {
 }
 /** Refuses a text when another one is stored than the person saw. The same one again is fine, as when its first answer got lost. */
 function checkContext(stored: string | null, { context, contextWas }: Pick<WorkGroupChange, 'context' | 'contextWas'>): void {
-  if (contextWas === undefined || [contextWas, context].includes(stored)) return;
+  if (context === undefined || contextWas === undefined || [contextWas, context].includes(stored)) return;
   throw new ChangedMeanwhileError('Another window changed this text while you wrote. Yours was not saved.');
 }
 
