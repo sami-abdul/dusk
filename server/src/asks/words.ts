@@ -15,10 +15,12 @@ const ALL_UNSEEN = new RegExp(UNSEEN.source, 'g');
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 
 export const hidesSomething = (text: string): boolean => UNSEEN.test(text);
+/** Whether whoever read T3 left out a piece of this and put a mark there. Such words are not the whole ones. */
+export const isMasked = (text: string): boolean => text.includes('[masked:');
 export const withoutUnseen = (text: string): string => text.replace(ALL_UNSEEN, '').replace(CONTROL, ' ');
 
-/** What stays of an address when the end of the sentence is taken off it. */
-const LINK = /\bhttps?:\/\/\S*[^\s.,;:!?)\]}'"*_>`]/gi;
+/** What stays of an address when the end of the sentence is taken off it. A mark for something hidden belongs to it. */
+const LINK = /\bhttps?:\/\/\S*(?:[^\s.,;:!?)\]}'"*_>`]|(?<=\[masked:[a-z-]{1,40})\])/gi;
 const KEY = /\b[\w-]{32,}\b/g;
 const CUT_MARK = '\n[...]\n';
 

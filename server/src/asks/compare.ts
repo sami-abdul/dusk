@@ -1,11 +1,11 @@
 /**
  * Shows for each conversation of a list what the rules make of its newest ask and what a plan reads in it, side by side,
- * with the time it took. The older asks of the conversation get a question of their own.
+ * with the time it took.
  *
  *   npx tsx src/asks/compare.ts --file asks.json --plan claudeAgent --model claude-haiku-5-5
  *   npx tsx src/asks/compare.ts --open --plan claudeAgent --model claude-haiku-5-5 --out ~/asks.txt
  *
- * `--file`: made-up conversations, `[{ "name": "...", "right": "...", "messages": [{ "by": "agent", "text": "...", "at": "..." }], "card": 0, "open": [{ "message": 0, "ask": "..." }] }]`.
+ * `--file`: made-up conversations, `[{ "name": "...", "right": "...", "messages": [{ "by": "agent", "text": "...", "at": "..." }], "card": 0 }]`.
  * `card` is the place of the message that asks, when that is not the last one of the agent.
  * `--open`: the asks that are open in T3 on this computer. With `--db <file>` only those that are open cards of that Dusk.
  * `--each`: every open ask as if it were the newest. `--most 20`: no more than that many. `--effort high`: it is `low` otherwise.
@@ -23,7 +23,6 @@ import { collectFromT3, parseClosingBlock } from '../collectors/t3.js';
 import { loadConfig } from '../config.js';
 import { runStructuredLlm } from '../services/automation-llm.js';
 import type { RuntimeConfig } from '../types.js';
-import { OLDER_SCHEMA, olderQuestion, olderValidator, readOlder, type OlderAsk, type OlderState } from './older.js';
 import { ANSWER_SCHEMA, answerValidator, askQuestion, type ThreadMessage } from './question.js';
 import { readAnswer, type Reading } from './reading.js';
 import { short } from './words.js';
@@ -35,10 +34,7 @@ interface Ask {
   thread: ThreadMessage[];
   askedId: string;
   rules: NeedsOperatorItem[];
-  older: OlderAsk[];
 }
-/** What came of the question about the older asks, and how long it took. */
-interface Older { states: OlderState[] | null; seconds: number }
 
 const { values: given } = parseArgs({
   options: {
@@ -58,15 +54,12 @@ function byRules(text: string, at: string | null): NeedsOperatorItem[] {
 
 async function fromFile(file: string): Promise<Ask[]> {
   const list = JSON.parse(await readFile(file, 'utf8')) as {
-    name?: string; right?: string; messages: { by: ThreadMessage['by']; text: string; at?: string }[]; card?: number; open?: { message?: number; ask: string }[];
+    name?: string; right?: string; messages: { by: ThreadMessage['by']; text: string; at?: string }[]; card?: number;
   }[];
-  return list.map(({ name, right, messages, card, open = [] }, index) => {
+  return list.map(({ name, right, messages, card }, index) => {
     const thread = messages.map((message, place): ThreadMessage => ({ id: `${index}.${place}`, by: message.by, text: message.text, at: message.at ?? null }));
     const asked = card === undefined ? thread.findLast(({ by }) => by === 'agent')! : thread[card];
-    return {
-      name: name ?? `Ask ${index + 1}`, right, thread, askedId: asked.id, rules: byRules(asked.text, asked.at),
-      older: open.map(({ message = 0, ask }, place) => ({ id: `${index}:${place}`, ask, messageId: thread[message].id })),
-    };
+    return { name: name ?? `Ask ${index + 1}`, right, thread, askedId: asked.id, rules: byRules(asked.text, asked.at) };
   });
 }
 
@@ -101,7 +94,6 @@ async function fromT3(config: RuntimeConfig): Promise<Ask[]> {
       asks.push({
         name: `Conversation ${asks.length + 1}, ${waiting.length} open${index ? `, ${index} newer` : ''}`,
         thread, askedId: ask.messageId!, rules: items,
-        older: index ? [] : waiting.slice(1).map((other) => ({ id: other.messageId!, messageId: other.messageId!, ask: other.askText })),
       });
     });
   }
@@ -109,9 +101,6 @@ async function fromT3(config: RuntimeConfig): Promise<Ask[]> {
 }
 
 const when = ({ deadlinePkt, deadlineAt }: NeedsOperatorItem) => (deadlineAt || deadlinePkt ? `      until: ${deadlinePkt ?? ''} = ${deadlineAt ?? 'no moment'}\n` : '');
-
-const showOlder = ({ states, seconds }: Older) => `  OLDER ASKS, ${seconds.toFixed(1)} s\n${!states ? '    no answer\n'
-  : states.map(({ id, state, words }) => `    ${id}: ${state}${words ? `, "${words.quote}"` : ''}\n`).join('')}`;
 
 function show({ rules, right }: Ask, reading: Reading | { none: string }): string {
   const lines = [...(right ? [`  RIGHT: ${right}\n`] : []), `  RULES, ${rules.length} to do\n`];
@@ -153,8 +142,6 @@ function count({ rules }: Ask, reading: Reading | { none: string }): string {
     `missing ${all.filter(({ missing }) => missing).length}, settled ${reading.gone.filter(({ settledBy }) => settledBy).length}, ` +
     `no ask ${reading.gone.filter(({ settledBy }) => !settledBy).length}, finished ${reading.finished ? 1 : 0}\n`;
 }
-const countOlder = ({ states, seconds }: Older) => `  older asks, ${seconds.toFixed(1)} s: ${states
-  ? ['waits', 'again', 'over'].map((one) => `${one} ${states.filter(({ state }) => state === one).length}`).join(', ') : 'no answer'}\n`;
 
 async function main() {
   if (!given.plan || !given.model || (!given.file && !given.open)) {
@@ -169,18 +156,10 @@ async function main() {
   const sizes: number[] = [];
   const became = { read: 0, thrown: 0, none: 0 };
   const next = asks.entries();
-  const about = async ({ thread, older }: Ask): Promise<Older | null> => {
-    const question = olderQuestion(thread, older);
-    if (!question) return null;
-    const from = performance.now();
-    const result = await runStructuredLlm(config, plan, question.prompt, OLDER_SCHEMA, olderValidator);
-    return { states: result.ok ? readOlder(result.data, question, thread) : null, seconds: (performance.now() - from) / 1000 };
-  };
   const worker = async () => {
     for (const [index, ask] of next) {
       const question = askQuestion(ask.thread, ask.askedId, ask.rules);
       if (!question) continue;
-      const others = about(ask);
       const from = performance.now();
       const result = await runStructuredLlm(config, plan, question.prompt, ANSWER_SCHEMA, answerValidator);
       const seconds = (performance.now() - from) / 1000;
@@ -188,9 +167,8 @@ async function main() {
       became['none' in reading ? 'none' : 'wrong' in reading ? 'thrown' : 'read'] += 1;
       took.push(seconds);
       sizes.push(question.prompt.length);
-      const older = await others;
       parts[index] = `${given.numbers ? `Ask ${index + 1}` : `${index + 1}. ${ask.name}`}, ${seconds.toFixed(1)} s, ${question.prompt.length} letters asked\n` +
-        (given.numbers ? count : show)(ask, reading) + (older ? (given.numbers ? countOlder : showOlder)(older) : '') + (given.answers && result.ok ? `  PLAN: ${JSON.stringify(result.data, null, 1).replace(/^/gm, '    ').trim()}\n` : '');
+        (given.numbers ? count : show)(ask, reading) + (given.answers && result.ok ? `  PLAN: ${JSON.stringify(result.data, null, 1).replace(/^/gm, '    ').trim()}\n` : '');
       console.error(`${index + 1} of ${asks.length}: ${seconds.toFixed(1)} s`);
     }
   };

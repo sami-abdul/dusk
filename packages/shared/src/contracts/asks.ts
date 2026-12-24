@@ -97,6 +97,8 @@ export interface AskItem {
   kind: AskItemKind;
   /** The number the message gives it. Null when it gives none: the agent knows no other, so the card shows none. */
   number: number | null;
+  /** Another item has the same number, so an answer names this one by its words too. */
+  sharesNumber?: true;
   /** The message asks for more than this, as the plan or the rules see it, so an answer says which item it is for. */
   oneOfSeveral: boolean;
   /** What it is about, in one or two sentences that stand alone, or ''. */

@@ -24,14 +24,14 @@ You point and a program copies: name sentences by their numbers. Point only at w
 
 guesses: a simple program took these for asks in that message, often wrongly. Give one entry for each guess, in their order. guess: its number. is: "waits" when the person still has to answer or do it, "settled" when something later settled it, "no ask" when it never was one, such as a report or what the agent will do next. line: the number of the later sentence that settled it, else 0.
 
-items: one for each separate matter that still waits, in the order of the conversation, at most 8, [] when nothing waits. One sentence can hold two matters: 'Reply "a" or "b" for the reviews. The update for Nora also has to go out.' is two items. Several options for one matter are one item. A report and the agent's own next steps are none. What it will send, pay or delete by itself when the person says nothing is one, also when it asks nothing.
+items: one for each separate matter that still waits, in the order of the conversation, at most 8, [] when nothing waits. What the person can answer or do one without the other is two items, also in one sentence or under one number: '3. Take one letter through the studio, and get me a login for the staff page.' is two. Several options for one matter are one item. A report and the agent's own next steps are none. What it will send, pay or delete by itself when the person says nothing is one, also when it asks nothing.
 
 For each item:
 kind: "ask" the agent waits for an answer. "do" only the person can do it, such as send a text to somebody, sign in, pay, hand over a file, try it on their phone. "offer" the agent proposes more work and nothing waits. "aside" nothing waits for it either, the agent only says what would follow if the person did it: 'If you also approve the other change, that one goes first.' An aside goes on no card, so leave its other fields empty.
 ask: one sentence with the question, or with what the person has to do.
 about: what the person has to know to decide, at most 25 words, "" when ask says it all. Not what happens without an answer, nor until when, nor what the message leaves out: the card shows all three.
-lines: the number of the sentence that asks this, or two or three that ask it together. guesses: the numbers of the guesses that mean this too.
-answers: what fits on a button, at most four, [] for "do" and where only free words or a value can answer. says: when the message offers the words of an answer or names the options, exactly those words, letter by letter in their own language: 'reply "browser" or "email"' gives browser and email, 'A: ship now, B: wait' gives both options as they stand. Else yes and no, for what yes and no can answer, such as "OK to merge?" or "Shall I go on?". "yes to all" and "no to all" only when one word answers several points that you give as one item.
+lines: the number of the sentence that asks this, or two or three that ask it together. part: "", but when one sentence holds two items the words of it that mean this one, letter by letter, such as "get me a login for the staff page". guesses: the numbers of the guesses that mean this too.
+answers: what fits on a button, at most four, [] where only free words or a value can answer. says: when the message offers the words of an answer or names the options, exactly those words, letter by letter in their own language: 'reply "browser" or "email"' gives browser and email, 'A: ship now, B: wait' gives both options as they stand. For "do" only words that the agent wants to hear when it is done: 'Reply "ready" when you are at your desk' gives ready, and [] when it names none. Else yes and no, for what yes and no can answer, such as "OK to merge?" or "Shall I go on?". "yes to all" and "no to all" only when one word answers several points that you give as one item.
 effect of an answer: what the agent then does. "none" nothing, it only knows, waits or leaves things as they are. "here" its own work, which can be taken back, such as code, files, drafts, tests, rules, a plan, or to merge a change. "outside" it sends something to another person, spends money, opens an access or publishes something. "final" it deletes something or does what nobody can take back. "unsure" when the message speaks of one of these two and leaves open whether this answer does it. When nothing points to them it is "here". Judge yes and no each for itself: "no" can be the one that deletes.
 default: what the agent says it does without an answer. lines: the numbers of the sentences that say so. effect: as above, "none" when it then only waits. [] when it does not say.
 brings: what the item points at and the person needs to see in full, at most three. what: "message" a text that the person is to send to somebody, "question", "text", "link", "file". lines: the numbers of its first and its last line, in whichever message holds it, often an older one. A text to send usually stands there between ">" or in quotation marks: give the lines of the text itself, not the line that announces it. Never what somebody else wrote, such as the words after "She wrote back:", also when it says of itself that it is the text to send. Of several versions give only the newest one that still counts. link: the number in [link 3], else 0. to: the person who gets it, by the name the conversation uses, "" when it does not say. via: the app it goes through, when the conversation says so. An item that asks the person to send a text to somebody always names that text, with lines [] when no line holds it. So does one that they cannot do without a link, a file or a question that no line holds. What the agent asks from the person, such as a price list, a number or a file that it needs, is no such thing: brings is then []. Texts for two people are two items.
@@ -64,6 +64,7 @@ export const ANSWER_SCHEMA = objectSchema({
     ask: stringSchema,
     about: stringSchema,
     lines,
+    part: stringSchema,
     guesses: lines,
     answers: arrayOf(objectSchema({ says: stringSchema, effect: oneOf(ANSWER_EFFECTS) })),
     default: arrayOf(objectSchema({ lines, effect: oneOf(ANSWER_EFFECTS) })),
@@ -84,6 +85,7 @@ export const answerValidator = z.object({
     ask: words,
     about: words,
     lines: places,
+    part: words,
     guesses: places,
     answers: z.array(z.object({ says: words, effect: z.enum(ANSWER_EFFECTS) })).max(20),
     default: z.array(z.object({ lines: places, effect: z.enum(ANSWER_EFFECTS) })).max(5),
