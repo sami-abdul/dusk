@@ -241,7 +241,9 @@ export function asSaid(sight: Sight, known: Known): Said {
     // A title that names it speaks for it also where it has all of the project by now.
     const places = joinPlaces(laid.parts.flatMap((part) => part.places));
     const group = keyOf(groups.get(laid)!);
-    const foundIn = [...new Set(laid.parts.flatMap(groupsOf))].filter((other) => other !== group);
+    // One that the look has no row for was found somewhere too. A group that the person named can be there by two keys, and is one.
+    const last = row ? undefined : sayings.get(one!.group)?.key;
+    const foundIn = [...new Set([...laid.parts.flatMap(groupsOf), ...(last === undefined ? [] : [last])])].filter((other) => other !== group && ids.of.get(other) !== groups.get(laid));
     return { name, namedBy: row?.namedBy ?? one!.namedBy, others, group, ...(foundIn.length ? { foundIn } : {}), threads: [...threads].sort((a, b) => isOwn(b) - isOwn(a)), places };
   };
   const isBare = ({ threads, places }: Things) => threads.length + places.length === 0;

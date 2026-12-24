@@ -2,7 +2,7 @@ import type { z } from 'zod';
 import type { WorkstreamsFinding } from '../../types.js';
 import { Answering, answerSchema, type Answered } from './answer.js';
 import type { Work, WorkFacts } from './facts.js';
-import { joinPlaces, keysOf, without } from './kept.js';
+import { joinPlaces, keysOf, placeKey, without } from './kept.js';
 import { keeping, layOver, unsentOf, type LastList } from './last.js';
 import { nameKey, plainKey } from './names.js';
 import { asking, type Asked } from './question.js';
@@ -84,6 +84,8 @@ function asFound({ sorted, from }: Pick<Answered, 'sorted' | 'from'>, before: So
   /** The new row that each one from before went into, and the threads that the plan put into another one. */
   const wentTo = new Map<SortedWorkstream, SortedWorkstream>();
   const put = new Set<string>();
+  /** The places that one of them shared with others before, and has alone by the person's word. */
+  const given = new Set<string>();
   /** The groups that each thread and each place was in before. */
   const stoodIn = Map.groupBy([
     ...before.groups.flatMap(({ key: group, threads }) => threads.map((key) => ({ key, group }))), ...before.workstreams.flatMap((one) => keysOf(one).map((key) => ({ key, group: one.group }))),
@@ -97,6 +99,13 @@ function asFound({ sorted, from }: Pick<Answered, 'sorted' | 'from'>, before: So
     const theirs = its.filter((one) => was(one) || isAlone).flatMap(keysOf).filter((key) => !found.has(key));
     const left = without(row, new Set(theirs));
     if (!keysOf(left).length) return [];
+    // A repository that it shared, and that they gave to it alone, is as it was found again. So whose it was has it again too.
+    const had = new Map(joinPlaces(bases.flatMap(({ places }) => places)).map((place) => [placeKey(place), place]));
+    left.places = left.places.map((place) => {
+      const old = place.given && place.part?.by !== 'chosen' ? had.get(placeKey(place)) : undefined;
+      if (old) given.add(placeKey(place));
+      return old ?? place;
+    });
     // What they moved is where it was found, unless the plan made one of it and something from another group, such as the one
     // where it is now. What they wrote about a group brings a row there too, and that is no change of the row.
     const [home, ...more] = new Set(bases.map(({ group }) => group));
@@ -110,7 +119,7 @@ function asFound({ sorted, from }: Pick<Answered, 'sorted' | 'from'>, before: So
     for (const ref of now.threads) if (!found.has(ref)) put.add(ref);
     return [now];
   });
-  const placed = new Set(rows.flatMap(keysOf));
+  const placed = new Set(rows.flatMap(keysOf).filter((key) => !given.has(key)));
   const gone = before.workstreams.flatMap((one): SortedWorkstream[] => {
     const row = wentTo.get(one);
     if (!row) return [{ ...one, threads: one.threads.filter((ref) => !put.has(ref)) }];

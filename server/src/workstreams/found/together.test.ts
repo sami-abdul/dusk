@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { busy, but, type Ids } from '../../__tests__/made-up-plan.js';
-import { apart, row as project, source, thread } from '../../__tests__/made-up-work.js';
+import { apart, pull, reviews, row as project, source, thread } from '../../__tests__/made-up-work.js';
 import { pass, Plan } from '../../__tests__/picked-plan.js';
 import { Store } from '../../db.js';
 import type { WorkstreamsChanged } from '../../types.js';
@@ -42,6 +42,11 @@ async function begin(...lines: Parameters<typeof thread>) {
   from.now({ machines: [{ ...one, threads: [...one.threads, thread(...lines)] }] });
   found.noticed();
   await pass(MINUTE);
+}
+/** The person gives a thread another title in T3, or closes it. The next look finds it so. */
+function alter(id: string, to: { title?: string; settled?: boolean }) {
+  const { machines: [one] } = from.facts();
+  from.now({ machines: [{ ...one, threads: one.threads.map((its) => (its.id === id ? { ...its, ...to } : its)) }] });
 }
 /** The person has the plan sort again, and it says this. */
 async function ask(say: (ids: Ids) => unknown) {
@@ -222,12 +227,47 @@ describe('what the person changes in a list that a plan sorted', () => {
     await begin('pf', 'Northwind: Audit', { id: 'audit', made: 1 });
     found.change(id('Audit'), { groupId: group('Retail') });
     const now = picture();
-    const { machines: [one] } = from.facts();
-    from.now({ machines: [{ ...one, threads: one.threads.map((its) => (its.id === 'audit' ? { ...its, title: 'Northwind: Reports' } : its)) }] });
+    alter('audit', { title: 'Northwind: Reports' });
     await begin('home', NEWS[0], { made: 1 });
     expect(names()).toEqual({ ...SORTED, Retail: ['Audit', 'Newsletter', 'Online shop'] });
     expect(picture()).toEqual(now);
     await stands(now);
+  });
+
+  it.each([
+    ['one that they moved', (audit: string) => found.change(audit, { groupId: group('Contoso') }), 'Audit'],
+    ['a duplicate of one there', (audit: string) => found.merge(audit, id('Newsletter')), 'Newsletter'],
+  ])('takes nothing of it along either once the threads of the larger one are closed: %s', async (_what, change, holder) => {
+    found.stop();
+    await live(busy(), (all) => all.same());
+    await begin('pf', 'Northwind: Audit', { id: 'audit', made: 1 });
+    const reports = id('Reports');
+    change(id('Audit'));
+    const its = row(holder);
+    alter('audit', { title: 'Northwind: Reports' });
+    await begin('home', NEWS[0], { made: 1 });
+    alter('reports', { settled: true });
+    await begin('home', NEWS[1], { made: 1 });
+    for (let i = 0; i < 2; i++) {
+      expect([row(holder), row('Reports')]).toMatchObject([{ id: its.id, groupId: group('Contoso'), counts: its.counts }, { id: reports, groupId: group('Northwind') }]);
+      await restart();
+    }
+  });
+
+  it('gives a repository back to the one that had it when they take its move back after another answer', async () => {
+    const { machines: [one], board: [platform] } = busy();
+    found.stop();
+    // A pull request that nothing else names is with whoever has the repository.
+    await live(busy({
+      machines: [{ ...one, threads: [...one.threads, thread('pa', 'Northwind: Reports', { made: 3 })] }], board: [platform, reviews([pull('northwind/patient-app', 9, 'Start faster', true)])],
+    }), (all) => all.same());
+    const before = picture();
+    const { undo } = found.move('repository:github.com/northwind/patient-app', { workstreamId: id('Reports') });
+    expect([row('Patient app').counts.pullRequests, row('Reports').counts.pullRequests]).toEqual([0, 1]);
+    await ask((all) => all.same());
+    found.undo(undo!);
+    expect(picture()).toEqual(before);
+    await stands(before);
   });
 
   it('comes back with all that it had, whatever the plan said since', async () => {
@@ -290,6 +330,42 @@ describe('what the plan says of one that the person changed', () => {
     expect(picture()).toEqual(before);
   });
 
+  it('takes no larger one along that was found beside it, and both stand', async () => {
+    for (const title of ['Taxes 2026', 'Lisbon trip', 'Lisbon trip', 'Lisbon trip']) await begin('home', title, { made: 1 });
+    const [taxes, lisbon] = ['Taxes 2026', 'Lisbon trip'].map(id);
+    found.change(taxes, { groupId: group('Northwind') });
+    await ask((all) => but(all, [{ name: 'Paperwork', group: all.group('Northwind'), has: all.rows('Taxes 2026', 'Lisbon trip') }]));
+    const its = () => found.answer().workstreams.filter((one) => [taxes, lisbon].includes(one.id)).map((one) => [one.id, one.groupId, one.counts.threads]).sort((a, b) => Number(a[2]) - Number(b[2]));
+    expect(its()).toEqual([[taxes, group('Northwind'), 3], [lisbon, group('Personal'), 4]]);
+    await stands(picture());
+  });
+
+  it('makes nothing one with it either where a title puts its only thread into a workstream of the other client', async () => {
+    const { board, ...rest } = busy();
+    found.stop();
+    await live({ ...rest, board: [...board, project('linear:linearProjects', 'Winter sale', 'Contoso', [['CO-1', 'Pick the goods']])] }, better);
+    await begin('pf', 'Northwind: Audit', { id: 'audit', made: 1 });
+    found.change(id('Audit'), { groupId: group('Retail') });
+    alter('audit', { title: 'Northwind: Reports' });
+    await begin('home', NEWS[0], { made: 1 });
+    const now = picture();
+    await ask((all) => but(all, [{ name: 'Winter sale', group: all.group('Retail'), has: all.rows('Winter sale', 'Audit') }]));
+    expect(picture()).toEqual(now);
+    await stands(now);
+  });
+
+  it('makes one of it and another in a group that has another name and titles with that', async () => {
+    for (const title of ['Budget', 'Rent']) await begin('home', `Money / ${title}`, { made: 1 });
+    await ask((all) => all.same());
+    found.changeGroup(group('Money'), { name: 'Finances' });
+    found.change(id('Lisbon trip'), { groupId: group('Finances') });
+    alter('lisbon', { title: 'Finances / Lisbon trip' });
+    for (const title of ['Loans', 'Savings']) await begin('home', `Finances / ${title}`, { made: 1 });
+    await ask((all) => but(all, [{ name: 'Lisbon trip', group: all.group('Finances'), has: all.rows('Lisbon trip', 'Loans') }]));
+    expect(names().Finances).toEqual(['Budget', 'Lisbon trip', 'Rent', 'Savings']);
+    await stands(picture());
+  });
+
   it('makes nothing one with it where only their word has it in the group of another client', async () => {
     const [before, shop, home] = [picture(), id('Online shop'), group('Retail')];
     for (const isLater of [false, true]) {
@@ -311,8 +387,7 @@ describe('what the plan says of one that the person changed', () => {
     const billing = id('Billing');
     found.change(billing, { pinned: true });
     // Its thread is about all of the client by now, so no look finds it.
-    const { machines: [one] } = from.facts();
-    from.now({ machines: [{ ...one, threads: one.threads.map((its) => (its.id === 'billing' ? { ...its, title: 'Northwind HQ' } : its)) }] });
+    alter('billing', { title: 'Northwind HQ' });
     await begin('pf', 'Why is the export slow?', { id: 'slow', made: 1 });
     expect(row('Billing')).toMatchObject({ id: billing, pinned: true, counts: { threads: 1 } });
     const others = () => found.answer().workstreams.map((its) => its.id).sort();
