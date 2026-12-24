@@ -42,7 +42,7 @@ The item of the button SHALL stay open when the words beside it surely move it: 
 
 When nobody can read them, a card with one item SHALL close by its button, and a card with several SHALL stay open. When Dusk stops while they are read, the card SHALL stay and say which words keep it. On a linked computer they SHALL be read after the next start, and the card SHALL go by that.
 
-A button SHALL count from when the person pressed it, and words from when they typed them, also when both waited for a connection. So words that were typed after a press can move its item, and a press after them stands.
+Words that the person typed after a press SHALL be able to move its item, and a press that they made after the words SHALL stand, also when both waited for a connection.
 
 Of what the person types on an item itself, the first line SHALL be about that item. When only a later line moves something else, the item SHALL be answered, and the words SHALL be read as above.
 

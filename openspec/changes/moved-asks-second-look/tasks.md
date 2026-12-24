@@ -7,7 +7,7 @@
 - [x] 1.5 An item that was answered and then moved in one message stands open under its new day
 - [x] 1.6 Words by themselves can move an item that a button had answered
 - [x] 1.7 When Dusk stops while such words are read, the card stays and says why. Those of a linked computer are read after the start
-- [x] 1.8 A press counts from when it was made, so words typed after it can move its item when both waited for a connection
+- [x] 1.8 Words typed after a press can move its item, also when both waited for a connection
 
 ## 2. The day
 

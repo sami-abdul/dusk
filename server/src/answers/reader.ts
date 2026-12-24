@@ -1242,10 +1242,9 @@ export class AnswerReader {
     const all = itemsOf(card);
     // Who gives an item that they had settled another day, takes the answer back, also one that they pressed in the same message.
     const isNewer = ({ index, mark }: AskItem) => !items[index] || one.beside?.pressed.has(mark) ||
-      // A press that waited for a connection counts from when they pressed, as in the question to the plan.
-      Date.parse(revisions[index] ?? items[index].answeredAt) <= Date.parse(one.writtenAt);
-    const isTakenBack = (item: AskItem) => said[item.mark]?.settled === 'again' && (items[item.index]?.by === 'words' || isNewer(item));
-    const again = all.filter((item) => isTakenBack(item) || (said[item.mark]?.settled === 'moved' && isNewer(item)));
+      // A press that was there before the words went out is older than they are, also when both waited for a connection.
+      Date.parse(revisions[index] ?? items[index].answeredAt) <= Math.max(Date.parse(one.writtenAt), Date.parse(one.sentAt));
+    const again = all.filter((item) => said[item.mark]?.settled === 'again' || (said[item.mark]?.settled === 'moved' && isNewer(item)));
     if (!isByRule && card.status !== 'open' && card.status !== 'snoozed') {
       if (!again.length || !isClosedByWords(card)) return;
       this.reopen(card, again, one.writtenAt);

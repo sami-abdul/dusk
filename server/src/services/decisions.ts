@@ -557,10 +557,10 @@ export function validateAndComposeDecisions(
 
     if (line) summaryLines.push(line);
 
-    // It counts from when it was pressed, as words count from when they were typed. The time of its arrival would put it behind words
-    // that the person typed after it, when both waited for a connection.
+    // Words that are read for it are from when it was pressed, and a later press would count more than they do.
     const before = Date.parse(previous.revisions[d.index] ?? '') || 0;
-    selected.revisions[d.index] = pressedAt === null ? nowIso : new Date(Math.min(answeredAtMs, Math.max(pressedAt, before + 1))).toISOString();
+    selected.revisions[d.index] = (payload.mayMove || payload.toRead?.includes(d.index)) && pressedAt !== null
+      ? new Date(Math.min(answeredAtMs, Math.max(pressedAt, before + 1))).toISOString() : nowIso;
     if (!payload.moved?.includes(d.index) && d.choice !== 'hold' && !d.awaitOperator && !(d.choice === 'offered' && d.offered === 'missing')) {
       selected.items[d.index] = {
         choice: d.choice,
