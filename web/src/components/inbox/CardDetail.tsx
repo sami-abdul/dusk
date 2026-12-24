@@ -1029,6 +1029,9 @@ export function CardDetail({
   const closed = closedReason(card.resolutionNote);
   // The agent no longer waits for this one, so an opened card would close again at once.
   const over = card.status === 'done' && (card.metadata.closedByThread as { note?: string } | undefined)?.note === card.resolutionNote;
+  const failure = card.metadata.failure as RunFailure | undefined;
+  /** A reply gives a run that stopped a new start. While the limit that stopped it holds, that one would stop too. */
+  const startsAgain = card.kind === 'failed_run' && !(Date.parse(failure?.limitEndsAt ?? '') > nowMs);
   const headerDoneBusy = actions.isBusy('header:done');
   const headerSnoozeBusy = actions.isBusy('header:snooze');
   const headerPriorityBusy = actions.isBusy('header:priority');
@@ -1402,7 +1405,6 @@ export function CardDetail({
             renderFooter={(message) => {
               if (message.variant !== 'ask') return undefined;
               const blocks: ReactNode[] = [];
-              const failure = card.metadata.failure as RunFailure | undefined;
               // The words of its agent do not say that T3 stopped the run after them, nor why.
               const reason = card.askMessageId && failure?.reason ? clipLine(failure.reason.split('\n', 1)[0], 300) : null;
               if (card.metadata.runFailed || reason) {
@@ -1850,7 +1852,9 @@ export function CardDetail({
                     ? 'Ask the agent to revise the draft'
                     : showDecisions
                       ? 'Add a note, or answer in your own words'
-                      : undefined
+                      : startsAgain
+                        ? 'Reply to start the agent again'
+                        : undefined
               }
             />
           </div>}
