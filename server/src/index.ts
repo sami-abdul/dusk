@@ -63,7 +63,6 @@ import {
   DISPATCH_MATCH_MS,
   checkLiveT3ThreadAskState,
   checkThreadExclusionStatus,
-  forgetKeptThreads,
   t3DraftCheck,
   type DispatchedReplyRecord,
   type DraftCheck,
@@ -106,6 +105,7 @@ import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from
 import { readableText } from './long-texts.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
 import { askVersions, tidyingProblem } from './services/automation-llm.js';
+import { isImplicitReferenceApproval, ownDefault } from './services/decision-policy.js';
 import { listTidyingPlans, MaintenancePlanner, roomsIn } from './services/maintenance-plans.js';
 import {
   extractDecisionProgress,
@@ -169,7 +169,7 @@ import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProbl
 import { SyncEngine } from './sync.js';
 import { askedWords, isGitName, type AboutResponse } from '@dusk/shared';
 import type {
-  CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, WorkstreamSource,
+  CommsItem, HealthResponse, InboxCard, NeedsOperatorItem, RuntimeConfig, ThreadMessageItem, WorkstreamSource,
 } from './types.js';
 import { registerAlertRoutes } from './alert-routes.js';
 import { commandOf, folderOf, isBeingUpdated, readBuildId, readVersion } from './build-info.js';
@@ -209,6 +209,13 @@ const olderPage = {
 function cardItemsMatch(card: InboxCard, hashes: readonly string[]): boolean {
   return card.items.length === hashes.length && card.items.every((item, i) => hashDecisionItem(item) === hashes[i]);
 }
+
+/**
+ * Whether an answer to the default of these items is for the one the person saw. The words of a default that names no
+ * step are not in `hashDecisionItem`, by which older answers are kept.
+ */
+const sameOwnDefaults = (now: readonly NeedsOperatorItem[], seen: readonly NeedsOperatorItem[], taken: readonly number[]): boolean =>
+  taken.every((index) => now[index] && ownDefault(now[index])?.text === ownDefault(seen[index])?.text);
 
 export { isAuthFollowUp } from './collectors/t3.js';
 
@@ -762,6 +769,18 @@ export async function createApp(opts?: {
     }
   }
 
+  /**
+   * Notes that a person answers T3's own question in this thread. From then on the thread is theirs. Call it before
+   * the answer leaves, because T3 may have it without saying so.
+   */
+  function noteAnswered(threadId: string, answeredAt: string): void {
+    try {
+      store.noteAnsweredThread(threadId, answeredAt);
+    } catch (err) {
+      console.warn('[t3] could not note an answered thread:', err);
+    }
+  }
+
   type ThreadDraft = {
     /** Null for a card of an older version, which does not name its draft. */
     id: string | null; threadId: string; sourceMessageId: string | null; contact: string; channel: string; fullText: string;
@@ -1008,6 +1027,8 @@ export async function createApp(opts?: {
     card: InboxCard,
     opts: {
       selectedIndices?: number[];
+      /** Those of them whose default the answer takes or approves. */
+      defaultsTaken?: number[];
       checkAllItems?: boolean;
       rejectAppendedItems?: boolean;
       confirmSent?: boolean;
@@ -1105,7 +1126,8 @@ export async function createApp(opts?: {
       for (const idx of opts.selectedIndices) {
         const expected = card.items[idx];
         const current = liveItems[idx];
-        if (!expected || !current || hashDecisionItem(current) !== hashDecisionItem(expected)) {
+        if (!expected || !current || hashDecisionItem(current) !== hashDecisionItem(expected) ||
+            (opts.defaultsTaken?.includes(idx) && !sameOwnDefaults(liveItems, card.items, [idx]))) {
           const itemNum = expected?.itemNumber ?? idx + 1;
           reply.code(409).send({
             error: `Item ${itemNum} changed in T3 before dispatch; refresh and review before sending.`,
@@ -2379,9 +2401,8 @@ export async function createApp(opts?: {
   // Manual sync trigger
   app.post('/api/sync', async (req) => {
     const { everything } = z.object({ everything: z.boolean().optional() }).parse(req.body ?? {});
-    if (everything) forgetKeptThreads(config);
     catalogService.invalidate();
-    const snap = await sync.syncNow(false);
+    const snap = await sync.syncNow(false, { everything });
     return snap;
   });
 
@@ -2805,6 +2826,7 @@ export async function createApp(opts?: {
             detail: err instanceof Error ? err.message : String(err),
           });
         }
+        if (isNativeRuntimeReq) noteAnswered(card.threadId, sentAt);
         const res = aboutSent
           ? await postNote(card.threadId, finalMessage, dispatchId, openTry(prior))
           : outcomeOf(await environments.localReply(card.threadId, finalMessage, named ? { ids } : {}));
@@ -2990,6 +3012,9 @@ export async function createApp(opts?: {
       }
       const decideRequestKey = clientRequestKey(body.clientRequestId, 'decide', id);
       const expectedItemHashes = card.items.map((it) => hashDecisionItem(it));
+      const defaultsTaken = body.decisions
+        .filter(({ choice, awaitOperator, expectedDefaultAction }) => choice === 'default' || (awaitOperator && expectedDefaultAction))
+        .map(({ index }) => index);
       const composed = validateAndComposeDecisions(card, body, uploadsDir);
       if (!composed.ok) {
         return arrived ? finished() : reply.code(composed.status).send({ error: composed.error });
@@ -3043,6 +3068,7 @@ export async function createApp(opts?: {
           !retry?.messageId &&
           (await blockStaleLiveT3Ask(reply, card, {
             selectedIndices: body.decisions.map(({ index }) => index),
+            defaultsTaken,
             checkAllItems: body.decisions.length === 0,
             rejectAppendedItems: composed.allResolved,
           }))
@@ -3055,7 +3081,8 @@ export async function createApp(opts?: {
         if (
           beforeDispatch?.threadId !== card.threadId ||
           beforeDispatch.status !== 'open' ||
-          !cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes)
+          !cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes) ||
+          !sameOwnDefaults(beforeDispatch.items, card.items, defaultsTaken)
         ) {
           return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
         }
@@ -3136,8 +3163,8 @@ export async function createApp(opts?: {
       // Guard post-dispatch state update: only record progress or close if the same ask is still active
       // and the card is not a live native T3 runtime request.
       const freshCard = store.getCardById(card.id);
-      const progress = freshCard && !freshCard.metadata.t3RuntimeRequest && stillShows(freshCard, card)
-        ? progressFor(freshCard) : null;
+      const progress = freshCard && !freshCard.metadata.t3RuntimeRequest && stillShows(freshCard, card) &&
+        sameOwnDefaults(freshCard.items, card.items, defaultsTaken) ? progressFor(freshCard) : null;
       const stillSameAsk = progress?.ok === true;
       let resolvedNow = false;
       if (freshCard && stillSameAsk) {
@@ -3273,6 +3300,10 @@ export async function createApp(opts?: {
         for (const idx of pendingIndices) {
           const item = card.items[idx];
           const itemNum = item.itemNumber ?? idx + 1;
+          // This route takes every default at once and need not say which words the person saw. The card does.
+          if (ownDefault(item) || isImplicitReferenceApproval(item.ask)) {
+            return reply.code(400).send({ error: `Item ${itemNum} needs a press of its own. Open the card to answer it.` });
+          }
           const exp = expectedByIdx.get(idx);
           const hasCompleteExpectedSnapshot = Boolean(
             exp &&
@@ -4457,6 +4488,7 @@ export async function createApp(opts?: {
         releaseClaim();
         return held;
       }
+      noteAnswered(threadId, new Date().toISOString());
       const respondRes = await mcpClient.callTool<Record<string, unknown>>(
         't3_pending_request',
         { action: 'respond', threadId, requestId, answers },
