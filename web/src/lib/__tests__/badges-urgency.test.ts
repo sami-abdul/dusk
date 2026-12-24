@@ -1,6 +1,5 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { resolveWorkspaceFilter } from '@/App';
 import { InboxQueue } from '@/components/inbox/InboxQueue';
 import { WorkstreamsView } from '@/components/WorkstreamsView';
 import {
@@ -15,6 +14,7 @@ import {
 } from '../badges';
 import { groupCommsPeople, isPendingDraft, isWaitingOnOperator, normalizeChannelGroup } from '../comms';
 import { countTabs, listPeople, readDirectory } from '../comms-people';
+import { resolveFilter } from '../groups';
 import { T3State } from '../open-in-t3';
 import { t3State } from './t3-state';
 import type {
@@ -393,11 +393,9 @@ describe('live workspace and queue rendering', () => {
     const previous = makeSnapshot({ workspaces: [{ id: 'old', label: 'Previous' }, { id: 'ws-beta', label: 'Beta' }],
       cards: [card], comms: [comm] });
     const next = makeSnapshot({ cards: [{ ...card, workspace: 'ws-alpha' }], comms: [{ ...comm, workspace: 'ws-beta' }] });
-    expect(resolveWorkspaceFilter('old', next.workspaces)).toBe('all');
-    expect(resolveWorkspaceFilter('ws-beta', next.workspaces)).toBe('ws-beta');
-    expect(resolveWorkspaceFilter('all', next.workspaces)).toBe('all');
-    expect(resolveWorkspaceFilter('old', undefined)).toBe('old');
-    expect(resolveWorkspaceFilter('old', [])).toBe('all');
+    expect(['old', 'ws-beta', 'all'].map((chosen) => resolveFilter(chosen, next))).toEqual(['all', 'ws-beta', 'all']);
+    // Until the server has answered, what was chosen stays.
+    expect(resolveFilter('old', null)).toBe('old');
     writeScopedDraft(scopedDraftKey('old', 'card-draft', card.id), 'Unsent reply', 'v1');
     writeScopedDraft(scopedDraftKey('old::draft', 't3-user-input', 'question'), 'Choice', 'v1');
     writeScopedDraft(scopedDraftKey('old', 'comms-revision', comm.id), 'Revise this', 'v1');

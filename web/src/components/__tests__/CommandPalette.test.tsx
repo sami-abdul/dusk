@@ -165,7 +165,7 @@ describe('the command palette', () => {
 
   it('names what is behind a command in plain words', async () => {
     await open([]);
-    expect(shown().act_settings).toMatchObject({ label: 'Settings', sublabel: 'Alerts, your phone, workspaces, and the plan that tidies your inbox' });
+    expect(shown().act_settings).toMatchObject({ label: 'Settings', sublabel: 'Alerts, your phone, groups, and the plan that tidies your inbox' });
     expect(shown().act_history).toMatchObject({ label: 'Open recent activity', sublabel: 'What you sent, changed and closed' });
     expect(shown().act_sync).toMatchObject({ label: 'Check everything now', sublabel: 'Read T3, your trackers and your messages again' });
   });
@@ -211,13 +211,15 @@ describe('the command palette', () => {
     expect(Object.keys(shown())).toEqual(['Pay for the checkout redesign', 'Checkout redesign', 'Send the letter']);
   });
 
-  it('lists the open cards as the Inbox does, and finds them by the ID of a workspace without a name', async () => {
+  it('lists the open cards as the Inbox does, and finds them by the name of their group', async () => {
     const cards = [
-      card('Older', 'open', { workspace: 'side-lab', askCreatedAt: '2026-12-10T09:00:00.000Z' }),
-      card('High', 'open', { workspace: 'side-lab', priority: 'high', askCreatedAt: '2026-12-11T09:00:00.000Z' }),
+      card('Older', 'open', { groupId: 'group_h', askCreatedAt: '2026-12-10T09:00:00.000Z' }),
+      card('High', 'open', { groupId: 'group_h', priority: 'high', askCreatedAt: '2026-12-11T09:00:00.000Z' }),
+      card('Of another group', 'open'), card('Of no group', 'open', { groupId: null }),
     ];
-    await open([], [], { cards });
-    await typeWords('side-lab');
+    const contexts = [['work', 'Work'], ['group_h', 'Harbor Goods']].map(([contextId, label]) => ({ contextId, label, workspaceIds: [], hidden: false }));
+    await open([], [], { cards, contextVisibility: { contexts } as unknown as DashboardSnapshot['contextVisibility'] });
+    await typeWords('harbor');
     expect(Object.keys(shown())).toEqual(['High', 'Older']);
   });
 
@@ -257,7 +259,7 @@ describe('the command palette', () => {
 });
 
 describe('what a card is found by', () => {
-  it('is what it says, who asks, its machine and workspace, and the issues it is about', () => {
+  it('is what it says, who asks, its machine and group, and the issues it is about', () => {
     const issue = { id: 'i1', issueKey: 'PAY-42', title: 'Retry the payment' } as DashboardSnapshot['trackers'][number];
     const text = cardText(card('Tax rounding', 'done', {
       body: 'Up or down?', sender: 'Dana Reyes', threadTitle: 'Checkout', items: [{ ask: 'Which way?', defaultAction: '', reversible: true, deadlinePkt: null }],
@@ -287,7 +289,7 @@ describe('what a card is found by', () => {
     expect(cardOfThread(cards, 't')?.id).toBe('high');
   });
 
-  it('is not the workspace that an alert is filed under, because an alert names none', () => {
+  it('is not the group that an alert is filed under, because an alert names none', () => {
     expect(cardText(card('Linear does not work', 'open', { source: 'health' }), new Map(), 'Studio')).not.toContain('studio');
   });
 

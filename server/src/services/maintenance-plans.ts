@@ -5,7 +5,7 @@ import type {
 } from '@dusk/shared/types';
 import { modelWindows, planWindows, type T3ProviderLimits, type T3UsageWindow } from '../t3-host/provider-limits.js';
 import type { SubscriptionStatus } from '../types.js';
-import { formatOptionValueLabel, OTHER_AGENT, TURNED_OFF, UNCLEAR, type ProviderCatalogEntry } from './provider-catalog.js';
+import { formatOptionValueLabel, OTHER_AGENT, T3_OWN_PLANS, TURNED_OFF, UNCLEAR, type ProviderCatalogEntry } from './provider-catalog.js';
 
 /**
  * Which T3 subscription runs background tidying. Setup, Settings and the automation service all ask
@@ -18,7 +18,7 @@ import { formatOptionValueLabel, OTHER_AGENT, TURNED_OFF, UNCLEAR, type Provider
  */
 
 /** Drivers the maintenance runner can call (see services/automation-llm.ts). */
-export const MAINTENANCE_DRIVERS = new Set(['claudeAgent', 'claude', 'codex']);
+export const MAINTENANCE_DRIVERS = new Set(['claudeAgent', 'claude', 'codex', 'antigravity']);
 /** Agents that T3 never asks for their usage, so no number is on its way. One may still send its own. */
 const USAGE_NOT_ASKED = new Set(['acpRegistry']);
 /** Below this much room a plan still serves, but ranks after plans with more. */
@@ -27,7 +27,7 @@ export const LOW_ROOM_PCT = 25;
 /** What tidying starts with on a plan, on medium effort, and the family that has another version of it. */
 const OPUS = { id: 'claude-opus-5-6', family: /opus/i };
 const FIRST_MODEL: Partial<Record<string, typeof OPUS>> = {
-  claudeAgent: OPUS, claude: OPUS, codex: { id: 'gpt-6.3-astra', family: /astra/i },
+  claudeAgent: OPUS, claude: OPUS, codex: { id: 'gpt-6.3-astra', family: /astra/i }, antigravity: { id: 'gemini-4-neon', family: /neon/i },
 };
 
 /** Why a plan is left out that `problem` has nothing against. */
@@ -175,17 +175,19 @@ interface FaultInputs extends Pick<PlanInputs, 't3' | 'subscriptions' | 'problem
 export function tidyingFault({ settings, t3, subscriptions, problem, now = Date.now() }: FaultInputs): TidyingFault | null {
   const { enabled, intervalMinutes, provider, model, tasks } = settings;
   if (!t3?.length || !enabled || !intervalMinutes || !provider || !model || !tasks.some((task) => task.enabled)) return null;
-  const quotaOf = (plan: T3ProviderLimits, id: string) => modelQuota(
-    id, now, { driver: plan.driver, enabled: true, status: 'unknown' }, plan, true, subscriptions.find((s) => s.providerId === plan.instanceId)
-  );
+  const facts = (plan: T3ProviderLimits): PlanFacts =>
+    [{ driver: plan.driver, enabled: true, status: 'unknown' }, plan, true, subscriptions.find((s) => s.providerId === plan.instanceId)];
+  const quotaOf = (plan: T3ProviderLimits, id: string) => modelQuota(id, now, ...facts(plan));
+  // T3 may name no models for a plan. Then all there is to go by is the plan as a whole.
+  const canServe = (plan: T3ProviderLimits) =>
+    (plan.models ? plan.models.some((m) => quotaOf(plan, m.id).healthy) : planQuota(now, ...facts(plan)).healthy);
   const picked = t3.find((plan) => plan.instanceId === provider);
   const quota = picked && quotaOf(picked, model);
   if (quota?.healthy) return null;
   return {
     plan: picked && quota
       ? { providerInstanceId: provider, displayName: picked.displayName ?? provider, driver: picked.driver, quota } : null,
-    covered: t3.some((plan) => plan !== picked && MAINTENANCE_DRIVERS.has(plan.driver) &&
-      (plan.models ?? [{ id: '' }]).some((m) => quotaOf(plan, m.id).healthy) && !problem(plan.instanceId)),
+    covered: t3.some((plan) => plan !== picked && MAINTENANCE_DRIVERS.has(plan.driver) && canServe(plan) && !problem(plan.instanceId)),
   };
 }
 
@@ -338,6 +340,8 @@ export interface PlannerDeps {
   settingsUnread?: () => boolean;
   listSubscriptions: () => SubscriptionStatus[];
   problem: PlanInputs['problem'];
+  /** Asks the programs of these plans what only they can say, before `problem` is asked. `fresh` as in `getCatalog`. */
+  look?: (providerInstanceIds: string[], fresh: boolean) => Promise<void>;
   /**
    * Why no plan may run, such as the T3 data folder now being another profile than this inbox's, or
    * null when plans may run. While it names a reason the planner offers no plan.
@@ -388,6 +392,11 @@ export class MaintenancePlanner {
         by, until: Math.min(now + 60_000, ...resets.filter((at) => at > now)),
         fault: tidyingFault({ settings: automation.settings, t3, subscriptions, now, problem: (id) => this.problem(id) }),
       };
+      // Only its program can say some of what speaks against another plan. Such an answer counts from the next time on.
+      if (this.judged.fault?.covered) {
+        const on = t3.filter((plan) => !isOff({ enabled: true }, plan)).map((plan) => plan.instanceId);
+        void this.deps.look?.(on, false).catch(() => {});
+      }
     }
     return this.judged.fault;
   }
@@ -456,7 +465,7 @@ export class MaintenancePlanner {
    * has without any settings is only in its own answer.
    */
   mayHave(providerInstanceId: string): boolean {
-    return MAINTENANCE_DRIVERS.has(providerInstanceId);
+    return T3_OWN_PLANS.has(providerInstanceId);
   }
 
   /** Why tidying cannot start a plan's program on this computer, or null when it can. */
@@ -496,7 +505,7 @@ export class MaintenancePlanner {
    * Every plan tidying can use, and the others with the reason. `live` says whether T3 named them itself
    * just now. When it did not, `notes` says why they may be out of date, or why there are none.
    * `options.fresh` asks T3 again instead of reusing an answer up to a minute old, as after signing in to a
-   * plan there. `options.inUse` is the plan tidying runs on, read once T3 has answered. Never throws.
+   * plan there. `options.inUse` is the plan tidying runs on, read after the last wait. Never throws.
    */
   async candidates(
     options: { fresh?: boolean; inUse?: () => MaintenanceModelConfig | null } = {}
@@ -504,6 +513,9 @@ export class MaintenancePlanner {
     const refused = this.deps.profileProblem?.();
     if (refused) return { candidates: [], leftOut: [], notes: [refused], live: false };
     const { catalog, t3, connected, subscriptions, live } = await this.known(options.fresh === true);
+    // Nothing starts on a plan that is off, or whose program T3 did not find.
+    const on = catalog.providers.filter((entry) => !entry.unused && !isOff(entry, t3?.find((p) => p.instanceId === entry.providerInstanceId)));
+    await this.deps.look?.(on.map((entry) => entry.providerInstanceId), options.fresh === true).catch(() => {});
     const inUse = options.inUse?.() ?? null;
     const { candidates, leftOut: rows } = buildMaintenanceCandidates({
       providers: catalog.providers, t3, connected, subscriptions, problem: (id) => this.problem(id), inUse, now: (this.deps.now ?? Date.now)(),

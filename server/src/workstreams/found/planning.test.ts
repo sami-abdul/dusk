@@ -1,54 +1,19 @@
 import { BRAND } from '@dusk/shared/brand';
 import { workstreamsAnswerSchema } from '@dusk/shared/schemas';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { busy, but, BY_RULES, dataOf, Ids } from '../../__tests__/made-up-plan.js';
+import { busy, but, BY_RULES, type Ids } from '../../__tests__/made-up-plan.js';
 import { facts, source, thread } from '../../__tests__/made-up-work.js';
+import { pass, Plan, SILENT } from '../../__tests__/picked-plan.js';
 import { STARTING_WORKSPACES } from '../../config.js';
 import { Store } from '../../db.js';
-import type { Ask, WhyNot } from './plan.js';
-import type { Sorter } from './planning.js';
+import type { WhyNot } from './plan.js';
 import { FoundWorkstreams, type FoundDependencies } from './service.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const FULL: WhyNot = { reason: 'no_room', note: 'Studio Max is out of room, so it did not sort your work.' };
-const SILENT: WhyNot = { reason: 'no_answer', note: 'Studio Max did not answer in time.' };
 const OFF: WhyNot = { reason: 'off', note: 'Tidying is off, so no plan sorts your work.' };
 const STANDS = { state: 'done', by: 'plan', plan: 'Studio Max', reason: null, note: null };
-const NAMES: Record<string, string> = { studio: 'Studio Max', dana: 'Dana Pro' };
-
-/** A plan that the person picked. It answers when a test has it answer. */
-class Plan implements Sorter {
-  readonly questions: { ids: Ids; signal: AbortSignal; answer: (say: (ids: Ids) => unknown) => void; fail: (why: WhyNot) => void }[] = [];
-  /** The one that is picked, why no plan may sort, and why this one gets no question. */
-  id = 'studio';
-  why: WhyNot | null = null;
-  full: WhyNot | null = null;
-  alone = true;
-  /** What T3 still has to say of the plan before a question goes out. */
-  ready: Promise<void> | null = null;
-
-  picked = () => (this.why ? null : this.id);
-  isPicked = (id: string | null) => !this.why && this.id === id;
-  refusal = () => this.why;
-  byItself = () => this.alone;
-  asking: Sorter['asking'] = ({ onAsk, isCurrent }): Ask => async (text, _schema, validator, signal) => {
-    await this.ready;
-    const why = this.why ?? this.full;
-    if (why) return { ok: false, ...why };
-    if (signal!.aborted || !isCurrent()) return { ok: false, ...SILENT };
-    onAsk(NAMES[this.id]);
-    const ids = new Ids(dataOf(text));
-    return new Promise((resolve) => {
-      this.questions.push({ ids, signal: signal!, answer: (say) => resolve({ ok: true, data: validator.parse(say(ids)), plan: NAMES[this.id] }), fail: (why) => resolve({ ok: false, ...why }) });
-    });
-  };
-
-  /** The question that is out. */
-  get now() {
-    return this.questions.at(-1)!;
-  }
-}
 
 let store: Store;
 let open: FoundWorkstreams[];
@@ -65,12 +30,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** Lets this much time pass, with the work of each look done in between. */
-async function pass(ms = 0) {
-  await vi.advanceTimersByTimeAsync(ms);
-  for (let i = 0; i < 50; i++) await new Promise((resolve) => setImmediate(resolve));
-  await vi.advanceTimersByTimeAsync(0);
-}
 /** A start of the server on what it stored before, with its first look. */
 async function start(from: ReturnType<typeof source>, more: Partial<FoundDependencies> = {}) {
   const noTools = { held: () => ({ configured: [], unavailable: [], workstreams: [], syncedAt: null }), read: async () => undefined };
@@ -240,7 +199,7 @@ describe('the picked plan', () => {
 
   it('waits until every machine answered, or for a minute', async () => {
     const found = await start(source(busy(), { isRead: () => false }));
-    expect(finding(found).state).toBe('never');
+    expect(finding(found).state).toBe('reading');
     await pass(58_000);
     expect(plan.questions).toHaveLength(0);
     await pass(2_000);
@@ -580,7 +539,8 @@ describe('without an answer', () => {
 
     found.changeGroup(id, { hidden: false });
     await pass(MINUTE);
-    expect([found.answer().unsorted, sent()[1]]).toEqual([BY_RULES.Personal.length, ['Work', 'Personal', 'Retail', 'Northwind']]);
+    // With the thread about the printer, which is in no workstream.
+    expect([found.answer().unsorted, sent()[1]]).toEqual([BY_RULES.Personal.length + 1, ['Work', 'Personal', 'Retail', 'Northwind']]);
     plan.now.answer(same);
     await pass();
     expect([found.answer().unsorted, names(found)]).toEqual([0, BETTER]);
@@ -601,7 +561,7 @@ describe('without an answer', () => {
     await pass(MINUTE);
     found.changeGroup(id, { hidden: false });
     await pass(MINUTE);
-    expect([names(found).Personal, found.answer().unsorted]).toEqual([BY_RULES.Personal, 2]);
+    expect([names(found).Personal, found.answer().unsorted]).toEqual([BY_RULES.Personal, 3]);
   });
 
   it('asks for a press once a group is out that the person hid while the question was made', async () => {
