@@ -1325,6 +1325,7 @@ export function useCardReply({
           lane,
           attachments,
           decisions: selections.length > 0 ? selections : undefined,
+          itemNumbers: selections.length > 0 ? card.items.map((item, index) => item.itemNumber ?? index + 1) : undefined,
           remainingAfterDecide:
             selections.length > 0 ? remainingAfter(decision.rows, selections) : undefined,
           preSendMessageIds: knownMessageIdsRef.current.slice(-60),
