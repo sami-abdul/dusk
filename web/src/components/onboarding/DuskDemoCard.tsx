@@ -10,12 +10,14 @@ import {
   SAMPLE_INCOMING,
   SAMPLE_QUESTION,
   SAMPLE_THREAD_COUNT,
-  SIMILAR_NOISE,
   type SampleInboxAction,
   type SampleInboxState,
 } from './sample-inbox';
 
 const CONFETTI = ['#EE6018', '#F59E0B', '#8B5CF6', '#3F5F9A', '#2E8540', '#EE6018', '#F59E0B', '#8B5CF6', '#1F7A8C', '#D97706'];
+
+/** The card that nobody needs. */
+const NOISE = SAMPLE_CARDS.find((card) => card.id === 'teach')!;
 
 const TASK_LABELS = [
   ['approve', 'Approve'],
@@ -118,7 +120,7 @@ export function DuskDemoCard({
   const enter = reduceMotion ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.985 };
   const shown = { opacity: 1, y: 0, scale: 1 };
   const done = completedCount(state);
-  const hiddenCount = state.done.teach ? 1 + SIMILAR_NOISE : 0;
+  const ticked = { ...state.done, teach: state.hidden };
 
   return (
     <div className="onb-float" data-demo-view={state.view}>
@@ -128,18 +130,17 @@ export function DuskDemoCard({
             <div className="onb-float-head">
               <span className="onb-float-serif">Needs you</span>
               <span className="onb-pill" data-tone="brand">
-                {SAMPLE_THREAD_COUNT} running · {3 - done} open
+                {SAMPLE_THREAD_COUNT} running · {Object.values(ticked).filter((one) => !one).length} open
               </span>
             </div>
             <div className="onb-distill" aria-label={`${SAMPLE_THREAD_COUNT} threads, 3 need you`}>
               <span className="onb-distill-dots" aria-hidden="true">
                 {Array.from({ length: SAMPLE_THREAD_COUNT }, (_, i) => {
                   const tone = i === 0 ? 'urgent' : i === 4 ? 'high' : i === 9 ? 'low' : undefined;
-                  const hidden = state.done.teach && (i === 9 || (i >= 5 && i < 5 + SIMILAR_NOISE));
-                  return <span key={i} data-tone={tone} style={{ opacity: hidden ? 0.25 : 1 }} />;
+                  return <span key={i} data-tone={tone} style={{ opacity: state.hidden && i === 9 ? 0.25 : 1 }} />;
                 })}
               </span>
-              <span>{hiddenCount ? `${hiddenCount} noisy updates hidden` : 'Distilled from 12 threads'}</span>
+              <span>{state.done.teach ? '1 noisy thread hidden' : 'Distilled from 12 threads'}</span>
             </div>
             <div className="onb-queue" role="list">
               {SAMPLE_CARDS.map((card, index) => (
@@ -150,7 +151,7 @@ export function DuskDemoCard({
                     data-demo-card={card.id}
                     data-wash={card.level === 'urgent' ? 'urgent' : undefined}
                     data-selected={state.selected === index || undefined}
-                    data-done={state.done[card.id] || undefined}
+                    data-done={ticked[card.id] || undefined}
                     onClick={() => dispatch({ type: 'open', view: card.id })}
                   >
                     <SignalMeter level={card.level} pulse={card.level === 'urgent' && !state.done.approve} className="mt-[3px]" />
@@ -163,9 +164,9 @@ export function DuskDemoCard({
                         {card.title}
                       </span>
                       <span className="onb-row-tags">
-                        <span className="onb-pill" data-tone={state.done[card.id] ? 'ok' : card.level === 'urgent' ? 'urgent' : card.level === 'high' ? 'high' : undefined}>
-                          {state.done[card.id] && <Check aria-hidden="true" />}
-                          {state.done[card.id] ? card.doneTag : card.tag}
+                        <span className="onb-pill" data-tone={ticked[card.id] ? 'ok' : card.level === 'urgent' ? 'urgent' : card.level === 'high' ? 'high' : undefined}>
+                          {ticked[card.id] && <Check aria-hidden="true" />}
+                          {ticked[card.id] ? card.doneTag : card.tag}
                         </span>
                       </span>
                     </span>
@@ -322,28 +323,21 @@ export function DuskDemoCard({
               </span>
               <BackToQueue dispatch={dispatch} />
             </div>
-            <div className="onb-teach">
-              <label htmlFor="onb-demo-rule" className="font-semibold">
-                Why didn&apos;t this need you?
-              </label>
-              <input
-                id="onb-demo-rule"
-                className="onb-input mt-1.5"
-                data-demo-rule
-                value={state.rule}
-                maxLength={160}
-                disabled={state.done.teach}
-                onChange={(e) => dispatch({ type: 'rule', text: e.target.value })}
-              />
-              {state.done.teach && (
+            <div className="onb-teach" aria-live="polite">
+              <div className="font-semibold">{NOISE.title}</div>
+              {!state.hidden ? (
+                <p className="mt-1 text-[var(--ink-secondary)]">All green, as every night. Nothing for you to do.</p>
+              ) : (
                 <motion.p
-                  className="onb-status mt-2"
+                  key={state.done.teach ? 'always' : 'once'}
+                  className="onb-status mt-1.5"
                   data-tone="ok"
                   initial={reduceMotion ? false : { opacity: 0, y: 4 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={spring.moderate}
                 >
-                  <Check aria-hidden="true" /> Hidden. {SIMILAR_NOISE} similar updates stay quiet from now on.
+                  <Check aria-hidden="true" />
+                  {state.done.teach ? 'Hidden from now on. Later cards of this thread go to Closed.' : 'Hidden. The card is in Closed.'}
                 </motion.p>
               )}
             </div>
@@ -357,12 +351,12 @@ export function DuskDemoCard({
                 data-demo-teach
                 data-active={!state.done.teach || undefined}
                 data-ok={state.done.teach || undefined}
-                disabled={!state.rule.trim() || state.done.teach}
-                onClick={() => dispatch({ type: 'teach' })}
+                disabled={state.done.teach}
+                onClick={() => dispatch({ type: state.hidden ? 'teach' : 'hide' })}
               >
                 {state.done.teach ? <Check aria-hidden="true" /> : <EyeOff aria-hidden="true" />}
-                {state.done.teach ? 'Rule saved' : 'Hide and remember'}
-                {!touch && !state.done.teach && <Cap>↵</Cap>}
+                {state.done.teach ? 'Rule saved' : state.hidden ? 'Always hide this thread' : 'Hide'}
+                {!touch && !state.done.teach && <Cap>{state.hidden ? '↵' : 'X'}</Cap>}
               </button>
             </div>
           </motion.div>

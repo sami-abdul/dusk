@@ -101,6 +101,17 @@ export function CardGlassToaster({ onJumpToCard, openCardId, frontRef, offset = 
                   </KeyCap>
                 )}
               </GlassToastAction>
+              {card?.offer && (
+                <GlassToastAction
+                  data-toast-offer=""
+                  className="h-auto! min-h-8 basis-full px-3! py-1.5 leading-[18px] whitespace-normal! pointer-coarse:min-h-11"
+                  onAction={card.offer.onPress}
+                  dismiss={false}
+                  onClick={goBack}
+                >
+                  {card.offer.label}
+                </GlassToastAction>
+              )}
             </div>
           </GlassToast>
         );

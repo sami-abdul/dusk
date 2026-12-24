@@ -490,24 +490,21 @@ describe('Guarding writes from stale tabs', () => {
     expect((await post('/api/cards/login/reply', { message: 'Done', markDone: false })).json().keptOpen).toBe(true);
   });
 
-  it('checks stale versions before any batch or rule mutation and limits learned suppression by workspace and kind', async () => {
+  it('checks stale versions before any change and limits a rule that hides by workspace and kind', async () => {
     seed('target', 'Initial');
     seed('sibling', 'Sibling');
     seed('outside', 'Other', { workspace: 'other' });
     seed('auth', 'Grant', { kind: 'auth_grant' });
     seed('alert', 'Alert', { kind: 'connector_alert' });
-    const hide = { status: 'hidden', rememberRule: { matchField: 'sender', matchValue: 'Inbox', reason: 'test' } };
-    const url = '/api/cards/target/status';
-    expect((await post(url, { ...hide, expectedAskMessageId: 'old' })).statusCode).toBe(409);
+    expect((await post('/api/cards/target/status', { status: 'hidden', expectedAskMessageId: 'old' })).statusCode).toBe(409);
     const batch = { status: 'done', ids: ['target', 'sibling'] };
     expect((await post('/api/cards/batch-status', { ...batch, expectedAskMessageId: 'ask-target' })).statusCode).toBe(409);
     expect((await post('/api/cards/batch-status', { ...batch, expectedAskMessageIds: {
       target: 'ask-target', sibling: null,
     } })).statusCode).toBe(409);
     expect(server.store.listCards('open')).toHaveLength(5);
-    expect(server.store.listRules()).toHaveLength(0);
-    expect((await post(url, { ...hide, expectedAskMessageId: 'ask-target' })).statusCode).toBe(200);
-    expect(server.store.listRules()[0].workspace).toBe('test');
+    const rule = { ruleType: 'suppress', workspace: 'test', matchField: 'sender', matchValue: 'Inbox' };
+    expect((await post('/api/rules', rule)).statusCode).toBe(200);
     expect(server.store.listCards('open').map((card) => card.id).sort()).toEqual(['alert', 'auth', 'outside']);
   });
 

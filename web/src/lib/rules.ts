@@ -1,0 +1,64 @@
+import { KIND_META } from './card-kinds';
+import type { DashboardSnapshot, InboxCard, PreferenceRule } from './types';
+
+/** What a rule that hides cards goes by. */
+export type HideTarget = Pick<PreferenceRule, 'matchField' | 'matchValue'> & { matchName: string | null; workspace: string | null };
+type Workspaces = DashboardSnapshot['workspaces'];
+
+/** " in Work", for a person who has more than one workspace. */
+const inWorkspace = (id: string | null | undefined, workspaces: Workspaces) =>
+  id && workspaces.length > 1 ? ` in ${workspaces.find((one) => one.id === id)?.label ?? id}` : '';
+
+/**
+ * What hides later cards like this one: their thread, or else who they are from. Null for what a rule never
+ * hides, so that nobody misses that something stopped.
+ */
+export function hideTarget({ kind, threadId, threadTitle, sender, workspace }: InboxCard): HideTarget | null {
+  if (kind === 'auth_grant' || kind === 'connector_alert') return null;
+  if (threadId) return { matchField: 'thread_id', matchValue: threadId, matchName: threadTitle, workspace: null };
+  return sender ? { matchField: 'sender', matchValue: sender, matchName: null, workspace } : null;
+}
+
+/** The rule that hides these, once there is one. */
+export const ruleThatHides = (rules: PreferenceRule[], { matchField, matchValue, workspace }: HideTarget): PreferenceRule | undefined =>
+  rules.find((rule) => rule.active && rule.ruleType === 'suppress' && rule.matchField === matchField &&
+    rule.matchValue === matchValue && (rule.workspace == null || rule.workspace === workspace));
+
+/** "from GitHub in Work", for a target that goes by the sender. */
+export const fromWhom = ({ matchValue, workspace }: HideTarget, workspaces: Workspaces): string =>
+  `from ${matchValue}${inWorkspace(workspace, workspaces)}`;
+
+/** What a rule does, as a sentence. */
+export function ruleSentence(rule: PreferenceRule, { cards, workspaces }: Pick<DashboardSnapshot, 'cards' | 'workspaces'>): string {
+  const { matchField, ruleType, priorityOverride } = rule;
+  const value = rule.matchValue.trim();
+  // The name of today, while there is a card that has it.
+  const thread = cards.find((card) => card.threadId === value)?.threadTitle ?? rule.matchName;
+  const which = {
+    thread_id: thread ? `from the thread “${thread}”` : 'from a thread that is gone',
+    sender: `from ${value}`,
+    source: `from the source “${value}”`,
+    keyword: `with the ${/\s/.test(value) ? 'words' : 'word'} “${value}”`,
+    kind: `of the kind “${KIND_META[value as InboxCard['kind']]?.label ?? value}”`,
+  }[matchField];
+  const what = ruleType === 'suppress' ? 'are hidden'
+    : priorityOverride ? `get ${priorityOverride} priority`
+    : `move ${ruleType === 'boost' ? 'up' : 'down'} the list`;
+  return `Cards ${which}${inWorkspace(rule.workspace, workspaces)} ${what}.`;
+}
+
+/** What earlier versions wrote where the person gave no reason. */
+const WRITTEN_BY_DUSK = /^(Prioritized .+ as (urgent|high|normal|low)|Skip items matching ".*")$/;
+/** Why there is this rule, in the words of the person who made it. */
+export const ruleReason = ({ reason }: PreferenceRule): string | null =>
+  reason.trim() && !WRITTEN_BY_DUSK.test(reason.trim()) ? reason.trim() : null;
+
+/** What a change of the rules did to the cards in Open, if anything. */
+export function movedByRules(before: InboxCard[], after: InboxCard[]): string | undefined {
+  const openOnes = (cards: InboxCard[]) => new Set(cards.filter((card) => card.status === 'open').map((card) => card.id));
+  const [were, are] = [openOnes(before), openOnes(after)];
+  const went = [...were].filter((id) => !are.has(id)).length;
+  const back = [...are].filter((id) => !were.has(id)).length;
+  if (went > 0) return `${went === 1 ? '1 card' : `${went} cards`} went to Closed.`;
+  return back > 0 ? `${back === 1 ? '1 card is' : `${back} cards are`} back in Open.` : undefined;
+}

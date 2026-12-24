@@ -3,7 +3,7 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import type { CardStateSnapshot } from '@/lib/api';
 import { moveCards, noticesWithRoom, openCardsWith, prioritizeCard, takeBackLast, takesBackNext } from '@/lib/card-moves';
 import { extractCardToastData } from '@/lib/cardToast';
-import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
+import type { CardStatus, DashboardSnapshot, InboxCard, PreferenceRule } from '@/lib/types';
 
 const card = (id: string, change: Partial<InboxCard> = {}): InboxCard => ({
   id, fingerprint: id, kind: 'decision', workspace: 'northwind', priority: 'normal', basePriority: 'normal', score: 50, status: 'open',
@@ -20,7 +20,8 @@ type Asked = { path: string; ids?: string[]; entries?: CardStateSnapshot[] } & R
 function serve(...cards: InboxCard[]) {
   const kept = new Map(cards.map((one) => [one.id, one]));
   /** The newest rule stands first. */
-  const rules: { id: string; ruleType: string; workspace: string; matchField: string; matchValue: string; active: boolean; createdAt: string }[] = [];
+  const rules: PreferenceRule[] = [];
+  const workspaces = [{ id: 'northwind', label: 'Northwind' }];
   const asked: Asked[] = [];
   /** What goes wrong with the next requests, in turn: no way out, no way back, an answer that breaks off, or the server's own no. */
   const trouble: ('down' | 'lost' | 'cut' | [status: number, error: string] | null)[] = [];
@@ -28,7 +29,7 @@ function serve(...cards: InboxCard[]) {
   const isClosed = ({ status }: InboxCard) => status === 'done' || status === 'hidden';
   /** With only the newest 60 of the closed cards. */
   const snapshot = () => ({
-    syncedAt: '2026-12-24T05:00:00.000Z', counts: {}, pushStatus: {}, voiceStatus: {}, workspaces: [], workstreams: [],
+    syncedAt: '2026-12-24T05:00:00.000Z', counts: {}, pushStatus: {}, voiceStatus: {}, workspaces, workstreams: [],
     projects: [], comms: [], health: [], subscriptions: [], trackers: [], rules: [...rules], recentAudit: [],
     cards: [...[...kept.values()].filter((one) => !isClosed(one)), ...[...kept.values()].filter(isClosed).slice(-60)],
   });
@@ -37,8 +38,16 @@ function serve(...cards: InboxCard[]) {
     const [, , what, id] = path.split('/');
     if (what === 'snapshot') return { body: snapshot() };
     if (what === 'rules') {
-      rules.splice(rules.findIndex((rule) => rule.id === id), 1);
-      return { body: { ok: true, snapshot: snapshot() } };
+      const { matchField, matchValue } = body;
+      const same = rules.find((rule) => (id ? rule.id === id : rule.matchField === matchField && rule.matchValue === matchValue));
+      if (id) rules.splice(rules.indexOf(same!), 1);
+      else if (!same) rules.unshift({ id: `rule-${rules.length + 1}`, active: true, createdAt: new Date().toISOString(), ...body } as PreferenceRule);
+      for (const one of kept.values()) {
+        const hidden = rules.some((rule) => rule.matchField === 'thread_id' && rule.matchValue === one.threadId);
+        if (hidden && one.status === 'open') change(one.id, { status: 'hidden', resolutionNote: 'suppressed_by_rule' });
+        else if (!hidden && one.resolutionNote === 'suppressed_by_rule') change(one.id, { status: 'open', resolutionNote: null });
+      }
+      return { body: { ok: true, rule: same ?? rules[0], snapshot: snapshot() } };
     }
     if (id === 'batch-restore') {
       for (const entry of body.entries ?? []) {
@@ -65,12 +74,8 @@ function serve(...cards: InboxCard[]) {
     }
     if (kept.get(id)!.updatedAt !== body.expectedUpdatedAt) return conflict;
     if (path.endsWith('/priority')) change(id, { priority: body.priority as InboxCard['priority'] });
-    else change(id, body.rememberRule ? { ...moved, resolutionNote: 'suppressed_by_rule' } : moved);
-    if (body.rememberRule) {
-      const { matchField, matchValue } = body.rememberRule as { matchField: string; matchValue: string };
-      rules.unshift({ id: `rule-${rules.length + 1}`, ruleType: 'suppress', workspace: 'northwind', matchField, matchValue, active: true, createdAt: new Date().toISOString() });
-    }
-    return { body: { ok: true, createdRuleId: body.rememberRule ? rules[0].id : undefined, snapshot: snapshot() } };
+    else change(id, moved);
+    return { body: { ok: true, snapshot: snapshot() } };
   };
   vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
     const request: Asked = { path, ...(init?.body ? JSON.parse(String(init.body)) : {}) };
@@ -82,12 +87,16 @@ function serve(...cards: InboxCard[]) {
     const text = JSON.stringify(body);
     return new Response(wrong === 'cut' ? text.slice(0, 40) : text, { status, headers: { 'content-type': 'application/json' } });
   });
-  return { card: (id: string) => kept.get(id)!, change, rules, asked, trouble };
+  return { card: (id: string) => kept.get(id)!, change, rules, workspaces, asked, trouble };
 }
 
 /** The notices on the screen, the newest first, in the words a person reads. */
-const notices = () => toast.toasts().map((one) => [one.title, extractCardToastData(one.data)?.cardTitle, one.description, one.action?.label]
-  .filter(Boolean).join(' | '));
+const notices = () => toast.toasts().map(({ title, description, action, data }) => {
+  const about = extractCardToastData(data);
+  return [title, about?.cardTitle, description, about?.offer?.label, action?.label].filter(Boolean).join(' | ');
+});
+/** Presses what the newest notice offers next. */
+const accept = () => extractCardToastData(toast.toasts()[0].data)!.offer!.onPress();
 const press = (at = 0) => (toast.toasts()[at].action as unknown as { onAction: () => Promise<void> }).onAction();
 /** Presses Z and waits for what comes of it. */
 const pressZ = async (inInbox = true) => {
@@ -156,28 +165,13 @@ describe('moving a card and taking it back', () => {
     expect(notices()).toEqual(['Snoozed until tomorrow at 09:00 | Pick a colour for b | Undo', 'Snoozed until 15:30 | Pick a colour for a | Undo']);
   });
 
-  it('takes the rule of a hidden card away as well, after the card is back', async () => {
-    const dusk = serve(card('a'));
-    const rememberRule = { matchField: 'keyword' as const, matchValue: 'colour', reason: 'noise', workspace: 'northwind' };
-    await moveCards([card('a')], 'hidden', { show, rememberRule });
-    expect(notices()).toEqual(['Hidden | Pick a colour for a | Others like it will be hidden too. | Undo']);
-
-    dusk.trouble.push(null, 'down');
-    await press();
-    expect(notices()).toEqual(['The rule is still there | Pick a colour for a | Dusk does not answer. | Try again']);
-    await press();
-    expect([dusk.card('a').status, dusk.rules]).toEqual(['open', []]);
-    expect(dusk.asked.slice(1).map((one) => one.path)).toEqual(['/api/cards/batch-restore', '/api/rules/rule-1', '/api/rules/rule-1']);
-    expect(notices()).toEqual(['Back in Open | Pick a colour for a']);
-  });
-
-  it('takes a hidden card and its rule back also when the page no longer has the card', async () => {
+  it('takes a hidden card back also when the page no longer has it', async () => {
     const newer = Array.from({ length: 60 }, (_, i) => card(`hidden-${i}`, { status: 'hidden' }));
     const dusk = serve(card('a'), ...newer);
-    await moveCards([card('a')], 'hidden', { show, note: 'Not ours.', rememberRule: { matchField: 'keyword', matchValue: 'colour', reason: 'noise', workspace: 'northwind' } });
+    await moveCards([card('a')], 'hidden', { show });
     expect(shown.at(-1)?.cards.some((one) => one.id === 'a')).toBe(false);
     await press();
-    expect([dusk.card('a').status, dusk.rules]).toEqual(['open', []]);
+    expect(dusk.card('a').status).toBe('open');
     expect(notices()).toEqual(['Back in Open | Pick a colour for a']);
   });
 
@@ -220,6 +214,100 @@ describe('moving a card and taking it back', () => {
   });
 });
 
+describe('the notice of a hidden card', () => {
+  it('offers a rule for its thread, says what that does, and Undo takes the card and the rule back', async () => {
+    const dusk = serve(card('a'), card('a2', { threadId: 'thread-a' }), card('b'));
+    await moveCards([card('a')], 'hidden', { show });
+    expect(dusk.asked).toMatchObject([{ path: '/api/cards/a/status', status: 'hidden', note: 'hidden_by_operator' }]);
+    expect(notices()).toEqual(['Hidden | Pick a colour for a | Always hide this thread | Undo']);
+    expect(dusk.rules).toEqual([]);
+
+    await accept();
+    expect(dusk.asked.at(-1)).toEqual({ path: '/api/rules', ruleType: 'suppress', matchField: 'thread_id', matchValue: 'thread-a', matchName: 'Release', workspace: null });
+    expect(['a', 'a2', 'b'].map((id) => dusk.card(id).status)).toEqual(['hidden', 'hidden', 'open']);
+    expect(notices()).toEqual(['Hidden from now on | Pick a colour for a | Another card of this thread went to Closed. Later ones will too. The rule is in Settings. | Undo']);
+
+    await pressZ();
+    expect(['a', 'a2', 'b'].map((id) => dusk.card(id).status)).toEqual(['open', 'open', 'open']);
+    expect(dusk.rules).toEqual([]);
+    expect(notices()).toEqual(['Back in Open | Pick a colour for a | The rule is gone.']);
+    expect(opened).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('goes by who a card without a thread is from, and names the workspace where there are several', async () => {
+    const pull = card('a', { kind: 'pr_review', threadId: null, threadTitle: null, sender: 'GitHub' });
+    const dusk = serve(pull);
+    await moveCards([pull], 'hidden', { show });
+    expect(notices()).toEqual(['Hidden | Pick a colour for a | Always hide cards from GitHub | Undo']);
+    await pressZ();
+
+    dusk.workspaces.push({ id: 'home', label: 'Home' });
+    await moveCards([dusk.card('a')], 'hidden', { show });
+    await accept();
+    expect(dusk.rules).toMatchObject([{ matchField: 'sender', matchValue: 'GitHub', workspace: 'northwind' }]);
+    expect(notices()[0]).toBe('Hidden from now on | Pick a colour for a | Later cards from GitHub in Northwind go to Closed. The rule is in Settings. | Undo');
+  });
+
+  it('offers none where no rule would hide more', async () => {
+    const plain = { threadId: null, threadTitle: null };
+    const cards = [card('sign-in', { kind: 'auth_grant' }), card('alert', { kind: 'connector_alert' }), card('nobody', plain), card('a'), card('b')];
+    const dusk = serve(...cards);
+    for (const one of cards.slice(0, 3)) await moveCards([one], 'hidden', { show });
+    expect(notices()).toEqual(['nobody', 'alert', 'sign-in'].map((id) => `Hidden | Pick a colour for ${id} | Undo`));
+    // Two at once, and one that a rule would have hidden, had a person not opened it again.
+    await moveCards(cards.slice(3), 'hidden', { show });
+    expect(notices()[0]).toBe('2 cards hidden | Undo');
+    await pressZ();
+    dusk.rules.push({ id: 'old', ruleType: 'suppress', matchField: 'thread_id', matchValue: 'thread-a', priorityOverride: null, reason: '', active: true, createdAt: '' });
+    await moveCards([dusk.card('a')], 'hidden', { show });
+    expect(notices()[0]).toBe('Hidden | Pick a colour for a | Undo');
+  });
+
+  it('says when the rule was not saved, and offers it again', async () => {
+    const dusk = serve(card('a'));
+    await moveCards([card('a')], 'hidden', { show });
+    dusk.trouble.push('down');
+    await accept();
+    expect(notices()).toEqual(['The rule was not saved | Pick a colour for a | Dusk does not answer. | Always hide this thread | Undo']);
+    expect(toast.toasts()[0].type).toBe('error');
+    await accept();
+    expect(notices()).toEqual(['Hidden from now on | Pick a colour for a | Later cards of this thread go to Closed. The rule is in Settings. | Undo']);
+    expect(dusk.rules).toHaveLength(1);
+  });
+
+  it('leaves no rule behind when Undo comes before its answer, or instead of it', async () => {
+    const dusk = serve(card('a'));
+    await moveCards([card('a')], 'hidden', { show });
+    void accept();
+    await pressZ();
+    expect([dusk.card('a').status, dusk.rules]).toEqual(['open', []]);
+
+    await moveCards([dusk.card('a')], 'hidden', { show });
+    dusk.trouble.push('lost');
+    await accept();
+    expect([notices()[0], dusk.rules.length]).toEqual(['The rule was not saved | Pick a colour for a | Dusk does not answer. | Always hide this thread | Undo', 1]);
+    dusk.trouble.push(null, 'down');
+    await pressZ();
+    expect(notices()[0]).toBe('The rule is still there | Pick a colour for a | Dusk does not answer. | Try again');
+    await press();
+    expect([dusk.card('a').status, dusk.rules]).toEqual(['open', []]);
+    expect(notices()[0]).toBe('Back in Open | Pick a colour for a | The rule is gone.');
+  });
+
+  it('makes no rule once Undo was pressed', async () => {
+    const dusk = serve(card('a'));
+    await moveCards([card('a')], 'hidden', { show });
+    const late = extractCardToastData(toast.toasts()[0].data)!.offer!;
+    const undone = pressZ();
+    void late.onPress();
+    await undone;
+    void late.onPress();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(dusk.rules).toEqual([]);
+    expect(dusk.asked.some((one) => one.path === '/api/rules')).toBe(false);
+  });
+});
+
 describe('a move that does not go through', () => {
   it('says so in plain words, and Try again moves the card', async () => {
     const dusk = serve(card('a'));
@@ -258,26 +346,6 @@ describe('a move that does not go through', () => {
     expect(notices()).toEqual(['Not taken back | Pick a colour for a | The answer of Dusk did not arrive in full. | Try again']);
     await press();
     expect([notices(), dusk.card('a').status]).toEqual([['Back in Open | Pick a colour for a'], 'open']);
-  });
-
-  it('knows the rule that such a first try made, and Undo takes it away', async () => {
-    const dusk = serve(card('a'));
-    const move = { show, rememberRule: { matchField: 'keyword' as const, matchValue: 'colour', reason: 'noise', workspace: 'northwind' } };
-    dusk.trouble.push('lost');
-    await moveCards([card('a')], 'hidden', move);
-    await press();
-    expect(notices()).toEqual(['Hidden | Pick a colour for a | Others like it will be hidden too. | Undo']);
-    await press();
-    expect([dusk.card('a').status, dusk.rules]).toEqual(['open', []]);
-
-    // Hidden by somebody else meanwhile, without the rule this person wants. Earlier ones like it are not theirs either.
-    const stale = dusk.card('a');
-    const older = { ruleType: 'suppress', workspace: 'northwind', matchField: 'keyword', matchValue: 'colour' };
-    dusk.rules.push({ ...older, id: 'off', active: false, createdAt: '2026-12-31T00:00:00.000Z' }, { ...older, id: 'old', active: true, createdAt: '2026-12-01T00:00:00.000Z' });
-    vi.setSystemTime(Date.now() + 1_000);
-    dusk.change('a', { status: 'hidden', resolutionNote: 'hidden_by_operator' });
-    await moveCards([stale], 'hidden', move);
-    expect(notices()[0]).toBe('This card has just changed | Pick a colour for a | You see it as it is now.');
   });
 
   it('shows a card as it is now when somebody else was faster', async () => {

@@ -2288,7 +2288,12 @@ export class SyncEngine {
     const subscriptions = this.store.listSubscriptions();
     const tidyingFault = this.tidyingFault?.(subscriptions);
     const trackers = filterItemsByVisibleWorkspaces(this.store.listTrackerItems(), hidden);
-    const rules = this.store.listRules().filter((r) => !r.workspace || !isWorkspaceHidden(r.workspace, hidden));
+    const workspaceOf = this.threadWorkspaces();
+    const rules = this.store.listRules().filter((r) => {
+      // A rule about a thread names it, so it stays out with the context of the thread.
+      const workspace = r.workspace ?? (hidden.size > 0 && r.matchField === 'thread_id' ? workspaceOf(r.matchValue) : null);
+      return !workspace || !isWorkspaceHidden(workspace, hidden);
+    });
     const recentAudit = this.store.listRecentAudit(30, hiddenIds);
 
     const openCards = cards.filter((c) => c.status === 'open');
@@ -2306,7 +2311,6 @@ export class SyncEngine {
 
     const coverage = this.store.getMeta('t3_coverage');
     // A hidden context's runs stay out too: their thread and run IDs would name its work.
-    const workspaceOf = this.threadWorkspaces();
     const activeRunsByThread = Object.fromEntries(
       [...this.activeRunsByThread].filter(([threadId]) => !hidden.size || !isWorkspaceHidden(workspaceOf(threadId) ?? '', hidden))
     );

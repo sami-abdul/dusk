@@ -12,7 +12,7 @@ The reply field is always there. It takes text, files and pictures, and your voi
 
 Tables, code, pictures and small web pages that an agent sends look as they should. Nothing in a message runs by itself. A web page opens in a closed frame that reaches no network, and a picture from the internet loads only when you ask for it.
 
-You can give a card another priority, or hide it. Dusk offers to remember that as a rule and lists your rules in Settings.
+You can hide a card. The notice that follows offers to hide every later card of its thread too, or of its sender when it has no thread. A new priority for a card holds for later ones by itself. **Settings** lists these rules in plain words, and there you can switch one off, delete it or add one.
 
 ## Comms
 

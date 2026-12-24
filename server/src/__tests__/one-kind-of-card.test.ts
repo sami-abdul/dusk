@@ -218,6 +218,30 @@ describe('A card of a paired machine', () => {
     expect(d.alerts).toEqual([id]);
   });
 
+  it('stays in Closed with every later question, without an alert, once a person always hides its thread', async () => {
+    const t3 = await anotherMachine();
+    const [row, messages] = waiting('digest', 'Nightly digest');
+    t3.hold(row, messages);
+    t3.hold(...waiting('header', 'Header'));
+    const d = await dusk(t3);
+    await have(d, 'Nightly digest', 'Header');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
+    const card = (await d.board())['Nightly digest'];
+    await press(d, card, 'hidden', { note: 'hidden_by_operator' });
+    const thread = { matchField: 'thread_id', matchValue: card.threadId, matchName: card.threadTitle };
+    const { rule } = (await d.call('POST', '/rules', { ruleType: 'suppress', ...thread })).body;
+    expect(rule).toMatchObject({ matchValue: '@studio/digest', matchName: 'Nightly digest', active: true });
+    t3.hold({ ...row, updatedAt: at(5) }, [
+      ...messages, said('digest-go', 'user', 'Go on.', 4), said('digest-again', 'assistant', NEEDS('Choose the footer'), 5)]);
+    t3.drop();
+    const statuses = () => Object.fromEntries(stored(d).map((one) => [one.askMessageId, one.status]));
+    await vi.waitFor(() => expect(statuses()).toEqual({ 'header-ask': 'open', 'digest-ask': 'hidden', 'digest-again': 'hidden' }), { timeout: 5000 });
+    // The question that nobody has seen comes back when the rule goes, and the one hidden by hand stays.
+    await d.call('DELETE', `/rules/${rule.id}`);
+    expect(statuses()).toEqual({ 'header-ask': 'open', 'digest-ask': 'hidden', 'digest-again': 'open' });
+    expect(d.alerts).toHaveLength(2);
+  });
+
   it('is looked at with the same few reads, however many cards there are', async () => {
     const t3 = await anotherMachine();
     t3.hold(...waiting('first', 'first'));

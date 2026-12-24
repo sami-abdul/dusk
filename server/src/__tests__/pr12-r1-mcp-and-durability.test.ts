@@ -1617,10 +1617,7 @@ describe('individual decisions from two tabs', () => {
 });
 
 describe('card edits from two tabs', () => {
-  const hide = {
-    status: 'hidden',
-    rememberRule: { matchField: 'thread_id', matchValue: threadId, reason: 'Hide this thread' },
-  };
+  const hide = { status: 'hidden' };
   const priority = { priority: 'urgent', remember: true };
 
   it.each([

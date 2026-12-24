@@ -329,6 +329,11 @@ describe('snapshot of a hidden context', () => {
         workspace: ws, ruleType: 'boost', matchField: 'keyword', matchValue: ws, priorityOverride: 'high',
         reason: `${ws} rule`, active: true,
       });
+      // A changed priority is remembered for the thread and names it.
+      store.addRule({
+        ruleType: 'demote', matchField: 'thread_id', matchValue: `t-${ws}`, matchName: ws, priorityOverride: 'low',
+        reason: `${ws} thread`, active: true,
+      });
       addAudit('card', `${ws}-open`);
       addAudit('comms', `${ws}-question`);
       addAudit('tracker', `${ws}-1`);
@@ -371,7 +376,7 @@ describe('snapshot of a hidden context', () => {
     expect(hidden.counts).toMatchObject({ needsYou: 1, urgent: 1, pendingDrafts: 1, dueTrackerMe: 1 });
     expect(hidden.counts.commsActionableByWorkspace).toEqual({ alpha: 1 });
     expect(hidden.counts.waitingOnOthers).toBe(before.counts.waitingOnOthers / 3);
-    expect(hidden.rules.map((rule) => rule.reason).sort()).toEqual(['alpha rule', 'shared rule']);
+    expect(hidden.rules.map((rule) => rule.reason).sort()).toEqual(['alpha rule', 'alpha thread', 'shared rule']);
     expect(hidden.recentAudit.map((entry) => entry.targetId).sort()).toEqual([
       'alpha-1', 'alpha-open', 'alpha-question', 'app', 'old-alpha', 't-alpha',
     ]);

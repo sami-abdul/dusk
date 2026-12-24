@@ -12,6 +12,7 @@
 - [x] 2.2 One Undo for Done, Snooze, Hide, Reopen and a batch, that restores the exact state and opens the card
 - [x] 2.3 Plain words for what happened, for a failed action and for being offline
 - [x] 2.4 Submit answer says that it is sending
+- [x] 2.5 Hide hides at once on every card, its notice offers the rule for later ones, and Settings says in a sentence what each rule does
 
 ## 3. Keys, filter and search
 

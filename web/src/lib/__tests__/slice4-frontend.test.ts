@@ -457,8 +457,8 @@ describe('Slice 4: Native T3 user-input UI & capability boundaries', () => {
   });
 });
 
-describe('Slice 4: Move alerts, spoken answers and Priority & Noise Rules from Health to Settings', () => {
-  it('removes alerts, spoken answers and Priority & Noise Rules from HealthView while keeping the check of every source', () => {
+describe('Slice 4: Move alerts, spoken answers and the rules for cards from Health to Settings', () => {
+  it('removes alerts, spoken answers and the rules for cards from HealthView while keeping the check of every source', () => {
     const snapshot = makeSnapshot();
     const healthHtml = renderToStaticMarkup(
       createElement(
@@ -476,12 +476,12 @@ describe('Slice 4: Move alerts, spoken answers and Priority & Noise Rules from H
     expect(healthHtml).toContain('data-health-headline');
     expect(healthHtml).toContain('Check now');
     expect(healthHtml).not.toContain('Speak your answers');
-    expect(healthHtml).not.toContain('Priority &amp; Noise Rules');
+    expect(healthHtml).not.toContain('Rules for cards');
     expect(healthHtml).not.toContain('Quiet hours');
     expect(healthHtml).not.toContain('Mute routine staging notices');
   });
 
-  it('renders alerts, spoken answers and Priority & Noise Rules inside AutomationSettingsView with interactive controls', () => {
+  it('renders alerts, spoken answers and the rules for cards inside AutomationSettingsView with interactive controls', () => {
     const snapshot = makeSnapshot();
     const settingsHtml = renderToStaticMarkup(
       createElement(
@@ -506,13 +506,11 @@ describe('Slice 4: Move alerts, spoken answers and Priority & Noise Rules from H
     expect(settingsHtml).toContain('Ready');
 
     expect(settingsHtml).toContain('data-settings-rules');
-    expect(settingsHtml).toContain('Priority &amp; Noise Rules (2)');
+    expect(settingsHtml).toContain('Rules for cards');
     expect(settingsHtml).toContain('Mute routine staging notices');
     expect(settingsHtml).toContain('Always boost release bot alerts');
-    expect(settingsHtml).toContain('data-rule-toggle="rule-1"');
-    expect(settingsHtml).toContain('aria-pressed="true"');
-    expect(settingsHtml).toContain('data-rule-toggle="rule-2"');
-    expect(settingsHtml).toContain('aria-pressed="false"');
+    expect(settingsHtml).toMatch(/aria-checked="true"[^>]*data-toggle="rule-1"/);
+    expect(settingsHtml).toMatch(/aria-checked="false"[^>]*data-toggle="rule-2"/);
     expect(settingsHtml).toContain('data-rule-delete="rule-1"');
   });
 });

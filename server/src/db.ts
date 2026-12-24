@@ -569,6 +569,15 @@ export class Store {
     if (!ruleCols.some((c) => c.name === 'workspace')) {
       this.db.exec('ALTER TABLE preference_rules ADD COLUMN workspace TEXT');
     }
+    if (!ruleCols.some((c) => c.name === 'match_name')) {
+      this.db.exec('ALTER TABLE preference_rules ADD COLUMN match_name TEXT');
+      this.db.exec(`
+        UPDATE preference_rules SET match_name = (
+          SELECT thread_title FROM cards WHERE LOWER(thread_id) = LOWER(match_value) AND thread_title IS NOT NULL
+          ORDER BY updated_at DESC LIMIT 1
+        ) WHERE match_field = 'thread_id'
+      `);
+    }
     if (!commsCols.some((c) => c.name === 'messages_json')) {
       this.db.exec(`ALTER TABLE comms_items ADD COLUMN messages_json TEXT NOT NULL DEFAULT '[]'`);
     }
@@ -4063,8 +4072,8 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO preference_rules (id, rule_type, match_field, match_value, priority_override, reason, active, created_at, workspace)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO preference_rules (id, rule_type, match_field, match_value, priority_override, reason, active, created_at, workspace, match_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -4075,7 +4084,8 @@ export class Store {
         input.reason,
         input.active ? 1 : 0,
         now,
-        input.workspace ?? null
+        input.workspace ?? null,
+        input.matchName ?? null
       );
     return { ...input, id, createdAt: now };
   }
@@ -4090,6 +4100,7 @@ export class Store {
       ruleType: r.rule_type as PreferenceRule['ruleType'],
       matchField: r.match_field as PreferenceRule['matchField'],
       matchValue: String(r.match_value),
+      matchName: r.match_name == null ? null : String(r.match_name),
       priorityOverride: r.priority_override ? (r.priority_override as Priority) : null,
       reason: String(r.reason),
       active: Boolean(r.active),

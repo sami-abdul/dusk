@@ -7,13 +7,12 @@ import {
   initialSampleInbox,
   nextTask,
   SAMPLE_QUESTION,
-  SAMPLE_RULE,
   SAMPLE_TRANSCRIPT,
   sampleInboxReducer,
   type SampleInboxState,
 } from '../sample-inbox';
 import { APPROVE_ADVANCE_MS, TAP_LISTEN_MS, TRANSCRIBE_MS, useSampleInbox, type SampleInboxController } from '../useSampleInbox';
-import { byAttr, click, hasAttr, mount, press, stubWindow, type, unmountAll } from './harness';
+import { byAttr, click, hasAttr, mount, press, stubWindow, unmountAll } from './harness';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 const http = vi.fn<typeof fetch>();
@@ -54,11 +53,14 @@ describe('sample inbox reducer', () => {
     expect(sampleInboxReducer(initialSampleInbox, { type: 'voice-transcribed' })).toBe(initialSampleInbox);
   });
 
-  it('teaches a rule only when one is written, and caps its length', () => {
-    const blank = reduce(initialSampleInbox, { type: 'open', view: 'teach' }, { type: 'rule', text: '   ' });
-    expect(sampleInboxReducer(blank, { type: 'teach' })).toBe(blank);
-    const taught = reduce(blank, { type: 'rule', text: 'x'.repeat(300) }, { type: 'teach' });
-    expect(taught.rule).toHaveLength(160);
+  it('hides the noise first, and offers the rule for later ones after it', () => {
+    const open = reduce(initialSampleInbox, { type: 'open', view: 'teach' });
+    expect(sampleInboxReducer(open, { type: 'teach' })).toBe(open);
+    const hidden = reduce(open, { type: 'hide' });
+    expect(hidden).toMatchObject({ hidden: true, done: { teach: false } });
+    expect(completedCount(hidden)).toBe(0);
+    expect(sampleInboxReducer(hidden, { type: 'hide' })).toBe(hidden);
+    const taught = reduce(hidden, { type: 'teach' });
     expect(taught.done.teach).toBe(true);
     expect(completedCount(taught)).toBe(1);
     expect(sampleInboxReducer(taught, { type: 'reset' })).toBe(initialSampleInbox);
@@ -76,7 +78,7 @@ describe('sample inbox keys', () => {
     expect(demoKeyActions(listening, { key: ' ', code: 'Space', type: 'up' })).toEqual([{ type: 'voice-stop' }]);
     const tapped = reduce(initialSampleInbox, { type: 'voice-start', source: 'tap' });
     expect(demoKeyActions(tapped, { key: ' ', code: 'Space', type: 'up' })).toEqual([]);
-    // Typing a space in the rule field is just typing.
+    // Typing a space in a field is just typing.
     expect(k(initialSampleInbox, ' ', { code: 'Space', typing: true })).toBeNull();
   });
 
@@ -85,7 +87,7 @@ describe('sample inbox keys', () => {
     expect(k(reduce(initialSampleInbox, { type: 'open', view: 'voice' }), 'Escape')).toEqual([{ type: 'back' }]);
   });
 
-  it('opens the noise card with X and acts on the card with Enter', () => {
+  it('opens the noise card with X, hides it with X there, and acts on the card with Enter', () => {
     expect(k(initialSampleInbox, 'x')).toEqual([{ type: 'open', view: 'teach' }]);
     expect(k(initialSampleInbox, 'Enter')).toEqual([{ type: 'open', view: 'approve' }]);
     const approve = reduce(initialSampleInbox, { type: 'open', view: 'approve' });
@@ -94,7 +96,9 @@ describe('sample inbox keys', () => {
     const voice = reduce(initialSampleInbox, { type: 'open', view: 'voice' });
     expect(k(voice, 'Enter')).toEqual([{ type: 'voice-start', source: 'tap' }]);
     const teach = reduce(initialSampleInbox, { type: 'open', view: 'teach' });
-    expect(k(teach, 'Enter', { typing: true })).toEqual([{ type: 'teach' }]);
+    expect([k(teach, 'x'), k(teach, 'Enter')]).toEqual([[{ type: 'hide' }], [{ type: 'hide' }]]);
+    expect(k(reduce(teach, { type: 'hide' }), 'Enter')).toEqual([{ type: 'teach' }]);
+    expect(k(reduce(teach, { type: 'hide' }, { type: 'teach' }), 'Enter')).toBeNull();
     expect(k(teach, 'Enter', { onControl: true })).toBeNull();
     expect(k(teach, 'x', { typing: true })).toBeNull();
     expect(k(initialSampleInbox, 'Enter', { modifier: true })).toBeNull();
@@ -165,18 +169,20 @@ describe('the sample inbox card', () => {
     expect(demo.state.voicePhase).toBe('queued');
   });
 
-  it('hides the noise with X and remembers why', async () => {
+  it('hides the noise with X, and then its thread', async () => {
     const card = await mountDemo();
-    await act(async () => void demo.handleKey({ ...spaceEvent(), key: 'x', code: 'KeyX' }, 'down'));
+    const x = () => act(async () => void demo.handleKey({ ...spaceEvent(), key: 'x', code: 'KeyX' }, 'down'));
+    await x();
     expect(demo.state.view).toBe('teach');
-    const input = byAttr(card.view(), 'data-demo-rule', true);
-    expect(input.value).toBe(SAMPLE_RULE);
-    await type(input, 'Only failures matter');
+    await x();
+    expect(card.markup()).toContain('Hidden. The card is in Closed.');
+    expect(card.markup()).toContain('Always hide this thread');
     await click(byAttr(card.view(), 'data-demo-teach', true));
-    expect(demo.state).toMatchObject({ rule: 'Only failures matter', done: { teach: true } });
-    expect(card.markup()).toContain('4 similar updates stay quiet from now on.');
+    expect(demo.state.done.teach).toBe(true);
+    expect(card.markup()).toContain('Later cards of this thread go to Closed.');
     await click(byAttr(card.view(), 'data-demo-dock-back', true));
-    expect(card.markup()).toContain('5 noisy updates hidden');
+    expect(card.markup()).toContain('1 noisy thread hidden');
+    expect(card.markup()).toContain('2 open');
   });
 
   it('listens on the window when standalone, and stops talking when the window loses focus', async () => {
@@ -198,7 +204,7 @@ describe('the sample inbox card', () => {
         { type: 'voice-start', source: 'tap' },
         { type: 'voice-stop' },
         { type: 'voice-transcribed' },
-        { type: 'rule', text: SAMPLE_RULE },
+        { type: 'hide' },
         { type: 'teach' },
         { type: 'back' },
       ] as const) {
@@ -221,6 +227,7 @@ describe('the sample inbox card', () => {
       { type: 'voice-start', source: 'tap' },
       { type: 'voice-stop' },
       { type: 'voice-transcribed' },
+      { type: 'hide' },
       { type: 'teach' }
     );
     const html = renderToStaticMarkup(<SampleProgress state={all} />);

@@ -122,7 +122,7 @@ import { isHere } from './access/where-from.js';
 import { WrongTries } from './access/wrong-tries.js';
 import { OwnDevices, type LetInAs } from './own-devices.js';
 import { draftNote, namesItsAsk, needsReplyContext, withReplyContext } from './services/reply-context.js';
-import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
+import { ruleTargets } from './services/preferences.js';
 import {
   ProviderCatalogService,
   resolveProviderHomePath,
@@ -3596,30 +3596,9 @@ export async function createApp(opts?: {
     }
     if (isClosed(body.status) && onlyClosesByItself(card)) return reply.code(409).send(staysOpen);
 
-    let createdRuleId: string | undefined;
-    let resolutionNote = body.note ?? null;
-
-    if (body.status === 'hidden' && body.rememberRule) {
-      const rule = store.addRule({
-        ruleType: 'suppress',
-        workspace: card.workspace,
-        matchField: body.rememberRule.matchField,
-        matchValue: body.rememberRule.matchValue,
-        priorityOverride: null,
-        reason: body.rememberRule.reason,
-        active: true,
-      });
-      createdRuleId = rule.id;
-      // Only mark suppressed_by_rule when the new rule actually matches this card;
-      // otherwise keep an explicit hidden note so reapplyRules never snaps it back to open.
-      resolutionNote = ruleMatchesCard(rule, card)
-        ? 'suppressed_by_rule'
-        : (body.note ?? 'hidden_by_operator');
-    }
-
     store.updateCardStatus(card.id, body.status, {
       snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
-      resolutionNote,
+      resolutionNote: body.note ?? null,
     });
     if (isClosed(card.status) !== isClosed(body.status)) {
       store.movedByHand([card.id]);
@@ -3627,19 +3606,15 @@ export async function createApp(opts?: {
     }
     store.reconcileWorkstreamsFromOpenCards();
 
-    if (createdRuleId) {
-      sync.reapplyRules();
-    }
-
     store.recordAudit({
       action: `card_${body.status}`,
       targetType: 'card',
       targetId: card.id,
       summary: `Marked "${card.title.slice(0, 60)}" as ${body.status}`,
-      detail: body.rememberRule?.reason ?? body.note ?? body.snoozedUntil ?? null,
+      detail: body.note ?? body.snoozedUntil ?? null,
     });
 
-    return { ok: true, createdRuleId, snapshot: sync.emitSnapshot() };
+    return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
   /** Looks again at what an alert is about, for a person who has just put it right. */
@@ -3797,8 +3772,9 @@ export async function createApp(opts?: {
         ruleType: isBoost ? 'boost' : 'demote',
         matchField,
         matchValue,
+        matchName: card.threadId && card.threadTitle,
         priorityOverride: body.priority,
-        reason: `Prioritized ${card.sender ?? card.threadTitle ?? 'source'} as ${body.priority}`,
+        reason: '',
         active: true,
       });
       sync.reapplyRules();
@@ -5149,19 +5125,24 @@ export async function createApp(opts?: {
     const body = z
       .object({
         ruleType: z.enum(['boost', 'demote', 'suppress']),
+        /** The one context it holds in. Without it the rule holds everywhere. */
+        workspace: z.string().max(200).nullable().default(null),
         matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
-        matchValue: z.string().min(1).max(200),
-        priorityOverride: z.enum(['urgent', 'high', 'normal', 'low']).nullable().optional(),
-        reason: z.string().min(1).max(300),
+        matchValue: z.string().trim().min(1).max(1000),
+        matchName: z.string().max(1000).nullable().default(null),
+        priorityOverride: z.enum(['urgent', 'high', 'normal', 'low']).nullable().default(null),
+        reason: z.string().max(300).default(''),
+        active: z.boolean().default(true),
       })
       .parse(req.body);
-    store.addRule({
-      ...body,
-      priorityOverride: body.priorityOverride ?? null,
-      active: true,
-    });
+    // The same request sent again, because the first answer got lost, makes no second rule.
+    const same = store.listRules().find((rule) =>
+      rule.ruleType === body.ruleType && rule.matchField === body.matchField &&
+      rule.matchValue.toLowerCase() === body.matchValue.toLowerCase() &&
+      (rule.workspace ?? null) === body.workspace && rule.priorityOverride === body.priorityOverride);
+    const rule = same ? store.toggleRule(same.id, body.active) : store.addRule(body);
     sync.reapplyRules();
-    return { ok: true, snapshot: sync.emitSnapshot() };
+    return { ok: true, rule, snapshot: sync.emitSnapshot() };
   });
 
   app.patch('/api/rules/:id', async (req) => {

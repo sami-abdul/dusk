@@ -68,6 +68,32 @@ After Done, Snooze, Hide, Reopen or a batch of these, a notice SHALL say what ha
 - **WHEN** a person marks two selected cards done
 - **THEN** the notice says "2 cards marked done" and offers Undo
 
+### Requirement: Hide offers a rule
+Hide SHALL hide the open card at once, by its button, by its key and on a phone, for a card of this computer and of a linked machine alike, and SHALL ask nothing first. The notice SHALL then offer a rule that hides later cards too and SHALL say which: those of the card's thread, or without a thread those from its sender in its workspace. It SHALL offer none for a sign-in or an alert about a tool, for several cards at once, or where such a rule holds already. Once the rule is saved, the notice SHALL say what becomes of later cards and how many open ones went to Closed with it, and Undo SHALL take back the card and the rule together.
+
+#### Scenario: Hide with one key
+- **WHEN** a person presses X
+- **THEN** the card is hidden, there is no rule, and the notice offers "Always hide this thread"
+
+#### Scenario: Later cards
+- **WHEN** a person takes that offer on a card of a linked machine, and the agent asks something new in that thread
+- **THEN** the new card is in Closed and sends no alert
+
+#### Scenario: Undo after the rule
+- **WHEN** a person then presses Undo or Z
+- **THEN** the card is back in Open and the rule is gone
+
+### Requirement: A rule reads as a sentence
+Settings SHALL list each rule as a sentence that names the thread, the sender or the words it goes by and says what it does, and SHALL NOT show the name of a field or an ID. A person SHALL be able to switch a rule off, to delete it and take that back, and to add a rule that hides cards by their words. The notice after each SHALL say what became of the cards in Open.
+
+#### Scenario: A priority that holds for later cards
+- **WHEN** a person gives a card of the thread "Nightly digest" high priority and opens Settings
+- **THEN** it says "Cards from the thread “Nightly digest” get high priority."
+
+#### Scenario: A task that starts a new thread each night
+- **WHEN** a person adds a rule with words that stand in the cards of all these threads
+- **THEN** the open ones and later ones go to Closed
+
 ### Requirement: Notices leave the work in view
 A notice SHALL NOT draw or bend the page as it arrives. On a computer it SHALL NOT cover the list, the open card's actions or the reply field.
 

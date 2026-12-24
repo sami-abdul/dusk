@@ -1,7 +1,8 @@
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api, ApiError, type CardStateSnapshot, failureText } from './api';
-import { cardToastRef } from './cardToast';
+import { cardToastRef, type ToastOffer } from './cardToast';
 import { capital, plannedWords } from './comms-words';
+import { fromWhom, hideTarget, ruleThatHides, type HideTarget } from './rules';
 import type { CardStatus, DashboardSnapshot, InboxCard, Priority } from './types';
 
 /**
@@ -16,10 +17,6 @@ export interface Move {
   /** Puts the server's answer on the page. */
   show: Show;
   snoozedUntil?: string;
-  /** Why the card is hidden, in the person's own words. */
-  note?: string;
-  /** Hides others like it from now on. */
-  rememberRule?: { matchField: 'keyword' | 'sender'; matchValue: string; reason: string; workspace: string };
   /** Is told which cards moved, also when that took a second try from the notice. */
   onMoved?: (ids: string[]) => void;
 }
@@ -37,9 +34,11 @@ interface Step {
   total: number;
   /** How many are back. The rest of those that went out had changed since. */
   back: number;
+  /** What a person asked a rule for, to hide later ones too, and the rule itself. */
+  target?: HideTarget;
   ruleId?: string;
   show: Show;
-  /** Settles once the move itself is through, or has failed. */
+  /** Settles once the move itself is through, or has failed, and the rule after it. */
   sent?: Promise<void>;
   /** Set while it is taken back. */
   going?: Promise<void>;
@@ -127,9 +126,11 @@ interface Notice {
   line?: string;
   type?: 'error' | 'warning' | 'loading';
   action?: { label: string; onAction: () => Promise<void> };
+  /** What a person may want to do next. */
+  offer?: ToastOffer;
 }
 
-function say(id: string, title: string, { card, line, type, action }: Notice = {}): void {
+function say(id: string, title: string, { card, line, type, action, offer }: Notice = {}): void {
   // A notice keeps its place when its words change. Where nobody sees that place, it comes to the front.
   if (toast.toasts().findIndex((shown) => shown.id === id) >= room) toast.dismiss(id);
   toast(title, {
@@ -139,7 +140,7 @@ function say(id: string, title: string, { card, line, type, action }: Notice = {
     description: line,
     // The button waits for the answer, which then stands in the same notice.
     action: action && { ...action, dismiss: false },
-    data: card && cardToastRef(card),
+    data: card && { ...cardToastRef(card), offer },
   });
   noticesWithRoom(room);
 }
@@ -175,51 +176,38 @@ function sayFailed(id: string, title: string, err: unknown, again: () => Promise
   say(id, title, { card, type: 'error', line: failureText(err), action: isRefused(err) ? undefined : { label: 'Try again', onAction: again } });
 }
 
-const noteFor = (cards: InboxCard[], to: CardStatus, note?: string) =>
-  cards.length === 1 ? (note ?? NOTES[to]) : `batch_${to}_in_inbox`;
+const noteFor = (cards: InboxCard[], to: CardStatus) => (cards.length === 1 ? NOTES[to] : `batch_${to}_in_inbox`);
 
 /** How a card stands after a move. The page has only the newest closed cards, so it can be missing. */
 const standing = (snapshot: DashboardSnapshot, id: string, to: CardStatus, note?: string): Standing =>
   cardIn(snapshot, id) ?? { status: to, snoozedUntil: null, resolutionNote: note };
-
-/** The rule that a first try made, and not one that was there when the person saw the card. */
-const ruleMade = (snapshot: DashboardSnapshot, { workspace, updatedAt }: InboxCard, { matchField, matchValue }: NonNullable<Move['rememberRule']>) =>
-  snapshot.rules.find((rule) => rule.ruleType === 'suppress' && rule.active && rule.createdAt > updatedAt &&
-    rule.workspace === workspace && rule.matchField === matchField && rule.matchValue === matchValue);
 
 /**
  * Whether these cards already stand where the move puts them: a first try can go through although its answer
  * never comes. A card that was answered meanwhile is closed as well, but not by this. The server moves all of
  * them or none, so the ones the page still has speak for the closed ones it no longer has.
  */
-function wentThrough(snapshot: DashboardSnapshot, cards: InboxCard[], to: CardStatus, { snoozedUntil, note, rememberRule }: Move): boolean {
+function wentThrough(snapshot: DashboardSnapshot, cards: InboxCard[], to: CardStatus, { snoozedUntil }: Move): boolean {
   const seen = cards.flatMap(({ id }) => cardIn(snapshot, id) ?? []);
   return seen.length > 0 && (seen.length === cards.length || to === 'done' || to === 'hidden') &&
-    seen.every((card) => stands(snapshot, card.id, to, snoozedUntil) && (to !== 'done' || card.resolutionNote === noteFor(cards, to, note))) &&
-    (!rememberRule || ruleMade(snapshot, cards[0], rememberRule) !== undefined);
+    seen.every((card) => stands(snapshot, card.id, to, snoozedUntil) && (to !== 'done' || card.resolutionNote === noteFor(cards, to)));
 }
 
-async function send(cards: InboxCard[], to: CardStatus, { snoozedUntil, note, rememberRule }: Move) {
+async function send(cards: InboxCard[], to: CardStatus, { snoozedUntil }: Move) {
+  const note = noteFor(cards, to);
   if (cards.length === 1) {
     const [card] = cards;
-    const { snapshot, createdRuleId } = await api.setCardStatus(card.id, to, {
-      snoozedUntil,
-      note: noteFor(cards, to, note),
-      rememberRule,
-      ...buildCardStatusGuard(card),
-    });
-    // The server may write a note of its own on a card that its new rule hides.
-    const written = rememberRule ? undefined : noteFor(cards, to, note);
-    return { snapshot, left: [wayBack(card, standing(snapshot, card.id, to, written))], ruleId: createdRuleId };
+    const { snapshot } = await api.setCardStatus(card.id, to, { snoozedUntil, note, ...buildCardStatusGuard(card) });
+    return { snapshot, left: [wayBack(card, standing(snapshot, card.id, to, note))] };
   }
   const { snapshot, previousStates } = await api.batchSetCardStatus(cards.map(({ id }) => id), to, {
     snoozedUntil,
-    note: noteFor(cards, to),
+    note,
     expectedCardStates: Object.fromEntries(
       cards.map(({ id, status, updatedAt, askMessageId }) => [id, { status, updatedAt, askMessageId: askMessageId ?? null }])
     ),
   });
-  return { snapshot, left: previousStates, ruleId: undefined };
+  return { snapshot, left: previousStates };
 }
 
 /** Moves cards to Closed, to Later or back to Open, and says how it went. */
@@ -239,18 +227,19 @@ async function carryOut(step: Step, cards: InboxCard[], to: CardStatus, move: Mo
   const { id, card, show } = step;
   const { snoozedUntil, onMoved } = move;
   let failed: unknown;
+  let now: DashboardSnapshot | undefined;
   for (let at = 0; at < cards.length && !failed; at += AT_ONCE) {
     const some = cards.slice(at, at + AT_ONCE);
     try {
-      const { snapshot, left, ruleId } = await send(some, to, move);
+      const { snapshot, left } = await send(some, to, move);
       show(snapshot);
+      now = snapshot;
       step.left.push(...left);
-      step.ruleId = ruleId;
     } catch (err) {
       const { snapshot, trouble } = await lookAgain(err, show);
       if (snapshot && wentThrough(snapshot, some, to, move)) {
+        now = snapshot;
         step.left.push(...some.map((one) => wayBack(one, standing(snapshot, one.id, to, noteFor(some, to)))));
-        step.ruleId = move.rememberRule && ruleMade(snapshot, some[0], move.rememberRule)?.id;
       } else failed = trouble;
     }
   }
@@ -266,10 +255,57 @@ async function carryOut(step: Step, cards: InboxCard[], to: CardStatus, move: Mo
     card,
     type: failed ? 'warning' : undefined,
     line: isConflict(failed) ? 'Some of the others have just changed. You see them as they are now.'
-      : failed ? failureText(failed) : step.ruleId && 'Others like it will be hidden too.',
-    action: { label: 'Undo', onAction: () => takeBack(step) },
+      : failed ? failureText(failed) : undefined,
+    action: undo(step),
+    offer: card && now && to === 'hidden' ? hideLater(step, card, now) : undefined,
   });
   onMoved?.(step.left.map((state) => state.id));
+}
+
+const undo = (step: Step) => ({ label: 'Undo', onAction: () => takeBack(step) });
+
+/**
+ * What the notice of a hidden card offers next: a rule that hides later ones as well. Nothing where a rule does
+ * so already, or never would.
+ */
+function hideLater(step: Step, card: InboxCard, { cards, rules, workspaces }: DashboardSnapshot): ToastOffer | undefined {
+  const target = hideTarget(card);
+  if (!target || ruleThatHides(rules, target)) return undefined;
+  const { id, show } = step;
+  const [these, whose] = target.matchField === 'thread_id' ? ['this thread', 'of this thread']
+    : [`cards ${fromWhom(target, workspaces)}`, fromWhom(target, workspaces)];
+
+  const make = async () => {
+    const slow = setTimeout(() => say(id, 'Saving the rule…', { card, type: 'loading' }), 500);
+    try {
+      const { rule, snapshot } = await api.addRule({ ruleType: 'suppress', ...target });
+      step.ruleId = rule.id;
+      show(snapshot);
+      const went = cards.filter((one) => one.status === 'open' && cardIn(snapshot, one.id)?.status === 'hidden').length;
+      const others = went === 1 ? 'Another card' : `${went} others`;
+      say(id, 'Hidden from now on', {
+        card,
+        line: `${went > 0 ? `${others} ${whose} went to Closed. Later ones will too.` : `Later cards ${whose} go to Closed.`} The rule is in Settings.`,
+        action: undo(step),
+      });
+    } catch (err) {
+      say(id, 'The rule was not saved', {
+        card, type: 'error', line: failureText(err), action: undo(step), offer: isRefused(err) ? undefined : offer,
+      });
+    } finally {
+      clearTimeout(slow);
+    }
+  };
+  const offer: ToastOffer = {
+    label: `Always hide ${these}`,
+    onPress: () => {
+      // The card is on its way back, or is back already.
+      if (step.going || !steps.includes(step)) return;
+      step.target = target;
+      return (step.sent = make());
+    },
+  };
+  return offer;
 }
 
 /** Gives a card another priority and says so. */
@@ -313,6 +349,7 @@ async function restore(step: Step): Promise<void> {
   const { id, card, total, show } = step;
   // The move itself had failed.
   if (total === 0) return;
+  let ruleGone = false;
   const soFar = () => (step.back > 0 ? said(`back in ${PLACE[step.from]}`, total, step.back) : said('not taken back', total));
   const slow = setTimeout(() => say(id, 'Taking it back…', { card, type: 'loading' }), 500);
   try {
@@ -322,12 +359,14 @@ async function restore(step: Step): Promise<void> {
       step.left = step.left.slice(AT_ONCE);
       // A card that came back by itself, with a newer ask for example, is back as well.
       step.back += some.filter((state) => stands(snapshot, state.id, state.status, state.snoozedUntil)).length;
+      // The rule can be there although the answer that said so got lost.
+      step.ruleId ??= step.target && ruleThatHides(snapshot.rules, step.target)?.id;
       show(snapshot);
     }
     if (step.ruleId) {
-      // The cards first: without its rule the server would put a hidden one in Open, wherever it was before.
       show((await api.deleteRule(step.ruleId)).snapshot);
       step.ruleId = undefined;
+      ruleGone = true;
     }
   } catch (err) {
     // What the server refuses must not stand in the way of the steps before it.
@@ -343,8 +382,9 @@ async function restore(step: Step): Promise<void> {
     clearTimeout(slow);
   }
   forget(step);
-  if (step.back === total) say(id, soFar(), { card });
-  else if (card) say(id, soFar(), { card, type: 'warning', line: 'This card has changed since, so it stays as it is.' });
+  const alsoGone = ruleGone ? 'The rule is gone.' : undefined;
+  if (step.back === total) say(id, soFar(), { card, line: alsoGone });
+  else if (card) say(id, soFar(), { card, type: 'warning', line: ['This card has changed since, so it stays as it is.', alsoGone].filter(Boolean).join(' ') });
   else say(id, soFar(), { type: 'warning', line: `${step.back > 0 ? 'The others' : 'They'} have changed since, so they stay as they are.` });
   if (card && step.back > 0) openCard(card.id);
 }
