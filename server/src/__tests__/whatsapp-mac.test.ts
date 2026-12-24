@@ -146,6 +146,7 @@ beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whatsapp-mac-'));
   paths = {
     dbPath: path.join(dir, 'Library', 'Group Containers', 'group.net.whatsapp.WhatsApp.shared', 'ChatStorage.sqlite'),
+    settingsPath: path.join(dir, 'settings.plist'),
     appPaths: [path.join(dir, 'Applications', 'WhatsApp.app')],
   };
   for (const name of ['T3_DATA_DIR', 'T3CODE_HOME', 'T3_CLI_BIN', 'COMMAND_INBOX_CONFIG']) vi.stubEnv(name, undefined);
@@ -187,10 +188,10 @@ describe('WhatsApp desktop reader', () => {
       ['Alex Example', false, 'Great. Can you confirm the price by Friday?'],
     ]);
     expect(person.messages[1].id).toBe('wa:S2');
-    // Saved name, then push name, then number; group events are skipped.
+    // Saved name, then the name they gave themselves, then number; group events are skipped.
     expect(group.messages.map((m) => [m.sender, m.text])).toEqual([
       ['Sam Saved', 'Who has the keys?'],
-      ['Pushy', '[Photo]'],
+      ['~Pushy', '[Photo]'],
       ['+15550007777', 'Can someone answer?'],
     ]);
   });
