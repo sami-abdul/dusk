@@ -16,7 +16,9 @@ export const alwaysHides = ({ matchField, matchValue, matchName }: PreferenceRul
 export const sentFrom = {
   reply: (card: Named) => `Replied to ${card?.threadTitle ?? card?.title ?? 'a thread'}`,
   decide: (card: Named) => (card ? `Answered: ${card.title}` : 'Answered a question'),
-  default: (card: Named) => (card ? `Took the default: ${card.title}` : 'Took a default'),
+  default: (card: Named) => (card ? `Approved the default: ${card.title}` : 'Approved a default'),
+  /** Of a sign-in it says what it was for, and nothing of what was typed. */
+  signIn: (card: Named, isSaved: boolean) => `${isSaved ? 'Saved in T3' : 'Declined'}: ${card?.title ?? 'a sign-in'}`,
 };
 
 export const cardCount = (n: number) => `${n} card${n === 1 ? '' : 's'}`;

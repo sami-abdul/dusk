@@ -31,8 +31,8 @@ it('marks the one line of a group that was pressed, because both open the same p
   const marked = () => [name().chosen, loose()['data-work-chosen'] === ''];
   await press(loose(), 'onPress');
   await view.again(list('north'));
-  // Nobody searched, so no words go along
-  expect([onOpenGroup.mock.calls, marked()]).toEqual([[['north', undefined]], [false, true]]);
+  // It leads to what stands in no workstream, and as nobody searched no words go along
+  expect([onOpenGroup.mock.calls, marked()]).toEqual([[['north', { words: undefined }]], [false, true]]);
   await press(name(), 'onOpen', 'north');
   await view.again(list('north'));
   expect(marked()).toEqual([true, false]);

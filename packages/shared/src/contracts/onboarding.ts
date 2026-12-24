@@ -255,6 +255,8 @@ export interface TidyingPlans {
   profile: string;
   /** Why there are none, or why they may be out of date, in plain words. Empty when T3 named them just now. */
   notes: string[];
+  /** There is no T3 on this computer, so there is nothing to list. A plan on another computer cannot tidy here. */
+  noT3?: true;
 }
 
 export const SCAN_MACHINE_STATES = ['read', 'sending', 'offline', 'signed_out', 'off'] as const;
@@ -353,10 +355,11 @@ export const TIDYING_ASK = `${BRAND.name} sorts your work and clears asks that n
 
 /**
  * All that tidying sends, in the same words wherever a plan is picked or offered. A task that sends
- * anything else needs new words here first, and a mark in the agreement, as `sorting` is one.
+ * anything else needs new words here first, and a mark in the agreement, as `sorting` is one. What the
+ * person answers has no mark: whoever agreed before these words named it is not asked again.
  */
 export const TIDYING_DISCLOSURE =
-  'The plan you pick gets open asks, failed checks and conversations that wait for you, each message with its sender, channel, subject and day. ' +
+  'The plan you pick gets what your agents ask and what you answer them, failed checks and conversations that wait for you, each message with its sender, channel, subject and day. ' +
   "When it can't run, another of your plans gets them. " +
   'To sort your work, the plan you pick also gets the titles of threads, tasks and pull requests, the names of groups, workstreams, projects and repositories, the account, team or initiative behind them, how much is open in each, and any context you add.';
 
