@@ -4,7 +4,7 @@ How each of the person's T3 machines is connected with one press, what its state
 ## ADDED Requirements
 
 ### Requirement: Every Machine Says Where It Stands
-The server SHALL give this device, each paired machine and each machine this device's T3 links to one state: ready to connect, connecting, connected, readable only, asleep, refused or turned off. A connected machine SHALL name the route in use. Any other SHALL say why in plain words, and what puts it right: one press, a pairing link from its own T3, or nothing here. A machine that only another machine's T3 links to SHALL name that machine, and one a scan found SHALL say so. Step 2 of setup and Connections SHALL show those states and reasons. The server SHALL keep a running press and the reason of a failed one, so a reload or a second window shows the same.
+The server SHALL give this device, each paired machine and each machine this device's T3 links to one state: ready to connect, connecting, connected, readable only, history only, asleep, refused or turned off. A machine SHALL count as connected only while its threads are read and a reply can reach its T3, so this device SHALL NOT while T3 is closed on it and only its history can be read. A connected machine SHALL name the route in use. Any other SHALL say why in plain words, and what puts it right: one press, a pairing link from its own T3, or nothing here. A machine that only another machine's T3 links to SHALL name that machine, and one a scan found SHALL say so. Step 2 of setup and Connections SHALL show those states and reasons. The server SHALL keep a running press and the reason of a failed one, so a reload or a second window shows the same. Every machine T3 links to SHALL be listed, up to 1,000.
 
 #### Scenario: Fresh install with two linked machines
 - **WHEN** step 2 opens before anything is connected and this device's T3 links to two machines
@@ -22,12 +22,16 @@ The server SHALL give this device, each paired machine and each machine this dev
 - **WHEN** T3 on this device is closed and a linked machine is not connected
 - **THEN** its row says that it needs T3 open on this device, and it can be connected once T3 is open
 
+#### Scenario: Only the history of this device can be read
+- **WHEN** T3 on this device is closed, a history reader reads its threads, and the person presses `Connect this device` or `Try again`
+- **THEN** its row says that its threads show and cannot be answered yet and to open T3, setup stays on step 2, and the device is connected once T3 is open
+
 #### Scenario: Tailscale off on this device
 - **WHEN** T3 gives only Tailscale addresses for a machine and Tailscale is off on this device
 - **THEN** its row says to turn on Tailscale on this device, or T3 Connect on that machine
 
 ### Requirement: One Press Connects Every Machine It Can
-Step 2's main button SHALL connect this device and every listed machine that this device's T3 can connect and does not report asleep, and SHALL say so, such as `Connect 2 machines`. Enter and the marker of step 3 SHALL do the same. After a press of the main button setup SHALL move on by itself once this device and every machine this device's T3 links to are connected, and only while step 2 is open. A machine that fails SHALL keep its reason on screen with `Try again`. Going on without a machine SHALL be a button of its own that names what is left out, and SHALL NOT follow from any other press. Each machine SHALL also connect from its own row, in any order, from setup and from Connections, without moving setup on, and the import step SHALL read T3 again after it.
+Step 2's main button SHALL connect this device and every listed machine that this device's T3 can connect and does not report asleep, and SHALL say so, such as `Connect 2 machines`. Enter SHALL do the same, and so SHALL the marker of any later step. After such a press setup SHALL move on by itself once this device and every machine this device's T3 links to are connected, to the step whose marker was pressed or else to the import step, and only while step 2 is open. The server SHALL run at most ten presses at a time, and the others SHALL wait for their turn. A machine that fails SHALL keep its reason on screen with `Try again`. Going on without a machine SHALL be a button of its own that names what is left out, and SHALL NOT follow from any other press. Each machine SHALL also connect from its own row, in any order, from setup and from Connections, without moving setup on, and the import step SHALL read T3 again after it.
 
 #### Scenario: Two machines, one refuses
 - **WHEN** the person presses the main button, one linked machine connects and another refuses
@@ -45,6 +49,14 @@ Step 2's main button SHALL connect this device and every listed machine that thi
 - **WHEN** the person goes on without a machine, and later connects it from setup or from Connections
 - **THEN** it connects the same way, and the import step then shows its threads
 
+#### Scenario: Marker of a later step
+- **WHEN** the person went back to step 2, a machine is not connected, and they press the marker of step 5
+- **THEN** the machines are connected as the main button does, and step 5 opens once they are
+
+#### Scenario: Many linked machines
+- **WHEN** this device's T3 links to 60 machines and the person presses the main button
+- **THEN** step 2 lists all 60, and all are connected with that press
+
 ### Requirement: A Machine Connected With One Press Can Be Answered
 The server SHALL ask this device's T3 for a machine's pairing code on a session that may read threads, send replies, pair clients and read T3 Connect's state, and SHALL end that session in T3 when the code came or failed to. It SHALL then ask the machine for reading, replies and `relay:read` only. A second press while one runs SHALL join it, and a press on a connected machine SHALL make nothing new in T3.
 
@@ -57,11 +69,19 @@ The server SHALL ask this device's T3 for a machine's pairing code on a session 
 - **THEN** this device's T3 lists no session that Dusk made for it
 
 ### Requirement: A Read-Only Machine Is Put Right With One Button
-A machine whose session may read and not reply SHALL say that it can be read and not answered, in setup, in Connections and on its cards, with one button, `Allow replies`, that connects it again with replies. Its cards SHALL NOT offer a reply box until then. A session that ended SHALL say so and offer `Connect again`. A new pairing SHALL replace the machine's session on every route, and SHALL NOT replace a working one that may do more.
+A machine whose session may read and not reply SHALL say that it can be read and not answered, in setup, in Connections and on its cards, with one button, `Allow replies`, that connects it again with replies. Its cards SHALL NOT offer a reply box until then. Setup SHALL wait for such a machine as for one that is not connected, and going on SHALL be a button that names what is left out, such as `Go on without replies to Studio`. When no press can give replies, because this device's T3 does not link to the machine or a press gave reading alone, its row SHALL say to create a pairing link with Standard permissions in that machine's T3, and SHALL take that link. A pairing link made for reading alone SHALL be taken, and the answer SHALL say that the machine can be read and not answered. A session that ended SHALL say so and offer `Connect again`. A new pairing SHALL replace the machine's session on every route, and SHALL NOT replace a working one that may do more.
 
 #### Scenario: Paired by an earlier build
 - **WHEN** an earlier build paired a linked machine for reading only and the person presses `Allow replies`
 - **THEN** the machine is connected with replies, keeps its name, settings and cards, and is listed once
+
+#### Scenario: Every other machine is connected
+- **WHEN** one machine can be read and not answered and every other one is connected
+- **THEN** setup stays on step 2, the main button says `Allow replies on Studio`, and the other button `Go on without replies to Studio`
+
+#### Scenario: Only a link gives replies
+- **WHEN** a machine this device's T3 does not link to was paired with a link made for reading alone
+- **THEN** its row says where in its T3 a link with Standard permissions is made, and pasting that link connects it with replies
 
 ### Requirement: Routes Are Found And Switched Without The Person
 The server SHALL keep as routes of a machine the addresses T3 gives for it: those in this device's link, the direct ones the machine's own T3 reports, and the T3 Connect address the machine's T3 reports to a session with `relay:read`. It SHALL send the machine's session to an address only after that address answered with the machine's ID. It SHALL use the best address that answers, in the order Tailscale, LAN, T3 Connect, unless the person prefers another. It SHALL move to another within ten seconds when the one in use stops answering, and back to a better one after three good checks in a row. The screen SHALL name the route in use.
@@ -92,3 +112,22 @@ A T3 Connect address SHALL count as one only over https, without a port, when th
 #### Scenario: Pairing link with a T3 Connect address
 - **WHEN** the person pastes a pairing link whose address is a machine's T3 Connect address
 - **THEN** the machine is paired over T3 Connect
+
+### Requirement: A Disconnect Ends Access And Says What Is Left
+Disconnecting a machine SHALL stop a press on it that runs, and that press SHALL store nothing afterwards. The server SHALL end this device's own sessions in T3 with T3's command, also one that a pairing cut off by the disconnect had just made, and also the earlier ones when this device is paired again. T3 lets no session end itself and none end one on another machine, so for another machine the answer to a disconnect and Connections SHALL say in one sentence where in its T3 the person revokes Dusk. They SHALL say the same for this device when T3's command did not end the session in time. The sentence SHALL name both entries T3 may show: Dusk, and Inbox for a pairing of an earlier version. The sentence SHALL stay until the next press, and SHALL NOT show when nothing is left. The server SHALL NOT end sessions of other clients.
+
+#### Scenario: This device
+- **WHEN** the person disconnects this device
+- **THEN** its T3 lists no session of Dusk any more, whether T3 is open or closed, and nothing more is said
+
+#### Scenario: Another machine
+- **WHEN** the person disconnects another machine, awake or asleep
+- **THEN** it leaves the list, and Connections says to open Settings, Sharing & access in T3 on that machine and to revoke Dusk there, or Inbox from an earlier version
+
+#### Scenario: Disconnect during a press
+- **WHEN** the person disconnects a machine while a press on it runs
+- **THEN** the machine stays disconnected, also when its T3 had accepted the code by then
+
+#### Scenario: T3's command does not end it
+- **WHEN** the person disconnects this device and T3's command fails or takes too long
+- **THEN** the device is disconnected all the same, and Connections says where to revoke Dusk on it

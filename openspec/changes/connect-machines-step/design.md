@@ -3,7 +3,7 @@
 Measured on two real T3 versions, 0.1.17 and 0.1.18 nightlies, with linked machines:
 
 - `peerLinks.pairClient` gives a code with T3's default permissions, cut to those of the session that asks. A session without `orchestration:operate` gets a code that cannot reply.
-- `t3 auth session issue` makes a session with named permissions, and `t3 auth session revoke <id>` ends it. A session cannot end itself over T3's interface, so today's Pair leaves one behind each time.
+- `t3 auth session issue` makes a session with named permissions, and `t3 auth session revoke <id>` ends it. A session cannot end itself over T3's interface: `POST /api/auth/clients/revoke` answers 403 `insufficient_scope` without `access:write`, and 403 `current_session_revoke_not_allowed` with it. So today's Pair leaves one behind each time. A session token carries its own ID in clear, and `t3 auth session revoke` ends that one alone, with T3 open or closed.
 - `t3 environment list --json` names the linked machines, their addresses and whether they answer, with no session at all. It takes about a second, and up to 12 seconds when a machine is asleep. `pairClient` takes 10 seconds to say that a machine is asleep.
 - `GET /api/connect/link-state` gives a machine's T3 Connect host name to a session with `relay:read`.
 - A machine's T3 Connect host is `<stage>-<hex>.t3coderelay.com`, with the stage `prod` for released builds. `*.t3.codes` hosts are T3's own services, never machines.
@@ -21,11 +21,17 @@ Measured on two real T3 versions, 0.1.17 and 0.1.18 nightlies, with linked machi
 - **States and reasons live on the server.** `POST /api/environments/connect` starts the presses and answers at once, so a reload, a second window and Connections show the same. The page asks for the map every second while something moves and every five otherwise. Rejected: a request that lasts as long as the press, because a browser opens six connections to a host and a sleeping machine would hold one for ten seconds.
 - **Setup and Connections read their machines from the setup map alone**, with the same words and buttons. The old page state in `live-sources.ts` goes.
 - **Only the main button moves setup on.** A machine's own button connects that machine and leaves the person where they are.
-- **T3's list is read before this device is connected** with `t3 environment list`, in the background, at most every 30 seconds while a screen shows the machines, and after each press. The map answers at once and says that it is still looking. Rejected: waiting for it, because one sleeping machine would hold the screen for 12 seconds.
+- **T3's list is read before this device is connected** with `t3 environment list`, in the background, at most every 30 seconds while a screen shows the machines, and after each press. The map answers at once and says that it is still looking. The command may take a minute, because nobody waits for it, and a run that fails is followed by another ten seconds later. Only the answer that T3 cannot be asked this way ends the looking. T3 from before 0.1.4 gives it: its command has no `environment`, and refuses `--json`. Rejected: waiting for the list, because one sleeping machine would hold the screen for 12 seconds. Rejected: ending the looking after a failed run, because on a slow computer setup then went on by itself before it had named one linked machine.
 - **Step 2 loses the route buttons and the include toggle.** The best route is used without the person, and both choices stay in Connections.
 - **T3 on this device closed.** Every linked machine that is not connected waits for it, says so, and can be connected as soon as T3 answers. A machine that is connected already keeps its own connection.
+- **A closed T3 whose history can be read is a state of its own.** Its threads show, so it is not asleep, and no answer reaches it, so it is not connected. Setup waits for it.
+- **A disconnect ends what this device can end.** T3's own command ends this device's session. For another machine the person is told where to revoke Dusk, because no T3 lets a session end itself. Rejected: `/api/auth/clients/revoke-others`, which would end every other client of the person. Rejected: asking each machine for `access:write`, which would let Dusk manage its access and still not end its own session.
+- **A press that is cut off stores nothing.** A disconnect aborts it. When the other T3 had taken the code by then, that access is named with the rest.
+- **The import step reads again until it has every machine it can read**, a second after each answer and for a minute at most. Rejected: reading for as long as setup is open, because each read asks every machine. A read nobody asked for never takes threads off the screen.
+- **Ten presses at a time**, so a long list does not ask T3 for sixty codes at once. T3 has no limit on links. Dusk reads the first 1,000.
 
 ## Risks
 
+- The access of a machine that was disconnected lasts until the person revokes it there, or for 30 days at most. The same holds for the session a machine had before it was connected again. T3 gives no other way.
 - `t3coderelay.com` is written into the code. If T3 moves its relay to another domain, T3 Connect addresses are named as unusable until this rule changes. LAN and Tailscale are not touched.
 - A machine that answers its public description but not its stream counts as answering. The stream's own heartbeat still finds that, after at most 24 seconds.
