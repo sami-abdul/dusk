@@ -829,6 +829,19 @@ describe('when it looks', () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it('announces right away when the sole initial question is answered before any earlier noticed()', async () => {
+    const asks = [{ card: 'card-1', ref: 'Studio:billing', text: 'Which tax rate?' }];
+    const announce = vi.fn();
+    const found = start(source(busy(), { asks: () => [...asks] }), { announce });
+    found.start();
+    await pass(5_000);
+    announce.mockClear();
+    asks.length = 0;
+    found.noticed();
+    expect([announce.mock.calls.length, called(found, 'Billing').asks]).toEqual([1, 0]);
+    found.stop();
+  });
+
   it('looks when somebody opens the list, since nobody said what the machines sent while no window was open', async () => {
     const from = source(busy());
     const facts = vi.fn(from.facts);

@@ -89,15 +89,19 @@ it('goes into what waits with A, and with Enter on the name of a workstream or a
   expect(change).not.toHaveBeenCalled();
 });
 
-it('leaves every key but Escape to the question while the person is in it', async () => {
+it('leaves every key but Escape to the question while the person is in it, and checks workstream undo on plain Z too', async () => {
   vi.stubGlobal('Element', On);
-  const [change, step, fold, search, escape] = [vi.fn(() => true), vi.fn(), vi.fn(() => true), vi.fn(), vi.fn(() => true)];
-  view = await mount(() => useWorkKeys({ step, search, fold, escape, change, undo: () => false }));
+  const [change, step, fold, search, escape, back] = [vi.fn(() => true), vi.fn(), vi.fn(() => true), vi.fn(), vi.fn(() => true), vi.fn(() => true)];
+  view = await mount(() => useWorkKeys({ step, search, fold, escape, change, undo: back }));
   const all = ['a', 'r', 'p', 'd', 'j', 'k', '/', 'ArrowDown', 'ArrowRight'];
+  // Outside a card, plain Z does not undo a workstream change
+  expect([pressOn('z'), back.mock.calls.length]).toEqual([false, 0]);
   claimCardKeys(true);
   expect(all.filter((key) => pressOn(key))).toEqual([]);
   expect([change, step, fold, search].map(({ mock }) => mock.calls.length)).toEqual([0, 0, 0, 0]);
   expect([pressOn('Escape'), escape.mock.calls.length]).toEqual([true, 1]);
+  // Inside a card, plain Z checks workstream undo first so whichever change was newest wins
+  expect([pressOn('z'), back.mock.calls.length]).toEqual([true, 1]);
   claimCardKeys(false);
   expect(all.filter((key) => pressOn(key))).toEqual(all);
 });

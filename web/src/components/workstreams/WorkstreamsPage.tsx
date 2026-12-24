@@ -384,6 +384,7 @@ export function WorkstreamsPage({
   }, [side, current]);
   const goingBack = useRef(false);
   const closeSide = useCallback((instant = false) => {
+    claimCardKeys(false);
     goingBack.current = true;
     setSlid(instant);
     setSide(false);
@@ -399,7 +400,10 @@ export function WorkstreamsPage({
     // A field in it may have the focus already
     if (sideShown) return sideRef.current?.contains(document.activeElement) ? undefined : sideRef.current?.focus({ preventScroll: true });
     // Only now, because the list takes no focus while a page covers it
-    if (back && left.chosen) focusLine(listRef.current, left.chosen);
+    if (back) {
+      if (left.chosen && lineOf(listRef.current, left.chosen)) focusLine(listRef.current, left.chosen);
+      else if ((document.activeElement as HTMLElement | null)?.closest?.('[data-work-side]')) (document.activeElement as HTMLElement).blur();
+    }
   }, [sideShown]);
 
   const search = (next: string) => {
@@ -470,15 +474,16 @@ export function WorkstreamsPage({
     if (wentTo.current === wanted) return;
     const there = waiting.some(({ id }) => id === wanted) ? current : null;
     const holder = there ? undefined : shown.rows.find(({ askCards }) => askCards.includes(wanted));
-    if (there || holder) {
+    const groupHolder = there || holder || !held ? undefined : shown.groups.find((g) => waitingIn(g, answer.workstreams, held).some(({ id }) => id === wanted));
+    if (there || holder || groupHolder) {
       wentTo.current = wanted;
-      choose(holder ? { kind: 'work', id: holder.id } : there, null);
+      choose(holder ? { kind: 'work', id: holder.id } : groupHolder ? { kind: 'group', id: groupHolder.id } : there, null);
       if (!wide && !side) onWanted?.();
       return;
     }
     // Already known to live in a hidden or filtered-out workstream: drop it instead of jumping when the filter clears.
     if (answer.workstreams.some(({ askCards }) => askCards.includes(wanted))) onWanted?.();
-  }, [choose, wanted, onWanted, waiting, current, shown, answer.workstreams, scope, wide, side]);
+  }, [choose, wanted, onWanted, waiting, current, shown, held, answer.workstreams, scope, wide, side]);
 
   // ---- By keyboard ----
   /** Leaves a question for the line that it belongs to. */
@@ -761,7 +766,7 @@ export function WorkstreamsPage({
   const contextFor = (one: Chosen, { name, context }: WorkGroup | FoundWorkstream, about?: string | null) => (
     <ContextField {...one} name={name} value={context} about={about} asked={same(writing, one)} onAsked={() => setWriting(null)} onSave={(text, was) => changes.make(describeWork(one.kind, one.id, text, was))} />
   );
-  const questions = { cards: waiting, asks, onLeave: backToLine };
+  const questions = { cards: waiting, asks: asks && { ...asks, keysEnabled: asks.keysEnabled && (wide || sideShown) }, onLeave: backToLine };
   const panel = current?.kind === 'group' && group ? (
     <GroupPanel
       key={`group:${group.id}`}

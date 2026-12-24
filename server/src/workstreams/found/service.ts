@@ -375,6 +375,7 @@ export class FoundWorkstreams {
   }
 
   private tell(always = false): void {
+    if (!this.isStopped) this.asked = this.deps.source.asks().map(({ card }) => card).join();
     const answer = this.answer();
     const said = JSON.stringify(answer);
     if (said === this.told && !always) return;

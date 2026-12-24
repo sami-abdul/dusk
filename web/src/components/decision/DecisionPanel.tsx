@@ -416,6 +416,7 @@ export function DecisionPanel({
             previewText={previewText}
             canPreview={selections.length > 0}
             canSend={canSend}
+            keysEnabled={keysEnabled}
             onSend={onSend}
           />
         ),

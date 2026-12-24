@@ -4,7 +4,9 @@ import { PhoneSheet } from '@/components/PhoneSheet';
 import { Button } from '@/components/ui/button';
 import { ChatMessage } from '@/components/ui/chat-message';
 import { useFinger } from '@/hooks/useMediaQuery';
+import { isOverlayTarget, isTypingTarget } from '@/lib/key-scope';
 import { keysHere } from '@/lib/keys';
+import { modalDialogOpen } from '@/lib/shortcut-guard';
 import { cn } from '@/lib/utils';
 
 export interface DockSendRowProps {
@@ -17,26 +19,35 @@ export interface DockSendRowProps {
   previewText: string;
   canPreview: boolean;
   canSend: boolean;
+  keysEnabled?: boolean;
   onSend: () => void;
 }
 
 /** The chosen answers where they stand in the conversation, right above the reply field: what happens, the exact text, and Send. */
-export function DockSendRow({ roomy, outcome, sendLabel, previewText, canPreview, canSend, onSend }: DockSendRowProps) {
+export function DockSendRow({ roomy, outcome, sendLabel, previewText, canPreview, canSend, keysEnabled = true, onSend }: DockSendRowProps) {
   const [open, setOpen] = useState(false);
   const previewRef = useRef<HTMLButtonElement>(null);
   const touch = useFinger();
   const shown = open && canPreview;
   // Escape closes the preview, and only the next one leaves the card
   useEffect(() => {
-    if (!shown || roomy) return;
+    if (!shown || roomy || !keysEnabled) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        isTypingTarget(event.target) ||
+        isOverlayTarget(event.target) ||
+        modalDialogOpen() ||
+        document.querySelector('[role="menu"], [role="listbox"]')
+      ) return;
+      event.preventDefault();
       event.stopPropagation();
       setOpen(false);
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [shown, roomy]);
+  }, [shown, roomy, keysEnabled]);
   const send = (
     <Button
       type="button"
