@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NO_BUILDS } from '@dusk/shared';
 import * as api from '@/lib/found-workstreams-api';
+import type { FoundWorkstream } from '@/lib/types';
 import {
   NEW_GROUP, answered, describeWork, dismissWork, hideGroup, looksGood, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
@@ -153,6 +155,20 @@ it('needs the person for the two of them when the first of them does', () => {
   };
   expect([both('2026-12-29', '2027-01-04'), both('2027-01-04', '2026-12-29'), both(null, '2026-12-29'), both('2026-12-29', null), both(null, null)])
     .toEqual(['For gone', 'For into', 'For into', 'For gone', null]);
+});
+
+it('adds up how far two of them are, unless a tracker of one was read in part', () => {
+  const [some, more] = [{ all: 12, done: 7, review: 2, moving: 1 }, { all: 5, done: 1, review: 0, moving: 2 }];
+  const both = (a: Partial<FoundWorkstream>, b: Partial<FoundWorkstream>) => {
+    const [gone, into] = [row('gone', 'north', { counts: { threads: 1, tasks: 0, pullRequests: 0 }, places: [], ...a }), row('into', 'north', { counts: { threads: 1, tasks: 0, pullRequests: 0 }, places: [], ...b })];
+    return after(mergeWork(gone, into), answer([north], [gone, into])).workstreams[0];
+  };
+  expect(both({ progress: some }, { progress: more }).progress).toEqual({ all: 17, done: 8, review: 2, moving: 3 });
+  // Without a tracker there is nothing to add
+  expect([both({ progress: some }, {}).progress, both({}, { progress: more }).progress, both({}, {}).progress]).toEqual([some, more, null]);
+  expect(both({ progress: some }, { counts: { threads: 1, tasks: 3, pullRequests: 0 } }).progress).toBeNull();
+  expect(both({ places: [place('ops', 'Operations', { kind: 'linear' })] }, { progress: more }).progress).toBeNull();
+  expect(both({ stages: { ...NO_BUILDS, running: 1, landed: 4 } }, { stages: { ...NO_BUILDS, landed: 2, review: 1 } }).stages).toEqual({ ...NO_BUILDS, running: 1, review: 1, landed: 6 });
 });
 
 describe('what goes out, and what the page says', () => {
