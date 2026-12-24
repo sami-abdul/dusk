@@ -81,7 +81,7 @@ function theirsIn(root) {
 
 // ---- The command ----
 
-/** The size of folders, to go after their names, or nothing when some of it cannot be read. */
+/** How big folders are together, to go behind their name, or nothing when some of it cannot be read. */
 function sizeInWords(...folders) {
   try {
     return `, ${megabytes(folders.reduce((sum, folder) => sum + sizeOf(folder), 0))}`;
@@ -91,23 +91,22 @@ function sizeInWords(...folders) {
 }
 
 /** The packages of a copy that has them outside its folder, and the pnpm that npm fetched for it there. */
-function packagesLeft(p) {
+function packagesOutside(p) {
   const stores = storesOutside(p);
   if (!stores.length) return [];
   const programs = path.join(HOME, '.npm', '_npx');
-  const isOurs = (folder) => String(readJson(path.join(folder, 'package.json'))?._npx?.packages) === PNPM;
-  const fetched = namesIn(programs).map((name) => path.join(programs, name)).filter(isOurs);
-  const folders = [...stores, ...fetched];
-  // Nobody had to fetch a pnpm for a person who has one. Then most of the packages can be theirs, and counting them takes long.
-  const size = fetched.length ? sizeInWords(...folders) : '';
-  return [`The packages it fetched stay in ${inWords(folders.map(typed))}${size}.`, `${APP} cannot tell whether other projects here use them too.`];
+  const isPnpm = (folder) => String(readJson(path.join(folder, 'package.json'))?._npx?.packages) === PNPM;
+  const fetched = namesIn(programs).map((name) => path.join(programs, name)).filter(isPnpm);
+  // Without one this person has a pnpm of their own. Most of the packages can be theirs then, and counting them takes long.
+  const size = fetched.length ? sizeInWords(...stores, ...fetched) : '';
+  return [`  The packages it fetched${size}: ${inWords([...stores, ...fetched].map(typed))}`, `    ${APP} cannot tell whether other projects here use them too.`];
 }
 
-/** What dictation fetched. Other programs may use it too. */
-function voiceFolders(p) {
-  const models = path.join(HOME, '.cache/huggingface/hub');
-  const packages = path.join(HOME, '.cache/uv');
+/** What other programs fetched for this one and may use elsewhere too. */
+function sharedFolders(p) {
+  const [models, packages] = [path.join(HOME, '.cache/huggingface/hub'), path.join(HOME, '.cache/uv')];
   return [
+    ...packagesOutside(p),
     ...(fs.existsSync(path.join(p.root, 'voice', '.venv')) && fs.existsSync(packages) ? [`  The packages that uv keeps for every project: ${packages}`] : []),
     ...namesIn(models).filter((name) => /faster-whisper/.test(name)).map((name) => path.join(models, name))
       .map((folder) => `  The speech model of dictation${sizeInWords(folder)}: ${folder}`),
@@ -122,12 +121,10 @@ async function remove(p, given) {
   const runner = await howItRuns(p);
   // Going back to an older version was cut off, and its inbox waits under this name.
   if (!fs.existsSync(p.data) && fs.existsSync(`${p.data}.restoring`)) fs.renameSync(`${p.data}.restoring`, p.data);
-  // pnpm's notes on where the packages are go with the versions, so this is asked before it deletes anything.
-  const [code, packages] = await step('Looking at what is here', async () => [await codeOf(p), packagesLeft(p)]);
+  const [code, fetched] = await step('Looking at what is here', async () => [await codeOf(p), sharedFolders(p)]);
   const shared = otherCopy(p.root);
   const settings = shared ? [] : settingsFiles();
   const logs = [...new Set([...services.map(logOf), ...(shared ? [] : [LOG])])].filter((file) => file && fs.existsSync(file));
-  const voice = voiceFolders(p);
   const older = namesIn(p.backups).filter(isCopy).sort();
   const inbox = fs.existsSync(p.inbox) && 'your inbox';
   const mine = [inbox, settingsFiles().length && 'your settings', code.changed.length && 'the files you changed',
@@ -189,14 +186,17 @@ async function remove(p, given) {
     const others = namesIn(folder).filter((name) => !isStuck(path.join(folder, name)));
     if (others.length) say('', `Other files are still in ${folder}:`, ...list(others));
   }
+  // As the server calls itself there: `clientName` in server/src/this-computer.ts.
+  const computer = os.hostname().replace(/[\u0000-\u001f\u007f]+/g, '').trim().replace(/\.local$/i, '').slice(0, 64);
+  const name = computer ? `${APP} on ${computer}` : APP;
   say('', 'Some things only you can remove, if you set them up:',
-    `  In T3 Code, on each computer you connected: the entry ${APP}, or Inbox from an earlier version, under Settings, Sharing & access`,
+    `  In T3 Code, on each computer you connected: every entry that says ${name} under Settings, Sharing & access`,
+    `    An older one can say another name this computer had, or only ${APP}, Inbox or t3 pair.`,
     '  At accounts such as Slack or Google: the access you gave',
     '  In your browser and on your phone: the icon, and the permission to notify you',
     ...(MAC ? ['  In System Settings, under Privacy & Security: Full Disk Access for Node.js'] : []),
-    ...voice);
-  if (packages.length) say('', ...packages);
-  if (!fs.existsSync(p.root)) say('', 'If this terminal is still in the folder that is gone, run: cd');
+    ...fetched,
+    ...(fs.existsSync(p.root) ? [] : ['', 'If this terminal is still in the folder that is gone, run: cd']));
 }
 
 await main(async () => {
