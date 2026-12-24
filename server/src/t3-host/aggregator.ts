@@ -8,6 +8,7 @@ import { classifyWorkspace, isExcludedThreadTitle } from '../config.js';
 import type { GroupOf } from '../contexts/grouping.js';
 import { cardsForView, isHidden, outsideHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
+import { extractDecisionProgress } from '../services/decisions.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, T3Project, Workstream } from '../types.js';
 import type { T3HostAdapter } from './adapter.js';
 import { alertInfo, isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
@@ -88,8 +89,7 @@ type Thread = {
  * What the person's words settle in an ask, as far as they are read, and their messages that do not answer it by the rules on
  * words. `waits`: T3 says that they wrote something that is not here yet, so nothing closes the ask before it is.
  */
-interface Weighed { read: Read | null; asides: readonly Aside[]; waits?: boolean }
-type Read = WordsRead & { keepsOpen?: boolean };
+interface Weighed { read: WordsRead | null; asides: readonly Aside[]; waits?: boolean }
 const NO_WORDS: Weighed = { read: null, asides: [] };
 /** What a thread shows of its messages, and of how far the agent got with them. */
 type Talk = Pick<Thread, 'evidence' | 'runStarts' | 'runStates' | 'unbegun' | 'unseen'>;
@@ -586,9 +586,11 @@ function runStatus(state: Thread, mark: MessageMark): string | undefined {
 
 /**
  * The asks a thread waits on now, from what T3 has sent. In an agent's thread only T3 itself asks a person.
- * `isPutAway` says of an ask whether the person put its card away, and `onWords` what the person's words are for it.
+ * `isPutAway` says of an ask whether the person put its card away, `onWords` what their words are for it, and `isKept` whether
+ * they moved it to another day.
  */
-function liveAsks(adapter: T3HostAdapter, state: Thread, isPutAway: (id: string) => boolean, onWords: (ask: AskInput) => Weighed): AskInput[] {
+function liveAsks(adapter: T3HostAdapter, state: Thread, isPutAway: (id: string) => boolean, onWords: (ask: AskInput) => Weighed,
+  isKept: (ask: AskInput) => boolean): AskInput[] {
   const { row } = state;
   const environmentId = adapter.host.id;
   const make = (kind: AskInput['kind'], askId: string, askAt: string, content: Omit<AskContent, 'threadTitle' | 'title'>) => ({
@@ -642,8 +644,7 @@ function liveAsks(adapter: T3HostAdapter, state: Thread, isPutAway: (id: string)
   };
   const asking = isAsking ? null : newestAsking(state.evidence);
   const lines = asking && askOfLines(asking);
-  const said = lines ? onWords(lines) : NO_WORDS;
-  const closing = said.read?.keepsOpen ? asking : asking && openClosingAsk(withAsides(state.evidence, said.asides));
+  const closing = lines && isKept(lines) ? asking : asking && openClosingAsk(lines ? withAsides(state.evidence, onWords(lines).asides) : state.evidence);
   if (closing && lines) asks.push(lines);
   // The agent went on after a question it left open, and a later run failed: that is news of its own. So is a message of the
   // person that never got to the agent, because its run failed at the start.
@@ -1074,8 +1075,8 @@ export class EnvironmentAggregator {
       };
       // First those that were here before: what the person wrote is for them, and an ask that says the same again goes by that.
       for (const ask of stored) onWords(ask);
-      /** Whether the person moved something of an ask to another day. It stays then, whatever the agent does. */
-      const isKept = (ask: AskInput) => ask.kind !== 'failed' && onWords(ask).read?.keepsOpen === true;
+      /** Whether the person moved something of an ask to another day. It stays then, whatever the agent does until it asks anew. */
+      const isKept = (ask: AskInput) => this.isPutOff(held, ask, onWords(ask).read);
       // T3's order in a full read decides between messages of one moment: the people's messages it
       // lists before a message of the same moment answered something earlier. Nothing else decides.
       const first = (askId: string | null) => (fresh && window && askId ? sameMomentBefore(window, askId) : new Set<string>());
@@ -1112,7 +1113,7 @@ export class EnvironmentAggregator {
       const passed = (ask: AskInput) => ask.kind === 'closing' && !this.asks.get(ask.id) && !isKept(ask) &&
         (openClosingAsk(withAsides(atFirst, onWords(ask).asides))?.id !== ask.askId || replaced(ask));
       const isPutAway = (id: string) => this.cards.isPutAway(id);
-      const found = liveAsks(host.adapter, state, isPutAway, onWords).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
+      const found = liveAsks(host.adapter, state, isPutAway, onWords, isKept).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
         if (ask.kind === 'closing' && tellsOfFailure(ask) && this.asks.get(ask.id)?.kind === 'failed') return [];
         if (ask.kind !== 'failed') return [ask];
@@ -1193,9 +1194,12 @@ export class EnvironmentAggregator {
         const by = (evidence: ThreadEvidence) => closureOf({ ...ask, kind }, evidence, stillFailed, runs);
         // Whatever a person writes sends a failed run on.
         const words = kind === 'failed' ? NO_WORDS : onWords(ask);
-        if (words.waits || (words.read?.keepsOpen && !this.isReplaced(held, ask, words.read))) return null;
+        if (words.waits || (kind !== 'failed' && isKept(ask))) return null;
         const evidence = withAsides(state.evidence, words.asides);
         const closed = by(evidence);
+        // While a plan reads what they wrote, only a newer ask takes its place: they may have moved it to another day.
+        const isBeingRead = [...words.read?.words.values() ?? []].includes('wait');
+        if (isBeingRead && closed && !closed.answered && kind === 'closing' && newestAsking(state.evidence)?.id === ask.askId) return null;
         // What a person wrote since can be their reply to something else.
         return closed?.answered ? by(withAsides(evidence, this.notFor({ ...ask, kind }))) : closed;
       };
@@ -1460,10 +1464,12 @@ export class EnvironmentAggregator {
 
   /**
    * The person's messages that count for an ask, the first they wrote first: those written after it, and those that the agent
-   * had not read when it wrote the ask. An answer from a card is left out when that card showed this ask, or when this one had a card too by then.
+   * had not read when it wrote the ask. An answer from the card of this ask counts when it was read, or when a version
+   * before this one sent it. What a button says is on the card, or comes there with the next try. One from another card is left
+   * out when this ask had a card too by then.
    */
-  private wordsFor(talk: Talk, { environmentId, nativeThreadId, askId, askAt, content }: AskInput, shown: OpenAsk, stored: StoredAsk | null,
-    kept: ReadonlySet<string>, gone: readonly Aside[]): MessageMark[] {
+  private wordsFor(talk: Talk, ask: AskInput, stored: StoredAsk | null, kept: ReadonlySet<string>, gone: readonly Aside[]): MessageMark[] {
+    const { environmentId, nativeThreadId, askId, askAt, content } = ask;
     const key = this.keyOf(environmentId, nativeThreadId);
     const writtenAt = time(content.writtenAt ?? askAt);
     return talk.evidence.marks.filter((mark) => {
@@ -1472,7 +1478,9 @@ export class EnvironmentAggregator {
       const isLater = at >= writtenAt;
       if (!isLater && !kept.has(mark.id) && !wasUnread(talk, mark, writtenAt)) return false;
       const sent = this.store.replyByMessage(key, mark.id);
-      if (sent?.askMessageId === askId) return this.answers!.isMissed(shown, asWords(mark));
+      if (sent?.askMessageId === askId) {
+        return kept.has(mark.id) || (time(sent.sentAt) < this.answers!.from && this.answers!.isMissed(this.asRead(ask), asWords(mark)));
+      }
       return !sent || !isLater || !stored || time(sent.sentAt) < time(stored.createdAt);
     }).sort((a, b) => a.at - b.at);
   }
@@ -1504,16 +1512,22 @@ export class EnvironmentAggregator {
   }
 
   /**
-   * Whether an ask is over although the person moved something of it to another day: the agent asks for all that is open in it
-   * once more, or its message is gone.
+   * Whether the person moved something of an ask to another day, so that it stays until then. It is over all the same once the
+   * agent asks for all that is open in it once more, or its message is gone.
    */
-  private isReplaced({ evidence: { marks, undone } }: Pick<Talk, 'evidence'>, ask: AskInput, read: Read): boolean {
+  private isPutOff({ evidence: { marks, undone } }: Pick<Talk, 'evidence'>, ask: AskInput, read: WordsRead | null): boolean {
+    const { environmentId, nativeThreadId, askId, kind } = ask;
+    if (kind === 'failed' || kind === 'request') return false;
+    if (!read?.keepsOpen && !this.answers?.isPutOff({ threadId: this.keyOf(environmentId, nativeThreadId), askMessageId: askId })) return false;
     const began = time(ask.content.writtenAt ?? ask.askAt);
-    const own = marks.find(({ id }) => id === ask.askId);
-    if (own ? !own.streaming && !own.unread && !isAsking(own) : began > undone.after && began <= undone.until) return true;
-    const open = itemsOf(this.cards.asShown(ask)).filter(({ index }) => !read.answered?.items[index]);
-    return marks.some((later) => {
-      if (later.id === ask.askId || !isAsking(later) || time(later.writtenAt) <= began) return false;
+    const own = marks.find(({ id }) => id === askId);
+    if (own ? !own.streaming && !own.unread && !isAsking(own) : began > undone.after && began <= undone.until) return false;
+    const { cardId } = this.asks.get(ask.id) ?? {};
+    const card = cardId ? this.store.getCardById(cardId) : null;
+    const settled = { ...(card?.askMessageId === askId ? extractDecisionProgress(card).items : {}), ...read?.answered?.items };
+    const open = itemsOf(this.cards.asShown(ask)).filter(({ index }) => !settled[index]);
+    return !marks.some((later) => {
+      if (later.id === askId || !isAsking(later) || time(later.writtenAt) <= began) return false;
       const asked = new Set(itemsOf(this.cards.asShown(askIn(later, ask))).map(({ mark }) => mark));
       return open.every(({ mark }) => asked.has(mark));
     });
@@ -1529,11 +1543,11 @@ export class EnvironmentAggregator {
     const stored = this.asks.get(ask.id);
     const kept = answers.readFor(this.keyOf(ask.environmentId, ask.nativeThreadId), ask.askId);
     const waits = stored?.status === 'open' && isBehindWords(talk);
-    const shown = this.asRead(ask);
-    const marks = this.wordsFor(talk, ask, shown, stored, new Set(kept.map(({ messageId }) => messageId)), gone);
+    const marks = this.wordsFor(talk, ask, stored, new Set(kept.map(({ messageId }) => messageId)), gone);
     if (!marks.length && !kept.length && !waits) return NO_WORDS;
     const said = stored?.status === 'done' ? this.closedWith(talk, stored) : undefined;
-    const read = marks.length ? answers.look({ ...shown, said }, marks.map((mark) => ({ ...asWords(mark), to: this.askThen(talk, ask, wordedAt(mark)) }))) : null;
+    const read = marks.length
+      ? answers.look({ ...this.asRead(ask), said }, marks.map((mark) => ({ ...asWords(mark), to: this.askThen(talk, ask, wordedAt(mark)) }))) : null;
     const asides: Aside[] = marks.filter(({ id }) => read?.words.get(id) !== 'rules').map((mark) => ({ id: mark.id, at: time(wordedAt(mark)) }));
     if (stored?.status !== 'open') return { read, asides };
     // After a start T3's list says when the person wrote, before T3 sends the words that were read back then.
@@ -1544,7 +1558,8 @@ export class EnvironmentAggregator {
 
   /**
    * Opens the thread's newest asks again that a message of the person had closed, when that is no answer after all: a plan
-   * has read that it leaves them open, or it never got to the agent. `ours` are all messages that are known to be none.
+   * has read that it leaves them open or moves them to another day, or it never got to the agent. One that they moved comes
+   * back also when the agent was done before the plan. `ours` are all messages that are known to be none.
    */
   private takeBack(environmentId: string, held: Thread, evidence: ThreadEvidence, runs: readonly RunStart[], ours: readonly Aside[], gone: readonly Aside[]) {
     const { answers } = this;
@@ -1561,7 +1576,8 @@ export class EnvironmentAggregator {
       for (const { id, at } of this.isReaders(environmentId) ? [] : gone) {
         if (at! >= time(ask.content.writtenAt ?? ask.askAt)) answers.gone(key, id, { askMessageId: ask.askId, writtenAt: new Date(at!).toISOString() });
       }
-      if (!wasAnswered(ask)) continue;
+      const isOver = ask.status === 'done' && ask.resolutionNote === 'superseded_in_t3' && answers.readFor(key, ask.askId).length > 0;
+      if (!wasAnswered(ask) && !isOver) continue;
       const { read, asides } = this.wordsOf(held, ask, gone);
       const now = card();
       // What the person wrote since has opened the card again, so its ask is open with it.
@@ -1574,8 +1590,8 @@ export class EnvironmentAggregator {
       const { by, wroteAt } = ask.closure ?? {};
       const isNone = by ? [...ours, ...left].some(({ id }) => id === by)
         : ask.resolutionNote === 'answered_in_t3' ? [...ours, ...left].some(({ at }) => at === time(wroteAt)) : this.store.everyReplyLeftOpen(key, ask.askId);
-      const isKept = read?.keepsOpen === true && ask.resolutionNote === 'answered_in_t3' && !this.isReplaced(held, ask, read);
-      if (!isKept && (!isNone || read?.closed || closureOf({ ...ask, kind: ask.kind }, withAsides(evidence, left), held.row.status === 'failed', runs))) continue;
+      const isKept = ask.resolutionNote !== 'answered_in_dusk' && this.isPutOff(held, ask, read);
+      if (!isKept && (isOver || !isNone || read?.closed || closureOf({ ...ask, kind: ask.kind }, withAsides(evidence, left), held.row.status === 'failed', runs))) continue;
       this.asks.unanswer(ask.id);
       this.cards.bringBack(ask);
     }
@@ -1657,7 +1673,7 @@ export class EnvironmentAggregator {
     }
     const gone = this.unheard(ask.environmentId, talk);
     const { read, asides } = this.wordsOf(talk, ask, gone);
-    return { asides: [...gone, ...asides], stays: read?.keepsOpen === true && !this.isReplaced(talk, ask, read) };
+    return { asides: [...gone, ...asides], stays: this.isPutOff(talk, ask, read) };
   }
 
   /** Something besides T3 says now what counts in the thread that cards call by this key, so its asks are weighed again. */
