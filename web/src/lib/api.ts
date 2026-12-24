@@ -527,6 +527,8 @@ export const api = {
       markDone?: boolean;
       confirmNotDelivered?: boolean;
       clientRequestId?: string;
+      /** How long ago the person pressed. What they have written to the agent since then counts more. */
+      waitedMs: number;
       signal?: AbortSignal;
     }
   ) =>
@@ -543,6 +545,7 @@ export const api = {
         markDone: payload.markDone,
         ...(payload.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
         clientRequestId: payload.clientRequestId,
+        waitedMs: payload.waitedMs,
       }),
     }).then(assertMutationResult),
 

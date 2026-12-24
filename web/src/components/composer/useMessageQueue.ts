@@ -60,6 +60,8 @@ export interface QueuedMessageItem {
   outgoingText: string;
   needle: string;
   createdAt: string;
+  /** When the person sent it again, as it was or changed. */
+  againAt?: number;
   sentAtMs: number | null;
   delivery: OptimisticDeliveryState;
   errorMessage: string | null;
@@ -261,6 +263,7 @@ export function updateQueueItemInPlace(
       errorMessage: null,
       errorStatus: null,
       timedOut: false,
+      againAt: Date.now(),
       payload: {
         ...payload,
         ...(decisions ? { decisions } : {}),
@@ -984,6 +987,7 @@ export function useMessageQueue({
           attachments: payload.attachments,
           markDone: payload.markDone,
           clientRequestId: payload.clientRequestId ?? candidate.id,
+          waitedMs: Math.max(0, Date.now() - (candidate.againAt ?? Date.parse(candidate.createdAt))),
         });
         receipt = result;
         onSnapshotRef.current(result.snapshot);
@@ -1214,8 +1218,8 @@ export function useMessageQueue({
       updateItems(
         (prev) =>
           resetFailedItemForRetry(prev, id).map((item) =>
-            item.id === id && opts?.sendAnyway
-              ? { ...item, payload: { ...item.payload, sendAnyway: opts.sendAnyway } }
+            item.id === id
+              ? { ...item, againAt: Date.now(), payload: { ...item.payload, ...(opts?.sendAnyway && { sendAnyway: opts.sendAnyway }) } }
               : item
           ),
         targetCard.id

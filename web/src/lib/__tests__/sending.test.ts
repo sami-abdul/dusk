@@ -8,7 +8,7 @@ vi.mock('@/lib/cardToast', () => ({
   cardToast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }));
 
-interface Request { cardId: string; to: string; clientRequestId: string; message?: string; markDone?: boolean; confirmNotDelivered?: boolean }
+interface Request { cardId: string; to: string; clientRequestId: string; message?: string; markDone?: boolean; confirmNotDelivered?: boolean; waitedMs?: number }
 type Answer = Response | 'silence' | 'broken';
 
 const listeners = new Map<string, Set<(event: unknown) => void>>();
@@ -303,6 +303,23 @@ describe('a message from the Inbox', () => {
     await pass();
     expect(requests.slice(2)).toMatchObject([{ clientRequestId: id, confirmNotDelivered: true }]);
     expect(page.outgoing()).toEqual([]);
+  });
+
+  it('says of a press how long ago it was, at each try anew', async () => {
+    answers = [away, away, () => refused('You wrote “no, not yet” since then.')];
+    const page = await openWindow();
+    write(page, 'Approve', { request: { to: 'decide', options: { expectedAskMessageId: 'ask-1', decisions: [{ index: 0, choice: 'default' }] } } });
+    await pass();
+    await pass(2_000);
+    await pass(5_000);
+    expect(requests.map(({ waitedMs }) => waitedMs)).toEqual([0, 2_000, 7_000]);
+    const [{ id, stopped }] = page.outgoing();
+    expect(stopped).toBe(true);
+    // Whoever sends it again after they have read why it stopped means it now.
+    await pass(60_000);
+    page.sendAgain(id);
+    await pass();
+    expect(requests.slice(3)).toMatchObject([{ clientRequestId: id, waitedMs: 0 }]);
   });
 
   it('cannot be taken back in the middle of a try', async () => {

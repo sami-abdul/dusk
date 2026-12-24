@@ -128,9 +128,8 @@ export function DecisionPanel({
   if (waiting.size === 0) {
     offered.current = { button: takeAll ? 'all' : safeUnset.length > 0 ? 'safe' : null, count: takeAll ? pending.length : safeUnset.length };
   }
-  const { button } = offered.current;
-  const allCount = pending.length || offered.current.count;
-  const safeCount = safeUnset.length || offered.current.count;
+  const { button, count: offeredCount } = offered.current;
+  const safeWords = (count: number) => `Use ${count} safe ${count === 1 ? 'default' : 'defaults'}`;
 
   // The row the keyboard acts on: the one picked, or the only one there is.
   const activeRow: RowModel | null = useMemo(() => {
@@ -361,7 +360,7 @@ export function DecisionPanel({
               errorLabel="Not sent"
               onAction={() => onSendSelections(takeAllSelections())}
             >
-              {allCount === 1 ? 'Take default' : 'Take all defaults'}
+              {offeredCount === 1 ? 'Take default' : 'Take all defaults'}
             </GlassActionButton>
           </div>
         ) : (
@@ -380,7 +379,11 @@ export function DecisionPanel({
               onClick={selectSafe}
             >
               <span className="inline-flex flex-wrap items-center justify-center gap-1">
-                <span>{`Use ${safeCount} safe ${safeCount === 1 ? 'default' : 'defaults'}`}</span>
+                {/* Fewer words would bring the button beside the count on a small phone, and the rows up with it. */}
+                <span className="grid justify-items-center">
+                  {waiting.size > 0 && <span className="col-start-1 row-start-1 invisible" aria-hidden>{safeWords(offeredCount)}</span>}
+                  <span className="col-start-1 row-start-1">{safeWords(safeUnset.length || offeredCount)}</span>
+                </span>
                 {!touch && <KeyCaps aria-hidden keys="⇧D" className="hidden sm:inline-flex" />}
               </span>
             </Button>

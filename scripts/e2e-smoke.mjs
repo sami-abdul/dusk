@@ -1394,6 +1394,7 @@ async function main() {
       ]);
       const question = { requestId: 'request-e2e', mark: questionsMark('request-e2e', questions), questions };
       // As once this computer is connected to its T3, which takes the answers.
+      const { namesReplies } = synthetic.environments;
       synthetic.environments.namesReplies = () => true;
       synthetic.environments.answerQuestion = async (_card, _question, drafts) => toldAnswers(questions, answersFor(questions, drafts));
       const { card } = synthetic.store.upsertCard({
@@ -1458,6 +1459,7 @@ async function main() {
       } }], 'one press sends the places of the picks and the own words, for the question that was shown');
       await until(`!document.querySelector('[data-queue-row][data-card-id="${card.id}"]')`, 'the card is answered');
       equal(synthetic.store.getCardById(card.id).metadata.t3Question.told.map(({ answer }) => answer), [['Large'], ['Home', 'Help'], ['Closed on Friday']], 'and keeps what the agent got');
+      synthetic.environments.namesReplies = namesReplies;
     });
 
     // ── 17. More groups than a phone is wide: the chosen one can be seen ──
@@ -1539,7 +1541,6 @@ async function main() {
       const inList = `Boolean(document.querySelector('[data-queue-row][data-card-id="${card.id}"]'))`;
       const openItems = (number, label) => until(`${isOpen} && document.querySelector('[data-decision-panel]')?.getAttribute('data-open-count') === '${number}'`, label);
       const field = () => js(`(() => { const one = document.querySelector(${q(FIELD)}); return [document.activeElement === one, one.value]; })()`);
-      const heightOf = (number) => js(`Math.round(document.querySelector(${q(row(number))}).getBoundingClientRect().height)`);
       const stateOf = (number) => js(`(({ state, settled }) => [state, settled ?? null])(document.querySelector(${q(row(number))}).dataset)`);
       const middleOf = (selector) => js(`(() => { const box = document.querySelector(${q(selector)}).getBoundingClientRect(); return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) }; })()`);
       const pointAt = async (selector) => cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...(await middleOf(selector)) });
@@ -1570,12 +1571,12 @@ async function main() {
       await cdp.press('Enter');
       await until(`Boolean(document.querySelector('[data-card-detail] ${READING}'))`, 'the next words are read');
       await pointAt(row(3));
-      const heights = [await heightOf(2), await heightOf(3)];
-      const button = await text('[data-safe-defaults]');
+      const places = () => js(`[...document.querySelectorAll('[data-decision-row], [data-safe-defaults]')].map((one) => { const box = one.getBoundingClientRect(); return [box.top, box.width, box.height].map(Math.round); })`);
+      const stood = await places();
       await settle([2, 3], 'the defaults for 2 and 3');
       await openItems(2, 'two more are settled');
       equal([await stateOf(2), await stateOf(3)], [['pending', 'true'], ['pending', 'true']], 'they are ticked, and do not fold below the pointer');
-      equal([[await heightOf(2), await heightOf(3)], await text('[data-safe-defaults]')], [heights, button], 'nothing there changes its size or its words');
+      equal(await places(), stood, 'nothing there changes its place or its size');
       await pointAt('[data-card-detail] header');
       await until(`[2, 3].every((number) => document.querySelector('[data-decision-row][data-index="' + (number - 1) + '"]').dataset.state === 'answered')`, 'they fold once it is elsewhere');
 
@@ -1610,7 +1611,7 @@ async function main() {
       await until(`Boolean(document.querySelector('[data-card-detail] ${READING}'))`, 'the phone says that the answer is read');
       await noOverflow('a phone while the answer is read');
       await js(`(document.querySelector(${q(row(4))}).scrollIntoView({ block: 'center' }), true)`);
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [await middleOf(row(4))] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [await middleOf(`${row(4)} [data-decision-ask]`)] });
       await settle([4, 5], 'both are fine');
       await openItems(0, 'nothing is open any more, below the finger');
       equal(await stateOf(4), ['pending', 'true'], 'and nothing folds there');
