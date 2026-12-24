@@ -503,7 +503,7 @@ class Sorter {
       const ties = this.ties({ group }, tasks.filter(({ open }) => open));
       for (const { piece, part, linked } of ties) this.livePartly(piece, [team], part, linked);
       const isSplit = this.takeStarts([team], tasks, group) || ties.length > 0 || this.projects.some(({ over }) => over.has(team.name));
-      if (isSplit || !this.isAlive([team], tasks) || this.isWholeGroup(about.words, group ?? this.groups.named(team.name)?.key ?? null)) continue;
+      if (isSplit || !about.words.length || !this.isAlive([team], tasks) || this.isWholeGroup(about.words, group ?? this.groups.named(team.name)?.key ?? null)) continue;
       const piece = this.ofName({ words: about.words, group }) ?? this.make(about.words);
       piece.live({ id: team.id, part: null });
       piece.call(about, NAMED_BY.tracker);
@@ -622,7 +622,12 @@ class Sorter {
       piece.live({ id: place.id, part: null, main: true });
       this.speak(place, piece.votes);
       // T3 names a project after its folder, and only what differs from that is a name of the person's.
-      for (const given of place.given) if (!isFolder(given) && nameKey(given) !== nameKey(about.full)) piece.call(this.about(given), NAMED_BY.given);
+      for (const given of place.given) {
+        if (isFolder(given) || nameKey(given) === nameKey(about.full)) continue;
+        const said = this.about(given);
+        // Only a mark, a date or the name of the group is no name of a piece of work.
+        if (said.words.length && !isPeriod(said.text) && !this.isWholeGroup(said.words, said.group ?? about.group)) piece.call(said, NAMED_BY.given);
+      }
       named.set(piece, [...(named.get(piece) ?? []), about]);
     }
     // "notes-api" and "notes-web" are the notes.
@@ -699,7 +704,8 @@ class Sorter {
       const isMachine = this.facts.machines.some(({ label }) => nameKey(label) === nameKey(place.name));
       if (isFolder(place.name) || isMachine || this.isWholeGroup(about.words, group)) continue;
       if (pieces.length > 1) for (const piece of pieces) piece.votes.add(this.groups.add(place.name), 'folder', place.id);
-      if (pieces.length || !threads.some((thread) => this.own.includes(thread))) continue;
+      // A folder called "HQ" or "Todo" has only a mark for a name.
+      if (pieces.length || !about.words.length || !threads.some((thread) => this.own.includes(thread))) continue;
       const piece = this.ofName({ words: about.words, group }) ?? this.make(about.words);
       piece.live({ id: place.id, part: null, main: true });
       piece.call(about, NAMED_BY.given);
@@ -710,6 +716,9 @@ class Sorter {
   private *placeThreads(): Slices<void> {
     const placed = this.byThread();
     const heads = new Set([...this.heads.values()].flat());
+    /** The groups of the settings file that the person put before a title, or filed the thread in. Those outweigh the place. */
+    const said = new Map(this.unsure.flatMap(({ thread, group, by }) =>
+      (group && (by === 'area' || by === 'filed') && this.groups.all.get(group)!.configured !== null ? [[thread.ref, group] as const] : [])));
     const at = new Map<string, Piece[]>();
     for (const piece of this.pieces) for (const { id } of piece.places) at.set(id, [...(at.get(id) ?? []), piece]);
     yield* each(this.work.threads.values(), (thread) => {
@@ -724,7 +733,7 @@ class Sorter {
         here.filter((piece) => piece.at(thread.place)!.main),
         // That two threads lie in one folder says nothing.
         this.isRepository(thread.place) ? here.filter((piece) => !piece.at(thread.place)!.starts) : [],
-      ].map((all) => all.filter((piece) => mayHold(this.work, piece.group, thread.place))).find(({ length }) => length);
+      ].map((all) => all.filter((piece) => mayHold(this.work, piece.group, thread.place) && piece.fits(said.get(thread.ref) ?? null))).find(({ length }) => length);
       if (found?.length === 1) found[0].join(thread);
     });
   }
@@ -833,9 +842,20 @@ class Sorter {
     const { threads } = this.work;
     const placed = this.byThread();
     const rest = this.groups.rest(workstreams.some(({ group }) => group.configured === null));
-    // No open thread of the person's is lost. What nothing places stands under its group.
+    const holds = (key: string) => workstreams.some(({ group }) => group.key === key);
+    // A group that only names speak of is none of the list without a workstream in it, so its main thread is with the rest too.
+    for (const [key, refs] of [...this.heads]) {
+      if (this.groups.all.get(key)!.made || holds(key)) continue;
+      this.heads.delete(key);
+      for (const ref of refs) {
+        const to = this.settingOf([threads.get(ref)!.place]) ?? rest;
+        this.heads.set(to, [...(this.heads.get(to) ?? []), ref]);
+      }
+    }
+    // No open thread of the person's is lost. What nothing places stands under its group, also when the person made that in T3.
     for (const { thread: { ref, place }, group } of this.unsure) {
-      const key = group !== null && (this.groups.all.get(group)!.configured !== null || workstreams.some((one) => one.group.key === group)) ? group : this.settingOf([place]) ?? rest;
+      const known = this.groups.all.get(group ?? '');
+      const key = known && (known.configured !== null || holds(known.key)) ? known.key : this.settingOf([place]) ?? (known?.made ? known.key : rest);
       if (!placed.has(ref) && !this.heads.get(key)?.includes(ref)) this.heads.set(key, [...(this.heads.get(key) ?? []), ref]);
     }
     const used = new Set([...workstreams.map(({ group }) => group.key), ...homes.values(), ...this.heads.keys()]);

@@ -349,6 +349,24 @@ describe('groups', () => {
     expect(groups.map(({ name, threads }) => [name, threads.length])).toEqual([['Acme', 2], ['Personal', 0]]);
   });
 
+  it('keep a thread whose title names them out of the work of another group', () => {
+    const { groups } = sortByRules(facts({
+      ownWorkspaces: true,
+      workspaces: [workspace('abc', 'ABC', { isolated: true }), workspace('globex', 'Globex', { githubOrgs: ['globex'], fallback: true })],
+      machines: [machine('Studio', [project('b', 'billing-service', 'globex/billing-service')], [
+        thread('b', 'Globex: Invoices', { made: 30 }), thread('b', 'ABC: fix the consent text', { made: 1 }),
+      ])],
+    }));
+    expect(groups.map(({ name, threads }) => [name, threads.length])).toEqual([['ABC', 1], ['Globex', 0]]);
+  });
+
+  it('keep the tasks that the person filed in a group of T3', () => {
+    const { groups } = sortByRules(facts({
+      machines: [machine('Studio', [project('a', 'projects')], [thread('a', 'Fix the synth', { group: 'Hobby', made: 1 }), thread('a', 'Order the cables', { group: 'Hobby', made: 1 })])],
+    }));
+    expect(groups.find(({ name }) => name === 'Hobby')?.threads).toHaveLength(2);
+  });
+
   it('are none when one title alone speaks of an area', () => {
     expect(list(facts({
       machines: [machine('Studio', [project('a', 'projects')], [thread('a', 'Kitchen: tiles'), thread('a', 'Launch: Orbit'), thread('a', 'Website: fix the footer')])],
@@ -371,6 +389,11 @@ describe('repositories', () => {
     expect(list(facts({ machines: [machine('Studio', ['tools', 'shop', 'blog'].map((name) => project(name, name, `danareyes/${name}`)), [
       ...at('tools', { merged: [['danareyes/tools', 1, 'Licence']] }), ...at('shop', { pulls: [['danareyes/shop', 3, 'Step']] }), thread('blog', 'Fix the feed', { made: 1 }),
     ])] }))).toEqual({ Work: ['Blog', 'Shop'] });
+  });
+
+  it('are not named after the person whose name stands before their branches', () => {
+    expect(list(facts({ machines: [machine('Studio', [project('a', 'shop', 'acme/shop')], many(3, (letter, i) =>
+      thread('a', `Step ${letter}`, { by: 'agent', branch: `dana-reyes/step-${letter}`, pulls: [['acme/shop', i + 1, `Step ${letter}`, `dana-reyes/step-${letter}`]] })))] }))).toEqual({ Work: ['Shop'] });
   });
 
   it('stay one piece of work when many threads in them look like names', () => {
@@ -470,6 +493,10 @@ describe('folders', () => {
         thread('a', 'What is a good name for a cat?', { made: 9 }), thread('a', 'https://example.com/a', { made: 9, pinned: true }), thread('a', '🎸', { made: 9 }), thread('a', 'private: letter', { made: 9 }),
       ])],
     }))).toEqual({ Work: ['Recetas de cocina', 'Trip to Lisbon'] });
+  });
+
+  it('make no row without a name when they are only called after a mark', () => {
+    for (const name of ['HQ', 'Todo']) expect(list(facts({ machines: [machine('Studio', [project('a', name)], [thread('a', 'Fix the login', { made: 1 })])] }))).toEqual({});
   });
 
   it('are the work when their threads are only its tasks', () => {

@@ -4,11 +4,11 @@ import { says } from './names.js';
 import type { PlaceShare } from './shares.js';
 
 const list = (words: string) => new Set(words.split(/\s+/));
-/** Says what kind of part a repository or a project is. Two that differ in nothing else are one piece of work. */
-export const PARTS = list(`web webapp app apps api ios android mobile native server backend frontend client ui site website docs infra sdk cli admin worker
+/** Says what kind of part a repository or a project is, as `keyWords` writes it. Two that differ in nothing else are one piece of work. */
+export const PARTS = list(`web webapp app apps api ios android mobile native server backend frontend client ui site website doc docs infra sdk cli admin worker
   service services core db database shared common config deploy landing marketing www desktop extension bot monorepo platform repo main dev`);
-/** Teams and folders that every company has. */
-export const PLAIN = list(`team engineering development product design marketing operation op general backlog company internal all it main default workspace
+/** Teams and folders that every company has, as `keyWords` writes them. */
+export const PLAIN = list(`team engineering development product design marketing operation ops general backlog company internal all it main default workspace
   software tech eng dev sale support`);
 
 /** "notes api" without the part of the notes that it is. */

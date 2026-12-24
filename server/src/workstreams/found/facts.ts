@@ -131,11 +131,13 @@ const DONE = new Set(['completed', 'cancelled']);
 const timeOf = (at: string | null | undefined) => (at ? Date.parse(at) || 0 : 0);
 const pullId = (url: string) => url.trim().toLowerCase().replace(/[/?#]+$/, '');
 export const repositoryId = (key: string) => `repository:${key.toLowerCase()}`;
+const letters = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+/** Whether a text is the person's name or account, however it is written. */
+const isMe = (text: string, { logins, names }: WorkFacts['me']) => [...logins, ...names].some((one) => letters(one) === letters(text));
 /** The owner of a repository, unless it is the person's own account. */
-export function ownerOf({ name }: Pick<Place, 'name'>, { logins, names }: WorkFacts['me']): string | null {
-  const letters = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+export function ownerOf({ name }: Pick<Place, 'name'>, me: WorkFacts['me']): string | null {
   const owner = name.split('/').slice(0, -1).join('/');
-  return owner && ![...logins, ...names].some((one) => letters(one) === letters(owner)) ? owner : null;
+  return owner && !isMe(owner, me) ? owner : null;
 }
 /** The keys that a branch or a title names, such as `NW-131` in `feat/nw-131-checkout`. */
 const keysIn = (text: string) => text.toUpperCase().match(/(?<![A-Z0-9])[A-Z0-9]+-\d+(?![A-Z0-9])/g) ?? [];
@@ -366,9 +368,9 @@ class Gathering {
     return keys.flatMap((key) => this.byKey.get(key) ?? []);
   }
 
-  /** Keeps the start of a branch that somebody worked in lately. */
+  /** Keeps the start of a branch that somebody worked in lately. Trackers put the person's name there, and that says nothing of the work. */
   private keepStart(at: Place, start: Start | null, moved: number): string | null {
-    if (!start) return null;
+    if (!start || isMe(start.text, this.facts.me)) return null;
     if (moved > this.facts.now - GONE_MS) {
       const held = at.starts.get(start.key) ?? { text: start.text, branches: new Set() };
       at.starts.set(start.key, held);
