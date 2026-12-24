@@ -56,7 +56,7 @@ export function WorkPulls({ detail, count, failed, onRetry, nowMs, beside }: Wor
                 </div>
                 <p className="work-line-says">
                   <b data-bad={turn === 'stuck' ? '' : undefined}>{`${pullWords(pull, detail.waits, nowMs)}${task ? '.' : ''}`}</b>
-                  {task && <span title={task.title}>{` For ${task.issueKey}`}</span>}
+                  {task && <> <span title={task.title}>For {task.issueKey}</span></>}
                 </p>
               </div>
             </li>

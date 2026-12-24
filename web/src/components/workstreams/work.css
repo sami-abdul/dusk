@@ -204,6 +204,7 @@
 .work-pull-top > .work-line-name { font-variation-settings: "wght" 500; }
 .work-pull .work-line-says > b { color: var(--ink-secondary); font-weight: 400; }
 .work-pull .work-line-says > b[data-bad] { color: var(--u-urgent-ink); }
+.work-pull .work-line-says > span { white-space: nowrap; }
 
 /* The edge of the panel, which can be pulled */
 .work-edge { position: absolute; z-index: 20; top: 0; bottom: 0; left: -5px; width: 10px; cursor: col-resize; touch-action: none; outline: none; }

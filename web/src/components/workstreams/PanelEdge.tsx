@@ -32,11 +32,12 @@ export function usePanelWidth() {
 
 /** The edge of the panel. It can be pulled with the mouse or with the arrow keys, and two presses bring the usual width back. */
 export function PanelEdge({ width, setWidth, keep }: ReturnType<typeof usePanelWidth>) {
-  const from = useRef<{ x: number; width: number } | null>(null);
+  /** A pull, and how wide it has made the panel. The last move and the release can both come before the page is drawn again. */
+  const pull = useRef<{ x: number; from: number; to: number | null } | null>(null);
   const now = (edge: Element) => edge.parentElement?.getBoundingClientRect().width ?? MIN;
   const letGo = () => {
-    if (from.current && width !== null) keep(width);
-    from.current = null;
+    if (pull.current?.to) keep(pull.current.to);
+    pull.current = null;
   };
   return (
     <div
@@ -52,10 +53,12 @@ export function PanelEdge({ width, setWidth, keep }: ReturnType<typeof usePanelW
       onPointerDown={(event) => {
         if (event.button !== 0) return;
         event.currentTarget.setPointerCapture(event.pointerId);
-        from.current = { x: event.clientX, width: now(event.currentTarget) };
+        pull.current = { x: event.clientX, from: now(event.currentTarget), to: null };
       }}
       onPointerMove={(event) => {
-        if (from.current) setWidth(within(from.current.width + from.current.x - event.clientX));
+        if (!pull.current) return;
+        pull.current.to = within(pull.current.from + pull.current.x - event.clientX);
+        setWidth(pull.current.to);
       }}
       onPointerUp={letGo}
       onPointerCancel={letGo}
