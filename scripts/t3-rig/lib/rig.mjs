@@ -716,9 +716,15 @@ export class Rig {
     }
   }
 
-  /** Presses Connect for a machine Laptop's T3 links to. A build from before that button has a route of its own. */
+  /**
+   * Presses Connect for a machine Laptop's T3 links to, once Dusk lists it, as nobody can press a button
+   * that is not there yet. A build from before that button has a route of its own.
+   */
   async connectLinked(environmentId) {
-    await this.dusk('/api/environments/setup-map');
+    for (const until = Date.now() + 60_000; ; await sleep(250)) {
+      const { machines, looking } = await this.dusk('/api/environments/setup-map');
+      if (!looking || Date.now() > until || machines.some((one) => one.environmentId === environmentId)) break;
+    }
     try {
       await this.dusk('/api/environments/connect', { method: 'POST', body: { environmentIds: [environmentId] } });
     } catch (error) {

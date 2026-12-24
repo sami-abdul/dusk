@@ -3,10 +3,11 @@ import { closingCard, readClosingAsk, type ClosingAsk } from '../collectors/clos
 import { asCollectedText, parseClosingBlock } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
+import { personTimeZone } from '../person-time.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { pushKey, runKey } from '../services/push.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
-import { isPlaceholder, onOneRun, sameFailure, time, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
+import { isPlaceholder, onOneRun, sameFailure, tellsOfFailure, time, type EnvironmentAskStore, type RunStart, type StoredAsk } from './asks.js';
 import { closedByThread, linkedSource, type LinkedSource } from './linked-source.js';
 import type { Environment } from './types.js';
 
@@ -47,9 +48,12 @@ export interface Filed {
  * card. Both name the thread by T3's own ID, so an ask stays one card in both directions.
  */
 export class LinkedCards {
-  /** Until when an ask is an old one, which never alerts, in milliseconds. */
-  oldUntil = -Infinity;
-  /** What decides the context and the thread name of a card besides its ask: this computer's T3 ID and the contexts. */
+  /** Until when an ask is an old one, which never alerts, in milliseconds. A report that says FAILED has its own. */
+  oldUntil = { asks: -Infinity, reports: -Infinity };
+  /**
+   * What a card says besides its ask: this computer's T3 ID and the contexts decide its thread and its
+   * context, and the person's zone when it is due.
+   */
   private places = '';
   /** Since when the history reader fails, in milliseconds, or null while it reads. */
   private failingSince: number | null = -Infinity;
@@ -85,16 +89,16 @@ export class LinkedCards {
 
   /**
    * Looks at the cards themselves. One that a person opened again though its ask is closed closes again,
-   * since the agent no longer waits for it. After a start, and once the contexts changed, `file` words
-   * every open ask again. Once the history reader has failed for a while, `file` does so for this
-   * computer: the cards that reader filed become the link's, over which a person can still answer them.
-   * Returns whether a card changed.
+   * since the agent no longer waits for it. After a start, and once the contexts or the person's zone
+   * changed, `file` words every open ask again. Once the history reader has failed for a while, `file`
+   * does so for this computer: the cards that reader filed become the link's, over which a person can
+   * still answer them. Returns whether a card changed.
    */
   check(): boolean {
     const failing = localHistoryState(this.config) === 'unreadable';
     this.failingSince = failing ? this.failingSince ?? Date.now() : null;
     const takesOver = this.failingSince !== null && Date.now() - this.failingSince >= READER_BOUNDS.handOverMs;
-    const places = JSON.stringify([this.config.t3EnvironmentId, this.config.workspaces]);
+    const places = JSON.stringify([this.config.t3EnvironmentId, this.config.workspaces, personTimeZone()]);
     if (places !== this.places) this.asks.refile();
     else if (takesOver && !this.tookOver) this.asks.refile(this.config.t3EnvironmentId);
     this.places = places;
@@ -191,7 +195,8 @@ export class LinkedCards {
     this.asks.filed(ask.id, filed.card.id);
     // An earlier version named the card by its ask. An ask that alerted then, or before this inbox kept
     // every ask, is no news, nor is a card that was worded anew.
-    const old = time(ask.askAt) <= this.oldUntil || this.store.hasPushBeenSent(ask.id + ':' + ask.askAt);
+    const until = ask.kind === 'closing' && tellsOfFailure(ask) ? this.oldUntil.reports : this.oldUntil.asks;
+    const old = time(ask.askAt) <= until || this.store.hasPushBeenSent(ask.id + ':' + ask.askAt);
     if (old || alerted) this.store.markPushSent(pushKey(filed.card), filed.card.id);
     result.changed ||= filed.changed || Boolean(back);
     if (filed.isNew && filed.card.status === 'open' && !old) result.opened.push(filed.card);
@@ -306,7 +311,7 @@ export class LinkedCards {
 
   /** Whether an ask says that another run failed than the one an open card tells of. One that fails in the same words is news too. */
   private failedAnew(ask: StoredAsk, card: InboxCard): boolean {
-    if (ask.kind !== 'failed' && !ask.content.runFailed) return false;
+    if (!tellsOfFailure(ask) && !ask.content.runFailed) return false;
     const before = this.asks.get(scoped(ask.environmentId, ask.nativeThreadId) + '/' + (linkedSource(card)?.askId ?? card.askMessageId));
     return !before || !onOneRun(before, ask, this.runs(ask));
   }
@@ -327,7 +332,8 @@ export class LinkedCards {
     const environment: LinkedSource = {
       environmentId: ask.environmentId, environmentName: machine?.name ?? ask.environmentId, environmentKind: machine?.kind ?? 'desktop',
       threadId: ask.nativeThreadId, askId: ask.askId, request: ask.kind === 'request',
-      ...(content.runId ? { runId: content.runId } : {}),
+      // A run that T3 calls failed alerts once, whatever is known of it first. One that it says ended well does not count.
+      ...(content.runId && (ask.kind === 'failed' || content.runFailed) ? { runId: content.runId } : {}),
     };
     // What a question or an approval says is known from the history reader. The link knows only that T3 waits on it.
     if (ask.kind === 'request' && card?.metadata.t3RuntimeRequest) {

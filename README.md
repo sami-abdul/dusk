@@ -78,9 +78,13 @@ Leave the terminal open. When Dusk prints its address, open <http://127.0.0.1:84
 
 ### The first screen
 
-The first screen says **Try a sample inbox**. Choose **Set up mine**. On **Connect your T3**, choose **Scan T3** to pair this device. If Dusk cannot find T3, open T3 and choose **Try again**. For a custom installation, check [Where Dusk looks for T3](#where-dusk-looks-for-t3).
+The first screen says **Try a sample inbox**. Choose **Set up mine**. **Connect your T3** lists this device and every machine your T3 links to. Press **Connect**, and wait until each one says it is connected. A machine that cannot be connected says why, with a button that puts it right. If Dusk cannot find T3 on this device, open T3 and choose **Try again**. For a custom installation, check [Where Dusk looks for T3](#where-dusk-looks-for-t3).
 
-If you chose **Continue without pairing**, an empty inbox can mean no machine has connected. Open T3 Code, then choose **Settings > Run setup again**. To pair with a link or code, open **Settings > Sharing & access** in T3 and **Settings > Connections > Add environment > Direct pair** in Dusk.
+If you went on without connecting, your inbox stays empty. Open T3, then connect your machines in **Settings > Connections**, or choose **Settings > Run setup again**. Both do the same, at any time and in any order.
+
+A machine that your T3 does not link to takes a pairing link. Make one in T3 on that machine, under **Settings > Sharing & access**. In Dusk, choose **Settings > Connections > Add a machine** and paste it.
+
+Dusk reaches a machine over Tailscale, your local network or T3 Connect, whichever your T3 has an address for. It uses the best one that answers and moves to another when that one stops.
 
 A new install starts with two workspaces, Work and Personal. Anything no workspace's patterns name goes to Work. An inbox set up before this keeps the workspaces it had: Primary Client, Agency & Products and Personal, with the same names and sorting rules. You can hide workspaces in Settings or [choose your own names](#contexts).
 
@@ -110,13 +114,16 @@ The app finds T3 in fixed places and never searches the disk:
 | `T3_DATA_DIR` | T3's data folder | `$T3CODE_HOME/userdata`, then `~/.t3/userdata`. On macOS, a T3 Code folder under `~/Library/Application Support` is used when it holds T3's files. |
 | `T3CODE_HOME` | T3's home folder, as T3 reads it | `~/.t3` |
 | `T3_CLI_BIN` | The `t3` command | The first `t3` on `PATH`, then the one T3 writes to `~/.t3/bin` (as T3 on macOS does), the launchers T3 lists in `~/.t3/runtime/launchers`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, T3's data `bin` folder, and on Linux the binary of the T3 server that is running |
-| `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID` | The client ID that turns on sign-in with T3 Connect inside Dusk | No sign-in inside Dusk. Pairing with a link or code works the same way |
 | `COMMAND_INBOX_HOST`, `COMMAND_INBOX_PORT` | Where the app listens. Any address other than loopback needs an access token, or the app will not start | `127.0.0.1` and `8470` |
 | `COMMAND_INBOX_API_TOKEN` | Access token for `pnpm start`. The login service does not inherit Terminal exports. [Set `apiToken` in its settings file](#access-from-another-machine) | No token, which works only on loopback |
 
 `t3DataDir` and `t3CliBin` in `workspaces.json` do the same as the first and third. Settings below covers that file, and the Plane, Linear and GitHub sign-ins Workstreams uses. Dictation needs `uv sync` in `voice/` and `ffmpeg`.
 
-Dusk's data folder, `data/` in the checkout, is bound to the T3 profile it first pairs with on this computer. If the T3 on this computer later turns out to be another profile, Dusk refuses it: it reads, pairs and runs nothing there, and Connections and setup say which profile the folder belongs to. To use the other profile, stop Dusk, move `data/` aside and start Dusk again with a fresh data folder.
+### Use another T3
+
+Dusk stays with the T3 it was first connected to on this computer. T3 can become another one, for example when it is installed again without its old data. Dusk then reads, pairs and runs nothing there, and setup and Connections say so.
+
+If you still have the T3 you used before, open that one. To use the new one, [start over](#move-start-over-or-remove-dusk) with `sh scripts/start-over.sh`. Dusk then has an empty inbox and takes you through setup.
 
 ## Update Dusk
 
