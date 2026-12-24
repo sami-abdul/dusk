@@ -13,14 +13,19 @@ export interface Refusal {
   askAgainMs: number | null;
 }
 
+/** What the headers of a 401 say. One without the server's own headers may come from a proxy in front of it. */
+function refusalOf({ headers }: Pick<Response, 'headers'>): Refusal {
+  const seconds = Number(headers.get('retry-after'));
+  return { keepNothing: headers.has(KEEP_NOTHING_HEADER), askAgainMs: seconds > 0 ? seconds * 1000 : null };
+}
+
 let unauthorizedHandler: ((refusal: Refusal) => void) | null = null;
 export function setUnauthorizedHandler(fn: ((refusal: Refusal) => void) | null): void {
   unauthorizedHandler = fn;
 }
-/** For every answer with 401. One without the server's own headers may come from a proxy in front of it. */
-export function notifyUnauthorized({ headers }: Pick<Response, 'headers'>): void {
-  const seconds = Number(headers.get('retry-after'));
-  unauthorizedHandler?.({ keepNothing: headers.has(KEEP_NOTHING_HEADER), askAgainMs: seconds > 0 ? seconds * 1000 : null });
+/** For every answer with 401. */
+export function notifyUnauthorized(answer: Pick<Response, 'headers'>): void {
+  unauthorizedHandler?.(refusalOf(answer));
 }
 
 export class ApiError extends Error {
@@ -34,6 +39,8 @@ export class ApiError extends Error {
   laterActivity?: DraftLaterActivity;
   /** What the server says of a reply or a decision that did not go through. Missing when the answer was not its own. */
   outcome?: Omit<ReplyFailure, 'error'>;
+  /** Set for a 401. */
+  refusal?: Refusal;
   constructor(
     message: string,
     readonly status: number,
@@ -355,6 +362,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit, onPart?: () =
     const error = new ApiError(msg, res.status, isServerJsonError, dispatchFailedBeforeDelivery, uncertainConfirmation, messageId, retryable);
     if (laterActivity) error.laterActivity = laterActivity;
     error.outcome = outcome;
+    if (res.status === 401) error.refusal = refusalOf(res);
     throw error;
   }
   return readAnswer(onPart ? inParts(res, onPart) : res, known);
@@ -745,12 +753,12 @@ export const api = {
       method: 'DELETE',
     }).then(assertMutationResult),
 
-  transcribeAudio: async (blob: Blob) => {
+  transcribeAudio: async (blob: Blob, signal?: AbortSignal) => {
     const fd = new FormData();
     fd.append('file', blob, 'voice.webm');
     return apiFetch<{ ok: boolean; text: string; durationSeconds: number; model: string }>(
       '/api/voice/transcribe',
-      { method: 'POST', body: fd }
+      { method: 'POST', body: fd, signal }
     );
   },
 

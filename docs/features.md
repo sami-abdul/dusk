@@ -58,6 +58,8 @@ uv run --project voice voice/transcribe.py --prepare
 
 It fetches a few packages and a speech model of 145 MB, and says when dictation is ready. The microphone then appears in the reply field without a restart.
 
+Browsers let a page record only on the computer Dusk runs on, or where the address starts with `https://`, as the one that Dusk sets up for your phone does. At another address there is no microphone, and Settings says so.
+
 ## Groups
 
 A group is an area of work, such as one client or one product. **Workstreams** lists your work in its groups, and your cards and drafts stand in the group of their thread. Choose a group on the left, and every screen keeps to it.
