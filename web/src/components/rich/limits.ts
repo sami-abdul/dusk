@@ -1,75 +1,227 @@
 import type { MdNode } from './remarkLocalMedia';
 
-/** The text is too much for Markdown, and shows as it was written. */
+/**
+ * What people and agents write is read as Markdown in no time. Some texts, made for it or broken, send
+ * the reader back over what it has, again and again, and the page stands still for minutes. So its work
+ * is counted, and a text that takes too much of it shows as it was written.
+ *
+ * The count is in steps and not in seconds: a message looks the same on every device, each time it is
+ * drawn. A step is about what one character takes. Whatever goes back is counted by how far it goes.
+ */
 export class TooMuchMarkdown extends Error {}
 
+/** A text over this length is a log or a whole file, and is not read at all. */
+export const MAX_MARKDOWN_CHARS = 60_000;
+/** About a second on a computer. The longest text people write takes a third of it. */
+const MOST_STEPS = 10_000_000;
+/** Lists in lists and quotes in quotes, deeper than this, end the drawing of a page in an error. */
+const MOST_DEPTH = 200;
+
+type Spend = (steps: number) => void;
+
+function budget(): Spend {
+  let left = MOST_STEPS;
+  return (steps) => {
+    left -= steps;
+    if (left < 0) throw new TooMuchMarkdown();
+  };
+}
+
+/** The few parts of the reader (micromark) that are needed here. */
 type Code = number | null;
 type State = (code: Code) => State | undefined;
-interface Effects { consume: (code: Code) => undefined }
-interface Tokenizer { events: unknown[]; now: () => { column: number } }
-
-const limit = (name: string, value: number) => Number((globalThis as { LIMITS?: Record<string, number> }).LIMITS?.[name] ?? value);
-
-function stopsInTime() {
-  const maxSteps = limit('steps', 5_000_000);
-  const weight = limit('weight', 1 / 16);
-  let steps = 0;
-  const report = (globalThis as { STEPS?: { steps: number } }).STEPS;
-  const take = (more: number) => {
-    steps += more;
-    if (report) report.steps = steps;
-    if (steps > maxSteps) throw new TooMuchMarkdown('steps');
-  };
-  const counted = new WeakSet<Effects>();
-  const watch = (extra?: (this: Tokenizer) => void) => ({
-    partial: true,
-    tokenize(this: Tokenizer, effects: Effects, _ok: State, nok: State): State {
-      if (!counted.has(effects)) {
-        counted.add(effects);
-        const { consume } = effects;
-        effects.consume = (code) => { take(1); return consume(code); };
-      }
-      take(this.events.length * weight);
-      extra?.call(this);
-      return nok;
-    },
-  });
-  const at = (codes: readonly (number | 'null')[], construct: object) => Object.fromEntries(codes.map((code) => [code, construct]));
-  const container = watch(function () { if (this.now().column > limit('column', 200)) throw new TooMuchMarkdown('column'); });
-  return {
-    document: at(['null', 42, 43, 45, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 62, 91], container),
-    flowInitial: at(['null'], watch()),
-    flow: at(['null'], watch()),
-    contentInitial: at(['null', 91], watch()),
-    text: at(['null', -5, -4, -3, 33, 38, 42, 60, 91, 92, 93, 95, 126], watch()),
-  };
+type Attempt = (...tries: unknown[]) => State;
+interface Token {
+  type: string;
+  _close?: boolean;
+  _balanced?: boolean;
+  _gfmAutolinkLiteralWalkedInto?: boolean;
+}
+interface Reader {
+  events: [kind: 'enter' | 'exit', token: Token, context: unknown][];
+  parser: { lazy: Record<number, boolean> };
+  now: () => { line: number };
+}
+interface Effects {
+  consume: (code: Code) => void;
+  enter: (type: string, fields?: object) => Token;
+  exit: (type: string) => Token;
+  attempt: Attempt;
+  check: Attempt;
+  interrupt: Attempt;
+}
+/** What one part of the reader does besides going over characters. */
+interface Work {
+  tries?: (code: Code) => void;
+  enters?: (type: string) => void;
+  consumes?: (code: Code) => void;
 }
 
-function checkTree(tree: MdNode): void {
-  const maxParts = limit('parts', 20_000), maxDepth = limit('depth', 200), maxWord = limit('word', 5_000);
-  let parts = 0;
-  const open: [MdNode, number][] = [[tree, 0]];
-  for (let at = open.pop(); at; at = open.pop()) {
-    const [node, depth] = at;
-    parts += node.type === 'code' || node.type === 'table' ? 60 : 1;
-    if (node.type === 'table') parts += (node.children?.length ?? 0) * (node.children?.[0]?.children?.length ?? 0);
-    if (depth > maxDepth) throw new TooMuchMarkdown('depth');
-    if (node.type === 'text' && node.value) {
-      for (const line of node.value.split('\n')) {
-        parts += 2;
-        if (line.length > maxWord && line.split(/\s/).some((word) => word.length > maxWord)) throw new TooMuchMarkdown('word');
-      }
+const endsLine = (code: Code): boolean => code !== null && code < -2;
+const opensLabel = ({ type, _balanced }: Token): boolean => (type === 'labelLink' || type === 'labelImage') && !_balanced;
+
+const CONTAINERS = new Set(['blockQuote', 'listOrdered', 'listUnordered', 'gfmFootnoteDefinition']);
+
+/** Quotes, lists and footnotes. */
+function containers(reader: Reader, effects: Effects, spend: Spend): Work {
+  const { exit } = effects;
+  let tried = 0;
+  let ended = false;
+  // Where one ends inside of the text, all that came before is moved, once for each such line.
+  effects.exit = (type) => {
+    if (!ended && CONTAINERS.has(type)) {
+      ended = true;
+      spend(reader.events.length / 2);
     }
-    if (node.type === 'definition' && (node.url?.length ?? 0) > limit('address', 4_000)) throw new TooMuchMarkdown('address');
-    if (parts > maxParts) throw new TooMuchMarkdown('parts');
-    for (const child of node.children ?? []) open.push([child, depth + 1]);
+    return exit(type);
+  };
+  // Each mark on a line goes through those that stand open.
+  for (const how of ['attempt', 'check', 'interrupt'] as const) {
+    const real = effects[how];
+    effects[how] = (...tries) => {
+      const begin = real(...tries);
+      return (code) => {
+        spend(++tried);
+        return begin(code);
+      };
+    };
   }
+  return {
+    consumes: (code) => {
+      if (!endsLine(code)) return;
+      tried = 0;
+      ended = false;
+    },
+  };
 }
 
-interface Extensions { micromarkExtensions?: object[]; fromMarkdownExtensions?: object[] }
-/** Last among the plugins. */
-export function remarkLimits(this: { data: () => object }) {
-  const data = this.data() as Extensions;
-  (data.micromarkExtensions ??= []).push(stopsInTime());
-  (data.fromMarkdownExtensions ??= []).unshift({ transforms: [checkTree] });
+/** Headings, tables, code and paragraphs. */
+function blocks(reader: Reader, _effects: Effects, spend: Spend): Work {
+  let cells = 0;
+  return {
+    enters: (type) => {
+      // Each cell of a table is looked for among all that came before it.
+      if (type === 'tableCellDivider') spend(++cells / 10);
+      // The line under a heading moves all that came before.
+      if (type === 'setextHeadingLine') spend(reader.events.length / 2);
+    },
+    // A line that goes on with a quote or a list without its mark sends the reader through all blocks before it.
+    consumes: (code) => { if (endsLine(code) && reader.parser.lazy[reader.now().line]) spend(2 * reader.events.length); },
+  };
+}
+
+/** What stands in a paragraph, a heading or a cell. */
+function words(reader: Reader, _effects: Effects, spend: Spend): Work {
+  /** Each mark that may end something looks for the one that began it, at most as far as here. */
+  const close = (from: number) => {
+    const { events } = reader;
+    for (let at = from; at < events.length; at++) if (events[at][1]._close) spend((at - from) / 2);
+  };
+  return {
+    tries: (code) => {
+      if (code !== 93) return;
+      // What stands in a label is read once more when the label ends.
+      const { events } = reader;
+      let from = events.length;
+      while (from-- && !opensLabel(events[from][1]));
+      spend(from < 0 ? events.length / 4 : 8 * (events.length - from));
+      close(Math.max(from, 0));
+    },
+    enters: (type) => {
+      if (type !== 'data') return;
+      // In a label that is still open, each word looks back for its beginning.
+      const { events } = reader;
+      for (let at = events.length; at--; ) {
+        if (opensLabel(events[at][1]) || events[at][1]._gfmAutolinkLiteralWalkedInto) break;
+        spend(1);
+      }
+    },
+    consumes: (code) => {
+      if (code !== null) return;
+      // At the end the pieces are put together, and each time all that follow move up.
+      spend(reader.events.length ** 2 / 128);
+      close(0);
+    },
+  };
+}
+
+/** Where each part may begin something. Named here by its code, the count comes before every other rule for that character. */
+const PARTS = [
+  ['document', [null, ...codesOf('*+-0123456789>[')], containers],
+  ['flowInitial', [null, -2, -1, ...codesOf(' ')], blocks],
+  ['flow', [null, ...codesOf('#*-<=_`~')], blocks],
+  ['contentInitial', [null, ...codesOf('[')], () => ({})],
+  ['text', [-5, -4, -3, ...codesOf('!&*<[\\]_`~')], words],
+] as const;
+
+function codesOf(marks: string): number[] {
+  return [...marks].map((mark) => mark.charCodeAt(0));
+}
+
+function countsWork(spend: Spend) {
+  const seen = new WeakMap<Effects, Work>();
+  const count = (reader: Reader, effects: Effects, work: Work) => {
+    const { consume, enter } = effects;
+    effects.consume = (code) => {
+      spend(1);
+      work.consumes?.(code);
+      consume(code);
+    };
+    effects.enter = (type, fields) => {
+      spend(16);
+      work.enters?.(type);
+      return enter(type, fields);
+    };
+    seen.set(effects, work);
+    return work;
+  };
+  return Object.fromEntries(
+    PARTS.map(([part, codes, workOf]) => {
+      const watch = {
+        partial: true,
+        tokenize(this: Reader, effects: Effects, _ok: State, nok: State): State {
+          const work = seen.get(effects) ?? count(this, effects, workOf(this, effects, spend));
+          return (code) => {
+            work.tries?.(code);
+            return nok(code);
+          };
+        },
+      };
+      return [part, Object.fromEntries(codes.map((code) => [String(code), watch]))];
+    })
+  );
+}
+
+/** What it takes to draw the tree. No function here calls itself: a deep tree is one of the things it looks for. */
+function weigh(tree: MdNode, spend: Spend): void {
+  const open: [node: MdNode, depth: number][] = [[tree, 0]];
+  let uses = 0;
+  let address = 0;
+  for (let next = open.pop(); next; next = open.pop()) {
+    const [{ type, value = '', url, title, children = [] }, depth] = next;
+    if (depth > MOST_DEPTH) throw new TooMuchMarkdown();
+    spend(type === 'code' ? 12_000 : 200);
+    // Short rows are filled up to the width of the first one.
+    if (type === 'table') spend(200 * children.length * (children[0]?.children?.length ?? 0));
+    // Each item of a list asks all the others whether there is a blank line between them.
+    if (type === 'list') spend(children.length ** 2 / 2);
+    if (type === 'text') {
+      // A line ends in a break of its own.
+      spend(400 * (value.split('\n').length - 1));
+      // A mail address is looked for from each character of a word.
+      for (const word of value.split(/\s+/)) spend(word.length ** 2 / 100);
+    }
+    if (type === 'linkReference' || type === 'imageReference') uses++;
+    if (type === 'definition') address = Math.max(address, (url?.length ?? 0) + (title?.length ?? 0));
+    for (const child of children) open.push([child, depth + 1]);
+  }
+  spend(uses * address);
+}
+
+/** A plugin for one drawing. It has to be the last one, so that it sees each character before the others do. */
+export function remarkLimits(this: { data: () => object }): void {
+  const spend = budget();
+  const data = this.data() as { micromarkExtensions?: object[]; fromMarkdownExtensions?: object[] };
+  (data.micromarkExtensions ??= []).push(countsWork(spend));
+  (data.fromMarkdownExtensions ??= []).unshift({ transforms: [(tree: MdNode) => weigh(tree, spend)] });
 }

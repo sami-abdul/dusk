@@ -10,10 +10,11 @@ import type CsvTableComponent from './CsvTable';
 import type HtmlPreviewComponent from './HtmlPreview';
 import { childElements, codeLanguage, hastText, isElement } from './hast';
 import { ImageGallery, resolveImage, type RichImage } from './ImageCard';
+import { MAX_MARKDOWN_CHARS, remarkLimits, TooMuchMarkdown } from './limits';
 import { MdTable, MdTbody, MdTd, MdTh, MdThead, MdTr } from './MdTable';
 import { localPathFromUrl, remarkLocalMedia } from './remarkLocalMedia';
 import { TABLE_FRAME } from './tableStyles';
-import { fileNameOf, isTooMuchMarkdown, looksLikeHtmlDocument, normalizeTypedBullets } from './text';
+import { fileNameOf, looksLikeHtmlDocument, normalizeTypedBullets } from './text';
 
 export const csvTableChunk = createRetryableLazy(() => import('./CsvTable'), {
   chunkName: 'CsvTable',
@@ -280,7 +281,7 @@ const COMPONENTS = {
   'local-file': InlineLocalFile,
 } as unknown as Components;
 
-const REMARK_PLUGINS = [remarkGfm, remarkLocalMedia];
+const REMARK_PLUGINS = [remarkGfm, remarkLocalMedia, remarkLimits];
 
 /** A text as it was written, line by line. */
 function AsWritten({ text }: { text: string }) {
@@ -289,6 +290,18 @@ function AsWritten({ text }: { text: string }) {
       {text}
     </p>
   );
+}
+
+/** A text drawn as Markdown, or as it was written when it is too much for that. */
+function MarkdownOrAsWritten({ source, text }: { source: string; text: string }) {
+  if (source.length > MAX_MARKDOWN_CHARS) return <AsWritten text={text} />;
+  try {
+    // A plain function: called here, what it throws is caught here.
+    return Markdown({ children: source, remarkPlugins: REMARK_PLUGINS, components: COMPONENTS, urlTransform });
+  } catch (error) {
+    if (error instanceof TooMuchMarkdown) return <AsWritten text={text} />;
+    throw error;
+  }
 }
 
 /**
@@ -337,13 +350,7 @@ export const RichContent = memo(function RichContent({ content, className, compa
       className={cn('typeset ci-prose min-w-0', compact && 'typeset-compact ci-prose-compact', className)}
     >
       <MessageBoundary text={text}>
-        {isTooMuchMarkdown(source) ? (
-          <AsWritten text={text} />
-        ) : (
-          <Markdown remarkPlugins={REMARK_PLUGINS} components={COMPONENTS} urlTransform={urlTransform}>
-            {source}
-          </Markdown>
-        )}
+        <MarkdownOrAsWritten source={source} text={text} />
       </MessageBoundary>
     </div>
   );
