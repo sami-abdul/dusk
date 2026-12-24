@@ -2486,7 +2486,7 @@ export async function createApp(opts?: {
 
       if (inComms) {
         const { clientRequestId, confirmNotDelivered, sendAnyway } = body;
-        const sent = await actOnComms(inComms.id, { action: 'approved_sent', clientRequestId, confirmNotDelivered, sendAnyway }, reply);
+        const sent = await actOnComms(inComms.id, { action: 'approved_sent', clientRequestId, confirmNotDelivered, sendAnyway }, reply, 'Confirmed sent.');
         // What it refused, it has answered itself.
         return reply.sent ? reply : confirmedInComms('ok' in sent && sent.dispatchedMessage || '');
       }
@@ -4522,8 +4522,13 @@ export async function createApp(opts?: {
   const handleCommsAction = (req: FastifyRequest, reply: FastifyReply) =>
     actOnComms((req.params as { id: string }).id, commsActionRequestSchema.parse(req.body), reply);
 
-  /** Confirms or archives a conversation, or asks for a change in its draft. Returns `reply` once that says why not. */
-  async function actOnComms(id: string, body: z.infer<typeof commsActionRequestSchema>, reply: FastifyReply) {
+  /**
+   * Confirms or archives a conversation, or asks for a change in its draft. `confirmedNote` is what the card of a
+   * confirmed draft says. Returns `reply` once that says why not.
+   */
+  async function actOnComms(
+    id: string, body: z.infer<typeof commsActionRequestSchema>, reply: FastifyReply, confirmedNote = 'confirmed_sent_in_comms'
+  ) {
     if (inFlightCommsMutations.has(id)) {
       return reply.code(409).send({ error: 'Another action is already in flight for this conversation' });
     }
@@ -4743,6 +4748,7 @@ export async function createApp(opts?: {
             return reply.code(noteFailure(res)).send({
               error: res.stderr || 'Failed to dispatch revision request',
               dispatchFailedBeforeDelivery: res.preDelivery,
+              ...(res.repeat && { repeat: true }),
             });
           }
           words = res.words ?? words;
@@ -4833,6 +4839,7 @@ export async function createApp(opts?: {
           return reply.code(noteFailure(res)).send({
             error: res.stderr || 'Failed to notify thread of confirmed send',
             dispatchFailedBeforeDelivery: preDelivery,
+            ...(res.repeat && { repeat: true }),
           });
         }
         words = res.words ?? words;
@@ -4847,7 +4854,7 @@ export async function createApp(opts?: {
       try {
         store.transaction(() => {
           store.updateCommsState(item.id, nextState);
-          if (body.action === 'approved_sent') store.closeDraftCards(item, 'confirmed_sent_in_comms', { resolvedAt: sentAt });
+          if (body.action === 'approved_sent') store.closeDraftCards(item, confirmedNote, { resolvedAt: sentAt });
           else store.closeDraftCards(item, 'draft_archived_in_comms', { onlyAsk: true });
           if (confirmReceiptKeys.length > 0) {
             store.clearT3ConfirmReceipts(confirmReceiptKeys);

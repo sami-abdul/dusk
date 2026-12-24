@@ -1,12 +1,14 @@
 ## 1. See it first
 
 - [ ] 1.1 A part `drafts` of the check on a real T3: a draft on this computer and on a linked machine, with and without a question, then confirm and change
-- [ ] 1.2 Run it on `main`, without a history reader and with the rig's own, and note what fails
+- [ ] 1.2 Run it on `main`, without a history reader and with the rig's own, and note what fails. On `4424f4e2`:
+  - Without a reader, no draft of either machine reached Comms within 75 seconds, so nothing could be confirmed or changed.
+  - With a reader, this computer's drafts were there and no draft of the linked machine was. After a requested change, the old draft and the new one both waited.
 
 ## 2. One reading of a draft
 
 - [ ] 2.1 `thread-drafts.ts`: the name of a draft, the drafts of a thread that wait, the facts of a card about its draft
-- [ ] 2.2 The history reader uses it, with nothing changed for a person whose reader works
+- [ ] 2.2 The history reader uses it. For a person whose reader works one thing changes: the answer to a requested change takes the place of the old draft
 - [ ] 2.3 A draft with masked parts keeps the row it has, and masked words never replace real ones
 
 ## 3. Drafts over the link
@@ -15,7 +17,9 @@
 - [ ] 3.2 `linked-drafts.ts` files and retires the drafts of each thread, as the sync does for the reader
 - [ ] 3.3 This computer's drafts change hands with its cards, when the reader stops and when it is back
 - [ ] 3.4 A machine that is removed or turned off takes its waiting drafts along, and brings them back
-- [ ] 3.5 Memory of the marks measured with 1,000 threads
+- [ ] 3.5 Memory of the marks measured with 1,000 threads of 10 turns, against what the marks of `main` take:
+  - With 400 characters in each message of a person, 22.7 MB against 18.3 MB. With 2,000 characters, 49.9 MB against 28.3 MB.
+  - With every text at the limit of 24,000 characters, 394 MB against 128 MB. No real thread looks like that.
 
 ## 4. Cards and counts
 

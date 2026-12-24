@@ -226,10 +226,10 @@ describe('An answer to another machine is one message in its T3', () => {
     await vi.waitFor(() => expect(cardOf(t3, inbox).buriedTurns).toBe(1), { timeout: 5000 });
     const confirm = () => send(inbox, card, 'reply', { message: 'Confirmed sent.', confirmSent: true, clientRequestId: randomUUID() });
     t3.state.next = 'command lost';
-    expect(await confirm()).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    expect(await confirm()).toMatchObject({ status: 504, repeat: true, mayHaveArrived: true });
     await inbox.online();
     t3.state.next = 'answer lost';
-    expect(await confirm()).toMatchObject({ status: 503, repeat: true, mayHaveArrived: true });
+    expect(await confirm()).toMatchObject({ status: 504, repeat: true, mayHaveArrived: true });
     await inbox.online();
     expect(await confirm()).toMatchObject({ status: 200, ok: true });
     expect(await confirm()).toMatchObject({ status: 200, ok: true });

@@ -137,12 +137,17 @@ export async function run({ report, rig, scene, out }) {
     const away = 'While the linked machine is away its draft stays, and nothing is sent';
     await report.point(away, async () => {
       await scene.stop('studio');
-      await scene.gone('studio');
-      const { status, data } = await confirm(tells.who);
-      check(status === 503, `${APP} answered ${status}: ${data?.error}`);
-      await waits(tells.who, [left], 0);
-      await scene.start('studio');
+      let answer;
+      try {
+        await scene.gone('studio');
+        answer = await confirm(tells.who);
+        await waits(tells.who, [left], 0);
+      } finally {
+        await scene.start('studio');
+      }
       await scene.online('studio', 90);
+      const { status, data } = answer;
+      check(status === 503, `${APP} answered ${status}: ${data?.error}`);
       await told(tells, 0);
       await waits(tells.who, [left], 30);
       return data.error;
