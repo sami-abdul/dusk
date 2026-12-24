@@ -5,7 +5,7 @@ Dusk shows one row for each T3 project and one row for each linked machine. A pe
 ## What Changes
 
 - Dusk finds workstreams: one row for each thing the person works on, sorted into groups such as a client or a product. It reads the threads, projects and repositories that every connected T3 sends, and the projects in Linear and Plane.
-- Rules sort them first, without a model. Once the person has agreed to a plan, that plan sorts and names them once, from names alone. No message ever goes out for this.
+- Rules sort them first, without a model. Once the person has agreed to a plan, that plan sorts and names them once, from names, numbers and what the person wrote about their work. No message ever goes out for this.
 - A workstream carries the name a person would use for it. It is never a repository, a slug or a machine, and no row says "No project".
 - What the person changes stays through every later look: a name, a group, a merge, a move, a pin, hiding.
 - Each workstream says where it stands, what comes next, whom it waits on, and how many asks of it are open in the Inbox.

@@ -1056,10 +1056,16 @@
     background: var(--surface-raised);
   }
   .onb-float .plan-none { padding-bottom: 14px; }
-  /* A card brought into view, by a pick or the Tab key, stops above that foot, also where a narrow phone breaks its sentence into more lines */
-  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action) { scroll-margin-bottom: 250px; }
+  /* A card brought into view, by a pick or the Tab key, stops above that foot */
+  .onb-float[data-onb-tidying] :is(.plan-card, .plan-main, .plan-action) { scroll-margin-bottom: calc(var(--foot-height, 200px) + 6px); }
   .onb-foot-plan { flex: none; }
   .onb-float-foot[data-has-plan] > .onb-btn { justify-content: center; min-height: 44px; }
+}
+
+/* A phone held sideways: the sentence and the button would leave the plans no room, so the whole card scrolls */
+@media (min-width: 761px) and (max-height: 520px) {
+  .onb-float[data-onb-tidying] { flex: none; max-height: none; }
+  .onb-float[data-onb-tidying] > .onb-float-body { overflow: visible; -webkit-mask-image: none; mask-image: none; }
 }
 
 /* The connect screen: the list of T3 machines, one row each, and the two ways on */

@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { ArrowLeft, RefreshCw } from 'lucide-react';
 import { BRAND, TIDYING_ASK, TIDYING_DISCLOSURE } from '@dusk/shared';
 import { NoPlans } from '../tidying/NoPlans';
@@ -50,6 +51,22 @@ function footText(answer: TidyingAnswer, scan: FlowState['scan']): string {
     : `You can go on without one. ${BRAND.name} asks you in Needs You as soon as there is a plan.`;
 }
 
+/** Tells the styles how high the foot is, so a picked card stops above it, however many lines its sentence takes. */
+function useFootHeight() {
+  const float = useRef<HTMLDivElement>(null);
+  const foot = useRef<HTMLDivElement>(null);
+  const tell = useCallback(() => float.current?.style.setProperty('--foot-height', `${foot.current?.offsetHeight ?? 0}px`), []);
+  // A pick can change the sentence, and its card scrolls in an effect that comes after this one.
+  useLayoutEffect(tell);
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined' || !foot.current) return;
+    const observer = new ResizeObserver(tell);
+    observer.observe(foot.current);
+    return () => observer.disconnect();
+  }, [tell]);
+  return { float, foot };
+}
+
 /**
  * Which plan runs tidying. Every plan is listed and none is picked for the person. The
  * button stays off until one is, then names it, and pressing it is the agreement to that plan, with
@@ -78,6 +95,7 @@ export function TidyingStep({
   const elsewhere = elsewhereText(flow.elsewhere, offer, answer);
   const label = buttonLabel(answer, reading);
   const said = footText(answer, flow.scan);
+  const { float, foot } = useFootHeight();
 
   return (
     <StepLayout
@@ -97,7 +115,7 @@ export function TidyingStep({
         </button>
       }
     >
-      <div className="onb-float" data-fit data-onb-tidying aria-busy={reading}>
+      <div ref={float} className="onb-float" data-fit data-onb-tidying aria-busy={reading}>
         <div className="onb-float-head">
           <span className="onb-float-title">Your plans in T3</span>
         </div>
@@ -131,7 +149,7 @@ export function TidyingStep({
           )}
         </div>
 
-        <div className="onb-float-foot" data-has-plan data-stacked={said === TIDYING_DISCLOSURE || undefined}>
+        <div ref={foot} className="onb-float-foot" data-has-plan data-stacked={said === TIDYING_DISCLOSURE || undefined}>
           {/* What tidying sends sits by the button that agrees to it, so both are on screen when it is pressed. */}
           <p className="onb-note onb-foot-plan" data-onb-tidy-foot={answer?.kind ?? 'off'}>
             {said}
