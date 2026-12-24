@@ -200,6 +200,12 @@ describe('who is one person', () => {
       item({ contact: 'Building Site 12', ...draft }),
     ]);
     expect(people.map(({ conversations }) => conversations.length)).toEqual([3]);
+    // One conversation of a shared inbox is no group because of that. Two addresses in it make one.
+    const groupIn = (...from: string[]) => readCommsRow(item({
+      contact: 'Ticket 1042', channel: 'Missive', messages: from.map((address, index) => said(`Ticket ${1042 + index}`, 'Any news?', { external: true, address })),
+    })).group;
+    expect(groupIn('help@vendor.example', 'help@vendor.example')).toBeNull();
+    expect(groupIn('help@vendor.example', 'help@northwind.example')).not.toBeNull();
   });
 
   it('reads a name with and without its accents as one', () => {

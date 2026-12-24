@@ -314,11 +314,12 @@ function groupOf(item: CommsItem, channelGroup: CommsChannelGroup, isSomeoneElse
   if (key.startsWith(WHATSAPP_MAC_KEY_PREFIX)) return key.endsWith('@g.us') ? key : null;
   if (channelGroup !== 'WhatsApp' && channelGroup !== 'Missive') return null;
   // A chat log does not say that it is a group. Two people writing in it do. Neither a teammate who
-  // answers or comments in a shared inbox nor a machine that posts there is one of them.
-  const wrote = new Set((item.messages ?? [])
+  // answers or comments in a shared inbox nor a machine that posts there is one of them. Whoever writes from one
+  // address is one person, whatever number stands in the name.
+  const wrote = new Map((item.messages ?? [])
     .filter((message) => !message.isOperator && message.external !== false && !message.automatedEvidence)
-    .map((message) => message.sender));
-  const senders = [...wrote].filter((sender) => !NO_NAME_RE.test(sender) && !isSomeoneElse(sender)).map(commsDisplayName);
+    .map(({ sender, address }) => [address ? `${address} ${sender.replace(/\p{N}+/gu, '')}` : sender, sender]));
+  const senders = [...wrote.values()].filter((sender) => !NO_NAME_RE.test(sender) && !isSomeoneElse(sender)).map(commsDisplayName);
   const unnamed = new Set(senders.map((sender) => UNNAMED_MEMBER_RE.exec(sender)?.[1] ?? phoneNumberIn(sender) ?? emailAddressIn(sender)).filter(Boolean));
   const named = senders.filter((sender) => !UNNAMED_MEMBER_RE.test(sender));
   return unnamed.size > 1 || tellsTwoPeople(named.map((sender) => nameWords(ownName(sender).join(' ')))) ? key || item.id : null;
