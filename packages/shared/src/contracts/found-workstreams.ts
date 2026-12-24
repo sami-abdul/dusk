@@ -228,13 +228,19 @@ export interface FoundTask extends TrackerIssue {
   doneAt: string | null;
 }
 
+/** A pull request of a workstream or of a group. */
+export interface FoundPullRequest extends TrackerPullRequest {
+  /** When it last moved. Null when nobody said, as with one that only GitHub's own list has. */
+  movedAt: string | null;
+}
+
 /** `GET /api/workstreams/:id`, read when one is opened. */
 export interface FoundWorkstreamDetail extends FoundWorkstream, WorkBuildsAnswer {
   /** What waits, the person's own first. */
   waits: WorkstreamWait[];
   tasks: FoundTask[];
   /** All of them, those that belong to a task too. */
-  pullRequests: TrackerPullRequest[];
+  pullRequests: FoundPullRequest[];
   /** The smaller builds inside it. */
   modules: WorkModule[];
 }
@@ -405,7 +411,7 @@ export interface WorkReminderMade {
 export interface WorkGroupDetail extends WorkGroup {
   waits: WorkstreamWait[];
   tasks: FoundTask[];
-  pullRequests: TrackerPullRequest[];
+  pullRequests: FoundPullRequest[];
 }
 
 /** The longest name of a workstream or a group. */
