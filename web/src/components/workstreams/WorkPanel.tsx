@@ -8,9 +8,9 @@ import { Tabs } from '@/components/ui/tabs';
 import { useFluidHover } from '@/hooks/use-fluid-hover';
 import { safeHttpUrl } from '@/lib/api';
 import { fullMoment } from '@/lib/comms-words';
-import type { FoundWorkstream, FoundWorkstreamDetail, WorkMessage, WorkstreamWait } from '@/lib/types';
+import type { FoundWorkstream, FoundWorkstreamDetail, WorkBuild, WorkMessage, WorkstreamWait } from '@/lib/types';
 import { cn } from '@/lib/utils';
-import { hasPulls, noBarWords, progressWords, waitLineWords } from '@/lib/workstreams-builds';
+import { briefWaitWords, hasPulls, noBarWords, progressWords, waitLineWords } from '@/lib/workstreams-builds';
 import { placeName } from '@/lib/workstreams-changes';
 import { placesInOrder } from '@/lib/workstreams-list';
 import { PLACE_TOOLS, movedWords, partWords, statusLine } from '@/lib/workstreams-words';
@@ -95,16 +95,17 @@ export type PanelPart = (typeof PANEL_PARTS)[number];
 const PART_WORDS: Record<PanelPart, string> = { needs: 'Needs you', pulls: 'Pull requests', messages: 'Messages', about: 'About' };
 const PART_PREFIX = 'work-part';
 
-/** One thing that waits in a workstream and is no question, such as a review or a late task. */
-function WaitLine({ wait, waitsOn, index, register, nowMs }: { wait: WorkstreamWait; waitsOn: readonly string[]; index: number; register: RegisterLine; nowMs: number }) {
+/** One thing that waits in a workstream and is no question, such as a review or a late task. What is the person's stands in one line, as the questions above it do. */
+function WaitLine({ wait, waitsOn, builds = [], index, register, nowMs }: { wait: WorkstreamWait; waitsOn: readonly string[]; builds?: readonly WorkBuild[]; index: number; register: RegisterLine; nowMs: number }) {
   const Icon = WAIT_ICON[wait.kind];
   const mine = wait.on === 'you';
   return (
     <WorkLine
       data-work-wait={mine ? 'you' : 'them'}
+      data-brief={mine ? '' : undefined}
       mark={mine ? <Icon className="size-3.5 text-[var(--ink-tertiary)]" strokeWidth={1.8} aria-hidden /> : <WorkFace name={wait.on} beside={waitsOn} small />}
       title={wait.text}
-      says={waitLineWords(wait, nowMs)}
+      says={mine ? briefWaitWords(wait, builds.find(({ pull }) => pull !== null && pull.url === wait.url), nowMs) : waitLineWords(wait, nowMs)}
       saysTitle={fullMoment(wait.since)}
       bad={wait.kind === 'late'}
       out={{ label: wait.ref ?? '', href: safeHttpUrl(wait.url) ?? null }}
@@ -115,14 +116,14 @@ function WaitLine({ wait, waitsOn, index, register, nowMs }: { wait: WorkstreamW
 }
 
 /** The reviews and the late and due tasks that wait on the person. */
-function OwnWaits({ waits, waitsOn, nowMs }: { waits: readonly WorkstreamWait[]; waitsOn: readonly string[]; nowMs: number }) {
+function OwnWaits({ waits, ...line }: { waits: readonly WorkstreamWait[]; waitsOn: readonly string[]; builds: readonly WorkBuild[] | undefined; nowMs: number }) {
   const ref = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(ref, { axis: 'y' });
   return (
     <div ref={ref} {...hover.handlers} className="relative">
       <FluidHoverHighlight hover={hover} className="rounded-lg" />
       <FirstFew of={waits} few={FEW_WAITS} className={MORE_IN_PANEL}>
-        {(shown) => shown.map((wait, at) => <WaitLine key={`${wait.kind}:${wait.ref}:${at}`} wait={wait} waitsOn={waitsOn} index={at} register={hover.registerItem} nowMs={nowMs} />)}
+        {(shown) => shown.map((wait, at) => <WaitLine key={`${wait.kind}:${wait.ref}:${at}`} wait={wait} index={at} register={hover.registerItem} {...line} />)}
       </FirstFew>
     </div>
   );
@@ -258,7 +259,7 @@ export function WorkPanel({ title, part, onPart, messages, asks, ...about }: Wor
   const parts = PANEL_PARTS.filter((one) => there[one]);
   const shown = part && there[part] ? part : there.needs ? 'needs' : 'about';
   const at = parts.indexOf(shown);
-  const waits = mine.length > 0 && <OwnWaits waits={mine} waitsOn={row.waitsOn} nowMs={nowMs} />;
+  const waits = mine.length > 0 && <OwnWaits waits={mine} waitsOn={row.waitsOn} builds={detail?.builds} nowMs={nowMs} />;
 
   return (
     <div data-work-panel={row.id} data-work-part={shown} className="flex min-h-0 flex-1 flex-col">
@@ -289,7 +290,7 @@ export function WorkPanel({ title, part, onPart, messages, asks, ...about }: Wor
           </div>
         ))}
         {shown === 'pulls' && <WorkPulls detail={detail} nowMs={nowMs} beside={row.waitsOn} />}
-        {shown === 'messages' && messages && <WorkMessages messages={messages} nowMs={nowMs} />}
+        {shown === 'messages' && messages && <WorkMessages messages={messages} detail={detail} nowMs={nowMs} />}
         {shown === 'about' && <AboutPart {...about} page={page} />}
       </div>
     </div>

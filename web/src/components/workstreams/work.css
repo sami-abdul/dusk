@@ -200,14 +200,28 @@
 .work-build-says[data-bad] { color: var(--u-urgent-ink); }
 .work-build-out { grid-area: out; display: inline-flex; flex: none; align-items: center; gap: 2px; height: 18px; color: var(--ink-tertiary); font-family: var(--font-mono); font-size: 11px; }
 .work-build-out > svg { width: 13px; height: 13px; color: var(--ink-muted); }
+/* What needs the person is a short list, one line each, so that the open question under it has the room */
+.work-ask { cursor: pointer; }
+.work-ask[data-work-open] { background: var(--selected); }
+.work-ask[data-work-open] .work-build-name { font-variation-settings: "wght" 560; }
+@media (hover: hover) { .work-ask:not([data-work-open]):hover { background: var(--hover); } }
+@media (min-width: 768px) {
+  .work-build-line[data-brief] { grid-template: "mark name says out" auto / 18px minmax(0, 1fr) auto auto; }
+  .work-build-line[data-brief] > .work-build-name { -webkit-line-clamp: 1; }
+  .work-build-line[data-brief] > .work-build-says { margin-left: 6px; line-height: 18px; white-space: nowrap; }
+  .work-build-line[data-brief] > .work-build-out { width: 13px; margin-left: -2px; overflow: hidden; justify-content: flex-end; }
+}
 
 /* A pull request. The whole of it leads to its page, and the thread that builds it lies above that */
-.work-pull { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; padding: 8px; border-radius: 9px; }
+.work-pull { position: relative; display: grid; grid-template: "mark body" auto / 18px minmax(0, 1fr); gap: 8px; padding: 8px; border-radius: 9px; }
+.work-pull > div { grid-area: body; }
 @media (hover: hover) { .work-pull:has(> div > .work-pull-top > a):hover { background: var(--hover); } }
 .work-pull-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .work-pull-top > .work-build-name { font-variation-settings: "wght" 500; }
 .work-pull[data-turn="landed"] .work-build-name { color: var(--ink-secondary); font-variation-settings: "wght" 440; }
-.work-pull:not([data-turn="landed"]) .work-build-says:first-of-type:not([data-bad]) { color: var(--ink-secondary); }
+.work-pull .work-build-says > b { font-weight: 400; }
+.work-pull:not([data-turn="landed"]) .work-build-says > b { color: var(--ink-secondary); }
+.work-pull .work-build-says > b[data-bad] { color: var(--u-urgent-ink); }
 .work-agent { position: relative; z-index: 1; display: flex; align-items: center; gap: 5px; width: fit-content; max-width: 100%; margin: 1px -4px 0; padding: 1px 4px; border-radius: 6px; color: var(--ink-tertiary); font-size: 12px; line-height: 18px; outline: none; }
 .work-agent > svg { flex: none; }
 .work-agent b { color: var(--ink-secondary); font-weight: 400; }
@@ -233,7 +247,7 @@
 .work-edge:is(:hover, :active, :focus-visible)::after { opacity: 1; }
 
 /* What was written about it */
-.work-messages { padding: 10px 8px 0; }
+.work-messages { padding: 2px 8px 0; }
 .work-messages li { display: flex; gap: 9px; padding-block: 6px; }
 .work-messages li > :first-child { flex: none; margin-top: 2px; }
 .work-messages p { min-width: 0; flex: 1; font-size: 13px; line-height: 18px; }
@@ -270,7 +284,13 @@
 
 /* A list with less room, beside a panel that can be written in: where it stands has a line of its own, and what comes next is left to the panel */
 @container work-list (min-width: 600px) and (max-width: 879.9px) {
-  .work-row { grid-template: "mark who far pulls end" auto ". say say say say" auto / 16px minmax(0, 1fr) 160px 46px minmax(34px, auto); row-gap: 1px; }
+  .work-row { grid-template: "mark who far pulls end" auto ". lines on . ." auto / 16px minmax(0, 1fr) 160px 46px minmax(34px, auto); row-gap: 1px; }
+  .work-say { display: contents; }
+  .work-lines { grid-area: lines; }
+  /* Nobody it waits on: the words have the whole line */
+  .work-row:not(:has(.work-on)) .work-lines { grid-column-end: -1; }
+  .work-on { grid-area: on; min-width: 0; }
+  .work-on-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .work-who { display: flex; align-items: baseline; gap: 8px; }
   .work-standing-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .work-far { display: flex; align-items: center; gap: 8px; height: 20px; padding: 0; }
@@ -288,6 +308,9 @@
   .work-lines { grid-area: lines; }
   .work-on { grid-area: on; }
   .work-arrow { top: 10px; }
+  /* The way to the pull requests is higher than a line of words, so the first line makes room for it */
+  .work-mark, .work-on, .work-pulls, .work-end { height: 25px; }
+  .work-name { line-height: 25px; }
   .work-far { display: flex; align-items: center; gap: 10px; }
   .work-far:empty { display: none; }
   .work-far > .work-bar { flex: none; width: 96px; margin-block: 0; }
@@ -322,7 +345,9 @@
 /* Where a finger works it, each line is at least 44px high */
 @media (max-width: 767px), (pointer: coarse) {
   .work-build-line, .work-part-line { min-height: 44px; }
-  a.work-agent { min-height: 44px; }
+  .work-pull { padding-bottom: 10px; }
+  a.work-agent { min-height: 32px; }
+  a.work-agent::after { content: ""; position: absolute; inset: -3px -8px -9px; }
   .work-pulls > button::after { inset: -9px -8px; }
   .work-fold { height: 44px; font-size: 13px; }
   .work-item { min-height: 44px; }

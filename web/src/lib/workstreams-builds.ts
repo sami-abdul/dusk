@@ -83,6 +83,13 @@ export function holdWords({ kind, on, since }: WorkHold, nowMs: number): string 
   return on ? `Waiting on ${on === 'you' ? 'you' : on}${when}` : `Its task is held up${when}`;
 }
 
+/** The same in few words, for a line beside its title. Only a build says since when it waits, a tool when it last moved. */
+export function briefWaitWords({ kind, since }: WorkstreamWait, build: Pick<WorkBuild, 'holds'> | undefined, nowMs: number): string {
+  if (kind === 'late' || kind === 'due') return `${kind === 'late' ? 'Was due' : 'Due'} ${whenWords(since, nowMs)}`.trim();
+  const held = build?.holds.find(({ on }) => on === 'you')?.since;
+  return `Your ${kind === 'review' ? 'review' : 'answer'}${held ? ` ${sinceWords(held, nowMs)}` : since ? `, moved ${whenWords(since, nowMs)}` : ''}`;
+}
+
 /** The same for something that waits and is no build, such as a task. Its tool only says when it last moved. */
 export function waitLineWords({ on, kind, since }: WorkstreamWait, nowMs: number): string {
   if (kind === 'late' || kind === 'due') return `${kind === 'late' ? 'Was due' : 'Due'} ${whenWords(since, nowMs)}`.trim();
@@ -105,17 +112,22 @@ export function buildWords(build: WorkBuild, nowMs: number): string {
   return movedAt ? `Nobody on it ${sinceWords(movedAt, nowMs)}` : 'Nobody is on it';
 }
 
-/** Who looked at it, its tests first: "Tests pass, reviewed by an agent in 3 rounds, approved by Dana". Null while nobody did. */
-export function seenWords({ checks, reviews, holds, stage }: WorkBuild): string | null {
-  const said = (what: WorkReview['said']) => [...new Set(reviews.filter((review) => !review.agent && review.said === what).map(({ by }) => by))];
+/** Who looked at it and when: "Approved by Dana on Monday, tests pass, reviewed by an agent in 3 rounds". Null while nobody did. */
+export function seenWords({ checks, reviews, holds, stage }: WorkBuild, nowMs: number): string | null {
+  /** Everybody who said it, and the last time that one of them did. */
+  const said = (what: WorkReview['said']) => {
+    const all = reviews.filter((review) => !review.agent && review.said === what);
+    const last = all.map(({ at }) => at).filter((at) => at !== null).sort().at(-1);
+    return { who: names([...new Set(all.map(({ by }) => by))]), when: last ? ` ${whenWords(last, nowMs)}` : '' };
+  };
   const [approved, asked] = [said('approved'), said('changes')];
   const rounds = reviews.find((review) => review.said === 'rounds')?.rounds;
   const words = [
-    // Merged ones had their tests, and what fails stands in the line above
+    asked.who && `${asked.who} asked for changes${asked.when}`,
+    approved.who && `approved by ${approved.who}${approved.when}`,
+    // Merged ones had their tests, and what fails stands before these words
     stage !== 'landed' && checks && !holds.some(({ kind }) => kind === 'checks') && CHECK_WORDS[checks].toLowerCase(),
     rounds && `reviewed by an agent in ${counted(rounds.count, 'round')}`,
-    approved.length > 0 && `approved by ${names(approved)}`,
-    asked.length > 0 && `${names(asked)} asked for changes`,
   ].filter(Boolean).join(', ');
   return words ? capital(words) : null;
 }

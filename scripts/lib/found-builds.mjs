@@ -83,8 +83,8 @@ export function addBuilds(workstreams, nowMs) {
         draft: true, task: 'NW-120', module: 'pages', agents: [agent('sold-out', 'Sold out', { ran: 10 * DAY })],
       }),
       ...landed('northwind/shop-web', [
-        [212, 'Save the address for the next order', 3, { module: 'checkout' }], [208, 'Pay with a saved card', 5, { module: 'checkout' }],
-        [205, 'New look for the order emails', 8, { module: 'emails' }], [203, 'Bigger photos on phones', 9, { module: 'pages' }],
+        [212, 'Save the address for the next order', 3, { module: 'checkout', reviews: [said('Dana', 'approved', 3 * DAY + HOUR)] }], [208, 'Pay with a saved card', 5, { module: 'checkout', reviews: [said('Theo', 'approved', 5 * DAY + HOUR), rounds(2, 3, 3, 5 * DAY + 2 * HOUR)] }],
+        [205, 'New look for the order emails', 8, { module: 'emails', reviews: [said('Dana', 'approved', 8 * DAY + HOUR)] }], [203, 'Bigger photos on phones', 9, { module: 'pages', reviews: [rounds(1, 0, 0, 9 * DAY + HOUR)] }],
         [199, 'The invoice comes with the order', 13, { module: 'emails' }], [195, 'Search finds the origin too', 18, { module: 'pages' }],
       ]),
     ],
@@ -117,7 +117,7 @@ export function addBuilds(workstreams, nowMs) {
         draft: true, task: 'WEB-18', agents: [agent('print', 'Relaunch: print view', { ran: 12 * DAY })],
       }),
       ...landed('harbor-studio/website', [
-        [60, 'New front page', 1, { reviews: [said('Noor', 'approved', 30 * HOUR)] }], [59, 'Team page in two columns', 4, { reviews: [rounds(2, 3, 3, 4 * DAY)] }], [57, 'Smaller photos on phones', 6], [56, 'Contact form without cookies', 8], [54, 'Plans on the project pages', 11],
+        [60, 'New front page', 1, { reviews: [said('Noor', 'approved', 30 * HOUR)] }], [59, 'Team page in two columns', 4, { reviews: [rounds(2, 3, 3, 4 * DAY)] }], [57, 'Smaller photos on phones', 6, { reviews: [said('Elif', 'approved', 6 * DAY + HOUR)] }], [56, 'Contact form without cookies', 8, { reviews: [rounds(3, 8, 8, 8 * DAY + HOUR)] }], [54, 'Plans on the project pages', 11],
         [53, 'English texts for the services', 13], [52, 'New typeface', 17], [51, 'Menu for phones', 21], [50, 'Map of all projects', 24],
       ]),
     ],
@@ -175,12 +175,17 @@ export function messagesOf(id, nowMs = Date.now()) {
     id: key, about, channel, direction, person, text, at: when, conversation: `made-up-${key}`, url: null, link: 'certain', why,
   });
   const cards = `pull:${HOST}/northwind/shop-web/pull/209`;
+  const checkout = `pull:${HOST}/northwind/shop-web/pull/214`;
   const photos = `pull:${HOST}/harbor-studio/website/pull/61`;
   return {
     messages: {
       shop: [
-        message('m2', cards, 'Slack', 'Theo', 'in', 'I am at the roastery until Wednesday. I look at it the day after.', at(1, 9, 2), 'Answers your message'),
-        message('m1', cards, 'Slack', 'Theo', 'out', 'Could you look at the gift cards before the weekend? The link is below.', at(2, 16, 10), 'Written by Checkout: gift cards'),
+        message('m6', checkout, 'WhatsApp', 'Priya', 'in', 'The checkout is ready for your eyes. Only the question about guests is left.', at(0, 9, 48), 'Names pull request 214'),
+        message('m5', cards, 'Slack', 'Theo', 'in', 'I am at the roastery today. I look at it on Friday.', at(1, 9, 2), 'Answers your message'),
+        message('m2', cards, 'Slack', 'Theo', 'out', 'Could you look at the gift cards before the weekend? The link is below.', at(2, 16, 10), 'Written by Checkout: gift cards'),
+        message('m1', cards, 'Slack', 'Theo', 'out', 'Yes, up to 200 letters.', at(3, 11, 2), 'Answers a message about pull request 209'),
+        message('m0', cards, 'Slack', 'Theo', 'in', 'Nice. Can people write a few words on them?', at(3, 10, 40), 'Answers your message'),
+        message('m', cards, 'Slack', 'Theo', 'out', 'The gift cards come in three sizes now.', at(3, 10, 5), 'Names pull request 209'),
       ],
       relaunch: [
         message('m4', photos, 'Email', 'Elif', 'in', 'Two of the photos are from last year. I send you the new ones.', at(1, 11, 25), 'Names pull request 61'),

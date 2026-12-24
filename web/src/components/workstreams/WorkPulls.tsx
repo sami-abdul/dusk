@@ -35,7 +35,7 @@ function PullLine({ build, nowMs, beside }: { build: WorkBuild; nowMs: number; b
   const { pull } = build;
   const turn = turnOf(build);
   const href = safeHttpUrl(pull?.url);
-  const seen = seenWords(build);
+  const seen = seenWords(build, nowMs);
   return (
     <li className="work-pull" data-work-build={build.id} data-turn={turn}>
       <span className="work-build-mark"><BuildMark build={build} beside={beside} /></span>
@@ -44,8 +44,10 @@ function PullLine({ build, nowMs, beside }: { build: WorkBuild; nowMs: number; b
           {href ? <a className="work-build-name" href={href} {...tab} title={`${pull?.repository}#${pull?.number}`}>{build.title}</a> : <span className="work-build-name">{build.title}</span>}
           {pull && <span className="work-build-out">#{pull.number}{href && <ArrowUpRight strokeWidth={1.8} aria-hidden />}</span>}
         </div>
-        <p className="work-build-says" data-bad={turn === 'stuck' ? '' : undefined} title={fullMoment(build.holds[0]?.since ?? build.landedAt ?? build.movedAt) || undefined}>{buildWords(build, nowMs)}</p>
-        {seen && <p className="work-build-says">{seen}</p>}
+        <p className="work-build-says">
+          <b data-bad={turn === 'stuck' ? '' : undefined} title={fullMoment(build.holds[0]?.since ?? build.landedAt ?? build.movedAt) || undefined}>{`${buildWords(build, nowMs)}${seen ? '.' : ''}`}</b>
+          {seen && ` ${seen}`}
+        </p>
         {build.agents.slice(0, FEW_AGENTS).map((agent) => <AgentLine key={agent.ref} agent={agent} nowMs={nowMs} />)}
       </div>
     </li>
@@ -71,6 +73,7 @@ export function WorkPulls({ detail, nowMs, beside }: WorkPullsProps) {
       </div>
     );
   }
+  const older = detail.older && detail.older.landed > 0 && <Button type="button" variant="ghost" data-work-older={detail.older.landed} className="mt-1 ml-1">{`Show ${detail.older.landed} older`}</Button>;
   const lines = (builds: readonly WorkBuild[]) => <ul>{builds.map((build) => <PullLine key={build.id} build={build} nowMs={nowMs} beside={beside} />)}</ul>;
   const parts = modulesOf(detail).filter(({ builds }) => builds.length > 0);
   if (parts.length > 0) {
@@ -94,6 +97,7 @@ export function WorkPulls({ detail, nowMs, beside }: WorkPullsProps) {
             </section>
           );
         })}
+        {older}
       </div>
     );
   }
@@ -111,7 +115,7 @@ export function WorkPulls({ detail, nowMs, beside }: WorkPullsProps) {
           {lines(merged)}
         </section>
       )}
-      {detail.older && detail.older.landed > 0 && <Button type="button" variant="ghost" data-work-older={detail.older.landed} className="ml-3.5">{`Show ${detail.older.landed} older`}</Button>}
+      {older}
     </div>
   );
 }
