@@ -1702,7 +1702,8 @@ interface WrittenAt {
   keyAt?: string;
 }
 
-const isoOf = (ms: number): string | null => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
+/** Any time that a calendar has. */
+const isoOf = (ms: number): string | null => (Number.isNaN(new Date(ms).getTime()) ? null : new Date(ms).toISOString());
 
 /** `earlier` is the moment earlier versions took it for. That stays the time in keys, also when it is years ahead. */
 function writtenAt(ms: number, earlier = ms): WrittenAt {
@@ -1899,21 +1900,19 @@ function judgedText(whole: string): string {
 }
 
 /**
- * When the entries of a list in a note came, in seconds as Missive writes them. One whose time is missing or broken goes
- * right behind the older of the two around it, whichever way the list runs. Zero while none of them has a time.
+ * When the entries of a list in a note came, in milliseconds. Missive writes seconds. One whose time is missing or broken
+ * keeps its place: it came right after the one before it, or right before the next one when it is the oldest. All are
+ * zero while none has a time.
  */
-function missiveTimes(values: unknown[]): number[] {
-  const timeOf = (value: unknown) => (isoTime(Number(value) * 1000) ? Number(value) : null);
-  const carried = (list: unknown[]) => {
-    let near = Infinity;
-    return list.map((value) => (near = timeOf(value) ?? near));
-  };
-  const before = carried(values);
-  const after = carried(values.toReversed()).toReversed();
-  return values.map((value, i) => {
-    const older = Math.min(before[i], after[i]);
-    return timeOf(value) ?? (older < Infinity ? older + 0.001 : 0);
-  });
+function missiveTimes(seconds: unknown[]): number[] {
+  const times = seconds.map((value) => (isoTime(Number(value) * 1000) ? Number(value) * 1000 : 0));
+  const beginsWithNewest = times.find(Boolean)! > times.findLast(Boolean)!;
+  if (beginsWithNewest) times.reverse();
+  const first = times.findIndex(Boolean);
+  if (first < 0) return times;
+  for (let i = first - 1; i >= 0; i--) times[i] = times[i + 1] - 1;
+  for (let i = first + 1; i < times.length; i++) times[i] ||= times[i - 1] + 1;
+  return beginsWithNewest ? times.reverse() : times;
 }
 
 /** A name or an address in a note. Empty when something else stands there. */
@@ -1967,6 +1966,8 @@ function parseMissiveBody(
       const entries: {
         sourceId?: string;
         ts: number;
+        /** The time in the note, whatever it is. */
+        noted: unknown;
         sender: string;
         text: string;
         bodyText: string;
@@ -1985,6 +1986,7 @@ function parseMissiveBody(
         entries.push({
           sourceId: typeof c.id === 'string' ? c.id : undefined,
           ts: commentTimes[i],
+          noted: c.created_at,
           sender: nameIn(c.author?.name) || 'Teammate',
           text,
           bodyText: text,
@@ -2016,6 +2018,7 @@ function parseMissiveBody(
         entries.push({
           sourceId: typeof m.id === 'string' ? m.id : undefined,
           ts: messageTimes[i],
+          noted: m.delivered_at,
           sender: entrySender,
           text,
           bodyText,
@@ -2033,18 +2036,18 @@ function parseMissiveBody(
         const last = entries[entries.length - 1];
         const formatted = entries
           .slice(-10)
-          .map((e) => `${isoTime(e.ts * 1000) ? `[${personClock(e.ts * 1000)}] ` : ''}${e.sender}: ${e.text}`)
+          .map((e) => `${e.ts ? `[${personClock(e.ts)}] ` : ''}${e.sender}: ${e.text}`)
           .join('\n');
         const fullBlock = proseIntro ? `${proseIntro}\n\n${formatted}` : formatted;
-        const structuredMessages: CommsMessage[] = entries.map((e) => {
-          const sentAt = isoTime(e.ts * 1000);
+        const structuredMessages: ParsedMessageBlock['messages'] = entries.map((e) => {
+          const written = writtenAt(e.ts, e.noted ? Number(e.noted) * 1000 : NaN);
           const truncated = e.text.length > MAX_COMMS_MSG_CHARS;
           const boundedText = truncated ? e.text.slice(0, MAX_COMMS_MSG_CHARS) : e.text;
           return {
-            id: e.sourceId || makeStableCommsMsgId('missive', e.sender, sentAt, boundedText),
+            id: e.sourceId || makeStableCommsMsgId('missive', e.sender, written.keyAt ?? written.sentAt, boundedText),
             sender: e.sender,
             isOperator: isOperatorSender(e.address && operatorEmail ? e.address : e.sender, operatorNames, operatorEmail),
-            sentAt,
+            ...written,
             text: boundedText,
             external: e.external,
             automatedEvidence: e.automatedEvidence || undefined,

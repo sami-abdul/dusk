@@ -105,17 +105,20 @@ describe('the times of chats and mails', () => {
     const first = { ...mina('2026-12-17T19:05:00.000Z'), preview: 'Here is the plan.' };
     const asked = { id: 'm2', delivered_at: odd, from_field: { name: 'Omar Haddad' }, preview: 'Is the hall free on Monday?' };
     const answered = { id: 'm3', delivered_at: Date.parse('2026-12-17T19:10:00.000Z') / 1000, from_field: { name: 'Operator' }, preview: 'Yes, it is.' };
-    // Some lists begin with the oldest and some with the newest.
-    for (const external_messages of [[first, asked, answered], [answered, asked, first]]) {
-      note({ external_messages });
-      const { Missive } = read();
-      expect(Missive.fullText).toBe('[20:05] Mina Park: Here is the plan.\n[20:05] Omar Haddad: Is the hall free on Monday?\n[20:10] Operator: Yes, it is.');
-      expect(times(Missive)).toEqual(['2026-12-17T19:05:00.000Z', '2026-12-17T19:05:00.001Z', '2026-12-17T19:10:00.000Z']);
-      expect(Missive.waitReason).toBe('operator_replied');
-    }
-    for (const external_messages of [[first, answered, asked], [asked, answered, first]]) {
-      note({ external_messages });
-      expect(read().Missive).toMatchObject({ state: 'needs_reply', sourceMessageId: 'm2', lastInboundAt: '2026-12-17T19:10:00.001Z' });
+    const again = { ...asked, id: 'm4', preview: 'Or on Tuesday?' };
+    for (const [list, expected] of [
+      [[first, asked, answered], ['19:05:00.000', '19:05:00.001', '19:10:00.000']],
+      [[first, answered, asked, again], ['19:05:00.000', '19:10:00.000', '19:10:00.001', '19:10:00.002']],
+      [[asked, first, answered], ['19:04:59.999', '19:05:00.000', '19:10:00.000']],
+    ] as const) {
+      // Some lists begin with the newest.
+      for (const external_messages of [list, list.toReversed()]) {
+        note({ external_messages });
+        const { Missive } = read();
+        expect(Missive.messages!.map(({ id }) => id)).toEqual(list.map(({ id }) => id));
+        expect(times(Missive)).toEqual(expected.map((time) => `2026-12-17T${time}Z`));
+        expect(Missive.waitReason).toBe(list.at(-1) === answered ? 'operator_replied' : null);
+      }
     }
     note({ external_messages: [asked] });
     expect(times(read().Missive)).toEqual(['2026-12-17T19:30:00.000Z']);
@@ -226,11 +229,13 @@ describe('a message whose time moves', () => {
   it.each(['17 Dec 20266 10:22 UTC', '2036-12-17 10:22'])('stays closed and does not hold up the next one when it says %s', (ahead) => {
     runs('UTC', 'UTC');
     mail(ahead);
-    store.updateCommsState(pass().Email.id, 'archived');
-    // The note is copied, which gives its file a new time.
-    const file = path.join(vaultDir, 'meetings', '2026-12-17-studio-inbox-0900.md');
-    fs.utimesSync(file, new Date('2026-12-17T19:50:00.000Z'), new Date('2026-12-17T19:50:00.000Z'));
-    expect(pass().Email.state).toBe('archived');
+    note({ external_messages: [mina('2036-12-17T10:22:00.000Z')] });
+    for (const { id } of Object.values(pass())) store.updateCommsState(id, 'archived');
+    // The notes are copied, which gives their files a new time.
+    for (const name of ['2026-12-17-studio-inbox-0900.md', '2026-12-17-northwind-missive.md']) {
+      fs.utimesSync(path.join(vaultDir, 'meetings', name), new Date('2026-12-17T19:50:00.000Z'), new Date('2026-12-17T19:50:00.000Z'));
+    }
+    expect(pass()).toMatchObject({ Email: { state: 'archived' }, Missive: { state: 'archived' } });
     // The next one came some minutes before the note about the first was written.
     mail('2026-12-17 19:20', 'Is the banner fine?', '1100');
     expect(pass().Email).toMatchObject({ state: 'needs_reply', lastInboundAt: '2026-12-17T19:20:00.000Z', messages: { length: 2 } });

@@ -303,7 +303,10 @@ describe('WhatsApp desktop reader', () => {
     const db = new DatabaseSync(paths.dbPath);
     db.exec('UPDATE ZWACHATSESSION SET ZLASTMESSAGEDATE = ZLASTMESSAGEDATE * 1000; UPDATE ZWAMESSAGE SET ZMESSAGEDATE = ZMESSAGEDATE * 1000');
     db.close();
-    expect(await adapter().readConversations(null, NOW - 7 * 24 * 3600_000, 40)).toMatchObject({ ok: false, reason: 'unreadable' });
+    // Also in a chat that has more messages than are read.
+    for (const perChat of [40, 1]) {
+      expect(await adapter().readConversations(null, NOW - 7 * 24 * 3600_000, perChat)).toMatchObject({ ok: false, reason: 'unreadable' });
+    }
   });
 
   it('keeps every chat and message when the number of one is too large for JavaScript', async () => {
@@ -563,6 +566,24 @@ describe('WhatsApp intake', () => {
       state: 'needs_reply', preview: 'Riley Example: Can you send the price list too?',
       updatedAt: new Date(NOW - shown * 60_000).toISOString(),
     });
+  });
+
+  it('keeps an archived chat closed when its newest message has an odd date and the person writes something else', async () => {
+    buildFixture();
+    addOddRows({
+      chats: [[40, '15550009999@s.whatsapp.net', minutesAgo(3)]],
+      messages: [[40, 40, 'Here is the plan', minutesAgo(60), 1], [41, 40, 'Can you send the price list too?', 1e300]],
+    });
+    const mac = intake();
+    await mac.connect();
+    await mac.setSelection({ allChats: true, chatIds: [] });
+    const pass = async () => {
+      for (const item of (await mac.collect(NOW)).items) store.upsertCommsItem(item);
+      return store.listComms().find((item) => item.contact === 'Riley Example')!;
+    };
+    store.updateCommsState((await pass()).id, 'archived');
+    addOddRows({ messages: [[42, 40, 'One moment', minutesAgo(1), 1]] });
+    expect(await pass()).toMatchObject({ state: 'archived', lastInboundAt: new Date(NOW - 60 * 60_000).toISOString() });
   });
 
   it('select all covers chats that start later', async () => {

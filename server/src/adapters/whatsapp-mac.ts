@@ -254,10 +254,11 @@ function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: 
   const rows = newest.filter((row) => !num(row.late)).reverse();
   // SQLite counts a broken date as later than every other, for good. Its message goes behind the one that was there before
   // it, and is left out when that one is too old to be among these.
+  const olderExist = rows.length > 0 && newest.length === limit;
   const isBefore = (a: Row, b: Row) => (a.pk as bigint) < (b.pk as bigint);
   for (const odd of newest.filter((row) => num(row.late)).sort((a, b) => (isBefore(a, b) ? -1 : 1))) {
     const at = rows.findLastIndex((row) => isBefore(row, odd));
-    if (at >= 0 || newest.length < limit) rows.splice(at + 1, 0, odd);
+    if (at >= 0 || !olderExist) rows.splice(at + 1, 0, odd);
   }
 
   const messages: WhatsAppMessage[] = [];
