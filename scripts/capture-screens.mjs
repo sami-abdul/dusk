@@ -127,9 +127,9 @@ async function main() {
     for (let step = 1; step < 5; step++) {
       await cdp.waitFor(`document.querySelector('[data-onb-step]')?.getAttribute('data-onb-step') === '${step}'`, `setup step ${step}`);
       await sleep(900);
-      // The tidying step goes on once a plan is picked.
+      // The tidying step goes on once a plan is picked. Settings, open behind setup, lists the same plans.
       if (step === 4) {
-        await cdp.click('[data-plan]', 'pick a plan for tidying');
+        await cdp.click('[data-onb-tidying] [data-plan]', 'pick a plan for tidying');
         await shot('setup-tidying-light');
       }
       await cdp.click('[data-onb-continue]', `continue from step ${step}`);

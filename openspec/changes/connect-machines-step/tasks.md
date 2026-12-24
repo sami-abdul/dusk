@@ -33,4 +33,4 @@
 - [x] 5.4 A disconnect ends this device's session in T3, stops a press that runs, and says where the rest is ended
 - [x] 5.5 The marker of any later step asks what the main button asks, and every linked machine is listed
 - [x] 5.6 Only a T3 that cannot be asked ends the looking for linked machines, and the words after a disconnect name the entry of an earlier version too
-- [ ] 5.7 The same on real T3, in Dusk's interface and on the screen
+- [x] 5.7 The same on real T3, in Dusk's interface and on the screen
