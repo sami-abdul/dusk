@@ -152,6 +152,10 @@ describe('what was left out of the history of T3', () => {
       title: 'Some threads were read only in part', line: 'In 3 long threads it read only the newest messages. Look for the rest in T3.',
     });
     expect(coverageWords(coverage({ asksOmitted: 2 }))?.title).toBe('Some questions are not listed');
+    expect(coverageWords(coverage({ threadsUnread: 1, asksOmitted: 2 }))).toEqual({
+      title: 'Some threads were read only in part',
+      line: '1 thread holds something that cannot be read, so new questions there may be missing. 2 more questions are not listed. Look for the rest in T3.',
+    });
     expect(coverageWords(coverage({ incomplete: false }))).toBeNull();
     expect(coverageWords(undefined)).toBeNull();
   });

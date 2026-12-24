@@ -413,8 +413,11 @@ describe('a DONE closes only the card it answers', { timeout: 60_000 }, () => {
 
 describe('a card opened again by hand', { timeout: 60_000 }, () => {
   const PR = 'Please review and merge org/repo#4.';
-  const setStatus = async (ask: string, status: string, extra = {}) => {
-    expect((await post(url(ask, 'status'), { status, ...extra })).statusCode).toBe(200);
+  const setStatus = async (ask: string, status: string) => {
+    expect((await post(url(ask, 'status'), { status })).statusCode).toBe(200);
+  };
+  const hideCardsWith = async (matchValue: string) => {
+    expect((await post('/api/rules', { ruleType: 'suppress', matchField: 'keyword', matchValue })).statusCode).toBe(200);
   };
   const settle = async () => {
     t3.projection.prepare("UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, '$.settledOverride', 'settled', '$.settledAt', ?)")
@@ -440,9 +443,7 @@ describe('a card opened again by hand', { timeout: 60_000 }, () => {
     ['answered in T3', VENUE, () => say('user', 'Take the mill.')],
     ['answered in T3, and the agent said DONE', VENUE, async () => { await say('user', 'Take the mill.'); await agent.done(); }],
     ['closed by a DONE that says nothing is left', VENUE, async () => { await say('user', "What's left?"); await agent.done('Nothing.'); }],
-    ['hidden by a rule', VENUE, () => setStatus(VENUE, 'hidden', {
-      rememberRule: { matchField: 'keyword', matchValue: 'venue', reason: 'Not now' },
-    })],
+    ['hidden by a rule', VENUE, () => hideCardsWith('venue')],
     ['settled in T3', VENUE, settle],
     ['closed because its pull request is merged', PR, async () => {
       t3.seedThread('th-1', 20, 'Alpha th-1', { extraPayload: { pullRequests: [{ repository: 'org/repo', number: 4, snapshot: { state: 'MERGED' } }] } });
@@ -458,7 +459,7 @@ describe('a card opened again by hand', { timeout: 60_000 }, () => {
   });
 
   it('stays open also when the agent asks the same again, as the rule that hid it still holds', async () => {
-    await reopened(VENUE, () => setStatus(VENUE, 'hidden', { rememberRule: { matchField: 'keyword', matchValue: 'venue', reason: 'Not now' } }));
+    await reopened(VENUE, () => hideCardsWith('venue'));
     await agent.asks(VENUE);
     await sync();
     await restart();

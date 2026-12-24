@@ -125,6 +125,43 @@ async function main() {
   };
   const focusOn = (selector) =>
     js(`(() => { const el = document.querySelector(${q(selector)}); if (!el) return false; el.focus(); return document.activeElement === el; })()`);
+  /** Until the answer is called, the conversation of a card on a new page comes once the test lets it, as over a slow network. */
+  const holdConversations = async () => {
+    const { identifier } = await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `{
+      const { fetch } = window;
+      const asked = new Promise((resolve) => { window.letConversationIn = resolve; });
+      window.fetch = async (...request) => {
+        if (String(request[0]).startsWith('/api/threads/')) await asked;
+        return fetch(...request);
+      };
+    }` });
+    return () => cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  };
+  /** A person types on a phone, with the keyboard open, and the conversation of the card comes in the middle of it. */
+  const typeWhileItComes = async (field, before, after) => {
+    const loading = `Boolean(document.querySelector('[data-card-body] [aria-busy="true"]'))`;
+    const place = () => js(`new Promise((rest) => requestAnimationFrame(() => requestAnimationFrame(() =>
+      rest(Math.round(document.querySelector(${q(field)}).getBoundingClientRect().top)))))`);
+    await cdp.pointerClick(field);
+    await cdp.setViewport({ width: 390, height: 480, scale: 2, mobile: true });
+    await until(`document.querySelector('[data-card-detail]').clientHeight <= 480`, 'the card above the keyboard');
+    await cdp.type(before);
+    equal(await js(loading), true, 'the conversation is not there yet');
+    await js(`(window.askBefore = document.querySelector('[data-card-detail] [data-chat-variant="ask"]'), window.letConversationIn(), true)`);
+    await until(`!${loading}`, 'the conversation');
+    equal(await js(`(() => {
+      const field = document.querySelector(${q(field)});
+      const box = field.getBoundingClientRect();
+      return [document.activeElement === field, document.elementFromPoint(box.left + box.width / 2, box.top + 12) === field, window.askBefore.isConnected];
+    })()`), [true, true, true], `the caret stays in the field, the field on the screen, and the question is still the same one: ${field}`);
+    // Neither does a picture above it that takes its room only later push it away.
+    const stands = await place();
+    await js(`(window.askBefore.style.paddingTop = '300px', true)`);
+    equal(await place(), stands, `the field stays where it is when something above it grows: ${field}`);
+    await js(`(window.askBefore.style.paddingTop = '', true)`);
+    await cdp.type(after);
+    await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+  };
   /** Presses Escape. A window that has just opened listens for it only once the page has come to rest. */
   const closeWindow = async () => {
     await js(`new Promise((rest) => requestIdleCallback(rest, { timeout: 2000 }))`);
@@ -991,7 +1028,7 @@ async function main() {
       await goTo('health');
       await waitText('Everything works', 'health');
       check(!(await bodyHas('Quiet hours')), 'Health leaves alerts to Settings');
-      check(!(await bodyHas('Priority & Noise Rules')), 'Health no longer renders Priority & Noise Rules');
+      check(!(await bodyHas('Rules for cards')), 'Health leaves the rules to Settings');
       equal(await navBadge('health'), 0, 'a healthy host raises no badge');
 
       // A refused key: the strip, the badge and the page say the same, and one button leads to the fix.
@@ -1008,11 +1045,15 @@ async function main() {
       await cdp.click('[data-health-fix="connectors"]', 'Connect again');
       await until(`Boolean(document.querySelector('[data-connectors-view]'))`, 'the button opens the tools');
       synthetic.store.replaceHealthChecks(healthy);
+      const rule = synthetic.store.addRule({
+        ruleType: 'boost', matchField: 'thread_id', matchValue: 'e2e-digest', matchName: 'Nightly digest', priorityOverride: 'high', reason: '', active: true,
+      });
       await browser.navigate(synthetic.baseUrl);
 
       await goTo('settings');
       await waitText('Quiet hours', 'alerts in Settings');
-      check(await bodyHas('Priority & Noise Rules'), 'Settings renders Priority & Noise Rules');
+      check(await bodyHas('Cards from the thread “Nightly digest” get high priority.'), 'Settings says what each rule does, and names its thread');
+      synthetic.store.deleteRule(rule.id);
 
       await cdp.pointerClick('[data-settings-tab="about"]', 'About tab');
       await cdp.waitFor(`(document.querySelector('[data-about-version]')?.innerText ?? '').startsWith('Version ')`, 'the version that runs');
@@ -1088,12 +1129,24 @@ async function main() {
       equal(thumbs, [], 'every action of a card is at least 44px high');
       await noOverflow('phone sheet');
       await cdp.click('[data-phone-sheet] [data-action="hide"]', 'Hide this card');
-      await cdp.waitFor(`document.querySelectorAll('[data-phone-sheet]').length === 1 && Boolean(document.querySelector('[data-phone-sheet] input[aria-label="Reason"]'))`, 'the sheet that hides the card');
-      await sleep(400);
-      const small = await js(`Array.from(document.querySelectorAll('[data-phone-sheet] button, [data-phone-sheet] input')).filter((n) => n.getBoundingClientRect().height < 43.5).length`);
-      equal(small, 0, 'its fields and buttons are at least 44px high');
-      await cdp.click('[data-phone-sheet] [aria-label="Close"]', 'close the sheet');
+      await cdp.waitFor(`document.querySelector('[data-toast-offer]')?.innerText === 'Always hide this thread'`, 'the card is hidden, and its notice offers the rule');
       await cdp.waitFor(`!document.querySelector('[data-phone-sheet]')`, 'sheet closed');
+      await sleep(400);
+      // The round X and the name of the card look smaller, and reach further for a finger, but not over a button
+      const tall = await js(`Array.from(document.querySelectorAll('[data-glass-toast][data-front] button:not([data-toast-open-card])')).filter((n) => n.innerText.trim()).map((n) => {
+        const { x, y, width, height } = n.getBoundingClientRect();
+        return [n.innerText.trim(), height >= 43.5, n.contains(document.elementFromPoint(x + width / 2, y + 2))];
+      })`);
+      equal(tall, [['Undo', true, true], ['Always hide this thread', true, true]], 'the buttons of the notice are at least 44px high, up to their top edge');
+      await noOverflow('phone notice with an offer');
+      await cdp.click('[data-toast-offer]', 'Always hide this thread');
+      await waitText('Hidden from now on', 'the rule is saved');
+      const [made, ...more] = synthetic.store.listRules();
+      equal([made?.ruleType, made?.matchValue, more.length], ['suppress', synthetic.store.getCardById(CARD.artifacts).threadId, 0], 'it hides the cards of that thread');
+      await cdp.clickText('Undo');
+      await waitText('The rule is gone.', 'Undo takes the card and the rule back');
+      equal(synthetic.store.listRules(), [], 'and no rule stays');
+      await until(`document.querySelector('[data-covers-phone] [data-card-detail]')?.getAttribute('data-card-id') === ${q(CARD.artifacts)}`, 'the card is open again');
 
       // Turning a small tablet changes the layout in the middle of a sentence
       const typing = `document.activeElement === document.querySelector('[data-prompt-composer] textarea')`;
@@ -1365,13 +1418,27 @@ async function main() {
 
       // On a phone the same choices are there, and a finger reaches the button at the end.
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
-      await browser.navigate(synthetic.baseUrl);
-      if (!(await count(FORM))) await openCard(card.id);
-      await until(`Boolean(${button})`, 'the form on a phone');
+      const holdNoMore = await holdConversations();
+      const openAgain = async () => {
+        await browser.navigate(synthetic.baseUrl);
+        if (!(await count(FORM))) await openCard(card.id);
+        await until(`Boolean(${button})`, 'the form on a phone');
+      };
+      await openAgain();
+      // The conversation comes while the person is back in the list. Its question is in sight once the card is open again.
+      await cdp.click('[aria-label="Back to Needs you"]', 'back');
+      await js(`(window.letConversationIn(), true)`);
+      await until(`document.querySelectorAll('[data-card-detail] [data-chat-row]').length > 10`, 'the conversation behind the list');
+      // Longer than a card that has just opened goes on finding its place.
+      await sleep(1600);
+      await openCard(card.id);
+      await until(`document.querySelector(${q(FORM)}).getBoundingClientRect().top < 400`, 'the question in sight');
+
+      await openAgain();
+      await holdNoMore();
       equal(await js(`Array.from(document.querySelectorAll(${q(`${FORM} input:checked`)})).length`), 2, 'what was picked is still picked');
       await pick('Help');
-      await focusOn(`${FORM} textarea[aria-label^="Your answer"]`);
-      await cdp.type('Closed on Friday');
+      await typeWhileItComes(`${FORM} textarea[aria-label^="Your answer"]`, 'Closed', ' on Friday');
       await until(`!${button}.disabled`, 'the button is on once all is answered');
       await blurActive();
       const place = await js(`(() => {
@@ -1424,6 +1491,17 @@ async function main() {
       await cdp.clickText('All', ROW);
       await inSight('All', 'and so is All');
       await noOverflow('a phone with more groups than it is wide');
+    });
+
+    // ── 18. The other fields of a card keep the caret too: the draft in the conversation, and the reply box below it ──
+    await section('a conversation that comes late: a draft and a reply that a person types meanwhile', async () => {
+      await holdConversations();
+      for (const field of ['[data-draft-editor]', '[data-prompt-composer] textarea']) {
+        await browser.navigate(synthetic.baseUrl);
+        await openCard(CARD.draft);
+        await typeWhileItComes(field, 'Until', ' then');
+        check((await js(`document.querySelector(${q(field)}).value`)).includes('Until then'), `all that was typed is there: ${field}`);
+      }
     });
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');
