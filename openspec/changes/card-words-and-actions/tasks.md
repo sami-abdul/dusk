@@ -1,7 +1,7 @@
 ## 1. Deadlines and the agent's reason
 
 - [x] 1.1 Read a deadline from the default or a stated deadline, never from a time inside the question
-- [ ] 1.2 Read a time without a zone in the person's own zone
+- [x] 1.2 Read a time without a zone in the person's own zone, and keep the zone of a time that names one
 - [x] 1.3 Show an item's deadline in the viewer's own time, like the list does
 - [x] 1.4 Keep and show the agent's reason for having no default
 
