@@ -11,6 +11,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { ToneBadge } from '@/components/ToneBadge';
 import { ApiError, formatRelativeTime, safeHttpUrl } from '@/lib/api';
 import type { IconComponent } from '@/lib/icon-context';
@@ -22,6 +23,7 @@ import {
   subscribeDraftMigrations,
   writeScopedDraft,
 } from '@/lib/draft-store';
+import { threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 import type {
   T3ApprovalRequest,
   T3RuntimeRequest,
@@ -34,27 +36,11 @@ import { cn } from '@/lib/utils';
 
 const Sending: IconComponent = (props) => <Loader2 {...props} className="motion-safe:animate-spin" />;
 
-/**
- * Validates a T3 deep-link: accepts `https:`, `http:`, and `t3-thread:` URLs only.
- * Rejects `javascript:`, `data:`, and malformed URLs.
- */
-export function safeT3Link(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (
-      parsed.protocol === 'https:' ||
-      parsed.protocol === 'http:' ||
-      parsed.protocol === 't3-thread:'
-    ) {
-      return parsed.toString();
-    }
-  } catch {
-    // invalid URL
-  }
-  return null;
+/** The ways to a request in T3: the address it came with, or its thread when that is no address. */
+function useT3Links(t3Url: string | null | undefined, threadLink: string | null | undefined) {
+  const open = useOpenInT3();
+  const own = open(t3Url);
+  return own.link ? own : open(threadLink);
 }
 
 function normalizeUserInputOption(raw: unknown, idx: number): T3UserInputOption | null {
@@ -303,7 +289,7 @@ function SecretRequestCard({
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const signInUrl = safeHttpUrl(request.url);
-  const t3OpenUrl = safeT3Link(request.t3Url ?? threadLink);
+  const { link: t3Link, inBrowser } = useT3Links(request.t3Url, threadLink);
 
   const copyCode = useCallback(async () => {
     if (!request.deviceCode) return;
@@ -392,7 +378,7 @@ function SecretRequestCard({
                 </a>
               </Button>
             )}
-            {t3OpenUrl && (
+            {t3Link && (
               <Button
                 asChild
                 size="compact"
@@ -400,16 +386,12 @@ function SecretRequestCard({
                 leadingIcon={Lock}
                 trailingIcon={ExternalLink}
               >
-                <a
-                  href={t3OpenUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-open-t3-secret
-                >
+                <a {...t3Link} data-open-t3-secret>
                   Open in T3 to save securely
                 </a>
               </Button>
             )}
+            <InTheBrowser link={inBrowser} size="compact" />
           </div>
         </div>
       </div>
@@ -480,7 +462,7 @@ function UserInputRequestCard({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [stillPending, setStillPending] = useState(initial.stillPending);
   const userTouchedRef = useRef(false);
-  const t3OpenUrl = safeT3Link(request.t3Url) ?? safeT3Link(threadLink);
+  const { link: t3Link, inBrowser } = useT3Links(request.t3Url, threadLink);
 
   // Hydrate drafts migrated across a retired workspace boundary after parent layout effects run.
   useEffect(() => {
@@ -748,28 +730,30 @@ function UserInputRequestCard({
                       {sending ? 'Sending…' : totalQuestions === 1 ? 'Submit answer' : 'Submit answers'}
                     </Button>
                   )}
-                  {t3OpenUrl && (
+                  {t3Link && (
                     <Button asChild size="compact" variant="secondary" trailingIcon={ExternalLink}>
-                      <a href={t3OpenUrl} target="_blank" rel="noopener noreferrer" data-open-t3-input>
-                        Open in T3
+                      <a {...t3Link} data-open-t3-input>
+                        {threadWords(inBrowser)}
                       </a>
                     </Button>
                   )}
+                  <InTheBrowser link={inBrowser} size="compact" />
                 </>
               ) : (
                 <>
-                  {t3OpenUrl && (
+                  {t3Link && (
                     <Button asChild size="compact" variant="primary" trailingIcon={ExternalLink}>
-                      <a href={t3OpenUrl} target="_blank" rel="noopener noreferrer" data-open-t3-input>
+                      <a {...t3Link} data-open-t3-input>
                         Open in T3 to respond
                       </a>
                     </Button>
                   )}
+                  <InTheBrowser link={inBrowser} size="compact" />
                   {(onInsertIntoComposer || onSendReply) && (
                     <Button
                       type="button"
                       size="compact"
-                      variant={t3OpenUrl ? 'secondary' : 'primary'}
+                      variant={t3Link ? 'secondary' : 'primary'}
                       leadingIcon={sending ? Sending : Send}
                       aria-busy={sending || undefined}
                       disabled={disabled || sending || !formattedReply}
@@ -796,7 +780,7 @@ function ApprovalRequestCard({
   request: T3ApprovalRequest;
   threadLink?: string | null;
 }) {
-  const t3OpenUrl = safeT3Link(request.t3Url ?? threadLink);
+  const { link: t3Link, inBrowser } = useT3Links(request.t3Url, threadLink);
 
   return (
     <section
@@ -837,13 +821,14 @@ function ApprovalRequestCard({
             Native T3 permission approvals cannot be submitted through pending-question tools or chat messages. Approve or deny this prompt directly in T3.
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            {t3OpenUrl && (
+            {t3Link && (
               <Button asChild size="compact" variant="primary" trailingIcon={ExternalLink}>
-                <a href={t3OpenUrl} target="_blank" rel="noopener noreferrer" data-open-t3-approval>
+                <a {...t3Link} data-open-t3-approval>
                   Open in T3 to approve or deny
                 </a>
               </Button>
             )}
+            <InTheBrowser link={inBrowser} size="compact" />
           </div>
         </div>
       </div>

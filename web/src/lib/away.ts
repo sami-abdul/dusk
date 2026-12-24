@@ -1,5 +1,5 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import type { Away } from './away-words';
+import { UPDATE_LIMIT_MS, type Away } from './away-words';
 import { onDuskComputer } from './dusk-computer';
 
 /**
@@ -21,6 +21,8 @@ export const OLD_MS = 35_000;
 const ANSWER_LIMIT_MS = 5_000;
 
 let away: Away | null = null;
+/** Until when an update that Dusk spoke of is why it is away. */
+let updateEnds = 0;
 let toldElsewhere = false;
 const readers = new Set<() => void>();
 const changed = () => { for (const reader of readers) reader(); };
@@ -33,6 +35,9 @@ function setAway(next: Away | null): void {
 
 /** Why Dusk cannot be reached, or `null` while it answers. */
 export const awayNow = (): Away | null => away;
+
+/** What a page finds while Dusk is away, or that Dusk is being updated when it said so. */
+export const whyAway = (found: Away): Away => (found !== 'offline' && Date.now() < updateEnds ? 'updating' : found);
 
 export function subscribeAway(reader: () => void): () => void {
   readers.add(reader);
@@ -104,6 +109,8 @@ export function useAgainWhenBack(failed: boolean | readonly Name[], again: () =>
 export interface DuskWatch {
   /** Something came in over the live connection. */
   alive(): void;
+  /** Dusk said that it stops for an update. */
+  updating(): void;
   /** The live connection broke. */
   broken(): void;
   stop(): void;
@@ -171,7 +178,7 @@ export function watchDusk(connect: (goneAt: number, askedAt: number) => void): D
     // One late answer can be a slow network. Two in a row are not, nor is one after a long silence.
     if (slowOnes === 1 && !old && away === null) return;
     if (away === null && !old && Date.now() - failingSince < GRACE_MS) return;
-    setAway(found === 'slow' ? 'silent' : found);
+    setAway(whyAway(found === 'slow' ? 'silent' : found));
   };
 
   const look = () => {
@@ -203,8 +210,12 @@ export function watchDusk(connect: (goneAt: number, askedAt: number) => void): D
       slowOnes = 0;
       setAway(null);
       if (!back) return;
+      updateEnds = 0;
       returns += 1;
       for (const waiter of waiters) waiter();
+    },
+    updating() {
+      updateEnds = Date.now() + UPDATE_LIMIT_MS;
     },
     broken() {
       lose();
@@ -212,6 +223,7 @@ export function watchDusk(connect: (goneAt: number, askedAt: number) => void): D
     },
     stop() {
       stopped = true;
+      updateEnds = 0;
       clearInterval(timer);
       for (const [target, event, wake] of wakers) target.removeEventListener(event, wake);
       if (askNow === asked) askNow = null;
