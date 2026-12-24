@@ -36,7 +36,8 @@ export function ruleSentence(rule: PreferenceRule, { cards, workspaces }: Pick<D
   const thread = cards.find((card) => card.threadId === value)?.threadTitle ?? rule.matchName;
   const which = {
     thread_id: thread ? `from the thread “${thread}”` : 'from a thread that is gone',
-    sender: `from ${value}`,
+    // One of an earlier version goes by a part of the name.
+    sender: rule.matchName ? `from ${value}` : `from senders like “${value}”`,
     source: `from the source “${value}”`,
     keyword: `with the ${/\s/.test(value) ? 'words' : 'word'} “${value}”`,
     kind: `of the kind “${KIND_META[value as InboxCard['kind']]?.label ?? value}”`,
@@ -48,16 +49,18 @@ export function ruleSentence(rule: PreferenceRule, { cards, workspaces }: Pick<D
 }
 
 /** What earlier versions wrote where the person gave no reason. */
-const WRITTEN_BY_DUSK = /^(Prioritized .+ as (urgent|high|normal|low)|Skip items matching ".*")$/;
+const WRITTEN_FOR_THEM = /^(Prioritized .+ as (urgent|high|normal|low)|Skip items matching ".*")$/;
 /** Why there is this rule, in the words of the person who made it. */
 export const ruleReason = ({ reason }: PreferenceRule): string | null =>
-  reason.trim() && !WRITTEN_BY_DUSK.test(reason.trim()) ? reason.trim() : null;
+  reason.trim() && !WRITTEN_FOR_THEM.test(reason.trim()) ? reason.trim() : null;
 
 /** What a change of the rules did to the cards in Open, if anything. */
 export function movedByRules(before: InboxCard[], after: InboxCard[]): string | undefined {
   const openOnes = (cards: InboxCard[]) => new Set(cards.filter((card) => card.status === 'open').map((card) => card.id));
   const [were, are] = [openOnes(before), openOnes(after)];
-  const went = [...were].filter((id) => !are.has(id)).length;
+  // One that was done or snoozed meanwhile was not moved by a rule. The page has only the newest closed ones.
+  const elsewhere = new Set(after.filter((card) => card.status !== 'hidden').map((card) => card.id));
+  const went = [...were].filter((id) => !elsewhere.has(id)).length;
   const back = [...are].filter((id) => !were.has(id)).length;
   if (went > 0) return `${went === 1 ? '1 card' : `${went} cards`} went to Closed.`;
   return back > 0 ? `${back === 1 ? '1 card is' : `${back} cards are`} back in Open.` : undefined;

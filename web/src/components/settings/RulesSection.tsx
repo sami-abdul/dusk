@@ -5,6 +5,7 @@ import { ToggleSwitch } from '@/components/settings/ToggleSwitch';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { api, failureText } from '@/lib/api';
+import { isRefused } from '@/lib/card-moves';
 import { movedByRules, ruleReason, ruleSentence } from '@/lib/rules';
 import { fieldTouchClass } from '@/lib/type-scale';
 import type { DashboardSnapshot, PreferenceRule } from '@/lib/types';
@@ -22,14 +23,20 @@ export function RulesSection({ snapshot, onSnapshot }: {
   const latest = useRef(cards);
   latest.current = cards;
 
-  const change = (id: string, done: string, send: () => Promise<{ snapshot: DashboardSnapshot }>, undo?: () => unknown) =>
+  const change = (id: string, done: string, send: () => Promise<{ snapshot: DashboardSnapshot }>, undo?: () => unknown): Promise<boolean | undefined> =>
     runAction(id, done, async () => {
       const before = latest.current;
       const after = (await send()).snapshot;
       onSnapshot(after);
       toast(`Rule ${done}`, { description: movedByRules(before, after.cards), action: undo && { label: 'Undo', onAction: undo } });
       return true;
-    }, { onError: (err) => toast.error(`The rule was not ${done}`, { description: failureText(err) }) });
+    }, {
+      onError: (err) => toast.error(`The rule was not ${done}`, {
+        description: failureText(err),
+        // The words of a new rule are still in their field. A deleted one is nowhere else any more.
+        action: id === 'new' || isRefused(err) ? undefined : { label: 'Try again', onAction: () => change(id, done, send, undo) },
+      }),
+    });
 
   const remove = (rule: PreferenceRule) =>
     change(rule.id, 'deleted', () => api.deleteRule(rule.id), () => change(rule.id, 'brought back', () => api.addRule(rule)));

@@ -150,7 +150,7 @@ function say(id: string, title: string, { card, line, type, action, offer }: Not
 /** Somebody, or an agent, changed a card before the press reached the server. */
 const isConflict = (err: unknown) => err instanceof ApiError && err.status === 409;
 /** The server itself said no, so trying again changes nothing. It may when a sign-in or some time was missing. */
-const isRefused = (err: unknown) =>
+export const isRefused = (err: unknown) =>
   err instanceof ApiError && err.isServerJsonError && err.status < 500 && ![401, 408, 429].includes(err.status);
 
 /** After a conflict the page shows how things stand now. If it cannot find out, that is the trouble to speak of. */
@@ -283,7 +283,8 @@ function hideLater(step: Step, card: InboxCard, { cards, rules, workspaces }: Da
       const { rule, snapshot } = await api.addRule({ ruleType: 'suppress', ...target });
       step.ruleId = rule.id;
       show(snapshot);
-      const went = cards.filter((one) => one.status === 'open' && cardIn(snapshot, one.id)?.status === 'hidden').length;
+      // Others may have been closed by hand since this card was.
+      const went = cards.filter((one) => one.status === 'open' && cardIn(snapshot, one.id)?.resolutionNote === 'suppressed_by_rule').length;
       const others = went === 1 ? 'Another card' : `${went} others`;
       say(id, 'Hidden from now on', {
         card,

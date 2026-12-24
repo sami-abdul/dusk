@@ -771,6 +771,12 @@ export class Store {
         }
       }
 
+      // A rule about a thread follows the name of the thread like its cards, so it stays out with a hidden context.
+      const rules = this.db.prepare(`SELECT id, match_name FROM preference_rules
+        WHERE match_field = 'thread_id' AND match_name IS NOT NULL AND ${retired}`).all(...ids);
+      const moveRule = this.db.prepare('UPDATE preference_rules SET workspace = ? WHERE id = ?');
+      for (const row of rules) moveRule.run(classifyWorkspace(config, String(row.match_name)), row.id);
+
       const comms = this.db.prepare(`SELECT * FROM comms_items WHERE ${retired}`).all(...ids);
       const linked = this.db.prepare(`SELECT workspace FROM workstreams WHERE thread_id = ?
         UNION ALL SELECT workspace FROM cards WHERE thread_id = ? AND status IN ('open', 'snoozed') LIMIT 1`);

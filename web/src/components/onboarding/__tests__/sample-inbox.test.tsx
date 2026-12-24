@@ -99,7 +99,7 @@ describe('sample inbox keys', () => {
     expect([k(teach, 'x'), k(teach, 'Enter')]).toEqual([[{ type: 'hide' }], [{ type: 'hide' }]]);
     expect(k(reduce(teach, { type: 'hide' }), 'Enter')).toEqual([{ type: 'teach' }]);
     expect(k(reduce(teach, { type: 'hide' }, { type: 'teach' }), 'Enter')).toBeNull();
-    expect(k(teach, 'x', { repeat: true })).toEqual([]);
+    expect(['x', 'Enter'].map((key) => k(teach, key, { repeat: true }))).toEqual([[], []]);
     expect(k(teach, 'Enter', { onControl: true })).toBeNull();
     expect(k(teach, 'x', { typing: true })).toBeNull();
     expect(k(initialSampleInbox, 'Enter', { modifier: true })).toBeNull();

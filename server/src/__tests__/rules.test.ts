@@ -129,6 +129,18 @@ describe('A rule that goes by words or by a sender', () => {
     expect(['dan', 'dana'].map(status)).toEqual(['hidden', 'hidden']);
   });
 
+  it('does not turn the wider rule of an earlier version on again for one by the whole name', async () => {
+    const mail = { threadId: null, threadTitle: null };
+    const byPart = { ruleType: 'suppress', matchField: 'sender', matchValue: 'Dan' };
+    const older = (await call('POST', '/api/rules', byPart)).rule;
+    await call('PATCH', `/api/rules/${older.id}`, { active: false });
+    add('dan', { ...mail, sender: 'Dan' });
+    add('dana', { ...mail, sender: 'Dana Reyes' });
+    const { rule } = await call('POST', '/api/rules', { ...byPart, matchName: 'Dan' });
+    expect(rule.id).not.toBe(older.id);
+    expect(['dan', 'dana'].map(status)).toEqual(['hidden', 'open']);
+  });
+
   it('needs something to go by', async () => {
     expect((await call('POST', '/api/rules', { ruleType: 'suppress', matchField: 'keyword', matchValue: '   ' })).code).toBe(400);
     expect(server.store.listRules()).toEqual([]);

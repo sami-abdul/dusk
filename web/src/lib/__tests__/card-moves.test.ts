@@ -236,6 +236,15 @@ describe('the notice of a hidden card', () => {
     expect(opened).toHaveBeenCalledExactlyOnceWith('a');
   });
 
+  it('does not count a card of another thread that was hidden by hand in between', async () => {
+    serve(card('a'), card('b'));
+    await moveCards([card('a')], 'hidden', { show });
+    const offer = extractCardToastData(toast.toasts()[0].data)!.offer!;
+    await moveCards([card('b')], 'hidden', { show });
+    await offer.onPress();
+    expect(notices()).toContain('Hidden from now on | Pick a colour for a | Later cards of this thread go to Closed. The rule is in Settings. | Undo');
+  });
+
   it('goes by who a card without a thread is from, and names the workspace where there are several', async () => {
     const pull = card('a', { kind: 'pr_review', threadId: null, threadTitle: null, sender: 'GitHub' });
     const dusk = serve(pull);

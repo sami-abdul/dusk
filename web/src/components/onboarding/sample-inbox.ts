@@ -169,6 +169,7 @@ export function demoKeyActions(state: SampleInboxState, key: DemoKey): SampleInb
     if (key.repeat) return [];
     return [state.view === 'teach' ? { type: 'hide' } : { type: 'open', view: 'teach' }];
   }
+  if (key.key === 'Enter' && key.repeat) return [];
   if (key.key === 'Enter' && !key.onControl) {
     if (state.view === 'list') return [{ type: 'open', view: SAMPLE_CARDS[state.selected]?.id ?? nextTask(state) }];
     if (state.view === 'approve') return state.done.approve ? [{ type: 'open', view: 'voice' }] : [{ type: 'approve' }];

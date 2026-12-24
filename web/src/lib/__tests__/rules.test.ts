@@ -22,8 +22,11 @@ it('says what a rule does by the name of its thread, and never by an ID', () => 
 it('has a sentence for every kind of rule, with the workspace where there are several', () => {
   const both = page(['Work', 'Home']);
   const said = (change: Partial<PreferenceRule>, on = both) => ruleSentence(rule(change), on);
-  expect(said({ matchField: 'sender', matchValue: 'GitHub', workspace: 'work' })).toBe('Cards from GitHub in Work are hidden.');
-  expect(said({ matchField: 'sender', matchValue: 'GitHub', workspace: 'work' }, page(['Work']))).toBe('Cards from GitHub are hidden.');
+  const github = { matchField: 'sender', matchValue: 'GitHub', matchName: 'GitHub', workspace: 'work' } as const;
+  expect(said(github)).toBe('Cards from GitHub in Work are hidden.');
+  expect(said(github, page(['Work']))).toBe('Cards from GitHub are hidden.');
+  // A rule of an earlier version goes by a part of the name.
+  expect(said({ ...github, matchName: null })).toBe('Cards from senders like “GitHub” in Work are hidden.');
   expect(said({ matchField: 'keyword', matchValue: 'staging notice' })).toBe('Cards with the words “staging notice” are hidden.');
   expect(said({ matchField: 'keyword', matchValue: 'digest', ruleType: 'demote', priorityOverride: 'low' })).toBe('Cards with the word “digest” get low priority.');
   expect(said({ matchField: 'source', matchValue: 'slack', ruleType: 'boost' })).toBe('Cards from the source “slack” move up the list.');
@@ -42,4 +45,6 @@ it('counts the cards that a change of the rules moved', () => {
   expect(movedByRules(cards('open', 'open'), [])).toBe('2 cards went to Closed.');
   expect(movedByRules(cards('hidden', 'hidden'), cards('open', 'open'))).toBe('2 cards are back in Open.');
   expect(movedByRules(cards('open'), cards('open'))).toBeUndefined();
+  // Done and snoozed by hand while the notice stood there.
+  expect(movedByRules(cards('open', 'open', 'open'), cards('done', 'snoozed', 'hidden'))).toBe('1 card went to Closed.');
 });

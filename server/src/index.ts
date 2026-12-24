@@ -5146,10 +5146,12 @@ export async function createApp(opts?: {
         createdAt: z.string().datetime().optional(),
       })
       .parse(req.body);
-    // The same request sent again, because the first answer got lost, makes no second rule.
+    // The same request sent again, because the first answer got lost, makes no second rule. One by a part of a
+    // sender's name, from an earlier version, hides more than one by the whole name, so it is another rule.
     const same = store.listRules().find((rule) =>
       rule.ruleType === body.ruleType && rule.matchField === body.matchField &&
       rule.matchValue.toLowerCase() === body.matchValue.toLowerCase() &&
+      (body.matchField !== 'sender' || Boolean(rule.matchName) === Boolean(body.matchName)) &&
       (body.matchField === 'thread_id' || (rule.workspace ?? null) === body.workspace) && rule.priorityOverride === body.priorityOverride);
     // It may turn that rule on, and never off.
     const rule = !same ? store.addRule(body) : body.active ? store.toggleRule(same.id, true) : same;

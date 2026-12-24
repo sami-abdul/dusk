@@ -87,6 +87,20 @@ it('says which cards go to Closed again with a rule that is brought back', async
   expect(notice()).toBe('Rule brought back | 2 cards went to Closed.');
 });
 
+it('offers to bring a deleted rule back once more when that did not go through', async () => {
+  const { view } = await open(page([rule('a')]));
+  answer = () => json({ ok: true, snapshot: page([]) });
+  await click(byAttr(view(), 'data-rule-delete', 'a'));
+  const press = () => call((toast.toasts()[0].action as unknown as { onAction: () => Promise<unknown> }).onAction);
+  answer = () => json({ error: 'The disk is full.' }, 500);
+  await press();
+  expect(notice()).toBe('The rule was not brought back | The disk is full. | Try again');
+  answer = () => json({ ok: true, snapshot: page([rule('a')]) });
+  await press();
+  expect(asked.at(-1)).toEqual({ method: 'POST', url: '/api/rules', body: rule('a') });
+  expect(notice()).toBe('Rule brought back');
+});
+
 it('takes the words of a new rule, and keeps them when it was not saved', async () => {
   const { view } = await open(page([], ...cards('open')));
   const submit = () => call(byAttr(view(), 'onSubmit').onSubmit, { preventDefault() {} });
