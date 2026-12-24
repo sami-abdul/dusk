@@ -59,9 +59,27 @@ export default async function run(report, { repo, out, home, temp }) {
     return (await terminal.run('whence -p uv && uv --version')).output;
   }, { needs: installed });
 
+  const prepare = () => readme(path.join(repo, 'README.md')).commandsOf('Dictation')[0][0];
+  await report.point("The README's command for dictation, stopped with Ctrl+C on its way", async () => {
+    const mark = path.join(folder, 'voice', '.venv', 'preparing');
+    const from = Date.now();
+    const running = terminal.start(prepare(), /Dictation is ready/, { timeoutMs: 10 * 60_000 });
+    while (!fs.existsSync(mark) && Date.now() - from < 5 * 60_000) await sleep(50);
+    // The packages are there now, and the speech model is not.
+    await sleep(1500);
+    await terminal.interrupt();
+    const { ready: done, output } = await running;
+    const form = new FormData();
+    form.append('file', new Blob([Buffer.alloc(1000)]), 'voice.webm');
+    const { status } = await fetch(`${BASE}/api/voice/transcribe`, { method: 'POST', body: form });
+    const story = `stopped after ${((Date.now() - from) / 1000).toFixed(0)} s. A recording then gets the answer ${status}.\n${output.split('\n').slice(-8).join('\n')}`;
+    check(!done && status === 503, story);
+    return story;
+  }, { needs: tool });
+
   const prepared = "The README's command for dictation";
   await report.point(prepared, async () => {
-    const [[command]] = readme(path.join(repo, 'README.md')).commandsOf('Dictation');
+    const command = prepare();
     const from = Date.now();
     const answer = await terminal.run(command, { timeoutMs: 10 * 60_000 });
     check(answer.status === 0 && answer.output.includes('Dictation is ready.'), said({ ...answer, output: answer.output.split('\n').slice(-25).join('\n') }));
@@ -82,7 +100,13 @@ export default async function run(report, { repo, out, home, temp }) {
     execFileSync('say', ['-o', sound('aiff'), `[[slnc 800]] ${SENTENCE} [[slnc 800]]`]);
     execFileSync('afconvert', ['-f', 'WAVE', '-d', 'LEI16@48000', '-c', '1', sound('aiff'), sound('wav')]);
     execFileSync('afconvert', ['-f', 'mp4f', '-d', 'aac', sound('aiff'), sound('mp4')]);
-    return ['wav', 'mp4'].map((kind) => `${kind}: ${Math.round(fs.statSync(sound(kind)).size / 1024)} KB`).join(', ');
+    // In this one the sound gets another rate and a second channel on the way.
+    const halves = [['22050', '1'], ['44100', '2']].map(([rate, channels]) => {
+      execFileSync('afconvert', ['-f', 'adts', '-d', `aac@${rate}`, '-c', channels, sound('aiff'), sound('part')]);
+      return fs.readFileSync(sound('part'));
+    });
+    fs.writeFileSync(sound('aac'), Buffer.concat(halves));
+    return ['wav', 'mp4', 'aac'].map((kind) => `${kind}: ${Math.round(fs.statSync(sound(kind)).size / 1024)} KB`).join(', ');
   });
 
   let t3;
@@ -165,7 +189,7 @@ export default async function run(report, { repo, out, home, temp }) {
     return heard(answer.text, from);
   }, { needs: [ready, spoken] });
 
-  await report.point('A long recording, a damaged one, and one that names an address', async () => {
+  await report.point('Recordings that are long, damaged, changed on the way, or name an address', async () => {
     const asked = [];
     const site = http.createServer((request, response) => {
       asked.push(request.url);
@@ -182,11 +206,16 @@ export default async function run(report, { repo, out, home, temp }) {
     [[4, 36 + silence], [16, 16], [24, 8000], [28, 16_000], [40, silence]].forEach(([at, value]) => head.writeUInt32LE(value, at));
     [[20, 1], [22, 1], [32, 2], [34, 16]].forEach(([at, value]) => head.writeUInt16LE(value, at));
     const hurt = fs.readFileSync(sound('mp4'));
+    const lost = Buffer.from(hurt);
     hurt.fill(0xff, hurt.length / 2, hurt.length / 2 + 100);
+    // Every piece of sound. They lie in the boxes named mdat, each with its length in front.
+    for (let at = lost.indexOf('mdat'); at !== -1; at = lost.indexOf('mdat', at + 4)) lost.fill(0xff, at + 4, at - 4 + lost.readUInt32BE(at - 4));
     const address = `http://127.0.0.1:${site.address().port}/a.ts`;
     const files = [
       file('long.wav', Buffer.concat([head, Buffer.alloc(silence)])),
       file('hurt.mp4', hurt),
+      file('lost.mp4', lost),
+      sound('aac'),
       file('list.webm', `#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXTINF:3,\n${address}\n#EXT-X-ENDLIST\n`),
     ];
     const read = `import json, sys
@@ -197,9 +226,9 @@ def seconds(file):
 print(json.dumps([seconds(file) for file in sys.argv[1:]]))`;
     try {
       const answer = await promisify(execFile)(path.join(folder, 'voice', '.venv', 'bin', 'python'), ['-c', read, ...files], { cwd: path.join(folder, 'voice'), timeout: 60_000 });
-      const [long, damaged, list] = JSON.parse(answer.stdout);
-      const story = `of 130 s it takes ${long} s, of the damaged one ${damaged} s, the list ends with ${list}, and ${asked.length} requests reached the address`;
-      check(long === 120 && damaged > 2 && list === 'InvalidDataError' && asked.length === 0, story);
+      const [long, damaged, nothing, changed, list] = JSON.parse(answer.stdout);
+      const story = `of 130 s it takes ${long} s, of the damaged one ${damaged} s and of the changed one ${changed} s. One without a whole piece ends with ${nothing}, the list with ${list}, and ${asked.length} requests reached the address.`;
+      check(long === 120 && damaged > 2 && changed > damaged * 1.5 && [nothing, list].every((one) => one === 'InvalidDataError') && asked.length === 0, story);
       return story;
     } finally {
       site.close();

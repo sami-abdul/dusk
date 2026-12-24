@@ -48,18 +48,21 @@ export default async function run(report, { repo, out, home, temp }) {
     return { ...(await answer), others, screen };
   };
   const told = ({ value, error, seconds, others, screen }) => [
-    `${value ? `${value.state ?? value.status?.state}: ${value.message ?? value.status?.message}` : error} (after ${seconds.toFixed(1)} s)`,
+    `${value ? value.state : error} (after ${seconds.toFixed(1)} s)`,
     ...(others ? [] : [`Meanwhile ${APP} answered nobody.`]),
     ...(screen ? [`The whole screen meanwhile:\n${screen}`] : []),
   ].join('\n');
-  /** What the panel in setup says now, after its button to look again. */
-  const panel = async (name) => {
+  /** Waits until the panel in setup is in this state by itself, and says what it shows then. */
+  const turns = async (state, name, seconds = 20) => {
     const box = page.locator('[data-whatsapp-panel]').first();
-    const again = box.getByRole('button', { name: 'Try again' });
-    if ((await again.count()) > 0) await again.click();
-    await page.waitForTimeout(2500);
+    const from = Date.now();
+    const came = await page.locator(`[data-whatsapp-panel][data-state="${state}"]`).first().waitFor({ timeout: seconds * 1000 }).then(() => true, () => false);
+    const took = ((Date.now() - from) / 1000).toFixed(1);
+    await page.waitForTimeout(900);
     await shot(name);
-    return `${await box.getAttribute('data-state')}\n${(await box.innerText()).replace(/\n{2,}/g, '\n')}`;
+    const words = `${await box.getAttribute('data-state')} after ${took} s\n${(await box.innerText()).replace(/\n{2,}/g, '\n')}`;
+    check(came, `The panel should have come to "${state}".\n${words}`);
+    return words;
   };
 
   await report.point(`${APP} runs as a login service`, async () => {
@@ -79,13 +82,12 @@ export default async function run(report, { repo, out, home, temp }) {
   await report.point('The step about tools, without WhatsApp', async () => {
     browser = await installBrowsers(temp).chrome.launch();
     ({ page } = await openPage(browser));
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
     await goToStep(page, BASE, '[data-onb-service]');
     await page.waitForTimeout(1500);
     check((await page.locator('[data-onb-connect="whatsapp"]').count()) > 0, 'There is no row for WhatsApp.');
     await page.locator('[data-onb-connect="whatsapp"]').first().click();
-    const said = await panel('1-no-whatsapp');
-    check(said.startsWith('not_installed'), said);
-    return said;
+    return turns('not_installed', '1-no-whatsapp');
   }, { needs: runs });
 
   await report.point('WhatsApp from its maker', () => {
@@ -95,14 +97,8 @@ export default async function run(report, { repo, out, home, temp }) {
   });
   const installed = 'WhatsApp from its maker';
 
-  await report.point('WhatsApp is there and was never opened', async () => {
-    const before = told(await ask());
-    const button = page.locator('[data-whatsapp-connect]').first();
-    const first = await panel('2-never-opened');
-    if ((await button.count()) > 0) await button.click();
-    await page.waitForTimeout(2000);
-    return `${before}\n--\n${first}\n-- after Connect:\n${await panel('3-never-opened-connected')}`;
-  }, { needs: [installed, 'The step about tools, without WhatsApp'] });
+  await report.point('WhatsApp is there and was never opened', () => turns('not_opened', '2-never-opened'),
+    { needs: [installed, 'The step about tools, without WhatsApp'] });
 
   await report.point('WhatsApp opens and shows a code to scan', async () => {
     openApp(WHATSAPP);
@@ -114,7 +110,8 @@ export default async function run(report, { repo, out, home, temp }) {
       await sleep(5000);
       now = look(`4-whatsapp-${i}`, { secret: true });
       if (now.codes > 0) {
-        return `The code came after ${((Date.now() - from) / 1000).toFixed(0)} s. It is covered in the picture and was not read.\n${pressed.join('\n')}\n${files()}`;
+        const took = ((Date.now() - from) / 1000).toFixed(0);
+        return `The code came after ${took} s. It is covered in the picture and was not read.\n${pressed.join('\n')}\n${files()}\n-- the panel meanwhile:\n${page ? await turns('not_opened', '3-panel-at-the-code') : 'there is none'}`;
       }
       const read = (words) => now.words.find((one) => words.test(one.text.trim()));
       // The white words "Log in" are not always read. That button is right above the one for a new account.
@@ -139,11 +136,30 @@ export default async function run(report, { repo, out, home, temp }) {
   await report.point(refused, async () => {
     fs.chmodSync(chatsFile(home), 0);
     await api('/api/whatsapp/connect', { method: 'POST', body: {} }).catch(() => {});
-    const first = await ask();
-    const story = `${told(first)}\n-- the panel:\n${await panel('5-panel-refused')}`;
-    check(first.others && first.value?.state === 'needs_full_disk_access', story);
+    const story = `${await turns('needs_full_disk_access', '5-panel-refused')}\n-- the server:\n${told(await ask())}`;
+    check(!story.includes('answered nobody'), story);
     return story;
   }, { needs: [runs, written] });
+
+  await report.point('The steps for the permission', async () => {
+    const story = [];
+    for (let i = 1; i <= 8; i++) {
+      const card = page.locator('[data-whatsapp-step][aria-current="step"]').first();
+      const id = await card.getAttribute('data-whatsapp-step');
+      await shot(`6-step-${i}-${id}`);
+      story.push(`${i} ${id}: ${(await card.innerText()).replace(/\n+/g, ' / ')}`);
+      if (id === 'back') break;
+      const button = card.locator('[data-wa-go]').first();
+      // System Settings needs minutes on this Mac to show a page, so only the way there is looked at.
+      if (id === 'open') story.push(`  leads to ${await button.getAttribute('href')}`);
+      await button.click({ timeout: 10_000 });
+      await page.waitForTimeout(1500);
+      if (id === 'copy') story.push(`  copied: ${await page.evaluate(() => navigator.clipboard.readText()).catch((err) => err.message)}`);
+    }
+    const all = story.join('\n');
+    check(/ back: /.test(all) && all.includes('leads to x-apple.systempreferences:'), all);
+    return all;
+  }, { needs: refused });
 
   const allowed = `It may, and ${APP} went on running`;
   await report.point(allowed, async () => {
@@ -157,26 +173,33 @@ export default async function run(report, { repo, out, home, temp }) {
       await sleep(2000);
     }
     const seconds = ((Date.now() - from) / 1000).toFixed(0);
-    const story = `${told(now)}\nafter ${seconds} s, ${job().pid === pid ? 'by the same process' : 'after a restart'}\n-- the panel:\n${await panel('6-panel-allowed')}`;
+    const story = `${told(now)}\nafter ${seconds} s, ${job().pid === pid ? 'by the same process' : 'after a restart'}\n-- the panel:\n${await turns('ready', '7-panel-allowed')}`;
     check(now.value?.state === 'ready', story);
     return story;
   }, { needs: refused });
 
   await report.point('The chats reach Comms', async () => {
     const listed = await api('/api/whatsapp/chats');
-    const words = await panel('7-panel-with-chats');
-    await api('/api/whatsapp/selection', { method: 'PUT', body: { allChats: true, chatIds: [] } });
+    const boxes = page.locator('[data-whatsapp-picker] ul input');
+    await boxes.first().waitFor({ timeout: 10_000 });
+    for (let i = 0; i < (await boxes.count()); i++) await boxes.nth(i).check();
+    await shot('8-chosen');
+    const words = (await page.locator('[data-whatsapp-panel]').first().innerText()).replace(/\n{2,}/g, '\n');
+    await page.locator('[data-whatsapp-save]').first().click();
+    await page.waitForTimeout(2500);
+    await shot('8-saved');
+    const row = (await page.locator('[data-onb-service="whatsapp"], [data-tool-row="whatsapp"]').first().innerText().catch(() => 'no row was found')).replace(/\n+/g, ' / ');
     let comms = [];
     for (let i = 0; i < 40 && comms.length < 2; i++) {
       await sleep(1000);
       const now = JSON.stringify((await api('/api/snapshot')).comms);
       comms = [OPEN, ANSWERED].filter((one) => now.includes(one.question)).map((one) => `${one.chat}: ${one.question}`);
     }
-    const story = `${listed.chats.map((chat) => `${chat.name} (${chat.kind})`).join(', ')}\n${words}\nin Comms: ${comms.join(' / ') || 'nothing'}`;
+    const story = `${listed.chats.map((chat) => `${chat.name} (${chat.kind})`).join(', ')}\n${words}\nthe row then: ${row}\nin Comms: ${comms.join(' / ') || 'nothing'}`;
     check(listed.chats.length === 2 && comms.length === 2, story);
     await page.goto(`${BASE}/?view=comms`, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(2000);
-    await shot('8-comms');
+    await shot('9-comms');
     return story;
   }, { needs: allowed });
 
