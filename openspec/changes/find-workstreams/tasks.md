@@ -30,5 +30,5 @@
 
 ## 5. The same groups everywhere
 
-- [ ] 5.1 Cards and conversations go under the group of their thread's workstream
-- [ ] 5.2 The person's rules in the settings file win over that
+- [x] 5.1 Cards and conversations go under the group of their thread's workstream
+- [x] 5.2 The person's rules in the settings file win over that

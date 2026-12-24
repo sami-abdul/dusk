@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { subscribeBlockedChunkReload } from '@/lib/chunk-recovery';
+import { whyNoRecording } from '@/lib/dictation';
 import { followGroups } from '@/lib/draft-store';
 import { groupNamer } from '@/lib/groups';
 import type { ModelEffortSelection, ProviderCatalogEntry } from '@/lib/pr11-types';
@@ -155,22 +156,31 @@ export function NewWorkstreamModal({
     field?.setSelectionRange(field.value.length, field.value.length);
   }
 
-  // The group a recording began in, with what was picked there. Its words belong there, wherever the
+  // The words of a recording belong to the group it was spoken in, with what was picked there, wherever the
   // person has gone by the time they are written down.
-  const recorded = useRef<Pick<Shown, 'scope' | 'form'> | null>(null);
-  const voice = useVoiceRecorder((words) => {
-    const from = recorded.current ?? now.current;
-    recorded.current = null;
+  const recorded = useRef(new Map<string, ThreadForm>());
+  const takeWords = (words: string, from = scope) => {
     const withWords = ({ message }: ThreadForm) => (message.trim() ? `${message} ${words}` : words);
-    if (latest.current.open && now.current.scope === from.scope && !now.current.pending) {
+    if (latest.current.open && now.current.scope === from && !now.current.pending) {
       change({ message: withWords(now.current.form) });
       setTimeout(focusForm, 30);
       return;
     }
-    const kept = readDraft(from.scope) ?? { ...from.form, title: '', message: '' };
-    writeDraft(from.scope, { ...kept, message: withWords(kept), startId: undefined });
+    const kept = readDraft(from) ?? { ...(recorded.current.get(from) ?? now.current.form), title: '', message: '' };
+    writeDraft(from, { ...kept, message: withWords(kept), startId: undefined });
     toast.info('What you said is kept for the new thread', { description: words.slice(0, 90) });
+  };
+  const sayNoWords = (why: string) => { toast.error('Voice note not captured', { description: why }); };
+  const voice = useVoiceRecorder(takeWords, {
+    place: `new-thread:${scope}`, targetKey: scope, onBackgroundTranscript: takeWords, onBackgroundError: sayNoWords,
   });
+  const { error: noWords, clearError } = voice;
+  // A closed window shows no reason, so one that comes then is told outside it.
+  useEffect(() => {
+    if (!noWords || latest.current.open) return;
+    sayNoWords(noWords);
+    clearError();
+  }, [noWords, clearError]);
   const speaking = voice.recording || voice.transcribing;
 
   // Only an opening reads what is kept. The group in view may change behind an open window, such as by a notice.
@@ -184,8 +194,10 @@ export function NewWorkstreamModal({
     setMore(Boolean(title || useWorktree || worktreeRef || branchName));
     setUpdated(false);
     return () => {
+      // Also when the page takes the window away. What comes after that is kept for the next one.
+      latest.current.open = false;
       // The words so far are written down, for the project that was picked last where they were said.
-      if (recorded.current?.scope === now.current.scope) recorded.current.form = now.current.form;
+      recorded.current.set(now.current.scope, now.current.form);
       voice.stop();
       voice.clearError();
     };
@@ -387,7 +399,7 @@ export function NewWorkstreamModal({
                           Clear text
                         </Button>
                       )}
-                      {snapshot.voiceStatus.available && (
+                      {snapshot.voiceStatus.available && whyNoRecording() === null && (
                         <Button
                           type="button"
                           variant={voice.recording ? 'destructive' : 'ghost'}
@@ -398,7 +410,6 @@ export function NewWorkstreamModal({
                             if (voice.recording) return voice.stop();
                             // The words belong to the project on the screen, as typed ones do.
                             change({});
-                            recorded.current = { scope, form: now.current.form };
                             void voice.start();
                           }}
                         >
@@ -422,6 +433,14 @@ export function NewWorkstreamModal({
                     placeholder="Say what the agent should do."
                     className={cn(FIELD, 'h-auto min-h-28 resize-y py-2.5 text-[14px] leading-[21px]')}
                   />
+                  {voice.transcribing && (
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <p role="status" className={cn(HINT, 'text-[var(--ink-secondary)]')}>
+                        {voice.waiting && `Your recording waits until ${BRAND.name} answers. `}The thread can start once it is written down.
+                      </p>
+                      <Button type="button" variant="ghost" size="compact" className="shrink-0" onClick={voice.cancel}>Discard recording</Button>
+                    </div>
+                  )}
                   {voice.error && <p role="alert" className={cn(HINT, 'mt-1 text-[var(--u-urgent-ink)]')}>{voice.error}</p>}
                 </div>
 

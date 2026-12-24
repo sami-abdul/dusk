@@ -19,6 +19,7 @@
 - [x] 3.5 Every change to a tracker item checks the account that read it
 - [x] 3.6 Each service's waiting time is kept, also over a restart, and Plane is asked at a pace its limit allows
 - [ ] 3.7 A sign-in that runs out during a read is renewed instead of asked for again
+- [x] 3.8 Workstreams shows every item Linear and Plane could give: one bad project or issue costs no other, and projects of others are left out
 
 ## 4. Messages
 

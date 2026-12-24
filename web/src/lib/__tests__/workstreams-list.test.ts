@@ -121,6 +121,8 @@ describe('a search', () => {
     expect(looseOf('harbor')).toEqual([]);
     // All of it went to workstreams since it was read
     expect(looseOf('sign', groups)).toEqual([]);
+    // Letters from the middle of the name are no word of it
+    expect([looseOf('tudi sign'), looseOf('stud sign')]).toEqual([[], [['HS-4', 'sign']]]);
   });
 
   it('cuts a long text before the words that it was found by, whatever their accents', () => {

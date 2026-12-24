@@ -25,7 +25,9 @@ const prefix = readArg('prefix', 'screen');
 async function main() {
   fs.mkdirSync(outDir, { recursive: true });
   // Workstreams shows made-up work in several groups, more than the server would find in the fixtures
-  const { FoundWorkstreams } = await import(pathToFileURL(path.join(REPO_ROOT, 'server/dist/workstreams/found/service.js')));
+  const finding = path.join(REPO_ROOT, 'server/dist/workstreams/found/service.js');
+  if (!fs.existsSync(finding)) throw new Error('There is no build yet. Run `pnpm build` first.');
+  const { FoundWorkstreams } = await import(pathToFileURL(finding));
   standInForFinding(FoundWorkstreams);
   const synthetic = await bootSyntheticApp();
   const browser = await openBrowser();

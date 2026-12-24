@@ -36,6 +36,7 @@ import { useWorkMessages } from './WorkMessages';
 import { FOUND_NAME } from './WorkRow';
 import { WORK_TAB_PREFIX, WorkTitleBar } from './WorkTitleBar';
 import type { Commit, FoundWork } from './useFoundWork';
+import { useFilterBack } from './useFilterBack';
 import { useWorkBack } from './useWorkBack';
 import { useWorkChanges } from './useWorkChanges';
 import { useWorkDetails, type Chosen } from './useWorkDetails';
@@ -150,6 +151,7 @@ export function WorkstreamsPage({
 
   // ---- What the page shows ----
   const groupId = workspaceFilter === 'all' ? null : workspaceFilter;
+  const filterBack = useFilterBack(workspaceFilter, contexts, onWorkspaceFilter);
   const shown = useMemo(() => shownWork(answer, groupId), [answer, groupId]);
   const counts = useMemo(() => countWork(shown.rows), [shown]);
   const searched = words.trim() !== '';
@@ -381,15 +383,16 @@ export function WorkstreamsPage({
 
   /** One that was picked in another place still has to come into view. */
   const [arriving, setArriving] = useState(false);
-  useWorkJump(work, { jump, onJumped }, ({ id, groupId: its }) => {
+  useWorkJump(work, { jump, onJumped }, ({ id, groupId: its, standing }) => {
     // Whatever would leave it out
     if (groupId !== null && its !== groupId) onWorkspaceFilter?.('all');
     setQuery('');
     setTab('all');
     setChosen({ kind: 'work', id });
+    setPart(null);
     if (phone) return showSide();
-    // Its group unfolds with it, in case it is a quiet one
-    setOpen(id);
+    // Among the quiet ones it would stay behind their line
+    if (standing === 'quiet') setQuiet((now) => (now.has(its) ? now : new Set(now).add(its)));
     setArriving(true);
   });
   useEffect(() => {
@@ -493,12 +496,13 @@ export function WorkstreamsPage({
     void changes.make({
       ...hideGroup(own, hidden),
       ...going,
+      undoing: only ? filterBack.undoing : undefined,
       undone: () => {
         going.undone?.();
-        if (only) onWorkspaceFilter?.(workspaceFilter);
+        if (only) filterBack.takeBack(own.id);
       },
     });
-    if (only) onWorkspaceFilter?.('all');
+    if (only) filterBack.hide(own.id);
   };
   const restore = (one: DismissedWorkstream) => {
     const into = groupOf(one.groupId);

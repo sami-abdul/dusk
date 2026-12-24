@@ -1455,6 +1455,41 @@ async function main() {
       equal(synthetic.store.getCardById(card.id).metadata.t3Question.told.map(({ answer }) => answer), [['Large'], ['Home', 'Help'], ['Closed on Friday']], 'and keeps what the agent got');
     });
 
+    // ── 17. More groups than a phone is wide: the chosen one can be seen ──
+    await section('phone: the chosen group is in sight, also after a reload', async () => {
+      const ROW = '[role="radiogroup"][aria-label="Groups"]';
+      const inSight = (name, label) => until(`(() => {
+        const one = document.querySelector(${q(`${ROW} [aria-checked="true"]`)});
+        const box = one?.getBoundingClientRect();
+        return one?.innerText.trim() === ${q(name)} && box.left >= 0 && box.right <= window.innerWidth;
+      })()`, label);
+      for (const name of ['Northwind website', 'Harbor studio', 'Spring fair']) {
+        equal(await js(`fetch('/api/workstreams/groups', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: ${q(JSON.stringify({ name }))} }).then((answer) => answer.status)`), 200, `a new group, ${name}`);
+      }
+      await until(`document.querySelectorAll(${q(`${ROW} [aria-checked]`)}).length === 6`, 'the new groups stand in the row');
+      check(await js(`document.querySelector(${q(ROW)}).scrollWidth > window.innerWidth`), 'the row is wider than the phone');
+      // Pressed where it stands, because `clickText` brings it into view by itself.
+      await js(`[...document.querySelectorAll(${q(`${ROW} [aria-checked]`)})].find((one) => one.innerText.trim() === 'Spring fair').click()`);
+      await inSight('Spring fair', 'the group that was tapped is in sight');
+      await browser.navigate(synthetic.baseUrl);
+      await inSight('Spring fair', 'and after a reload');
+      // Another window gives the first one a longer name, so all the others move on
+      const rename = async (name) => {
+        const id = await js(`fetch('/api/workstreams').then((answer) => answer.json()).then(({ groups }) => groups.find((one) => one.name.startsWith('Northwind')).id)`);
+        equal(await js(`fetch(${q(`/api/workstreams/groups/${id}`)}, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: ${q(JSON.stringify({ name }))} }).then((answer) => answer.status)`), 200, 'a group gets another name');
+        await until(`document.querySelector(${q(ROW)}).innerText.includes(${q(name)})`, name);
+      };
+      await rename('Northwind website and four shops');
+      await inSight('Spring fair', 'and when a group before it gets a longer name');
+      const row = `document.querySelector(${q(ROW)}).parentElement`;
+      await js(`(${row}.scrollTo({ left: 0, behavior: 'instant' }), true)`);
+      await rename('Northwind website, four shops and a warehouse');
+      equal(await js(`${row}.scrollLeft`), 0, 'a row that the person has moved stays where it is');
+      await cdp.clickText('All', ROW);
+      await inSight('All', 'and so is All');
+      await noOverflow('a phone with more groups than it is wide');
+    });
+
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');
     equal(browser.pageErrors, [], 'no uncaught page errors');
     equal(browser.consoleErrors, [], 'no console errors');
