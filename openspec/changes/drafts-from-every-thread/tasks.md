@@ -64,3 +64,4 @@
 - [x] 8.8 A draft and a question in plain words beside it wait and end together, and what a draft asks makes no card
 - [x] 8.9 A message that cannot be read keeps the drafts of its thread as they are, on a linked machine as on this computer
 - [x] 8.10 A thread that an agent opened brings no drafts until the person writes there, and then those from their first word on
+- [x] 8.11 No draft can be confirmed on a card while a reply to that card is on its way

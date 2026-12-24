@@ -30,6 +30,8 @@ export interface DraftComposerProps {
   menu?: ReactNode;
   then?: ReactNode;
   offline: boolean;
+  /** A reply to the card with this draft is on its way. A confirmation can close that card, and a closed one takes no reply. */
+  replying?: boolean;
   /** Changes with every sync. */
   stamp: string;
   onSnapshot: (snapshot: DashboardSnapshot) => void;
@@ -96,7 +98,7 @@ function CutDraft({ item, to, menu, start }: DraftComposerProps & { start: strin
  * sends anything to the person.
  */
 export function WholeDraft({
-  item, closed, waiting, to, account, menu, then, offline, stamp, onSnapshot, onConfirmed, onUnsaved,
+  item, closed, waiting, to, account, menu, then, offline, replying = false, stamp, onSnapshot, onConfirmed, onUnsaved,
 }: DraftComposerProps) {
   const activeDraftConfirmKey = draftConfirmKey(item);
   const fingers = useFingers();
@@ -146,6 +148,8 @@ export function WholeDraft({
   const told = item.threadId ? ', and the agent knows' : ' to mark it sent';
   const hint = offline ? (
     `${BRAND.name} does not answer. Your changes are kept, and you can confirm once it is back.`
+  ) : replying ? (
+    'Your reply is on its way. You can confirm once the agent has it.'
   ) : over ? (
     <>This draft closed meanwhile. If you sent it, slide{told}.</>
   ) : draft.copied ? (
@@ -163,7 +167,7 @@ export function WholeDraft({
           </span>
           <span className="flex flex-wrap items-center gap-1.5">
             <TheThread {...thread} />
-            <Button type="button" variant="secondary" loading={draft.confirming} disabled={draft.confirming || offline} onClick={() => void draft.retryConfirm()}>
+            <Button type="button" variant="secondary" loading={draft.confirming} disabled={draft.confirming || offline || replying} onClick={() => void draft.retryConfirm()}>
               Tell the agent again
             </Button>
           </span>
@@ -171,7 +175,8 @@ export function WholeDraft({
       )}
       {draft.laterAsk && (
         <div className={fingers ? '[&_[data-slot=banner-action]]:h-11 [&_[data-slot=banner-action]]:px-4' : undefined}>
-          <LaterQuestion ask={draft.laterAsk} busy={busy || draft.copying} yesDisabled={draft.yesDisabled} onYes={draft.answerYes} onNo={draft.answerNo} />
+          <LaterQuestion ask={draft.laterAsk} busy={busy || draft.copying} yesDisabled={draft.yesDisabled || (replying && draft.laterAsk.mode === 'send')}
+            onYes={draft.answerYes} onNo={draft.answerNo} />
         </div>
       )}
 
@@ -223,7 +228,7 @@ export function WholeDraft({
               key={activeDraftConfirmKey}
               size={fingers ? 'md' : 'sm'}
               shimmer={false}
-              disabled={busy || offline}
+              disabled={busy || offline || replying}
               pendingLabel="Confirming"
               successLabel="Marked sent"
               onConfirm={draft.confirm}

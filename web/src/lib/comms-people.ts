@@ -1,4 +1,6 @@
 import {
+  commsDisplayName,
+  commsFullName,
   conversationsIn,
   countCommsPeople,
   findCommsPerson,
@@ -7,6 +9,7 @@ import {
   isPendingDraft,
   isPutAway,
   isWaitingOnOperator,
+  namesNobody,
   normalizeChannelGroup,
   type CommsChannelGroup,
   type CommsPerson,
@@ -529,7 +532,8 @@ export function buildCommsChat(item: CommsItem): ChatMessage[] {
     return {
       id: m.id,
       side: m.isOperator ? 'out' : 'in',
-      sender: m.isOperator ? 'You' : m.sender,
+      sender: m.isOperator ? 'You' : commsDisplayName(m.sender),
+      ...(m.knownBy === 'name' ? { signed: commsDisplayName(m.sender) } : {}),
       sentAt: m.sentAt,
       text: m.text,
       variant: comment ? 'note' : undefined,
@@ -597,6 +601,33 @@ export function threadMessages(thread: CommsThread): ChatMessage[] {
     if (body) placeByTime(messages, body);
   }
   return messages;
+}
+
+/** "Lee Park (Studio)" is Lee Park. Of a name with one word only the same word is one. */
+function isSameName(a: string, b: string): boolean {
+  const [one, other] = [commsFullName(a), commsFullName(b)];
+  return one || other ? one === other : a.toLowerCase() === b.toLowerCase();
+}
+
+/**
+ * Whether the messages on the left need a name: several people write there, or another one than the page names above.
+ * The record of a call is no message of somebody.
+ */
+export function needsNames(person: Pick<CommsPerson, 'kind' | 'name'>, { channelGroup }: Pick<CommsThread, 'channelGroup'>, messages: readonly ChatMessage[]): boolean {
+  if (channelGroup === 'Calls') return false;
+  const senders = [...new Set(messages.filter(({ side }) => side === 'in').map(({ sender }) => sender))];
+  return person.kind === 'group' || senders.length > 1 || senders.some((sender) => !namesNobody(sender) && !isSameName(sender, person.name));
+}
+
+/**
+ * The one name in a conversation that nobody answered, when no message shows it. The operator may
+ * have written there under a name that no tool knows as theirs.
+ */
+export function onlyWriter(person: Pick<CommsPerson, 'kind' | 'name'>, thread: CommsThread): string | null {
+  if (thread.channelGroup === 'Calls' || !thread.entries.some(({ item }) => item?.messages?.length)) return null;
+  const messages = threadMessages(thread);
+  if (messages.some(({ side }) => side !== 'in') || needsNames(person, thread, messages)) return null;
+  return namesNobody(messages[0].sender) ? null : messages[0].sender;
 }
 
 /** A reply that went out from this page. */

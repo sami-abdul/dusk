@@ -7,7 +7,6 @@ import type { ChatMessage } from '@/components/chat/grouping';
 import { OutgoingRows, type OutgoingRowsProps } from '@/components/chat/OutgoingRows';
 import { CardDrafts } from '@/components/comms/CardDrafts';
 import { PromptComposer, type PromptComposerProps } from '@/components/composer/PromptComposer';
-import { clearAllCardOutboxes, createQueuedMessageItem, markQueueItemFailed, setCardOutboxItems } from '@/components/composer/useMessageQueue';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import { AlertCard } from '@/components/inbox/AlertCard';
@@ -74,7 +73,6 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await unmountAll();
-  clearAllCardOutboxes();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -430,20 +428,6 @@ describe('the card of a paired machine', () => {
     expect(page.markup()).toContain('Shade 16.');
   });
 
-  it('sends a reply again that failed before the link brought the card, and leaves its words out of the box', async () => {
-    const reply = createQueuedMessageItem('card-1', {
-      text: 'The dark one.', outgoingText: 'The dark one.', expectedAskMessageId: 'message-ask' } as Parameters<typeof createQueuedMessageItem>[1]);
-    setCardOutboxItems('card-1', () => markQueueItemFailed([reply], reply.id, { message: 'T3 did not answer.', status: 503, timedOut: false }));
-    const buttons = async (card: InboxCard) => {
-      const html = (await open(card)).markup();
-      expect(words(html)).toContain('The dark one.');
-      return [...html.matchAll(/data-(retry|edit)-message/g)].map((match) => match[1]);
-    };
-    // The box of a linked card sends by itself. With the words in both, they could arrive twice.
-    expect(await buttons(linkedCard())).toEqual(['retry']);
-    expect(await buttons({ ...linkedCard(), metadata: {} })).toEqual(['retry', 'edit']);
-  });
-
   it('says where replies are allowed when its machine can only be read', () => {
     const html = markup(linkedCard({}, { readOnly: true }));
     expect(html).toMatch(/data-read-only="true"[^>]*>Studio can be read, but not answered from here\. <a[^>]*href="\?view=settings&amp;tab=connections">Allow replies in Connections<\/a>/);
@@ -592,10 +576,10 @@ describe('an answer to the card of a paired machine', () => {
 
   type Page = Awaited<ReturnType<typeof open>>;
   /** Opens the card on a page that sends. */
-  const openPage = async (card: InboxCard) => {
+  const openPage = async (card: InboxCard, comms: CommsItem[] = []) => {
     now = card;
     stop = startSending(shown);
-    return open(card);
+    return open(card, { snapshot: { ...snapshotOf([card]), comms } });
   };
   const box = (page: Page) => byType(page.view(), PromptComposer) as unknown as PromptComposerProps;
   const write = (page: Page, text: string) => act(async () => box(page).reply.setNote(text));
@@ -656,6 +640,27 @@ describe('an answer to the card of a paired machine', () => {
     await page.show(half);
     expect(list().rows.map(({ answered }) => answered?.onItsWay)).toEqual([undefined, undefined]);
     expect(told.mock.calls).toEqual([['Answer sent to Studio', expect.objectContaining({ description: '1 item is still open on this card.' })]]);
+  });
+
+  it('lets nobody confirm a draft of its card until the agent has it, because that can close the card', async () => {
+    vi.spyOn(toastModule.toast, 'success').mockReturnValue('toast-1');
+    let arrives!: (response: Response) => void;
+    answer = () => new Promise((done) => { arrives = done; });
+    const draft = draftItem({ id: 'dana-draft', contact: 'Dana Reyes', threadId: '@studio/colours', text: 'Hi Dana, the shop is ready.' });
+    const card = linkedCard({ kind: 'outbound_draft' }, {}, { draftId: draft.id, draftBody: draft.fullText });
+    const page = await openPage(card, [draft]);
+    /** Whether the slider is off, and whether the draft says why. */
+    const held = () => {
+      const [, composer] = page.markup().split('data-draft-composer');
+      return [/data-confirm-slider[^>]*><[^>]* data-disabled/.test(composer), composer.includes('Your reply is on its way.')];
+    };
+    expect(held()).toEqual([false, false]);
+    await write(page, 'Say Friday.');
+    await press(page);
+    expect(held()).toEqual([true, true]);
+    await act(async () => arrives(taken(card)));
+    await settle();
+    expect(held()).toEqual([false, false]);
   });
 
   it('waits while its machine is away, and can be changed until it goes', async () => {

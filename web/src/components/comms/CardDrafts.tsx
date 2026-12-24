@@ -12,13 +12,15 @@ const NOBODY: readonly CommsPerson[] = [];
 const nothing = () => {};
 
 /** The drafts that a card asks about, each in a composer of its own, as Comms has them. */
-export function CardDrafts({ card, comms = NO_DRAFTS, people = NOBODY, offline, stamp, onSnapshot }: {
+export function CardDrafts({ card, comms = NO_DRAFTS, people = NOBODY, offline, replying, stamp, onSnapshot }: {
   card: InboxCard;
   /** Every conversation of the snapshot. The drafts are some of them. */
   comms?: readonly CommsItem[];
   /** Everybody in Comms. */
   people?: readonly CommsPerson[];
   offline: boolean;
+  /** A reply to this card is on its way. */
+  replying: boolean;
   /** Changes with every sync. */
   stamp: string;
   onSnapshot: (snapshot: DashboardSnapshot) => void;
@@ -38,7 +40,7 @@ export function CardDrafts({ card, comms = NO_DRAFTS, people = NOBODY, offline, 
       <div key={draftConfirmKey(item)} role={which ? 'group' : undefined} aria-label={which ? `Draft ${which}` : undefined}>
         <DraftComposer item={item} closed={false} waiting={waiting} to={item.contact} account={null}
           menu={which && <span className="shrink-0 text-[12px] leading-[16px] text-[var(--ink-secondary)]">{which}</span>}
-          offline={offline} stamp={stamp} onSnapshot={onSnapshot} onConfirmed={nothing} onUnsaved={nothing} />
+          offline={offline} replying={replying} stamp={stamp} onSnapshot={onSnapshot} onConfirmed={nothing} onUnsaved={nothing} />
       </div>
     );
   });

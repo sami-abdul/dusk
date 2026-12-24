@@ -95,6 +95,10 @@ A message can hold several drafts, also for the same person on the same channel.
 - **WHEN** the person confirms one of them
 - **THEN** the other stays in Comms, and the card stays with it
 
+#### Scenario: A reply to the card is on its way
+- **WHEN** the person replied on the card and the agent does not have it yet
+- **THEN** no draft can be confirmed on that card until the agent has it, because that can close the card, and a closed card takes no reply
+
 ### Requirement: A draft has its own words and all of them
 Dusk SHALL read the drafts of a message from all of its words, also when it shows only the start and the end of that message. It SHALL never show words from somewhere else as part of a draft: a draft ends where the next one begins, and a name with no words below it is no draft. A draft of which a part is missing SHALL end there and say so. It SHALL lead to its thread in T3, and Dusk SHALL let the person put it away but not copy it, change it or confirm it, until all of it is read. When drafts of a very long message could not be read, Health and the Inbox SHALL say so, and Dusk SHALL try again.
 
