@@ -1,0 +1,310 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import webpush from 'web-push';
+import type { InboxCard } from '../types.js';
+import { anotherMachine, at, cleanUp, dusk, FAILED, later, listed, NEEDS, said, type Listed, type Machine } from './fixtures/linked-machine.js';
+
+afterEach(cleanUp);
+
+type Dusk = Awaited<ReturnType<typeof dusk>>;
+
+const TITLE = 'Build the app for the store';
+const TASK = said('build-start', 'user', 'Build the app and send it to the store.', 0);
+const CERTIFICATE = 'The signing certificate ran out on 20 December.';
+const DISK = 'There is no space left on the disk.';
+/** The thread once a run of it failed, as T3 lists it. */
+const failed = (lastError: string | null, extra: Record<string, unknown> = {}): Listed =>
+  listed('build', TITLE, { status: 'failed', lastError, lastErrorClass: lastError && 'provider_error', ...extra });
+/** The same while its first run is at work. */
+const atWork = (extra: Record<string, unknown> = {}): Listed =>
+  listed('build', TITLE, { status: 'running', activeRunId: 'run:build:1', latestRunCompletedAt: null, ...extra });
+/** A step of a run that failed, as the thread itself tells it. That of the run's first node is why the run failed. */
+const step = (message: string, { run = 1, node = 'root' } = {}) => ({
+  id: `turn-item:error:${run}:${node}`, threadId: 'build', runId: `run:build:${run}`, nodeId: `node:${run}:${node}`, type: 'error', status: 'failed',
+  title: 'Provider error', ordinal: 9, startedAt: at(1), completedAt: at(1), updatedAt: at(1),
+  failure: { class: 'provider_error', message, code: null, retryable: false },
+});
+/** What the thread itself tells of a run. */
+const run = (status: string, number = 1) => ({ id: `run:build:${number}`, rootNodeId: `node:${number}:root`, status,
+  startedAt: at(0), completedAt: status === 'failed' ? at(1) : null });
+const cardOf = async (d: Dusk): Promise<InboxCard> => (await d.board())[TITLE];
+const says = async (d: Dusk) => { const card = await cardOf(d); return card && [card.status, card.summary]; };
+/** Waits until the thread's card is open and says this first. */
+const opens = (d: Dusk, summary: string) => vi.waitFor(async () => expect(await says(d)).toEqual(['open', summary]), { timeout: 5000 });
+/** What the alerts said. */
+const alerted = () => vi.mocked(webpush.sendNotification).mock.calls.map(([, payload]) => (JSON.parse(String(payload)) as { body: string }).body);
+/** Dusk while it follows the thread's first run. */
+async function followed(t3: Machine) {
+  t3.hold(atWork(), [TASK]);
+  const d = await dusk(t3);
+  await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['build']), { timeout: 5000 });
+  return d;
+}
+
+describe('The card of a run that failed', () => {
+  it('says that the run stopped and why, and not the words of its task', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(failed(CERTIFICATE), [TASK]);
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.reads).toContain('build'), { timeout: 5000 });
+    await later();
+    expect(await cardOf(d)).toMatchObject({ kind: 'failed_run', status: 'open', askMessageId: null, askCreatedAt: at(1), items: [],
+      summary: `The run stopped: ${CERTIFICATE}`, body: `The run stopped: ${CERTIFICATE}`, title: expect.stringContaining('The run stopped') });
+    expect((await cardOf(d)).metadata.failure).toEqual({ reason: CERTIFICATE });
+  });
+
+  it('says why from the first moment, also in its alert, when the thread itself tells it before T3\'s list does', async () => {
+    const t3 = await anotherMachine();
+    const d = await followed(t3);
+    t3.live('build', 'turn-item.updated', step(CERTIFICATE));
+    t3.live('build', 'run.updated', run('failed'));
+    await opens(d, `The run stopped: ${CERTIFICATE}`);
+    // A row from before that, and then the one that says it too.
+    t3.send(t3.updated(atWork({ title: TITLE }), 1));
+    t3.hold(failed(CERTIFICATE));
+    t3.send(t3.updated(t3.rows.get('build')!));
+    await later();
+    await d.sync.syncNow(true);
+    expect(await says(d)).toEqual(['open', `The run stopped: ${CERTIFICATE}`]);
+    expect(alerted()).toEqual([`The run stopped: ${CERTIFICATE}`]);
+  });
+
+  it.each(['failed', 'running'])('says why from the first moment too when that is known before Dusk follows the thread, and its run is %s then', async (status) => {
+    const t3 = await anotherMachine();
+    // T3's list says that it failed only a moment later.
+    t3.hold(atWork(), [TASK]);
+    t3.state.runs.set('build', [run(status)]);
+    t3.state.wentWrong.set('build', [{ type: 'command_execution' }, step(CERTIFICATE), step('Your answer may not have reached the agent.', { node: 'question' })]);
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['build']), { timeout: 5000 });
+    if (status === 'running') t3.live('build', 'run.updated', run('failed'));
+    await opens(d, `The run stopped: ${CERTIFICATE}`);
+    t3.hold(failed(CERTIFICATE));
+    t3.send(t3.updated(t3.rows.get('build')!));
+    await later();
+    await d.sync.syncNow(true);
+    expect(await says(d)).toEqual(['open', `The run stopped: ${CERTIFICATE}`]);
+    expect(alerted()).toEqual([`The run stopped: ${CERTIFICATE}`]);
+  });
+
+  it('says that T3 does not say why when it does not, also when a step before that went wrong', async () => {
+    const t3 = await anotherMachine();
+    const d = await followed(t3);
+    t3.live('build', 'turn-item.updated', step('Your answer may not have reached the agent.', { node: 'question' }));
+    t3.live('build', 'run.updated', run('failed'));
+    await opens(d, 'The run stopped');
+    expect((await cardOf(d)).body).toBe('The run stopped. T3 does not say why.');
+    t3.hold(failed(null, { title: TITLE }));
+    t3.send(t3.updated(t3.rows.get('build')!));
+    await later();
+    expect(await cardOf(d)).toMatchObject({ status: 'open', summary: 'The run stopped', body: 'The run stopped. T3 does not say why.' });
+  });
+
+  it('never has the reason of the run before it, whichever T3 sends last', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(failed(DISK), [TASK]);
+    const d = await dusk(t3);
+    await opens(d, `The run stopped: ${DISK}`);
+    // A person has it go on, and that run fails too. The thread itself does not say why.
+    const second = { latestRunId: 'run:build:2', latestRunStartedAt: at(3), latestUserMessageAt: at(3), latestUserAuthoredMessageAt: at(3), updatedAt: at(3) };
+    const messages = [TASK, said('build-again', 'user', 'I made room. Try again.', 3)];
+    t3.hold(atWork({ ...second, activeRunId: 'run:build:2' }), messages);
+    t3.send(t3.updated(t3.rows.get('build')!));
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['build']), { timeout: 5000 });
+    const before = t3.state.sequence;
+    t3.live('build', 'run.updated', { ...run('failed', 2), startedAt: at(3), completedAt: at(4) });
+    await opens(d, 'The run stopped');
+    // T3's list does so a moment later, and a row from before that comes last.
+    const ended = { ...second, latestRunCompletedAt: at(4), updatedAt: at(4) };
+    t3.hold(failed(CERTIFICATE, ended), messages);
+    t3.send(t3.updated(t3.rows.get('build')!));
+    await opens(d, `The run stopped: ${CERTIFICATE}`);
+    t3.send(t3.updated(failed(DISK), before));
+    await later();
+    expect(await says(d)).toEqual(['open', `The run stopped: ${CERTIFICATE}`]);
+    // Tried again, the same run fails without a reason.
+    t3.hold(failed(null, ended), messages);
+    t3.drop();
+    await opens(d, 'The run stopped');
+  });
+
+  it('says the new reason when T3 tries the same run again and it fails for another one', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(failed(DISK), [TASK]);
+    const d = await dusk(t3);
+    await opens(d, `The run stopped: ${DISK}`);
+    t3.hold(atWork());
+    t3.send(t3.updated(t3.rows.get('build')!));
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['build']), { timeout: 5000 });
+    t3.live('build', 'turn-item.updated', step(CERTIFICATE));
+    t3.live('build', 'run.updated', run('failed'));
+    await opens(d, `The run stopped: ${CERTIFICATE}`);
+  });
+
+  it('keeps the reason of the run when a step of it goes wrong after that, also after its end', async () => {
+    const t3 = await anotherMachine();
+    const d = await followed(t3);
+    const lost = step('Your answer may not have reached the agent.', { node: 'question' });
+    t3.live('build', 'turn-item.updated', step(CERTIFICATE));
+    t3.live('build', 'turn-item.updated', lost);
+    t3.live('build', 'run.updated', run('failed'));
+    await opens(d, `The run stopped: ${CERTIFICATE}`);
+    t3.live('build', 'turn-item.updated', lost);
+    t3.live('build', 'run.updated', run('failed'));
+    await later();
+    expect(await says(d)).toEqual(['open', `The run stopped: ${CERTIFICATE}`]);
+  });
+
+  it('forgets the reason when T3 tries the same run again and nothing says why that fails', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(failed(DISK), [TASK]);
+    const d = await dusk(t3);
+    await opens(d, `The run stopped: ${DISK}`);
+    // T3 still lists what went wrong the first time, and says that it is over with.
+    t3.state.wentWrong.set('build', [{ ...step(DISK), status: 'cancelled' }]);
+    t3.hold(atWork());
+    t3.send(t3.updated(t3.rows.get('build')!));
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['build']), { timeout: 5000 });
+    t3.live('build', 'run.updated', run('failed'));
+    await opens(d, 'The run stopped');
+  });
+
+  it('forgets it too when the connection broke after the thread told it and before the run was over', async () => {
+    const t3 = await anotherMachine();
+    const d = await followed(t3);
+    t3.live('build', 'turn-item.updated', step(DISK));
+    await later();
+    t3.hold(failed(DISK));
+    t3.drop();
+    await opens(d, `The run stopped: ${DISK}`);
+    t3.hold(atWork());
+    t3.send(t3.updated(t3.rows.get('build')!));
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['build', 'build']), { timeout: 5000 });
+    t3.live('build', 'run.updated', run('failed'));
+    await vi.waitFor(async () => expect(await says(d)).toEqual(['open', 'The run stopped']), { timeout: 5000 });
+  });
+
+  it('keeps the reason after a restart when an older T3 says it only in the thread itself', async () => {
+    const t3 = await anotherMachine();
+    const older = { lastError: undefined, lastErrorClass: undefined };
+    t3.hold(atWork(older), [TASK]);
+    const d = await dusk(t3);
+    await vi.waitFor(() => expect(t3.state.subscribed).toEqual(['build']), { timeout: 5000 });
+    t3.live('build', 'turn-item.updated', step(DISK));
+    t3.live('build', 'run.updated', run('failed'));
+    await opens(d, `The run stopped: ${DISK}`);
+    t3.hold(failed(null, older));
+    t3.send(t3.updated(t3.rows.get('build')!));
+    await later();
+    await d.close();
+    const next = await dusk(t3, d.dbPath);
+    await next.sync.syncNow(true);
+    await later();
+    expect(await says(next)).toEqual(['open', `The run stopped: ${DISK}`]);
+    // A later try of that run ends at another time, and nothing says why it failed.
+    t3.hold(failed(null, { ...older, latestRunCompletedAt: at(6), updatedAt: at(6) }));
+    t3.send(t3.updated(t3.rows.get('build')!));
+    await opens(next, 'The run stopped');
+  });
+
+  it('has the start of a long reason in the list and all of it inside, with its tokens hidden', async () => {
+    const t3 = await anotherMachine();
+    const token = 'ghp_' + 'a1B2c3D4e5'.repeat(4);
+    const long = `The store refused the upload with ${token}. ${'It took a very long time. '.repeat(20)}`.trim();
+    t3.hold(failed(`\n${long}\nat upload (build.ts:12)`), [TASK]);
+    const d = await dusk(t3);
+    await vi.waitFor(async () => expect((await cardOf(d))?.status).toBe('open'), { timeout: 5000 });
+    const { summary, body } = await cardOf(d);
+    expect(summary).toMatch(/^The run stopped: The store refused the upload with \[masked:token\]\. It took a very long time\..*…$/);
+    expect(summary.length).toBeLessThanOrEqual(180);
+    expect(body).toBe(`The run stopped: ${long.replace(token, '[masked:token]')}\nat upload (build.ts:12)`);
+  });
+
+  it('knows when a limit ends, and is not urgent when T3 has the agent go on by itself then', async () => {
+    const t3 = await anotherMachine();
+    const limit = 'You have used up your plan for now.';
+    const row = (usageLimitResetAt: string, extra = {}) => failed(limit, { lastErrorClass: 'usage_limit', usageLimitResetAt, ...extra });
+    t3.hold(row(at(0)), [TASK]);
+    const d = await dusk(t3);
+    await opens(d, `The run stopped: ${limit}`);
+    const now = async () => { const { priority, metadata } = await cardOf(d); return [priority, metadata.failure]; };
+    // The end of a limit that was over before the run stopped helps nobody.
+    expect(await now()).toEqual(['urgent', { reason: limit }]);
+    const until = at(300);
+    const update = async (extra = {}) => { t3.send(t3.updated(row(until, extra))); await later(); return now(); };
+    expect(await update()).toEqual(['urgent', { reason: limit, limitEndsAt: until }]);
+    // T3 decides a moment later that it goes on. What it decided for an earlier run does not count.
+    const goesOn = (runId: string) => update({ limitRecovery: { requestId: 'command-1', runId, resetAt: until, autoResume: true, snooze: false } });
+    expect(await goesOn('run:build:0')).toEqual(['urgent', { reason: limit, limitEndsAt: until }]);
+    expect(await goesOn('run:build:1')).toEqual(['normal', { reason: limit, limitEndsAt: until, goesOn: true }]);
+    await d.sync.syncNow(true);
+    expect(alerted()).toEqual([`The run stopped: ${limit}`]);
+  });
+
+  it.each([
+    ['a question', NEEDS('Choose the header'), { kind: 'decision', summary: 'Choose the header' }],
+    ['a report of its own', FAILED('Check the build'), { kind: 'failed_run', summary: 'Check the build' }],
+  ])('has the reason beside the words of its agent when that ended with %s', async (_what, text, card) => {
+    const t3 = await anotherMachine();
+    t3.hold(failed(CERTIFICATE), [TASK, said('build-end', 'assistant', text, 1)]);
+    const d = await dusk(t3);
+    await vi.waitFor(async () => expect((await cardOf(d))?.askMessageId).toBe('build-end'), { timeout: 5000 });
+    expect(await cardOf(d)).toMatchObject({ ...card, body: text, metadata: { failure: { reason: CERTIFICATE } } });
+  });
+
+  it.each([['a report', FAILED], ['a question', NEEDS]])('has the reason that T3 names now beside %s it kept, before it has read the thread again', async (_what, ends) => {
+    const t3 = await anotherMachine();
+    t3.hold(failed(CERTIFICATE), [TASK, said('build-end', 'assistant', ends('Check the build'), 1)]);
+    const d = await dusk(t3);
+    await vi.waitFor(async () => expect((await cardOf(d))?.askMessageId).toBe('build-end'), { timeout: 5000 });
+    await d.close();
+    t3.state.failReads = Infinity;
+    t3.hold(failed(DISK));
+    const next = await dusk(t3, d.dbPath);
+    await vi.waitFor(async () => expect((await cardOf(next)).metadata.failure).toEqual({ reason: DISK }), { timeout: 5000 });
+    expect(await cardOf(next)).toMatchObject({ status: 'open', askMessageId: 'build-end', summary: 'Check the build' });
+  });
+
+  it('forgets the reason once T3 tried the run again and that went well', async () => {
+    const t3 = await anotherMachine();
+    const messages = [TASK, said('build-end', 'assistant', NEEDS('Choose the header'), 1)];
+    t3.hold(failed(CERTIFICATE), messages);
+    const d = await dusk(t3);
+    await vi.waitFor(async () => expect((await cardOf(d))?.metadata).toMatchObject({ runFailed: true, failure: { reason: CERTIFICATE } }), { timeout: 5000 });
+    t3.hold(listed('build', TITLE), messages);
+    t3.drop();
+    await vi.waitFor(async () => expect((await cardOf(d)).metadata.runFailed).toBeUndefined(), { timeout: 5000 });
+    expect((await cardOf(d)).metadata.failure).toBeUndefined();
+    expect(await says(d)).toEqual(['open', 'Choose the header']);
+  });
+
+  it('has these words after an update too, while its machine is away, and neither alerts again nor comes back when it was done', async () => {
+    const t3 = await anotherMachine();
+    t3.hold(failed(CERTIFICATE), [TASK]);
+    t3.hold(listed('site', 'Put the site online', { status: 'failed', lastError: DISK }), [said('site-start', 'user', 'Put it online.', 0)]);
+    const d = await dusk(t3);
+    await opens(d, `The run stopped: ${CERTIFICATE}`);
+    await vi.waitFor(async () => expect((await d.board())['Put the site online']?.status).toBe('open'), { timeout: 5000 });
+    await d.sync.syncNow(true);
+    const { id } = await cardOf(d);
+    const site = (await d.board())['Put the site online'].id;
+    // What a machine brings as it connects makes one alert.
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    d.store.updateCardStatus(site, 'done', { resolutionNote: 'marked_done_in_inbox' });
+    // An earlier version took the last words of the thread, which are the person's own here.
+    d.store.db.exec(`UPDATE environment_asks SET content_json = json_remove(json_set(content_json, '$.summary', 'Run failed', '$.body', '${TASK.text}'), '$.failure')`);
+    d.store.db.exec(`UPDATE cards SET title = '${TITLE}: Run failed', summary = 'Run failed', body = '${TASK.text}', metadata_json = json_remove(metadata_json, '$.failure')`);
+    await d.close();
+    t3.state.away = true;
+    const next = await dusk(t3, d.dbPath);
+    await next.sync.syncNow(true);
+    expect(await cardOf(next)).toMatchObject({ id, status: 'open', summary: 'The run stopped', body: 'The run stopped' });
+    await next.close();
+    t3.state.away = false;
+    const last = await dusk(t3, d.dbPath);
+    await opens(last, `The run stopped: ${CERTIFICATE}`);
+    await last.sync.syncNow(true);
+    await later();
+    expect([(await cardOf(last)).id, next.alerts, last.alerts]).toEqual([id, [], []]);
+    expect(last.store.getCardById(site)).toMatchObject({ status: 'done', resolutionNote: 'marked_done_in_inbox' });
+  });
+});

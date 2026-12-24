@@ -42,6 +42,18 @@ describe('The card of an agent\'s closing lines', () => {
     expect(card('FAILED\nNeeds operator: Check the build\nDefault: retry')).toMatchObject({ kind: 'failed_run', priority: 'high' });
   });
 
+  it('never offers a sign-in or a message with one tap when the run failed', () => {
+    for (const ask of ['Sign in to the cloud console', 'Send the draft to the client']) {
+      expect(card(`FAILED\nNeeds operator: ${ask}\nDefault: try again`)).toMatchObject({
+        kind: 'failed_run', reversibleDefault: false, items: [{ ask, reversible: false }],
+      });
+    }
+    expect(card('FAILED\nNeeds operator: Check the build\nDefault: try again')).toMatchObject({ reversibleDefault: true, items: [{ reversible: true }] });
+    // Nor when the message to somebody is a draft that stands above the closing lines.
+    const draft = '**Draft for Alex, WhatsApp**\n\nThe build is late, sorry.\n\nFAILED\nNeeds operator: Pick version A or B\nDefault: use version A';
+    expect(card(draft)).toMatchObject({ kind: 'failed_run', reversibleDefault: false, items: [{ reversible: false }] });
+  });
+
   it('gives the same words the same fingerprint in one thread only', () => {
     const text = 'NEEDS YOU\nNeeds operator: Pick layout A or B\nDefault: use layout A';
     expect(card(text + '\n').fingerprint).toBe(card('Other words first.\n\n' + text).fingerprint);
