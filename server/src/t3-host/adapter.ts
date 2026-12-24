@@ -475,7 +475,12 @@ export class T3HostAdapter {
 
   /** Whether a reply goes over the connection: it may write, and is there or went away less than a minute ago. */
   get takesReplies() {
-    return this.paired && this.canReply && (this.connected || Date.now() - this.lastConnectedAt < RECONNECT_MS);
+    return this.paired && this.canReply && this.downMs < RECONNECT_MS;
+  }
+
+  /** How long this machine has had no connection. A machine this inbox just took up counts from then. */
+  get downMs() {
+    return this.connected ? 0 : Date.now() - this.lastConnectedAt;
   }
 
   /** The machines this one links to in T3, whether T3 said where they are, and whether it answered at all. */
@@ -616,6 +621,11 @@ export class T3HostAdapter {
   async providerLimits(): Promise<T3ProviderLimits[] | null> {
     if (!this.client?.ready || !this.connected) return null;
     return this.client.providerLimits();
+  }
+
+  /** The same as T3 sent it last by itself, without asking. */
+  get sentLimits(): readonly T3ProviderLimits[] | null {
+    return this.client?.ready && this.connected ? this.client.sentLimits : null;
   }
 
   async timeline(id: string) {

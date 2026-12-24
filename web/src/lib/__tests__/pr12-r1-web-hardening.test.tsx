@@ -6363,7 +6363,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     expect(choicesFor(explicitRow)).toEqual(['default', 'override', 'hold']);
   });
 
-  it('16. restore-target.mjs & HealthView empty connectors: preserves saved Beta target+fields across Alpha Close->All reopen->Launch, and shows neutral No connector checks yet', async () => {
+  it('16. restore-target.mjs & HealthView with nothing checked: preserves saved Beta target+fields across Alpha Close->All reopen->Launch, and never says that everything works', async () => {
     installSessionStorage();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     clearPendingWorkstreamLaunch();
@@ -6517,44 +6517,27 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     await act(async () => root.unmount());
     startSpy.mockRestore();
 
-    // 3. HealthView empty or host-only snapshot shows neutral "No connector checks yet" (never "All connectors healthy")
-    const emptyHealthHtml = renderToStaticMarkup(
-      <FluidProvider>
-        <HealthView
-          snapshot={makeSnapshot({ health: [] })}
-          workspaceFilter="all"
-          onSnapshot={() => {}}
-        />
-      </FluidProvider>
-    );
-    expect(emptyHealthHtml).toContain('No connector checks yet');
-    expect(emptyHealthHtml).not.toContain('All connectors healthy');
-
-    const hostOnlyHealthHtml = renderToStaticMarkup(
-      <FluidProvider>
-        <HealthView
-          snapshot={makeSnapshot({
-            health: [
-              {
-                id: 'host-cpu',
-                category: 'host',
-                name: 'Host runtime',
-                state: 'ok',
-                summary: 'Normal',
-                detail: null,
-                repairHint: null,
-                lastCheckedAt: '2026-12-20T06:00:00.000Z',
-                lastSuccessAt: '2026-12-20T06:00:00.000Z',
-              },
-            ],
-          })}
-          workspaceFilter="all"
-          onSnapshot={() => {}}
-        />
-      </FluidProvider>
-    );
-    expect(hostOnlyHealthHtml).toContain('No connector checks yet');
-    expect(hostOnlyHealthHtml).not.toContain('All connectors healthy');
+    // 3. HealthView never says that everything works while nothing is known about T3, also when the host was checked
+    const hostRow = {
+      id: 'host-cpu',
+      category: 'host' as const,
+      name: 'Host runtime',
+      state: 'ok' as const,
+      summary: 'Normal',
+      detail: null,
+      repairHint: null,
+      lastCheckedAt: '2026-12-20T06:00:00.000Z',
+      lastSuccessAt: '2026-12-20T06:00:00.000Z',
+    };
+    for (const health of [[], [hostRow]]) {
+      const html = renderToStaticMarkup(
+        <FluidProvider>
+          <HealthView snapshot={makeSnapshot({ health })} lost={false} onCheckNow={() => {}} onOpenSettings={() => {}} />
+        </FluidProvider>
+      );
+      expect(html).toContain('Connecting to T3');
+      expect(html).not.toContain('Everything works');
+    }
   });
 
   it('17. prepared-items, notify-drafts, missive internal comments & distinguish-replies preview parity', async () => {
