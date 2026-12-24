@@ -1018,7 +1018,7 @@ describe('An answer to a machine that cannot take it now', () => {
     t3.update();
     await inbox.shows();
     expect(await send(inbox, size, 'decide', { decisions: [{ index: 0, choice: 'default' }] }))
-      .toMatchObject({ status: 409, error: 'This thread was archived, settled or deleted in T3.' });
+      .toMatchObject({ status: 409, error: 'This thread was archived, settled, deleted or moved to another machine in T3.' });
     expect(t3.answers()).toEqual([]);
   });
 

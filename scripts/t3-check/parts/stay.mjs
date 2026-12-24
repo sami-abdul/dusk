@@ -90,6 +90,24 @@ export async function run({ report, rig, scene, minutes, out }) {
       });
     }
 
+    for (const machine of BOTH) {
+      const name = machine === 'laptop' ? 'Ask the printer for a price' : 'Ask the harbour for a place';
+      await report.point(`What an agent opened on ${WHERE[machine]} shows from the person's first message there on`, async () => {
+        const id = await scene.add(machine, name, [{ say: `I found two of them.\n\n${closing('NEEDS YOU', 'Choose one of the two', 'the first one')}` }], { by: 'agent' });
+        await scene.shows(name, 'nothing');
+        // The agent that opened it gets this one. A card would be here by then, or in the alerts.
+        await sleep(5000);
+        await scene.complete(0);
+        Object.assign(scene.threads.get(name), { shows: null, alerts: 1 });
+        await rig.message(machine, id, 'Which one is cheaper?', { steps: [{ say: `The second one.\n\n${closing('NEEDS YOU', 'Say if I may book it', 'it waits')}` }] });
+        const took = await scene.shows(name, 'card');
+        const asks = (await scene.cardOf(name)).items.map(({ ask }) => ask);
+        check(asks.join() === 'Say if I may book it', `The card asks: ${asks.join(', ')}`);
+        await scene.alerted([name]);
+        return `the card came after ${took.toFixed(1)} s`;
+      });
+    }
+
     const snoozed = [];
     for (const machine of BOTH) {
       const name = machine === 'laptop' ? 'Book the bus' : 'Book the ferry';

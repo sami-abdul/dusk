@@ -274,7 +274,9 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   if (!existing && active.has(row.status)) behind.add('');
   const state: Thread = {
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
-    again: existing?.again ?? new Set(), ends: existing?.ends ?? new Map(), questions: existing?.questions ?? new Map(),
+    // An agent's thread comes in anew each time T3 waits for a person there.
+    again: existing?.again ?? new Set(row.isAgents && pending ? [pending.id] : []),
+    ends: existing?.ends ?? new Map(), questions: existing?.questions ?? new Map(),
     signIns: existing?.signIns ?? new Map(), readSignIns: existing?.readSignIns ?? new Set(),
     unnamedSignIns: existing?.unnamedSignIns ?? new Set(),
     queue: existing?.queue ?? new Set<string>(), takenBack: existing?.takenBack ?? new Set(), read: existing?.read ?? false,
@@ -292,15 +294,18 @@ function hear(state: Thread, { id, requestId, questions }: QuestionItem) {
   else state.questions.set(requestId, questions && keep(requestId, id, questions));
 }
 
+/** A sign-in as T3's list names it, and how it stands. */
+const asRequest = ({ id, askedAt, state, endedAt }: SignIn): RuntimeRequest => (
+  { id, kind: 'user_input', createdAt: askedAt, userOnly: true, status: state, resolvedAt: endedAt });
+
 /** Takes in what a sign-in asks for, or how it ended. T3 waits for one as long as the run is at work that asks for it. */
 function hearSignIn(state: Thread, signIn: SignIn) {
-  const { id, kind, runId, askedAt: createdAt } = signIn;
-  const request = { id, kind: 'user_input', createdAt, userOnly: true };
+  const { id, kind, runId } = signIn;
   state.readSignIns.add(id);
-  if (signIn.state !== 'pending') close(state, { ...request, status: signIn.state, resolvedAt: signIn.endedAt });
+  if (signIn.state !== 'pending') close(state, asRequest(signIn));
   else if (!state.finished.has(id)) {
     state.signIns.set(id, signIn);
-    if (kind === 'secret' && runId && active.has(state.runStates.get(runId) ?? '')) state.requests.set(id, request);
+    if (kind === 'secret' && runId && active.has(state.runStates.get(runId) ?? '')) state.requests.set(id, asRequest(signIn));
   }
 }
 
@@ -500,7 +505,10 @@ function runStatus(state: Thread, mark: MessageMark): string | undefined {
   return isLatest ? state.row.status : state.runStates.get(id) ?? (atWork(state) ? 'running' : undefined);
 }
 
-/** The asks a thread waits on now, from what T3 has sent. `isPutAway` says of an ask whether the person put its card away. */
+/**
+ * The asks a thread waits on now, from what T3 has sent. In an agent's thread only T3 itself asks a person.
+ * `isPutAway` says of an ask whether the person put its card away.
+ */
 function liveAsks(adapter: T3HostAdapter, state: Thread, isPutAway: (id: string) => boolean): AskInput[] {
   const { row } = state;
   const environmentId = adapter.host.id;
@@ -509,22 +517,24 @@ function liveAsks(adapter: T3HostAdapter, state: Thread, isPutAway: (id: string)
     content: { ...content, title: row.title, threadTitle: row.title },
   });
   const asks: AskInput[] = [...state.requests.values()].map((request) => {
+    const inAgents = row.isAgents ? { inAgents: true } : {};
     const signIn = state.signIns.get(request.id);
     if (signIn) {
       const { id, kind, label } = signIn;
       const summary = signInLine(signIn);
       return make('request', id, request.createdAt, { cardKind: 'auth_grant', summary, body: summary, items: [], priority: 'urgent',
-        signIn: { id, kind, label } });
+        signIn: { id, kind, label }, ...inAgents });
     }
+    const shared: Pick<AskContent, 'cardKind' | 'items' | 'priority' | 'inAgents'> = { cardKind: 'decision', items: [], priority: 'high', ...inAgents };
     if (request.kind !== 'user_input') {
       const summary = 'Review ' + request.kind.replaceAll('_', ' ') + ' in T3';
-      return make('request', request.id, request.createdAt, { cardKind: 'decision', summary, body: summary, items: [], priority: 'high' });
+      return make('request', request.id, request.createdAt, { ...shared, summary, body: summary });
     }
     const question = state.questions.get(request.id) ?? null;
-    return make('request', request.id, request.createdAt, { cardKind: 'decision', items: [], priority: 'high',
-      ...(request.userOnly ? { signIn: null } : { question }),
+    return make('request', request.id, request.createdAt, { ...shared, ...(request.userOnly ? { signIn: null } : { question }),
       summary: question ? headline(question.questions) : UNREAD_QUESTION, body: question ? questionsText(question.questions) : UNREAD_QUESTION });
   });
+  if (row.isAgents) return asks;
   // Closing lines and a failed run wait while what T3 asks itself has a card. `settle` says what a question in plain words waits for.
   const isAsking = asks.some(({ id }) => !isPutAway(id));
   const closing = isAsking ? null : openClosingAsk(state.evidence);
@@ -770,6 +780,9 @@ export class EnvironmentAggregator {
       host.back = { left: new Set(left), until, cards: host.back?.cards ?? new Set(), ends: host.back?.ends };
     } else if (event.type === 'projection' || event.type === 'thread.removed') host.back?.left.delete(event.threadId);
     this.settle(host, ids, listed, fresh, window ?? null);
+    // An agent's thread can have left by the time T3 says how its question or its sign-in ended.
+    const end = event.type === 'runtime-request.updated' ? event.request : event.type === 'sign-in.updated' ? asRequest(event.item) : null;
+    if (threadId && !state && end && end.status !== 'pending') this.closeRequests(id, threadId, new Map([[end.id, end]]));
     this.file();
     for (const threadId of ids) {
       const state = host.threads.get(threadId);
@@ -1137,16 +1150,7 @@ export class EnvironmentAggregator {
         if (current.has(ask.id)) continue;
         if (ask.kind === 'request') {
           const isGone = state.finished.has(ask.askId) || (state.requestsKnown && !state.requests.has(ask.askId));
-          if (isGone && !canWaitUnnamed(held, ask)) {
-            this.forgetTyped(ask);
-            if (!this.asks.over(ask.id, NOT_PENDING)) continue;
-            if (ask.content.signIn === undefined) this.onUnclear?.(environmentId, threadId, ask.askId, ask.content.question?.itemId ?? null);
-            else {
-              // `readSignIns` below asks how it ended, and again with the next news when T3 cannot say so yet.
-              held.readSignIns.delete(ask.askId);
-              held.unnamedSignIns.add(ask.askId);
-            }
-          }
+          if (isGone && !canWaitUnnamed(held, ask)) this.noLongerWaits(ask, held);
           continue;
         }
         // Another ask on the thread that tells of a failure is newer news: a later one, or the agent's
@@ -1193,10 +1197,24 @@ export class EnvironmentAggregator {
     }
   }
 
-  /** The thread of an open ask is no longer in T3's list. */
+  /** The thread of an open ask is no longer here. An agent's leaves once T3 waits for nobody in it. */
   private leave(ask: StoredAsk) {
+    if (ask.content.inAgents) return this.noLongerWaits(ask);
     this.asks.resolve(ask.id, LEFT_LIST);
     this.forgetTyped(ask);
+  }
+
+  /** T3 no longer waits for this question, approval or sign-in, and did not say how it ended. `held` is its thread, while that is here. */
+  private noLongerWaits(ask: StoredAsk, held?: Thread) {
+    const { environmentId, nativeThreadId, askId, content } = ask;
+    this.forgetTyped(ask);
+    if (!this.asks.over(ask.id, NOT_PENDING)) return;
+    if (content.signIn === undefined) this.onUnclear?.(environmentId, nativeThreadId, askId, content.question?.itemId ?? null);
+    else if (held) {
+      // `readSignIns` asks how it ended, and again with the next news when T3 cannot say so yet.
+      held.readSignIns.delete(askId);
+      held.unnamedSignIns.add(askId);
+    } else void this.onUnread?.(environmentId, nativeThreadId, askId).catch(() => undefined);
   }
 
   /** T3 no longer waits for an answer to this ask. What a person typed for one goes. */
@@ -1429,23 +1447,26 @@ export class EnvironmentAggregator {
   }
 
   /**
-   * Each paired machine's live thread list, read from memory. The wire filter has already kept only
-   * threads a person started that are not archived, settled or deleted. A machine turned off in
-   * Connections is listed with none, so setup can say it is off.
+   * The person's threads on each paired machine, read from memory. The wire filter has already kept only
+   * those that are not archived, settled or deleted. A machine turned off in Connections is listed with none,
+   * so setup can say it is off.
    */
   threadLists(): MachineThreadList[] {
     const waiting = this.store.listCards('open').filter((card) => this.shows(card))
       .map((card) => (linkedSource(card) ?? this.overTheLink(card))?.environmentId);
-    return [...this.hosts.values()].map(({ adapter, threads, listed }) => ({
-      environmentId: adapter.host.id,
-      ...(adapter.host.id === this.config.t3EnvironmentId ? { thisDevice: true } : {}),
-      ...(listed ? { arrived: true } : {}),
-      label: adapter.host.name,
-      state: listState(adapter),
-      threads: adapter.host.enabled ? [...threads.values()].map(({ row }) => ({ id: row.id, title: row.title })) : [],
-      waiting: waiting.filter((id) => id === adapter.host.id).length,
-      unread: adapter.host.enabled ? [...threads.values()].filter(({ row, evidence }) => row.latestRunId && !evidence.marks.length).length : 0,
-    }));
+    return [...this.hosts.values()].map(({ adapter, threads, listed }) => {
+      const own = adapter.host.enabled ? [...threads.values()].filter(({ row }) => !row.isAgents) : [];
+      return {
+        environmentId: adapter.host.id,
+        ...(adapter.host.id === this.config.t3EnvironmentId ? { thisDevice: true } : {}),
+        ...(listed ? { arrived: true } : {}),
+        label: adapter.host.name,
+        state: listState(adapter),
+        threads: own.map(({ row }) => ({ id: row.id, title: row.title })),
+        waiting: waiting.filter((id) => id === adapter.host.id).length,
+        unread: own.filter(({ row, evidence }) => row.latestRunId && !evidence.marks.length).length,
+      };
+    });
   }
 
   /** What each machine's T3 says of its projects and threads, an agent's too. One turned off in Connections says nothing. */
@@ -1589,9 +1610,9 @@ export class EnvironmentAggregator {
 
   /**
    * On how many threads an agent wrote something since the person's last message that cannot be read, so that a
-   * question may be missing. The history reader counts those of this computer itself, and its number, `byReader`, is
-   * the one that counts for them. That the person wrote can stand in T3's list alone, when so much followed that no
-   * read holds their message.
+   * question may be missing. What an agent says in a thread of its own is not for the person. The history reader counts
+   * those of this computer itself, and its number, `byReader`, is the one that counts for them. That the person wrote can
+   * stand in T3's list alone, when so much followed that no read holds their message.
    */
   private threadsUnread(byReader: number, hiddenGroups: ReadonlySet<string>): number {
     const own = byReader || localHistoryState(this.config) === 'readable' ? this.config.t3EnvironmentId : null;
@@ -1600,7 +1621,7 @@ export class EnvironmentAggregator {
       .flatMap(([id, { threads }]) => [...threads.values()].filter((state) => {
         const { marks, humanAt } = state.evidence;
         const last = marks.findLastIndex((m) => m.unread);
-        return last >= 0 && last > marks.findLastIndex((m) => m.human) && marks[last].at >= humanAt &&
+        return !state.row.isAgents && last >= 0 && last > marks.findLastIndex((m) => m.human) && marks[last].at >= humanAt &&
           !isHidden(this.place(id, state, groupOf), hiddenGroups);
       })).length;
   }

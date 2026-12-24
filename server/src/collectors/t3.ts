@@ -5,11 +5,11 @@ import path from 'node:path';
 import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
 import {
-  classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, NON_ROOT_THREAD_PREFIXES, type ThreadOrigin,
+  classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, NON_ROOT_THREAD_PREFIXES, threadOwner, type ThreadOrigin,
 } from '../config.js';
 import { cutText, keeping, readableText, shortTitle, withoutLongBlanks } from '../long-texts.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
-import { isImplicitReferenceApproval, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
+import { isImplicitReferenceApproval, ownDefault, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
@@ -122,9 +122,12 @@ export function classifyDefaultAction(
   };
 }
 
-/** The default line as the agent wrote it, when it proposes no action but says more than "wait". */
+/** The default line as the agent wrote it, when it proposes no step and says more than that there is none. */
 function defaultNote(rawDef: string | null | undefined): Pick<NeedsOperatorItem, 'defaultNote'> {
-  return readDefaultNote(rawDef) ? { defaultNote: rawDef!.trim().slice(0, 500) } : {};
+  const text = rawDef?.trim() ?? '';
+  if (proposedDefaultAction(text) || !(ownDefault({ defaultAction: '', defaultNote: text }) ?? readDefaultNote(text))) return {};
+  // The mark tells `ownDefault` that a part is missing, which can hold a step.
+  return { defaultNote: text.length > 500 ? `${text.slice(0, 499)}…` : text };
 }
 
 function splitInlineNumbered(text: string): string[] | null {
@@ -298,7 +301,7 @@ function extractBodyNumberedDecisions(
       const own = itemDeadline(wording, rawDefault, anchorIso);
       // A question that names no time takes the closing lines' one, when they speak for it: with the
       // default it takes or the note it takes over, or with a deadline for every answer.
-      const takesClosing = defInfo.hasDefault || (rawDefault === null && Boolean(closingNote));
+      const takesClosing = defInfo.hasDefault || (rawDefault === null && readDefaultNote(closingNote) !== null);
       const closing = takesClosing ? { deadlinePkt: closingDeadlinePkt, deadlineAt: closingDeadlineAt } : answersBy;
 
       parsed.push({
@@ -547,8 +550,12 @@ const EXPLICIT_AUTH_COMPLETION_BODY_RE =
 const EXPLICIT_AUTH_BODY_PREFILTER_RE =
   /\b(?:signed|logged|re-?auth|carry\s+on|approved|granted|completed|finished|renewed|did|filed|requested|submitted|added|updated|set|rotated|saved|aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth|access|done|all\s+set)\b/i;
 
+/** What the person says in a reply that agrees with a default to wait. The agent's own words in it, such as "leave it open", are not theirs. */
+const personsWords = (message: string): string =>
+  normalizeSpaces(message).replace(/\bdefault is fine: .{1,4000}? Leave it so and ask again only when something changes\./gi, 'default is fine.');
+
 export function isExplicitAuthCompletion(message: string): boolean {
-  const text = normalizeSpaces(message);
+  const text = personsWords(message);
   if (!text || (text.length <= 32 && /^see the attached files\.?$/i.test(text))) return false;
   const matched =
     (text.length <= 160 && EXPLICIT_AUTH_COMPLETION_FULL_RE.test(text)) ||
@@ -669,7 +676,7 @@ const STATUS_OR_PROGRESS_PROMPT_RE =
  * "Use PostgreSQL. What else do you need?", or "Use PostgreSQL. Any update on the rest?".
  */
 export function isGeneralFollowUp(message: string): boolean {
-  const text = normalizeSpaces(message);
+  const text = personsWords(message);
   if (text.length <= 20 && /^(?:status|updates?)[.!]*$/i.test(text)) return true;
   if (
     /\b(?:clarif(?:y|ication)|without approval|still broken|(?:do not|don['’]?t) mark)\b/i.test(
@@ -694,7 +701,7 @@ export function isGeneralFollowUp(message: string): boolean {
 }
 
 export function isAuthFollowUp(message: string): boolean {
-  const text = normalizeSpaces(message);
+  const text = personsWords(message);
   if (isGeneralFollowUp(text)) return true;
   if (NEGATIVE_OR_UNRESOLVED_AUTH_RE.test(text)) return true;
   if (/\b(?:expir(?:ed|ing)|timed? out|no longer works?|does(?:n't| not) work)\b/i.test(text)) return true;
@@ -858,9 +865,11 @@ function isPureStatusOrLaneHousekeeping(txt: string): boolean {
   );
 }
 
+const HOLDS_BACK_RE = /\b(?:without\s+approval|(?:do\s+not|don['’]?t)\s+mark)\b/i;
+
 function isHousekeepingText(txt: string): boolean {
   if (isPureStatusOrLaneHousekeeping(txt)) return true;
-  return /\b(?:without\s+approval|(?:do\s+not|don['’]?t)\s+mark)\b/i.test(txt);
+  return HOLDS_BACK_RE.test(txt) && HOLDS_BACK_RE.test(personsWords(txt));
 }
 
 function stripReplyEnvelope(txt: string): string {
@@ -2735,8 +2744,8 @@ function watchedIdList(ids: readonly string[]): string {
  * - recent_runs: the newest change to a message of the last 30 runs that have ended, so a final
  *   message written or rewritten after its run ended shows;
  * - user_messages: the newest user message and their count, so a reply sent in T3 shows;
- * - threads: counts and lengths of archive, delete and settle fields, and checksums of the titles,
- *   so a rename shows even to a title of the same length;
+ * - threads: counts and lengths of archive, delete, settle and move fields, and checksums of the
+ *   titles, so a rename shows even to a title of the same length;
  * - active_asks: assistant messages of active runs that carry an ask, a draft or a closing block,
  *   with the state of the item that publishes each, so a draft written during a run shows;
  * - watched_items and watched_messages: the rows open cards and pending drafts rest on, read by key,
@@ -2778,6 +2787,7 @@ export function t3ChangeMarkSql(watched?: T3WatchedRows): string {
     || ' ' || total(length(COALESCE(json_extract(payload_json, '$.settledAt'), '')))
     || ' ' || total(length(COALESCE(json_extract(payload_json, '$.unsettledAt'), '')))
     || ' ' || total(length(COALESCE(json_extract(payload_json, '$.settledOverride'), '')))
+    || ' ' || total(json_extract(payload_json, '$.handoff.state') = 'departed')
     FROM orchestration_v2_projection_threads WHERE ${listedThreadSql('thread_id')}) AS threads,
   (SELECT COALESCE(group_concat(m.rowid || ' ' || COALESCE(m.updated_at, '') || ' ' || length(m.payload_json) || ' '
     || COALESCE((SELECT group_concat(i.status) FROM orchestration_v2_projection_turn_items i
@@ -2941,14 +2951,15 @@ export async function t3DraftCheck(
 
 /**
  * Whether an alert for a card from this device's T3 may go out now, read by ID right before the
- * push: its thread is there, not archived, deleted or settled, started by the operator under an
- * allowed title, as the sync's check of open threads requires before it keeps a card open, and,
- * for a request card, the request is still active. A read that fails is 'unreadable', and the
- * alert waits for a later check.
+ * push: its thread is there, not archived, deleted or settled, the person's under an allowed title,
+ * as the sync's check of open threads requires before it keeps a card open. For a request card the
+ * thread may be an agent's, and the request is still active. With `answered` it is the person's by
+ * what they answered there from here. A read that fails is 'unreadable', and the alert waits for a
+ * later check.
  */
 export async function t3AlertStillDue(
   config: RuntimeConfig,
-  card: { threadId: string; requestId: string | null }
+  card: { threadId: string; requestId: string | null; answered: boolean }
 ): Promise<'due' | 'gone' | 'unreadable'> {
   const requestId = card.requestId === null ? null : sqlId(card.requestId);
   if (!isValidThreadId(card.threadId) || (card.requestId !== null && !requestId)) return 'unreadable';
@@ -2960,15 +2971,11 @@ export async function t3AlertStillDue(
   // The first row always comes back, with nulls for a thread that is gone.
   const { rows, error } = await withT3KeptReads(null, () => runT3Sql<{
     title: string | null; deleted: number | null; archived: number | null; settled: number | null;
-    created_by: string | null; parent_id: string | null; lineage_parent_id: string | null;
-    request_status: string | null;
+    asks: number | null; request_status: string | null;
   }>(
     config,
     `SELECT t.title, t.deleted_at IS NOT NULL AS deleted, t.archived_at IS NOT NULL AS archived,
-      ${SETTLED_THREAD_SQL} AS settled,
-      json_extract(t.payload_json, '$.createdBy') AS created_by,
-      json_extract(t.payload_json, '$.parentThreadId') AS parent_id,
-      json_extract(t.payload_json, '$.lineage.parentThreadId') AS lineage_parent_id,
+      ${SETTLED_THREAD_SQL} AS settled, ${requestId || card.answered ? TOP_THREAD_SQL : OWN_THREAD_SQL} AS asks,
       ${request} AS request_status
       FROM (SELECT 1) LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = '${thread}'`,
     1
@@ -2977,9 +2984,7 @@ export async function t3AlertStillDue(
   const row = rows[0];
   if (row.title === null || row.title === undefined || Number(row.deleted) === 1) return 'gone';
   if (Number(row.archived) === 1 || Number(row.settled) === 1) return 'gone';
-  // As in the sync's check of open threads: a thread the operator did not start closes its cards.
-  if (row.created_by !== 'user' || row.parent_id || row.lineage_parent_id ||
-      /^thread:(?:project|delegated-task|subagent):/.test(card.threadId)) return 'gone';
+  if (Number(row.asks) !== 1) return 'gone';
   if (isExcludedThreadTitle(config, row.title) || isMetaThreadTitle(config, row.title)) return 'gone';
   if (card.requestId && !['waiting', 'pending', 'in_progress'].includes(String(row.request_status))) return 'gone';
   return 'due';
@@ -3271,6 +3276,35 @@ export const SETTLED_THREAD_SQL = `(
   )
 )`;
 
+/** `threadOwner` in the reader's words, but for the titles: a thread that no other one opened a part of its work in, and that is still here. */
+export const TOP_THREAD_SQL = `(
+  json_extract(t.payload_json, '$.parentThreadId') IS NULL
+  AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
+  AND json_extract(t.payload_json, '$.delegatedFrom') IS NULL
+  AND COALESCE(json_extract(t.payload_json, '$.handoff.state'), '') != 'departed'
+  AND ${listedThreadSql('t.thread_id')}
+)`;
+
+/** The person opened it in T3. A scheduled task of theirs opens a thread in their name each time, and nobody was there. */
+export const OPENED_IN_T3_SQL = `(json_extract(t.payload_json, '$.createdBy') IS 'user' AND t.thread_id NOT LIKE 'thread:project:%')`;
+/** Or they opened it with T3's command. Then the first message has the thread's own name, and says of nobody that they sent it. */
+const OPENED_SQL = `(${OPENED_IN_T3_SQL} OR EXISTS (SELECT 1 FROM orchestration_v2_projection_messages own
+  WHERE own.message_id = t.thread_id AND own.thread_id = t.thread_id AND own.role = 'user'
+    AND json_extract(own.payload_json, '$.senderThreadId') IS NULL
+    AND json_extract(own.payload_json, '$.linkedSender') IS NULL
+    AND json_extract(own.payload_json, '$.scheduledTaskId') IS NULL))`;
+/**
+ * The messages the person wrote in a thread. T3 writes some in their name by itself, and marks them: those of a
+ * scheduled task, and the one that makes a long conversation shorter.
+ */
+const OWN_MESSAGES_SQL = `FROM orchestration_v2_projection_messages own
+  WHERE own.thread_id = t.thread_id AND own.role = 'user'
+    AND json_extract(own.payload_json, '$.createdBy') = 'user'
+    AND json_extract(own.payload_json, '$.scheduledTaskId') IS NULL
+    AND json_extract(own.payload_json, '$.idleCompaction') IS NULL`;
+/** A thread that is the person's: they opened it, or they wrote in it. */
+export const OWN_THREAD_SQL = `(${TOP_THREAD_SQL} AND (${OPENED_SQL} OR EXISTS (SELECT 1 ${OWN_MESSAGES_SQL})))`;
+
 interface RawThreadRow {
   has_active_run: number;
   has_window_ask?: number;
@@ -3288,6 +3322,8 @@ interface RawThreadRow {
   deleted_at?: string | null;
   msg_count: number;
   total_threads: number;
+  /** When the person first wrote in a thread that they did not open, or empty when T3 has nothing of theirs there. */
+  own_since?: string | null;
   /** The number of the newest event T3 recorded for the thread. Null on a T3 without its event log. */
   last_event?: number | null;
   /** The number of the last change T3 made to its own tables, as an update of T3 brings. */
@@ -3295,7 +3331,7 @@ interface RawThreadRow {
 }
 const THREAD_COLUMNS = [
   'thread_id', 'project_id', 'title', 'provider_instance_id', 'default_provider', 'updated_at', 'payload_json', 'archived_at', 'deleted_at',
-  'total_threads', 'recent', 'has_active_run', 'has_window_ask', 'has_scoped_reply', 'has_unread', 'msg_count', 'last_event', 'tables_version',
+  'total_threads', 'recent', 'has_active_run', 'has_window_ask', 'has_scoped_reply', 'has_unread', 'msg_count', 'own_since', 'last_event', 'tables_version',
 ] as const satisfies readonly (keyof RawThreadRow)[];
 
 interface RawMsgRow {
@@ -4126,13 +4162,16 @@ export async function getThreadSingleMessage(
 
 /**
  * Validate cached IDs against T3. Only explicit settlement or an excluded origin
- * closes an ask. An absent row can also mean a partial history read.
+ * closes an ask. An absent row can also mean a partial history read. In the threads of `agents`
+ * only T3 itself asks a person. Those of `answered` are the person's by what they answered there from here.
  */
 export async function findInactiveThreadIds(
   config: RuntimeConfig,
-  threadIds: string[]
-): Promise<{ nonUser: Set<string>; settled: Set<string>; settledAt?: Map<string, string> }> {
+  threadIds: string[],
+  answered: ReadonlyMap<string, string>
+): Promise<{ nonUser: Set<string>; agents: Set<string>; settled: Set<string>; settledAt?: Map<string, string> }> {
   const nonUser = new Set<string>();
+  const agents = new Set<string>();
   const settled = new Set<string>();
   const settledAt = new Map<string, string>();
   // Sorted, so the same threads make the same queries and a kept answer can be reused.
@@ -4144,9 +4183,8 @@ export async function findInactiveThreadIds(
     const res = await runT3Sql<{
       thread_id: string;
       title: string | null;
-      created_by: string | null;
-      parent_id: string | null;
-      lineage_parent_id: string | null;
+      top: number;
+      own: number;
       archived_at: string | null;
       deleted_at: string | null;
       settled: number;
@@ -4156,9 +4194,8 @@ export async function findInactiveThreadIds(
       `SELECT
         thread_id,
         title,
-        json_extract(payload_json, '$.createdBy') AS created_by,
-        json_extract(payload_json, '$.parentThreadId') AS parent_id,
-        json_extract(payload_json, '$.lineage.parentThreadId') AS lineage_parent_id,
+        ${TOP_THREAD_SQL} AS top,
+        ${OWN_THREAD_SQL} AS own,
         archived_at,
         deleted_at,
         ${SETTLED_THREAD_SQL} AS settled,
@@ -4172,26 +4209,19 @@ export async function findInactiveThreadIds(
     for (const r of res.rows) {
       const title = r.title ?? '';
       const isArchivedOrDeleted = r.archived_at != null || r.deleted_at != null;
-      const isNonUserOrigin =
-        r.created_by !== 'user' ||
-        Boolean(r.parent_id) ||
-        Boolean(r.lineage_parent_id) ||
-        r.thread_id.startsWith('thread:project:') ||
-        r.thread_id.startsWith('thread:delegated-task:') ||
-        r.thread_id.startsWith('thread:subagent:') ||
-        isExcludedThreadTitle(config, title) ||
-        isMetaThreadTitle(config, title);
       if (r.settled === 1 || isArchivedOrDeleted) {
         settled.add(r.thread_id);
         const times = [r.settled === 1 ? r.settled_at : null, r.archived_at, r.deleted_at].map((at) => Date.parse(at ?? ''));
         const latest = Math.max(...times.filter(Number.isFinite));
         if (Number.isFinite(latest)) settledAt.set(r.thread_id, new Date(latest).toISOString());
-      } else if (isNonUserOrigin) {
+      } else if (r.top !== 1 || isExcludedThreadTitle(config, title) || isMetaThreadTitle(config, title)) {
         nonUser.add(r.thread_id);
+      } else if (r.own !== 1 && !answered.has(r.thread_id)) {
+        agents.add(r.thread_id);
       }
     }
   }
-  return { nonUser, settled, settledAt };
+  return { nonUser, agents, settled, settledAt };
 }
 
 export interface LatestHumanMessageInfo {
@@ -4369,6 +4399,11 @@ export interface CollectFromT3Options {
   cardMarksByThread?: ReadonlyMap<string, readonly CardMark[]>;
   /** Up to when a long thread needs no second look, for each of them: it was read whole then, and no question from before that waits. */
   readUntil?: ReadonlyMap<string, number>;
+  /**
+   * Since when the person has written in a thread, where they answered T3's own question from here. T3 can note such an
+   * answer as an agent's, so its record does not say that the thread is theirs.
+   */
+  answeredThreads?: ReadonlyMap<string, string>;
   /** Brings what can be read when the reader runs out of time for a part. Without this such a pass brings nothing. */
   insists?: boolean;
 }
@@ -5577,7 +5612,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
             isHousekeepingText(strippedReplyBody) ||
             isGeneralFollowUp(strippedReplyBody) ||
             /\b(?:keep\s+(?:it|this|that|the\s+\w+)?\s*open|leave\s+(?:it|this|that|the\s+\w+)?\s*open|defer\s+for\s+now)\b/i.test(
-              strippedReplyBody
+              personsWords(strippedReplyBody)
             );
         }
         scopedReply = Boolean((dispatchRec?.cardId || cycleAsks.length >= 2) && !isKeepOpenScopedReply);
@@ -7386,6 +7421,15 @@ const T3_NUMBERS = `(SELECT MAX(e.sequence) FROM orchestration_events e WHERE e.
       (SELECT MAX(migration_id) FROM effect_sql_migrations) AS tables_version`;
 const NO_T3_NUMBERS = 'NULL AS last_event, NULL AS tables_version';
 
+/**
+ * What counts in a thread that the person did not open: all from their first word there on, whichever of these times that
+ * is, and what the agent was still writing then. What was asked before that was not for them.
+ */
+function forThePerson(messages: RawCollectedMsgRow[], ...firstWords: (string | undefined)[]): RawCollectedMsgRow[] {
+  const since = Math.min(...firstWords.map((at) => Date.parse(at ?? '')).filter(Number.isFinite));
+  return messages.filter((m) => !(Date.parse((m.role === 'assistant' && m.msg_updated_at) || m.created_at) < since));
+}
+
 /** What the log said that it could not be read. The same is read again every few seconds. */
 const toldUnread = new Set<string>();
 /** So many things are named at most. A rule can fail on every message, and a linked machine names those itself. */
@@ -7415,9 +7459,13 @@ async function readT3History(
   };
   const pullRequestsByThread = new Map<string, PullRequestState[]>();
   const openThreadSet = new Set(openThreadIds.filter(isValidThreadId));
-  const priorityIds = [...openThreadSet]
-    // Sorted after the cut, so the same threads make the same query and a kept answer is reused.
-    .slice(0, 200).sort().map((id) => "'" + id + "'").join(',') || 'NULL';
+  // Sorted after the cut, so the same threads make the same query and a kept answer is reused.
+  const quoted = (ids: Iterable<string>, most = 200) =>
+    [...ids].filter(isValidThreadId).slice(0, most).sort().map((id) => "'" + id + "'").join(',') || 'NULL';
+  const priorityIds = quoted(openThreadSet);
+  const { answeredThreads = new Map<string, string>() } = options ?? {};
+  // The person's own threads are among these too, so there can be many. This many of the longest IDs still fit in one query.
+  const answeredIds = quoted(answeredThreads.keys(), 500);
 
   // Page all eligible metadata for Workstreams. Only recent threads need a message scan.
   const pageSize = 200;
@@ -7451,15 +7499,13 @@ async function readT3History(
         OR COALESCE(json_extract(t.payload_json, '$.pendingRequestCount'), 0) > 0
       ) AS has_unread,
       (SELECT COUNT(*) FROM orchestration_v2_projection_messages m WHERE m.thread_id = t.thread_id) AS msg_count,
+      CASE WHEN NOT ${OPENED_SQL} THEN COALESCE((SELECT MIN(own.created_at) ${OWN_MESSAGES_SQL}), '') END AS own_since,
       ${numbers}
     FROM orchestration_v2_projection_threads t
     WHERE t.deleted_at IS NULL
       AND t.archived_at IS NULL
-      AND json_extract(t.payload_json, '$.createdBy') = 'user'
-      AND json_extract(t.payload_json, '$.parentThreadId') IS NULL
-      AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
-      AND ${listedThreadSql('t.thread_id')}
       AND NOT ${SETTLED_THREAD_SQL}
+      AND (${OWN_THREAD_SQL} OR (${TOP_THREAD_SQL} AND t.thread_id IN (${answeredIds})))
       ${titleExclSql}
     ORDER BY CASE
       WHEN t.updated_at < '${since14d}' THEN 4
@@ -7574,15 +7620,14 @@ async function readT3History(
     if (!isValidThreadId(t.thread_id)) return false;
     if (t.archived_at != null || t.deleted_at != null) return false;
     try {
-      // Paired machines apply the same rule to the threads they stream.
+      // The query says that it is the person's. Paired machines apply the same rule to the threads they stream.
       const payload = JSON.parse(t.payload_json) as Record<string, unknown>;
       const lineage = payload.lineage && typeof payload.lineage === 'object'
         ? (payload.lineage as ThreadOrigin['lineage']) : null;
-      return isOperatorRootThread(config, {
+      return threadOwner(config, {
         id: t.thread_id, title: t.title ?? '', lineage, delegatedFrom: payload.delegatedFrom,
-        createdBy: typeof payload.createdBy === 'string' ? payload.createdBy : null,
         parentThreadId: payload.parentThreadId ? String(payload.parentThreadId) : null,
-      });
+      }) !== null;
     } catch {
       return false;
     }
@@ -8311,12 +8356,17 @@ async function readT3History(
     });
   };
 
+  /** What counts in a thread: all of one that the person opened, and in another what came once they had a word there. */
+  const messagesOf = ({ thread_id: id, own_since: since }: RawThreadRow) => {
+    const messages = msgsByThread.get(id) ?? [];
+    return typeof since === 'string' ? forThePerson(messages, since, answeredThreads.get(id)) : messages;
+  };
   for (const [index, th] of activeThreads.entries()) {
     if (index > 0) await yieldToEventLoop();
     const id = th.thread_id;
     const before = { cards: cards.length, drafts: draftComms.length, replies: recoveredReplyIds.length, coverage: { ...coverage } };
     try {
-      await readThread(th, msgsByThread.get(id) ?? []);
+      await readThread(th, messagesOf(th));
     } catch (error) {
       // Something in this thread cannot be read, which must not keep the others away. Nothing is said about its asks,
       // so their cards stay as they are, and its row shows what T3's list says.

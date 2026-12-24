@@ -7,6 +7,7 @@ import * as history from '../adapters/t3-history.js';
 import { collectFromT3, forgetKeptThreads, readT3ChangeMark, T3KeptReads, withT3KeptReads } from '../collectors/t3.js';
 import { collectT3RuntimeRequests } from '../collectors/t3-runtime-requests.js';
 import { loadConfig } from '../config.js';
+import { createApp } from '../index.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
 import { readFixturesInProcess } from './fixtures/in-process-reader.js';
 
@@ -153,10 +154,14 @@ describe('messages of threads T3 did not change', () => {
     expect(after).toEqual(await read(server()));
   });
 
-  it('are read again when a person presses Sync', async () => {
-    forgetKeptThreads(warm);
-    expect((await threadsReadBy(() => read(warm))).length).toBeGreaterThan(12);
-    expect(await threadsReadBy(() => read(warm))).toEqual([]);
+  it('are read again when a person presses Sync, and for no other sync', async () => {
+    const { app } = await createApp({ dbPath: ':memory:', disableTimer: true, configOverride: warm, uploadsDir: dir });
+    const sync = (payload: { everything?: boolean }) => threadsReadBy(() => app.inject({ method: 'POST', url: '/api/sync', payload }));
+    // The first one makes the cards, and the next one looks into their threads for what was said since.
+    await sync({});
+    expect((await sync({})).length).toBeLessThanOrEqual(12);
+    expect((await sync({ everything: true })).length).toBeGreaterThan(12);
+    await app.close();
   });
 
   // The threads read in a busy time are of many ages. Each on its own would grow too old at another
