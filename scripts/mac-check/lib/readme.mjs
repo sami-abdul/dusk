@@ -50,5 +50,15 @@ export function readme(file) {
       if (list.length === 0) throw new Error(`The README's section "${title}" has no commands.`);
       return list;
     },
+    /** A command that stands in the middle of a section's text. The first group of `pattern` is the command. */
+    commandIn(title, pattern) {
+      const command = pattern.exec(all.find((section) => section.title === title)?.text ?? '')?.[1];
+      if (!command) throw new Error(`The section "${title}" no longer names that command.`);
+      return command;
+    },
+    /** What those type who got a file, in place of the command that downloads. */
+    unpackFile() {
+      return this.commandIn('Install', /`(tar [^`]+)`/);
+    },
   };
 }

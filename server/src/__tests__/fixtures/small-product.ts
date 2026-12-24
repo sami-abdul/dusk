@@ -175,6 +175,14 @@ export class SmallProduct {
     return folder;
   }
 
+  /** The newest version as a file somebody sent, and the name it was sent under. Safari takes the .gz off when it saves it. */
+  receive(): string {
+    const file = path.join(this.home, 'Downloads', 'small.tar.gz');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file.replace('.gz', ''), this.git('archive', '--format=tar', 'main'));
+    return file;
+  }
+
   get env(): NodeJS.ProcessEnv {
     return {
       PATH: `${path.join(this.dir, 'bin')}:/usr/bin:/bin`, HOME: this.home, STAND_IN_STATE: this.state,
