@@ -275,7 +275,7 @@ describe('the command palette', () => {
     };
     await open([], [], { workstreams: [thread, { ...thread, id: 'away', stale: true }] as unknown as DashboardSnapshot['workstreams'] });
     await typeWords('tax');
-    expect([shown().w.sublabel, shown().away.sublabel]).toEqual(['Studio · Waiting on others · 2h ago', 'Studio · Out of date · 2h ago']);
+    expect([shown().w.sublabel, shown().away.sublabel]).toEqual(['Studio · Waiting on others · 2h ago', 'Studio · Out of reach · 2h ago']);
   });
 
   it('names what needs a look as Health does at its top, and nothing else of Health', async () => {

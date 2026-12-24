@@ -6,15 +6,17 @@ Dusk has four screens, **Needs you**, **Workstreams**, **Comms** and **Health**,
 
 This is the inbox. Every question an agent asks you is a card here, and so is a run that failed, a tool that lost its sign-in and a task that is due. Open cards stand under headings by day on your own clock: **Overdue**, **Today**, **Tomorrow**, each later day that has something, then each month from the third week on, and **No date** last for offers and undated reviews. Today also holds what waits right now without a date. The number at **Needs you** counts Overdue and Today only, and when nothing is left for today a calm line at the top says when the next one comes. A card stays open until it is dealt with, also when the agent goes on writing in its thread. Two cards that ask the same become one. Your agents need no setup for this. [What your agents write](agents.md) says what becomes a card, and has a few lines for their instructions that make the cards exact.
 
-Open a card and you see the whole question with the conversation it comes from. When a card asks several things, you answer each on its own: take the answer the agent proposes, approve, write your own, or leave it open. One key takes every safe proposal at once, and your answers go back to the agent as one message.
+Open a card and you see the whole question with the conversation it comes from. **Approve default** sends what the agent proposes, at one press when that can be undone. Else you see the words before they go out, as with an answer of your own or **Not now**. When a card asks several things, you answer each on its own, and your answers go back to the agent as one message.
 
 Some agents ask with a form of T3. The card then has that form, with the agent's choices and what it says about each, and one press sends all answers. It closes once T3 is done with the question and says how that ended.
 
 An agent can also ask you to sign in somewhere, or for a key or a password. The card says what for and why, with a button that names the page it opens, the code for that page, and what T3 wants to have typed. You type it in T3. The alert on your phone names what it is for and never the link or the code, and Dusk stores neither.
 
-Every other card has a field for a reply. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread. A thread on another computer gets these in its own T3, and your files stay on the computer they are on.
+Every other card of an agent has a field for a reply. It takes text, files and pictures, and your voice. Next to it you choose another model or plan for the thread. A thread on another computer gets these in its own T3, and your files stay on the computer they are on.
 
 A reply to another computer waits in your browser while that computer is asleep or switched off. Once it is back, the reply goes out by itself. It does not when the question changed or was answered in the meantime. Dusk then says so and keeps your words.
+
+A card from a linked account, such as a review you were asked for on GitHub, has no reply field, because no agent waits for an answer. Its button opens it where it is.
 
 Tables, code, pictures and small web pages that an agent sends look as they should. Nothing in a message runs by itself. A web page opens in a closed frame that reaches no network, and a picture from the internet loads only when you ask for it.
 
