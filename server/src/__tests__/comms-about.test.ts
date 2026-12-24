@@ -518,6 +518,15 @@ describe('facts, calls and work', () => {
     ]);
   });
 
+  it('knows somebody apart who has only a draft so far', () => {
+    const one = chat('Building Site', ['Hello?']);
+    const other = draft('Building Site 14', 'The roof is done.', 3);
+    chat('Building Site 14', ['We agreed on Friday.'], { channel: 'Calls', state: 'waiting', waitReason: 'call', conversationKey: null });
+    store.replaceWorkstreams([thread('t1', 'Building Site 14: roof'), thread('t2', 'Building Site: fence', { lastActivityAt: at(5) })]);
+    expect([one, other].map((item) => about(item).work.map(({ title }) => title))).toEqual([['Building Site: fence'], ['Building Site 14: roof']]);
+    expect([one, other].map((item) => about(item).calls.last !== null)).toEqual([false, true]);
+  });
+
   it('finds the work of somebody who is known only from a call with the number of the meeting in its title', () => {
     store.replaceWorkstreams([thread('t1', 'Offer for Dana Reyes'), thread('t2', 'Dana Reyes 3: poster', { lastActivityAt: at(5) })]);
     store.replaceTrackerItems('linear', [issue('ST-1', 'Login', { assigneeName: 'Dana Reyes' })]);

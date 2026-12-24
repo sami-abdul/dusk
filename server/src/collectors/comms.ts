@@ -52,8 +52,10 @@ export function isOperatorSender(
     .trim().toLowerCase().replace(/\s+/g, ' ');
   const normDisplay = normalize(displayName);
   // Strip optional trailing parenthetical/bracket role labels (e.g. "Operator (Ops)") without ever
-  // matching a different person who shares only a first name or surname (e.g. "Jordan Kent").
-  const strippedRoleDisplay = normalize(normDisplay.replace(/\s*(?:\([^)]*\)|\[[^\]]*\])\s*$/g, ''));
+  // matching a different person who shares only a first name or surname (e.g. "Jordan Kent"), or one
+  // told apart by a number (e.g. "Operator (2)").
+  const strippedRoleDisplay = normalize(normDisplay.replace(/\s*(?:\([^)]*\)|\[[^\]]*\])\s*$/g,
+    (label) => (/\p{N}/u.test(label) && !/\p{L}/u.test(label) ? label : '')));
   return operatorNames.some((name) => {
     const normName = normalize(name);
     if (!normName) return false;

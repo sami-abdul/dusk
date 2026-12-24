@@ -192,7 +192,7 @@ function indexRows({ rows, personOf }: Seen): NonNullable<Seen['index']> {
     const { calls, fullNames } = workspaces.get(workspace) ?? { calls: [], fullNames: new Set<string>() };
     workspaces.set(workspace, { calls, fullNames });
     if (kind === 'call') calls.push(entry);
-    if (kind === 'chat' && !group && fullName) fullNames.add(fullName);
+    if (kind !== 'call' && !group && fullName) fullNames.add(fullName);
   }
   return { own: Map.groupBy(rows, ({ row }) => personOf.get(row.itemId)), workspaces };
 }

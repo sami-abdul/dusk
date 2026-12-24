@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { classifyStoredCommsItem, collectVaultComms, withOwnMessages } from '../collectors/comms.js';
+import { classifyStoredCommsItem, collectVaultComms, isOperatorSender, withOwnMessages } from '../collectors/comms.js';
 import { signedInAs, WhoIsMe } from '../comms/me.js';
 import { markOwnMessages, namesOf, type Me, type Who } from '../comms/own-messages.js';
 import { apiKeyVerdict, mailboxOwner } from '../connectors/api-keys.js';
@@ -63,6 +63,9 @@ describe('whose message it is', () => {
     // A longer name can be theirs, and a number makes it somebody else's.
     expect(theirs([say('Robin Hale 2')])).toEqual([]);
     expect(theirs([say('Robin Hale 2'), say('Robin Hale Moreno')])).toEqual(['Robin Hale Moreno']);
+    // So does the reader of a log, which knows a label by its brackets.
+    expect(['Robin Hale (Design)', 'Robin Hale [ext]', 'Robin Hale (2)', 'Robin Hale [2]'].filter((sender) => isOperatorSender(sender, ['Robin Hale'])))
+      .toEqual(['Robin Hale (Design)', 'Robin Hale [ext]']);
   });
 
   it('takes a longer name for nobody on a mail, which has an address and comes alone', () => {
