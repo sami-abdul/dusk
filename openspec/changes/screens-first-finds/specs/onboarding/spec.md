@@ -8,5 +8,5 @@ The card in setup's sample inbox SHALL be built as a card of the person's own in
 - **THEN** it lists two questions of the agent, each with its safe default, above the button that approves both
 
 #### Scenario: Teaching a rule
-- **WHEN** the person writes why a card did not need them and presses "Hide and remember"
+- **WHEN** the person writes why a card did not need them and presses "Remember and hide"
 - **THEN** the card says what their own inbox would do from then on, and that this was a sample and no rule was saved
