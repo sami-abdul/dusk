@@ -5,6 +5,7 @@ import { BRAND } from '@dusk/shared';
 import { DuskLogo } from '@/components/DuskLogo';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useTouchPrimary } from '@/hooks/use-touch-primary';
+import { useAgainWhenBack } from '@/lib/away';
 import { spring } from '@/lib/springs';
 import type { Saver } from '../whatsapp/WhatsAppSetupRow';
 import { ConnectorsStep } from './ConnectorsStep';
@@ -377,6 +378,7 @@ export function OnboardingFlow({
   loadScanRef.current = loadScan;
   /** "Scan again" and "Check again": the person wants to see what is in T3 now, plans included. */
   const readAgain = useCallback(() => void loadScan(true, false, true), [loadScan]);
+  useAgainWhenBack(flow.scan.status === 'error', readAgain);
   // A paired machine is still sending its threads, or is offline and may be back. Only while the import
   // or the tidying screen is open and waiting, setup reads again quietly, each read a second after the
   // last answer, for one minute of waiting. The server reads T3 again for each while a machine is

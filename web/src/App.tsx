@@ -1,5 +1,4 @@
 import {
-  lazy,
   Suspense,
   useCallback,
   useEffect,
@@ -25,6 +24,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { SignInPage } from '@/components/access/SignInPage';
+import { AwayStrip } from '@/components/away/AwayStrip';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { DuskLogo } from '@/components/DuskLogo';
@@ -51,16 +51,17 @@ import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useRefusal } from '@/hooks/useRefusal';
 import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
-import { useOffline } from '@/hooks/useServerReach';
 import { ApiError, api, isValidDashboardSnapshot } from '@/lib/api';
+import { useAgainWhenBack, useAway } from '@/lib/away';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
+import { useRememberDusk } from '@/lib/dusk-about';
 import { openThread } from '@/lib/environments-api';
 import {
+  followDusk,
   notifyLiveSnapshot,
   notifyTimelineUpdated,
   notifyWorkstreamsUpdated,
   SSE_HEARTBEAT_WATCHDOG_MS,
-  startManagedSseStream,
 } from '@/lib/live-events';
 import { FluidProvider } from '@/lib/fluid-provider';
 import {
@@ -80,41 +81,43 @@ import {
   isSnapshotStale,
 } from '@/lib/badges';
 import { areAllContextsHidden } from '@/lib/contexts-api';
+import { lazyPart, loadAhead } from '@/lib/chunk-recovery';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
+import { NoAnswerError } from '@/lib/reach';
 import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
 import { THEME_KEY } from '@/lib/theme';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
 
-// Lazy-load secondary views and on-demand dialogs to keep the initial Inbox bundle lightweight
-const WorkstreamsView = lazy(() =>
+// Secondary views and dialogs load after the Inbox, which keeps its own bundle light
+const WorkstreamsView = lazyPart(() =>
   import('@/components/WorkstreamsView').then((m) => ({ default: m.WorkstreamsView }))
 );
-const CommsView = lazy(() =>
+const CommsView = lazyPart(() =>
   import('@/components/CommsView').then((m) => ({ default: m.CommsView }))
 );
-const HealthView = lazy(() =>
+const HealthView = lazyPart(() =>
   import('@/components/HealthView').then((m) => ({ default: m.HealthView }))
 );
-const AutomationSettingsView = lazy(() =>
+const AutomationSettingsView = lazyPart(() =>
   import('@/components/AutomationSettingsView').then((m) => ({ default: m.AutomationSettingsView }))
 );
-const CommandPalette = lazy(() =>
+const CommandPalette = lazyPart(() =>
   import('@/components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
 );
-const ActivityDrawer = lazy(() =>
+const ActivityDrawer = lazyPart(() =>
   import('@/components/ActivityDrawer').then((m) => ({ default: m.ActivityDrawer }))
 );
-const NewWorkstreamModal = lazy(() =>
+const NewWorkstreamModal = lazyPart(() =>
   import('@/components/NewWorkstreamModal').then((m) => ({ default: m.NewWorkstreamModal }))
 );
-const ShortcutsModal = lazy(() =>
+const ShortcutsModal = lazyPart(() =>
   import('@/components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal }))
 );
 const NO_HEALTH: DashboardSnapshot['health'] = [];
 
-const OnboardingFlow = lazy(() =>
+const OnboardingFlow = lazyPart(() =>
   import('@/components/onboarding/OnboardingFlow').then((m) => ({ default: m.OnboardingFlow }))
 );
 
@@ -125,6 +128,8 @@ const BADGE_TONE_CLASS: Record<BadgeTone, string> = {
   cobalt: 'bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand)]/20',
 };
 
+/** The Inbox comes first. Then the rest loads, so every screen still opens when Dusk stops later. */
+const LOAD_AHEAD_MS = 2_000;
 const THEME_COLOR = { light: BRAND.theme.light.canvas, dark: BRAND.theme.dark.canvas } as const;
 
 function useIsDesktop(): boolean {
@@ -321,9 +326,18 @@ export function App() {
   );
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
-  const offline = useOffline(sseDisconnected);
   // On a phone an open card or conversation lies over the top bar and the tab bar
   const [barsCovered, setBarsCovered] = useState(false);
+  // Whether Dusk answers at all. When it does again, everything is loaded anew.
+  const away = useAway();
+  useRememberDusk(snapshot?.hostName, snapshot?.serverBootId);
+  const loaded = Boolean(snapshot);
+  useEffect(() => {
+    if (!loaded) return;
+    const timer = setTimeout(() => void loadAhead(), LOAD_AHEAD_MS);
+    return () => clearTimeout(timer);
+  }, [loaded]);
+  useAgainWhenBack(true, () => void (loaded && loadAhead()));
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [newWorkstreamOpen, setNewWorkstreamOpen] = useState(false);
@@ -498,6 +512,8 @@ export function App() {
     refreshProviderCatalog(true);
   }, [authRequired, authNonce, refreshProviderCatalog]);
 
+  useAgainWhenBack(true, refreshProviderCatalog);
+
   useEffect(() => {
     if (!authRequired && (view === 'settings' || newWorkstreamOpen)) {
       refreshProviderCatalog(true);
@@ -552,7 +568,7 @@ export function App() {
           if (err instanceof ApiError && err.status === 401) {
             markSnapshotDelivered();
             setError(null);
-          } else if (!receivedSse && !hasSnapshotRef.current) {
+          } else if (!receivedSse && !hasSnapshotRef.current && !(err instanceof NoAnswerError)) {
             if (bootStallTimer !== null) {
               window.clearTimeout(bootStallTimer);
               bootStallTimer = null;
@@ -564,7 +580,7 @@ export function App() {
 
     void loadSnapshot(snapshotController.signal);
 
-    const stopSse = startManagedSseStream({
+    const stopSse = followDusk({
       url: '/api/events',
       watchdogMs: SSE_HEARTBEAT_WATCHDOG_MS,
       onFetchSnapshot: () => loadSnapshot(),
@@ -753,7 +769,7 @@ export function App() {
   const handleSync = useCallback(async () => {
     setSyncing(true);
     try {
-      const snap = await api.syncNow();
+      const snap = await api.syncNow({ everything: true });
       setSnapshot(snap);
       refreshProviderCatalog(true);
       toast.success('Synced live state');
@@ -891,7 +907,7 @@ export function App() {
       <span className="truncate text-[14px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
         {BRAND.name}
       </span>
-      {sseDisconnected && !authRequired && (
+      {sseDisconnected && !away && !authRequired && (
         <span
           data-reconnecting
           className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--u-high-soft)] px-2 py-0.5 text-[10.5px] text-[var(--u-high-ink)]"
@@ -1122,13 +1138,11 @@ export function App() {
                   <p>
                     {/incomplete or malformed/i.test(error)
                       ? `Could not load ${BRAND.name}: the server returned an unexpected response while starting up. Please retry.`
-                      : /failed to fetch|networkerror|load failed|network request failed/i.test(error)
-                        ? `Could not reach ${BRAND.name}. Check that the server is running and retry.`
-                        : /^HTTP\s*50[234]\b/i.test(error)
-                          ? `${BRAND.name} is temporarily unavailable. Please retry in a moment.`
-                          : /^HTTP\s*5\d\d\b/i.test(error)
-                            ? `${BRAND.name} hit a temporary server error while loading. Please retry.`
-                            : `Could not connect to ${BRAND.name}: ${error}`}
+                      : /^HTTP\s*50[234]\b/i.test(error)
+                        ? `${BRAND.name} is temporarily unavailable. Please retry in a moment.`
+                        : /^HTTP\s*5\d\d\b/i.test(error)
+                          ? `${BRAND.name} hit a temporary server error while loading. Please retry.`
+                          : `Could not connect to ${BRAND.name}: ${error}`}
                   </p>
                   <div className="flex justify-center">
                     <Button
@@ -1149,7 +1163,7 @@ export function App() {
               </div>
             ) : !snapshot ? (
               <AppBootSkeleton
-                stalled={bootStalled}
+                stalled={bootStalled && !away}
                 onRetry={() => {
                   setBootStalled(false);
                   setError(null);
@@ -1171,10 +1185,8 @@ export function App() {
                 onOpenHealth={() => setView('health')}
                 onOpenTidyingPlan={openTidyingPlan}
                 onBusyChange={setInboxBusy}
-                sseDisconnected={sseDisconnected}
                 providerCatalog={providerCatalog}
                 onRefreshCatalog={refreshProviderCatalog}
-                onRetryConnection={() => void handleSync()}
                 connectorNudges={connectorNudges}
                 onOpenComms={handleJumpToComms}
                 onOpenConnectors={openConnectors}
@@ -1202,7 +1214,7 @@ export function App() {
                     onSnapshot={setSnapshot}
                     onBusyChange={setCommsBusy}
                     nowMs={clockMs}
-                    offline={offline}
+                    offline={away !== null}
                     syncing={syncing}
                     onSync={() => void handleSync()}
                     onWorkspaceFilter={setWorkspaceFilter}
@@ -1435,6 +1447,7 @@ export function App() {
           </>
         )}
       </div>
+      <AwayStrip hasState={Boolean(snapshot) && !authRequired} />
     </FluidProvider>
   );
 }

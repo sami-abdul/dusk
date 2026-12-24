@@ -1,4 +1,5 @@
 import { pr11Api } from './pr11-api';
+import { NoAnswerError, reach } from './reach';
 import type { DecisionSelection, HealthResponse } from '@dusk/shared';
 import { BRAND, KEEP_NOTHING_HEADER, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
@@ -47,9 +48,9 @@ export class ApiError extends Error {
   }
 }
 
-/** Why a call failed, as a sentence. A call that got no answer has only the browser's words for it. */
+/** Why a call failed, as a sentence. The browser's own words for a failure are not one. */
 export function failureText(err: unknown): string {
-  const message = err instanceof Error && !(err instanceof TypeError) ? err.message : '';
+  const message = err instanceof NoAnswerError || (err instanceof Error && !(err instanceof TypeError)) ? err.message : '';
   if (/^HTTP \d+$/.test(message)) return `${BRAND.name} answered with an error, ${message}.`;
   return message || `${BRAND.name} did not answer.`;
 }
@@ -261,7 +262,7 @@ export function assertStartThreadResult<
 }
 
 export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await reach(url, {
     credentials: 'same-origin',
     ...init,
     headers: {
@@ -395,8 +396,9 @@ export const api = {
     apiFetch<DashboardSnapshot>('/api/snapshot', signal ? { signal } : undefined).then(
       assertSnapshotResult
     ),
-  syncNow: () =>
-    apiFetch<DashboardSnapshot>('/api/sync', { method: 'POST', body: '{}' }).then(
+  /** With `everything`, T3's threads are read again even where T3 says nothing changed. */
+  syncNow: (options: { everything?: boolean } = {}) =>
+    apiFetch<DashboardSnapshot>('/api/sync', { method: 'POST', body: JSON.stringify(options) }).then(
       assertSnapshotResult
     ),
 

@@ -1,6 +1,6 @@
 import { EnvironmentsMapView } from '@/components/environments/EnvironmentsMapView';
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/tabs';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -34,6 +34,8 @@ import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import type { RenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { api, ApiError, formatLocalTime, formatRelativeTime } from '@/lib/api';
+import { useAgainWhenBack } from '@/lib/away';
+import { lazyPart } from '@/lib/chunk-recovery';
 import { pr11Api } from '@/lib/pr11-api';
 import { SETTINGS_AUTOMATION_TAB } from '@dusk/shared';
 import type {
@@ -48,11 +50,11 @@ import type { DashboardSnapshot } from '@/lib/types';
 import { sectionFromLocation, SETTINGS_SECTIONS, type SettingsSectionId } from '@/lib/location-links';
 import { cn } from '@/lib/utils';
 
-const ConnectorsView = lazy(() =>
+const ConnectorsView = lazyPart(() =>
   import('@/components/connectors/ConnectorsView').then((m) => ({ default: m.ConnectorsView }))
 );
 
-const AboutSection = lazy(() =>
+const AboutSection = lazyPart(() =>
   import('@/components/settings/AboutSection').then((m) => ({ default: m.AboutSection }))
 );
 
@@ -91,7 +93,8 @@ const RUN_STATUS_META: Record<AutomationRunStatus, { label: string; tone: Tone }
 export const SETTINGS_SLOW_READ_MS = 15_000;
 
 type PendingSave = { patch: AutomationSettingsPatch; retry: () => void };
-type SettingsNotice = { message: string; retry?: () => void };
+/** `unread` says that the settings could not be read, so `retry` reads them again and saves nothing. */
+type SettingsNotice = { message: string; retry?: () => void; unread?: boolean };
 type SettingsMutation = AutomationSettingsPatch | 'run';
 
 interface ActiveWrite {
@@ -276,6 +279,7 @@ async function loadAutomationSettings(
         ? `Could not confirm the save. Showing the last known settings. Retry to check the server. ${detail}`
         : `Could not load automation settings. ${detail}`,
       retry: () => void loadAutomationSettings(pending),
+      unread: true,
     });
     reconcileSupersededIfSettled();
   }
@@ -467,6 +471,7 @@ export function AutomationSettingsView({
   const [notice, setNotice] = useState<SettingsNotice | null>(null);
   const [slowLoad, setSlowLoad] = useState(false);
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => snapshotBusyKeys());
+  useAgainWhenBack(Boolean(notice?.unread), () => notice?.retry?.());
   // The plans are brought into view once: another tab and back mounts them again, and must not scroll.
   const [leftPlans, setLeftPlans] = useState(false);
   const loading = !settings && !notice;

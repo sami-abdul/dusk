@@ -4,6 +4,7 @@ import { useSignInChanges } from '@/components/access/usePhoneCode';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { restartWithToast } from '@/components/restart/restart-toast';
 import { letInByCode } from '@/lib/access-api';
+import { useAgainWhenBack } from '@/lib/away';
 import { onboardingApi } from './onboarding-api';
 import type { OnboardingFinish, OnboardingMode, OnboardingStateDto } from './onboarding-types';
 
@@ -48,6 +49,8 @@ export interface OnboardingController {
 export function useOnboardingController({ enabled }: { enabled: boolean }): OnboardingController {
   const [state, setState] = useState<OnboardingStateDto | null>(null);
   const [mode, setMode] = useState<OnboardingMode | null>(null);
+  const [unread, setUnread] = useState(false);
+  const [reads, setReads] = useState(1);
   const stateRef = useRef(state);
   stateRef.current = state;
 
@@ -58,18 +61,22 @@ export function useOnboardingController({ enabled }: { enabled: boolean }): Onbo
     onboardingApi.getState().then(
       (next) => {
         if (cancelled) return;
+        setUnread(false);
         setState(next);
         setMode((current) => current ?? initialMode(next, preview, letInByCode()));
       },
       () => {
+        if (cancelled) return;
+        setUnread(true);
         // Without its state, onboarding stays closed unless a replay was asked for.
-        if (!cancelled && preview) setMode((current) => current ?? 'preview');
+        if (preview) setMode((current) => current ?? 'preview');
       }
     );
     return () => {
       cancelled = true;
     };
-  }, [enabled]);
+  }, [enabled, reads]);
+  useAgainWhenBack(unread, () => setReads((n) => n + 1));
 
   // Once a phone is signed in, wherever its code was shown, the reminder has nothing left to say.
   useSignInChanges(() => {

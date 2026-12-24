@@ -458,8 +458,9 @@ export const healthResponseSchema = z.object({
 
 // ---- Requests that act on cards and drafts ----
 
-/** T3 names a message by the agent and the turn that wrote it, so its IDs are long. */
-const askMessageId = z.string().max(512).nullable();
+/** An ID that T3 made. It names a message by the agent and the turn that wrote it, and is known to reach 574 characters. */
+const t3Id = z.string().max(4096);
+const askMessageId = t3Id.nullable();
 /** A paired machine's card is named by its machine, its thread and its ask, with T3's ID of each. */
 const cardId = z.string().min(1).max(1400);
 
@@ -484,7 +485,7 @@ export const cardReplyRequestSchema = z.object({
   confirmSent: z.boolean().optional().default(false),
   confirmNotDelivered: z.boolean().optional().default(false),
   /** After a `later_activity` answer: the ID of the newest later message the person saw. */
-  sendAnyway: z.string().min(1).max(4096).optional(),
+  sendAnyway: t3Id.min(1).optional(),
   lane: z.enum(['min', 'max']).nullable().optional(),
   expectedAskMessageId: askMessageId.optional(),
   expectedQuestionsHash: z.string().min(1).max(128).nullable().optional(),
@@ -615,12 +616,12 @@ export const commsActionRequestSchema = z.object({
   expectedBodyHash: z.string().min(1).max(128).optional(),
   expectedContact: z.string().max(256).nullable().optional(),
   expectedChannel: z.string().max(128).nullable().optional(),
-  expectedEventId: z.string().max(256).nullable().optional(),
+  expectedEventId: t3Id.nullable().optional(),
   expectedLastInboundAt: z.string().max(128).nullable().optional(),
   clientRequestId: z.string().min(1).max(128).optional(),
   confirmNotDelivered: z.boolean().optional().default(false),
   /** After a `later_activity` answer: the ID of the newest later message the person saw. */
-  sendAnyway: z.string().min(1).max(4096).optional(),
+  sendAnyway: t3Id.min(1).optional(),
 });
 
 export { LATER_ACTIVITY_CODE } from './later-activity.js';
