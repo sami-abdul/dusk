@@ -791,7 +791,7 @@ describe('Dismiss in Comms', () => {
           { id: 'mail-1', sender: 'Dana Reyes', text: 'Can you confirm?', sentAt: '2026-12-24T10:00:00.000Z', isOperator: false },
         ],
         linkedReply: {
-          connectorId: 'outlook',
+          connectorId: 'outlook-zoho',
           generation: 1,
           recipient: 'dana@example.test',
           subject: 'Confirm',
