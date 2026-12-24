@@ -1449,7 +1449,7 @@ async function main() {
       const movePayments = async (group, id) => {
         await cdp.pointerClick(`${PAYMENTS} .work-name`, 'Payments');
         await cdp.press('g');
-        await cdp.waitFor(`Boolean(document.activeElement?.closest('[data-work-menu="move"]'))`, 'the groups, with the caret in their search');
+        await cdp.waitFor(`document.activeElement?.matches('[data-work-menu="move"] input') ?? false`, 'the groups, with the caret in their search');
         await cdp.type(group);
         await cdp.press('Enter');
         await until(`${PAYMENTS_GROUP} === ${q(id)}`, `Payments moves to ${group}`);
