@@ -502,6 +502,17 @@ function assignDefaults(entries: Entry[], given: Entry[]): (string | null)[] {
   return entries.map(() => all);
 }
 
+/**
+ * The same with an order above the points in front. An agent counts its defaults by the points, so the order has none, unless there
+ * is one for it as well or one stands for all of them.
+ */
+function withOrder(order: Entry[], entries: Entry[], given: Entry[]): (string | null)[] {
+  if (order.length && given.length === entries.length + 1) return assignDefaults([...order, ...entries], given);
+  const each = assignDefaults(entries, given);
+  const isForAll = each.every((one) => one === asOneText(given)) && !(given.length === entries.length && given[0].number !== null);
+  return [...order.map(() => (isForAll ? each[0] : null)), ...each];
+}
+
 interface Points extends Omit<ClosingPair, 'defaults' | 'rest'> {
   /** The rows below its last default that belong to none of its questions. */
   rest: ClosingRow[];
@@ -580,11 +591,13 @@ function readList(line: string, below: ClosingRow[]): Points {
     };
   }
   // Among points that ask, an order above them is an ask of its own. Numbers below it would count without it.
-  if (each && /[.!]$/.test(lead) && mayAsk(lead) && !isHeading && entries.every((entry) => entry.number === null)) {
-    entries.unshift({ number: null, words: lead, more: [], beside: [], own: null });
+  const order: Entry[] = each && /[.!]$/.test(lead) && mayAsk(lead) && !isHeading && entries.every((entry) => entry.number === null)
+    ? [{ number: null, words: lead, more: [], beside: [], own: null }] : [];
+  const defaultOf = withOrder(order, entries, given);
+  if (order.length) {
+    entries.unshift(...order);
     lead = '';
   }
-  const defaultOf = assignDefaults(entries, given);
   // One that goes only to points with a default of their own stands below the first of them.
   const taken = new Set(entries.flatMap((entry, i) => (entry.own === null ? [defaultOf[i]] : [])));
   const spare = entries.map((_, i) => (defaultOf[i] && !taken.has(defaultOf[i]) && defaultOf.indexOf(defaultOf[i]) === i ? [`Default: ${defaultOf[i]}`] : []));
