@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { connect, createServer as createTcpServer, type AddressInfo, type Socket } from 'node:net';
 import path from 'node:path';
@@ -17,7 +17,8 @@ import { COMMAND, LIVE_STATES, SCOPE_FOR, SETTINGS, SHELL, THREAD, WATCH, fits, 
  * - A code T3 makes for a linked machine allows at most what the asking session may do.
  * - A session's token says in plain sight which session it is. T3 cannot end one on a linked machine.
  * - The `t3` command makes codes and sessions in T3's own data, so the server knows them at once. It
- *   ends any session of its own T3, also while that T3 is closed.
+ *   ends any session of its own T3, also while that T3 is closed. A server that runs then closes the
+ *   sockets of that session, within a second.
  *
  * A test says only what it is about. The stand-in fills in the rest as T3 does, and refuses to send
  * what T3 never sends. A message a test puts into a row of the list goes into its thread, where T3
@@ -237,6 +238,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     const scopes = own ? null : fromCommand('session', token);
     return own ?? (token && scopes?.length ? { token, scopes, expiresAt: Date.now() + 60_000, sessionId: token.replace('token-', '') } : undefined);
   };
+  /** T3 closes the sockets of a session that is over, whoever ended it. */
+  const hangUp = () => { for (const [client, { asking }] of lines) if (!sessionOf(asking.token)) client.close(1000); };
   const describe = () => ({
     environmentId: id, label: state.label, platform: { os: 'linux', arch: 'x64', machine: 'desktop' }, serverVersion: '0.1.17',
     orchestrationProtocolVersion: 2, ...(state.capabilities ? { capabilities: state.capabilities } : {}),
@@ -295,7 +298,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       const { sessionId } = JSON.parse(body);
       const ended = sessions.findIndex((one) => one.sessionId === sessionId);
       if (ended >= 0) sessions.splice(ended, 1);
-      for (const [client, line] of lines) if (line.asking.sessionId === sessionId) client.terminate();
+      hangUp();
       return respond({ revoked: ended >= 0 });
     }
     if (req.url === '/api/connect/link-state') {
@@ -660,9 +663,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     },
     /** Ends every session, as removing the clients in T3 does. */
     endSessions() {
-      sessions.length = 0;
-      sessions.push(session());
-      for (const client of ws.clients) client.terminate();
+      sessions.splice(0, sessions.length, session());
+      hangUp();
     },
     /** Links to another stand-in at these addresses, with full access unless a test says otherwise. */
     linkTo(peer: Peer, urls: string[], more: Partial<Link> = {}) {
@@ -674,6 +676,8 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       data = folder;
       mkdirSync(folder, { recursive: true });
       saveLinks();
+      const watcher = watch(folder, hangUp);
+      cleanup.push(() => watcher.close());
     },
     /** Whether a session still works. */
     knows: (given: Pick<Session, 'token'>) => live().some((s) => s.token === given.token),

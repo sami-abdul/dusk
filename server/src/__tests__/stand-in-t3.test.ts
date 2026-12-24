@@ -1,6 +1,10 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ask, date, row, standInT3 } from './stand-in-t3.js';
-import { SHELL, WATCH, contract, type T3UnderTest } from './t3-contract.js';
+import { ask, date, installCommand, row, standInT3 } from './stand-in-t3.js';
+import { SHELL, WATCH, contract, onLine, type T3UnderTest } from './t3-contract.js';
 
 /*
  * The other tests talk to a stand-in for T3. Here it answers the same list of checks as real T3
@@ -28,6 +32,20 @@ async function underTest(): Promise<T3UnderTest> {
 describe('The stand-in answers as T3 does', () => {
   // Some checks let an agent work for seconds, as long as a real T3 on a busy computer needs.
   for (const { name, check } of contract) it(name, async () => check(await underTest()), 20_000);
+
+  it('ends a session, and its socket, for the `t3` command', async () => {
+    const [t3, root] = [await standInT3('laptop', cleanup), mkdtempSync(path.join(os.tmpdir(), 'stand-in-'))];
+    cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+    const command = path.join(root, 't3');
+    installCommand(t3, command, path.join(root, 'args'));
+    const { auth } = t3;
+    await onLine(t3, auth.token, async (line) => {
+      await line.value('server.getConfig');
+      execFileSync(command, ['auth', 'session', 'revoke', auth.sessionId]);
+      await line.until('the end of the socket', () => line.closed);
+    });
+    expect(t3.knows(auth)).toBe(false);
+  });
 });
 
 describe('The stand-in sends nothing that T3 never sends', () => {

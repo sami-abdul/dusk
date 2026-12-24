@@ -20,8 +20,8 @@ Asked of 0.1.17 and 0.1.18-nightly.20261223, which gave the same answers. Where 
 - `/oauth/token` takes a code once. A wrong or used one gives 401, `auth_invalid`, `invalid_credential`. A client that asks for more scopes than the code has gets 200 and only the scopes of the code. Only a request for nothing but scopes the code lacks is refused: 400, `invalid_request`, `scope_not_granted`. A session lasts 30 days.
 - `/api/auth/session` always answers 200, with `authenticated: false` when the token is not good.
 - A socket ticket is good for five minutes and for more than one socket. Without a token it is refused with 401.
-- `/api/auth/clients/revoke` needs `access:write`: 403, `insufficient_scope`, and `requiredScope` names it. It ends the open sockets of that session too.
-- A session that is over closes its sockets at that moment, with 1000. Then `/api/auth/session` says `authenticated: false`, a ticket is refused with 401 and `credentialFailureReason: session_expired`, and a ticket from before opens nothing.
+- `/api/auth/clients/revoke` needs `access:write`: 403, `insufficient_scope`, and `requiredScope` names it.
+- The sockets of a session that is over close with 1000: at once when it ran out or was ended over HTTP, within a second when T3's own command ended it. Then `/api/auth/session` says `authenticated: false`, a ticket is refused with 401 and `session_expired` or `session_revoked` as its `credentialFailureReason`, and a ticket from before opens nothing.
 - The socket refuses a wrong ticket with 401, and another protocol or none with 426, `orchestration_protocol_incompatible`.
 
 ### Methods and what they need

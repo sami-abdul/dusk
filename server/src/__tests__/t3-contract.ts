@@ -235,7 +235,8 @@ const GRANT = {
   client_label: 'Contract', client_device_type: 'desktop',
 };
 
-async function http(t3: T3UnderTest, path: string, { token, form, json, method = form || json ? 'POST' : 'GET' }:
+type Address = Pick<T3UnderTest, 'origin'>;
+async function http(t3: Address, path: string, { token, form, json, method = form || json ? 'POST' : 'GET' }:
   { token?: string; form?: Record<string, string>; json?: object; method?: string } = {}) {
   const answer = await fetch(t3.origin + path, {
     method, body: form ? new URLSearchParams(form) : json && JSON.stringify(json), signal: AbortSignal.timeout(15_000),
@@ -268,9 +269,9 @@ function session(t3: T3UnderTest, ...scopes: string[]) {
   return held.get(key)!;
 }
 
-const ticketFor = (t3: T3UnderTest, token?: string) => http(t3, '/api/auth/websocket-ticket/rpc', { token, method: 'POST' });
+const ticketFor = (t3: Address, token?: string) => http(t3, '/api/auth/websocket-ticket/rpc', { token, method: 'POST' });
 
-function socketUrl(t3: T3UnderTest, ticket: string, protocol = '2') {
+function socketUrl(t3: Address, ticket: string, protocol = '2') {
   const url = new URL('/ws', t3.origin.replace(/^http/, 'ws'));
   for (const [key, value] of Object.entries({ wsTicket: ticket, orchestrationProtocol: protocol, clientSurface: 'web' })) {
     if (value) url.searchParams.set(key, value);
@@ -364,7 +365,7 @@ class Line {
 }
 
 /** Runs `use` on a socket of its own and closes it. */
-async function onLine<T>(t3: T3UnderTest, token: string, use: (line: Line) => Promise<T>, { acknowledges = true } = {}): Promise<T> {
+export async function onLine<T>(t3: Address, token: string, use: (line: Line) => Promise<T>, { acknowledges = true } = {}): Promise<T> {
   const dialled = await dial(socketUrl(t3, (await ticketFor(t3, token)).data.ticket));
   assert.ok('socket' in dialled, `the socket opens${'status' in dialled ? `, and is not refused with ${dialled.status}: ${JSON.stringify(dialled.data).slice(0, 300)}` : ''}`);
   const line = new Line(dialled.socket, acknowledges);
@@ -488,6 +489,7 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
     async check(t3) {
       const [mine, manager] = [await pair(t3, READ), await session(t3, READ, 'access:write')];
       const { sessionId } = (await http(t3, '/api/auth/session', { token: mine })).data;
+      const { ticket } = (await ticketFor(t3, mine)).data;
       const end = (token: string) => http(t3, '/api/auth/clients/revoke', { token, json: { sessionId } });
       const refused = await end(mine);
       assert.deepEqual([refused.status, refused.data.code, refused.data.requiredScope], [403, 'insufficient_scope', 'access:write']);
@@ -498,6 +500,8 @@ export const contract: { name: string; check(t3: T3UnderTest): Promise<void> }[]
       });
       assert.equal((await http(t3, '/api/auth/session', { token: mine })).data.authenticated, false);
       assert.equal((await ticketFor(t3, mine)).status, 401);
+      const late = await dial(socketUrl(t3, ticket));
+      assert.ok('status' in late && late.status === 401, 'a ticket from before opens nothing');
     },
   },
   {
