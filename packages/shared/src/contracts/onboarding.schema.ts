@@ -66,11 +66,6 @@ export const onboardingPreferencesRecordSchema = z.object({
     urgentFailures: z.boolean(),
     routineAgentTurnsMuted: z.boolean(),
   }),
-  workspaceOverrides: z.array(z.object({
-    clusterId: z.string(),
-    label: z.string().optional(),
-    mergeInto: z.string().optional(),
-  })),
 }) satisfies z.ZodType<OnboardingPreferences>;
 
 export const onboardingStateSchema = z.object({

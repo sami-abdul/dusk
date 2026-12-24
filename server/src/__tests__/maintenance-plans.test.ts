@@ -120,6 +120,18 @@ describe('tidying plan at run time', () => {
     expect(store.getCardById(PLAN_CARD_ID)).toMatchObject({ status: 'done', resolutionNote: 'recovered_automatically' });
   });
 
+  it('raises that card again for the next outage, also when the person was done with the one before', async () => {
+    let room = false;
+    const { automation, store } = setup(() => [limits('claude-main', room ? 40 : 100), limits('codex-main', 100)]);
+    automation.update({ provider: 'claude-main', model: 'small-haiku' }, { profile: t3ProfileOnDisk(config()) });
+    await automation.choosePlan();
+    store.updateCardStatus(PLAN_CARD_ID, 'done', { resolutionNote: 'marked_done_in_inbox' });
+    await automation.choosePlan();
+    expect(store.getCardById(PLAN_CARD_ID)?.status).toBe('done');
+    for (room of [true, false]) await automation.choosePlan();
+    expect(store.getCardById(PLAN_CARD_ID)?.status).toBe('open');
+  });
+
   it('speaks of plans only, never of the rules that run without one', async () => {
     let state = [limits('claude-main', 70), limits('codex-main', 20)];
     const { automation, store } = setup(() => state);
@@ -186,15 +198,40 @@ describe('tidying plan at run time', () => {
     const saved = JSON.parse(store.getMeta('automation_settings')!);
     store.setMeta('automation_settings', JSON.stringify({
       ...saved, tasks: saved.tasks.map((task: object) => ({ ...task, lastSummary: ran })),
-      recentRuns: [{ id: 'a', summary: ran }, { id: 'b', summary: null }, { id: 'c', summary: 'Closed 1 superseded or resolved cards.' }],
+      recentRuns: [
+        { taskId: 'reconcile_cards', taskLabel: 'Reconcile open cards', summary: ran },
+        { taskId: 'reconcile_cards', taskLabel: 'Reconcile open cards', summary: null },
+        { taskId: 'reconcile_cards', taskLabel: 'Reconcile open cards', summary: 'Closed 1 superseded or resolved cards.' },
+        { taskId: 'reconcile_comms', taskLabel: 'Reconcile comms waiting list', summary: 'Cleared 0 conversations from the reply queue.' },
+        { taskId: 'triage_degraded_health', taskLabel: 'Triage degraded health checks', summary: 'Filed 0 urgent alerts. Resolved 0 recovered alerts.' },
+        { taskId: 'triage_degraded_health', taskLabel: 'Triage degraded health checks', summary: 'Filed 1 urgent alerts. Resolved 2 recovered alerts.' },
+        { taskId: 'summarize_comms', taskLabel: 'Summarize who waits', summary: 'Wrote 1 summary of who waits.' },
+        { taskId: 'reconcile_cards', taskLabel: 'Reconcile open cards', summary: 'Reconcile open cards is already running.' },
+        { taskId: 'summarize_comms', taskLabel: 'Summarize who waits', summary: 'Summarize who waits failed.' },
+        // Two that stopped early, so that nothing was found says nothing.
+        { taskId: 'reconcile_cards', taskLabel: 'Reconcile open cards', summary: 'Closed 0 superseded or resolved cards.', error: 'The automation provider failed or timed out.' },
+        { taskId: 'reconcile_comms', taskLabel: 'Reconcile comms waiting list', summary: 'Cleared 0 conversations from the reply queue. No plan is picked for this T3 profile, so only the fixed rules ran.' },
+      ],
       providerNote: `No T3 subscription can tidy right now, so only the fixed rules run. ${BRAND.name} shows a card in Needs You until a plan can.`,
     }));
 
     const next = setup(plans, store).automation;
     const { providerNote, recentRuns, tasks } = next.settings;
     expect(providerNote).toBe(NONE_NOTE);
-    const today = 'Closed 2 superseded or resolved cards. The plan was no longer picked, so nothing more was sent to a model.';
-    expect(recentRuns.map((run) => run.summary)).toEqual([today, null, 'Closed 1 superseded or resolved cards.']);
+    const today = 'Cleared 2 old asks. The plan was no longer picked, so nothing more was sent to a model.';
+    expect(recentRuns.map(({ taskLabel, summary }) => [taskLabel, summary])).toEqual([
+      ['Clear old asks', today],
+      ['Clear old asks', null],
+      ['Clear old asks', 'Cleared 1 old ask.'],
+      ['Clear answered conversations', 'No answered conversations to clear.'],
+      ['Watch tools and sign-ins', 'Nothing new with your tools and sign-ins.'],
+      ['Watch tools and sign-ins', 'Added 1 card about your tools and sign-ins. Closed 2 cards about what works again.'],
+      ['Summarize who waits', 'Wrote 1 summary of who waits.'],
+      ['Clear old asks', '“Clear old asks” is running already.'],
+      ['Summarize who waits', '“Summarize who waits” did not finish.'],
+      ['Clear old asks', null],
+      ['Clear answered conversations', 'The plan was no longer picked, so nothing more was sent to a model.'],
+    ]);
     expect(tasks[0].lastSummary).toBe(today);
     expect(store.getCardById(PICK_CARD_ID)).toMatchObject({ status: 'open', summary: WAITING_NOTE, body: `${WAITING_NOTE}\n\nOpen Settings.` });
     const closed = store.getCardById(PLAN_CARD_ID)!;
@@ -219,6 +256,7 @@ describe('tidying plan at run time', () => {
       ['The model returned an invalid structured response.', 'The answer of the plan could not be read.'],
       ['The selected automation provider is unavailable or unsupported.', 'Tidying could not start this plan. Check it in T3, or pick another plan.'],
       ['Automation was interrupted.', 'Tidying was stopped before it was done.'],
+      ['The task could not finish.', 'It stopped with an error. The next run tries again.'],
       ['This Codex uses a model provider or address that tidying cannot use. Pick another subscription.',
         'This Codex uses a model provider or address that tidying cannot use. Pick another plan.'],
     ];
@@ -438,7 +476,8 @@ describe('the room of the model tidying would run', () => {
     expect(await automation.choosePlan()).toMatchObject({ provider: '' });
     expect(store.getCardById(PLAN_CARD_ID)?.summary).toContain('Claude is out of room for the model you picked');
     expect(store.getCardById(PLAN_CARD_ID)).toMatchObject({
-      body: expect.stringContaining('Another model of Claude has room. Open Settings, then '), metadata: { settingsTarget: 'tidying-plan' },
+      body: expect.stringMatching(/Another model of Claude has room\.$/),
+      metadata: { alert: { fix: { text: 'Pick another model', to: 'tidying-plan' } } },
     });
     // Nobody picked a model on a plan that tidying does not run on.
     automation.update({ provider: 'codex-main', model: 'gpt-6.3-astra' }, { profile: t3ProfileOnDisk(config()) });
@@ -446,7 +485,7 @@ describe('the room of the model tidying would run', () => {
     expect(await automation.choosePlan()).toMatchObject({ provider: '' });
     expect(store.getCardById(PLAN_CARD_ID)?.summary).toContain('Claude is out of room; Codex is signed out in T3.');
     expect(store.getCardById(PLAN_CARD_ID)?.body).toContain('Fix one of them in T3, or wait until one has room again.');
-    expect(store.getCardById(PLAN_CARD_ID)?.metadata.settingsTarget).toBeUndefined();
+    expect(store.getCardById(PLAN_CARD_ID)?.metadata.alert).toMatchObject({ fix: { text: 'See your plans' } });
     opus = 0;
     // The full week of a model that is not picked stops nothing, and the pick closes the card at once.
     automation.update({ provider: 'claude-main', model: 'claude-opus-5-6' }, { profile: t3ProfileOnDisk(config()) });

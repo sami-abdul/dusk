@@ -18,7 +18,8 @@ export type ServiceProblem =
   | 'return_address' | 'unexpected' | 'no_such_tool' | 'tool_failed' | 'too_many' | 'no_site' | 'gone';
 
 export class ServiceError extends Error {
-  constructor(readonly problem: ServiceProblem, readonly retryAfterMs: number | null = null) {
+  /** `answered`: the service did answer, with a fault of its own. */
+  constructor(readonly problem: ServiceProblem, readonly retryAfterMs: number | null = null, readonly answered = false) {
     super(`The service call ended with: ${problem}`);
     this.name = 'ServiceError';
   }
@@ -107,7 +108,7 @@ export function retryAfterMs(headers: Headers, nowMs: number): number | null {
 export function statusProblem(answer: CallAnswer, nowMs: number): ServiceError | null {
   const { status } = answer;
   if (status === 429) return new ServiceError('busy', retryAfterMs(answer.headers, nowMs));
-  if (status === 408 || status === 425 || status >= 500) return new ServiceError('unreachable', retryAfterMs(answer.headers, nowMs));
+  if (status === 408 || status === 425 || status >= 500) return new ServiceError('unreachable', retryAfterMs(answer.headers, nowMs), true);
   if (status >= 300 && status < 400) return new ServiceError('unexpected');
   return null;
 }

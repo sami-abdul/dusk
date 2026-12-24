@@ -113,14 +113,6 @@ The code that a phone scans follows the construction of this generator.
 - Source: <https://www.nayuki.io/page/qr-code-generator-library>
 - Files: `server/src/access/qr.ts`
 
-### OpenSpec
-
-Instructions for coding agents that work on this project. The app does not use them.
-
-- Licence: MIT License. Copyright (c) 2025 FISSION AI INC
-- Source: <https://github.com/Fission-AI/OpenSpec>
-- Files: `.agents/skills/`, `.claude/skills/`, `.claude/commands/opsx/`
-
 ## Fetched by an install
 
 ### Geist and Geist Mono

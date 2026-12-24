@@ -2,7 +2,7 @@
 
 import { z } from 'zod';
 import type {
-  TrackerIssue, TrackerPullRequest, TrackerSnapshot, TrackerWorkstream, WorkstreamContextUpdate,
+  TrackerIssue, TrackerPullRequest, TrackerReading, TrackerSnapshot, TrackerWorkstream, WorkstreamContextUpdate,
   WorkstreamsUpdatedEvent,
 } from './workstreams.js';
 
@@ -35,6 +35,7 @@ export const trackerIssueSchema = z.object({
   assigneeName: z.string().nullable(),
   labels: z.array(z.string()),
   updatedAt: z.string().nullable(),
+  dueDate: z.string().nullable(),
   pullRequests: z.array(trackerPullRequestSchema),
 }) satisfies z.ZodType<TrackerIssue>;
 
@@ -51,12 +52,15 @@ export const trackerWorkstreamSchema = z.object({
   unmatchedPrs: z.array(trackerPullRequestSchema),
 }) satisfies z.ZodType<TrackerWorkstream>;
 
-export const trackerSnapshotSchema = z.object({
+export const trackerReadingSchema = z.object({
   configured: z.array(source),
   syncedAt: z.string().nullable(),
   unavailable: z.array(source),
-  signedOut: z.array(z.enum(['plane', 'linear'])).optional(),
+  signedOut: z.array(source).optional(),
   unreadable: z.object({ plane: z.number().int(), linear: z.number().int() }).partial().optional(),
+}) satisfies z.ZodType<TrackerReading>;
+
+export const trackerSnapshotSchema = trackerReadingSchema.extend({
   workstreams: z.array(trackerWorkstreamSchema),
 }) satisfies z.ZodType<TrackerSnapshot>;
 
