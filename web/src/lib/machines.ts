@@ -15,7 +15,7 @@ const STATE_TEXT: Record<MachineState, string> = {
 export function machineText({ source, via, connection: { state, route, reason } }: Pick<SetupMapMachine, 'source' | 'via' | 'connection'>): string {
   if (reason) return reason;
   if (state === 'connected' && route && route !== 'local') return `Connected over ${ROUTE_LABELS[route]}`;
-  if (state === 'ready' && source === 'tailnet') return 'Found on your tailnet';
+  if (state === 'ready' && source === 'tailnet') return 'Found through Tailscale';
   if (state === 'ready' && via) return `${via} links to it in T3`;
   return STATE_TEXT[state];
 }

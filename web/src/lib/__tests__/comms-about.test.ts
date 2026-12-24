@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { aboutFromPage, safeAboutLink } from '@/lib/comms-about';
+import { aboutFromPage, safeAboutLink, withClosedDraft } from '@/lib/comms-about';
 import { buildThreads } from '@/lib/comms-people';
 import type { CommsItem } from '@/lib/types';
-import { ago, chat, DAY, directoryOf, draft, HOUR } from './comms-builders';
+import { ago, chat, closedMeanwhile, DAY, directoryOf, draft, HOUR } from './comms-builders';
 
 const about = (...items: CommsItem[]) => {
   const directory = directoryOf(items);
@@ -57,6 +57,21 @@ describe('what the page itself knows about a person', () => {
     const threads = buildThreads(people[0]!, items);
     expect(aboutFromPage(people[0]!, threads).status).toMatchObject({ line: 'A draft waits to be checked.', tone: 'attention' });
     expect(aboutFromPage(people[0]!, threads, 'gone').status).toEqual({ line: 'Closed. This is how it last looked.', since: null, tone: 'calm' });
+  });
+
+  it('asks about a draft that closed meanwhile, whatever the server says, and offers only the one that waits', () => {
+    const copied = draft({ id: 'copied', contact: 'Dana Reyes', threadId: 'thread-1' });
+    const newer = draft({ id: 'newer', contact: 'Dana Reyes', threadId: 'thread-1', minutesAgo: 1 });
+    const after = (...others: CommsItem[]) => {
+      const { people, items } = closedMeanwhile(copied, others);
+      return withClosedDraft(aboutFromPage(people[0]!, buildThreads(people[0]!, items)), people[0]!);
+    };
+    expect(after(newer)).toMatchObject({ status: { line: 'A draft closed. Say in the conversation whether you sent it.', since: null, tone: 'attention' }, draft: { itemId: 'newer' } });
+    expect([after().draft, after().work]).toEqual([null, []]);
+    // Whoever waits comes first
+    expect(after(asked).status.line).toBe('They wait on your answer.');
+    const known = about(newer);
+    expect(withClosedDraft(known, directoryOf([newer]).people[0]!)).toBe(known);
   });
 
   it('turns to their side once a draft was sent', () => {

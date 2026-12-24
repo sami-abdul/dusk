@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MachineConnection, SetupMap, SetupMapMachine } from '@dusk/shared';
+import { BRAND, type MachineConnection, type SetupMap, type SetupMapMachine } from '@dusk/shared';
 import { MACHINES_MOVING_MS, MACHINES_RECHECK_MS, useMachines, type Machines, type MachinesApi } from '@/hooks/use-machines';
 import { ApiError } from '@/lib/api';
 import { connectedCount, findMachines, isRead, machineButton, machineText } from '@/lib/machines';
@@ -318,13 +318,13 @@ describe('the machines a screen shows', () => {
     expect(await said()).toBe('Studio can now be read, but not answered.');
   });
 
-  it('looks on the tailnet only when asked, and says when it finds nothing', async () => {
+  it('looks through Tailscale only when asked, and says when it finds nothing', async () => {
     const { api } = server([here]);
     await open(api);
     expect(api.scanTailnet).not.toHaveBeenCalled();
     await act(async () => shown.scan());
     await settle();
-    expect(shown.note).toBe('No other T3 found on your tailnet.');
+    expect(shown.note).toBe('No other T3 found through Tailscale.');
     const found = machine({ environmentId: 'env-found', label: 'Shelf', source: 'tailnet', paired: false, connection: { ...ready, fix: 'link' } });
     api.scanTailnet = async () => setupMap([here, found]);
     await act(async () => shown.scan());
@@ -389,7 +389,7 @@ describe('step 2 in setup', () => {
     await later(MACHINES_MOVING_MS);
     expect(step(flow)).toBe(3);
     // The import screen reads T3 again, so the new machine's threads are there.
-    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }, { workspaceOverrides: [], refresh: true }]);
+    expect(scans()).toEqual([{ refresh: false }, { refresh: true }]);
   });
 
   it('stays until T3 has said which machines it links to, however long that takes', async () => {
@@ -464,7 +464,7 @@ describe('step 2 in setup', () => {
     const reads = scans().length;
     set('env-studio', joined);
     await later(MACHINES_MOVING_MS);
-    expect(scans().slice(reads)).toEqual([{ workspaceOverrides: [], refresh: true }]);
+    expect(scans().slice(reads)).toEqual([{ refresh: true }]);
     expect(byType(flow.view(), ImportPreviewStep).scan).toMatchObject({ status: 'ready' });
     expect(step(flow)).toBe(3);
   });
@@ -480,7 +480,7 @@ describe('step 2 in setup', () => {
     const reads = scans().length;
     set('env-here', { ...joined, route: 'local' });
     await later(MACHINES_MOVING_MS);
-    expect(scans().slice(reads)).toEqual([{ workspaceOverrides: [], refresh: true }]);
+    expect(scans().slice(reads)).toEqual([{ refresh: true }]);
     expect(flow.markup()).toContain('Tidy with Codex');
     expect(flow.markup()).not.toContain(UNPAIRED_NOTE);
     expect(step(flow)).toBe(4);
@@ -532,7 +532,7 @@ describe('step 2 in setup', () => {
     const { flow, set, presses } = await atConnect([withState(here, closed)]);
     expect(flow.markup()).toContain('0 of 1 connected');
     // Its threads are read, for the import screen.
-    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }]);
+    expect(scans()).toEqual([{ refresh: false }]);
     await call(main(flow).onContinue);
     set('env-here', closed);
     await later(MACHINES_MOVING_MS * 2);
@@ -547,7 +547,7 @@ describe('step 2 in setup', () => {
     set('env-here', { ...joined, route: 'local' });
     await later(MACHINES_RECHECK_MS);
     expect(flow.markup()).not.toContain(UNPAIRED_NOTE);
-    expect(scans().slice(1)).toEqual([{ workspaceOverrides: [], refresh: true }]);
+    expect(scans().slice(1)).toEqual([{ refresh: true }]);
     set('env-here', { ...readOnly, route: 'local' });
     await later(MACHINES_RECHECK_MS);
     expect(flow.markup()).toContain(READ_ONLY_NOTE);
@@ -658,7 +658,7 @@ describe('step 2 in setup', () => {
     expect(flow.markup()).toContain('T3 is not answering on this device. Open T3, then try again.');
     await call(main(flow).onWithout);
     expect(step(flow)).toBe(3);
-    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }]);
+    expect(scans()).toEqual([{ refresh: false }]);
     expect(flow.markup()).toContain(UNPAIRED_NOTE);
     await call(byType(flow.view(), ImportPreviewStep).onContinue);
     expect(flow.markup()).toContain(UNPAIRED_NOTE);
@@ -669,7 +669,7 @@ describe('step 2 in setup', () => {
     await later(MACHINES_MOVING_MS);
     expect(step(flow)).toBe(3);
     expect(flow.markup()).not.toContain(UNPAIRED_NOTE);
-    expect(scans().at(-1)).toEqual({ workspaceOverrides: [], refresh: true });
+    expect(scans().at(-1)).toEqual({ refresh: true });
   });
 
   it('changes nothing in a replay, and marks its examples', async () => {
@@ -702,7 +702,7 @@ describe('step 2 in setup', () => {
 
 describe('the list of machines', () => {
   const machines = (over: Partial<Machines> = {}): Machines => ({
-    machines: [here, studio], looking: false, lost: false, note: null, scanning: false,
+    machines: [here, studio], looking: false, tailscale: true, lost: false, note: null, scanning: false,
     connect: vi.fn(), scan: vi.fn(), reload: vi.fn(), pair: vi.fn(async () => 'Connected Studio.'), ...over,
   });
   const focus = vi.fn();
@@ -748,9 +748,38 @@ describe('the list of machines', () => {
     const show = async (over: Partial<Machines>) => (await mount(() => T3SetupMap({ machines: machines(over), live: true }))).markup();
     expect(await show({ machines: null })).toContain('Looking for your T3…');
     expect(await show({ looking: true })).toContain('Looking for the machines your T3 links to…');
-    expect(await show({ note: 'No other T3 found on your tailnet.' })).toContain('No other T3 found on your tailnet.');
+    expect(await show({ note: 'No other T3 found through Tailscale.' })).toContain('No other T3 found through Tailscale.');
     expect(await show({ machines: null, lost: true })).toContain('Dusk does not answer.');
-    expect(await show({ scanning: true })).toContain('Looking on your tailnet…');
+    expect(await show({ scanning: true })).toContain('Looking through Tailscale…');
+  });
+
+  it('offers the look through Tailscale only where Tailscale is on', async () => {
+    const show = async (tailscale: boolean) => (await mount(() => T3SetupMap({ machines: machines({ tailscale }), live: true }))).markup();
+    expect(await show(true)).toContain('Look for more through Tailscale');
+    expect(await show(false)).not.toContain('data-onb-scan-tailnet');
+    // The server says so with the list.
+    const { api, state } = server([here]);
+    let shown!: Machines;
+    await mount(() => { shown = useMachines(true, api); return null; });
+    await settle();
+    expect(shown.tailscale).toBe(true);
+    const turn = async (tailscale: boolean) => {
+      state.map = { ...state.map, tailscale };
+      await act(async () => shown.reload());
+      await settle();
+    };
+    await turn(false);
+    expect(shown.tailscale).toBe(false);
+    await turn(true);
+    // Tailscale goes off while a look runs. The pressed button keeps the keyboard's place, then and after it.
+    let found!: (map: SetupMap) => void;
+    api.scanTailnet = () => new Promise((resolve) => { found = resolve; });
+    await act(async () => shown.scan());
+    await turn(false);
+    expect(shown).toMatchObject({ tailscale: true, scanning: true });
+    await act(async () => found(state.map));
+    await settle();
+    expect(shown).toMatchObject({ tailscale: true, scanning: false });
   });
 });
 
@@ -799,7 +828,7 @@ describe('pairing with a link or a code', () => {
 describe('the connect screen', () => {
   it('says what connecting does, and offers a pairing link only in a first run', async () => {
     const machines: Machines = {
-      machines: [here], looking: false, lost: false, note: null, scanning: false,
+      machines: [here], looking: false, tailscale: true, lost: false, note: null, scanning: false,
       connect: vi.fn(), scan: vi.fn(), reload: vi.fn(), pair: vi.fn(async () => ''),
     };
     const props = {
@@ -807,6 +836,8 @@ describe('the connect screen', () => {
     };
     const screen = await mount(() => ConnectT3Step({ live: true, ...props }));
     expect(screen.markup()).toContain(CONNECT_COPY);
+    expect(CONNECT_COPY).toBe(`${BRAND.name} pairs with the T3 on this machine so it can read your threads and send your replies. ` +
+      'Machines your T3 links to show up here too.');
     expect(hasAttr(screen.view(), 'data-onb-without')).toBe(false);
     await click(byAttr(screen.view(), 'data-onb-pair-toggle'));
     expect(byType(screen.view(), PairMachine).machine).toBeUndefined();

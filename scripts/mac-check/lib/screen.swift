@@ -1,0 +1,54 @@
+// The screen of this Mac, for the check: reads a picture of it, and clicks on a place in it.
+//
+//   screen <picture.jpg> <answer.json>   writes its words with their places to a file, and covers each code in
+//                                        the picture before it is kept, since the pictures are public and a
+//                                        code to scan signs somebody in
+//   screen click <x> <y>                 clicks there, as a mouse does
+import AppKit
+import Vision
+
+let arguments = CommandLine.arguments
+if arguments[1] == "click" {
+  let place = CGPoint(x: Double(arguments[2])!, y: Double(arguments[3])!)
+  for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+    CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: place, mouseButton: .left)?.post(tap: .cghidEventTap)
+    usleep(150_000)
+  }
+  exit(0)
+}
+
+let file = URL(fileURLWithPath: arguments[1]) as CFURL
+guard let source = CGImageSourceCreateWithURL(file, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+  FileHandle.standardError.write("no picture\n".data(using: .utf8)!)
+  exit(1)
+}
+let codes = VNDetectBarcodesRequest()
+let text = VNRecognizeTextRequest()
+text.recognitionLevel = .accurate
+text.usesLanguageCorrection = false
+try VNImageRequestHandler(cgImage: image).perform([codes, text])
+
+let found = codes.results ?? []
+if !found.isEmpty {
+  let whole = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+  let context = CGContext(
+    data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+  context.draw(image, in: whole)
+  context.setFillColor(CGColor(gray: 0.5, alpha: 1))
+  for code in found {
+    let box = VNImageRectForNormalizedRect(code.boundingBox, image.width, image.height)
+    context.fill(box.insetBy(dx: -box.width * 0.15, dy: -box.height * 0.15))
+  }
+  let output = CGImageDestinationCreateWithURL(file, "public.jpeg" as CFString, 1, nil)!
+  CGImageDestinationAddImage(output, context.makeImage()!, nil)
+  CGImageDestinationFinalize(output)
+}
+// A place counts in the points of the screen from its top left, as a click does.
+let screen = CGDisplayBounds(CGMainDisplayID()).size
+let words = (text.results ?? []).compactMap { line -> [String: Any]? in
+  guard let read = line.topCandidates(1).first else { return nil }
+  return ["text": read.string, "x": line.boundingBox.midX * screen.width, "y": (1 - line.boundingBox.midY) * screen.height]
+}
+let answer: [String: Any] = ["codes": found.count, "words": words]
+try JSONSerialization.data(withJSONObject: answer).write(to: URL(fileURLWithPath: arguments[2]))

@@ -43,6 +43,8 @@ export function issueGroups(tracker: Tracker, { team, project }: SignedInIssue):
 }
 
 const itemId = (tracker: Tracker, issue: SignedInIssue) => (tracker === 'linear' ? `linear:${issue.id}` : `plane:${issue.project?.id}:${issue.id}`);
+/** The issue's own ID in a stored one. */
+const ownId = (tracker: Tracker, stored: string) => stored.split(':').slice(tracker === 'linear' ? 1 : 2).join(':');
 
 function trackerItem(config: RuntimeConfig, tracker: Tracker, issue: SignedInIssue, today: string): OwnedTrackerItem | null {
   const ownerScopes = issueGroups(tracker, issue);
@@ -81,15 +83,22 @@ export function signedInTracker(signIn: SignIn, tracker: Tracker, generation: nu
         };
       }
       const today = getTodayPkt();
+      const account = trackerAccountStamp(config, tracker, null, { generation, signedIn });
       return {
         items: found.issues.map((issue) => trackerItem(config, tracker, issue, today)).filter((item): item is OwnedTrackerItem => item !== null),
         error: null,
-        // A Plane row is named by its project too, which an odd one may not say.
-        keepIds: tracker === 'linear' ? found.oddIds.map((id) => `linear:${id}`) : [],
-        incomplete: found.incomplete || (tracker === 'plane' && found.oddIds.length > 0),
+        // A key names an issue only within one account. And the person's own row, or one read as another
+        // person, stays only when the issue is on this person's own list: it may be somebody else's now.
+        keeps: (row) => {
+          const same = row.account === account;
+          const came = [found.odd.get(ownId(tracker, row.id)), same ? found.odd.get(row.issueKey) : undefined];
+          return came.some((odd) => odd && (odd.mine || (same && !row.mine)));
+        },
+        incomplete: found.unnamed > 0,
+        cutShort: found.cutShort,
         note: missingWords(found.missing, 'open issue') ?? undefined,
         repair,
-        account: trackerAccountStamp(config, tracker, null, { generation, signedIn }),
+        account,
       };
     },
   };
