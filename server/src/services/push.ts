@@ -450,23 +450,26 @@ export class PushService {
 
     // The same ask can reach the inbox from this device's store and from its paired stream, at the
     // same moment. Only one of them gets the claim.
-    const keysOf = (one: InboxCard) => alertKeys(one, this.config.t3EnvironmentId);
-    const claimed = cards.filter((one) => this.store.claimPush(keysOf(one), one.id));
-    // Nothing reached a device, so the claims are given back for a later pass.
-    const giveBack = () => { for (const one of claimed) this.store.releasePush(keysOf(one), one.id); };
-    if (claimed[0] !== card) {
-      giveBack();
-      return false;
+    const claims = cards.flatMap((one) => {
+      const claim = this.store.claimPush(alertKeys(one, this.config.t3EnvironmentId), one.id);
+      return claim ? [{ one, claim }] : [];
+    });
+    let told: readonly InboxCard[] = [];
+    try {
+      if (claims[0]?.one === card) told = await this.tell(claims.map(({ one }) => one), !isQuietAt(this.quietHours(), nowDate));
+    } finally {
+      // What nobody heard of goes with a later pass.
+      for (const { one, claim } of claims) this.store.settlePush(claim, told.includes(one));
     }
+    return told.length > 0;
+  }
 
-    const mayRing = !isQuietAt(this.quietHours(), nowDate);
-    const pages = await this.openPages.tell(claimed, mayRing);
+  /** Tells the open pages and the browsers of these cards. Returns the ones that somebody heard of. */
+  private async tell(cards: readonly InboxCard[], mayRing: boolean): Promise<readonly InboxCard[]> {
+    const pages = await this.openPages.tell(cards, mayRing);
     // Somebody can deal with a card while the pages answer.
-    const due = claimed.filter((one) => this.stillWaits(one));
-    if (due.length === 0) {
-      giveBack();
-      return false;
-    }
+    const due = cards.filter((one) => this.stillWaits(one));
+    if (due.length === 0) return [];
     const subs = this.browsersFor(...due);
     const outcomes = await Promise.all(subs.filter(({ endpoint }) => !pages.inUse.has(endpoint)).map(async (sub) => {
       const rings = sub.sound && mayRing && this.openPages.takesTurn(sub.endpoint, due);
@@ -475,8 +478,7 @@ export class PushService {
       return outcome;
     }));
     const reached = outcomes.includes('sent') || pages.inUse.size > 0 || (subs.length === 0 && pages.answered);
-    if (!reached) giveBack();
-    return reached;
+    return reached ? due : [];
   }
 
   /** What a browser is sent. `silent` is always named: Safari on a Mac rings only when it is told not to be, and others ring when it is left out. */
