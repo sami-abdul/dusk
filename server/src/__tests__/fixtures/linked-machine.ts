@@ -14,7 +14,7 @@ import { THIS_COMPUTER } from '../../own-devices.js';
 import { linkedSource } from '../../t3-host/linked-source.js';
 import { EnvironmentStore } from '../../t3-host/store.js';
 import * as transport from '../../t3-host/transport.js';
-import type { Environment } from '../../t3-host/types.js';
+import type { AuthSession, Environment } from '../../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../../types.js';
 
 /** What a test opened, closed again by `cleanUp`, the last first. Each test file calls that after every test. */
@@ -539,7 +539,8 @@ export function ownHistory(id = 'studio') {
  * network, or both. A network address of a test's machine is on this computer too, which Dusk itself refuses.
  * `firstAddedAt` is when a machine that was connected again was so for the first time.
  */
-export function pair(dbPath: string, by: { local?: Machine; lan?: Machine }, addedAt = at(0), firstAddedAt?: string) {
+export function pair(dbPath: string, by: Partial<Record<'local' | 'lan', Pick<Machine, 'id' | 'name' | 'origin'> & { session: AuthSession }>>,
+  addedAt = at(0), firstAddedAt?: string) {
   const t3 = (by.local ?? by.lan)!;
   const routes = (['local', 'lan'] as const).flatMap((kind) => (by[kind] ? [{ kind, origin: by[kind].origin, latencyMs: null,
     mode: 'rpc' as const, health: 'unknown' as const, successes: 0, checkedAt: null, lastSuccessAt: null }] : []));

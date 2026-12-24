@@ -1,5 +1,5 @@
 import type { ConnectorPublicItem, ConnectorSetupResponse, ConnectorSetupService, ConnectorsOverviewResponse, RemoteMcpServer } from '@dusk/shared';
-import { act, type ReactNode } from 'react';
+import { act, useState, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutomationSettingsView, resetAutomationSettingsCoordinatorForTest } from '@/components/AutomationSettingsView';
@@ -60,7 +60,6 @@ const setupOf = (services: ConnectorSetupService[], mac = true): ConnectorSetupR
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('requestAnimationFrame', vi.fn());
   stubWindow({ location: { search: '', href: 'http://localhost/', origin: 'http://localhost', hostname: 'localhost' } });
 });
 afterEach(async () => {
@@ -81,13 +80,20 @@ async function open({ services = SERVICES, accounts = {}, mac, ...props }: Parti
     getOverview: vi.fn(async () => overviewOf()), updateRouting: vi.fn(saves), deleteRemoteMcp: vi.fn(async () => ({}) as never),
     revoke: vi.fn(async () => ({}) as never), ...accounts,
   };
-  const screen = await mount(() => ConnectorsView({ groups: GROUPS, toolsApi, accountsApi, ...props }));
+  let change!: (next: Partial<ConnectorsViewProps>) => void;
+  const screen = await mount(() => {
+    const [now, setNow] = useState<Partial<ConnectorsViewProps>>(props);
+    change = setNow;
+    return ConnectorsView({ groups: GROUPS, toolsApi, accountsApi, ...now });
+  });
   await settle();
   const list = () => byType(screen.view(), ToolList);
   /** What this page adds to the row of one tool. */
   const more = (id: string) => (list().more as (service: ConnectorSetupService) => ReactNode)(services.find((s) => s.id === id)!);
   return {
     screen, toolsApi, accountsApi, tools: () => list().tools as Tools,
+    /** The page around it gives it something else. */
+    change: (next: Partial<ConnectorsViewProps>) => call(change, next),
     slot: () => (list().slot as { node: ReactNode }).node,
     more,
     moreHtml: (id: string) => renderToStaticMarkup(<>{more(id)}</>),
@@ -116,7 +122,8 @@ describe('Connectors in Settings', () => {
 
   it('says where WhatsApp can be connected on a computer that is no Mac, which has no row for it', async () => {
     const words = 'WhatsApp needs Dusk on a Mac. Run Dusk on the Mac where you use WhatsApp, and connect it there.';
-    expect((await open({ mac: false })).screen.markup()).toContain(words);
+    // Search leads to this note where it would lead to the row.
+    expect((await open({ mac: false })).screen.markup()).toContain(` data-no-whatsapp="true">${words}`);
     expect((await open()).screen.markup()).not.toContain('WhatsApp needs');
   });
 
@@ -128,7 +135,6 @@ describe('Connectors in Settings', () => {
   it('opens at the tool a suggestion named, ready to connect', async () => {
     const jira = await open({ openTool: 'jira' });
     expect(jira.tools().row('jira').open).toBe(true);
-    expect(requestAnimationFrame).toHaveBeenCalledTimes(1);
     // It opens once. After that the page is the person's.
     await act(async () => jira.tools().toggle('jira'));
     expect(jira.tools().row('jira').open).toBe(false);
@@ -136,32 +142,20 @@ describe('Connectors in Settings', () => {
     expect((await open({ openTool: 'github' })).tools().row('github').open).toBe(false);
   });
 
-  it('puts the keyboard on the button of that tool, or on its row while the row has none', async () => {
-    const button = { focus: vi.fn() };
-    const row = { scrollIntoView: vi.fn(), focus: vi.fn(), querySelector: vi.fn((): unknown => button) };
-    vi.stubGlobal('document', Object.assign(new EventTarget(), { querySelector: (selector: string) => (selector.includes('jira') ? row : null) }));
-    vi.stubGlobal('requestAnimationFrame', (run: () => void) => run());
-    await open({ openTool: 'jira' });
-    expect([button.focus.mock.calls.length, row.focus.mock.calls.length]).toEqual([1, 0]);
-    // After a sign-in that ran out, the way back is a link that comes with the answer of the company.
-    row.querySelector.mockReturnValue(null);
-    await open({ openTool: 'jira' });
-    expect([button.focus.mock.calls.length, row.focus.mock.calls.length]).toEqual([1, 1]);
-  });
-
-  it('waits for the row of WhatsApp, which comes after the others, and opens it', async () => {
-    const row = { scrollIntoView: vi.fn(), focus: vi.fn(), querySelector: vi.fn(() => null) };
-    let there = false;
-    const frames: (() => void)[] = [];
-    vi.stubGlobal('document', Object.assign(new EventTarget(), { querySelector: () => (there ? row : null) }));
-    vi.stubGlobal('requestAnimationFrame', (run: () => void) => frames.push(run));
-    const { slot } = await open({ openTool: 'whatsapp' });
-    expect(hasAttr(slot(), 'initiallyOpen', true)).toBe(true);
-    frames.shift()!();
-    expect(row.focus).not.toHaveBeenCalled();
-    there = true;
-    frames.shift()!();
-    expect([row.focus.mock.calls.length, frames.length]).toEqual([1, 0]);
+  it('opens a tool each time one is asked for while the page is open, and closes none that is open already', async () => {
+    const page = await open({ openTool: 'jira', visit: 1 });
+    const opened = () => ['plane', 'jira'].filter((id) => page.tools().row(id).open);
+    await call(page.tools().type, 'jira', { apiKey: 'half a k' });
+    await page.change({ openTool: 'plane', visit: 2 });
+    expect(opened()).toEqual(['plane']);
+    await page.change({ openTool: 'plane', visit: 3 });
+    expect(opened()).toEqual(['plane']);
+    await page.change({ openTool: 'jira', visit: 4 });
+    expect([opened(), page.tools().row('jira').values]).toEqual([['jira'], { apiKey: 'half a k' }]);
+    // The row of WhatsApp opens itself, and is the same row all the time.
+    const row = (page.slot() as ReactElement).key;
+    await page.change({ openTool: 'whatsapp', visit: 5 });
+    expect([hasAttr(page.slot(), 'initiallyOpen', true), hasAttr(page.slot(), 'visit', 5), (page.slot() as ReactElement).key]).toEqual([true, true, row]);
   });
 
   it('is what the Connectors tab of Settings shows, and opens at that tool once, not again after another tab', async () => {

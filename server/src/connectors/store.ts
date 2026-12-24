@@ -331,6 +331,7 @@ export class ConnectorStore {
       lastProbeLatencyMs: null,
       lastProbeError: null,
       authMode: null,
+      metadata: {},
       updatedAt: now,
     });
   }

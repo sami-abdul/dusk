@@ -7,7 +7,7 @@ import type { DecisionChoice } from '@/lib/api';
 import { fieldTouchClass } from '@/lib/type-scale';
 import { cn } from '@/lib/utils';
 import {
-  CHOICE_LABELS,
+  choiceLabel,
   choicesFor,
   proposalLine,
   rowDue,
@@ -20,7 +20,7 @@ import {
 function answerSummary(answer: StoredAnswer): string {
   switch (answer.choice) {
     case 'default':
-      return 'Default taken';
+      return 'Default approved';
     case 'approve':
       return 'Approved';
     case 'override':
@@ -98,7 +98,6 @@ export interface DecisionRowProps {
   /** The row the keyboard is on. */
   active: boolean;
   disabled: boolean;
-  sending?: boolean;
   onChoice: (choice: DecisionChoice) => void;
   onText: (text: string) => void;
   onReopen: () => void;
@@ -114,7 +113,7 @@ export interface DecisionRowProps {
  * with a tick, and a click opens it again.
  */
 export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function DecisionRow(
-  { row, draft, pending, stale = false, staleReason = null, multi, roomy = false, active, disabled, sending = false, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
+  { row, draft, pending, stale = false, staleReason = null, multi, roomy = false, active, disabled, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
   ref
 ) {
   if (!pending && row.answered) {
@@ -246,11 +245,10 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                   aria-pressed={selected}
                   data-choice-button={choice}
                   title={choice === 'hold' ? 'Defer for now, keep ask open' : undefined}
-                  loading={sending && selected}
-                  disabled={disabled || sending}
+                  disabled={disabled}
                   onClick={() => onChoice(choice)}
                 >
-                  {choice === 'approve' && row.hasDefault && !row.sensitive ? 'Approve default' : CHOICE_LABELS[choice]}
+                  {choiceLabel(choice, row)}
                 </Button>
               );
             })}
@@ -305,9 +303,9 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               </Button>
             </div>
           )}
-          {row.sensitive && !row.requiresAnswer && (
+          {row.sensitive && choices.includes('approve') && (
             <p className="mt-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
-              Approve stages a reply. This ask stays open until you complete the step.
+              {choiceLabel('approve', row)} stages a reply. This ask stays open until you complete the step.
             </p>
           )}
         </div>

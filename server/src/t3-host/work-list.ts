@@ -123,7 +123,7 @@ const thread = z.object({
   branch: maybe(text), linkedPullRequest: maybe(pull), branchPullRequest: maybe(pull), pullRequests: each(pull), issues: each(issue),
   group: maybe(z.object({ name: text })), pinnedAt: maybe(text), status: maybe(text), activeRunId: maybe(text),
   latestUserAuthoredMessageAt: maybe(text), latestUserMessageAt: maybe(text), latestRunRequestedAt: maybe(text), latestRunCompletedAt: maybe(text),
-  settledAt: maybe(text), archivedAt: maybe(text), deletedAt: maybe(text), createdAt: maybe(text),
+  settledAt: maybe(text), archivedAt: maybe(text), deletedAt: maybe(text), handoff: maybe(z.object({ state: maybe(text) })), createdAt: maybe(text),
 });
 const item = z.object({
   kind: z.string(), location: maybe(text), threadId: maybe(text), projectId: maybe(text), thread: z.unknown(), project: z.unknown(),
@@ -181,7 +181,7 @@ function sightOf({ url, repository, number }: LinkedPull, seen: ReturnType<typeo
 /** What T3 says of a thread, with how it saw the pull requests on it, by their IDs. */
 function readThread(raw: unknown): { thread: WorkThread; sights: Map<string, PullSight> } | null {
   const read = thread.safeParse(raw);
-  if (!read.success || read.data.archivedAt || read.data.deletedAt) return null;
+  if (!read.success || read.data.archivedAt || read.data.deletedAt || read.data.handoff?.state === 'departed') return null;
   const { id, title, projectId, createdBy, parentThreadId, creationSource, branch, modelSelection, group, status, activeRunId, createdAt, ...more } = read.data;
   const pulls = new Map<string, WorkPull>();
   const sights = new Map<string, PullSight>();
@@ -214,7 +214,7 @@ function readThread(raw: unknown): { thread: WorkThread; sights: Map<string, Pul
   };
 }
 
-/** A thread as T3 sends or stores it. Null for one that is put away or cannot be read. */
+/** A thread as T3 sends or stores it. Null for one that is put away, that moved to another machine or that cannot be read. */
 export const readWorkThread = (raw: unknown): WorkThread | null => readThread(raw)?.thread ?? null;
 
 /** One machine's work, kept up to date by what its T3 sends to everybody who has the thread list open. */
