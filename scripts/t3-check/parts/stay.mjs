@@ -11,6 +11,8 @@ import { Watch } from '../lib/watch.mjs';
 export const title = 'Threads and cards stay, and answers arrive';
 
 const BOTH = ['laptop', 'studio'];
+/** More steps than T3 looks at when Dusk asks it about a thread. */
+const LONG_WORK = Array.from({ length: 80 }, (_, i) => ({ command: `ls shelf-${i}` }));
 const WHERE = { laptop: `the computer ${APP} runs on`, studio: 'the linked machine' };
 
 export async function run({ report, rig, scene, minutes, out }) {
@@ -35,36 +37,54 @@ export async function run({ report, rig, scene, minutes, out }) {
     return found;
   };
 
+  /** Answers a card on the page, up to the end of the turn that this starts, and sends the same twice more. */
+  const answer = async (machine, name, words, picture) => {
+    const { id } = scene.threads.get(name);
+    const card = await scene.cardOf(name);
+    rig.script(machine, id, [{ say: `I do that now.\n\n${closing('DONE')}` }]);
+    scene.threads.get(name).shows = null;
+    const sent = await page.answer(card.id, words, picture).catch((error) => {
+      // It stays as it is, a card that nobody answered.
+      scene.threads.get(name).shows = 'card';
+      throw error;
+    });
+    // The page sends the same once more, as when the first answer got lost on the way.
+    const again = () => rig.dusk(sent.path, { method: sent.method, body: sent.body }).then(() => 'taken', (error) => error.status ?? error.message);
+    const answers = [await again()];
+    await rig.settled(machine, id, 1).catch(async (error) => {
+      throw new Error(`${error.message}\nThe card says:\n${await page.words()}`);
+    });
+    const took = await scene.shows(name, 'thread');
+    answers.push(await again());
+    await sleep(2000);
+    const found = await arrivals(words);
+    check(found.length === 1 && found[0] === id, `${found.length} threads got it, ${found.filter((one) => one === id).length} times the right one. ${APP} said to the repeated ones: ${answers.join(', ')}.`);
+    await scene.shows(name, 'thread');
+    return `The card went ${took.toFixed(1)} s after the agent was done. The same answer sent twice more was not posted again (${answers.join(', ')})`;
+  };
+
   try {
     await watch.start();
     for (const machine of BOTH) {
-      const name = machine === 'laptop' ? 'Name the new shop' : 'Name the new boat';
+      const [name, words] = machine === 'laptop' ? ['Name the new shop', 'Call it Harbour Lane.'] : ['Name the new boat', 'Call it Little Wren.'];
       await report.point(`An answer on a card of ${WHERE[machine]} reaches its thread exactly once`, async () => {
-        const words = `Call it ${machine === 'laptop' ? 'Harbour Lane' : 'Little Wren'}.`;
         await scene.newAsk(machine, name);
         await scene.alerted([name]);
-        const { id } = scene.threads.get(name);
-        const card = await scene.cardOf(name);
-        rig.script(machine, id, [{ say: `That is its name now.\n\n${closing('DONE')}` }]);
-        scene.threads.get(name).shows = null;
-        const sent = await page.answer(card.id, words, `answer-${machine}`).catch((error) => {
-          // It stays as it is, a card that nobody answered.
-          scene.threads.get(name).shows = 'card';
-          throw error;
-        });
-        // The page sends the same once more, as when the first answer got lost on the way.
-        const again = () => rig.dusk(sent.path, { method: sent.method, body: sent.body }).then(() => 'taken', (error) => error.status ?? error.message);
-        const answers = [await again()];
-        await rig.settled(machine, id, 1).catch(async (error) => {
-          throw new Error(`${error.message}\nThe card says:\n${await page.words()}`);
-        });
-        const took = await scene.shows(name, 'thread');
-        answers.push(await again());
-        await sleep(2000);
-        const found = await arrivals(words);
-        check(found.length === 1 && found[0] === id, `${found.length} threads got it, ${found.filter((one) => one === id).length} times the right one. ${APP} said to the repeated ones: ${answers.join(', ')}.`);
-        await scene.shows(name, 'thread');
-        return `The card went ${took.toFixed(1)} s after the agent was done. The same answer sent twice more was not posted again (${answers.join(', ')})`;
+        return answer(machine, name, words, `answer-${machine}`);
+      });
+    }
+
+    for (const machine of BOTH) {
+      const [name, words] = machine === 'laptop' ? ['Hang up the sign', 'Hang it over the door.'] : ['Hang up the flag', 'Hang it at the back.'];
+      await report.point(`A card of ${WHERE[machine]} stays while its agent works on for long, and takes an answer`, async () => {
+        await scene.add(machine, name, [
+          { say: `The nails are here.\n\n${closing('NEEDS YOU', 'Say where it goes', 'it waits')}` }, { say: 'I sweep the floor meanwhile.' }, ...LONG_WORK,
+        ], { alerts: 1 });
+        // The turn is over. Dusk reads the thread once more, and T3 leaves the ask out.
+        await sleep(5000);
+        await scene.shows(name, 'card', 5);
+        await scene.alerted([name]);
+        return answer(machine, name, words, `long-${machine}`);
       });
     }
 

@@ -132,30 +132,47 @@ describe('An ask in the middle of a run that goes on', () => {
     expect(inbox.asks()).toEqual(open('agent', 'before'));
   }, 20_000);
 
-  it('stays open when T3 no longer sends it while messages from before it still wait for their run', async () => {
-    const { t3, inbox } = await seen();
+  it('stays open, and takes an answer, when T3 leaves it out while messages from before it still wait for their run', async () => {
+    const t3 = await anotherMachine();
+    const ids = ['one', 'two'];
+    for (const id of ids) t3.hold(row(id, 0, running), work(id, false));
+    const inbox = await dusk(t3);
+    await settle(async () => expect(await inbox.cards()).toEqual(ids));
     await inbox.close();
-    const [, , , on] = work('colour', false);
-    t3.state.runs.set('colour', [{ id: 'run:1', status: 'running', startedAt: at(0) },
-      ...[2, 3].map((run) => ({ id: `run:${run}`, status: 'queued', startedAt: null }))]);
-    t3.hold(row('colour', 1.7, running), [{ ...on, streaming: false }, inRun(1, 'more', 'assistant', 'One more step.', 4, 5),
-      inRun(2, 'first', 'user', 'Do the footer too.', 1.5), inRun(3, 'second', 'user', 'And the title.', 1.7)]);
+    // T3 sends the newest messages. Behind them comes what the run began with, and then all that waits for its end.
+    const read = (id: string) => [inRun(1, `${id}-on`, 'assistant', 'Meanwhile I do the footer.', 3, 4), inRun(1, `${id}-more`, 'assistant', 'One more step.', 4, 5),
+      inRun(1, `${id}-task`, 'user', 'Do the page.', 0), sent(id, 1.5)];
+    t3.hold(row('one', 1.5, running), read('one'));
+    t3.hold(row('two', 1.7, running), [...read('two'), inRun(3, 'two-second', 'user', 'And the title.', 1.7)]);
+    for (const id of ids) {
+      t3.state.runs.set(id, [{ id: 'run:1', status: 'running', startedAt: at(0) }, ...[2, 3].map((run) => ({ id: `run:${run}`, status: 'queued', startedAt: null }))]);
+    }
     const again = await dusk(t3, inbox.dbPath);
-    await settle(async () => expect(t3.state.subscribed).toEqual(['colour', 'colour']));
+    await settle(async () => expect(t3.state.subscribed.slice(ids.length).sort()).toEqual(ids));
     await later();
-    expect([await again.cards(), again.asks()]).toEqual([['colour'], open('colour')]);
+    expect([await again.cards(), again.asks()]).toEqual([ids, open(...ids)]);
+    for (const id of ids) expect(await again.answer(id, 'Take red.')).toEqual([200, undefined]);
+    expect(t3.state.answers).toEqual(ids.map((id) => `${id}: [Re: pick a colour]\n\nTake red.`));
   }, 20_000);
 
-  it('closes when T3 took it out of the thread, also after its run had ended', async () => {
+  it.each([['while Dusk looks on', false], ['after Dusk started again', true]])(
+    'takes an answer that quotes it while the agent only uses tools for somebody else, %s', async (_when, restart) => {
     const t3 = await anotherMachine();
-    t3.hold(row('colour', 0), work('colour'));
+    // It ended its run with the ask.
+    t3.hold(row('colour', 0, { latestRunCompletedAt: at(3), updatedAt: at(3) }), work('colour', false).slice(0, 3));
     const inbox = await dusk(t3);
     await settle(async () => expect(await inbox.cards()).toEqual(['colour']));
-    // The newest messages, and after them the one that began the run, which is older.
-    const [task, look, , on] = work('colour');
-    t3.hold(row('colour', 0, { updatedAt: at(13) }), [look, on, task]);
-    t3.send(t3.updated(t3.rows.get('colour')!));
-    await settle(async () => expect(inbox.asks()).toEqual({ 'colour/ask-colour': 'superseded_in_t3' }));
+    if (restart) await inbox.close();
+    // Of a run without a word of the agent, T3 sends only what it began with.
+    t3.state.runs.set('colour', [{ id: 'run:2', status: 'running', startedAt: at(10) }]);
+    t3.hold(row('colour', 0, { ...running, activeRunId: 'run:2', latestRunId: 'run:2', latestRunStartedAt: at(10), updatedAt: at(11) }), [sent('colour', 10, 'agent')]);
+    if (!restart) t3.send(t3.updated(t3.rows.get('colour')!));
+    const now = restart ? await dusk(t3, inbox.dbPath) : inbox;
+    await settle(async () => expect(t3.state.subscribed).toEqual(['colour']));
+    await later();
+    expect([await now.cards(), now.asks()]).toEqual([['colour'], open('colour')]);
+    expect(await now.answer('colour', 'Take red.')).toEqual([200, undefined]);
+    expect(t3.state.answers).toEqual(['colour: [Re: pick a colour]\n\nTake red.']);
   }, 20_000);
 
   it('opens again when a read shows that what closed it came first, in the very same moment', async () => {

@@ -848,15 +848,15 @@ describe('Paired-machine asks are stored and reconciled', () => {
       .filter((c) => c.threadId === '@workstation-alpha/same-thread').map((c) => c.id);
     expect(asks()).toEqual([id]);
     expect(waiting()).toBe(1);
-    // After a reconnect the read holds only the latest window. The ask is older than all of it, not gone.
-    host.state.messages = [ask, ...progress];
+    // After a reconnect the read holds what the run began with and its newest steps. The ask lies between, and is not gone.
+    host.state.messages = [{ ...ask, id: 'begins', role: 'user', text: 'Build a layout', updatedAt: at(-1) }, ask, ...progress];
     host.drop();
     await vi.waitFor(() => expect(host.state.sockets).toBe(2), { timeout: 2500 });
     await vi.waitFor(() => expect(host.state.reads).toBeGreaterThanOrEqual(2), { timeout: 2500 });
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(asks()).toEqual([id]);
     expect(waiting()).toBe(1);
-    // T3 sent every message, so the ask is still the one to answer and a reply to it goes out.
+    // Nobody wrote to the agent since, so the ask is still the one to answer and a reply to it goes out.
     expect((await answer({ app, store }, id)).status).toBe(200);
     expect(host.state.sent).toHaveLength(1);
   }, 15_000);

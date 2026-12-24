@@ -5,8 +5,8 @@ import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workst
 import type { T3HostAdapter } from './adapter.js';
 import type { EnvironmentSource, HostStatus, ScanMachineState } from '@dusk/shared/types';
 import {
-  anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, inOrder, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
-  notAnswers, noteHuman, noteMessage, noteWindow, onRun, openClosingAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
+  anchorOf, closedIn, closureOf, emptyEvidence, failedRunOf, finishedInTurn, isPlaceholder, latestClosing, laterHuman, markOf, newestOf,
+  notAnswers, noteHuman, noteMessage, noteRead, onRun, openClosingAsk, replyCovers, resolveRun, runMovedOn, sameFailure,
   sameMomentBefore, stands, tellsOfFailure, time, withAsides, LEFT_LIST, NOT_PENDING, RECOVERED,
   type AskContent, type AskInput, type Aside, type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart,
   type StoredAsk, type ThreadEvidence,
@@ -219,8 +219,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     }
     // When a run started does not change, so even a late read says it.
     noteRuns(state, projection.runs, late || (event.sequence ?? Infinity) < said.run);
-    noteWindow(state.evidence, projection.messages, projection.runs);
-    const { messages } = inOrder(projection.messages);
+    const messages = noteRead(state.evidence, projection);
     const latest = messages.at(-1);
     if (latest && latest.updatedAt >= (row.latestVisibleMessage?.updatedAt ?? '')) row.latestVisibleMessage = latest;
     return { ids: [event.threadId], fresh: !late && messages.length > 0, window: finishedInTurn(messages.map(markOf)) };
@@ -297,10 +296,11 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
   });
   if (asks.length) return asks;
   const closing = openClosingAsk(state.evidence);
-  /** How far the agent went on after a message, and when it wrote it. */
-  const wrote = (mark: MessageMark) => ({ writtenAt: mark.writtenAt,
-    buriedTurns: state.evidence.marks.slice(state.evidence.marks.indexOf(mark) + 1).filter((m) => m.agent && !m.streaming).length });
   const run = latestRun(state);
+  /** How far the agent went on after a message, also in a run begun since in which it says nothing, and when it wrote it. */
+  const wrote = (mark: MessageMark) => ({ writtenAt: mark.writtenAt,
+    buriedTurns: state.evidence.marks.slice(state.evidence.marks.indexOf(mark) + 1).filter((m) => m.agent && !m.streaming).length
+      || Number(time(run.startedAt) > mark.at) });
   const saysFailed = closing?.closing?.state === 'FAILED';
   if (closing?.closing && !(saysFailed && leftToRun(state, closing))) {
     // Its run tells two failures in the same words apart.
@@ -670,7 +670,7 @@ export class EnvironmentAggregator {
           }
           // The agent went on so far that the read does not hold the ask any more. Its answers quote it from then on.
           else if (fresh && ask.kind === 'closing' && window && !window.some((m) => m.id === ask.askId)) {
-            const buriedTurns = window.filter((m) => m.agent && !m.streaming).length;
+            const buriedTurns = Math.max(1, window.filter((m) => m.agent && !m.streaming).length);
             if (buriedTurns > (ask.content.buriedTurns ?? 0)) this.asks.record({ ...ask, content: { ...ask.content, buriedTurns } });
           }
         }
