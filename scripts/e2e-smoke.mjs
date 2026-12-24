@@ -1033,7 +1033,7 @@ async function main() {
 
       await cdp.pointerClick('[data-settings-tab="about"]', 'About tab');
       await cdp.waitFor(`(document.querySelector('[data-about-version]')?.innerText ?? '').startsWith('Version ')`, 'the version that runs');
-      check((await text('[data-update-command]')).includes('sh scripts/update.sh'), 'About names the command for an update');
+      check(/\bsh \S*\/scripts\/update\.sh/.test(await text('[data-update-command]')), 'About names the command for an update, with its folder');
       check((await js(`document.querySelectorAll('[data-notice]').length`)) > 15, 'About lists the work of others');
     });
 
