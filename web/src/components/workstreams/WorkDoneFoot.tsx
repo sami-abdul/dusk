@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Check, Loader2 } from 'lucide-react';
 import { DELIVERY_ICONS, deliveryOf, removeMessage, useDeliveryClock } from '@/components/chat/OutgoingRows';
 import { Button } from '@/components/comms/controls';
@@ -7,6 +7,7 @@ import { useCardReply } from '@/components/composer/useCardReply';
 import { useOutbox } from '@/components/composer/useOutbox';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { Banner, BannerTitle } from '@/components/ui/banner';
+import { useInSight } from '@/hooks/useInSight';
 import { whenCut } from '@/lib/cut-text';
 import { finishedCard } from '@/lib/finished-card';
 import { isTypingTarget } from '@/lib/key-scope';
@@ -18,13 +19,6 @@ import { cn } from '@/lib/utils';
 import type { AsksFromApp } from './WorkAsks';
 
 const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
-
-const onSight = (tell: () => void) => {
-  if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return () => {};
-  document.addEventListener('visibilitychange', tell);
-  return () => document.removeEventListener('visibilitychange', tell);
-};
-const inSight = () => typeof document === 'undefined' || !document.hidden;
 
 /** What the button beside it does. While T3 does not have what the person wrote to the agent, that and how far it is. */
 function BesideGood({ messages, card, onEdit }: { messages: readonly Outgoing[]; card: InboxCard; onEdit: (id: string) => void }) {
@@ -64,15 +58,17 @@ export interface WorkDoneFootProps extends Pick<AsksFromApp, 'snapshot' | 'onSna
   groupId: string;
   /** It was looked at, and nothing has to change. */
   onGood: () => void;
-  /** It goes away while the focus is in it. */
+  /** Escape leaves the field, and the next key is for the list. */
   onLeave?: () => void;
+  /** It goes away while the focus is in it. */
+  onGone?: () => void;
 }
 
 /**
  * The two ways on from what is finished. They stay in sight while the report scrolls above them. What the person writes
  * goes to the agent as a reply to a card does. The piece leaves with it, as soon as T3 has the words, and not before.
  */
-export function WorkDoneFoot({ piece, groupId, onGood, onLeave, snapshot, onSnapshot, providerCatalog, onRefreshCatalog, onOpenHealth, onBusyChange }: WorkDoneFootProps) {
+export function WorkDoneFoot({ piece, groupId, onGood, onLeave, onGone, snapshot, onSnapshot, providerCatalog, onRefreshCatalog, onOpenHealth, onBusyChange }: WorkDoneFootProps) {
   const here = snapshot.t3?.openIn?.here;
   const card = useMemo(() => finishedCard(piece, groupId, here), [piece, groupId, here]);
   const decision = useDecisionDraft(card);
@@ -93,7 +89,7 @@ export function WorkDoneFoot({ piece, groupId, onGood, onLeave, snapshot, onSnap
   };
   const stopped = mine.find((message) => message.stopped)?.id;
   // The box of a window that nobody sees is none that the words can stay in
-  const seen = useSyncExternalStore(onSight, inSight, inSight);
+  const seen = useInSight();
   useEffect(() => {
     const message = seen && stopped ? outgoing().find(({ id }) => id === stopped) : undefined;
     if (message) takeBack.current(message);
@@ -104,8 +100,8 @@ export function WorkDoneFoot({ piece, groupId, onGood, onLeave, snapshot, onSnap
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
   const root = useRef<HTMLDivElement>(null);
-  const leave = useRef(onLeave);
-  leave.current = onLeave;
+  const gone = useRef(onGone);
+  gone.current = onGone;
   useIsoLayoutEffect(() => {
     const node = root.current;
     return () => {
@@ -115,7 +111,7 @@ export function WorkDoneFoot({ piece, groupId, onGood, onLeave, snapshot, onSnap
       // Once the field is gone, because a focus on something else would let the rest of a sentence through as keys, and only where nothing else took it
       queueMicrotask(() => {
         const at = document.activeElement;
-        if ((!at || at === document.body || !at.isConnected) && !isShortcutSuppressedAfterInvoluntaryBlur()) leave.current?.();
+        if ((!at || at === document.body || !at.isConnected) && !isShortcutSuppressedAfterInvoluntaryBlur()) gone.current?.();
       });
     };
   }, []);
@@ -125,8 +121,7 @@ export function WorkDoneFoot({ piece, groupId, onGood, onLeave, snapshot, onSnap
       ref={root}
       data-work-done-foot
       onKeyDownCapture={({ key, target }) => {
-        // Escape leaves the field, and the next key is for the list
-        if (key === 'Escape' && isTypingTarget(target)) setTimeout(() => leave.current?.(), 0);
+        if (key === 'Escape' && isTypingTarget(target)) setTimeout(() => onLeave?.(), 0);
       }}
       className="shrink-0 border-t border-[var(--hairline)] px-3 pt-2.5 pb-[max(12px,env(safe-area-inset-bottom))]"
     >

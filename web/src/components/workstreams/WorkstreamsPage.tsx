@@ -13,6 +13,7 @@ import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import type { Point } from '@/hooks/useHold';
 import { useVisualViewport } from '@/hooks/useVisualViewport';
 import { lastMoveAt } from '@/lib/card-moves';
+import { finishedCardId } from '@/lib/finished-card';
 import { cardKeysClaimed, claimCardKeys, isTypingTarget } from '@/lib/key-scope';
 import { useArrived } from '@/lib/outgoing';
 import { spring } from '@/lib/springs';
@@ -33,6 +34,7 @@ import { DismissedList, HiddenGroups } from './AwayList';
 import { waitingIn, waitingOf } from './asks';
 import { ContextField } from './ContextField';
 import { GroupPanel } from './GroupPanel';
+import { LeftWordsNote } from './LeftWordsNote';
 import { PanelEdge, usePanelWidth } from './PanelEdge';
 import type { AsksFromApp } from './WorkAsks';
 import { WorkItems } from './WorkItems';
@@ -163,8 +165,10 @@ export function WorkstreamsPage({
   const [quiet, setQuiet] = useState(left.quiet);
   /** The panel where it is not a column: over the page, or a page of its own on a phone. */
   const [side, setSide] = useState(false);
-  /** The one in which something finished looked good, as long as that can be taken back. */
-  const [looked, setLooked] = useState<string | null>(null);
+  /** What looked good last, as long as that can be taken back. */
+  const [looked, setLooked] = useState<{ key: number; card: string } | null>(null);
+  /** Each press on "Looks good" has a number, and here is the newest of every workstream. */
+  const presses = useRef({ count: 0, newest: new Map<string, number>() });
   const [slid, setSlid] = useState(false);
   const [moving, setMoving] = useState(false);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
@@ -230,7 +234,7 @@ export function WorkstreamsPage({
     if (!held) return [];
     return group ? waitingIn(group, answer.workstreams, held) : panelRow ? waitingOf(panelRow.askCards, held) : [];
   }, [held, group, panelRow, answer.workstreams]);
-  useWordsBack(answer.workstreams, held);
+  const { left: unsent, drop: dropUnsent } = useWordsBack({ rows: answer.workstreams, cards: held, round, again: work.again, spare: looked?.card });
   const parts = panelRow ? partsOf({ ...panelRow, asks: waiting.length }, details.work(panelRow.id)) : [];
   /** Its pull requests are what the panel shows just now. */
   const pullsShown = !phone && (wide || side) && panelRow !== undefined && partShown(parts, part) === 'pulls';
@@ -623,15 +627,18 @@ export function WorkstreamsPage({
 
   /** Its row stays where it is until the note has gone, and Undo with it. Then it goes where it belongs. */
   const approve = ({ id }: FoundWorkstream, piece: FinishedWork) => {
-    const free = () => setLooked((now) => (now === id ? null : now));
-    setLooked(id);
+    const key = ++presses.current.count;
+    presses.current.newest.set(id, key);
+    const free = () => setLooked((now) => (now?.key === key ? null : now));
+    setLooked({ key, card: finishedCardId(piece) });
     void changes.make({
       ...looksGood(piece),
       undone: free,
       over: () => {
         const go = () => {
           free();
-          goHome(id);
+          // With another piece of it off the list since, its row waits until that one is over
+          if (presses.current.newest.get(id) === key) goHome(id);
         };
         if (commit.current) commit.current(go);
         else go();
@@ -709,7 +716,8 @@ export function WorkstreamsPage({
     const asks = (own ? waitingOf(own.askCards, held) : waitingIn(one, answer.workstreams, held)).length > 0;
     if (!asks && !own?.finished.length) return false;
     flushSync(() => {
-      choose(one, null);
+      // Its panel begins with what needs the person, and that can be a review
+      choose(one, asks ? null : { of: one.id, part: 'done' });
       if (!wide) showSide();
     });
     document.querySelector<HTMLElement>(asks ? '[data-work-ask-card]' : '[data-work-done-foot] textarea')?.focus({ preventScroll: true });
@@ -797,6 +805,9 @@ export function WorkstreamsPage({
     <ContextField {...one} name={name} value={context} about={about} asked={same(writing, one)} onAsked={() => setWriting(null)} onSave={(text, was) => changes.make(describeWork(one.kind, one.id, text, was))} />
   );
   const questions = { cards: waiting, asks, onLeave: backToLine };
+  /** They wait where their box was, and the row leads there. Without either of them they stand over the list. */
+  const unsentHere = unsent !== null && unsent.of === panelRow?.id && (wide || side);
+  const unsentNote = unsent && <LeftWordsNote left={unsent} onDrop={dropUnsent} />;
   const panel = current?.kind === 'group' && group ? (
     <GroupPanel
       key={`group:${group.id}`}
@@ -828,6 +839,7 @@ export function WorkstreamsPage({
       onPart={(next) => setAsked({ of: panelRow.id, part: next })}
       {...questions}
       onGood={(piece) => approve(panelRow, piece)}
+      left={unsentHere && unsentNote}
       onPlaceMenu={(button, place) => openMenu({ kind: 'work', id: panelRow.id }, button, { from: 'panel', place, page: place ? 'place' : 'add', end: place !== undefined })}
       heldPlace={menu?.from === 'panel' ? menu.place : null}
       drags={drags}
@@ -946,6 +958,7 @@ export function WorkstreamsPage({
           className="work-list relative flex min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pt-1.5 pb-10 max-md:px-1.5"
         >
           {notes}
+          {!unsentHere && !listed.some(({ id }) => id === unsent?.of) && unsentNote && <div className="mx-0.5 mt-1.5">{unsentNote}</div>}
           {nothing ? looking ? (
             <div data-work-first aria-hidden className="pt-9">
               {Array.from({ length: 6 }, (_, at) => <WorkRowBones key={at} />)}
@@ -974,6 +987,7 @@ export function WorkstreamsPage({
               pulls={pullsShown}
               phone={phone}
               unfolded={quiet}
+              unsent={unsent}
               moving={moving}
               nowMs={nowMs}
               hoverRef={hoverRef}

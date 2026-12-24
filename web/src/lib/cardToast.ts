@@ -42,8 +42,7 @@ export function cardToastRef(
   const { kind, source, metadata, threadTitle } = card;
   const headline = (kind && source && metadata ? cardHeadline({ ...card, kind, source, metadata }) : card.summary)?.trim();
   const name = (headline && STATE.test(headline) && threadTitle?.trim()) || headline || card.title?.trim();
-  // Nothing opens under the ID of the one that stands for finished work
-  return { cardId: isFinishedCard(card.id) ? '' : card.id, cardTitle: name || undefined };
+  return { cardId: card.id, cardTitle: name || undefined };
 }
 
 /**
@@ -55,7 +54,8 @@ export function buildCardToastOptions(
   options: CardToastOptions
 ): ToastOptions<ReactNode> {
   const { cardId, cardTitle, data, ...rest } = options;
-  const trimmedId = cardId.trim();
+  // Nothing opens under the ID of the card that stands for finished work
+  const trimmedId = isFinishedCard(cardId) ? '' : cardId.trim();
   const trimmedTitle = cardTitle?.trim() || undefined;
   return {
     ...rest,

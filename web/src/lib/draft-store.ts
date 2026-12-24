@@ -358,6 +358,19 @@ function isDraftKey(key: string): boolean {
   return key.startsWith(DRAFT_PREFIX) || key.startsWith('ci.draft.') || key.startsWith(STAGED_PREFIX);
 }
 
+/** The cards whose ID begins like this and that hold something typed, chosen or attached, open or not. */
+export function cardsWithDrafts(prefix: string): string[] {
+  const starts = ['ci.draft.', STAGED_PREFIX];
+  const keys = [...unsavedDrafts.keys(), ...[...stagedAttachmentsByCard.keys()].map((id) => STAGED_PREFIX + id)];
+  try {
+    const { sessionStorage: storage } = window;
+    for (let i = 0; i < storage.length; i += 1) keys.push(storage.key(i) ?? '');
+  } catch {
+    // A browser that blocks its storage keeps nothing in it.
+  }
+  return [...new Set(keys.flatMap((key) => starts.filter((start) => key.startsWith(start + prefix)).map((start) => key.slice(start.length))))];
+}
+
 /** Include cards that are no longer mounted, even after an explicit page reload. */
 export function hasUnsentComposerInput(): boolean {
   if (memoryDrafts.size || stagedAttachmentsByCard.size || unsavedDrafts.size || holdsUnstored() || holdsFiles()) return true;
@@ -394,7 +407,9 @@ export function appendVoiceTranscriptToStoredCardDraft(
   askMessageId: string | null,
   transcript: string,
   /** On a paired machine's card, the hash of the words it showed when they were spoken. */
-  question?: string | null
+  question?: string | null,
+  /** Set for words that were typed for something else. They stand apart, and the box says that they need a look. */
+  mark?: 'text' | 'reply'
 ): void {
   const key = `ci.draft.${cardId}`;
   const clean = transcript.trim();
@@ -422,8 +437,9 @@ export function appendVoiceTranscriptToStoredCardDraft(
     const otherAsk = (parsed.askMessageId ?? null) !== (askMessageId ?? null) || Boolean(question && parsed.question && parsed.question !== question);
     const currentNote = typeof parsed.note === 'string' ? parsed.note : '';
     const nextNote = currentNote
-      ? `${currentNote}${/\s$/.test(currentNote) ? '' : ' '}${clean}`
+      ? `${currentNote}${mark ? '\n\n' : /\s$/.test(currentNote) ? '' : ' '}${clean}`
       : clean;
+    const before = parsed.askChanged;
     writeCardDraft(
       key,
       JSON.stringify({
@@ -432,7 +448,8 @@ export function appendVoiceTranscriptToStoredCardDraft(
         rows: parsed.rows ?? {},
         note: nextNote,
         reopened: Array.isArray(parsed.reopened) ? parsed.reopened : [],
-        ...(otherAsk ? { askChanged: parsed.askChanged ?? 'text' } : {}),
+        // A line that says that something may have arrived stays
+        ...(mark || otherAsk ? { askChanged: before && before !== 'text' ? before : mark ?? 'text' } : {}),
       })
     );
     for (const listener of dictatedListeners) listener(cardId);

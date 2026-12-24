@@ -38,7 +38,7 @@ const page = () => WorkstreamsPage({
 let view: Awaited<ReturnType<typeof mount<ReturnType<typeof page>>>>;
 const rows = () => (find(view.now(), (_, type) => type === WorkList)!.sections as WorkSection[]).flatMap((section) => section.rows.map((hit) => hit.row));
 const names = () => rows().map(({ id, standing }) => `${id}:${standing}`);
-const panel = () => find(view.now(), (_, type) => type === WorkPanel) as { row: { id: string }; onGood: (piece: FinishedWork) => void };
+const panel = () => find(view.now(), (_, type) => type === WorkPanel) as { row: { id: string }; part: string | null; left: unknown; onGood: (piece: FinishedWork) => void };
 const note = () => vi.mocked(toast.success).mock.calls.at(-1)! as unknown as [string, { action: { label: string; onAction: () => void }; onDismiss: (details: { reason: string }) => void }];
 const settle = async () => {
   await act(async () => void (await new Promise((next) => setTimeout(next, 0))));
@@ -72,6 +72,30 @@ it('leaves a row where it is after Looks good until its note has gone, and lets 
   expect([note()[0], note()[1].action.label]).toEqual(['Looks good', 'Undo']);
   await act(async () => note()[1].onDismiss({ reason: 'timeout' }));
   expect([names(), panel().row.id]).toEqual([['gifts:moving', 'stores:waiting', 'booked:waiting'], 'booked']);
+});
+
+it('leaves it there after a second Looks good in it too, until the note about that one has gone', async () => {
+  const prices = piece('prices', 'The price list');
+  const both = (finished: FinishedWork[]) => answer(groups, [...others, row('booked', 'north', { standing: 'done', finished })]);
+  known = both([flow, prices]);
+  await view.again(page);
+  vi.mocked(api.seenFinished).mockResolvedValueOnce({ ...both([prices]), undo: 'good-1' });
+  await act(async () => panel().onGood(flow));
+  await settle();
+  const [, first] = note();
+  await act(async () => panel().onGood(prices));
+  await settle();
+  // The second note takes the place of the first
+  await act(async () => first.onDismiss({ reason: 'replaced' }));
+  expect([names(), vi.mocked(api.seenFinished).mock.calls]).toEqual([['booked:waiting', 'gifts:moving', 'stores:waiting'], [['flow'], ['prices']]]);
+  await act(async () => note()[1].onDismiss({ reason: 'timeout' }));
+  expect(names()).toEqual(['gifts:moving', 'stores:waiting', 'booked:waiting']);
+});
+
+it('goes into the field for what to change with the key A, also where a review waits as well', async () => {
+  expect(panel().part).toBeNull();
+  await act(async () => void window.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'a' })));
+  expect(panel().part).toBe('done');
 });
 
 it('has it back as it was after Undo', async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type Ref } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import { Button } from '@/components/comms/controls';
 import { SkeletonBone } from '@/components/LoadingSkeleton';
@@ -63,11 +63,13 @@ export interface WorkDoneProps {
   nowMs: number;
   /** The one of them that is open. */
   piece: FinishedWork;
-  onPiece: (id: string) => void;
+  onPiece: (piece: FinishedWork) => void;
+  /** What is finished, for the focus once another one opens. */
+  heading?: Ref<HTMLHeadingElement>;
 }
 
 /** What an agent has finished there: what it is, how to look at it, and what the agent wrote. The others wait under it. */
-export function WorkDone({ row, detail, failed, onRetry, nowMs, piece, onPiece }: WorkDoneProps) {
+export function WorkDone({ row, detail, failed, onRetry, nowMs, piece, onPiece, heading }: WorkDoneProps) {
   const read: FinishedReport | undefined = detail?.finished.find(({ id }) => id === piece.id);
   const url = safeHttpUrl(piece.url);
   const { link: thread } = useOpenInT3()(piece.link);
@@ -78,7 +80,7 @@ export function WorkDone({ row, detail, failed, onRetry, nowMs, piece, onPiece }
         <div className="flex items-start gap-2.5">
           <span className="mt-px"><DoneMark size={18} /></span>
           <div className="min-w-0 flex-1">
-            <h3 className="text-[14px] leading-[20px] text-[var(--ink)] max-md:text-[15px]" style={{ fontVariationSettings: '"wght" 600' }}>{piece.what}</h3>
+            <h3 ref={heading} tabIndex={-1} className="rounded-[4px] text-[14px] leading-[20px] text-[var(--ink)] outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] max-md:text-[15px]" style={{ fontVariationSettings: '"wght" 600' }}>{piece.what}</h3>
             <p title={fullMoment(piece.at)} className="mt-0.5 text-[12px] leading-[17px] text-[var(--ink-secondary)]">
               Done {whenWords(piece.at, nowMs)} in {thread ? <a data-work-thread className="work-thread" title={`Open “${piece.thread}” in T3`} {...thread}>{piece.thread}</a> : `“${piece.thread}”`}
             </p>
@@ -95,7 +97,7 @@ export function WorkDone({ row, detail, failed, onRetry, nowMs, piece, onPiece }
         <section className="pt-2">
           <h3 className="sr-only">Also done</h3>
           {others.map((one) => (
-            <button key={one.id} type="button" className="work-also" onClick={() => onPiece(one.id)}>
+            <button key={one.id} type="button" className="work-also" onClick={() => onPiece(one)}>
               <DoneMark size={14} />
               <span className="min-w-0 flex-1 truncate" {...whenCut(one.what)}>{one.what}</span>
               <time className="work-when" dateTime={one.at} title={fullMoment(one.at)}>{shortAge(one.at, nowMs)}</time>

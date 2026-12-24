@@ -28,6 +28,8 @@ export interface PanelPartsProps {
   children: ReactNode;
   /** What stays in sight under it while it scrolls. */
   foot?: ReactNode;
+  /** The person went into it, with the keyboard or with a press on something in it. */
+  onEnter?: () => void;
 }
 
 /** Whether something here has needed the person since the panel opened. If so, it says when nothing is left. */
@@ -46,12 +48,12 @@ export const NoneLeft = ({ rows = false }: { rows?: boolean }) => (
 );
 
 /** The panel in parts: its title, the switch between them, and the one that shows, which scrolls by itself. */
-export function PanelParts({ of, title, parts, counts, shown, onPart, fills = false, children, foot }: PanelPartsProps) {
+export function PanelParts({ of, title, parts, counts, shown, onPart, fills = false, children, foot, onEnter }: PanelPartsProps) {
   const size = useTabSize();
   const at = parts.indexOf(shown);
   const several = parts.length > 1;
   return (
-    <div data-work-panel={of.id} data-work-part={shown} className="flex min-h-0 flex-1 flex-col">
+    <div data-work-panel={of.id} data-work-part={shown} className="flex min-h-0 flex-1 flex-col" onFocusCapture={onEnter}>
       {title && <div className="shrink-0 px-3 pt-3">{title}</div>}
       {several && (
         <div className="shrink-0 overflow-x-auto border-b border-[var(--hairline)] px-3 pt-2 pb-2 [scrollbar-width:none] max-md:px-2.5 max-md:pt-1 max-md:pb-1">

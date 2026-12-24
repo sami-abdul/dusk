@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { AlarmClock, ArrowRight, CalendarClock, Check, ChevronDown, Ellipsis, GitPullRequest, MessageSquare, Plus, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/comms/controls';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
@@ -265,6 +266,8 @@ export interface WorkPanelProps {
   onLeave?: () => void;
   /** What an agent finished looks good, so it leaves the list. */
   onGood?: (piece: FinishedWork) => void;
+  /** Words about something finished whose box is gone. They wait where that was. */
+  left?: ReactNode;
   /** Opens the menu of one repository or project, or without one the list of those to add. Left out where nothing can be changed. */
   onPlaceMenu?: (button: HTMLElement, placeId?: string) => void;
   /** The repository or project whose menu is open. */
@@ -278,7 +281,7 @@ export interface WorkPanelProps {
 const NO_CARDS: readonly InboxCard[] = [];
 
 /** Everything about one workstream: what needs the person, its pull requests, and what it is about. */
-export function WorkPanel({ title, part, onPart, cards = NO_CARDS, asks = null, onLeave, onGood, ...about }: WorkPanelProps) {
+export function WorkPanel({ title, part, onPart, cards = NO_CARDS, asks = null, onLeave, onGood, left, ...about }: WorkPanelProps) {
   const { row, detail, failed, onRetry, nowMs, page = false } = about;
   // From the cards that the app holds, so one that was answered is gone at once
   const own = { ...row, asks: cards.length };
@@ -287,9 +290,11 @@ export function WorkPanel({ title, part, onPart, cards = NO_CARDS, asks = null, 
   const pulls = row.counts.pullRequests;
   const parts = partsOf(own, detail);
   const shown = partShown(parts, part);
-  /** The one of the finished pieces that was picked. The newest one is open until then. */
+  /** The thread whose finished piece is open, at first the newest. A newer one of another thread waits under it, because the person may be writing about this one. */
   const [picked, setPicked] = useState<string | null>(null);
-  const piece = shown === 'done' ? row.finished.find(({ id }) => id === picked) ?? row.finished[0] : undefined;
+  const piece = shown === 'done' ? row.finished.find(({ threadId }) => threadId === picked) ?? row.finished[0] : undefined;
+  if (piece && piece.threadId !== picked) setPicked(piece.threadId);
+  const heading = useRef<HTMLHeadingElement>(null);
   /** Since when it stands there in place of another one. */
   const stands = useRef({ id: piece?.id, since: -Infinity });
   if (piece && stands.current.id !== piece.id) stands.current = { id: piece.id, since: stands.current.id ? performance.now() : -Infinity };
@@ -302,22 +307,46 @@ export function WorkPanel({ title, part, onPart, cards = NO_CARDS, asks = null, 
       shown={shown}
       onPart={onPart}
       fills={shown === 'needs' && cards.length > 0}
-      foot={piece && asks && (
-        <WorkDoneFoot
-          key={finishedCardId(piece)}
-          {...asks}
-          piece={piece}
-          groupId={row.groupId}
-          onGood={() => {
-            if (performance.now() - stands.current.since > TWICE_MS) onGood?.(piece);
-          }}
-          onLeave={onLeave}
-        />
+      // A question that comes in takes nothing away from somebody who is at work in what is finished
+      onEnter={piece && part !== 'done' ? () => onPart('done') : undefined}
+      foot={(
+        <>
+          {left && <div className={cn('shrink-0 border-t border-[var(--hairline)] px-3 pt-2.5', piece && asks ? 'pb-2.5' : 'pb-[max(12px,env(safe-area-inset-bottom))]')}>{left}</div>}
+          {piece && asks && (
+            <WorkDoneFoot
+              key={finishedCardId(piece)}
+              {...asks}
+              piece={piece}
+              groupId={row.groupId}
+              onGood={() => {
+                if (performance.now() - stands.current.since > TWICE_MS) onGood?.(piece);
+              }}
+              onLeave={onLeave}
+              // On to the next one, or back to the line
+              onGone={() => (heading.current ? heading.current.focus({ preventScroll: true }) : onLeave?.())}
+            />
+          )}
+        </>
       )}
     >
       {needed && !parts.includes('needs') && !parts.includes('done') && part !== 'pulls' && part !== 'about' && <NoneLeft />}
       {shown === 'needs' && <NeedsPart of={row.id} cards={cards} asks={asks} onLeave={onLeave} detail={detail} failed={failed} onRetry={onRetry} nowMs={nowMs} />}
-      {piece && <WorkDone row={row} detail={detail} failed={failed} onRetry={onRetry} nowMs={nowMs} piece={piece} onPiece={setPicked} />}
+      {piece && (
+        <WorkDone
+          row={row}
+          detail={detail}
+          failed={failed}
+          onRetry={onRetry}
+          nowMs={nowMs}
+          piece={piece}
+          onPiece={({ threadId }) => {
+            // The line that was pressed is gone, so the focus goes on to what it opened
+            flushSync(() => setPicked(threadId));
+            heading.current?.focus({ preventScroll: true });
+          }}
+          heading={heading}
+        />
+      )}
       {shown === 'pulls' && <WorkPulls detail={detail} count={pulls} failed={failed} onRetry={onRetry} nowMs={nowMs} beside={othersIn(detail)} />}
       {shown === 'about' && <AboutPart {...about} page={page} />}
     </PanelParts>

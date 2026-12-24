@@ -5,12 +5,13 @@ import type { FinishedWork, InboxCard } from './types';
  * is away, and arrives once. All of that is made for cards, so this one stands for what is finished. No list shows it.
  */
 
-const PREFIX = 'finished:';
+/** How the IDs of these cards begin. */
+export const FINISHED_CARDS = 'finished:';
 /** It is named after the conversation, so that what was typed is still there when the agent finishes something newer in it. */
-export const finishedCardId = ({ threadId }: Pick<FinishedWork, 'threadId'>) => PREFIX + threadId;
-export const isFinishedCard = (cardId: string) => cardId.startsWith(PREFIX);
+export const finishedCardId = ({ threadId }: Pick<FinishedWork, 'threadId'>) => FINISHED_CARDS + threadId;
+export const isFinishedCard = (cardId: string) => cardId.startsWith(FINISHED_CARDS);
 /** The conversation that such a card stands for. */
-export const threadOfFinished = (cardId: string) => cardId.slice(PREFIX.length);
+export const threadOfFinished = (cardId: string) => cardId.slice(FINISHED_CARDS.length);
 
 const machineIn = (link: string) => /^t3-thread:\/\/v2\/([^/]+)\//.exec(link)?.[1];
 

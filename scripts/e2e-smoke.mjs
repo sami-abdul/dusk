@@ -1175,7 +1175,7 @@ async function main() {
       await until(`${standing} === 'done'`, 'the row is done');
       equal(await js(`[...document.querySelectorAll('[data-work-title] [data-tab]')].map((tab) => tab.getAttribute('aria-label') ?? tab.innerText.trim())[2]`), 'Done 1', 'the tab after "Needs you" counts it');
       const row = (await text(DONE_ROW)).replace(/\s+/g, ' ');
-      for (const words of ['Done', 'Every button can be read', 'Next Open the page with all buttons.']) check(row.includes(words), `its row says "${words}"`);
+      for (const words of ['Done', 'Every button can be read']) check(row.includes(words), `its row says "${words}"`);
       await cdp.pointerClick(`${DONE_ROW} .work-name`, 'Accessibility');
       await until(`${CHOSEN_WORK} === 'Accessibility' && ${WORK_PART} === 'done'`, 'the panel opens on what is finished');
       await until(`document.querySelector('[data-work-report]')?.innerText.includes('All 24 buttons')`, 'with what the agent wrote');

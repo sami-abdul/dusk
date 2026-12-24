@@ -53,6 +53,14 @@ export const TOLD_WORDS: Record<'sending' | 'queued' | 'failed' | 'unconfirmed',
   unconfirmed: 'Your words may have reached the agent.',
 };
 
+/** What became of words about something finished that is off the list by now. */
+export function leftWords({ what, sent }: { what: string | null; sent: 'no' | 'refused' | 'maybe' }): string {
+  const about = what ? `about “${what}”` : 'about something finished';
+  if (sent === 'maybe') return `What you wrote ${about} may have reached the agent. Look in its thread before you use it again.`;
+  const wrote = sent === 'no' ? `You began to write ${about}.` : `What you wrote ${about} did not reach the agent.`;
+  return `${wrote} That is off the list by now, so it cannot go out from here.`;
+}
+
 /** Where it stands: what is finished, or the server's words, or else what is open in it. */
 export function statusLine(row: FoundWorkstream, nowMs: number): string {
   const { status, counts, places, movedAt } = row;
