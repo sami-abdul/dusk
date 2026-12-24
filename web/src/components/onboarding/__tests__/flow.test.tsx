@@ -161,6 +161,8 @@ describe('the setup flow', () => {
     expect(sent('PATCH /api/onboarding/state').at(-1)).toEqual({ currentStep: savedStep('workstreams'), expectedVersion: 1 });
     await call(byType(flow.view(), ImportPreviewStep).onContinue);
     expect(flow.markup()).toContain('6 of 6');
+    // Alerts are turned on here, for real.
+    expect(byType(flow.view(), QuietHoursMobileStep)).toMatchObject({ live: true, pushStatus: pushStatus() });
     await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
     await settle();
     const [commit] = sent('POST /api/onboarding/complete');
@@ -739,6 +741,7 @@ describe('the setup flow', () => {
       }
       await call(byType(flow.view(), screen).onContinue);
     }
+    expect(byType(flow.view(), QuietHoursMobileStep).live).toBe(false);
     await call(byType(flow.view(), QuietHoursMobileStep).onPrefsChange, { alerts: { urgentFailures: false } });
     await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS * 4));
     await call(byType(flow.view(), QuietHoursMobileStep).onFinish);

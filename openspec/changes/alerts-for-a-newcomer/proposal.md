@@ -32,4 +32,4 @@ The first stranger left setup sure that alerts were on. They were off.
 - `web/src/hooks/useBrowserAlerts.ts`, `web/src/lib/browser-push.ts`, and `web/src/lib/alert-words.ts` (new).
 - `web/src/components/onboarding/`: `BrowserAlertsRow.tsx` (new), `QuietHoursMobileStep.tsx`, `OnboardingFlow.tsx`, `onboarding.css`. `web/src/App.tsx` hands over what the row needs.
 - `web/src/components/settings/AlertsSection.tsx`, `web/src/components/access/HomeScreenSteps.tsx`.
-- `docs/features.md`, `docs/access.md`.
+- `docs/features.md`, `docs/access.md` and the README's list of what setup does.

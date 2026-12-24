@@ -300,7 +300,9 @@ export class PushService {
     } catch (err: unknown) {
       const status = (err as { statusCode?: number })?.statusCode;
       if (status === 404 || status === 410) {
-        if (Date.now() - Date.parse(sub.createdAt) < NEW_SIGN_UP_MS) return 'new';
+        const age = Date.now() - Date.parse(sub.createdAt);
+        // Below zero, somebody has set the clock back since.
+        if (age >= 0 && age < NEW_SIGN_UP_MS) return 'new';
         this.forget(sub.endpoint);
         return 'gone';
       }

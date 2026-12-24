@@ -424,9 +424,12 @@ describe('alerts of one browser', () => {
     store.close();
   });
 
-  it('forgets a browser whose sign-up is gone', async () => {
+  it.each([
+    ['forty seconds ago', -40_000],
+    ['before the clock was set back an hour', 3_600_000],
+  ])('forgets a browser that signed up %s and is gone', async (_when, ms) => {
     await start();
-    vi.setSystemTime(Date.now() - 40_000);
+    vi.setSystemTime(Date.now() + ms);
     await signUp(LAPTOP);
     vi.useRealTimers();
     const sent = vi.spyOn(webpush, 'sendNotification').mockRejectedValue(GONE);
