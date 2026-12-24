@@ -111,7 +111,7 @@ const STAGE_VARIANTS = {
 };
 
 /** A screen's own place in the browser's history, so that the back gesture does what the Back button does. */
-function ScreenInHistory({ onBack }: { onBack: () => void }) {
+function ScreenInHistory({ onBack }: { onBack: () => unknown }) {
   useBackLayer(BACK.setup, true, onBack);
   return null;
 }
@@ -669,8 +669,14 @@ export function OnboardingFlow({
         style={SCENIC_SKY_STYLE}
       >
         {(fromSettings || !firstRun) && <ScreenInHistory onBack={skip} />}
-        {ONBOARDING_STEPS.slice(1, flow.step).map((s, i) => <ScreenInHistory key={s.id} onBack={() => back(i + 2)} />)}
-        {flow.step === 1 && demo.state.view !== 'list' && <ScreenInHistory onBack={() => demo.dispatch({ type: 'back' })} />}
+        {ONBOARDING_STEPS.slice(1, flow.step).map((s, i) => (
+          // While setup is being saved, or when the screen before this one is still on its way, it stays.
+          <ScreenInHistory key={s.id} onBack={() => (finishing.current || flowRef.current.step !== i + 2 ? false : back(i + 2))} />
+        ))}
+        {flow.step === 1 && demo.state.view !== 'list' && (
+          // The sample card stays open while it listens.
+          <ScreenInHistory onBack={() => (demo.state.voicePhase === 'listening' ? false : demo.dispatch({ type: 'back' }))} />
+        )}
         <div className="onb-window">
           <header className="onb-chrome">
             <div className="onb-brand">

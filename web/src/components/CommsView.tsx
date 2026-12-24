@@ -364,7 +364,8 @@ export function CommsView({
   }), []);
   const aboutLayerOpen = aboutOpen && layout !== 'wide' && view !== null && !lost && (twoColumns || detailShown);
   useBackLayer(BACK.detail, detailShown, closeDetail);
-  useBackLayer(BACK.about, aboutLayerOpen, closeAbout);
+  // On a phone the panel is a sheet, which has an entry of its own.
+  useBackLayer(BACK.about, aboutLayerOpen && !phone, closeAbout);
   const covered = phone && detailShown;
   useEffect(() => onCover?.(covered), [covered, onCover]);
   useEffect(() => () => onCover?.(false), [onCover]);

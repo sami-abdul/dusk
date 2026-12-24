@@ -26,7 +26,7 @@ export function AddEnvironmentModal({ machine, several, pair, onClose }: PairOpt
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  useBackLayer(BACK.window, true, () => onClose());
+  useBackLayer(BACK.window, true, () => (busy ? false : onClose()));
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;

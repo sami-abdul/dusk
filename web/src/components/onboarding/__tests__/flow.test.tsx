@@ -1343,6 +1343,9 @@ describe('when setup opens', () => {
     await call(ctl.finish, { outcome: 'closed', state: null });
     expect(ctl.mode).toBeNull();
     expect(win.history.replaceState).toHaveBeenCalledWith(null, '', '/inbox');
+    // The page then goes back to the entry that setup was opened on, which has the flag too.
+    win.listeners.get('popstate')!.forEach((heard) => heard({}));
+    expect(win.history.replaceState).toHaveBeenCalledTimes(2);
     expect(http).toHaveBeenCalledTimes(1);
   });
 

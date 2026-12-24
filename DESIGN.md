@@ -112,7 +112,7 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 ## Going back
 
 - Each open thing has one entry in the browser's history: a view other than the inbox, a card, a conversation, a workstream, a window, a menu, a picture. The back gesture closes the one on top, and leaves the app only from the inbox itself.
-- `BACK` in `web/src/hooks/useBackLayer.ts` says what lies on what. A new layer calls `useBackLayer` with its level.
+- `BACK` in `web/src/hooks/useBackLayer.ts` says what lies on what. A new layer calls `useBackLayer` with its level. One that cannot close yet, because it is saving, answers `false` and stays.
 - Setup has one entry for each screen. Menus have one only with a finger.
 
 ## Focus and keys

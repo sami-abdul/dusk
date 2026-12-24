@@ -62,7 +62,7 @@ In the picture viewer two fingers SHALL zoom the picture around the point betwee
 - **THEN** the picture grows, and what was between the fingers stays between them
 
 ### Requirement: Back Closes One Thing At A Time
-The back gesture SHALL close what lies on top and leave what is under it as it was: a picture, a menu, a window, what lies over a card or a conversation, the card or the conversation itself, and then the view. It SHALL leave Dusk only from the inbox. In setup it SHALL go to the screen before, and from the first one to Settings when setup was opened there.
+The back gesture SHALL close what lies on top and leave what is under it as it was: a picture, a menu, a window, what lies over a card or a conversation, the card or the conversation itself, and then the view. It SHALL leave Dusk only from the inbox. In setup it SHALL go to the screen before, and from the first one to Settings when setup was opened there. What cannot close yet, because it is saving something, SHALL stay open and close on a later back.
 
 #### Scenario: A sheet over a card
 - **WHEN** a person on a phone opens a card and its More sheet, and goes back twice
@@ -75,6 +75,10 @@ The back gesture SHALL close what lies on top and leave what is under it as it w
 #### Scenario: Setup
 - **WHEN** a person goes back from the third screen of setup
 - **THEN** the second screen is there with their choices
+
+#### Scenario: A machine is being connected
+- **WHEN** a person goes back while the window for a machine is still connecting it
+- **THEN** the window stays, and back closes it once that is done
 
 #### Scenario: The page was loaded again
 - **WHEN** the page is loaded again with a card open, and the person goes back

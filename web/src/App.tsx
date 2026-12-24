@@ -49,7 +49,7 @@ import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useElementHeight } from '@/hooks/useElementHeight';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
-import { useFinger, useMediaQuery } from '@/hooks/useMediaQuery';
+import { useFinger } from '@/hooks/useMediaQuery';
 import { useRefusal } from '@/hooks/useRefusal';
 import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
@@ -338,6 +338,7 @@ export function App() {
   const [sseDisconnected, setSseDisconnected] = useState(false);
   // On a phone an open card or conversation lies over the top bar and the tab bar
   const [barsCovered, setBarsCovered] = useState(false);
+  const [cardShown, setCardShown] = useState(false);
   // Whether Dusk answers at all. When it does again, everything is loaded anew.
   const away = useAway();
   useRememberDusk(snapshot?.hostName, snapshot?.serverBootId);
@@ -865,8 +866,6 @@ export function App() {
   const windowHeight = useSyncExternalStore(onResize, () => window.innerHeight);
   const noticesThatFit = Math.floor((windowHeight - sidebarFootHeight - 54) / (noticeHeight + 34));
   const touch = useFinger();
-  /** Wide enough for a card beside the list. */
-  const besideList = useMediaQuery('(min-width: 1024px)');
   const NAV_ITEMS: {
     id: ViewId;
     label: string;
@@ -968,7 +967,7 @@ export function App() {
             maxVisible={phone ? undefined : Math.min(3, Math.max(1, noticesThatFit))}
             frontRef={notice}
             onJumpToCard={handleJumpToCard}
-            openCardId={view === 'inbox' && (barsCovered || besideList) ? selectedCardId : null}
+            openCardId={view === 'inbox' && cardShown ? selectedCardId : null}
           />
         )}
 
@@ -1182,6 +1181,7 @@ export function App() {
                   onOpenComms={handleJumpToComms}
                   onOpenConnectors={openConnectors}
                   onCover={setBarsCovered}
+                  onCardShown={setCardShown}
                 />
               </ChunkErrorBoundary>
             ) : view === 'workstreams' ? (

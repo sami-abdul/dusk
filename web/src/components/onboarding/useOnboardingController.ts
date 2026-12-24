@@ -91,8 +91,14 @@ export function useOnboardingController({ enabled }: { enabled: boolean }): Onbo
     setMode(null);
     setFromSettings(false);
     if (typeof window === 'undefined') return;
-    const href = withoutPreviewParam(window.location.href);
-    if (href !== null) window.history.replaceState(window.history.state, '', href);
+    const clean = () => {
+      const href = withoutPreviewParam(window.location.href);
+      if (href === null) return false;
+      window.history.replaceState(window.history.state, '', href);
+      return true;
+    };
+    // The screens of setup have entries of their own. The one the page goes back to carries the flag as well.
+    if (clean()) window.addEventListener('popstate', clean, { once: true });
   }, []);
 
   const skip = useCallback(() => {

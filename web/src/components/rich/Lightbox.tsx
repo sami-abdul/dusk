@@ -116,10 +116,11 @@ export default function Lightbox({
   };
   const touchDown = (e: PointerEvent<HTMLElement>) => {
     const t = touch.current;
-    if (e.pointerType !== 'touch') t.moved = false;
+    // Also where there is no picture to move yet: the tap that follows is not the end of the last swipe.
+    if (t.fingers.size === 0) t.moved = false;
     if (e.pointerType !== 'touch' || !natural || t.fingers.size === 2 || (e.target as Element).closest('button')) return;
     drag.current = null;
-    if (t.fingers.size === 0) Object.assign(t, { now: view, moved: false, two: false });
+    if (t.fingers.size === 0) Object.assign(t, { now: view, two: false });
     t.fingers.set(e.pointerId, finger(e));
     if (t.fingers.size === 2) t.moved = t.two = true;
     regrip();
