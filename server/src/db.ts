@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
-import { mailSender } from '@dusk/shared/comms-people';
 import { LIST_CUT } from '@dusk/shared/long-text';
 import { isWhatsAppMacConversation, withoutWhatsAppMediaNote } from '@dusk/shared/whatsapp';
 import {
@@ -11,7 +10,7 @@ import {
   deriveStoredConversationKey,
   extractSnapshotClock,
   extractVaultFileDate,
-  senderIdentity,
+  isFromSomebodyElse,
 } from './collectors/comms.js';
 import { shownEntry } from './activity.js';
 import {
@@ -98,9 +97,7 @@ function comparedByMessages(item: CommsItem, stored: CommsItem): { changed: bool
   const now = item.messages ?? [];
   const here = new Set(now.map(({ id }) => id));
   // A mail that was taken for the person's own stood with the one it went to. It is in a row of its writer's now.
-  const other = stored.channel === 'Email' && stored.sourceFile ? mailSender(stored.conversationKey ?? '') : null;
-  const before = (stored.messages ?? []).filter(({ id, isOperator, sender }) =>
-    here.has(id) || isOperator || other === null || senderIdentity(sender) === other);
+  const before = (stored.messages ?? []).filter(({ id, isOperator, sender }) => here.has(id) || isOperator || !isFromSomebodyElse(stored, sender));
   const marks = new Map(before.map(({ id, isOperator }) => [id, isOperator]));
   const agree = before.length === (stored.messages ?? []).length && now.every(({ id, isOperator }) => (marks.get(id) ?? isOperator) === isOperator);
   if (agree || now.length === 0) return null;

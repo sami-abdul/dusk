@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { mailSender } from '@dusk/shared/comms-people';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
 import { markOwnMessages, namesOf, type Who } from '../comms/own-messages.js';
 import { classifyWorkspace } from '../config.js';
@@ -1531,8 +1532,7 @@ export function normalizeEmailSubject(subject: string): string {
   return out.replace(/\s+/g, ' ').trim().slice(0, 140);
 }
 
-/** Whom the key of a mail names for its writer, or for the one it went to. */
-export const senderIdentity = keeping((sender) => {
+const senderIdentity = keeping((sender) => {
   const name = cutText(sender, MAX_NAME);
   const email = name.match(EMAIL_ADDRESS_RE)?.[0];
   if (email) return email.toLowerCase();
@@ -1580,6 +1580,12 @@ export function conversationKeyForVaultFile(
     return `email:${account}`;
   }
   return dedupeKeyForVaultFilename(filename);
+}
+
+/** Whether a mail stands in this conversation only because it was taken for the person's own. The key names the other side. */
+export function isFromSomebodyElse({ channel, sourceFile, conversationKey }: Pick<CommsItem, 'channel' | 'sourceFile' | 'conversationKey'>, sender: string): boolean {
+  const otherSide = channel === 'Email' && sourceFile ? mailSender(conversationKey ?? '') : null;
+  return otherSide !== null && senderIdentity(sender) !== otherSide;
 }
 
 /**
