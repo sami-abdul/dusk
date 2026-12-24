@@ -79,9 +79,11 @@ const count = <T>(all: Iterable<T>) => {
   return held;
 };
 /** The one row that stood like this in the last list, when it is most of what is here. */
-const stillOf = (rows: readonly AskedRow[]) => {
+const stillOf = (rows: readonly AskedRow[], things: readonly AskedThing[]) => {
   const [first, ...more] = rows.filter(({ still }) => still);
-  return first && !more.length && weigh(first) * 2 >= rows.reduce((sum, row) => sum + weigh(row), 0) ? first : undefined;
+  // What comes out of one of these rows is in the weight of that row.
+  const all: Asked[] = [...rows, ...things.filter(({ row }) => !row || !rows.includes(row))];
+  return first && !more.length && weigh(first) * 2 >= all.reduce((sum, one) => sum + weigh(one), 0) ? first : undefined;
 };
 /** The one that weighs most when the same ones are added up. */
 const heaviest = <T>(all: Iterable<readonly [T, number]>): T | undefined => {
@@ -383,7 +385,7 @@ export class Answering {
     const tied = tiesOf(leading);
     const by = (['firm', 'word', 'owner'] as const).find((how) => tied.some((tie) => tie.by === how));
     const strong = tied.filter((tie) => tie.by === by);
-    const wanted = stillOf(rows)?.stream.group ?? this.groupNamed(named);
+    const wanted = stillOf(rows, things)?.stream.group ?? this.groupNamed(named);
     const theirs = strong.some(({ group }) => group === wanted) ? wanted : heaviest(strong.map((tie) => [tie.group, tie.weight]));
     const isFree = wanted !== undefined && this.isOpenTo(by, wanted);
     const to = isFree ? wanted : theirs ?? mostly(leading);
@@ -417,7 +419,11 @@ export class Answering {
     }
     // A name counts once, and first for the row that has it. What has no row of its own has no other name either, so it stays where it was.
     const lone = new Set([...thingTo.values()].filter(({ rows: its }) => !its.length));
-    const isRenamed = (row: AskedRow | undefined) => row && !row.settled.name && !row.still && rowTo.get(row)?.said;
+    // Several rows that become one can have the name that one of them had, also when that one stood in the last list.
+    const isRenamed = (row: AskedRow | undefined) => {
+      const said = row && rowTo.get(row)?.said;
+      return said && ((!row.settled.name && !row.still) || nameKey(said) === nameKey(row.stream.name));
+    };
     const standing = () => new Set(this.stood ? [] : this.sorted.workstreams.filter((stream) => !isRenamed(this.rowOf.get(stream))).map(({ name }) => nameKey(name)));
     const isEachFree = (targets: ReadonlySet<Target>, names: Set<string>) => {
       const all = [...targets].filter(({ said }) => said !== null);
@@ -468,14 +474,16 @@ export class Answering {
     }
     yield;
     this.bring(thingTo);
+    const thingsIn = Map.groupBy(thingTo.keys(), (thing) => thingTo.get(thing)!);
 
     const { threads } = this.work;
-    const made = [...targets].filter(({ making }) => making.threads.size || making.places.length).map(({ making, group, home, said, rows: its, at }): Unnamed => {
+    const made = [...targets].filter(({ making }) => making.threads.size || making.places.length).map((target): Unnamed => {
+      const { making, group, home, said, rows: its, at } = target;
       const best = [...its].sort((a, b) => Number(b.settled.name ?? false) - Number(a.settled.name ?? false) || b.stream.threads.length - a.stream.threads.length || weigh(b) - weigh(a));
       const names = [...new Set(best.flatMap(({ stream }) => [stream.name, ...stream.others]))];
       const isSettled = best[0]?.settled.name === true;
       // What the plan called so the last time keeps that name, unless it is part of something larger now.
-      const still = stillOf(its);
+      const still = stillOf(its, thingsIn.get(target) ?? []);
       const isPlans = !isSettled && !still && said !== null;
       return {
         stream: { name: '', namedBy: 'rule', others: names, group, threads: [...making.threads].sort((a, b) => Number(threads.get(b)!.own) - Number(threads.get(a)!.own)), places: making.places },
@@ -540,7 +548,7 @@ export class Answering {
     for (const { stream, names, turn, rows, isPlans } of [...all].sort((a, b) => a.turn - b.turn)) {
       const free = turn === 0 ? names[0] : names.find((name) => !taken.has(nameKey(name)));
       let name = free ?? `${this.groupNames.get(stream.group)} ${inside(names[0])}`.slice(0, WORK_NAME_MAX).trim();
-      for (let i = 2; free === undefined && all.some((one) => one.stream.name === name); i++) name = `${names[0].slice(0, WORK_NAME_MAX - 4)} ${i}`;
+      for (let i = 2; free === undefined && all.some((one) => one.stream.name.toLowerCase() === name.toLowerCase()); i++) name = `${names[0].slice(0, WORK_NAME_MAX - 4)} ${i}`;
       taken.add(nameKey(name));
       stream.name = name;
       stream.others = names.filter((one) => nameKey(one) !== nameKey(name));

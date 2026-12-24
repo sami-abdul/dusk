@@ -47,6 +47,21 @@ describe('a second look', () => {
     expect(list.Personal).toEqual(['Papers and trips']);
   });
 
+  it('lets two rows that became one have the name of either', async () => {
+    const { list, inside } = await askPlan(studio(), (ids) => but(ids, [{ name: 'Lisbon trip', group: ids.group('Personal'), has: ids.rows('Taxes 2026', 'Lisbon trip') }]), { last: await first() });
+    expect(list.Personal).toEqual(['Lisbon trip']);
+    expect(inside('Lisbon trip')).toMatchObject({ namedBy: 'plan', threads: ['Lisbon trip', 'Taxes 2026'] });
+  });
+
+  it('gives a new name to a row that is mostly other threads now', async () => {
+    const given = studio();
+    const { machines: [one] } = given;
+    const titles = ['Is the boiler still under warranty?', 'Who can repair the roof?', 'Where do I buy oak boards?', 'What does a new gutter cost?', 'When is the paint dry?', 'How do I seal a window?'];
+    const grown = { ...given, machines: [{ ...one, threads: [...one.threads, ...titles.map((title) => thread('home', title, { made: 1 }))] }] };
+    const { list } = await askPlan(grown, (ids) => but(ids, [{ name: 'House repairs', group: ids.group('Personal'), has: [ids.row('Lisbon trip'), ...titles.map(ids.thread)] }]), { last: await first() });
+    expect(list.Personal).toEqual(['House repairs', 'Taxes 2026']);
+  });
+
   it('forgets a name when the work under it is another', async () => {
     const given = studio();
     const { machines: [one] } = given;

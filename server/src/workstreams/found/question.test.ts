@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dataOf } from '../../__tests__/made-up-plan.js';
+import { dataOf, workspace } from '../../__tests__/made-up-plan.js';
 import { facts, machine, project, pull, reviews, row, thread } from '../../__tests__/made-up-work.js';
 import { MARKS_AS_NUMBERS } from '../../services/automation-llm.js';
 import { gather, type WorkFacts } from './facts.js';
@@ -70,6 +70,11 @@ describe('what a plan is asked', () => {
     // Nobody can speak of what did not go out.
     expect([...things.values()].filter(({ kind }) => kind === 'thread').map(({ id }) => id)).toEqual(Object.keys(threads));
   });
+
+  it.each([['Release northwind/web/shop today', 'Release shop today'], ['Move northwind/web/old-shop here', 'Move old-shop here']])('leaves an owner out of "%s" that is a group in a group', (title, sent) => {
+    const { sent: { groups, list } } = ask(facts({ machines: [machine('Studio', [project('p', 'shop', 'northwind/web/shop')], [thread('p', title, { made: 20, pinned: true })])] }));
+    expect(Object.values(Object.assign({}, ...groups.map(({ loose }) => loose), ...list.map((one) => one.threads)))).toEqual([sent]);
+  });
 });
 
 describe('a group that the person hid', () => {
@@ -87,6 +92,18 @@ describe('a group that the person hid', () => {
     expect(row('Reports')).toMatchObject({ threads: { T1: 'Northwind: Reports' }, workedIn: ['platform'], open: { pulls: 1, agents: 1 } });
     expect(sent.list.map(({ name }) => name)).toEqual(['Reports', 'Billing']);
     expect(text.slice(text.lastIndexOf('\n'))).not.toMatch(/shop|contoso|newsletter/i);
+  });
+
+  it('goes out in no row whose agents are the only ones in its repository', () => {
+    const { machines: [one] } = given;
+    const alone = { ...given, machines: [{ ...one, projects: [...one.projects, project('b', 'blog', 'contoso/blog')], threads: [...one.threads.filter(({ title }) => !title.startsWith('Contoso')), thread('b', 'Contoso: Blog', { made: 20 }), thread('b', 'Contoso: Podcast', { made: 20 })] }] };
+    const filed = { ...alone, ownWorkspaces: true, workspaces: ['Northwind', 'Contoso'].map((name) => workspace(name.toLowerCase(), name, { githubOrgs: [name.toLowerCase()] })) };
+    for (const [its, key] of [[alone, 'found:contoso'], [filed, 'contoso']] as const) {
+      const [all, less] = [ask(its), ask(its, { hidden: new Set([key]) })].map(({ text }) => text.slice(text.lastIndexOf('\n')));
+      expect(all).toMatch(/shop-web.*Read the orders of the shop/);
+      expect(less).toContain('Northwind: Reports');
+      expect(less).not.toMatch(/shop|blog|podcast|contoso/i);
+    }
   });
 });
 

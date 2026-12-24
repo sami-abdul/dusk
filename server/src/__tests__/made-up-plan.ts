@@ -119,7 +119,7 @@ export const but = (ids: Ids, workstreams: Say[], groups: unknown[] = [], forgot
   return { groups, workstreams: [...workstreams, ...ids.same().workstreams.filter(({ has: [id] }) => !named.has(id))] };
 };
 
-const workspace = (id: string, label: string, more: object = {}): WorkspaceDefinition => ({
+export const workspace = (id: string, label: string, more: object = {}): WorkspaceDefinition => ({
   id, label, description: null, threadTitlePatterns: [], commsFilePatterns: [], trackerSources: [], isolated: false, ...more,
 } as unknown as WorkspaceDefinition);
 /** Has a settings file with a client that is kept apart, a client, and what they make themself. */
