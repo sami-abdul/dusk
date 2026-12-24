@@ -84,10 +84,18 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     firstMessage: null as object | null,
     /** A thread's own list of its runs, when it says more than the thread's row. */
     runs: new Map<string, object[]>(),
+    /** What Dusk asked for with the thread list, on each connection. */
+    listOptions: [] as object[],
+    /** What T3 says of itself on each connection, where a test wants it other than usual. */
+    settings: {} as object,
+    /** A slow line: the list comes in this many pieces, one with each call of `piece`. The same for reads of threads. */
+    pieces: 0, readPieces: 0,
     /** Turned off: nothing answers at its address. */
     away: false,
     /** The person ended Dusk's session in T3. */
     signedOut: false,
+    /** How far this machine's clock is behind Dusk's. */
+    behindMs: 0,
     /** The answers T3 was given, in order, and the same as commands with the IDs Dusk gave them. */
     answers: [] as string[], commands: [] as { threadId: string; messageId: string; text: string }[],
     /** T3 says that it took an answer once this is over. `null`: the connection breaks before it says so. */
@@ -104,17 +112,29 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     }
     if (state.signedOut || req.headers.authorization !== 'Bearer ' + token) return respond({}, 401);
     if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: ['orchestration:read', 'orchestration:operate'] });
-    if (req.url === '/api/auth/websocket-ticket/rpc') return respond({ ticket: 'ticket-1', expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    if (req.url === '/api/auth/websocket-ticket/rpc') return respond({ ticket: 'ticket-1', expiresAt: new Date(Date.now() - state.behindMs + 60_000).toISOString() });
     respond({}, 404);
   });
   const sockets = new WebSocketServer({ server, path: '/ws' });
   let socket: WebSocket | undefined;
   /** The open streams of the current connection: the thread list, and one per watched thread. */
   let streams = new Map<string, string>();
+  /** A message that fills a slow line: its pieces still to come, and what T3 sent after it. */
+  let slow: { left: string[]; behind: string[] } | null = null;
+  const put = (frame: object) => {
+    const text = JSON.stringify(frame);
+    if (slow) slow.behind.push(text);
+    else socket!.send(text);
+  };
+  const putSlowly = (frame: object, pieces: number) => {
+    const text = JSON.stringify(frame);
+    const size = Math.ceil(text.length / pieces);
+    slow = { left: Array.from({ length: pieces }, (_, i) => text.slice(i * size, (i + 1) * size)), behind: [] };
+  };
   const chunk = (stream: string, ...values: unknown[]) => {
     const requestId = streams.get(stream);
     if (!requestId) return false;
-    socket!.send(JSON.stringify({ _tag: 'Chunk', requestId, values }));
+    put({ _tag: 'Chunk', requestId, values });
     return true;
   };
   const list = () => ({ kind: 'snapshot', snapshot: { schemaVersion: 2, snapshotSequence: state.sequence, threads: [...rows.values()],
@@ -130,27 +150,30 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
   sockets.on('connection', (client) => {
     socket = client;
     streams = new Map();
+    slow = null;
     state.sockets++;
     client.on('message', (data) => {
       const frame = JSON.parse(data.toString());
       if (frame._tag === 'Ack') { state.acks++; return; }
-      if (frame._tag === 'Ping') return void client.send(JSON.stringify({ _tag: 'Pong' }));
+      if (frame._tag === 'Ping') return put({ _tag: 'Pong' });
       if (frame._tag === 'Interrupt') {
         const stream = [...streams].find(([, requestId]) => requestId === frame.requestId)?.[0];
         if (stream) { streams.delete(stream); state.interrupted.push(stream); }
         return;
       }
       const { tag, payload } = frame;
-      const exit = (exit: object) => client.send(JSON.stringify({ _tag: 'Exit', requestId: frame.id, exit }));
+      const exit = (exit: object) => put({ _tag: 'Exit', requestId: frame.id, exit });
       if (tag === 'orchestration.subscribeShell') {
         streams.set('list', frame.id);
-        chunk('list', state.firstMessage ?? list());
+        state.listOptions.push(payload);
+        if (state.pieces) putSlowly({ _tag: 'Chunk', requestId: frame.id, values: [list()] }, state.pieces);
+        else chunk('list', state.firstMessage ?? list());
         if (state.detailsAfterList) chunk('list', details());
         return;
       }
       if (tag === 'subscribeServerConfig') {
         streams.set('config', frame.id);
-        return void chunk('config', { type: 'snapshot', config: { environment: { environmentId: id }, providers: [] } });
+        return void chunk('config', { type: 'snapshot', config: { environment: { environmentId: id }, providers: [], ...state.settings } });
       }
       if (tag === 'orchestration.subscribeThread') {
         streams.set(payload.threadId, frame.id);
@@ -161,8 +184,10 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
         state.reads.push(payload.threadId);
         const fails = state.failReads > 0;
         if (fails) state.failReads--;
-        exit(fails ? { _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'OrchestrationV2ReadError' } } }
-          : { _tag: 'Success', value: projection(payload.threadId) });
+        const answer = fails ? { _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'OrchestrationV2ReadError' } } }
+          : { _tag: 'Success', value: projection(payload.threadId) };
+        if (state.readPieces && !slow) putSlowly({ _tag: 'Exit', requestId: frame.id, exit: answer }, state.readPieces);
+        else exit(answer);
         return state.afterRead(payload.threadId);
       }
       const taken = () => exit({ _tag: 'Success', value: { sequence: 2 } });
@@ -191,11 +216,26 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
     },
     /** Sends messages on the thread list stream, in one frame. */
     send: (...values: unknown[]) => chunk('list', ...values),
+    /** Sends news of T3's settings. */
+    sendSettings: (...values: unknown[]) => chunk('config', ...values),
+    /** Starts the same over a slow line. Nothing T3 sends meanwhile gets through before its last piece. */
+    sendSlowly: (pieces: number, ...values: unknown[]) => putSlowly({ _tag: 'Chunk', requestId: streams.get('list'), values }, pieces),
+    /** Sends messages on the thread list stream although an answer is still held back. */
+    sendAnyway: (...values: unknown[]) => socket!.send(JSON.stringify({ _tag: 'Chunk', requestId: streams.get('list'), values })),
+    piece() {
+      const { left, behind } = slow!;
+      socket!.send(left.shift()!, { fin: !left.length });
+      if (left.length) return;
+      slow = null;
+      for (const text of behind) socket!.send(text);
+    },
     details,
     /** A thread's row as T3 lists it now, or as it was at an earlier number. */
     updated: (row: Listed, sequence = ++state.sequence) => ({ kind: 'thread.updated', sequence, location: 'active', thread: row }),
     /** Sends an event on one thread's live stream, when Dusk still has it open. */
     live: (threadId: string, type: string, payload: object) => chunk(threadId, { kind: 'event', sequence: ++state.sequence, event: { type, payload } }),
+    /** What keeps a connection open and says nothing about T3. */
+    ping: () => socket!.ping(),
     drop: () => socket!.terminate(),
   };
 }
@@ -277,13 +317,13 @@ export function ownHistory(id = 'studio') {
  * Pairs the inbox of a database with a machine, as Connections does: over this computer, over the
  * network, or both. A network address of a test's machine is on this computer too, which Dusk itself refuses.
  */
-export function pair(dbPath: string, by: { local?: Machine; lan?: Machine }) {
+export function pair(dbPath: string, by: { local?: Machine; lan?: Machine }, addedAt = at(0)) {
   const t3 = (by.local ?? by.lan)!;
   const routes = (['local', 'lan'] as const).flatMap((kind) => (by[kind] ? [{ kind, origin: by[kind].origin, latencyMs: null,
     mode: 'rpc' as const, health: 'unknown' as const, successes: 0, checkedAt: null, lastSuccessAt: null }] : []));
   const machine: Environment = {
     id: t3.id, name: t3.name, kind: 'desktop', preferredRoute: null, activeRoute: null, enabled: true, localFallback: false,
-    linkOut: 'app', addedAt: at(0), t3Version: null, switchedAt: 0, routes,
+    linkOut: 'app', addedAt, t3Version: null, switchedAt: 0, routes,
   };
   const seed = new Store(dbPath);
   const environments = new EnvironmentStore(seed.db, dbPath);
@@ -329,7 +369,8 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
     return Object.fromEntries(cards.sort((a, b) => waits(a) - waits(b)).map((card) => [card.threadTitle, card]));
   };
   const feed = async () => (await app.inject('/api/environments/feed')).json() as {
-    cards: InboxCard[]; threads: { threadId: string; title: string; status: string }[]; environments: { status: string }[] };
+    cards: InboxCard[]; threads: { threadId: string; title: string; status: string }[]; environments: { status: string }[];
+    providers: { instanceId: string }[] };
   const threads = async () => (await feed()).threads.map((t) => t.threadId).sort();
   const cards = async () => (await feed()).cards.map((c) => c.id.split('/')[1]).sort();
   /** Every stored ask of the other machine: its thread, its state and why it closed. */

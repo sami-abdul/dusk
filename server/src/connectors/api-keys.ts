@@ -239,6 +239,9 @@ export function apiKeyVerdict(
  */
 export const SETUP_SERVICE_ORDER = ['github', 'linear', 'plane', 'gitlab', 'jira', 'slack', 'whatsapp', 'missive', 'outlook-zoho'] as const;
 
+/** Whether Dusk reads this tool. An account of any other one, such as Gmail, comes from an older version and can only be removed. */
+export const isSetupService = (id: string): boolean => (SETUP_SERVICE_ORDER as readonly string[]).includes(id);
+
 /** What each service brings to the inbox, in a few words. */
 export const SETUP_BLURBS: Readonly<Record<string, string>> = {
   github: 'Pull requests and reviews that wait on you',
