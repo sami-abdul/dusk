@@ -97,7 +97,7 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
           description: words.from && <span className="line-clamp-2">{words.from}</span>,
           action: { label: 'Open', onAction: () => onOpen(cards[0].id) },
           onDismiss: () => {
-            // Here its cards are dealt with, or something covers the page.
+            // Here its cards are dealt with, something covers the page, or the notice goes to its other place.
             if (closing.current) return;
             for (const [id, { ask }] of fresh.current) {
               if (!ask) continue;
@@ -122,6 +122,7 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
       duration: STAYS_MS,
       description: 'Your browser lets it ring once you press something here.',
       action: { label: 'Allow sound', onAction: () => void playSound() },
+      onDismiss: () => { if (closing.current) missed.current = 'untold'; },
     });
   };
   const latest = useRef(update);
@@ -142,11 +143,16 @@ export function NewCardNotices({ snapshot, phone, covered, openCardId, tallHead,
     return () => document.removeEventListener('visibilitychange', look);
   }, []);
   useEffect(() => {
+    // On a tablet that is turned a notice goes to its other place.
+    latest.current();
     const heard = onSoundAllowed(() => setTimeout(() => queue.dismiss(NO_SOUND), PRESS_MS));
     return () => {
       heard();
+      closing.current = true;
       queue.dismiss(NEW_CARDS);
       queue.dismiss(NO_SOUND);
+      closing.current = false;
+      said.current = '';
     };
   }, [queue]);
 
