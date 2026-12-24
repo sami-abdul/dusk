@@ -1116,12 +1116,13 @@ export async function createApp(opts?: {
     historySeen ||= hasHistorySource();
     if (!historySeen) return false;
     const storedDispatches = store.getRecentDispatchedReplies(14).get(card.threadId);
+    const rules = {
+      doneRuleFrom: store.doneRuleFrom(),
+      cardMarks: store.cardMarks(store.listClosedT3Asks(card.threadId)).get(card.threadId),
+    };
     let live: Awaited<ReturnType<typeof checkLiveT3ThreadAskState>>;
     try {
-      live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches, {
-        doneRuleFrom: store.doneRuleFrom(),
-        cardMarks: store.cardMarks(store.listClosedT3Asks(card.threadId)).get(card.threadId),
-      });
+      live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches, rules);
     } catch (error) {
       tellUnread(`thread ${card.threadId}`, error);
       reply.code(409).send({

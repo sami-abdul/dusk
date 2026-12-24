@@ -7328,12 +7328,14 @@ const NO_T3_NUMBERS = 'NULL AS last_event, NULL AS tables_version';
 
 /** What the log said that it could not be read. The same is read again every few seconds. */
 const toldUnread = new Set<string>();
+/** So many things are named at most. A rule can fail on every message, and a linked machine names those itself. */
+export const MOST_TOLD = 1000;
 /** Says once in the log that a rule failed on something of T3's: which one it is and how it failed, and no word of it. */
 export function tellUnread(what: string, error: unknown): void {
-  if (!toldUnread.has(what)) console.warn(`[t3] ${what} could not be read:`, (error as Error).name);
-  // A linked machine names its messages itself, so this list must not grow without end.
-  if (toldUnread.size >= 1000) toldUnread.clear();
+  if (toldUnread.has(what) || toldUnread.size >= MOST_TOLD) return;
   toldUnread.add(what);
+  console.warn(`[t3] ${what} could not be read:`, (error as Error).name);
+  if (toldUnread.size === MOST_TOLD) console.warn('[t3] Whatever else could not be read is not named here before the next start.');
 }
 
 async function readT3History(

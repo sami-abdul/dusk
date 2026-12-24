@@ -692,7 +692,14 @@ export class EnvironmentAggregator {
       const latest = latestRun(state);
       // A question the agent went on after before a person connected this machine is an old one, read by the old rule.
       const atFirst = { ...state.evidence, doneRuleFrom: Math.max(doneRuleFrom, time(host.adapter.host.addedAt)) };
-      const passed = (ask: AskInput) => ask.kind === 'closing' && !this.asks.get(ask.id) && openClosingAsk(atFirst)?.id !== ask.askId;
+      // So is one with a message after it that was a question here before it could not be read any more: that one took its place.
+      const unreadAfter = (ask: AskInput) => {
+        const { marks } = state.evidence;
+        return marks.slice(marks.findIndex((m) => m.id === ask.askId) + 1).filter((m) => m.unread);
+      };
+      const replaced = (ask: AskInput) => unreadAfter(ask).some((m) => this.asks.get(`${scoped(environmentId, threadId)}/${m.id}`));
+      const passed = (ask: AskInput) => ask.kind === 'closing' && !this.asks.get(ask.id) &&
+        (openClosingAsk(atFirst)?.id !== ask.askId || replaced(ask));
       const found = liveAsks(host.adapter, state).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
         if (ask.kind === 'closing' && tellsOfFailure(ask) && this.asks.get(ask.id)?.kind === 'failed') return [];
@@ -775,8 +782,7 @@ export class EnvironmentAggregator {
         // again only when all the answer was is a message of the ask's own moment that reached this
         // inbox after the ask, and the read lists that very message before it.
         // One with a message after it that cannot be read stays closed: that message may have replaced it.
-        const reopen = fresh && (ask.kind === 'closing' || (ask.kind === 'failed' && !isPlaceholder(ask))) &&
-          !state.evidence.marks.some((m) => m.unread && m.at >= time(ask.askAt));
+        const reopen = fresh && (ask.kind === 'closing' || (ask.kind === 'failed' && !isPlaceholder(ask))) && !unreadAfter(ask).length;
         this.asks.record(ask, reopen, first(ask.askId));
       }
       const current = new Set(live.map((ask) => ask.id));
@@ -1163,13 +1169,14 @@ export class EnvironmentAggregator {
   }
 
   /**
-   * On how many threads of linked machines an agent wrote something since the person's last message that cannot be
-   * read, so that a question may be missing. The history reader counts the threads of this computer itself. That the
-   * person wrote can stand in T3's list alone, when so much followed that no read holds their message.
+   * On how many threads an agent wrote something since the person's last message that cannot be read, so that a
+   * question may be missing. The history reader counts those of this computer itself, and its number, `byReader`, is
+   * the one that counts for them. That the person wrote can stand in T3's list alone, when so much followed that no
+   * read holds their message.
    */
-  private threadsUnread(hiddenWorkspaceIds: ReadonlySet<string>): number {
-    const own = localHistoryState(this.config) === 'readable' ? this.config.t3EnvironmentId : null;
-    return [...this.hosts].filter(([id, { adapter }]) => id !== own && adapter.host.enabled)
+  private threadsUnread(byReader: number, hiddenWorkspaceIds: ReadonlySet<string>): number {
+    const own = byReader || localHistoryState(this.config) === 'readable' ? this.config.t3EnvironmentId : null;
+    return byReader + [...this.hosts].filter(([id, { adapter }]) => id !== own && adapter.host.enabled)
       .flatMap(([, { threads }]) => [...threads.values()])
       .filter(({ row, evidence: { marks, humanAt } }) => {
         const last = marks.findLastIndex((m) => m.unread);
@@ -1259,10 +1266,9 @@ export class EnvironmentAggregator {
     // The history reader lists the projects of this computer alone, and a thread starts in those through the `t3` command.
     const projects = [...(active && !local?.startsThreads ? base.projects : []),
       ...filterItemsByVisibleWorkspaces(this.projects(), hiddenWorkspaceIds)];
-    const threadsUnread = this.threadsUnread(hiddenWorkspaceIds);
+    const threadsUnread = this.threadsUnread(base.t3Coverage?.threadsUnread ?? 0, hiddenWorkspaceIds);
     const read = base.t3Coverage ?? { threadsScanned: 0, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 0 };
-    const t3Coverage = threadsUnread
-      ? { ...read, incomplete: true, threadsUnread: threadsUnread + (base.t3Coverage?.threadsUnread ?? 0) } : base.t3Coverage;
+    const t3Coverage = threadsUnread ? { ...read, incomplete: true, threadsUnread } : base.t3Coverage;
     // The machines' lists ride along for the browser. They are not part of the stored snapshot type.
     const result = {
       ...base, t3Coverage, counts, contextVisibility, cards: [...cards, ...added], workstreams: [...workstreams, ...streams],

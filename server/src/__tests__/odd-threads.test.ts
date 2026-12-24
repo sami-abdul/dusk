@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Store } from '../db.js';
+import { Store } from '../db.js';
+import { localHistoryState } from '../adapters/t3-history.js';
 import { closedIn, emptyEvidence, MAX_MARKS, noteWindow } from '../t3-host/asks.js';
 import { createHarness, minsAgo } from './fixtures/inbox-harness.js';
 import { anotherMachine, at, cleanUp, database, DONE, dusk, listed, ownHistory, said } from './fixtures/linked-machine.js';
@@ -149,10 +150,14 @@ describe('a thread on this computer with something in it that cannot be read', (
     await inbox.sync.syncNow(false);
     const card = (await inbox.board())['Alpha odd'];
     history.hold(listed('odd', 'Alpha odd', { updatedAt: at(5) }), [...messages, said('ask-odd-2', 'assistant', asks(`Pick a font ${UNREADABLE}`), 5)]);
-    const sent = await inbox.call('POST', `/cards/${encodeURIComponent(card.id)}/reply`, {
+    const send = () => inbox.call('POST', `/cards/${encodeURIComponent(card.id)}/reply`, {
       message: 'Blue', clientRequestId: randomUUID(), expectedAskMessageId: card.askMessageId });
+    const sent = await send();
     expect(sent).toMatchObject({ status: 409, body: { dispatchFailedBeforeDelivery: true, retryable: false } });
     expect(sent.body.error).toContain('Nothing was sent. Answer it in T3.');
+    // A fault of Dusk's own is over with the next try, so it is told from that.
+    vi.spyOn(Store.prototype, 'listClosedT3Asks').mockImplementationOnce(() => { throw new Error('database is locked'); });
+    expect((await send()).status).toBe(500);
   });
 });
 
@@ -215,6 +220,38 @@ describe('a thread on a linked machine', () => {
     await shows(answered);
   });
 
+  it('brings up no earlier question for one that cannot be read any more', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const t3 = await anotherMachine();
+    const first = said('ask-1', 'assistant', asks(EVERY.first), 1);
+    const second = said('ask-2', 'assistant', asks(EVERY.odd), 5);
+    t3.hold(listed('odd', 'Alpha odd', { updatedAt: at(5) }), [first, second]);
+    const inbox = await dusk(t3);
+    const unread = async () => (await inbox.call('GET', '/snapshot')).body.t3Coverage?.threadsUnread;
+    await vi.waitFor(() => expect(inbox.asks()).toEqual({ 'odd/ask-2': 'open' }), { timeout: 3000 });
+
+    t3.hold(listed('odd', 'Alpha odd', { updatedAt: at(6) }), [first, { ...second, text: asks(`Pick a font ${UNREADABLE}`), updatedAt: at(6) }]);
+    t3.send(t3.updated(t3.rows.get('odd')!));
+    await vi.waitFor(async () => expect(await unread()).toBe(1), { timeout: 3000 });
+    expect(inbox.asks()).toEqual({ 'odd/ask-2': 'open' });
+  });
+
+  it('counts once when it is a thread of this computer, also before a new reader has read its history', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const history = ownHistory();
+    const t3 = await anotherMachine();
+    const messages = [said('ask-odd', 'assistant', asks(`Pick a font ${UNREADABLE}`), 1)];
+    history.hold(listed('odd', 'Alpha odd'), messages);
+    t3.hold(listed('odd', 'Alpha odd'), messages);
+    const inbox = await dusk(t3, database(), history.config);
+    const unread = async () => (await inbox.call('GET', '/snapshot')).body.t3Coverage?.threadsUnread;
+    await vi.waitFor(() => expect(t3.state.reads).toEqual(['odd']), { timeout: 3000 });
+    await inbox.sync.syncNow(false);
+    expect([localHistoryState(history.config), await unread()]).toEqual(['readable', 1]);
+    history.replaces();
+    expect([localHistoryState(history.config), await unread()]).toEqual(['unknown', 1]);
+  });
+
   it('takes the answer to a question that cannot be read any more, as long as its words are the same', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { id: askId, updatedAt: askAt, ...odd } = said('ask-odd', 'assistant', asks(`Pick a font ${UNREADABLE}`), 5);
@@ -247,4 +284,16 @@ describe('a thread on a linked machine', () => {
     const inbox = await dusk(t3);
     await vi.waitFor(async () => expect(await inbox.cards()).toEqual(['odd']), { timeout: 3000 });
   });
+});
+
+// Last, because the log names nothing after it.
+it('names each thing that cannot be read once in the log, and a thousand of them at most', async () => {
+  const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const { MOST_TOLD, tellUnread } = await import('../collectors/t3.js');
+  const lines = () => log.mock.calls.map(([line]) => String(line));
+  for (let i = 0; i < 2; i++) tellUnread('message 0', new RangeError());
+  expect(lines()).toEqual(['[t3] message 0 could not be read:']);
+  for (let i = 0; i < 2 * MOST_TOLD; i++) tellUnread(`message ${i % (MOST_TOLD + 5)}`, new RangeError());
+  expect(lines().length).toBeLessThanOrEqual(MOST_TOLD + 1);
+  expect(lines().at(-1)).toContain('not named here');
 });
