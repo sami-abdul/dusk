@@ -323,6 +323,8 @@ describe('what the person dealt with', () => {
     ['Approve the price list.', 'The new price list still waits for your approval, so that the printers can start.', false],
     ['Approve the price list.', 'Approve the price list by 14:00 PKT.', false],
     ['Sign in to the Paper connector to resume.', 'Please finish signing in to Paper.', false],
+    ['Pick the launch day for the new site.', 'The launch day for the new site: pick one.', false],
+    ['Approve the launch plan.', 'Approve the launch plan for phase one.', true],
   ])('"%s" says nothing about more than that. After it "%s" shows: %s', (older, newer, shows) => {
     const [one, two] = [found('m1', 'RUNNING', older), found('m2', 'RUNNING', newer)];
     expect(repeats(two.items[0], one.items[0])).toBe(true);
