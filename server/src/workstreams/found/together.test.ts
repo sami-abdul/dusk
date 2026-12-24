@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { busy, but, type Ids } from '../../__tests__/made-up-plan.js';
-import { apart, pull, reviews, row as project, source, thread } from '../../__tests__/made-up-work.js';
+import { apart, pull, reviews, row as project, source, thread, workspace } from '../../__tests__/made-up-work.js';
 import { pass, Plan } from '../../__tests__/picked-plan.js';
 import { Store } from '../../db.js';
 import type { WorkstreamsChanged } from '../../types.js';
@@ -270,6 +270,15 @@ describe('what the person changes in a list that a plan sorted', () => {
     await stands(before);
   });
 
+  it('keeps a thread that names it when they give its repository to another one, whatever the plan calls it', async () => {
+    const threads = () => ['Bookings', 'Billing'].map((name) => row(name).counts.threads);
+    const before = threads();
+    found.move('repository:github.com/northwind/patient-app', { workstreamId: id('Billing') });
+    expect(row('Billing').places.map((place) => place.id)).toContain('repository:github.com/northwind/patient-app');
+    expect(threads()).toEqual(before);
+    await stands(picture());
+  });
+
   it('comes back with all that it had, whatever the plan said since', async () => {
     const before = picture();
     const [files, billing, shop] = ['Office files', 'Billing', 'Online shop'].map(id);
@@ -463,6 +472,17 @@ describe('what the person writes about their work', () => {
     await isDone();
   });
 
+  it('leaves what the words did when they delete them and the plan finds it right so', async () => {
+    write('Newsletter', 'It goes to the clinics of Northwind, with the bookings.');
+    await pass(MINUTE);
+    await answer((all) => but(all, [{ name: 'Bookings', group: all.group('Northwind'), has: all.rows('Bookings', 'Newsletter') }]));
+    write('Bookings', null);
+    await pass(MINUTE);
+    await answer((all) => all.same());
+    expect(names()).toEqual({ ...SORTED, Retail: ['Online shop'] });
+    await stands(picture());
+  });
+
   it('moves a repository to the workstream that they say it belongs to', async () => {
     write('Billing', 'The code for phones is only for paying.');
     await pass(MINUTE);
@@ -472,6 +492,34 @@ describe('what the person writes about their work', () => {
       expect([at('Billing').includes(PHONE), at('Bookings').includes(PHONE)]).toEqual([true, false]);
       await stands(picture());
     }
+  });
+
+  it.each([
+    ['another client', false, 'Billing', 'Northwind', { Northwind: ['Billing', 'Bookings', 'Office files'] }], ['another client', true, 'Billing', 'Northwind', { Northwind: ['Billing', 'Bookings', 'Office files'] }],
+    ['nobody', false, 'Lisbon trip', 'Personal', { Personal: ['Lisbon trip', 'Taxes 2026'] }], ['nobody', true, 'Lisbon trip', 'Personal', { Personal: ['Lisbon trip', 'Taxes 2026'] }],
+  ])('lets the plan make one of something of %s and one that they moved there from a client of the settings file, also when they take the move back: %s', async (_whose, isBack, other, to, after) => {
+    found.stop();
+    await live(busy({ ownWorkspaces: true, workspaces: [workspace('shoes', 'Contoso'), workspace('clinics', 'Northwind', { fallback: true })] }), (all) => but(all, better(all).workstreams));
+    write('Newsletter', `It is part of the ${other}.`);
+    const { undo } = found.change(id('Newsletter'), { groupId: group(to) });
+    await pass(MINUTE);
+    await answer((all) => but(all, [{ name: other, group: all.group(to), has: all.rows('Newsletter', other) }]));
+    // The words hold the two together, not the move.
+    if (isBack) found.undo(undo!);
+    expect(names()).toEqual({ Personal: SORTED.Personal, Northwind: SORTED.Northwind, Contoso: ['Online shop'], ...after });
+    await stands(picture());
+  });
+
+  it.each([['Intake', 'globex', 'Invoices'], ['Invoices', 'abc', 'Intake']])('opens no client that is kept apart, whatever they say of one that they moved: %s to %s', async (moved, to, other) => {
+    found.stop();
+    await live(apart(), (all) => all.same());
+    found.change(id(moved), { groupId: to });
+    write(moved, `This is one thing with the ${other.toLowerCase()}.`);
+    const now = picture();
+    await pass(MINUTE);
+    await answer((all) => but(all, [{ name: 'Forms', group: all.sent.list.find(({ name }) => name === other)!.group, has: all.rows(moved, other) }]));
+    expect(picture()).toEqual(now);
+    await stands(now);
   });
 
   it('counts for a group too, and only for what goes there or leaves it', async () => {
@@ -552,8 +600,13 @@ describe('what the person took out of the list', () => {
     const now = picture();
     await ask((all) => {
       const { dismissed } = all.sent;
-      expect(why === 'wrong' ? dismissed!.wrong : dismissed!.over).toEqual(why === 'wrong' ? [{ name: 'Office files', had: [all.thread('Northwind: Reports'), all.thread('Northwind: Exports')].sort() }] : ['Office files']);
-      return why === 'wrong' ? again(all) : but(all, [{ name: 'Office files', group: all.group('Northwind'), has: [all.row('Garden shed')] }]);
+      if (why === 'out_of_date') {
+        expect(dismissed).toEqual({ over: ['Office files'] });
+        return but(all, [{ name: 'Office files', group: all.group('Northwind'), has: [all.row('Garden shed')] }]);
+      }
+      expect(dismissed).toEqual({ wrong: [{ name: 'Office files', had: expect.arrayContaining([all.thread('Northwind: Reports'), all.thread('Northwind: Exports')]) }] });
+      expect(dismissed!.wrong![0].had).toHaveLength(2);
+      return again(all);
     });
     const rest = () => { const { workstreams, ...more } = picture(); return { ...more, workstreams: workstreams.filter(({ name }) => name !== 'Garden shed') }; };
     for (const then of [async () => undefined, restart, () => ask((all) => all.same()), restart]) {
@@ -561,6 +614,22 @@ describe('what the person took out of the list', () => {
       expect(rest()).toEqual({ ...now, workstreams: now.workstreams });
       expect(found.answer().workstreams.map(({ name }) => name)).toContain('Garden shed');
     }
+  });
+
+  it('keeps its tasks and pull requests while it is out of date, and the plan is not told that they are another one\'s', async () => {
+    const { machines: [one], board } = busy();
+    found.stop();
+    await live(busy({
+      board: [...board, project('linear:linearProjects', 'Winter sale', 'Contoso', [['CO-1', 'Pick the goods'], ['CO-2', 'Print the labels']])],
+      machines: [{ ...one, threads: [...one.threads, thread('home', 'Winter sale', { made: 4 }), thread('home', 'CO-2: Print the labels', { made: 3 })] }],
+    }), better);
+    const tasks = () => row('Winter sale').counts.tasks;
+    const before = tasks();
+    found.dismiss(id('Print the labels'), { why: 'out_of_date' });
+    await ask((all) => {
+      expect([tasks(), all.sent.list.find(({ name }) => name === 'Winter sale')!.open.tasks]).toEqual([before, before]);
+      return all.same();
+    });
   });
 });
 

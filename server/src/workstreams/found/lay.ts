@@ -343,11 +343,12 @@ class Overlaying {
     });
 
     const along = new Map<string, KeptWorkstream>();
-    const words = keyWords(row.name);
+    const names = [row.name, ...row.others].map((name) => keyWords(name));
     const goesWithPlace = (thread: Thread) => {
       const taker = givenTo.get(thread.place ?? '');
       if (!taker || !thread.own) return taker;
-      const isNamed = says(keyWords(thread.title), words) || [...thread.tasks].some((id) => places.some((place) => place.id === work.tasks.get(id)!.place));
+      // A plan can call the row otherwise than its threads do.
+      const isNamed = names.some((words) => says(keyWords(thread.title), words)) || [...thread.tasks].some((id) => places.some((place) => place.id === work.tasks.get(id)!.place));
       return isNamed ? undefined : taker;
     };
     // The person's own come first, and whatever works for one of them goes where that goes.

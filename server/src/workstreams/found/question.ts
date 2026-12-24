@@ -24,7 +24,7 @@ export interface Settled {
 }
 export const isChanged = ({ name, group, parts }: Settled) => Boolean(name || group || parts);
 
-export interface Asked extends Partial<Pick<Said, 'context' | 'groupContext' | 'isNews' | 'dismissed'>> {
+export interface Asked extends Partial<Pick<Said, 'context' | 'groupContext' | 'isNews' | 'dismissed' | 'over'>> {
   sorted: Sorted;
   settled: (row: SortedWorkstream) => Settled | undefined;
   /** The rows that stood like that in the last answer. */
@@ -272,14 +272,14 @@ class Asking {
   }
 
   *question(limit: number): Slices<Question> {
-    const { sorted, hidden } = this.asked;
+    const { sorted, hidden, over = [] } = this.asked;
     const numbered = yield* numbering(this.work, this.asked);
     const { rows, things, groups } = numbered;
     const ids = new Map([...groups].map(([id, key]) => [key, id]));
     const texts = new Map([...numbered.words, ...[...rows.values()].flatMap((row) => (row.context ? [[row, row.context] as const] : []))].map(([of, text]: readonly [AskedRow | string, string]) => [of, this.tell(text)]));
     const most = fairShare([...texts.values()], limit * WORDS_PART);
     const words = (of: AskedRow | string) => { const text = texts.get(of); return text ? { context: cut(text, most) } : {}; };
-    const shares = yield* sharing(this.work, sorted.workstreams, sorted.homes);
+    const shares = yield* sharing(this.work, [...sorted.workstreams, ...over], sorted.homes);
     const thingsOf = Map.groupBy([...things.values()], ({ row }) => row);
     /** What goes out has to say something. Without that it cannot be spoken of either. */
     const name = (its: readonly AskedThing[], most = Infinity): Named => Object.fromEntries(its.flatMap((thing) => {

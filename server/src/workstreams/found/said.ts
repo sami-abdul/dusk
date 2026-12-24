@@ -217,6 +217,8 @@ export interface Said {
   isNews: (of: SortedWorkstream | string) => boolean;
   /** The newest first. What is out of date is not in `sorted` any more, and what was wrong is loose there. */
   dismissed: readonly DismissedRow[];
+  /** What is there of those that are out of date. No other row has their tasks and pull requests. */
+  over: readonly SortedWorkstream[];
 }
 
 /** `unread` has the IDs of the workstreams and groups whose texts no plan has read. */
@@ -247,7 +249,7 @@ export function asSaid(sight: Sight, known: Known, unread: ReadonlySet<string> =
     // One that the look has no row for was found somewhere too. A group that the person named can be there by two keys, and is one.
     const last = row ? undefined : sayings.get(one!.group)?.key;
     const foundIn = [...new Set([...laid.parts.flatMap(groupsOf), ...(last === undefined ? [] : [last])])].filter((other) => other !== group && ids.of.get(other) !== groups.get(laid));
-    return { name, namedBy: row?.namedBy ?? one!.namedBy, others, group, ...(foundIn.length ? { foundIn } : {}), threads: [...threads].sort((a, b) => isOwn(b) - isOwn(a)), places };
+    return { name, namedBy: row?.namedBy ?? one!.namedBy, others, group, ...(foundIn.length ? { foundIn } : {}), ...(row?.isTold ? { isTold: true } : {}), threads: [...threads].sort((a, b) => isOwn(b) - isOwn(a)), places };
   };
   const isBare = ({ threads, places }: Things) => threads.length + places.length === 0;
   // One without anything in it says nothing, unless the person wrote about it.
@@ -284,5 +286,6 @@ export function asSaid(sight: Sight, known: Known, unread: ReadonlySet<string> =
       const its = known.kept.filter((other) => endOf(other) === one).flatMap((other) => [other, ...(other.given?.own ? [other.given.own] : [])]);
       return [{ at: at!, name: one.given!.name ?? one.name, why, group: keyOf(group!), threads: [...new Set(its.flatMap(({ threads }) => threads))], places: joinPlaces(its.flatMap(({ places }) => places)) }];
     }).sort((a, b) => b.at.localeCompare(a.at)).map(({ at: _at, ...one }) => one),
+    over: hidden.map(rowOf),
   };
 }

@@ -22,7 +22,7 @@ export type Ask = <T>(
 ) => Promise<{ ok: true; data: T; plan: string } | ({ ok: false } & WhyNot)>;
 
 /** The list as the person has it, and what they wrote about it and took out of it. */
-export type Theirs = Pick<Said, 'sorted' | 'settled' | 'was'> & Pick<Asked, 'context' | 'groupContext' | 'isNews' | 'dismissed'>;
+export type Theirs = Pick<Said, 'sorted' | 'settled' | 'was'> & Pick<Asked, 'context' | 'groupContext' | 'isNews' | 'dismissed' | 'over'>;
 
 export interface PlanAsked extends Pick<Asked, 'hidden'> {
   /** Lays what the person said over a list that has nothing of it. Without this they said nothing. */

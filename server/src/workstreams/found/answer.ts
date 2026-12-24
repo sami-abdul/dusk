@@ -314,16 +314,15 @@ export class Answering {
   }
 
   /**
-   * Whether only the person's move can have a row where it is, since a title or a border keeps it in the group where it was
-   * found. A plan makes nothing one with that: without the move the two are of two clients. `isTold` says that the person
-   * wrote that they belong together, which goes before a title.
+   * What keeps a row in the group where it was found, so that only the person's move can have it where it is: a border or a
+   * title. A plan makes nothing one with that, since without the move the two are of two clients. Null when nothing does.
    */
-  private isBound(row: AskedRow, isTold: boolean): boolean {
+  private boundBy(row: AskedRow): Tie['by'] | null {
     const { settled, stream: { group, foundIn = [] } } = row;
-    return settled.group === true && foundIn.some((found) => {
-      const tie = this.readTie(row, new Set(), found);
-      return this.work.apart.has(group) || (tie !== null && tie.by !== 'owner' && tie.group !== group && !(isTold && tie.by !== 'firm'));
-    });
+    if (!settled.group || !foundIn.length) return null;
+    if (this.work.apart.has(group)) return 'firm';
+    const by = new Set<Tie['by']>(foundIn.flatMap((found) => { const tie = this.readTie(row, new Set(), found); return tie && tie.by !== 'owner' && tie.group !== group ? tie.by : []; }));
+    return TIES.find((one) => by.has(one)) ?? null;
   }
 
   /** `found` is said of a group that something is in without the person's word. */
@@ -437,7 +436,10 @@ export class Answering {
     const wanted = stood === undefined || [stood, said].some((key) => key !== undefined && this.asked.news.has(key)) ? said : stood;
     const [first] = rows.filter(isTheirs).sort((a, b) => weigh(b) - weigh(a));
     const near = rows.filter((row) => row === first || !isTheirs(row));
-    const isBound = first !== undefined && this.isBound(first, isTold || this.isTold(first, near, wanted));
+    // They can write that it belongs together with what is where it is now. That goes before a title, and before no border.
+    const bound = first ? this.boundBy(first) : null;
+    const isFreed = bound !== null && bound !== 'firm' && (isTold || this.isTold(first, near, wanted));
+    const isBound = bound !== null && !isFreed;
     const its = isBound ? [first] : near;
     // Nor does it get a thread or a place from there, which would go along with it when they take their word back.
     const things = isBound ? all.filter(({ row, group }) => row === first || first.stream.foundIn?.includes(group)) : all;
@@ -462,7 +464,8 @@ export class Answering {
     const lead = members.filter((one) => leading.includes(one));
     const home = mostly(lead.some(tieOf) ? lead.filter(tieOf) : lead);
     // A title can speak of a client whose group it is not in any more. Then it stays where it is, unless the answer brings it back.
-    return home === undefined ? null : { group: isFree || by === 'firm' || by === 'title' ? to : home, home, members, isOne, isTold: members.some((one) => free.has(one)) };
+    const isByWords = members.some((one) => free.has(one) || (isFreed && one !== first));
+    return home === undefined ? null : { group: isFree || by === 'firm' || by === 'title' ? to : home, home, members, isOne, isTold: isByWords };
   }
 
   /** Which entry has each row and each thing. */
