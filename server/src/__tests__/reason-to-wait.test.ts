@@ -17,9 +17,18 @@ describe('the reason an agent gives for having no default', () => {
     });
   });
 
-  it('is absent when there is none, or a default to take', () => {
-    expect(notes('NEEDS YOU\nNeeds operator: Publish the page today?\nDefault: wait')).toEqual([undefined]);
-    expect(notes('NEEDS YOU\nNeeds operator: Publish the page today?\nDefault: publish it at 22:05 PKT')).toEqual([undefined]);
+  it('is kept without a reason too, and absent without a default or with one to take', () => {
+    expect(notes('NEEDS YOU\nNeeds operator: Publish the page today?\nDefault: wait')).toEqual(['wait']);
+    for (const line of ['', '\nDefault: n/a', '\nDefault: no default', '\nDefault: publish it at 22:05 PKT']) {
+      expect(notes(`NEEDS YOU\nNeeds operator: Publish the page today?${line}`)).toEqual([undefined]);
+    }
+  });
+
+  it('is kept beside "no default" too, and says when a part of it is missing', () => {
+    expect(notes('NEEDS YOU\nNeeds operator: Send the report?\nDefault: no default, because a sent message cannot be taken back'))
+      .toEqual(['no default, because a sent message cannot be taken back']);
+    const [note] = notes(`NEEDS YOU\nNeeds operator: Send the report?\nDefault: wait, because ${'the list is long and '.repeat(30)}then I send it to Dana`);
+    expect([note!.length, note!.endsWith('…')]).toEqual([500, true]);
   });
 
   it('is kept per question', () => {

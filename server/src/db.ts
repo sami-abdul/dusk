@@ -1667,6 +1667,9 @@ export class Store {
         'manual_done',
         'archived_or_deleted',
       ]);
+      // The words of a default that names no step are not in the hash. Who agreed with other ones has not answered these.
+      const agreedWithOtherWords = Object.entries(extractDecisionProgress(existing).items).some(([idx, { choice }]) =>
+        choice === 'default' && nextItemHashes[Number(idx)] === existingItemHashes[Number(idx)] && !preservedForReopenCheck?.items[idx]);
       const hasAddedOrUpdatedUnansweredItems =
         !input.metadata.t3RuntimeRequest &&
         // A linked item reopens only when it came back at its service. A new title or reason, such
@@ -1679,7 +1682,7 @@ export class Store {
         sameAskMessageEarly &&
         !terminalExternalClosures.has(existing.resolutionNote ?? '') &&
         input.items.length > 0 &&
-        (input.items.length > existing.items.length ||
+        (input.items.length > existing.items.length || agreedWithOtherWords ||
           nextItemHashes.some((h, idx) => existingItemHashes[idx] !== h)) &&
         (!preservedForReopenCheck ||
           input.items.some((_, idx) => !preservedForReopenCheck.items[String(idx)]));
