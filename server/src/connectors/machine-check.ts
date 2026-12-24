@@ -14,6 +14,7 @@ import {
 import { getConnectorCatalogEntry } from './catalog.js';
 import type { HealthProbeTransport } from './health-monitor.js';
 import type { OAuthPkceManager } from './oauth-pkce.js';
+import { isSignInServiceId } from './sign-in/services.js';
 import type { ConnectorStore } from './store.js';
 import type { EncryptedTokenStore } from './token-store.js';
 
@@ -40,6 +41,10 @@ export interface ConnectorSetupDeps {
   readAgentFiles?: () => AgentMcpFile[];
   /** What came in from a connected tool, or `refused` when it turned down the key Dusk reads with. */
   read?: (connectorId: string) => ToolIntake | 'refused' | null;
+  /** Why a sign-in in the browser could not bring in this tool's items here, as a sentence without its dot, or null when it can. */
+  noSignIn?: (connectorId: string) => string | null;
+  /** What the person should know of an earlier sign-in that its service did not say it ended. */
+  leftover?: (connectorId: string) => string | null;
   computer?: () => DuskComputer;
   now?: () => number;
 }
@@ -191,10 +196,13 @@ export class ConnectorSetup {
   methods(id: string): ConnectMethod[] {
     const methods: ConnectMethod[] = [];
     if (!isSetupService(id)) return methods;
+    const oauth = this.deps.oauthManager.isOAuthConfigured(id);
+    // An install with its own client ID keeps using it for the one sign-in button.
+    if (isSignInServiceId(id) && !oauth && !this.deps.noSignIn?.(id)) methods.push('sign_in');
     if (id === 'github' && (this.last?.gh.login || this.last?.gh.unnamed)) methods.push('gh_cli');
     if (isSettingsFileService(id) && this.settingsFileReady(id)) methods.push('settings_file');
     if (apiKeyService(id)) methods.push('api_key');
-    if (this.deps.oauthManager.isOAuthConfigured(id)) methods.push('oauth');
+    if (oauth) methods.push('oauth');
     return methods;
   }
 
@@ -232,6 +240,9 @@ export class ConnectorSetup {
       if (read === 'refused') status = 'expired';
       else intake = read;
     }
+    const methods = this.methods(id);
+    const noSignIn = isSignInServiceId(id) && !methods.includes('oauth') ? this.deps.noSignIn?.(id) : null;
+    const leftover = this.deps.leftover?.(id);
     return {
       id,
       name: entry.name,
@@ -240,11 +251,13 @@ export class ConnectorSetup {
       status,
       authMode,
       accountLabel,
-      methods: this.methods(id),
+      methods,
+      ...(noSignIn ? { noSignIn: `${noSignIn}.` } : {}),
       apiKey: apiKeyService(id)?.form ?? null,
       ghLogin: id === 'github' ? (this.last?.gh.login ?? null) : null,
       usedBy: [...(this.last?.usedBy.get(id) ?? [])],
       intake,
+      ...(leftover ? { leftover } : {}),
     };
   }
 

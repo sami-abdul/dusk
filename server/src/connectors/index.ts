@@ -6,6 +6,7 @@ import {
   type HealthProbeTransport,
 } from './health-monitor.js';
 import { ConnectorSetup, type ConnectorSetupDeps } from './machine-check.js';
+import { createSignIn, type SignInStandIns } from './sign-in/index.js';
 import {
   OAuthPkceManager,
   type OAuthHttpTransport,
@@ -57,13 +58,17 @@ export interface CreateConnectorRuntimeOptions {
   vaultDir: string | null;
   allowedOrigins: ReadonlySet<string>;
   defaultOrigin: string;
+  /** Dusk's address on the computer it runs on, such as `http://127.0.0.1:8470`. */
+  localOrigin?: string;
   masterKey?: Buffer;
   oauthTransport?: OAuthHttpTransport;
   probeTransport?: HealthProbeTransport;
   env?: NodeJS.ProcessEnv;
   now?: () => number;
   /** For the list of tools: the settings files, the GitHub CLI, the agent apps' files and what came in. */
-  setup?: Pick<ConnectorSetupDeps, 'settingsFileHasKey' | 'settingsFileUsable' | 'ghSignIn' | 'ghAccount' | 'readAgentFiles' | 'read' | 'computer'>;
+  setup?: Pick<ConnectorSetupDeps, 'settingsFileHasKey' | 'settingsFileUsable' | 'ghSignIn' | 'ghAccount' | 'readAgentFiles' | 'read' | 'computer' | 'noSignIn'>;
+  /** Stand-ins for the companies a person signs in at, for tests. */
+  signIn?: SignInStandIns;
 }
 
 /**
@@ -85,6 +90,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     // Through the list of tools, so its rows follow every answer.
     ghSignIn: () => setup.ghSignIn(),
     settingsFileHasKey: opts.setup?.settingsFileHasKey,
+    checkSignIn: (connectorId, generation) => signIn.check(connectorId, generation),
   });
   const oauthManager = new OAuthPkceManager({
     tokenStore,
@@ -98,7 +104,23 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     },
     onDisconnected: (connectorId) => {
       healthMonitor.clearRecoveryAlert(connectorId, false);
+      signIn.attempts.disconnected(connectorId);
       opts.onDisconnected?.(connectorId);
+    },
+    endSignIn: ({ connectorId }) => signIn.sessions.disconnected(connectorId),
+  });
+  const signIn = createSignIn({
+    ...opts.signIn,
+    connectorStore,
+    tokenStore,
+    now,
+    allowedOrigins: opts.allowedOrigins,
+    localOrigin: opts.localOrigin ?? opts.defaultOrigin,
+    noSignIn: (id) => opts.setup?.noSignIn?.(id) ?? null,
+    holdFileKey: (id) => setup.holdFileKey(id),
+    onConnected: (id) => {
+      healthMonitor.clearRecoveryAlert(id, false);
+      opts.onConnected?.(id);
     },
   });
 
@@ -131,6 +153,8 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
       }
     } else if (meta.authMode === 'api_key') {
       return { linked: false, account: null, generation, reason: `${name} is connected with a key, which ${BRAND.name} uses only to read. Connect it with sign-in to send.` };
+    } else if (meta.authMode === 'remote_oauth') {
+      return { linked: false, account: null, generation, reason: `${name} is connected with a sign-in that only reads, so nothing can be sent through it.` };
     }
     if (meta.isExpired) {
       return { linked: false, account: null, generation, reason: `${name}'s session expired. Sign in again first.` };
@@ -152,6 +176,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     oauthManager,
     probeTransport,
     now: opts.now,
+    leftover: (id) => signIn.sessions.leftover(id),
     ...opts.setup,
   });
 
@@ -162,6 +187,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     oauthManager,
     healthMonitor,
     sendGuard,
+    signIn,
     onConnected: opts.onConnected,
     onRouted: opts.onRouted,
     onChecked: opts.onChecked,
