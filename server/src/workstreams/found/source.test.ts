@@ -1,0 +1,71 @@
+import { describe, expect, it } from 'vitest';
+import { machine, project, pull, reviews, row, thread } from '../../__tests__/made-up-work.js';
+import { STARTING_WORKSPACES } from '../../config.js';
+import type { RuntimeConfig } from '../../types.js';
+import type { AskedSources, SourceSnapshot } from '../service.js';
+import { workSource } from './source.js';
+
+describe('what the server knows of the work', () => {
+  const studio = machine('Studio', [project('a', 'a', 'northwind/app'), project('b', 'Notes')], [thread('a', 'App', { id: 'app' }), { ...thread('b', 'Notes', { id: 'notes' }), running: true }]);
+  const list = (label: string, state: string, arrived = false) => ({ environmentId: label, label, state, arrived, threads: [] });
+  interface Known { machines?: object[]; tools?: SourceSnapshot['configured']; asked?: Record<string, boolean>; rows?: SourceSnapshot['workstreams']; items?: object[]; logins?: string[] }
+  /** `asked` says of each tool that was asked whether it has answered. */
+  function from({ machines = [list('Studio', 'read', true)], tools = [], asked = {}, rows = [], items = [], logins = ['dana-at-work'] }: Known = {}) {
+    return workSource({
+      config: { workspaces: STARTING_WORKSPACES, operatorNames: ['Dana Reyes', '@danareyes', 'me'], excludeThreadTitlePatterns: ['^private'], metaThreadTitlePatterns: ['^Morning brief$'] } as unknown as RuntimeConfig,
+      store: { listTrackerItems: () => items as never }, contexts: { placeWorkstreams: (rows) => rows.map((one) => ({ ...one, contextId: 'work', contextLabel: 'Work' })) },
+      tools: {
+        held: () => ({ configured: tools, unavailable: [], workstreams: rows, syncedAt: null }), logins: () => logins,
+        asked: () => new Map(Object.entries(asked).map(([tool, hasAnswered]) => [tool, { account: `${tool}:1`, hasAnswered }])) as AskedSources,
+      },
+      machines: {
+        threadLists: () => machines as never, workLists: () => [studio], workStamp: () => 'one', projectOf: (_id, one) => studio.projects.find(({ id }) => id === studio.threads.find((it) => it.id === one)?.projectId) ?? null,
+        openAsks: () => [{ environmentId: 'Studio', threadId: 'app', card: { id: 'card-1', title: 'App', summary: 'Which colour?' } as never }],
+      },
+    });
+  }
+
+  it('knows the person by the names in the settings file and in the tools', () => {
+    const items = [{ ownerBucket: 'me', assigneeName: 'Dana R.', issueKey: 'NW-1' }, { ownerBucket: 'me', assigneeName: 'Dana R., Theo Lindqvist', issueKey: 'NW-2' }, { ownerBucket: 'other', assigneeName: 'Theo Lindqvist', issueKey: 'NW-3' }];
+    const { me, mine, ownWorkspaces, leftOut, started } = from({ items }).facts();
+    expect(me).toEqual({ names: ['Dana Reyes', 'Dana R.'], logins: ['danareyes', 'dana-at-work'] });
+    expect([[...mine], ownWorkspaces]).toEqual([['NW-1', 'NW-2'], false]);
+    expect(['private diary', 'Morning brief', 'App'].map(leftOut)).toEqual([true, true, false]);
+    expect([started(studio.threads[0]), started(thread('a', 'Agent', { by: 'agent' }))]).toEqual([true, false]);
+  });
+
+  it('says what is away, and when everything that can answer did', () => {
+    const all = [list('Studio', 'read', true), list('Laptop', 'offline', true), list('Desk', 'offline'), list('Attic', 'off'), list('Porch', 'sending')];
+    expect(from({ machines: all, tools: ['linear', 'plane'], asked: { github: true, linear: false, plane: true } }).away()).toEqual({
+      machines: new Set(['Desk', 'Porch']), tools: new Set(['linear']), accounts: new Map([['github', 'github:1'], ['linear', 'linear:1'], ['plane', 'plane:1']]), isNameless: false,
+    });
+    // The GitHub CLI brings pull requests without an account. Nobody is missed on a computer without any tool.
+    expect(from({ tools: ['plane'] }).away()).toMatchObject({ tools: new Set(['github', 'plane']), accounts: new Map() });
+    expect(from().away().tools).toEqual(new Set());
+    expect(from({ machines: all }).isRead()).toBe(false);
+    expect(from({ machines: all.slice(0, 4) }).isRead()).toBe(true);
+    expect([from({ tools: ['linear'] }).isRead(), from({ tools: ['linear'], asked: { linear: false } }).isRead()]).toEqual([false, true]);
+    expect([from().isThere(), from({ machines: [list('Attic', 'off')] }).isThere(), from({ machines: [], tools: ['linear'] }).isThere()]).toEqual([true, false, true]);
+  });
+
+  it('says of no agent that it is at work on a machine that went away, and when GitHub named nobody', () => {
+    const at = (state: string) => from({ machines: [list('Studio', state, true)] });
+    const running = (state: string) => at(state).facts().machines[0].threads.map((one) => one.running);
+    expect(['read', 'sending', 'offline', 'signed_out'].map(running)).toEqual([[false, true], [false, true], [false, false], [false, false]]);
+    expect(at('offline').stamp()).not.toBe(at('read').stamp());
+    // It does so only along with a pull request.
+    const tools: Known['tools'] = ['github'];
+    expect([from({ tools, logins: [] }), from({ tools }), from({ logins: [] })].map((one) => one.away().isNameless)).toEqual([true, false, false]);
+  });
+
+  it('changes its stamp with what the board says, not with each read of it, and names the thread of an ask', () => {
+    const board = (more: Known = {}) => from({ tools: ['github'], rows: [reviews([])], ...more }).stamp();
+    expect(board()).toBe(board());
+    // Now it is known that a tool has nothing, and one more pull request came.
+    expect(board({ rows: [], asked: { github: true } })).not.toBe(board({ rows: [], asked: { github: false } }));
+    expect(board({ rows: [reviews([pull('northwind/app', 1, 'Photos')])] })).not.toBe(board());
+    expect(from({ items: [{ ownerBucket: 'me', assigneeName: null, issueKey: 'NW-1' }] }).stamp()).not.toBe(from().stamp());
+    expect(from().asks()).toEqual([{ card: 'card-1', ref: 'Studio:app', text: 'Which colour?' }]);
+    expect(['app', 'notes', 'gone'].map((id) => from().placeOf('Studio', id))).toEqual(['repository:github.com/northwind/app', 't3_project:Studio:b', null]);
+  });
+});

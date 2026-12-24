@@ -93,9 +93,12 @@ import { applyStartingWorkspaces, fallbackWorkspaceId, STARTING_WORKSPACES_KEY, 
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { registerFoundWorkstreamsRoutes } from './workstreams/found/routes.js';
 import { FoundWorkstreams } from './workstreams/found/service.js';
+import { workSource } from './workstreams/found/source.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
+import { readableText } from './long-texts.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
+import { tidyingProblem } from './services/automation-llm.js';
 import { listTidyingPlans, MaintenancePlanner } from './services/maintenance-plans.js';
 import {
   extractDecisionProgress,
@@ -125,7 +128,6 @@ import { draftNote, namesItsAsk, needsReplyContext, withReplyContext } from './s
 import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
 import {
   ProviderCatalogService,
-  resolveProviderHomePath,
   t3SettingsUnread,
   type ProviderCatalogEntry,
 } from './services/provider-catalog.js';
@@ -509,6 +511,8 @@ function cardDraft({ metadata }: InboxCard) {
 }
 
 const isClosed = (status: InboxCard['status']) => status === 'done' || status === 'hidden';
+/** The tab that lists a card, as the page names it. */
+const CARD_TAB: Record<InboxCard['status'], string> = { open: 'Open', snoozed: 'Later', done: 'Closed', hidden: 'Closed' };
 
 function draftContactKey(contact: string | null) {
   return contact?.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ') ?? null;
@@ -1988,16 +1992,17 @@ export async function createApp(opts?: {
     if (filteredExpected.length === 0) return false;
     try {
       const TIMELINE_LIMIT = 20;
-      const timeline = await getThreadTimelineMessages(config, threadId, TIMELINE_LIMIT);
+      const timeline = (await getThreadTimelineMessages(config, threadId, TIMELINE_LIMIT))
+        ?.map((m) => ({ ...m, text: readableText(m.text) }));
       if (!timeline || timeline.length === 0) return false;
       const expectedNorms = new Set(
-        filteredExpected.map((m) => m.trim().replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)
+        filteredExpected.map((m) => readableText(m).trim().replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)
       );
       const isDraftLikeAssistant = (text: string): boolean => {
         if (extractDraftBlocks(text).length > 0) return true;
         const parsed = parseClosingBlock(text);
         if (parsed && parsed.state === 'NEEDS YOU') {
-          return /\b(?:draft|outbound|copy\s+and\s+send|ready\s+to\s+send|confirm\s+send(?:ing)?|send\s+(?:this|the|a|an)?\s*(?:message|email|whatsapp|reply|note|draft)|(?:email|whatsapp|message)\s+to\s+[a-z])\b/i.test(
+          return /\b(?:draft|outbound|copy\s+and\s+send|ready\s+to\s+send|confirm\s+send(?:ing)?|send\s+(?:(?:this|the|a|an)\s*)?(?:message|email|whatsapp|reply|note|draft)|(?:email|whatsapp|message)\s+to\s+[a-z])\b/i.test(
             text
           );
         }
@@ -2030,7 +2035,7 @@ export async function createApp(opts?: {
         remaining += text.slice(lastIdx);
         const plain = remaining.replace(/[*_>#`]/g, '');
         for (const pm of plain.matchAll(
-          /\bdraft(?:\s+(?:email|whatsapp|message|reply|note))?\s+(?:for|to)\s+([^,\n:]{2,60}?)(?=\s*\((?:via\s+)?(?:email|whatsapp|slack|missive|sms|linkedin|teams|message|chat)\)|[,\n:]|$)/gi
+          /\bdraft(?:\s+(?:email|whatsapp|message|reply|note))?\s+(?:for|to)\s+(?=\S)([^,\n:]{2,60}?)(?=\s*\((?:via\s+)?(?:email|whatsapp|slack|missive|sms|linkedin|teams|message|chat)\)|[,\n:]|$)/gi
         )) {
           const c = pm[1].trim().toLowerCase();
           if (c) contacts.push(c);
@@ -2249,8 +2254,11 @@ export async function createApp(opts?: {
     store, config,
     machines: () => environments.threadLists(),
     tools: trackerWorkstreams,
+    source: workSource({ config, store, contexts, tools: trackerWorkstreams, machines: environments }),
+    settled: (ms) => environments.settled(ms),
     announce: (event) => pages.send('workstreams_found', event),
     visibilityChanged: () => sync.emitSnapshot(),
+    warn: (err) => app.log.warn({ err }, 'The workstreams could not be sorted'),
   });
   registerFoundWorkstreamsRoutes(app, foundWorkstreams);
   sync.subscribe(() => foundWorkstreams.noticed());
@@ -2287,7 +2295,7 @@ export async function createApp(opts?: {
     t3Connected: () => environments.localConnected(),
     settingsUnread: () => t3SettingsUnread(config),
     listSubscriptions: () => store.listSubscriptions(),
-    canRun: (id) => Boolean(resolveProviderHomePath(config, id)?.binaryPath),
+    problem: (id) => tidyingProblem(config, id),
     profileProblem: () => t3ProfileProblem(config),
   });
   const automation = new AutomationService(store, config, () => sync.announce(), maintenancePlanner, comms);
@@ -3747,6 +3755,7 @@ export async function createApp(opts?: {
         expectedStatus: e.expectedStatus,
         expectedSnoozedUntil: e.expectedSnoozedUntil,
         expectedResolutionNote: e.expectedResolutionNote,
+        expectedAskMessageId: e.expectedAskMessageId,
       }))
     );
     // Undoing a snooze neither closes nor opens a card, so its draft stays as it is.
@@ -3763,8 +3772,10 @@ export async function createApp(opts?: {
         action: 'batch_card_undo',
         targetType: 'card',
         targetId: body.entries[0].id,
-        summary: `Restored ${restoredCount} card${restoredCount === 1 ? '' : 's'} from batch action`,
-        detail: skippedCount > 0 ? `${skippedCount} skipped because card changed since batch` : null,
+        summary: body.entries.length === 1
+          ? `Put "${store.getCardById(body.entries[0].id)?.title.slice(0, 60)}" back in ${CARD_TAB[body.entries[0].status]}`
+          : `Put ${restoredCount} card${restoredCount === 1 ? ' back where it was' : 's back where they were'}`,
+        detail: skippedCount > 0 ? `${skippedCount} had changed since and stayed as ${skippedCount === 1 ? 'it was' : 'they were'}` : null,
       });
     }
 
@@ -5477,6 +5488,7 @@ export async function createApp(opts?: {
     pruneExpiredUploads(uploadsDir, UPLOAD_RETENTION_DAYS);
     lastUploadPruneMs = Date.now();
     sync.syncInBackground('at start');
+    foundWorkstreams.start();
     syncInterval = setInterval(() => {
       if (Date.now() - lastUploadPruneMs >= 3600_000) {
         pruneExpiredUploads(uploadsDir, UPLOAD_RETENTION_DAYS);
