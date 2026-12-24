@@ -23,6 +23,7 @@ import {
   type AskChangedMark,
   type DecisionDraft,
   withNote,
+  withoutAgain,
   type RowDraft,
   type RowModel,
 } from './logic';
@@ -118,7 +119,8 @@ export function useDecisionDraft(card: InboxCard | null) {
     const currentDefault = currentRow ? rowDefaultAction(currentRow) : '';
     const currentAsk = currentRow ? rowAskText(currentRow) : '';
     const currentContext = currentRow ? rowContextText(currentRow) : '';
-    setDraft((current) => {
+    setDraft((before) => {
+      const current = withoutAgain(before);
       const row = current.rows[String(index)] ?? EMPTY_ROW;
       // Picking the chosen option again clears it.
       const next = row.choice === choice ? null : choice;
@@ -173,7 +175,8 @@ export function useDecisionDraft(card: InboxCard | null) {
     const prior = currentRow ? rowRevision(currentRow) : null;
     const currentAsk = currentRow ? rowAskText(currentRow) : '';
     const currentContext = currentRow ? rowContextText(currentRow) : '';
-    setDraft((current) => {
+    setDraft((before) => {
+      const current = withoutAgain(before);
       const row = current.rows[String(index)] ?? EMPTY_ROW;
       const isReopened = current.reopened.includes(index);
       const hadLegacyDraft =

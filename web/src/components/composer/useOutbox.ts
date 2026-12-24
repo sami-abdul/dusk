@@ -71,7 +71,8 @@ export function withMessage(current: DecisionDraft, { ask, draft, request, mayHa
   // The person has the question of now before them, and the mark says when the message was for another one.
   const questionsHash = getNativeUserInputQuestionsHash(card);
   const next = questionsHash ? { ...back, baseQuestionsHash: questionsHash } : back;
-  if (!mayHaveArrived) return next;
+  // The line of one that was brought back before stays, also when that holds only a choice.
+  if (!mayHaveArrived) return current.askChanged === 'again' ? { ...next, askChanged: 'again' } : next;
   return sameAsk ? { ...next, askChanged: 'again' } : withNote(next, next.note, next.baseQuestionsHash, 'reply');
 }
 

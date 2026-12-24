@@ -197,7 +197,8 @@ export function take(id: string, withLater = false): Outgoing[] {
   const taken = withLater ? outgoing().filter((one) => one.cardId === cardId && one.ask === ask && one.at >= at) : [message];
   if (taken.some((one) => underWay(one))) return [];
   for (const one of taken) drop(one.id);
-  return taken;
+  // The window that made a try can be gone, and then nobody heard what became of it.
+  return taken.map((one) => (one.since === undefined ? one : { ...one, since: undefined, mayHaveArrived: true }));
 }
 
 /** Undo of a removal. It goes on where it was. */
@@ -222,9 +223,11 @@ export function noteArrival({ id, cardId, at, text }: Outgoing, messageId: strin
   drop(id);
 }
 
-/** The conversation shows these messages now, by the ID of either side, so nothing has to stand in for them. */
+/**
+ * The conversation shows these messages now, by the ID of either side, so nothing has to stand in for them. One that
+ * stopped is through as well: no try of its own would find that out, and it would hold back those after it for good.
+ */
 export function noteShown(ids: ReadonlySet<string>): void {
-  // One that stopped is through after all, so there is nothing left to decide about it.
   for (const { id, stopped } of outgoing()) if (stopped && ids.has(id)) drop(id);
   const left = arrivals.filter(({ id, messageId }) => !ids.has(id) && !ids.has(messageId));
   if (left.length === arrivals.length) return;

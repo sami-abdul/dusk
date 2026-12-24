@@ -90,7 +90,7 @@ async function sendTo(now: InboxCard, says: string) {
   await act(async () => questions().onSend());
   await stopped(says);
 }
-const edit = () => act(async () => find<ComponentProps<typeof OutgoingRows>>(OutgoingRows, view)!.onEdit(outgoing()[0].id));
+const edit = () => act(async () => find<ComponentProps<typeof OutgoingRows>>(OutgoingRows, view)!.onEdit!(outgoing()[0].id));
 const box = () => ({ note: composer().note, rows: questions().state.draft.rows, line: composer().askChangedLine });
 
 beforeEach(() => {

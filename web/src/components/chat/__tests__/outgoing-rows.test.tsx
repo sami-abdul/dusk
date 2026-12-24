@@ -102,21 +102,20 @@ describe('the messages under a conversation', () => {
     expect(rows(page)).toEqual([]);
   });
 
-  it('are gone once the conversation has them, also when they had stopped', async () => {
-    const id = write('Red');
-    const page = await open();
-    await later(id, { stopped: true, mayHaveArrived: true, reason: 'T3 did not answer.' });
-    expect(rows(page)).toHaveLength(1);
-    props = { ...props, shown: [{ id: 't3-red', dispatchedRequestId: id }] };
-    await later(id, { reason: 'It is the same.' });
-    expect([rows(page), outgoing()]).toEqual([[], []]);
-  });
-
   it('leave it to the card to ask about what came after a draft', async () => {
     const id = write('Shorter, please');
     const page = await open();
     await later(id, { stopped: true, reason: 'Something happened in this thread after this draft.', later: { reason: 'user', messageId: 't3-later', excerpt: null, at: null } });
     expect(rows(page)).toEqual([['Shorter, please', 'Not sent', 'Something happened in this thread after this draft.', 'Edit', 'Remove']]);
+  });
+
+  it('leave the browser once the conversation has one that stopped, so the next one goes out', async () => {
+    const id = write('Red');
+    write('And bold');
+    change(id, (message) => ({ ...message, stopped: true, mayHaveArrived: true, reason: 'Connect Studio again.' }));
+    const page = await open({ shown: [{ id: 't3-red', dispatchedRequestId: id }] });
+    await settle();
+    expect([rows(page), outgoing().map(({ text }) => text)]).toEqual([[['And bold', 'Sending']], ['And bold']]);
   });
 
   it('wait for no message of another ask that is held back itself', async () => {
@@ -164,7 +163,8 @@ describe('the messages under a conversation', () => {
     props = { ...props, card: { ...shown, body: 'Red or green?' } };
     await later(id, { reason: 'The agent asks something else.' });
     expect(rows(page)).toEqual([['Red', 'Not sent', 'The agent asks something else.', 'Edit', 'Remove']]);
-    props = { ...props, card: { ...shown, status: 'done' } as InboxCard };
+    // A closed card has no box to change it in.
+    props = { ...props, card: { ...shown, status: 'done' } as InboxCard, onEdit: undefined };
     await later(id, { reason: 'This card is no longer open.' });
     expect(rows(page)).toEqual([['Red', 'Not sent', 'This card is no longer open.', 'Copy', 'Remove']]);
   });

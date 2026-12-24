@@ -19,9 +19,11 @@ import { PHONE_QUERY } from '@/hooks/usePhoneLayout';
 import { clearAllScopedDrafts, sha256Hex } from '@/lib/draft-store';
 import { FluidProvider } from '@/lib/fluid-provider';
 import type { Source } from '@/lib/environments-api';
+import { T3State } from '@/lib/open-in-t3';
 import { arrived, noteShown, outgoing, take } from '@/lib/outgoing';
 import { startSending } from '@/lib/sending';
 import type { DashboardSnapshot, InboxCard, ThreadMessageItem } from '@/lib/types';
+import { t3State } from '@/lib/__tests__/t3-state';
 
 const ASK = 'The shop has two shades of blue.\n\nNEEDS YOU\nNeeds operator: Which blue do you want?\nDefault: the light one';
 const at = (minute: number) => `2026-12-01T09:${String(minute).padStart(2, '0')}:00.000Z`;
@@ -51,7 +53,8 @@ const props = (card: InboxCard, extra: Partial<ComponentProps<typeof CardDetail>
   card, snapshot: snapshotOf([card]), nowMs: Date.parse(at(30)), workspaceLabel: 'Work', threadCount: 1, threadFilterActive: false,
   onToggleThreadFilter() {}, keysEnabled: true, onSnapshot() {}, onOpenHealth() {}, ...extra,
 });
-const markup = (card: InboxCard, extra = {}) => renderToStaticMarkup(<FluidProvider><CardDetail {...props(card, extra)} /></FluidProvider>);
+const markup = (card: InboxCard, extra = {}, t3 = t3State()) =>
+  renderToStaticMarkup(<T3State.Provider value={t3}><FluidProvider><CardDetail {...props(card, extra)} /></FluidProvider></T3State.Provider>);
 const actions = (html: string) => [...html.matchAll(/data-action="(\w+)"/g)].map((match) => match[1]);
 /** The text of the one bubble that is marked as the ask. */
 const askOf = (html: string) => html.split('data-chat-variant="ask"').slice(1).map((part) => part.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '));
@@ -101,7 +104,7 @@ describe('the card of a paired machine', () => {
     expect(asked).toEqual(['/api/threads/@studio/colours/messages?limit=16']);
     expect(words(html)).toContain('Colours of the shop Decision · Work · Studio · ');
     expect(actions(html)).toEqual(['done', 'snooze', 'priority', 'hide']);
-    expect(html).toContain('href="https://app.t3.codes/threads/studio/colours"');
+    expect(markup(linkedCard())).toContain('href="https://app.t3.codes/threads/studio/colours"');
     expect(html.indexOf('Find a blue for the shop.')).toBeLessThan(html.indexOf('I look at the paint samples.'));
     expect(askOf(html)).toHaveLength(1);
     expect(askOf(html)[0]).toContain('The shop has two shades of blue.');
@@ -185,6 +188,11 @@ describe('the card of a paired machine', () => {
     expect(html).not.toContain('<textarea');
     expect(html).not.toMatch(/data-runtime-request|data-run-failed/);
     expect(actions(html)).toEqual(['done', 'snooze', 'priority', 'hide']);
+    // Where nothing opens the thread, it says on which computer the answer is waited for.
+    stubWindow({ location: { search: '', hostname: '127.0.0.1' } });
+    const nowhere = markup(card, {}, t3State({ machines: {} }));
+    expect(words(nowhere.slice(nowhere.indexOf('data-answer-in-t3')))).toContain('Answer this one in T3 on Studio.');
+    expect(nowhere).not.toContain('Open in T3');
   });
 
   it('leaves a draft in the words of its agent, with the box to answer it', () => {
@@ -491,6 +499,8 @@ describe('an answer to the card of a paired machine', () => {
     await act(async () => void box(page).reply.submit());
     await settle();
   };
+  /** Presses Edit at the first message on its way. */
+  const edit = (page: Page) => act(async () => (byType(page.view(), OutgoingRows) as unknown as OutgoingRowsProps).onEdit!(outgoing()[0].id));
   /** The messages on their way under the conversation, each with what became of it and what can be done. */
   const rows = (page: Page) => page.markup().split('data-outgoing-rows')[1].split('data-optimistic-id').slice(1)
     .map((row) => words(`<${row}`).replace(/ \d\d:\d\d /, ' ').replace(/(Sending|Sent|Remove) .*/, '$1').trim());
@@ -551,12 +561,29 @@ describe('an answer to the card of a paired machine', () => {
     await press(page);
     expect(rows(page)).toEqual([`The dark one. Waiting ${AWAY} It goes out by itself. Edit Remove`]);
     await write(page, 'By Friday.');
-    await act(async () => (byType(page.view(), OutgoingRows) as unknown as OutgoingRowsProps).onEdit(outgoing()[0].id));
+    await edit(page);
     expect([rows(page), box(page).reply.note]).toEqual([[], 'The dark one.\n\nBy Friday.']);
     answer = () => taken(plain({ status: 'done' }));
     await press(page);
     expect(sent.map(({ body }) => body.message)).toEqual(['The dark one.', 'The dark one.\n\nBy Friday.']);
     expect(sent[1].body.clientRequestId).not.toBe(sent[0].body.clientRequestId);
+  });
+
+  it('comes back into the box where the card has one, and can be copied elsewhere', async () => {
+    answer = () => refused(AWAY, true);
+    const page = await openPage(plain());
+    await write(page, 'The dark one.');
+    await press(page);
+    const says = `The dark one. Waiting ${AWAY} It goes out by itself.`;
+    for (const card of [plain({}, { request: true }), plain({ status: 'done' })]) {
+      await page.show(card);
+      expect(rows(page)).toEqual([`${says} Copy Remove`]);
+    }
+    // The box of a machine that may only be read is there as long as it holds words.
+    await page.show(plain({}, { readOnly: true }));
+    expect([rows(page), page.markup().includes('data-prompt-composer')]).toEqual([[`${says} Edit Remove`], false]);
+    await edit(page);
+    expect([rows(page), box(page).reply.note]).toEqual([[], 'The dark one.']);
   });
 
   it.each<[string, (about: string) => InboxCard]>([
@@ -573,7 +600,7 @@ describe('an answer to the card of a paired machine', () => {
     expect(shown).toHaveBeenCalledWith(snapshotOf([after]));
     await page.show(after);
     expect(rows(page)).toEqual([`The dark one. Not sent ${says} Edit Remove`]);
-    await act(async () => (byType(page.view(), OutgoingRows) as unknown as OutgoingRowsProps).onEdit(outgoing()[0].id));
+    await edit(page);
     expect(words(page.markup())).toContain('The ask changed. Check your text before you send it.');
     vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 60_000);
     answer = () => taken(plain({ status: 'done' }));

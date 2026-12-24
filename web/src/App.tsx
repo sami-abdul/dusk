@@ -44,7 +44,6 @@ import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
-import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useElementHeight } from '@/hooks/useElementHeight';
@@ -56,9 +55,9 @@ import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
 import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
 import { useAgainWhenBack, useAway } from '@/lib/away';
 import { noticesWithRoom, openCardsWith, takeBackLast } from '@/lib/card-moves';
+import { cardOfThread } from '@/lib/card-search';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
 import { useRememberDusk } from '@/lib/dusk-about';
-import { openThread } from '@/lib/environments-api';
 import {
   followDusk,
   notifyLiveSnapshot,
@@ -86,6 +85,7 @@ import {
 import { HealthStrip } from '@/components/health/HealthStrip';
 import { allWorkspacesLabel, areAllContextsHidden } from '@/lib/contexts-api';
 import { lazyPart, loadAhead } from '@/lib/chunk-recovery';
+import { openThread, T3State } from '@/lib/open-in-t3';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { NoAnswerError } from '@/lib/reach';
@@ -818,11 +818,16 @@ export function App() {
 
   const handleJumpToThread = useCallback(
     (ws: Workstream) => {
-      const card = snapshot?.cards.find(c => c.status === 'open' && c.threadId === ws.threadId);
+      const card = cardOfThread(snapshot?.cards ?? [], ws.threadId);
       if (card) return handleJumpToCard(card.id);
-      const url = safeT3Link(openThread(ws.threadLink, ws));
-      if (url) window.open(url, '_blank', 'noopener,noreferrer');
-      else toast.error('No link available for this thread');
+      const { link, place } = openThread(ws.threadLink, snapshot?.t3);
+      if (!link) {
+        const why = place ? `It is in ${place}.` : 'It has no link to T3, and none of the cards listed here is from it.';
+        return void toast.error('This thread cannot be opened from here', { description: why });
+      }
+      if (link.target) window.open(link.href, link.target, 'noopener,noreferrer');
+      else window.location.assign(link.href);
+      toast('Opening in T3', { description: `“${ws.title}”` });
     },
     [snapshot, handleJumpToCard]
   );
@@ -977,7 +982,7 @@ export function App() {
   );
 
   return (
-    <FluidProvider>
+    <T3State.Provider value={snapshot?.t3}><FluidProvider>
       <div data-shell className="ha-shell h-dvh flex-col overflow-hidden text-[var(--ink)] md:flex-row">
         {/* Notices leave the work in view. On a computer they stand in the sidebar, right above its
             foot and as wide as its rows. On a phone they stand over the title bar, or under the head
@@ -1473,7 +1478,7 @@ export function App() {
         )}
       </div>
       <AwayStrip hasState={Boolean(snapshot) && !authRequired} />
-    </FluidProvider>
+    </FluidProvider></T3State.Provider>
   );
 }
 export default App;

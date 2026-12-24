@@ -5,7 +5,7 @@ import { useDecisionDraft, type DecisionDraftState } from '@/components/decision
 import { api } from '@/lib/api';
 import { cardToast } from '@/lib/cardToast';
 import { sha256Hex } from '@/lib/draft-store';
-import { askOf, change, outgoing, send, take, type Outgoing } from '@/lib/outgoing';
+import { askOf, change, outgoing, send, take, TURN_MS, type Outgoing } from '@/lib/outgoing';
 import { startSending } from '@/lib/sending';
 import type { InboxCard } from '@/lib/types';
 import { LOOK_MS, useCardReply, type CardReplyState } from '../useCardReply';
@@ -251,6 +251,26 @@ describe('Edit of a message', () => {
     await edit(outgoing()[0]);
     // The choice was for the words from before.
     expect(box()).toEqual({ note: 'Red', choices: [], askChanged: 'text' });
+  });
+
+  it('says that it may have arrived until its choice is changed, also when another one is brought back', async () => {
+    await show(linked());
+    await on(() => pane.decision.setChoice(0, 'default'));
+    await press();
+    await on(() => change(outgoing()[0].id, (message) => ({ ...message, stopped: true, mayHaveArrived: true })));
+    await edit(outgoing()[0]);
+    await on(() => pane.decision.setChoice(1, 'default'));
+    expect(pane.reply.askChangedLine).toBeNull();
+    await press();
+    // The window that tried is gone, so nobody heard what became of it.
+    await on(() => change(outgoing()[0].id, (message) => ({ ...message, since: Date.now() - TURN_MS })));
+    await edit(outgoing()[0]);
+    expect(pane.reply.askChangedLine).toBe('again');
+    const old = { cardId: 'card-1', title: '', machine: 'Studio', ask: 'ask-0/other', text: '', draft: '{"rows":{}}',
+      request: { to: 'reply' as const, message: 'Old', options: { expectedAskMessageId: 'ask-0' } } };
+    await on(() => send(old));
+    await edit(outgoing()[0]);
+    expect(pane.reply.askChangedLine).toBe('again');
   });
 
   it('waits while a try is under way', async () => {

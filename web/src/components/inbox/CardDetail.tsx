@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Globe, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { AgentWorkingRow } from '@/components/chat/AgentWorkingRow';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
@@ -22,7 +22,8 @@ import { PhoneCardHead } from '@/components/inbox/PhoneCardHead';
 import { placeKeeper } from '@/components/inbox/place-keeper';
 import { hasMultipleDecisionAsksInPlay } from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
-import { parseT3RuntimeRequest, safeT3Link, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
+import { InTheBrowser } from '@/components/inbox/InTheBrowser';
+import { parseT3RuntimeRequest, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import { WaitsBelow, waitsBelow } from '@/components/inbox/WaitsBelow';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { TimelineSkeleton } from '@/components/LoadingSkeleton';
@@ -58,7 +59,8 @@ import {
   writeScopedDraft,
 } from '@/lib/draft-store';
 import { notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
-import { openThread, type Source } from '@/lib/environments-api';
+import type { Source } from '@/lib/environments-api';
+import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
 import { askOf, sendAgain, useArrived, useOutgoing } from '@/lib/outgoing';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
@@ -770,7 +772,7 @@ export function CardDetail({
   }, [busy, onBusyChange]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
-  const threadUrl = safeT3Link(source && card.threadLink ? openThread(card.threadLink, source) : card.threadLink);
+  const { link: threadLink, inBrowser: threadInBrowser, place: threadPlace } = useOpenInT3()(card.threadLink);
 
   // Decisions that still need the person: no complete answer is chosen yet, or the chosen one has to be reviewed.
   const unchosen = decision.pending.filter(
@@ -810,7 +812,9 @@ export function CardDetail({
       (runtimeRequest.requestId || runtimeRequest.id) &&
       runtimeRequest.questionsHash
   );
-  const about = [KIND_META[card.kind].label, workspaceLabel, environmentName];
+  const where = threadPlace && `In ${threadPlace}`;
+  // First, because a narrow line loses its end, and nothing else says it.
+  const about = [where, KIND_META[card.kind].label, workspaceLabel, environmentName];
   const meta = [...about, formatLocalTime(card.askCreatedAt)].filter(Boolean).join(' · ');
   const closed = closedReason(card.resolutionNote);
   // The agent no longer waits for this one, so an opened card would close again at once.
@@ -900,7 +904,8 @@ export function CardDetail({
             priority={card.priority}
             busy={anyHeaderBusy}
             finishing={headerDoneBusy}
-            threadUrl={threadUrl}
+            threadLink={threadLink}
+            threadInBrowser={threadInBrowser}
             thread={
               threadCount > 1
                 ? {
@@ -962,12 +967,19 @@ export function CardDetail({
               </div>
             </div>
 
-            {(threadUrl || open) && (
+            {(threadLink || open) && (
               <div data-card-actions className="ml-auto flex max-w-full shrink-0 items-center gap-1.5">
-                {threadUrl && (
-                  <Button asChild size="icon-compact" variant="ghost" aria-label="Open in T3" className="shrink-0">
-                    <a href={threadUrl} target="_blank" rel="noopener noreferrer">
+                {threadLink && (
+                  <Button asChild size="icon-compact" variant="ghost" aria-label={threadWords(threadInBrowser)} title={threadWords(threadInBrowser)} className="shrink-0">
+                    <a {...threadLink}>
                       <ExternalLink />
+                    </a>
+                  </Button>
+                )}
+                {threadInBrowser && (
+                  <Button asChild size="icon-compact" variant="ghost" aria-label={IN_THE_BROWSER} title={IN_THE_BROWSER} className="shrink-0">
+                    <a {...threadInBrowser}>
+                      <Globe />
                     </a>
                   </Button>
                 )}
@@ -1293,7 +1305,8 @@ export function CardDetail({
           <OutgoingRows
             card={card}
             shown={timeline.messages}
-            onEdit={edit}
+            // Words that come back bring the box of a card that shows none without them. A question of T3 has no box at all.
+            onEdit={open && !answeredElsewhere(card, true) ? edit : undefined}
           />
           <AgentWorkingRow run={timeline.activeRun} />
           {phone && (decisionPanel || draftBar) && (
@@ -1408,13 +1421,14 @@ export function CardDetail({
                 A previous T3 confirmation for this draft had an uncertain outcome. Check the thread first, then retry to notify the agent without sending a client message.
               </span>
               <div className="flex flex-wrap items-center gap-2">
-                {threadUrl && (
+                {threadLink && (
                   <Button asChild size="compact" variant="ghost" trailingIcon={ExternalLink}>
-                    <a href={threadUrl} target="_blank" rel="noopener noreferrer">
+                    <a {...threadLink}>
                       Open thread
                     </a>
                   </Button>
                 )}
+                <InTheBrowser link={threadInBrowser} size="compact" variant="ghost" />
                 <Button
                   type="button"
                   size="compact"
@@ -1503,7 +1517,7 @@ export function CardDetail({
             </div>
           )}
           {phone ? <div ref={setSendSlot} className="shrink-0 empty:hidden" /> : decisionPanel}
-          {elsewhere ? open && <AnswerElsewhere source={elsewhere} threadUrl={threadUrl} /> : <div data-composer-dock className="shrink-0">
+          {elsewhere ? open && <AnswerElsewhere source={elsewhere} threadLink={card.threadLink} /> : <div data-composer-dock className="shrink-0">
             <PromptComposer
               ref={composerRef}
               card={card}

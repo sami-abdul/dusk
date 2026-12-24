@@ -13,6 +13,8 @@ import { Tabs } from '@/components/ui/tabs';
 import { MACHINES_MOVING_MS } from '@/hooks/use-machines';
 import type { MachineList, Machine } from '@/lib/environments-api';
 import { FluidProvider } from '@/lib/fluid-provider';
+import { T3State } from '@/lib/open-in-t3';
+import { t3State } from './t3-state';
 
 const route = { health: 'healthy', mode: 'rpc', successes: 3, latencyMs: 12, checkedAt: null, lastSuccessAt: null } as const;
 const connected = { state: 'connected', route: 'tailscale', reason: null, fix: null } as const;
@@ -33,13 +35,13 @@ const laptop: Machine = {
 const here = machine();
 const paired = machine({ environmentId: 'env-studio', label: 'Studio', source: 'paired', connection: overTailscale });
 const attic = linkedMachine('Attic');
-const asleep = linkedMachine('Barn', { state: 'asleep', reason: 'Asleep or offline. Wake it, then try again.' });
+const asleep = linkedMachine('Barn', { state: 'asleep', reason: 'Asleep, offline, or T3 is closed there. Check it, then try again.' });
 
 const listOf = (...environments: Machine[]): MachineList => ({
   environments, links: [], profile: { state: 'bound', boundEnvironmentId: laptop.id, message: null },
   summary: { total: environments.length, online: environments.length, links: 0, degraded: 0, disabled: 0, discovered: 0 },
 });
-const render = (child: React.ReactNode) => renderToStaticMarkup(<FluidProvider>{child}</FluidProvider>);
+const render = (child: React.ReactNode) => renderToStaticMarkup(<T3State.Provider value={t3State()}><FluidProvider>{child}</FluidProvider></T3State.Provider>);
 const controls = (over: Partial<Controls> = {}): Controls => ({ busy: false, add: vi.fn(), connect: vi.fn(), run: vi.fn(), say: vi.fn(), ...over });
 /** Where the person ends this app's access in the T3 of a machine they disconnected. */
 const REVOKE = "To end Dusk's access there too, open Settings, Sharing & access in T3 on Studio and revoke Dusk, or Inbox from an earlier version.";
@@ -91,7 +93,7 @@ describe('Connections', () => {
     const html = (await open()).markup();
     for (const text of ['Your T3 machines', '2 of 4 connected', 'Laptop', 'This device', 'Studio', 'Connected over Tailscale',
       'Attic', 'Connects over Tailscale. After that, T3 Connect works too, if it is on there.', 'Barn',
-      'Asleep or offline. Wake it, then try again.', 'A green line is the route in use.']) {
+      'Asleep, offline, or T3 is closed there. Check it, then try again.', 'A green line is the route in use.']) {
       expect(html).toContain(text);
     }
     expect(html).toContain('aria-label="Connect, Attic"');
