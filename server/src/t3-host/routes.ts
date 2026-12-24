@@ -62,6 +62,8 @@ function deviceName() {
 
 /** How long a pairing may take. The history reader's check inside it is bounded well below this. */
 export const PAIRING_MS = 15_000;
+/** How long T3 may take to say who it is. */
+const T3_ANSWER_MS = 5_000;
 
 export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependencies) {
   const { config, sync } = deps;
@@ -733,8 +735,21 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const adapter = localAdapter();
       return adapter?.paired ? holds(adapter, id, messageId) : null;
     },
-    /** Sends a reply to this device's T3: with `ids` over the connection alone, without through the `t3` command. */
-    async localReply(id: string, text: string, { ids }: { ids?: ReplyIds } = {}): Promise<T3Dispatch> {
+    /**
+     * Whether this device's T3 runs but does not answer. It takes later what it was sent before, and the
+     * `t3` command would only wait for it.
+     */
+    async hangs(): Promise<boolean> {
+      const limit = AbortSignal.timeout(T3_ANSWER_MS);
+      return discoverLocal(config, limit).then(() => false, () => limit.aborted);
+    },
+    /**
+     * Sends a reply to this device's T3: with `ids` over the connection alone, without through the `t3`
+     * command. With `settled` it also goes into a settled thread, which T3 then opens again.
+     */
+    async localReply(
+      id: string, text: string, { ids, settled = false }: { ids?: ReplyIds; settled?: boolean } = {}
+    ): Promise<T3Dispatch> {
       const refused = t3ProfileProblem(config);
       if (refused) return { ok: false, stdout: '', stderr: refused, failedBeforeDelivery: true };
       if (!ids) return dispatchToT3Thread(config, id, text);
@@ -743,12 +758,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
         if (!adapter) throw new HostError('This device is not connected to T3.', 503);
         const result = await adapter.dispatch({
           threadId: id, text, environmentId: adapter.host.id, requestId: ids.commandId, confirmed: true,
-        }, ids.messageId);
+        }, ids.messageId, undefined, settled);
         return { ok: true, stdout: JSON.stringify(result), stderr: '' };
       } catch (error) {
         const failedBeforeDelivery = !(error instanceof UnknownOutcome);
         if (!(error instanceof HostError)) return { ok: false, stdout: '', stderr: 'Could not send to T3.', failedBeforeDelivery };
-        return { ok: false, stdout: '', stderr: error.message, failedBeforeDelivery, repeat: error.status === 503 };
+        const repeat = error.status === 503;
+        return { ok: false, stdout: '', stderr: error.message, failedBeforeDelivery, repeat, refused: !repeat };
       }
     },
   };

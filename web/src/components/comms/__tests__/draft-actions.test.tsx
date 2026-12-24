@@ -18,6 +18,7 @@ const newDraft = () => draft({ id: `draft-${(count += 1)}`, contact: 'Dana Reyes
 describe('a draft in the composer', () => {
   let writeText: Mock<(text: string) => Promise<void>>;
   let check: Mock<typeof commsApi.laterActivity>;
+  let asked: Mock<typeof commsApi.laterAsked>;
   let confirm: Mock<typeof api.confirmComms>;
 
   beforeEach(() => {
@@ -28,6 +29,7 @@ describe('a draft in the composer', () => {
     vi.spyOn(toast, 'error').mockReturnValue('error');
     vi.spyOn(toast, 'warning').mockReturnValue('warning');
     check = vi.spyOn(commsApi, 'laterActivity').mockResolvedValue({ state: 'clear' }) as unknown as typeof check;
+    asked = vi.spyOn(commsApi, 'laterAsked').mockResolvedValue({}) as unknown as typeof asked;
     confirm = vi.spyOn(api, 'confirmComms').mockResolvedValue({ ok: true, snapshot: snapshotOf([]) }) as unknown as typeof confirm;
   });
   afterEach(() => {
@@ -60,9 +62,12 @@ describe('a draft in the composer', () => {
   it('asks before it copies a draft that something came after, and remembers the answer', async () => {
     check.mockResolvedValue(later);
     const { now, item } = await open();
+    // A look alone does not tell the server that anybody was asked
+    expect(asked).not.toHaveBeenCalled();
     await act(() => now().copy());
     expect(writeText).not.toHaveBeenCalled();
     expect(now().laterAsk).toEqual({ mode: 'copy', check: later });
+    expect(asked.mock.calls).toEqual([[item.id]]);
 
     await act(async () => now().answerNo());
     expect(now().laterAsk).toBeNull();
