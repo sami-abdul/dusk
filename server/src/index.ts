@@ -134,14 +134,14 @@ import {
   type CreateConnectorRuntimeOptions,
 } from './connectors/index.js';
 import {
-  createLinkedAccountsProvider, ToolReads, type LinkedAccountsOptions, type LinkedAccountsProvider,
+  createLinkedAccountsProvider, linkedItemWorkspace, ToolReads, type LinkedAccountsOptions, type LinkedAccountsProvider,
 } from './linked-accounts/index.js';
 import { createReplyDelivery } from './linked-accounts/reply.js';
 import { DATA_DIR, forgetRunning, localUrl, noteRunning, startParent, StartProblem } from './start-checks.js';
 import { SyncEngine } from './sync.js';
 import type { AboutResponse } from '@dusk/shared';
 import type {
-  CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem,
+  CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, WorkstreamSource,
 } from './types.js';
 import { registerAlertRoutes } from './alert-routes.js';
 import { folderOf, quote, readBuildId, readVersion } from './build-info.js';
@@ -530,6 +530,10 @@ function matchesDraftRecipient(
   return (expectedContact === undefined || draftContactKey(draft.contact) === draftContactKey(expectedContact)) &&
     (expectedChannel === undefined || draftChannelKey(draft.channel) === draftChannelKey(expectedChannel));
 }
+
+/** When a reply went out by the browser's clock: not before the message it answers, and not in the future. */
+const replySentAt = (at: string, item: CommsItem) =>
+  new Date(Math.min(Date.now(), Math.max(Date.parse(at), Date.parse(item.lastInboundAt ?? '') || 0))).toISOString();
 
 const uncertainConfirm = {
   error:
@@ -1353,6 +1357,11 @@ export async function createApp(opts?: {
     return state;
   });
   sync.subscribe(() => pages.changed());
+  // A page that says which state it has gets what changed since, in every answer that holds the state.
+  app.addHook('preSerialization', async (req, _reply, payload) => {
+    const has = req.headers['x-state'];
+    return has === undefined ? payload : pages.answer(payload, has);
+  });
   sync.subscribeTimeline((event) => pages.send('timeline_updated', event));
   /** The cards with an answer on its way. A card takes one at a time, whichever route brings it. */
   const inFlightCardMutations = new Set<string>();
@@ -2031,6 +2040,7 @@ export async function createApp(opts?: {
 
   const trackerWorkstreams = registerTrackerWorkstreamsRoutes(app, {
     config, contexts, workspaceForRepo: repo => matchWorkspace(config, repo),
+    workspaceForAccount: (repo, route) => linkedItemWorkspace(config, route, { title: repo, where: null }),
     // Set once the connector store is up, further down. Settings files still win.
     linkedAccess: () => sync.linkedAccounts?.trackerAccess() ?? null,
     broadcast: (event) => pages.send('workstreams_updated', event),
@@ -2043,7 +2053,9 @@ export async function createApp(opts?: {
   app.get('/api/snapshot', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const { includeHidden } = req.query as { includeHidden?: string };
-    return sync.buildSnapshot({ includeHidden: includeHidden === '1' || includeHidden === 'true' });
+    if (includeHidden !== '1' && includeHidden !== 'true') return sync.buildSnapshot();
+    // Without a name, because no page shows these rows and nothing may lead on from here
+    return { ...sync.buildSnapshot({ includeHidden: true }), snapshotSeq: undefined };
   });
 
   registerContextRoutes(app, { contexts, sync });
@@ -2198,7 +2210,9 @@ export async function createApp(opts?: {
       return reply.code(429).send({ error: 'Too many active event streams' });
     }
     reply.hijack();
-    pages.open(req.raw, reply.raw);
+    // A page from before an update of the server names nothing and gets whole states, as it knows them.
+    const { changes, since } = req.query as { changes?: unknown; since?: unknown };
+    pages.open(req.raw, reply.raw, { changes: changes === '1', since });
     // A browser that connects or reconnects gets T3 read again, not answers kept from earlier.
     // A pass already running refuses the forced read, so what is kept is dropped first and the next
     // tick reads everything.
@@ -4610,9 +4624,13 @@ export async function createApp(opts?: {
       store.releaseDraft(item.id);
 
       const nextState = body.action === 'approved_sent' ? 'approved' : 'archived';
+      const arrived = body.action === 'archive' && item.linkedReply ? body.arrivedReply : undefined;
       try {
         store.transaction(() => {
-          store.updateCommsState(item.id, nextState);
+          if (arrived) {
+            // Closed meanwhile, by the account or from another tab: nobody asked to put it away
+            if (item.state === 'needs_reply') store.markReplySent(item.id, arrived.text, replySentAt(arrived.at, item));
+          } else store.updateCommsState(item.id, nextState);
           if (body.action === 'approved_sent') store.closeDraftCards(item, 'confirmed_sent_in_comms', { resolvedAt: sentAt });
           else store.closeDraftCards(item, 'draft_archived_in_comms', { onlyAsk: true });
           if (confirmReceiptKeys.length > 0) {
@@ -4641,7 +4659,7 @@ export async function createApp(opts?: {
           action: `comms_${body.action}`,
           targetType: 'comms',
           targetId: item.id,
-          summary: `${body.action === 'approved_sent' ? 'Confirmed sent' : 'Archived'}: ${item.contact}`,
+          summary: `${body.action === 'approved_sent' ? 'Confirmed sent' : arrived ? 'Answered' : 'Archived'}: ${item.contact}`,
           detail: item.channel,
         });
       } catch (err) {
@@ -4923,8 +4941,9 @@ export async function createApp(opts?: {
   } catch {
     // fallback to loopback host/port origin
   }
-  const refreshWorkstreams = (disconnected?: 'linear' | 'plane') => {
-    trackerWorkstreams.refreshNow(disconnected).catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker change failed'));
+  const inWorkstreams = (id: string): id is WorkstreamSource => ['linear', 'plane', 'github'].includes(id);
+  const refreshWorkstreams = (disconnected?: WorkstreamSource) => {
+    trackerWorkstreams.refreshNow(disconnected).catch((err) => app.log.warn({ err }, 'Workstreams read after an account change failed'));
   };
   const toolReads = new ToolReads({
     generation: (id) => connectorRuntime.connectorStore.getGeneration(id),
@@ -4951,14 +4970,14 @@ export async function createApp(opts?: {
     // What a disconnected account brought in leaves the inbox and Workstreams now, not at the next read.
     onDisconnected: (connectorId) => {
       void sync.accountChanged(connectorId);
-      if (connectorId === 'linear' || connectorId === 'plane') refreshWorkstreams(connectorId);
+      if (inWorkstreams(connectorId)) refreshWorkstreams(connectorId);
     },
     // What waits in a tool comes in when it is connected, not at the next timed read.
     onConnected: (connectorId) => {
       if (!(opts?.connectors?.syncOnConnect ?? !opts?.disableTimer)) return;
       void sync.accountChanged(connectorId);
       // The account may take over from another one, whose rows must not stay in open windows.
-      if (connectorId === 'linear' || connectorId === 'plane') refreshWorkstreams();
+      if (inWorkstreams(connectorId)) refreshWorkstreams();
     },
     setup: {
       read: (id) => toolReads.of(id),

@@ -1,12 +1,12 @@
 import { whatsappReplyTarget } from '@dusk/shared/whatsapp';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ExternalLink } from 'lucide-react';
-import { Button } from '@/components/ui/button';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
 import { markReplyOpened, readReply, replyOpenedWith, writeReply } from '@/lib/comms-typed';
 import type { CommsItem } from '@/lib/types';
 import { openWhatsAppReply } from '@/lib/whatsapp-reply';
-import { COMPOSER_FIELD, ComposerFrame } from './ComposerFrame';
+import { ComposerField, ComposerFrame } from './ComposerFrame';
+import { Button } from './controls';
 import { useFieldMax } from './useFieldMax';
 
 const flat = (text: string) => text.trim().replace(/\s+/g, ' ');
@@ -85,13 +85,12 @@ export function WhatsAppComposer({ item, to, menu, onUnsaved, navigate = default
         opened
           ? 'Press Send in WhatsApp. Your text stays here until it shows up in this conversation.'
           : pastes
-            ? 'WhatsApp cannot fill in a group reply, so this copies it and opens WhatsApp. Paste it into the chat and press Send.'
+            ? 'Copies your reply and opens WhatsApp. Paste it into the chat and press Send.'
             : 'Opens WhatsApp with your reply typed in. You press Send.'
       }
       right={
         <Button
           type="button"
-          size="compact"
           variant={opened ? 'secondary' : 'primary'}
           trailingIcon={ExternalLink}
           data-open-whatsapp
@@ -102,7 +101,7 @@ export function WhatsAppComposer({ item, to, menu, onUnsaved, navigate = default
         </Button>
       }
     >
-      <textarea
+      <ComposerField
         ref={fieldRef}
         value={text}
         onChange={(event) => setText(event.target.value)}
@@ -114,9 +113,7 @@ export function WhatsAppComposer({ item, to, menu, onUnsaved, navigate = default
         enterKeyHint="go"
         aria-label={`Reply to ${to} in WhatsApp`}
         placeholder={`Write to ${to}`}
-        data-composer-field
         rows={2}
-        className={`mt-2 ${COMPOSER_FIELD}`}
       />
     </ComposerFrame>
   );

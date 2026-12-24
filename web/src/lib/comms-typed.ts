@@ -65,6 +65,9 @@ export function rememberTyped(item: Draft, typed: { text?: string; note?: string
   writeSlot(item, text === null && note === null ? others : [{ itemId: item.id, text, note }, ...others]);
 }
 
+/** What was typed for this draft, or null when nothing was. */
+export const typedForDraft = (item: Draft): TypedForDraft | null => readSlot(item).find(({ itemId }) => itemId === item.id) ?? null;
+
 /**
  * The newest of what was typed for the drafts before this one, or null when nothing was. `waiting`
  * are the drafts that still wait to be checked: those were not replaced, and have their own text.
@@ -86,6 +89,12 @@ export function forgetTyped(item: Draft, waiting: ReadonlySet<string> = NONE): v
   writeSlot(item, slot.filter(stays));
   clearScopedDraft(draftKey(item));
   clearScopedDraft(noteKey(item));
+}
+
+/** Drops the changed text of a draft or the note about it, and nothing else that was typed. */
+export function forgetPart(item: Draft, part: 'text' | 'note'): void {
+  clearScopedDraft(part === 'text' ? draftKey(item) : noteKey(item));
+  rememberTyped(item, part === 'text' ? { text: item.fullText } : { note: '' });
 }
 
 /** The text in a draft's field: the operator's, or the agent's. */

@@ -313,10 +313,12 @@ export function CommsView({
   const archive = useArchive({ view, onSnapshot, onArchived: goOn });
 
   // ---- What the browser keeps ----
+  // With every state, also one in which no message is new: a reply can be marked as not sure to have
+  // arrived after the state that shows it.
   useEffect(() => {
     pruneStaleUncertainCommsRevisions(snapshot.comms);
     settleReplies(snapshot.comms);
-  }, [snapshot.comms]);
+  }, [snapshot]);
   const [unsaved, setUnsaved] = useState(false);
   useEffect(() => onBusyChange?.(unsaved), [unsaved, onBusyChange]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
@@ -396,7 +398,7 @@ export function CommsView({
           nowMs={nowMs}
           syncing={syncing}
           onSync={onSync}
-          stacked={phone}
+          stacked={!twoColumns}
         />
       )}
       {nobody ? (
@@ -484,7 +486,9 @@ export function CommsView({
                 // `clip` and not `hidden`: a focus or a jump must never scroll the column itself
                 className={cn(
                   'flex min-h-0 min-w-0 flex-col overflow-clip outline-none',
-                  phone ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)]' : 'relative flex-1'
+                  phone
+                    ? 'fixed inset-x-0 top-0 z-40 h-dvh bg-[var(--surface)] pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] [container:comms/size]'
+                    : 'relative flex-1'
                 )}
               >
                 {lost ? (

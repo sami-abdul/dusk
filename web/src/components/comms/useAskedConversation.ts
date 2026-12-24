@@ -1,3 +1,4 @@
+import { isPutAway } from '@dusk/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { lostConversation, whyClosed, type LostConversation, type PeopleDirectory } from '@/lib/comms-people';
 import type { AskedAnswer } from './useWholePeople';
@@ -76,7 +77,7 @@ export function useAskedConversation({ jumpRequest, onJumpHandled, directory, as
       const { item, person } = answer;
       const listed = person?.conversations.some(({ itemId }) => itemId === asked.itemId);
       // Listed and open: the directory has it with the next render, and this effect runs again
-      if (!listed || (item.state === 'archived' && !closedToo)) finish({ itemId: asked.itemId, person, why: whyClosed(item) });
+      if (!listed || (isPutAway(item) && !closedToo)) finish({ itemId: asked.itemId, person, why: whyClosed(item) });
     });
   }, [asked, directory, ask, onFound, onPointLost]);
 
