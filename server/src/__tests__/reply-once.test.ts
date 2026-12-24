@@ -279,7 +279,7 @@ describe('An answer to a card of this device is one message in T3', () => {
     rmSync(kit, { recursive: true });
     expect(await reply()).toMatchObject({ status: 200, ok: true });
     expect(t3.answers()).toEqual(['Use blue']);
-    const known = inbox.store.getRecentDispatchedReplies(null, card.threadId).get(card.threadId!);
+    const known = inbox.store.getRecentDispatchedReplies(null, card.threadId!).get(card.threadId!);
     expect(known).toMatchObject([{ messageHash: hashReplyText('Use blue') }]);
   });
 
