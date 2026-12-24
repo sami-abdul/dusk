@@ -83,7 +83,7 @@ function GrowingInput({
 export interface DecisionRowProps {
   row: RowModel;
   draft: RowDraft;
-  /** False for an item that is answered and not opened again: it shows as one closed line. */
+  /** False for an item that is answered, or its answer on its way, and not opened again: it shows as one closed line. */
   pending: boolean;
   /** True when another tab updated this row's answer or the agent's proposed default changed after staging. */
   stale?: boolean;
@@ -116,21 +116,26 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
   ref
 ) {
   if (!pending && row.answered) {
+    const { onItsWay } = row.answered;
     return (
-      <div ref={ref} data-decision-row data-index={row.index} data-state="answered" className="group/answered">
+      <div ref={ref} data-decision-row data-index={row.index} data-state={onItsWay ? 'on-its-way' : 'answered'} className="group/answered">
         <button
           type="button"
           onClick={onReopen}
-          disabled={disabled}
-          aria-label={`Item ${row.number} answered. ${answerSummary(row.answered)}. Change the answer`}
+          disabled={disabled || onItsWay}
+          aria-label={`Item ${row.number} answered. ${answerSummary(row.answered)}. ${onItsWay ? 'On its way' : 'Change the answer'}`}
           className={cn(
             'flex w-full items-center gap-2 rounded-lg px-2.5 text-left transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none',
             roomy ? 'min-h-11 py-2.5' : 'py-1.5'
           )}
         >
-          <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--ok-soft)] text-[var(--ok-ink)]">
-            <Check size={10} strokeWidth={3.2} aria-hidden />
-          </span>
+          {onItsWay ? (
+            <Clock size={14} className="mx-px shrink-0 text-[var(--ink-tertiary)]" aria-hidden />
+          ) : (
+            <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--ok-soft)] text-[var(--ok-ink)]">
+              <Check size={10} strokeWidth={3.2} aria-hidden />
+            </span>
+          )}
           {multi && (
             <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]">{row.number}</span>
           )}
@@ -140,12 +145,14 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
           </span>
           <span
             className={cn(
-              'shrink-0 text-[var(--brand-ink)]',
+              'shrink-0',
+              onItsWay ? 'text-[var(--ink-tertiary)]' : 'text-[var(--brand-ink)]',
+              roomy ? 'text-[12px]' : 'text-[11px]',
               // A finger cannot hover, so on a phone the word is always there
-              roomy ? 'text-[12px]' : 'text-[11px] opacity-0 transition-opacity group-hover/answered:opacity-100 group-focus-within/answered:opacity-100'
+              !roomy && !onItsWay && 'opacity-0 transition-opacity group-hover/answered:opacity-100 group-focus-within/answered:opacity-100'
             )}
           >
-            Change
+            {onItsWay ? 'On its way' : 'Change'}
           </span>
         </button>
       </div>

@@ -14,6 +14,7 @@
 - [x] 2.2 The parts: connecting, restarts, ten minutes of use, an update from an older version
 - [x] 2.3 On GitHub's machines, on demand with one command and every night for a new `main`, with a status of its own
 - [x] 2.4 `node scripts/t3-check/check.mjs` on a person's computer, skipped with one clear line without a T3 program
+- [x] 2.6 Check the newest commit of a branch as that branch does it, and take the list of what Dusk relies on from the same commit as the rig
 
 ## 3. The strict stand-in
 

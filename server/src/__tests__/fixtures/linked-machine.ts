@@ -17,9 +17,9 @@ import * as transport from '../../t3-host/transport.js';
 import type { AuthSession, Environment } from '../../t3-host/types.js';
 import type { InboxCard, RuntimeConfig } from '../../types.js';
 import {
-  INTERRUPTED, NEWEST, asSent, everything, fail, isSaid, onlyWhatT3Sends, refusal, rowAsSent, shortened, speakingOf, stepOf, success, thingsOf, threadAsSent, told,
+  AS_NEW, INTERRUPTED, NEWEST, asSent, everything, fail, isSaid, onlyWhatT3Sends, refusal, rowAsSent, rowOf, shortened, speakingOf, stepOf, success, thingsOf, threadAsSent, told,
 } from '../stand-in-t3.js';
-import { REFRESH, SETTINGS, SHELL, STEP, THREAD, WATCH } from '../t3-contract.js';
+import { COMMAND, REFRESH, SETTINGS, SHELL, STEP, THREAD, WATCH } from '../t3-contract.js';
 
 /** What a test opened, closed again by `cleanUp`, the last first. Each test file calls that after every test. */
 export const cleanup: (() => void | Promise<void>)[] = [];
@@ -53,17 +53,12 @@ export const said = (id: string, role: Said['role'], text: string, minute: numbe
 /** Long enough for all that T3 has sent, and what Dusk makes of it, to be through. */
 export const later = () => new Promise((resolve) => setTimeout(resolve, 150));
 
-/** A thread as T3 lists it: no message bodies, and every time it knows. */
+/** A thread as T3 lists it: one that a person wrote in once, whose agent is done, unless `extra` says something else. */
 export type Listed = Record<string, unknown> & { id: string; title: string };
-export const listed = (id: string, title: string, extra: Record<string, unknown> = {}): Listed => ({
-  createdBy: 'user', creationSource: 'web', id, projectId: 'project-1', title, providerInstanceId: 'claudeAgent',
-  modelSelection: { instanceId: 'claudeAgent', model: 'model-1' }, runtimeMode: 'full-access', interactionMode: 'default',
-  lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id }, forkedFrom: null,
-  latestRunId: `run:${id}:1`, latestRunStartedAt: at(0), latestRunCompletedAt: at(1), activeRunId: null, status: 'completed',
-  pendingRuntimeRequest: null, latestVisibleMessage: null, latestUserMessageAt: at(0), latestUserAuthoredMessageAt: at(0),
-  itemCount: 2, createdAt: at(0), updatedAt: at(1), archivedAt: null, settledOverride: null, settledAt: null, unsettledAt: null,
-  snoozedUntil: null, deletedAt: null, ...extra,
-});
+export const listed = (id: string, title: string, extra: Record<string, unknown> = {}) => rowOf({ runs: [], told: {
+  id, title, providerInstanceId: 'claudeAgent', modelSelection: { model: 'model-1' }, latestRunId: `run:${id}:1`, latestRunStartedAt: at(0),
+  latestRunCompletedAt: at(1), latestUserMessageAt: at(0), latestUserAuthoredMessageAt: at(0), createdAt: at(0), updatedAt: at(1), ...extra,
+} }) as Listed;
 export const project = (id: string, folder: string, identity: boolean) => ({
   id, title: folder, workspaceRoot: '/work/' + folder, createdAt: at(0), updatedAt: at(0),
   repositoryIdentity: identity ? { canonicalKey: 'github.com/northwind/' + folder, provider: 'github', owner: 'northwind', name: folder } : null,
@@ -252,7 +247,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
         if (state.detailsAfterList) chunk('list', details());
         return;
       }
-      const config = { environment: environment(), providers: [], directEndpoints: [], ...state.settings };
+      const config = { environment: environment(), providers: [], settings: AS_NEW, directEndpoints: [], ...state.settings };
       if (tag === 'server.getConfig') return exit(success(config));
       if (tag === REFRESH) return exit(success({ providers: config.providers }));
       if (tag === SETTINGS) {
@@ -282,6 +277,7 @@ export async function anotherMachine(id = 'studio', name = 'Studio') {
         else exit(answer);
         return state.afterRead(threadId);
       }
+      if (tag !== COMMAND) throw new Error(`This made-up T3 has no ${tag}. The stand-in does.`);
       state.answers.push(`${threadId}: ${payload.text}`);
       state.commands.push(payload);
       if (!state.says) return client.terminate();

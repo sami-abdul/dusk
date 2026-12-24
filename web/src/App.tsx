@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { BRAND, brandPageTitle, findCommsPerson } from '@dusk/shared';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -27,6 +28,7 @@ import { SignInPage } from '@/components/access/SignInPage';
 import { AwayStrip } from '@/components/away/AwayStrip';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
+import type { CommsJump } from '@/components/comms/useAskedConversation';
 import { DuskLogo } from '@/components/DuskLogo';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
@@ -67,10 +69,11 @@ import {
 import { FluidProvider } from '@/lib/fluid-provider';
 import { newestState, noteState } from '@/lib/known-state';
 import {
-  sectionFromLocation, viewFromLocation, withoutParams, type SettingsSectionId, type ViewId,
+  addressOf, commsFromLocation, sectionFromLocation, viewFromLocation, withoutParams, type CommsPlace, type SettingsSectionId, type ViewId,
 } from '@/lib/location-links';
 import { KeyCaps } from '@/lib/key-cap';
 import { decisionDigitsClaimed, isOverlayTarget, isTypingTarget } from '@/lib/key-scope';
+import { useNewestPage } from '@/lib/newest-page';
 import {
   ensureShortcutGuardInstalled,
   isShortcutSuppressedAfterInvoluntaryBlur,
@@ -84,10 +87,11 @@ import {
 import { HealthStrip } from '@/components/health/HealthStrip';
 import { allWorkspacesLabel, areAllContextsHidden } from '@/lib/contexts-api';
 import { lazyPart, loadAhead } from '@/lib/chunk-recovery';
-import { openThread, T3State } from '@/lib/open-in-t3';
+import { follow, openThread, T3State } from '@/lib/open-in-t3';
 import { catalogProfileOf, normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { NoAnswerError } from '@/lib/reach';
+import { noteMachines, startSending } from '@/lib/sending';
 import { laterSnapshot } from '@/lib/snapshot-order';
 import { spring } from '@/lib/springs';
 import { THEME_KEY } from '@/lib/theme';
@@ -275,10 +279,11 @@ export function App() {
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(() =>
     viewFromLocation(window.location.search) === 'settings' ? sectionFromLocation(window.location.search) ?? 'general' : 'general'
   );
-  // A link's `?view=` and `?tab=` are read once. Left in the address, they would override every later
-  // choice, such as a connector suggestion opening Settings on Connectors.
+  const [shownSection, setShownSection] = useState<SettingsSectionId>('general');
+  // A link's `?view=`, `?tab=` and `?comms=` are read once. Left in the address, they would override every
+  // later choice, such as a connector suggestion opening Settings on Connectors.
   useEffect(() => {
-    const href = withoutParams(window.location.href, ['view', 'tab']);
+    const href = withoutParams(window.location.href, ['view', 'tab', 'comms']);
     if (href !== null) window.history.replaceState(window.history.state, '', href);
   }, []);
   // Set when a card asks Settings to open on the tidying plan picker; cleared on leaving Settings.
@@ -331,10 +336,14 @@ export function App() {
     const href = withoutParams(window.location.href, ['card']);
     if (href !== null) window.history.replaceState(window.history.state, '', href);
   }, [jumpRequest]);
-  const [selectedCommsId, setSelectedCommsId] = useState<string | null>(null);
-  const [commsJumpRequest, setCommsJumpRequest] = useState<{ commsId: string; nonce: number } | null>(
-    null
+  const [linkedComms] = useState(() => commsFromLocation(window.location.search));
+  const [selectedCommsId, setSelectedCommsId] = useState(linkedComms.itemId);
+  const [commsJumpRequest, setCommsJumpRequest] = useState<CommsJump | null>(() =>
+    linkedComms.itemId ? { commsId: linkedComms.itemId, tab: linkedComms.tab, nonce: 1 } : null
   );
+  /** What Comms shows, for a page that is loaded anew. At first it is what the link names. */
+  const commsPlace = useRef(linkedComms);
+  const noteCommsPlace = useCallback((place: CommsPlace) => { commsPlace.current = place; }, []);
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
   // On a phone an open card or conversation lies over the top bar and the tab bar
@@ -363,6 +372,9 @@ export function App() {
   const [shortcutsEverOpened, setShortcutsEverOpened] = useState(false);
 
   const letIn = Boolean(snapshot) && !authRequired;
+  // An answered card closes in the same moment as its message leaves the browser, so it never looks open again.
+  useEffect(() => (letIn ? startSending((next) => flushSync(() => setSnapshot(next))) : undefined), [letIn, setSnapshot]);
+  useEffect(() => noteMachines(snapshot?.cards ?? []), [snapshot?.cards]);
   // Runs again once the connection is back, because a restarted server may let the same browser in as somebody else.
   const alerts = useRenewedAlerts(letIn && !sseDisconnected ? (snapshot?.pushStatus.vapidPublicKey ?? null) : null);
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
@@ -820,8 +832,7 @@ export function App() {
         const why = place ? `It is in ${place}.` : 'It has no link to T3, and none of the cards listed here is from it.';
         return void toast.error('This thread cannot be opened from here', { description: why });
       }
-      if (link.target) window.open(link.href, link.target, 'noopener,noreferrer');
-      else window.location.assign(link.href);
+      follow(link);
       toast('Opening in T3', { description: `“${ws.title}”` });
     },
     [snapshot, handleJumpToCard]
@@ -885,6 +896,9 @@ export function App() {
 
   const isDesktop = useIsDesktop();
   const phone = usePhoneLayout();
+  const takeNewest = useNewestPage(inboxBusy || commsBusy, authRequired, () =>
+    addressOf(window.location.search, view, shownSection, commsPlace.current)
+  );
   const [sidebarFoot, sidebarFootHeight] = useElementHeight();
   const [notice, noticeHeight] = useElementHeight();
   // What a pile of notices takes up once a person opens it: 54 px for its two buttons, and 34 px of
@@ -1236,6 +1250,7 @@ export function App() {
                     snapshot={snapshot}
                     workspaceFilter={workspaceFilter}
                     selectedId={selectedCommsId}
+                    initialTab={commsPlace.current.tab}
                     jumpRequest={commsJumpRequest}
                     onJumpHandled={() => setCommsJumpRequest(null)}
                     onSelectId={setSelectedCommsId}
@@ -1249,6 +1264,7 @@ export function App() {
                     onOpenConnectors={() => openConnectors(null)}
                     onLeave={() => setView('inbox')}
                     onCover={setBarsCovered}
+                    onShown={noteCommsPlace}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1271,6 +1287,7 @@ export function App() {
                   <AutomationSettingsView
                     key={settingsSection}
                     initialSection={settingsSection}
+                    onSection={setShownSection}
                     focusTidyingPlan={settingsFocus === 'tidying-plan'}
                     openTool={toolToConnect}
                     snapshot={snapshot}
@@ -1384,7 +1401,7 @@ export function App() {
             )}
             {(newWorkstreamEverOpened || newWorkstreamOpen) && (
               <ChunkErrorBoundary
-                label="New Workstream dialog"
+                label="the new thread window"
                 inline
                 resetKey={String(newWorkstreamOpen)}
                 onDismiss={() => {
@@ -1397,7 +1414,7 @@ export function App() {
                     newWorkstreamOpen ? (
                       <ViewSkeleton
                         view="modal"
-                        label="New Workstream"
+                        label="Start a new thread"
                         onCancel={() => {
                           setNewWorkstreamOpen(false);
                           setNewWorkstreamEverOpened(false);
@@ -1472,7 +1489,7 @@ export function App() {
           </>
         )}
       </div>
-      <AwayStrip hasState={Boolean(snapshot) && !authRequired} />
+      <AwayStrip hasState={Boolean(snapshot) && !authRequired} takeNewest={takeNewest} />
     </FluidProvider></T3State.Provider>
   );
 }

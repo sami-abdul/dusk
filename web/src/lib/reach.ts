@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { BRAND } from '@dusk/shared/brand';
-import { awayNow, doubtDusk, subscribeAway } from './away';
+import { awayNow, doubtDusk, subscribeAway, whyAway } from './away';
 import { onDuskComputer } from './dusk-computer';
 
 /** After this long without an answer the page asks whether Dusk is still there. */
@@ -10,7 +10,7 @@ const LONG_MS = 5_000;
 export const canReach = (): boolean =>
   awayNow() === null && (onDuskComputer() || typeof navigator === 'undefined' || navigator.onLine !== false);
 
-function subscribe(reader: () => void): () => void {
+export function subscribeReach(reader: () => void): () => void {
   const leave = subscribeAway(reader);
   window.addEventListener('online', reader);
   window.addEventListener('offline', reader);
@@ -21,12 +21,14 @@ function subscribe(reader: () => void): () => void {
   };
 }
 
-export const useCanReach = (): boolean => useSyncExternalStore(subscribe, canReach, canReach);
+export const useCanReach = (): boolean => useSyncExternalStore(subscribeReach, canReach, canReach);
 
 /** Why no request gets through, in one sentence. It is the reason the line on top gives, or will give. */
 export function unreachable(): string {
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
-  switch (awayNow() ?? (onDuskComputer() ? 'stopped' : offline ? 'offline' : 'silent')) {
+  switch (awayNow() ?? whyAway(onDuskComputer() ? 'stopped' : offline ? 'offline' : 'silent')) {
+    case 'updating':
+      return `${BRAND.name} is being updated.`;
     case 'stopped':
       return `${BRAND.name} is not running.`;
     case 'silent':
@@ -51,9 +53,15 @@ export class NoAnswerError extends TypeError {
 const fromProxy = ({ status, headers }: Response): boolean =>
   status >= 502 && status <= 504 && !headers.get('content-type')?.includes('json');
 
+/** How many requests that change something have no answer yet. */
+let changes = 0;
+export const isChanging = (): boolean => changes > 0;
+
 /** `fetch` for Dusk's own server. When no answer comes, its error says so in plain words. */
 export async function reach(url: string, init?: RequestInit): Promise<Response> {
   const long = setTimeout(doubtDusk, LONG_MS);
+  const change = (init?.method ?? 'GET') === 'GET' ? 0 : 1;
+  changes += change;
   try {
     const answer = await fetch(url, init);
     if (fromProxy(answer)) throw new TypeError(`HTTP ${answer.status}`);
@@ -63,5 +71,6 @@ export async function reach(url: string, init?: RequestInit): Promise<Response> 
     throw err instanceof TypeError ? new NoAnswerError(err) : err;
   } finally {
     clearTimeout(long);
+    changes -= change;
   }
 }

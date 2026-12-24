@@ -11,8 +11,8 @@ import { createApp } from '../../index.js';
 import { EnvironmentStore } from '../../t3-host/store.js';
 import type { Environment } from '../../t3-host/types.js';
 import type { InboxCard } from '../../types.js';
-import { INTERRUPTED, asSent, fail, onlyWhatT3Sends, refusal, rowOf, speakingOf, stepOf, success, threadAsSent, told } from '../stand-in-t3.js';
-import { REFRESH, SETTINGS, SHELL, STEP, THREAD, UNDONE, WATCH } from '../t3-contract.js';
+import { AS_NEW, INTERRUPTED, asSent, fail, onlyWhatT3Sends, refusal, rowOf, speakingOf, stepOf, success, threadAsSent, told } from '../stand-in-t3.js';
+import { COMMAND, REFRESH, SETTINGS, SHELL, STEP, THREAD, UNDONE, WATCH } from '../t3-contract.js';
 
 const cleanup: (() => void | Promise<void>)[] = [];
 /** Closes what a test opened, the last first. Each test file calls it after every test. */
@@ -181,7 +181,7 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
       if (_tag !== 'Request') return;
       const refused = refusal(tag, state.scopes);
       if (refused) return exit(refused);
-      const config = { environment, providers: [], directEndpoints: [] };
+      const config = { environment, providers: [], settings: AS_NEW, directEndpoints: [] };
       if (tag === SETTINGS) return chunk({ socket, requestId }, tag, { type: 'snapshot', config });
       if (tag === 'server.getConfig') return exit(success(config));
       if (tag === REFRESH) return exit(success({ providers: config.providers }));
@@ -201,6 +201,7 @@ export async function fakeT3(id: string, ask: string, text = NEEDS(ask)) {
         return chunk(follower, tag, { kind: 'snapshot', snapshotSequence: sequence, projection: read({ watched: true }), historyCursor: null, hasMoreHistory: false,
           latestLocalTurnOrdinal: null });
       }
+      if (tag !== COMMAND) throw new Error(`This made-up T3 has no ${tag}. The stand-in does.`);
       const what = state.next;
       state.next = 'taken';
       if (what === 'command lost') return socket.terminate();

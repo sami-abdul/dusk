@@ -66,6 +66,7 @@ Dusk SHALL be checked against two real, linked T3 servers, once with the newest 
 #### Scenario: On demand
 - **WHEN** a person asks for a commit
 - **THEN** GitHub's machines answer in under ten minutes with one line for each point, and the commit gets a status that no merge waits for
+- **AND** the newest commit of a branch is checked as that branch does it, and any other commit as `main` does, unless the person names a branch
 
 #### Scenario: Every night
 - **WHEN** it is night and the newest commit of `main` has no answer yet
@@ -95,15 +96,15 @@ Dusk SHALL be checked against two real, linked T3 servers, once with the newest 
 - **THEN** the command prints one line that says how to get one, and exits without failure
 
 ### Requirement: One List Of What Dusk Relies On In T3
-The repository SHALL hold one list of checks for what Dusk relies on in T3's own interface: who may do what, what is refused and in which words, which values there are, and what comes in which order. The check SHALL ask both T3 servers for all of it, without Dusk.
+The repository SHALL hold one list of checks for what Dusk relies on in T3's own interface: who may do what, what is refused and in which words, which values there are, and what comes in which order. The check SHALL ask both T3 servers for all of it, without Dusk, and the list and the rig SHALL come from the same commit.
 
 #### Scenario: T3 changed
 - **WHEN** a version of T3 answers one of them differently
 - **THEN** the point of that machine fails, and names each check that failed and what T3 said instead
 
-#### Scenario: A commit without the list
-- **WHEN** the commit that is checked has no such list
-- **THEN** the point is skipped and says so
+#### Scenario: A commit with another list
+- **WHEN** a commit is checked as another branch does it
+- **THEN** T3 is asked for the list of that branch, which asks only for what its rig can do
 
 ### Requirement: Stand-In As Strict As T3
 The stand-in T3 server in the tests SHALL pass the list of checks that real T3 servers are asked: it refuses what they refuse, in their words, and sends its messages in their order. It SHALL refuse to send what T3 never sends.
