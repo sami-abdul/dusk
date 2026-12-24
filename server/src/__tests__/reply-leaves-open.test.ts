@@ -33,6 +33,8 @@ describe('whether a reply leaves its card open', () => {
     'Blue for now, actually hold.',
     'Go with staging, never mind, wait for me.',
     'Merge it, actually hold on, the deploy is broken.',
+    'Ship it, actually not yet, let me look at it first.',
+    "Go ahead, on second thought, please don't. We hold it until Friday.",
   ])('waits on after "%s"', (reply) => {
     expect(isGeneralFollowUp(reply)).toBe(true);
   });
@@ -59,6 +61,11 @@ describe('whether a reply leaves its card open', () => {
     'Hold on, actually go ahead and deploy it.',
     'Not yet, actually do it now.',
     'Hold off, never mind, ship it.',
+    'Ship it, never mind waiting for the tests.',
+    'Go ahead, actually no need to wait for me.',
+    "Go ahead, actually don't wait for me.",
+    'Go with option B, never mind, no need to wait for the review.',
+    'Use Postgres, actually pause the old job first.',
   ])('closes with "%s"', (reply) => {
     expect(isGeneralFollowUp(reply)).toBe(false);
   });

@@ -478,14 +478,19 @@ function stripDeferralPhraseClauses(text: string): string {
 const TRAILING_HARD_BLOCK_OR_REVERSAL_RE =
   /\b(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that|hold\b|on\s+hold\b|wait(?:ing)?\b|paus(?:e|ing)\b|defer(?:ring)?\b|park(?:ing)?\b|not\s+(?:yet|now|sure|ready|decided|chosen)\b|haven['’]?t\s+(?:decided|chosen|picked)\b|have\s+not\s+(?:decided|chosen|picked)\b|no\s+(?:decision|choice|answer)\b|(?:do\s+not|don['’]?t)\s+(?:act|proceed|send|merge|deploy|ship|do|start|run)\b|(?:keep|leave)\b[^.!?;]{0,30}\b(?:open|pending|on\s+hold|paused)\b|let\s+me\s+(?:check|review|think|see|verify|confirm|decide)\b|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should|going\s+to))\s+(?:decide|choose|pick|select|approve)\b)/i;
 
-const SECOND_THOUGHT_RE = /^(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that)\b/i;
+const SECOND_THOUGHT_RE = /^(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that)\b[\s,.!;:–—-]*/i;
+/** "hold", "wait for me", "not yet", "don't", but not "don't wait for me". */
+const STOP_RE =
+  /^(?:(?:please|just|let['’]?s|let\s+us)\s+)*(?:(?:hold|wait)\b|not\s+(?:yet|now|sure|ready)\b|(?:do\s+not|don['’]?t)\b(?!\s+(?:wait|hold|worry|bother)\b)|let\s+me\b(?!\s+know\b))/i;
 
-/**
- * Whether the rest of a message takes back what stands before it. "Blue for now, actually hold." does, while "Not sure,
- * actually go with B." gives the answer.
- */
+/** Whether a new sentence takes back what stands before it. "Not sure. Actually, go with B." gives the answer instead. */
 const takesItBack = (rest: string): boolean =>
   SECOND_THOUGHT_RE.test(rest) && (hasDecisionDeferralCue(rest) || !CONCRETE_DECISION_ACTION_RE.test(rest));
+/** The same within a sentence: "Blue, actually hold." stops it, and "Ship it, never mind waiting for the tests." does not. */
+const stopsIt = (rest: string): boolean => {
+  const [thought] = rest.match(SECOND_THOUGHT_RE) ?? [];
+  return thought !== undefined && STOP_RE.test(rest.slice(thought.length));
+};
 
 function evaluateDecisionDeferralUnquoted(unquoted: string): {
   deferred: boolean;
@@ -520,7 +525,7 @@ function evaluateDecisionDeferralUnquoted(unquoted: string): {
     ) {
       return { deferred: false, hasDeferralCue: true };
     }
-    if (firstClause && takesItBack(restClause)) return { deferred: true, hasDeferralCue: true };
+    if (firstClause && stopsIt(restClause)) return { deferred: true, hasDeferralCue: true };
   }
   if (!CONCRETE_DECISION_ACTION_RE.test(unquoted)) {
     return { deferred: true, hasDeferralCue: true };

@@ -7,7 +7,7 @@ import { FluidProvider } from '@/lib/fluid-provider';
 import { card, installSessionStorage, loadPage } from './card-harness';
 
 const ask = { ...card('card-1', 'ask-1'), metadata: {} };
-const choose = (lane: 'max' | null) => setStagedCardAttachments(ask.id, { askMessageId: 'ask-1', files: [], uploads: {}, lane });
+const choose = (lane: 'max' | null) => setStagedCardAttachments(ask.id, { ask: null, files: [], uploads: {}, lane });
 
 /** The reply field of a thread that has a plan and a model, and was last told "min lane". */
 function field(state: { lanes?: boolean }) {

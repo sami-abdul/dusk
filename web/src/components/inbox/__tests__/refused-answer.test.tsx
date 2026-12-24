@@ -170,6 +170,11 @@ describe('a change to a draft that something came after', () => {
     refuse();
     await stopped(says);
     expect([confirmable(), notice()?.activity]).toEqual([true, laterActivity]);
+    // One that was written after it waits for the person too.
+    await act(async () => composer().setNote('And warmer.'));
+    await act(async () => void composer().submit());
+    expect([outgoing().length, confirmable()]).toEqual([2, true]);
+    await act(async () => void take(outgoing()[1].id));
     await act(async () => void notice()!.onDontSend());
     expect([composer().note, outgoing(), notice()]).toEqual(['Shorter, please.', [], null]);
 

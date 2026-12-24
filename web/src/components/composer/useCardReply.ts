@@ -19,6 +19,7 @@ import {
   type UploadState,
 } from '@/lib/draft-store';
 import type { Source } from '@/lib/environments-api';
+import { askOf } from '@/lib/outgoing';
 import type { InboxCard } from '@/lib/types';
 import { FILES_ONLY_MESSAGE } from './reply-matching';
 import type { AskChange } from './AskChangedLine';
@@ -102,6 +103,7 @@ export function useCardReply({
   lanes = false,
 }: UseCardReplyArgs) {
   const askId = card.askMessageId ?? null;
+  const ask = useMemo(() => askOf(card), [card]);
   const readStaged = useCallback(() => getStagedCardAttachments(card.id), [card.id]);
   // Uploads can finish while another card is open or after this one has remounted.
   const staged = useSyncExternalStore(subscribeStagedCards, readStaged, readStaged);
@@ -120,10 +122,10 @@ export function useCardReply({
       setStagedCardAttachments(card.id, {
         files: [], uploads: {}, ...kept, lane: next,
         // Files for an earlier ask are still to be looked at.
-        askMessageId: kept?.files.length ? kept.askMessageId : askId,
+        ask: kept?.files.length ? kept.ask : ask,
       });
     },
-    [card.id, askId, readStaged]
+    [card.id, ask, readStaged]
   );
 
   const dismissMissingFiles = useCallback(() => {
@@ -156,11 +158,11 @@ export function useCardReply({
   );
 
   /**
-   * The composer's file list changed: start what is new, drop what was removed, notify on any omission. `ask` is
+   * The composer's file list changed: start what is new, drop what was removed, notify on any omission. `forAsk` is
    * the one they are for, if not the one the card has now.
    */
   const setFiles = useCallback(
-    (next: File[], ask = askId) => {
+    (next: File[], forAsk = ask) => {
       const accepted: File[] = [];
       const unsupported: string[] = [];
       const tooLarge: string[] = [];
@@ -221,7 +223,7 @@ export function useCardReply({
       }
       const added = accepted.filter((file) => !before.has(fileKey(file)));
       setStagedCardAttachments(card.id, {
-        askMessageId: ask,
+        ask: forAsk,
         files: accepted,
         uploads: keptUploads,
         lane: previous?.lane ?? null,
@@ -231,18 +233,18 @@ export function useCardReply({
         if (!keptUploads[fileKey(file)]) upload(file);
       }
     },
-    [upload, readStaged, card.id, askId, toastLink]
+    [upload, readStaged, card.id, ask, toastLink]
   );
 
   const addFiles = useCallback(
-    (incoming: File[], ask = askId) => {
+    (incoming: File[], forAsk = ask) => {
       if (incoming.length === 0) return;
       const current = readStaged()?.files ?? [];
       const have = new Set(current.map(fileKey));
       const fresh = incoming.filter((file) => !have.has(fileKey(file)));
-      if (fresh.length > 0) setFiles([...current, ...fresh], ask);
+      if (fresh.length > 0) setFiles([...current, ...fresh], forAsk);
     },
-    [readStaged, setFiles, askId]
+    [readStaged, setFiles, ask]
   );
 
   const uploadingCount = files.filter((file) => uploads[fileKey(file)]?.status !== 'ready' && uploads[fileKey(file)]?.status !== 'error').length;
@@ -396,9 +398,8 @@ export function useCardReply({
   };
 
   /** Which line the composer shows above what needs a look before it goes out, if any. */
-  const askChangedLine: AskChange | null = decision.dirty
-    ? (decision.draft.askChanged ?? null)
-    : files.length > 0 && staged?.askMessageId !== askId ? 'files' : null;
+  const askChangedLine: AskChange | null =
+    (decision.dirty ? decision.draft.askChanged : undefined) ?? (files.length > 0 && staged?.ask !== ask ? 'files' : null);
 
   return {
     note,

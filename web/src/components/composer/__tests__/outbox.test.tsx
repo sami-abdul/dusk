@@ -119,9 +119,11 @@ describe('Send', () => {
     expect(pane.reply.askChangedLine).toBeNull();
     await show(here({ askMessageId: 'ask-2', body: 'Red or green?' }));
     expect([pane.reply.files.map(({ name }) => name), pane.reply.lane, pane.reply.askChangedLine]).toEqual([['plan.pdf'], 'min', 'files']);
-    // Who picks another lane has not looked at them.
+    // Who picks another lane or an answer has not looked at them.
     await on(() => pane.reply.setLane('max'));
+    await on(() => pane.decision.setChoice(0, 'default'));
     expect([pane.reply.lane, pane.reply.askChangedLine]).toEqual(['max', 'files']);
+    await on(() => pane.decision.setChoice(0, null));
     now += LOOK_MS;
     await press();
     expect(outgoing()).toMatchObject([{ request: { options: { expectedAskMessageId: 'ask-2', lane: 'max', attachments: [{ path: '/uploads/plan.pdf' }] } } }]);
@@ -129,6 +131,16 @@ describe('Send', () => {
     await on(() => pane.reply.setLane('min'));
     await show(here({ askMessageId: 'ask-3', body: 'Which red?' }));
     expect([pane.reply.lane, pane.reply.askChangedLine]).toEqual(['min', null]);
+  });
+
+  it('says to look at the files also when the ask of another computer has other words now', async () => {
+    vi.spyOn(api, 'uploadFile').mockResolvedValue({ path: '/uploads/plan.pdf' } as never);
+    await show(one());
+    await on(() => pane.reply.addFiles([new File(['plan'], 'plan.pdf')]));
+    expect(pane.reply.askChangedLine).toBeNull();
+    await show(one({ body: 'Red or green?' }));
+    expect(pane.reply.askChangedLine).toBe('files');
+    await on(() => pane.reply.setFiles([]));
   });
 
   it('leaves the card of a draft open, and one with two questions left', async () => {
@@ -344,7 +356,7 @@ it('lets the person decide about what an earlier version of the page had not sen
     // Entries that cannot be read keep none of the others back.
     null, { id: 'opt-3' },
     old('opt-2', 'queued', { kind: 'decide', text: 'Thanks', decisions: [{ index: 1, choice: 'override', overrideText: 'Friday' }] }),
-  ] } }));
+  ], 'card-2': null } }));
   startSending(() => undefined)();
   expect(outgoing()).toMatchObject([
     { id: 'opt-1', cardId: 'card-1', stopped: true, mayHaveArrived: true, reason: 'Dusk was updated before T3 confirmed it.' },

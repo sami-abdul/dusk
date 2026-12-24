@@ -52,9 +52,11 @@ export function takeOverOldOutbox(): void {
   try {
     const old = window.sessionStorage.getItem(KEY);
     if (!old) return;
+    // First of all, or what the person removed would come back with the next reload.
+    window.sessionStorage.removeItem(KEY);
     const { itemsByCard } = JSON.parse(old) as { itemsByCard: Record<string, OldMessage[]> };
     for (const [cardId, messages] of Object.entries(itemsByCard)) {
-      for (const message of messages) {
+      for (const message of Array.isArray(messages) ? messages : []) {
         try {
           takeOver(cardId, message);
         } catch {
@@ -62,7 +64,6 @@ export function takeOverOldOutbox(): void {
         }
       }
     }
-    window.sessionStorage.removeItem(KEY);
   } catch {
     // A browser that blocks its storage has nothing from before.
   }

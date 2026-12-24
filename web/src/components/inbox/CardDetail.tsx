@@ -63,7 +63,7 @@ import {
 import { notifyEditableContainerUnmounting } from '@/lib/shortcut-guard';
 import type { Source } from '@/lib/environments-api';
 import { IN_THE_BROWSER, threadWords, useOpenInT3 } from '@/lib/open-in-t3';
-import { askOf, sendAgain, useArrived, useOutgoing } from '@/lib/outgoing';
+import { askOf, isHeld, sendAgain, useArrived, useOutgoing } from '@/lib/outgoing';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { useCanReach } from '@/lib/reach';
 import { spring } from '@/lib/springs';
@@ -328,7 +328,7 @@ export function CardDetail({
     lanes: snapshot.lanes && !source,
   });
   const mine = useOutgoing().filter(({ cardId }) => cardId === card.id);
-  const onItsWay = mine.some(({ stopped }) => !stopped);
+  const onItsWay = mine.some((one) => !isHeld(one, mine));
   /** A message about a draft that something came after. It stopped, and waits for the person to say whether it still goes out. */
   const asksFirst = open ? mine.find(({ stopped, later, ask }) => stopped && later && ask === askOf(card)) : undefined;
   const edit = (id: string) => {
