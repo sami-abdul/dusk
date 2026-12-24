@@ -18,7 +18,7 @@ const TITLE_CHARS = 300;
 /** What a card says about something at a tool, such as a review, is seldom longer. */
 const TEXT_CHARS = 8_000;
 
-const TRACKER_NAMES: Record<TrackerItem['source'], string> = { linear: 'Linear', plane: 'Plane' };
+export const TRACKER_NAMES: Record<TrackerItem['source'], string> = { linear: 'Linear', plane: 'Plane' };
 
 /** One line for each entry, and none of them can end the block: what stands in a string never begins a line. */
 const line = (data: object) => JSON.stringify(data).replace(/[\u2028\u2029]/g, ' ');
