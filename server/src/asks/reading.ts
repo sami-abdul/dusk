@@ -8,7 +8,7 @@ import { asksForPassword } from '../answers/question.js';
 import { extractDeadlineLabel } from '../collectors/deadlines.js';
 import { personToday } from '../person-time.js';
 import { withoutLinksAndKeys } from '../services/automation-llm.js';
-import { isDecisionItemSensitive } from '../services/decisions.js';
+import { asksOnceMore, isDecisionItemSensitive } from '../services/decisions.js';
 import { passage, theirParts, wordToHear } from './cited.js';
 import { deadlineOf, firstMoment, neededBy, type GivenNeed } from './needed.js';
 import type { AskQuestion, PlanAnswer, Sentence, SentMessage } from './question.js';
@@ -210,7 +210,15 @@ class Reader {
       answers, default: does ? byItself(does, sure.length ? without.effect : heaviest([without.effect, 'unsure'])) : null, brings, missing, priority: item.kind === 'offer' ? 'low' : PRIORITY[item.urgency],
       ...(!sharesWord(ask, place.words) && { reworded: true }),
     };
-    return { ask, ...(about && { context: about }), ...withDefault(reading), deadlinePkt: null, deadlineAt: null, ...(needed && { ...deadlineOf(needed), needed }), reading };
+    const whole = { ask, ...(about && { context: about }), ...withDefault(reading), deadlinePkt: null, deadlineAt: null, ...(needed && { ...deadlineOf(needed), needed }), reading };
+    // The rules know words that go outside or cannot be taken back. Where they find one, a press asks once more whatever the plan says.
+    const isSensitive = this.question.isAccess || isDecisionItemSensitive(whole);
+    reading.answers = answers.map((one, index) => ({ ...one, confirm: asksOnceMore(whole, index, isSensitive) }));
+    if (reading.default) {
+      reading.default.confirm = asksOnceMore(whole, 'default', isSensitive);
+      whole.reversible &&= !reading.default.confirm;
+    }
+    return whole;
   }
 
   private answers(given: PlanAnswer['items'][number]['answers'], message: SentMessage, isAlone: boolean): OfferedAnswer[] {

@@ -17,7 +17,7 @@ import type { Needed } from './needed.js';
  */
 export const ANSWER_EFFECTS = ['none', 'here', 'outside', 'final', 'unsure'] as const;
 export type AnswerEffect = (typeof ANSWER_EFFECTS)[number];
-/** Whether the press for it asks once more by what the plan says. The plan can ask for that where the rules do not, and takes none of theirs away. */
+/** Whether the plan says that the press for it asks once more. It can say so where the rules do not, and takes none of theirs away. */
 export const asksTwice = (effect: AnswerEffect): boolean => effect !== 'none' && effect !== 'here';
 
 /** What goes to the agent for an answer that needs no words of its own. */
@@ -34,9 +34,9 @@ export interface OfferedAnswer {
   says: string;
   effect: AnswerEffect;
   /**
-   * The press asks once more, because of what it sets off, see `asksTwice`. That press shows the agent's own words
-   * (`quote`) and what goes out (`says`), never the plan's sentence, which a text in the message can bend. The server
-   * refuses the answer without `confirmed`.
+   * The press asks once more, because the plan or the rules say that this goes outside or cannot be taken back. Code
+   * sets it, never the plan. That press shows the agent's own words (`quote`) and what goes out (`says`), never the
+   * plan's sentence, which a text in the message can bend. The server refuses the answer without `confirmed`.
    */
   confirm: boolean;
   /** It says that the person sent the message in `brings`. Only with this one can the text be changed first. */

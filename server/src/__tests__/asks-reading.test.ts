@@ -355,9 +355,9 @@ describe('what the rules found in the message', () => {
       expect(read(thread, (at) => [item(at('Delete the old'), { guesses: [1], default: without })], { rules, card: 0 }).items[0])
         .toMatchObject({ hasDefault: true, defaultAction: 'I delete it at 18:00.', reversible: false, reading: { default: { does: 'I delete it at 18:00.', effect: 'unsure', confirm: true } } });
     }
-    // The plan has read it, so its word on what it sets off counts.
-    expect(read(thread, (at) => [item(at('Delete the old'), { guesses: [1], default: [{ lines: at('Default'), effect: 'here' }] })], { rules, card: 0 }).items[0].reading!.default)
-      .toMatchObject({ effect: 'here', confirm: false });
+    // Where the plan has read it and calls it harmless, what the rules know of it still asks for a second press.
+    expect(read(thread, (at) => [item(at('Delete the old'), { guesses: [1], default: [{ lines: at('Default'), effect: 'here' }] })], { rules, card: 0 }).items[0])
+      .toMatchObject({ reversible: false, reading: { default: { effect: 'here', confirm: true } } });
   });
 
   it('keeps all that the agent does by itself, where the plan names a piece of it', () => {
@@ -367,7 +367,7 @@ describe('what the rules found in the message', () => {
       item(at('Tidy the folder?'), { default: [{ lines: lines(at), effect: 'here' }] }), ...more.map((one) => item(at('Tidy the folder?'), { default: [{ lines: one, effect: 'here' }] })),
     ], { rules }).items.map(({ reading }) => reading!.default);
     expect(does((at) => at('I tidy'))).toMatchObject([{ does: 'I tidy the folder. Then I delete the backups.', confirm: true }]);
-    expect(does((at) => at('I tidy', 'Then I delete'))).toMatchObject([{ does: 'I tidy the folder. Then I delete the backups.', confirm: false }]);
+    expect(does((at) => at('I tidy', 'Then I delete'))).toMatchObject([{ does: 'I tidy the folder. Then I delete the backups.', effect: 'here' }]);
     // Two items that each hold their own piece lose nothing.
     expect(does((at) => at('I tidy'), [3])).toMatchObject([{ does: 'I tidy the folder.' }, { does: 'Then I delete the backups.' }]);
   });
@@ -460,10 +460,18 @@ describe('what stands on a button', () => {
   });
 
   it.each([['none', false], ['here', false], ['outside', true], ['final', true], ['unsure', true]] as const)('asks once more by what the plan says that it sets off: %s', (effect, confirm) => {
-    // The word rules would ask once more for each of them, because the sentence speaks of a mail.
-    const { answers, default: agent } = readOne(conversation('Shall I mail Nora?\nDefault: I mail Nora.'),
+    // No word here tells the rules anything.
+    const { answers, default: agent } = readOne(conversation('Shall I take the second one?\nDefault: I take the second one.'),
       (at) => [item(at('Shall I'), { answers: [{ says: 'yes', effect }], default: [{ lines: at('Default'), effect }] })]);
     expect([answers[0].confirm, agent!.confirm]).toEqual([confirm, confirm]);
+  });
+
+  it.each<[asks: string, press: string, confirm: boolean]>([
+    ['Shall I delete the backups?', 'yes', true], ['Shall I delete the backups?', 'no', false], ['Shall I hold back the email to the customer?', 'no', true],
+    ['Shall I merge it?', 'yes', false], ['Shall I merge it to production?', 'yes', true],
+  ])('asks once more for what the rules know to go outside or to be final, though the plan calls it harmless: %s %s', (asks, says, confirm) => {
+    // The plan's own sentence can hide it.
+    expect(readOne(conversation(asks), (at) => [item(at(asks), { ask: 'Go on?', answers: [{ says, effect: 'none' }] })]).answers).toMatchObject([{ effect: 'none', confirm }]);
   });
 });
 

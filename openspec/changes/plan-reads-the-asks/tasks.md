@@ -14,7 +14,7 @@
 - [x] 3.3 What an item points at is cut out of the thread, or named as missing
 - [x] 3.4 An answer counts as soon as Claude Code took it, not when the program is gone
 - [x] 3.5 A thing to do has the button "Done", which sends the word that the agent wants to hear, two matters in one sentence come apart, and what lost a piece is not shown
-- [x] 3.6 The second press goes by what the plan says that an answer sets off, and a merge that goes live asks for it
+- [x] 3.6 The plan can ask for a second press and takes none away that the rules ask for, and a merge that goes live asks for it
 - [x] 3.7 What is finished, and how to look at it
 - [x] 3.8 When the person is needed for an item, and when next, counted by code from the day of the words
 - [x] 3.9 No text to send, name, link, day or settling word from somebody else's words, and only the person settles what acts by itself, has a time or goes outside
@@ -33,8 +33,7 @@
 - [ ] 5.1 Every reader of T3 shows them in place of the ones of the rules, and compares by the ones of the rules
 - [ ] 5.2 The buttons wait up to twenty seconds for them, and the rules serve after that
 - [ ] 5.3 An answer that was read goes out only while the message still says what was read, and not when another reading came while it was on its way
-- [ ] 5.4 The words that the rules look for keep their second press, whatever the plan says
-- [ ] 5.5 No reading is kept before the page shows its answers, and a text that the person changed is not lost when it could not go out
+- [ ] 5.4 No reading is kept before the page shows its answers, and a text that the person changed is not lost when it could not go out
 
 ## 6. Threads without a card
 

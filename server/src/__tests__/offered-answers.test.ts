@@ -82,19 +82,40 @@ describe('an answer that was read in the message', () => {
     const on = card([item(read({ answers: [answer('Yes', { says: 'Yes.', effect: 'outside', confirm: true })] }))]);
     expect(say(on, { offered: 0 })).toMatchObject({ ok: false, status: 400 });
     expect(say(on, { offered: 0, confirmed: true })).toMatchObject({ ok: true, message: 'Yes.' });
-    // The word of the plan on what it sets off counts, also when the button does not say so.
+    // Also when the reading does not say so itself: by what it sets off, and by what the rules know of the item.
     for (const effect of ['outside', 'final', 'unsure'] as const) {
       expect(say(card([item(read({ answers: [answer('Yes', { effect })] }))]), { offered: 0 })).toMatchObject({ ok: false, status: 400 });
     }
+    // The plan's own sentence may hide it, and so may what it says of "Yes".
+    const quote = 'Shall I send the email to the customer?';
+    const mail = { ...item(read({ quote, answers: [answer('Yes', { says: 'Yes.', effect: 'none' }), answer('No', { says: 'No.', effect: 'none' })] })), ask: 'Go on?' };
+    expect(say(card([mail]), { offered: 0 })).toMatchObject({ ok: false, status: 400 });
+    expect(say(card([mail]), { offered: 1 })).toMatchObject({ ok: true, message: 'No.' });
   });
 
-  it.each(['none', 'here'] as const)('is asked for only once when the plan says that it sets off nothing further, whatever words the item has: %s', (effect) => {
-    const does = 'I wait, and publish nothing.';
-    const on = card([item(read({
-      quote: 'Shall I merge it to production and delete the old branch?', answers: [answer('Yes', { effect })], default: { does, says: does, waits: true, effect, confirm: false },
-    }))]);
-    expect(say(on, { offered: 0 }).ok).toBe(true);
-    expect(say(on, { offered: 'default' }).ok).toBe(true);
+  it.each([
+    ['Shall I delete the backups?', 'Yes.', false],
+    ['Shall I delete the backups?', 'No.', true],
+    ['Shall I hold back the email to the customer?', 'No.', false],
+    ['Which of the two texts is better?', 'the first one', true],
+    ['Shall I merge it?', 'Yes.', true],
+    ['Shall I merge it and delete the backups?', 'Yes.', false],
+    ['Shall I merge it to production?', 'Yes.', false],
+  ])('goes by the agent\'s own words, whatever the plan says of them: %s %s', (quote, says, once) => {
+    const on = card([item(read({ quote, answers: [answer(says, { effect: 'none' })] }))]);
+    expect(say(on, { offered: 0 }).ok).toBe(once);
+    expect(say(on, { offered: 0, confirmed: true }).ok).toBe(true);
+  });
+
+  it.each([
+    ['I delete the backups.', false, false],
+    ['I delete the backups.', true, false],
+    ['I wait for you.', true, true],
+    ['I use the small plan.', false, true],
+  ])('holds a default back that cannot be taken back, also when it is said to wait: %s', (does, waits, once) => {
+    const on = (quote: string) => card([{ ...item(read({ quote, default: { does, says: does, waits, effect: 'here', confirm: false } })), ask: 'Shall the new pages show?' }]);
+    expect(say(on('Which plan shall I take?'), { offered: 'default' }).ok).toBe(once);
+    expect(say(on('Publish the site?'), { offered: 'default' }).ok).toBe(waits && once);
   });
 
   it('can be the default, also one that only waits', () => {
