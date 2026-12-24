@@ -1090,5 +1090,6 @@
   :is(.onb-machines, .onb-connect-foot) :is(.onb-btn, .onb-link), [data-onb-pair-toggle],
   .onb-pair-panel :is(.onb-btn, .onb-input, .onb-segment > button) { min-height: 44px; }
   .onb-pair-panel .onb-segment > button { padding-inline: 16px; }
+  .onb-chrome .onb-link { min-width: 44px; justify-content: flex-end; }
   .onb-pair-panel .onb-input { font-size: 16px; }
 }

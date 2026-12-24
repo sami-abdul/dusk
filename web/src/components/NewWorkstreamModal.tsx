@@ -1395,7 +1395,7 @@ export function NewWorkstreamModal({
                     </div>
 
                     <div className="flex items-end">
-                      <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface-subtle)] px-3 text-xs text-[var(--ink)]">
+                      <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface-subtle)] px-3 text-xs text-[var(--ink)] pointer-coarse:h-11">
                         <input
                           type="checkbox"
                           checked={useWorktree}
