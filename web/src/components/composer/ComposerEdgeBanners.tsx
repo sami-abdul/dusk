@@ -87,7 +87,9 @@ export function ComposerEdgeBanners({
             className="overflow-hidden"
           >
             <Banner status="warning" contrast="high" size="compact" icon={WifiOff} data-edge-banner="away">
-              <BannerTitle>What you send waits here, and goes out when {BRAND.name} answers again.</BannerTitle>
+              <BannerTitle>
+                {`What you send waits here. It goes out once ${BRAND.name} answers again, while this page is open.`}
+              </BannerTitle>
             </Banner>
           </motion.div>
         )}

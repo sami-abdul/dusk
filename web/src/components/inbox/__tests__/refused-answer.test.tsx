@@ -148,17 +148,19 @@ describe('an answer that the server refuses', () => {
 });
 
 describe('a change to a draft that something came after', () => {
+  const draft = asked('ask-a', [], { kind: 'outbound_draft', metadata: { draftBody: 'Thursday works.', draftContact: 'Dana Reyes', draftChannel: 'email' } });
+  const laterActivity = { reason: 'user' as const, messageId: 't3-later', excerpt: 'Any news?', at: null };
+  const says = 'Something happened in this thread after this draft. Nothing was sent to T3.';
+  const notice = () => find<ComponentProps<typeof LaterActivityNotice>>(LaterActivityNotice, view);
+  const bar = () => find<ComponentProps<typeof DraftConfirmBar>>(DraftConfirmBar, view)!;
+
   it('waits on its card, which cannot be confirmed before it is through', async () => {
-    const draft = asked('ask-a', [], { kind: 'outbound_draft', metadata: { draftBody: 'Thursday works.', draftContact: 'Dana Reyes', draftChannel: 'email' } });
-    const laterActivity = { reason: 'user' as const, messageId: 't3-later', excerpt: 'Any news?', at: null };
-    const says = 'Something happened in this thread after this draft. Nothing was sent to T3.';
     let refuse = () => {};
     const reply = vi.spyOn(api, 'replyCard').mockImplementation(() =>
       new Promise((_, reject) => { refuse = () => reject(refusal(says, { laterActivity })); }));
     vi.spyOn(api, 'getSnapshot').mockResolvedValue(snapshotOf(draft));
     vi.spyOn(cardToast, 'success').mockReturnValue('success');
-    const notice = () => find<ComponentProps<typeof LaterActivityNotice>>(LaterActivityNotice, view);
-    const confirmable = () => !find<ComponentProps<typeof DraftConfirmBar>>(DraftConfirmBar, view)!.disabled;
+    const confirmable = () => !bar().disabled;
     await open(draft);
     await act(async () => composer().setNote('Shorter, please.'));
     expect([confirmable(), notice()]).toEqual([true, null]);
@@ -181,5 +183,19 @@ describe('a change to a draft that something came after', () => {
       ['Shorter, please.', undefined], ['Shorter, please.', undefined], ['Shorter, please.', 't3-later'],
     ]);
     expect(notice()).toBeNull();
+  });
+
+  it('also keeps the person from saying that they sent the draft', async () => {
+    const reply = vi.spyOn(api, 'replyCard').mockRejectedValue(refusal(says, { laterActivity }));
+    vi.spyOn(api, 'getSnapshot').mockResolvedValue(snapshotOf(draft));
+    await open(draft);
+    await act(async () => { await Promise.resolve(bar().onConfirm()).catch(() => undefined); });
+    expect(notice()).toMatchObject({ mode: 'send', activity: laterActivity, sendDisabled: false });
+    reply.mockReturnValue(new Promise(() => {}));
+    await act(async () => composer().setNote('Shorter, please.'));
+    await act(async () => void composer().submit());
+    expect(notice()).toMatchObject({ mode: 'send', sendDisabled: true });
+    await act(async () => void notice()!.onSendAnyway());
+    expect(reply.mock.calls.map(([, message]) => message)).toEqual(['Confirmed sent.', 'Shorter, please.']);
   });
 });

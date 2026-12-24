@@ -326,6 +326,16 @@ describe('a message from the Inbox', () => {
     expect(new Set(requests.map(({ clientRequestId }) => clientRequestId)).size).toBe(1);
   });
 
+  it('keeps what the person saw after the draft when it stops for something else', async () => {
+    answers = [() => refused('Not now.')];
+    const page = await openWindow();
+    const id = write(page, 'Shorter, please', { knows: 't3-later' });
+    await pass();
+    page.sendAgain(id);
+    await pass();
+    expect([requests.map(({ sendAnyway }) => sendAnyway), page.outgoing()]).toEqual([['t3-later', 't3-later'], []]);
+  });
+
   it('cannot be taken back in the middle of a try', async () => {
     answers = [() => 'silence'];
     const page = await openWindow();

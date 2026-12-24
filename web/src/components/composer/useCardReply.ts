@@ -116,7 +116,12 @@ export function useCardReply({
 
   const setLane = useCallback(
     (next: 'min' | 'max' | null) => {
-      setStagedCardAttachments(card.id, { files: [], uploads: {}, ...readStaged(), askMessageId: askId, lane: next });
+      const kept = readStaged();
+      setStagedCardAttachments(card.id, {
+        files: [], uploads: {}, ...kept, lane: next,
+        // Files for an earlier ask are still to be looked at.
+        askMessageId: kept?.files.length ? kept.askMessageId : askId,
+      });
     },
     [card.id, askId, readStaged]
   );
@@ -150,9 +155,12 @@ export function useCardReply({
     [card.id]
   );
 
-  /** The composer's file list changed: start what is new, drop what was removed, notify on any omission. */
+  /**
+   * The composer's file list changed: start what is new, drop what was removed, notify on any omission. `ask` is
+   * the one they are for, if not the one the card has now.
+   */
   const setFiles = useCallback(
-    (next: File[]) => {
+    (next: File[], ask = askId) => {
       const accepted: File[] = [];
       const unsupported: string[] = [];
       const tooLarge: string[] = [];
@@ -213,7 +221,7 @@ export function useCardReply({
       }
       const added = accepted.filter((file) => !before.has(fileKey(file)));
       setStagedCardAttachments(card.id, {
-        askMessageId: askId,
+        askMessageId: ask,
         files: accepted,
         uploads: keptUploads,
         lane: previous?.lane ?? null,
@@ -227,14 +235,14 @@ export function useCardReply({
   );
 
   const addFiles = useCallback(
-    (incoming: File[]) => {
+    (incoming: File[], ask = askId) => {
       if (incoming.length === 0) return;
       const current = readStaged()?.files ?? [];
       const have = new Set(current.map(fileKey));
       const fresh = incoming.filter((file) => !have.has(fileKey(file)));
-      if (fresh.length > 0) setFiles([...current, ...fresh]);
+      if (fresh.length > 0) setFiles([...current, ...fresh], ask);
     },
-    [readStaged, setFiles]
+    [readStaged, setFiles, askId]
   );
 
   const uploadingCount = files.filter((file) => uploads[fileKey(file)]?.status !== 'ready' && uploads[fileKey(file)]?.status !== 'error').length;

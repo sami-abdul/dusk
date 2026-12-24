@@ -59,6 +59,8 @@ export const askOf = (card: Pick<InboxCard, 'askMessageId' | 'body' | 'metadata'
 const PREFIX = 'ci.message.';
 /** What the browser had no room for. It lasts as long as the page. */
 const unstored = new Map<string, string>();
+/** The files of messages, for Edit. The browser keeps the messages, and its page keeps the files. */
+const files = new Map<string, File[]>();
 const readers = new Set<() => void>();
 const tell = () => { for (const reader of [...readers]) reader(); };
 
@@ -148,6 +150,10 @@ function drop(id: string): void {
 /** Whether a reload of the page would lose a message. */
 export const holdsUnstored = (): boolean => unstored.size > 0;
 
+export const filesOf = (id: string): File[] => files.get(id) ?? [];
+/** Whether Edit of a message brings its files back, which a reload of the page would lose. */
+export const holdsFiles = (): boolean => outgoing().some(({ id }) => files.has(id));
+
 const find = (id: string) => outgoing().find((message) => message.id === id) ?? null;
 
 /** Changes a message that is still there, and returns it as it is then. */
@@ -160,8 +166,10 @@ export function change(id: string, to: (message: Outgoing) => Outgoing): Outgoin
 }
 
 /** What the person sends. From here on it goes out by itself. Returns its ID. */
-export function send(message: Omit<Outgoing, 'id' | 'at' | 'tries' | 'nextAt'>): string {
+export function send(message: Omit<Outgoing, 'id' | 'at' | 'tries' | 'nextAt'>, attached: File[] = []): string {
   const id = newTryId();
+  for (const old of [...files.keys()]) if (!find(old)) files.delete(old);
+  if (attached.length > 0) files.set(id, attached);
   // A clock that was set back must not change the order.
   const at = Math.max(Date.now(), (outgoing().at(-1)?.at ?? 0) + 1);
   keep({ ...message, id, at, tries: 0, nextAt: 0 });
@@ -176,7 +184,7 @@ export const sendAgain = (id: string) =>
   change(id, (message) => (message.stopped
     ? {
         ...message, stopped: false, reason: undefined, tries: 0, nextAt: 0, mayHaveArrived: false, sentAnyway: message.mayHaveArrived,
-        later: undefined, knows: message.later?.messageId,
+        later: undefined, knows: message.later?.messageId ?? message.knows,
       }
     : message));
 
