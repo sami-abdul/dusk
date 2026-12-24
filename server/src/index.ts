@@ -7,7 +7,7 @@ import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linke
 import { refusalOf, type NewThread } from './t3-host/new-thread.js';
 import { unread, type T3ProviderLimits } from './t3-host/provider-limits.js';
 import { asksTheSame, choicesFor, choseTheSame, howItEnded, maskIn, questionOf, told, type KeptQuestion } from './t3-host/questions.js';
-import { replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
+import { forAsk, isSameReply, replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
 import { HostError, textHash, threadId as t3Id, UnknownOutcome } from './t3-host/types.js';
 import { withTypedAnswers } from './answers/numbered.js';
 import { AnswerReader, closedByWords, isClosedByWords, type WordsOnTheirWay } from './answers/reader.js';
@@ -1643,6 +1643,18 @@ export async function createApp(opts?: {
   };
 
   /**
+   * Puts the ask that an answer is for into the ID of its message. That is the one the person saw, as their page says, or else the
+   * one that the card shows. A repeat keeps the ID of its first try, which a version before this one may have sent without the ask,
+   * so T3 has it once and it is found again.
+   */
+  function namingAsk(ids: ReplyIds, cardId: string, clientRequestId: string | undefined, seen: string | null | undefined): ReplyIds {
+    const first = clientRequestId ? store.getDispatchedReply(cardId, clientRequestId)?.replyId : null;
+    if (first && isSameReply(first, ids.messageId)) return { ...ids, messageId: first };
+    const askId = seen === undefined ? store.getCardById(cardId)?.askMessageId : seen;
+    return askId ? forAsk(ids, askId) : ids;
+  }
+
+  /**
    * Looks up an earlier try of this very reply or decision. It comes before every check of the card,
    * because the agent may have answered it since. 'recorded': its sender only missed the answer.
    * 'arrived' and 'absent' are what T3 says now. An absent one can go out again under the same ID, but
@@ -2629,12 +2641,10 @@ export async function createApp(opts?: {
       // A sync can change what a card asks or proposes under the same ask ID, also while T3 is asked.
       const showsSame = (current: InboxCard) => showsSameItems(current, body) &&
         (asked === null || askOf(current, body.expectedAskMessageId) === asked);
-      const ids = consent ?? replyIds('reply', id, body.clientRequestId ?? crypto.randomUUID(),
-        body.message.trim(), sentByPage.lane ?? '', ...body.attachments.map((att) => att.path));
-      const attempt: Attempt = {
-        kind: 'reply', cardId: id, clientRequestId: consent?.messageId ?? body.clientRequestId, messageId: ids.messageId,
-        looked: body.confirmNotDelivered,
-      };
+      const clientRequestId = consent?.messageId ?? body.clientRequestId;
+      const ids = namingAsk(consent ?? replyIds('reply', id, body.clientRequestId ?? crypto.randomUUID(),
+        body.message.trim(), sentByPage.lane ?? '', ...body.attachments.map((att) => att.path)), id, clientRequestId, body.expectedAskMessageId);
+      const attempt: Attempt = { kind: 'reply', cardId: id, clientRequestId, messageId: ids.messageId, looked: body.confirmNotDelivered };
       // A confirmed draft of this computer has receipts and checks of its own.
       const earlier = body.confirmSent && !consent ? null : await earlierTry(req, reply, attempt);
       if (earlier === 'answered') return reply;
@@ -3209,8 +3219,8 @@ export async function createApp(opts?: {
     inFlightCardMutations.add(id);
     let words: ReturnType<typeof answers.begin> | null = null;
     try {
-      const ids = replyIds('decide', id, pressed.clientRequestId ?? crypto.randomUUID(),
-        JSON.stringify([pressed.decisions, pressed.note, sentByPage.lane, pressed.attachments]));
+      const ids = namingAsk(replyIds('decide', id, pressed.clientRequestId ?? crypto.randomUUID(),
+        JSON.stringify([pressed.decisions, pressed.note, sentByPage.lane, pressed.attachments])), id, pressed.clientRequestId, pressed.expectedAskMessageId);
       const attempt: Attempt = {
         kind: 'decide', cardId: id, clientRequestId: pressed.clientRequestId, messageId: ids.messageId, looked: pressed.confirmNotDelivered,
       };
@@ -3464,9 +3474,11 @@ export async function createApp(opts?: {
       if (!first) return reply.code(404).send({ error: 'Card not found' });
       // An ask has one default, however often and in however many windows it is taken.
       const asked = askOf(first, body?.expectedAskMessageId);
-      const ids = replyIds('default', id, asked);
+      const taken = replyIds('default', id, asked);
+      const clientRequestId = taken.messageId;
+      const ids = namingAsk(taken, id, clientRequestId, body?.expectedAskMessageId);
       const looked = body?.confirmNotDelivered === true;
-      const attempt: Attempt = { kind: 'default', cardId: id, clientRequestId: ids.messageId, messageId: ids.messageId, looked };
+      const attempt: Attempt = { kind: 'default', cardId: id, clientRequestId, messageId: ids.messageId, looked };
       /** Whether a sync changed what is proposed since the press, while something else was waited for. */
       const changed = () => {
         const now = store.getCardById(id);
@@ -3640,7 +3652,7 @@ export async function createApp(opts?: {
         const plain = dispatchMsg;
         dispatchMsg = await contextualReply(card, plain);
         if (looked && !earlier) {
-          const retry = await checkCardRetry(reply, card, ids.messageId, dispatchMsg, plain);
+          const retry = await checkCardRetry(reply, card, clientRequestId, dispatchMsg, plain);
           if (retry === 'blocked') return reply;
           if (retry) {
             unclearTries.delete(req);
@@ -3648,7 +3660,7 @@ export async function createApp(opts?: {
           }
           if (retry?.messageId) {
             store.finalizeDispatchedReply(retry.id, retry.messageId);
-            return arrived(store.getDispatchedReply(id, ids.messageId));
+            return arrived(store.getDispatchedReply(id, clientRequestId));
           }
         }
         if (await blockWaitingPrompt(reply, card.threadId)) return reply;
@@ -3671,7 +3683,7 @@ export async function createApp(opts?: {
         ) {
           return reply.code(409).send({ error: 'This question changed or was closed meanwhile. Look at it again before you send.' });
         }
-        const requestKey = clientRequestKey(ids.messageId, 'default', id);
+        const requestKey = clientRequestKey(clientRequestId, 'default', id);
         const named = goesByName(earlier, attempt);
         const noted = noteTry(attempt, ids, card, dispatchMsg, { again: earlier !== null, named });
         if (!noted) {

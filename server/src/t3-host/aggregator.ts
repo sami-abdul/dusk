@@ -33,6 +33,7 @@ import { listedProject, setupOf } from './new-thread.js';
 import type { MachinePlans } from './plan-checks.js';
 import type { T3ProviderLimits } from './provider-limits.js';
 import { headline, howItEnded, keep, signInEnd, told, UNREAD_QUESTION, type KeptQuestion } from './questions.js';
+import { askOfReply } from './reply-ids.js';
 import {
   says, type Failure, type ForCards, type NewThreadSettings, type Project, type Projection, type Provider, type QuestionItem, type Run,
   type RuntimeRequest, type ShellThread, type SignIn, type StreamEvent,
@@ -1554,7 +1555,10 @@ export class EnvironmentAggregator {
     const stored = this.asks.standing(environmentId, nativeThreadId).filter((one) => (one.kind === 'closing' || one.kind === 'plain') && !shown.some(({ id }) => id === one.id));
     const asked = (one: AskInput): AskedAt => ({ at: time(one.askAt), ask: this.asRead(one) });
     const [own, others] = [asked(ask), [...stored, ...shown].filter((one) => one.askId !== askId).map(asked)];
-    return (words) => theirAsk(asWords(words), own, others, this.store.replyByMessage(this.keyOf(environmentId, nativeThreadId), words.id)?.askMessageId);
+    // An answer from the card of another inbox has its ask in its own ID.
+    const all = [askId, ...stored.map((one) => one.askId), ...marks.flatMap(({ agent, id }) => (agent ? [id] : []))];
+    return (words) => theirAsk(asWords(words), own, others,
+      this.store.replyByMessage(this.keyOf(environmentId, nativeThreadId), words.id)?.askMessageId ?? askOfReply(words.id, all));
   }
 
   /** An ask as its card shows it, for the reader of answers. */

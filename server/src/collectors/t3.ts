@@ -5,7 +5,7 @@ import path from 'node:path';
 import { DRAFT_BLOCK, draftIdsOf } from '@dusk/shared/drafts';
 import { movesAway } from '@dusk/shared/moves';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
-import { ownWords } from '../answers/question.js';
+import { itemsOf, ownWords } from '../answers/question.js';
 import type { AnswerReader, OpenAsk, PersonsWords, WordsRead } from '../answers/reader.js';
 import {
   classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, NON_ROOT_THREAD_PREFIXES, threadOwner, type ThreadOrigin,
@@ -14,6 +14,7 @@ import { cutText, keeping, readableText, shortTitle, withoutLongBlanks } from '.
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
 import { isImplicitReferenceApproval, ownDefault, pointsToOtherDefaults, proposedDefaultAction, readDefaultNote } from '../services/decision-policy.js';
 import { expandReplyContextLinks, formatReplyContextSummary, isQuoteOf } from '../services/reply-context.js';
+import { askOfReply } from '../t3-host/reply-ids.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
 import { closingCard, doneByWords, readClosingAsk, readPlainQuestion, type ClosingAsk } from './closing-card.js';
@@ -5261,37 +5262,41 @@ export interface AskedAt {
   ask: OpenAsk;
 }
 
+/** The line that an inbox puts above an answer, which quotes what its card is called or one of its items. */
+const LINE_ABOVE_RE = /^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?([^\n\]]+)\]\r?\n/i;
+
 /**
  * A person's words with the ask that they had in front of them, when it is another one than the ask at hand. `others` are all other
- * asks of the thread that are known. Words from a card are for its ask, `sentFor`. The inbox on another computer quotes above the
- * words what its card is called, or one of its items. Nobody can tell which ask is meant when several have that and differ, so the
- * words are for none of them then, as they are when none has it. All others are for what the agent asked last by then: `to` from
- * before the one at hand, `after` from after it.
+ * asks of the thread that are known. An answer from a card is for its ask, `sentFor`, and for the same one asked once more. That is null
+ * for an ask that is not known here. Nor is it known for a message that only has the line of a card above it, since several asks can have
+ * the same one. Such words are for none here, and what they move stays in each ask that may be meant. All others are for what the agent
+ * asked last by then: `to` from before the one at hand, `after` from after it.
  */
 export function theirAsk(words: PersonsWords, { at, ask }: AskedAt, others: readonly AskedAt[], sentFor?: string | null): PersonsWords {
   const writtenAt = Date.parse(words.at);
   const isEarlier = writtenAt < at;
   const known = others.filter((one) => one.at <= writtenAt).sort((a, b) => a.at - b.at);
-  const line = sentFor ? undefined : /^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?([^\n\]]+)\]\r?\n/i.exec(words.text)?.[1];
-  if (!sentFor && line === undefined) {
+  const line = sentFor ? undefined : LINE_ABOVE_RE.exec(words.text)?.[1];
+  if (sentFor === undefined && line === undefined) {
     const last = known.filter((one) => isEarlier || one.at > at).at(-1)?.ask;
     return !last ? words : isEarlier ? { ...words, to: last } : { ...words, after: last };
   }
-  const isMeant = (one: OpenAsk) => (sentFor ? one.askMessageId === sentFor : asksOf(one).some((asked) => isQuoteOf(line!, asked)));
-  const isOwn = !isEarlier && isMeant(ask);
-  const meant = [...known.map((one) => one.ask).filter(isMeant), ...(isOwn ? [ask] : [])];
-  // An agent can ask the same once more, and then the latest is meant.
-  const isClear = Boolean(sentFor) || new Set(meant.map((one) => asksOf(one).join('\n'))).size === 1;
-  if (isOwn && isClear) return { ...words, isForIt: true };
-  const to = isClear ? meant.at(-1) : undefined;
+  const to = sentFor ? known.find((one) => one.ask.askMessageId === sentFor)?.ask : undefined;
   if (isEarlier) return to ? { ...words, to } : words;
-  // What they move stays in each ask that may be meant, also where the line only begins like it.
-  const isMaybe = !to && line !== undefined && movesAway(ownWords(words.text)) && (isOwn || doesHeaderName(line, asksOf(ask)));
+  // An agent can ask the same once more before the inbox that sent the answer has heard of it.
+  if (sentFor && (ask.askMessageId === sentFor || (to && rowsOf(to) === rowsOf(ask)))) return { ...words, isForIt: true };
+  const isMaybe = !sentFor && movesAway(ownWords(words.text)) && (line === undefined || mayMean(line, ask));
   return { ...words, to, isElsewhere: true, ...(isMaybe ? { isMaybe } : {}) };
 }
 
-/** What an ask is called, and what it asks for. */
-const asksOf = (ask: OpenAsk): string[] => [ask.summary, ...ask.items.map((item) => item.ask)];
+/** What an ask has under which number. */
+const rowsOf = (ask: OpenAsk): string => itemsOf(ask).map(({ number, mark }) => `${number} ${mark}`).join();
+
+/** Whether the line above an answer can be about this ask: what it is called, or one of its items, or how one of them begins. */
+function mayMean(line: string, { summary, items }: OpenAsk): boolean {
+  const asked = [summary, ...items.map((item) => item.ask)];
+  return asked.some((one) => isQuoteOf(line, one)) || doesHeaderName(line, asked);
+}
 
 function doesHeaderName(headerText: string, candidates: readonly string[]): boolean {
   const preservePathCase = /[._/#]/.test(headerText);
@@ -5820,8 +5825,17 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     }
     return askedByIdx.get(i)!;
   };
-  /** These words with the ask that they are for, when it is another one than this. `sentFor` is the ask whose card they were sent from. */
-  const withTheirAsk = (words: PersonsWords, ask: EvaluatedThreadAsk, sentFor?: string | null): PersonsWords => {
+  const sentFrom = new Map<string, string | null | undefined>();
+  /** The message of the agent that somebody answered on a card of another inbox, as the ID of that answer says. */
+  const answeredBy = (messageId: string): string | null | undefined => {
+    if (!sentFrom.has(messageId)) {
+      sentFrom.set(messageId, askOfReply(messageId, [...messages.map((one) => (one.role === 'assistant' ? one.message_id : null)), ...preWindowAsks.flatMap((ask) => [...ask.mergedMessageIds])]));
+    }
+    return sentFrom.get(messageId);
+  };
+  /** These words with the ask that they are for, when it is another one than this. `ours` is the ask whose card here they were sent from. */
+  const withTheirAsk = (words: PersonsWords, ask: EvaluatedThreadAsk, ours?: string | null): PersonsWords => {
+    const sentFor = ours ?? answeredBy(words.messageId);
     const ms = Date.parse(words.at);
     const at = ask.msgIdx < 0 ? ask.createdAtMs : Date.parse(finishedAt(ask.msgIdx));
     if (ms >= at && sentFor && ask.mergedMessageIds.has(sentFor)) return { ...words, isForIt: true };
@@ -5927,7 +5941,11 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       if (dispatchRec?.answeredDraftId) for (const id of withItsMessage(dispatchRec.answeredDraftId)) answeredDraftIds.add(id);
       answersDraftNote = Boolean(dispatchRec?.draftId);
       const rawMsgText = msg.text ?? '';
-      const scopedHeaderMatch = rawMsgText.match(/^(?:(?:min|max)\s+lane\s+)?\[Re:(?:\s*\n)?([^\n\]]+)\]\r?\n/i);
+      const scopedHeaderMatch = rawMsgText.match(LINE_ABOVE_RE);
+      const sentFor = scopedHeaderMatch ? answeredBy(msg.message_id) : undefined;
+      /** Whether the line above the words is about this ask. The ID of an answer says it better than its line. */
+      const isAbout = (ask: EvaluatedThreadAsk): boolean =>
+        (sentFor === undefined ? doesScopedHeaderMatchAsk(scopedHeaderMatch![1], ask) : ask.mergedMessageIds.has(sentFor ?? ''));
       let strippedReplyBody = '';
       let isKeepOpenScopedReply = false;
       if (scopedHeaderMatch) {
@@ -5957,7 +5975,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
         const named = [...leftOpen, ...openAsks].filter((ask) =>
           canResolve(ask, i, msgMs) &&
           (scopedHeaderMatch
-            ? doesScopedHeaderMatchAsk(scopedHeaderMatch[1], ask)
+            ? isAbout(ask)
             : isAllAbout(ask, i) || (isQuotedIn(ask, msgText) && isLastAsked(ask, i))));
         if (named.length === 1 && leftOpen.includes(named[0])) {
           if (isAnswerTo(named[0], i, scopedHeaderMatch ? strippedReplyBody : undefined)) {
@@ -5974,9 +5992,9 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
           let scopedHeaderMatchesSingle = true;
           if (scopedHeaderMatch) {
             const headerText = scopedHeaderMatch[1];
-            if (doesScopedHeaderMatchAsk(headerText, single)) {
+            if (isAbout(single)) {
               scopedHeaderMatchesSingle = true;
-            } else if (resolvedAsks.some((r) => doesScopedHeaderMatchAsk(headerText, r))) {
+            } else if (sentFor !== undefined || resolvedAsks.some(isAbout)) {
               scopedHeaderMatchesSingle = false;
             } else {
               const headerTokens = tokenizeTopicText(headerText);
@@ -6005,10 +6023,11 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
             // NEVER fall through to close an unrelated remaining sibling ask if the header names
             // an already-closed or absent ask.
             const headerText = scopedHeaderMatch[1];
-            let targetAsks = eligible.filter((ask) => doesScopedHeaderMatchAsk(headerText, ask));
+            let targetAsks = eligible.filter(isAbout);
             if (
               targetAsks.length !== 1 &&
-              !resolvedAsks.some((r) => doesScopedHeaderMatchAsk(headerText, r))
+              sentFor === undefined &&
+              !resolvedAsks.some(isAbout)
             ) {
               const headerKeys = matchCycleAskKeys(headerText, distinctiveMap);
               if (headerKeys.length === 1) {
