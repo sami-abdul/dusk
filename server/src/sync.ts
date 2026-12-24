@@ -121,6 +121,8 @@ export class SyncEngine {
   environmentFeed?: (base: DashboardSnapshot, hiddenWorkspaceIds: ReadonlySet<string>) => DashboardSnapshot;
   /** Whether a card is on the list now. One of a paired machine that is turned off is not, and does not alert. */
   environmentShows?: (card: InboxCard) => boolean;
+  /** Paired machines that must be connected again, as cards that alert. They are not stored. */
+  environmentAlerts?: () => InboxCard[];
   /** The workspace of a paired machine's thread key, such as `@machine/thread`, when it is known. */
   environmentThreadWorkspace?: (key: string) => string | null;
   /** WhatsApp on the Mac: the chats the user chose, as Comms conversations. */
@@ -299,7 +301,8 @@ export class SyncEngine {
    */
   private pushOpenCards(only: (card: InboxCard) => boolean = () => true, decidedOnKeptReads = false): void {
     const filter = this.contexts.pushFilter();
-    let stored = this.store.listCards('open').filter((card) => this.environmentShows?.(card) ?? true).filter(filter).filter(only);
+    const shown = this.store.listCards('open').filter((card) => this.environmentShows?.(card) ?? true);
+    let stored = [...shown, ...(this.environmentAlerts?.() ?? [])].filter(filter).filter(only);
     // A card read from answers kept against the fingerprint may be stale: its thread renamed to an
     // excluded title, or its ask answered, in a way the fingerprint does not see. Such a card alerts
     // only after T3 is read again. A paired link keeps its cards itself, from what T3 sends it.

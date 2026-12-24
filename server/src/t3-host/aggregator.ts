@@ -360,15 +360,23 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
   return asks;
 }
 
+/**
+ * How long a machine must have refused its pairing before that alerts. Sooner, another address of it may still be
+ * tried, and Dusk may renew the pairing by itself: this device's own, at most once in five minutes.
+ */
+const REFUSED_MS = 6 * 60_000;
+
 function signInCard(config: RuntimeConfig, adapter: T3HostAdapter): InboxCard {
   const summary = 'Connect ' + adapter.host.name + ' again';
   const id = '@signin/' + adapter.host.id;
+  // Stored with the machine, so each pairing that ends alerts once, also over a restart.
+  const since = adapter.host.refusedAt ?? adapter.host.addedAt;
   return {
     ...tags(adapter), id, fingerprint: id, threadId: null, threadTitle: null, threadLink: null,
     source: 't3', sourceRef: id, sender: adapter.host.name, channel: 'T3 Thread', kind: 'auth_grant',
     title: summary, summary, body: summary, workspace: classifyWorkspace(config, ''), priority: 'urgent',
     basePriority: 'urgent', score: 116, status: 'open', recommendedDefault: null, defaultDeadlinePkt: null,
-    reversibleDefault: false, items: [], askCreatedAt: adapter.host.addedAt, updatedAt: adapter.host.addedAt,
+    reversibleDefault: false, items: [], askCreatedAt: since, updatedAt: since,
     buriedTurns: 0, appliedRuleIds: [], snoozedUntil: null, resolvedAt: null, resolutionNote: null,
     metadata: { environment: { ...tags(adapter), request: false, signIn: true } },
   };
@@ -766,6 +774,11 @@ export class EnvironmentAggregator {
     this.asks.answer(id, { answered: true, report });
     for (const other of same) this.asks.answer(other.id, { answered: true, report: isPlaceholder(other) ? report : other.askId });
     this.file();
+  }
+
+  /** The machines that have refused their pairing for a while, as cards that alert: nothing they ask arrives until they are connected again. */
+  refused(): InboxCard[] {
+    return [...this.hosts.values()].filter(({ adapter }) => adapter.refusedFor(REFUSED_MS)).map(({ adapter }) => signInCard(this.config, adapter));
   }
 
   /**

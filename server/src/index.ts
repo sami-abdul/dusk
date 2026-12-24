@@ -85,6 +85,7 @@ import {
   normalizeRuntimeQuestions,
 } from './collectors/t3-runtime-requests.js';
 import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
+import { unsortable } from './collectors/signed-in-trackers.js';
 import type { DraftCheck } from './collectors/thread-drafts.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
 import { applyStartingWorkspaces, fallbackWorkspaceId, STARTING_WORKSPACES_KEY, isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileOnDisk, t3ProfileProblem } from './config.js';
@@ -136,6 +137,7 @@ import {
   registerConnectorRoutes,
   type CreateConnectorRuntimeOptions,
 } from './connectors/index.js';
+import { registerSignInRoutes, SIGN_IN_OPEN_ROUTE, SIGN_IN_RETURN_ROUTE } from './connectors/sign-in/index.js';
 import {
   createLinkedAccountsProvider, linkedItemWorkspace, ToolReads, type LinkedAccountsOptions, type LinkedAccountsProvider,
 } from './linked-accounts/index.js';
@@ -440,6 +442,10 @@ const OPEN_ROUTES: ReadonlySet<string> = new Set([
   // The phone has no session before it pairs. The single-use pairing code it posts is the
   // credential, the route is rate limited, and a redeem returns no token.
   'POST /api/onboarding/mobile-pair-redeem',
+  // A browser opens these two by itself: from an app on a phone, whose browser holds no session, and
+  // on the way back from a company's page, which sends none. Each checks a secret of its own.
+  `GET ${SIGN_IN_OPEN_ROUTE}`,
+  `GET ${SIGN_IN_RETURN_ROUTE}`,
 ]);
 const OAUTH_CALLBACK_ROUTE = '/api/connectors/:id/oauth/callback';
 
@@ -637,7 +643,7 @@ export async function createApp(opts?: {
   connectors?: Partial<
     Pick<
       CreateConnectorRuntimeOptions,
-      'vaultDir' | 'masterKey' | 'oauthTransport' | 'probeTransport' | 'env' | 'now'
+      'vaultDir' | 'masterKey' | 'oauthTransport' | 'probeTransport' | 'signIn' | 'env' | 'now'
     >
   > & {
     /** Stand-ins for the scan's GitHub CLI and agent app files, and for this computer's name, for tests. */
@@ -1356,7 +1362,8 @@ export async function createApp(opts?: {
     const oauthCallbackId =
       req.method === 'GET' && route === OAUTH_CALLBACK_ROUTE ? (req.params as { id: string }).id : null;
     const isOAuthNavigateCallback =
-      oauthCallbackId !== null && String(req.headers['sec-fetch-mode'] ?? '').toLowerCase() === 'navigate';
+      (oauthCallbackId !== null || (req.method === 'GET' && route === SIGN_IN_RETURN_ROUTE)) &&
+      String(req.headers['sec-fetch-mode'] ?? '').toLowerCase() === 'navigate';
     if (secFetchSite === 'cross-site' && !isOAuthNavigateCallback) {
       return reply.code(403).send({ error: 'Cross-site API request rejected' });
     }
@@ -2922,15 +2929,18 @@ export async function createApp(opts?: {
         body.confirmSent
       );
       if (draftId) store.releaseDraft(draftId);
-      if (!keptOpen && (stillSameAsk || aboutSent)) {
+      if (!keptOpen && (stillSameAsk || draft?.id)) {
         try {
           store.transaction(() => {
-            // The agent knows about the draft now, also when the card moved on in the meantime.
             if (stillSameAsk) {
               store.updateCardStatus(card.id, 'done', {
                 resolutionNote: card.kind === 'auth_grant' ? 'operator_confirmed' : unquotedMessage.slice(0, 140),
                 resolvedAt: sentAt,
               });
+            } else if (draft?.id && sentAt) {
+              // The agent knows about the draft now, also when a sync closed the card in the meantime or
+              // gave it another draft.
+              store.answerDraft(draft.id, card.id, sentAt);
             }
             // Only approve the exact matching draft when explicitly confirmed via slide-to-confirm
             if (body.confirmSent && card.kind === 'outbound_draft' && card.threadId) {
@@ -5202,9 +5212,11 @@ export async function createApp(opts?: {
           : path.join(dataDir, 'connectors'),
     allowedOrigins,
     defaultOrigin: connectorDefaultOrigin,
+    localOrigin: `http://127.0.0.1:${config.port}`,
     masterKey: opts?.connectors?.masterKey,
     oauthTransport: opts?.connectors?.oauthTransport,
     probeTransport: opts?.connectors?.probeTransport,
+    signIn: opts?.connectors?.signIn,
     env: opts?.connectors?.env,
     now: opts?.connectors?.now,
     defaultWorkspaceId: () => fallbackWorkspaceId(config),
@@ -5235,6 +5247,7 @@ export async function createApp(opts?: {
     },
     setup: {
       read: (id) => toolReads.of(id),
+      noSignIn: (id) => unsortable(config, id),
       // Whether the file has a key, never the key: the connector keeps reading it from the file.
       settingsFileHasKey: (id) =>
         id === 'linear'
@@ -5275,6 +5288,7 @@ export async function createApp(opts?: {
     connectorRuntime.oauthManager.matchesCorrelation(connectorId, state, cookie);
   connectorRuntime.deliverReply = createReplyDelivery(store, connectorRuntime, opts?.linkedAccounts?.http);
   registerConnectorRoutes(app, connectorRuntime);
+  registerSignInRoutes(app, connectorRuntime.signIn);
   sync.toolReads = toolReads;
   // Linked accounts feed Needs You on each sync. Tests pass fake services; nothing else does.
   sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, {
@@ -5354,6 +5368,7 @@ export async function createApp(opts?: {
     automation.close();
     await scheduledRun;
     await sync.close();
+    await connectorRuntime.signIn.sessions.close();
     voice.close();
     await mcpClient.close();
     store.close();

@@ -14,6 +14,7 @@ export * from './contracts/comms.js';
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
 export * from './contracts/onboarding.js';
+export * from './contracts/sign-in.js';
 export * from './contracts/contexts.js';
 export * from './contracts/workstreams.js';
 
@@ -273,6 +274,8 @@ export interface TrackerItem {
   url: string | null;
   projectName: string | null;
   updatedAt: string;
+  /** Read with a sign-in that may only read, so the person changes it at the tracker. */
+  readOnly?: boolean;
 }
 
 export interface PreferenceRule {

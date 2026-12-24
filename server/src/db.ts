@@ -14,6 +14,7 @@ import { sameWords } from './collectors/masked-words.js';
 import { classifyDefaultAction, fingerprintAsk, withoutClosingLines, type DispatchedReplyRecord } from './collectors/t3.js';
 import type { StoredDraft } from './collectors/thread-drafts.js';
 import { trackerTriageContent } from './collectors/tracker-triage.js';
+import { stampOnlyReads } from './collectors/trackers.js';
 import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
 import { classifyWorkspace } from './config.js';
 import { KeptRows, keepStatements } from './kept-rows.js';
@@ -25,6 +26,7 @@ import {
 import { evaluateCardWithRules } from './services/preferences.js';
 import { proposedDefaultAction } from './services/decision-policy.js';
 import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary } from './services/decisions.js';
+import type { LinkedSites } from './linked-accounts/types.js';
 import type {
   AuditEntry,
   CardStatus,
@@ -985,6 +987,16 @@ export class Store {
     return typeof draftId === 'string' && (this.heldDrafts.get(draftId) ?? 0) > Date.now();
   }
 
+  /**
+   * The reply on this card that went out at `sentAt` answered the draft the card showed then. That is kept
+   * with the reply, because the card can show another draft by now, or later.
+   */
+  answerDraft(draftId: string, cardId: string, sentAt: string): void {
+    this.db.prepare('UPDATE dispatched_replies SET answered_draft_id = ? WHERE card_id = ? AND created_at = ?')
+      .run(draftId, cardId, sentAt);
+    this.releaseDraft(draftId);
+  }
+
   /** Whether this draft was confirmed or archived in Comms. One that has no row there still waits. */
   isDraftClosed(draftId: unknown): boolean {
     return typeof draftId === 'string' &&
@@ -1653,7 +1665,6 @@ export class Store {
   /**
    * `resolvedAt` is when a card was dealt with, if that was before now: for an answered one, when its
    * answer went out. The agent may ask the same again before the answer is written down, and that is new.
-   * That reply keeps which draft it answered, because the card may show another one later.
    */
   updateCardStatus(
     id: string,
@@ -1676,8 +1687,7 @@ export class Store {
       );
     const card = this.getCardById(id);
     if (status === 'done' && opts?.resolvedAt && card?.kind === 'outbound_draft' && typeof card.metadata.draftId === 'string') {
-      this.db.prepare('UPDATE dispatched_replies SET answered_draft_id = ? WHERE card_id = ? AND created_at = ?')
-        .run(card.metadata.draftId, id, opts.resolvedAt);
+      this.answerDraft(card.metadata.draftId, id, opts.resolvedAt);
     }
     return card;
   }
@@ -2752,7 +2762,7 @@ export class Store {
   resolveStaleLinkedItems(
     activeFingerprints: ReadonlySet<string>,
     connectorIds: ReadonlySet<string>,
-    scopes: ReadonlyMap<string, string> = new Map()
+    scopes: ReadonlyMap<string, string | LinkedSites> = new Map()
   ): number {
     const now = new Date().toISOString();
     const ofAccount = this.db.prepare(
@@ -2773,13 +2783,16 @@ export class Store {
     for (const row of rows) {
       if (activeFingerprints.has(row.fingerprint)) continue;
       const { connectorId } = row;
+      const scope = scopes.get(connectorId);
+      const sites = typeof scope === 'string' ? { whole: [scope], unread: [] } : scope;
+      const rest = row.fingerprint.slice(`linked:${connectorId}:`.length);
+      // An id from before ids named the site has no slash, and goes as before.
+      const site = rest.includes('/') ? rest.slice(0, rest.lastIndexOf('/') + 1) : null;
+      if (site && (sites?.unread.includes(site) || (sites?.more && !sites.whole.includes(site)))) continue;
       if (row.status === 'done') {
         // A read of one site says nothing about a closed card from another site of the same
-        // service, so switching sites and back leaves it closed. An id from before ids named the
-        // site has no slash, and goes as before.
-        const scope = scopes.get(connectorId);
-        const rest = row.fingerprint.slice(`linked:${connectorId}:`.length);
-        if (scope && rest.includes('/') && rest.slice(0, rest.lastIndexOf('/') + 1) !== scope) continue;
+        // service, so switching sites and back leaves it closed.
+        if (site && sites && !sites.whole.includes(site)) continue;
         if (row.resolution_note !== 'cleared_at_source') markCleared.run(row.id);
         continue;
       }
@@ -3965,6 +3978,7 @@ export class Store {
       url: r.url ? String(r.url) : null,
       projectName: r.project_name ? String(r.project_name) : null,
       updatedAt: String(r.updated_at),
+      ...(stampOnlyReads(r.read_account as string | null) ? { readOnly: true } : {}),
     };
   }
 
