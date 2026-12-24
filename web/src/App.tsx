@@ -1202,7 +1202,15 @@ export function App() {
                   <WorkstreamsView
                     workspaceFilter={workspaceFilter}
                     contexts={snapshot.contextVisibility?.contexts}
-                    onOpenConnectors={() => openConnectors(null)}
+                    nowMs={clockMs}
+                    offline={away !== null}
+                    onOpenCard={handleJumpToCard}
+                    onOpenConnectors={openConnectors}
+                    onOpenPlan={openTidyingPlan}
+                    onOpenSettings={() => openSettingsAt('general')}
+                    onWorkspaceFilter={setWorkspaceFilter}
+                    onCover={setBarsCovered}
+                    onLeave={() => setView('inbox')}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
