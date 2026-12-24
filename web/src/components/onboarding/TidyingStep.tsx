@@ -51,7 +51,7 @@ function footText(answer: TidyingAnswer, scan: FlowState['scan']): string {
 }
 
 /**
- * Screen 4: which plan runs tidying. Every plan is listed and none is picked for the person. The
+ * Which plan runs tidying. Every plan is listed and none is picked for the person. The
  * button stays off until one is, then names it, and pressing it is the agreement to that plan, with
  * the sentence on what tidying sends above it. Without a plan to list, the screen says why, and the
  * person can go on: the inbox asks once a plan appears. A list that may be out of date says so.

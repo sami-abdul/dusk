@@ -497,10 +497,21 @@ describe('What a person changed', () => {
     product.release(2);
     expect((await product.run(first, 'update')).code).toBe(2);
     expect(versions(first)).toHaveLength(1);
-    const older = product.unpack();
+    const file = product.receive();
+    const older = [product.unpack(), file];
     product.release(3);
     expect((await product.run(first, 'update', '--yes')).code).toBe(0);
-    expect(await product.run(first, 'update', older, '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('is older than the one in use') });
+    for (const one of older) expect(await product.run(first, 'update', one, '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('is older than the one in use') });
+    expect(await product.run(first, 'update', 'gone.tar.gz', '--yes')).toMatchObject({ code: 1, out: expect.stringContaining(`There is no ${first}/gone.tar.gz.\n`) });
+
+    // The guide names the file as it was sent, and the older one still lies where the browser puts them.
+    const later = product.receive();
+    const named = (await product.run(first, 'update', `${file}.gz`, '--yes')).out;
+    expect(named).toContain(`There is no ${file}.gz. This takes ${file}, the name that Safari gives it.\n`);
+    expect(named).toContain(`\nA later file is there too: ${later}\n`);
+    const again = await product.run(first, 'update', later, '--yes');
+    expect(again).toMatchObject({ code: 0, out: expect.stringContaining(`${later} holds the version in use, `) });
+    expect(again.out).not.toContain('A later file');
   });
 });
 
