@@ -49,11 +49,11 @@ The decision workspace SHALL render card bodies, thread messages, and comms cont
 ## ADDED Requirements
 
 ### Requirement: A Conversation Shows Its Newest Question
-A thread SHALL have at most one open question that its agent stopped for, the newest. It SHALL take the place of every older question of the thread, however many there are and whatever their priority or their default. What the agent asks under `RUNNING` or `DONE` SHALL have at most one card beside it, and SHALL NOT take the place of a question that the agent stopped for. An answer that the operator types in T3 SHALL count for the question that the agent stopped for.
+A thread SHALL have at most one open question that its agent stopped for, the newest. It SHALL take the place of every older question of the thread, however many there are and whatever their priority or their default. What the agent asks under `RUNNING` or `DONE` SHALL have at most one card beside it, and SHALL NOT take the place of a question that the agent stopped for. An answer that the operator types in T3 SHALL count for the question that the agent stopped for. Lines that begin with the numbers of its points SHALL count for what the agent asked in passing after that question.
 
 A question that gives way SHALL close with the reason that it was asked again later. It SHALL keep its message and its points, and nothing SHALL alert. Recent activity SHALL say so in one line for each thread, with Undo.
 
-A card that the operator opened again, a card in Later, a draft that waits, what T3 itself asks, and a failed run that asks nothing SHALL stay beside a newer question. A card that is back from Later SHALL give way only to a question from after that time. A card opened again SHALL go on with the question that the agent stops for when that asks all of its points again. A question SHALL NOT take the place of one that was asked after it.
+A card that the operator opened again, a card in Later, one with a point that the operator moved to another day, a draft that waits, what T3 itself asks, and a failed run that asks nothing SHALL stay beside a newer question. The one with a moved point SHALL give way once the agent stops for all that is open there, and to no report or wish. A card that is back from Later SHALL give way only to a question from after that time. A card opened again SHALL go on with the question that the agent stops for when that asks all of its points again. A question SHALL NOT take the place of one that was asked after it.
 
 #### Scenario: Twelve requests in a row
 - **WHEN** an agent ends twelve messages with `NEEDS YOU`, the first asking for "Merge 1" and the last for "Merge 12"
@@ -83,6 +83,14 @@ A card that the operator opened again, a card in Later, a draft that waits, what
 #### Scenario: A question in Later
 - **WHEN** the operator snoozed a question, the agent stops for something else, and then the time of the first is over
 - **THEN** both are open, until the agent asks something after that
+
+#### Scenario: A point under another day
+- **WHEN** the operator moved a point of a question or of a report to Tuesday, the agent then asks something else, and its next report names the point again
+- **THEN** the card is still there under that Tuesday, and the point is on no second card
+
+#### Scenario: Lines for a report
+- **WHEN** a question with three points waits, a later report asks two things, and the operator types "1. green" and "2. the large one" in T3
+- **THEN** the report's card closes, and the question still waits with its three points
 
 #### Scenario: Nothing new
 - **WHEN** a question waits, and the agent ends a later message with `Needs operator: nothing new, the one above still waits`
@@ -170,6 +178,7 @@ A report or a wish SHALL leave out a point that another open card of its thread 
 - **WHEN** the person answers one of four points on the card, and the report of a run from before that answer names all four
 - **THEN** the card shows three points to answer
 - **AND** once the agent has read the answer and leaves the point out, the card has three points
+- **AND** when the answer is taken out of T3's queue instead, all four are open
 
 #### Scenario: Marked done
 - **WHEN** the person marks the card done and the next report asks the same in other words

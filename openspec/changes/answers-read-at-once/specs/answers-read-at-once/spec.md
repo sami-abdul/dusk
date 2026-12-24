@@ -109,7 +109,7 @@ An answer that waited for a connection SHALL NOT reach the agent after something
 - **THEN** the older answer is not sent, and the phone shows the newer words and asks the person to look again
 
 ### Requirement: Words for One of Several Asks
-An answer from a card SHALL count for the ask of that card. Words in T3 SHALL count for the ask that the line above them names, as every Dusk writes it, and without such a line for what the agent had asked last by then, in closing lines or in plain words. Numbers in the words SHALL be the numbers of that ask. In any other ask the words SHALL settle only an item that is the same there.
+An answer from a card SHALL count for the ask of that card. Words in T3 SHALL count for the ask that the line above them names, as every Dusk writes it, and without such a line for what the agent had asked last by then, in closing lines or in plain words. What the agent asked without stopping for it SHALL be that only for lines with its numbers, as long as a question that it stopped for waits. Numbers in the words SHALL be the numbers of that ask. In any other ask the words SHALL settle only an item that is the same there.
 
 The line SHALL name an ask only when it is, word for word, what its card is called or one of its items. When one known ask has it, the words SHALL be for that one. When several have it that are the same ask once more, they SHALL be for the latest. When several have it that differ, the words SHALL settle nothing in any of them, and each of them SHALL stay when the words move something. When no known ask has it, the words SHALL count for none.
 
