@@ -427,9 +427,10 @@ export class AnswerReader {
       if (isFor) this.remember(isFor, found);
       if (found.isMaybe) this.noteMove(ask, { messageId, text: found.text, at: found.at, isMaybe: true });
       // The rules know nothing of days, and take a move to another one for an answer. Words for another ask are none here either. The rules
-      // keep their say on those from before this version, and on what any words end, such as a failed run, when nobody knows that ask.
+      // keep their say on those from before this version. When nobody knows that ask, they also keep it on a failed run without a list,
+      // which any words end.
       const moves = movesAway(ownWords(found.text));
-      const isNone = isElsewhere && Date.parse(found.at) >= this.from && (found.to !== undefined || this.isAnswerable(ask));
+      const isNone = isElsewhere && Date.parse(found.at) >= this.from && (found.to !== undefined || !(ask.kind === 'failed_run' && !ask.items.length));
       const byRules = moves || isNone ? 'read' : 'rules';
       if (this.isAside(ask, found)) {
         // A version before this one may have closed this ask with these words, and what they move may be meant for it.
