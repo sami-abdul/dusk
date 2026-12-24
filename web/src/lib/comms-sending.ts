@@ -3,32 +3,48 @@ import { commsDisplayName, isSlackChannel, REPLY_UNDO_MS } from '@dusk/shared/co
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { newTryId } from './access-api';
 import { ApiError } from './api';
-import { lockReply, readReplyLock, unlockReply } from './comms-reply-lock';
+import { keepSentWords, lockReply, readReplyLock, readSentWords, subscribeReplyLocks, unlockReply } from './comms-reply-lock';
 import { isReplyByAgent, markReplyByAgent, readReply, writeReply } from './comms-typed';
 import { errorWords } from './comms-words';
 import { connectorsApi } from './connectors-api';
-import type { CommsItem, OutgoingReply, ReplyFate } from './types';
+import type { CommsItem, OutgoingReply, ReplyFate, ReplyUndone } from './types';
 
 /**
  * Replies to a person that go out with one press. The server keeps each for a moment and sends it once, also when this
  * page is closed by then. Here is the press, its Undo, and what the person hears of it, whatever they look at.
  *
- * The words stay in this browser until the page shows what the server keeps, and until then the reply has a lock. So a
- * page that closes, or gets no answer, loses no words and sends none twice.
+ * The press takes the words out of the box, and this window keeps them until the page shows that the server has them.
+ * Meanwhile the reply has a lock, which every window sees. Only the server settles it. A window that waits for its
+ * answer asks again by itself, so a page that closes, or gets no answer, loses no words and sends none twice.
  */
 
-/** A press or an Undo without an answer is given up after this. */
+/** A press without an answer is given up after this. */
 const LIMIT_MS = 15_000;
-/** By then a press from another window of this browser has its answer, or never gets one. */
-const OLD_MS = 2 * LIMIT_MS;
+/** An Undo is in time for a few seconds only. So one without an answer ends soon, and the next one follows. */
+const TRY_MS = 3_000;
+const AGAIN_MS = 1_000;
+/** Without a state from the server for so long, nothing that waits there goes out by itself any more, and nothing hurries. */
+const HURRY_MS = 60_000;
+const SELDOM_MS = 15_000;
+/** A window that takes a reply back says so with every try. One that is silent for so long is closed. */
+const LEFT_MS = TRY_MS + 2 * AGAIN_MS;
+/** By then a press from another window has its answer, or never gets one. */
+const OLD_MS = LIMIT_MS + TRY_MS + LEFT_MS;
+/** By then a reply that the server took is out, so that asking for it takes nothing back. */
+const OUT_MS = 2 * REPLY_UNDO_MS;
 const SAID_MS = 5_000;
 /** For what a person should not miss. */
 const LONG_MS = 12_000;
 
-/** The conversations with a press or an Undo from this window that has no answer yet. */
+/** The conversations with a request from this window that has no answer yet. */
 const busy = new Set<string>();
 /** The replies that were pressed in this window. Only here somebody waits to hear that they are out. */
 const pressed = new Set<string>();
+/** The replies that this window takes back, and whether the person says that they did not arrive. */
+const undoing = new Map<string, boolean>();
+/** Taken back. The page can still show one for a moment. */
+const undone = new Set<string>();
+export const isTakenBack = (replyId: string | undefined): boolean => replyId !== undefined && undone.has(replyId);
 
 let openConversation: (commsId: string) => void = () => undefined;
 /** The app says how a conversation opens. */
@@ -43,6 +59,7 @@ export const recipientOf = (item: CommsItem): string =>
 /** One toast tells all of a reply, and a change keeps what it does not name. */
 const noteOf = (replyId: string) => ({ id: `reply:${replyId}`, description: undefined, action: undefined, duration: SAID_MS });
 const openAction = ({ id }: Pick<CommsItem, 'id'>) => ({ label: 'Open', onAction: () => openConversation(id) });
+const ageOf = (at: string) => Date.now() - Date.parse(at);
 
 /**
  * Whether a failed send may still have gone out. An answer that refuses the reply says that nothing
@@ -53,77 +70,86 @@ export function mayHaveArrived(error: unknown): boolean {
   return error.status >= 500 && error.status !== 501;
 }
 
-/** What this window has in the box beside the words of a reply. Two windows can have words for the same conversation. */
-export function wordsBeside(item: CommsItem, text: string): string {
-  const [own, of] = [readReply(item), text.trim()];
-  if (own.trim() === of) return '';
-  // As `takeBack` puts them there
-  return own.startsWith(`${of}\n\n`) ? own.slice(of.length + 2) : own;
-}
-
-/** `text` is empty when nobody knows whether the words in this window's box are those of the reply. */
-export type SentWords = Pick<OutgoingReply, 'id' | 'text' | 'byAgent'>;
-
-/** Puts the words of a reply into the box, before what stands there beside them. An agent's are read over again there. */
-function putBack(item: CommsItem, text: string, others: string, byAgent?: boolean): void {
+/** Puts the words of a reply into the box, before what was typed there since. An agent's are read over again there. */
+function putBack(item: CommsItem, { text = '', byAgent }: Omit<ReplyUndone, 'fate'>): void {
+  const others = readReply(item);
   writeReply(item, others.trim() ? `${text.trim()}\n\n${others}` : text);
   if (byAgent) markReplyByAgent(item);
 }
 
-/** Lets go of a reply here. Once it is out, `left` is what stays in the box. */
-function settle(item: CommsItem, left?: string): void {
-  busy.delete(item.id);
-  if (left !== undefined) writeReply(item, left);
-  unlockReply(item.id);
-}
-
-/**
- * Has the server drop a reply. When it is out already, only `left` stays in the box, or all of it when nobody knows
- * whose words those are. Without an answer the lock stays, and the next state asks again.
- */
-async function drop(item: CommsItem, replyId: string, left: string | undefined, didNotArrive = false): Promise<ReplyFate | null> {
+/** Has the server drop a reply. Null without an answer. */
+async function drop(item: CommsItem, replyId: string, didNotArrive = false): Promise<ReplyUndone | null> {
   busy.add(item.id);
   try {
     const request = { commsId: item.id, replyId, ...(didNotArrive && { didNotArrive }) };
-    const { fate } = await connectorsApi.undoReply(item.linkedReply!.connectorId, request, AbortSignal.timeout(LIMIT_MS));
-    settle(item, fate === 'undone' ? undefined : left);
-    return fate;
+    return await connectorsApi.undoReply(item.linkedReply!.connectorId, request, AbortSignal.timeout(TRY_MS));
   } catch {
-    busy.delete(item.id);
     return null;
+  } finally {
+    busy.delete(item.id);
   }
 }
 
-/** Sends a reply, which goes out a moment later. False when nothing does, and then the words are still in the box. */
+/** Nothing is open here any more about a reply: the page shows the rest by itself. */
+function letGo(item: CommsItem, replyId: string): void {
+  undoing.delete(replyId);
+  if (readSentWords(item.id)?.id === replyId) keepSentWords(item.id, null);
+  if (readReplyLock(item.id)?.replyId === replyId) unlockReply(item.id);
+}
+
+/** Settles a reply with what the server said. One that does not go out has its words in the box again, if anybody here knows them. */
+function settle(item: CommsItem, replyId: string, { fate, ...told }: ReplyUndone): void {
+  const own = readSentWords(item.id);
+  if (fate === 'undone' && !undone.has(replyId)) {
+    const words = told.text !== undefined ? told : own?.id === replyId ? own : null;
+    // The one that it should have replaced stands in the conversation as before, with the same words
+    const { outgoing } = (latest.find(({ id }) => id === item.id) ?? item).linkedReply!;
+    const isThere = told.text === undefined && own?.replaces !== undefined && own.replaces === outgoing?.id;
+    if (words && !isThere) putBack(item, words);
+    if (told.text !== undefined || words) undone.add(replyId);
+  }
+  letGo(item, replyId);
+}
+
+const noAnswer = (replyId: string, description: string) =>
+  toast.warning(`No answer from ${BRAND.name} yet`, { ...noteOf(replyId), description, duration: LONG_MS });
+
+/**
+ * Sends a reply, which goes out a moment later: what stands in the box, or as it is the one that came back. False when
+ * nothing does.
+ */
 export async function sendReply(item: CommsItem, text: string): Promise<boolean> {
   const { connectorId, recipient, subject, outgoing } = item.linkedReply!;
   const payload = { commsId: item.id, recipient, subject, body: text };
   const replyId = newTryId();
-  // One that came back can be sent again as it is, and then the box is empty
-  const byAgent = isReplyByAgent(item) || outgoing?.byAgent;
-  // What was typed here meanwhile stays, also when one that came back goes out as it is
-  const others = wordsBeside(item, text);
-  putBack(item, text, others, byAgent);
+  const again = outgoing?.state === 'back' && !undone.has(outgoing.id) ? outgoing : null;
+  const more = {
+    ...((again ? again.byAgent : isReplyByAgent(item)) && { byAgent: true }),
+    ...(again && { replaces: again.id }),
+  };
   const { at } = lockReply(item.id, undefined, { replyId });
+  keepSentWords(item.id, { id: replyId, text, at, ...more });
+  // What was typed beside one that came back stays there
+  if (!again) writeReply(item, '');
   busy.add(item.id);
   let left = false;
   try {
     const signal = AbortSignal.timeout(LIMIT_MS);
     const { confirmationToken } = await connectorsApi.reviewReply(connectorId, payload, signal);
     left = true;
-    await connectorsApi.confirmReply(connectorId, payload, confirmationToken, { replyId, byAgent, signal });
+    await connectorsApi.confirmReply(connectorId, payload, confirmationToken, { replyId, ...more, signal });
   } catch (error) {
-    let fate: ReplyFate | null = 'undone';
-    if (left && mayHaveArrived(error)) fate = await drop(item, replyId, others);
-    else settle(item);
-    if (fate === 'undone') toast.error('Nothing was sent', { ...noteOf(replyId), description: errorWords(error), duration: LONG_MS });
-    else pressed.add(replyId);
-    if (fate === null) {
-      toast.warning(`No answer from ${BRAND.name} yet`, {
-        ...noteOf(replyId), description: `Your reply to ${recipientOf(item)} goes out once or not at all. The conversation will say which.`, duration: LONG_MS,
-      });
+    busy.delete(item.id);
+    const answer: ReplyUndone | null = left && mayHaveArrived(error) ? await drop(item, replyId) : { fate: 'undone' };
+    if (answer) settle(item, replyId, answer);
+    if (answer?.fate === 'undone') {
+      toast.error('Nothing was sent', { ...noteOf(replyId), description: errorWords(error), duration: LONG_MS });
+      return false;
     }
-    return fate !== 'undone' && fate !== null;
+    pressed.add(replyId);
+    if (!answer) noAnswer(replyId, `Your reply to ${recipientOf(item)} goes out once or not at all. The conversation will say which.`);
+    lookSoon();
+    return answer !== null;
   }
   busy.delete(item.id);
   pressed.add(replyId);
@@ -132,7 +158,7 @@ export async function sendReply(item: CommsItem, text: string): Promise<boolean>
     ...noteOf(replyId),
     // A little longer than Undo works, so that the same toast says that it is out
     duration: REPLY_UNDO_MS + 1_000,
-    action: { label: 'Undo', onAction: () => void takeBack(item, { id: replyId, text, byAgent }) },
+    action: { label: 'Undo', onAction: () => void takeBack(item, replyId) },
   });
   return true;
 }
@@ -157,7 +183,8 @@ export async function saveInOutlook(item: CommsItem, text: string): Promise<bool
     }
     return false;
   }
-  settle(item, '');
+  writeReply(item, '');
+  unlockReply(item.id);
   toast.success('Draft saved in Outlook', { description: 'Open Outlook and send it there.' });
   return true;
 }
@@ -166,46 +193,65 @@ export async function saveInOutlook(item: CommsItem, text: string): Promise<bool
 const TOO_LATE: Record<Exclude<ReplyFate, 'undone'>, string> = {
   going: 'It goes out already', sent: 'It went out already', unsure: 'Not sure it arrived',
 };
+const tooLate = (item: CommsItem, replyId: string, fate: keyof typeof TOO_LATE) =>
+  toast.warning(TOO_LATE[fate], { ...noteOf(replyId), description: `Look in ${item.channel} before you write to ${recipientOf(item)} again.`, duration: LONG_MS });
 
 /**
  * Takes a reply back. Its words come back into the box of its conversation, which opens. `didNotArrive`: the person
  * looked, and it is not there.
  */
-export async function takeBack(item: CommsItem, { id, text, byAgent }: SentWords, didNotArrive = false): Promise<void> {
-  if (busy.has(item.id)) return;
-  const others = text ? wordsBeside(item, text) : undefined;
-  // Now and not with the answer, which a page that closes never hears
-  if (others !== undefined) putBack(item, text, others, byAgent);
-  lockReply(item.id, undefined, { replyId: id, step: 'back' });
-  const fate = await drop(item, id, others, didNotArrive);
-  // From here on the person knows. Without an answer they hear it later
-  if (fate) pressed.delete(id);
-  if (fate === 'undone') {
-    toast.dismiss(noteOf(id).id);
-    openConversation(item.id);
-  } else if (fate === null) {
-    toast.warning(`No answer from ${BRAND.name} yet`, {
-      ...noteOf(id), description: 'It takes the reply back as soon as it answers, unless that is out by then.', duration: LONG_MS,
-    });
-  } else {
-    toast.warning(TOO_LATE[fate], { ...noteOf(id), description: `Look in ${item.channel} before you write to ${recipientOf(item)} again.`, duration: LONG_MS });
+export async function takeBack(item: CommsItem, replyId: string, didNotArrive = false): Promise<void> {
+  if (undone.has(replyId)) return;
+  const { outgoing } = item.linkedReply!;
+  // The server forgets them, and a page that closes now never hears its answer
+  if (outgoing?.id === replyId && !readSentWords(item.id)) {
+    keepSentWords(item.id, { id: replyId, text: outgoing.text, at: outgoing.at, ...(outgoing.byAgent && { byAgent: true }) });
   }
+  undoing.set(replyId, didNotArrive);
+  lockReply(item.id, undefined, { replyId, step: 'back' });
+  // The request before has no answer yet. The next one takes it back
+  if (busy.has(item.id)) return;
+  const answer = await drop(item, replyId, didNotArrive);
+  if (!answer) {
+    noAnswer(replyId, 'It takes the reply back as soon as it answers, unless that is out by then.');
+    return lookSoon();
+  }
+  settle(item, replyId, answer);
+  pressed.delete(replyId);
+  if (answer.fate !== 'undone') return void tooLate(item, replyId, answer.fate);
+  toast.dismiss(noteOf(replyId).id);
+  openConversation(item.id);
 }
 
-/** Asks again what became of a reply, because no answer came, or its page was closed. */
+/** Lets go of a reply that came back and whose conversation takes no answer any more. False when the server does not hear it. */
+export async function forgetReply(item: CommsItem, replyId: string): Promise<boolean> {
+  const answer = await drop(item, replyId);
+  if (answer) undone.add(replyId);
+  else toast.error('Nothing changed', { description: `${BRAND.name} did not answer. Try again in a moment.` });
+  return answer !== null;
+}
+
+/**
+ * Asks again what became of a reply, because no answer came, or its page was closed. That takes back one that waits:
+ * the person pressed Undo, or was told that nobody knows whether it goes out.
+ */
 async function askAgain(item: CommsItem, replyId: string): Promise<void> {
-  const { outgoing, answer } = item.linkedReply!;
-  const there = outgoing?.id === replyId ? outgoing.text : '';
-  // Once it is out, the answer has the words
-  const words = there || (outgoing?.id === replyId && answer?.text) || '';
-  // The window with the words can be closed by now
-  if (there && !readReply(item).trim()) putBack(item, there, '', outgoing?.byAgent);
-  const fate = await drop(item, replyId, words ? wordsBeside(item, words) : undefined);
-  if (fate !== 'undone') return;
+  const lock = readReplyLock(item.id);
+  const isUndo = lock?.replyId === replyId && lock.step === 'back';
+  const isMine = undoing.has(replyId) || readSentWords(item.id)?.id === replyId;
+  if (isMine) lockReply(item.id, undefined, { replyId, ...(isUndo && { step: 'back' }) });
+  const answer = await drop(item, replyId, undoing.get(replyId));
+  if (!answer) return;
+  const now = readReplyLock(item.id);
+  // The window that pressed hears the same, and has the words
+  if (!isMine && (now?.replyId !== replyId || (isUndo && ageOf(now.at) < LEFT_MS))) return;
+  const before = readReply(item);
+  settle(item, replyId, answer);
+  if (answer.fate !== 'undone') return void (isUndo && tooLate(item, replyId, answer.fate));
   pressed.delete(replyId);
   toast.warning(`Nothing was sent to ${recipientOf(item)}`, {
     ...noteOf(replyId), action: openAction(item), duration: LONG_MS,
-    description: readReply(item).trim() ? 'Your words are in the box of the conversation.' : 'You wrote it in another window. When that is closed, write it again.',
+    description: readReply(item) !== before ? 'Your words are in the box of the conversation.' : 'You wrote it in another window. When that is closed, write it again.',
   });
 }
 
@@ -244,24 +290,65 @@ function say(item: CommsItem, { id, state, why }: OutgoingReply): void {
   }
 }
 
-/** Goes through a new state: settles what this browser was not sure of, and says what became of the replies. */
-export function followReplies(comms: readonly CommsItem[]): void {
-  for (const item of comms) {
-    if (!item.linkedReply) continue;
-    const { outgoing, answer } = item.linkedReply;
-    if (!busy.has(item.id)) {
-      const lock = readReplyLock(item.id);
-      const words = outgoing?.text || answer?.text || '';
-      // Another window may have settled the lock, and a loaded page then still has the words
-      const isOut = outgoing?.state === 'sent' && words !== '' && readReply(item).trim() === words.trim();
-      // A person found it there, from another browser. The server then keeps the answer and forgets the reply
-      const isFound = Boolean(lock?.replyId && !outgoing && answer && !wordsBeside(item, answer.text));
-      // An Undo that this window or the server still knows of. One in another window can have its answer any moment
-      const isAskedBack = lock?.step === 'back' && (outgoing?.id === lock.replyId || pressed.has(lock.replyId!));
-      if (isFound || (outgoing && lock?.step !== 'back' && (lock?.replyId === outgoing.id || isOut))) settle(item, words && wordsBeside(item, words));
-      // Until then it can still be coming from another window
-      else if (lock?.replyId && (isAskedBack || Date.now() - Date.parse(lock.at) > OLD_MS)) void askAgain(item, lock.replyId);
+/** The newest state, and when it came. */
+let latest: readonly CommsItem[] = [];
+let heardAt = 0;
+let isFollowing = false;
+let timer: ReturnType<typeof setTimeout> | undefined;
+
+function lookSoon(): void {
+  clearTimeout(timer);
+  if (isFollowing) timer = setTimeout(look, Date.now() - heardAt < HURRY_MS ? AGAIN_MS : SELDOM_MS);
+}
+
+/** Whether a reply is still open here that the page does not show by itself. Asks the server for it when it is time. */
+function isOpen(item: CommsItem): boolean {
+  if (busy.has(item.id)) return true;
+  const { outgoing } = item.linkedReply!;
+  const [lock, own] = [readReplyLock(item.id), readSentWords(item.id)];
+  // Two when another window went on with the conversation
+  const open = [...new Set([own?.id, lock?.replyId])].flatMap((id) => {
+    if (id === undefined) return [];
+    const held = lock?.replyId === id ? lock : null;
+    if (held?.step === 'back') return [{ id, isDue: true }];
+    if (outgoing?.id === id) {
+      letGo(item, id);
+      return [];
     }
-    if (outgoing) say(item, outgoing);
+    const age = ageOf(held?.at ?? own!.at);
+    // A press from here without an answer, one that was taken, or one from another window
+    return [{ id, isDue: own?.id !== id ? age > OLD_MS : (held !== null && !held.step) || age > OUT_MS }];
+  });
+  const due = open.find(({ isDue }) => isDue);
+  if (due) void askAgain(item, due.id);
+  return open.length > 0;
+}
+
+function look(): void {
+  clearTimeout(timer);
+  let isAnyOpen = false;
+  for (const item of latest) {
+    if (!item.linkedReply) continue;
+    if (isOpen(item)) isAnyOpen = true;
+    if (item.linkedReply.outgoing) say(item, item.linkedReply.outgoing);
   }
+  if (isAnyOpen) lookSoon();
+}
+
+/**
+ * Goes through a new state: settles what this browser was not sure of, and says what became of the replies. While
+ * something is open it looks again by itself, until the function it returns is called.
+ */
+export function followReplies(comms: readonly CommsItem[]): () => void {
+  latest = comms;
+  heardAt = Date.now();
+  isFollowing = true;
+  look();
+  // A press, or another window that is not sure of a reply
+  const unsubscribe = subscribeReplyLocks(lookSoon);
+  return () => {
+    isFollowing = false;
+    clearTimeout(timer);
+    unsubscribe();
+  };
 }

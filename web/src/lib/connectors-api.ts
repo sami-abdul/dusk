@@ -3,7 +3,7 @@ import { reach } from './reach';
 
 import type {
   ConnectorProbeResponse, ConnectorsOverviewResponse, ConnectorSetupResponse, ConnectRequest, ConnectResponse,
-  DismissNudgeResponse, OAuthStartResponse, ReplyFate, SignInStartResponse, SignInStatus, WorkspaceRoute, WorkspaceRouteMode,
+  DismissNudgeResponse, OAuthStartResponse, ReplyUndone, SignInStartResponse, SignInStatus, WorkspaceRoute, WorkspaceRouteMode,
 } from '@dusk/shared';
 
 async function connectorFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -47,16 +47,20 @@ export const connectorsApi = {
       method: 'POST', body: JSON.stringify(payload), signal,
     }),
 
-  /** With a `replyId` the server takes the reply and sends it a moment later. Outlook saves it as a draft at once. */
+  /**
+   * With a `replyId` the server takes the reply and sends it a moment later. Outlook saves it as a draft at once.
+   * `replaces`: the reply that came back and that this one takes the place of.
+   */
   confirmReply: (
-    id: string, payload: ReplyPayload, confirmationToken: string, { signal, ...more }: { replyId?: string; byAgent?: boolean; signal?: AbortSignal } = {}
+    id: string, payload: ReplyPayload, confirmationToken: string,
+    { signal, ...more }: { replyId?: string; byAgent?: boolean; replaces?: string; signal?: AbortSignal } = {}
   ) =>
     connectorFetch<{ taken?: boolean; draftSaved?: boolean }>(`/api/connectors/${encodeURIComponent(id)}/send`, {
       method: 'POST', body: JSON.stringify({ ...payload, ...more, confirmationToken, initiator: 'human', humanConfirmed: true }), signal,
     }),
 
   undoReply: (id: string, request: { commsId: string; replyId: string; didNotArrive?: boolean }, signal?: AbortSignal) =>
-    connectorFetch<{ fate: ReplyFate }>(`/api/connectors/${encodeURIComponent(id)}/send/undo`, { method: 'POST', body: JSON.stringify(request), signal }),
+    connectorFetch<ReplyUndone>(`/api/connectors/${encodeURIComponent(id)}/send/undo`, { method: 'POST', body: JSON.stringify(request), signal }),
 
   getOverview: () => connectorFetch<ConnectorsOverviewResponse>('/api/connectors'),
   /** The list of tools, each in its state, with the last scan of the computer Dusk runs on. */

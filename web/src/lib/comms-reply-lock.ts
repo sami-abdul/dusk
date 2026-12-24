@@ -1,3 +1,5 @@
+import { clearScopedDraft, readScopedDraft, scopedDraftKey, writeScopedDraft } from './draft-store';
+
 /**
  * A reply that this browser is not sure of: it is on its way, or nobody here knows whether it arrived. It cannot be
  * sent again from here until that is settled. The lock names the message it answers and nothing of the text, and every
@@ -66,6 +68,40 @@ export function unlockReply(itemId: string): void {
   changed();
 }
 
+/**
+ * A reply that this window sent, with its words, until the page shows what the server keeps of it. The other windows of
+ * the browser see its lock, and nothing of the text.
+ */
+export interface SentWords {
+  id: string;
+  text: string;
+  at: string;
+  /** An agent wrote them. */
+  byAgent?: boolean;
+  /** The reply that came back and that this one takes the place of. */
+  replaces?: string;
+}
+
+const wordsKey = (itemId: string) => scopedDraftKey('global', 'comms-reply-sent', itemId);
+
+/** The same text as long as nothing changes. Empty when there are none. */
+export const sentWordsMark = (itemId: string): string => readScopedDraft(wordsKey(itemId), '')?.value ?? '';
+
+export function readSentWords(itemId: string): SentWords | null {
+  try {
+    return JSON.parse(sentWordsMark(itemId)) as SentWords;
+  } catch {
+    return null;
+  }
+}
+
+export function keepSentWords(itemId: string, words: SentWords | null): void {
+  if (words) writeScopedDraft(wordsKey(itemId), JSON.stringify(words), '');
+  else clearScopedDraft(wordsKey(itemId));
+  changed();
+}
+
+/** Calls back with every change of a lock in this browser, and of the words that this window sent. */
 export function subscribeReplyLocks(listener: () => void): () => void {
   if (typeof window === 'undefined' || !window.addEventListener) return () => {};
   listeners.add(listener);
