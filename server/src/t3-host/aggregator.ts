@@ -6,7 +6,7 @@ import { classifyWorkspace, isExcludedThreadTitle } from '../config.js';
 import type { GroupOf } from '../contexts/grouping.js';
 import { cardsForView, isHidden, outsideHidden } from '../contexts/service.js';
 import type { Store } from '../db.js';
-import type { PullSight } from '../pulls/types.js';
+import type { KnownPulls } from '../pulls/known-pulls.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, T3Project, Workstream } from '../types.js';
 import type { T3HostAdapter } from './adapter.js';
 import { alertInfo, isHostAlert, type AlertInfo } from '@dusk/shared/alerts';
@@ -150,7 +150,7 @@ export type LiveThread = Pick<Workstream, 'threadId' | 'title' | 'workspace' | '
   /** This device's own T3, whose threads the store also lists when something reads its history. */
   isThisDevice: boolean;
 };
-/** One machine's threads, as setup's import preview reads them. */
+/** One machine's threads, as setup's read of the plans and the search for workstreams take them. */
 export interface MachineThreadList {
   environmentId: string;
   label: string;
@@ -609,8 +609,8 @@ export class EnvironmentAggregator {
   onChanged?: () => void;
   /** Called when `workLists` says something else, also of an agent's own threads, which no card is about. */
   onWork?: () => void;
-  /** Called with how a machine's T3 saw the pull requests that it just spoke of, by their IDs. */
-  onPulls?: (environmentId: string, sights: ReadonlyMap<string, PullSight>) => void;
+  /** Hears how the T3 of each machine sees the pull requests on its threads. */
+  pulls?: Pick<KnownPulls, 'hear' | 'forget'>;
   /** Called when T3 no longer waits for an answer to a question and did not say how that ended. */
   onUnclear?: (environmentId: string, threadId: string, requestId: string, itemId: string | null) => void;
   /** Files again the asks that wait for the history reader. */
@@ -664,7 +664,7 @@ export class EnvironmentAggregator {
     // One that is paired again counts as heard, so its work has to stay until the new connection sends its list.
     if (prior && prior.adapter !== adapter) adapter.work.goOnFrom(prior.adapter.work);
     adapter.onWork = () => this.onWork?.();
-    adapter.work.onPulls = (sights) => this.onPulls?.(adapter.host.id, sights);
+    adapter.work.onPulls = (sights) => this.pulls?.hear(adapter.host.id, sights);
     this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [],
       projects: prior?.projects ?? new Map(), plans: prior?.plans ?? [], settings: prior?.settings ?? null,
       plansAt: prior?.plansAt ?? 0, heardAt: prior?.heardAt ?? -Infinity, listed: prior?.listed ?? false, back: prior?.back });
@@ -683,6 +683,7 @@ export class EnvironmentAggregator {
   /** A machine taken out of Connections takes its cards off the list. Closed says why. */
   remove(id: string) {
     this.cards.remove(id);
+    this.pulls?.forget(id);
     clearTimeout(this.hosts.get(id)?.back?.ends);
     this.hosts.delete(id);
   }
@@ -914,7 +915,14 @@ export class EnvironmentAggregator {
       const latest = latestRun(state);
       // A question the agent went on after before a person connected this machine is an old one, read by the old rule.
       const atFirst = { ...state.evidence, doneRuleFrom: Math.max(doneRuleFrom, time(host.adapter.host.addedAt)) };
-      const passed = (ask: AskInput) => ask.kind === 'closing' && !this.asks.get(ask.id) && openClosingAsk(atFirst)?.id !== ask.askId;
+      // So is one with a message after it that was a question here before it could not be read any more: that one took its place.
+      const unreadAfter = (ask: AskInput) => {
+        const { marks } = state.evidence;
+        return marks.slice(marks.findIndex((m) => m.id === ask.askId) + 1).filter((m) => m.unread);
+      };
+      const replaced = (ask: AskInput) => unreadAfter(ask).some((m) => this.asks.get(`${scoped(environmentId, threadId)}/${m.id}`));
+      const passed = (ask: AskInput) => ask.kind === 'closing' && !this.asks.get(ask.id) &&
+        (openClosingAsk(atFirst)?.id !== ask.askId || replaced(ask));
       const isPutAway = (id: string) => this.cards.isPutAway(id);
       const found = liveAsks(host.adapter, state, isPutAway).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
@@ -1019,8 +1027,10 @@ export class EnvironmentAggregator {
         // again only when all the answer was is a message of the ask's own moment that reached this
         // inbox after the ask, and the read lists that very message before it. A question or an approval
         // opens again however it ended, once T3 says that it waits for an answer to it anew.
+        // One with a message after it that cannot be read stays closed: that message may have replaced it.
         const reopen = ask.kind === 'request' ? state.again.delete(ask.askId)
-          : fresh && (ask.kind === 'closing' || ask.kind === 'plain' || (ask.kind === 'failed' && !isPlaceholder(ask)));
+          : fresh && (ask.kind === 'closing' || ask.kind === 'plain' || (ask.kind === 'failed' && !isPlaceholder(ask))) &&
+            !unreadAfter(ask).length;
         this.asks.record(ask, reopen, first(ask.askId));
       };
       for (const ask of others) if (found.includes(ask)) record(ask);
@@ -1366,9 +1376,10 @@ export class EnvironmentAggregator {
     return thread && { thread, machine: adapter!.host.name };
   }
 
-  /** Whether the T3 of a connected machine looks at this pull request again and again. */
-  followsPull(id: string): boolean {
-    return [...this.hosts.values()].some(({ adapter }) => adapter.host.enabled && adapter.connectedSince !== null && adapter.work.follows(id));
+  /** Whether this machine is connected and its T3 looks at this pull request again and again. */
+  followsPull(environmentId: string, id: string): boolean {
+    const adapter = this.hosts.get(environmentId)?.adapter;
+    return adapter !== undefined && adapter.host.enabled && adapter.connectedSince !== null && adapter.work.follows(id);
   }
 
   /** What a thread is called and the project that it is in, as its machine says now. */
@@ -1488,6 +1499,24 @@ export class EnvironmentAggregator {
   }
 
   /**
+   * On how many threads an agent wrote something since the person's last message that cannot be read, so that a
+   * question may be missing. The history reader counts those of this computer itself, and its number, `byReader`, is
+   * the one that counts for them. That the person wrote can stand in T3's list alone, when so much followed that no
+   * read holds their message.
+   */
+  private threadsUnread(byReader: number, hiddenGroups: ReadonlySet<string>): number {
+    const own = byReader || localHistoryState(this.config) === 'readable' ? this.config.t3EnvironmentId : null;
+    const groupOf = this.groups();
+    return byReader + [...this.hosts].filter(([id, { adapter }]) => id !== own && adapter.host.enabled)
+      .flatMap(([id, { threads }]) => [...threads.values()].filter((state) => {
+        const { marks, humanAt } = state.evidence;
+        const last = marks.findLastIndex((m) => m.unread);
+        return last >= 0 && last > marks.findLastIndex((m) => m.human) && marks[last].at >= humanAt &&
+          !isHidden(this.place(id, state, groupOf), hiddenGroups);
+      })).length;
+  }
+
+  /**
    * Adds what every machine reports to a snapshot of the local store. `base` already leaves hidden
    * groups out, so the live rows leave them out too. Otherwise a hidden thread would pass for one
    * the store has not read yet, and come straight back.
@@ -1568,9 +1597,12 @@ export class EnvironmentAggregator {
     // The history reader lists the projects of this computer alone, and a thread starts in those through the `t3` command.
     const projects = [...(active && !local?.startsThreads ? base.projects : []),
       ...outsideHidden(this.projects(), hiddenGroups)];
+    const threadsUnread = this.threadsUnread(base.t3Coverage?.threadsUnread ?? 0, hiddenGroups);
+    const read = base.t3Coverage ?? { threadsScanned: 0, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 0 };
+    const t3Coverage = threadsUnread ? { ...read, incomplete: true, threadsUnread } : base.t3Coverage;
     // The machines' lists ride along for the browser. They are not part of the stored snapshot type.
     const result = {
-      ...base, counts, contextVisibility, cards: [...cards, ...added], workstreams: [...workstreams, ...streams],
+      ...base, t3Coverage, counts, contextVisibility, cards: [...cards, ...added], workstreams: [...workstreams, ...streams],
       activeRunsByThread, projects,
       environments: feed.environments, environmentProviders: feed.providers, environmentSubscriptions: feed.subscriptions,
     };

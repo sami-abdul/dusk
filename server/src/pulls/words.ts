@@ -11,3 +11,9 @@ export const lineOf = (text: string | null | undefined, max = 200): string | nul
 export function webUrl(url: unknown): string | null {
   return typeof url === 'string' && url.length <= 2_000 && /^https?:\/\/[^\s/]/i.test(url) && !/\s/.test(url) ? url : null;
 }
+
+/** A moment, always written in the same way, so that two of them compare as text. Null for what is none. */
+export function momentOf(at: unknown): string | null {
+  const ms = typeof at === 'string' ? Date.parse(at) : NaN;
+  return Number.isNaN(ms) ? null : new Date(ms).toISOString();
+}

@@ -529,7 +529,7 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
     return { statusCode: 201, body: '', headers: {} };
   });
   const none = path.join(path.dirname(dbPath), 'none');
-  const { app, store, sync, environments } = await createApp({ dbPath, disableTimer: true, fastWatchIntervalMs: watchMs, configOverride: {
+  const { app, store, sync, environments, pulls } = await createApp({ dbPath, disableTimer: true, fastWatchIntervalMs: watchMs, configOverride: {
     t3EnvironmentId: 'this-device', t3DataDir: none, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
     vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none, quietHours: { enabled: false, start: '22:00', end: '08:00', timezone: null }, ...config,
   } });
@@ -566,5 +566,5 @@ export async function dusk(t3: Machine | null, dbPath = database(), config: Part
       message, clientRequestId: randomUUID(), expectedAskMessageId: card.askMessageId });
     return [sent.status, sent.body.error];
   };
-  return { app, store, sync, environments, call, board, feed, threads, cards, asks, shows, alerts, answer, close, dbPath };
+  return { app, store, sync, environments, pulls, call, board, feed, threads, cards, asks, shows, alerts, answer, close, dbPath };
 }

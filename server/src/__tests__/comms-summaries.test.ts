@@ -740,7 +740,10 @@ describe('how often a plan is asked', () => {
     expect(asked.map(({ conversations }) => conversations[0].messages[0].name)).toEqual(all.slice(0, 5).map(({ contact }) => contact));
     for (let run = 0; run < 7; run++) await summarize();
     expect(asked).toHaveLength(40);
-    expect((await summarize()).run).toMatchObject({ status: 'ok', summary: 'No new summary. No more for now: 40 a day is the limit.' });
+    const full = await summarize();
+    expect(full.run).toMatchObject({ status: 'ok', summary: 'No new summary. No more for now: 40 a day is the limit.' });
+    // So "Tidy now" does not say that there was nothing to tidy.
+    expect(full).toMatchObject({ did: '', unfinished: 'No more for now: 40 a day is the limit.' });
     // The limit is no news to someone who hid everybody who waits.
     hidden = ['studio'];
     expect((await summarize()).run.summary).toBe('No new summary.');

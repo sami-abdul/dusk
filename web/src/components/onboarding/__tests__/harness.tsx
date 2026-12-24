@@ -19,11 +19,12 @@ export interface Mounted {
 
 const roots: Root[] = [];
 
-export async function mount(render: () => ReactNode): Promise<Mounted> {
+/** `inside` picks what of it lives as well, with a state of its own. */
+export async function mount(render: () => ReactNode, inside: (view: ReactNode) => ReactNode = () => null): Promise<Mounted> {
   let latest: ReactNode = null;
   function Capture() {
     latest = render();
-    return null;
+    return inside(latest);
   }
   const root = createRoot({
     nodeType: 1,
@@ -167,13 +168,13 @@ export async function press(
  * A fake element for event targets: `closest` answers from a fixed list of matching selectors. `main` is a step's own
  * button, `picked` the card of the plan that is picked.
  */
-export function target(kind: 'button' | 'main' | 'picked' | 'input' | 'none'): { closest: (selector: string) => unknown } {
+export function target(kind: 'button' | 'main' | 'picked' | 'input' | 'textarea' | 'none'): { closest: (selector: string) => unknown } {
   return {
     closest: (selector: string) => {
       if (kind === 'main' && selector === '[data-onb-continue]') return {};
       if (kind === 'picked' && selector === '[data-plan][aria-checked="true"]') return {};
       if (['button', 'main', 'picked'].includes(kind) && selector.includes('button')) return {};
-      if (kind === 'input' && selector.includes('input')) return {};
+      if ((kind === 'input' || kind === 'textarea') && selector.split(', ').includes(kind)) return {};
       return null;
     },
   };
