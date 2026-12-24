@@ -97,7 +97,7 @@ Dusk has no server of its own and counts nothing about you. Something leaves you
 sh ~/dusk/scripts/update.sh
 ```
 
-It says what is new and asks before it goes on. It tries the new version on a copy of your inbox, and then changes over in a few seconds. When the new version does not start, the old one comes back by itself.
+It says what is new and asks before it goes on. It tries the new version on a copy of your inbox, and then changes over in a few seconds. An open page follows by itself. When the new version does not start, the old one comes back by itself.
 
 If you got the new version as a file, name it: `sh ~/dusk/scripts/update.sh ~/Downloads/dusk.tar.gz`. **Settings** says under **About** which version you have.
 

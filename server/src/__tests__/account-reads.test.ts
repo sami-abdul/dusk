@@ -580,7 +580,7 @@ describe('a read through the GitHub CLI', () => {
     const pid = Number(fs.readFileSync(pidFile, 'utf8'));
     expect(() => process.kill(pid, 0)).not.toThrow();
     stop.abort();
-    expect((await answer)?.status).not.toBe(200);
+    await expect(answer).rejects.toBe(stop.signal.reason);
     expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
   });
 });

@@ -1312,7 +1312,7 @@ describe('Slack catch-up', () => {
 
   it('replays a history gap when an abort discards a completed page', async () => {
     const { messageReaders } = await import('../linked-accounts/messages.js');
-    const { slack: read } = messageReaders(() => 1).readers;
+    const { slack: read } = messageReaders(() => 1);
     let burst = false;
     const pass = (cancel = false) => {
       const controller = new AbortController();
