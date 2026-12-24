@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { T3_DOWNLOAD } from '@dusk/shared/types';
 import { T3_PROFILE_MISMATCH } from '../config.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -25,5 +26,9 @@ describe('The README and the pages behind it', () => {
 
   it('have the words that the app sends a person to', () => {
     expect(read('README.md')).toContain(/"([^"]+)"/.exec(T3_PROFILE_MISMATCH)![1]);
+  });
+
+  it('send a person to the same page for T3 Code as setup does', () => {
+    for (const page of ['README.md', 'docs/t3.md']) expect(read(page), page).toContain(T3_DOWNLOAD);
   });
 });

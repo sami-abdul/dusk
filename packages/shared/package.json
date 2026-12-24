@@ -101,6 +101,10 @@
     "./markdown": {
       "types": "./dist/markdown.d.ts",
       "default": "./dist/markdown.js"
+    },
+    "./when-needed": {
+      "types": "./dist/when-needed.d.ts",
+      "default": "./dist/when-needed.js"
     }
   },
   "scripts": {

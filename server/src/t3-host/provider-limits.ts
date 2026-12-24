@@ -102,6 +102,9 @@ const providerEntry = z.object({
   }).optional(),
 });
 
+/** Whether T3 has yet to look at this plan, as in its first seconds, so that it does not know who is signed in. See `installed` below. */
+export const unread = (plan: T3ProviderLimits) => plan.status === 'warning' && plan.installed === undefined;
+
 /** Reads the providers out of a `server.getConfig` answer. A provider T3 sent in another shape is left out. */
 export function parseProviderLimits(raw: unknown): T3ProviderLimits[] {
   const providers = z.object({ providers: z.array(z.unknown()).max(200) }).safeParse(raw);

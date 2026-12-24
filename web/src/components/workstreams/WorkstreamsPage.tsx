@@ -202,6 +202,8 @@ export function WorkstreamsPage({
   const looking = lookingWords(answer.finding);
   /** Nothing was found so far, in any group. */
   const nothing = answer.workstreams.length === 0 && answer.groups.every(({ loose }) => loose.tasks + loose.pullRequests === 0);
+  /** Then an empty page asks for no thread in it. */
+  const noT3 = answer.finding.reason === 'no_t3';
 
   const row = chosen?.kind === 'work' ? shown.rows.find(({ id }) => id === chosen.id) : undefined;
   const group = chosen?.kind === 'group' ? shown.groups.find(({ id }) => id === chosen.id) : undefined;
@@ -925,8 +927,8 @@ export function WorkstreamsPage({
               tone="quiet"
               title={gone.length > 0 ? 'No workstream is left' : 'No workstreams yet'}
               line={gone.length > 0 ? 'What you dismissed stands below. New work comes up here on its own.' : answer.tools.configured.length > 0
-                ? 'Start a thread in T3, or an issue or a pull request, and your work comes up here.'
-                : 'Start a thread in T3, or connect GitHub, Linear or Plane, and your work comes up here.'}
+                ? `Start ${noT3 ? '' : 'a thread in T3, or '}an issue or a pull request, and your work comes up here.`
+                : `${noT3 ? 'Connect' : 'Start a thread in T3, or connect'} GitHub, Linear or Plane, and your work comes up here.`}
             >
               {answer.tools.configured.length === 0 && onOpenConnectors && (
                 <Button type="button" size="default" variant="primary" leadingIcon={Plug} onClick={() => onOpenConnectors(null)}>Connect a tool</Button>

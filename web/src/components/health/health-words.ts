@@ -183,8 +183,8 @@ function machinesHeadline({ machines }: T3Health): HealthHeadline {
 
 /**
  * How things stand, in one sentence. Null while something needs a look, because the list says it then.
- * That everything works is said only when T3 is connected on every machine, the page hears the
- * server and the last check is recent. Why it does not hear the server is for the line on top of the app.
+ * That everything works is said only when T3 is connected on every machine, or was never on this
+ * computer, the page hears the server and the last check is recent. Why it does not hear the server is for the line on top of the app.
  */
 export function healthHeadline({ t3, entries, lostSince, syncedAt, stale, nowMs = Date.now() }: {
   t3: T3Health | undefined;
@@ -200,13 +200,14 @@ export function healthHeadline({ t3, entries, lostSince, syncedAt, stale, nowMs 
   if (lostSince !== null) {
     return { kind: 'lost', title: `This is how it was at ${clockWords(lostSince, nowMs)}`, line: `The page looks again as soon as ${name} answers.` };
   }
-  if (t3?.state !== 'connected') return quietWords(t3);
+  if (t3?.state !== 'connected' && t3?.state !== 'absent') return quietWords(t3);
   if (stale) {
     const ago = agoWords(syncedAt, nowMs);
     return ago
       ? { kind: 'stale', title: `Last checked ${ago}`, line: 'What you see may be out of date. Press Check now.' }
       : { kind: 'connecting', title: 'Checking for the first time', line: 'This can take up to a minute.' };
   }
+  if (t3.state === 'absent') return { kind: 'ok', title: 'Everything works', line: `${name} runs without T3 Code. Connect it, and your agents show up too.` };
   return machinesHeadline(t3);
 }
 

@@ -52,6 +52,7 @@ describe('asking the plan that the person picked', () => {
   });
 
   it.each<[string, Partial<PlanAsking>, object]>([
+    ['there is no T3 to have one', { sorter: () => ({ plan: null, why: 'no_t3' }) }, { reason: 'no_t3', note: 'There is no T3 on this computer, so no plan sorts your work.' }],
     ['none is picked', { sorter: () => ({ plan: null, why: 'no_plan' }) }, { reason: 'no_plan', note: 'No plan is picked to sort your work.' }],
     ['the person did not agree', { sorter: () => ({ plan: null, why: 'not_agreed' }) }, { reason: 'not_agreed', note: 'Your plan sorts your work as soon as you agree to it in Settings.' }],
     ['tidying is off', { sorter: () => ({ plan: null, why: 'off' }) }, { reason: 'off', note: 'Tidying is off, so no plan sorts your work.' }],

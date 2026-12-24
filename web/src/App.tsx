@@ -50,12 +50,14 @@ import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { BACK, useBackLayer } from '@/hooks/useBackLayer';
 import { useChosenInSight } from '@/hooks/useChosenInSight';
+import { useDayClock } from '@/hooks/useDayClock';
 import { useElementHeight } from '@/hooks/useElementHeight';
 import { useLock } from '@/hooks/useLock';
 import { usePhoneLayout } from '@/hooks/usePhoneLayout';
 import { useFinger } from '@/hooks/useMediaQuery';
 import { useRefusal } from '@/hooks/useRefusal';
 import { useRenewedAlerts } from '@/hooks/useRenewedAlerts';
+import { useT3Arrival } from '@/hooks/useT3Arrival';
 import { ApiError, api, failureText, isValidDashboardSnapshot } from '@/lib/api';
 import { useAgainWhenBack, useAway } from '@/lib/away';
 import { noticesWithRoom, openCardsWith, takeBackLast } from '@/lib/card-moves';
@@ -407,6 +409,7 @@ export function App() {
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
   const onboarding = useOnboardingController({ enabled: letIn });
   const onboardingOpen = onboarding.mode !== null;
+  useT3Arrival(snapshot?.t3, onboardingOpen);
   // Suggestions to connect a tool an inbox card mentions (Phase 4), loaded while cards can be open.
   const connectorNudges = useConnectorNudges(
     letIn && (view === 'inbox' || view === 'workstreams'),
@@ -893,11 +896,7 @@ export function App() {
   }, [snapshot]);
   const groupRow = useChosenInSight(groupTabs.find(({ value }) => value === workspaceFilter)?.value, groupTabs);
 
-  const [clockMs, setClockMs] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setClockMs(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const clockMs = useDayClock();
 
   const railBadges = useMemo(
     () => computeRailBadges(snapshot, workspaceFilter, clockMs),
@@ -1521,7 +1520,6 @@ export function App() {
                   <ShortcutsModal
                     open={shortcutsOpen}
                     card={view === 'inbox' ? snapshot.cards.find(({ id }) => id === selectedCardId) : null}
-                    trackers={snapshot.trackers}
                     onClose={() => setShortcutsOpen(false)}
                   />
                 </Suspense>
