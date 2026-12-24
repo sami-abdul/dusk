@@ -27,11 +27,14 @@ const rows = (items: Record<number, object> = {}, needed?: NeedsOperatorItem['ne
 } as unknown as InboxCard);
 
 describe('the rows that the words of the person change', () => {
-  /** Whether the caret stands in the field of one of the rows. */
+  /** Whether the caret stands in the field of one of the rows, or the keyboard is at any of its buttons. */
   let typing = false;
+  let picked = false;
   let waiting: WaitingRows;
   let root: Root;
-  const panel = { current: Object.assign(new EventTarget(), { querySelector: (what: string) => (what === 'textarea:focus' && typing ? {} : null) }) as unknown as HTMLElement };
+  const panel = { current: Object.assign(new EventTarget(), {
+    matches: () => false, querySelector: (what: string) => ((what === 'textarea:focus' && typing) || (what === ':focus-visible' && picked) ? {} : null),
+  }) as unknown as HTMLElement };
   function Panel({ now }: { now: ReturnType<typeof rows> }) {
     waiting = useWaitingRows('card-1', now, panel);
     return null;
@@ -44,7 +47,7 @@ describe('the rows that the words of the person change', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('window', Object.assign(new EventTarget(), { HTMLIFrameElement: class {}, matchMedia: () => ({ matches: true }) }));
     vi.stubGlobal('document', { hasFocus: () => true });
-    typing = hand.here = hand.menu = false;
+    typing = picked = hand.here = hand.menu = false;
     root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
     await receive(rows());
   });
@@ -109,6 +112,17 @@ describe('the rows that the words of the person change', () => {
     hand.menu = false;
     await receive(rows({ 0: words }, tuesday));
     expect([[...waiting.settled], moved(now)]).toEqual([[], '2026-12-29']);
+  });
+
+  it('know whether somebody is at the questions, and take what a tap leaves behind for nobody', () => {
+    expect(waiting.isThere()).toBe(false);
+    for (const at of [() => (hand.here = true), () => (hand.menu = true), () => (typing = true), () => (picked = true)]) {
+      at();
+      expect(waiting.isThere()).toBe(true);
+      typing = picked = hand.here = hand.menu = false;
+    }
+    // The focus that stays on a button after a tap is not one that shows.
+    expect(waiting.isThere()).toBe(false);
   });
 
   it('show the day of a "Not now" with the press on it, also below the pointer', async () => {

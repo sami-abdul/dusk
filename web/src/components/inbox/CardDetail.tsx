@@ -27,7 +27,7 @@ import { SideCardHead } from '@/components/inbox/SideCardHead';
 import { fieldIn, fieldKeeper, footIn, placeKeeper, showSent, whatIsAsked } from '@/components/inbox/place-keeper';
 import { askedNow, hasMultipleDecisionAsksInPlay, holdsWork } from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
-import { atQuestions, useSteadyAsk } from '@/components/decision/useSteadyAsk';
+import { useSteadyAsk } from '@/components/decision/useSteadyAsk';
 import { InTheBrowser } from '@/components/inbox/InTheBrowser';
 import { ApprovalRequestBanner, parseT3Approval } from '@/components/inbox/ApprovalRequestBanner';
 import { AnswerInT3, asksInT3, questionOf, T3Question } from '@/components/inbox/T3Question';
@@ -315,7 +315,8 @@ export function CardDetail({
     // While the machine is away the reads fail, and the page says why. As soon as it is back they work again.
     void refreshTimeline();
   }, [stale, refreshTimeline]);
-  const atWork = useRef<() => boolean>(() => false);
+  const atWork = useRef<(waits: boolean) => boolean>(() => false);
+  const atQuestions = useRef<() => boolean>(() => false);
   const { ask, reads } = useSteadyAsk(card, atWork);
   const decision = useDecisionDraft(useAnswersOnTheirWay(ask));
   const outbox = useOutbox(card, decision);
@@ -330,9 +331,9 @@ export function CardDetail({
     };
   }, []);
 
-  // A refused answer shows the questions as they are now.
-  atWork.current = () => !outgoing().some(({ cardId, stopped }) => cardId === card.id && stopped) &&
-    (decision.draft.reopened.length > 0 || Object.values(decision.draft.rows).some(holdsWork) || atQuestions(detailRef.current));
+  // A refused answer shows the questions as they are now. While the place of the buttons waits, nothing there can change under a hand.
+  atWork.current = (waits) => !outgoing().some(({ cardId, stopped }) => cardId === card.id && stopped) &&
+    (decision.draft.reopened.length > 0 || Object.values(decision.draft.rows).some(holdsWork) || (!waits && atQuestions.current()));
 
   const siblingAskSummaries = useMemo(() => {
     if (!card.threadId) return [];
@@ -921,6 +922,7 @@ export function CardDetail({
       phone={phone}
       inTalk={tight}
       sendSlot={sendSlot}
+      isThere={atQuestions}
     />
   );
   const onSent = (row: Element): boolean => {

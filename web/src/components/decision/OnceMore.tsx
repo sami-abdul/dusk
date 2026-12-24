@@ -3,7 +3,7 @@ import type { Once } from './logic';
 import { RowButton } from './RowButton';
 
 /** Why an answer asks for a second press. */
-const WHY: Record<Once, string> = {
+export const WHY_ONCE_MORE: Record<Once, string> = {
   outside: 'This reaches people outside.',
   final: 'This cannot be taken back.',
   unsure: 'This may reach people outside, or cannot be taken back.',
@@ -31,7 +31,7 @@ export function OnceMore({ once, quote, says, rides, roomy, second }: OnceMorePr
   );
   return (
     <div role="alert" data-once={once} className={cn('mt-2 rounded-[10px] bg-[var(--u-high-soft)] px-3 py-2 text-[var(--ink)]', roomy ? 'text-[13.5px] leading-[20px]' : 'text-[12.5px] leading-[19px]')}>
-      <p className="font-[580] text-[var(--u-high-ink)]">{WHY[once]}</p>
+      <p className="font-[580] text-[var(--u-high-ink)]">{WHY_ONCE_MORE[once]}</p>
       {quote && pair('The agent wrote', `“${quote}”`)}
       {pair('You answer', `“${says}”`)}
       {rides && pair('With it', rides)}

@@ -141,7 +141,7 @@ describe('Lines with the numbers of the items', () => {
     kind: 'ask' as const, number, oneOfSeveral: true, about: '', quote: ask, open: true, answers: [], default: null, brings: [], missing: null, priority: 'normal' as const, ...more,
   } });
 
-  it('goes by the words of the agent where an answer names its item by them, as Dusk writes it for one without a number of its own', () => {
+  it('goes by the words of the agent where an answer names its item by them, as it goes out for one without a number of its own', () => {
     const [COLOUR, DAY] = ['Which "main" colour should the hall get, now that the old paint is off and the new one is on its way to the shop?', 'Which day for the workshop?'];
     const there = [readAs('The colour of the hall', null, { quote: COLOUR }), readAs('The day', null, { quote: DAY }), readAs('The seats', 3, { sharesNumber: true, quote: 'How many?', nth: 2 })];
     const names = there.map((one, index) => itemPrefix(one, index, true));

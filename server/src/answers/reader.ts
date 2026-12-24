@@ -213,6 +213,11 @@ const keptWords = (text: string) => safeWords(beginning(ownWords(text), REMEMBER
 /** Words that name `to` as the ask that they are for, as that one takes them. */
 const asItsOwn = ({ isElsewhere, ...words }: PersonsWords): PersonsWords => (isElsewhere ? { ...words, isForIt: true } : words);
 
+/** Whether a message was only pressed: each item that it says something of has the choice of a button, or a day from "Not now", which has no words. */
+const isPressOnly = (items: Reading['items']) => {
+  const said = Object.values(items).filter(({ settled }) => settled !== 'no');
+  return said.length > 0 && said.every(({ settled, words, choice }) => choice !== undefined || (settled === 'moved' && !words));
+};
 /** What was read of a message whose whole text is not at hand any more. */
 const quotesOf = (items: Reading['items']) => [...new Set(Object.values(items).map((verdict) => verdict.words).filter(Boolean))].join(' ');
 
@@ -402,7 +407,7 @@ export class AnswerReader {
     const isNew = (id: string | undefined) => known.every((one) => one.id !== id);
     // After a start of this server only what was read is still there, and what closed the card.
     for (const { messageId: id, writtenAt, items, state } of this.readings.ofAsk(threadId ?? '', askMessageId ?? '')) {
-      if (state !== 'gone' && isNew(id)) all.push({ id, at: Date.parse(writtenAt), text: quotesOf(items) });
+      if (state !== 'gone' && isNew(id) && (withPresses || !isPressOnly(items))) all.push({ id, at: Date.parse(writtenAt), text: quotesOf(items) });
     }
     const by = closedByWords({ metadata });
     if (by && isNew(by.said)) all.push({ id: by.said ?? '', at: closedAt({ metadata, resolvedAt }), text: by.words });

@@ -4,9 +4,9 @@ import { mayGo, watchCard } from '@/lib/still-open';
 import { settledByWords, type RowModel } from './logic';
 
 const FOLD: KeyframeAnimationOptions = { duration: 160, easing: 'cubic-bezier(0.2, 0, 0, 1)' };
-/** Whether the keyboard is at a row. A tap leaves the focus there as well, but nobody sees that or waits for anything there. */
-const isPicked = (row: Element | null) =>
-  document.hasFocus() && row !== null && (row.matches(':focus-visible') || row.querySelector(':focus-visible') !== null);
+/** Whether the keyboard is at a row, or at any part. A tap leaves the focus there as well, but nobody sees that or waits for anything there. */
+const isPicked = (part: Element | null) =>
+  document.hasFocus() && part !== null && (part.matches(':focus-visible') || part.querySelector(':focus-visible') !== null);
 
 /** Whether somebody types in one of the rows. A change in any row would push the field away from the caret. */
 const isTyping = (panel: Element | null) => document.hasFocus() && panel?.querySelector('textarea:focus') != null;
@@ -30,6 +30,8 @@ export interface WaitingRows {
   shown: (row: RowModel) => RowModel;
   /** The next day of this row shows at once, because the person pressed Undo there. */
   movesNow: (index: number) => void;
+  /** Whether somebody is at the questions right now: with the pointer, a finger or the keyboard, or in the menu of one. */
+  isThere: () => boolean;
 }
 
 /**
@@ -60,8 +62,9 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
   const heights = useRef(new Map<number, number>());
   const rowOf = (index: number) => panel.current?.querySelector<HTMLElement>(`[data-decision-row][data-index="${index}"]`) ?? null;
 
+  const isHeld = () => hand.current !== null && (hand.current.here() || isTyping(panel.current) || hasOpenMenu(panel.current));
   const fold = () => {
-    const held = hand.current !== null && (hand.current.here() || isTyping(panel.current) || hasOpenMenu(panel.current));
+    const held = isHeld();
     const isFree = ({ index }: RowModel) => !held && !isPicked(rowOf(index));
     const due = rows.filter((row) => {
       const before = days.get(row.index);
@@ -124,5 +127,6 @@ export function useWaitingRows(cardId: string, rows: RowModel[], panel: RefObjec
     moves: new Set(rows.filter(isMove).map(({ index }) => index)),
     shown: (row) => (isMove(row) ? { ...row, deadline: days.get(row.index)!.deadline, moved: days.get(row.index)!.moved } : row),
     movesNow: (index) => void undone.current.add(index),
+    isThere: () => isHeld() || isPicked(panel.current),
   };
 }

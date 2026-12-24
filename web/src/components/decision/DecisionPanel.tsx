@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { ChevronDown, Eye, ListChecks } from 'lucide-react';
@@ -43,6 +43,7 @@ import {
   type Answer,
   type RowModel,
 } from './logic';
+import { WHY_ONCE_MORE } from './OnceMore';
 import type { DecisionDraftState } from './useDecisionDraft';
 import { useWaitingRows } from './useWaitingRows';
 
@@ -87,6 +88,8 @@ export interface DecisionPanelProps {
    */
   inTalk?: boolean;
   sendSlot?: HTMLElement | null;
+  /** Gets how to ask whether somebody is at the questions right now, see `useWaitingRows`. */
+  isThere?: RefObject<() => boolean>;
 }
 
 /** The name of the button that takes every default, beside those of the rows. */
@@ -129,6 +132,7 @@ export function DecisionPanel({
   phone = false,
   inTalk = phone,
   sendSlot = null,
+  isThere,
 }: DecisionPanelProps) {
   const { rows, draft, pending, staleRows, selections, problems, setChoice, setText, setChanged, reopen, closeReopened, reviewLatest, selectSafe } = state;
   const multi = rows.length > 1;
@@ -151,6 +155,9 @@ export function DecisionPanel({
   const panelRef = useRef<HTMLElement | null>(null);
   /** The rows that the person's words settled, opened again or moved while somebody is at the panel. */
   const waiting = useWaitingRows(cardId, rows, panelRef);
+  useEffect(() => {
+    if (isThere) isThere.current = waiting.isThere;
+  });
   const waits = waiting.settled.size + waiting.opened.size + waiting.moves.size > 0;
   /** A row that still stands folded, as it stood. One that something is chosen for stands open. */
   const foldedStill = ({ index }: RowModel) => {
@@ -334,12 +341,14 @@ export function DecisionPanel({
 
   const sendLabel = sendSummary(selections.length, hasNote, fileCount);
   const sends = sendsWords(rows, selections, { hasNote, files: fileCount, lane });
-  const outcome = outcomeWords(rows, draft, { selections, problems }, staleRows);
+  /** A chosen answer that asks for a second press, while the list with its strip is folded. Then the row that sends says why. */
+  const outOfSight = folded && staleRows.length === 0 ? inView.map((row) => chosenPress(row, draft.rows[String(row.index)])?.once).find(Boolean) : undefined;
+  const outcome = outOfSight ? WHY_ONCE_MORE[outOfSight] : outcomeWords(rows, draft, { selections, problems }, staleRows);
   const canSend = !disabled && selections.length > 0 && problems.length === 0 && staleRows.length === 0;
   const chosen = alone && chosenPress(alone, draft.rows[String(alone.index)]);
-  /** The strip under the only question has the second press, so the row that sends is not there twice. */
+  /** The strip under the only question has the second press, so the row that sends is not there twice, unless the list is folded. */
   const asksOnce = Boolean(chosen?.once) && staleRows.length === 0;
-  const footer = hasChoices && !asksOnce;
+  const footer = hasChoices && (!asksOnce || folded);
 
   const sendNow = async (key: string, answers: DecisionSelection[]) => {
     setAtOnce(key);

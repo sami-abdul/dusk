@@ -17,6 +17,7 @@ import {
   goesAtOnce,
   hasMultipleDecisionAsksInPlay,
   isDraftEmpty,
+  isPending,
   isRowDefaultStale,
   isRowDraftStale,
   outcomeWords,
@@ -1071,6 +1072,12 @@ describe('a question that the plan read', () => {
     expect(left.rows).toEqual({ 1: { choice: null, text: '', changed: 'We take both.', baseAnsweredAt: null, baseAsk: 'Send Nora the text', baseContext: '' } });
     // The question is over with any other answer, and so is its text.
     expect(isDraftEmpty(withoutSent(draft, [selectionFor(rows[1], rows[1].presses[1], draft)], 'msg_1'))).toBe(true);
+
+    // While that answer is on its way the question folds like any other, and the text is no conflict with it.
+    const asTheyGo = (one: object) => buildRowModels(card(items, { metadata: { answeredDecisions: { askMessageId: 'msg_1', items: { 1: one }, revisions: {}, held: {} } } }))[1];
+    const going = asTheyGo({ choice: 'hold', text: '', answeredAt: '', onItsWay: true });
+    expect([isPending(going, left), rowDraftStaleReason(going, left.rows[1], false)]).toEqual([false, null]);
+    expect(rowDraftStaleReason(going, draft.rows[1], false)).toBe('revision');
 
     // The question has another time now, by the person's own press.
     const at = '2026-12-24T19:00:00.000Z';

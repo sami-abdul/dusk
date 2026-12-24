@@ -119,6 +119,14 @@ describe('the only question', () => {
     expect([selections(), hasAttr((await row(0)).view(), 'once')]).toEqual([[], false]);
   });
 
+  it('says so beside Send while the list with that strip is folded', async () => {
+    const { press, panel } = await questions(asked([LIVE]));
+    await press(0, 'offered:0');
+    expect(panel.markup()).not.toContain('data-decision-footer');
+    await act(async () => (byAttr(panel.view(), 'data-decision-fold') as unknown as { onClick: () => void }).onClick());
+    for (const one of ['data-decision-footer', 'This reaches people outside.', 'Sends “accept A, B and C”']) expect(panel.markup()).toContain(one);
+  });
+
   it('only chooses a yes that no plan has read, and says beside Send what goes out', async () => {
     const plain = { ask: 'Shall I email the three clients about the delay?', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null };
     const { press, sent, panel, row } = await questions(asked([plain]));
@@ -436,17 +444,21 @@ describe('a message that the plan still reads', () => {
   it('is waited for only a few seconds, and what comes later waits until the person has left the questions', async () => {
     vi.useFakeTimers({ now: Date.parse('2026-12-24T15:00:00.000Z') });
     let there = false;
+    /** Somebody answers already, and so has the buttons while a plan reads. */
+    let answers = false;
+    const waits = { askReadSince: '2026-12-24T15:00:00.000Z' };
     /** One card on the page, and the next forms it takes. */
-    const page = async (id: string) => {
-      const waits = { askReadSince: '2026-12-24T15:00:00.000Z' };
-      const seen = { card: asked([plain], { id, ...waits }) } as ReturnType<typeof useSteadyAsk> & { card: InboxCard; become: (items: NeedsOperatorItem[]) => Promise<void> };
+    const page = async (id: string, first: Partial<InboxCard> = waits) => {
+      const seen = { card: asked([plain], { id, ...first }) } as ReturnType<typeof useSteadyAsk> & {
+        card: InboxCard; become: (items: NeedsOperatorItem[], more?: Partial<InboxCard>) => Promise<void>;
+      };
       await mount(() => {
         const [, again] = useState(0);
-        seen.become = async (items) => {
-          seen.card = asked(items, { id });
+        seen.become = async (items, more = {}) => {
+          seen.card = asked(items, { id, ...more });
           await act(async () => again((count) => count + 1));
         };
-        Object.assign(seen, useSteadyAsk(seen.card, { current: () => there }));
+        Object.assign(seen, useSteadyAsk(seen.card, { current: (hidden) => answers || (!hidden && there) }));
         return null;
       });
       return seen;
@@ -468,5 +480,47 @@ describe('a message that the plan still reads', () => {
     there = true;
     await inTime.become([REVIEW]);
     expect([inTime.reads, inTime.ask]).toEqual([false, inTime.card]);
+
+    // Somebody who answers already has the buttons, so these stay also when the reading is quick.
+    const quick = await page('card-quick');
+    answers = true;
+    await quick.become([REVIEW]);
+    expect(quick.ask.items).toEqual([plain]);
+    answers = there = false;
+    await act(async () => vi.advanceTimersByTime(400));
+    expect(quick.ask).toBe(quick.card);
+
+    // A plan that begins to read takes no buttons away from somebody who is at them, also not once they have left.
+    const begins = await page('card-begins', {});
+    there = true;
+    await begins.become([plain], waits);
+    expect(begins.reads).toBe(false);
+    there = false;
+    await begins.become([plain], waits);
+    expect(begins.reads).toBe(false);
+    await begins.become([REVIEW]);
+    expect(begins.ask).toBe(begins.card);
+  });
+
+  it('is waited for no longer once somebody has answered on the card, so nobody is asked twice', async () => {
+    vi.useFakeTimers({ now: Date.parse('2026-12-24T15:00:00.000Z') });
+    const id = 'card-answered';
+    const answer = (more: object) => ({ metadata: { answeredDecisions: { askMessageId: 'msg_1', items: { 1: { choice: 'override', text: 'blue', answeredAt: '2026-12-24T15:01:00.000Z', ...more } }, revisions: { 1: '2026-12-24T15:01:00.000Z' } } } });
+    let card = asked([plain, plain], { id });
+    let steady!: ReturnType<typeof useSteadyAsk>;
+    let again!: (count: (before: number) => number) => void;
+    await mount(() => {
+      [, again] = useState(0);
+      steady = useSteadyAsk(card, { current: () => true });
+      return null;
+    });
+    const become = async (more: Partial<InboxCard>) => { card = asked([REVIEW, plain], { id, ...more }); await act(async () => again((count) => count + 1)); };
+    await become({});
+    expect(steady.ask.items).toEqual([plain, plain]);
+    // What words settled waits like the reading itself, and a press does not.
+    await become(answer({ by: 'words' }));
+    expect(steady.ask.items).toEqual([plain, plain]);
+    await become(answer({}));
+    expect(steady.ask).toBe(card);
   });
 });

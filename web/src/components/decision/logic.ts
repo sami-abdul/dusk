@@ -212,6 +212,9 @@ export const EMPTY_ROW: RowDraft = { choice: null, text: '' };
 export const holdsWork = (row: RowDraft | undefined): boolean =>
   Boolean(row && (row.choice !== null || row.text.trim() !== '' || row.changed !== undefined));
 
+/** Whether all there is of an item is a text for somebody, as the person changed it. Nothing is chosen for that yet. */
+const holdsOnlyAText = ({ changed, choice, text }: RowDraft = EMPTY_ROW): boolean => changed !== undefined && choice === null && text.trim() === '';
+
 /** What a notice calls one question among several: by its number, or by its first words when the agent gave it none. */
 function rowName({ number, numbered, ask }: Pick<RowModel, 'number' | 'numbered' | 'ask'>): string {
   if (numbered) return `Question ${number}`;
@@ -609,6 +612,8 @@ export function rowDraftStaleReason(
   isReopened: boolean
 ): RowStaleReason {
   if (!isReopened && !holdsWork(entry)) return null;
+  // Their own answer is on its way, and the text stays with the question.
+  if (row.answered?.onItsWay && holdsOnlyAText(entry)) return null;
   const currentRevision = rowRevision(row);
   // Legacy drafts (saved before `baseAnsweredAt` existed) have unknown provenance (`null`),
   // so any server answer or revision triggers a conflict instead of silently adopting it.
@@ -664,13 +669,13 @@ export function openedByWords(draft: DecisionDraft, before: RowModel[], now: Row
 }
 
 /**
- * The draft where a text for somebody goes along with its open question, as the person changed it. Nothing is chosen for that yet, so a
- * "Not now" to it, here or in another window, is no reason to look at it again.
+ * The draft where a text for somebody goes along with its open question, as the person changed it. A "Not now" to that, here or in
+ * another window, is no reason to look at the text again.
  */
 export function withOpenTexts(draft: DecisionDraft, rows: RowModel[]): DecisionDraft {
   const behind = rows.filter((row) => {
-    const { changed, choice, text, baseAnsweredAt = null } = draft.rows[row.index] ?? EMPTY_ROW;
-    return changed !== undefined && choice === null && text.trim() === '' && row.answered === null && baseAnsweredAt !== rowRevision(row);
+    const entry = draft.rows[row.index];
+    return holdsOnlyAText(entry) && row.answered === null && (entry.baseAnsweredAt ?? null) !== rowRevision(row);
   });
   if (behind.length === 0) return draft;
   return { ...draft, rows: { ...draft.rows, ...Object.fromEntries(behind.map((row) => [row.index, { ...draft.rows[row.index], baseAnsweredAt: rowRevision(row) }])) } };

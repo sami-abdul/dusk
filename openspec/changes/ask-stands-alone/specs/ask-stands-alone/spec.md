@@ -24,8 +24,8 @@ A card SHALL show each thing that an agent asks in a box of its own: what is ask
 
 #### Scenario: A changed text and "Not now"
 - **WHEN** the person has changed the text and puts the question off to Monday
-- **THEN** the changed text stays in the box of the question, closed, as what "Done" will tell the agent
-- **AND** "Change the text" opens it as the person left it
+- **THEN** the question says "On its way" until the agent has that answer
+- **AND** then the changed text stands in the box of the question, closed, as what "Done" will tell the agent, and "Change the text" opens it as the person left it
 
 ### Requirement: One Press for the Only Question
 With one question in view a press on an answer SHALL send it, and its button SHALL say where the answer stands when it did not go out. It SHALL only choose the answer when the reply box holds text, a file or a lane, and when it is a yes to a question that no plan has read. With several questions a press SHALL choose, and one Send SHALL take all chosen answers along in one message. The words for the agent SHALL stand on the card before they go out, unless the button says all of them. While a pointer, a finger or the focus is at the questions, no press SHALL turn from choosing into sending.
@@ -48,7 +48,7 @@ With one question in view a press on an answer SHALL send it, and its button SHA
 - **THEN** a press on that one still chooses, until the pointer has left the questions
 
 ### Requirement: A Second Press Where It Cannot Be Taken Back
-An answer that reaches a person, money or an access, that cannot be taken back, or that nobody could judge SHALL open a strip under its question with the agent's own words and the words that go out, and SHALL go out only with the press there. Where a plan has read the question, its word on what an answer sets off SHALL count. Where none has, a merge SHALL count as something that can be taken back, unless the question, what it is about or its default names anything live, such as production or a release. The strip SHALL say why it asks.
+An answer that reaches a person, money or an access, that cannot be taken back, or that nobody could judge SHALL open a strip under its question with the agent's own words and the words that go out, and SHALL go out only with the press there. Where a plan has read the question, its word on what an answer sets off SHALL count. Where none has, a merge SHALL count as something that can be taken back, unless the question, what it is about or its default names anything live, such as production or a release. The strip SHALL say why it asks, and so SHALL the row that sends while the list of questions is folded.
 
 #### Scenario: Texts go live
 - **WHEN** the person presses "Accept all" for texts that customers will see
@@ -91,7 +91,7 @@ An answer that reaches a person, money or an access, that cannot be taken back, 
 - **THEN** nothing goes out before the person has picked a later one
 
 ### Requirement: The Place of the Answers Is Quiet While a Plan Reads
-While a plan reads what a message asks, one quiet line SHALL stand where the answers will be, for as long as the server says at most. After that the card SHALL offer what the rules know. A person who is answering already SHALL NOT wait. A reading that comes later SHALL show only once the pointer, the focus and an open menu have left the questions.
+While a plan reads what a message asks, one quiet line SHALL stand where the answers will be, for as long as the server says at most. After that the card SHALL offer what the rules know. A person who is answering already SHALL NOT wait, and nobody who is at the answers when the plan begins SHALL lose them. A reading that comes later SHALL show only once the pointer, a finger, the keyboard and an open menu have left the questions, or with the next answer on the card. The focus that a press leaves on a button SHALL NOT count.
 
 #### Scenario: A message that just came
 - **WHEN** the person opens a card two seconds after the agent asked
@@ -100,6 +100,10 @@ While a plan reads what a message asks, one quiet line SHALL stand where the ans
 #### Scenario: A late reading
 - **WHEN** the reading comes while the pointer is on "Approve default"
 - **THEN** that button stays as it is, and the new answers show once the pointer has left the questions
+
+#### Scenario: A quick reading under somebody who types
+- **WHEN** the person types an answer, and the plan has read the message two seconds later
+- **THEN** the field keeps its place and the caret, and the new answers show once that answer is sent or taken back
 
 ### Requirement: What Was Asked Before Is One Line
 What only an earlier message of the conversation asks for SHALL fold into one line, "Asked before", with how many are open. It SHALL NOT count for the only question, for the count in the head or for "Approve all defaults". It SHALL stand open when nothing else is left, and while the person works on something in it, also with a line in the reply box.

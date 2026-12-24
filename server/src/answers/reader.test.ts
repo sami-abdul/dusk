@@ -727,8 +727,10 @@ it('keeps an ask put off that a button gave a day, and finds the day in the word
     expect(asked).toHaveLength(0);
   }
   expect(linked.now(copy).items[0].needed).toEqual(needed);
-  // It is no words of theirs, which would refuse a press from before it.
-  expect(pressed.answers.writtenSince(card, Date.parse(words.at) - 60_000, false)).toBeNull();
+  // It is no words of theirs, which would refuse a press from before it, also after a start.
+  const later = new AnswerReader({ store: pressed.store, canRead: () => true, read: async () => null, isBusy: () => false, asksBack: isQuestion, answered: () => {}, changed: () => {} });
+  open.push(later);
+  for (const answers of [pressed.answers, later]) expect(answers.writtenSince(card, Date.parse(words.at) - 60_000, false)).toBeNull();
   pressed.answers.undoMove(pressed.now(card), 0);
   expect([isPutOff(), pressed.answers.look(card, [words]).answered?.moved]).toEqual([true, undefined]);
 });
