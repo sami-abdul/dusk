@@ -213,7 +213,7 @@ describe('PR #11 QA hardening helpers', () => {
     }
   });
 
-  it('adds spoken words to a stored draft of their own ask, and to no other', () => {
+  it('adds spoken words to the stored draft, marked when they were for an older ask, and leaves its choices', () => {
     const store = new Map<string, string>();
     const prevWindow = globalThis.window;
     Object.defineProperty(globalThis, 'window', {
@@ -230,11 +230,10 @@ describe('PR #11 QA hardening helpers', () => {
     });
     try {
       store.set('ci.draft.card-v', JSON.stringify({ askMessageId: 'ask-B', rows: { '0': { choice: 'approve' } }, note: 'Keep me', reopened: [] }));
-      appendVoiceTranscriptToStoredCardDraft('card-v', 'ask-A', 'Stale voice note');
-      const saved = JSON.parse(store.get('ci.draft.card-v')!);
-      expect(saved.askMessageId).toBe('ask-B');
-      expect(saved.note).toBe('Keep me');
-      expect(saved.rows['0'].choice).toBe('approve');
+      appendVoiceTranscriptToStoredCardDraft('card-v', 'ask-A', 'and this');
+      expect(JSON.parse(store.get('ci.draft.card-v')!)).toEqual({
+        askMessageId: 'ask-B', rows: { '0': { choice: 'approve' } }, note: 'Keep me and this', reopened: [], askChanged: 'text',
+      });
 
       // One for the ask of the draft adds to its note, and everything else of the draft stays.
       const draft = { askMessageId: 'ask-B', rows: { '1': { choice: 'override', text: 'Large' } }, note: 'Keep me', reopened: [], askChanged: 'text', numbers: [1, 2] };
