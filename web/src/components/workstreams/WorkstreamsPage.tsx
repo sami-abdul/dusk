@@ -750,7 +750,7 @@ export function WorkstreamsPage({
         onQuery={search}
         onSearched={() => order[0] && goTo(order[0].id)}
         searchRef={searchRef}
-        checkedAt={answer.tools.syncedAt}
+        checkedAt={answer.tools.configured.length > 0 ? answer.tools.syncedAt : undefined}
         nowMs={nowMs}
         checking={work.checking}
         onCheck={offline || answer.tools.configured.length === 0 ? null : work.checkNow}

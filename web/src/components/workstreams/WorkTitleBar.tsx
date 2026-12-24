@@ -20,8 +20,8 @@ export interface WorkTitleBarProps {
   onSearched: () => void;
   /** Opens the field where it is behind a button, and puts the cursor in it. */
   searchRef: Ref<{ focus: () => void }>;
-  /** When GitHub, Linear and Plane were last read. */
-  checkedAt: string | null;
+  /** When GitHub, Linear and Plane were last read. Left out while none of them is connected: the threads come by themselves. */
+  checkedAt?: string | null;
   nowMs: number;
   checking: boolean;
   onCheck: (() => void) | null;
@@ -84,7 +84,7 @@ export function WorkTitleBar({
   );
   const freshness = (
     <div data-work-read className="flex min-w-0 items-center gap-0.5">
-      {stacked && busy ? busy : (
+      {stacked && busy ? busy : checkedAt !== undefined && (
         <span title={fullMoment(checkedAt) || undefined} className={`min-w-0 truncate text-[12px] leading-[16px] text-[var(--ink-tertiary)] ${stacked ? '' : 'max-[1240px]:hidden'}`}>
           {checking ? 'Reading your tools' : stacked ? readWords(checkedAt, nowMs).replace(/^Last checked /, '') : readWords(checkedAt, nowMs)}
         </span>

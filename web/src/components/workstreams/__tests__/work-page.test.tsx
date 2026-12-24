@@ -154,6 +154,13 @@ describe('what stands above and in place of the list', () => {
     expect(html).toContain('|2 open tasks from Plane could not be read. Open Plane to see them.|');
   });
 
+  it('says when the tools were last read, and nothing of that while none is connected', () => {
+    expect(told({})).toContain('|Last checked 3 min ago|Check now|');
+    expect(told({}, { syncedAt: null })).toContain('|Not checked yet|Check now|');
+    // The threads of T3 come by themselves
+    expect(told({}, { configured: [], syncedAt: null })).not.toMatch(/checked|Check now/);
+  });
+
   it('shows the first look, and what to do when it found nothing', () => {
     const none = answer([], []);
     const first = page({ ...none, finding: { ...none.finding, state: 'reading', by: null } });
