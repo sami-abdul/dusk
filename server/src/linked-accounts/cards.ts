@@ -7,7 +7,8 @@ import { classifyWorkspace, fallbackWorkspaceId } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
 import type { LinkedCredential, LinkedItem } from './types.js';
 
-export type NewCard = Omit<InboxCard, 'id' | 'updatedAt'>;
+/** `linkedAccount` is the mark of the account that listed the item. */
+export type NewCard = Omit<InboxCard, 'id' | 'updatedAt'> & { linkedAccount?: string };
 
 export function linkedItemFingerprint(item: Pick<LinkedItem, 'connectorId' | 'externalId'>): string {
   return `linked:${item.connectorId}:${item.externalId}`;
@@ -51,16 +52,16 @@ export function messageWorkspace(config: Pick<RuntimeConfig, 'workspaces'>, rout
 }
 
 /**
- * Names an account on its cards without saying whose it is. One the service gave no name goes by its
- * connection, as nothing else tells it from the next one.
+ * Stands for an account on the cards whose item it no longer lists, without saying whose it is. One the
+ * service gave no name goes by its connection, as nothing else tells it from the next one.
  */
 export const linkedAccountMark = ({ connectorId, account, generation }: Pick<LinkedCredential, 'connectorId' | 'account' | 'generation'>): string =>
   createHash('sha256').update(JSON.stringify([connectorId, account ?? generation ?? null])).digest('hex').slice(0, 16);
 
 export const linkedItemTitle = ({ reason, title }: Pick<LinkedItem, 'reason' | 'title'>) => `${reason}: ${title}`;
 
-/** One Needs You card for one linked-account item. `account` is the mark of the account that listed it. */
-export function linkedItemCard(item: LinkedItem, workspace: string, nowIso: string, account: string | null = null): NewCard {
+/** One Needs You card for one linked-account item. */
+export function linkedItemCard(item: LinkedItem, workspace: string, nowIso: string, linkedAccount?: string): NewCard {
   const name = connectorName(item.connectorId);
   const fingerprint = linkedItemFingerprint(item);
   const headline = linkedItemTitle(item);
@@ -74,6 +75,7 @@ export function linkedItemCard(item: LinkedItem, workspace: string, nowIso: stri
   const dueAt = item.dueAt && Number.isFinite(Date.parse(item.dueAt)) ? item.dueAt : null;
   const priority = item.urgent ? 'high' : 'normal';
   return {
+    linkedAccount,
     fingerprint,
     kind: 'linked_item',
     workspace,
@@ -104,7 +106,7 @@ export function linkedItemCard(item: LinkedItem, workspace: string, nowIso: stri
     resolvedAt: null,
     resolutionNote: null,
     appliedRuleIds: [],
-    metadata: { linkedConnectorId: item.connectorId, linkedExternalId: item.externalId, ...(account ? { linkedAccount: account } : {}) },
+    metadata: { linkedConnectorId: item.connectorId, linkedExternalId: item.externalId },
   };
 }
 

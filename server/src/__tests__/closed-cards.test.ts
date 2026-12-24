@@ -35,6 +35,10 @@ function meetLee(asked: () => boolean) {
 }
 const LEE = { apiKey: 'key-of-lee' };
 
+/** Lets days go by. */
+const later = (days: number) => vi.setSystemTime(Date.now() + days * 86_400_000);
+const inAnHour = () => new Date(Date.now() + 3_600_000).toISOString();
+
 /** The item leaves its service for one read, and comes back. */
 async function goneAndBack(id: 'github' | 'outlook-zoho') {
   const list = id === 'github' ? bench.services.github.review : bench.services.outlook.messages;
@@ -80,17 +84,56 @@ describe('a card the person closed stays closed while its item is still open at 
     expect(statusOf(title)).toEqual(['open']);
   });
 
+  it.each([['github', 'Pull request 1'], ['missive', 'Question 1']] as const)('over a disconnect of %s, also when it was closed over a month ago', async (id, title) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    bench = await accountsBench();
+    bench.services.fill();
+    await read(id);
+    await close(title);
+    later(31);
+    await bench.sync.syncNow(true);
+    await bench.disconnect(id);
+    for (let round = 0; round < 2; round++) await bench.sync.syncNow(true);
+    await read(id);
+    expect(statusOf(title)).toEqual(['done']);
+  });
+
+  it('and keeps its place among the closed ones, whichever account lists it', async () => {
+    bench = await accountsBench();
+    bench.services.fill();
+    meetLee(() => true);
+    await read('github');
+    await close('Pull request 1');
+    const [{ updatedAt }] = cardsWith('Pull request 1');
+    await bench.disconnect('github');
+    await bench.tick();
+    await read('github', LEE);
+    expect(cardsWith('Pull request 1')).toEqual([expect.objectContaining({ status: 'done', updatedAt })]);
+  });
+
   it.each([['github', 'Pull request 1'], ['missive', 'Question 1']] as const)('and one that was snoozed comes back snoozed after a disconnect of %s', async (id, title) => {
     bench = await accountsBench();
     bench.services.fill();
     await read(id);
-    const until = new Date(Date.now() + 3_600_000).toISOString();
+    const until = inAnHour();
     await change(title, { status: 'snoozed', snoozedUntil: until });
     await bench.disconnect(id);
     await bench.tick();
     expect(cardsWith(title)).toEqual([expect.objectContaining({ status: 'done', snoozedUntil: null })]);
     await read(id);
     expect(cardsWith(title)).toEqual([expect.objectContaining({ status: 'snoozed', snoozedUntil: until })]);
+  });
+
+  it('and one that was snoozed comes back snoozed after a visit to another account', async () => {
+    bench = await accountsBench();
+    bench.services.fill();
+    meetLee(() => false);
+    await read('github');
+    await change('Pull request 1', { status: 'snoozed', snoozedUntil: inAnHour() });
+    await read('github', LEE);
+    expect(statusOf('Pull request 1')).toEqual(['done']);
+    await read('github');
+    expect(statusOf('Pull request 1')).toEqual(['snoozed']);
   });
 
   it.each([
@@ -138,33 +181,23 @@ describe('a card the person closed stays closed while its item is still open at 
     expect(statusOf('Mail 1')).toEqual(['done']);
   });
 
-  it('over a visit to another account, when an earlier version closed it and noted no account', async () => {
-    bench = await accountsBench();
-    bench.services.fill();
-    meetLee(() => false);
-    await read('github');
-    await close('Pull request 1');
-    bench.store.db.exec("UPDATE cards SET metadata_json = json_remove(metadata_json, '$.linkedAccount')");
-    await read('github', LEE);
-    await read('github');
-    expect(statusOf('Pull request 1')).toEqual(['done']);
-  });
-
   it.each([
     ['github', 'Pull request 1', 'done', () => bench.services.github.review.pop()],
     ['github', 'Pull request 1', 'hidden', () => bench.services.github.review.pop()],
     ['missive', 'Question 1', 'done', () => bench.services.missive.conversations.pop()],
     ['slack', 'Direct message', 'done', () => bench.services.slack.channels[0].messages.push({ ts: slackTs(0), user: bench.services.slack.me, text: 'Yes' })],
-  ] as const)('for as long as %s lists %s, and goes a month after it was %s once that ends', async (id, title, status, end) => {
+  ] as const)('for as long as %s lists %s, and is deleted a month after that ended when it was %s', async (id, title, status, end) => {
     vi.useFakeTimers({ toFake: ['Date'] });
     bench = await accountsBench();
     bench.services.fill();
     await read(id);
     await change(title, { status });
-    vi.setSystemTime(Date.now() + 31 * 86_400_000);
+    later(31);
     for (let round = 0; round < 2; round++) await bench.sync.syncNow(true);
     expect(statusOf(title)).toEqual([status]);
     end();
+    await bench.sync.syncNow(true);
+    later(31);
     for (let round = 0; round < 2; round++) await bench.sync.syncNow(true);
     expect(statusOf(title)).toEqual([]);
   });
@@ -192,12 +225,19 @@ describe('a card the person closed stays closed while its item is still open at 
     expect(statusOf('Pull request 1')).toEqual(['open']);
   });
 
-  it('and opens at once when the item of a snoozed card was gone and came back', async () => {
+  it.each(['while it was connected', 'over a disconnect'])('and opens at once when the item of a snoozed card was gone and came back, %s', async (when) => {
     bench = await accountsBench();
     bench.services.fill();
     await read('github');
-    await change('Pull request 1', { status: 'snoozed', snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() });
-    await goneAndBack('github');
+    await change('Pull request 1', { status: 'snoozed', snoozedUntil: inAnHour() });
+    if (when === 'over a disconnect') {
+      await bench.disconnect('github');
+      await bench.tick();
+      const asked = bench.services.github.review.splice(0);
+      await read('github');
+      bench.services.github.review.push(...asked);
+      await bench.sync.syncNow(true);
+    } else await goneAndBack('github');
     expect(statusOf('Pull request 1')).toEqual(['open']);
   });
 

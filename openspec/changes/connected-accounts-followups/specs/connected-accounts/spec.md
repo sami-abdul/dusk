@@ -112,7 +112,7 @@ The Slack reader SHALL ask for one thread at most once per reading window, SHALL
 - **THEN** direct messages and channels are read as before
 
 ### Requirement: A Closed Card Stays Closed
-A card of a connected account that the person closed SHALL stay closed while the same item is still open at the service, however long that lasts, also after a disconnect, after another site or account was connected in between, and when the item has no link. It SHALL open again when an account lists the item that had missed it in a whole read since, as that is a new ask. A card that was open or snoozed when its account was disconnected SHALL come back as it was. A closed card SHALL be deleted 30 days after it was closed, unless the connected account still lists its item. Items that differ only in the letter case of their GitLab path SHALL keep separate cards.
+A card of a connected account that the person closed SHALL stay closed while the same item is still open at the service, however long that lasts, also after a disconnect, after another site or account was connected in between, and when the item has no link. It SHALL open again when an account lists the item that had missed it in a whole read since, as that is a new ask. A card that was open or snoozed when its account was disconnected or changed SHALL come back as it was. A card the person hid SHALL stay hidden. A closed or hidden card SHALL be deleted once its item was not listed for 30 days. Items that differ only in the letter case of their GitLab path SHALL keep separate cards.
 
 #### Scenario: Another site and back
 - **WHEN** the person closes a Jira or GitLab card, connects another site and then the first one again
@@ -127,7 +127,7 @@ A card of a connected account that the person closed SHALL stay closed while the
 - **THEN** the card stays closed
 
 #### Scenario: Closed long ago
-- **WHEN** the person closed a card more than 30 days ago and its item is still listed
+- **WHEN** the person closed a card more than 30 days ago, its item is still listed, and the account is disconnected and connected again
 - **THEN** the card stays closed
 
 #### Scenario: Asked again

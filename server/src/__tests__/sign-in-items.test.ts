@@ -33,10 +33,9 @@ const syncForLong = async () => {
 };
 const items = (id: string) => dusk.store.listTrackerItems().filter((item) => item.source === id).sort((a, b) => a.issueKey.localeCompare(b.issueKey, 'en', { numeric: true }));
 const keys = (id: string) => items(id).map((item) => item.issueKey);
-/** What a card is and shows, without the time it was made and the account that listed it. */
+/** What a card is and shows, without the time it was made. */
 const cards = (status: 'open' | 'done' = 'open') => dusk.store.listCards(status)
-  .map(({ id, kind, fingerprint, title, summary, workspace, priority, threadLink, metadata: { linkedAccount: _account, ...metadata } }) =>
-    ({ id, kind, fingerprint, title, summary, workspace, priority, threadLink, metadata }))
+  .map(({ id, kind, fingerprint, title, summary, workspace, priority, threadLink, metadata }) => ({ id, kind, fingerprint, title, summary, workspace, priority, threadLink, metadata }))
   .sort((a, b) => a.fingerprint.localeCompare(b.fingerprint));
 const health = (id: string) => dusk.store.listHealthChecks().find((check) => check.id === id);
 /** Workstreams after a press on Refresh, late enough for a new read. */
