@@ -394,6 +394,8 @@ describe('the model a plan starts with', () => {
   it.each<[string, string, string[], string]>([
     ['Opus 5.6 on Claude', 'claudeAgent', CLAUDE, 'claude-opus-5-6'],
     ['GPT-6.3-Astra on Codex, though T3 marks another', 'codex', ['gpt-6.2-sol*', 'gpt-6.3-astra'], 'gpt-6.3-astra'],
+    ['Gemini 4 Neon on Antigravity, though T3 marks another', 'antigravity', ['gemini-4-carbon*', 'gemini-4-neon', 'claude-opus-5-5'], 'gemini-4-neon'],
+    ['a newer Neon without it, not a smaller kind', 'antigravity', ['gemini-4-carbon*', 'gemini-4.6-neon-lite', 'gemini-4.5-neon'], 'gemini-4.5-neon'],
     ['that very model, though a newer one of the family is there', 'claudeAgent', ['claude-opus-6-0*', 'claude-opus-5-6'], 'claude-opus-5-6'],
     ['the newest of the family without it', 'codex', ['gpt-6.2-sol*', 'gpt-6.2-astra', 'gpt-6.10-astra', 'gpt-6.9-astra'], 'gpt-6.10-astra'],
     ['the family itself, not a newer kind of it', 'codex', ['gpt-6.4-astra-mini', 'gpt-6.2-astra', 'gpt-6.2-astra-mini', 'gpt-6.1-astra'], 'gpt-6.2-astra'],
@@ -445,6 +447,24 @@ describe('the room of the model tidying would run', () => {
     expect(plan.quota).toMatchObject({ headroomPct: 0, exhausted: true });
     expect(plan.quota.oneModel).toBeUndefined();
     expect(own(plan)).toEqual({ 'claude-fable-5-2': null, 'claude-opus-5-6': null, 'claude-sonnet-5-6': null, 'claude-haiku-5-5': null });
+  });
+
+  it('is that of its kind on Antigravity, which counts its Gemini models apart from the others', () => {
+    const models = ['gemini-4-neon', 'gemini-4-carbon', 'claude-opus-5-5'];
+    const plan = planOf('antigravity', models, { 'gemini-5h': 10, 'gemini-weekly': 40, '3p-weekly': 100 });
+    expect(plan).toMatchObject({ recommendedModel: 'gemini-4-neon', quota: { headroomPct: 60, healthy: true } });
+    expect(own(plan)).toEqual({ 'gemini-4-neon': null, 'gemini-4-carbon': null, 'claude-opus-5-5': 0 });
+    expect(plan.models[2].quota).toMatchObject({ exhausted: true, healthy: false, oneModel: true });
+    // The other way round it starts with the first one that has room, and says so of a pick that has none.
+    const other = { 'gemini-weekly': 100, '3p-weekly': 20 };
+    expect(planOf('antigravity', models, other)).toMatchObject({ recommendedModel: 'claude-opus-5-5', quota: { headroomPct: 80, healthy: true } });
+    expect(planOf('antigravity', models, other, picked('gemini-4-neon')).quota).toMatchObject({ exhausted: true, oneModel: true });
+    // Nothing is known of a kind that T3 gave no numbers for, and a plan that is full as a whole says nothing of one model.
+    expect(planOf('antigravity', models, { '3p-weekly': 100 }).quota).toMatchObject({ headroomPct: null, healthy: true });
+    for (const full of [{ 'gemini-weekly': 100, '3p-weekly': 100 }, { 'gemini-weekly': 20, weekly: 100 }]) {
+      const { quota } = planOf('antigravity', models, full);
+      expect([quota.exhausted, quota.oneModel]).toEqual([true, undefined]);
+    }
   });
 
   it('leaves out a used-up limit on spending beside the plan', () => {

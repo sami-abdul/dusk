@@ -181,12 +181,18 @@ const windowsAt = ({ limits }: PlanLimits, now: number) =>
 const isFull = (w: T3UsageWindow) => w.usedPercent >= 100;
 
 /**
- * The windows that limit one model of a Claude or Codex plan at `now`: those of the plan as a whole, and
- * the week T3 counts for this model alone, which has the model in its name, such as `seven_day_fable`.
- * `oneModel` says that only that week is full, so the plan has room for its other models.
+ * The windows that limit one model of a plan that can tidy, at `now`: those of the plan as a whole, and those
+ * of this model. For Claude that is the week T3 counts for it alone, which has the model in its name, such as
+ * `seven_day_fable`, and for Antigravity those of its kind. `oneModel` says that only these are full, so the
+ * plan has room for its other models.
  */
 export function modelWindows(plan: PlanLimits, model: string, now: number): { windows: T3UsageWindow[]; oneModel: boolean } {
   const all = windowsAt(plan, now);
+  if (plan.driver === 'antigravity') {
+    const kind = /^gemini/i.test(model) ? /^gemini-/ : /^3p-/;
+    const windows = all.filter((w) => !w.someModels || kind.test(w.id ?? ''));
+    return { windows, oneModel: windows.some(isFull) && planGroups(plan.driver, all).some((group) => !group.some(isFull)) };
+  }
   const [whole] = planGroups(plan.driver, all);
   const name = model.toLowerCase().replace(/[^a-z0-9]+/g, '_');
   const own = all.filter((w) => {

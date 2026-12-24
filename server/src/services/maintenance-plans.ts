@@ -5,7 +5,7 @@ import type {
 } from '@dusk/shared/types';
 import { modelWindows, planWindows, type T3ProviderLimits, type T3UsageWindow } from '../t3-host/provider-limits.js';
 import type { SubscriptionStatus } from '../types.js';
-import { formatOptionValueLabel, OTHER_AGENT, TURNED_OFF, UNCLEAR, type ProviderCatalogEntry } from './provider-catalog.js';
+import { formatOptionValueLabel, OTHER_AGENT, T3_OWN_PLANS, TURNED_OFF, UNCLEAR, type ProviderCatalogEntry } from './provider-catalog.js';
 
 /**
  * Which T3 subscription runs background tidying. Setup, Settings and the automation service all ask
@@ -18,7 +18,7 @@ import { formatOptionValueLabel, OTHER_AGENT, TURNED_OFF, UNCLEAR, type Provider
  */
 
 /** Drivers the maintenance runner can call (see services/automation-llm.ts). */
-export const MAINTENANCE_DRIVERS = new Set(['claudeAgent', 'claude', 'codex']);
+export const MAINTENANCE_DRIVERS = new Set(['claudeAgent', 'claude', 'codex', 'antigravity']);
 /** Agents that T3 never asks for their usage, so no number is on its way. One may still send its own. */
 const USAGE_NOT_ASKED = new Set(['acpRegistry']);
 /** Below this much room a plan still serves, but ranks after plans with more. */
@@ -27,7 +27,7 @@ export const LOW_ROOM_PCT = 25;
 /** What tidying starts with on a plan, on medium effort, and the family that has another version of it. */
 const OPUS = { id: 'claude-opus-5-6', family: /opus/i };
 const FIRST_MODEL: Partial<Record<string, typeof OPUS>> = {
-  claudeAgent: OPUS, claude: OPUS, codex: { id: 'gpt-6.3-astra', family: /astra/i },
+  claudeAgent: OPUS, claude: OPUS, codex: { id: 'gpt-6.3-astra', family: /astra/i }, antigravity: { id: 'gemini-4-neon', family: /neon/i },
 };
 
 /** Why a plan is left out that `problem` has nothing against. */
@@ -456,7 +456,7 @@ export class MaintenancePlanner {
    * has without any settings is only in its own answer.
    */
   mayHave(providerInstanceId: string): boolean {
-    return MAINTENANCE_DRIVERS.has(providerInstanceId);
+    return T3_OWN_PLANS.has(providerInstanceId);
   }
 
   /** Why tidying cannot start a plan's program on this computer, or null when it can. */

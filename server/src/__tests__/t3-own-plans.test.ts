@@ -248,7 +248,7 @@ describe('a plan in T3 that tidying cannot use', () => {
   };
 
   it.each<[string, { driver: string } & Record<string, unknown>, RegExp, RegExp]>([
-    ['another agent', { driver: 'cursor' }, /^Tidying runs on Claude and Codex plans only\.$/, /^$/],
+    ['another agent', { driver: 'cursor' }, /^Tidying runs on Claude, Codex and Antigravity plans only\.$/, /^$/],
     ['a ChatGPT account that only T3 is signed in to', { driver: 'codex', config: { setupMode: 'managed' } },
       /^T3 keeps this sign-in to itself\.$/, /sign in to Codex itself\. In T3 that is under Settings, Providers, Codex\.$/],
     ['a key that T3 keeps secret', { driver: 'claudeAgent', environment: [secret('GITHUB_TOKEN'), secret('ANTHROPIC_API_KEY')] },
@@ -358,8 +358,8 @@ describe('where a run on such a plan starts', () => {
   });
 
   it('is nowhere for an agent whose tools nothing here can take away, though its program is known', () => {
-    settings({ providerInstances: { studio: { driver: 'antigravity', config: { binaryPath: file('bin', 'claude') } } } });
-    expect(problem('studio')).toEqual({ reason: 'Tidying runs on Claude and Codex plans only.', advice: null });
+    settings({ providerInstances: { studio: { driver: 'cursor', config: { binaryPath: file('bin', 'claude') } } } });
+    expect(problem('studio')).toEqual({ reason: 'Tidying runs on Claude, Codex and Antigravity plans only.', advice: null });
   });
 
   it('is nowhere when the settings may say something else, so no other account is used', () => {
@@ -716,8 +716,9 @@ describe('a run while T3 is not there to name its plans', () => {
     expect(automation.settings.providerNote).toMatch(/^Codex is signed out in T3, so tidying used Studio Max this time\./);
   });
 
-  it('moves on from a plan the person had named there and took out, which the files do show', async () => {
-    const { automation } = tidying({ ...codexPick, provider: 'northwind' });
+  // T3 knows Antigravity by itself too, but leaves it off until the person turns it on, which its files then say.
+  it.each(['northwind', 'antigravity'])('moves on from a plan the person had named there and took out, which the files do show: %s', async (provider) => {
+    const { automation } = tidying({ ...codexPick, provider });
     expect(await automation.choosePlan()).toMatchObject({ provider: 'studio' });
     expect(automation.settings.providerNote).toMatch(/is no longer in T3/);
   });

@@ -662,7 +662,7 @@ function within(candidate: string, root: string): boolean {
 }
 
 /** The plans T3 has without any settings, each named after its driver, with the program's own folder. */
-const T3_OWN_PLANS = new Set(['codex', 'claudeAgent']);
+export const T3_OWN_PLANS = new Set(['codex', 'claudeAgent']);
 
 /**
  * One provider as T3's settings name it, or as T3 has it by itself when they do not. Null when neither

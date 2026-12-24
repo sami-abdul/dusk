@@ -18,8 +18,8 @@ import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsa
 import { summarizeWhoWaits, type CommsAccess } from '../comms/summaries.js';
 import { alertCard, resolveRecoveredHealth, type AlertCard } from './alert-cards.js';
 import {
-  arrayOf, EFFORT_PATTERN, INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, runStructuredLlm, stringSchema, UNREADABLE,
-  withoutLinksAndKeys, type LlmResult, type SendCheck,
+  arrayOf, EFFORT_PATTERN, INTERRUPTED, NO_ANSWER, NOT_STARTED, objectSchema, prompt, questionSize, runStructuredLlm, stringSchema,
+  UNREADABLE, withoutLinksAndKeys, type LlmResult, type SendCheck,
 } from './automation-llm.js';
 import { canSafelySupersede, eligibleCard, groupedCards, reconcileCards } from './card-dedup.js';
 import { candidateChoice, rankPlans, type MaintenancePlanner } from './maintenance-plans.js';
@@ -784,6 +784,7 @@ async function reconcileOpenCards({ store, config, settings, signal, permit, sho
         group.map((card) => ({ id: card.id, at: card.askCreatedAt, kind: card.kind,
           asks: card.items.length ? card.items.map((item) => excerpt(item.ask)) : [excerpt(card.summary)] }))),
       objectSchema({ duplicates: arrayOf(objectSchema({ olderId: stringSchema, newerId: stringSchema })) }), validator, signal, allow);
+    if (!result.ok && result.tooLong) continue;
     const stop = afterCall(result, signal, soFar());
     if (stop || !result.ok) return stop!;
     for (const pair of result.data.duplicates) {
@@ -926,6 +927,30 @@ export function buildReconcileCommsEvidence(item: CommsItem): ReconcileCommsEvid
   };
 }
 
+interface Pending {
+  item: CommsItem;
+  evidence: ReconcileCommsEvidence;
+}
+
+/**
+ * The conversations of one workspace in as many questions as they need: 12 in one, or fewer when they are long, since
+ * a plan may cut a long question. One that is too long by itself goes alone, so it holds up no other.
+ */
+export function inQuestions(entries: readonly Pending[]): Pending[][] {
+  const questions: Pending[][] = [];
+  let room = 0;
+  for (const entry of entries) {
+    const size = questionSize(JSON.stringify(entry.evidence.messages));
+    if (size > room || questions.at(-1)?.length === 12) {
+      questions.push([]);
+      room = 150_000;
+    }
+    questions.at(-1)!.push(entry);
+    room -= size;
+  }
+  return questions;
+}
+
 /** Whether each conversation is still stored, inbound, waiting for a reply, and as it was read. */
 function stillWaiting(store: Store, batch: readonly CommsItem[]): boolean {
   const stored = new Map(store.listComms().map((item) => [item.id, item]));
@@ -940,7 +965,7 @@ async function reconcileComms({ store, config, settings, signal, permit, shown }
   let count = 0;
   const summary = () => conversationsCleared(count);
   const soFar = () => (count ? summary() : '');
-  const pending = new Map<string, Array<{ item: CommsItem; evidence: ReconcileCommsEvidence }>>();
+  const pending = new Map<string, Pending[]>();
   for (const item of store.listComms()) {
     if (item.state !== 'needs_reply' || item.direction !== 'inbound') continue;
     const team = config.workspaces.find((ws) => ws.id === item.workspace)?.teamMemberNames;
@@ -961,8 +986,7 @@ async function reconcileComms({ store, config, settings, signal, permit, shown }
   for (const [workspace, entries] of pending) {
     if (!shown().has(workspace)) continue;
     const team = config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames ?? [];
-    for (let i = 0; i < entries.length; i += 12) {
-      const batch = entries.slice(i, i + 12);
+    for (const batch of inQuestions(entries)) {
       const byId = new Map(batch.map((entry) => [entry.item.id, entry]));
       // Checked before each batch and again right before it starts: a chat removed, answered or
       // disconnected since the run began is never sent.
@@ -982,6 +1006,7 @@ async function reconcileComms({ store, config, settings, signal, permit, shown }
         }),
         objectSchema({ resolvedIds: arrayOf(stringSchema) }),
         z.object({ resolvedIds: z.array(z.string().refine((id) => byId.has(id))).max(batch.length) }).strict(), signal, allow);
+      if (!result.ok && result.tooLong) continue;
       const stop = afterCall(result, signal, soFar());
       if (stop || !result.ok) return stop!;
       for (const id of result.data.resolvedIds) {

@@ -43,20 +43,23 @@ const STATE = path.join('.gemini', 'antigravity-cli');
 const COMPANY_RULES = ['/etc/antigravity/admin_settings.json', '/Library/Application Support/Antigravity/admin_settings.json'];
 export const companyRules = () => COMPANY_RULES.some((file) => existsSync(file));
 
-/** The one T3 installed itself, which it uses while there is no `agy` on PATH, or null. */
-export function ownAntigravity(t3Home: string): string | null {
+/** The one T3 installed itself, if it did. T3 uses it while there is no `agy` on PATH. */
+export function ownAntigravity(t3Home: string): string[] {
   const folder = path.join(t3Home, 'tools', 'antigravity-acp', `${process.platform}-${process.arch}`);
   try {
     const { releaseId } = record(JSON.parse(readFileSync(path.join(folder, 'active.json'), 'utf8')));
     // It becomes part of a path, so it has to be what T3 writes there.
-    return typeof releaseId === 'string' && /^[a-f0-9]{64}$/.test(releaseId) ? path.join(folder, 'versions', releaseId, 'antigravity') : null;
+    return typeof releaseId === 'string' && /^[a-f0-9]{64}$/.test(releaseId) ? [path.join(folder, 'versions', releaseId, 'antigravity')] : [];
   } catch {
-    return null;
+    return [];
   }
 }
 
-/** Before this version it wrote a renewed sign-in into the file itself, and so through the link into T3's own. */
-const OLDEST = [1, 5, 27];
+/**
+ * The first version that all of this was tried with. One before 1.5.27 writes a renewed sign-in into the file
+ * itself, and so through the link into T3's own.
+ */
+const OLDEST = [1, 5, 28];
 
 /**
  * Whether a program will do, by its answer to `--version`. Null when that is no version, as with the editor

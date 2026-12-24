@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { z } from 'zod';
@@ -9,7 +9,11 @@ import type { PlanProblem } from '@dusk/shared/types';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import { commandPath } from '../adapters/files.js';
 import type { AutomationSettingsState, RuntimeConfig } from '../types.js';
-import { isExecutableFile, t3ProfileProblem } from '../config.js';
+import { isExecutableFile, t3HomeFor, t3ProfileProblem } from '../config.js';
+import {
+  afterLine, antigravityAnswer, antigravityArgs, antigravityEnv, antigravityQuestion, companyRules, furnishHome, isNewEnough,
+  linkSignIn, LONGEST_QUESTION, ownAntigravity, signInFile,
+} from './antigravity.js';
 import { MAINTENANCE_DRIVERS } from './maintenance-plans.js';
 import { OTHER_AGENT, resolveProviderHomePath } from './provider-catalog.js';
 
@@ -19,9 +23,11 @@ export const EFFORT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
  * A failed call. `refused` marks a call the send check stopped before any process started: the run
  * ends quietly with the reason, it is not an error. `sent` says that the text may have gone out.
  * `unusable` marks an answer that broke its rules: the same question would most likely get such an
- * answer again.
+ * answer again. `tooLong` marks a question that the plan does not take as a whole. It did not go out,
+ * and a shorter one can.
  */
-export type LlmResult<T> = { ok: true; data: T } | { ok: false; error: string; refused?: true; sent?: true; unusable?: true };
+export type LlmResult<T> = { ok: true; data: T } |
+  { ok: false; error: string; refused?: true; sent?: true; unusable?: true; tooLong?: true };
 
 /** What the list of runs says of one that ended early. */
 export const INTERRUPTED = 'Tidying was stopped before it was done.';
@@ -70,6 +76,7 @@ export function withoutLinksAndKeys(value: string): string {
  * not know, so `--strict-config` makes them stop too. `agents.enabled` is needed next to
  * `features.multi_agent`: newer models bring their own way to start other agents. No setting takes away
  * Codex's tool for editing files, but in the read-only sandbox every change it tries is refused.
+ * Antigravity has no such options, and `antigravity.ts` says what a run on it gets in their place.
  */
 const CLAUDE_ANSWER_ONLY = [
   '--tools', '', '--strict-mcp-config', '--no-chrome', '--disable-slash-commands', '--no-session-persistence',
@@ -104,12 +111,15 @@ const CODEX_SYSTEM_SETTINGS: [file: string, words: RegExp][] = [
   [`/Library/Managed Preferences/${process.env.USER ?? ''}/com.openai.codex.plist`, /_toml_base64/],
 ];
 
+const needsNewer = (name: string) => `Tidying needs a newer ${name}. Update it, then try again.`;
 const managedTools = (name: string) => `A company sets the tools of this ${name}, and tidying cannot switch them off.`;
 const PICK_ANOTHER = ' Pick another plan.';
+const NOT_CONFIRMED = NO_START + 'Its Antigravity did not confirm that its tools are off, so nothing was sent.' + PICK_ANOTHER;
+const TOO_LONG = 'This question is too long for Antigravity, so nothing was sent.';
 
 /** What to tell the person about a program that would not start with these options, or null. Its own words stay out of it. */
 function whyItRefused(stderr: string, name: string): string | null {
-  if (UNKNOWN_OPTION.test(stderr)) return `Tidying needs a newer ${name}. Update it, then try again.`;
+  if (UNKNOWN_OPTION.test(stderr)) return needsNewer(name);
   return MANAGED_TOOLS.test(stderr) ? managedTools(name) + PICK_ANOTHER : null;
 }
 
@@ -177,13 +187,14 @@ function codexSetup(homePath: string): string[] | PlanProblem {
   }
 }
 
-interface PlanStart {
-  codex: boolean;
-  program: string;
-  env: NodeJS.ProcessEnv;
-  /** Codex settings of the person that a run needs. */
-  routing: string[];
-}
+const AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
+
+/** `routing` are Codex settings of the person that a run needs, and `signIn` the file in which T3 holds a sign-in. */
+type PlanStart = { env: NodeJS.ProcessEnv } & (
+  | { agent: 'claude'; program: string }
+  | { agent: 'codex'; program: string; routing: string[] }
+  | { agent: 'antigravity'; programs: string[]; signIn: string }
+);
 
 /**
  * How tidying starts a plan's own program: as T3 does, with the same folder and the same variables. Or why it
@@ -192,26 +203,36 @@ interface PlanStart {
 function planStart(config: Parameters<typeof resolveProviderHomePath>[0], providerInstanceId: string): PlanStart | PlanProblem {
   const home = resolveProviderHomePath(config, providerInstanceId);
   if ('reason' in home) return home;
-  const { driver, homePath, namedHome, binaryPath: program, variables } = home;
+  const { driver, homePath, namedHome, binaryPath, variables } = home;
   // No options here take the tools away from any other agent.
-  if (!program || !MAINTENANCE_DRIVERS.has(driver)) return OTHER_AGENT;
+  if (!MAINTENANCE_DRIVERS.has(driver)) return OTHER_AGENT;
   const { HOME, USER, LANG, TMPDIR } = process.env;
   // A plan may have a home folder of its own. Programs are installed in the one of the person all the same.
   const PATH = commandPath({ ...process.env, PATH: variables.PATH ?? process.env.PATH });
   const env: NodeJS.ProcessEnv = { HOME, USER, LANG, TMPDIR, ...variables, PATH };
+  // T3 looks for Antigravity by itself while its settings name no program.
+  const program = binaryPath ?? 'agy';
   const places = path.isAbsolute(program) ? [program] : PATH.split(path.delimiter).map((folder) => path.join(folder, program));
-  if (!places.some(isExecutableFile)) {
+  if (!binaryPath) places.push(...ownAntigravity(t3HomeFor(config.t3DataDir ?? '')));
+  const programs = places.filter(isExecutableFile);
+  if (!programs.length) {
     // Only the name of the program: a path may hold the name of a person.
     return {
       reason: `${BRAND.name} cannot find its program, ${path.basename(program)}.`,
       advice: 'Enter its full path in T3 as Binary path, or install it.',
     };
   }
-  const codex = driver === 'codex';
-  if (namedHome) env[codex ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR'] = namedHome;
-  if (!codex) return { codex, program, env: { ...env, ...CLAUDE_ANSWER_ONLY_ENV }, routing: [] };
+  if (driver === 'antigravity') {
+    if (companyRules()) return { reason: managedTools(AGENT_NAMES.antigravity), advice: null };
+    const signIn = signInFile(homePath, variables);
+    return signIn ? { agent: 'antigravity', programs, env, signIn }
+      : { reason: `${BRAND.name} cannot find its sign-in.`, advice: 'Sign in to it in T3, under Settings, Providers.' };
+  }
+  const agent = driver === 'codex' ? 'codex' : 'claude';
+  if (namedHome) env[agent === 'codex' ? 'CODEX_HOME' : 'CLAUDE_CONFIG_DIR'] = namedHome;
+  if (agent === 'claude') return { agent, program, env: { ...env, ...CLAUDE_ANSWER_ONLY_ENV } };
   const routing = codexSetup(homePath);
-  return 'reason' in routing ? routing : { codex, program, env, routing };
+  return 'reason' in routing ? routing : { agent, program, env, routing };
 }
 
 /** Why tidying cannot use a plan on this computer, or null when a run can start it. */
@@ -227,20 +248,89 @@ export function tidyingProblem(...plan: Parameters<typeof planStart>): PlanProbl
  */
 const asPlainText = (question: string) => question.replace(/[@$]/g, (mark) => (mark === '@' ? '\\u0040' : '\\u0024'));
 
+/** How many bytes a question has as it goes out. */
+export const questionSize = (question: string) => Buffer.byteLength(asPlainText(question));
+
 /** How long an answer may take. A larger model on medium effort reads a full question and thinks before it writes. */
 const ANSWER_MS = 180_000;
+/** A program that says which version it is reads nothing and asks nobody. */
+const VERSION_MS = 20_000;
 
-/** The only place that starts the program of a plan. A test looks for others. */
-function execute(binary: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, prompt: string, signal?: AbortSignal) {
-  return new Promise<{ ok: boolean; started: boolean; code?: unknown; stdout: string; stderr: string }>((resolve) => {
+/** How to ask a program that says something first and reads its question after that. */
+interface Talk {
+  wrap: (question: string) => string;
+  /** What to do after a line it wrote: hand it the question, stop it, or read on. */
+  hear: (line: string, asked: boolean) => 'ask' | 'stop' | null;
+}
+
+interface RunWith {
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+}
+
+/**
+ * The only place that starts the program of a plan. A test looks for others. `asked` says that the program got the
+ * question, and `stopped` that `talk` ended it.
+ */
+function execute(binary: string, args: string[], question: string, { ms = ANSWER_MS, talk, ...run }: RunWith & { ms?: number; talk?: Talk }) {
+  return new Promise<{ ok: boolean; asked: boolean; stopped: boolean; code?: unknown; stdout: string; stderr: string }>((resolve) => {
+    let asked = false;
+    let stopped = false;
     const child = execFile(binary, args, {
-      cwd, env, signal, shell: false, timeout: ANSWER_MS, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024, encoding: 'utf8',
-    }, (error, stdout, stderr) => resolve({ ok: !error, started: child.pid !== undefined, code: error?.code, stdout, stderr }));
+      ...run, shell: false, timeout: ms, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024, encoding: 'utf8',
+    }, (error, stdout, stderr) => resolve({ ok: !error, asked, stopped, code: error?.code, stdout, stderr }));
+    const ask = () => {
+      asked = child.pid !== undefined;
+      child.stdin?.end(talk ? talk.wrap(asPlainText(question)) : asPlainText(question));
+    };
     // A program that stops early closes its input. How it ended is what counts, and the line above has it.
     child.stdin?.on('error', () => {});
-    child.stdin?.end(asPlainText(prompt));
+    if (!talk) return ask();
+    let unfinished = '';
+    child.stdout?.on('data', (text: string) => {
+      const lines = (unfinished + text).split('\n');
+      unfinished = lines.pop()!;
+      for (const line of lines) {
+        if (stopped) return;
+        const next = talk.hear(line, asked);
+        if (next === 'ask') ask();
+        stopped = next === 'stop';
+        if (stopped) child.kill('SIGKILL');
+      }
+    });
   // Some errors of a start are thrown, such as that of a path that leads through a file.
-  }).catch((error: NodeJS.ErrnoException) => ({ ok: false, started: false, code: error.code, stdout: '', stderr: '' }));
+  }).catch((error: NodeJS.ErrnoException) => ({ ok: false, asked: false, stopped: false, code: error.code, stdout: '', stderr: '' }));
+}
+
+/** Why nothing went out, by the error of a program that did not start. */
+const notStarted = (code: unknown) => (CROWDED.has(code) ? NO_ROOM : NOT_STARTED);
+
+/** The first of these programs that is new enough, or why there is none. */
+async function firstNewEnough(programs: string[], run: RunWith): Promise<{ program: string } | { error: string }> {
+  let error: string | null = null;
+  for (const program of programs) {
+    const { ok, stdout, code } = await execute(program, ['--version'], '', { ...run, ms: VERSION_MS });
+    const enough = ok ? isNewEnough(stdout) : null;
+    if (enough) return { program };
+    error = enough === false ? needsNewer(AGENT_NAMES.antigravity) : error ?? notStarted(code);
+  }
+  return { error: error ?? NOT_STARTED };
+}
+
+/** The folder of one run. What the program of a plan writes there may hold the question. */
+const FOLDER = 'inbox-tidying-';
+/** Longer than any run takes. */
+const LEFT_BEHIND_MS = 3_600_000;
+
+/** Removes the folders of runs that a crash ended. */
+async function removeLeftovers(): Promise<void> {
+  const names = await readdir(tmpdir()).catch(() => []);
+  for (const name of names.filter((one) => one.startsWith(FOLDER) && /^\w{6}$/.test(one.slice(FOLDER.length)))) {
+    const folder = path.join(tmpdir(), name);
+    const left = await lstat(folder).then((at) => at.isDirectory() && Date.now() - at.mtimeMs > LEFT_BEHIND_MS, () => false);
+    if (left) await rm(folder, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 // The caller supplies both the CLI's JSON schema and a validator bound to this batch of IDs.
@@ -258,43 +348,79 @@ export async function runStructuredLlm<T>(
   if (!isValidProviderOrModel(model) || (effort && !EFFORT_PATTERN.test(effort))) {
     return { ok: false, error: 'Invalid model or effort setting.' };
   }
-  // Checked again here, at the moment of running: the T3 folder may have moved to another profile
+  // Checked again each time, up to the moment of asking: the T3 folder may have moved to another profile
   // since the plan was picked, and that profile's account must not read this inbox's conversations.
-  const refused = t3ProfileProblem(config) ?? allow?.() ?? null;
+  const notNow = () => (signal?.aborted ? INTERRUPTED : null) ?? t3ProfileProblem(config) ?? allow?.() ?? null;
+  const refused = notNow();
   if (refused) return { ok: false, error: refused, refused: true };
   const start = planStart(config, provider);
   if ('reason' in start) return { ok: false, error: NO_START + start.reason + PICK_ANOTHER };
+  if (start.agent === 'antigravity' && questionSize(prompt) > LONGEST_QUESTION) return { ok: false, error: TOO_LONG, tooLong: true };
 
-  const { codex } = start;
   let directory: string | undefined;
   try {
-    const schemaJson = JSON.stringify(schema);
+    await removeLeftovers();
     // Holds the schema and the empty folder the program works in, so no project's settings reach it.
-    directory = await mkdtemp(path.join(tmpdir(), 'inbox-tidying-'));
+    directory = await mkdtemp(path.join(tmpdir(), FOLDER));
     const cwd = await mkdtemp(path.join(directory, 'run-'));
+    const schemaJson = JSON.stringify(schema);
+    const schemaFile = path.join(directory, 'schema.json');
+    await writeFile(schemaFile, schemaJson, { mode: 0o600 });
+    let program: string;
     let args: string[];
-    if (codex) {
-      const file = path.join(directory, 'schema.json');
-      await writeFile(file, schemaJson, { mode: 0o600 });
+    let { env } = start;
+    let talk: Talk | undefined;
+    // Why the question may no longer go out, found when the program was ready for it.
+    let late = null as string | null;
+    if (start.agent === 'antigravity') {
+      env = antigravityEnv(env, directory);
+      await furnishHome(directory);
+      const found = await firstNewEnough(start.programs, { cwd, env, signal });
+      if ('error' in found) return { ok: false, error: signal?.aborted ? INTERRUPTED : found.error };
+      // Only now: an older one could spoil the sign-in.
+      await linkSignIn(directory, start.signIn);
+      program = found.program;
+      args = antigravityArgs(schemaFile, model, effort);
+      talk = {
+        wrap: antigravityQuestion,
+        hear: (line, asked) => {
+          const next = afterLine(line, asked);
+          if (next !== 'ask') return next;
+          try {
+            late = notNow();
+          } catch {
+            // The store cannot be read. Thrown from here, it would end the whole server.
+            late = NO_ROOM;
+          }
+          return late ? 'stop' : next;
+        },
+      };
+    } else if (start.agent === 'codex') {
+      program = start.program;
       args = ['exec', ...CODEX_ANSWER_ONLY, ...start.routing, '--model', model,
-        ...(effort ? ['-c', 'model_reasoning_effort=' + effort] : []), '--output-schema', file, '-'];
+        ...(effort ? ['-c', 'model_reasoning_effort=' + effort] : []), '--output-schema', schemaFile, '-'];
     } else {
+      program = start.program;
       args = ['--print', '--output-format', 'json', '--json-schema', schemaJson,
         ...CLAUDE_ANSWER_ONLY, '--model', model, ...(effort ? ['--effort', effort] : [])];
     }
     // The last check, after every await of the preparation: the T3 folder is read again, since it may
     // have been replaced while the schema was written, then the caller's own check runs.
-    const late = (signal?.aborted ? INTERRUPTED : null) ?? t3ProfileProblem(config) ?? allow?.() ?? null;
+    late = notNow();
     if (late) return { ok: false, error: late, refused: true };
-    const run = await execute(start.program, args, cwd, start.env, prompt, signal);
-    if (!run.ok) {
-      const why = signal?.aborted ? null : whyItRefused(run.stderr, codex ? 'Codex' : 'Claude Code');
-      const error = signal?.aborted ? INTERRUPTED : why ?? (run.started ? NO_ANSWER : CROWDED.has(run.code) ? NO_ROOM : NOT_STARTED);
-      return { ok: false, error, ...(run.started && !why ? { sent: true } : {}) };
+    const run = await execute(program, args, prompt, { cwd, env, signal, talk });
+    if (late) return { ok: false, error: late, refused: true };
+    if (run.stopped) {
+      return run.asked ? { ok: false, error: UNREADABLE, sent: true, unusable: true } : { ok: false, error: NOT_CONFIRMED };
+    }
+    if (!run.ok || !run.asked) {
+      const why = signal?.aborted || talk ? null : whyItRefused(run.stderr, AGENT_NAMES[start.agent]);
+      const error = signal?.aborted ? INTERRUPTED : why ?? (run.asked ? NO_ANSWER : notStarted(run.code));
+      return { ok: false, error, ...(run.asked && !why ? { sent: true } : {}) };
     }
     let answered = false;
     try {
-      const envelope = JSON.parse(run.stdout);
+      const envelope = talk ? antigravityAnswer(run.stdout) : JSON.parse(run.stdout);
       if (envelope?.is_error) return { ok: false, error: NO_ANSWER, sent: true };
       answered = true;
       const value = envelope?.structured_output ?? envelope?.result ?? envelope;
@@ -308,6 +434,7 @@ export async function runStructuredLlm<T>(
     // Only what comes before the start can throw to here.
     return { ok: false, error: signal?.aborted ? INTERRUPTED : NO_ROOM };
   } finally {
-    if (directory) await rm(directory, { recursive: true, force: true });
+    // What cannot be removed now goes with a later run.
+    if (directory) await rm(directory, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
 }
