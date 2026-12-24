@@ -201,6 +201,8 @@ export class SignInAttempts {
       const issuer = await this.issuer(id);
       const expected = attempt.back;
       const way = await this.wayBack(attempt, issuer);
+      // Ended meanwhile, so what the company sends back would find nothing.
+      if (!this.attempts.has(attempt.id)) return { show: 'too_old' };
       const flow: Flow = {
         id: secret(), state: generateOAuthState(), verifier: generateCodeVerifier(), redirectUri: way.redirectUri, issuer, app: way.app,
         browser: secret(), endsAt: this.deps.now() + FLOW_MS, finishing: null,
@@ -221,7 +223,7 @@ export class SignInAttempts {
       const problem = problemOf(error);
       // A trip in another tab may have come back meanwhile. Its end counts.
       if (attempt.state === 'waiting') Object.assign(attempt, { state: 'failed', problem });
-      return { show: 'failed', problem };
+      return this.attempts.has(attempt.id) ? { show: 'failed', problem } : { show: 'too_old' };
     }
   }
 
@@ -404,7 +406,8 @@ export class SignInAttempts {
         Object.assign(attempt, { state: 'connected', account, done: secret() });
       },
       (error: unknown) => {
-        Object.assign(attempt, { state: 'failed', problem: problemOf(error) });
+        // Whatever else went wrong, a signing out ended the link that would try again.
+        Object.assign(attempt, { state: 'failed', problem: this.ends !== ends ? 'signed_out' : problemOf(error) });
       }
     );
     this.storing.set(attempt.service, flow.finishing);

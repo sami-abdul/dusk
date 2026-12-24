@@ -318,7 +318,9 @@ describe('Disconnecting a connector', () => {
 
     await expect(exchange).rejects.toMatchObject({ statusCode: 409, code: 'AUTHORIZATION_SUPERSEDED' });
     expect(tokenStore.hasToken('linear')).toBe(false);
-    expect(connectorStore.getConnector('linear')?.status).not.toBe('connected');
+    const status = connectorStore.getConnector('linear')?.status;
+    if (after === 'the disconnect') expect(status).toBe('disconnected');
+    else expect(status).not.toBe('connected');
     expect(script.calls.some((c) => /revoke/.test(c.url) && c.form.token === 'lin_LATE_TOKEN')).toBe(true);
   });
 

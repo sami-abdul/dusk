@@ -228,6 +228,21 @@ describe('Dusk open from another device', () => {
     expect((await other.connector('gitlab')).status).toBe('connected');
   });
 
+  it('a link that a phone opened leads nowhere when the phone is signed out before the way is found', async () => {
+    await start({ apiToken: TOKEN });
+    const { phone, signOut } = await phoneIn();
+    const { openPath } = await phone.panel('linear');
+    let answer!: () => void;
+    const slow = new Promise<void>((resolve) => { answer = resolve; });
+    const asked = vi.fn();
+    dusk.companies.linear.odd = { wait: (part) => (part === 'resource' ? (asked(), slow) : undefined) };
+    const opening = phone.visit(openPath, 'same-origin');
+    await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+    await signOut();
+    answer();
+    expect((await opening).statusCode).toBe(410);
+  });
+
   it('nor is a key stored for a phone that is signed out while the company checks it', async () => {
     let answer!: () => void;
     await start({ apiToken: TOKEN, keyChecked: new Promise<void>((resolve) => { answer = resolve; }) });
