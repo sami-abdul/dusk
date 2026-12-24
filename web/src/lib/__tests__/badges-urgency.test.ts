@@ -304,51 +304,113 @@ describe('urgency sorting and grouping', () => {
 
 describe('live workspace and queue rendering', () => {
   const noop = () => {};
+  /** The list in the shape a person sees: each row by the ID of its card. */
+  const list = (statusTab: 'open' | 'later' | 'closed', cards: InboxCard[], now: string) => {
+    const nowMs = Date.parse(now);
+    const html = renderToStaticMarkup(createElement(InboxQueue, {
+      hiddenOnMobile: false, placeKey: `${statusTab}|all`, statusTab, onStatusTab: noop, query: '', onQuery: noop,
+      threadFilter: null, onClearThreadFilter: noop, cards, sections: statusTab === 'open' ? groupOpenCards(cards, nowMs) : null,
+      activeCardId: null, nowMs, workspaceLabelFor: null, selectMode: false, selectedIds: new Set<string>(),
+      selectedCount: 0, batchBusy: false,
+      onToggleSelectMode: noop, onToggleSelected: noop, onSelectAll: noop, onBatch: noop, onOpenCard: noop,
+    }));
+    const row = (id: string) => html.split('data-queue-row').find((part) => part.includes(`data-card-id="${id}"`))!
+      .split('</button>')[0].replace(/<[^>]*>/g, ' ').replace(/^[^>]*>/, '').replace(/\s+/g, ' ').trim();
+    return { html, row };
+  };
 
-  it('renders one timing badge per open row and keeps urgent styling without reordering the queue', () => {
+  it('shows a deadline only on a card that has one, and says "Urgent" only where the heading does not', () => {
+    const now = '2026-12-18T05:00:00Z';
     const cards = sortOpenCards([
       makeCard({ id: 'untimed' }),
+      makeCard({ id: 'pressing', priority: 'urgent' }),
       makeCard({ id: 'urgent', priority: 'urgent', dueAt: '2026-12-18T08:00:00Z' }),
       makeCard({ id: 'early', dueAt: '2026-12-18T06:25:00Z' }),
       makeCard({ id: 'immediate', defaultDeadlinePkt: 'Now' }),
-    ], Date.parse('2026-12-18T05:00:00Z'));
-    const html = renderToStaticMarkup(createElement(InboxQueue, {
-      hiddenOnMobile: false, placeKey: 'open|all', statusTab: 'open', onStatusTab: noop, query: '', onQuery: noop,
-      threadFilter: null, onClearThreadFilter: noop, cards, sections: groupOpenCards(cards),
-      activeCardId: null, nowMs: Date.parse('2026-12-18T05:00:00Z'), workspaceLabelFor: null,
-      selectMode: false, selectedIds: new Set<string>(), selectedCount: 0, batchBusy: false,
-      onToggleSelectMode: noop, onToggleSelected: noop, onSelectAll: noop, onBatch: noop, onOpenCard: noop,
-    }));
+    ], Date.parse(now));
+    const { html, row } = list('open', cards, now);
     expect([...html.matchAll(/data-card-id="([^"]+)"/g)].map((m) => m[1]))
-      .toEqual(['immediate', 'early', 'urgent', 'untimed']);
-    expect(html.match(/data-queue-deadline/g)).toHaveLength(4);
-    expect(html).toContain('Due Today 11:25');
-    expect(html).toContain('data-urgency="urgent"');
-    expect(html).toContain('>Now<');
-    expect(html).toContain('No deadline');
+      .toEqual(['immediate', 'early', 'urgent', 'pressing', 'untimed']);
+    expect(row('immediate')).toMatch(/Now$/);
+    expect(row('early')).toMatch(/Due Today 11:25$/);
+    expect(row('urgent')).toMatch(/Urgent Due Today 13:00$/);
+    expect(row('pressing')).not.toMatch(/Urgent|deadline/);
+    expect(row('untimed')).toMatch(/Summary$/);
+    expect(html.match(/data-queue-deadline/g)).toHaveLength(3);
+    // The meter and the wash still mark both.
+    expect(html.match(/data-urgency="urgent"/g)).toHaveLength(2);
   });
 
-  it('names the sender of an alert once and shows no deadline for it, and keeps both for a question', () => {
-    const nowMs = Date.parse('2026-12-18T05:00:00Z');
-    const onLaptop = (card: Partial<InboxCard>) => ({ ...makeCard(card), environmentName: 'Laptop' });
+  it('names the sender of an alert once and shows no deadline for it', () => {
     const cards = [
-      onLaptop({ id: 'machine', kind: 'auth_grant', title: 'Connect Laptop again', sender: 'Laptop', metadata: { environment: { signIn: true } } }),
-      makeCard({ id: 'plan', source: 'health', kind: 'auth_grant', title: 'Gemini is signed out', sender: 'Gemini', metadata: { checkId: 'sub-auth:Gemini' } }),
-      makeCard({ id: 'loud', source: 'health', kind: 'auth_grant', title: 'Codex is signed out', sender: 'Codex', priority: 'urgent', metadata: { checkId: 'sub-auth:Codex' } }),
-      onLaptop({ id: 'question', threadTitle: 'Checkout page' }),
+      { ...makeCard({ id: 'machine', kind: 'auth_grant', title: 'Connect Laptop again', sender: 'Laptop', metadata: { environment: { signIn: true } } }), environmentName: 'Laptop' } as InboxCard,
+      makeCard({ id: 'plan', source: 'health', kind: 'auth_grant', title: 'Gemini is signed out', sender: 'Gemini', dueAt: '2026-12-19T08:00:00Z', metadata: { checkId: 'sub-auth:Gemini' } }),
     ];
-    const html = renderToStaticMarkup(createElement(InboxQueue, {
-      hiddenOnMobile: false, placeKey: 'open|all', statusTab: 'open', onStatusTab: noop, query: '', onQuery: noop,
-      threadFilter: null, onClearThreadFilter: noop, cards, sections: groupOpenCards(cards), activeCardId: null,
-      nowMs, workspaceLabelFor: null, selectMode: false, selectedIds: new Set<string>(), selectedCount: 0, batchBusy: false,
-      onToggleSelectMode: noop, onToggleSelected: noop, onSelectAll: noop, onBatch: noop, onOpenCard: noop,
-    }));
-    const row = (id: string) => html.split('data-queue-row').find((part) => part.includes(`data-card-id="${id}"`))!.replace(/<[^>]*>/g, ' ');
+    const { row } = list('open', cards, '2026-12-18T05:00:00Z');
     expect(row('machine').match(/Laptop/g)).toHaveLength(2); // Its sender, and its title.
-    expect(row('plan')).not.toContain('No deadline');
-    expect(row('loud')).toContain('Urgent');
-    expect(row('question')).toMatch(/Checkout page\s+Laptop/);
-    expect(row('question')).toContain('No deadline');
+    expect(row('plan')).not.toMatch(/Due|deadline/);
+  });
+
+  it('names another machine apart from the thread, and leaves out the computer it runs on', () => {
+    const from = (id: string, environmentName: string, metadata: InboxCard['metadata'], stale = false) =>
+      ({ ...makeCard({ id, threadTitle: 'Checkout page', metadata }), environmentName, stale }) as InboxCard;
+    const linked = (thisDevice: boolean) => ({ environment: { thisDevice } });
+    const cards = [from('there', 'Laptop', linked(false)), from('away', 'Studio', linked(false), true),
+      from('here', 'Desk', linked(true)), from('here-away', 'Desk', linked(true), true),
+      // Its threads are read here while only other machines are in Connections, so the card has no source.
+      from('here-read', 'This device', {})];
+    const { row } = list('open', cards, '2026-12-18T10:30:00Z');
+    expect(row('there')).toBe('Checkout page · Laptop 30m Summary');
+    expect(row('away')).toBe('Checkout page · Studio · Out of date 30m Summary');
+    expect(row('here')).toBe('Checkout page 30m Summary');
+    expect(row('here-away')).toBe('Checkout page · Out of date 30m Summary');
+    expect(row('here-read')).toBe(row('here'));
+  });
+
+  it('says in Later when a card is back, and its deadline only when that passes before', () => {
+    const later = (id: string, card: Partial<InboxCard>) =>
+      makeCard({ id, status: 'snoozed', threadTitle: 'Checkout page', snoozedUntil: '2026-12-19T04:00:00Z', ...card });
+    const cards = [later('plain', {}), later('overdue', { dueAt: '2026-12-17T08:00:00Z' }), later('missed', { dueAt: '2026-12-18T12:00:00Z' }),
+      later('in time', { dueAt: '2026-12-21T04:00:00Z' }), later('today', { snoozedUntil: '2026-12-18T13:00:00Z' })];
+    const { row } = list('later', cards, '2026-12-18T10:30:00Z');
+    expect(row('plain')).toBe('Checkout page 30m Summary Back tomorrow at 09:00');
+    expect(row('overdue')).toBe(row('plain'));
+    expect(row('in time')).toBe(row('plain'));
+    expect(row('missed')).toBe('Checkout page 30m Summary Back tomorrow at 09:00 Due Today 17:00');
+    expect(row('today')).toMatch(/Back today at 18:00$/);
+  });
+
+  it('says in Closed when a card was closed and how, without its deadline and its open decisions', () => {
+    const items = ['One?', 'Two?'].map((ask) => ({ ask, deadlinePkt: null, defaultAction: '', reversible: false }));
+    const closed = (id: string, card: Partial<InboxCard>) => makeCard({
+      id, status: 'done', threadTitle: 'Checkout page', askCreatedAt: '2026-12-16T10:00:00Z', dueAt: '2026-12-17T08:00:00Z',
+      resolvedAt: '2026-12-18T09:30:00Z', updatedAt: '2026-12-18T10:20:00Z', ...card,
+    });
+    const cards = [closed('by hand', { resolutionNote: 'marked_done_in_inbox' }), closed('in t3', { items, resolutionNote: 'answered_in_t3' }),
+      closed('words', { resolutionNote: 'Blue, please' }), closed('a word of the language', { resolutionNote: 'constructor' }),
+      closed('by an agent', { resolutionNote: 'non_user_thread_filtered' }), closed('default', { resolutionNote: 'default: Keep the layout' }),
+      closed('lane and file', { resolutionNote: 'max lane\n\nBlue, please\n\nAttached files:\n- /data/uploads/blue.png' }),
+      closed('file alone', { resolutionNote: 'Attached files:\n- /data/uploads/blue.png' }), closed('draft', { resolutionNote: 'Confirmed sent.' }),
+      closed('hidden', { status: 'hidden', resolutionNote: 'hidden_by_operator' }),
+      closed('rule', { status: 'hidden', resolutionNote: 'suppressed_by_rule' }), closed('no time', { resolvedAt: null }),
+      closed('hidden as it came', { status: 'hidden', resolutionNote: 'suppressed_by_rule', resolvedAt: null }),
+      { ...closed('away', { metadata: { environment: { thisDevice: false } } }), environmentName: 'Studio', stale: true } as InboxCard];
+    const { html, row } = list('closed', cards, '2026-12-18T10:30:00Z');
+    expect(row('by hand')).toBe('Checkout page 1h Summary');
+    expect(row('in t3')).toBe('Checkout page 1h Summary Answered in T3');
+    expect(row('words')).toBe('Checkout page 1h Summary “Blue, please”');
+    expect(row('a word of the language')).toBe('Checkout page 1h Summary “constructor”');
+    expect(row('by an agent')).toBe('Checkout page 1h Summary An agent started its thread, not you');
+    expect(row('default')).toBe('Checkout page 1h Summary Default: Keep the layout');
+    expect(row('lane and file')).toBe(row('words'));
+    expect(row('file alone')).toBe('Checkout page 1h Summary Answered here');
+    expect(row('draft')).toBe('Checkout page 1h Summary You said that it was sent');
+    expect(row('hidden')).toBe('Checkout page 1h Summary Hidden');
+    expect(row('rule')).toBe('Checkout page 1h Summary Hidden by a rule');
+    expect(row('no time')).toBe('Checkout page 10m Summary');
+    expect(row('hidden as it came')).toBe('Checkout page 2d Summary Hidden by a rule');
+    expect(row('away')).toBe('Checkout page · Studio 1h Summary');
+    expect(html).toContain('title="Closed 18 Dec, 14:30"');
   });
 
   it('loads Workstreams independently of the thread snapshot', () => {

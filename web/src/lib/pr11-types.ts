@@ -1,5 +1,5 @@
 import type {
-  AutomationRunRecord, AutomationSettingsState, DashboardSnapshot, SubscriptionStatus,
+  AutomationRunRecord, AutomationSettingsState, DashboardSnapshot, SubscriptionStatus, TidyingOutcome,
 } from '@dusk/shared/types';
 
 // ---------------------------------------------------------------------------
@@ -61,22 +61,8 @@ export interface ModelEffortSelection {
 }
 
 // ---------------------------------------------------------------------------
-// 2. T3 Runtime Requests (card.metadata.t3RuntimeRequest)
+// 2. An approval that T3 waits for (card.metadata.t3RuntimeRequest)
 // ---------------------------------------------------------------------------
-
-export interface T3SecretRequest {
-  kind: 'secret_request';
-  id?: string;
-  requestId?: string;
-  title: string;
-  reason?: string | null;
-  url?: string | null;
-  urlLabel?: string | null;
-  deviceCode?: string | null;
-  expiresAt?: string | null;
-  t3Url?: string | null;
-  secretName?: string | null;
-}
 
 export interface T3ApprovalRequest {
   kind: 'approval_request';
@@ -89,8 +75,6 @@ export interface T3ApprovalRequest {
   t3Url?: string | null;
 }
 
-export type T3RuntimeRequest = T3SecretRequest | T3ApprovalRequest;
-
 // ---------------------------------------------------------------------------
 // 3. Unified Automation & Cleanup Settings
 // ---------------------------------------------------------------------------
@@ -99,7 +83,7 @@ export type AutomationIntervalMinutes = 0 | 2 | 5 | 10 | 15 | 30 | 60;
 
 // The settings and run records come from the shared package. This path stays for existing imports.
 export type {
-  AutomationRunRecord, AutomationRunStatus, AutomationSettingsState, AutomationTaskConfig,
+  AutomationRunRecord, AutomationRunStatus, AutomationSettingsState, AutomationTaskConfig, TidyingHold, TidyingOutcome,
 } from '@dusk/shared/types';
 
 export interface AutomationSettingsPatch {
@@ -122,6 +106,7 @@ export interface AutomationRunResult {
   runs?: AutomationRunRecord[];
   run?: AutomationRunRecord;
   snapshot?: DashboardSnapshot;
+  outcome?: TidyingOutcome;
 }
 
 // ---------------------------------------------------------------------------

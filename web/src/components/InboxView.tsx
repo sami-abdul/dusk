@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, CheckCheck } from 'lucide-react';
+import { AlertCircle } from 'lucide-react';
 import { inGroup, isHostAlert, onlyClosesByItself } from '@dusk/shared';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { AlertCard } from '@/components/inbox/AlertCard';
 import { CardDetail } from '@/components/inbox/CardDetail';
+import { EmptyInbox } from '@/components/inbox/EmptyInbox';
+import { emptyWords } from '@/components/inbox/empty-words';
 import { InboxQueue, type QueueStatusTab } from '@/components/inbox/InboxQueue';
 import {
   lastShown,
@@ -27,7 +29,7 @@ import {
   persistChunkReloadCardId,
   setActiveChunkRecoveryCardId,
 } from '@/lib/chunk-recovery';
-import { isOver } from '@/lib/closed-reason';
+import { byClosing, byReturn, isOver } from '@/lib/closed-reason';
 import type { Source } from '@/lib/environments-api';
 import { groupNamer, resolveFilter } from '@/lib/groups';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
@@ -48,6 +50,8 @@ interface InboxViewProps {
   onJumpHandled?: () => void;
   paletteOpen: boolean;
   onSelectCard: (id: string | null) => void;
+  /** Opens a card in its tab, whatever is listed now. */
+  onJumpToCard?: (id: string) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
   onOpenHealth: () => void;
   /** Opens Settings on the tidying plan picker. */
@@ -60,6 +64,8 @@ interface InboxViewProps {
   onOpenComms?: (id: string) => void;
   /** Opens Settings on Connectors, at the row of this tool or at the top. */
   onOpenConnectors?: (toolId: string | null) => void;
+  /** Opens the part of Settings where it is fixed that nothing comes in from T3. */
+  onOpenSettings?: (place: 'connections') => void;
   /** On a phone an open card lies over the whole screen, so the bars behind it take no focus. */
   onCover?: (covered: boolean) => void;
   /** Whether a card is on the screen, beside the list or in its place. */
@@ -70,12 +76,6 @@ interface InboxViewProps {
 function tabOf(card: InboxCard): QueueStatusTab {
   return card.status === 'open' ? 'open' : card.status === 'snoozed' ? 'later' : 'closed';
 }
-
-const EMPTY_COPY: Record<QueueStatusTab, { title: string; line: string }> = {
-  open: { title: "You're caught up", line: 'Nothing waits on your decision right now.' },
-  later: { title: 'Nothing snoozed', line: 'Snoozed items return here until their reminder arrives.' },
-  closed: { title: 'Nothing closed', line: 'Completed and hidden cards appear here.' },
-};
 
 /**
  * Handles `j`/`k`/`ArrowDown`/`ArrowUp` queue stepping while preserving normal text entry
@@ -291,6 +291,7 @@ export function InboxView({
   onJumpHandled,
   paletteOpen,
   onSelectCard,
+  onJumpToCard,
   onSnapshot,
   onOpenHealth,
   onOpenTidyingPlan,
@@ -300,6 +301,7 @@ export function InboxView({
   connectorNudges = null,
   onOpenComms,
   onOpenConnectors,
+  onOpenSettings,
   onCover,
   onCardShown,
 }: InboxViewProps) {
@@ -400,7 +402,9 @@ export function InboxView({
       if (statusTab === 'later') return c.status === 'snoozed';
       return c.status === 'done' || c.status === 'hidden';
     });
-    return statusTab === 'open' ? sortOpenCards(matches, nowMs) : matches;
+    if (statusTab === 'open') return sortOpenCards(matches, nowMs);
+    // By the time that a row shows: the one that comes back first, and the one that was closed last.
+    return matches.sort(statusTab === 'later' ? byReturn : byClosing);
   }, [snapshot.cards, statusTab, workspaceFilter, nowMs]);
 
   const threadCardCounts = useMemo(() => {
@@ -631,15 +635,11 @@ export function InboxView({
         snapshot.t3Coverage.threadsOmitted > 0 ||
         snapshot.t3Coverage.messageWindowsTruncated > 0)
   );
-  const partialOpenEmpty = statusTab === 'open' && !queueQuery.trim() && coverageIncomplete;
-  const empty = queueQuery.trim()
-    ? { title: 'No matching cards', line: 'Try clearing or widening your queue filter.' }
-    : partialOpenEmpty
-      ? {
-          title: 'No more loaded requests right now.',
-          line: 'Older activity was omitted above — check T3 directly to make sure nothing older is still waiting.',
-        }
-      : EMPTY_COPY[statusTab];
+  // A group or a thread that is picked hides cards that wait all the same, and so does ticking cards.
+  const inTab = snapshot.cards.filter((card) => tabOf(card) === statusTab).length;
+  const empty = emptyWords({
+    tab: statusTab, searched: Boolean(queueQuery.trim()), outside: inTab - filteredCards.length, leftOut: coverageIncomplete, t3: snapshot.t3,
+  });
 
   return (
     <div ref={rootRef} data-inbox-view className="flex h-full min-h-0 flex-col">
@@ -673,6 +673,8 @@ export function InboxView({
         selectedIds={selectedIds}
         selectedCount={selectedVisibleIds.length}
         batchBusy={batchBusy}
+        // Below this width the list is all there is to see.
+        empty={isLargeViewport || selectMode ? null : <EmptyInbox words={empty} onFix={onOpenSettings} />}
         onToggleSelectMode={() => {
           setSelectMode((on) => !on);
           setSelectedIds(new Set());
@@ -764,13 +766,10 @@ export function InboxView({
             connectorNudges={connectorNudges}
             onOpenComms={onOpenComms}
             onOpenConnectors={onOpenConnectors}
+            onOpenCard={onJumpToCard}
           />
         ) : (
-          <div
-            data-inbox-empty
-            data-inbox-empty-partial={partialOpenEmpty ? 'true' : undefined}
-            className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center"
-          >
+          <EmptyInbox words={empty} onFix={onOpenSettings}>
             {mobileDetailOpen && (
               <button
                 type="button"
@@ -780,24 +779,7 @@ export function InboxView({
                 Back to Needs you
               </button>
             )}
-            <div
-              className={`mx-auto mb-4 flex size-11 items-center justify-center rounded-2xl ${
-                partialOpenEmpty
-                  ? 'bg-[var(--u-high-soft)] text-[var(--u-high-ink)]'
-                  : 'bg-[var(--ok-soft)] text-[var(--ok-ink)]'
-              }`}
-            >
-              {partialOpenEmpty ? (
-                <AlertCircle className="size-5" aria-hidden />
-              ) : (
-                <CheckCheck className="size-5" aria-hidden />
-              )}
-            </div>
-            <h2 className="text-[19px] leading-[26px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
-              {empty.title}
-            </h2>
-            <p className="mt-1 max-w-xs text-[13px] leading-[19px] text-[var(--ink-secondary)]">{empty.line}</p>
-          </div>
+          </EmptyInbox>
         )}
       </section>
       </div>

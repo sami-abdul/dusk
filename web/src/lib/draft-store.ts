@@ -1,11 +1,10 @@
-import { computeNativeQuestionsHash } from '@dusk/shared';
 import type { CardQuestion } from '@dusk/shared/t3-asks';
 import { groupByNow, readGroups, resolveFilter } from './groups';
-import { holdsUnstored } from './outgoing';
+import { holdsFiles, holdsUnstored } from './outgoing';
 import type { CommsItem, DashboardSnapshot, InboxCard } from './types';
 
 // The hashes have to equal the server's, so both sides use the shared ones.
-export { computeNativeQuestionsHash, sha256Hex, simpleTextHash } from '@dusk/shared';
+export { sha256Hex, simpleTextHash } from '@dusk/shared';
 
 /**
  * Scoped client-side draft & staged-attachment persistence.
@@ -29,38 +28,6 @@ export interface LoadedDraftResult {
 
 const DRAFT_PREFIX = 'ci.edit.';
 const memoryDrafts = new Map<string, StoredDraftRecord>();
-
-/**
- * Extracts or computes the canonical `questionsHash` for a native T3 `user_input_request` card,
- * or returns `null` for non-native / non-user-input cards.
- */
-export function getNativeUserInputQuestionsHash(
-  card: { metadata?: Record<string, unknown> | null } | null | undefined
-): string | null {
-  const raw = card?.metadata?.t3RuntimeRequest;
-  if (!raw || typeof raw !== 'object') return null;
-  const obj = raw as Record<string, unknown>;
-  const rawKind = (
-    typeof obj.kind === 'string'
-      ? obj.kind
-      : typeof obj.type === 'string'
-        ? obj.type
-        : ''
-  )
-    .trim()
-    .toLowerCase();
-  if (rawKind !== 'user_input_request' && rawKind !== 'user_input') return null;
-  if (typeof obj.questionsHash === 'string' && obj.questionsHash.trim()) {
-    return obj.questionsHash.trim();
-  }
-  if (obj.questions !== undefined) {
-    return computeNativeQuestionsHash(obj.questions);
-  }
-  if (typeof obj.question === 'string' || typeof obj.prompt === 'string') {
-    return computeNativeQuestionsHash([obj]);
-  }
-  return null;
-}
 
 export function scopedDraftKey(workspace: string, kind: string, recordId: string): string {
   return `${DRAFT_PREFIX}${workspace}::${kind}::${recordId}`;
@@ -287,7 +254,8 @@ export interface AttachmentReminder {
 }
 
 export interface StagedCardAttachments {
-  askMessageId: string | null;
+  /** The ask they were chosen for, as `askOf` names it. They stay when the agent asks again, and the box says so. */
+  ask: string | null;
   files: File[];
   uploads: Record<string, UploadState>;
   lane: 'min' | 'max' | null;
@@ -304,35 +272,26 @@ export function subscribeStagedCards(listener: () => void): () => void {
 }
 
 /** After a reload a name is a reminder, never proof of a usable upload. */
-export function getStagedCardAttachments(
-  cardId: string,
-  askMessageId: string | null
-): StagedCardAttachments | null {
-  let existing = stagedAttachmentsByCard.get(cardId);
-  if (!existing) {
-    try {
-      const raw = window.sessionStorage.getItem(STAGED_PREFIX + cardId);
-      if (!raw) return null;
-      const saved = JSON.parse(raw);
-      if (!Array.isArray(saved.attachments)) return null;
-      existing = {
-        askMessageId: saved.askMessageId ?? null,
-        files: [],
-        uploads: {},
-        lane: saved.lane === 'min' || saved.lane === 'max' ? saved.lane : null,
-        missing: saved.attachments.filter((item: AttachmentReminder) => typeof item?.name === 'string'),
-      };
-      stagedAttachmentsByCard.set(cardId, existing);
-    } catch {
-      return null;
-    }
-  }
-  if (existing.askMessageId !== askMessageId) {
-    stagedAttachmentsByCard.delete(cardId);
-    try { window.sessionStorage.removeItem(STAGED_PREFIX + cardId); } catch { /* Storage blocked. */ }
+export function getStagedCardAttachments(cardId: string): StagedCardAttachments | null {
+  const existing = stagedAttachmentsByCard.get(cardId);
+  if (existing) return existing;
+  try {
+    const raw = window.sessionStorage.getItem(STAGED_PREFIX + cardId);
+    if (!raw) return null;
+    const saved = JSON.parse(raw);
+    if (!Array.isArray(saved.attachments)) return null;
+    const staged: StagedCardAttachments = {
+      ask: saved.ask ?? null,
+      files: [],
+      uploads: {},
+      lane: saved.lane === 'min' || saved.lane === 'max' ? saved.lane : null,
+      missing: saved.attachments.filter((item: AttachmentReminder) => typeof item?.name === 'string'),
+    };
+    stagedAttachmentsByCard.set(cardId, staged);
+    return staged;
+  } catch {
     return null;
   }
-  return existing;
 }
 
 export function setStagedCardAttachments(cardId: string, state: StagedCardAttachments | null): void {
@@ -351,7 +310,7 @@ export function setStagedCardAttachments(cardId: string, state: StagedCardAttach
     try {
       // File contents, upload paths and error details stay in memory only.
       window.sessionStorage.setItem(key, JSON.stringify({
-        askMessageId: state.askMessageId, lane: state.lane, attachments,
+        ask: state.ask, lane: state.lane, attachments,
       }));
     } catch {
       // The in-memory record still prevents an automatic reload.
@@ -360,10 +319,10 @@ export function setStagedCardAttachments(cardId: string, state: StagedCardAttach
   for (const listener of stagedListeners) listener();
 }
 
-/** Ignore completions from a removed file or from an earlier ask on this card. */
-export function updateStagedUpload(cardId: string, askMessageId: string | null, file: File, upload: UploadState) {
+/** The upload of a file that is no longer attached is ignored. */
+export function updateStagedUpload(cardId: string, file: File, upload: UploadState) {
   const current = stagedAttachmentsByCard.get(cardId);
-  if (!current || current.askMessageId !== askMessageId || !current.files.includes(file)) return;
+  if (!current?.files.includes(file)) return;
   setStagedCardAttachments(cardId, { ...current, uploads: { ...current.uploads, [fileKey(file)]: upload } });
 }
 
@@ -401,15 +360,13 @@ function isDraftKey(key: string): boolean {
 
 /** Include cards that are no longer mounted, even after an explicit page reload. */
 export function hasUnsentComposerInput(): boolean {
-  if (memoryDrafts.size || stagedAttachmentsByCard.size || unsavedDrafts.size || holdsUnstored()) return true;
+  if (memoryDrafts.size || stagedAttachmentsByCard.size || unsavedDrafts.size || holdsUnstored() || holdsFiles()) return true;
   if (typeof window === 'undefined') return false;
   try {
     const storage = window.sessionStorage;
     for (let i = 0; i < storage.length; i++) {
       const key = storage.key(i);
-      if (key && (isDraftKey(key) || key.startsWith('ci.unconfirmed.') || key === 'command-inbox:outbox:v1')) {
-        return true;
-      }
+      if (key && isDraftKey(key)) return true;
     }
     return false;
   } catch {
@@ -417,12 +374,27 @@ export function hasUnsentComposerInput(): boolean {
   }
 }
 
-/** Appends a voice transcript to a card's persisted decision/reply draft if the operator already switched away. */
+const dictatedListeners = new Set<(cardId: string) => void>();
+
+/** Calls `listener` when dictated words joined the stored draft of a card, which may be open again by then. */
+export function subscribeDictatedDrafts(listener: (cardId: string) => void): () => void {
+  dictatedListeners.add(listener);
+  return () => {
+    dictatedListeners.delete(listener);
+  };
+}
+
+/**
+ * Appends dictated words to the stored draft of a card, for a composer that is closed or has moved on.
+ * Words spoken to an ask that a newer one replaced join the text for the newer one, marked as text
+ * typed for the older one is. Its choices stay.
+ */
 export function appendVoiceTranscriptToStoredCardDraft(
   cardId: string,
   askMessageId: string | null,
   transcript: string,
-  questionsHash?: string | null
+  /** On a paired machine's card, the hash of the words it showed when they were spoken. */
+  question?: string | null
 ): void {
   const key = `ci.draft.${cardId}`;
   const clean = transcript.trim();
@@ -434,42 +406,36 @@ export function appendVoiceTranscriptToStoredCardDraft(
       rows?: Record<string, unknown>;
       note?: string;
       reopened?: number[];
-      baseQuestionsHash?: string | null;
+      question?: string;
+      askChanged?: string;
     } = {
       askMessageId: askMessageId ?? null,
       rows: {},
       note: '',
       reopened: [],
+      ...(question ? { question } : {}),
     };
     if (raw) {
       const existing = JSON.parse(raw) as typeof parsed;
-      if (existing && typeof existing === 'object') {
-        // Never let a late voice transcript from an older ask overwrite a newer ask's draft/choices.
-        if ((existing.askMessageId ?? null) !== (askMessageId ?? null)) return;
-        parsed = existing;
-      }
+      if (existing && typeof existing === 'object') parsed = existing;
     }
+    const otherAsk = (parsed.askMessageId ?? null) !== (askMessageId ?? null) || Boolean(question && parsed.question && parsed.question !== question);
     const currentNote = typeof parsed.note === 'string' ? parsed.note : '';
     const nextNote = currentNote
       ? `${currentNote}${/\s$/.test(currentNote) ? '' : ' '}${clean}`
       : clean;
-    const preservedHash =
-      parsed.baseQuestionsHash !== undefined
-        ? parsed.baseQuestionsHash
-        : questionsHash !== undefined && questionsHash !== null
-          ? questionsHash
-          : undefined;
     writeCardDraft(
       key,
       JSON.stringify({
         ...parsed,
-        askMessageId: askMessageId ?? null,
+        askMessageId: parsed.askMessageId ?? null,
         rows: parsed.rows ?? {},
         note: nextNote,
         reopened: Array.isArray(parsed.reopened) ? parsed.reopened : [],
-        ...(preservedHash !== undefined ? { baseQuestionsHash: preservedHash } : {}),
+        ...(otherAsk ? { askChanged: parsed.askChanged ?? 'text' } : {}),
       })
     );
+    for (const listener of dictatedListeners) listener(cardId);
   } catch {
     // ignore storage errors
   }

@@ -1,11 +1,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { mailSender } from '@dusk/shared/comms-people';
 import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
+import { markOwnMessages, namesOf, type Who } from '../comms/own-messages.js';
 import { classifyWorkspace } from '../config.js';
 import { cutText, keeping, readableText, withoutLongBlanks } from '../long-texts.js';
 import { isoTime, momentOf, personClock } from '../person-time.js';
 import type { CommsItem, CommsMessage, CommsWaitReason, RuntimeConfig } from '../types.js';
+import { LINKED_ID_DIGITS, mentionsIn, PHONE_DIGITS, speaksTo, unnamedMember, whatsappName, withNames } from '../whatsapp/names.js';
 
 export type VaultCommsChannel = 'WhatsApp' | 'Missive' | 'Email' | 'Calls';
 
@@ -57,6 +60,9 @@ export function isOperatorSender(
     return normName === normDisplay || normName === strippedRoleDisplay;
   });
 }
+
+/** A teammate by a name in the settings. WhatsApp marks a name with `~` that they gave themselves. */
+export const isTeammate = (sender: string, team: string[]): boolean => isOperatorSender(sender.replace(/^~/, ''), team);
 
 // ---------------------------------------------------------------------------
 // Attention: is a person waiting for the operator's response?
@@ -165,7 +171,7 @@ export function isAutomatedSender(sender: string): boolean {
 
 /** The team without the teammate that a conversation is with: there, they are the other side. */
 export const teamBesides = (team: string[], contacts: string[]): string[] =>
-  team.filter((member) => !contacts.some((contact) => isOperatorSender(contact, [member])));
+  team.filter((member) => !contacts.some((contact) => isTeammate(contact, [member])));
 
 /**
  * Tells a teammate or a machine from the person a conversation is with. It keeps its answers, because a
@@ -174,7 +180,7 @@ export const teamBesides = (team: string[], contacts: string[]): string[] =>
 export function teamOrMachine(team: string[]): (sender: string) => boolean {
   const known = new Map<string, boolean>();
   return (sender) => {
-    const is = known.get(sender) ?? (isOperatorSender(sender, team) || isAutomatedSender(sender));
+    const is = known.get(sender) ?? (isTeammate(sender, team) || isAutomatedSender(sender));
     known.set(sender, is);
     return is;
   };
@@ -459,9 +465,12 @@ const ACK_MAX_WORD_CHARS = 60;
 export const isClosingAcknowledgment = (text: string, extraFillers: string[] = [], inAnyLanguage = false): boolean =>
   closingOf(text, extraFillers, inAnyLanguage) !== null;
 
+/** A mention of the operator, or of somebody whose name is not known, as the texts of a WhatsApp group show it. */
+const NAMELESS_MENTION_RE = /@(?:You|Group member(?: \d{4})?)(?![\p{L}\p{N}])/gu;
+
 /** What such a message says: only thanks or goodbye, or a yes to what came before. Null for any other message. */
 function closingOf(text: string, extraFillers: string[], inAnyLanguage: boolean): 'thanks' | 'yes' | null {
-  const raw = text.trim();
+  const raw = text.replace(NAMELESS_MENTION_RE, ' ').trim();
   if (!raw || raw.length > ACK_MAX_RAW_CHARS) return null;
   if (/[?？؟]/.test(raw)) return null;
 
@@ -612,7 +621,8 @@ export function countsAsUserAnswer(message: { isOperator: boolean; text: string 
 }
 
 function mentionsOperatorDirectly(text: string, operatorNames: string[] = []): boolean {
-  const generic = new Set(['me', 'you', 'i', 'myself']);
+  // The last ones are in names too, as in "Anna von Berg", and in nearly every sentence of some language.
+  const generic = new Set(['me', 'you', 'i', 'myself', 'the', 'der', 'die', 'das', 'den', 'dem', 'van', 'von', 'bin', 'del', 'dos', 'los', 'las', 'les']);
   const tokens = new Set<string>();
   for (const name of operatorNames) {
     const clean = name.trim().toLowerCase();
@@ -631,6 +641,11 @@ function mentionsOperatorDirectly(text: string, operatorNames: string[] = []): b
   }
   return false;
 }
+
+/** Whether a message speaks to somebody else and not to the operator as well: "Thanks @Riley! Alex, can you send it?" */
+const isForOthers = ({ speaksTo: to, keyText, text }: CommsMessage, operatorNames?: string[]): boolean =>
+  // Somebody else in the mention can have the operator's first name, so the text without names is read.
+  to === 'others' && !mentionsOperatorDirectly(keyText ?? text, operatorNames);
 
 const TEAM_DIRECT_ANSWER_RE =
   /\b(?:done|sent|shared|fixed|handled|resolved|updated|pushed|deployed|confirmed|scheduled|booked|approved|replied|answered|completed|taken\s+care|on\s+it|sorted|merged|uploaded|attached|emailed|messaged|called|yes|yep|yeah|here(?:'s| is)|noon|midnight|morning|afternoon|evening|tonight|today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next\s+week|this\s+week|\d{1,2}(?::\d{2})?\s*(?:am|pm|pkt|utc|gmt|est|pst|cet))\b/i;
@@ -984,7 +999,7 @@ function analyzeMessageAsks(
 ): { asks: PendingAsk[]; selfWithdrawn: boolean } {
   const { sender, text } = message;
   const isAsk = (part: string) => ACTIVE_ASK_RE.test(part) || (teamAsk && TEAM_DECISION_REQUEST_RE.test(part));
-  if (!isAsk(text) || isAutomatedSender(sender) || message.automatedEvidence) {
+  if (!isAsk(text) || isForOthers(message, operatorNames) || isAutomatedSender(sender) || message.automatedEvidence) {
     return { asks: [], selfWithdrawn: false };
   }
 
@@ -1042,7 +1057,8 @@ function analyzeMessageAsks(
       sender,
       text: part,
       messageIndex,
-      requiresOperator: teamAsk && (mentionsOperatorDirectly(part, operatorNames) || TEAM_DECISION_REQUEST_RE.test(part)),
+      requiresOperator: teamAsk &&
+        (message.speaksTo === 'you' || mentionsOperatorDirectly(part, operatorNames) || TEAM_DECISION_REQUEST_RE.test(part)),
       ...(fromExternalMessage ? { fromExternalMessage: true } : {}),
       ...(isInternalTeammate && CLIENT_REPLY_HANDOFF_RE.test(part) ? { clientReplyHandoff: true } : {}),
     })),
@@ -1153,7 +1169,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
     ) {
       continue;
     }
-    const teammate = !isOperator && team.length > 0 && isOperatorSender(sender, team);
+    const teammate = !isOperator && team.length > 0 && isTeammate(sender, team);
     const externalSender = !isOperator && !teammate;
     if (!isOperator) participants.add(senderIdentity(sender));
 
@@ -1174,9 +1190,11 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
     if (!scope && !owned.length && isClosingAcknowledgment(text, operatorNames, turned || !isOperator)) {
       if (!isOperator || !/^(?:will do|got it)\b/i.test(text)) continue;
     }
+    // What somebody says to another one asks nothing here. They can still take back what they asked before.
+    if (externalSender && isForOthers(message, operatorNames) && !owned.length) continue;
     // A teammate follow-up statement after the conversation is already resolved (with no new ask
     // and no handoff/deferral to the operator) must not clear `resolution` and reopen the thread.
-    if (teammate && !pending.length && !lastExternal && resolution !== null) {
+    if (teammate && message.speaksTo !== 'you' && !pending.length && !lastExternal && resolution !== null) {
       const { asks: followUpAsks } = analyzeMessageAsks(message, messageIndex, true, operatorNames);
       if (!followUpAsks.length && !teamDefers(text, operatorNames)) {
         continue;
@@ -1232,6 +1250,8 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
         if (externalSender && !isInternalComment && !asks.length) statements.push(messageIndex);
         continue;
       }
+      // What a teammate tells the operator by a mention waits as well.
+      if (message.speaksTo === 'you') statements.push(messageIndex);
     }
 
     if (isOperator && !isInternalComment) {
@@ -1389,9 +1409,18 @@ function classifyConversation(input: CommsAttentionInput): CommsAttention & { pe
     .filter((m) => !(hasExternalMessages && m.isOperator && m.external === false));
   const substantiveRun = inboundRun.filter((m) => !isBridgeStubText(m.text));
 
-  const { pending, resolution, hasUnansweredExternal, lastExternalIndex, lastExternalSender } = conversationReplies(
+  const { pending, resolution, statements, hasUnansweredExternal, lastExternalIndex, lastExternalSender } = conversationReplies(
     parsed.messages, input.teamMemberNames ?? [], input.operatorNames ?? []
   );
+  // Whoever spoke last speaks to somebody else. Only what was put to the operator by name before still waits.
+  const lastSaid = parsed.messages.findLast((m) => !isBridgeStubText(m.text));
+  const isPutToOperator = (index: number, text: string) =>
+    parsed.messages[index].speaksTo === 'you' || mentionsOperatorDirectly(text, input.operatorNames);
+  if (lastSaid && !lastSaid.isOperator && isForOthers(lastSaid, input.operatorNames) &&
+      !pending.some(({ messageIndex, text }) => isPutToOperator(messageIndex, text)) &&
+      !statements.some((index) => isPutToOperator(index, parsed.messages[index].text))) {
+    return { direction: 'inbound', state: 'waiting', waitReason: 'for_someone_else' };
+  }
   const unanswered = pending.length > 0;
   const unansweredMissiveExternal = hasExternalMessages && hasUnansweredExternal;
   const lastMsgIdx = parsed.messages.length - 1;
@@ -1460,7 +1489,7 @@ function classifyConversation(input: CommsAttentionInput): CommsAttention & { pe
 
   // Every substantive inbound message since the operator last spoke must be an acknowledgment, so an
   // unanswered question followed by "thanks" or a media stub still counts as waiting.
-  const run = substantiveRun.length > 0 ? substantiveRun : inboundRun;
+  const run = (substantiveRun.length > 0 ? substantiveRun : inboundRun).filter((m) => !isForOthers(m, input.operatorNames));
   const nameFillers = [...(input.operatorNames ?? []), cutText(effectiveLastSender, MAX_NAME).replace(/<[^>]*>/g, ' ')];
   const runTexts =
     channel === 'Email'
@@ -1552,6 +1581,12 @@ export function conversationKeyForVaultFile(
     return `email:${account}`;
   }
   return dedupeKeyForVaultFilename(filename);
+}
+
+/** Whether a mail stands in this conversation only because it was taken for the person's own. The key names the other side. */
+export function isFromSomebodyElse({ channel, sourceFile, conversationKey }: Pick<CommsItem, 'channel' | 'sourceFile' | 'conversationKey'>, sender: string): boolean {
+  const otherSide = channel === 'Email' && sourceFile ? mailSender(conversationKey ?? '') : null;
+  return otherSide !== null && senderIdentity(sender) !== otherSide;
 }
 
 /**
@@ -1747,6 +1782,9 @@ function makeStableCommsMsgId(prefix: string, sender: string, sentAt: string | n
     .digest('hex')
     .slice(0, 12)}`;
 }
+
+/** Digits that tell somebody whose name is one of WhatsApp's own notes from the next one. */
+const digitsFor = (note: string): string => String(parseInt(crypto.createHash('sha1').update(note).digest('hex').slice(0, 8), 16)).padStart(4, '0');
 
 export function decodeHtmlEntities(input: string): string {
   const named: Record<string, string> = {
@@ -2050,6 +2088,7 @@ function parseMissiveBody(
             ...written,
             text: boundedText,
             external: e.external,
+            ...(e.address ? { address: e.address.toLowerCase() } : {}),
             automatedEvidence: e.automatedEvidence || undefined,
             ...(truncated ? { truncated: true } : {}),
             ...(!e.sourceId ? { syntheticId: true } : {}),
@@ -2374,6 +2413,18 @@ export function extractLastMessages(
   }
 
   if (messages.length === 0) return null;
+  const isOperator = (sender: string) => isOperatorSender(sender, operatorNames, operatorEmail);
+  const written = messages.map(({ sender, text }) => ({ sender, text }));
+  // In a mention WhatsApp writes its own number for a person, and the log says nowhere whose it is. Only whom the
+  // operator mentions is surely somebody else. "@250000 per ton" is no number for a person.
+  const isId = (digits: string) => digits.length >= PHONE_DIGITS;
+  const others = new Set(messages.filter(({ sender }) => isOperator(sender)).flatMap(({ text }) => mentionsIn(text).map(({ digits }) => digits)).filter(isId));
+  if (channel === 'WhatsApp') {
+    for (const message of messages) {
+      message.sender = whatsappName(message.sender) || unnamedMember(/\d{5,}/.exec(message.sender)?.[0] ?? digitsFor(message.sender));
+      message.text = withNames(message.text, (digits) => (digits.length >= LINKED_ID_DIGITS ? unnamedMember(digits) : null));
+    }
+  }
   const recent = messages.slice(-12);
   const last = recent[recent.length - 1];
   const tailBlock = recent
@@ -2381,16 +2432,20 @@ export function extractLastMessages(
     .join('\n')
     .slice(0, 2400);
 
-  const structured: ParsedMessageBlock['messages'] = messages.map((m) => {
-    const truncated = m.text.length > MAX_COMMS_MSG_CHARS;
-    const boundedText = truncated ? m.text.slice(0, MAX_COMMS_MSG_CHARS) : m.text;
+  const structured: ParsedMessageBlock['messages'] = messages.map((m, index) => {
+    const { sender, text } = written[index];
+    const truncated = text.length > MAX_COMMS_MSG_CHARS;
+    const boundedText = truncated ? text.slice(0, MAX_COMMS_MSG_CHARS) : text;
+    const to = channel === 'WhatsApp' && !isOperator(sender) ? speaksTo(text, (digits) => (others.has(digits) ? false : isId(digits) ? null : undefined)) : undefined;
     return {
-      id: m.hasExplicitId ? m.id : makeStableCommsMsgId('wa', m.sender, m.keyAt ?? m.sentAt, boundedText),
+      id: m.hasExplicitId ? m.id : makeStableCommsMsgId('wa', sender, m.keyAt ?? m.sentAt, boundedText),
       sender: m.sender,
-      isOperator: isOperatorSender(m.sender, operatorNames, operatorEmail),
+      isOperator: isOperator(sender),
       sentAt: m.sentAt,
       ...(m.keyAt ? { keyAt: m.keyAt } : {}),
-      text: boundedText,
+      text: m.text.slice(0, MAX_COMMS_MSG_CHARS),
+      ...(m.text === text ? {} : { keyText: boundedText }),
+      ...(to ? { speaksTo: to } : {}),
       ...(truncated ? { truncated: true } : {}),
       ...(m.hasExplicitId ? { syntheticId: false } : { syntheticId: true }),
     };
@@ -2400,7 +2455,7 @@ export function extractLastMessages(
     lastSender: last.sender,
     lastLine: last.text.replace(/\s+/g, ' ').trim().slice(0, 260),
     tailBlock,
-    isOperatorLast: isOperatorSender(last.sender, operatorNames, operatorEmail),
+    isOperatorLast: isOperator(written.at(-1)!.sender),
     messages: structured,
   };
 }
@@ -2527,6 +2582,34 @@ export function classifyStoredCommsItem(
             : isAutomatedEmailBody(lastText, lastSender))),
     },
   });
+}
+
+/**
+ * A stored conversation with the messages marked that the person wrote, by what is known of them now, and judged
+ * again when that changed a mark. The same object when it changed none.
+ */
+export function withOwnMessages(item: CommsItem, config: Who & Pick<RuntimeConfig, 'workspaces'>): CommsItem {
+  const before: StoredMessage[] = item.messages ?? [];
+  const toolKnows = Boolean(item.linkedReply) || isWhatsAppMacConversation(item.conversationKey);
+  // Of a long mail the row has only the beginning, and says whether a machine wrote it. An older version did not say so.
+  const judged = item.channel !== 'Email' ? before : before.map((message) => ({
+    ...message, automatedEvidence: message.truncated ? message.automatedEvidence !== false : isAutomatedEmailBody(message.text, message.sender),
+  }));
+  const messages: StoredMessage[] = markOwnMessages(judged, config, item.channel, toolKnows)
+    .map((message, index) => ({ ...message, automatedEvidence: before[index].automatedEvidence }));
+  if (messages.every((message, index) => message.isOperator === before[index].isOperator && message.knownBy === before[index].knownBy)) return item;
+  const inbound = messages.findLast((message) => !message.isOperator && message.external !== false) ?? messages.findLast((message) => !message.isOperator);
+  const marked: CommsItem = {
+    ...item, messages,
+    // The time that another message has in keys is not stored.
+    ...(inbound?.id === item.sourceMessageId ? {} : { sourceMessageId: inbound?.id ?? null, lastInboundAt: inbound?.sentAt ?? null, keyAt: undefined }),
+  };
+  const { direction, state, waitReason } = classifyStoredCommsItem(
+    // The verdict on the whole conversation rests on the marks that were wrong, so what is left of it decides.
+    { ...marked, messages: messages.map(({ earlierMessagesOmitted: _cut, ...message }) => message) },
+    namesOf(config), config.workspaces.find(({ id }) => id === item.workspace)?.teamMemberNames
+  );
+  return { ...marked, direction, state, waitReason };
 }
 
 /**
@@ -2809,6 +2892,16 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
     }
     candidates.sort(newestFirst);
 
+    // The key of a mail that the person sent names whom it went to, so who wrote is found out before there are keys.
+    for (const entry of candidates) {
+      const mail = entry.channel === 'Email' ? load(entry)?.parsed : null;
+      if (!mail) continue;
+      const [message] = mail.messages;
+      const [marked] = markOwnMessages([{ ...message, automatedEvidence: mail.bodyLooksAutomated }], config, 'Email');
+      mail.messages = [{ ...marked, automatedEvidence: message.truncated ? Boolean(mail.bodyLooksAutomated) : message.automatedEvidence }];
+      mail.isOperatorLast = marked.isOperator;
+    }
+
     // Group every candidate by conversation. Because candidates are already newest first, each
     // group is newest first too, so an empty or half-written newest snapshot falls back to the
     // previous valid one for the same conversation.
@@ -2852,6 +2945,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         msg.syntheticId !== undefined
           ? msg.syntheticId
           : /^(?:wa|email|missive|call)_[a-f0-9]{12}$/i.test(msg.id) || /^missive_\d+$/i.test(msg.id);
+      const writtenText = (msg: CommsMessage) => (msg.keyText ?? msg.text).replace(/\s+/g, ' ').trim();
       const initialSeen = new Set<string>();
       let messages = parsed.messages
         .filter((m) => {
@@ -2878,12 +2972,12 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
           const seenSyntheticTimed = new Set(
             messages
               .filter((m) => isSyntheticCommsId(m) && m._hasExplicitSentAt && m.sentAt)
-              .map((m) => `${m.sender.toLowerCase()}|${m.sentAt}|${m.text.replace(/\s+/g, ' ').trim()}`)
+              .map((m) => `${m.sender.toLowerCase()}|${m.sentAt}|${writtenText(m)}`)
           );
           const seenUndatedBodies = new Set(
             messages
               .filter((m) => isSyntheticCommsId(m) && !m._hasExplicitSentAt)
-              .map((m) => `${m.sender.toLowerCase()}|${m.text.replace(/\s+/g, ' ').trim()}`)
+              .map((m) => `${m.sender.toLowerCase()}|${writtenText(m)}`)
           );
           const prevMessages = prevLoaded.parsed.messages
             .filter((m) => {
@@ -2892,7 +2986,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
                 seen.add(m.id);
                 return true;
               }
-              const normText = m.text.replace(/\s+/g, ' ').trim();
+              const normText = writtenText(m);
               if (m.sentAt) {
                 const key = `${m.sender.toLowerCase()}|${m.sentAt}|${normText}`;
                 if (seenSyntheticTimed.has(key)) return false;
@@ -2917,6 +3011,9 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         }
       }
       messages = messages.slice(-MAX_READ_MESSAGES);
+      if (channel !== 'Email') messages = markOwnMessages(messages, config, channel);
+      const newest = messages.at(-1);
+      const isOperatorLast = parsed.isOperatorLast || (newest?.isOperator === true && newest.sender === parsed.lastSender);
       const cleanMessages = messages.map(({ _hasExplicitSentAt: _ignored, keyAt: _key, ...rest }) => rest);
       const updatedIso = lastActivityIso(cleanMessages, entry.mtimeMs);
       for (const candidate of group) loadedCache.delete(candidate.f);
@@ -2930,7 +3027,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
       const trustedWorkspaceHint = `${entry.f} ${fm.account} ${fm.source}`;
       let fallbackWorkspaceHint = `${trustedWorkspaceHint} ${fm.contact} ${fm.title}`;
       if (channel === 'Email') {
-        const counterparty = parsed.isOperatorLast ? (parsed.recipient ?? '') : parsed.lastSender;
+        const counterparty = isOperatorLast ? (parsed.recipient ?? '') : parsed.lastSender;
         if (counterparty && counterparty !== 'Email') {
           contact = senderDisplayName(counterparty) || fm.contact;
           fallbackWorkspaceHint += ` ${counterparty} ${parsed.subjectOverride ?? ''}`;
@@ -2954,9 +3051,9 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
 
       const attention = classifyConversation({
         channel,
-        parsed: { ...parsed, messages: cleanMessages },
+        parsed: { ...parsed, isOperatorLast, messages: cleanMessages },
         sourceFile: entry.f,
-        operatorNames: config.operatorNames,
+        operatorNames: namesOf(config),
         teamMemberNames: config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames,
       });
       if (attention.waitReason === 'handled_by_team' || attention.waitReason === 'operator_replied' ||
