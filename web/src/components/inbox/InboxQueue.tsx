@@ -261,6 +261,7 @@ function QueueList({
   hidden,
   selectMode,
   empty,
+  emptyLine,
   row,
 }: {
   /** Where the scroll position is kept. Null while a filter narrows the list: it starts at its top. */
@@ -275,6 +276,7 @@ function QueueList({
   hidden: boolean;
   selectMode: boolean;
   empty: ReactNode;
+  emptyLine: string | undefined;
   row: (card: InboxCard, index: number, registerItem: RegisterItem) => ReactNode;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -376,7 +378,7 @@ function QueueList({
       {cards.length === 0 ? (
         empty || (
           <p data-queue-empty className="px-4 py-10 text-center text-[13px] text-[var(--ink-tertiary)]">
-            {selectMode ? 'No cards to select here.' : `No ${statusTab} cards in this view.`}
+            {selectMode ? 'No cards to select here.' : emptyLine ?? `No ${statusTab} cards in this view.`}
           </p>
         )
       ) : (
@@ -460,6 +462,8 @@ export interface InboxQueueProps {
   batchBusy: boolean;
   /** What to say of an empty list where no card can stand next to it. */
   empty?: ReactNode;
+  /** The one line of an empty list next to a card's place, when the usual one would hide why it is empty. */
+  emptyLine?: string;
   onToggleSelectMode: () => void;
   onToggleSelected: (id: string) => void;
   onSelectAll: (all: boolean) => void;
@@ -490,6 +494,7 @@ export function InboxQueue({
   selectedCount,
   batchBusy,
   empty,
+  emptyLine,
   onToggleSelectMode,
   onToggleSelected,
   onSelectAll,
@@ -723,6 +728,7 @@ export function InboxQueue({
           hidden={hiddenOnMobile}
           selectMode={selectMode}
           empty={empty}
+          emptyLine={emptyLine}
           row={row}
         />
       </LayoutGroup>

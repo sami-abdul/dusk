@@ -4,10 +4,13 @@ import { BRAND, ROUTE_KINDS, ROUTE_LABELS } from '@dusk/shared';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/tabs';
 import { useMachines } from '@/hooks/use-machines';
+import { onDuskComputer } from '@/lib/dusk-computer';
 import { environmentsApi as api, saidByServer, type MachineList, type RouteKind } from '@/lib/environments-api';
-import { connectedCount, findMachines } from '@/lib/machines';
+import { connectedCount, findMachines, isAbsent } from '@/lib/machines';
+import { cn } from '@/lib/utils';
 import { EnvironmentsListView, MachineButton, MachineName, type Controls, type Row } from './EnvironmentsListView';
 import { AddEnvironmentModal, type PairOptions } from './AddEnvironmentModal';
+import { NoT3Here } from './NoT3Here';
 import './environments.css';
 
 const icons = { local: Laptop, lan: Network, tailscale: Waypoints, t3_connect: Cloud };
@@ -129,7 +132,11 @@ export function EnvironmentsMapView() {
       void action().catch((err) => setError(saidByServer(err))).finally(() => { setBusy(false); reload(); });
     },
   };
-  const rows: Row[] = findMachines(all ?? [], query)
+  // A computer without a T3 is no machine of the list. One line under it says how it gets one.
+  const without = all?.find(isAbsent);
+  const listed = all?.filter((machine) => machine !== without) ?? [];
+  const nothing = without !== undefined && listed.length === 0;
+  const rows: Row[] = findMachines(listed, query)
     .map((machine) => ({ machine, view: list?.environments.find((view) => view.id === machine.environmentId) }));
   const none = <p className="py-10 text-center">No machine has that name.</p>;
   const warning = lost ? `${BRAND.name} does not answer. It is asked again every few seconds.` : error || note;
@@ -137,9 +144,9 @@ export function EnvironmentsMapView() {
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h2 id="env-heading" className="text-lg font-semibold text-ink">Your T3 machines</h2>
-        {all && <p className="mt-0.5 tabular-nums" role="status">{connectedCount(all)}</p>}
+        {all && !nothing && <p className="mt-0.5 tabular-nums" role="status">{connectedCount(all)}</p>}
       </div>
-      <div className="flex flex-wrap items-center gap-2">
+      {!nothing && <div className="flex flex-wrap items-center gap-2">
         <Button type="button" variant="secondary" size="compact" leadingIcon={RefreshCw} disabled={busy}
           onClick={() => {
             setChecking(true);
@@ -147,20 +154,20 @@ export function EnvironmentsMapView() {
           }}>{checking ? 'Checking…' : 'Check again'}</Button>
         <Button type="button" variant="primary" size="compact" leadingIcon={Plus} data-add-environment
           onClick={() => setModal({})}>Add a machine</Button>
-      </div>
+      </div>}
     </header>
-    <div className="my-5 flex flex-wrap items-center justify-between gap-3">
+    {!nothing && <div className="my-5 flex flex-wrap items-center justify-between gap-3">
       <Tabs selectedIndex={mode} onSelect={setMode} idPrefix="env-mode" aria-label="Show the machines as" size="compact">
         <TabsItem index={0} label="Map" icon={MapIcon} /><TabsItem index={1} label="List" icon={List} />
       </Tabs>
       <label className="env-search"><Search size={15} />
         <input type="search" value={query} aria-label="Find a machine" placeholder="Find a machine" onChange={(e) => setQuery(e.target.value)} />
       </label>
-    </div>
-    {warning && <p role="alert" className="mb-4 text-[var(--u-urgent-ink)]">{warning}</p>}
+    </div>}
+    {warning && <p role="alert" className={cn('mb-4 text-[var(--u-urgent-ink)]', nothing && 'mt-5')}>{warning}</p>}
     {said && <p role="status" className="mb-4">{said}</p>}
     {!all && !lost && <p role="status">Looking for your T3…</p>}
-    {all && <>
+    {all && !nothing && <>
       <TabsPanel index={0} selectedIndex={mode} idPrefix="env-mode">
         {rows.length ? <Topology rows={rows} controls={controls} details={(row) => { setQuery(row.machine.label); setMode(1); }} /> : none}
       </TabsPanel>
@@ -178,6 +185,8 @@ export function EnvironmentsMapView() {
         </div>
       </div>
     </>}
+    {without && <NoT3Here name={onDuskComputer() ? null : without.label} t3={machines.t3}
+      onPair={listed.some((machine) => machine.paired) ? undefined : () => setModal({})} />}
     {modal && <AddEnvironmentModal {...modal} pair={machines.pair} onClose={(added) => {
       // A search still open could hide the machine that was just added.
       if (added) setQuery('');

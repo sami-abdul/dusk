@@ -1,7 +1,7 @@
 import { BRAND } from '@dusk/shared/brand';
 import type { LinkedEnvironmentStatus, MachineConnection } from '@dusk/shared/types';
 import { tailscaleAddresses, tailscaleBin } from '../adapters/tailscale.js';
-import { t3InstallState, t3NotAnsweringMessage, t3Run } from '../adapters/t3-install.js';
+import { t3InstallState, t3NotAnsweringMessage, t3Run, withoutT3 } from '../adapters/t3-install.js';
 import { t3ProfileProblem, t3ProfileState } from '../config.js';
 import { clientName } from '../this-computer.js';
 import type { RuntimeConfig } from '../types.js';
@@ -37,6 +37,8 @@ export const SAY = {
   code: 'T3 did not accept its own code. Try again.',
   silent: 'It did not answer. Try again.',
   failed: 'It could not be connected. Try again.',
+  absent: 'No T3 Code here.',
+  unopened: 'T3 Code is here, but it has not been opened yet.',
 } as const;
 
 /** What no press puts right. The person makes a pairing link in T3 instead. */
@@ -143,7 +145,7 @@ export interface ConnectorDeps {
 
 /** Shortened in tests alone. */
 export const PRESS_BOUNDS = {
-  /** How long a failure is shown when nothing else about the machine changes. */
+  /** How long a failure is shown when nothing else about the machine changes. On this device it is until T3 runs anew. */
   keepMs: 10 * 60_000,
   /** T3 waits ten seconds for a machine that sleeps, and its command may take several to start. */
   askMs: 45_000,
@@ -254,7 +256,9 @@ export class Connector {
     if (!attempt?.failure) return attempt;
     const news = this.news(id);
     const { failure, endedAt } = attempt;
-    const old = Date.now() - endedAt > PRESS_BOUNDS.keepMs || (failure === NEEDS_HERE && !this.hereClosed)
+    // This device has no news but another run of T3, so for it no time makes a failure old. A page that connects it by itself
+    // takes it for ready again only then, and does not press again and again.
+    const old = (key !== '' && Date.now() - endedAt > PRESS_BOUNDS.keepMs) || (failure === NEEDS_HERE && !this.hereClosed)
       || attempt.hereRun !== this.hereRun() || (attempt.unanswered && this.inVain(id, attempt, endedAt));
     if (old || !attempt.news.has(news)) {
       this.attempts.delete(key);
@@ -603,6 +607,11 @@ export class Connector {
   async here(): Promise<MachineConnection> {
     const attempt = this.attempt(this.deps.config.t3EnvironmentId);
     if (attempt && !attempt.failure) return connecting;
+    // A T3 that was never here is missing to nobody. Its files say it, so T3 is not asked.
+    if (withoutT3(this.deps.config)) {
+      this.hereSilent = false;
+      return { state: 'absent', route: null, reason: t3InstallState(this.deps.config) === 'not_opened' ? SAY.unopened : SAY.absent, fix: null };
+    }
     if (!this.hereCheck || Date.now() - this.hereCheck.at > 2_000) this.hereCheck = { at: Date.now(), done: this.lookHere() };
     const now = await this.hereCheck.done;
     this.hereSilent = now.state === 'asleep';
