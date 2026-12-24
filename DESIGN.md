@@ -94,7 +94,6 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 - Words that were typed and whose field closed stand above the composer until someone uses, copies or drops them.
 - A draft that was copied or slid and closes meanwhile stays in the composer and asks whether it was sent. The newer draft opens after the answer, so it never counts as sent in its place. Until then the person's row says "Sent?" where it said "Draft", and the tab of its channel has a dot, as when somebody waits there.
 - The logo of a tool (`web/src/components/logos`) stands only beside its name: in the channel tabs and in the channel filter. Avatars and messages carry the quiet icon of the channel's kind.
-- The conversation and the panel each add one entry to the browser's history on a phone, so the back gesture closes the top layer and never leaves the app.
 - Buttons are 28px high beside a mouse. Where a finger works the screen, on a phone and on a tablet, every target is at least 44px high. `web/src/components/comms/controls.tsx` holds both sizes. Where that makes the row short, the person's name comes before the smaller words beside it.
 - On a phone the conversation is a container named `comms`, as high as the visible part of the page. `low:` (up to 460px) is a phone on its side: the channels stand beside the line about whose turn it is, and the last two rows of the composer are one. `flat:` (up to 260px) is the same phone with its keyboard up: the name and that line go, the field and the newest message stay. Both are defined in `web/src/index.css`.
 
@@ -111,6 +110,12 @@ A phone is a screen under 768px of width, or a touch screen under 1024px of widt
 - A small drawing with letters in it sets `--least-text: 0px` for itself.
 - A phone on its side is about 390px high. The variant `turned:` is for it: put what takes a line of its own beside something else there.
 - The page reaches under the notch and the home bar. The shell and every layer that covers the page keep what can be read or pressed clear of them, with `env(safe-area-inset-…)`. At the top write `var(--edge-top,env(safe-area-inset-top))`: while Dusk is away, the line at the top keeps clear of the notch for them. A menu comes from `MenuContent` in `components/Menu.tsx`, which keeps it inside the free part of the screen.
+
+## Going back
+
+- Each open thing has one entry in the browser's history: a view other than the inbox, a card, a conversation, a workstream, a window, a menu, a picture. The back gesture closes the one on top, and leaves the app only from the inbox itself.
+- `BACK` in `web/src/hooks/useBackLayer.ts` says what lies on what. A new layer calls `useBackLayer` with its level. One that cannot close yet, because it is saving, answers `false` and stays.
+- Setup has one entry for each screen. Menus have one only with a finger.
 
 ## Focus and keys
 
