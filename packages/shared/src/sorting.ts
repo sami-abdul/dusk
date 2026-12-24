@@ -4,7 +4,7 @@
  */
 
 import type {
-  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, MachineHealth, SubscriptionStatus, T3Health, Workstream,
+  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, MachineHealth, SubscriptionStatus, T3Health, TidyingFault, Workstream,
 } from './types.js';
 
 export type UrgencyLevel = 'urgent' | 'high' | 'normal' | 'low';
@@ -326,12 +326,14 @@ export function t3Faults(t3: T3Health | undefined): T3Fault[] {
     if (machine.thisDevice && (t3.otherProfile || !machine.silent)) continue;
     if (machine.state === 'refused') faults.push({ kind: 'refused', machine });
     // With its history read, its threads still show. None can be answered until it is back.
-    else if (machine.thisDevice && (machine.state === 'asleep' || machine.state === 'history')) faults.push({ kind: 'silent', machine });
+    else if (machine.thisDevice) faults.push({ kind: 'silent', machine });
   }
   return faults;
 }
 
 export interface ActionableHealthSummary {
+  /** What is wrong with T3 (critical). */
+  t3Faults: T3Fault[];
   /** Connectors in `broken` state (critical). */
   faultyConnectors: HealthCheck[];
   /** Connectors in `degraded` state (warning). */
@@ -344,9 +346,11 @@ export interface ActionableHealthSummary {
   reauthChecks: HealthCheck[];
   /** Signed-out subscriptions not already represented by a specific `sub-auth:*` check. */
   signedOutSubscriptions: SubscriptionStatus[];
-  /** Severe issue count: broken connectors + re-auth checks + uncovered signed-out accounts. */
+  /** The plan picked for tidying while it cannot run (warning), unless its account is among the signed-out ones. */
+  tidyingFault: TidyingFault | null;
+  /** Severe issue count: T3 faults + broken connectors + re-auth checks + uncovered signed-out accounts. */
   criticalCount: number;
-  /** Warning issue count: degraded connectors + unknown connectors. */
+  /** Warning issue count: degraded connectors + unknown connectors + the plan for tidying. */
   warningCount: number;
   /** Exact total count of issues visible on the Health view banner and Health left-rail badge. */
   count: number;
@@ -354,7 +358,7 @@ export interface ActionableHealthSummary {
   severity: HealthSeverity;
   /** Left-rail badge tone: 'crimson' for urgent, 'amber' for high/ok. */
   tone: BadgeTone;
-  /** Labels for critical alerts only (broken connectors + signed-out accounts). */
+  /** Labels for critical alerts only (T3, broken connectors, signed-out accounts). */
   criticalLabels: string[];
   /** Labels for every issue counted on the Health view (critical first, then degraded/unknown). */
   labels: string[];
@@ -378,25 +382,36 @@ export function isNonOkConnectorCheck(
   );
 }
 
+/** Whether an error text says that a service refused the key or the sign-in. */
+export function isTrackerAuthError(errorMsg: string | null | undefined): boolean {
+  if (!errorMsg) return false;
+  return /\b(?:http\s*(?:401|403)|status\s*(?:401|403)|unauthorized|forbidden|invalid\s+(?:api\s+)?(?:key|token)|(?:token|key|session)\s+expired|revoked|authentication\s+failed|bad\s+credentials)\b/i.test(
+    errorMsg
+  );
+}
+
 /**
- * Single source of truth shared by the Health view banner and the Health left-rail badge:
- * - Critical (`urgent` / crimson): broken connectors + signed-out accounts (deduplicated against
- *   `sub-auth:*` and aggregate `wattson:logins`).
- * - Warning (`high` / amber): degraded connectors + unknown/unchecked connectors.
- * - Quota-limited subscriptions (`state === 'limited'`) and host/fleet notes never raise Health.
+ * Single source of truth shared by the list on Health, its left-rail badge and the strip:
+ * - Critical (`urgent` / crimson): what is wrong with T3 + broken connectors + signed-out accounts
+ *   (deduplicated against `sub-auth:*` and aggregate `wattson:logins`).
+ * - Warning (`high` / amber): degraded connectors + unknown/unchecked connectors + the plan picked for
+ *   tidying while it cannot run.
+ * - Other quota-limited subscriptions (`state === 'limited'`) and host/fleet notes never raise Health.
  * - Count is 0 (badge hidden) only when every connector is confirmed `ok` and all accounts signed in.
  */
 export function getActionableHealthSummary(
-  snapshot: Pick<DashboardSnapshot, 'health' | 'subscriptions'> | null
+  snapshot: Pick<DashboardSnapshot, 'health' | 'subscriptions' | 't3' | 'tidyingFault'> | null
 ): ActionableHealthSummary {
   if (!snapshot) {
     return {
+      t3Faults: [],
       faultyConnectors: [],
       degradedConnectors: [],
       unknownConnectors: [],
       nonOkConnectors: [],
       reauthChecks: [],
       signedOutSubscriptions: [],
+      tidyingFault: null,
       criticalCount: 0,
       warningCount: 0,
       count: 0,
@@ -443,16 +458,23 @@ export function getActionableHealthSummary(
       : reauthChecks;
   const signedOutSubscriptions = identifiedSignedOut;
 
+  const faults = t3Faults(snapshot.t3);
   const nonOkConnectors = [...degradedConnectors, ...unknownConnectors];
+  const { tidyingFault = null } = snapshot;
+  const account = snapshot.subscriptions.find((s) => s.providerId === tidyingFault?.plan?.providerInstanceId);
+  const accountListed = account !== undefined &&
+    (signedOutSubscriptions.includes(account) || effectiveReauthChecks.some((h) => h.id === `sub-auth:${account.name}`));
+  const tidying = accountListed ? null : tidyingFault;
   const criticalCount =
-    effectiveReauthChecks.length + faultyConnectors.length + signedOutSubscriptions.length;
-  const warningCount = nonOkConnectors.length;
+    faults.length + effectiveReauthChecks.length + faultyConnectors.length + signedOutSubscriptions.length;
+  const warningCount = nonOkConnectors.length + (tidying ? 1 : 0);
   const count = criticalCount + warningCount;
   const severity: HealthSeverity =
     criticalCount > 0 ? 'urgent' : warningCount > 0 ? 'high' : 'ok';
   const tone: BadgeTone = criticalCount > 0 ? 'crimson' : 'amber';
 
   const criticalLabels = [
+    ...faults.map((fault) => ('machine' in fault ? fault.machine.name : 'T3')),
     ...effectiveReauthChecks.map((h) => h.name),
     ...faultyConnectors.map((h) => h.name),
     ...signedOutSubscriptions.map((s) => `${s.name} needs sign-in`),
@@ -461,15 +483,18 @@ export function getActionableHealthSummary(
     ...criticalLabels,
     ...degradedConnectors.map((h) => `${h.name} (degraded)`),
     ...unknownConnectors.map((h) => `${h.name} (unchecked)`),
+    ...(tidying ? ['Tidying'] : []),
   ];
 
   return {
+    t3Faults: faults,
     faultyConnectors,
     degradedConnectors,
     unknownConnectors,
     nonOkConnectors,
     reauthChecks: effectiveReauthChecks,
     signedOutSubscriptions,
+    tidyingFault: tidying,
     criticalCount,
     warningCount,
     count,

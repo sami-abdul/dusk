@@ -1,12 +1,7 @@
-import type { ScanMachine, ScanMachineState } from '@dusk/shared';
-import {
-  normalizeClusterLabel,
-  type ScanPreviewResult,
-  type WorkspaceCluster,
-  type WorkspaceClusterOverride,
-} from './onboarding-types';
+import { BRAND, type ScanMachine, type ScanMachineState } from '@dusk/shared';
+import type { ScanPreviewResult } from './onboarding-types';
 
-/** The import screen's rules: the scan it shows, its machines, and workspace renames and merges. */
+/** The import screen's rules: the scan it shows, its machines, and what the count leaves out. */
 
 export interface ScanState {
   status: 'idle' | 'loading' | 'ready' | 'error';
@@ -30,18 +25,13 @@ export function waitsForThreads({ status, result, waited }: ScanState, ownOnly =
   return Boolean(result.connecting) || result.machines.some(({ state, thisDevice }) => (state === 'sending' || state === 'offline') && (!ownOnly || thisDevice));
 }
 
-/** One machine that was read needs no list: every thread on the screen is its own. */
-export function showsMachines(machines: readonly ScanMachine[]): boolean {
-  return machines.length > 1 || machines.some((machine) => machine.state !== 'read');
-}
-
 /**
  * What stands beside a machine's name: how many threads came from it, and why there are none or may be
  * more. Once setup no longer waits for its threads (`waited`), it does not say that they are coming.
  */
 export function machineText({ state, threads }: ScanMachine, waited = false): string {
   const none: Record<ScanMachineState, string> = {
-    read: 'No threads yet', sending: waited ? 'Threads not here yet' : 'Still sending its threads', offline: 'Offline',
+    read: 'No threads to import', sending: waited ? 'Threads not here yet' : 'Still sending its threads', offline: 'Offline',
     signed_out: 'Needs connecting again', off: 'Turned off',
   };
   if (threads === 0) return none[state];
@@ -69,91 +59,14 @@ export function machineHints(machines: readonly ScanMachine[], waited = false): 
   ];
 }
 
-export const CLUSTER_LABEL_MAX = 40;
-export const MAX_OVERRIDES = 100;
-const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
-
-/** A workspace name as the server stores it, or null when nothing usable is left. */
-export function cleanClusterLabel(value: string): string | null {
-  const label = normalizeClusterLabel(value).slice(0, CLUSTER_LABEL_MAX).trim();
-  if (!label || CONTROL_CHARS.test(label)) return null;
-  return label;
-}
-
-function upsert(
-  overrides: readonly WorkspaceClusterOverride[],
-  clusterId: string,
-  change: (prev: WorkspaceClusterOverride) => WorkspaceClusterOverride
-): WorkspaceClusterOverride[] {
-  const index = overrides.findIndex((o) => o.clusterId === clusterId);
-  const next = change(index >= 0 ? overrides[index] : { clusterId });
-  const keep = Boolean(next.label || next.mergeInto);
-  const copy = [...overrides];
-  if (index < 0) {
-    if (keep && copy.length < MAX_OVERRIDES) copy.push(next);
-    return copy;
-  }
-  if (keep) copy[index] = next;
-  else copy.splice(index, 1);
-  return copy;
-}
-
-/** Renames a workspace. A blank name, or the suggested one, drops the rename. */
-export function renameCluster(
-  overrides: readonly WorkspaceClusterOverride[],
-  cluster: Pick<WorkspaceCluster, 'id' | 'suggestedLabel'>,
-  value: string
-): WorkspaceClusterOverride[] {
-  const label = cleanClusterLabel(value);
-  return upsert(overrides, cluster.id, (prev) => {
-    const next: WorkspaceClusterOverride = { clusterId: cluster.id };
-    if (label && label !== cluster.suggestedLabel) next.label = label;
-    if (prev.mergeInto) next.mergeInto = prev.mergeInto;
-    return next;
-  });
-}
-
-function mergeTarget(overrides: readonly WorkspaceClusterOverride[], id: string): string | undefined {
-  return overrides.find((o) => o.clusterId === id)?.mergeInto;
-}
-
-/** Folds one workspace into another. A merge into itself or one that would loop is ignored. */
-export function mergeCluster(
-  overrides: readonly WorkspaceClusterOverride[],
-  sourceId: string,
-  targetId: string
-): WorkspaceClusterOverride[] {
-  if (sourceId === targetId) return [...overrides];
-  const seen = new Set<string>();
-  for (let cursor: string | undefined = targetId; cursor && !seen.has(cursor); cursor = mergeTarget(overrides, cursor)) {
-    if (cursor === sourceId) return [...overrides];
-    seen.add(cursor);
-  }
-  return upsert(overrides, sourceId, (prev) => ({ ...prev, mergeInto: targetId }));
-}
-
-/** Undoes every merge that ends in `targetId`, keeping renames. */
-export function splitCluster(overrides: readonly WorkspaceClusterOverride[], targetId: string): WorkspaceClusterOverride[] {
-  const endsAt = (id: string): string => {
-    const seen = new Set<string>([id]);
-    let cursor = id;
-    for (let next = mergeTarget(overrides, cursor); next && !seen.has(next); next = mergeTarget(overrides, cursor)) {
-      seen.add(next);
-      cursor = next;
-    }
-    return cursor;
-  };
-  return overrides.flatMap((o) => {
-    if (!o.mergeInto || endsAt(o.clusterId) !== targetId) return [o];
-    return o.label ? [{ clusterId: o.clusterId, label: o.label }] : [];
-  });
-}
-
-/**
- * The workspaces tile's subtitle. The names are listed below the tiles, so the tile says what the
- * groups are rather than squeezing one name in.
- */
-export function clusterSummary(clusters: readonly WorkspaceCluster[]): string {
-  if (clusters.length === 0) return 'None yet';
-  return clusters.length === 1 ? 'Rename it below' : 'Rename or merge below';
+/** The threads that are not in the count, in one line with the reasons. Null when there are none. */
+export function leftOutText({ subagents, settled, archived, filtered }: ScanPreviewResult['totals']['excluded']): string | null {
+  const parts = ([
+    [subagents, 'that agents started'],
+    [settled, 'settled'],
+    [archived, 'archived'],
+    // Threads of a name that the settings leave out of the inbox.
+    [filtered, `that ${BRAND.name} skips`],
+  ] as const).filter(([count]) => count > 0).map(([count, what]) => `${count} ${what}`);
+  return parts.length ? `Left out: ${parts.join(', ')}.` : null;
 }

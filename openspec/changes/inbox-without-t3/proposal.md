@@ -4,11 +4,11 @@ Somebody who skips setup, or whose T3 is closed, opens the Inbox and reads "You'
 
 ## What Changes
 
-- The server says with every state how T3 stands: connected, still connecting, not connected or offline, and the same for each machine in Connections.
 - While no T3 is connected, the empty Inbox says why, with the button that leads to the fix: "T3 is not connected" and "Connect T3". On a phone the list says what a wide screen says next to it, in this case and in every other.
 - While Dusk connects after a start it says "Connecting to T3". "You're caught up" waits until T3 answers.
 - "You're caught up" names a machine that does not answer while another one does, because nothing new comes in from it. One that must be connected again gets its button.
-- With a workspace picked, the empty Inbox says how many cards wait in the others, where it said "You're caught up".
+- With a workspace or a thread picked, an empty list says how many cards are outside it, where it said "You're caught up", "Nothing snoozed" or "Nothing closed".
+- While the history of T3 on this computer is read, its threads count as shown, also when T3 there refuses the connection. The page Health says so too.
 - When Dusk left older threads out, the empty Inbox says so in plain words.
 
 ## Capabilities
@@ -20,8 +20,7 @@ Somebody who skips setup, or whose T3 is closed, opens the Inbox and reads "You'
 
 ## Impact
 
-- `server/src/t3-host/machine-health.ts` (new), `server/src/t3-host/routes.ts`, `adapter.ts` and `connector.ts`, `server/src/sync.ts`: how T3 stands, as `t3` in the state
-- `packages/shared`: its types and schema, and which of these states are faults
-- `web/src/components/health/t3-words.ts` (new): the words. The page Health takes them from there too, in a change of its own.
-- `web/src/components/inbox/EmptyInbox.tsx` (new), `web/src/components/InboxView.tsx`, `web/src/components/inbox/InboxQueue.tsx`, `web/src/App.tsx`
+- `server/src/t3-host/machine-health.ts`
+- `web/src/components/health/t3-words.ts` (new): the words about T3, which `health-words.ts` takes from there
+- `web/src/components/inbox/EmptyInbox.tsx` and `empty-words.ts` (new), `web/src/components/InboxView.tsx`, `web/src/components/inbox/InboxQueue.tsx`, `web/src/App.tsx`
 - The requirement comes from the change `card-words-and-actions`, which no longer holds it.

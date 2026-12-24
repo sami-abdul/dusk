@@ -6,7 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { answerFor, SIGNED_OUT } from '../access/asker.js';
+import { answerFor, SIGNED_OUT, SIGNED_OUT_UNSAVED } from '../access/asker.js';
+import { SignIns } from '../access/sign-ins.js';
+import type { Asked } from '../access/where-from.js';
 import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
 import { T3_FOLDER_ACTION, t3CliBaseArgs, t3CliProblem } from '../adapters/t3-cli.js';
 import { T3_PROFILE_MISMATCH, T3_PROFILE_UNREADABLE } from '../config.js';
@@ -268,7 +270,7 @@ describe('Setup preview right after pairing', () => {
     for (const refresh of [false, true]) {
       const preview = await scan(refresh);
       expect(preview.source, 'refresh ' + refresh).not.toBe('synthetic');
-      expect(preview, 'refresh ' + refresh).toMatchObject({ t3Connected: false, clusters: [], totals: { userThreads: 0 } });
+      expect(preview, 'refresh ' + refresh).toMatchObject({ t3Connected: false, totals: { userThreads: 0 } });
       expect(preview.machines, 'refresh ' + refresh).toMatchObject([{ name: 'dev-laptop', threads: 0, state: 'off' }]);
     }
     // The pairing stays stored.
@@ -368,6 +370,31 @@ describe('Authenticated RPC and environment routes', () => {
     expect(host.state.acks).toBeGreaterThanOrEqual(4);
     host.update('orchestration.subscribeShell', { kind: 'thread.removed', threadId: row.id });
     await vi.waitFor(async () => expect((await feed()).threads).toEqual([]));
+  });
+
+  it('says that the plan picked for tidying cannot run as soon as T3 sends it, and asks T3 nothing for that', async () => {
+    const { app, host, pair, sync } = await fixture();
+    await pair();
+    const work = { instanceId: 'claudeAgent', driver: 'claudeAgent', displayName: 'Work', enabled: true, status: 'ready', auth: { status: 'authenticated' },
+      checkedAt: date, models: [] };
+    const send = (provider: object) => host.update('subscribeServerConfig', { type: 'providerStatuses', payload: { providers: [provider] } });
+    const fault = () => sync.buildSnapshot().tidyingFault;
+    const pick = { provider: 'claudeAgent', model: 'small-haiku', effort: null, profile: host.id };
+    const told = vi.fn();
+    sync.subscribe(told);
+    expect((await app.inject({ method: 'PATCH', url: '/api/automation/settings', payload: pick })).statusCode).toBe(200);
+    // T3 has not named this plan, so an open page hears of it with the pick.
+    expect(told).toHaveBeenCalled();
+    expect(fault()).toEqual({ plan: null, covered: false });
+    send(work);
+    await vi.waitFor(() => expect(fault()).toBeUndefined());
+    send({ ...work, auth: { status: 'unauthenticated' } });
+    await vi.waitFor(() => expect(fault()).toMatchObject({ plan: { displayName: 'Work', quota: { note: 'Signed out in T3' } }, covered: false }));
+    const { plans } = (await app.inject({ method: 'GET', url: '/api/plans' })).json();
+    expect(plans).toMatchObject([{ displayName: 'Work', quota: { note: 'Signed out in T3' } }]);
+    expect(host.state.calls).not.toContain('server.getConfig');
+    host.drop();
+    await vi.waitFor(() => expect(fault()).toBeUndefined());
   });
 
   it('verifies access without writes, answers a card once and never replays a write after reconnect', async () => {
@@ -671,7 +698,7 @@ describe('Paired-machine asks are stored and reconciled', () => {
     await pair();
     const preview = await scan();
     expect(preview).toMatchObject({ source: 'live', t3Connected: true, totals: { userThreads: 1 } });
-    expect(preview.clusters).toMatchObject([{ label: host.id, threadCount: 1 }]);
+    expect(preview.machines).toMatchObject([{ id: host.id, threads: 1, state: 'read' }]);
   });
 
   it('shows and accepts a reply to a newer ask on a thread whose older ask this device\'s store holds', async () => {
@@ -1920,6 +1947,30 @@ describe('This device joins Connections on its own', () => {
     await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('compatibility'), { timeout: 5000 });
   });
 
+  it('does not turn local history on for a phone that is signed out while the reader is checked', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    const { app, machines, store } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => expect((await machines())[0]).toMatchObject({ status: 'online', localFallback: false }), { timeout: 5000 });
+    host.state.reject = true;
+    host.drop();
+    writeFileSync(path.join(t3.dir, 'server-runtime.json'), JSON.stringify({ port: 1024 }));
+    const [asked, signedOut] = ['asked', 'signed-out'].map((name) => path.join(t3.root, name));
+    t3.readable();
+    writeFileSync(t3.reader, WORKING_READER.replace('\n', `\n: > '${asked}'\nuntil [ -e '${signedOut}' ]; do sleep 0.05; done\n`), { mode: 0o755 });
+    const signIns = new SignIns(store, '');
+    const request = { headers: {}, socket: {} } as Asked;
+    const phone = signIns.make(request, { device: 'iphone', browser: 'safari', tailscaleDevice: null });
+    const pairing = app.inject({
+      method: 'POST', url: '/api/environments/pair', payload: { mode: 'local', compatibility: true }, headers: { cookie: signIns.cookie(phone.secret, request) },
+    }).then((res) => ({ status: res.statusCode, body: res.json() }));
+    await vi.waitFor(() => expect(existsSync(asked)).toBe(true), { timeout: 5000 });
+    signIns.end(phone.id);
+    writeFileSync(signedOut, '');
+    expect(await pairing).toEqual({ status: 409, body: { error: SIGNED_OUT_UNSAVED } });
+    expect((await machines())[0]?.localFallback).toBe(false);
+  });
+
   it('moves a placeholder stored before T3 wrote its identity to that identity on the next start', async () => {
     const host = await mockServer('dev-laptop');
     const t3 = localT3(host, { identity: false });
@@ -2836,6 +2887,9 @@ describe('Rule 5: one inbox, one T3 profile', () => {
     // A sync reads none of B's history, and says why in Health.
     const synced = await second.sync.syncNow(false);
     expect(synced.health.find((check) => check.id === 't3:profile')).toMatchObject({ state: 'broken', summary: T3_PROFILE_MISMATCH });
+    // Health and its badge name the other profile once: not a second time as a row or as a silent machine.
+    expect(synced.t3).toMatchObject({ otherProfile: true, machines: [{ id: a.id, state: 'asleep', thisDevice: true }] });
+    expect(synced.counts.healthIssues).toBe(1);
     expect(existsSync(runs)).toBe(false);
     expect([a.state.sent, b.state.sent, b.state.sockets, tb.args()]).toEqual([[], [], 0, []]);
   }, 20_000);
@@ -3041,7 +3095,7 @@ describe('Rule 5: one inbox, one T3 profile', () => {
   }, 15_000);
 });
 
-describe('How T3 stands', () => {
+describe('How T3 stands, for Health', () => {
   const later = (ms: number) => {
     const now = Date.now.bind(Date);
     vi.spyOn(Date, 'now').mockImplementation(() => now() + ms);
@@ -3060,10 +3114,12 @@ describe('How T3 stands', () => {
     const { sync } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
     const before = sync.buildSnapshot();
     expect(before.t3).toEqual({ state: 'connecting', otherProfile: false, machines: [] });
+    expect(before.counts.healthIssues).toBe(0);
     const told: string[] = [];
     cleanup.push(sync.subscribe(() => { told.push(sync.buildSnapshot().t3!.state); }));
     release();
     await vi.waitFor(() => expect(told.at(-1)).toBe('missing'), { timeout: 5000 });
+    expect(sync.buildSnapshot().counts.healthIssues).toBe(1);
   });
 
   it('is missing on a computer without T3', async () => {
@@ -3074,33 +3130,48 @@ describe('How T3 stands', () => {
     await vi.waitFor(() => expect(sync.buildSnapshot().t3).toEqual({ state: 'missing', otherProfile: false, machines: [] }));
   });
 
-  it('is missing where T3 is closed and the installed history reader cannot read', async () => {
-    const host = await mockServer('dev-laptop');
-    const t3 = localT3(host);
-    await host.close();
-    t3.readable();
-    writeFileSync(t3.reader, '#!/bin/sh\nexit 2\n', { mode: 0o755 });
-    const { sync } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
-    await vi.waitFor(() => expect(sync.buildSnapshot().t3).toEqual({ state: 'missing', otherProfile: false, machines: [] }), { timeout: 5000 });
-  });
-
-  it('names a machine with its state, and calls it silent once it was gone for a minute', async () => {
+  it('names a machine with its state, and calls this computer\'s T3 a fault once it was gone for a minute', async () => {
     const f = await fixture();
     await f.pair();
     const t3 = () => f.sync.buildSnapshot().t3!;
+    const issues = () => f.sync.buildSnapshot().counts.healthIssues;
     const row = { id: f.host.id, name: f.host.id, kind: 'desktop', thisDevice: true };
     expect(t3()).toEqual({
       state: 'connected', otherProfile: false, machines: [{ ...row, state: 'connected', route: 'local', reason: null, silent: false, lastSuccessAt: null }],
     });
+    const before = issues();
     await f.host.close();
     await f.call('POST', '/probe-all');
     await vi.waitFor(() => expect(t3().machines[0].state).toBe('asleep'), { timeout: 5000 });
     expect(t3()).toMatchObject({ state: 'connecting', machines: [{ route: null, silent: false, lastSuccessAt: expect.any(String) }] });
+    expect(issues()).toBe(before);
     later(61_000);
     expect(t3()).toMatchObject({ state: 'offline', machines: [{ silent: true }] });
+    expect(issues()).toBe(before + 1);
   });
 
-  it('tells a machine that must be connected again from one that is turned off', async () => {
+  it('stays at fault while T3 answers each check and takes no connection, and is connected once it takes one', async () => {
+    const f = await fixture();
+    f.host.state.sessionSeconds = 3600;
+    await f.pair();
+    const here = () => f.sync.buildSnapshot().t3!.machines[0];
+    f.host.state.hangsUp = true;
+    f.host.drop();
+    await vi.waitFor(() => expect(here().state).not.toBe('connected'));
+    later(61_000);
+    // The first check that T3 answers looks like a T3 that is back. No connection came of it, so the next one does not.
+    await vi.waitFor(async () => {
+      await f.call('POST', '/probe-all');
+      expect(here()).toMatchObject({ state: 'connecting', silent: true });
+    }, { timeout: 5000 });
+    f.host.state.hangsUp = false;
+    await vi.waitFor(async () => {
+      await f.call('POST', '/probe-all');
+      expect(here()).toMatchObject({ state: 'connected', silent: false });
+    }, { timeout: 5000 });
+  });
+
+  it('counts another machine that must be connected again, and not one that is turned off', async () => {
     const host = await mockServer('workstation-alpha');
     const dir = temporary();
     const dbPath = path.join(dir, 'inbox.sqlite');
@@ -3113,17 +3184,21 @@ describe('How T3 stands', () => {
       t3EnvironmentId: 'this-device', t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
     } });
     cleanup.push(async () => { await app.close(); });
+    const issues = () => sync.buildSnapshot().counts.healthIssues;
     await vi.waitFor(() => expect(sync.buildSnapshot().t3).toMatchObject({
       state: 'connected', machines: [{ thisDevice: false, state: 'connected' }],
     }));
+    const before = issues();
     host.state.reject = true;
     host.drop();
     await app.inject({ method: 'POST', url: '/api/environments/probe-all' });
     await vi.waitFor(() => expect(sync.buildSnapshot().t3).toMatchObject({
       state: 'offline', machines: [{ state: 'refused', reason: SAY.ended }],
     }));
+    expect(issues()).toBe(before + 1);
     await app.inject({ method: 'PATCH', url: '/api/environments/' + host.id, payload: { enabled: false } });
     expect(sync.buildSnapshot().t3).toMatchObject({ state: 'offline', machines: [{ state: 'off', silent: false }] });
+    expect(issues()).toBe(before);
   });
 });
 

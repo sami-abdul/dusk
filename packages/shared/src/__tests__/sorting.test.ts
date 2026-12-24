@@ -180,6 +180,16 @@ describe('navigation badges', () => {
       ]);
       expect(t3Faults(t3([machine('Attic', { state: 'asleep', silent: true })], { state: 'offline' }))).toEqual([]);
     });
+
+    it('counts on the badge of Health, in red and named first', () => {
+      const health = [check({ id: 'connector:linear', name: 'Linear', state: 'broken' })];
+      const faulty = snapshot({ health, t3: t3([machine('Laptop', { state: 'refused' })]) });
+      expect(getActionableHealthSummary(faulty)).toMatchObject({
+        criticalCount: 2, count: 2, severity: 'urgent', criticalLabels: ['Laptop', 'Linear'],
+      });
+      expect(computeRailBadges(faulty, 'all', NOW).health).toMatchObject({ count: 2, tone: 'crimson' });
+      expect(getActionableHealthSummary(snapshot({ t3: t3([], { state: 'missing' }) }))).toMatchObject({ count: 1, criticalLabels: ['T3'] });
+    });
   });
 
   it('calls a snapshot stale after five minutes, or when its time is unreadable', () => {

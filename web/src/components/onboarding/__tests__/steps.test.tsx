@@ -1,4 +1,4 @@
-import { BRAND, machineClusterId, TIDYING_ASK, TIDYING_DISCLOSURE } from '@dusk/shared';
+import { BRAND, TIDYING_ASK, TIDYING_DISCLOSURE, type ScanMachineState } from '@dusk/shared';
 import { act, useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectorSetupResponse, ConnectorSetupService } from '@dusk/shared';
@@ -76,233 +76,169 @@ function withPrefs(initial: OnboardingPreferences) {
   return { box, usePrefs };
 }
 
-describe('screen 3: import preview', () => {
-  const ready: ScanState = { status: 'ready', result: scanResult(), error: null };
+describe('the screen that shows what came in', () => {
+  const laptop = { id: 'env-A', name: 'Laptop', thisDevice: true, threads: 12, state: 'read' } as const;
+  const studio = { id: 'env-B', name: 'Studio', thisDevice: false, threads: 3, state: 'read' } as const;
+  const { totals } = scanResult();
+  const nothing = { userThreads: 0, buriedAsks: null, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } };
+  const scanned = (patch: Parameters<typeof scanResult>[0] = {}): ScanState => ({ status: 'ready', result: scanResult(patch), error: null });
   const onRescan = vi.fn();
   const onContinue = vi.fn();
 
-  function mountImport(scan: ScanState = ready) {
-    const { box, usePrefs } = withPrefs(defaultOnboardingPreferences());
-    return mount(() => {
-      const { prefs, onPrefsChange } = usePrefs();
-      return ImportPreviewStep({ scan, prefs, onPrefsChange, onRescan, touch: false, onContinue, onBack: vi.fn() });
-    }).then((screen) => ({ screen, box }));
-  }
+  const mountImport = (scan: ScanState = scanned(), live = true) => mount(() => ImportPreviewStep({ live, scan, onRescan, touch: false, onContinue, onBack: vi.fn() }));
+  const markup = async (scan?: ScanState) => (await mountImport(scan)).markup();
+  const text = (html: string, start: RegExp) => html.match(start)?.[1].replace(/<[^>]*>/g, ' ').replaceAll('&#x27;', "'").replace(/\s+/g, ' ').trim();
+  /** What the screen says: its title, its text, and its button without the key beside it. */
+  const words = (html: string) => [
+    text(html, /data-onb-title="true">(.*?)<\/h1>/), text(html, /class="onb-copy">(.*?)<\/p>/), text(html, /data-onb-continue="true"[^>]*>(.*?)<\/button>/)?.replace(' ↵', ''),
+  ];
+  const tiles = (html: string) => [...html.matchAll(/class="onb-led-label">(.*?)<\/div><div class="onb-led-num">(.*?)<\/div><div class="onb-led-sub">(.*?)</g)].map((m) => m.slice(1));
+  const lines = (html: string) => [...html.matchAll(/data-onb-origin="[^"]*".*?<\/li>/g)].map((m) => m[0].replace(/<[^>]*>/g, ' ').replace(/^.*?>/, '').replace(/\s+/g, ' ').trim());
 
-  it('shows what the read-only scan found, and says what to do on this screen', async () => {
-    const { screen } = await mountImport();
-    const html = screen.markup();
-    expect(html).toContain('4 asks were buried under later agent turns.');
-    expect(html).toContain('Rename or merge them if you like, then press Import.');
-    expect(html).toContain('38 agent threads left out');
-    expect(html).not.toContain('subagents');
-    expect(html).toContain('Rename or merge below');
-    for (const label of ['Payments API', 'Mobile Checkout', 'Design System', 'Nothing in T3 is changed.']) expect(html).toContain(label);
+  it('shows how many threads were found and what is easy to miss, and says what to do on this screen', async () => {
+    const html = await markup();
+    expect(words(html)).toEqual([
+      "Here's what we'll import",
+      `4 asks are easy to miss, because newer messages came after them. ${BRAND.name} brings them back to you. Press Import to go on.`,
+      'Import',
+    ]);
+    expect(tiles(html)).toEqual([['Threads', '15', 'You opened'], ['Asks', '4', 'Easy to miss']]);
+    expect(html).toContain('Nothing in T3 is changed.');
+    expect(words(await markup(scanned({ totals: { ...totals, buriedAsks: 1 } })))[1])
+      .toBe(`1 ask is easy to miss, because newer messages came after it. ${BRAND.name} brings it back to you. Press Import to go on.`);
+  });
+
+  it.each([['nobody could count them', null], ['there are none', 0]])('says nothing about asks that are easy to miss when %s', async (_label, buriedAsks) => {
+    const html = await markup(scanned({ totals: { ...totals, buriedAsks } }));
+    expect(tiles(html)).toEqual([['Threads', '15', 'You opened']]);
+    expect(words(html)[1]).toBe(`${BRAND.name} looks through these threads for asks that need you. Press Import to go on.`);
+  });
+
+  // Setup never used a workspace that was renamed, merged or split here.
+  it('asks for no choice about the threads', async () => {
+    const screen = await mountImport(scanned({ machines: [laptop, studio] }));
+    expect(screen.markup()).not.toMatch(/workspace|rename|merge|split/i);
+    const buttons = findAll(screen.view(), (el) => el.type === 'button').map((el) => Object.keys(el.props).find((name) => name.startsWith('data-onb-')) ?? 'back');
+    expect(buttons.sort()).toEqual(['back', 'data-onb-continue', 'data-onb-rescan']);
+    expect(findAll(screen.view(), (el) => el.type === 'input')).toEqual([]);
+  });
+
+  it('says in one line what the number leaves out, and nothing when it leaves out nothing', async () => {
+    const leftOut = async (excluded: typeof totals.excluded) => text(await markup(scanned({ totals: { ...totals, excluded } })), /data-onb-left-out="true">(.*?)<\/p>/);
+    expect(await leftOut(totals.excluded)).toBe(`Left out: 38 that agents started, 5 settled, 2 archived, 1 that ${BRAND.name} skips.`);
+    expect(await leftOut({ ...nothing.excluded, settled: 5, total: 5 })).toBe('Left out: 5 settled.');
+    expect(await leftOut(nothing.excluded)).toBeUndefined();
   });
 
   it('says nothing about tidying or plans, which have a screen of their own', async () => {
-    const states: ScanState[] = [ready, idleScan, { status: 'error', result: null, error: 'down' }, { status: 'ready', result: scanResult({ clusters: [] }), error: null }];
+    const states: ScanState[] = [scanned(), idleScan, { status: 'error', result: null, error: 'down' }, scanned({ totals: nothing })];
     for (const scan of states) {
-      const html = (await mountImport(scan)).screen.markup();
-      expect(html).not.toMatch(/tidy|subscription|\bplans?\b|Codex|Claude|% left/i);
+      expect(await markup(scan)).not.toMatch(/tidy|subscription|\bplans?\b|Codex|Claude|% left/i);
     }
   });
 
-  it('asks for a rename or a merge only where there is something to rename or merge', async () => {
-    const copy = async (count: number) => {
-      const scan: ScanState = { status: 'ready', result: scanResult({ clusters: scanResult().clusters.slice(0, count) }), error: null };
-      return (await mountImport(scan)).screen.markup();
-    };
-    expect(await copy(1)).toContain('Your threads are in one workspace. Rename it if you like, then press Import.');
-    const none = await copy(0);
-    expect(none).toContain('Press Import to go on.');
-    expect(none).not.toContain('Rename');
-  });
-
   describe('with the machines the threads came from', () => {
-    const laptop = { id: 'env-A', name: 'Laptop', thisDevice: true, threads: 12, state: 'read' } as const;
-    const studio = { id: 'env-B', name: 'Studio', thisDevice: false, threads: 3, state: 'read' } as const;
-    const scanned = (patch: Parameters<typeof scanResult>[0]): ScanState => ({ status: 'ready', result: scanResult(patch), error: null });
-    const lines = (html: string) => [...html.matchAll(/data-onb-origin="[^"]*".*?<\/li>/g)].map((m) => m[0].replace(/<[^>]*>/g, ' ').replace(/^.*?>/, '').replace(/\s+/g, ' ').trim());
-
-    it('lists none for one machine whose threads are here', async () => {
-      expect((await mountImport(scanned({ machines: [laptop] }))).screen.markup()).not.toContain('onb-origin');
-      expect((await mountImport(scanned({ source: 'synthetic', machines: [] }))).screen.markup()).not.toContain('onb-origin');
-    });
-
-    it('names each one with its threads, and one that sent none with the reason', async () => {
-      const { screen } = await mountImport(scanned({ machines: [laptop, studio, { ...studio, id: 'env-C', name: 'Attic', threads: 0, state: 'sending' }] }));
+    it('names each one with its threads, also when it is the only one, and one that sent none with the reason', async () => {
+      expect(lines(await markup(scanned({ machines: [laptop] })))).toEqual(['Laptop This device 12 threads']);
+      const screen = await mountImport(scanned({ machines: [laptop, studio, { ...studio, id: 'env-C', name: 'Attic', threads: 0, state: 'sending' }] }));
       const html = screen.markup();
       expect(lines(html)).toEqual(['Laptop This device 12 threads', 'Studio 3 threads', 'Attic Still sending its threads']);
       // The threads that are here are not held back for the one that is on its way.
-      expect(html).toContain('You opened');
-      expect(html).toContain('Payments API');
+      expect(tiles(html)[0]).toEqual(['Threads', '15', 'You opened']);
       expect(byAttr(screen.view(), 'data-onb-import')['aria-busy']).toBe(false);
-      const away = (await mountImport(scanned({ machines: [laptop, { ...studio, threads: 0, state: 'off' }] }))).screen.markup();
+      const away = await markup(scanned({ machines: [laptop, { ...studio, threads: 0, state: 'off' }] }));
       expect(lines(away)).toEqual(['Laptop This device 12 threads', 'Studio Turned off']);
       expect(away).toContain('Turn on Studio in Settings, Connections, to bring in its threads.');
     });
 
     it('shows the line of the only machine while its threads are on their way, in place of numbers', async () => {
-      const { screen } = await mountImport(scanned({ connecting: true, clusters: [], machines: [{ ...laptop, threads: 0, state: 'sending' }] }));
-      const html = screen.markup();
+      const html = await markup(scanned({ connecting: true, totals: nothing, machines: [{ ...laptop, threads: 0, state: 'sending' }] }));
       expect(lines(html)).toEqual(['Laptop This device Still sending its threads']);
       expect(html).toContain('onb-skeleton');
-      expect(html).not.toContain('You opened');
+      expect(tiles(html)).toEqual([]);
+      expect(words(html)).toEqual(["Here's what we'll import", 'Reading your T3 threads. Nothing is changed.', 'Import']);
     });
 
     it('still says why when no thread came within a minute, and lists none after a read that failed', async () => {
       const machines = [{ ...laptop, threads: 0, state: 'sending' as const }, { ...studio, threads: 0, state: 'offline' as const }];
-      const over: ScanState = { status: 'error', result: scanResult({ connecting: true, clusters: [], machines }), error: 'late', waited: true };
-      const html = (await mountImport(over)).screen.markup();
+      const over: ScanState = { status: 'error', result: scanResult({ connecting: true, totals: nothing, machines }), error: 'late', waited: true };
+      const html = await markup(over);
       expect(html).toContain('late');
       expect(lines(html)).toEqual(['Laptop This device Threads not here yet', 'Studio Offline']);
       expect(html).toContain('You can go on. The threads of Laptop come in by themselves.');
       expect(html).toContain('The threads of Studio come in once it is back online.');
       expect(html).not.toContain('onb-skeleton');
-      const failed = (await mountImport({ ...over, waited: undefined, stale: true })).screen.markup();
-      expect(failed).not.toContain('onb-origin');
-    });
-
-    it('shows no number of buried asks that nobody counted', async () => {
-      const row = (label: string) => ({ id: machineClusterId(`ws:${label}`), label, suggestedLabel: label, threadCount: 3, buriedAskCount: 0, projectCount: 0, mergedFrom: [] });
-      const totals = { ...scanResult().totals, buriedAsks: null };
-      const html = (await mountImport(scanned({ totals, machines: [laptop, studio], clusters: [row('Laptop'), row('Studio')] }))).screen.markup();
-      expect(html).not.toMatch(/buried/i);
-      expect(html).toContain('Each machine is a workspace of its own. Rename or merge them if you like, then press Import.');
-      // Two of three machines share a workspace, so the sentence would be wrong.
-      const attic = { ...studio, id: 'env-C', name: 'Attic' };
-      const shared = (await mountImport(scanned({ totals, machines: [laptop, studio, attic], clusters: [row('Laptop'), row('Studio')] }))).screen.markup();
-      expect(shared).toContain('Your threads are grouped by workspace.');
-      expect((await mountImport(scanned({ totals: { ...totals, buriedAsks: 0 } }))).screen.markup()).toContain('Buried asks');
+      expect(lines(await markup({ ...over, waited: undefined, stale: true }))).toEqual([]);
     });
   });
 
-  it('renames a workspace inline, and Escape cancels without leaving setup', async () => {
-    const { screen, box } = await mountImport();
-    await click(byAttr(screen.view(), 'data-onb-rename', 'ws:payments-api'));
-    const input = byAttr(screen.view(), 'data-onb-rename-input', true);
-    expect(input.value).toBe('Payments API');
-    await type(input, '  Payments   Core ');
-    expect(await key(byAttr(screen.view(), 'data-onb-rename-input', true), 'Enter')).toMatchObject({ prevented: true });
-    expect(box.prefs.workspaceOverrides).toEqual([{ clusterId: 'ws:payments-api', label: 'Payments Core' }]);
-    expect(screen.markup()).toContain('Payments Core');
-
-    await click(byAttr(screen.view(), 'data-onb-rename', 'ws:mobile-checkout'));
-    await type(byAttr(screen.view(), 'data-onb-rename-input', true), 'Nope');
-    expect(await key(byAttr(screen.view(), 'data-onb-rename-input', true), 'Escape')).toEqual({ prevented: true, stopped: true });
-    expect(box.prefs.workspaceOverrides).toHaveLength(1);
-    expect(hasAttr(screen.view(), 'data-onb-rename-input')).toBe(false);
+  it('says that there is nothing to import yet, and why, while no thread is there', async () => {
+    const machines = (...states: ScanMachineState[]) => states.map((state, i) => ({ ...laptop, id: `env-${i}`, threads: 0, state }));
+    // Also true when there are open threads, and the settings skip them all.
+    for (const totals of [nothing, { ...nothing, excluded: { ...nothing.excluded, filtered: 3, total: 3 } }]) {
+      const html = await markup(scanned({ totals, machines: machines('read', 'read') }));
+      expect(words(html)).toEqual(['Nothing to import yet', `T3 has no open threads to import. ${BRAND.name} picks up new ones by itself.`, 'Continue']);
+      expect(html).not.toMatch(/no open threads(?! to import)/i);
+    }
+    for (const state of ['off', 'signed_out', 'offline'] as const) {
+      expect(words(await markup(scanned({ totals: nothing, machines: machines('read', state) }))), state)
+        .toEqual(['Nothing to import yet', 'No threads came in. The card says why.', 'Continue']);
+    }
+    // One is still sending, until setup stops waiting for it.
+    const sending = scanned({ totals: nothing, machines: machines('read', 'sending') });
+    expect(words(await markup(sending))[1]).toBe('No threads are here yet. The card says which machine is still sending them.');
+    expect(words(await markup({ ...sending, waited: true }))[1]).toBe('No threads came in. The card says why.');
+    const waited = scanned({ connecting: true, totals: nothing, machines: machines('sending') });
+    expect(words(await markup({ ...waited, status: 'error', error: 'late', waited: true }))).toEqual(['Nothing to import yet', 'No threads were read. Nothing is changed.', 'Continue']);
   });
 
-  it('merges one workspace into another and splits it back', async () => {
-    const { screen, box } = await mountImport();
-    await click(byAttr(screen.view(), 'data-onb-merge', 'ws:design-system'));
-    await click(byAttr(screen.view(), 'data-onb-merge-into', 'ws:design-system>ws:payments-api'));
-    expect(box.prefs.workspaceOverrides).toEqual([{ clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' }]);
-    expect(hasAttr(screen.view(), 'data-onb-cluster', 'ws:design-system')).toBe(false);
-    expect(screen.markup()).toContain('10 threads');
-    await click(byAttr(screen.view(), 'data-onb-split', 'ws:payments-api'));
-    expect(box.prefs.workspaceOverrides).toEqual([]);
-    expect(hasAttr(screen.view(), 'data-onb-cluster', 'ws:design-system')).toBe(true);
+  it('says after a read that failed that the threads could not be read, not that there are none', async () => {
+    for (const result of [null, scanResult({ totals })]) {
+      expect(words(await markup({ status: 'error', result, error: 'down', stale: true })))
+        .toEqual(['Your threads could not be read', 'Press Scan again, or Continue to go on without them for now.', 'Continue']);
+    }
   });
 
-  it('saves machine choices from before the upgrade under the machines\' own IDs, and lets a split stick', async () => {
-    const lab = machineClusterId('ws:lab');
-    const build = machineClusterId('ws:build');
-    const row = (id: string, label: string, threadCount: number) =>
-      ({ id, label, suggestedLabel: label, threadCount, buriedAskCount: 0, projectCount: 0, mergedFrom: [] });
-    // Saved at f656823 by a scan without the history reader, under the machines' plain IDs.
-    const saved = [{ clusterId: 'ws:build', mergeInto: 'ws:lab' }, { clusterId: 'ws:lab', label: 'Old' }];
-    const { box, usePrefs } = withPrefs({ ...defaultOnboardingPreferences(), workspaceOverrides: saved });
-    const scan: ScanState = { status: 'ready', result: scanResult({ clusters: [row(lab, 'Lab', 2), row(build, 'Build', 1)] }), error: null };
-    const screen = await mount(() => {
-      const { prefs, onPrefsChange } = usePrefs();
-      return ImportPreviewStep({ scan, prefs, onPrefsChange, onRescan, touch: false, onContinue, onBack: vi.fn() });
-    });
-    // Read once with the machines there, the choices are saved under the machines' own IDs.
-    expect(box.prefs.workspaceOverrides).toEqual([{ clusterId: build, mergeInto: lab }, { clusterId: lab, label: 'Old' }]);
-    expect(screen.markup()).toContain('Old');
-    expect(hasAttr(screen.view(), 'data-onb-cluster', build)).toBe(false);
-    await click(byAttr(screen.view(), 'data-onb-split', lab));
-    expect(box.prefs.workspaceOverrides).toEqual([{ clusterId: lab, label: 'Old' }]);
-    expect(hasAttr(screen.view(), 'data-onb-cluster', build)).toBe(true);
+  it('marks the sample as one and says where to connect T3', async () => {
+    const sample = scanned({ source: 'synthetic', t3Connected: false, machines: [], totals: { ...totals, excluded: nothing.excluded } });
+    const html = await markup(sample);
+    expect(html).toContain('data-onb-sample');
+    expect(words(html)).toEqual([
+      'Nothing to import yet',
+      `T3 is not connected. The card shows a sample of what ${BRAND.name} would find. Connect T3 on step 2 to see your own threads.`,
+      'Continue',
+    ]);
+    expect(tiles(html)).toEqual([['Threads', '15', 'You opened'], ['Asks', '4', 'Easy to miss']]);
+    expect(lines(html)).toEqual([]);
+    expect(html).not.toContain('Left out');
+    // Step 2 of a replay connects nothing.
+    expect(words((await mountImport(sample, false)).markup())[1]).toContain('Connect T3 in Settings, Connections, to see your own threads.');
   });
 
-  it.each([
-    ['a machine is still sending its threads', { connecting: true }],
-    // Its projects are only left out, so the plain ID may be one of theirs.
-    ['this device is turned off', { machines: [{ id: 'env-A', name: 'Laptop', thisDevice: true, threads: 0, state: 'off' as const }] }],
-  ])('saves nothing for old machine choices while %s', async (_label, part) => {
-    const lab = machineClusterId('ws:lab');
-    const saved = [{ clusterId: 'ws:lab', label: 'Old' }];
-    const { box, usePrefs } = withPrefs({ ...defaultOnboardingPreferences(), workspaceOverrides: saved });
-    const cluster = { id: lab, label: 'Lab', suggestedLabel: 'Lab', threadCount: 2, buriedAskCount: 0, projectCount: 0, mergedFrom: [] };
-    const scan: ScanState = { status: 'ready', result: scanResult({ clusters: [cluster], ...part }), error: null };
-    await mount(() => {
-      const { prefs, onPrefsChange } = usePrefs();
-      return ImportPreviewStep({ scan, prefs, onPrefsChange, onRescan, touch: false, onContinue, onBack: vi.fn() });
-    });
-    expect(box.changes.some((patch) => patch.workspaceOverrides)).toBe(false);
-    expect(box.prefs.workspaceOverrides).toEqual(saved);
+  it('keeps Scan again in its place while the scan it started runs', async () => {
+    const screen = await mountImport({ ...scanned(), status: 'loading' });
+    const again = byAttr(screen.view(), 'data-onb-rescan', true);
+    expect(again['aria-disabled']).toBe(true);
+    onRescan.mockClear();
+    await click(again);
+    expect(onRescan).not.toHaveBeenCalled();
   });
 
-  it('shows an old machine choice on the machine but saves nothing while projects are in the scan', async () => {
-    const lab = machineClusterId('ws:lab');
-    // The project named like the machine may be quiet this time: the plain ID could be its, so nothing is saved.
-    const saved = [{ clusterId: 'ws:lab', label: 'Old' }];
-    const { box, usePrefs } = withPrefs({ ...defaultOnboardingPreferences(), workspaceOverrides: saved });
-    const row = (id: string, label: string) => ({ id, label, suggestedLabel: label, threadCount: 2, buriedAskCount: 0, projectCount: 1, mergedFrom: [] });
-    const scan: ScanState = { status: 'ready', result: scanResult({ clusters: [row('ws:alpha', 'Alpha'), row(lab, 'Lab')] }), error: null };
-    const screen = await mount(() => {
-      const { prefs, onPrefsChange } = usePrefs();
-      return ImportPreviewStep({ scan, prefs, onPrefsChange, onRescan, touch: false, onContinue, onBack: vi.fn() });
-    });
-    expect(screen.markup()).toContain('Old');
-    expect(box.changes.some((patch) => patch.workspaceOverrides)).toBe(false);
-    // An edit saves what the user saw, under the machine's own ID.
-    await click(byAttr(screen.view(), 'data-onb-merge', lab));
-    await click(byAttr(screen.view(), 'data-onb-merge-into', `${lab}>ws:alpha`));
-    expect(box.prefs.workspaceOverrides).toEqual([{ clusterId: lab, label: 'Old', mergeInto: 'ws:alpha' }]);
-  });
-
-  it('closes the merge menu with Escape before setup sees the key', async () => {
-    const { screen } = await mountImport();
-    await click(byAttr(screen.view(), 'data-onb-merge', 'ws:design-system'));
-    const menu = findAll(screen.view(), (el) => el.props.role === 'menu')[0].props;
-    expect(await key(menu, 'Escape')).toEqual({ prevented: true, stopped: true });
-    expect(findAll(screen.view(), (el) => el.props.role === 'menu')).toHaveLength(0);
-  });
-
-  it('says there is nothing to import when it can only show the sample', async () => {
-    const sample = scanResult({ source: 'synthetic', t3Connected: false });
-    const { screen } = await mountImport({ status: 'ready', result: sample, error: null });
-    const html = screen.markup();
-    expect(html).toContain('Nothing to import yet');
-    expect(html).not.toContain('asks were buried');
-    expect(html).toMatch(/data-onb-continue[^>]*>Continue/);
-    expect(html).not.toMatch(/data-onb-continue[^>]*>Import/);
-  });
-
-  it('shows loading, a failed scan with retry, and a sample', async () => {
-    const loading = await mountImport({ ...idleScan, status: 'loading' });
-    expect(loading.screen.markup()).toContain('onb-skeleton');
-    expect(loading.screen.markup()).toContain('Reading your T3 threads. Nothing is changed.');
+  it('shows loading, and a failed scan with retry', async () => {
+    const loading = await markup({ ...idleScan, status: 'loading' });
+    expect(loading).toContain('onb-skeleton');
+    expect(words(loading)).toEqual(["Here's what we'll import", 'Reading your T3 threads. Nothing is changed.', 'Import']);
 
     const failed = await mountImport({ status: 'error', result: null, error: 'T3 did not answer' });
-    expect(failed.screen.markup()).toContain('T3 did not answer');
-    await click(byAttr(failed.screen.view(), 'data-onb-retry', true));
+    expect(failed.markup()).toContain('T3 did not answer');
+    await click(byAttr(failed.view(), 'data-onb-retry', true));
     expect(onRescan).toHaveBeenCalled();
-    await click(byAttr(failed.screen.view(), 'data-onb-continue', true));
+    await click(byAttr(failed.view(), 'data-onb-continue', true));
     expect(onContinue).toHaveBeenCalled();
-
-    const synthetic = await mountImport({ status: 'ready', result: scanResult({ source: 'synthetic' }), error: null });
-    expect(synthetic.screen.markup()).toContain('data-onb-sample');
-    expect(synthetic.screen.markup()).toContain('Below is a sample of what it would find.');
   });
 });
 
-describe('screen 4: the plan for tidying', () => {
+describe('the plan for tidying', () => {
   const onCheckAgain = vi.fn();
   const onContinue = vi.fn();
   const scanned = (patch: Parameters<typeof scanResult>[0] = {}): ScanState => ({ status: 'ready', result: scanResult(patch), error: null });
@@ -476,7 +412,7 @@ describe('screen 4: the plan for tidying', () => {
   });
 });
 
-describe('screen 5: connectors', () => {
+describe('the tools', () => {
   const service = (patch: Partial<ConnectorSetupService> = {}): ConnectorSetupService => ({
     id: 'linear', name: 'Linear', blurb: 'Issues assigned to you and due', sendPolicy: 'read_only',
     status: 'disconnected', authMode: null, accountLabel: null, methods: ['api_key'],
@@ -566,7 +502,7 @@ describe('screen 5: connectors', () => {
   });
 });
 
-describe('screen 6: alerts, quiet hours and mobile', () => {
+describe('the last screen: alerts, quiet hours and mobile', () => {
   function mountAlerts(extra: Partial<Parameters<typeof QuietHoursMobileStep>[0]> = {}) {
     const { box, usePrefs } = withPrefs(defaultOnboardingPreferences());
     const onFinish = vi.fn();

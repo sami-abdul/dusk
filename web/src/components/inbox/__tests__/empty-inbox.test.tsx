@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { find, installBrowser, mount, press, withData, wordsOf } from '@/components/comms/__tests__/harness';
 import { InboxView } from '@/components/InboxView';
+import { CardDetail } from '@/components/inbox/CardDetail';
 import { EmptyInbox, type EmptyInboxWords } from '@/components/inbox/EmptyInbox';
 import { InboxQueue } from '@/components/inbox/InboxQueue';
 import { FluidProvider } from '@/lib/fluid-provider';
@@ -53,6 +54,8 @@ function says(...of: Parameters<typeof inbox>) {
   expect(inbox(of[0], { ...of[1], wide: false }).list).toEqual(card);
   return card!;
 }
+
+const LEFT_OUT = { incomplete: true, threadsScanned: 400, threadsOmitted: 8, messageWindowsTruncated: 0, asksOmitted: 0 };
 
 const CAUGHT_UP = ['clear', "You're caught up", 'Nothing waits on your decision right now.', null];
 const NOT_CONNECTED = ['fault', 'T3 is not connected', `${BRAND.name} reads your agents from T3. Nothing new comes in until it is connected.`, 'Connect T3'];
@@ -131,7 +134,12 @@ describe('an Inbox without open cards', () => {
     expect(says(connected, { cards, workspace: 'work' })).toEqual(['clear', 'Nothing waits here', '2 cards wait outside this view.', null]);
     expect(says(connected, { cards: cards.slice(0, 2), workspace: 'work' })[2]).toBe('One card waits outside this view.');
     expect(says(connected, { workspace: 'work' })).toEqual(CAUGHT_UP);
-    expect(says(t3('missing'), { cards, workspace: 'work' })).toEqual(NOT_CONNECTED);
+    // Neither a T3 that is away nor older threads that were left out make that untrue.
+    const [kind, title, line, button] = NOT_CONNECTED;
+    expect(says(t3('missing'), { cards, workspace: 'work' })).toEqual([kind, title, `${line} 2 cards wait outside this view.`, button]);
+    expect(says(connected, { cards, workspace: 'work', t3Coverage: LEFT_OUT })).toEqual([
+      'partial', 'Nothing waits here', '2 cards wait outside this view. An older question may still wait in T3. The line above says what was left out.', null,
+    ]);
   });
 
   it('says nothing about T3 while it shows a card', () => {
@@ -140,10 +148,10 @@ describe('an Inbox without open cards', () => {
   });
 
   it('puts what is missing altogether before what was left out, and names a machine after it', () => {
-    const t3Coverage = { incomplete: true, threadsScanned: 400, threadsOmitted: 8, messageWindowsTruncated: 0, asksOmitted: 0 };
-    expect(says(t3('missing'), { t3Coverage })).toEqual(NOT_CONNECTED);
-    expect(says(t3('connected', [LAPTOP]), { t3Coverage })[0]).toBe('partial');
-    expect(says(t3('connected', [LAPTOP, asleep('Studio')]), { t3Coverage })[2]).toMatch(/what was left out\. Studio is offline, so nothing new comes in from it\.$/);
+    expect(says(t3('missing'), { t3Coverage: LEFT_OUT })).toEqual(NOT_CONNECTED);
+    expect(says(t3('connected', [LAPTOP]), { t3Coverage: LEFT_OUT })[0]).toBe('partial');
+    expect(says(t3('connected', [LAPTOP, asleep('Studio')]), { t3Coverage: LEFT_OUT })[2])
+      .toMatch(/what was left out\. Studio is offline, so nothing new comes in from it\.$/);
   });
 });
 
@@ -168,6 +176,28 @@ it.each([true, false])('changes by itself when T3 comes, and says nothing about 
   await list('onStatusTab', 'open');
   await page.again(shows(t3('connected', [LAPTOP])));
   expect(title()).toBe("You're caught up");
+  await page.unmount();
+});
+
+it('counts what a picked thread or a picked workspace hides, in every tab', async () => {
+  installBrowser({ wide: true });
+  Object.assign(window, { setInterval, clearInterval });
+  const card = (id: string, workspace: string, status: InboxCard['status']) => ({ ...CLOSED_CARD, id, threadId: id, workspace, status }) as InboxCard;
+  const elsewhere = [card('b', 'home', 'open'), card('c', 'home', 'snoozed'), card('d', 'home', 'done'), card('e', 'home', 'hidden')];
+  const shows = (...cards: InboxCard[]) => () => InboxView(propsFor(t3('connected', [LAPTOP]), { cards: [...cards, ...elsewhere] }, 'work'));
+  const page = await mount(shows(card('a', 'work', 'open')));
+  const words = () => {
+    const { title, line } = find(page.now(), (_, type) => type === EmptyInbox)!.words as EmptyInboxWords;
+    return [title, line];
+  };
+  const tab = (name: string) => press(find(page.now(), (_, type) => type === InboxQueue)!, 'onStatusTab', name);
+  await press(find(page.now(), (_, type) => type === CardDetail)!, 'onToggleThreadFilter');
+  await page.again(shows());
+  expect(words()).toEqual(['Nothing waits here', 'One card waits outside this view.']);
+  await tab('later');
+  expect(words()).toEqual(['Nothing snoozed here', 'One snoozed card is outside this view.']);
+  await tab('closed');
+  expect(words()).toEqual(['Nothing closed here', '2 closed cards are outside this view.']);
   await page.unmount();
 });
 

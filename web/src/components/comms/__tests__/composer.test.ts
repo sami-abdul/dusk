@@ -1,12 +1,14 @@
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { choiceKey, Composer, firstChoice, heldChoice, readOnlyLine, type ComposerProps } from '@/components/comms/Composer';
+import { DraftComposer, type DraftComposerProps } from '@/components/comms/DraftComposer';
 import { LeftTextNotice, type LeftTextNoticeProps } from '@/components/comms/LeftTextNotice';
 import { ReplyComposer } from '@/components/comms/ReplyComposer';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import { buildThreads, composerChoices, type CommsThread } from '@/lib/comms-people';
+import { endDraft, heldDrafts, holdDraft, readHolds } from '@/lib/comms-held-drafts';
+import { buildThreads, composerChoices, withHeldDrafts } from '@/lib/comms-people';
 import { lockReply, readReplyLock, unlockReply } from '@/lib/comms-reply-lock';
-import { readDraftText, readReply, rememberTyped, typedForDraft, writeDraftText, writeReply } from '@/lib/comms-typed';
+import { readDraftText, readReply, rememberTyped, typedForDraft, typedForOlderDraft, writeDraftText, writeReply } from '@/lib/comms-typed';
 import { ago, chat, directoryOf, draft, HOUR, NOW } from '@/lib/__tests__/comms-builders';
 import type { CommsItem } from '@/lib/types';
 import { find, installBrowser, mount, press, withData, wordsOf } from './harness';
@@ -20,6 +22,17 @@ const threadOf = (items: CommsItem[]) => {
 };
 const choicesOf = (items: CommsItem[]) => composerChoices(threadOf(items));
 const free = { picked: false, focused: false };
+/** What the composer gets for a person with these conversations and drafts, in the one on a channel or with a key. */
+function propsFor(items: CommsItem[], status: ComposerProps['status'], on: string | null = null): ComposerProps {
+  const { people, items: known } = withHeldDrafts(directoryOf(items), heldDrafts(readHolds()), 'all');
+  const threads = buildThreads(people[0]!, known);
+  const thread = on ? threads.find(({ channelGroup, key }) => on === channelGroup || on === key) : threads[0];
+  if (!thread) throw new Error(`No conversation ${on}`);
+  return {
+    person: people[0]!, threads, thread, status, wanted: null, answeredAt: null, offline: false, nowMs: NOW, stamp: '', next: null,
+    thenNext: false, onThenNext: vi.fn(), onSnapshot: vi.fn(), onConfirmed: vi.fn(), onSentReply: vi.fn(), onUnsaved: vi.fn(),
+  };
+}
 
 describe('the way to answer that is open', () => {
   beforeEach(() => void installBrowser());
@@ -44,6 +57,15 @@ describe('the way to answer that is open', () => {
     writeReply({ id: 'one', workspace: 'studio' }, '');
   });
 
+  it('is the draft the operator copied, when they come back to several', () => {
+    const [copied, fresh] = [draft({ id: 'copied-first', contact: 'Mira Holt', channel: 'Slack', minutesAgo: HOUR }), draft({ id: 'later-one', contact: 'Mira Holt', channel: 'Slack', minutesAgo: 1 })];
+    const choices = choicesOf([message('open', 30), copied, fresh]);
+    expect(choiceKey(firstChoice(choices)!)).toBe('draft:later-one');
+    holdDraft(copied.id);
+    expect(choiceKey(firstChoice(choices)!)).toBe('draft:copied-first');
+    endDraft(copied.id);
+  });
+
   it('never swaps a draft for a newer one while it is open', () => {
     const old = draft({ id: 'old', contact: 'Mira Holt', channel: 'Slack', minutesAgo: HOUR });
     const fresh = draft({ id: 'fresh', contact: 'Mira Holt', channel: 'Slack', minutesAgo: 1 });
@@ -66,18 +88,19 @@ describe('the way to answer that is open', () => {
   });
 });
 
+/** Lets go of what a test left in the operator's hands, also when it failed halfway. */
+const letGo = () => {
+  for (const id of readHolds().keys()) endDraft(id);
+  vi.unstubAllGlobals();
+};
+
 describe('words whose field is gone', () => {
   beforeEach(() => void installBrowser());
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(letGo);
 
   const answered = (id: string) => ({ ...message(id, 30), state: 'waiting' as const, direction: 'waiting_external' as const });
-  const using = (items: CommsItem[], status: ComposerProps['status'] = 'open', on: CommsThread['channelGroup'] | null = null) => {
-    const { people, items: known } = directoryOf(items);
-    const threads = buildThreads(people[0]!, known);
-    const props: ComposerProps = {
-      person: people[0]!, thread: threads.find(({ channelGroup }) => channelGroup === on) ?? threads[0]!, status, wanted: null, answeredAt: null, offline: false, nowMs: NOW, stamp: '', next: null,
-      thenNext: false, onThenNext: vi.fn(), onSnapshot: vi.fn(), onConfirmed: vi.fn(), onSentReply: vi.fn(), onUnsaved: vi.fn(),
-    };
+  const using = (items: CommsItem[], status: ComposerProps['status'] = 'open', on: string | null = null) => {
+    const props = propsFor(items, status, on);
     return () => Composer(props);
   };
   const open = (...what: Parameters<typeof using>) => mount(using(...what));
@@ -249,6 +272,66 @@ describe('words whose field is gone', () => {
     expect([noticeIn(view), readReply(asked)]).toEqual([null, 'Saturday is better']);
   });
 
+  it('leaves them to a closed draft that still asks in another conversation', async () => {
+    const asked = message('asked-beside', 30);
+    const alone = draft({ id: 'alone-and-copied', contact: 'Mira Holt', channel: 'Email', threadId: 'thread-mail', minutesAgo: 10 });
+    await open([asked, alone], 'open', 'Email');
+    writeDraftText(alone, 'Sunday is better');
+    holdDraft(alone.id, { mayBeOut: true });
+    const [here, there] = [await open([asked], 'open', 'Slack'), await open([asked], 'open', 'Email')];
+    expect([noticeIn(here), find(there.now(), (_, kind) => kind === DraftComposer)]).toMatchObject([null, { item: { id: alone.id }, closed: true }]);
+    endDraft(alone.id);
+    expect(wordsOf(noticeIn(await open([asked], 'open', 'Slack')))).toContain('Sunday is better');
+  });
+
+  it('still offers the words from before a closed draft, which has no place for them', async () => {
+    const asked = message('asked-first', 60);
+    const mail = (id: string, minutesAgo: number) => draft({ id, contact: 'Mira Holt', channel: 'Email', threadId: 'thread-mail', minutesAgo });
+    const [old, copied] = [mail('old', 20), mail('copied-after-old', 10)];
+    await open([asked, old], 'open', 'Email');
+    writeDraftText(old, 'Tuesday was better');
+    await open([asked, copied], 'open', 'Email');
+    expect(noticeIn(await open([asked, copied], 'open', 'Slack'))).toBeNull();
+    holdDraft(copied.id, { mayBeOut: true });
+    expect(wordsOf(noticeIn(await open([asked], 'open', 'Slack')))).toContain('Tuesday was better');
+    endDraft(copied.id);
+    expect(wordsOf(noticeIn(await open([asked], 'open', 'Slack')))).toContain('Tuesday was better');
+  });
+
+  it('stays on offer beside the drafts of other threads, which know nothing of it', async () => {
+    const mail = (id: string, subject: string) => chat({ id, contact: 'Mira Holt', channel: 'Outlook', subject, lines: [[HOUR, 'them', subject]] });
+    const answer = (id: string, text: string) => draft({ id, contact: 'Mira Holt', channel: 'Outlook', threadId: `thread-${id}`, text });
+    const [asked, plan, invoice] = [message('asked-too', 30), mail('plan', 'Plan'), mail('invoice', 'Invoice 42')];
+    const alone = answer('names-no-mail', 'Paid today.');
+    await open([asked, plan, invoice, alone], 'open', `draft:Email:${propsFor([asked, plan, invoice, alone], 'open').person.id}`);
+    writeDraftText(alone, 'Paid on Monday');
+    const items = [asked, plan, invoice, answer('for-plan', 'Subject: Plan\n\nLooks good.'), answer('for-invoice', 'Subject: Invoice 42\n\nSee below.')];
+    for (const on of ['invoice', 'Slack']) expect(wordsOf(noticeIn(await open(items, 'open', on)))).toContain('Paid on Monday');
+    // Dropped in one place, they are gone in all
+    const view = await open(items, 'open', 'plan');
+    await press(withData(noticeIn(view), 'data-drop-left'));
+    for (const on of ['plan', 'invoice', 'Slack']) expect(noticeIn(await open(items, 'open', on))).toBeNull();
+  });
+
+  it('leaves them to the draft that asks or waits under another mail now', async () => {
+    const mail = (id: string, subject: string) => chat({ id, contact: 'Mira Holt', channel: 'Outlook', subject, lines: [[HOUR, 'them', subject]] });
+    const answer = (id: string, minutesAgo: number, text: string) => draft({ id, contact: 'Mira Holt', channel: 'Outlook', threadId: 'thread-mail', minutesAgo, text });
+    const [plan, copied] = [mail('plan', 'Plan'), answer('copied-under-plan', 10, 'Paid today.')];
+    await open([plan, copied], 'open', 'plan');
+    writeDraftText(copied, 'Paid on Monday');
+    // The one in its place names another mail and has them on offer there. Once that is gone too, nobody has
+    const next = answer('next', 1, 'Subject: Invoice 42\n\nPaid yesterday.');
+    const items = [plan, mail('invoice', 'Invoice 42'), next];
+    const waits = find((await open(items, 'open', 'invoice')).now(), (_, kind) => kind === DraftComposer) as unknown as DraftComposerProps;
+    expect([waits.item.id, waits.closed, typedForOlderDraft(waits.item, waits.waiting)?.text]).toEqual(['next', false, 'Paid on Monday']);
+    expect(noticeIn(await open(items, 'open', 'plan'))).toBeNull();
+    expect(wordsOf(noticeIn(await open(items.slice(0, 2), 'open', 'plan')))).toContain('Paid on Monday');
+    // A closed one that still asks stands beside it, with its own words
+    holdDraft(copied.id, { mayBeOut: true });
+    const [here, there] = [await open(items, 'open', 'plan'), await open(items, 'open', 'invoice')];
+    expect([noticeIn(here), find(there.now(), (_, kind) => kind === DraftComposer)]).toMatchObject([null, { item: { id: copied.id }, closed: true }]);
+  });
+
   it('leaves them to a draft that only moved to another channel', async () => {
     const asked = message('asked-here', 30);
     const moved = draft({ id: 'moved', contact: 'Mira Holt', channel: 'Slack' });
@@ -265,4 +348,155 @@ describe('words whose field is gone', () => {
     await view.again(using([message('asked', 30), draft({ id: 'second', contact: 'Mira Holt', channel: 'Slack', threadId: 'thread-1', minutesAgo: 1, text: 'Hi Mira, Friday.' })]));
     expect(noticeIn(view)).toBeNull();
   });
+});
+
+describe('a draft that closes while the operator is in the middle of it', () => {
+  beforeEach(() => void installBrowser());
+  afterEach(letGo);
+
+  const composing = (items: CommsItem[], wanted: ComposerProps['wanted'] = null) => {
+    const props = { ...propsFor(items, 'open'), wanted };
+    return () => Composer(props);
+  };
+  type View = { now: () => ReactNode };
+  /** The draft in the composer, and whether it says that it closed. */
+  const shown = (view: View) => {
+    const props = find(view.now(), (_, kind) => kind === DraftComposer) as unknown as DraftComposerProps | null;
+    return props && [props.item.id, props.closed];
+  };
+  const pick = (view: View, words: string) => press(find(view.now(), ({ label }) => String(label).includes(words)), 'onSelect');
+  const asked = message('asked-while', 30);
+  const drafts = (...ids: string[]) =>
+    ids.map((id, n) => draft({ id, contact: 'Mira Holt', channel: 'Slack', minutesAgo: 9 - n, text: `Version ${n}` })) as [CommsItem, CommsItem, CommsItem];
+
+  it('stays until the operator says how it ended, and then makes room for the next one', async () => {
+    const [mine, newer] = drafts('copied', 'newer');
+    const view = await mount(composing([asked, mine]));
+    holdDraft(mine.id);
+    await view.again(composing([asked, mine]));
+    expect(shown(view)).toEqual(['copied', false]);
+    await view.again(composing([asked, newer]));
+    expect(shown(view)).toEqual(['copied', true]);
+    // Also for someone who comes back to the conversation
+    expect(shown(await mount(composing([asked, newer])))).toEqual(['copied', true]);
+
+    endDraft(mine.id);
+    await view.again(composing([asked, newer]));
+    expect(shown(view)).toEqual(['newer', false]);
+  });
+
+  it('comes before a newer one that a card, a link or the panel leads to, which opens after the answer', async () => {
+    const [mine, wanted, newest] = drafts('copied', 'wanted', 'newest');
+    const view = await mount(composing([asked, mine]));
+    holdDraft(mine.id);
+    const after = () => composing([asked, wanted, newest], { itemId: 'wanted', nonce: 1 });
+    await view.again(after());
+    expect(shown(view)).toEqual(['copied', true]);
+    const back = await mount(after());
+    expect(shown(back)).toEqual(['copied', true]);
+    // From the menu it can be picked all the same, and stays when the closed one is answered elsewhere
+    await pick(view, 'Version 2');
+    expect(shown(view)).toEqual(['newest', false]);
+    expect(find(view.now(), ({ label }) => String(label).startsWith('Closed draft from 9 minutes ago: “Version 0”'))).not.toBeNull();
+
+    endDraft(mine.id);
+    await view.again(after());
+    expect(shown(view)).toEqual(['newest', false]);
+    await back.again(after());
+    expect(shown(back)).toEqual(['wanted', false]);
+  });
+
+  it('is asked about one after the other, and only then opens what was come for', async () => {
+    const [first, second, wanted] = drafts('first', 'second', 'wanted');
+    for (const { id } of [first, second]) {
+      await mount(composing([asked, first, second], { itemId: id, nonce: 1 }));
+      holdDraft(id);
+    }
+    const after = (itemId: string) => composing([asked, wanted], { itemId, nonce: 1 });
+    // Whoever comes for one of the closed ones gets that one
+    for (const { id } of [first, second]) expect(shown(await mount(after(id)))).toEqual([id, true]);
+    const view = await mount(after('wanted'));
+    for (const [id, closed] of [['second', true], ['first', true], ['wanted', false]] as const) {
+      expect(shown(view)).toEqual([id, closed]);
+      endDraft(id);
+      await view.again(after('wanted'));
+    }
+  });
+
+  it('opens the message that was come for after the answer, and stays with it', async () => {
+    const [mine] = drafts('copied');
+    const messages = [message('came-for', 30), message('beside', 20)];
+    await mount(composing([...messages, mine]));
+    holdDraft(mine.id);
+    const after = (...more: CommsItem[]) => composing([...messages, ...more], { itemId: 'came-for', nonce: 1 });
+    const view = await mount(after());
+    expect(shown(view)).toEqual(['copied', true]);
+    endDraft(mine.id);
+    const answering = () => (find(view.now(), (_, kind) => kind === ReplyComposer) as unknown as { item: CommsItem } | null)?.item.id;
+    for (const more of [[], [message('newest-of-all', 1)]]) {
+      await view.again(after(...more));
+      expect(answering()).toBe('came-for');
+    }
+  });
+
+  it('is no field for a reply that was begun beside it', async () => {
+    const [mine] = drafts('copied');
+    const begun = { ...message('begun-beside', 30), state: 'waiting' as const, direction: 'waiting_external' as const };
+    await mount(composing([begun, mine]));
+    holdDraft(mine.id);
+    writeReply(begun, 'I look at it tonight');
+    const view = await mount(composing([begun]));
+    expect(shown(view)).toEqual(['copied', true]);
+    expect(find(view.now(), (_, kind) => kind === LeftTextNotice)).toMatchObject({ status: 'open', onUse: null });
+    writeReply(begun, '');
+  });
+
+  it('leaves the draft alone that is open when another one closes', async () => {
+    const [mine, open] = drafts('copied', 'open');
+    await mount(composing([asked, mine]));
+    const view = await mount(composing([asked, mine, open], { itemId: 'open', nonce: 1 }));
+    holdDraft(mine.id);
+    await view.again(composing([asked, open], { itemId: 'open', nonce: 1 }));
+    expect(shown(view)).toEqual(['open', false]);
+    await pick(view, 'Closed draft');
+    expect(shown(view)).toEqual(['copied', true]);
+  });
+
+  it('is the way to answer once, also when its conversation came after it or the server still has it', async () => {
+    const [mine] = drafts('copied');
+    const view = await mount(composing([mine]));
+    holdDraft(mine.id);
+    await view.again(composing([asked, mine]));
+    await view.again(composing([asked, { ...mine, state: 'archived' }]));
+    expect(shown(view)).toEqual(['copied', true]);
+    expect(withData(view.now(), 'data-composer-choices')!['data-composer-choices']).toBe(2);
+  });
+
+  it('is not kept when it was only read, nor when it was sent', async () => {
+    const [read, newer] = drafts('read', 'after-read');
+    const view = await mount(composing([asked, read]));
+    await view.again(composing([asked, newer]));
+    expect(shown(view)).toEqual(['after-read', false]);
+    holdDraft(newer.id);
+    await view.again(composing([asked, { ...newer, state: 'approved' }]));
+    expect(shown(view)).toBeNull();
+  });
+});
+
+it('opens the answer that was begun when the open one goes away, not the draft that was come for before', async () => {
+  installBrowser();
+  const wanted = draft({ id: 'come-for', contact: 'Mira Holt', channel: 'Slack' });
+  const [first, second] = [message('first', 30), message('second', 20)];
+  const composing = (...items: CommsItem[]) => {
+    const props = { ...propsFor(items, 'open'), wanted: { itemId: 'come-for', nonce: 1 } };
+    return () => Composer(props);
+  };
+  const view = await mount(composing(wanted, first, second));
+  await press(find(view.now(), ({ label }) => label === 'Answer “first”'), 'onSelect');
+  expect(find(view.now(), (_, kind) => kind === ReplyComposer)).toMatchObject({ item: { id: 'first' } });
+  writeReply(second, 'On my way');
+  await view.again(composing(wanted, second));
+  expect(find(view.now(), (_, kind) => kind === ReplyComposer)).toMatchObject({ item: { id: 'second' } });
+  writeReply(second, '');
+  vi.unstubAllGlobals();
 });

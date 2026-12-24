@@ -181,7 +181,7 @@ export interface MachineHealth extends Pick<MachineConnection, 'state' | 'route'
   kind: MachineKind;
   /** The computer the server runs on. */
   thisDevice: boolean;
-  /** It has had no connection for a minute or more, so this is more than a short break. */
+  /** It has had no connection for a minute or more and none is on its way, so this is more than a short break. */
   silent: boolean;
   /** When it last answered, for a machine that does not answer now. */
   lastSuccessAt: string | null;
@@ -313,4 +313,6 @@ export interface SetupMap {
   scannedAt: string | null;
   /** T3 is still being asked which machines it links to, so more may come. */
   looking: boolean;
+  /** Tailscale is on here, so a look through it can find more. */
+  tailscale: boolean;
 }

@@ -1,11 +1,12 @@
 import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle } from 'lucide-react';
-import { BRAND } from '@dusk/shared';
+import { isHostAlert, onlyClosesByItself } from '@dusk/shared';
 import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
-import { nothingComesIn, partlyMissing } from '@/components/health/t3-words';
+import { AlertCard } from '@/components/inbox/AlertCard';
 import { CardDetail } from '@/components/inbox/CardDetail';
-import { EmptyInbox, type EmptyInboxWords } from '@/components/inbox/EmptyInbox';
+import { EmptyInbox } from '@/components/inbox/EmptyInbox';
+import { emptyWords } from '@/components/inbox/empty-words';
 import { InboxQueue, type QueueStatusTab } from '@/components/inbox/InboxQueue';
 import {
   lastShown,
@@ -56,7 +57,8 @@ interface InboxViewProps {
   /** In-card suggestions to connect a tool a card mentions. */
   connectorNudges?: ConnectorNudges | null;
   onOpenComms?: (id: string) => void;
-  onOpenConnectors?: (toolId: string) => void;
+  /** Opens Settings on Connectors, at the row of this tool or at the top. */
+  onOpenConnectors?: (toolId: string | null) => void;
   /** Opens the part of Settings where it is fixed that nothing comes in from T3. */
   onOpenSettings?: (place: 'connections') => void;
   /** On a phone an open card lies over the whole screen, so the bars behind it take no focus. */
@@ -69,12 +71,6 @@ const BATCH_CHUNK = 200;
 function tabOf(card: InboxCard): QueueStatusTab {
   return card.status === 'open' ? 'open' : card.status === 'snoozed' ? 'later' : 'closed';
 }
-
-const EMPTY_COPY: Record<QueueStatusTab, EmptyInboxWords> = {
-  open: { kind: 'clear', title: "You're caught up", line: 'Nothing waits on your decision right now.' },
-  later: { kind: 'clear', title: 'Nothing snoozed', line: 'Snoozed items return here until their reminder arrives.' },
-  closed: { kind: 'clear', title: 'Nothing closed', line: 'Completed and hidden cards appear here.' },
-};
 
 export interface BatchRestoreRunResult {
   restoredTotal: number;
@@ -559,9 +555,9 @@ export function InboxView({
   const filteredCards = useMemo(() => {
     const q = queueQuery.trim().toLowerCase();
     return statusScopedCards.filter((c) => {
-      // A machine that must be paired again is no ask: its card goes once it is paired. Only its row
-      // leaves the list while a person ticks others, so the card itself stays open.
-      if (selectMode && (c.metadata.environment as Source | undefined)?.signIn) return false;
+      // An alert closes once its cause is gone, and not by a tick. Only its row leaves the list
+      // while a person ticks others, so the card itself stays open.
+      if (selectMode && onlyClosesByItself(c)) return false;
       if (threadFilter && c.threadId !== threadFilter.threadId) return false;
       if (q) {
         const trackerIds = Array.isArray(c.metadata?.trackerItemIds)
@@ -789,6 +785,20 @@ export function InboxView({
   }, [cardOnScreenId]);
   useEffect(() => () => setActiveChunkRecoveryCardId(null), []);
 
+  // An alert closes by itself, also while it is read. Another card then stands in its place, so a word says why.
+  const alertOnScreen = useRef<InboxCard | null>(null);
+  useEffect(() => {
+    const before = alertOnScreen.current;
+    alertOnScreen.current = cardShown && activeCard && isHostAlert(activeCard) && activeCard.status !== 'done' ? activeCard : null;
+    if (!before || before.id === activeCard?.id) return;
+    const now = snapshot.cards.find((c) => c.id === before.id);
+    // The card of a machine that is connected again is not kept.
+    const connectedAgain = !now && (before.metadata.environment as Source | undefined)?.signIn;
+    if (connectedAgain || now?.resolutionNote === 'recovered_automatically') {
+      toast.success('Card closed, its cause is gone', { description: before.title });
+    }
+  }, [snapshot.cards, activeCard, cardShown]);
+
   // Leaving the view would drop a batch selection, attached files or an edited draft.
   const busy = selectMode || detailBusy;
   useEffect(() => {
@@ -840,25 +850,11 @@ export function InboxView({
         snapshot.t3Coverage.threadsOmitted > 0 ||
         snapshot.t3Coverage.messageWindowsTruncated > 0)
   );
-  const emptyWords = (): EmptyInboxWords => {
-    if (queueQuery.trim()) return { kind: 'clear', title: 'No matching cards', line: 'Try clearing or widening your queue filter.' };
-    if (statusTab !== 'open') return EMPTY_COPY[statusTab];
-    // An empty open list means "caught up" only as far as the server can read T3.
-    const nothingIn = nothingComesIn(snapshot.t3);
-    if (nothingIn) return nothingIn;
-    // A filter hides cards that wait all the same.
-    const others = threadFilter ? statusScopedCards
-      : snapshot.cards.filter((c) => c.status === 'open' && workspaceFilter !== 'all' && c.workspace !== workspaceFilter);
-    const { line, ...words }: EmptyInboxWords = others.length > 0 ? {
-      kind: 'clear', title: 'Nothing waits here',
-      line: `${others.length === 1 ? 'One card waits' : `${others.length} cards wait`} outside this view.`,
-    } : coverageIncomplete ? {
-      kind: 'partial', title: `Nothing waits in what ${BRAND.name} read`,
-      line: 'An older question may still wait in T3. The line above says what was left out.',
-    } : EMPTY_COPY.open;
-    const missing = partlyMissing(snapshot.t3);
-    return { ...words, ...missing, line: missing ? `${line} ${missing.line}` : line };
-  };
+  // A workspace or a thread that is picked hides cards that wait all the same, and so does ticking cards.
+  const inTab = snapshot.cards.filter((card) => tabOf(card) === statusTab).length;
+  const empty = emptyWords({
+    tab: statusTab, searched: Boolean(queueQuery.trim()), outside: inTab - filteredCards.length, leftOut: coverageIncomplete, t3: snapshot.t3,
+  });
 
   return (
     <div ref={rootRef} data-inbox-view className="flex h-full min-h-0 flex-col">
@@ -886,13 +882,14 @@ export function InboxView({
         sections={openSections}
         activeCardId={activeCard?.id ?? null}
         nowMs={nowMs}
-        workspaceLabelFor={showWorkspace ? (card) => wsLabelMap.get(card.workspace) ?? card.workspace : null}
+        // An alert is about what every workspace runs on, so it names none.
+        workspaceLabelFor={showWorkspace ? (card) => (isHostAlert(card) ? null : wsLabelMap.get(card.workspace) ?? card.workspace) : null}
         selectMode={selectMode}
         selectedIds={selectedIds}
         selectedCount={selectedVisibleIds.length}
         batchBusy={batchBusy}
         // Below this width the list is all there is to see.
-        empty={isLargeViewport ? null : <EmptyInbox words={emptyWords()} onFix={onOpenSettings} />}
+        empty={isLargeViewport || selectMode ? null : <EmptyInbox words={empty} onFix={onOpenSettings} />}
         onToggleSelectMode={() => {
           setSelectMode((on) => !on);
           setSelectedIds(new Set());
@@ -945,6 +942,17 @@ export function InboxView({
               </Button>
             </div>
           </div>
+        ) : activeCard && isHostAlert(activeCard) ? (
+          <AlertCard
+            key={activeCard.id}
+            card={activeCard}
+            nowMs={nowMs}
+            keysEnabled={!paletteOpen && !selectMode && cardShown}
+            onSnapshot={onSnapshot}
+            onOpenConnectors={onOpenConnectors}
+            onOpenTidyingPlan={onOpenTidyingPlan}
+            onBack={() => setMobileDetailOpen(false)}
+          />
         ) : activeCard?.metadata?.environment ? (
           <EnvironmentCard key={activeCard.id} card={activeCard} onBack={() => setMobileDetailOpen(false)} onSnapshot={onSnapshot} />
         ) : activeCard ? (
@@ -966,7 +974,6 @@ export function InboxView({
             keysEnabled={!paletteOpen && !selectMode && cardShown}
             onSnapshot={onSnapshot}
             onOpenHealth={onOpenHealth}
-            onOpenTidyingPlan={onOpenTidyingPlan}
             onBusyChange={setDetailBusy}
             onBack={() => setMobileDetailOpen(false)}
             providerCatalog={providerCatalog}
@@ -976,7 +983,7 @@ export function InboxView({
             onOpenConnectors={onOpenConnectors}
           />
         ) : (
-          <EmptyInbox words={emptyWords()} onFix={onOpenSettings}>
+          <EmptyInbox words={empty} onFix={onOpenSettings}>
             {mobileDetailOpen && (
               <button
                 type="button"

@@ -7,10 +7,12 @@ import { useOpenConversation } from '@/components/comms/useOpenConversation';
 import type { AskedAnswer } from '@/components/comms/useWholePeople';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { api } from '@/lib/api';
-import { listPeople, type ChannelFilter, type PeopleTab } from '@/lib/comms-people';
+import { endDraft, holdDraft, isDraftHeld } from '@/lib/comms-held-drafts';
+import { listPeople, type ChannelFilter, type PeopleDirectory, type PeopleTab } from '@/lib/comms-people';
+import { rememberTyped, typedForDraft } from '@/lib/comms-typed';
 import { sha256Hex } from '@/lib/draft-store';
 import type { CommsItem } from '@/lib/types';
-import { ago, chat, directoryOf, draft, HOUR, snapshotOf } from '@/lib/__tests__/comms-builders';
+import { ago, chat, closedMeanwhile, DAY, directoryOf, draft, HOUR, snapshotOf } from '@/lib/__tests__/comms-builders';
 import { installBrowser, mount } from './harness';
 
 const dana = chat({ id: 'dana', contact: 'Dana Reyes', lines: [[30, 'them', 'Thursday?']] });
@@ -34,14 +36,13 @@ describe('the conversation that is open', () => {
     tab = 'waiting_on_you' as PeopleTab, channel = 'all' as ChannelFilter, selectedId = null as string | null, openFirst = true,
   } = {}) {
     const onSelectId = vi.fn();
-    const using = (items: CommsItem[], shown = tab) => () => {
-      const directory = directoryOf(items);
+    const using = (items: CommsItem[], shown = tab, directory = directoryOf(items)) => () => {
       const hits = listPeople(directory, { tab: shown, channel, query: '', sort: 'newest' });
       return { hits, open: useOpenConversation({ directory, items: directory.items, hits, tab: shown, channel, selectedId, onSelectId, openFirst }) };
     };
     const hook = await mount(using(comms));
     const name = () => hook.now().open.view?.person.name ?? null;
-    return { ...hook, onSelectId, name, change: (items: CommsItem[], shown?: PeopleTab) => hook.again(using(items, shown)) };
+    return { ...hook, onSelectId, name, change: (items: CommsItem[], shown?: PeopleTab, directory?: PeopleDirectory) => hook.again(using(items, shown, directory)) };
   }
 
   it('is the first person where there is room, and the choice of nobody until the operator touches it', async () => {
@@ -105,6 +106,56 @@ describe('the conversation that is open', () => {
     }
     // Opened anew, it stands on its own: nothing says which of the two it answers
     expect(shown(await opened([plan, invoice, answer], { selectedId: 'plan' }))).toEqual({ key: 'plan', drafts: [] });
+  });
+
+  it('goes on to the draft that took the place of a closed one, also when that changed the ID of the person', async () => {
+    // A single name says too little to make two drafts one person
+    const [copied, newer] = [draft({ id: 'copied', contact: 'Kim', threadId: 'thread-1', minutesAgo: 20 }), draft({ id: 'newer', contact: 'Kim', threadId: 'thread-1', minutesAgo: 1 })];
+    // Somebody else is first in the list all the time
+    const first = draft({ id: 'first', contact: 'Mira Holt', minutesAgo: 0 });
+    const view = await opened([copied, first], { tab: 'drafts', selectedId: 'copied' });
+    const shown = () => {
+      const { person, thread, status } = view.now().open.view!;
+      return [person.id, thread.drafts.map(({ conversation }) => conversation.itemId), status];
+    };
+    expect(shown()).toEqual(['person_copied', ['copied'], 'open']);
+    await view.change([], 'drafts', closedMeanwhile(copied, [newer, first]));
+    expect(shown()).toEqual(['person_copied', ['copied', 'newer'], 'open']);
+    for (const text of ['It was answered', 'And one more sync']) {
+      await view.change([{ ...newer, preview: text }, first], 'drafts');
+      expect(shown()).toEqual(['person_newer', ['newer'], 'open']);
+    }
+    await view.change([first], 'drafts');
+    expect(shown()).toEqual(['person_newer', ['newer'], 'gone']);
+  });
+
+  it('stays where a closed draft asked, also when their mail waits for an answer', async () => {
+    const mail = chat({ id: 'mail', contact: 'Dana Reyes', channel: 'Email', subject: 'Invoice 42', lines: [[DAY, 'them', 'Is it paid?']] });
+    const copied = draft({ id: 'copied', contact: 'Dana Reyes' });
+    const view = await opened([mail, copied], { tab: 'drafts', selectedId: 'copied' });
+    const shown = () => {
+      const { thread, status } = view.now().open.view!;
+      return [thread.key, status];
+    };
+    expect(shown()).toEqual(['draft:WhatsApp:person_mail', 'open']);
+    // It was sent, so by now there is a chat on that channel
+    const talk = chat({ id: 'talk', contact: 'Dana Reyes', lines: [[1, 'me', copied.fullText]] });
+    await view.change([], 'drafts', closedMeanwhile(copied, [mail, talk]));
+    expect(shown()).toEqual(['talk', 'open']);
+    await view.change([mail, talk], 'drafts');
+    expect(shown()).toEqual(['talk', 'open']);
+  });
+
+  it('shows nobody else for someone who leaves the moment they are opened', async () => {
+    const view = await opened([dana, mira], { openFirst: false });
+    const [first, second] = view.now().hits;
+    await act(async () => view.now().open.openHit(first!));
+    expect(view.name()).toBe('Dana Reyes');
+    await act(async () => {
+      view.now().open.openHit(second!);
+      await view.change([dana]);
+    });
+    expect(view.name()).toBeNull();
   });
 
   it('comes back to life when they write again', async () => {
@@ -251,9 +302,8 @@ describe('send, then the next person', () => {
 
 describe('Archive', () => {
   const answer = draft({ id: 'answer', contact: 'Dana Reyes' });
-  async function archiving(items: CommsItem[]) {
+  async function archiving(items: CommsItem[], directory = directoryOf(items)) {
     const [onSnapshot, onArchived] = [vi.fn(), vi.fn()];
-    const directory = directoryOf(items);
     const hits = listPeople(directory, { tab: 'all', channel: 'all', query: '', sort: 'newest' });
     const hook = await mount(() => {
       const { view } = useOpenConversation({ directory, items: directory.items, hits, tab: 'all', channel: 'all', selectedId: null, onSelectId: () => {}, openFirst: true });
@@ -292,6 +342,38 @@ describe('Archive', () => {
     expect(confirm.mock.calls.map(([id]) => id)).toEqual(['answer']);
     expect((await archiving([answer])).now()!.onDrafts).toBeNull();
     expect((await archiving([mira])).now()!.onDrafts).toBeNull();
+  });
+
+  it('leaves the words of a copied draft alone that closed and waits for its answer', async () => {
+    vi.spyOn(api, 'confirmComms').mockResolvedValue({ ok: true, snapshot: snapshotOf([]) });
+    const [copied, older] = ['copied', 'older'].map((id) => draft({ id, contact: 'Dana Reyes', threadId: answer.threadId }));
+    rememberTyped(copied!, { text: 'Thursday, gladly.' });
+    rememberTyped(older!, { text: 'Wednesday.' });
+    holdDraft(copied!.id);
+    const view = await archiving([dana, answer]);
+    await act(async () => view.now()!.onDrafts!());
+    expect([typedForDraft(copied!)?.text, typedForDraft(older!)]).toEqual(['Thursday, gladly.', null]);
+    endDraft(copied!.id);
+  });
+
+  it('asks nothing about a copied draft that was put away here', async () => {
+    vi.spyOn(api, 'confirmComms').mockResolvedValue({ ok: true, snapshot: snapshotOf([]) });
+    holdDraft(answer.id, { mayBeOut: true });
+    const view = await archiving([dana, answer]);
+    await act(async () => view.now()!.onAll());
+    expect(isDraftHeld(answer.id)).toBe(false);
+  });
+
+  it('leaves the draft that nobody has read behind one that closed, and says that they stay', async () => {
+    const confirm = vi.spyOn(api, 'confirmComms').mockResolvedValue({ ok: true, snapshot: snapshotOf([]) });
+    const copied = draft({ id: 'copied', contact: 'Dana Reyes', minutesAgo: 20 });
+    const view = await archiving([], closedMeanwhile(copied, [dana, answer]));
+    expect(view.now()!.onDrafts).toBeNull();
+    await act(async () => view.now()!.onAll());
+    expect(confirm.mock.calls.map(([id]) => id)).toEqual(['dana']);
+    expect(toast.toasts()[0]!.description).toBe('Everything else with Dana stays under All.');
+    // With nothing else there it has nothing to put away
+    expect((await archiving([], closedMeanwhile(copied, [answer]))).now()).toBeNull();
   });
 
   it('says so when the first went away and the next was refused', async () => {

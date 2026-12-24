@@ -1,6 +1,6 @@
 import { BRAND, t3Faults, type MachineHealth, type T3Fault, type T3Health } from '@dusk/shared';
 
-/** How T3 and its machines stand, in words for a person. */
+/** How T3 and its machines stand, in words for a person: in Health and in an Inbox without cards. */
 
 const { name } = BRAND;
 
@@ -24,6 +24,14 @@ export function t3Words(fault: T3Fault): T3Words {
         line: `It reads nothing from the T3 on this computer. Open the other T3 again, or start ${name} with an empty inbox to use this one.`,
       };
     case 'silent': {
+      // It was never let in, so opening it is not what puts it right.
+      if (fault.machine.state === 'history' && fault.machine.reason) {
+        return {
+          title: `Threads on ${fault.machine.name} cannot be answered`,
+          line: `They show, but ${name} cannot connect to T3 there. ${fault.machine.reason}`,
+          fix: { text: 'Connect it', to: 'connections' },
+        };
+      }
       const shown = fault.machine.state === 'history' ? 'Its threads show, but you cannot answer them. ' : '';
       return {
         title: `T3 on ${fault.machine.name} does not answer`,
@@ -42,29 +50,32 @@ export function t3Words(fault: T3Fault): T3Words {
 /** `Laptop`, `Laptop and Attic`, `Laptop, Attic and Garage`. */
 const list = (names: readonly string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 /** The machines by name, or how many they are. */
-const some = (machines: readonly MachineHealth[]) => (machines.length > 3 ? `${machines.length} machines` : list(machines.map((machine) => machine.name)));
+export const some = (machines: readonly MachineHealth[]) =>
+  (machines.length > 3 ? `${machines.length} machines` : list(machines.map((machine) => machine.name)));
+
+const isOff = (machine: MachineHealth) => machine.state === 'off';
+
+/** While no T3 is connected and that is no fault: one is on its way, or all of them are asleep or turned off. */
+export function quietWords(t3: T3Health | undefined): Omit<T3Words, 'fix'> & { kind: 'connecting' | 'offline' } {
+  if (!t3 || t3.state === 'connecting') return { kind: 'connecting', title: 'Connecting to T3', line: 'This can take up to a minute.' };
+  return t3.machines.every(isOff)
+    ? { kind: 'offline', title: 'Every machine is turned off', line: 'Nothing comes in from T3 until you turn one on.' }
+    : { kind: 'offline', title: 'No machine is connected', line: 'Nothing new comes in from T3 until one of them is back.' };
+}
 
 /** Why nothing comes in from T3, and where that is fixed. */
 export interface NothingComesIn extends T3Words {
   kind: 'fault' | 'connecting' | 'offline';
 }
 
-/** For an empty inbox: "caught up" is true only of what can be read. Null while T3 is connected. */
+/** For an empty Inbox: "caught up" is true only of what can be read. Null while T3 is connected. */
 export function nothingComesIn(t3: T3Health | undefined): NothingComesIn | null {
   if (!t3 || t3.state === 'connected') return null;
   const [fault] = t3Faults(t3);
   // What still connects may be all that is missing. Another T3 on this computer stays in the way.
-  if (t3.state === 'connecting' && fault?.kind !== 'other_profile') {
-    return { kind: 'connecting', title: 'Connecting to T3', line: 'This can take up to a minute.' };
-  }
-  if (fault) return { kind: 'fault', ...t3Words(fault) };
-  if (t3.machines.some((machine) => machine.state !== 'off')) {
-    return { kind: 'offline', title: 'No machine is connected', line: 'Nothing new comes in from T3 until one of them is back.' };
-  }
-  return {
-    kind: 'offline', title: 'Every machine is turned off', line: 'Nothing comes in from T3 until you turn one on.',
-    fix: { text: 'Turn one on', to: 'connections' },
-  };
+  if (fault && (t3.state !== 'connecting' || fault.kind === 'other_profile')) return { kind: 'fault', ...t3Words(fault) };
+  const words = quietWords(t3);
+  return words.kind === 'offline' && t3.machines.every(isOff) ? { ...words, fix: { text: 'Turn one on', to: 'connections' } } : words;
 }
 
 const them = (machines: readonly MachineHealth[]) => (machines.length === 1 ? 'it' : 'them');

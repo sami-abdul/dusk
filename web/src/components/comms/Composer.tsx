@@ -2,10 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { ChevronDown, Eye } from 'lucide-react';
 import { DropdownContent, DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { dropLeftText, leftFromDrafts, leftReply } from '@/lib/comms-begun-replies';
+import { isDraftHeld, openedAt, rememberDraft } from '@/lib/comms-held-drafts';
 import { readReplyLock, subscribeReplyLocks } from '@/lib/comms-reply-lock';
-import { composerChoices, waitingDrafts, type CommsPerson, type CommsThread, type ComposerChoice, type SentReply } from '@/lib/comms-people';
+import {
+  closedDrafts, composerChoices, standingDrafts, waitingDrafts, type CommsPerson, type CommsThread, type ComposerChoice, type SentReply,
+} from '@/lib/comms-people';
 import { readDraftText, readReply, replyOpenedWith, writeReply } from '@/lib/comms-typed';
-import { onChannel, plainLine, shortName, whenWords } from '@/lib/comms-words';
+import { excerptOf, onChannel, plainLine, shortName, whenWords } from '@/lib/comms-words';
+import { typedSlotOf } from '@/lib/draft-store';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { ComposerFrame, ComposerWords } from './ComposerFrame';
 import { Button, Menu, MenuItem, useFingers } from './controls';
@@ -14,7 +18,7 @@ import { copyWords, LeftTextNotice } from './LeftTextNotice';
 import { ReplyComposer } from './ReplyComposer';
 import { ThenNext } from './ThenNext';
 import type { OpenView } from './useOpenConversation';
-import { draftConfirmKey, excerptOf } from './useDraftActions';
+import { draftConfirmKey } from './useDraftActions';
 import { WhatsAppComposer } from './WhatsAppComposer';
 
 export const choiceKey = ({ kind, item }: ComposerChoice) => `${kind}:${item.id}`;
@@ -23,11 +27,11 @@ export const choiceKey = ({ kind, item }: ComposerChoice) => `${kind}:${item.id}
 const lastWords = (item: CommsItem) =>
   plainLine(item.messages?.filter((message) => !message.isOperator).at(-1)?.text ?? item.preview);
 
-/** Whether the operator began an answer of their own there, or one is on its way. */
-const isStarted = (choice: ComposerChoice) =>
-  choice.kind !== 'draft' && (readReply(choice.item).trim() !== '' || readReplyLock(choice.item.id) !== null);
+/** Whether the operator is in the middle of this draft, began an answer of their own there, or has one on its way. */
+const isStarted = ({ kind, item }: ComposerChoice) =>
+  kind === 'draft' ? isDraftHeld(item.id) : readReply(item).trim() !== '' || readReplyLock(item.id) !== null;
 
-/** The way to answer that opens: the first one, unless there is text the operator started elsewhere. */
+/** The way to answer that opens: the first one, unless the operator started another. */
 export function firstChoice(choices: readonly ComposerChoice[]): ComposerChoice | null {
   return choices.find(isStarted) ?? choices[0] ?? null;
 }
@@ -37,16 +41,33 @@ export function firstChoice(choices: readonly ComposerChoice[]): ComposerChoice 
  * takes the place of an empty field only, never of a draft, of typed text or of what was picked.
  */
 export function heldChoice(
-  choices: readonly ComposerChoice[], chosen: string | null, held: { picked: boolean; focused: boolean }
+  choices: readonly ComposerChoice[], chosen: string | null, held: { picked: boolean; focused: boolean }, first = firstChoice(choices)
 ): ComposerChoice | null {
   const current = choices.find((entry) => choiceKey(entry) === chosen);
-  if (!current) return firstChoice(choices);
-  if (current.kind === 'draft' || held.picked || held.focused || isStarted(current)) return current;
-  return firstChoice(choices);
+  if (current && (current.kind === 'draft' || held.picked || held.focused || isStarted(current))) return current;
+  return first;
 }
 
-/** The drafts that were open in each conversation, the last one at the end, for as long as this page stays. */
-const openedDrafts = new Map<string, Map<string, CommsItem>>();
+interface OpenWay {
+  /** The key of the way that is open. */
+  chosen: string | null;
+  /** The operator chose it. */
+  picked: boolean;
+  /** The key of the one they came for, which opens once the closed drafts are answered. */
+  after: string | null;
+}
+
+/**
+ * What opens for someone who came for a draft or a message. A closed draft is answered before it, or it
+ * could count as sent in its place.
+ */
+function opensWith(choices: readonly ComposerChoice[], closed: ReadonlySet<string>, wantedId: string | undefined): OpenWay {
+  const asked = choices.find(({ item }) => item.id === wantedId) ?? null;
+  const after = asked && closed.size > 0 && !closed.has(asked.item.id) ? asked : null;
+  const first = after ? firstChoice(choices) : asked ?? firstChoice(choices);
+  return { chosen: first && choiceKey(first), picked: asked !== null && first === asked, after: after && choiceKey(after) };
+}
+
 const NO_DRAFTS: ReadonlySet<string> = new Set();
 
 /** Whether the words in a field may be with the person already: a send without an answer, or a reply opened in WhatsApp. */
@@ -55,6 +76,8 @@ const mayBeOut = ({ kind, item }: ComposerChoice) =>
 
 export interface ComposerProps {
   person: CommsPerson;
+  /** All conversations with them, and the one that is open. */
+  threads: readonly CommsThread[];
   thread: CommsThread;
   status: OpenView['status'];
   /** A draft or a message the operator came for, from a card, a link or the panel. */
@@ -77,27 +100,24 @@ export interface ComposerProps {
 
 /** Below every conversation: the way to answer it, or where to answer it instead. */
 export function Composer({
-  person, thread, status, wanted, answeredAt, offline, nowMs, stamp, next, thenNext, onThenNext, onSnapshot, onConfirmed, onSentReply, onUnsaved,
+  person, threads, thread, status, wanted, answeredAt, offline, nowMs, stamp, next, thenNext, onThenNext, onSnapshot, onConfirmed, onSentReply, onUnsaved,
 }: ComposerProps) {
   const choices = useMemo(() => (status === 'open' ? composerChoices(thread) : []), [thread, status]);
-  const [{ chosen, picked }, setHeld] = useState<{ chosen: string | null; picked: boolean }>(() => {
-    const asked = choices.find(({ item }) => item.id === wanted?.itemId);
-    const first = asked ?? firstChoice(choices);
-    return { chosen: first ? choiceKey(first) : null, picked: Boolean(asked) };
-  });
+  const closed = useMemo(() => closedDrafts(thread), [thread]);
+  const [{ chosen, picked, after }, setHeld] = useState(() => opensWith(choices, closed, wanted?.itemId));
   const seenNonce = useRef(wanted?.nonce ?? null);
   useEffect(() => {
     if (!wanted || seenNonce.current === wanted.nonce) return;
     seenNonce.current = wanted.nonce;
-    const asked = choices.find(({ item }) => item.id === wanted.itemId);
-    if (asked) setHeld({ chosen: choiceKey(asked), picked: true });
-  }, [wanted, choices]);
+    if (choices.some(({ item }) => item.id === wanted.itemId)) setHeld(opensWith(choices, closed, wanted.itemId));
+  }, [wanted, choices, closed]);
   const rootRef = useRef<HTMLDivElement>(null);
   const focused = typeof document !== 'undefined' && Boolean(rootRef.current?.contains(document.activeElement));
-  const choice = heldChoice(choices, chosen, { picked, focused });
+  const first = (closed.size === 0 && choices.find((entry) => choiceKey(entry) === after)) || firstChoice(choices);
+  const choice = heldChoice(choices, chosen, { picked, focused }, first);
   const key = choice ? choiceKey(choice) : null;
   useEffect(() => {
-    if (key !== chosen) setHeld({ chosen: key, picked: false });
+    if (key !== chosen) setHeld((held) => ({ ...held, chosen: key, picked: false }));
   }, [key, chosen]);
 
   // Words whose field went away: a reply that nobody waits for now, or a draft that closed elsewhere.
@@ -108,20 +128,16 @@ export function Composer({
   const place = thread.entries.length === 0 ? alone : `${person.workspace}:${thread.key}`;
   const openDraft = choice?.kind === 'draft' ? choice.item : null;
   useEffect(() => {
-    if (!openDraft) return;
-    const here = openedDrafts.get(place) ?? new Map<string, CommsItem>();
-    here.delete(openDraft.id);
-    openedDrafts.set(place, here.set(openDraft.id, openDraft));
-  }, [place, openDraft]);
+    if (openDraft) rememberDraft({ item: openDraft, person, place });
+  }, [place, openDraft, person]);
   // A draft that was all there was stands below as it last looked
   const shownId = status === 'gone' ? thread.drafts[0]?.conversation.itemId ?? null : null;
-  const openedIn = (where: string) => [...(openedDrafts.get(where)?.values() ?? [])].reverse();
-  // A draft that waits in another conversation can have taken the place of an old one, and offers its words there
-  const waitsElsewhere = new Set(person.conversations
-    .filter(({ itemId }) => waiting.has(itemId) && !choices.some(({ item }) => item.id === itemId))
-    .map(({ channel }) => channel));
-  const opened = [...(place === alone ? [] : openedIn(place)), ...openedIn(alone).filter(({ channel }) => !waitsElsewhere.has(channel))];
-  const left = leftReply(thread, choices) ?? leftFromDrafts(opened, choices, waiting, shownId);
+  // A draft that still stands has its own words. One that waits in another conversation offers those of the ones before it
+  const standing = status === 'gone' ? NO_DRAFTS : standingDrafts(person);
+  const offered = new Set(threads.flatMap(({ key, drafts }) =>
+    key === thread.key ? [] : drafts.flatMap(({ item }) => (item && waiting.has(item.id) ? [typedSlotOf(item)] : []))));
+  const opened = [...new Set([place, alone])].flatMap(openedAt).filter((item) => !offered.has(typedSlotOf(item)));
+  const left = leftReply(thread, choices) ?? leftFromDrafts(opened, choices, standing, shownId);
   const field = choice && choice.kind !== 'draft' ? choice : choices.find(({ kind }) => kind !== 'draft') ?? null;
   const fieldMayBeOut = useSyncExternalStore(subscribeReplyLocks, () => field !== null && mayBeOut(field), () => false);
   /** Changes with every text that is put into the field from outside, so the field reads it. */
@@ -138,7 +154,7 @@ export function Composer({
     const own = readReply(field.item);
     writeReply(field.item, own.trim() ? `${left.text.trimEnd()}\n\n${own}` : left.text);
     dropLeftText(left);
-    setHeld({ chosen: choiceKey(field), picked: true });
+    setHeld({ chosen: choiceKey(field), picked: true, after: null });
     setFilled((n) => n + 1);
   };
   useEffect(() => {
@@ -158,7 +174,9 @@ export function Composer({
   const drafts = choices.filter(({ kind }) => kind === 'draft');
   const replies = choices.filter(({ kind }) => kind === 'reply');
   const labelOf = (entry: ComposerChoice): string => {
-    if (entry.kind === 'draft') return `Draft from ${whenWords(entry.item.updatedAt, nowMs)}: “${excerptOf(entry.item.fullText, 40)}”`;
+    if (entry.kind === 'draft') {
+      return `${closed.has(entry.item.id) ? 'Closed draft' : 'Draft'} from ${whenWords(entry.item.updatedAt, nowMs)}: “${excerptOf(entry.item.fullText, 40)}”`;
+    }
     if (entry.kind === 'whatsapp') return 'Write your own in WhatsApp';
     return replies.length > 1 ? `Answer “${excerptOf(lastWords(entry.item), 40)}”` : `Write your own ${onChannel(entry.item.channel)}`;
   };
@@ -175,7 +193,7 @@ export function Composer({
       <DropdownContent align="end" className="w-[400px] max-w-[calc(100vw-24px)]" collisionPadding={12} checkedIndex={choices.indexOf(choice)}>
         <DropdownLabel>Ways to answer</DropdownLabel>
         {choices.map((entry, i) => (
-          <MenuItem key={choiceKey(entry)} index={i} label={labelOf(entry)} checked={entry === choice} onSelect={() => setHeld({ chosen: choiceKey(entry), picked: true })} />
+          <MenuItem key={choiceKey(entry)} index={i} label={labelOf(entry)} checked={entry === choice} onSelect={() => setHeld({ chosen: choiceKey(entry), picked: true, after: null })} />
         ))}
       </DropdownContent>
     </Menu>
@@ -188,6 +206,7 @@ export function Composer({
       <DraftComposer
         key={`${choice.item.workspace}:${draftConfirmKey(choice.item)}`}
         item={choice.item}
+        closed={closed.has(choice.item.id)}
         waiting={waiting}
         to={person.name}
         account={accountOf(choice.item.id)}
@@ -242,7 +261,7 @@ export function Composer({
       {left && (
         <LeftTextNotice
           left={left}
-          status={choices.length > 0 ? 'answerable' : status}
+          status={choices.length > closed.size ? 'answerable' : status}
           onUse={field && !fieldMayBeOut && !left.lockedAt && left.kind !== 'note' ? takeLeft : null}
           onDrop={drop}
         />

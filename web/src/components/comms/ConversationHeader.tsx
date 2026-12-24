@@ -4,7 +4,7 @@ import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { DropdownContent, DropdownLabel, DropdownTrigger } from '@/components/ui/dropdown';
 import { Tabs } from '@/components/ui/tabs';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
-import { timeOf, type CommsPerson, type CommsThread } from '@/lib/comms-people';
+import { hasClosedDraft, timeOf, type CommsPerson, type CommsThread } from '@/lib/comms-people';
 import { shortAge, shortName, type Standing } from '@/lib/comms-words';
 import type { IconComponent } from '@/lib/icon-context';
 import { cn } from '@/lib/utils';
@@ -12,7 +12,7 @@ import { channelMark } from './channels';
 import { Button, Menu, MenuItem, TabsItem, useFingers, useTabSize } from './controls';
 import type { CommsLayout } from './useCommsLayout';
 
-/** The channel's mark with a dot when someone waits there. */
+/** The channel's mark with a dot when someone waits there, or a closed draft asks. */
 const dotted = new Map<IconComponent, IconComponent>();
 function withDot(Icon: IconComponent): IconComponent {
   let marked = dotted.get(Icon);
@@ -213,6 +213,7 @@ export function ChannelTabs({ threads, open, nowMs, onOpen, compact }: {
   if (channels.length < 2 && siblings.length < 2) return null;
 
   const nameOf = (thread: CommsThread) => thread.subject ?? (thread.entries.length === 0 ? 'New conversation' : 'No subject');
+  const askOf = (thread: CommsThread) => (thread.next === 'you' ? 'Your turn' : hasClosedDraft(thread) ? 'Sent?' : null);
   return (
     // The row scrolls sideways, so it cuts off what reaches past it: the room above is part of each tab's target
     <div data-channel-tabs className={cn('flex shrink-0 items-center gap-2', compact ? 'scrollbar-hide -mt-1 overflow-x-auto px-3 pt-1 pb-1 low:-mt-0.5 low:sm:pr-0' : 'px-4 pb-1 sm:px-5')}>
@@ -235,7 +236,7 @@ export function ChannelTabs({ threads, open, nowMs, onOpen, compact }: {
               index={index}
               label={channel}
               data-channel={channel}
-              icon={list.some(({ next }) => next === 'you') ? withDot(channelMark(channel)) : channelMark(channel)}
+              icon={list.some(askOf) ? withDot(channelMark(channel)) : channelMark(channel)}
             />
           ))}
         </Tabs>
@@ -255,7 +256,7 @@ export function ChannelTabs({ threads, open, nowMs, onOpen, compact }: {
               <MenuItem
                 key={thread.key}
                 index={index}
-                label={`${nameOf(thread)} · ${thread.next === 'you' ? 'Your turn' : shortAge(thread.lastActivityAt, nowMs)}`}
+                label={`${nameOf(thread)} · ${askOf(thread) ?? shortAge(thread.lastActivityAt, nowMs)}`}
                 checked={thread.key === open.key}
                 onSelect={() => onOpen(thread)}
               />

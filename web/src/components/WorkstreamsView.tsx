@@ -126,7 +126,7 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
       });
       if (props.contexts?.some(context => context.hidden && context.contextId === saved.contextId)) {
         toast.info(`${row.title} moved to ${saved.contextLabel}`, {
-          description: 'That context is hidden. Show it in Settings to see this workstream again.',
+          description: 'That workspace is hidden. Show it in Settings to see this again.',
         });
       }
     } catch (err) {
@@ -147,6 +147,9 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
 const control = 'h-9 min-w-0 rounded-xl border border-hairline-strong bg-surface px-3 text-body text-ink focus-visible:border-brand';
 const sourceNames = { plane: 'Plane', linear: 'Linear', github: 'GitHub' };
 const sources = Object.keys(sourceNames) as WorkstreamSource[];
+/** GitHub's stand under the issues of the other tools too. */
+const hasPullRequest = ({ unmatchedPrs, issues }: TrackerSnapshot['workstreams'][number]) =>
+  unmatchedPrs.length > 0 || issues.some(issue => issue.pullRequests.length > 0);
 
 export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspaceFilter, contexts, onOpenConnectors }:
   WorkstreamsViewProps & { data?: TrackerSnapshot; busy: boolean; failed: boolean; refresh: () => void; assign: AssignContext }) {
@@ -180,7 +183,7 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
           <div className="flex flex-wrap items-center gap-3">
             {data?.syncedAt && (
               <span className="text-caption text-ink-secondary" aria-live="polite">
-                Synced <time dateTime={data.syncedAt} title={new Date(data.syncedAt).toLocaleString()}>{formatRelativeTime(data.syncedAt)}</time>
+                Checked <time dateTime={data.syncedAt} title={new Date(data.syncedAt).toLocaleString()}>{formatRelativeTime(data.syncedAt)}</time>
               </span>
             )}
             <Button type="button" size="compact" variant="tertiary" leadingIcon={RefreshCw} loading={busy} onClick={refresh}>Refresh</Button>
@@ -189,7 +192,8 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
         {data?.signedOut?.map(source => (
           <p key={source} role="status" className={notice}>
             {BRAND.name} can no longer read {sourceNames[source]}. Connect it again in Settings, Connectors.
-            {rows.some(row => row.tracker === source) && ' Its issues here may be out of date.'}
+            {rows.some(row => source === 'github' ? hasPullRequest(row) : row.tracker === source) &&
+              ` Its ${source === 'github' ? 'pull requests' : 'issues'} here may be out of date.`}
           </p>
         ))}
         {(['plane', 'linear'] as const).map(source => {
