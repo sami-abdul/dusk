@@ -68,4 +68,4 @@
 
 - [x] 10.1 In the last seven days the next session is got the way of a press, with the same permissions, and takes the place of the one in use once that machine takes it
 - [x] 10.2 One that ended, was revoked in T3 or was disconnected stays so, also when that happens during a renewal
-- [ ] 10.3 The same on real linked T3 servers: renewed, revoked before and during it, asleep and back, and T3 here closed
+- [x] 10.3 The same on real linked T3 servers: renewed, revoked before and during it, asleep and back, and T3 here closed
