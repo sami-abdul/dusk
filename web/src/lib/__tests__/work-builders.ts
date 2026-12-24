@@ -28,7 +28,7 @@ export const detailOf = (of: FoundWorkstream, more: Partial<FoundWorkstreamDetai
 });
 export const group = (id: string, name = id, more: Partial<WorkGroup> = {}): WorkGroup => ({ id, name, hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 }, ...more });
 export const answer = (groups: WorkGroup[], workstreams: FoundWorkstream[], more: Partial<WorkstreamsAnswer> = {}): WorkstreamsAnswer => ({
-  groups, workstreams, unsorted: 0,
+  groups, workstreams, dismissed: [], unsorted: 0,
   finding: { state: 'done', by: 'plan', plan: 'Studio Max', reason: null, note: null, foundAt: ago(1), missing: [] },
   tools: { configured: ['github', 'linear'], syncedAt: ago(0.05), unavailable: [] }, ...more,
 });
