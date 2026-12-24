@@ -37,7 +37,7 @@ export interface TrackerIssue {
   /** The day it is due, as `2026-12-24`, or null when it has none. */
   dueDate: string | null;
   pullRequests: TrackerPullRequest[];
-  /** The key of the task that this one is a step of. This and the next four are left out where nobody asked the tracker for them. */
+  /** The `id` of the task that this one is a step of. This and the next four are left out where nobody asked the tracker for them. */
   parent?: string | null;
   /** Linear's milestone or Plane's module that it is in. */
   milestone?: { id: string; name: string } | null;

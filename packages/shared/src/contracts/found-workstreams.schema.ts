@@ -15,6 +15,8 @@ import { trackerIssueSchema, trackerPullRequestSchema, trackerReadingSchema } fr
 const count = z.number().int().nonnegative();
 /** An address out of a tool, which the page makes a link of. Any other kind could run something. */
 const webUrl = z.string().max(2_000).regex(/^https?:\/\/[^\s/]/i, 'Only http and https open from here.');
+/** One that has a thread or an address in it, as long as an address of this server takes it. */
+const longId = z.string().min(1).max(1_400);
 
 export const workGroupSchema = z.object({
   id: z.string(),
@@ -98,7 +100,7 @@ export const workReviewSchema = z.object({
   said: z.enum(['approved', 'changes', 'commented', 'rounds']),
   at: z.string().nullable(),
   url: webUrl.nullable(),
-  rounds: z.object({ count, found: count, fixed: count }).nullable(),
+  rounds: z.object({ count: count.positive(), found: count, fixed: count }).nullable(),
 }).refine(({ said, rounds }) => (said === 'rounds') === (rounds !== null), 'Rounds have their numbers, and nothing else has any.') satisfies z.ZodType<WorkReview>;
 
 export const workAgentSchema = z.object({
@@ -112,7 +114,7 @@ export const workAgentSchema = z.object({
 }) satisfies z.ZodType<WorkAgent>;
 
 export const workBuildSchema = z.object({
-  id: z.string().regex(/^(?:pull:https?:\/\/|thread:)[^\s]/, 'A build goes by its pull request or by its thread.'),
+  id: longId.regex(/^(?:pull:https?:\/\/|thread:)[^\s]/, 'A build goes by its pull request or by its thread.'),
   title: z.string(),
   stage: z.enum(WORK_BUILD_STAGES),
   holds: z.array(workHoldSchema),
@@ -122,12 +124,15 @@ export const workBuildSchema = z.object({
   reviewers: z.array(z.string()),
   agents: z.array(workAgentSchema),
   task: z.string().nullable(),
+  taskId: z.string().nullable(),
   taskBy: z.enum(['tool', 'name', 'person']).nullable(),
   module: z.string().nullable(),
   startedAt: z.string().nullable(),
   movedAt: z.string().nullable(),
   landedAt: z.string().nullable(),
-}) satisfies z.ZodType<WorkBuild>;
+}).refine(({ id, pull }) => id.startsWith('pull:') === (pull !== null), 'A build with a pull request goes by it, and no other one does.')
+  // The person can say that it has no task, so `taskBy` can stand alone.
+  .refine(({ task, taskId, taskBy }) => (task === null) === (taskId === null) && (task === null || taskBy !== null), 'A build says which task it has, and how that is known.') satisfies z.ZodType<WorkBuild>;
 
 export const workModuleSchema = z.object({
   id: z.string(),
@@ -157,7 +162,7 @@ export const workMessageSchema = z.object({
   channel: z.string(),
   direction: z.enum(['in', 'out']),
   person: z.string().nullable(),
-  text: z.string().refine((value) => !/[\r\n]/.test(value), 'A message stands on one line here.'),
+  text: z.string().refine((value) => !/[\r\n\v\f\u0085\u2028\u2029]/u.test(value), 'A message stands on one line here.'),
   at: z.string(),
   conversation: z.string().nullable(),
   url: webUrl.nullable(),
@@ -230,8 +235,6 @@ const name = z.string()
     .refine((value) => !UNREADABLE.test(value), 'This name holds characters that nobody can see. Type it instead of pasting it.')
     .refine((value) => value.length <= WORK_NAME_MAX, `Keep the name to ${WORK_NAME_MAX} characters.`));
 const id = z.string().min(1).max(200);
-/** One that has a thread or an address in it, as long as an address of this server takes it. */
-const longId = z.string().min(1).max(1_400);
 /** Every way a program breaks a line, such as the soft break that slides paste as a vertical tab. */
 const LINE_BREAK = /\r\n?|[\v\f\u0085\u2028\u2029]/gu;
 /** A text as it is kept: with its lines, and without what nobody can see. One that shows nothing is no text. */
