@@ -454,9 +454,100 @@ describe('A question an agent asks in plain words', () => {
     row({ ...shop[0], updatedAt: at(5) });
     read(shop);
     expect([asks()['shop/shop-1-1'], store.listCards('open').length]).toEqual(['open', 3]);
-    row({ ...waits, updatedAt: at(6) });
-    read(shop, [approval]);
+    const next = { ...approval, createdAt: at(6) };
+    row({ ...waits, pendingRuntimeRequest: next, updatedAt: at(6) });
+    read(shop, [next]);
     expect([asks(), store.listCards('open').length]).toEqual([{ ...all, 'shop/shop-1-1': 'behind_another_ask' }, 3]);
+  });
+
+  it.each(['the list', 'a read of the thread'])('goes behind an approval that %s names under the ID of one that was over, unless that is older news', (by) => {
+    const { store, machines, told, list, row, read, asks } = byHand();
+    const page = ran('page', 'New start page', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
+    const first = { ...FORM, id: 'approval', kind: 'command' };
+    const names = (request: object, minute: number) => (by === 'the list'
+      ? row({ ...page[0], pendingRuntimeRequest: request, updatedAt: at(minute) }) : read(page, [request]));
+    list({ ...page[0], pendingRuntimeRequest: first, updatedAt: first.createdAt });
+    read(page, [first]);
+    machines.update('studio', { type: 'runtime-request.updated', threadId: 'page', request: { ...first, status: 'resolved', resolvedAt: at(5) } });
+    names(first, 5);
+    expect([asks(), told.length]).toEqual([{ 'page/approval': 't3_request_completed', 'page/page-1-1': 'open' }, 2]);
+    names({ ...first, createdAt: at(6) }, 6);
+    expect([asks(), told.length]).toEqual([{ 'page/approval': 'open', 'page/page-1-1': 'behind_another_ask' }, 3]);
+    expect(store.listCards('open').map((card) => linkedSource(card)!.askId)).toEqual(['approval']);
+  });
+
+  /** T3 uses the ID of an approval once more for the agent's next step, and gives it a new time. */
+  describe('goes behind an approval that T3 asks for once more, which has its card again', () => {
+    const shop = ran('shop', 'New shop', ASKED, { by: BY_ITSELF[0][1], status: 'running' });
+    const first = { ...FORM, id: 'approval', kind: 'command' };
+    const again = { ...first, createdAt: at(7) };
+    type Hand = ReturnType<typeof byHand>;
+    const arrives = ({ list, read }: Hand, request: object | null, minute: number) => {
+      list({ ...shop[0], pendingRuntimeRequest: request, updatedAt: at(minute) });
+      read(shop, request ? [request] : []);
+    };
+    const byPerson = ({ store, machines }: Hand, ...moves: ('done' | 'open')[]) => {
+      const [{ id }] = store.listCards('open');
+      for (const status of moves) {
+        store.updateCardStatus(id, status);
+        store.movedByHand([id]);
+        machines.check();
+      }
+    };
+
+    it.each<[string, boolean, (d: Hand) => Hand]>([
+      ['after the person gave the first one in T3', true, (d) => { arrives(d, null, 5); return d; }],
+      ['while Dusk heard nothing of the first one', false, (d) => d],
+      ['and Dusk was off meanwhile', false, ({ store }) => byHand(store)],
+    ])('%s', (_when, isOver, between) => {
+      for (const moves of [[], ['done'], ['done', 'open']] as const) {
+        const before = byHand();
+        arrives(before, first, 4);
+        byPerson(before, ...moves);
+        const d = between(before);
+        const { length } = d.told;
+        arrives(d, again, 8);
+        const last = (moves as readonly string[]).at(-1);
+        // One card for one stop, unless both cards are on the list already and nothing said that the first one was over.
+        const isNextToIt = !isOver && last === 'open';
+        expect([moves, d.asks()]).toEqual([moves, { 'shop/approval': 'open', 'shop/shop-1-1': isNextToIt ? 'open' : 'behind_another_ask' }]);
+        expect(d.store.listCards('open').map((card) => linkedSource(card)!.askId).sort()).toEqual(['approval', ...(isNextToIt ? ['shop-1-1'] : [])]);
+        // A card that never left the list does not ring again.
+        expect([moves, d.told.length - length]).toEqual([moves, isOver || last === 'done' ? 1 : 0]);
+        // It is the same one from then on.
+        byPerson(d, 'done');
+        arrives(d, again, 9);
+        expect([moves, d.asks()]).toEqual([moves, { 'shop/approval': 'open', 'shop/shop-1-1': 'open' }]);
+      }
+    });
+  });
+
+  it('gives way to an approval that T3 asks for once more, and the person hears of that one too', async () => {
+    const t3 = await anotherMachine();
+    const titles = { page: 'New start page', shop: 'New shop' };
+    const threads = Object.entries(titles).map(([id, title]) => ran(id, title, ASKED, { by: BY_ITSELF[0][1], status: 'running' }));
+    const waits = (minute: number) => {
+      const approval = { id: 'approval', kind: 'command', status: 'pending', createdAt: at(minute) };
+      for (const [row, messages, runs] of threads) {
+        t3.hold({ ...row, pendingRuntimeRequest: approval, updatedAt: at(minute) }, messages, [approval]);
+        t3.state.runs.set(row.id, runs);
+      }
+      return approval;
+    };
+    const first = waits(4);
+    const d = await dusk(t3);
+    await open(d, 'page', 'shop');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(1));
+    // The person puts one card away, and gives both in T3.
+    await move(d, await byThread(d, titles.page), 'done');
+    for (const [row] of threads) t3.live(row.id, 'runtime-request.updated', { ...first, status: 'resolved', resolvedAt: at(5) });
+    await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'page/page-1-1': 'open', 'shop/shop-1-1': 'open' }), { timeout: 5000 });
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(3));
+    waits(6);
+    for (const [row] of threads) t3.send(t3.updated(t3.rows.get(row.id)!));
+    await vi.waitFor(() => expect(d.asks()).toMatchObject({ 'page/page-1-1': 'behind_another_ask', 'shop/shop-1-1': 'behind_another_ask' }), { timeout: 5000 });
+    await open(d, 'page', 'shop');
+    await vi.waitFor(() => expect(d.alerts).toHaveLength(5), { timeout: 5000 });
   });
 
   it('leaves it to the closing lines where a message has them, whatever else it asks', async () => {

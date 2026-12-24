@@ -40,8 +40,8 @@ type Thread = {
   requests: Map<string, Pending>;
   /** The pending set is T3's whole list, not one request the thread list named. */
   requestsKnown: boolean;
-  /** Requests T3 reported as no longer pending. */
-  finished: Set<string>;
+  /** Requests T3 reported as no longer pending, with when each had come up. The next step of an agent can need one under the same ID. */
+  finished: Map<string, number>;
   /** Requests that were over and that T3 waits on once more, until their asks are open again. */
   again: Set<string>;
   /** What T3 said of how requests ended, until their asks have it. */
@@ -250,7 +250,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const row = existing && sequence < said.run ? { ...listed, ...runOf(existing.row) } : listed;
   // A request T3 said is no longer pending does not come back with a row from before that.
   const named = row.pendingRuntimeRequest;
-  const pending = named && !existing?.finished.has(named.id) ? named : null;
+  const pending = named && !(existing && isOver(existing, named)) ? named : null;
   // The thread list names one pending request at most. Without one, T3 says none is pending, unless the
   // thread itself has spoken of its requests since. A row that still names a finished one is older
   // news too, also from a T3 that sends no numbers.
@@ -258,6 +258,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   const requests = pending || older ? new Map(existing?.requests) : new Map<string, Pending>();
   const requestsKnown = pending || older ? Boolean(existing?.requestsKnown && (!pending || requests.has(pending.id))) : true;
   if (pending) requests.set(pending.id, pending);
+  if (pending && existing?.finished.delete(pending.id)) existing.again.add(pending.id);
   const evidence = existing?.evidence ?? emptyEvidence(row.id);
   if (row.latestVisibleMessage) noteMessage(evidence, row.latestVisibleMessage);
   noteHuman(evidence, row.latestUserAuthoredMessageAt, row.updatedAt);
@@ -268,7 +269,7 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   // The stream of one whose agent works begins with all that T3 holds of it.
   if (!existing && active.has(row.status)) behind.add('');
   const state: Thread = {
-    row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
+    row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Map(),
     // An agent's thread comes in anew each time T3 waits for a person there.
     again: existing?.again ?? new Set(row.isAgents && pending ? [pending.id] : []),
     ends: existing?.ends ?? new Map(), questions: existing?.questions ?? new Map(),
@@ -280,6 +281,16 @@ function thread(listed: ShellThread, existing?: Thread, sequence = Infinity): Th
   };
   noteRuns(state, [{ id: row.latestRunId, startedAt: row.latestRunStartedAt, status: row.status }]);
   return state;
+}
+
+/** Whether T3 said that a request is over. One with a later time under the same ID is a new one. */
+const isOver = ({ finished }: Pick<Thread, 'finished'>, { id, createdAt }: Pick<Pending, 'id' | 'createdAt'>): boolean =>
+  finished.has(id) && !(time(createdAt) > finished.get(id)!);
+
+/** Takes in that T3 waits for a request, which can have the ID of one that was over. */
+function waitFor(state: Thread, request: Pending) {
+  if (state.finished.delete(request.id)) state.again.add(request.id);
+  state.requests.set(request.id, request);
 }
 
 /** Takes in the words of a question. Once it is over, nobody needs them any more. */
@@ -320,7 +331,7 @@ function close(state: Thread, request: RuntimeRequest) {
   state.requests.delete(request.id);
   state.questions.delete(request.id);
   state.signIns.delete(request.id);
-  state.finished.add(request.id);
+  state.finished.set(request.id, time(request.createdAt));
   state.again.delete(request.id);
   state.ends.set(request.id, request);
   if (request.kind === 'user_input' && request.status === 'resolved') {
@@ -399,7 +410,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     }
     for (const request of projection.runtimeRequests) {
       if (request.status !== 'pending') close(state, request);
-      else if (!state.finished.has(request.id)) state.requests.set(request.id, request);
+      else if (!isOver(state, request)) waitFor(state, request);
     }
     for (const item of projection.turnItems ?? []) if ('requestId' in item) hear(state, item);
     // When a run started does not change, so even a late read says it.
@@ -419,8 +430,7 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     if (event.request.status === 'pending') {
       // What a thread itself sends comes in T3's order. An approval that was given waits again under its ID when the
       // agent needs a yes to its next step.
-      if (state.finished.delete(event.request.id)) state.again.add(event.request.id);
-      state.requests.set(event.request.id, event.request);
+      waitFor(state, event.request);
     } else close(state, event.request);
   } else if (event.type === 'question.updated') {
     hear(state, event.item);
