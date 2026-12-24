@@ -53,15 +53,19 @@ function placesOf({ one }: Listed, list: FoundList | null, rows: readonly Listed
 
 type Said = 'id' | 'groupId' | 'name' | 'namedBy' | 'context' | 'pinned' | 'backSince';
 /**
- * One that no look has read since the start: as it was last on the screen, but for the days that passed since. What an earlier
- * version put away says nothing of when it needs the person, and what they ask there is known anyway.
+ * One that no look has read since the start: as it was last on the screen, but for the days that passed since and for what is
+ * asked there, which the Inbox knows by itself. What an earlier version put away says nothing of when it needs the person.
  */
 function unread(before: FoundWorkstream | null, { open, later }: Asked, now: Now): Omit<FoundWorkstream, Said> {
   const needs = needsIn(NOTHING, [...open, ...later], now);
-  if (!before) return { about: null, places: [], ...UNTOLD, ...standingOf(NOTHING, open, needs, now), ...(open.length ? {} : { status: null }) };
-  const { apart = before.standing === 'needs_you' ? 'moving' : before.standing, nextNeeded = needs[0] ?? null } = before;
+  const asked = standingOf(NOTHING, open, needs, now);
+  if (!before) return { about: null, places: [], ...UNTOLD, ...asked, ...(open.length ? {} : { status: null }) };
+  const { apart = before.standing === 'needs_you' ? 'moving' : before.standing, nextNeeded: neededThen } = before;
+  // A task or a review of then is known again with the look. An ask of then can be answered by now.
+  const [nextNeeded = null] = neededThen && !neededThen.card ? inOrder([...needs, neededThen], (need) => need, now) : needs;
   const standing = isForToday(nextNeeded, now) ? 'needs_you' : apart;
-  return { ...UNTOLD, ...before, apart, nextNeeded, standing, waitsOn: standing === 'waiting' ? before.waitsOn : [] };
+  const { status, next } = isForToday(needs[0] ?? null, now) ? asked : { status: standing === before.standing ? before.status : null, next: before.next };
+  return { ...UNTOLD, ...before, apart, nextNeeded, standing, status, next, waitsOn: standing === 'waiting' ? before.waitsOn : [], asks: asked.asks, askCards: asked.askCards };
 }
 
 /** Every news of a machine asks for the whole list, and a row only changes with a look, with its asks or with the hour. */

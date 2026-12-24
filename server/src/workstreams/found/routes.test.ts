@@ -14,7 +14,7 @@ import { FoundWorkstreams } from './service.js';
 const machine = (label: string, state: MachineThreadList['state'], arrived = false): MachineThreadList =>
   ({ environmentId: `env-${label.toLowerCase()}`, label, state, arrived, threads: [] });
 /** What a group has besides its name when nobody changed it and nothing is in it. */
-const plain = { hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 } };
+const plain = { hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 }, nextNeeded: null };
 const noTools: SourceSnapshot = { configured: [], unavailable: [], workstreams: [], syncedAt: null };
 const without = { held: () => noTools, read: async () => noTools };
 

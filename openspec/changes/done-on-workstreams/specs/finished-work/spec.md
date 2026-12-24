@@ -12,7 +12,7 @@ Finished work SHALL be a piece of work that the person ordered in one of their o
 - **THEN** nothing is finished for the person
 
 ### Requirement: Facts Before The Plan
-When a plan has read the newest message of an agent, its word SHALL decide whether something is finished, what it is and how to look at it. Until then, and without a plan, a piece SHALL count as finished when all of these hold: the newest message ends with the state `DONE`, names nothing that the agent needs from the person and nothing that the agent does next by itself, the person has written in that thread at least once and nothing since the report, and there is something to look at. Something to look at SHALL be a file that T3 saw change, a pull request that the agent opened or linked, or a page, a pull request or a file that the report itself links or shows as a whole, and not a line of it. Who began the last run SHALL make no difference, and neither SHALL a look at the files that T3 could not take. A report SHALL count with all that changed from the run on that took the last words of the person, and since the report before it. A run that was at work when they wrote, and that did not take these words, SHALL NOT count. When there is nothing to look at in the newest report, the one before it SHALL count. What the agent does next SHALL be read from the default in its closing block, where "none", "wait" and no default at all name nothing, and any other line counts as a step. No rule SHALL guess from other words. A message that asks the person for something SHALL be an ask and no finished work.
+When a plan has read the newest message of an agent, its word SHALL decide whether something is finished, what it is and how to look at it. Until then, and without a plan, a piece SHALL count as finished when all of these hold: the newest message ends with the state `DONE`, names nothing that the agent needs from the person and nothing that the agent does next by itself, the person has written in that thread at least once and nothing since the report, and there is something to look at. Something to look at SHALL be a file that T3 saw change, a pull request that the agent opened or linked, or a page, a pull request or a file that the report itself links or shows as a whole, and not a line of it. Who began the last run SHALL make no difference, and neither SHALL a look at the files that T3 could not take. A report SHALL count with all that changed from the run on that took the last words of the person, and since the report before it. A run that was at work when they wrote, and that did not take these words, SHALL NOT count. When there is nothing to look at in the newest report, the one before it SHALL count. What the agent does next SHALL be read from the default in its closing block, where "none", "wait" and no default at all name nothing, and any other line counts as a step. A line right under such a default that only says where the work is SHALL be none. A message that asks the person for something SHALL be an ask and no finished work, also when it asks in the text above or below its closing block. An offer of more work SHALL be no such ask, and neither SHALL the wish for a look at the work, since finished work is there for that. No other rule SHALL guess from words.
 
 #### Scenario: Without a plan
 - **WHEN** no plan is picked, and an agent answers a question of the person with `DONE` at the end, changes nothing and links nothing
@@ -26,6 +26,14 @@ When a plan has read the newest message of an agent, its word SHALL decide wheth
 - **WHEN** a report ends with `DONE`, needs nothing, and has the default "I look at the live page at 12:00 tomorrow and open the next part"
 - **THEN** nothing is finished yet
 
+#### Scenario: A question above the closing block
+- **WHEN** a report says "The new page is ready. Should I delete the old one, or keep it?" and ends with `DONE`, needs nothing and has no default
+- **THEN** nothing is finished yet, and no card is made of the question
+
+#### Scenario: The agent asks for a look
+- **WHEN** a report says "The new page is ready. Can you have a look?" and ends with `DONE`, needs nothing and has no default
+- **THEN** the page is finished
+
 #### Scenario: Other agents write in the thread
 - **WHEN** the person orders something, messages of other agents begin the next runs, and the last of them ends with `DONE` and a change
 - **THEN** that piece is finished for the person
@@ -35,8 +43,19 @@ When a plan has read the newest message of an agent, its word SHALL decide wheth
 - **WHEN** the first look calls a piece finished, and the plan then says that the message is only a status
 - **THEN** the piece leaves the list
 
+### Requirement: Words Below The Closing Lines
+When nothing stands behind `Needs operator:` in a closing block, its ask SHALL be read from the lines below it, up to `Default:` or a blank line. A list there SHALL give one ask for each of its points, and "none" there SHALL mean that nothing is needed. The same SHALL hold for `Default:`, and one default SHALL be for all points of a list unless it names one for each. It SHALL make no difference whether these words are in bold, in a list or in a heading. This SHALL hold for the cards of the Inbox as well, on this computer and on a linked machine. A question or a request behind "none" SHALL be an ask.
+
+#### Scenario: The ask stands in a list
+- **WHEN** a message ends with `DONE` and has "- Approve the new price" on the line below `Needs operator:`
+- **THEN** nothing is finished yet
+
+#### Scenario: Two asks in a list
+- **WHEN** a message ends with `NEEDS YOU` and has two points on the lines below `**Needs operator:**`, with one default after them
+- **THEN** its card asks both, each with that default
+
 ### Requirement: Where Finished Work Stands
-The standings SHALL be in this order: needs you, done, moving, waiting, quiet. A workstream with finished work SHALL be done, also while an agent works in it, unless something in it needs the person. One that needs the person SHALL name its finished work all the same. Every finished piece SHALL say in one line what is finished, and SHALL have its thread, the machine, the message that says so and the time of it. It SHALL say how to look at it and where that opens as far as that is known, and never a guess. The same SHALL hold for a thread on this computer and for one on another machine, since T3 on each of them says it over its connection. Without a T3 that is connected in this way there SHALL be no finished work. A piece SHALL be out of the list while its thread is settled, archived or put away for a while in T3, and SHALL be there again with its thread.
+The standings SHALL be in this order: needs you, done, moving, waiting, quiet. A workstream with finished work SHALL be done, also while an agent works in it, unless something in it needs the person. One that needs the person SHALL name its finished work all the same. Every finished piece SHALL say in one line what is finished, and SHALL have its thread, the machine, the message that says so and the time of it. It SHALL say how to look at it and where that opens as far as that is known, and never a guess. The same SHALL hold for a thread on this computer and for one on another machine, since T3 on each of them says it over its connection. Without a T3 that is connected in this way there SHALL be no finished work. A piece SHALL be out of the list while its thread is settled, archived or put away for a while in T3, and SHALL be there again with its thread. Right after a restart, before Dusk has looked again, what an agent asks there now SHALL count as well.
 
 #### Scenario: Another agent is still at work
 - **WHEN** one thread of a workstream has finished its work and another one runs
@@ -69,8 +88,12 @@ The person SHALL be able to say that a finished piece looks good. That SHALL sen
 - **THEN** the workstream is done again, with the new piece
 
 ### Requirement: Say What To Change
-The person SHALL be able to write to the agent about a finished piece. The message SHALL go into the thread of that piece, on whichever machine it is, the way an answer to a card goes, and SHALL arrive once however often the page sends it. Once T3 has it, the piece SHALL end. When the agent has finished something newer meanwhile, or T3 itself waits for an answer of the person in that thread, the message SHALL NOT go out, and the answer SHALL say so in words. A newer report that nobody has judged yet SHALL count as something newer, because the message would take it off the list unseen.
+The person SHALL be able to write to the agent about a finished piece. The message SHALL go into the thread of that piece, on whichever machine it is, the way an answer to a card goes, and SHALL arrive once however often the page sends it. Once T3 has it, the piece SHALL end. When the agent has finished something newer meanwhile, when the person has written in that thread since, on any device, or when T3 itself waits for an answer of the person there, the message SHALL NOT go out, and the answer SHALL say so in words. A newer report that nobody has judged yet SHALL count as something newer, because the message would take it off the list unseen.
 
 #### Scenario: The answer got lost
 - **WHEN** the page sends the same message a second time because the first answer never arrived
 - **THEN** the agent has it once
+
+#### Scenario: Two devices
+- **WHEN** the person sends what to change on the phone, and then again on the computer, which still shows the piece
+- **THEN** the agent has it once, and the computer says that the person has written there since
