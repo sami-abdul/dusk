@@ -20,7 +20,13 @@ function speaker(sessionId, turn) {
   const update = (body) => write({ method: 'session/update', params: { sessionId, update: body } });
   return {
     stopped: () => turns.get(sessionId) !== turn,
-    say: (text) => update({ sessionUpdate: 'agent_message_chunk', messageId: crypto.randomUUID(), content: { type: 'text', text } }),
+    say(text) {
+      const messageId = crypto.randomUUID();
+      // Real agents send a message in many pieces. T3 keeps 65,536 characters of one at most.
+      for (const piece of text.match(/[^]{1,8000}/gu) ?? ['']) {
+        update({ sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text: piece } });
+      }
+    },
     command(command, output) {
       const toolCallId = crypto.randomUUID();
       update({ sessionUpdate: 'tool_call', toolCallId, title: command, kind: 'execute', status: 'in_progress', rawInput: { command } });
