@@ -85,7 +85,7 @@ const READERS = {
   'on this computer': (t: Thread, from?: number) => t.read(from).unresolvedAsks.map((ask) => ask.messageId),
   'over a connection to T3': (t: Thread, from?: number) => {
     const evidence = t.evidence(from);
-    return [...openInPassing(evidence), openClosingAsk(evidence)].map((mark) => mark?.id);
+    return [...openInPassing(evidence).open, openClosingAsk(evidence)].map((mark) => mark?.id);
   },
 };
 /** What waits, one list of questions for each message that asked, oldest first. */

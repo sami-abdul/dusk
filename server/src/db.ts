@@ -3188,7 +3188,7 @@ export class Store {
         // Agent explicitly signaled DONE after this ask
         this.db
           .prepare(
-            `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = 'answered_in_t3', snoozed_until = NULL, updated_at = ? WHERE id = ?`
+            `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = 'superseded_in_t3', snoozed_until = NULL, updated_at = ? WHERE id = ?`
           )
           .run(doneAt!, now, row.id);
         continue;

@@ -1,6 +1,6 @@
 import { READER_BOUNDS, localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
-import { closingCard, draftLines, readClosingAsk, readPlainQuestion, withItems, type ClosingAsk } from '../collectors/closing-card.js';
-import { asksInPassing, planAsk, takesOver, talkOf, REPLY_SHOWS_MS, type Plan, type Talk } from '../collectors/reports.js';
+import { closingCard, draftLines, plainLines, readClosingAsk, readPlainQuestion, withItems, type ClosingAsk } from '../collectors/closing-card.js';
+import { asksInPassing, isAskedIn, planAsk, takesOver, talkOf, REPLY_SHOWS_MS, type Plan, type Talk } from '../collectors/reports.js';
 import { parseClosingBlock } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
@@ -224,8 +224,11 @@ export class LinkedCards {
       const evidence = this.evidence(ask) ?? emptyEvidence();
       // Only its thread says what of it was dealt with, so without a card it waits until T3 shows that.
       if (!card && !evidence.marks.length) return 0;
+      // A card that shows another question by now is that one's.
+      const own = card && shows(card, ask) ? card : null;
+      if (!own && this.waitsBehind(ask, words)) return this.done(ask, null);
       const cards = this.store.listThreadCards(threadId);
-      const plan = planAsk(words, cards, this.talk(ask, threadId, evidence, cards), this.takenOver(ask, words, cards, card));
+      const plan = planAsk(words, cards, this.talk(ask, threadId, evidence, cards), this.takenOver(ask, words, cards, own));
       this.leave(plan, result);
       if (!plan.link) return this.done(ask, null);
       words = { ...withItems(words, plan.items),
@@ -239,6 +242,7 @@ export class LinkedCards {
       // The clocks of two machines are never compared: what counts is when this inbox first saw the ask. An agent
       // that stops for what it asked in passing asks anew.
       askedAgain = taken.some(({ id }) => id === card!.id) ||
+        (ask.kind === 'plain' && (card?.status === 'open' || card?.status === 'snoozed') && asksInPassing(card)) ||
         (card?.status === 'done' && (closedByThread(card) !== null || !(time(ask.createdAt) <= time(card.resolvedAt))));
       const anew = card?.status === 'open' && this.failedAnew(ask, card);
       // Another run's failure is not tied to the reader's card: it is news once the link takes that card over.
@@ -316,6 +320,12 @@ export class LinkedCards {
     return (cards ?? this.store.listThreadCards(this.threadOf(ask)))
       .filter((card) => (card.status === 'open' || card.status === 'snoozed') && (card.id === own?.id || isTaken(card)))
       .sort((a, b) => Number(b.id === own?.id) - Number(a.id === own?.id) || time(b.askCreatedAt) - time(a.askCreatedAt));
+  }
+
+  /** Whether a question in plain words asks the same and waits until its thread has got past something else. */
+  private waitsBehind({ environmentId, nativeThreadId }: StoredAsk, { items }: NewCard): boolean {
+    return this.asks.standing(environmentId, nativeThreadId).some(({ resolutionNote, content }) =>
+      resolutionNote === BEHIND && items.every((item) => isAskedIn(item, plainLines(content.summary).items)));
   }
 
   /** What was said on the thread of an ask, and to its cards. */

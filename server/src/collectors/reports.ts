@@ -367,7 +367,7 @@ export function planAsk(found: NewCard, cards: readonly InboxCard[], talk: Talk,
 
   const isShut = (card: InboxCard) => ['answered', 'put away'].includes(fateOf(card, talk));
   // An agent that stopped for it in the same words waits already.
-  if (named && !asksInPassing(named) && fateOf(named, talk) === 'open') return { items: [], ...without(null) };
+  if (named && !asksInPassing(named) && !takes.includes(named) && fateOf(named, talk) === 'open') return { items: [], ...without(null) };
   const shown = cards.find((card) => card.askMessageId === found.askMessageId && card.body === found.body && !card.metadata.t3RuntimeRequest);
   if (shown) {
     // What a message shows is decided once.

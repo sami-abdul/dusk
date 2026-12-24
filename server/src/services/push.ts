@@ -200,8 +200,8 @@ export interface AlertAccess {
  * a pull request, a merge or a deploy, and Apple refused every one of theirs.
  */
 const NOBODY_LEFT_OUT_SINCE_KEY = 'alerts_leave_nobody_out_since';
-/** The first start of a version that shows what an agent asks while it goes on. What stood there before is no news. */
-const SHOWS_REPORTS_SINCE_KEY = 'shows_reports_since';
+/** What there was before the first start of a version that finds more in an agent's closing lines. */
+const BEFORE_MORE_FINDS_KEY = 'before_more_finds';
 /** The cards that alert together with the others of their machine, by their ID. */
 const TOGETHER_KEY = 'alerts_together';
 
@@ -210,7 +210,8 @@ export class PushService {
   /** The last alert each browser's push service refused, until one gets through. */
   private readonly refusals = new Map<string, AlertRefusal>();
   private readonly nobodyLeftOutSince: string;
-  private readonly showsReportsSince: string;
+  /** When an earlier version last looked, or null without one, and its cards that nobody had been told of yet, such as in the quiet hours. */
+  private readonly before: { lookedAt: string | null; untold: string[] };
 
   constructor(
     private readonly store: Store,
@@ -218,13 +219,16 @@ export class PushService {
     private readonly dataDir: string | null,
     private readonly access: AlertAccess
   ) {
-    const firstStart = (key: string) => {
-      const at = store.getMeta(key) ?? new Date().toISOString();
-      store.setMeta(key, at);
-      return at;
+    const atFirstStart = (key: string, value: () => string) => {
+      const kept = store.getMeta(key) ?? value();
+      store.setMeta(key, kept);
+      return kept;
     };
-    this.nobodyLeftOutSince = firstStart(NOBODY_LEFT_OUT_SINCE_KEY);
-    this.showsReportsSince = firstStart(SHOWS_REPORTS_SINCE_KEY);
+    this.nobodyLeftOutSince = atFirstStart(NOBODY_LEFT_OUT_SINCE_KEY, () => new Date().toISOString());
+    this.before = JSON.parse(atFirstStart(BEFORE_MORE_FINDS_KEY, () => JSON.stringify({
+      lookedAt: store.getMeta('last_synced_at'),
+      untold: [...store.listCards('open'), ...store.listCards('snoozed')].filter((card) => !this.isTold(card)).map(({ id }) => id),
+    }))) as PushService['before'];
     this.initVapid();
   }
 
@@ -345,10 +349,10 @@ export class PushService {
   /** The browsers these cards alert: the ones signed up when one of them came, so a new one gets no old cards. */
   private browsersFor(...cards: readonly InboxCard[]) {
     return this.devices().filter((sub) => cards.some((card) => {
-      const cameBefore = (time: string) => Date.parse(card.askCreatedAt) < Date.parse(time);
+      const cameBefore = (time: string | null) => time !== null && Date.parse(card.askCreatedAt) < Date.parse(time);
+      const isFoundLate = Boolean(card.askMessageId && card.metadata?.closingState) && cameBefore(this.before.lookedAt) && !this.before.untold.includes(card.id);
       // What was left out until the update stays so while it waits, or all of it rings at once.
-      const leftOut = (cameBefore(this.nobodyLeftOutSince) && (card.kind === 'pr_review' || pushServiceOf(sub.endpoint) === 'Apple')) ||
-        (card.metadata?.closingState === 'RUNNING' && cameBefore(this.showsReportsSince));
+      const leftOut = isFoundLate || (cameBefore(this.nobodyLeftOutSince) && (card.kind === 'pr_review' || pushServiceOf(sub.endpoint) === 'Apple'));
       return !leftOut && !cameBefore(sub.createdAt);
     }));
   }
@@ -356,12 +360,16 @@ export class PushService {
   /** Whether the person wants alerts for a card like this. */
   protected allows(_card: InboxCard): boolean { return true; }
 
+  /** Whether somebody was told of what a card asks. */
+  private isTold(card: InboxCard): boolean {
+    return alertKeys(card, this.config.t3EnvironmentId).some((key) => this.store.hasPushBeenSent(key));
+  }
+
   /** Whether `notifyForCard` would send for this card now, without claiming or sending anything. */
   wouldNotify(card: InboxCard, nowDate = new Date(), quietHours = this.quietHours()): boolean {
     if (!this.keys || !this.allows(card)) return false;
     if (!isTier1PushWorthy(card, nowDate, quietHours).shouldSend) return false;
-    if (alertKeys(card, this.config.t3EnvironmentId).some((key) => this.store.hasPushBeenSent(key))) return false;
-    return this.browsersFor(card).length > 0;
+    return !this.isTold(card) && this.browsersFor(card).length > 0;
   }
 
   private grouped(): string[] {
@@ -430,7 +438,7 @@ export class PushService {
     // The caller reads a card again only when `wouldNotify` says yes. When it said no, the card goes
     // with a later sync, also if that changes while this one waits.
     const keysOf = (one: InboxCard) => alertKeys(one, this.config.t3EnvironmentId);
-    if (keysOf(card).some((key) => this.store.hasPushBeenSent(key))) return false;
+    if (this.isTold(card)) return false;
     const reachedNobody = this.browsersFor(...cards).length === 0;
     await this.recheck();
     if (reachedNobody) return false;

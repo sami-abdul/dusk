@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { evaluateT3ThreadAsks } from '../collectors/t3.js';
-import { closureInPassing } from '../t3-host/passing-asks.js';
+import { closureInPassing, openInPassing } from '../t3-host/passing-asks.js';
 import { open, RUNS, thread, WAYS, type Thread } from './fixtures/evaluated-thread.js';
 
 const DAY = 'Pick the day for the workshop, Tuesday or Thursday.';
@@ -181,6 +181,22 @@ describe.each(WAYS)('what an agent asks when it is done, %s', (_way, given, open
     expect(open(t)).toEqual([]);
   });
 
+  it('stays when the agent had stopped for it before and now stops for something else', () => {
+    const t = after(given, (t) => t.asks(LIST), (t) => wishes(t, LIST));
+    expect(open(t)).toEqual([[LIST]]);
+    t.asks(LOGO);
+    expect(open(t)).toEqual([[LIST], [LOGO]]);
+    t.types('The new one.');
+    expect(open(t)).toEqual([[LIST]]);
+  });
+
+  it('is gone with the question that asked it too, once somebody answers that one', () => {
+    for (const answers of [(t: Thread) => t.types('Yes, print it.'), (t: Thread) => t.card(LIST, 'Yes, print it.')]) {
+      const t = after(given, (t) => t.asks(LIST), (t) => wishes(t, LIST_AGAIN), answers, (t) => t.asks(LOGO));
+      expect(open(t)).toEqual([[LOGO]]);
+    }
+  });
+
   it('stays when the agent goes on, which it did not wait for', () => {
     const t = after(given, (t) => wishes(t, SIGN_IN), (t) => { t.types('Also shorten the footer of the news letter.'); t.progress('On it.\n\nRUNNING'); });
     expect(open(t)).toEqual([[SIGN_IN]]);
@@ -353,6 +369,15 @@ describe('a question of a linked thread that waits in the inbox', () => {
     expect(closure(t)).toEqual({ note: 'superseded_in_t3' });
     // One that a person opened again stays.
     expect(closure(t, Infinity, { reopenedAt: t.messages.at(-1)!.created_at })).toBeNull();
+  });
+
+  it('waits behind the question that asks it too, and of several such wishes only the newest does', () => {
+    const t = after({}, (t) => t.asks(LIST), (t) => wishes(t, LIST), (t) => wishes(t, LIST_AGAIN));
+    const ids = () => Object.values(openInPassing(t.evidence())).map((marks) => marks.map(({ id }) => id));
+    expect(ids()).toEqual([[], ['m-5']]);
+    expect(closure(t)).toEqual({ note: 'superseded_in_t3' });
+    t.asks(LOGO);
+    expect(ids()).toEqual([['m-5'], []]);
   });
 
   it('closes when its message says something else by now', () => {

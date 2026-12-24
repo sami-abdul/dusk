@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Tier-1 Filtered Web Push Notifications
-The system SHALL manage local VAPID Web Push subscriptions and send push notifications strictly for Tier-1 events (new unresolved human blockers, auth/grant requests, newly broken connectors/subscriptions, or urgent inbound items), never for routine agent turn completions. An ask under `RUNNING` SHALL alert only when it is a sign-in or a grant, the alert SHALL name that one, and an ask under `DONE` SHALL never alert.
+The system SHALL manage local VAPID Web Push subscriptions and send push notifications strictly for Tier-1 events (new unresolved human blockers, auth/grant requests, newly broken connectors/subscriptions, or urgent inbound items), never for routine agent turn completions. An ask under `RUNNING` SHALL alert only when it is a sign-in or a grant, the alert SHALL name that one, and an ask under `DONE` SHALL never alert. An ask that an earlier version had read past without a card SHALL NOT alert after the update.
 
 #### Scenario: Routine turn completion emits no push notification
 - **WHEN** a T3 thread completes a run with status `DONE` or `RUNNING` and no unresolved human blocker
@@ -18,6 +18,10 @@ The system SHALL manage local VAPID Web Push subscriptions and send push notific
 #### Scenario: A question gets urgent
 - **WHEN** an agent asks something under `RUNNING` and later asks the same under `NEEDS YOU`
 - **THEN** the same card alerts then
+
+#### Scenario: The first start after an update
+- **WHEN** a new version finds a question from yesterday that the version before it did not show, and a card of last night still waits for the end of the quiet hours
+- **THEN** both are on the list, and only the card of last night alerts
 
 ### Requirement: Inline Thread Timeline, Safe Markdown, and Editable Drafts
 The decision workspace SHALL render card bodies, thread messages, and comms content as safe formatted Markdown without raw HTML injection, SHALL show the recent timestamped T3 thread inline as chat bubbles with the ask message always expanded and scrolled into view, SHALL allow local editing of extracted outbound drafts before copying, and SHALL expose recent audit entries in an on-demand Activity drawer. It SHALL leave the closing lines out of the ask message only when the card's decisions say all of them.

@@ -218,7 +218,8 @@ function reopenable(ask: StoredAsk, listedFirst: ReadonlySet<string>): boolean {
 /**
  * Marks each ask whose card has yet to say what the ask says now. The database does it itself, whichever
  * statement opens an ask, words it anew or closes it. Asks that closed before cards were kept for them
- * get no card, so an update does not fill Closed with asks a person never saw there.
+ * get no card, so an update does not fill Closed with asks a person never saw there. What an agent asked in
+ * passing has no card while another ask of its thread is the same question, so it is looked at again when one closes.
  */
 function followWithCards(db: DatabaseSync, known: boolean) {
   if (!known) {
@@ -235,6 +236,10 @@ function followWithCards(db: DatabaseSync, known: boolean) {
     CREATE TRIGGER IF NOT EXISTS environment_asks_changed AFTER UPDATE OF status, content_json, resolution_note ON environment_asks
       WHEN (OLD.status, OLD.content_json, OLD.resolution_note) IS NOT (NEW.status, NEW.content_json, NEW.resolution_note)
       BEGIN UPDATE environment_asks SET card_due = 1 WHERE id = NEW.id; END;
+    CREATE TRIGGER IF NOT EXISTS environment_asks_over AFTER UPDATE OF status, resolution_note ON environment_asks
+      WHEN NEW.status = 'done' AND (OLD.status, OLD.resolution_note) IS NOT (NEW.status, NEW.resolution_note)
+      BEGIN UPDATE environment_asks SET card_due = 1 WHERE environment_id = NEW.environment_id AND native_thread_id = NEW.native_thread_id
+        AND status = 'open' AND kind IN ${IN_PASSING}; END;
   `);
 }
 
@@ -560,7 +565,7 @@ export class EnvironmentAskStore {
 
   /**
    * Has the card of every open ask, or of one machine's, looked at again, such as when the contexts changed. What
-   * was asked in passing and has no card was dealt with already.
+   * was asked in passing and has no card was dealt with already, or is on another one.
    */
   refile(environmentId?: string): void {
     this.db.prepare(`UPDATE environment_asks SET card_due = 1 WHERE status = 'open' AND environment_id = coalesce(?, environment_id)
@@ -575,8 +580,8 @@ export class EnvironmentAskStore {
 
   /**
    * The IDs of the open and snoozed cards of paired machines that show no open ask of one of these
-   * machines, or one that does not know yet that a person opened its card again. The database compares them
-   * itself, so that a full inbox is not read card by card.
+   * machines, or one that does not know yet that a person opened its card again. A newer report that took such a
+   * card over is not what they opened. The database compares them itself, so that a full inbox is not read card by card.
    */
   cardsWithoutAsk(machines: readonly string[]): string[] {
     const source = (name: string) => `json_extract(cards.metadata_json, '$.environment.${name}')`;
@@ -584,7 +589,8 @@ export class EnvironmentAskStore {
       AND NOT EXISTS (SELECT 1 FROM environment_asks ask
         WHERE ask.id = '@' || ${source('environmentId')} || '/' || ${source('threadId')} || '/' || ${source('askId')}
           AND ask.status = 'open' AND ask.environment_id IN (SELECT value FROM json_each(?))
-          AND (cards.reopened_at IS NULL OR ask.reopened_at IS NOT NULL OR ask.kind = 'request'))`)
+          AND (cards.reopened_at IS NULL OR ask.reopened_at IS NOT NULL OR ask.kind = 'request'
+            OR (ask.kind IN ${IN_PASSING} AND ask.created_at > cards.reopened_at)))`)
       .all(JSON.stringify(machines)) as { id: string }[]).map((row) => row.id);
   }
 

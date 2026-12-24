@@ -539,8 +539,9 @@ function liveAsks(adapter: T3HostAdapter, state: Thread, isPutAway: (id: string)
       cardKind: 'decision', summary, body: question.text || summary, items: [], priority: 'high', ...wrote(question), ...(offer ? { offer } : {}),
     }));
   }
-  // These wait beside whatever the agent stopped for.
-  const passing = openInPassing(state.evidence).map((mark) => {
+  // These wait beside whatever the agent stopped for. Which card shows a question that two of them ask, the cards say.
+  const { open, behind } = openInPassing(state.evidence);
+  const passing = [...open, ...behind].map((mark) => {
     const { items } = mark.closing!;
     return make(mark.passing!, mark.id, mark.finishedAt, { cardKind: 'decision', summary: items[0].ask, body: mark.text!, items,
       priority: mark.passing === 'report' ? 'normal' : 'low', ...wrote(mark) });
@@ -913,7 +914,7 @@ export class EnvironmentAggregator {
       // A question the agent went on after before a person connected this machine is an old one, read by the old rule.
       const atFirst = { ...state.evidence, doneRuleFrom: Math.max(state.evidence.doneRuleFrom!, time(host.adapter.host.addedAt)) };
       const passed = (ask: AskInput) => (ask.kind === 'closing' || isInPassing(ask)) && !this.asks.get(ask.id) &&
-        !(isInPassing(ask) ? openInPassing(atFirst) : [openClosingAsk(atFirst)]).some((mark) => mark?.id === ask.askId);
+        !(isInPassing(ask) ? Object.values(openInPassing(atFirst)).flat() : [openClosingAsk(atFirst)]).some((mark) => mark?.id === ask.askId);
       const isPutAway = (id: string) => this.cards.isPutAway(id);
       const found = liveAsks(host.adapter, state, isPutAway).filter((ask) => !passed(ask)).flatMap((ask): AskInput[] => {
         // T3 called this report's run failed and no longer does, so the failure it told of is over.
@@ -1035,7 +1036,11 @@ export class EnvironmentAggregator {
       // word is that something failed. For what the agent asked in passing it did not stop, so no question waits for that.
       const onlyFailed = (ask: AskInput) => ask.kind === 'failed' || (tellsOfFailure(ask) && !ask.content.items.length);
       const isLaterFailure = (ask: AskInput) => onlyFailed(ask) && !onRun(asked!, ask.kind === 'failed' ? latest : resolveRun(failedRunOf(ask), runs));
-      const inFront = question ? others.filter((ask) => !isInPassing(ask) && !isLaterFailure(ask) && !stored.some((s) => s.id === ask.id && s.reopenedAt) && hasCard(ask)) : [];
+      // A message to another card of the thread hides here that T3 has yet to show the answer to what was in front.
+      const front = held.waitsBehind && !others.some(({ id }) => id === held.waitsBehind) ? this.asks.get(held.waitsBehind) : null;
+      const answeredHere = front?.kind === 'closing' && front.resolutionNote === 'answered_in_dusk' ? [front] : [];
+      const inFront = question ? [...others, ...answeredHere].filter((ask) =>
+        !isInPassing(ask) && !isLaterFailure(ask) && !stored.some((s) => s.id === ask.id && s.reopenedAt) && hasCard(ask)) : [];
       const isUp = !inFront.length && !(question?.content.offer && others.some(onlyFailed));
       // What T3 asks itself is in front of closing lines too.
       held.waitsBehind = (inFront[0] ?? found.find((ask) => ask.kind === 'request' && !isPutAway(ask.id)))?.id ?? null;

@@ -993,6 +993,8 @@ describe('What an agent does after its question', () => {
 describe('A question in plain words and what the agent asks without stopping for it', () => {
   const [, by] = BY_ITSELF[0];
   const [SAME, LOGO] = ['Publish it now, or wait until Monday?', 'Choose the logo for the footer'];
+  /** The question as its card has it. */
+  const SUMMARY = 'Should I publish it now, or wait until Monday?';
 
   it('goes on in the report that asks the same, on its card, as the person left it, and without another alert', async () => {
     const t3 = await anotherMachine();
@@ -1047,6 +1049,47 @@ describe('A question in plain words and what the agent asks without stopping for
     t3.drop();
     await vi.waitFor(() => expect(d.asks()).toEqual({ 'page/page-1-1': 'open', 'page/page-2-1': 'answered_in_t3' }), { timeout: 5000 });
     expect(await d.cards()).toEqual(['page']);
+  });
+
+  it('takes the card of a wish in the same words and alerts, and the wish has it again when the question goes without an answer', async () => {
+    const t3 = await anotherMachine();
+    const [wish, asks]: Run[] = [{ says: [LINES('DONE', SUMMARY)] }, { by, says: [QUESTION] }];
+    hold(t3, ran('page', 'New start page', wish));
+    const d = await dusk(t3, ruleSince(0));
+    await open(d, 'page');
+    const { id, priority } = await byThread(d, 'New start page');
+    expect(priority).toBe('low');
+    for (const minutes of [0, 1]) {
+      const now = ran('page', 'New start page', wish, asks);
+      hold(t3, [{ ...now[0], updatedAt: at(9 + minutes) }, now[1], now[2]]);
+      t3.drop();
+      await vi.waitFor(() => expect(d.alerts).toEqual([id]), { timeout: 5000 });
+      await later();
+      expect([await d.cards(), await byThread(d, 'New start page')]).toMatchObject([['page'], { id, priority: 'normal', askMessageId: 'page-2-1' }]);
+    }
+    hold(t3, ran('page', 'New start page', wish, asks, { by, says: [LINES('RUNNING', LOGO)] }));
+    t3.drop();
+    await open(d, 'page', 'page');
+    expect((await d.feed()).cards.map(({ items, priority: now }) => [items[0].ask, now]).sort()).toEqual([[LOGO, 'normal'], [SUMMARY, 'low']]);
+  });
+
+  it.each<[string, Run[], (string | null)[]]>([
+    ['after it', [ASKED, { by, says: [LINES('DONE', SUMMARY)] }], []],
+    ['before it', [{ says: [LINES('DONE', SUMMARY)] }, { by, says: [QUESTION] }], ['page-1-1']],
+  ])('is one card once the form is over that it waits behind, when a wish asked the same %s', (_when, runs, beside) => {
+    const store = new Store(':memory:');
+    store.setMeta('done_rule_from', at(0));
+    const { list, read } = byHand(store);
+    const shown = () => store.listCards('open').map(({ askMessageId, priority }) => [askMessageId, priority]);
+    const first = ran('page', 'New start page', runs[0]);
+    list(first[0]);
+    read(first);
+    expect(shown()).toHaveLength(1);
+    const both = ran('page', 'New start page', ...runs);
+    read(both, [FORM], [WORDS]);
+    expect(shown().map(([message]) => message).sort()).toEqual([...beside, null].sort());
+    read(both, [{ ...FORM, status: 'expired', resolvedAt: at(6) }]);
+    expect(shown()).toEqual([[both[1].find(({ text }) => text === QUESTION)!.id, 'normal']]);
   });
 
   it('is all that the alert of a machine counts which is back', async () => {

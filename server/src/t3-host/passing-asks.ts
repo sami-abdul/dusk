@@ -83,11 +83,22 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
   const plain = plainAsks(evidence);
   const closed = new Map<string, Closed>();
   let open: Waiting[] = [];
+  /** Wishes that other questions ask already, together. Those have the cards. Once they go unanswered, these wait by themselves. */
+  let behind: Waiting[] = [];
   let stopped: Waiting | null = null;
   const close = (ask: Waiting, how: Closed) => {
     if (ask === stopped) stopped = null;
     else closed.set(ask.id, how);
     open = open.filter((one) => one !== ask);
+    behind = behind.filter((one) => one !== ask);
+    // Whoever answers a question answers all that ask the same.
+    if (how.answered) for (const one of behind) if (one.items.every((item) => isAskedIn(item, ask.items))) close(one, how);
+  };
+  /** The questions on the list that ask all of a wish already, together, without `left`. */
+  const askedBy = (wish: Waiting, left: readonly Waiting[] = []): Waiting[] => {
+    const cards = [...open.filter((ask) => !left.includes(ask)), ...(stopped && !stopped.isHeard ? [stopped] : [])]
+      .filter((ask) => wish.items.some((item) => isAskedIn(item, ask.items)));
+    return wish.items.every((item) => cards.some((ask) => isAskedIn(item, ask.items))) ? cards : [];
   };
   const reopenedAt = stored?.reopenedAt ?? null;
   const held = (since: number, isCurrent: boolean) => {
@@ -100,7 +111,7 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
   else if (stored && !marks.some((m) => m.id === stored.askId)) open.push(held(time(stored.askAt), false));
 
   const stopsFor = (mark: ClosingMark) => {
-    for (const ask of open) if (ask.kind === 'wish') ask.isCurrent = false;
+    for (const ask of [...open, ...behind]) if (ask.kind === 'wish') ask.isCurrent = false;
     return waiting(mark, 'closing');
   };
 
@@ -109,7 +120,7 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
     const answer: Closed = { note: 'answered_in_t3', answered: true, by: mark.id };
     const all = stopped ? [...open, stopped] : open;
     if (sent?.has(mark.id)) {
-      const its = all.find(({ id }) => id === sent.get(mark.id));
+      const its = [...all, ...behind].find(({ id }) => id === sent.get(mark.id));
       if (its) close(its, answer);
       return;
     }
@@ -124,8 +135,17 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
     if (its && answersAsk(its.asked, words)) close(its, answer);
   };
 
+  /** What no other question on the list asks any more, though nobody answered it. */
+  const comeUp = () => {
+    for (const wish of behind.filter((ask) => !askedBy(ask).length)) {
+      behind = behind.filter((ask) => ask !== wish);
+      open.push(wish);
+    }
+  };
+
   for (const [at, mark] of marks.entries()) {
     const { closing } = mark;
+    comeUp();
     if (!mark.agent) {
       if (mark.human && mark.words !== null) hear(mark, mark.words);
       continue;
@@ -138,7 +158,7 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
     }
     if (stopped && settles(evidence, { askId: stopped.id }, at)) stopped = null;
     const needed = neededIn(evidence, at);
-    const earlier = open.filter((ask) => mark.at > ask.since);
+    const earlier = [...open, ...behind].filter((ask) => mark.at > ask.since);
     if (closing.state === 'DONE') {
       const asked = askedBefore(evidence, at);
       const isOld = !(mark.at >= doneRuleFrom);
@@ -152,20 +172,19 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
       else if (stopped && asked !== 'back') stopped.isCurrent = false;
       if (isOld && !isStored) continue;
     }
-    const left = earlier.filter((ask) => open.includes(ask));
+    const left = earlier.filter((ask) => open.includes(ask) || behind.includes(ask));
     if (needed !== null || closing.state === 'NEEDS YOU') for (const ask of left) if (ask.kind === 'report') close(ask, REPLACED);
     /** Older wishes that this message asks again in full. */
     const again = needed === null || mark.passing === 'report' ? []
       : left.filter((ask) => ask.kind === 'wish' && takesOver(needed, ask.items, 'DONE'));
     const its = mark.passing && !(isStored && reopenedAt !== null) ? waiting({ ...mark, closing }, mark.passing) : null;
-    if (its?.kind === 'wish' && !isStored) {
-      // What other cards ask already, together, makes no wish. Those keep their priority, and are what was asked last.
-      const cards = [...open.filter((ask) => !again.includes(ask)), ...(stopped && !stopped.isHeard ? [stopped] : [])]
-        .filter((ask) => its.items.some((item) => isAskedIn(item, ask.items)));
-      if (its.items.every((item) => cards.some((ask) => isAskedIn(item, ask.items)))) {
-        for (const ask of cards) ask.isCurrent = true;
-        continue;
-      }
+    // What other cards ask already, together, gets none of its own. Those keep their priority, and are what was asked last.
+    const cards = its?.kind === 'wish' ? askedBy(its, again) : [];
+    if (its && cards.length) {
+      for (const ask of cards) ask.isCurrent = true;
+      for (const ask of again) if (behind.includes(ask)) close(ask, REPLACED);
+      behind.push(its);
+      continue;
     }
     for (const ask of again) close(ask, REPLACED);
     if (asksForSomething(closing)) stopped = stopsFor({ ...mark, closing });
@@ -174,14 +193,19 @@ function follow(evidence: ThreadEvidence, stored?: Closable) {
     const wishes = open.filter((ask) => ask.kind === 'wish' && !ask.isReopened);
     if (wishes.length > PER_THREAD_OPEN_ASK_CAP) close(wishes[0], REPLACED);
   }
-  return { open, closed };
+  comeUp();
+  return { open, behind, closed };
 }
 
-/** What the agent asked in passing that nobody answered, and no later message replaced or was done with. */
-export function openInPassing(evidence: ThreadEvidence): MessageMark[] {
-  if (!evidence.marks.some((mark) => mark.passing)) return [];
-  const open = new Set(follow(evidence).open.map(({ id }) => id));
-  return evidence.marks.filter((mark) => open.has(mark.id));
+/**
+ * What the agent asked in passing that nobody answered, and no later message replaced or was done with. `behind` is
+ * what other questions ask already, so it has no card while theirs are on the list.
+ */
+export function openInPassing(evidence: ThreadEvidence): Record<'open' | 'behind', MessageMark[]> {
+  if (!evidence.marks.some((mark) => mark.passing)) return { open: [], behind: [] };
+  const { open, behind } = follow(evidence);
+  const those = (asks: readonly Waiting[]) => evidence.marks.filter((mark) => asks.some(({ id }) => id === mark.id));
+  return { open: those(open), behind: those(behind) };
 }
 
 /** Why such a question that waits in the inbox is closed, and how, or null while nothing shows that it was dealt with. */

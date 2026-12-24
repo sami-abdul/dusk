@@ -1149,7 +1149,7 @@ export class SyncEngine {
         const wroteAt = new Set(read.talk.filter(({ person }) => person).map(({ at }) => at));
         for (const [cardId, resolvedAt] of resolved) {
           resolvedCardIds.set(cardId, resolvedAt);
-          if (!wroteAt.has(resolvedAt) && cards.some((card) => card.id === cardId && asksInPassing(card))) closedByAgent.add(cardId);
+          if (!wroteAt.has(resolvedAt)) closedByAgent.add(cardId);
         }
       }
     }
