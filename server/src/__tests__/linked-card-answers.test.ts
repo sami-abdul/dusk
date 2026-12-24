@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { rmSync } from 'node:fs';
 import { isStateChanges, stateName, withChanges } from '@dusk/shared/state-changes';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { hashReplyText } from '../collectors/t3.js';
 import { extractValidAnsweredDecisions } from '../services/decisions.js';
 import { T3HostAdapter } from '../t3-host/adapter.js';
 import { closedIn, emptyEvidence, inOrder, noteHuman, noteWindow, OUT_OF_SIGHT, type Aside } from '../t3-host/asks.js';
 import type { DashboardSnapshot, InboxCard } from '../types.js';
-import { at, cleanUp, command, fakeT3, later, NEEDS, pair, startInbox, type FakeT3, type Inbox } from './fixtures/one-thread.js';
+import { at, cleanUp, command, fakeT3, folder, later, NEEDS, pair, startInbox, type FakeT3, type Inbox } from './fixtures/one-thread.js';
 
 afterEach(cleanUp);
 
@@ -48,6 +50,19 @@ describe('An answer to another machine is one message in its T3', () => {
     expect(await answer(t3, inbox, 'Use blue', requestId)).toMatchObject({ status: 200, ok: true });
     expect(t3.answers()).toEqual(['Use blue']);
     expect(inbox.store.listRecentAudit().filter((entry) => entry.action === 't3_reply').map((entry) => entry.detail)).toEqual(['Use blue']);
+  });
+
+  it('knows a second try by its own words when the kit went and the lane stayed behind', async () => {
+    const kit = folder();
+    const { t3, inbox } = await studio({ kit });
+    const once = () => answer(t3, inbox, 'Use blue', 'r-1', t3.askId, { lane: 'max' });
+    t3.state.next = 'command lost';
+    expect(await once()).toMatchObject({ status: 503, mayHaveArrived: true });
+    await inbox.online();
+    rmSync(kit, { recursive: true });
+    expect(await once()).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers()).toEqual(['Use blue']);
+    expect(inbox.store.getRecentDispatchedReplies(null, THREAD).get(THREAD)).toMatchObject([{ messageHash: hashReplyText('Use blue') }]);
   });
 
   it('says that the answer arrived when the agent has asked something new since', async () => {

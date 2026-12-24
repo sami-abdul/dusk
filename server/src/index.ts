@@ -1617,7 +1617,7 @@ export async function createApp(opts?: {
         if (!reserveRequest(clientRequestKey(clientRequestId, kind, cardId), { retryUncertain: again || looked })) return null;
         const prior = clientRequestId ? store.getDispatchedReply(cardId, clientRequestId) : null;
         const same = prior?.replyId === ids.messageId ? prior : null;
-        if (same) store.repeatDispatchedReply(same.id, ids.messageId, name);
+        if (same) store.repeatDispatchedReply(same.id, ids.messageId, name, hashReplyText(words));
         const sentAt = same?.sentAt ?? new Date().toISOString();
         const id = same?.id ?? store.recordDispatchedReply(card.threadId!, cardId, hashReplyText(words), sentAt,
           name, card.askMessageId ?? null, clientRequestId, ids.messageId);
