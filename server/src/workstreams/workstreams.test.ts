@@ -518,11 +518,14 @@ describe('a connected GitHub account', () => {
   });
 
   it('hands on every open one that it read, also those that wait for nobody', async () => {
-    const onPulls = vi.fn<(open: OpenPulls[]) => void>();
+    const logins: string[][] = [];
+    const onPulls = vi.fn<(open: OpenPulls[]) => void>(() => void logins.push(service.logins()));
     const own = found(2, { updatedAt: timestamp, author: { __typename: 'User', login: 'dana-reyes', name: 'Dana Reyes' } });
-    const { get } = connected(answers([found(1)], [own, found(3, { isDraft: true })]), { onPulls });
-    await get();
+    const service = connected(answers([found(1)], [own, found(3, { isDraft: true })]), { onPulls });
+    await service.get();
     const [[[account, cli]]] = onPulls.mock.calls;
+    // Whose they are is known by then, also after the first read.
+    expect([account.viewer, logins]).toEqual(['dana-reyes', [['dana-reyes']]]);
     expect([account.by, account.prs.map(({ number }) => number), cli.by, cli.prs]).toEqual(['account', [1, 2, 3], 'cli', []]);
     expect(account.prs[1]).toMatchObject({ updatedAt: timestamp, author: { login: 'dana-reyes', name: 'Dana Reyes' } });
     // Of somebody else's it names only those that wait for the person.

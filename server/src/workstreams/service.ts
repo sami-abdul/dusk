@@ -209,7 +209,6 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
         [...accountsNow.keys()].some((tracker) => !accounts.has(tracker))) {
       return { result: { configured, workstreams: [], syncedAt: null, unavailable: [] }, cold: false, retryMs: CACHE_MS, stale: true };
     }
-    deps.onPulls?.([...results.flatMap(result => (result.status === 'fulfilled' && result.value.open) || []), github.open]);
     const workstreams: SourceWorkstream[] = [];
     const waiting: GitHubPr[] = [];
     const unreadable: Partial<Record<WorkstreamSource, number>> = {};
@@ -249,6 +248,8 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     });
     if (github.partial && !unavailable.includes('github')) unavailable.push('github');
     previousPrs = github.prs;
+    // Whoever takes them asks for the logins, which come with the same read.
+    deps.onPulls?.([...results.flatMap(result => (result.status === 'fulfilled' && result.value.open) || []), github.open]);
     // One that both name is listed once, as the account knows it. Only the GitHub CLI has the names of its teams.
     const prs = new Map(github.prs.map(pr => [pr.url, pr]));
     for (const pr of waiting) {

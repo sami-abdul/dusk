@@ -34,7 +34,7 @@ describe('what GitHub says of pull requests', () => {
       asked: [lee, { __typename: 'Team', teamName: 'Payments' }], events: [askedAt(lee, '08:10'), readyAt('08:20'), askedAt({ __typename: 'Team', teamName: 'Payments' }, '08:30'), askedAt(lee, '08:40')],
       comments: [review('COMMENTED', bot('review-bot'), '08:50')],
     })).toEqual({
-      url: 'https://github.com/northwind/shop/pull/7', repository: 'northwind/shop', number: 7, title: 'Pay by card now', branch: 'feat/change-7', state: 'open', draft: false,
+      url: 'https://github.com/northwind/shop/pull/7', repository: 'northwind/shop', number: 7, title: 'Pay by card now', branch: 'feat/change-7', commit: 'first', state: 'open', draft: false,
       author: { login: 'dana-reyes', name: 'Dana Reyes', kind: 'person' }, checks: 'running', conflict: true, decision: 'required',
       movedAt: '2026-12-24T09:00:00.000Z', mergedAt: null, closedAt: null, seenAt: SEEN, openedAt: '2026-12-24T08:00:00.000Z', readyAt: '2026-12-24T08:20:00.000Z',
       asked: [{ login: 'lee-park', name: 'Lee Park', kind: 'person', since: '2026-12-24T08:40:00.000Z' }, { login: null, name: 'Payments', kind: 'team', since: '2026-12-24T08:30:00.000Z' }],

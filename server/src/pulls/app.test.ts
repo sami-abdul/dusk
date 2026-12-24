@@ -1,10 +1,12 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import path from 'node:path';
 import { pullBuild } from '@dusk/shared/types';
 import { afterEach, expect, it, vi } from 'vitest';
 import { accountsBench } from '../__tests__/fakes/bench.js';
 import { person, pullAtGitHub, StandInGitHub } from '../__tests__/fixtures/github-pulls.js';
 import { anotherMachine, cleanup, cleanUp, dusk, listed } from '../__tests__/fixtures/linked-machine.js';
+import { EncryptedTokenStore } from '../connectors/token-store.js';
 
 afterEach(cleanUp);
 
@@ -58,6 +60,13 @@ it('asks the connected GitHub account while a page is open, and forgets what it 
   await new Promise((resolve) => page.on('response', resolve));
   await vi.waitFor(() => expect(known()).toMatchObject({ state: 'open', asked: [{ name: 'Lee Park' }] }), { timeout: 5000 });
   expect([github.questions, bench.services.strangers]).toEqual([[[7]], []]);
+
+  // Its sign-in ran out for a moment, as on a laptop that wakes up without a network. That is no Disconnect.
+  const tokens = new EncryptedTokenStore({ vaultDir: path.join(bench.root, 'connectors') });
+  tokens.setToken({ ...tokens.getToken('github')!, expiresAt: '2026-12-24T08:00:00.000Z' });
+  expect(bench.sync.linkedAccounts?.trackerAccess().github).toBeNull();
+  bench.pulls.takeBoard([]);
+  expect(known()?.asked).toHaveLength(1);
 
   await bench.disconnect('github');
   expect(known()).toBeUndefined();

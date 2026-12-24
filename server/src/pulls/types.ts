@@ -45,7 +45,7 @@ export interface PullStanding {
   /** `none`: it is known to have no tests. */
   checks: 'passing' | 'failing' | 'running' | 'none' | null;
   conflict: boolean | null;
-  /** `none`: nobody gave an opinion, and the repository wants none. */
+  /** `none`: nobody gave an opinion, and the repository wants none. As long as only T3 spoke, it says no more than the latter. */
   decision: 'approved' | 'changes' | 'required' | 'none' | null;
   /** When anything last happened on it. The end of a test and a new conflict do not count. */
   movedAt: string | null;
@@ -62,6 +62,8 @@ export interface PullSight extends PullStanding {
 export interface KnownPull extends PullStanding {
   /** What `pullBuild` makes of its address. */
   id: string;
+  /** The ID that it goes by since its repository got another name. GitHub still answers to the old one, and T3 can list both. */
+  movedTo: string | null;
   /** Null as long as GitHub was not asked, or did not answer. */
   asked: PullAsked[] | null;
   /** The newest first, one for each reviewer, and never the author's own. */

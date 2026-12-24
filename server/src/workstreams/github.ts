@@ -30,8 +30,9 @@ export interface GitHubPr {
 
 /** The open pull requests that one read of the board brought. */
 export interface OpenPulls {
-  /** Who read them: the GitHub CLI, or the account that is connected now. */
+  /** Who read them: the GitHub CLI, or the account that is connected now. `viewer` is the login of that account. */
   by: 'cli' | 'account';
+  viewer?: string | null;
   prs: GitHubPr[];
   /** Whether this one would be among them if it were open. */
   wouldHave: (pull: { repository: string; author: string | null; movedAt: string | null }) => boolean;
@@ -274,7 +275,7 @@ export async function readWaiting(ask: NonNullable<LinkedGitHub['ask']>, config:
     // A list that is full ends at the one that changed longest ago, and nobody knows what comes after it.
     const since = own.nodes.length < MOST_FOUND ? '' : theirs.at(-1)?.updatedAt ?? '~';
     return {
-      by: 'account', prs: [...pulls(asked.nodes, 'review'), ...theirs],
+      by: 'account', viewer: viewer?.login, prs: [...pulls(asked.nodes, 'review'), ...theirs],
       wouldHave: ({ author, movedAt }) => Boolean(viewer && author && normalize(author) === normalize(viewer.login)) && (movedAt ?? '') >= since,
     };
   }

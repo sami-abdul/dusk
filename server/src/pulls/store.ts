@@ -1,5 +1,5 @@
 import type { Store } from '../db.js';
-import type { PullAnswer } from './github.js';
+import type { Told } from './known-pull.js';
 import type { PullSight } from './types.js';
 
 /** What is kept of a pull request over a restart. */
@@ -8,7 +8,7 @@ export interface KeptPull {
   /** What the T3 of each machine saw, by the ID of the machine. */
   t3: Record<string, PullSight>;
   /** What GitHub said, and to whom. */
-  told: (PullAnswer & { by: string }) | null;
+  told: (Told & { by: string }) | null;
 }
 
 /** So many are kept, those that said something new last. */

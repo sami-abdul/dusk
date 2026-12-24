@@ -1378,7 +1378,11 @@ export async function createApp(opts?: {
   const knownPulls: KnownPulls = new KnownPulls({
     config, store: new PullStore(store),
     follows: (environmentId, id) => environments.followsPull(environmentId, id),
-    account: () => sync.linkedAccounts?.trackerAccess().github,
+    account: () => {
+      const accounts = sync.linkedAccounts;
+      // One whose sign-in ran out for a moment is still connected.
+      return accounts?.trackerAccess().github ?? (accounts?.linked('github') === false ? null : undefined);
+    },
     logins: () => trackerWorkstreams.logins(),
     listening: () => pages.size > 0,
     // Who brings a GitHub CLI for the board, as tests do, has no other one run beside it.

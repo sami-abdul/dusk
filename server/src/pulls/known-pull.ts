@@ -1,5 +1,9 @@
-import type { PullAnswer } from './github.js';
+import { pullBuild } from '@dusk/shared/types';
+import { addressOf, type PullAnswer } from './github.js';
 import type { KnownPull, PullPerson, PullSight } from './types.js';
+
+/** What GitHub said, and when at the latest the last commit came. A comment moves a pull request as well. */
+export type Told = PullAnswer & { commitBy: string | null };
 
 /** All that was seen of one pull request. */
 export interface Sights {
@@ -8,7 +12,7 @@ export interface Sights {
   /** From the list of open ones that the board reads. */
   board: PullSight | null;
   /** What GitHub itself said when it was asked about this one. */
-  told: PullAnswer | null;
+  told: Told | null;
 }
 
 /** GitHub starts the tests of a new commit a moment after it, and until then there are none. */
@@ -22,36 +26,50 @@ const isNamed = (one: { login: string | null; name: string | null }, by: { login
 
 /**
  * One answer out of all that was seen. What saw the later change counts more, and then what was seen later. `before` is the
- * answer until now, and `reviewerOf` says who reviews a repository by the settings file. `until` is when time alone makes
- * another answer of the same sights.
+ * answer until now, and `reviewerOf` says who reviews a repository by the settings file.
+ *
+ * `until` is when time alone makes another answer of the same sights, and `lookAt` when GitHub has to be asked again for one.
  */
 export function putTogether(
   id: string, { t3, board, told }: Sights, before: KnownPull | null,
   reviewerOf: (repository: string, author: PullPerson | null) => { login: string | null; name: string } | null, now: number,
-): { known: KnownPull; until: number } | null {
+): { known: KnownPull; until: number; lookAt: number } | null {
   const seen = [told, board, ...t3].filter((one) => one !== null);
-  // These never change. Each source writes them in its own way, and so they are always from the same one.
-  const { url, repository, number } = seen[0] ?? {};
-  if (!url || !repository || !number) return null;
+  if (!seen.length) return null;
+  // These never change. Each source writes them in its own way, and so they are always from the same one. GitHub gives the
+  // new address of a repository that got another name, which is not the one that this pull request goes by.
+  const here = addressOf(id);
+  const at = seen.find((one) => pullBuild(one.url) === id) ?? (here && { url: id.slice('pull:'.length), repository: `${here.owner}/${here.name}`, number: here.number });
+  if (!at) return null;
+  const { url, repository, number } = at;
+  const idAtGitHub = told && pullBuild(told.url);
   const author = seen.find((one) => one.author)?.author ?? null;
   const sights = [...seen].sort((a, b) => order(b.movedAt, a.movedAt) || order(b.seenAt, a.seenAt));
-  const last = <K extends keyof PullSight>(key: K): PullSight[K] | null => sights.find((one) => one[key] !== null)?.[key] ?? null;
+  const last = <K extends keyof PullSight>(key: K, of: readonly PullSight[] = sights): PullSight[K] | null => of.find((one) => one[key] !== null)?.[key] ?? null;
   const [movedAt, draft] = [last('movedAt'), last('draft')];
   // It lands once and for all. One that was only closed can open again.
   const state = sights.some((one) => one.state === 'merged') ? 'merged' : last('state');
   const over = isOver({ state });
 
-  let checks = last('checks');
-  const startedBy = Date.parse(movedAt ?? '') + TESTS_START_MS;
-  // One that had none until now has none after a comment either.
-  const isTooSoon = checks === 'none' && !over && before?.checks !== 'none' && now < startedBy;
+  // Tests and conflicts belong to a commit. Only GitHub can tell one from a comment, once it was asked about the last move.
+  const isAsked = told !== null && order(told.movedAt, movedAt) >= 0;
+  const ofCommit = isAsked ? sights.filter((one) => order(one.movedAt, told.commitBy) >= 0) : sights;
+  let checks = last('checks', ofCommit);
+  const startedBy = Date.parse((isAsked ? told.commitBy : movedAt) ?? '') + TESTS_START_MS;
+  const isTooSoon = checks === 'none' && !over && (isAsked
+    ? !ofCommit.some((one) => one.checks === 'none' && Date.parse(one.seenAt) >= startedBy)
+    : before?.checks !== 'none' && now < startedBy);
   if (isTooSoon) checks = null;
 
+  let decision = last('decision');
+  // T3 says whether the repository wants a review, and nothing of those that somebody gave without being asked.
+  if (decision === 'none') {
+    const opinion = last('decision', sights.filter((one) => one === told || one === board));
+    if (opinion === 'approved' || opinion === 'changes') decision = opinion;
+  }
   // GitHub goes on to say "changes requested" after all who wanted them were asked again. Then it waits for these.
-  const critics = told && order(told.movedAt, movedAt) >= 0 ? told.reviews.filter(({ said }) => said === 'changes') : [];
-  const isAskedAgain = critics.length > 0 && critics.every(({ login }) => told!.asked.some((one) => one.login === login));
-  const said = last('decision');
-  const decision = said === 'changes' && isAskedAgain ? 'required' : said;
+  const critics = told?.reviews.filter(({ said }) => said === 'changes') ?? [];
+  if (decision === 'changes' && critics.length && critics.every(({ login }) => told!.asked.some((one) => one.login === login))) decision = 'required';
 
   let asked = told && (over ? [] : told.asked);
   if (told && !asked?.length && !over && !draft && decision !== 'approved' && decision !== 'changes') {
@@ -60,10 +78,12 @@ export function putTogether(
   }
   return {
     known: {
-      id, url, repository, number, title: last('title'), branch: last('branch'), state, draft, author, checks, conflict: over ? null : last('conflict'), decision, movedAt,
+      id, movedTo: idAtGitHub === id ? null : idAtGitHub, url, repository, number, title: last('title'), branch: last('branch'), state, draft, author, checks,
+      conflict: over ? null : last('conflict', ofCommit), decision, movedAt,
       mergedAt: state === 'merged' ? last('mergedAt') : null, closedAt: over ? last('closedAt') : null,
       asked, reviews: told && told.reviews, rounds: told && told.rounds, openedAt: told && told.openedAt, readyAt: told && told.readyAt,
     },
-    until: isTooSoon ? startedBy : Infinity,
+    until: isTooSoon && !isAsked ? startedBy : Infinity,
+    lookAt: isTooSoon ? startedBy : Infinity,
   };
 }

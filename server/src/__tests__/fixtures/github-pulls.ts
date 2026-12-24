@@ -27,7 +27,7 @@ interface Made {
 /** One pull request as GitHub sends it. It is open, was made at 08:00 and moved at 09:00. */
 export function pullAtGitHub(number: number, { repository = 'northwind/shop', tests = 'SUCCESS', asked = [], opinions = [], comments = opinions, events = [], ...more }: Made = {}) {
   return {
-    url: `https://github.com/${repository}/pull/${number}`, number, title: `Change ${number}`, headRefName: `feat/change-${number}`, isDraft: false, state: 'OPEN',
+    url: `https://github.com/${repository}/pull/${number}`, number, title: `Change ${number}`, headRefName: `feat/change-${number}`, headRefOid: 'first', isDraft: false, state: 'OPEN',
     createdAt: day('08:00'), updatedAt: day('09:00'), mergedAt: null, closedAt: null, mergeable: 'MERGEABLE', reviewDecision: null, body: '',
     repository: { nameWithOwner: repository }, author: person('dana-reyes', 'Dana Reyes'),
     commits: nodes([{ commit: { statusCheckRollup: tests && { state: tests } } }]), reviewRequests: nodes(asked.map((requestedReviewer) => ({ requestedReviewer }))),
@@ -50,6 +50,11 @@ export class StandInGitHub {
 
   put(...pulls: ReturnType<typeof pullAtGitHub>[]): void {
     for (const one of pulls) this.pulls.set(`${one.repository.nameWithOwner}#${one.number}`.toLowerCase(), one);
+  }
+
+  /** Its repository had this name before, and GitHub still answers to that. */
+  putUnderOldName(repository: string, pull: ReturnType<typeof pullAtGitHub>): void {
+    this.pulls.set(`${repository}#${pull.number}`.toLowerCase(), pull);
   }
 
   readonly ask = async (query: string): Promise<LinkedHttpResponse | null> => {

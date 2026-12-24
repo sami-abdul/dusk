@@ -14,6 +14,8 @@ import { lineOf, momentOf, webUrl } from './words.js';
 export interface PullAnswer extends PullSight, Pick<KnownPull, 'rounds' | 'openedAt' | 'readyAt'> {
   asked: PullAsked[];
   reviews: PullReview[];
+  /** Its last commit. */
+  commit: string | null;
 }
 
 /** So many go into one question. */
@@ -46,7 +48,7 @@ export function questionAbout(pulls: readonly PullAddress[], withTeams = false):
   fragment reviewer on RequestedReviewer { __typename ... on User { login name } ... on Mannequin { login name } ... on Bot { login } ${withTeams ? TEAM : ''} }
   fragment said on PullRequestReview { state submittedAt url author { ...who } }
   fragment pull on PullRequest {
-    url number title headRefName isDraft state createdAt updatedAt mergedAt closedAt mergeable reviewDecision body
+    url number title headRefName headRefOid isDraft state createdAt updatedAt mergedAt closedAt mergeable reviewDecision body
     repository { nameWithOwner }
     author { ...who }
     commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
@@ -109,7 +111,7 @@ function read(raw: unknown, seenAt: string): PullAnswer | null {
   const draft = pull.isDraft === true;
   return {
     url, number, repository, state, draft, author, reviews, openedAt, seenAt,
-    title: lineOf(str(pull.title)), branch: str(pull.headRefName),
+    title: lineOf(str(pull.title)), branch: str(pull.headRefName), commit: str(pull.headRefOid),
     checks: checksOf(nodes(pull.commits).map(({ commit }) => rec(commit).statusCheckRollup)[0]),
     conflict: pull.mergeable === 'CONFLICTING' ? true : pull.mergeable === 'MERGEABLE' ? false : null,
     decision: decisionOf(pull.reviewDecision, reviews.map(({ said }) => said)),

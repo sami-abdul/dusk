@@ -118,15 +118,84 @@ describe('what is known of a pull request', () => {
     expect(of(7)).toMatchObject({ state: 'merged', movedAt: at('09:21') });
   });
 
-  it('believes that it has no tests only once they had time to start', async () => {
-    const { pulls, of, settle } = bench(new StandInGitHub(pullAtGitHub(7, { updatedAt: at('09:28'), tests: null })));
+  it('believes that a commit has no tests only when somebody looked five minutes after it', async () => {
+    const github = new StandInGitHub(pullAtGitHub(7, { updatedAt: at('09:28'), tests: null }));
+    const { pulls, of, settle } = bench(github);
+    const t3Saw = (time: string) => pulls.hear('studio', sights(sight(7, { checks: 'none', movedAt: at(time), seenAt: at(time) })));
+    t3Saw('09:28');
+    of(7);
+    await settle(2 * MINUTE_MS);
+    expect(of(7)?.checks).toBeNull();
+    await settle(MINUTE_MS + 1_000);
+    expect([of(7)?.checks, github.questions.length]).toEqual(['none', 2]);
+    // A comment starts none.
+    github.put(pullAtGitHub(7, { updatedAt: at('09:40'), tests: null }));
+    await settle(8 * MINUTE_MS);
+    t3Saw('09:40');
+    expect(of(7)?.checks).toBe('none');
+    await settle(MINUTE_MS);
+    expect([of(7)?.checks, github.questions.length]).toEqual(['none', 3]);
+    // The next commit can.
+    github.put(pullAtGitHub(7, { updatedAt: at('09:43'), tests: null, headRefOid: 'second' }));
+    await settle(MINUTE_MS);
+    t3Saw('09:43');
+    await settle(MINUTE_MS);
+    expect(of(7)?.checks).toBeNull();
+    github.put(pullAtGitHub(7, { updatedAt: at('09:43'), tests: 'FAILURE', headRefOid: 'second' }));
+    await settle(5 * MINUTE_MS);
+    expect(of(7)?.checks).toBe('failing');
+  });
+
+  it('does not take time that passed for a look at the tests', async () => {
+    const { pulls, isOpen, of, settle } = bench(new StandInGitHub(pullAtGitHub(7, { updatedAt: at('09:28'), tests: null })));
+    of(7);
+    await settle();
+    isOpen.page = false;
+    await settle(10 * MINUTE_MS);
+    // T3 sees a conflict, and cannot say how the tests stand.
+    pulls.hear('studio', sights(sight(7, { checks: null, conflict: true, movedAt: at('09:28'), seenAt: at('09:40') })));
+    expect(of(7)).toMatchObject({ checks: null, conflict: true });
+  });
+
+  it('takes the word of T3 for it when nobody can ask GitHub', async () => {
+    const { pulls, connect, of, settle } = bench(new StandInGitHub());
+    connect(null);
     pulls.hear('studio', sights(sight(7, { checks: 'none', movedAt: at('09:28'), seenAt: at('09:29') })));
     expect(of(7)?.checks).toBeNull();
     await settle(3 * MINUTE_MS);
     expect(of(7)?.checks).toBe('none');
-    // A comment starts none.
-    pulls.hear('studio', sights(sight(7, { checks: 'none', movedAt: at('09:33'), seenAt: at('09:33') })));
-    expect(of(7)?.checks).toBe('none');
+  });
+
+  it('does not take the conflict of an old commit for one of the new', async () => {
+    const github = new StandInGitHub(pullAtGitHub(7, { updatedAt: at('09:10'), mergeable: 'UNKNOWN', headRefOid: 'second' }));
+    const { pulls, of, settle } = bench(github);
+    pulls.hear('studio', sights(sight(7, { conflict: true })));
+    expect(of(7)?.conflict).toBe(true);
+    await settle();
+    expect(of(7)?.conflict).toBeNull();
+    // GitHub works it out once it was asked.
+    github.put(pullAtGitHub(7, { updatedAt: at('09:10'), mergeable: 'CONFLICTING', headRefOid: 'second' }));
+    await settle(MINUTE_MS);
+    expect([of(7)?.conflict, github.questions.length]).toEqual([true, 2]);
+    // A comment repairs none, also when GitHub has to work it out again.
+    github.put(pullAtGitHub(7, { updatedAt: at('09:32'), mergeable: 'UNKNOWN', headRefOid: 'second' }));
+    pulls.hear('laptop', sights(sight(7, { conflict: true, movedAt: at('09:10'), seenAt: at('09:31') })));
+    pulls.hear('studio', sights(sight(7, { conflict: null, movedAt: at('09:32'), seenAt: at('09:32') })));
+    await settle(10 * MINUTE_MS);
+    expect(of(7)?.conflict).toBe(true);
+    expect(github.questions.length).toBeLessThanOrEqual(6);
+  });
+
+  it('keeps what somebody said where the repository wants no review', async () => {
+    const github = new StandInGitHub(pullAtGitHub(7, { opinions: [review('CHANGES_REQUESTED', person('lee-park'), '08:40')] }), pullAtGitHub(8, { opinions: [review('APPROVED', person('lee-park'), '08:40')] }), pullAtGitHub(9));
+    const { pulls, settle } = bench(github);
+    const ids = [7, 8, 9].map((number) => idOf(number));
+    pulls.hear('studio', sights(...[7, 8, 9].map((number) => sight(number))));
+    pulls.known(ids);
+    await settle();
+    // T3 looks again, and only knows that none is wanted.
+    pulls.hear('studio', sights(...[7, 8, 9].map((number) => sight(number, { checks: 'failing', seenAt: at('09:32') }))));
+    expect([...pulls.known(ids).values()].map(({ checks, decision }) => [checks, decision])).toEqual([['failing', 'changes'], ['failing', 'approved'], ['failing', 'none']]);
   });
 
   it('waits for a review again once those who wanted changes were asked again', async () => {
@@ -142,6 +211,23 @@ describe('what is known of a pull request', () => {
     pulls.hear('studio', sights(sight(7, { decision: 'changes', movedAt: at('09:31'), seenAt: at('09:32') })));
     await settle(MINUTE_MS);
     expect(of(7)).toMatchObject({ decision: 'required', asked: [{ name: 'Lee Park', since: at('09:31') }] });
+    // A comment changes nothing of that, though T3 sees it before GitHub is asked again.
+    pulls.hear('studio', sights(sight(7, { decision: 'changes', movedAt: at('09:33'), seenAt: at('09:33') })));
+    expect(of(7)).toMatchObject({ decision: 'required', movedAt: at('09:33') });
+  });
+
+  it('goes by the address that it was asked for when the repository has another name now', async () => {
+    const github = new StandInGitHub();
+    github.putUnderOldName('northwind/shop', pullAtGitHub(7, { repository: 'northwind/store' }));
+    github.putUnderOldName('northwind/shop', pullAtGitHub(8, { repository: 'northwind/store' }));
+    const { pulls, of, settle } = bench(github);
+    pulls.hear('studio', sights(sight(7, { url: 'https://github.com/Northwind/Shop/pull/7', repository: 'Northwind/Shop' })));
+    expect(of(7)?.movedTo).toBeNull();
+    of(8);
+    await settle();
+    expect(of(7)).toMatchObject({ id: idOf(7), url: 'https://github.com/Northwind/Shop/pull/7', repository: 'Northwind/Shop', movedTo: idOf(7, 'northwind/store'), openedAt: at('08:00') });
+    // T3 never spoke of the other one.
+    expect(of(8)).toMatchObject({ id: idOf(8), url: urlOf(8), repository: 'northwind/shop', number: 8, movedTo: idOf(8, 'northwind/store') });
   });
 
   it('counts the reviewer of the settings file as asked when nobody else is', async () => {
@@ -246,6 +332,14 @@ describe('how often GitHub is asked', () => {
     expect([github.questions.length, of(7)?.reviews?.[0].said]).toEqual([2, 'approved']);
   });
 
+  it('asks only a few times more when GitHub does not work out whether there is a conflict', async () => {
+    const github = new StandInGitHub(pullAtGitHub(7, { mergeable: 'UNKNOWN' }));
+    const { of, settle } = bench(github);
+    of(7);
+    await settle(14 * MINUTE_MS);
+    expect([of(7)?.conflict, github.questions.length]).toEqual([null, 4]);
+  });
+
   it('looks after a quarter of an hour at an open one that nobody else looks at, and sooner while its tests run', async () => {
     const github = new StandInGitHub(pullAtGitHub(7), pullAtGitHub(8));
     const { pulls, settle } = bench(github, { follows: (_machine, id) => id === idOf(8) });
@@ -333,6 +427,17 @@ describe('whom GitHub answers', () => {
     expect([ghApi.mock.calls.length, github.questions, of(7)?.state]).toEqual([1, [[7]], 'open']);
   });
 
+  it('asks the account about one that the login of the GitHub CLI may not see', async () => {
+    const [cli, account] = [new StandInGitHub(), new StandInGitHub(pullAtGitHub(7))];
+    const { pulls, of, settle } = bench(account, { config: named, ghApi: (_path, _signal, query) => cli.ask(query!) });
+    pulls.known([idOf(7), idOf(8)]);
+    await settle(2_000);
+    expect([of(7)?.state, of(8), cli.questions, account.questions]).toEqual(['open', undefined, [[7, 8]], [[7, 8]]]);
+    // From then on it asks the one that can, and about the other one again after an hour.
+    await settle(61 * MINUTE_MS);
+    expect([cli.questions.slice(1), account.questions.slice(1).flat().filter((number) => number === 8)]).toEqual([[[8]], [8]]);
+  });
+
   it('forgets what an account said once it is disconnected, and drops what it says after that', async () => {
     const github = new StandInGitHub(pullAtGitHub(7), pullAtGitHub(8));
     const { pulls, news, db, connect, of, settle } = bench(github);
@@ -372,6 +477,23 @@ describe('whom GitHub answers', () => {
     expect(warn.mock.calls).toEqual([[{ reason: 'answered with HTTP 502', pulls: 50 }]]);
     await settle(MINUTE_MS);
     expect(github.questions.map((one) => one.length)).toEqual([50, 25, 25]);
+  });
+
+  it('leaves one alone for longer each time when GitHub has trouble with it only', async () => {
+    const github = new StandInGitHub(pullAtGitHub(7), pullAtGitHub(8));
+    const { pulls, of, settle } = bench(github);
+    const trouble = (query: string) => ({ status: 200, body: { data: Object.fromEntries([...query.matchAll(/(p\d+): repository[^)]*\) \{ pullRequest\(number: (\d+)/g)].map(([, alias, number]) => [alias, { pullRequest: number === '8' ? null : pullAtGitHub(Number(number)) }])), errors: [{ message: 'Something went wrong while executing your query.' }] } });
+    github.instead = () => trouble(github.queries.at(-1)!);
+    pulls.known([idOf(7), idOf(8)]);
+    await settle();
+    expect([of(7)?.state, of(8)]).toEqual(['open', undefined]);
+    for (let i = 0; i < 360; i++) {
+      github.instead = () => trouble(github.queries.at(-1)!);
+      await settle(10_000);
+    }
+    const asked = github.questions.flat().filter((number) => number === 8).length;
+    expect(asked).toBeGreaterThan(4);
+    expect(asked).toBeLessThan(12);
   });
 
   it('leaves GitHub alone as long as it asks to be, and when few questions are left', async () => {
