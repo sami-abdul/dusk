@@ -664,7 +664,8 @@ describe('items that come without what Dusk needs', () => {
     await sync();
     const words = `${NAMES[id]} sent an answer that could not be read. Dusk tries again by itself. If this stays, disconnect ${NAMES[id]}, then connect it with a key.`;
     expect(await line()).toEqual({ state: 'failed', line: words });
-    expect(check(id)).toMatchObject({ state: 'degraded' });
+    // Health has the same words from the first failed read on.
+    expect(check(id)).toMatchObject({ state: 'degraded', detail: words });
     expect([cards(), keys(id)]).toEqual(before);
   });
 

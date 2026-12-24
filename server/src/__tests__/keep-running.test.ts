@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,8 +38,22 @@ function scratch(built = true, waitSeconds = 30) {
   mkdirSync(bin);
   const log = path.join(dir, 'calls.log');
   const systemctl = path.join(bin, 'systemctl');
-  writeFileSync(systemctl, `#!/bin/sh\necho "systemctl $*" >> '${log}'\nexit 0\n`);
+  // With this file systemd stops nothing, and says of the service what stands in the file.
+  const stays = path.join(dir, 'stays');
+  writeFileSync(systemctl, [
+    '#!/bin/sh',
+    `echo "systemctl $*" >> '${log}'`,
+    `[ -e '${stays}' ] || exit 0`,
+    'case "$2" in',
+    "  show-environment | disable | daemon-reload) echo 'Failed to connect to bus' >&2; exit 1 ;;",
+    `  is-active) cat '${stays}' ;;`,
+    'esac',
+    '',
+  ].join('\n'));
   chmodSync(systemctl, 0o755);
+  // Without this folder systemd runs nothing for this account.
+  const systemd = path.join(dir, 'systemd');
+  mkdirSync(systemd);
   // A fake launchd with one label. The file \`loaded\` holds the plist the label was loaded from, and
   // \`print\` reports it as the real one does; with no such file it answers that no job is loaded.
   const loaded = path.join(dir, 'loaded');
@@ -87,6 +101,7 @@ function scratch(built = true, waitSeconds = 30) {
           KEEP_RUNNING_OS: os,
           KEEP_RUNNING_SYSTEMCTL: path.join(bin, 'systemctl'),
           KEEP_RUNNING_LAUNCHCTL: path.join(bin, 'launchctl'),
+          KEEP_RUNNING_SYSTEMD: systemd,
           KEEP_RUNNING_WAIT: String(waitSeconds),
         },
       });
@@ -97,7 +112,7 @@ function scratch(built = true, waitSeconds = 30) {
     }
   };
   const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
-  return { checkout, home, tools, run, runIn, calls, loaded, more, bootoutFails, printFails, bootoutCode, lingers, notReady, state };
+  return { checkout, home, tools, run, runIn, calls, loaded, more, bootoutFails, printFails, bootoutCode, lingers, notReady, state, stays, systemd };
 }
 
 describe('Keeping Dusk running', () => {
@@ -113,6 +128,7 @@ describe('Keeping Dusk running', () => {
     expect(body).toContain('Restart=always');
     expect(body).toContain('WantedBy=default.target');
     expect(s.calls()).toEqual([
+      'systemctl --user show-environment',
       'systemctl --user daemon-reload',
       'systemctl --user enable command-inbox.service',
       'systemctl --user restart command-inbox.service',
@@ -141,6 +157,21 @@ describe('Keeping Dusk running', () => {
     expect(s.calls().at(-1)).toMatch(/^launchctl bootstrap gui\/\d+ .*dusk-test\.plist$/);
     expect(s.run('Darwin', 'uninstall', '--name', 'dusk-test').code).toBe(0);
     expect(existsSync(plist)).toBe(false);
+  });
+
+  it.each([['Linux', '.config/systemd/user'], ['Darwin', 'Library/LaunchAgents']] as const)('stops until it is started again on %s', (os, folder) => {
+    const s = scratch();
+    const services = () => readdirSync(path.join(s.home, folder));
+    expect(s.run(os, 'start')).toMatchObject({ code: 0, out: expect.stringContaining(' and starts when you log in.') });
+    expect(services()).toHaveLength(1);
+    expect(s.run(os, 'stop')).toEqual({
+      code: 0,
+      out: `${BRAND.name} is stopped, and stays off when you log in. Your inbox stays as it is. To start it again, run: sh "${realpathSync(s.checkout)}/scripts/keep-running.sh" start\n`,
+    });
+    // Without its file no login starts it.
+    expect(services()).toEqual([]);
+    expect(s.run(os, 'status').out).toBe(`No command-inbox service is installed, so ${BRAND.name} does not start by itself. ` +
+      `To start it now and at every login, run: sh "${realpathSync(s.checkout)}/scripts/keep-running.sh" start\n`);
   });
 
   it('says on macOS when the Node.js the service starts with is gone', () => {
@@ -304,6 +335,54 @@ describe('Keeping Dusk running', () => {
     },
   );
 
+  it.each(['Darwin', 'Linux'] as const)('does not say on %s that it is stopped while a copy in a terminal goes on', (system) => {
+    const s = scratch();
+    expect(s.run(system, 'start').code).toBe(0);
+    const data = path.join(s.checkout, 'data');
+    mkdirSync(data);
+    writeFileSync(path.join(data, 'running.json'), JSON.stringify({ pid: process.pid, url: 'http://127.0.0.1:8470', build: null, parent: process.ppid }));
+    const stopped = s.run(system, 'stop');
+    expect(stopped.code).toBe(0);
+    expect(stopped.out).toContain(`${BRAND.name} no longer starts when you log in, but it still runs in a terminal now. Press Ctrl+C there to stop it.`);
+    expect(stopped.out).not.toContain('is stopped');
+    expect(s.run(system, 'stop').out).toBe(`No command-inbox service is installed. If ${BRAND.name} runs in a terminal, press Ctrl+C there to stop it.\n`);
+  });
+
+  // Without a session of its own, as after su, systemctl reaches nothing and says no word on the service.
+  it.each([['', true], ['active', true], ['activating', true], ['inactive', false], ['failed', false]])(
+    'takes the service away on Linux only when systemd stopped it or says that it is off: "%s"',
+    (word, goesOn) => {
+      const s = scratch();
+      s.run('Linux', 'start');
+      writeFileSync(s.stays, word);
+      const stopped = s.run('Linux', 'stop');
+      expect(existsSync(path.join(s.home, '.config/systemd/user/command-inbox.service'))).toBe(goesOn);
+      expect(stopped.code).toBe(goesOn ? 1 : 0);
+      expect(stopped.out).toContain(goesOn
+        ? `Failed to connect to bus\nsystemd did not stop ${BRAND.name}, for the reason above. If you came to this account with su or sudo, log in to it directly. Then run: sh `
+        : `${BRAND.name} is stopped, and stays off when you log in.`);
+    },
+  );
+
+  // The other commands ask systemd about each service file, so one that nothing can start would stop them all.
+  it('leaves no service file on a Linux without systemd', () => {
+    const s = scratch();
+    const units = () => readdirSync(path.join(s.home, '.config/systemd/user'));
+    expect(s.run('Linux', 'start').code).toBe(0);
+    // WSL can switch systemd off, with the file still there.
+    rmSync(s.systemd, { recursive: true });
+    writeFileSync(s.stays, '');
+    expect(s.run('Linux', 'stop').code).toBe(0);
+    expect(units()).toEqual([]);
+    const at = `sh "${realpathSync(s.checkout)}/scripts/`;
+    expect(s.run('Linux', 'start')).toEqual({
+      code: 1,
+      out: `Failed to connect to bus\n${BRAND.name} cannot start by itself here, for the reason above. To run it in this terminal, run: ${at}start.sh"\n` +
+        `If you came to this account with su or sudo, log in to it directly. Then run: ${at}keep-running.sh" start\n`,
+    });
+    expect(units()).toEqual([]);
+  });
+
   it('says what launchd said, and what to do, when the job never loads', () => {
     const s = scratch(true, 1);
     writeFileSync(s.notReady, '99');
@@ -389,21 +468,21 @@ describe('Keeping Dusk running', () => {
   it('names a command the way it works in every folder', () => {
     const s = scratch();
     const home = realpathSync(s.home);
-    const next = (folder: string, cwd: string) => /Run: (.+)\n/.exec(execFileSync('sh', [path.join(folder, 'scripts', 'keep-running.sh'), 'status'], {
+    const next = (folder: string, cwd: string) => / run: (.+)\n/.exec(execFileSync('sh', [path.join(folder, 'scripts', 'keep-running.sh'), 'status'], {
       cwd, encoding: 'utf8', env: { HOME: home, PATH: '/usr/bin:/bin', KEEP_RUNNING_OS: 'Linux' },
     }))![1];
     const checkout = realpathSync(s.checkout);
-    expect(next(checkout, checkout)).toBe(`sh "${checkout}/scripts/keep-running.sh" install`);
+    expect(next(checkout, checkout)).toBe(`sh "${checkout}/scripts/keep-running.sh" start`);
     renameSync(checkout, path.join(home, 'dusk'));
-    expect(next(path.join(home, 'dusk'), '/')).toBe('sh ~/dusk/scripts/keep-running.sh install');
+    expect(next(path.join(home, 'dusk'), '/')).toBe('sh ~/dusk/scripts/keep-running.sh start');
     // A shell reads the same folder in it, whatever its name, and the other scripts print it the same.
     let folder = path.join(home, 'dusk');
     for (const name of ['my $apps & "x"', `it's $mine, "x" \\ and new!`]) {
       const odd = path.join(home, name);
       renameSync(folder, odd);
       folder = odd;
-      expect(next(odd, '/')).toBe(command(odd, 'keep-running.sh install'));
-      const typed = next(odd, '/')!.replace(/^sh (.+) install$/, 'printf %s $1');
+      expect(next(odd, '/')).toBe(command(odd, 'keep-running.sh start'));
+      const typed = next(odd, '/')!.replace(/^sh (.+) start$/, 'printf %s $1');
       expect(execFileSync('sh', ['-c', typed], { encoding: 'utf8' })).toBe(path.join(odd, 'scripts', 'keep-running.sh'));
     }
     // A terminal takes ! for an earlier command, also in double quotes.

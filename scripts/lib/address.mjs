@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { rightsProblem } from './make.mjs';
 import { again, APP, command, ROOT, systemProblem, userProblem } from './product.mjs';
-import { howItRuns, lastWords, letGo, opensAt, readNote, start, stop, waitUntilItAnswers } from './running.mjs';
+import { howItRuns, howToStart, lastWords, letGo, opensAt, readNote, start, stop, waitUntilItAnswers } from './running.mjs';
 import { address as listens, saveSettings } from './settings.mjs';
 import { tail } from './shell.mjs';
 import { helpOf, main, options, say, step, Stop, stopped, toTheEnd } from './talk.mjs';
@@ -36,7 +36,7 @@ async function tell(p, address) {
   // Ctrl+C until here says that nothing was changed.
   stopped.throwIfAborted();
   const file = saveSettings({ tailscaleUrl: address });
-  if (!runner) return say(`${APP} opens at ${address} as soon as it runs. Start it with: ${command(p.root, 'start.sh')}`);
+  if (!runner) return say(`${APP} opens at ${address} as soon as it runs. ${await howToStart(p.root)}`);
   let at;
   try {
     at = await toTheEnd(() => step(`Starting ${APP} again`, async () => {

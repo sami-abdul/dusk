@@ -289,7 +289,7 @@ export default async function run(report, { repo, out, home, temp }) {
 
   let place = folder;
   /** The README's command that runs that script, for the folder it is in now. */
-  const leaving = (script) => there(text.commandsOf(`Start over, move or remove ${APP}`).flat().find((command) => command.includes(script)), place);
+  const leaving = (script) => there(text.commandsOf(`Stop, start over, move or remove ${APP}`).flat().find((command) => command.includes(script)), place);
   let last;
   await report.point('Move it to another folder', async () => {
     last = await holding();

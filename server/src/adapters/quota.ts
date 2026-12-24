@@ -37,7 +37,12 @@ function readLastLine(filePath: string, maxBytes = 65536): string | null {
   }
 }
 
-/** Reads the usage and host checks that the `wattson-t3` kit writes to `wattsonDir`. */
+/**
+ * Reads what the `wattson-t3` kit writes in its folder: how much of each plan is used in
+ * `usage/readings.jsonl`, the order agents use the plans in from `usage/routing.json`, and its checks of
+ * this computer in `health/latest.json`. The setting `wattsonDir` names the folder, by default
+ * `~/.config/wattson-t3`.
+ */
 export function createQuotaAdapter(config: Pick<RuntimeConfig, 'wattsonDir'>): QuotaAdapter {
   // An empty setting means the host has no kit. Joining it would point at the working directory.
   const inKit = (...parts: string[]) => (config.wattsonDir ? path.join(config.wattsonDir, ...parts) : '');
