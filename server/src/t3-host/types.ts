@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { readQuestions } from '@dusk/shared/t3-asks';
+import type { CardSignIn, SignInField, SignInWords } from '@dusk/shared/t3-sign-ins';
 import {
   ROUTE_KINDS, type EnvironmentPatch, type EnvironmentRoute, type HostStatus, type PairRequest, type RouteHealth,
   type RouteKind, type T3Environment,
@@ -9,8 +10,9 @@ import {
   environmentIdSchema, environmentNameSchema, environmentPatchSchema, environmentRouteSchema, machineKindSchema,
   pairingCredentialSchema, pairRequestSchema, routeKindSchema, t3EnvironmentSchema,
 } from '@dusk/shared/schemas';
-import { shortTitle } from '../long-texts.js';
+import { cutText, readableText, shortTitle } from '../long-texts.js';
 import type { T3ProviderLimits } from './provider-limits.js';
+import { codeIn, withoutCodes } from './sign-ins.js';
 
 // The records the browser sees are shared contracts (`@dusk/shared`). The rest of this file models
 // T3's own protocol, which only the server speaks.
@@ -209,6 +211,47 @@ export const questionItem = z.object({
 }).transform(({ id, requestId, questions, status, questionAnswer }) => ({
   id, requestId, questions, status: status ?? null, answers: questionAnswer?.answers ?? null }));
 export type QuestionItem = z.infer<typeof questionItem>;
+const signInField = z.object({
+  name: z.string().min(1), label: z.string(), placeholder: z.string().nullish(), secret: z.boolean().nullish(), optional: z.boolean().nullish(),
+}).transform(({ name, label, placeholder, secret, optional }): SignInField => (
+  { name, label: hide(label.trim()) || name, placeholder: hide(placeholder?.trim() ?? '') || null, isHidden: secret !== false, isOptional: optional === true }));
+const maybeText = z.string().nullish().catch(null);
+const askedFor = {
+  id: threadId, runId: maybeText, reason: z.string().catch(''), url: maybeText, startedAt: maybeText, updatedAt: maybeText, completedAt: maybeText,
+};
+/** A page that a browser can open, and that does not hide behind the name of another one. A reader can have hidden a part of its address. */
+function pageOf(raw: string): string | null {
+  const url = raw.length <= 8_192 && !raw.includes('[masked:') && URL.canParse(raw) ? new URL(raw) : null;
+  return url && /^https?:$/.test(url.protocol) && !url.username && !url.password ? url.href : null;
+}
+/**
+ * The entry with a sign-in, a key or a password that an agent asks for, or with a machine that T3 asks to connect. T3's
+ * list names it by its own ID, and T3 keeps no request of it.
+ */
+export const signInItem = z.discriminatedUnion('type', [
+  z.object({ ...askedFor, type: z.literal('secret_request'), secretStatus: z.string(), label: z.string(), placeholder: maybeText, fields: z.unknown() }),
+  z.object({ ...askedFor, type: z.literal('link_request'), linkStatus: z.string(), label: maybeText, hint: maybeText,
+    /** How much the agent wants to be allowed there. T3 has it chosen already in the window that asks for the link. */
+    requestedAccess: maybeText }),
+]).transform((item): SignIn => {
+  const url = item.url ? pageOf(item.url.trim()) : null;
+  const reason = hide(readableText(item.reason).trim());
+  const isSecret = item.type === 'secret_request';
+  const code = isSecret ? codeIn(`${reason}\n${item.label}`) : null;
+  const label = withoutCodes(hide(cutText(((isSecret ? item.label : item.label ?? item.hint) ?? '').trim(), 300)), code, url);
+  const one = isSecret ? [{ name: null, label, placeholder: hide(item.placeholder?.trim() ?? '') || null, isHidden: true, isOptional: false }] : [];
+  const fields = isSecret && item.fields != null ? z.array(signInField).min(1).max(50).safeParse(item.fields).data : one;
+  const isHidden = [reason, label, ...(fields ?? []).flatMap((field) => [field.label, field.placeholder])].some((text) => text?.includes('[masked:'));
+  const isWhole = (!item.url || url !== null) && fields !== undefined && !isHidden && (item.type === 'secret_request' || !item.requestedAccess);
+  return {
+    id: item.id, kind: isSecret ? 'secret' : 'machine', label, state: isSecret ? item.secretStatus : item.linkStatus, runId: item.runId ?? null,
+    askedAt: item.startedAt ?? item.updatedAt ?? '', endedAt: item.completedAt ?? null, words: { reason, url, code, fields: fields ?? [], isWhole },
+  };
+});
+/** Such a request as T3 has it. `state` is `pending` while it waits, and then says how it ended. */
+export type SignIn = Pick<CardSignIn, 'id' | 'kind' | 'label'> & {
+  words: SignInWords; state: string; runId: string | null; askedAt: string; endedAt: string | null;
+};
 export const run = z.object({
   id: threadId, status: z.string(), startedAt: z.string().nullish(), completedAt: z.string().nullish(),
   /** The message that started the run. T3 lists it after it stopped sending the message itself. */
@@ -241,16 +284,17 @@ export const projection = z.object({
 });
 export type Projection = z.infer<typeof projection>;
 /**
- * A thread for who begins to follow it. Of all its entries only what went wrong is read here, and the words of the
- * questions. A window always has those that wait.
+ * A thread for who begins to follow it. Of all its entries only what went wrong is read here, and what asks a person:
+ * the words of the questions and of the sign-ins. A window always has those that wait.
  */
 export const followed = projection.extend({
   turnItems: z.array(z.unknown()).transform((items) => {
     // The agent's own steps are thousands in a long thread, and trying to read one as something else takes its time.
-    const ofType = (type: string) => items.filter((one) => (one as { type?: unknown } | null)?.type === type);
+    const ofType = (...types: string[]) => items.filter((one) => types.includes(String((one as { type?: unknown } | null)?.type)));
     return {
       wrong: ofType('error').flatMap((one) => failure.safeParse(one).data ?? []),
       questions: ofType('user_input_request').flatMap((one) => questionItem.safeParse(one).data ?? []),
+      signIns: ofType('secret_request', 'link_request').flatMap((one) => signInItem.safeParse(one).data ?? []),
     };
   }).optional().catch(undefined),
 });
@@ -297,6 +341,7 @@ export const streamEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('message.updated'), threadId, message }),
   z.object({ type: z.literal('runtime-request.updated'), threadId, request: runtimeRequest, sequence }),
   z.object({ type: z.literal('question.updated'), threadId, item: z.custom<QuestionItem>() }),
+  z.object({ type: z.literal('sign-in.updated'), threadId, item: z.custom<SignIn>(), sequence }),
   z.object({ type: z.literal('run.updated'), threadId, run, sequence }),
   z.object({ type: z.literal('queue.updated'), threadId, run }),
   z.object({ type: z.literal('failure.updated'), threadId, failure }),

@@ -91,7 +91,7 @@ export const tasksWith = (query: string, tasks: readonly FoundTask[]) => tasks.f
 export const pullsWith = (query: string, pulls: readonly TrackerPullRequest[]) => pulls.filter((pull) => holds(searchWords(query), pullTexts(pull)));
 
 /** What a workstream holds beyond its row, once it is read. */
-export type WorkInside = Pick<FoundWorkstreamDetail, 'tasks' | 'pullRequests'>;
+export type WorkInside = Pick<FoundWorkstreamDetail, 'tasks' | 'pullRequests'> & Partial<Pick<FoundWorkstreamDetail, 'waits'>>;
 
 /** Null when the words stand nowhere in it. */
 function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[], inside: WorkInside | undefined): WorkHit | null {
@@ -101,7 +101,9 @@ function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[
   const behind = [row.context, row.about, ...row.places.map(({ name }) => name)];
   const tasks = inside?.tasks ?? [];
   const pulls = inside?.pullRequests ?? [];
-  if (!holds(words, [...seen, ...behind, ...tasks.flatMap(taskTexts), ...pulls.flatMap(pullTexts)])) return null;
+  // A pull request may know its reviewer by login only. These have the name that the page shows.
+  const waits = inside?.waits?.filter(({ on }) => on !== 'you') ?? [];
+  if (!holds(words, [...seen, ...behind, ...tasks.flatMap(taskTexts), ...pulls.flatMap(pullTexts), ...waits.map(({ on }) => on)])) return null;
   // The thing that explains it best: one that holds every word the row does not show
   const missing = words.filter((word) => !holds([word], seen));
   if (row.context && holds(missing, [row.context])) return { row, found: { kind: 'context', ref: null, text: partWith(missing, row.context) } };
@@ -110,7 +112,9 @@ function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[
   const pull = pulls.find((one) => holds(missing, pullTexts(one)));
   if (pull) return { row, found: { kind: 'pull_request', ref: `#${pull.number}`, text: pull.title } };
   const place = row.places.find(({ name }) => holds(missing, [name]));
-  return { row, found: place ? { kind: 'place', ref: null, text: place.name } : null };
+  if (place) return { row, found: { kind: 'place', ref: null, text: place.name } };
+  const wait = waits.find(({ on, text, ref }) => holds(missing, [on, text, ref]));
+  return { row, found: wait ? { kind: wait.kind === 'review' ? 'pull_request' : 'task', ref: wait.ref, text: wait.text } : null };
 }
 
 export interface ListedWork {

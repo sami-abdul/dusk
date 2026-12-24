@@ -9,8 +9,8 @@ import { socketOptions } from './address.js';
 import { authorization, requestJson, socketUrl, type Target } from './transport.js';
 import {
   AuthError, HostError, UnknownOutcome, dispatchPayload, failure, followed, message, newThreadSettings, notGiven, project, projection,
-  provider, questionItem, run, runtimeRequest, sequence, shellThread, threadId, threadPart, type AuthSession, type Dispatch,
-  type NewThreadSettings, type ShellThread, type StreamEvent,
+  provider, questionItem, run, runtimeRequest, sequence, shellThread, signInItem, threadId, threadPart, type AuthSession, type Dispatch,
+  type NewThreadSettings, type ShellThread, type SignIn, type StreamEvent,
 } from './types.js';
 
 interface Options {
@@ -68,8 +68,8 @@ const BEHIND_THE_SCENES = new Set([
   'checkpoint-scope.created', 'checkpoint.captured',
 ]);
 const step = z.object({ type: z.string(), status: z.string() });
-/** The steps in which an agent asks a person through T3 itself. Of a sign-in, T3 says nothing else on the thread. */
-const REQUEST_STEPS = new Set(['secret_request', 'user_input_request', 'approval_request']);
+/** The steps in which T3 itself asks a person. Of a sign-in, or of a machine to connect, it says nothing else on the thread. */
+const REQUEST_STEPS = new Set(['secret_request', 'link_request', 'user_input_request', 'approval_request']);
 /** T3 cannot be asked now, so nothing was read or sent. */
 export const offline = () => new HostError('T3 is not answering right now.', 503);
 const READ_AGAIN_MS = [5_000, 15_000];
@@ -612,6 +612,8 @@ export class RpcClient {
       if (wrong) return { type: 'failure.updated', threadId: id, failure: wrong };
       const item = questionItem.safeParse(payload).data;
       if (item) return { type: 'question.updated', threadId: id, item };
+      const signIn = signInItem.safeParse(payload).data;
+      if (signIn) return { type: 'sign-in.updated', threadId: id, item: signIn, sequence };
       const update = step.safeParse(payload).data;
       // Of the agent's steps only its messages show, and the text of one that it still writes comes as the message itself.
       if (update?.type === 'user_message' || (update?.type === 'assistant_message' && update.status !== 'running')) {
@@ -741,6 +743,12 @@ export class RpcClient {
       itemId && this.call('orchestration.getTurnItem', { threadId: thread, itemId }, { waits: SLOW_WAITS }),
     ]);
     return { live: projection.parse(live), item: itemId ? questionItem.safeParse(z.object({ item: z.unknown() }).parse(entry).item).data ?? null : null };
+  }
+
+  /** What T3 has just now of a sign-in that it asks for, or null when it has none by that ID. */
+  async signIn(id: string, itemId: string): Promise<SignIn | null> {
+    const entry = await this.call('orchestration.getTurnItem', { threadId: threadId.parse(id), itemId }, { waits: SLOW_WAITS });
+    return signInItem.safeParse(z.object({ item: z.unknown() }).parse(entry).item).data ?? null;
   }
 
   /** Answers a question that T3 waits on, as T3's own page does. An error without an answer from T3 is an `UnknownOutcome`. */

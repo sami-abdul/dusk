@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { BRAND } from '@dusk/shared/brand';
-import { SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
+import { ApprovalRequestBanner } from '@/components/inbox/ApprovalRequestBanner';
 import { AnswerInT3 } from '@/components/inbox/T3Question';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { IN_THE_BROWSER, openThread, T3State, useOpenInT3 } from '@/lib/open-in-t3';
@@ -166,7 +166,7 @@ describe('Every button that opens a thread', () => {
     const Thread = () => <a {...useOpenInT3()(HERE).link}>Open</a>;
     expect(show(<Thread />)).toContain(`<a href="${openThread(HERE, t3State()).link!.href}" target="_blank" rel="noopener noreferrer">Open</a>`);
     for (const t3Url of [undefined, null, '', 'about:blank']) {
-      const banner = show(<SecretRequestBanner request={{ kind: 'approval_request', title: 'Wants to run a command', t3Url }} threadLink={HERE} />);
+      const banner = show(<ApprovalRequestBanner request={{ kind: 'approval_request', title: 'Wants to run a command', t3Url }} threadLink={HERE} />);
       expect(banner, String(t3Url)).toMatch(/<a[^>]*data-open-t3-approval[^>]*>/);
       expect(banner, String(t3Url)).toContain(`href="${openThread(HERE, t3State()).link!.href}"`);
     }
@@ -179,8 +179,7 @@ describe('Every button that opens a thread', () => {
     t3.openIn!.machines.studio!.linked = false;
     const { link, inBrowser } = openThread(STUDIO, t3);
     for (const [kind, panel] of Object.entries({
-      approval: <SecretRequestBanner request={{ kind: 'approval_request', title: 'Wants to run a command' }} threadLink={STUDIO} />,
-      secret: <SecretRequestBanner request={{ kind: 'secret_request', title: 'Sign in to Northwind' }} threadLink={STUDIO} />,
+      approval: <ApprovalRequestBanner request={{ kind: 'approval_request', title: 'Wants to run a command' }} threadLink={STUDIO} />,
       question: <AnswerInT3 why="This question cannot be shown here." threadLink={STUDIO} />,
     })) {
       const html = show(panel, t3);
