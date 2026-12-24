@@ -110,17 +110,26 @@ describe('the Comms screen', () => {
     await screen.unmount();
   });
 
-  it('says whether the list or a conversation is in front where one column has room, also in a narrow window', async () => {
+  it('names what is on the screen, and comes back to it on the same list', async () => {
+    const onShown = vi.fn();
+    const show = (more: Partial<ComponentProps<typeof CommsView>>) => () =>
+      CommsView({ snapshot: snapshotOf([dana, mira, tom]), workspaceFilter: 'all', onShown, onSnapshot: () => {}, nowMs: NOW, ...more });
     installBrowser();
+    // Next to the list, also the one that opened without a press.
+    const wide = await mount(show({ initialTab: 'drafts' }));
+    expect(onShown).toHaveBeenLastCalledWith({ tab: 'drafts', itemId: 'tom' });
+    await wide.again(show({ selectedId: 'mira', jumpRequest: { commsId: 'mira', nonce: 1, tab: 'waiting_on_you' } }));
+    expect(onShown).toHaveBeenLastCalledWith({ tab: 'waiting_on_you', itemId: 'mira' });
+    await wide.unmount();
+    expect(onShown).toHaveBeenLastCalledWith({ itemId: null });
+
+    // One column, in a window that is no phone.
     Object.assign(window, { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }), history: { state: null, pushState() {}, back() {} } });
-    const onList = vi.fn();
-    const show = (jumpRequest: ComponentProps<typeof CommsView>['jumpRequest']) => () =>
-      CommsView({ snapshot: snapshotOf([dana, mira]), workspaceFilter: 'all', jumpRequest, onList, onSnapshot: () => {}, nowMs: NOW });
-    const screen = await mount(show(null));
-    expect(onList).toHaveBeenLastCalledWith(true);
-    await screen.again(show({ commsId: 'mira', nonce: 1 }));
-    expect(onList).toHaveBeenLastCalledWith(false);
-    await screen.unmount();
+    const narrow = await mount(show({ selectedId: 'mira' }));
+    expect(onShown).toHaveBeenLastCalledWith({ tab: 'waiting_on_you', itemId: null });
+    await narrow.again(show({ selectedId: 'mira', jumpRequest: { commsId: 'mira', nonce: 2 } }));
+    expect(onShown).toHaveBeenLastCalledWith({ tab: 'all', itemId: 'mira' });
+    await narrow.unmount();
   });
 
   describe('with a draft that closed after it was copied', () => {

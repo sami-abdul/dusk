@@ -78,10 +78,11 @@ async function sayVersion(): Promise<void> {
 
 /**
  * Loads the page anew after an update. `busy` says that a view holds something that would end with it, such
- * as a selection, and `address` leads back to what is on the screen. Gives a function that does it at once
- * while the page is from another version than the one that runs, and null otherwise or while nothing runs.
+ * as a selection, `refused` that Dusk does not let this browser in now, and `address` leads back to what is
+ * on the screen. Gives a function that does it at once while the page is from another version than the one
+ * that runs, and null otherwise or while nothing runs.
  */
-export function useNewestPage(busy: boolean, address: string): (() => void) | null {
+export function useNewestPage(busy: boolean, refused: boolean, address: () => string): (() => void) | null {
   const [newer, setNewer] = useState<string | null>(null);
   const isAway = useAway() !== null;
   const now = useRef({ busy, address });
@@ -89,9 +90,12 @@ export function useNewestPage(busy: boolean, address: string): (() => void) | nu
 
   // It looks each time Dusk is back, and once after it was loaded anew.
   const [looks, setLooks] = useState(() => (takenFor() === null ? 0 : 1));
-  useAgainWhenBack(true, () => setLooks((count) => count + 1));
+  const lookAgain = () => setLooks((count) => count + 1);
+  useAgainWhenBack(true, lookAgain);
+  // A page that is not let in has no live connection, so it hears of no update. It looks once it is let in.
+  useEffect(() => { if (refused) lookAgain(); }, [refused]);
   useEffect(() => {
-    if (looks === 0) return;
+    if (looks === 0 || refused) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let isOver = false;
     const look = () => void newerFile().then((file) => {
@@ -108,7 +112,7 @@ export function useNewestPage(busy: boolean, address: string): (() => void) | nu
       isOver = true;
       clearTimeout(timer);
     };
-  }, [looks]);
+  }, [looks, refused]);
 
   useEffect(() => {
     for (const event of TOUCHES) document.addEventListener(event, touch, { capture: true, passive: true });
@@ -121,7 +125,7 @@ export function useNewestPage(busy: boolean, address: string): (() => void) | nu
 
   const load = useCallback(() => {
     // What is on the browser's own list of steps back stays there.
-    window.history.replaceState(window.history.state, '', now.current.address);
+    window.history.replaceState(window.history.state, '', now.current.address());
     window.location.reload();
   }, []);
 

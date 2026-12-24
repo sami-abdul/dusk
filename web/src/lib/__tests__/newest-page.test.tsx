@@ -76,12 +76,14 @@ afterEach(async () => {
 
 /** Opens the page, and gives what the line on top gets of it. */
 let setBusy: (busy: boolean) => void;
+let setRefused: (refused: boolean) => void;
 async function show() {
   let button: (() => void) | null = null;
   await mount(() => {
-    const [busy, set] = useState(false);
-    setBusy = set;
-    button = useNewestPage(busy, PLACE);
+    const [busy, holdBusy] = useState(false);
+    const [refused, holdRefused] = useState(false);
+    [setBusy, setRefused] = [holdBusy, holdRefused];
+    button = useNewestPage(busy, refused, () => PLACE);
     return null;
   });
   await settle();
@@ -214,6 +216,17 @@ describe('the page of the version that runs', () => {
     await comesBack();
     expect(reload).not.toHaveBeenCalled();
     await pass(5_000);
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it('looks once it is let in again, when it heard of no update because Dusk refused it', async () => {
+    await show();
+    given = 'new';
+    await call(() => setRefused(true));
+    await pass(PAUSE_MS);
+    expect(fetch).not.toHaveBeenCalled();
+    await call(() => setRefused(false));
+    await settle();
     expect(reload).toHaveBeenCalledOnce();
   });
 

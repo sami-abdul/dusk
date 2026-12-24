@@ -27,7 +27,7 @@ import { SignInPage } from '@/components/access/SignInPage';
 import { AwayStrip } from '@/components/away/AwayStrip';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
-import { commsLayout, hasTwoColumns } from '@/components/comms/useCommsLayout';
+import type { CommsJump } from '@/components/comms/useAskedConversation';
 import { DuskLogo } from '@/components/DuskLogo';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
@@ -68,7 +68,7 @@ import {
 import { FluidProvider } from '@/lib/fluid-provider';
 import { newestState, noteState } from '@/lib/known-state';
 import {
-  addressOf, commsFromLocation, sectionFromLocation, viewFromLocation, withoutParams, type SettingsSectionId, type ViewId,
+  addressOf, commsFromLocation, sectionFromLocation, viewFromLocation, withoutParams, type CommsPlace, type SettingsSectionId, type ViewId,
 } from '@/lib/location-links';
 import { KeyCaps } from '@/lib/key-cap';
 import { decisionDigitsClaimed } from '@/lib/key-scope';
@@ -333,12 +333,14 @@ export function App() {
     const href = withoutParams(window.location.href, ['card']);
     if (href !== null) window.history.replaceState(window.history.state, '', href);
   }, [jumpRequest]);
-  const [selectedCommsId, setSelectedCommsId] = useState<string | null>(() => commsFromLocation(window.location.search));
-  // With room for one column the list is in front of a conversation unless somebody asks for that one.
-  const [commsJumpRequest, setCommsJumpRequest] = useState<{ commsId: string; nonce: number } | null>(() =>
-    selectedCommsId && !hasTwoColumns(commsLayout()) ? { commsId: selectedCommsId, nonce: 1 } : null
+  const [linkedComms] = useState(() => commsFromLocation(window.location.search));
+  const [selectedCommsId, setSelectedCommsId] = useState(linkedComms.itemId);
+  const [commsJumpRequest, setCommsJumpRequest] = useState<CommsJump | null>(() =>
+    linkedComms.itemId ? { commsId: linkedComms.itemId, tab: linkedComms.tab, nonce: 1 } : null
   );
-  const [commsListInFront, setCommsListInFront] = useState(false);
+  /** What Comms shows, for a page that is loaded anew. At first it is what the link names. */
+  const commsPlace = useRef(linkedComms);
+  const noteCommsPlace = useCallback((place: CommsPlace) => { commsPlace.current = place; }, []);
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
   // On a phone an open card or conversation lies over the top bar and the tab bar
@@ -864,7 +866,9 @@ export function App() {
 
   const isDesktop = useIsDesktop();
   const phone = usePhoneLayout();
-  const takeNewest = useNewestPage(inboxBusy || commsBusy, addressOf(view, shownSection, commsListInFront ? null : selectedCommsId));
+  const takeNewest = useNewestPage(inboxBusy || commsBusy, authRequired, () =>
+    addressOf(window.location.search, view, shownSection, commsPlace.current)
+  );
   const [sidebarFoot, sidebarFootHeight] = useElementHeight();
   const [notice, noticeHeight] = useElementHeight();
   // What a pile of notices takes up once a person opens it: 54 px for its two buttons, and 34 px of
@@ -1214,6 +1218,7 @@ export function App() {
                     snapshot={snapshot}
                     workspaceFilter={workspaceFilter}
                     selectedId={selectedCommsId}
+                    initialTab={commsPlace.current.tab}
                     jumpRequest={commsJumpRequest}
                     onJumpHandled={() => setCommsJumpRequest(null)}
                     onSelectId={setSelectedCommsId}
@@ -1227,7 +1232,7 @@ export function App() {
                     onOpenConnectors={() => openConnectors(null)}
                     onLeave={() => setView('inbox')}
                     onCover={setBarsCovered}
-                    onList={setCommsListInFront}
+                    onShown={noteCommsPlace}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

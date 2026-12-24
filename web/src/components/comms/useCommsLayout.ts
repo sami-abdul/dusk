@@ -16,17 +16,17 @@ const STEPS: readonly [CommsLayout, string][] = [
 ];
 
 const canMatch = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function';
-export const commsLayout = (): CommsLayout =>
+const read = (): CommsLayout =>
   canMatch() ? STEPS.find(([, query]) => window.matchMedia(query).matches)?.[0] ?? 'single' : 'wide';
 
 export const hasTwoColumns = (layout: CommsLayout) => layout === 'wide' || layout === 'folded';
 
 export function useCommsLayout(): CommsLayout {
-  const [layout, setLayout] = useState(commsLayout);
+  const [layout, setLayout] = useState(read);
   useEffect(() => {
     if (!canMatch()) return;
     const queries = STEPS.map(([, query]) => window.matchMedia(query));
-    const onChange = () => setLayout(commsLayout());
+    const onChange = () => setLayout(read());
     onChange();
     for (const query of queries) query.addEventListener('change', onChange);
     return () => {

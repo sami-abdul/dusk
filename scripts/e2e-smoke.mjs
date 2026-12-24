@@ -1226,6 +1226,7 @@ async function main() {
       };
 
       const field = '[data-comms-dock] [data-composer-field]';
+      const withMac = `document.querySelector('[data-conversation-header] h2')?.innerText === 'Contact Mac'`;
       // It was archived above, and only other messages open it again.
       await showMacChat('needs_reply', 'Later line');
       // With room for one column the list would be in front of it.
@@ -1237,20 +1238,21 @@ async function main() {
       await update();
       await until(`document.querySelector('[data-away-strip]')?.innerText.includes('runs another version now')`, 'one line says that another version runs');
       await cdp.clickText('Reload now', '[data-away-strip]');
-      await comes(
-        `document.querySelector('[data-conversation-header] h2')?.innerText === 'Contact Mac' && document.querySelector(${q(field)})?.value === 'On Friday'`,
-        'the new page shows the same conversation, with what was typed'
-      );
+      await comes(`${withMac} && document.querySelector(${q(field)})?.value === 'On Friday'`, 'the new page shows the same conversation, with what was typed');
       check(await focusOn(field), 'the reply takes the caret again');
       await cdp.press('a', { ctrl: true });
       await cdp.press('Backspace');
       await until(`document.querySelector(${q(field)}).value === ''`, 'the reply is empty again');
 
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await showPeople('all');
+      await update();
+      await comes(`${withMac} && Boolean(document.querySelector('[data-comms-tab="all"]'))`, 'the new page comes by itself, with the same list and the same conversation');
+
       await goTo('settings');
       await cdp.pointerClick('[data-settings-tab="connectors"]', 'Connectors');
       await update();
-      await comes(`document.querySelector('[data-settings-tab][aria-selected="true"]')?.dataset.settingsTab === 'connectors'`, 'the new page comes by itself, with the same section of Settings');
+      await comes(`document.querySelector('[data-settings-tab][aria-selected="true"]')?.dataset.settingsTab === 'connectors'`, 'and with the same section of Settings');
 
       await goTo('workstreams');
       const menu = 'select[aria-label="Focus"]';

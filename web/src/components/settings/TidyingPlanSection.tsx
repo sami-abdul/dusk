@@ -14,6 +14,7 @@ import { fitPick, planOffer, planOnScreen, type PlanOffer } from '@/components/t
 import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { useAgainWhenBack } from '@/lib/away';
+import { useUnsentWork } from '@/lib/chunk-recovery';
 import { pr11Api } from '@/lib/pr11-api';
 
 const ASK_ID = 'tidying-plan-ask';
@@ -143,6 +144,7 @@ export function TidyingPlanSection({
   const list = offer?.kind === 'plans' ? { ...offer.plans, inUse } : null;
   // A pick that the newest list no longer offers is none, so the plan in use shows as picked again.
   const shown = planOnScreen(list, pick) ? pick : inUse;
+  useUnsentWork(pick !== null && shown === pick);
   const picked = planOnScreen(list, shown);
   // The plan in use tidies already. Whether it may sort too was never asked by an earlier build.
   const sortToo = picked !== null && samePlan(picked.consent.plan, inUse) && !settings.sorting;

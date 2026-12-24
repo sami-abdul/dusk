@@ -3,6 +3,7 @@ import { BRAND } from '@dusk/shared/brand';
 import type { WhatsAppChat, WhatsAppSelection, WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
 import { ApiError } from '@/lib/api';
 import { tellElsewhere } from '@/lib/away';
+import { registerUnsentWorkGuard } from '@/lib/chunk-recovery';
 import { restartServer, type RestartStep } from '@/lib/restart-api';
 import { whatsappApi, type WhatsAppApi } from '@/lib/whatsapp-api';
 import { keepOrder, NO_PICKS, samePicks } from './chat-picks';
@@ -36,6 +37,7 @@ export function keepStep(step: StepId | null): void {
 
 /** Picks not saved yet, for a panel that is left and drawn again, as with Back in setup. Never stored, as above. */
 export const leftPicks: { current: WhatsAppSelection | null } = { current: null };
+registerUnsentWorkGuard(() => leftPicks.current !== null);
 
 type Press = 'connect' | 'check' | 'save' | 'disconnect';
 

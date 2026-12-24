@@ -1,6 +1,6 @@
 import { isPutAway } from '@dusk/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { lostConversation, whyClosed, type LostConversation, type PeopleDirectory } from '@/lib/comms-people';
+import { lostConversation, whyClosed, type LostConversation, type PeopleDirectory, type PeopleTab } from '@/lib/comms-people';
 import type { AskedAnswer } from './useWholePeople';
 
 /** A conversation someone asked for by its ID. */
@@ -9,12 +9,21 @@ export interface Asked {
   /** The message to show in it. */
   messageId: string | null;
   nonce: number;
+  /** The list a link names. */
+  tab?: PeopleTab;
   /** `link`: a card, a link or the search over everything. `panel`: a point about the open person. */
   from: 'link' | 'panel';
 }
 
+/** A card or a link asks for a conversation, next to all people when it names no list. */
+export interface CommsJump {
+  commsId: string;
+  nonce: number;
+  tab?: PeopleTab;
+}
+
 export interface AskedOptions {
-  jumpRequest: { commsId: string; nonce: number } | null;
+  jumpRequest: CommsJump | null;
   onJumpHandled?: () => void;
   directory: PeopleDirectory;
   ask: (itemId: string) => Promise<AskedAnswer>;
@@ -44,7 +53,7 @@ export function useAskedConversation({ jumpRequest, onJumpHandled, directory, as
   useEffect(() => {
     if (!jumpRequest || handled.current === jumpRequest.nonce) return;
     handled.current = jumpRequest.nonce;
-    setAsked({ itemId: jumpRequest.commsId, messageId: null, nonce: (nonce.current += 1), from: 'link' });
+    setAsked({ itemId: jumpRequest.commsId, messageId: null, nonce: (nonce.current += 1), tab: jumpRequest.tab, from: 'link' });
     onJumpHandled?.();
   }, [jumpRequest, onJumpHandled]);
 
