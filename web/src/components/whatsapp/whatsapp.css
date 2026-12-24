@@ -1,5 +1,5 @@
 /* WhatsApp on the Mac: the steps, the drawings of what macOS shows, and the list of chats. The same
-   panel stands in a narrow row of setup and across Settings, so it lays itself out by its own width. */
+   panel stands in a row of setup and of Settings, so it lays itself out by its own width. */
 .wa { container: wa / inline-size; position: relative; display: grid; gap: 12px; text-align: left; }
 .wa-head { display: grid; gap: 4px; }
 .wa-head h3 { margin: 0; scroll-margin: 12px; font-size: 13.5px; line-height: 19px; font-weight: 600; color: var(--ink); text-wrap: balance; }
@@ -11,7 +11,7 @@
 .wa .wa-problem strong { color: inherit; }
 .wa-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 
-/* In setup the panel opens under the row it belongs to, in a card where the list and its button must both show. */
+/* The panel opens under the row it belongs to. In setup that is a card where the list and its button must both show. */
 .wa-in-row { --wa-list: 222px; margin-top: 9px; padding-top: 10px; border-top: 1px solid var(--hairline); }
 
 /* The steps: one line each, and the current one is an open card. */

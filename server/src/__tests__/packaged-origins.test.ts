@@ -78,6 +78,19 @@ describe('A packaged server trusts only its own pages', () => {
   });
 });
 
+describe('The address for other devices', () => {
+  it('is let in as a name and as either kind of number, and no other name is', async () => {
+    for (const host of ['laptop.example.ts.net', '192.168.1.5:8471', '[fd7a::1]:8471']) {
+      const app = await boot({ tailscaleUrl: `http://${host}` });
+      const ask = (name: string) => app.inject({ method: 'GET', url: '/api/health', headers: { host: name } });
+      expect((await ask(host)).statusCode, host).toBe(200);
+      expect((await ask('studio.example.ts.net')).statusCode, host).toBe(403);
+      await app.close();
+      running = null;
+    }
+  });
+});
+
 describe('Binding beyond this machine', () => {
   it('refuses to start on a network address without an access token', async () => {
     for (const host of ['0.0.0.0', '::', '192.168.1.20', '100.101.102.103']) {

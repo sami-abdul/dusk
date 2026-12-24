@@ -38,7 +38,7 @@ The shared package SHALL provide runtime schemas for the environment, onboarding
 - **THEN** no emitted file contains the validation library
 
 ### Requirement: Identical Rules on Both Sides
-Queue ordering, badge counts, the hashes that guard decisions, questions and drafts, the merging of setup drafts, workspace renames and merges, and the rule for valid T3 MCP server names SHALL come from the same pure functions in the server and the browser. The hashes SHALL equal those stored by earlier versions.
+Queue ordering, badge counts, the hashes that guard decisions, questions and drafts, the merging of setup drafts, and workspace renames and merges SHALL come from the same pure functions in the server and the browser. The hashes SHALL equal those stored by earlier versions.
 
 #### Scenario: Answer stored before the upgrade
 - **WHEN** a decision answered by an earlier version is read after the upgrade
@@ -51,7 +51,3 @@ Queue ordering, badge counts, the hashes that guard decisions, questions and dra
 #### Scenario: Workspace merges previewed in setup
 - **WHEN** the operator renames and merges workspaces on the import screen
 - **THEN** the browser shows the same workspaces the server saves
-
-#### Scenario: T3 server name with a scope
-- **WHEN** setup records a T3 MCP server named with `@` and `/`, such as `@team/docs`
-- **THEN** both the onboarding contract and the connectors platform accept the name

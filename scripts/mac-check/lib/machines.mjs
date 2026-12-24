@@ -8,7 +8,7 @@ const MAC = 'macos-26-intel';
 
 /** One machine per entry. Its parts run in this order, and a later one finds what an earlier one left. */
 const MACHINES = [
-  { name: 'readme', parts: ['readme'] },
+  { name: 'readme', parts: ['readme', 'commands'] },
   { name: 'service', parts: ['keep-running'] },
   { name: 'suite', parts: ['tests', 'sign-ins'] },
 ];

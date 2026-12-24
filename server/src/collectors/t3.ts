@@ -4195,8 +4195,10 @@ export interface ThreadAskEvalResult {
   timelineLatestMsByDedupKey: ReadonlyMap<string, number>;
   hadMultiAskCycle: boolean;
   latestDoneAt: string | null;
-  /** Drafts the agent got a note about and closed with a DONE that answered such a note. */
+  /** Drafts the operator answered and the agent then closed with a DONE. */
   finishedDraftIds: ReadonlySet<string>;
+  /** Whether a DONE answered a note about a draft. */
+  hadDoneToNote: boolean;
   lastHumanIdx: number;
   lastAuthConfirmIdx: number;
   latestHumanReplyAt: string | null;
@@ -4244,6 +4246,8 @@ export interface CollectFromT3Options {
   locallyClosedAskKeys?: ReadonlySet<string>;
   /** Optional metadata for locally-closed cards so fresh re-asked episodes still reopen cleanly. */
   locallyClosedCardsByFingerprint?: ReadonlyMap<string, LocallyClosedCardMeta>;
+  /** Whether a draft is already dealt with in Comms, so that it opens no closed card again. */
+  isDraftClosed?: (draftId: unknown) => boolean;
   /** Active preference rules evaluated to determine effective priority & suppression before the per-thread 10-card cap. */
   rules?: readonly PreferenceRule[];
   /** Persisted one-off manual priority overrides (open/snoozed/capped cards) keyed by fingerprint. */
@@ -4268,6 +4272,8 @@ export interface DispatchedReplyRecord {
   createdAtMs: number;
   /** For a note about a draft, that it was sent or what should change: the draft. */
   draftId?: string | null;
+  /** For a reply that closed the Inbox card of a draft, in whatever words: that draft. */
+  answeredDraftId?: string | null;
 }
 
 export type DispatchedRepliesByThread = Map<string, DispatchedReplyRecord[]>;
@@ -5199,10 +5205,14 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   let pendingInventoryQuestionIdx = -1;
   let latestDoneAt: string | null = null;
   const notedDraftIds = new Set<string>();
+  /** Drafts whose Inbox card closed with a reply in other words. */
+  const answeredDraftIds = new Set<string>();
   const finishedDraftIds = new Set<string>();
   let answersDraftNote = false;
+  let hadDoneToNote = false;
   const holdsUnansweredDraft = (ask: EvaluatedThreadAsk): boolean =>
-    extractDraftBlocks(ask.bodyText).some((d) => !notedDraftIds.has(draftIdFor(threadId, ask.messageId, d)));
+    extractDraftBlocks(ask.bodyText).map((d) => draftIdFor(threadId, ask.messageId, d))
+      .some((id) => !notedDraftIds.has(id) && !answeredDraftIds.has(id));
   let latestResolvedProgressHumanIdx = -1;
   let latestResolvedProgressRunningIdx = -1;
 
@@ -5241,6 +5251,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       // Keep-open / deferral replies never block a later cycle DONE.
       const dispatchRec = dispatches.get(i);
       if (dispatchRec?.draftId) notedDraftIds.add(dispatchRec.draftId);
+      if (dispatchRec?.answeredDraftId) answeredDraftIds.add(dispatchRec.answeredDraftId);
       answersDraftNote = Boolean(dispatchRec?.draftId);
       const rawMsgText = msg.text ?? '';
       const scopedHeaderMatch = rawMsgText.match(/^(?:(?:min|max)\s+lane\s+)?\[Re:\s*([^\n\]]+)\]\r?\n/i);
@@ -5551,11 +5562,15 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     }
 
     if (parsed && parsed.state === 'DONE') {
+      // A draft answered on its card has no card any more, so it goes with the next DONE, whatever that answers.
+      for (const id of answeredDraftIds) finishedDraftIds.add(id);
       if (!scopedReply) {
         // A DONE that answers a note about one draft says nothing about a draft the operator has not
         // answered yet: that one still waits, with its ask.
-        if (answersDraftNote) for (const id of notedDraftIds) finishedDraftIds.add(id);
-        else latestDoneAt = msg.created_at;
+        if (answersDraftNote) {
+          for (const id of notedDraftIds) finishedDraftIds.add(id);
+          hadDoneToNote = true;
+        } else latestDoneAt = msg.created_at;
         for (const ask of [...openAsks]) {
           if (canResolveDone(ask, i, msgMs) && !(answersDraftNote && holdsUnansweredDraft(ask))) {
             resolveAsk(ask, msg.created_at);
@@ -5793,6 +5808,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     hadMultiAskCycle,
     latestDoneAt,
     finishedDraftIds,
+    hadDoneToNote,
     lastHumanIdx,
     lastAuthConfirmIdx,
     latestHumanReplyAt,
@@ -7579,7 +7595,7 @@ async function readT3History(
     // Only flag a truncated message window when older messages were cut off WITHOUT a closing DONE
     // boundary inside the scanned window, so finished long threads do not cause false warnings.
     for (const id of evalResult.finishedDraftIds) finishedDraftIds.add(id);
-    if (hasOlderUnscanned && !latestDoneAtByThread.has(th.thread_id) && evalResult.finishedDraftIds.size === 0) {
+    if (hasOlderUnscanned && !latestDoneAtByThread.has(th.thread_id) && !evalResult.hadDoneToNote) {
       coverage.messageWindowsTruncated++;
     }
 
@@ -7623,7 +7639,6 @@ async function readT3History(
         for (const dr of drafts) {
           const normChannel = normalizeCommsChannel(dr.channel);
           const commId = draftIdFor(th.thread_id, msg.message_id, dr);
-          if (evalResult.finishedDraftIds.has(commId)) continue;
           const recipientChannelPrefix = `${dr.contact.trim().toLowerCase()}::${normChannel.toLowerCase()}::`;
           if (explicitReplace) {
             for (const existingKey of Array.from(latestDraftByKey.keys())) {
@@ -7655,8 +7670,9 @@ async function readT3History(
         }
       }
     }
+    // A finished draft leaves only now, so that no older version of it counts as the newest.
     for (const draftItem of latestDraftByKey.values()) {
-      draftComms.push(draftItem);
+      if (!evalResult.finishedDraftIds.has(draftItem.id)) draftComms.push(draftItem);
     }
 
     const blockedOnMeSummary: string[] = [];
@@ -7734,10 +7750,10 @@ async function readT3History(
         const inputAskMs = Date.parse(card.askCreatedAt);
         const existingAskMs = Date.parse(meta.askCreatedAt);
         const resolvedMs = meta.resolvedAt ? Date.parse(meta.resolvedAt) : NaN;
-        // The same rule as in `upsertCard`: a later draft is an ask of its own.
+        // The same rule as in `upsertCard`: a later draft that still waits is an ask of its own.
         const isFreshEpisode =
           Number.isFinite(inputAskMs) &&
-          (meta.resolutionNote === 'pr_closed' || card.metadata.draftId
+          (meta.resolutionNote === 'pr_closed' || (card.metadata.draftId && !options?.isDraftClosed?.(card.metadata.draftId))
             ? Boolean(card.askMessageId) &&
               card.askMessageId !== (meta.askMessageId ?? null) &&
               Number.isFinite(existingAskMs) &&

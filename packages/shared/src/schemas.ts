@@ -232,6 +232,7 @@ export const commsItemSchema = z.object({
   sourceMessageId: nullableText.optional(),
   lastInboundAt: nullableText.optional(),
   lastActivityAt: nullableText.optional(),
+  keyAt: z.string().optional(),
   waitReason: z.enum([
     'operator_replied', 'automated', 'acknowledged', 'call', 'unparsed',
     'archive_backfill', 'bridge_stub', 'handled_by_team', 'resolved_by_reconciler',
@@ -298,6 +299,7 @@ export const trackerItemSchema = z.object({
   url: nullableText,
   projectName: nullableText,
   updatedAt: z.string(),
+  readOnly: z.boolean().optional(),
 }) satisfies z.ZodType<TrackerItem>;
 
 export const preferenceRuleSchema = z.object({

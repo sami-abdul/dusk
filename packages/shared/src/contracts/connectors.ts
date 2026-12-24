@@ -36,7 +36,7 @@ export type ConnectorConnectionStatus = (typeof CONNECTOR_STATUSES)[number];
  * `linear.env` or `plane.env`, which Dusk does not copy.
  */
 export const CONNECTOR_AUTH_MODES = [
-  'oauth_pkce', 'local_demo', 't3_reuse', 'remote_oauth', 'api_key', 'gh_cli', 'settings_file',
+  'oauth_pkce', 'remote_oauth', 'api_key', 'gh_cli', 'settings_file',
 ] as const;
 export type ConnectorAuthMode = (typeof CONNECTOR_AUTH_MODES)[number];
 
@@ -72,36 +72,6 @@ export interface ConnectorPrivacyPolicy {
   storageCipher: 'AES-256-GCM';
   confirmBeforeSendRequired: true;
   zeroUnattendedExternalSends: true;
-}
-
-// ---- Tier A: tools the paired T3 server already has ----
-
-/**
- * A T3 MCP server's name as both the tools screen in setup and Settings accept it. Names may hold
- * a scope such as `@team/server`.
- */
-export const T3_MCP_SERVER_NAME_PATTERN = /^[A-Za-z0-9._:@/-]{1,80}$/;
-
-export interface DiscoveredT3McpServer {
-  name: string;
-  transport: 'http' | 'sse' | 'stdio' | 'unknown';
-  endpointSummary: string;
-  capabilities: string[];
-  status: 'available' | 'degraded' | 'unavailable';
-  source: 't3_api';
-}
-
-export interface T3McpReuseEntry extends DiscoveredT3McpServer {
-  connectorKey: string;
-  enabled: boolean;
-  routing: WorkspaceRoute;
-  updatedAt: string | null;
-}
-
-export interface T3McpBridge {
-  available: boolean;
-  error?: string;
-  servers: T3McpReuseEntry[];
 }
 
 // ---- Tier C: remote and imported MCP servers ----
@@ -186,6 +156,10 @@ export interface ConnectorPublicItem {
   scopeDetails: ConnectorScopeDetail[];
   sendPolicy: ConnectorSendPolicy;
   oauthConfigured: boolean;
+  /** Whether it can be connected on this computer now, so the inbox suggests no tool that cannot be. */
+  connectable: boolean;
+  /** Whether Dusk reads this tool. An account of one it does not read, such as Gmail, can only be removed. */
+  readable: boolean;
   /** The name of the setting that holds the OAuth client id, never its value. */
   clientIdEnvVar: string;
   status: ConnectorConnectionStatus;
@@ -202,11 +176,12 @@ export interface ConnectorPublicItem {
 /** `GET /api/connectors`. */
 export interface ConnectorsOverviewResponse {
   privacy: ConnectorPrivacyPolicy;
-  t3Bridge: T3McpBridge;
   connectors: ConnectorPublicItem[];
   remoteMcps: RemoteMcpServer[];
   dismissedNudges: string[];
   healthAlerts: ConnectorRecoveryAlertCard[];
+  /** Where the messages of an account go while no workspace was chosen for it. */
+  defaultWorkspaceId: string | null;
 }
 
 export interface OAuthStartResult {
@@ -217,9 +192,6 @@ export interface OAuthStartResult {
   redirectUri: string;
   scopes: string[];
   expiresAt: string;
-  oauthConfigured: boolean;
-  demoMode: boolean;
-  warning: string | null;
 }
 
 export type OAuthStartResponse = { ok: true } & OAuthStartResult;
@@ -294,8 +266,11 @@ export interface DismissNudgeResponse {
 
 // ---- Setup: connecting tools on the spot ----
 
-/** The ways a service can be connected, in the order they are offered. */
-export const CONNECT_METHODS = ['gh_cli', 'settings_file', 'api_key', 'oauth'] as const;
+/**
+ * The ways a service can be connected, in the order they are offered. `sign_in` needs nothing
+ * prepared: Dusk registers itself with the service. `oauth` needs this install's own client ID.
+ */
+export const CONNECT_METHODS = ['sign_in', 'gh_cli', 'settings_file', 'api_key', 'oauth'] as const;
 export type ConnectMethod = (typeof CONNECT_METHODS)[number];
 
 /** Sign-ins already on the computer that Dusk can use as they are, so one press connects them. */
@@ -344,6 +319,8 @@ export interface ConnectorSetupService {
   accountLabel: string | null;
   /** The methods this host can offer now, best first. Empty when none works yet. */
   methods: ConnectMethod[];
+  /** Why this tool has no sign-in in the browser here although it could have one, in a sentence for the person. */
+  noSignIn?: string;
   apiKey: ApiKeyForm | null;
   /** The GitHub CLI login the last scan found, for the `gh_cli` method. */
   ghLogin: string | null;
@@ -351,6 +328,8 @@ export interface ConnectorSetupService {
   usedBy: string[];
   /** What came in since it was connected. Null while it is not connected, or when Dusk reads nothing from it. */
   intake: ToolIntake | null;
+  /** What is left of an earlier sign-in at the service, and what to do about it. */
+  leftover?: string;
 }
 
 /**

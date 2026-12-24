@@ -15,6 +15,7 @@ export * from './contracts/comms.js';
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
 export * from './contracts/onboarding.js';
+export * from './contracts/sign-in.js';
 export * from './contracts/contexts.js';
 export * from './contracts/workstreams.js';
 
@@ -213,6 +214,11 @@ export interface CommsItem {
   sourceMessageId?: string | null;
   lastInboundAt?: string | null;
   lastActivityAt?: string | null;
+  /**
+   * The time the newest message has in keys. Set when the source names no zone and earlier versions
+   * read another time, so the conversation stays the same one when the person's zone moves its times.
+   */
+  keyAt?: string;
   waitReason?: CommsWaitReason | null;
   contact: string;
   subject: string;
@@ -274,6 +280,8 @@ export interface TrackerItem {
   url: string | null;
   projectName: string | null;
   updatedAt: string;
+  /** Read with a sign-in that may only read, so the person changes it at the tracker. */
+  readOnly?: boolean;
 }
 
 export interface PreferenceRule {
