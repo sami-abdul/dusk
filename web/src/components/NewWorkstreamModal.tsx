@@ -921,22 +921,19 @@ export function NewWorkstreamModal({
   // The workspace and the opening a recording started in. Its words belong there, wherever the
   // person has gone by the time they are transcribed.
   const voiceStartRef = useRef<{ scope: string; session: number } | null>(null);
-  const voice = useVoiceRecorder((transcript) => {
-    const { scope, session } = voiceStartRef.current ?? {
-      scope: draftScopeRef.current,
-      session: openSessionRef.current,
-    };
+  const takeWords = (transcript: string, spokenIn = draftScopeRef.current) => {
+    const { scope, session } = voiceStartRef.current ?? { scope: spokenIn, session: openSessionRef.current };
     // Only a launch in the same workspace shuts the words out: its text can no longer change.
     if ((submitting || uncertainLaunch) && openingScope(draftScopeRef.current) === scope) {
       toast.warning('Your words came after the launch', { description: `They are not in the brief: ${transcript}` });
       return;
     }
-    if (openRef.current && draftScopeRef.current === scope) {
+    if (mountedRef.current && openRef.current && draftScopeRef.current === scope) {
       hasUnsentWorkRef.current = true;
       setMessage((prev) => (prev ? `${prev} ${transcript}` : transcript));
       setTimeout(() => promptRef.current?.focus(), 30);
     } else {
-      // The window was closed while it listened: the words join the text kept for the next opening.
+      // The window is closed or gone by now: the words join the text kept for the next opening.
       // With no text kept, the form still holds the choices made there until the window opens again.
       const formIsTheirs = openSessionRef.current <= session + 1;
       const kept = readNewWorkstreamDraft(scope) ?? {
@@ -951,6 +948,12 @@ export function NewWorkstreamModal({
       writeNewWorkstreamDraft({ ...kept, message: kept.message ? `${kept.message} ${transcript}` : transcript }, scope);
     }
     toast.success('Voice transcribed locally', { description: transcript.slice(0, 90) });
+  };
+  const voice = useVoiceRecorder(takeWords, {
+    place: 'new-thread',
+    targetKey: draftScope,
+    onBackgroundTranscript: takeWords,
+    onBackgroundError: (message) => toast.error('Voice note not captured', { description: message }),
   });
 
   const wasOpenRef = useRef(open);
@@ -1485,11 +1488,10 @@ export function NewWorkstreamModal({
                             type="button"
                             onClick={() => {
                               if (voice.recording) return voice.stop();
-                              if (voice.waiting) return voice.cancel();
                               voiceStartRef.current = { scope: draftScopeRef.current, session: openSessionRef.current };
                               void voice.start();
                             }}
-                            disabled={(voice.transcribing && !voice.waiting) || submitting || Boolean(uncertainLaunch)}
+                            disabled={voice.transcribing || submitting || Boolean(uncertainLaunch)}
                             className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
                               voice.recording
                                 ? 'bg-[var(--u-urgent-strong)] text-[var(--on-urgent)]'
@@ -1503,9 +1505,7 @@ export function NewWorkstreamModal({
                             ) : (
                               <Mic className="size-3" />
                             )}
-                            {voice.waiting
-                              ? 'Discard recording'
-                              : voice.transcribing
+                            {voice.transcribing
                               ? 'Transcribing...'
                               : voice.recording
                                 ? 'Stop recording'
@@ -1532,8 +1532,19 @@ export function NewWorkstreamModal({
                       placeholder="Describe the goal, constraints, or first task for this agent..."
                       className="w-full resize-y rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] p-3 text-sm leading-relaxed text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:outline-none disabled:opacity-60"
                     />
-                    {voice.waiting && (
-                      <p role="status" className="mt-1 text-xs text-[var(--ink-secondary)]">Your recording waits until {BRAND.name} answers.</p>
+                    {voice.transcribing && (
+                      <div className="mt-1 flex items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
+                        <p role="status">
+                          {voice.waiting ? `Your recording waits until ${BRAND.name} answers.` : 'Turning speech into text.'} The launch waits for it.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={voice.cancel}
+                          className="shrink-0 rounded-md px-2 py-1 font-medium transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]"
+                        >
+                          Discard recording
+                        </button>
+                      </div>
                     )}
                     {voice.error && (
                       <p className="mt-1 text-xs text-[var(--danger)]">{voice.error}</p>

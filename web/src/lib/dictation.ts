@@ -1,6 +1,7 @@
+import { useSyncExternalStore } from 'react';
 import { BRAND } from '@dusk/shared/brand';
 import { api, ApiError } from './api';
-import { ASK_EVERY_MS, awayNow, foundDusk, subscribeAway, untilDuskAnswers } from './away';
+import { ASK_EVERY_MS, awayNow, foundDusk, subscribeAway, subscribeBack, timesLost, untilDuskAnswers } from './away';
 import { registerUnsentWorkGuard } from './chunk-recovery';
 import { NoAnswerError } from './reach';
 
@@ -33,6 +34,60 @@ export function microphoneWords(error: unknown): string {
   }
 }
 
+/** A recording whose words are not there yet. It goes on when the person leaves the place they spoke in. */
+export interface Writing {
+  /** Dusk does not answer, so the recording waits here. */
+  waits: boolean;
+  /** Throws it away. */
+  discard: () => void;
+}
+
+const writings = new Map<string, Writing>();
+const readers = new Set<() => void>();
+// They are nowhere else, and a page that loads itself anew would lose them.
+registerUnsentWorkGuard(() => writings.size > 0);
+
+function put(place: string, writing: Writing | null): void {
+  if (writing) writings.set(place, writing);
+  else writings.delete(place);
+  for (const reader of readers) reader();
+}
+
+const subscribe = (reader: () => void) => {
+  readers.add(reader);
+  return () => { readers.delete(reader); };
+};
+
+/** What is being written down for a place, such as a card. */
+export function useWriting(place: string): Writing | null {
+  const read = () => writings.get(place) ?? null;
+  return useSyncExternalStore(subscribe, read, read);
+}
+
+/**
+ * Has a recording written down for the place it was spoken in, and gives null when it was thrown away. While Dusk
+ * does not answer it waits here, and it goes out again when Dusk is back. Twice the same recording gives the same
+ * words and does nothing else, so that is safe also when only the answer got lost.
+ */
+export async function writeDown(recording: Blob, place: string): Promise<string | null> {
+  const stopped = new AbortController();
+  const isHere = () => writings.get(place)?.discard === discard;
+  const discard = () => {
+    stopped.abort();
+    if (isHere()) put(place, null);
+  };
+  const say = (waits: boolean) => { if (isHere() && writings.get(place)?.waits !== waits) put(place, { waits, discard }); };
+  put(place, { waits: false, discard });
+  try {
+    return await sendUntilWritten(recording, stopped.signal, say);
+  } catch (error) {
+    if (stopped.signal.aborted) return null;
+    throw error;
+  } finally {
+    if (isHere()) put(place, null);
+  }
+}
+
 /** Dusk writes down one recording at a time. This long after it was busy the next one goes out again. */
 export const BUSY_MS = 3_000;
 /** How much longer a request may go on after Dusk was away, for each one that was given up before it. */
@@ -40,25 +95,14 @@ const PATIENCE_MS = 30_000;
 
 const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
-/** Nothing was said about the recording: no answer, one that broke off, or the one Dusk gives while it closes. */
+/**
+ * Nothing was said about the recording: no answer, one that broke off, the one Dusk gives while it closes, or a
+ * refusal only because Dusk cannot tell now whose device this is.
+ */
 const unheard = (error: unknown): boolean =>
   error instanceof NoAnswerError ||
-  (error instanceof ApiError && (error.status === 200 || (error.status === 503 && error.message === 'Service Unavailable')));
-
-/**
- * Has a recording written down. While Dusk does not answer it stays here, `onWait` says so, and it
- * goes out again when Dusk is back. Twice the same recording gives the same words and does nothing
- * else, so that is safe also when only the answer got lost.
- */
-export async function writeDown(recording: Blob, stopped: AbortSignal, onWait: (waits: boolean) => void): Promise<string> {
-  // A page that loads itself anew would lose the recording.
-  const letGo = registerUnsentWorkGuard(() => !stopped.aborted);
-  try {
-    return await sendUntilWritten(recording, stopped, onWait);
-  } finally {
-    letGo();
-  }
-}
+  (error instanceof ApiError &&
+    (error.status === 200 || (error.status === 503 && error.message === 'Service Unavailable') || Boolean(error.refusal?.askAgainMs)));
 
 async function sendUntilWritten(recording: Blob, stopped: AbortSignal, onWait: (waits: boolean) => void): Promise<string> {
   let givenUp = 0;
@@ -66,23 +110,18 @@ async function sendUntilWritten(recording: Blob, stopped: AbortSignal, onWait: (
     stopped.throwIfAborted();
     const request = new AbortController();
     const end = () => request.abort();
-    let gone = false;
+    const before = timesLost();
     let patience: ReturnType<typeof setTimeout> | undefined;
     const look = () => {
-      if (awayNow() !== null) {
-        clearTimeout(patience);
-        gone = true;
-        onWait(true);
-      } else if (gone) {
-        // Dusk is back. What was on its way before is dead, even if the browser has not noticed. But a long
-        // recording can fill a slow network so that Dusk only seems away, so the next one gets more time.
-        gone = false;
-        onWait(false);
-        patience = setTimeout(end, givenUp * PATIENCE_MS);
-      }
+      const isAway = awayNow() !== null;
+      onWait(isAway);
+      clearTimeout(patience);
+      // What was on its way when the connection was lost can be dead, even if the browser has not noticed. But a long
+      // recording can fill a slow network so that Dusk only seems away, so the next one gets more time.
+      if (!isAway && timesLost() > before) patience = setTimeout(end, givenUp * PATIENCE_MS);
     };
     look();
-    const leave = subscribeAway(look);
+    const leave = [subscribeAway(look), subscribeBack(look)];
     stopped.addEventListener('abort', end);
     let busy = false;
     let lost = false;
@@ -96,19 +135,18 @@ async function sendUntilWritten(recording: Blob, stopped: AbortSignal, onWait: (
       if (request.signal.aborted) givenUp += 1;
     } finally {
       clearTimeout(patience);
-      leave();
+      for (const off of leave) off();
       stopped.removeEventListener('abort', end);
     }
     if (busy) await pause(BUSY_MS);
     else {
       onWait(true);
-      const since = Date.now();
+      const asked = Date.now();
       await untilDuskAnswers(stopped);
       // Dusk answers and the recording got lost all the same, so it does not go out again at once.
-      if (lost && Date.now() - since < ASK_EVERY_MS) await pause(ASK_EVERY_MS);
+      if (lost && Date.now() - asked < ASK_EVERY_MS) await pause(ASK_EVERY_MS);
       // The page must not find Dusk back only later, and take the next request for one from before.
       if (!stopped.aborted) foundDusk();
     }
-    onWait(false);
   }
 }

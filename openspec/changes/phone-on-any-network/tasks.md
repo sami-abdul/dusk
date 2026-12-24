@@ -14,6 +14,7 @@
 - [x] 3.1 A recording is kept and sent again when Dusk answers, and can be thrown away while it waits
 - [x] 3.2 Words that come late join the text of their card, marked when the agent asked again meanwhile
 - [x] 3.3 A new thread starts only when its words are in
+- [x] 3.4 A recording goes out again after every lost connection, and belongs to its card and not to the field on the screen
 
 ## 4. Back from the pocket
 
@@ -26,3 +27,4 @@
 - [x] 5.2 The first opening measured at 400 kbit per second, light and dark
 - [x] 5.3 Copying and dictation pressed at a plain address in a browser
 - [x] 5.4 A lost stylesheet, a browser stopped for 30 and for 95 seconds, and a newer ask while a recording waits, in a browser
+- [ ] 5.5 A card opened again while its recording waits, a browser stopped while one is written down, and a recording for a new thread, in a browser

@@ -93,12 +93,6 @@ function VoiceBar({
               ))}
             </span>
             <span className="sr-only">Recording. {formatElapsed(elapsedMs)} so far.</span>
-            <Button type="button" size="icon-compact" variant="ghost" aria-label="Discard recording" onClick={onCancel}>
-              <X />
-            </Button>
-            <Button type="button" size="compact" variant="primary" leadingIcon={Check} onClick={onStop}>
-              Use
-            </Button>
           </>
         ) : (
           <>
@@ -106,11 +100,15 @@ function VoiceBar({
             <span className="min-w-0 flex-1 text-[12.5px] leading-[16px] text-[var(--ink-secondary)]">
               {waiting ? `Your recording waits until ${BRAND.name} answers` : 'Turning speech into text'}
             </span>
-            <Button type="button" size="icon-compact" variant="ghost" aria-label="Discard recording" onClick={onCancel}>
-              <X />
-            </Button>
           </>
         )}
+        <Button type="button" size="icon-compact" variant="ghost" aria-label="Discard recording" onClick={onCancel}>
+          <X />
+        </Button>
+        {/* It stays after the press, or a second tap on the same place would throw the recording away. */}
+        <Button type="button" size="compact" variant="primary" leadingIcon={Check} disabled={!recording} onClick={onStop}>
+          Use
+        </Button>
       </div>
     </motion.div>
   );
@@ -215,6 +213,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
   };
   const voiceTargetKey = `${card.id}::${card.askMessageId ?? ''}`;
   const voice = useVoiceRecorder(insertTranscript, {
+    place: card.id,
     targetKey: voiceTargetKey,
     onBackgroundTranscript: (text, capturedTargetKey) => {
       const snap = voiceCardSnapshotRef.current;

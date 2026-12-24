@@ -50,6 +50,21 @@ const type = (id: string, value: string) => act(async () => { (field(id)!.onChan
 const button = (label: string) => find((p, tag) => tag === 'button' && p.children === label);
 const reopen = () => act(async () => setOpen(true));
 
+function Harness() {
+  const [open, change] = useState(true);
+  const [workspaceFilter, filter] = useState('all');
+  const [latest, receive] = useState(snapshot);
+  setOpen = change;
+  setFilter = filter;
+  send = receive;
+  tree = NewWorkstreamModal({ open, snapshot: latest, workspaceFilter, onClose: () => change(false), onSnapshot: () => {} });
+  return null;
+}
+async function appear() {
+  root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
+  await act(async () => root.render(<Harness />));
+}
+
 beforeEach(async () => {
   const stored = new Map<string, string>();
   keys = new Set();
@@ -74,18 +89,7 @@ beforeEach(async () => {
   clearPendingWorkstreamLaunch();
   resetNewWorkstreamLaunchTrackerForTest();
 
-  function Harness() {
-    const [open, change] = useState(true);
-    const [workspaceFilter, filter] = useState('all');
-    const [latest, receive] = useState(snapshot);
-    setOpen = change;
-    setFilter = filter;
-    send = receive;
-    tree = NewWorkstreamModal({ open, snapshot: latest, workspaceFilter, onClose: () => change(false), onSnapshot: () => {} });
-    return null;
-  }
-  root = createRoot({ nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {} } as unknown as HTMLElement);
-  await act(async () => root.render(<Harness />));
+  await appear();
 });
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -268,6 +272,24 @@ describe('the new thread window', () => {
     voice.now = {};
     await type('nw-message', 'Build the winter sale page.');
     expect(launch()?.disabled).toBe(false);
+  });
+
+  it('lets go of a recording that is still being written down', async () => {
+    const cancel = vi.fn();
+    voice.now = { transcribing: true, cancel };
+    await type('nw-message', 'Build the winter sale page.');
+    await press(button('Discard recording'));
+    voice.now = {};
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('keeps words that come after the page took the window away', async () => {
+    await type('nw-message', 'Build the winter sale page.');
+    const { say } = voice;
+    await act(async () => root.unmount());
+    say('Use the blue banner.');
+    await appear();
+    expect(field('nw-message')?.value).toBe('Build the winter sale page. Use the blue banner.');
   });
 
   it('keeps the words of a recording that the closing of the window ended', async () => {

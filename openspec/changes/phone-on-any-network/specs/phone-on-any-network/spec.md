@@ -38,11 +38,19 @@ The microphone SHALL be offered only where the browser can record. Where dictati
 - **THEN** Dusk says that the browser does not let it use the microphone, and where to allow it
 
 ### Requirement: A Recording Is Not Lost
-A recording SHALL be kept until it is written down, until Dusk refuses it with a reason, or until the person throws it away. When Dusk does not answer, the page SHALL say that the recording waits, and SHALL send it again when Dusk answers. While Dusk is writing down another recording, the page SHALL send the next one again by itself. A recording that Dusk refused with a reason SHALL NOT be sent again by itself, and the reason SHALL be shown. The words SHALL join the text of the card they were spoken for, also when the person left it or opened it again meanwhile. When the agent asked again meanwhile, they SHALL join the text for the newer ask, marked as text typed for the older one is. A new thread SHALL NOT start while a recording for its text is running or on its way.
+A recording SHALL be kept until it is written down, until Dusk refuses it with a reason, or until the person throws it away, which SHALL be possible all that time. When Dusk does not answer, the page SHALL say that the recording waits, and SHALL send it again when Dusk answers. It SHALL send it again too when the connection it went out on was lost, however short that was, and when Dusk refused it only because it could not tell at that moment whose device this is. While Dusk is writing down another recording, the page SHALL send the next one again by itself. A recording that Dusk refused with a reason SHALL NOT be sent again by itself, and the reason SHALL be shown, also when nothing was heard. The words SHALL join the text of the card they were spoken for, also when the person left it or opened it again meanwhile. A card that is opened again SHALL show that its recording is still on its way. When the agent asked again meanwhile, they SHALL join the text for the newer ask, marked as text typed for the older one is. A new thread SHALL NOT start while a recording for its text is running or on its way.
 
 #### Scenario: The network drops after speaking
 - **WHEN** a person stops a recording, the network is gone, and it comes back a minute later
 - **THEN** the words are in the reply field without a press
+
+#### Scenario: Back at the card
+- **WHEN** a recording waits, and the person leaves its card and opens it again
+- **THEN** the card says that the recording waits, and it can be thrown away there
+
+#### Scenario: Into the pocket right after speaking
+- **WHEN** a person stops a recording and puts the phone away, and the connection is dead when they look again
+- **THEN** the recording goes out again by itself, and its words are in the reply field
 
 #### Scenario: Not waiting any longer
 - **WHEN** a recording waits for Dusk and the person presses "Discard recording"

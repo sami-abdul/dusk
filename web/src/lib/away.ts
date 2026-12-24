@@ -93,6 +93,12 @@ const waiters = new Set<() => void>();
 /** How often Dusk came back to this page. */
 let returns = 0;
 
+/** Calls `waiter` each time Dusk is back on the live connection. */
+export function subscribeBack(waiter: () => void): () => void {
+  waiters.add(waiter);
+  return () => { waiters.delete(waiter); };
+}
+
 type Name = string | number;
 const ALL: readonly Name[] = ['all'];
 
@@ -113,9 +119,9 @@ export function useAgainWhenBack(failed: boolean | readonly Name[], again: () =>
       for (const name of lost) seen.current.set(name, returns);
       latest.current();
     };
-    waiters.add(waiter);
+    const leave = subscribeBack(waiter);
     if (lost.some((name) => (seen.current.get(name) ?? opened.current) !== returns)) waiter();
-    return () => { waiters.delete(waiter); };
+    return leave;
   }, [lost.join('\n')]);
 }
 
@@ -132,6 +138,7 @@ export interface DuskWatch {
 let askNow: (() => void) | null = null;
 let hearNow: (() => void) | null = null;
 let aliveAt = 0;
+let losses = 0;
 
 /** A request takes long, so the page asks whether Dusk is still there. */
 export const doubtDusk = (): void => askNow?.();
@@ -140,6 +147,8 @@ export const foundDusk = (): void => hearNow?.();
 
 /** When Dusk last gave a sign of life. What the page shows is from then. */
 export const lastAlive = (): number => aliveAt;
+/** How often the page found its connection lost. A request from before the last time may never get an answer. */
+export const timesLost = (): number => losses;
 
 /**
  * Watches over one open page until `stop`. When the live connection was lost and Dusk answers again,
@@ -168,11 +177,12 @@ export function watchDusk(connect: (goneAt: number, askedAt: number) => void): D
   const lose = () => {
     due ||= connected;
     connected = false;
+    losses += 1;
   };
 
   const answered = (askedAt: number) => {
     // A connection from before a time away or a long silence is dead, even if the browser has not noticed.
-    if (away !== null || Date.now() - aliveAt > OLD_MS) lose();
+    if (away !== null || (connected && Date.now() - aliveAt > OLD_MS)) lose();
     failingSince = null;
     slowOnes = 0;
     setAway(null);
@@ -207,7 +217,8 @@ export function watchDusk(connect: (goneAt: number, askedAt: number) => void): D
     runs();
     if (frozen && !document.hidden) {
       // What came in before the page froze is read only now, so it is no sign that the connection still works.
-      frozen = due = connected = false;
+      lose();
+      frozen = due = false;
       connect(ranAt, ranAt);
     }
     if (away !== null || !connected || failingSince !== null || ranAt - aliveAt > QUIET_MS) void step();
