@@ -519,9 +519,19 @@ async function slack(
 }
 
 const mailbox = z.object({ address: z.string().nullish() }).nullish();
-/** The first of these that is a mail address. A notice from an address that is none waits for no answer. */
-const answerable = (...boxes: z.infer<typeof mailbox>[]) =>
-  boxes.map(box => box?.address).find((address): address is string => z.string().email().safeParse(address).success);
+type Mailbox = z.infer<typeof mailbox>;
+/**
+ * The first of these that mail can go to. A strict pattern refuses addresses that work, such as
+ * m&s@shop.example. A notice from a sender that is no address waits for no answer.
+ */
+const answerable = (boxes: Mailbox[]) =>
+  boxes.map(box => box?.address).find((address): address is string => /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(address ?? ''));
+/** Where an answer goes. A mail that names a place for it which is no address is odd: its sender may read no mail. */
+function answerTo(sender: string, named: Mailbox[]): string {
+  const to = answerable(named);
+  if (!to && named.some(box => box?.address)) throw new Error('No address to answer to');
+  return to ?? sender;
+}
 
 const missiveConversation = z.object({ id: z.string().regex(/^[a-zA-Z0-9-]+$/), messages_count: z.number().nullish() });
 const missiveMessage = z.object({
@@ -536,10 +546,10 @@ function missiveAsk(thread: string, answer: unknown): Inbound | null {
   const { type, author } = z.object({ type: z.string(), author: z.unknown() }).parse(newest);
   if (author || type !== 'email') return null;
   const m = missiveMessage.parse(newest);
-  const sender = answerable(m.from_field);
+  const sender = answerable([m.from_field]);
   return sender ? {
-    thread, id: m.id, sender, recipient: answerable(...m.reply_to_fields ?? []) ?? sender,
-    from: m.to_fields?.length === 1 ? answerable(m.to_fields[0]) : undefined,
+    thread, id: m.id, sender, recipient: answerTo(sender, m.reply_to_fields ?? []),
+    from: m.to_fields?.length === 1 ? answerable(m.to_fields) : undefined,
     subject: m.subject ?? '', text: m.preview ?? '', at: new Date(m.delivered_at * 1000).toISOString(),
   } : null;
 }
@@ -567,42 +577,49 @@ async function missive(read: Read): Promise<Page> {
 }
 
 const graphAddress = z.object({ emailAddress: mailbox }).nullish();
+const outlookMessage = z.object({
+  id: z.string().min(1), conversationId: z.string(), from: graphAddress,
+  replyTo: z.array(graphAddress).nullish(), subject: z.string().nullish(), bodyPreview: z.string(),
+  receivedDateTime: z.string(), isRead: z.boolean(), isDraft: z.boolean(),
+});
+/** What waits in an unread mail, or null when nobody can answer its sender. */
+function outlookAsk(raw: unknown): Inbound | null {
+  const m = outlookMessage.parse(raw);
+  const sender = answerable([m.from?.emailAddress]);
+  return sender ? {
+    thread: m.conversationId, id: m.id, sender, recipient: answerTo(sender, (m.replyTo ?? []).map(one => one?.emailAddress)),
+    subject: m.subject ?? '', text: m.bodyPreview, at: new Date(m.receivedDateTime).toISOString(),
+  } : null;
+}
 async function outlook(read: Read): Promise<Page> {
-  const message = z.object({
-    id: z.string().min(1), conversationId: z.string(), from: graphAddress,
-    replyTo: z.array(graphAddress).nullish(), subject: z.string().nullish(), bodyPreview: z.string().nullish(),
-    receivedDateTime: z.string(), isRead: z.boolean(), isDraft: z.boolean(),
-  });
   const page = z.object({ '@odata.nextLink': z.string().optional(), value: z.array(z.unknown()) })
     .parse(await read('mailFolders/inbox/messages?$top=30&$orderby=receivedDateTime%20desc' +
     '&$select=id,conversationId,from,replyTo,subject,bodyPreview,receivedDateTime,isRead,isDraft'));
-  const seen = new Set<string>();
+  /** Conversations by their newest mail, and whether that could be read. An older one says nothing about what waits there. */
+  const threads = new Map<string, boolean>();
   const items: Inbound[] = [];
   let missing = 0;
-  let partial = Boolean(page['@odata.nextLink']);
   for (const raw of page.value) {
-    const m = message.safeParse(raw).data;
-    if (!m || !Number.isFinite(Date.parse(m.receivedDateTime))) {
-      partial = true;
-      // One that was read, or a draft, waits for no answer, whatever else it lacks.
-      const { isRead, isDraft } = rec(raw);
-      if (isRead !== true && isDraft !== true) missing++;
-      continue;
+    // A draft waits for no answer, and neither does a mail that was read, whatever else it lacks.
+    const { conversationId, isRead, isDraft } = rec(raw);
+    const thread = typeof conversationId === 'string' ? conversationId : null;
+    if (isDraft === true || (thread !== null && threads.has(thread))) continue;
+    let clear = true;
+    try {
+      const ask = isRead === true ? null : outlookAsk(raw);
+      if (ask) items.push(ask);
+    } catch {
+      clear = false;
+      missing++;
     }
-    if (seen.has(m.conversationId) || m.isDraft) continue;
-    seen.add(m.conversationId);
-    const sender = answerable(m.from?.emailAddress);
-    if (m.isRead || !sender) continue;
-    items.push({
-      thread: m.conversationId, id: m.id, sender,
-      recipient: answerable(...(m.replyTo ?? []).map(one => one?.emailAddress)) ?? sender,
-      subject: m.subject ?? '', text: m.bodyPreview ?? '', at: new Date(m.receivedDateTime).toISOString(),
-    });
+    if (thread !== null) threads.set(thread, clear);
   }
-  return { items, missing, scanned: partial ? [...seen] : undefined };
+  const scanned = [...threads].filter(([, clear]) => clear).map(([thread]) => thread);
+  return { items, missing, scanned: missing > 0 || page['@odata.nextLink'] ? scanned : undefined };
 }
 
 function messageItem(id: Provider, generation: number, m: Inbound): LinkedItem | null {
+  // An answer to an invitation comes without a text, and asks nothing.
   if (!m.text.trim()) return null;
   // The subject goes into the reply too, where it is one line of at most 300 characters.
   const subject = m.subject.replace(/\s+/g, ' ').trim().slice(0, 296);

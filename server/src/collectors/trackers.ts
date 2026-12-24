@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { BRAND } from '@dusk/shared';
 import { CUT_SHORT_WORDS, missingWords } from '../connectors/sign-in/words.js';
+import { list, rec } from '../linked-accounts/ask.js';
 import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from './plane-pages.js';
 import { readTrackerFileKey, TrackerAccessChangedError, trackerAccessGuard, trackerDisconnected } from './tracker-credentials.js';
 import {
@@ -136,9 +137,12 @@ class BadAnswer extends Error {
 const endsRead = (err: unknown) =>
   err instanceof TrackerAccessChangedError || (err instanceof BadAnswer && (err.status === 401 || err.status === 403));
 
-/** Why one part could not be read. A service's or the network's own words could read as an alert in Health. */
+/**
+ * Why one part could not be read. A service's or the network's own words could read as an alert in
+ * Health. An alert waits while no tool answers, and knows that by "did not answer".
+ */
 const whyUnread = (err: unknown): string =>
-  err instanceof BadAnswer || err instanceof SyntaxError ? (err instanceof BadAnswer && err.status ? `HTTP ${err.status}` : 'malformed') : 'no answer';
+  err instanceof BadAnswer || err instanceof SyntaxError ? (err instanceof BadAnswer && err.status ? `HTTP ${err.status}` : 'malformed') : 'did not answer';
 
 const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
 /** A team, a project or the like, as the workspace rule reads it. */
@@ -246,6 +250,19 @@ interface LinearNode {
   project: (TrackerEntity & { initiatives?: LinearConnection<TrackerEntity> }) | null;
 }
 
+/**
+ * Linear can send its lists and an error beside them, whose path says what it is about. When that is
+ * one issue, all but its ID goes, so it counts as odd and never as an issue without a project. False
+ * for an error about anything else.
+ */
+function dropOddIssue(data: unknown, path: unknown): boolean {
+  const [name, key, index] = list(path);
+  const nodes = rec(rec(data)[String(name)]).nodes;
+  if (key !== 'nodes' || typeof index !== 'number' || !Array.isArray(nodes) || !(index in nodes)) return false;
+  nodes[index] = { id: rec(nodes[index]).id };
+  return true;
+}
+
 /** Whether an issue came with all that a stored row needs, and says whose it is and where it belongs. */
 const isLinearIssue = ({ identifier, title, dueDate, updatedAt, state, assignee, team, project }: LinearNode): boolean =>
   [identifier, title, updatedAt, state?.name, state?.type].every((value) => typeof value === 'string') &&
@@ -332,8 +349,9 @@ export async function collectLinearTrackers(
       signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) throw new BadAnswer(`Linear HTTP ${res.status}`, res.status);
-    const json = (await res.json()) as { data?: T; errors?: { message?: unknown }[] } | null;
-    if (json?.errors?.length) throw new BadAnswer(String(json.errors[0]?.message ?? 'Linear refused the query'));
+    const json = (await res.json()) as { data?: T; errors?: unknown } | null;
+    const error = list(json?.errors).map(rec).find(({ path }) => !dropOddIssue(json?.data, path));
+    if (error) throw new BadAnswer(String(error.message ?? 'Linear refused the query'));
     if (!json?.data) throw new BadAnswer('Linear response malformed');
     return json.data;
   }
@@ -487,8 +505,8 @@ export async function collectLinearTrackers(
       items, error: null, keepIds, account,
       incomplete: unnamed > 0,
       cutShort: cutShort || failed !== null,
-      // What did not come stays as it was for as long as it does not come.
-      keeps: failed === null ? undefined : (row) => row.account === account,
+      // What did not come stays as it was for as long as it does not come, also right after a new key.
+      keeps: failed === null ? undefined : () => true,
       note: missingWords(keepIds.length + unnamed, 'open issue') ?? undefined,
       unread: failed ?? undefined,
     };
@@ -557,7 +575,8 @@ export async function collectPlaneTrackers(
   }
 }
 
-type PlaneProject = TrackerEntity & { identifier: string };
+/** `is_member` is missing on older servers. */
+type PlaneProject = TrackerEntity & { identifier: string; is_member?: unknown };
 interface PlaneState { id: string; name: string; group: string }
 type PlaneModuleRef = string | TrackerEntity;
 interface PlaneIssue {
@@ -711,7 +730,7 @@ async function readPlane(
   }
 
   try {
-    const listed = await readAll<(Partial<PlaneProject> & { is_member?: unknown }) | null>('projects');
+    const listed = await readAll<Partial<PlaneProject> | null>('projects');
     if (listed.error && listed.rows.length === 0) throw new BadAnswer(`Plane projects ${listed.error}`);
     const projects = new Map<string, PlaneProject>();
     /** Projects of others. Plane lists public ones to everyone, and what is in them to their members only. */
@@ -876,7 +895,7 @@ async function readPlane(
     let unnamed = 0;
     /** Stored IDs this read settled: filed, closed at Plane, or of no workspace. */
     const settled = new Set<string>();
-    /** Projects that refuse the key. The person is not in them, as long as the key works elsewhere. */
+    /** Projects that refuse the key and do not say whether the person is in them. */
     const refusing: PlaneProject[] = [];
 
     // A project no workspace could own is not read, as in the Workstreams view.
@@ -890,7 +909,8 @@ async function readPlane(
       }
       const states = await readAll<unknown>(`${route}/states`);
       if (states.status === 403) {
-        refusing.push(proj);
+        if (proj.is_member === true) miss('refused');
+        else refusing.push(proj);
         continue;
       }
       // Without every state, a closed item could pass for an open one.
@@ -967,8 +987,10 @@ async function readPlane(
         });
       }
     }
-    // Some servers refuse a key that no longer works in the same way, and then every row has to stay.
-    if (refusing.length > 0 && (await readAll('projects')).error) {
+    // The person is not in those, as long as the key reads another project and still the list. A server
+    // can refuse a key that no longer works in the same way, and then every row has to stay.
+    const readOne = wanted.some((proj) => !lost.has(proj.id) && !refusing.includes(proj));
+    if (refusing.length > 0 && (!readOne || (await readAll('projects')).error)) {
       for (const proj of refusing) lost.set(proj.id, `${proj.identifier} refused`);
     }
 
@@ -988,10 +1010,10 @@ async function readPlane(
     return {
       items, error: null, keepIds, unread,
       incomplete: unnamed > 0,
-      keeps: ({ id, account: readWith }) => {
+      // Also right after a new key: a part that did not come says nothing about the rows it had before.
+      keeps: ({ id }) => {
         const project = id.split(':')[1];
-        return readWith === account && !settled.has(id) &&
-          (lost.has(project) || (!allKnown && !projects.has(project) && !foreign.has(project)));
+        return !settled.has(id) && (lost.has(project) || (!allKnown && !projects.has(project) && !foreign.has(project)));
       },
       note: note || undefined,
     };

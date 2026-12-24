@@ -122,6 +122,11 @@ export interface LinkedReadResult {
   /** Set when the list may lack items, as when a later page did not come, so one missing here may still be open. */
   truncated?: boolean;
   /**
+   * The same for what no later read can settle: the list is longer than what is read, or an item in it
+   * does not say which one it is. The cards of missing items then stay for a while, not for good.
+   */
+  unsure?: boolean;
+  /**
    * The start every item id from this read shares, such as a Jira site, when the service has more
    * than one. A full read then says nothing about cards from another site, so one the user closed
    * there stays closed. An account with several sites names them all.

@@ -43,6 +43,8 @@ export interface LinkedFeedResult {
   seenFingerprints: Set<string>;
   /** Connectors whose stale cards may close: read whole this pass, or no longer linked. */
   settledConnectorIds: Set<string>;
+  /** Connectors whose stale cards may close once their lists have come like this for a while. */
+  unsureConnectorIds: Set<string>;
   /** For a settled connector with sites, the start of the item ids of those that were read. */
   settledScopes: Map<string, string | LinkedSites>;
   /** Connectors waiting for a new sign-in now. Any other sign-in card from this feed may close. */
@@ -169,6 +171,7 @@ export async function collectLinkedAccounts(
   const health: HealthCheck[] = [];
   const alertCards: NewCard[] = [];
   const settled = new Set<string>();
+  const unsure = new Set<string>();
   const settledScopes = new Map<string, string | LinkedSites>();
   const scanned = new Map<string, string[]>();
   const seen = new Set<string>();
@@ -270,8 +273,10 @@ export async function collectLinkedAccounts(
     count += res.items.filter((item) => !item.comms).length - items.filter((item) => !item.comms).length;
     if (res.scanned) scanned.set(id, res.scanned);
     else if (!res.truncated) {
-      settled.add(id);
-      if (res.scope) settledScopes.set(id, res.scope);
+      (res.unsure ? unsure : settled).add(id);
+      // Only a whole list says that the item of a card the person closed is gone.
+      const scope = res.unsure ? { whole: [], unread: [] } : res.scope;
+      if (scope) settledScopes.set(id, scope);
     }
     const summary = count === 1 ? '1 item needs you.' : `${count} items need you.`;
     health.push({ ...linkedHealthCheck(
@@ -295,7 +300,8 @@ export async function collectLinkedAccounts(
   }
 
   return {
-    cards, comms, scanned, health, alertCards, settledConnectorIds: settled, settledScopes, seenFingerprints: seen, signInConnectorIds: signIn,
+    cards, comms, scanned, health, alertCards, settledConnectorIds: settled, unsureConnectorIds: unsure, settledScopes,
+    seenFingerprints: seen, signInConnectorIds: signIn,
     generations, changedConnectorIds: changed, legacyFingerprints: legacy, outcomes,
     afterStored() {
       for (const [id, acknowledge] of acknowledgements) if (!changed.has(id)) acknowledge();

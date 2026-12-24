@@ -62,6 +62,8 @@ function tick(prior: Clock | undefined, account: string | null, nowMs: number): 
   return { since: goesOn ? prior.since : nowMs, lastSeen: nowMs, account };
 }
 const lasts = (clock: Clock, nowMs: number, ms = PERSISTENT_MS) => nowMs - clock.since >= ms;
+/** An account as a clock knows it. */
+const clockAccount = (generation: number | undefined) => (generation === undefined ? null : String(generation));
 
 /** What the person changed at one tracker item, as the tracker accepted it. */
 interface ItemChange {
@@ -460,7 +462,7 @@ export class AccountReads {
     // Without its key or sign-in nothing is known about the account, so its row stays as it is.
     store.putHealthChecks([...(linked || failed ? [linkedCheckId(id)] : []), ...(tracker ? [`connector:${id}`] : [])], rows);
     this.fileCollectionRow(nowIso);
-    if (linked && !tracker) this.fileLinkedItems(id, linked);
+    if (linked && !tracker) this.fileLinkedItems(id, linked, clocks[id], generation, nowIso);
     this.fileAlerts(id, rows, alerts, linked ? waiting : null);
     if (Object.keys(clocks[id]).length === 0) delete clocks[id];
     const text = JSON.stringify(clocks);
@@ -493,7 +495,9 @@ export class AccountReads {
   }
 
   /** An account's cards and conversations, and the end of those its service no longer lists. */
-  private fileLinkedItems(id: string, linked: LinkedFeedResult): void {
+  private fileLinkedItems(
+    id: string, linked: LinkedFeedResult, clocks: Clocks[string], generation: number | undefined, nowIso: string
+  ): void {
     const { store } = this.deps;
     // What is stored may still be in a workspace the account went to before. It moves before what this
     // read brought is stored, so a message that was settled there is found and stays settled.
@@ -516,7 +520,16 @@ export class AccountReads {
     // An archived message, or a reply sent during this read, stays closed on the next one.
     this.fileCards(linked.cards.filter((card) => typeof card.metadata.commsId !== 'string' ||
       store.getCommsById(card.metadata.commsId)?.state === 'needs_reply'));
-    store.resolveStaleLinkedItems(linked.seenFingerprints, linked.settledConnectorIds, linked.settledScopes);
+    // As with a tracker's rows, a list that nobody can settle holds the cards missing from it for a
+    // while, or the card of something that is done would stay for good.
+    let settled = linked.settledConnectorIds;
+    if (settled.has(id)) delete clocks.incomplete;
+    else if (linked.unsureConnectorIds.has(id)) {
+      const nowMs = Date.parse(nowIso);
+      clocks.incomplete = tick(clocks.incomplete, clockAccount(generation), nowMs);
+      if (lasts(clocks.incomplete, nowMs)) settled = new Set([id]);
+    }
+    store.resolveStaleLinkedItems(linked.seenFingerprints, settled, linked.settledScopes);
   }
 
   /**
@@ -609,7 +622,7 @@ export class AccountReads {
     // When not one of several accounts gets an answer, this computer has no network, and no account is at fault.
     const offline = this.reached.size > 1 && ![...this.reached.values()].includes(true);
     const nowMs = Date.parse(nowIso);
-    const goOn = (prior: Clock | undefined) => tick(offline ? undefined : prior, generation === undefined ? null : String(generation), nowMs);
+    const goOn = (prior: Clock | undefined) => tick(offline ? undefined : prior, clockAccount(generation), nowMs);
     clocks.failing = goOn(clocks.failing);
     // The time a limit took says nothing about a fault that follows it.
     if (isLimit(error)) delete clocks.fault;
@@ -678,8 +691,8 @@ function unstorable(id: string, found: Found): Found {
     ...found,
     linked: found.linked && {
       ...found.linked,
-      cards: [], comms: [], scanned: undefined, alertCards: [], settledConnectorIds: new Set(), seenFingerprints: new Set(),
-      signInConnectorIds: new Set(), legacyFingerprints: new Map(), outcomes: new Map(), afterStored: undefined,
+      cards: [], comms: [], scanned: undefined, alertCards: [], settledConnectorIds: new Set(), unsureConnectorIds: new Set(),
+      seenFingerprints: new Set(), signInConnectorIds: new Set(), legacyFingerprints: new Map(), outcomes: new Map(), afterStored: undefined,
       health: [unreadHealthCheck(id, reason, new Date().toISOString())],
     },
   };

@@ -53,8 +53,16 @@ The server SHALL check every item on its own. An item it cannot use SHALL be ski
 - **WHEN** an item is empty, or a field has another type than documented
 - **THEN** only that item is skipped
 
+#### Scenario: Linear says it could not read one issue
+- **WHEN** Linear sends its list and beside it an error about one issue
+- **THEN** that issue counts as not read, and the others show
+
+#### Scenario: A mail whose answer has nowhere to go
+- **WHEN** a mail names an address for the answer that is no address
+- **THEN** it counts as not read, and no answer to its sender is offered instead
+
 ### Requirement: An Incomplete Read Is Never Taken As Complete
-A read that stopped early or could not name one of its items SHALL show everything it did read, SHALL close no card of what it could not read, and SHALL be shown as incomplete in Health and in the tool's own row. Cards in a part that cannot be read SHALL stay for as long as that lasts. Items without a name SHALL hold the cards of missing items open for 15 minutes and no longer. A read that brought something SHALL raise no alert, as there is nothing the person could press. An account whose reads fail as a whole SHALL raise one once that has lasted 15 minutes. Both times SHALL go on over a restart, and SHALL start again for another account or after a gap of 15 minutes in which nobody read.
+A read that stopped early or could not name one of its items SHALL show everything it did read, SHALL close no card of what it could not read, and SHALL be shown as incomplete in Health and in the tool's own row. Cards in a part that cannot be read SHALL stay for as long as that lasts, also right after the key was replaced. Items without a name, and a list longer than the server reads, SHALL hold the cards of missing items open for 15 minutes and no longer. A read that brought something SHALL raise no alert, as there is nothing the person could press. An account whose reads fail as a whole SHALL raise one once that has lasted 15 minutes. Both times SHALL go on over a restart, and SHALL start again for another account or after a gap of 15 minutes in which nobody read.
 
 #### Scenario: First read is incomplete
 - **WHEN** the first read of Linear misses items
@@ -71,6 +79,14 @@ A read that stopped early or could not name one of its items SHALL show everythi
 #### Scenario: A Plane project of others
 - **WHEN** Plane lists a public project the person is not in and refuses what is in it
 - **THEN** the project is left out without a word, and the person is not asked to sign in again
+
+#### Scenario: A Plane project of the person refuses
+- **WHEN** Plane says the person is in a project and refuses what is in it, or refuses it for every project
+- **THEN** its items stay as they were, and the row of Plane says what could not be read
+
+#### Scenario: No network
+- **WHEN** no connected account answers for 15 minutes
+- **THEN** no alert is raised, as the computer has no network
 
 #### Scenario: Restart in between
 - **WHEN** an account has failed for ten minutes and the server restarts

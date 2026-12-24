@@ -33,15 +33,17 @@ interface Found {
   unnamed: number;
   /** How many pages came. */
   pages: number;
-  /** The list may lack items for a reason that is no fault, such as more pages than are read. */
+  /** The list may lack items, as when it changed while it was read. */
   truncated: boolean;
+  /** The list goes on after the last page that is read. */
+  longer: boolean;
   /** The start every item ID shares, when the service has more than one site. */
   scope?: string;
 }
 
 /** A reader that keeps the pages it has when a later one fails, and says what is missing. `one` is what an item is called. */
 const collect = (one: string, read: (found: Found, ...asked: Parameters<LinkedReader>) => Promise<void>): LinkedReader => async (cred, ctx) => {
-  const found: Found = { items: new Map(), odd: new Set(), unnamed: 0, pages: 0, truncated: false };
+  const found: Found = { items: new Map(), odd: new Set(), unnamed: 0, pages: 0, truncated: false, longer: false };
   let stopped = false;
   try {
     await read(found, cred, ctx);
@@ -52,13 +54,14 @@ const collect = (one: string, read: (found: Found, ...asked: Parameters<LinkedRe
     if (found.pages === 0) return { items: [], error: err.message };
     stopped = true;
   }
-  const { items, unnamed, truncated, scope } = found;
+  const { items, unnamed, truncated, longer, scope } = found;
   const keepIds = [...found.odd].filter((id) => !items.has(id));
   const notes = [missingWords(keepIds.length + unnamed, one), stopped ? CUT_SHORT_WORDS : null].filter((note) => note !== null);
   return {
     items: [...items.values()], keepIds, scope,
+    truncated: truncated || stopped,
     // An item with no name can be any of those that did not come.
-    truncated: truncated || stopped || unnamed > 0,
+    unsure: longer || unnamed > 0,
     ...(notes.length > 0 ? { note: notes.join(' '), partial: true } : {}),
   };
 };
@@ -119,7 +122,7 @@ export const readGitHub = collect('item', async (found, cred, ctx) => {
       }
       const more = body.items.length >= PAGE_SIZE && total > read;
       if (!more) break;
-      if (page === MAX_PAGES) found.truncated = true;
+      if (page === MAX_PAGES) found.longer = true;
     }
   }
 });
@@ -206,7 +209,7 @@ export const readGitLab = collect('to-do', async (found, cred, ctx) => {
     }
     // A full page may have more behind it.
     if (body.length < PAGE_SIZE) break;
-    if (page === MAX_PAGES) found.truncated = true;
+    if (page === MAX_PAGES) found.longer = true;
   }
 });
 
@@ -293,7 +296,7 @@ export const readJira = collect('ticket', async (found, cred, ctx) => {
       if (body.isLast === false) found.truncated = true;
       break;
     }
-    if (page === MAX_PAGES) found.truncated = true;
+    if (page === MAX_PAGES) found.longer = true;
   }
 });
 
