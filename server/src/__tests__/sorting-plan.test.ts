@@ -270,55 +270,65 @@ describe('the plan that may sort the work', () => {
   });
 });
 
-describe('the first sorting', () => {
-  let find: ReturnType<typeof vi.spyOn>;
-  beforeEach(() => { find = vi.spyOn(FoundWorkstreams.prototype, 'find'); });
+describe('the list of workstreams', () => {
+  /** Which plan might sort each time that the list heard of a change. */
+  let heard: (string | null)[];
+  beforeEach(() => {
+    heard = [];
+    vi.spyOn(FoundWorkstreams.prototype, 'sorterChanged').mockImplementation(() => { heard.push(mayPlanSort().plan?.providerInstanceId ?? null); });
+  });
 
-  it('starts with the agreement in setup, once for each plan', async () => {
+  it('hears of the agreement in setup, once for each plan', async () => {
     await setup({ currentStep: 4 });
-    expect(find).not.toHaveBeenCalled();
+    expect(heard).toEqual([]);
     await setup({ ...agreed(studio), currentStep: 5 });
-    expect(find).toHaveBeenCalledTimes(1);
-    // Nothing that follows asks again: another choice, a change of the level, the end of setup.
+    expect(heard).toEqual(['studio']);
+    // Nothing that follows is another pick: another choice, and the end of setup.
     await setup({ currentStep: 7 });
-    await setup(agreed({ ...studio, effort: 'high' }));
     await finish();
-    expect(find).toHaveBeenCalledTimes(1);
+    expect(heard).toEqual(['studio']);
     await setup(agreed(dana));
     await finish();
-    expect(find).toHaveBeenCalledTimes(2);
+    expect(heard).toEqual(['studio', 'dana']);
   });
 
-  it('starts with the press in Settings, and when tidying is turned on again', async () => {
-    await pickInSettings(studio);
-    expect(find).not.toHaveBeenCalled();
+  it('hears of another model or level of the plan, since the one before may be gone', async () => {
     await pickInSettings(studio, { sorting: true });
-    expect(find).toHaveBeenCalledTimes(1);
-    await settings({ enabled: false });
-    expect(find).toHaveBeenCalledTimes(1);
-    await settings({ enabled: true });
-    expect(find).toHaveBeenCalledTimes(2);
+    await settings({ model: 'other', profile: 'A' });
+    await settings({ effort: 'high', profile: 'A' });
+    await settings({ intervalMinutes: 60 });
+    expect(heard).toEqual(['studio', 'studio', 'studio']);
   });
 
-  it('starts again with an agreement under another T3 profile, also when the plan has the same ID there', async () => {
+  it('hears of the press in Settings, and when tidying is turned off and on again', async () => {
+    // Until the press the plan may not sort, for another reason than before.
+    await pickInSettings(studio);
+    await pickInSettings(studio, { sorting: true });
+    expect(heard).toEqual([null, 'studio']);
+    await settings({ enabled: false });
+    await settings({ enabled: true });
+    expect(heard).toEqual([null, 'studio', null, 'studio']);
+  });
+
+  it('hears of an agreement under another T3 profile, also when the plan has the same ID there', async () => {
     await pickInSettings(studio, { sorting: true });
     t3Names('B');
     await pickInSettings(studio, { sorting: true, profile: 'B' });
-    expect(find).toHaveBeenCalledTimes(2);
+    expect(heard).toEqual(['studio', 'studio']);
   });
 
-  it('does not start again when T3 names its profile', async () => {
+  it('hears nothing when T3 names its profile', async () => {
     fs.rmSync(file('t3', 'environment-id'));
     await pickInSettings(studio, { sorting: true, profile: 'local' });
     t3Names('A');
     await settings({ intervalMinutes: 60 });
-    expect(find).toHaveBeenCalledTimes(1);
+    expect(heard).toEqual(['studio']);
   });
 
-  it('does not start on an agreement that did not say it, or without a plan', async () => {
+  it('hears of no plan on an agreement that did not say it, or without one', async () => {
     await setup(agreedEarlier(studio));
     await setup({ maintenanceModel: null, maintenanceConsent: null });
     await finish();
-    expect(find).not.toHaveBeenCalled();
+    expect(heard).toEqual([null, null]);
   });
 });
