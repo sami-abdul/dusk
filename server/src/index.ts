@@ -750,8 +750,9 @@ export async function createApp(opts?: {
     },
     changed: (threadId) => {
       sync.announce();
-      if (threadId.startsWith('@')) environments.heard(threadId);
-      else sync.weighAgain();
+      // On this computer the link files what the history reader leaves out.
+      environments.heard(threadId);
+      if (!threadId.startsWith('@')) sync.weighAgain();
     },
   });
   sync.answers = answers;

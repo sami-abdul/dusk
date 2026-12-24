@@ -4474,8 +4474,8 @@ export interface CollectFromT3Options {
   answeredThreads?: ReadonlyMap<string, string>;
   /** Brings what can be read when the reader runs out of time for a part. Without this such a pass brings nothing. */
   insists?: boolean;
-  /** Reads the person's own words. It also hears which of them never reached the agent. */
-  answers?: Pick<AnswerReader, 'look' | 'gone' | 'isGone' | 'isMissed' | 'isPutOff'>;
+  /** Reads the person's own words. It also hears which of them reached the agent, and which never did. */
+  answers?: Pick<AnswerReader, 'gone' | 'isGone' | 'isMissed' | 'isPutOff' | 'look' | 'reached'>;
 }
 
 export interface DispatchedReplyRecord {
@@ -8308,6 +8308,7 @@ async function readT3History(
     const apart = setApart.get(th.thread_id) ?? [];
     // A card that such words had closed is open again, and was marked as closed before this.
     const openAgain = new Set(apart.flatMap(({ reach, message_id: id }) => (reach === 'never' ? options?.answers?.gone(th.thread_id, id) ?? [] : [])));
+    options?.answers?.reached(th.thread_id, [...threadMsgs, ...apart].flatMap(({ role, reach, message_id: id }) => (role === 'user' && reach !== 'never' ? [id] : [])));
     const nameDrafts = draftNames(th.thread_id, options?.storedDrafts);
     const reading = {
       doneRuleFrom,

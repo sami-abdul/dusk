@@ -240,7 +240,8 @@ export class AnswerReader {
   /** Threads with something new, until `changed` has heard of them. */
   private readonly news = new Set<string>();
   private readonly readings: AnswerReadings;
-  private readonly from: number;
+  /** Since when messages are read, in milliseconds. One from before is as it was. */
+  readonly from: number;
   private readonly waitMs: number;
 
   constructor(private readonly deps: AnswerReaderDeps) {
@@ -436,13 +437,28 @@ export class AnswerReader {
     return { words: how, ...sum, closed: sum.closed ?? (sum.keepsOpen ? null : repeated) };
   }
 
+  /** Whether anything that the person wrote in this thread was read, or is kept as gone. */
+  knows(threadId: string): boolean {
+    return this.readings.hasAny(threadId);
+  }
+
+  /** The messages that were read for an ask, or are kept as gone, with when the person wrote each. */
+  readFor(threadId: string, askMessageId: string): Pick<Reading, 'messageId' | 'writtenAt'>[] {
+    return this.readings.hasAny(threadId) ? this.readings.ofAsk(threadId, askMessageId) : [];
+  }
+
   /**
    * The message was taken out of T3's queue, or its run ended before the agent had it. What it settled is open again. Returns
-   * the asks it is open in, for a reader of T3 that took them for closed a moment ago.
+   * the asks it is open in, for a reader of T3 that took them for closed a moment ago. `closed` is an ask that it had closed
+   * without a plan. That is kept too, for when T3 does not list its run any more.
    */
-  gone(threadId: string, messageId: string): string[] {
+  gone(threadId: string, messageId: string, closed?: Pick<Reading, 'askMessageId' | 'writtenAt'>): string[] {
     for (const one of this.going) if (one.threadId === threadId && one.messageId === messageId) this.end(one);
-    const read = this.readings.ofMessage(threadId, messageId).filter((reading) => reading.state === 'read');
+    const known = this.readings.has(threadId, messageId) ? this.readings.ofMessage(threadId, messageId) : [];
+    if (closed && !known.some((reading) => reading.askMessageId === closed.askMessageId)) {
+      this.readings.put({ ...closed, threadId, messageId, wordsHash: '', items: {}, asksBack: false, state: 'gone' });
+    }
+    const read = known.filter((reading) => reading.state === 'read');
     if (read.length) this.readings.mark(threadId, messageId, 'gone');
     // The word rules can have closed the card of the ask that it was sent for.
     const sentFor = this.deps.store.replyByMessage(threadId, messageId)?.askMessageId;
@@ -491,6 +507,16 @@ export class AnswerReader {
   /** Whether the agent never got this message, as a reader of T3 said last. */
   isGone(threadId: string, messageId: string): boolean {
     return this.readings.has(threadId, messageId) && this.readings.ofMessage(threadId, messageId).some(({ state }) => state === 'gone');
+  }
+
+  /** The agent has these messages. What one settled that was gone counts again: it went from the queue into the run under way. */
+  reached(threadId: string, messageIds: readonly string[]): void {
+    for (const messageId of this.readings.hasAny(threadId) ? messageIds : []) {
+      if (!this.isGone(threadId, messageId)) continue;
+      this.readings.mark(threadId, messageId, 'read');
+      for (const reading of this.readings.ofMessage(threadId, messageId)) this.settleAgain(reading);
+      this.tell(threadId);
+    }
   }
 
   /**

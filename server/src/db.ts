@@ -1206,6 +1206,14 @@ export class Store {
     ).get(threadId, messageId) ?? null) as ReturnType<Store['replyByMessage']>;
   }
 
+  /** Whether this ask had replies from here, and each of them left it open. */
+  everyReplyLeftOpen(threadId: string, askId: string): boolean {
+    const row = this.db.prepare(
+      'SELECT COUNT(*) AS n, COUNT(open_ask) AS open FROM dispatched_replies WHERE thread_id = ? AND ask_message_id = ?'
+    ).get(threadId, askId) as { n: number; open: number };
+    return row.n > 0 && row.n === row.open;
+  }
+
   /** The replies on a thread that left their ask open, by their ID in T3, each with that ask. */
   repliesLeavingAskOpen(threadId: string): { id: string; askId: string; writtenAt: string | null }[] {
     return this.db.prepare(
