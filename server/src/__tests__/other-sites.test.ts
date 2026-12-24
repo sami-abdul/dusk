@@ -58,13 +58,14 @@ describe('Pages of other sites', () => {
     await app.ready();
     const routes = apiRoutes(app);
     expect(routes.length).toBeGreaterThan(100);
+    const foreign: Record<string, string>[] = [
+      { 'sec-fetch-site': 'cross-site' }, { 'sec-fetch-site': 'same-site' },
+      { origin: 'https://elsewhere.example' }, { origin: 'http://localhost:3000' }, { origin: 'null' },
+    ];
     for (const { method, url } of routes) {
       const target = url.replace(/:\w+/g, 'x');
       const send = (headers: Record<string, string>) => app.inject({ method: method as 'GET', url: target, headers: { host: 'localhost:8471', ...headers } });
-      for (const headers of [
-        { 'sec-fetch-site': 'cross-site' }, { 'sec-fetch-site': 'same-site' },
-        { origin: 'https://elsewhere.example' }, { origin: 'http://localhost:3000' }, { origin: 'null' },
-      ]) {
+      for (const headers of foreign) {
         const said = await send({ 'sec-fetch-mode': 'no-cors', ...headers });
         expect(said.statusCode, `${method} ${url} ${JSON.stringify(headers)}`).toBe(403);
       }
