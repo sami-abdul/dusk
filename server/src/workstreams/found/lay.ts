@@ -388,7 +388,9 @@ class Overlaying {
 
 export const lay = (work: Work, given: Laying): Overlay => new Overlaying(work, given).lay();
 
-/** All that is in one, each thing once. */
-export const thingsOf = ({ parts }: Pick<Laid, 'parts'>): Things => ({
-  threads: [...new Set(parts.flatMap(({ threads }) => threads))], places: joinPlaces(parts.flatMap(({ places }) => places)),
-});
+/** All that is in one, each thing once. Where it has all of a project, a part of that says nothing more. */
+export function thingsOf({ parts }: Pick<Laid, 'parts'>): Things {
+  const places = joinPlaces(parts.flatMap((part) => part.places));
+  const whole = new Set(places.filter(({ part }) => !part).map(({ id }) => id));
+  return { threads: [...new Set(parts.flatMap(({ threads }) => threads))], places: places.filter(({ id, part }) => !part || !whole.has(id)) };
+}

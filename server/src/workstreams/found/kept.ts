@@ -69,7 +69,7 @@ export const without = ({ threads, places }: Things, gone: ReadonlySet<string>):
 });
 
 const union = <T>(...all: (readonly T[] | undefined)[]) => [...new Set(all.flatMap((one) => one ?? []))];
-/** Each place once. All of it wins over a part. */
+/** Each place once, and each part of one. */
 export function joinPlaces(places: readonly PlaceShare[]): PlaceShare[] {
   const kept = new Map<string, PlaceShare>();
   for (const { id, part, ...more } of places) {
@@ -79,7 +79,7 @@ export function joinPlaces(places: readonly PlaceShare[]): PlaceShare[] {
       id, part, ...(tasks.length ? { tasks } : {}), ...(known?.main || more.main ? { main: true } : {}), ...(starts.length ? { starts } : {}), ...(known?.given || more.given ? { given: true } : {}),
     });
   }
-  return [...kept.values()].filter(({ id, part }) => !part || !kept.has(id));
+  return [...kept.values()];
 }
 
 /** How much each thing says that two rows are one piece of work. A repository that several share says little. */

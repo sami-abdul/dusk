@@ -187,7 +187,9 @@ export function asSaid(sight: Sight, known: Known): Said {
     const { one, row } = laid;
     const names = [one?.given?.name, row?.name ?? one!.name, ...row?.others ?? []].filter((name) => name !== undefined);
     const [name, ...others] = names.filter((name, i) => names.findIndex((other) => nameKey(other) === nameKey(name)) === i);
-    const { threads, places } = things.get(laid)!;
+    const { threads } = things.get(laid)!;
+    // A title that names it speaks for it also where it has all of the project by now.
+    const places = joinPlaces(laid.parts.flatMap((part) => part.places));
     return { name, namedBy: row?.namedBy ?? one!.namedBy, others, group: keyOf(groups.get(laid)!), threads: [...threads].sort((a, b) => isOwn(b) - isOwn(a)), places };
   };
   const isBare = ({ threads, places }: Things) => threads.length + places.length === 0;
