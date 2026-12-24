@@ -39,6 +39,8 @@ export interface T3ProviderLimits {
   status: string | null;
   /** `authenticated`, `unauthenticated` or `unknown`. */
   auth: string | null;
+  /** How much its agents may do without asking, such as `full-access`, where it does not know every choice T3 has. */
+  freedoms?: string[];
   /** Null when T3 sent no usage for this provider. */
   limits: {
     windows: T3UsageWindow[];
@@ -89,6 +91,7 @@ const providerEntry = z.object({
   enabled: z.boolean().optional(),
   status: z.string().max(40).optional(),
   auth: z.object({ status: z.string().max(40).optional() }).optional(),
+  supportedRuntimeModes: z.array(z.string().max(80)).max(20).optional().catch(undefined),
   usageLimits: z.object({
     windows: z.array(z.unknown()).max(64).optional(),
     needsUsageAccess: z.boolean().optional(),
@@ -103,7 +106,7 @@ export function parseProviderLimits(raw: unknown): T3ProviderLimits[] {
   return providers.data.providers.flatMap((item): T3ProviderLimits[] => {
     const parsed = providerEntry.safeParse(item);
     if (!parsed.success) return [];
-    const { instanceId, driver, displayName, enabled, status, auth, usageLimits } = parsed.data;
+    const { instanceId, driver, displayName, enabled, status, auth, usageLimits, supportedRuntimeModes: freedoms } = parsed.data;
     const models = (parsed.data.models ?? []).flatMap((m): T3ProviderModel[] => {
       const model = modelEntry.safeParse(m);
       if (!model.success || model.data.isLegacy) return [];
@@ -136,6 +139,7 @@ export function parseProviderLimits(raw: unknown): T3ProviderLimits[] {
       enabled: enabled ?? null,
       status: status ?? null,
       auth: auth?.status ?? null,
+      ...(freedoms?.length ? { freedoms } : {}),
       limits: usageLimits
         ? {
             windows,

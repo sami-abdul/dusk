@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
 import { T3_ASKS } from './t3-host/adapter.js';
 import { REWORDED } from './t3-host/asks.js';
-import { whyClosed } from './t3-host/linked-cards.js';
+import { scoped, whyClosed } from './t3-host/linked-cards.js';
 import { closedByThread, linkedSource, type LinkedSource } from './t3-host/linked-source.js';
-import { replyIds, type ReplyIds } from './t3-host/reply-ids.js';
+import type { NewThread } from './t3-host/new-thread.js';
+import { replyIds, startIds, type ReplyIds } from './t3-host/reply-ids.js';
 import { HostError, UnknownOutcome } from './t3-host/types.js';
 import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import fs from 'node:fs';
@@ -22,6 +23,7 @@ import {
   cardReplyRequestSchema,
   cardStatusRequestSchema,
   commsActionRequestSchema,
+  environmentIdSchema,
   LATER_ACTIVITY_CODE,
   takeDefaultRequestSchema,
   type CardExpectations,
@@ -93,7 +95,7 @@ import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { databaseHeldTables, type DraftNote, normalizeCommsChannel, Store } from './db.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask, PickProfileChangedError, touchesPlan } from './services/automation.js';
-import { listTidyingPlans, MaintenancePlanner } from './services/maintenance-plans.js';
+import { listTidyingPlans, MaintenancePlanner, roomsIn } from './services/maintenance-plans.js';
 import {
   extractDecisionProgress,
   extractValidAnsweredDecisions,
@@ -121,10 +123,12 @@ import { OwnDevices, type LetInAs } from './own-devices.js';
 import { draftNote, namesItsAsk, needsReplyContext, withReplyContext } from './services/reply-context.js';
 import { ruleMatchesCard, ruleTargets } from './services/preferences.js';
 import {
+  machineCatalog,
   ProviderCatalogService,
   resolveProviderHomePath,
   t3SettingsUnread,
   type ProviderCatalogEntry,
+  validateOptionsAgainstCatalog,
 } from './services/provider-catalog.js';
 import { readEnvValue } from './collectors/tracker-credentials.js';
 import {
@@ -3740,8 +3744,20 @@ export async function createApp(opts?: {
 
   // ---- Thread Start, Inspect, Configure (Subscription/Model switch) & Lane ----
 
-  app.get('/api/providers/catalog', async (_req, reply) => {
+  /** The machine a list of plans is asked for, or null for this computer as its files and its `t3` command describe it. */
+  function planMachine(query: unknown) {
+    const { environment } = z.object({ environment: environmentIdSchema.optional() }).parse(query);
+    if (!environment) return null;
+    const machine = environments.machinePlans(environment);
+    if (!machine) throw Object.assign(new Error('That machine is no longer in Connections.'), { statusCode: 404 });
+    return { ...machine, here: environment === config.t3EnvironmentId };
+  }
+
+  app.get('/api/providers/catalog', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
+    const machine = planMachine(req.query);
+    // What this computer's T3 is set to show of its plans counts for those too, wherever its list came from.
+    if (machine) return { ok: true, providers: machine.here ? catalogService.fromT3(store, machine.plans) : machineCatalog(machine.plans) };
     const { providers, changed } = await catalogService.getCatalog(store);
     if (changed) {
       broadcastCatalog(providers);
@@ -3750,16 +3766,73 @@ export async function createApp(opts?: {
   });
 
   // How much is left in each plan now, for the list where a person picks one.
-  app.get('/api/providers/room', async (_req, reply) => {
+  app.get('/api/providers/room', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
+    const machine = planMachine(req.query);
+    // Nobody knows how much is left while the machine is away.
+    if (machine) return { rooms: machine.now ? roomsIn(machine.plans, Date.now()) : {} };
     return { rooms: await maintenancePlanner.rooms() };
   });
+
+  type StartAnswer = { code: number; answer: object };
+  /** The starts that are on their way over a connection. A page that asks for one again, such as after a reload, waits for the same answer. */
+  const startsUnderWay = new Map<string, Promise<StartAnswer>>();
+
+  /**
+   * Starts a thread on a paired machine, over its connection alone. The IDs are made from the press, so a further
+   * try is the same start to T3, which never makes a second thread of it.
+   */
+  function startOnMachine(environmentId: string, press: string, asked: NewThread): Promise<StartAnswer> {
+    const ids = startIds(environmentId, asked.projectId, press, asked.message);
+    const key = clientRequestKey(ids.commandId, 'machine-start');
+    const done = (threadId: string): StartAnswer => ({ code: 200, answer: {
+      ok: true, threadId, threadLink: `t3-thread://v2/${environmentId}/${threadId}`, snapshot: sync.emitSnapshot(),
+    } });
+    const failed = (error: string, code: number, unclear: boolean): StartAnswer => ({ code, answer: {
+      error, ...(code === 503 && { repeat: true }), ...(unclear ? { mayHaveArrived: true } : { dispatchFailedBeforeDelivery: true }),
+    } satisfies ReplyFailure & { dispatchFailedBeforeDelivery?: boolean } });
+
+    async function start(): Promise<StartAnswer> {
+      if (wentOut(key)) return done(ids.threadId);
+      const first = reserveRequest(key);
+      if (!first && !reserveRequest(key, { retryUncertain: true })) return failed('This start is still on its way.', 503, true);
+      const { provider, model, options } = asked.plan ?? {};
+      try {
+        const { threadId, project, machine } = await environments.startThread(environmentId, asked, ids,
+          (plans) => validateOptionsAgainstCatalog(machineCatalog(plans), provider, model, options).ok);
+        recordOutcome(key, 'confirmed');
+        try {
+          store.recordAudit({
+            action: 'start_workstream', targetType: 'thread', targetId: scoped(environmentId, threadId),
+            summary: `Started a thread in ${project} on ${machine}${asked.title ? `: ${asked.title}` : ''}`, detail: asked.message.slice(0, 240),
+          });
+        } catch (err) {
+          console.warn('[threads/start] recordAudit failed after start:', err);
+        }
+        return done(threadId);
+      } catch (error) {
+        if (!(error instanceof HostError)) {
+          recordFailedAttempt(key, first);
+          throw error;
+        }
+        // T3 answers a start it has made with the thread. So its refusal says of an earlier try too that it made none.
+        const unclear = error instanceof UnknownOutcome || (!first && error.status !== 502);
+        recordFailedAttempt(key, !unclear);
+        return failed(error.message, error.status, unclear);
+      }
+    }
+
+    const running = startsUnderWay.get(ids.commandId) ?? start().finally(() => startsUnderWay.delete(ids.commandId));
+    startsUnderWay.set(ids.commandId, running);
+    return running;
+  }
 
   app.post('/api/threads/start', async (req, reply) => {
     const emptyToUndefined = (v: unknown) =>
       typeof v === 'string' && v.trim() === '' ? undefined : v;
     const body = z
       .object({
+        environmentId: environmentIdSchema.optional(),
         projectId: z.string().refine(isValidProjectId, 'Invalid project identifier'),
         message: z.string().trim().min(1).max(12000),
         title: z.preprocess(emptyToUndefined, z.string().trim().max(160).optional()),
@@ -3810,6 +3883,22 @@ export async function createApp(opts?: {
         }
       })
       .parse(req.body);
+
+    if (body.environmentId) {
+      const { environmentId, projectId, message, title, provider, model, options, worktree, branch } = body;
+      if (title && isExcludedThreadTitle(config, title)) {
+        return reply.code(403).send({ error: `${BRAND.name} is set to leave out threads with this title. Pick another one.`, dispatchFailedBeforeDelivery: true });
+      }
+      try {
+        store.assertWritable();
+      } catch {
+        throw new ClientRequestStorageError();
+      }
+      const { code, answer } = await startOnMachine(environmentId, body.clientRequestId ?? crypto.randomUUID(), {
+        projectId, message, title, worktree, branch, ...(provider && model ? { plan: { provider, model, options } } : {}),
+      });
+      return reply.code(code).send(answer);
+    }
 
     const project = await lookupActiveT3Project(config, body.projectId);
     if (!project) {
@@ -3893,7 +3982,7 @@ export async function createApp(opts?: {
         action: 'start_workstream',
         targetType: 'thread',
         targetId: res.threadId ?? body.projectId,
-        summary: `Started workstream in ${project.title ?? body.projectId}${body.title ? `: ${body.title}` : ''}`,
+        summary: `Started a thread in ${project.title ?? body.projectId}${body.title ? `: ${body.title}` : ''}`,
         detail: body.message.slice(0, 240),
       });
     } catch (err) {

@@ -461,13 +461,17 @@ export class MaintenancePlanner {
     if (this.deps.profileProblem?.()) return {};
     this.roomsRead ??= this.t3(false).finally(() => { this.roomsRead = null; });
     const { answer } = await this.roomsRead;
-    const now = (this.deps.now ?? Date.now)();
-    return Object.fromEntries((answer ?? []).map((said) => {
-      const { windows, someLess } = planWindows(said, now);
-      const quota = quotaFor({ driver: said.driver, enabled: true, status: 'unknown' }, { ...said, limits: said.limits && { ...said.limits, windows } }, true, undefined);
-      return [said.instanceId, { ...quota, someLess }];
-    }));
+    return roomsIn(answer ?? [], (this.deps.now ?? Date.now)());
   }
+}
+
+/** The room in each of these plans at `now`, by the plan's ID. */
+export function roomsIn(t3: readonly T3ProviderLimits[], now: number): Record<string, MaintenanceModelCandidate['quota']> {
+  return Object.fromEntries(t3.map((said) => {
+    const { windows, someLess } = planWindows(said, now);
+    const quota = quotaFor({ driver: said.driver, enabled: true, status: 'unknown' }, { ...said, limits: said.limits && { ...said.limits, windows } }, true, undefined);
+    return [said.instanceId, { ...quota, someLess }];
+  }));
 }
 
 /**

@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import type { Socket } from 'node:net';
 import WebSocket from 'ws';
 import { z } from 'zod';
+import type { Launch } from './new-thread.js';
 import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js';
 import { socketOptions } from './address.js';
 import { socketUrl, type Target } from './transport.js';
 import {
-  AuthError, HostError, UnknownOutcome, dispatchPayload, message, projection, provider, run, runtimeRequest, sequence, shellThread,
-  threadId, type AuthSession, type Dispatch, type ShellThread, type StreamEvent,
+  AuthError, HostError, UnknownOutcome, dispatchPayload, message, newThreadSettings, project, projection, provider, run, runtimeRequest,
+  sequence, shellThread, threadId, type AuthSession, type Dispatch, type NewThreadSettings, type ShellThread, type StreamEvent,
 } from './types.js';
 
 interface Options {
@@ -27,14 +28,18 @@ interface Options {
 }
 const envelope = z.object({
   _tag: z.string(), requestId: z.string().optional(), values: z.array(z.unknown()).optional(),
-  exit: z.object({ _tag: z.string(), value: z.unknown() }).optional(),
+  exit: z.object({ _tag: z.string(), value: z.unknown(), cause: z.unknown() }).optional(),
 });
+// Why T3 refused a request. A fault of T3's own comes without a sentence that can be used.
+const refusal = z.array(z.object({ error: z.object({ message: z.string() }) }).nullable().catch(null));
+const reasonIn = (cause: unknown) => refusal.safeParse(cause).data?.find((part) => part)?.error.message;
 // A message of T3's thread list stream. A `snapshot` is T3's full list, unless it carries
 // `resolvedRepositoryIdentityRoots`: then it brings details of the projects' repositories, and its
 // thread list is empty on purpose. T3's own client tells the two apart by that field.
 const shell = z.object({
   kind: z.string(), location: z.string().optional(), threadId: threadId.optional(),
-  thread: z.unknown(), snapshot: z.object({ threads: z.array(z.unknown()) }).optional(),
+  thread: z.unknown(), snapshot: z.object({ threads: z.array(z.unknown()), projects: z.unknown() }).optional(),
+  project: z.unknown(), projectId: z.unknown(),
   resolvedRepositoryIdentityRoots: z.unknown(), sequence,
 });
 // What a thread row says when it cannot be read as a whole: which thread it is, and whether it has left.
@@ -45,6 +50,7 @@ const config = z.object({
   environment: z.object({ environmentId: z.string() }).optional().catch(undefined),
   providers: z.array(z.unknown()).optional().catch(undefined),
   directEndpoints: z.array(z.unknown()).optional().catch(undefined),
+  settings: z.unknown(),
 }).catch({});
 const endpoint = z.object({ kind: z.enum(['lan', 'tailnet']), httpBaseUrl: z.string() });
 const detail = z.object({
@@ -69,6 +75,11 @@ const ANSWER_MS = 8_000;
  */
 const SLOW_WAITS = 4;
 const IDLE_READ_WAITS = 15;
+/**
+ * How long T3 may take to start a thread. It gets a worktree ready first, with news from its remote, which
+ * takes a while in a large repository. A line that broke is noticed long before.
+ */
+const LAUNCH_MS = 90_000;
 // `peerLinks.list` adds addresses, access and a status to what `peerLinks.names` gives. Dates and
 // errors are not read.
 const peerLink = z.object({
@@ -273,7 +284,7 @@ export class RpcClient {
       if (request) {
         this.requests.delete(id);
         if (frame.exit?._tag === 'Success') request.resolve(frame.exit.value);
-        else request.reject(new HostError('T3 refused the request.', 502));
+        else request.reject(new HostError('T3 refused the request.', 502, reasonIn(frame.exit?.cause)));
       } else if (this.streams.delete(id)) {
         const watch = [...this.watching].find(([, requestId]) => requestId === id);
         if (!watch) return this.disconnected();
@@ -283,7 +294,7 @@ export class RpcClient {
   }
 
   /** Asks T3 for one thing. With `waits`, up to that many times the usual wait, while the line brings something. */
-  private call(tag: string, payload: object, { interrupt = true, waits = 1 } = {}): Promise<unknown> {
+  private call(tag: string, payload: object, { interrupt = true, waits = 1, ms = ANSWER_MS } = {}): Promise<unknown> {
     if (!this.ready) return Promise.reject(offline());
     const id = String(++this.seq);
     return new Promise((resolve, reject) => {
@@ -292,14 +303,14 @@ export class RpcClient {
         const more = this.heard - heard;
         if (--waits > 0 && more > PONG_BYTES) {
           heard += more;
-          timer = setTimeout(late, ANSWER_MS).unref();
+          timer = setTimeout(late, ms).unref();
           return;
         }
         this.requests.delete(id);
         if (interrupt) this.send({ _tag: 'Interrupt', requestId: id, interruptors: [] });
         reject(offline());
       };
-      let timer = setTimeout(late, ANSWER_MS).unref();
+      let timer = setTimeout(late, ms).unref();
       this.requests.set(id, {
         resolve: (v) => { clearTimeout(timer); resolve(v); },
         reject: (e) => { clearTimeout(timer); reject(e); },
@@ -310,16 +321,18 @@ export class RpcClient {
 
   private catalog(raw: unknown) {
     const event = z.object({ type: z.string(), config: z.unknown(), payload: z.unknown() }).safeParse(raw).data;
-    if (event?.type !== 'snapshot' && event?.type !== 'providerStatuses') return;
-    const { environment, providers, directEndpoints } = config.parse(event.type === 'snapshot' ? event.config : event.payload);
+    if (event?.type !== 'snapshot' && event?.type !== 'providerStatuses' && event?.type !== 'settingsUpdated') return;
+    const { environment, providers, directEndpoints, settings } = config.parse(event.type === 'snapshot' ? event.config : event.payload);
     if (environment && environment.environmentId !== this.options.environmentId) throw offline();
     if (event.type === 'snapshot') this.configReady = true;
     const known = providers?.flatMap((p) => provider.safeParse(p).data ?? []);
     // A list of which nothing can be read says nothing, so the providers known before stay.
     if (known && (known.length || !providers?.length)) {
       this.sentLimits = parseProviderLimits({ providers });
-      this.options.onEvent({ type: 'catalog', providers: known });
+      this.options.onEvent({ type: 'catalog', providers: known, plans: this.sentLimits });
     }
+    const set = newThreadSettings.safeParse(settings).data;
+    if (set) this.options.onEvent({ type: 'settings', settings: set });
     if (directEndpoints) this.options.onDiscovery?.(directEndpoints.flatMap((e) => endpoint.safeParse(e).data ?? []));
   }
 
@@ -342,6 +355,7 @@ export class RpcClient {
     if (!item) return;
     switch (item.kind) {
       case 'snapshot': {
+        this.projects(item.snapshot?.projects);
         const rows = item.snapshot?.threads;
         // Repository details never stand for the list. Only a connection's first message is taken as
         // the list when it carries threads too, as T3's own client does.
@@ -363,9 +377,17 @@ export class RpcClient {
       case 'thread.removed':
         if (item.threadId) this.remove(item.threadId);
         return;
-      // Projects do not show in the inbox. T3 sends a `thread.removed` for each thread of a removed one.
-      case 'project.updated':
-      case 'project.removed':
+      case 'project.updated': {
+        const row = project.safeParse(item.project).data;
+        if (row) this.options.onEvent({ type: 'project.updated', project: row });
+        return;
+      }
+      // T3 sends a `thread.removed` for each thread of a removed one.
+      case 'project.removed': {
+        const id = threadId.safeParse(item.projectId).data;
+        if (id) this.options.onEvent({ type: 'project.removed', projectId: id });
+        return;
+      }
       // T3 sends these only to a client that asks for them, and this one does not. After
       // `snapshot-required` it ends the stream, so this client connects again and reads a new list.
       case 'synchronized':
@@ -375,6 +397,12 @@ export class RpcClient {
       // A kind of a newer T3.
       default:
     }
+  }
+
+  /** Takes T3's projects, which come whole in every list, also in one that only brings details of their repositories. */
+  private projects(raw: unknown) {
+    if (!Array.isArray(raw)) return;
+    this.options.onEvent({ type: 'projects', projects: raw.flatMap((row) => project.safeParse(row).data ?? []) });
   }
 
   /**
@@ -526,12 +554,40 @@ export class RpcClient {
     return this.canReply;
   }
 
-  /** Each provider's health and quota, read fresh from `server.getConfig`. */
-  async providerLimits(): Promise<T3ProviderLimits[]> {
+  /** What T3 says of itself now. */
+  private async config(): Promise<unknown> {
     const raw = await this.call('server.getConfig', {});
     const env = z.object({ environment: z.object({ environmentId: z.string() }) }).safeParse(raw);
     if (env.success && env.data.environment.environmentId !== this.options.environmentId) throw offline();
-    return parseProviderLimits(raw);
+    return raw;
+  }
+
+  /** Each provider's health and quota, read fresh from `server.getConfig`. */
+  async providerLimits(): Promise<T3ProviderLimits[]> {
+    return parseProviderLimits(await this.config());
+  }
+
+  /** What T3 would do with a new thread now, or null when it says so in a way not known here. */
+  async newThreadConfig(): Promise<{ settings: NewThreadSettings; providers: T3ProviderLimits[] } | null> {
+    const raw = await this.config();
+    const settings = z.object({ settings: newThreadSettings }).safeParse(raw).data?.settings;
+    return settings ? { settings, providers: parseProviderLimits(raw) } : null;
+  }
+
+  /**
+   * Starts a thread, and says which one it is. T3 answers a command it knows with the thread it made for it, so
+   * the same one can go out again. An error without an answer from T3 is an `UnknownOutcome`.
+   */
+  async launch(command: Launch): Promise<string> {
+    if (!this.canReply) throw new HostError('This session cannot start a thread.', 403);
+    if (!this.ready) throw offline();
+    try {
+      return z.object({ threadId }).parse(
+        await this.call('orchestration.launchThread', command, { interrupt: false, ms: LAUNCH_MS })).threadId;
+    } catch (error) {
+      if (error instanceof HostError && error.status === 502) throw error;
+      throw new UnknownOutcome('T3 did not answer, so it is not known whether the thread started.', 503);
+    }
   }
 
   /**

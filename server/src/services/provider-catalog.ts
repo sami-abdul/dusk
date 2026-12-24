@@ -469,6 +469,20 @@ function mergeCatalogEntries(
   return out;
 }
 
+/** The providers T3 sent over a paired connection, in the shape of its other list. */
+function namedBy(t3: readonly T3ProviderLimits[], manifest: Json = {}) {
+  return parseOrchestratorCapabilities({
+    providers: t3.map((p) => ({
+      providerInstanceId: p.instanceId, driver: p.driver, displayName: p.displayName, models: p.models,
+      installed: p.installed, enabled: p.enabled,
+    })),
+  }, manifest);
+}
+
+/** The plans of another machine, as its T3 names them. No file and no check on this computer is about those. */
+export const machineCatalog = (t3: readonly T3ProviderLimits[]): ProviderCatalogEntry[] =>
+  mergeCatalogEntries({}, {}, { listSubscriptions: () => [] }, namedBy(t3));
+
 /** Only the fields constructed here can cross the API boundary. */
 export function getProviderCatalog(config: Config, store: StatusReader): ProviderCatalogEntry[] {
   const directory = dataDir(config);
@@ -598,13 +612,7 @@ export class ProviderCatalogService {
     const settings = directory ? readJson(directory, 'settings.json') : {};
     const manifest = directory ? unwrapModelManifest(readJson(directory, 'model-manifest.json')) : {};
     const named = new Map(instances(settings));
-    const live = parseOrchestratorCapabilities({
-      providers: t3.map((p) => ({
-        providerInstanceId: p.instanceId, driver: p.driver, displayName: p.displayName, models: p.models,
-        installed: p.installed, enabled: p.enabled,
-      })),
-    }, manifest);
-    return mergeCatalogEntries(settings, manifest, store, live).map((entry) => entry.models.length ? entry : {
+    return mergeCatalogEntries(settings, manifest, store, namedBy(t3, manifest)).map((entry) => entry.models.length ? entry : {
       ...entry,
       models: modelsFor(settings, manifest, entry.providerInstanceId, entry.driver, named.get(entry.providerInstanceId) ?? {}),
     });

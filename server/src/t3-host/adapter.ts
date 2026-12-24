@@ -13,8 +13,10 @@ import { isExcludedThreadTitle, isOperatorRootThread, t3ProfileProblem, t3Profil
 import type { RuntimeConfig } from '../types.js';
 import { usableTargets } from './address.js';
 import { inOrder } from './asks.js';
+import { launchOf, pickedPlan, planFor, setupOf, whyNotStarted, type NewThread } from './new-thread.js';
 import { RouteManager } from './route-manager.js';
 import type { T3ProviderLimits } from './provider-limits.js';
+import type { StartIds } from './reply-ids.js';
 import { RpcClient, offline, type PeerLink } from './rpc-client.js';
 import type { EnvironmentStore } from './store.js';
 import { authorization, checkedJson, describe, target, verifySession, type Target } from './transport.js';
@@ -22,8 +24,8 @@ import { BRAND } from '@dusk/shared/brand';
 import type { EnvironmentView, LinkedEnvironmentStatus } from '@dusk/shared/types';
 import { environmentNameSchema } from '@dusk/shared/schemas';
 import { BASE_SCOPES, HostError, dispatchPayload, environmentId, pairingCredential, routeOrder,
-  type AuthSession, type Descriptor, type Dispatch, type Environment, type HostStatus, type Patch, type Projection, type Route,
-  type RouteKind, type ShellThread, type StreamEvent } from './types.js';
+  type AuthSession, type Descriptor, type Dispatch, type Environment, type HostStatus, type Patch, type Project, type Projection,
+  type Route, type RouteKind, type ShellThread, type StreamEvent } from './types.js';
 
 /** How long a reply waits for a connection that went away before it may go another way. */
 const RECONNECT_MS = 60_000;
@@ -495,6 +497,11 @@ export class T3HostAdapter {
     return this.paired && this.canReply && this.downMs < RECONNECT_MS;
   }
 
+  /** Whether threads start here over the connection. While it is away none can, and the machine's state says so. */
+  get startsThreads() {
+    return this.paired && this.canReply;
+  }
+
   /** How long this machine has had no connection. A machine this inbox just took up counts from then. */
   get downMs() {
     return this.connected ? 0 : Date.now() - this.lastConnectedAt;
@@ -702,6 +709,34 @@ export class T3HostAdapter {
     if (!askerStillIn()) throw new HostError(SIGNED_OUT, 409);
     const busy = live.runs.some((r) => UNDER_WAY.includes(r.status));
     return client.dispatch(data, busy, messageId);
+  }
+
+  /**
+   * Starts a thread on this machine and says which one it is. What the person did not pick is as T3 is set to there,
+   * read right before. `offers` says whether the plan they picked is still there, by the plans T3 names now. The same
+   * `ids` never make a second thread, however often they go out.
+   */
+  async startThread(asked: NewThread, ids: StartIds, project: Project, offers: (plans: readonly T3ProviderLimits[]) => boolean): Promise<string> {
+    const { name } = this.host;
+    if (!this.host.enabled) throw new HostError(`${name} is turned off in Connections. Turn it on there first.`, 409);
+    if (this.status === 'sign_in') throw new HostError(`Pair ${name} again in Connections first.`, 409);
+    if (!this.canReply) throw new HostError(`${name} can be read, but no thread can start there. Open Settings, Connections to allow it.`, 403);
+    const client = this.client;
+    if (!client?.ready || !this.connected) throw offline();
+    const now = await client.newThreadConfig();
+    const machine = now && setupOf(now.settings, now.providers, [...this.held().values()].map(({ row }) => row));
+    if (now && asked.plan && !offers(now.providers)) throw new HostError(`${name} no longer has the plan or the model you picked. Pick another one.`, 400);
+    const plan = asked.plan ? pickedPlan(asked.plan) : machine && planFor(machine, project, Date.now());
+    if (machine && !plan) throw new HostError(`T3 on ${name} has no plan that can run now. Sign in to one there first.`, 409);
+    const command = machine && plan && launchOf(asked, plan, ids, project, machine);
+    if (!command) throw new HostError(`T3 on ${name} did not say how much an agent may do there. Start the thread in T3.`, 409);
+    if (!askerStillIn()) throw new HostError(SIGNED_OUT, 409);
+    try {
+      return await client.launch(command);
+    } catch (error) {
+      if (!(error instanceof HostError) || error.status !== 502) throw error;
+      throw new HostError(whyNotStarted(error.said, asked, project.title, name), 502);
+    }
   }
 
   stop() {
