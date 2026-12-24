@@ -23,7 +23,7 @@ A repository SHALL be able to belong to several workstreams, and so SHALL a trac
 - **THEN** the group counts it, and neither workstream does
 
 ### Requirement: Calls That Change The List
-The person SHALL be able to rename, pin and dismiss a workstream, to move it to another group, to merge one into another, to move a repository or tracker project to another workstream or to one of its own, and to add, rename and hide groups. Each call SHALL answer with the whole list as it is afterwards, and the live stream SHALL say that the list changed. A call for something that is no longer in the list SHALL answer with status 404 and say so, except that dismissing one that is gone SHALL answer with the list. A name SHALL NOT be empty, longer than 60 characters, or hold characters that nobody can see. No two workstreams of a group SHALL get the same name from the person, and no two groups. Capital letters SHALL make no difference there, and a number SHALL make one. When the person gave the name of a found group that left the list to another one, work that is found there again SHALL stand in that other one. Hiding a group SHALL hide it in Settings and on every other screen too, and the other way round, and nothing SHALL move into a hidden one. A change that cannot be stored SHALL be answered with an error and SHALL NOT show.
+The person SHALL be able to rename, pin and dismiss a workstream, to move it to another group, to merge one into another, to move a repository or tracker project to another workstream or to one of its own, and to add, rename and hide groups. Each call SHALL answer with the whole list as it is afterwards, and the live stream SHALL say that the list changed. A call for something that is no longer in the list SHALL answer with status 404 and say so, except that dismissing one that is gone SHALL answer with the list. A name SHALL NOT be empty, longer than 60 characters, or hold characters that nobody can see. No two workstreams of a group SHALL get the same name from the person, and no two groups. Capital letters SHALL make no difference there, and a number SHALL make one. When the person gave the name of a found group that left the list to another one, work that is found there again SHALL stand in that other one. What their titles put under the name that they gave a group SHALL stand in that group, beside what is found there under its old name. Hiding a group SHALL hide it in Settings and on every other screen too, and the other way round, and nothing SHALL move into a hidden one. A change that cannot be stored SHALL be answered with an error and SHALL NOT show.
 
 #### Scenario: Another window merged it away
 - **WHEN** the person renames a workstream that another window merged into another one
@@ -38,11 +38,15 @@ The person SHALL be able to rename, pin and dismiss a workstream, to move it to 
 - **THEN** the call answers with an error, and the list has the old name now and later
 
 ### Requirement: What The Person Changed Holds
-What the person changed SHALL hold at every later look, after a restart, while a machine or a tool is away, and when a plan sorts the work. A workstream that they changed SHALL stay one of its own as long as something in it is open, also when a look makes one row of it and another. One that they pinned, described, made or brought back SHALL stay in the list also when nothing in it is open. A repository or project that they moved SHALL belong to the one it went to and to nobody else. The threads there that name no work of their own SHALL go with it and stay with it, and the others SHALL stay where they are. A plan SHALL get the list with the changes in it, and SHALL be told what of it the person settled and what they dismissed.
+What the person changed SHALL hold at every later look, after a restart, while a machine or a tool is away, and when a plan sorts the work. A workstream that they changed SHALL stay one of its own as long as something in it is open, also when a look makes one row of it and another. One that they pinned, described, made or brought back SHALL stay in the list also when nothing in it is open. A repository or project that they moved SHALL belong to the one it went to and to nobody else. The threads there that name no work of their own SHALL go with it and stay with it, and the others SHALL stay where they are. A plan SHALL get the list with the changes in it, and SHALL be told what of it the person settled and what they dismissed. What the person put over the border of a group that the settings file keeps apart SHALL have for a plan all that it has on the page.
 
 #### Scenario: A later look sees one thing in two
 - **WHEN** the person renamed "Staff portal" to "Shifts", and a later look makes one row of its thread and the one of "Billing"
 - **THEN** "Shifts" and "Billing" both stand, each with its own thread
+
+#### Scenario: New titles under the name that the person gave
+- **WHEN** the person calls the group "Contoso" "Fabrikam", and then begins two threads with "Fabrikam:"
+- **THEN** both stand in that group beside the threads that begin with "Contoso:", and no second group comes up
 
 #### Scenario: A repository with unrelated threads
 - **WHEN** the person moves the repository of "Shop" to "Lisbon trip", and the threads "Contoso / Shop" and "Why is the cart empty?" are in it
@@ -146,14 +150,14 @@ Dusk SHALL keep the list, and SHALL show it right after a start, before any mach
 - **THEN** the workstream is called "Porto trip" and has the ID it had
 
 ### Requirement: How A Workstream Stands
-Each workstream SHALL say in one sentence how it stands, name one next step, and name by first name the people it waits on, from its tasks, its pull requests and the open asks of its threads, without a model. It SHALL need the person when an ask of its threads is open, a review waits for them, or a task of theirs is due or late. The next step SHALL be an ask first, then what waits for the person, then a pull request of theirs, then a task of theirs, one that they have begun before any other, and none of the backlog. It SHALL be in plain words, a link by its label, and SHALL be cut only after that. Two people with the same first name SHALL be named in full. The order within a group SHALL be the ones that need the person first, then the ones that moved last.
+Each workstream SHALL say in one sentence how it stands, name one next step, and while it is waiting name by first name the people who hold it up, from its tasks, its pull requests and the open asks of its threads, without a model. It SHALL need the person when an ask of its threads is open, a review waits for them, or a task of theirs is due or late, unless that task is in progress and waits for nothing but somebody else's review. The next step SHALL be an ask first, then what waits for the person, then a pull request of theirs, then a task of theirs, one that they have begun before any other, and none of the backlog. It SHALL be in plain words, a link by its label, and SHALL be cut only after that. Two people with the same first name SHALL be named in full. The order within a group SHALL be the ones that need the person first, then the ones that moved last.
 
 #### Scenario: Something waits for the person
 - **WHEN** one thread of a workstream asks a question and one of its pull requests waits for the person's review
 - **THEN** it says "One question and one review wait for you." and its next step is the question
 
 #### Scenario: It waits on others
-- **WHEN** a pull request waits for a review by the login `tlindqvist`, and a tracker names Theo Lindqvist
+- **WHEN** the only pull request waits for a review by the login `tlindqvist`, and a tracker names Theo Lindqvist
 - **THEN** the workstream waits on "Theo"
 
 ### Requirement: When Dusk Looks

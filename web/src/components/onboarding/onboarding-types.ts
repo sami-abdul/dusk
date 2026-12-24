@@ -37,7 +37,7 @@ const STEP_CRUMBS: Record<OnboardingStepId, string> = {
   connect: 'Connect T3',
   tidying: 'Tidying plan',
   connectors: 'Connectors',
-  workstreams: 'Import threads',
+  workstreams: 'Workstreams',
   alerts: 'Alerts and phone',
 };
 

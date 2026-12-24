@@ -39,14 +39,20 @@ const QUEUE_ON_SCREEN = `Array.from(document.querySelectorAll('[data-queue-row]'
   return box.height > 0 && n.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
 })`;
 
-/** True when no workstream title wraps: a squeezed card header breaks its title over two lines. */
-const ONE_LINE_STREAM_TITLES = `(() => {
-  const titles = Array.from(document.querySelectorAll('[data-workstream-title]')).filter((h) => h.getClientRects().length > 0);
-  return titles.length > 0 && titles.every((h) => h.getBoundingClientRect().height < 30);
+/** True when no name of a workstream wraps. */
+const ONE_LINE_WORK_NAMES = `(() => {
+  const names = Array.from(document.querySelectorAll('[data-work-row] .work-name')).filter((name) => name.getClientRects().length > 0);
+  return names.length > 0 && names.every((name) => name.getBoundingClientRect().height < 30);
 })()`;
 
-/** The Linear workstream of the tracker fixtures, which belongs to Alpha until it is moved. */
-const PAYMENTS = '[data-workstream-id="ws-alpha:linear:linearProjects:pay"]';
+/** One of the two workstreams that the server finds in the tracker fixtures. The other one is Accessibility, in Beta. */
+const PAYMENTS = '[data-work-row][aria-label="Payments"]';
+/** The names of the workstreams on the page, from top to bottom. */
+const WORK_NAMES = `Array.from(document.querySelectorAll('[data-work-row]')).map((row) => row.getAttribute('aria-label')).join()`;
+const CHOSEN_WORK = `document.querySelector('[data-work-row][data-work-chosen]')?.getAttribute('aria-label')`;
+const FOCUSED_WORK = `document.activeElement?.closest('[data-work-row]')?.getAttribute('aria-label')`;
+/** The group that Payments stands under. */
+const PAYMENTS_GROUP = `document.querySelector('${PAYMENTS}')?.closest('[data-work-group]')?.dataset.workGroup`;
 
 async function main() {
   const synthetic = await bootSyntheticApp();
@@ -95,6 +101,9 @@ async function main() {
   const navBadge = (view) => js(navBadgeExpr(view));
   const waitBadge = (view, wanted) => cdp.waitFor(`${navBadgeExpr(view)} === ${wanted}`, `${view} badge ${wanted}`);
 
+  /** Waits until the page lists these workstreams, by name and in this order. */
+  const untilWork = (names, label) => until(`${WORK_NAMES} === ${q(names)}`, label);
+
   const goTo = async (view) => {
     await cdp.click(`[data-nav="${view}"]`, `${view} nav`);
     await sleep(150);
@@ -125,6 +134,43 @@ async function main() {
   };
   const focusOn = (selector) =>
     js(`(() => { const el = document.querySelector(${q(selector)}); if (!el) return false; el.focus(); return document.activeElement === el; })()`);
+  /** Until the answer is called, the conversation of a card on a new page comes once the test lets it, as over a slow network. */
+  const holdConversations = async () => {
+    const { identifier } = await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `{
+      const { fetch } = window;
+      const asked = new Promise((resolve) => { window.letConversationIn = resolve; });
+      window.fetch = async (...request) => {
+        if (String(request[0]).startsWith('/api/threads/')) await asked;
+        return fetch(...request);
+      };
+    }` });
+    return () => cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  };
+  /** A person types on a phone, with the keyboard open, and the conversation of the card comes in the middle of it. */
+  const typeWhileItComes = async (field, before, after) => {
+    const loading = `Boolean(document.querySelector('[data-card-body] [aria-busy="true"]'))`;
+    const place = () => js(`new Promise((rest) => requestAnimationFrame(() => requestAnimationFrame(() =>
+      rest(Math.round(document.querySelector(${q(field)}).getBoundingClientRect().top)))))`);
+    await cdp.pointerClick(field);
+    await cdp.setViewport({ width: 390, height: 480, scale: 2, mobile: true });
+    await until(`document.querySelector('[data-card-detail]').clientHeight <= 480`, 'the card above the keyboard');
+    await cdp.type(before);
+    equal(await js(loading), true, 'the conversation is not there yet');
+    await js(`(window.askBefore = document.querySelector('[data-card-detail] [data-chat-variant="ask"]'), window.letConversationIn(), true)`);
+    await until(`!${loading}`, 'the conversation');
+    equal(await js(`(() => {
+      const field = document.querySelector(${q(field)});
+      const box = field.getBoundingClientRect();
+      return [document.activeElement === field, document.elementFromPoint(box.left + box.width / 2, box.top + 12) === field, window.askBefore.isConnected];
+    })()`), [true, true, true], `the caret stays in the field, the field on the screen, and the question is still the same one: ${field}`);
+    // Neither does a picture above it that takes its room only later push it away.
+    const stands = await place();
+    await js(`(window.askBefore.style.paddingTop = '300px', true)`);
+    equal(await place(), stands, `the field stays where it is when something above it grows: ${field}`);
+    await js(`(window.askBefore.style.paddingTop = '', true)`);
+    await cdp.type(after);
+    await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+  };
   /** Presses Escape. A window that has just opened listens for it only once the page has come to rest. */
   const closeWindow = async () => {
     await js(`new Promise((rest) => requestIdleCallback(rest, { timeout: 2000 }))`);
@@ -924,62 +970,106 @@ async function main() {
       await cdp.waitFor(`!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`, 'shortcuts closed');
     });
 
-    // ── 11. Workstreams and Health ──
-    await section('workstreams and health', async () => {
+    // ── 11. Workstreams: found, opened, searched, and put in order ──
+    await section('workstreams: found, opened and searched', async () => {
       await goTo('workstreams');
-      await waitText('Payments', 'tracker workstreams');
-      check(await js(ONE_LINE_STREAM_TITLES), 'each workstream title sits on one line');
-      const streams = await text('[data-workspace-surface]');
-      for (const label of ['Linear', 'Plane', '3 issues', 'Accessibility', 'Review by you', 'Blocked on Morgan']) {
-        check(streams.includes(label), 'Workstreams shows ' + label);
+      // The server looks by itself only once it runs for real, so this run asks for it as a person can
+      await waitText('No workstreams yet', 'the page before anything was looked for');
+      await cdp.clickText('Look now', '[data-work-page]');
+      await waitRequest('/api/workstreams/find');
+      await untilWork('Payments,Accessibility', 'the work of both groups is found');
+      check(await js(ONE_LINE_WORK_NAMES), 'each name sits on one line');
+      equal(
+        await js(`Array.from(document.querySelectorAll('[data-work-title] [data-tab]')).map((tab) => tab.dataset.tab + ' ' + tab.dataset.count)`),
+        ['all 2', 'needs_you 1', 'moving 1', 'waiting 0'],
+        'the tabs count them by how they stand'
+      );
+      const row = (await text(PAYMENTS)).replace(/\s+/g, ' ');
+      for (const words of ['Needs you', 'One review waits for you.', 'Review: PAY-42 Show invoice total']) check(row.includes(words), `a row says "${words}"`);
+      check(!row.includes('Waits on'), 'a row whose work goes on names nobody that it waits on');
+      check(!row.includes('PAY-44'), 'its tasks stay folded until a press');
+      equal(await navBadge('workstreams'), 0, 'no count on Workstreams');
+
+      await cdp.pointerClick(`${PAYMENTS} > .work-row`, 'the middle of the Payments row');
+      await until(`Boolean(document.querySelector('${PAYMENTS}[data-work-open] [data-work-items="ready"]'))`, 'a press opens its tasks');
+      const inside = await text(`${PAYMENTS} [data-work-items]`);
+      for (const words of ['PAY-42', 'PAY-43', 'PAY-44', 'Review by you', 'Waits on Morgan', 'Pull requests without a task', 'Approved']) {
+        check(inside.includes(words), `an open workstream shows "${words}"`);
       }
-      check(!/Release Thread|workers running|New workstream|Settle|Open in T3|PAY-42/.test(streams), 'only tracker summaries show before expansion');
-      equal(await navBadge('workstreams'), 0, 'no thread count on Workstreams');
-      await cdp.pointerClick(`${PAYMENTS} > div`, 'the middle of the Payments header');
-      await waitText('PAY-42');
-      for (const label of ['PR open · Review by you', 'PR open · Code review blocked on Morgan', 'Open PRs', 'PR open · Approved']) {
-        check(await bodyHas(label), 'expanded workstream shows ' + label);
-      }
-      equal(await count('[data-workstream-id] :is(a[href^="t3code:"], a[href*="/threads/"])'), 0, 'no thread links');
-      equal(await count('[data-workstream-id] a[href$="PAY-42"][rel="noopener noreferrer"]'), 1, 'issue has a safe tracker link');
-      equal(await count('[data-workstream-id] a[href$="pull/87"][rel="noopener noreferrer"]'), 1, 'review links to the PR');
-      check(!(await bodyHas('PAY-45')), 'completed issues start hidden');
-      const choose = async (label, value) => js(`(() => {
-        const field = document.querySelector('select[aria-label="' + ${q(label)} + '"]');
-        field.value = ${q(value)};
-        field.dispatchEvent(new Event('change', { bubbles: true }));
-        return true;
-      })()`);
-      await choose('Focus', 'all');
+      check(!inside.includes('PAY-45'), 'a finished task stays folded');
+      await cdp.click(`${PAYMENTS} [data-work-done]`, 'the finished tasks');
       await waitText('PAY-45');
-      await choose('Focus', 'mine');
-      await until(`document.querySelectorAll('[data-workstream-id]').length === 1 && !document.body.innerText.includes('PAY-43')`, 'review by you filter');
-      await choose('Focus', 'blocked');
-      await waitText('PAY-43');
-      check(!(await bodyHas('PAY-42')), 'blocked on review isolates other reviewers');
-      await choose('Focus', 'active');
-      await choose('Tool', 'plane');
-      await waitText('Accessibility');
-      check(!(await bodyHas('Payments')), 'tracker filter hides Linear');
-      await choose('Tool', 'all');
-      check(await focusOn('[aria-label="Search workstreams"]'), 'search input takes focus');
+      equal(await count('[data-work-page] :is(a[href^="t3code:"], a[href*="/threads/"])'), 0, 'no thread links');
+      equal(await count(`${PAYMENTS} a[href$="PAY-42"][rel="noopener noreferrer"]`), 1, 'a task has a safe link to its tool');
+      equal(await count(`${PAYMENTS} a[href$="pull/87"][rel="noopener noreferrer"]`), 1, 'a review leads to its pull request');
+      const panel = await text('[data-work-panel]');
+      for (const words of ['Waits on you', 'You wait for', 'Where it lives', 'studio/core']) check(panel.includes(words), `the panel shows "${words}"`);
+
+      const showWork = (tab) => cdp.pointerClick(`[data-work-title] [data-tab="${tab}"]`, `Workstreams tab ${tab}`);
+      await showWork('needs_you');
+      await untilWork('Payments', 'only what needs the person');
+      await showWork('moving');
+      await untilWork('Accessibility', 'only what moves without them');
+      await showWork('all');
+      check(await focusOn('[aria-label="Search workstreams, tasks and people"]'), 'the search takes focus');
       await cdp.type('PAY-44');
-      await until(`document.querySelector('[aria-label="Search workstreams"]').value === 'PAY-44'`, 'search field updated');
-      await waitText('PAY-44');
-      check(!(await bodyHas('PAY-43')), 'search filters issues by key');
-      await cdp.click('[aria-label="Clear search"]');
-      await cdp.clickText('Expand all');
-      await waitText('WEB-31');
-      await cdp.clickText('Collapse all');
-      await until(`!document.body.innerText.includes('PAY-42') && !document.body.innerText.includes('WEB-31')`, 'collapsed all');
-      await cdp.clickText('Refresh', '[data-workspace-surface]');
+      await until(`document.querySelector('${PAYMENTS} [data-work-found="task"]')?.innerText.includes('Support multiple billing addresses')`, 'the search finds a task by its key and names it');
+      await untilWork('Payments', 'and leaves out the rest');
+      await cdp.click('[aria-label="Clear the search"]');
+      await untilWork('Payments,Accessibility', 'a cleared search shows all of it');
+      await cdp.click('[data-work-check]', 'Check now');
       await waitRequest('/api/workstreams/tracker/refresh');
       await cdp.click('[data-workspace="ws-beta"]');
-      await until(`!document.body.innerText.includes('Payments')`, 'the filter by group leaves out the others');
-      check(await bodyHas('Accessibility'), 'visible tracker remains');
+      await untilWork('Accessibility', 'the filter by group leaves out the others');
       await cdp.click('[data-workspace="all"]');
 
-      // The global palette still launches a thread, independently of the tracker.
+      // The search of the app finds one from any screen
+      await goTo('inbox');
+      await blurActive();
+      await cdp.press('k', { meta: true });
+      await waitText('Start a new thread');
+      await cdp.type('accessib');
+      await waitText('Beta · One task is open.', 'a workstream with its group beside it');
+      await cdp.press('Enter');
+      await until(`${CHOSEN_WORK} === 'Accessibility'`, 'and opens the page with that one chosen');
+      await until(`!document.querySelector('[aria-label="Command palette"]')`, 'the search window is gone, or it takes the next press');
+    });
+
+    await section('workstreams: context, Dismiss, a drag, and Undo', async () => {
+      await cdp.pointerClick(`${PAYMENTS} .work-name`, 'Payments');
+      await until(`${CHOSEN_WORK} === 'Payments'`, 'a press chooses it');
+      await cdp.press('c');
+      await until(`Boolean(document.activeElement?.matches('[data-work-context-field]'))`, 'C puts the caret into its context');
+      await cdp.type('The checkout, and everything about invoices.');
+      await cdp.press('Escape');
+      await until(`document.querySelector('[data-work-context="written"]')?.innerText.includes('Saved')`, 'what was typed saves once the field is left');
+
+      // Whoever dismisses one goes on to the next, without the mouse
+      await cdp.pointerClick(`${PAYMENTS} [data-work-dots]`, 'the menu of Payments');
+      await cdp.waitFor(`Boolean(document.querySelector('[data-work-menu="all"]'))`, 'its menu');
+      await cdp.clickText('Dismiss', '[data-work-menu]');
+      await cdp.waitFor(`Boolean(document.querySelector('[data-work-menu="dismiss"]'))`, 'the three reasons');
+      await cdp.clickText('Out of date', '[data-work-menu]');
+      await untilWork('Accessibility', 'a dismissed one leaves the list');
+      await until(`!document.querySelector('[data-work-menu]')`, 'the menu closes');
+      await until(`${CHOSEN_WORK} === 'Accessibility' && ${FOCUSED_WORK} === 'Accessibility'`, 'the next one has the mark and the focus');
+      await cdp.click('[data-work-away="dismissed"] .work-fold', 'the dismissed ones');
+      await cdp.click('[data-work-gone] [data-work-back]', 'Bring back');
+      await untilWork('Payments,Accessibility', 'the foot of the page brings it back');
+      await browser.navigate(`${synthetic.baseUrl}/?view=workstreams`);
+      await untilWork('Payments,Accessibility', 'both stand after a reload');
+      await until(`document.querySelector('[data-work-panel] [data-work-context]')?.innerText.includes('everything about invoices')`, 'and so does what was written');
+
+      equal(await js(PAYMENTS_GROUP), 'ws-alpha', 'a workstream starts in the group of its tracker');
+      await cdp.drag(`${PAYMENTS} .work-status`, '[data-work-group-line="ws-beta"]');
+      await until(`${PAYMENTS_GROUP} === 'ws-beta'`, 'a drag takes it to another group');
+      await cdp.press('z', { ctrl: true });
+      await until(`${PAYMENTS_GROUP} === 'ws-alpha'`, 'Undo puts it back');
+    });
+
+    // ── 12. Health ──
+    await section('health', async () => {
+      // The search of the app starts a thread, too
       await blurActive();
       await cdp.press('k', { meta: true });
       await waitText('Start a new thread');
@@ -991,7 +1081,7 @@ async function main() {
       await goTo('health');
       await waitText('Everything works', 'health');
       check(!(await bodyHas('Quiet hours')), 'Health leaves alerts to Settings');
-      check(!(await bodyHas('Priority & Noise Rules')), 'Health no longer renders Priority & Noise Rules');
+      check(!(await bodyHas('Rules for cards')), 'Health leaves the rules to Settings');
       equal(await navBadge('health'), 0, 'a healthy host raises no badge');
 
       // A refused key: the strip, the badge and the page say the same, and one button leads to the fix.
@@ -1008,11 +1098,15 @@ async function main() {
       await cdp.click('[data-health-fix="connectors"]', 'Connect again');
       await until(`Boolean(document.querySelector('[data-connectors-view]'))`, 'the button opens the tools');
       synthetic.store.replaceHealthChecks(healthy);
+      const rule = synthetic.store.addRule({
+        ruleType: 'boost', matchField: 'thread_id', matchValue: 'e2e-digest', matchName: 'Nightly digest', priorityOverride: 'high', reason: '', active: true,
+      });
       await browser.navigate(synthetic.baseUrl);
 
       await goTo('settings');
       await waitText('Quiet hours', 'alerts in Settings');
-      check(await bodyHas('Priority & Noise Rules'), 'Settings renders Priority & Noise Rules');
+      check(await bodyHas('Cards from the thread “Nightly digest” get high priority.'), 'Settings says what each rule does, and names its thread');
+      synthetic.store.deleteRule(rule.id);
 
       await cdp.pointerClick('[data-settings-tab="about"]', 'About tab');
       await cdp.waitFor(`(document.querySelector('[data-about-version]')?.innerText ?? '').startsWith('Version ')`, 'the version that runs');
@@ -1020,7 +1114,7 @@ async function main() {
       check((await js(`document.querySelectorAll('[data-notice]').length`)) > 15, 'About lists the work of others');
     });
 
-    // ── 12. Phone layout ──
+    // ── 13. Phone layout ──
     await section('phone: 390 x 844, no sideways scroll', async () => {
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
       await sleep(400);
@@ -1029,13 +1123,22 @@ async function main() {
         await sleep(350);
         await noOverflow(`phone ${view}`);
         if (view === 'workstreams') {
-          await waitText('Payments');
-          check(await js(ONE_LINE_STREAM_TITLES), 'workstream titles fit on a phone');
-          await cdp.clickText('Expand all');
-          await waitText('WEB-31');
+          await untilWork('Payments,Accessibility', 'the workstreams on a phone');
+          check(await js(ONE_LINE_WORK_NAMES), 'the names of workstreams fit on a phone');
+          await cdp.click(`${PAYMENTS} .work-name`);
+          await until(`Boolean(document.querySelector('[data-work-side="page"] [data-work-task="PAY-42"]'))`, 'a press opens a page with its tasks');
           await sleep(350);
-          await noOverflow('expanded tracker workstreams');
-          check(await js(`[...document.querySelectorAll('[data-workstream-id]')].every(n => n.scrollWidth <= n.clientWidth)`), 'no sideways scroll inside expanded workstreams');
+          await noOverflow('the page of a workstream');
+          check(await js(`[...document.querySelectorAll('[data-work-side="page"] *')].every((n) => n.scrollWidth <= n.clientWidth || !['auto', 'scroll'].includes(getComputedStyle(n).overflowX))`), 'and nothing in it scrolls sideways');
+          await cdp.click('[aria-label="Back to all workstreams"]');
+          await until(`!document.querySelector('[data-work-side="page"]')`, 'and closes again');
+          await cdp.setViewport({ width: 320, height: 400, scale: 2, mobile: true });
+          await sleep(350);
+          check(
+            await js(`(() => { const notes = [...document.querySelectorAll('[data-work-note]')]; return notes.length > 0 && notes.every((note) => note.clientHeight > note.querySelector('p').offsetHeight + 8); })()`),
+            'a notice above a list that is longer than the screen is as high as its words'
+          );
+          await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
         }
       }
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount - 3}`, 'phone queue');
@@ -1088,12 +1191,24 @@ async function main() {
       equal(thumbs, [], 'every action of a card is at least 44px high');
       await noOverflow('phone sheet');
       await cdp.click('[data-phone-sheet] [data-action="hide"]', 'Hide this card');
-      await cdp.waitFor(`document.querySelectorAll('[data-phone-sheet]').length === 1 && Boolean(document.querySelector('[data-phone-sheet] input[aria-label="Reason"]'))`, 'the sheet that hides the card');
-      await sleep(400);
-      const small = await js(`Array.from(document.querySelectorAll('[data-phone-sheet] button, [data-phone-sheet] input')).filter((n) => n.getBoundingClientRect().height < 43.5).length`);
-      equal(small, 0, 'its fields and buttons are at least 44px high');
-      await cdp.click('[data-phone-sheet] [aria-label="Close"]', 'close the sheet');
+      await cdp.waitFor(`document.querySelector('[data-toast-offer]')?.innerText === 'Always hide this thread'`, 'the card is hidden, and its notice offers the rule');
       await cdp.waitFor(`!document.querySelector('[data-phone-sheet]')`, 'sheet closed');
+      await sleep(400);
+      // The round X and the name of the card look smaller, and reach further for a finger, but not over a button
+      const tall = await js(`Array.from(document.querySelectorAll('[data-glass-toast][data-front] button:not([data-toast-open-card])')).filter((n) => n.innerText.trim()).map((n) => {
+        const { x, y, width, height } = n.getBoundingClientRect();
+        return [n.innerText.trim(), height >= 43.5, n.contains(document.elementFromPoint(x + width / 2, y + 2))];
+      })`);
+      equal(tall, [['Undo', true, true], ['Always hide this thread', true, true]], 'the buttons of the notice are at least 44px high, up to their top edge');
+      await noOverflow('phone notice with an offer');
+      await cdp.click('[data-toast-offer]', 'Always hide this thread');
+      await waitText('Hidden from now on', 'the rule is saved');
+      const [made, ...more] = synthetic.store.listRules();
+      equal([made?.ruleType, made?.matchValue, more.length], ['suppress', synthetic.store.getCardById(CARD.artifacts).threadId, 0], 'it hides the cards of that thread');
+      await cdp.clickText('Undo');
+      await waitText('The rule is gone.', 'Undo takes the card and the rule back');
+      equal(synthetic.store.listRules(), [], 'and no rule stays');
+      await until(`document.querySelector('[data-covers-phone] [data-card-detail]')?.getAttribute('data-card-id') === ${q(CARD.artifacts)}`, 'the card is open again');
 
       // Turning a small tablet changes the layout in the middle of a sentence
       const typing = `document.activeElement === document.querySelector('[data-prompt-composer] textarea')`;
@@ -1155,7 +1270,7 @@ async function main() {
       await until(QUEUE_ON_SCREEN, 'and from the list it leads to Needs you, inside the app');
     });
 
-    // ── 13. One tap accepts a safe default, from the phone ──
+    // ── 14. One tap accepts a safe default, from the phone ──
     await section('take default: one tap sends the safe default', async () => {
       await openCard(CARD.artifacts);
       // The glass button also carries its label for screen readers, so its text reads twice
@@ -1178,7 +1293,7 @@ async function main() {
       check(sent[0].text.includes('Save it to the shared folder at 17:00 PKT'), 'the message carries the accepted default');
     });
 
-    // ── 14. A hidden group leaves the app while its work keeps arriving, and takes its workstreams along ──
+    // ── 15. A hidden group leaves the app while its work keeps arriving, and takes its workstreams along ──
     await section('groups: hide, keep collecting, move a workstream, show again', async () => {
       const openCards = synthetic.store.listCards('open');
       const alpha = openCards.filter((c) => c.workspace === 'ws-alpha').length;
@@ -1186,15 +1301,18 @@ async function main() {
       check(beta > 0, 'Beta has an open card to hide');
       const waiting = await navBadge('comms');
       const toggle = (id) => cdp.click(`[data-context-toggle="${id}"]`, `${id} switch`);
-      const contextOf = (row) => `document.querySelector(${q(`${row} [data-context-picker]`)})?.innerText.trim()`;
-      const movePayments = async (choice) => {
-        await cdp.pointerClick(`${PAYMENTS} [data-context-picker]`, 'group picker');
-        await cdp.waitFor(`document.querySelectorAll('[role="menu"] [role="menuitemradio"]').length === 2`, 'group menu');
-        equal(await js(`document.querySelector(${q(`${PAYMENTS} h2 button`)}).getAttribute('aria-expanded')`), 'false', 'the group picker leaves the row closed');
-        await cdp.clickText(choice, '[role="menu"]');
+      const movePayments = async (group, id) => {
+        await cdp.pointerClick(`${PAYMENTS} .work-name`, 'Payments');
+        await cdp.press('g');
+        await cdp.waitFor(`Boolean(document.activeElement?.closest('[data-work-menu="move"]'))`, 'the groups, with the caret in their search');
+        await cdp.type(group);
+        await cdp.press('Enter');
+        await until(`${PAYMENTS_GROUP} === ${q(id)}`, `Payments moves to ${group}`);
       };
 
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await goTo('workstreams');
+      await movePayments('Beta', 'ws-beta');
       await goTo('settings');
       await until(`document.querySelectorAll('[data-context]').length === 2`, 'Settings lists both groups');
       check(
@@ -1209,12 +1327,9 @@ async function main() {
       await waitBadge('inbox', alpha);
       await waitBadge('comms', waiting - 1);
       await goTo('workstreams');
-      await waitText('Payments', 'the visible workstreams');
-      check(!(await bodyHas('Accessibility')), 'Workstreams leaves out the hidden group');
-      equal(await js(contextOf(PAYMENTS)), 'Alpha', 'a workstream starts in the group its tracker belongs to');
-      await movePayments('Beta (hidden)');
-      await until(`!document.querySelector(${q(PAYMENTS)})`, 'a workstream moved to a hidden group leaves with it');
-      await waitText('Payments moved to Beta', 'where the workstream went');
+      await until(`document.querySelector('[data-work-away="hidden"]')?.dataset.count === '1'`, 'the foot of Workstreams has the way back to the hidden group');
+      await untilWork('', 'its own workstream leaves with it, and so does the one that was moved there');
+      check(await bodyHas('All of your work is hidden'), 'and the page says why nothing is listed');
 
       // What a collector stores when the hidden group gets a new ask
       synthetic.store.upsertCard({
@@ -1233,16 +1348,17 @@ async function main() {
       await waitText('Asked while Beta was hidden', 'the ask that came in while it was hidden');
       await browser.navigate(synthetic.baseUrl);
       await goTo('workstreams');
-      await until(`Boolean(document.querySelector(${q(PAYMENTS)})) && document.body.innerText.includes('Accessibility')`, 'showing Beta brings back its own workstream and the one moved there');
-      equal(await js(contextOf(PAYMENTS)), 'Beta', 'the move survives a reload');
-      await movePayments('Alpha (default)');
-      await until(`${contextOf(PAYMENTS)} === 'Alpha'`, 'the default puts it back');
+      await untilWork('Payments,Accessibility', 'showing Beta brings back its own workstream and the one moved there');
+      equal(await js(PAYMENTS_GROUP), 'ws-beta', 'the move survives a reload');
+      await movePayments('Alpha', 'ws-alpha');
 
       await goTo('settings');
       await toggle('ws-alpha');
       await toggle('ws-beta');
       await waitBadge('inbox', 0);
-      for (const view of ['inbox', 'workstreams', 'comms']) {
+      await goTo('workstreams');
+      await until(`Boolean(document.querySelector('[data-work-empty="hidden"]')) && document.querySelector('[data-work-away="hidden"]')?.dataset.count === '2'`, 'Workstreams says so too, and lists both at its foot');
+      for (const view of ['inbox', 'comms']) {
         await goTo(view);
         await until(`Boolean(document.querySelector('[data-all-contexts-hidden]'))`, `${view} says that all groups are hidden`);
       }
@@ -1262,7 +1378,7 @@ async function main() {
       await until(QUEUE_ON_SCREEN, 'the queue is back');
     });
 
-    // ── 15. After an update an open page takes the version that runs ──
+    // ── 16. After an update an open page takes the version that runs ──
     await section('update: an open page takes the new version by itself, and waits for a press while a reply is half typed', async () => {
       // Only once, because the page that comes then asks too.
       cdp.on('Fetch.requestPaused', async ({ requestId }) => {
@@ -1319,16 +1435,16 @@ async function main() {
       await update();
       await comes(`document.querySelector('[data-settings-tab][aria-selected="true"]')?.dataset.settingsTab === 'connectors'`, 'and with the same section of Settings');
 
-      await goTo('workstreams');
-      const menu = 'select[aria-label="Focus"]';
-      await until(`Boolean(document.querySelector(${q(menu)}))`, 'a menu in Workstreams');
-      check(await focusOn(menu), 'the menu takes the focus');
-      await js(`document.querySelector(${q(menu)}).dispatchEvent(new Event('input', { bubbles: true }))`);
+      await cdp.pointerClick('[data-settings-tab="general"]', 'Automation');
+      const time = '[data-alert-time="start"]';
+      await until(`Boolean(document.querySelector(${q(time)}))`, 'the time when the quiet hours start');
+      check(await focusOn(time), 'the time takes the focus');
+      await js(`document.querySelector(${q(time)}).dispatchEvent(new Event('input', { bubbles: true }))`);
       await update();
-      await comes(`Boolean(document.querySelector(${q(menu)}))`, 'what a person picked in a menu does not hold the new page back');
+      await comes(`Boolean(document.querySelector(${q(time)}))`, 'a time that a person picked does not hold the new page back');
     });
 
-    // ── 16. What an agent asks with T3's own form stands in the card, and one press sends all of it ──
+    // ── 17. What an agent asks with T3's own form stands in the card, and one press sends all of it ──
     await section('a question of T3: its form in the card, by mouse and on a phone', async () => {
       const questions = readQuestions([
         { id: 'size', header: 'Size', question: 'Which size should the banner have?',
@@ -1365,13 +1481,27 @@ async function main() {
 
       // On a phone the same choices are there, and a finger reaches the button at the end.
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
-      await browser.navigate(synthetic.baseUrl);
-      if (!(await count(FORM))) await openCard(card.id);
-      await until(`Boolean(${button})`, 'the form on a phone');
+      const holdNoMore = await holdConversations();
+      const openAgain = async () => {
+        await browser.navigate(synthetic.baseUrl);
+        if (!(await count(FORM))) await openCard(card.id);
+        await until(`Boolean(${button})`, 'the form on a phone');
+      };
+      await openAgain();
+      // The conversation comes while the person is back in the list. Its question is in sight once the card is open again.
+      await cdp.click('[aria-label="Back to Needs you"]', 'back');
+      await js(`(window.letConversationIn(), true)`);
+      await until(`document.querySelectorAll('[data-card-detail] [data-chat-row]').length > 10`, 'the conversation behind the list');
+      // Longer than a card that has just opened goes on finding its place.
+      await sleep(1600);
+      await openCard(card.id);
+      await until(`document.querySelector(${q(FORM)}).getBoundingClientRect().top < 400`, 'the question in sight');
+
+      await openAgain();
+      await holdNoMore();
       equal(await js(`Array.from(document.querySelectorAll(${q(`${FORM} input:checked`)})).length`), 2, 'what was picked is still picked');
       await pick('Help');
-      await focusOn(`${FORM} textarea[aria-label^="Your answer"]`);
-      await cdp.type('Closed on Friday');
+      await typeWhileItComes(`${FORM} textarea[aria-label^="Your answer"]`, 'Closed', ' on Friday');
       await until(`!${button}.disabled`, 'the button is on once all is answered');
       await blurActive();
       const place = await js(`(() => {
@@ -1389,6 +1519,106 @@ async function main() {
       } }], 'one press sends the places of the picks and the own words, for the question that was shown');
       await until(`!document.querySelector('[data-queue-row][data-card-id="${card.id}"]')`, 'the card is answered');
       equal(synthetic.store.getCardById(card.id).metadata.t3Question.told.map(({ answer }) => answer), [['Large'], ['Home', 'Help'], ['Closed on Friday']], 'and keeps what the agent got');
+    });
+
+    // ── 17. More groups than a phone is wide: the chosen one can be seen ──
+    await section('phone: the chosen group is in sight, also after a reload', async () => {
+      const ROW = '[role="radiogroup"][aria-label="Groups"]';
+      const inSight = (name, label) => until(`(() => {
+        const one = document.querySelector(${q(`${ROW} [aria-checked="true"]`)});
+        const box = one?.getBoundingClientRect();
+        return one?.innerText.trim() === ${q(name)} && box.left >= 0 && box.right <= window.innerWidth;
+      })()`, label);
+      for (const name of ['Northwind website', 'Harbor studio', 'Spring fair']) {
+        equal(await js(`fetch('/api/workstreams/groups', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: ${q(JSON.stringify({ name }))} }).then((answer) => answer.status)`), 200, `a new group, ${name}`);
+      }
+      await until(`document.querySelectorAll(${q(`${ROW} [aria-checked]`)}).length === 6`, 'the new groups stand in the row');
+      check(await js(`document.querySelector(${q(ROW)}).scrollWidth > window.innerWidth`), 'the row is wider than the phone');
+      // Pressed where it stands, because `clickText` brings it into view by itself.
+      await js(`[...document.querySelectorAll(${q(`${ROW} [aria-checked]`)})].find((one) => one.innerText.trim() === 'Spring fair').click()`);
+      await inSight('Spring fair', 'the group that was tapped is in sight');
+      await browser.navigate(synthetic.baseUrl);
+      await inSight('Spring fair', 'and after a reload');
+      // Another window gives the first one a longer name, so all the others move on
+      const rename = async (name) => {
+        const id = await js(`fetch('/api/workstreams').then((answer) => answer.json()).then(({ groups }) => groups.find((one) => one.name.startsWith('Northwind')).id)`);
+        equal(await js(`fetch(${q(`/api/workstreams/groups/${id}`)}, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: ${q(JSON.stringify({ name }))} }).then((answer) => answer.status)`), 200, 'a group gets another name');
+        await until(`document.querySelector(${q(ROW)}).innerText.includes(${q(name)})`, name);
+      };
+      await rename('Northwind website and four shops');
+      await inSight('Spring fair', 'and when a group before it gets a longer name');
+      const row = `document.querySelector(${q(ROW)}).parentElement`;
+      await js(`(${row}.scrollTo({ left: 0, behavior: 'instant' }), true)`);
+      await rename('Northwind website, four shops and a warehouse');
+      equal(await js(`${row}.scrollLeft`), 0, 'a row that the person has moved stays where it is');
+      await cdp.clickText('All', ROW);
+      await inSight('All', 'and so is All');
+      await noOverflow('a phone with more groups than it is wide');
+    });
+
+    // ── 18. The other fields of a card keep the caret too: the draft in the conversation, and the reply box below it ──
+    await section('a conversation that comes late: a draft and a reply that a person types meanwhile', async () => {
+      await holdConversations();
+      for (const field of ['[data-draft-editor]', '[data-prompt-composer] textarea']) {
+        await browser.navigate(synthetic.baseUrl);
+        await openCard(CARD.draft);
+        await typeWhileItComes(field, 'Until', ' then');
+        check((await js(`document.querySelector(${q(field)}).value`)).includes('Until then'), `all that was typed is there: ${field}`);
+      }
+    });
+
+    // ── 19. A sign-in that an agent asks for in T3 is shown whole, however long its words are ──
+    await section('a sign-in that T3 asks for: all of it in the card, by mouse and on a phone', async () => {
+      const host = 'signin.a-long-name-for-one-company.region-north-2.example.com';
+      const page = `https://${host}/device?state=${'9f8e7d6c'.repeat(40)}`;
+      const words = {
+        reason: `The build needs the **private packages**.\nOpen ${page} and enter the code.\n\nThe [help page](https://help.example.org/sign-in) says more.`,
+        url: page, code: 'KLMN-4821', isWhole: true,
+        fields: [
+          { name: 'user', label: 'Email', placeholder: 'you@example.com', isHidden: false, isOptional: false },
+          { name: 'password', label: 'Password', placeholder: null, isHidden: true, isOptional: false },
+          { name: 'team', label: 'Team', placeholder: null, isHidden: false, isOptional: true },
+        ],
+      };
+      const line = 'Sign-in: Private packages';
+      const { card } = synthetic.store.upsertCard({
+        ...synthetic.store.listCards('open')[0], id: undefined, fingerprint: 'e2e_sign_in', kind: 'auth_grant', workspace: 'ws-alpha', priority: 'urgent',
+        title: `Nightly build: ${line}`, summary: line, body: line, items: [], recommendedDefault: null, threadId: 'thread-e2e-build', threadTitle: 'Nightly build',
+        sourceRef: null, askMessageId: null, threadLink: 't3-thread://v2/env-e2e/thread-e2e-build', askCreatedAt: new Date().toISOString(),
+        metadata: { t3SignIn: { id: 'item-sign-in', kind: 'secret', label: 'Private packages', words },
+          t3RuntimeRequest: { type: 'secret_request', turnItemId: 'item-sign-in', label: 'Private packages', status: 'waiting' } },
+      });
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await browser.navigate(synthetic.baseUrl);
+      await goTo('inbox');
+      await openCard(card.id);
+      const ASK = '[data-chat-variant="ask"] [data-sign-in="secret"]';
+      const whole = async () => (await text(ASK)).replace(/\s+/g, ' ');
+      const read = await whole();
+      for (const part of [line, 'The build needs the private packages. Open', 'help page (help.example.org) says more.', 'Code KLMN-4821', `Open ${host}`,
+        'Email · you@example.com', 'Password', 'Team · optional']) check(read.includes(part), `the card says "${part}"`);
+      check(!read.includes('9f8e7d6c'), 'and leaves out what follows the host in the address of a page');
+      equal(await count(`${ASK} strong, ${ASK} br`), 2, 'the formatting and the line break of the agent are there');
+      equal(await count('[data-prompt-composer], [data-decision-panel], [data-detail-dock] textarea'), 0, 'nothing here takes an answer');
+      check((await text('[data-answer-in-t3]')).includes('Answer this one in'), 'and the card says where it is given');
+      equal(await js(`document.querySelector(${q(`${ASK} [data-sign-in-link]`)}).href`), page, 'the button opens the page of the sign-in');
+      await noOverflow('a sign-in on a wide window');
+
+      // The host of a page must be readable to its end, since the end says whose page it is.
+      await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+      await browser.navigate(synthetic.baseUrl);
+      if (!(await count(ASK))) await openCard(card.id);
+      await until(`Boolean(document.querySelector(${q(`${ASK} [data-sign-in-link]`)}))`, 'the sign-in on a phone');
+      const button = await js(`(() => {
+        const link = document.querySelector(${q(`${ASK} [data-sign-in-link]`)});
+        link.scrollIntoView({ block: 'center' });
+        const [box, name] = [link, link.querySelector('span span span')].map((one) => one.getBoundingClientRect());
+        return { height: box.height, inside: name.left >= box.left && name.right <= box.right && name.top >= box.top && name.bottom <= box.bottom,
+          words: link.innerText.trim(), free: link.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)) };
+      })()`);
+      check(button.free && button.inside && button.height >= 44 && button.words === `Open ${host}`, `a finger reaches the button, which shows the whole host (${q(button)})`);
+      await noOverflow('a sign-in on a phone');
+      synthetic.store.updateCardStatus(card.id, 'done', { resolutionNote: 'saved_in_t3' });
     });
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');

@@ -13,9 +13,9 @@ const north = group('north', 'Northwind');
 const lumen = group('lumen', 'Lumen');
 const shop = row('shop', 'north', {
   name: 'Online shop', standing: 'needs_you', status: 'One review waits for you.', next: { text: 'Review it', url: null }, pinned: true,
-  asks: 2, askCards: ['a', 'b'], waitsOn: ['Theo'], counts: { threads: 3, tasks: 2, pullRequests: 1 }, movedAt: ago(1),
+  asks: 2, askCards: ['a', 'b'], counts: { threads: 3, tasks: 2, pullRequests: 1 }, movedAt: ago(1),
 });
-const billing = row('billing', 'lumen', { name: 'Billing', asks: 1, askCards: ['c'], waitsOn: ['Theo', 'Mira'], counts: { threads: 1, tasks: 4, pullRequests: 0 }, movedAt: ago(9) });
+const billing = row('billing', 'lumen', { name: 'Billing', asks: 1, askCards: ['c'], standing: 'waiting', waitsOn: ['Theo', 'Mira'], counts: { threads: 1, tasks: 4, pullRequests: 0 }, movedAt: ago(9) });
 const list = answer([north, lumen], [shop, billing]);
 const at = ago(0);
 const after = ({ edit }: WorkChange, of = list) => edit!(of);
@@ -26,11 +26,14 @@ describe('what a change does to the list before the server has answered', () => 
     expect(next.workstreams).toHaveLength(1);
     expect(next.workstreams[0]).toMatchObject({
       id: 'billing', name: 'Billing', standing: 'needs_you', status: 'One review waits for you.', next: { text: 'Review it' }, pinned: true,
-      asks: 3, askCards: ['c', 'a', 'b'], waitsOn: ['Theo', 'Mira'], counts: { threads: 4, tasks: 6, pullRequests: 1 }, movedAt: ago(1),
+      asks: 3, askCards: ['c', 'a', 'b'], waitsOn: [], counts: { threads: 4, tasks: 6, pullRequests: 1 }, movedAt: ago(1),
     });
     expect(next.workstreams[0].places.map(({ id }) => id)).toEqual(['billing-place', 'shop-place']);
     expect(next.dismissed).toEqual([{ id: 'shop', name: 'Online shop', groupId: 'north', why: 'duplicate', of: 'billing', at }]);
     expect(after(mergeWork(shop, billing)).workstreams).toEqual(next.workstreams);
+    // Only one that stands still names who holds it up
+    const prices = row('prices', 'north', { standing: 'waiting', waitsOn: ['Dana', 'Theo'] });
+    expect(after(mergeWork(prices, billing), answer([north, lumen], [prices, billing])).workstreams).toMatchObject([{ standing: 'waiting', waitsOn: ['Theo', 'Mira', 'Dana'] }]);
   });
 
   it('takes one out of the list and brings it back out of the dismissed ones', () => {
@@ -151,8 +154,14 @@ describe('what goes out, and what the page says', () => {
     expect(describeWork('work', 'shop', 'Mine', null).refused).toBeNull();
   });
 
+  const said = (change: WorkChange) => [change.said?.title, change.said?.description];
+
+  it('says what else goes with a hidden group', () => {
+    expect(said(hideGroup(lumen, true))).toEqual(['Lumen is hidden', 'So are its cards and conversations. The work in it goes on.']);
+    expect(said(hideGroup(lumen, false))).toEqual(['Lumen shows again', undefined]);
+  });
+
   it('says that nothing of a dismissed one is lost, and where a duplicate went', () => {
-    const said = (change: WorkChange) => [change.said?.title, change.said?.description];
     expect(said(dismissWork(shop, { why: 'out_of_date' }, undefined, at))).toEqual(['“Online shop” is dismissed', GOES_ON]);
     expect(said(dismissWork(shop, { why: 'wrong' }, undefined, at))).toEqual(['“Online shop” is taken apart', GOES_ON]);
     expect(said(dismissWork(shop, { why: 'duplicate', of: 'billing' }, billing, at))).toEqual(['“Online shop” is part of “Billing” now', undefined]);

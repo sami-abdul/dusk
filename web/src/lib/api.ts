@@ -1,9 +1,9 @@
 import { pr11Api } from './pr11-api';
 import { NoAnswerError, reach } from './reach';
-import type { CardQuestion, DecisionSelection, HealthResponse, ReplyFailure, T3Drafts } from '@dusk/shared';
+import type { CardQuestion, CardStateSnapshot, DecisionSelection, HealthResponse, ReplyFailure, T3Drafts } from '@dusk/shared';
 import { BRAND, KEEP_NOTHING_HEADER, LATER_ACTIVITY_CODE, readDraftLaterActivity, type DraftLaterActivity } from '@dusk/shared';
 import { namesState, newestState, noteState, withWholeState } from './known-state';
-import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
+import type { ActiveRunInfo, CardStatus, DashboardSnapshot, PreferenceRule, Priority, ThreadMessageItem } from './types';
 
 /** What a 401 means for the page. */
 export interface Refusal {
@@ -13,14 +13,19 @@ export interface Refusal {
   askAgainMs: number | null;
 }
 
+/** What the headers of a 401 say. One without the server's own headers may come from a proxy in front of it. */
+function refusalOf({ headers }: Pick<Response, 'headers'>): Refusal {
+  const seconds = Number(headers.get('retry-after'));
+  return { keepNothing: headers.has(KEEP_NOTHING_HEADER), askAgainMs: seconds > 0 ? seconds * 1000 : null };
+}
+
 let unauthorizedHandler: ((refusal: Refusal) => void) | null = null;
 export function setUnauthorizedHandler(fn: ((refusal: Refusal) => void) | null): void {
   unauthorizedHandler = fn;
 }
-/** For every answer with 401. One without the server's own headers may come from a proxy in front of it. */
-export function notifyUnauthorized({ headers }: Pick<Response, 'headers'>): void {
-  const seconds = Number(headers.get('retry-after'));
-  unauthorizedHandler?.({ keepNothing: headers.has(KEEP_NOTHING_HEADER), askAgainMs: seconds > 0 ? seconds * 1000 : null });
+/** For every answer with 401. */
+export function notifyUnauthorized(answer: Pick<Response, 'headers'>): void {
+  unauthorizedHandler?.(refusalOf(answer));
 }
 
 export class ApiError extends Error {
@@ -34,6 +39,8 @@ export class ApiError extends Error {
   laterActivity?: DraftLaterActivity;
   /** What the server says of a reply or a decision that did not go through. Missing when the answer was not its own. */
   outcome?: Omit<ReplyFailure, 'error'>;
+  /** Set for a 401. */
+  refusal?: Refusal;
   constructor(
     message: string,
     readonly status: number,
@@ -355,6 +362,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit, onPart?: () =
     const error = new ApiError(msg, res.status, isServerJsonError, dispatchFailedBeforeDelivery, uncertainConfirmation, messageId, retryable);
     if (laterActivity) error.laterActivity = laterActivity;
     error.outcome = outcome;
+    if (res.status === 401) error.refusal = refusalOf(res);
     throw error;
   }
   return readAnswer(onPart ? inParts(res, onPart) : res, known);
@@ -411,17 +419,7 @@ export function mediaUrl(path: string): string {
   return `/api/media?path=${encodeURIComponent(path)}`;
 }
 
-export interface CardStateSnapshot {
-  id: string;
-  status: CardStatus;
-  snoozedUntil: string | null;
-  resolvedAt: string | null;
-  resolutionNote: string | null;
-  expectedStatus?: CardStatus;
-  expectedSnoozedUntil?: string | null;
-  expectedResolutionNote?: string | null;
-  expectedAskMessageId?: string | null;
-}
+export type { CardStateSnapshot };
 
 export interface ExpectedCardState {
   status: CardStatus;
@@ -568,15 +566,9 @@ export const api = {
       expectedAskMessageId?: string | null;
       expectedResolutionNote?: string | null;
       expectedSnoozedUntil?: string | null;
-      rememberRule?: {
-        matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
-        matchValue: string;
-        reason: string;
-        workspace?: string;
-      };
     }
   ) =>
-    apiFetch<{ ok: boolean; createdRuleId?: string; snapshot: DashboardSnapshot }>(
+    apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(
       `/api/cards/${encodeURIComponent(id)}/status`,
       {
         method: 'POST',
@@ -734,6 +726,12 @@ export const api = {
       }
     ).then(assertMutationResult),
 
+  addRule: (rule: Pick<PreferenceRule, 'ruleType' | 'matchField' | 'matchValue'> & Partial<PreferenceRule>) =>
+    apiFetch<{ ok: boolean; rule: PreferenceRule; snapshot: DashboardSnapshot }>('/api/rules', {
+      method: 'POST',
+      body: JSON.stringify(rule),
+    }).then(assertMutationResult),
+
   toggleRule: (id: string, active: boolean) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/rules/${id}`, {
       method: 'PATCH',
@@ -745,12 +743,12 @@ export const api = {
       method: 'DELETE',
     }).then(assertMutationResult),
 
-  transcribeAudio: async (blob: Blob) => {
+  transcribeAudio: async (blob: Blob, signal?: AbortSignal) => {
     const fd = new FormData();
     fd.append('file', blob, 'voice.webm');
     return apiFetch<{ ok: boolean; text: string; durationSeconds: number; model: string }>(
       '/api/voice/transcribe',
-      { method: 'POST', body: fd }
+      { method: 'POST', body: fd, signal }
     );
   },
 
