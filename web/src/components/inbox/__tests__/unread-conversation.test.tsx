@@ -147,6 +147,25 @@ describe('A conversation that cannot be read', () => {
     expect(state().messages).toEqual(messages.slice(4, 23));
     expect(fetchPage).toHaveBeenCalledTimes(1);
   });
+
+  it('goes on with the newest messages when the server no longer reads back as far as the page has', async () => {
+    await open();
+    await thread.loadEarlier();
+    expect(state()).toMatchObject({ earlier: 'none', messages: messages.slice(0, 20) });
+    // Much was said since, and a server that was started again reads from the end.
+    written += 10;
+    const newest = fetchPage.getMockImplementation()!;
+    fetchPage.mockImplementation(async (...asked) => {
+      if (asked[2]) throw new ApiError('This conversation is too long to show from its beginning.', 413);
+      return newest(...asked);
+    });
+    await news();
+    await pass(0);
+    expect(state()).toMatchObject({ error: null, earlier: 'more', messages: messages.slice(2, 30) });
+    expect(thread.isPolling()).toBe(false);
+    await thread.loadEarlier();
+    expect(state()).toMatchObject({ error: 'tooLong', messages: messages.slice(2, 30) });
+  });
 });
 
 describe('The line on a card whose conversation cannot be read', () => {
