@@ -37,7 +37,7 @@ function State({ icon: Icon, tone, title, line, children, ...props }: {
 
 type HasAccount = 'asking' | 'yes' | 'no' | 'unknown';
 
-/** Whether an account that brings messages is connected. */
+/** Whether an account that brings messages is connected. One whose last check failed still is, as in Settings. */
 function useHasAccount(ask: boolean): HasAccount {
   const [has, setHas] = useState<HasAccount>('asking');
   const [round, setRound] = useState(0);
@@ -49,7 +49,8 @@ function useHasAccount(ask: boolean): HasAccount {
       if (!alive) return;
       const linked =
         overview.status === 'fulfilled' &&
-        overview.value.connectors.some(({ category, status }) => category === 'client_and_team_comms' && status === 'connected');
+        overview.value.connectors.some(({ category, readable, status }) =>
+          category === 'client_and_team_comms' && readable && (status === 'connected' || status === 'error'));
       if (linked || (whatsapp.status === 'fulfilled' && whatsapp.value.connected)) setHas('yes');
       else setHas(overview.status === 'fulfilled' ? 'no' : 'unknown');
     });

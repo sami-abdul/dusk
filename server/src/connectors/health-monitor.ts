@@ -5,7 +5,7 @@ import type { ConnectorHealthEventRow, ConnectorProbeResult, ConnectorRecoveryAl
 
 import { BRAND } from '@dusk/shared/brand';
 import { ghSignIn, ghTrouble, type GhSignIn } from '../adapters/gh-cli.js';
-import { apiKeyService, apiKeyVerdict } from './api-keys.js';
+import { apiKeyService, apiKeyVerdict, isSetupService } from './api-keys.js';
 
 const DEFAULT_PROBE_TIMEOUT_MS = 6_000;
 const MAX_PROBE_BODY_BYTES = 64 * 1024;
@@ -247,6 +247,17 @@ export class ConnectorHealthMonitor {
     return true;
   }
 
+  /** The account answered a read, which is as good as a check: one that failed before is over. */
+  clearFailedCheck(connectorId: string, generation: number): void {
+    if (this.connectorStore.getConnector(connectorId)?.status !== 'error') return;
+    if (this.connectorStore.getGeneration(connectorId) !== generation) return;
+    const nowIso = new Date(this.now()).toISOString();
+    this.connectorStore.upsertConnector({
+      id: connectorId, tier: 'tier_b', status: 'connected',
+      lastProbeAt: nowIso, lastProbeOk: true, lastProbeLatencyMs: null, lastProbeError: null, updatedAt: nowIso,
+    });
+  }
+
   /**
    * Automatically clears any active recovery alert card once a connector re-authenticates
    * or is explicitly disconnected by the user.
@@ -318,8 +329,13 @@ export class ConnectorHealthMonitor {
     return { status: 'connected', alertCard: null };
   }
 
-  /** Checks one connector's stored sign-in, as `scanAllConnectors` does for each. Null when it has none. */
+  /** Checks one connector's stored sign-in, as `scanAllConnectors` does for each. Null when it has none, or none that is read. */
   scanConnector(connectorId: string): 'connected' | 'disconnected' | 'expired' | null {
+    // Nobody has to sign in again to a tool Dusk does not read. An older version may have asked for it.
+    if (!isSetupService(connectorId)) {
+      this.clearRecoveryAlert(connectorId, false);
+      return null;
+    }
     const state = this.connectorStore.getConnector(connectorId);
     const hasToken = this.tokenStore.hasToken(connectorId);
     if (!hasToken && (!state || state.status === 'disconnected' || state.status === 'disabled')) return null;
@@ -463,39 +479,6 @@ export class ConnectorHealthMonitor {
         summary: card.summary,
         needsReconnect: true,
         alertCard: card,
-      };
-    }
-
-    if (token.authMode === 'local_demo') {
-      const latencyMs = Math.max(1, this.now() - startMs);
-      this.connectorStore.upsertConnector({
-        id: entry.id,
-        tier: 'tier_b',
-        status: 'connected',
-        lastProbeAt: checkedAt,
-        lastProbeOk: true,
-        lastProbeLatencyMs: latencyMs,
-        lastProbeError: null,
-        updatedAt: checkedAt,
-      });
-      this.connectorStore.recordHealthEvent({
-        connectorId: entry.id,
-        eventType: 'probe_ok',
-        status: 'ok',
-        summary: `${entry.name} local demo session verified (encrypted vault healthy).`,
-        latencyMs,
-        createdAt: checkedAt,
-      });
-      this.clearRecoveryAlert(entry.id, false);
-      return {
-        connectorId: entry.id,
-        ok: true,
-        status: 'connected',
-        latencyMs,
-        checkedAt,
-        summary: `${entry.name} local demo session healthy.`,
-        needsReconnect: false,
-        alertCard: null,
       };
     }
 

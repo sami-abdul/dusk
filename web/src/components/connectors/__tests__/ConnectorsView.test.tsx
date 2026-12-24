@@ -1,647 +1,294 @@
-import { BRAND } from '@dusk/shared';
-import { act, Children, isValidElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import type { ConnectorPublicItem, ConnectorSetupResponse, ConnectorSetupService, ConnectorsOverviewResponse, RemoteMcpServer } from '@dusk/shared';
+import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  AutomationSettingsView,
-  resetAutomationSettingsCoordinatorForTest,
-} from '@/components/AutomationSettingsView';
-import {
-  ConnectorNudgeChip,
-  ConnectorsView,
-  detectConnectorNudge,
-} from '@/components/connectors';
-import { toggleRoute } from '@/components/connectors/ConnectorsView';
-import { toast } from '@/components/liquid-glass/glass-toast';
-import type { ConnectorsOverviewResponse } from '@/lib/connectors-api';
+import { AutomationSettingsView, resetAutomationSettingsCoordinatorForTest } from '@/components/AutomationSettingsView';
+import { byAttr, byType, call, click, comeBack, findAll, hasAttr, mount, settle, stubWindow, unmountAll } from '@/components/onboarding/__tests__/harness';
 import { FluidProvider } from '@/lib/fluid-provider';
+import { NoAnswerError } from '@/lib/reach';
 import type { DashboardSnapshot, WorkspaceDefinition } from '@/lib/types';
+import { WhatsAppSetupRow } from '@/components/whatsapp/WhatsAppSetupRow';
+import { ConnectorsView, type AccountsApi, type ConnectorsViewProps } from '../ConnectorsView';
+import { ToolList } from '../ToolRow';
+import type { Tools, ToolsApi } from '../useTools';
 
 const WORKSPACES: WorkspaceDefinition[] = [
-  {
-    id: 'workspace-a',
-    label: 'Primary Client',
-    description: 'Primary client workstreams',
-  },
-  {
-    id: 'workspace-b',
-    label: 'Agency & Products',
-    description: 'Services and products',
-  },
+  { id: 'northwind', label: 'Northwind', description: 'Client work' },
+  { id: 'products', label: 'Products', description: 'Our own products' },
 ];
 
-const SAMPLE_OVERVIEW: ConnectorsOverviewResponse = {
-  privacy: {
-    diskSweepEnabled: false,
-    encryptedTokenStore: true,
-    storageCipher: 'AES-256-GCM',
-    confirmBeforeSendRequired: true,
-    zeroUnattendedExternalSends: true,
-  },
-  t3Bridge: {
-    available: true,
-    servers: [
-      {
-        name: 'linear',
-        connectorKey: 't3:linear',
-        transport: 'sse',
-        endpointSummary: 'https://mcp.linear.app/sse',
-        capabilities: ['issues', 'cycles'],
-        status: 'available',
-        source: 't3_api',
-        enabled: true,
-        routing: { mode: 'selected', workspaceIds: ['workspace-b'], updatedAt: '2026-12-20T10:00:00Z' },
-        updatedAt: '2026-12-20T10:00:00Z',
-      },
-      {
-        name: 'github-mcp',
-        connectorKey: 't3:github-mcp',
-        transport: 'http',
-        endpointSummary: 'https://api.githubcopilot.com/mcp',
-        capabilities: ['prs', 'repos'],
-        status: 'available',
-        source: 't3_api',
-        enabled: false,
-        routing: { mode: 'all', workspaceIds: [], updatedAt: null },
-        updatedAt: null,
-      },
-    ],
-  },
-  connectors: [
-    {
-      id: 'github',
-      name: 'GitHub',
-      category: 'code_and_trackers',
-      description: 'Pull requests and notifications.',
-      scopes: ['read:user', 'notifications'],
-      scopeDetails: [
-        { scope: 'read:user', label: 'Read profile', access: 'read' },
-        { scope: 'notifications', label: 'Read notifications', access: 'read' },
-      ],
-      sendPolicy: 'read_only',
-      oauthConfigured: true,
-      clientIdEnvVar: 'DUSK_OAUTH_GITHUB_CLIENT_ID',
-      status: 'connected',
-      accountLabel: 'dev@example.test',
-      grantedScopes: ['read:user', 'notifications'],
-      tokenExpiresAt: '2026-12-21T10:00:00Z',
-      connectedAt: '2026-12-20T09:00:00Z',
-      authMode: 'oauth_pkce',
-      probe: {
-        ok: true,
-        checkedAt: '2026-12-20T10:00:00Z',
-        latencyMs: 38,
-        error: null,
-        label: 'GitHub API /user',
-      },
-      routing: { mode: 'all', workspaceIds: [], updatedAt: null },
-      nudge: {
-        mentionLabel: 'GitHub',
-        ctaLabel: 'Connect GitHub (read-only)',
-        keywords: ['github'],
-        regexSources: ['\\bgithub\\b'],
-      },
-    },
-    {
-      id: 'linear',
-      name: 'Linear',
-      category: 'code_and_trackers',
-      description: 'Assigned Linear issues and cycles.',
-      scopes: ['read'],
-      scopeDetails: [{ scope: 'read', label: 'Read issues', access: 'read' }],
-      sendPolicy: 'read_only',
-      oauthConfigured: false,
-      clientIdEnvVar: 'DUSK_OAUTH_LINEAR_CLIENT_ID',
-      status: 'disconnected',
-      accountLabel: null,
-      grantedScopes: [],
-      tokenExpiresAt: null,
-      connectedAt: null,
-      authMode: null,
-      probe: { ok: null, checkedAt: null, latencyMs: null, error: null, label: 'Linear GraphQL' },
-      routing: { mode: 'all', workspaceIds: [], updatedAt: null },
-      nudge: {
-        mentionLabel: 'Linear',
-        ctaLabel: 'Connect Linear (read-only)',
-        keywords: ['linear'],
-        regexSources: ['\\blinear\\b'],
-      },
-    },
-    {
-      id: 'gmail',
-      name: 'Gmail',
-      category: 'client_and_team_comms',
-      description: 'Read threads and prepare drafts. Human confirmation required before send.',
-      scopes: ['gmail.readonly', 'gmail.compose'],
-      scopeDetails: [
-        { scope: 'gmail.readonly', label: 'Read threads', access: 'read' },
-        { scope: 'gmail.compose', label: 'Draft replies only', access: 'draft' },
-      ],
-      sendPolicy: 'confirm_before_send',
-      oauthConfigured: true,
-      clientIdEnvVar: 'DUSK_OAUTH_GMAIL_CLIENT_ID',
-      status: 'expired',
-      accountLabel: 'ops@example.test',
-      grantedScopes: ['gmail.readonly'],
-      tokenExpiresAt: '2026-12-19T00:00:00Z',
-      connectedAt: '2026-12-18T00:00:00Z',
-      authMode: 'oauth_pkce',
-      probe: {
-        ok: false,
-        checkedAt: '2026-12-20T10:00:00Z',
-        latencyMs: 120,
-        error: 'Gmail session expired.',
-        label: 'Gmail API /profile',
-      },
-      routing: { mode: 'selected', workspaceIds: ['workspace-a'], updatedAt: '2026-12-20T09:00:00Z' },
-      nudge: {
-        mentionLabel: 'Gmail',
-        ctaLabel: 'Connect Gmail (draft-only)',
-        keywords: ['gmail'],
-        regexSources: ['\\bgmail\\b'],
-      },
-    },
-  ],
-  remoteMcps: [
-    {
-      id: 'rmcp_1',
-      name: 'Acme Imported MCP',
-      transport: 'sse',
-      endpoint: 'https://mcp.acme.example/sse',
-      source: 'imported_mcp',
-      oauthIssuer: null,
-      oauthAuthorizationEndpoint: null,
-      oauthTokenEndpoint: null,
-      oauthScopes: [],
-      requiresAuth: true,
-      status: 'needs_auth',
-      redactedSecretsCount: 3,
-      enabled: true,
-      routing: { mode: 'all', workspaceIds: [], updatedAt: null },
-      createdAt: '2026-12-20T10:00:00Z',
-      updatedAt: '2026-12-20T10:00:00Z',
-    },
-  ],
-  dismissedNudges: ['jira'],
-  healthAlerts: [
-    {
-      id: 'chev_1',
-      fingerprint: 'connector_auth_recovery:gmail',
-      connectorId: 'gmail',
-      connectorName: 'Gmail',
-      kind: 'connector_alert',
-      priority: 'high',
-      status: 'open',
-      title: 'Reconnect Gmail',
-      summary: 'Gmail session expired. Sign in again to resume syncing.',
-      reason: 'token_expired',
-      createdAt: '2026-12-20T10:00:00Z',
-      updatedAt: '2026-12-20T10:00:00Z',
-      actionLabel: 'Reconnect Gmail',
-      actionConnectorId: 'gmail',
-    },
-  ],
-};
+const tool = (id: string, name: string, patch: Partial<ConnectorSetupService> = {}): ConnectorSetupService => ({
+  id, name, blurb: `What ${name} brings`, sendPolicy: 'read_only', status: 'disconnected', authMode: null, accountLabel: null,
+  methods: ['api_key'], ghLogin: null, usedBy: [], intake: null,
+  apiKey: { fields: [{ id: 'apiKey', label: `${name} key`, secret: true, placeholder: '' }], helpUrl: 'https://example.com/keys', helpText: 'Make a key.' },
+  ...patch,
+});
+const connected = (id: string, name: string, patch: Partial<ConnectorSetupService> = {}) =>
+  tool(id, name, { status: 'connected', authMode: 'api_key', accountLabel: 'Dana Reyes', intake: { state: 'read', line: `3 things in ${name} wait on you` }, ...patch });
 
-type Props = Record<string, unknown> & {
-  children?: ReactNode;
-  onClick?: () => void;
-  onChange?: (e: { target: { value?: string; checked?: boolean } }) => void;
-};
+const account = (id: string, patch: Partial<ConnectorPublicItem> = {}): ConnectorPublicItem => ({
+  id, name: id, category: 'code_and_trackers', description: '', scopes: [], scopeDetails: [], sendPolicy: 'read_only',
+  oauthConfigured: false, clientIdEnvVar: 'X', connectable: true, readable: true, status: 'connected', accountLabel: null, grantedScopes: [],
+  tokenExpiresAt: null, connectedAt: null, authMode: 'api_key',
+  probe: { ok: null, checkedAt: null, latencyMs: null, error: null, label: '' },
+  routing: { mode: 'all', workspaceIds: [], updatedAt: null },
+  nudge: { mentionLabel: id, ctaLabel: '', keywords: [], regexSources: [] }, ...patch,
+});
+const chosen = (...workspaceIds: string[]) => ({ routing: { mode: 'selected' as const, workspaceIds, updatedAt: null } });
 
-function findPropNode(key: string, value: unknown, node: ReactNode): Props | undefined {
-  for (const child of Children.toArray(node)) {
-    if (!isValidElement<Props>(child)) continue;
-    if (child.props[key] === value) return child.props;
-    const hit = findPropNode(key, value, child.props.children);
-    if (hit) return hit;
-  }
-  return undefined;
+const SERVICES = [
+  connected('github', 'GitHub'), connected('linear', 'Linear'),
+  connected('slack', 'Slack'), tool('plane', 'Plane', { usedBy: ['Codex'] }), tool('jira', 'Jira'),
+];
+const ACCOUNTS = [
+  account('github'), account('linear'), account('slack', { category: 'client_and_team_comms' }),
+  account('plane', { status: 'disconnected' }), account('jira', { status: 'disconnected' }),
+];
+const OLD_SERVER = { id: 'rmcp_1', name: 'Northwind tools', endpoint: 'https://mcp.northwind.example/sse' } as RemoteMcpServer;
+
+const overviewOf = (patch: Partial<ConnectorsOverviewResponse> = {}): ConnectorsOverviewResponse => ({
+  privacy: { diskSweepEnabled: false, encryptedTokenStore: true, storageCipher: 'AES-256-GCM', confirmBeforeSendRequired: true, zeroUnattendedExternalSends: true },
+  connectors: ACCOUNTS, defaultWorkspaceId: 'products', remoteMcps: [], dismissedNudges: [], healthAlerts: [],
+  ...patch,
+});
+const setupOf = (services: ConnectorSetupService[], mac = true): ConnectorSetupResponse => ({
+  services, scanAllowed: true, scanDue: false, computer: { name: 'Studio', mac },
+  lastCheck: { checkedAt: '2026-12-24T09:00:00.000Z', sources: [{ source: 'gh_cli', label: 'GitHub CLI', state: 'none', summary: 'Not signed in' }] },
+});
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('requestAnimationFrame', vi.fn());
+  stubWindow({ location: { search: '', href: 'http://localhost/', origin: 'http://localhost', hostname: 'localhost' } });
+});
+afterEach(async () => {
+  await unmountAll();
+  resetAutomationSettingsCoordinatorForTest();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const saves: AccountsApi['updateRouting'] = async (connectorId, route) => ({ ok: true, connectorId, routing: { ...route, updatedAt: '2026-12-24T09:30:00.000Z' } });
+
+async function open({ services = SERVICES, accounts = {}, mac, ...props }: Partial<ConnectorsViewProps> & { services?: ConnectorSetupService[]; accounts?: Partial<AccountsApi>; mac?: boolean } = {}) {
+  const toolsApi: ToolsApi = {
+    getSetup: vi.fn(async () => setupOf(services, mac)), runMachineCheck: vi.fn(), connect: vi.fn(), revoke: vi.fn(), probe: vi.fn(), startOAuth: vi.fn(),
+  };
+  const accountsApi: AccountsApi = {
+    getOverview: vi.fn(async () => overviewOf()), updateRouting: vi.fn(saves), deleteRemoteMcp: vi.fn(async () => ({}) as never),
+    revoke: vi.fn(async () => ({}) as never), ...accounts,
+  };
+  const screen = await mount(() => ConnectorsView({ workspaces: WORKSPACES, toolsApi, accountsApi, ...props }));
+  await settle();
+  const list = () => byType(screen.view(), ToolList);
+  /** What this page adds to the row of one tool. */
+  const more = (id: string) => (list().more as (service: ConnectorSetupService) => ReactNode)(services.find((s) => s.id === id)!);
+  return {
+    screen, toolsApi, accountsApi, tools: () => list().tools as Tools,
+    slot: () => (list().slot as { node: ReactNode }).node,
+    more,
+    moreHtml: (id: string) => renderToStaticMarkup(<>{more(id)}</>),
+    /** The workspaces offered for one tool, with the chosen one in brackets. */
+    offers: (id: string) =>
+      [...renderToStaticMarkup(<>{more(id)}</>).matchAll(/<option([^>]*)>([^<]*)</g)].map(([, attrs, text]) => (attrs.includes('selected') ? `[${text}]` : text)),
+    choose: (id: string, workspaceId: string) => call(byAttr(more(id), 'onChoose').onChoose, workspaceId),
+  };
 }
 
-describe('ConnectorNudgeChip and detectConnectorNudge', () => {
-  it('detects contextual tool mentions while skipping connected and dismissed connectors', () => {
-    const linearHit = detectConnectorNudge(
-      'Please check LIN-428 before the afternoon release.',
-      [],
-      []
-    );
-    expect(linearHit).not.toBeNull();
-    expect(linearHit?.connectorId).toBe('linear');
-    expect(linearHit?.chipLabel).toBe('Linear mentioned · Connect Linear (read-only)');
-
-    // Skips already-connected connector and falls through to next mention
-    const fallbackHit = detectConnectorNudge(
-      'Synced LIN-428 with GitHub PR #19 for review.',
-      ['linear'],
-      []
-    );
-    expect(fallbackHit?.connectorId).toBe('github');
-
-    // Skips dismissed connector
-    const dismissedHit = detectConnectorNudge(
-      'Synced LIN-428 with GitHub PR #19 for review.',
-      ['linear'],
-      ['github']
-    );
-    expect(dismissedHit).toBeNull();
-
-    // Detects Comms mentions
-    expect(detectConnectorNudge('Reply draft waiting in Missive thread', [], [])?.connectorId).toBe(
-      'missive'
-    );
-    expect(detectConnectorNudge('Check the Gmail inbox for invoice', [], [])?.connectorId).toBe(
-      'gmail'
-    );
-    // WhatsApp has no account to connect: on the Mac it is read from the desktop app.
-    expect(detectConnectorNudge('Client pinged on WhatsApp', [], [])).toBeNull();
-    expect(detectConnectorNudge('Nothing relevant here at all', [], [])).toBeNull();
+describe('Connectors in Settings', () => {
+  it('shows the list of setup: every tool in its state, with its logo, and the scan', async () => {
+    const { screen, slot } = await open();
+    const html = screen.markup();
+    expect([...html.matchAll(/data-onb-service="(\w+)"[^>]*data-state="(\w+)"/g)].map(([, id, state]) => `${id} ${state}`)).toEqual([
+      'github connected', 'linear connected', 'slack connected', 'plane found', 'jira not_connected',
+    ]);
+    for (const { id } of SERVICES) expect(html).toContain(`data-logo="${id}"`);
+    expect(html).toContain('3 things in GitHub wait on you');
+    expect(html).toContain('Scan again');
+    expect(html).toContain('Keys you paste are kept encrypted on this Mac.');
+    expect(html).toContain('3 connected');
+    await call(byType(slot(), WhatsAppSetupRow).onConnectedChange, true, true);
+    expect(screen.markup()).toContain('4 connected');
   });
 
-  it('renders subtle dismissible chip and invokes onConnect and onDismiss', () => {
-    const match = detectConnectorNudge('Linear issue LIN-99 is blocked', [], [])!;
-    const onConnect = vi.fn();
-    const onDismiss = vi.fn();
+  it('says where WhatsApp can be connected on a computer that is no Mac, which has no row for it', async () => {
+    const words = 'WhatsApp needs Dusk on a Mac. Run Dusk on the Mac where you use WhatsApp, and connect it there.';
+    expect((await open({ mac: false })).screen.markup()).toContain(words);
+    expect((await open()).screen.markup()).not.toContain('WhatsApp needs');
+  });
 
-    const tree = ConnectorNudgeChip({ match, onConnect, onDismiss });
-    const html = renderToStaticMarkup(tree);
-    expect(html).toContain('data-connector-nudge="linear"');
-    expect(html).toContain('Linear mentioned');
-    expect(html).toContain('Connect Linear (read-only)');
+  it('uses plain words and offers nothing that does nothing', async () => {
+    const html = (await open()).screen.markup();
+    expect(html).not.toMatch(/Tier|MCP|OAuth|T3|sweep|AES|scope|Added on an older version/i);
+  });
 
-    const connectBtn = findPropNode('data-connector-nudge-connect', 'linear', tree);
-    const dismissBtn = findPropNode('data-connector-nudge-dismiss', 'linear', tree);
-    expect(connectBtn).toBeDefined();
-    expect(dismissBtn).toBeDefined();
+  it('opens at the tool a suggestion named, ready to connect', async () => {
+    const jira = await open({ openTool: 'jira' });
+    expect(jira.tools().row('jira').open).toBe(true);
+    expect(requestAnimationFrame).toHaveBeenCalledTimes(1);
+    // It opens once. After that the page is the person's.
+    await act(async () => jira.tools().toggle('jira'));
+    expect(jira.tools().row('jira').open).toBe(false);
+    // A connected tool has nothing to open.
+    expect((await open({ openTool: 'github' })).tools().row('github').open).toBe(false);
+  });
 
-    connectBtn?.onClick?.();
-    dismissBtn?.onClick?.();
-    expect(onConnect).toHaveBeenCalledWith('linear');
-    expect(onDismiss).toHaveBeenCalledWith('linear');
+  it('is what the Connectors tab of Settings shows, and opens at that tool once, not again after another tab', async () => {
+    const snapshot = {
+      syncedAt: '2026-12-24T10:00:00Z', hostName: 'local', tailscaleUrl: 'http://127.0.0.1:8470', workspaces: WORKSPACES,
+      counts: { needsYou: 0, urgent: 0, buried: 0, brokenHealth: 0, healthIssues: 0, pendingDrafts: 0, dueTrackerMe: 0, waitingOnOthers: 0 },
+      cards: [], workstreams: [], projects: [], comms: [], health: [], subscriptions: [], trackers: [], rules: [], recentAudit: [],
+      pushStatus: { enabled: false, subscriptionCount: 0, vapidPublicKey: null, quietHoursPkt: { start: 22, end: 7 } },
+      voiceStatus: { available: false, model: 'small' },
+    } as DashboardSnapshot;
+    const html = renderToStaticMarkup(
+      <FluidProvider>
+        <AutomationSettingsView snapshot={snapshot} onSnapshot={() => {}} initialSection="connectors" />
+      </FluidProvider>
+    );
+    expect(html).toContain('data-settings-tab="connectors"');
+    expect(html).toContain('What needs you in these tools shows up in your inbox.');
+
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({})));
+    const settings = await mount(() => AutomationSettingsView({ snapshot, onSnapshot: () => {}, initialSection: 'connectors', openTool: 'jira' }));
+    expect(hasAttr(settings.view(), 'openTool', 'jira')).toBe(true);
+    for (const tab of [0, 2]) await call(byAttr(settings.view(), 'aria-label', 'Settings sections').onSelect, tab);
+    expect([hasAttr(settings.view(), 'openTool', 'jira'), hasAttr(settings.view(), 'openTool', null)]).toEqual([false, true]);
   });
 });
 
-describe('ConnectorsView', () => {
-  const http = vi.fn<typeof fetch>();
-  let root: Root | undefined;
-  let capturedView: ReactNode;
-
-  beforeEach(() => {
-    vi.stubGlobal('fetch', http);
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', {
-      HTMLIFrameElement: class {},
-      location: { origin: 'http://127.0.0.1:8470' },
-      addEventListener() {},
-      removeEventListener() {},
-      open: vi.fn(),
-    });
-    vi.spyOn(toast, 'success').mockReturnValue('ok');
-    vi.spyOn(toast, 'error').mockReturnValue('err');
+describe('which workspace shows the items of an account', () => {
+  it('offers one workspace, and says where items go while none is chosen', async () => {
+    const page = await open();
+    // Each pull request goes to the workspace it belongs to.
+    expect(page.offers('github')).toEqual(['[the workspace that fits]', 'Northwind', 'Products']);
+    // All messages of an account go to one workspace, so that one is named.
+    expect(page.offers('slack')).toEqual(['Northwind', '[Products]']);
+    // Linear issues go to the workspace that claims their team, whatever is chosen.
+    expect(page.moreHtml('linear')).toBe('');
   });
 
-  afterEach(async () => {
-    if (root) await act(async () => root?.unmount());
-    root = undefined;
-    resetAutomationSettingsCoordinatorForTest();
-    http.mockReset();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
+  it('offers no choice where there is none to make', async () => {
+    const one = { workspaces: [WORKSPACES[0]] };
+    expect((await open(one)).moreHtml('github')).toBe('');
+    // Also for an account that was given one when there were more.
+    const given = overviewOf({ connectors: [account('github', chosen('removed-since'))] });
+    expect((await open({ ...one, accounts: { getOverview: async () => given } })).moreHtml('github')).toBe('');
+    // An account that brings nothing in yet.
+    expect((await open({ services: [connected('github', 'GitHub', { intake: null })] })).moreHtml('github')).toBe('');
   });
 
-  async function mountView(initialOverview: ConnectorsOverviewResponse | null = SAMPLE_OVERVIEW) {
-    function Capture() {
-      capturedView = ConnectorsView({ workspaces: WORKSPACES, initialOverview });
-      return null;
+  it('saves a choice, and takes it back when it could not be saved', async () => {
+    const updateRouting = vi.fn(saves);
+    const page = await open({ accounts: { updateRouting } });
+    await page.choose('github', 'northwind');
+    expect(updateRouting).toHaveBeenLastCalledWith('github', { mode: 'selected', workspaceIds: ['northwind'] });
+    expect(page.offers('github')).toEqual(['the workspace that fits', '[Northwind]', 'Products']);
+    updateRouting.mockRejectedValueOnce(new Error('HTTP 500'));
+    await page.choose('github', '');
+    expect(updateRouting).toHaveBeenLastCalledWith('github', { mode: 'all', workspaceIds: [] });
+    expect(page.offers('github')).toEqual(['the workspace that fits', '[Northwind]', 'Products']);
+    expect(page.moreHtml('github')).toContain('Could not save that. Dusk answered with an error, HTTP 500.');
+    await page.choose('github', 'products');
+    expect(page.moreHtml('github')).not.toContain('Could not save that.');
+  });
+
+  it('shows the last of several quick choices, and saves them one after the other so that it counts', async () => {
+    const calls: { to: string; fail: () => Promise<void>; save: () => Promise<void> }[] = [];
+    const updateRouting: AccountsApi['updateRouting'] = (id, route) =>
+      new Promise((resolve, refuse) => calls.push({
+        to: [id, ...route.workspaceIds].join(' '),
+        fail: () => act(async () => refuse(new Error('HTTP 500'))),
+        save: () => act(async () => void saves(id, route).then(resolve)),
+      }));
+    const page = await open({ accounts: { updateRouting } });
+    const pick = (id: string, workspaceId: string) => act(async () => void (byAttr(page.more(id), 'onChoose').onChoose as (to: string) => void)(workspaceId));
+    const showsTheLast = () => {
+      expect(page.offers('github')).toEqual(['the workspace that fits', 'Northwind', '[Products]']);
+      expect(page.moreHtml('github')).not.toContain('Could not save that.');
+    };
+    for (const workspaceId of ['northwind', '', 'products']) await pick('github', workspaceId);
+    // Another account's choice does not wait for these.
+    await pick('slack', 'northwind');
+    expect(calls.map(({ to }) => to)).toEqual(['github northwind', 'slack northwind']);
+    showsTheLast();
+    await calls[0].fail();
+    expect(calls.slice(2).map(({ to }) => to)).toEqual(['github products']);
+    showsTheLast();
+    await calls[2].save();
+    showsTheLast();
+    await calls[1].fail();
+    expect(page.offers('slack')).toEqual(['Northwind', '[Products]']);
+    expect(page.moreHtml('slack')).toContain('Could not save that.');
+  });
+
+  it('keeps several workspaces chosen on an older version, and counts hidden ones instead of naming them', async () => {
+    const routed = async (id: string, category: ConnectorPublicItem['category'], ...ids: string[]) =>
+      open({ hiddenWorkspaceIds: ['secret-client'], accounts: { getOverview: async () => overviewOf({ connectors: [account(id, { category, ...chosen(...ids) })] }) } });
+    const github = await routed('github', 'code_and_trackers', 'northwind', 'products', 'secret-client');
+    expect(github.offers('github')).toEqual(['the workspace that fits', 'Northwind', 'Products', '[Northwind, Products and 1 hidden workspace]']);
+    expect(github.moreHtml('github')).not.toContain('secret-client');
+    // One that was removed since counts no more, as if it had not been chosen.
+    expect((await routed('github', 'code_and_trackers', 'northwind', 'removed-since')).offers('github')).toEqual(['the workspace that fits', '[Northwind]', 'Products']);
+    expect((await routed('github', 'code_and_trackers', 'removed-since')).offers('github')).toEqual(['[the workspace that fits]', 'Northwind', 'Products']);
+    // Of several, messages go only to the first.
+    expect((await routed('slack', 'client_and_team_comms', 'northwind', 'products')).offers('slack')).toEqual(['[Northwind]', 'Products']);
+    expect((await routed('slack', 'client_and_team_comms', 'secret-client')).offers('slack')).toEqual(['Northwind', 'Products', '[1 hidden workspace]']);
+    expect((await routed('slack', 'client_and_team_comms', 'removed-since', 'northwind')).offers('slack')).toEqual(['[Northwind]', 'Products']);
+    expect((await routed('slack', 'client_and_team_comms', 'removed-since')).offers('slack')).toEqual(['Northwind', '[Products]']);
+  });
+
+  it('shows the list without the choice when the accounts could not be read, and asks for them until they come', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const down = async () => Promise.reject(new Error('HTTP 500'));
+    const getOverview = vi.fn(async () => overviewOf()).mockImplementationOnce(down).mockImplementationOnce(down);
+    const page = await open({ accounts: { getOverview } });
+    expect(page.screen.markup()).toContain('3 things in GitHub wait on you');
+    for (const asked of [1, 2]) {
+      expect(getOverview).toHaveBeenCalledTimes(asked);
+      expect(page.moreHtml('github')).toBe('');
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)));
     }
-    root = createRoot({
-      nodeType: 1,
-      tagName: 'DIV',
-      ownerDocument: new EventTarget(),
-      addEventListener() {},
-    } as unknown as HTMLElement);
-    await act(async () => root!.render(<Capture />));
-  }
-
-  it('shows each service logo and how a connected account was connected', () => {
-    const overview = {
-      ...SAMPLE_OVERVIEW,
-      connectors: SAMPLE_OVERVIEW.connectors.map((c) =>
-        c.id === 'github' ? { ...c, authMode: 'gh_cli' as const, accountLabel: 'octocat' } : c
-      ),
-    };
-    const html = renderToStaticMarkup(
-      <FluidProvider>
-        <ConnectorsView workspaces={WORKSPACES} initialOverview={overview} />
-      </FluidProvider>
-    );
-    expect(html).toContain('data-logo="github"');
-    expect(html).toContain('through the GitHub CLI');
-    expect(html).not.toContain('Picked in setup');
+    expect(page.offers('github')).toHaveLength(3);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+    expect(getOverview).toHaveBeenCalledTimes(3);
   });
 
-  it('labels a local demo connection so it never passes for a linked account', () => {
-    const overview: ConnectorsOverviewResponse = {
-      ...SAMPLE_OVERVIEW,
-      connectors: SAMPLE_OVERVIEW.connectors.map((c) =>
-        c.id === 'github' ? { ...c, authMode: 'local_demo' as const } : c
-      ),
-    };
-    const html = renderToStaticMarkup(
-      <FluidProvider>
-        <ConnectorsView workspaces={WORKSPACES} initialOverview={overview} />
-      </FluidProvider>
-    );
-    expect(html).toContain('data-local-demo="github"');
-    expect(html).toContain('Local demo, not linked to GitHub');
-    expect(html.match(/data-local-demo=/g)).toHaveLength(1);
+  it('asks for the accounts at once when Dusk is back', async () => {
+    const getOverview = vi.fn(async () => overviewOf()).mockRejectedValueOnce(new NoAnswerError(null));
+    const page = await open({ accounts: { getOverview } });
+    expect(page.moreHtml('github')).toBe('');
+    await comeBack();
+    expect(page.offers('github')).toHaveLength(3);
+    expect(getOverview).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('what an older version added and Dusk does not read', () => {
+  const gmail = (patch: Partial<ConnectorPublicItem> = {}) =>
+    account('gmail', { name: 'Gmail', readable: false, connectable: false, status: 'expired', accountLabel: 'dana@northwind.example', ...patch });
+
+  it('is listed only when there is any, with the one thing left to do', async () => {
+    const deleteRemoteMcp = vi.fn<AccountsApi['deleteRemoteMcp']>(async () => Promise.reject(new Error('HTTP 500')));
+    const getOverview = async () => overviewOf({ connectors: [...ACCOUNTS, gmail()], remoteMcps: [OLD_SERVER] });
+    const { screen, accountsApi } = await open({ accounts: { getOverview, deleteRemoteMcp } });
+    expect(screen.markup()).toContain('Dusk does not read these, so you can remove them.');
+    expect(screen.markup()).toContain('dana@northwind.example');
+    const remove = (id: string) => click(findAll(byAttr(screen.view(), 'data-tool-leftover', id).children, (el) => el.type === 'button')[0].props);
+    await remove('rmcp_1');
+    expect(screen.markup()).toContain('Could not remove Northwind tools. Dusk answered with an error, HTTP 500.');
+    deleteRemoteMcp.mockResolvedValueOnce({} as never);
+    await remove('rmcp_1');
+    expect(deleteRemoteMcp).toHaveBeenLastCalledWith('rmcp_1');
+    expect(accountsApi.revoke).not.toHaveBeenCalled();
+    await remove('gmail');
+    expect(accountsApi.revoke).toHaveBeenCalledWith('gmail');
+    expect(hasAttr(screen.view(), 'data-tool-leftover')).toBe(false);
+    expect(screen.markup()).not.toContain('Added on an older version');
   });
 
-  it('renders Privacy Trust Banner, Tier A T3 MCP reuse, Tier B Code & Comms cards, expired recovery alert, and Tier C MCPs', () => {
-    const html = renderToStaticMarkup(
-      <FluidProvider>
-        <ConnectorsView workspaces={WORKSPACES} initialOverview={SAMPLE_OVERVIEW} />
-      </FluidProvider>
-    );
-
-    // Privacy Trust Banner
-    expect(html).toContain('data-connectors-privacy-banner');
-    expect(html).toContain('Zero silent disk sweeps');
-    expect(html).toContain('Encrypted local vault (AES-256-GCM)');
-    expect(html).toContain('Confirm before send');
-
-    // Deduplicated expired-token recovery alert
-    expect(html).toContain('data-connector-recovery-alert="gmail"');
-    expect(html).toContain('Reconnect Gmail');
-
-    // Section 1: Tier A
-    expect(html).toContain('Already in your T3');
-    expect(html).toContain('data-t3-mcp-row="linear"');
-    expect(html).toContain('data-t3-mcp-row="github-mcp"');
-    expect(html).toContain('https://mcp.linear.app/sse');
-
-    // Section 2: Tier B Code & Trackers and Client & Team Comms
-    expect(html).toContain('Code &amp; Trackers');
-    expect(html).toContain('Client &amp; Team Comms');
-    expect(html).toContain('data-connector-row="github"');
-    expect(html).toContain('Live · 38ms');
-    expect(html).toContain('data-send-policy-pill="read_only"');
-    expect(html).toContain('data-send-policy-pill="confirm_before_send"');
-    expect(html).toContain('data-connector-row="gmail"');
-    expect(html).toContain('Sign-in expired');
-
-    // Section 3: Tier C Remote & Imported MCPs
-    expect(html).toContain('Remote &amp; Imported MCPs');
-    expect(html).toContain('Acme Imported MCP');
-    expect(html).toContain('3 secrets stripped');
-    expect(html).toContain('Needs OAuth sign-in');
-  });
-
-  it('handles Tier A 1-tap toggle and Tier C Import MCP preview -> redaction notice -> consent confirm flow', async () => {
-    await mountView(SAMPLE_OVERVIEW);
-
-    // Toggle Tier A github-mcp ON
-    http
-      .mockResolvedValueOnce(
-        Response.json({
-          ok: true,
-          server: { ...SAMPLE_OVERVIEW.t3Bridge.servers[1], enabled: true },
-        })
-      )
-      .mockResolvedValueOnce(Response.json(SAMPLE_OVERVIEW));
-
-    const toggleBtn = findPropNode('data-t3-mcp-toggle', 'github-mcp', capturedView);
-    expect(toggleBtn).toBeDefined();
-    await act(async () => {
-      toggleBtn?.onClick?.();
-    });
-    expect(http).toHaveBeenCalledWith(
-      '/api/connectors/t3-mcp/github-mcp/toggle',
-      expect.objectContaining({ method: 'POST' })
-    );
-
-    // Open Import MCP file modal
-    const openImportBtn = findPropNode('data-open-import-mcp', true, capturedView);
-    expect(openImportBtn).toBeDefined();
-    await act(async () => {
-      openImportBtn?.onClick?.();
-    });
-
-    const modalHtml = renderToStaticMarkup(<FluidProvider>{capturedView}</FluidProvider>);
-    expect(modalHtml).toContain('data-import-mcp-modal');
-    expect(modalHtml).toContain('Import MCP file (names &amp; endpoints only)');
-
-    // Paste JSON and trigger preview
-    const textarea = findPropNode('id', 'mcp-import-json', capturedView);
-    await act(async () => {
-      textarea?.onChange?.({
-        target: {
-          value: JSON.stringify({
-            mcpServers: {
-              plane: { url: 'https://mcp.plane.so/sse', headers: { Authorization: 'Bearer secret' } },
-            },
-          }),
-        },
-      });
-    });
-
-    http.mockResolvedValueOnce(
-      Response.json({
-        ok: true,
-        servers: [
-          {
-            name: 'plane',
-            transport: 'sse',
-            endpoint: 'https://mcp.plane.so/sse',
-            redactedSecretsCount: 1,
-            redactedCategories: ['HTTP headers'],
-            requiresAuth: true,
-            authGuidance: 'Endpoint imported without credentials.',
-          },
-        ],
-        redactedSecretsCount: 1,
-        redactedCategories: ['HTTP headers'],
-        notice: `${BRAND.name} stripped 1 credential/env/header field.`,
-        warnings: [],
-      })
-    );
-
-    const previewBtn = findPropNode('data-import-preview-btn', true, capturedView);
-    await act(async () => {
-      previewBtn?.onClick?.();
-    });
-
-    const previewHtml = renderToStaticMarkup(<FluidProvider>{capturedView}</FluidProvider>);
-    expect(previewHtml).toContain('data-import-preview-results');
-    expect(previewHtml).toContain('1 credential field stripped');
-    expect(previewHtml).toContain('https://mcp.plane.so/sse');
-
-    // Check explicit consent checkbox and confirm import
-    const consentBox = findPropNode('data-import-consent-checkbox', true, capturedView);
-    await act(async () => {
-      consentBox?.onChange?.({ target: { checked: true } });
-    });
-
-    http
-      .mockResolvedValueOnce(Response.json({ ok: true, imported: [SAMPLE_OVERVIEW.remoteMcps[0]] }))
-      .mockResolvedValueOnce(Response.json(SAMPLE_OVERVIEW));
-
-    const confirmBtn = findPropNode('data-import-confirm-btn', true, capturedView);
-    await act(async () => {
-      confirmBtn?.onClick?.();
-    });
-
-    expect(http).toHaveBeenCalledWith(
-      '/api/connectors/mcp/import-confirm',
-      expect.objectContaining({ method: 'POST' })
-    );
-  });
-
-  it('never routes an account to a hidden workspace by picking every visible one', () => {
-    const route = (...workspaceIds: string[]) => ({ mode: 'selected' as const, workspaceIds, updatedAt: null });
-    const visible = ['a', 'b'];
-    expect(toggleRoute(route('a'), 'b', visible)).toEqual({ mode: 'all', workspaceIds: [] });
-    expect(toggleRoute(route('a'), 'b', [...visible, 'hidden'])).toEqual({ mode: 'selected', workspaceIds: ['a', 'b'] });
-    // A hidden pick does not stand in for a visible one that nobody picked.
-    expect(toggleRoute(route('hidden'), 'a', [...visible, 'hidden'])).toEqual({ mode: 'selected', workspaceIds: ['hidden', 'a'] });
-    expect(toggleRoute(route('a', 'hidden'), 'a', [...visible, 'hidden'])).toEqual({ mode: 'selected', workspaceIds: ['hidden'] });
-  });
-
-  it('counts the hidden workspaces of a route instead of naming them', () => {
-    const overview: ConnectorsOverviewResponse = {
-      ...SAMPLE_OVERVIEW,
-      connectors: SAMPLE_OVERVIEW.connectors.map((c) => ({
-        ...c, routing: { mode: 'selected' as const, workspaceIds: ['workspace-a', 'workspace-hidden'], updatedAt: null },
-      })),
-    };
-    const html = (workspaces: WorkspaceDefinition[]) => renderToStaticMarkup(
-      <FluidProvider>
-        <ConnectorsView workspaces={workspaces} hiddenWorkspaceIds={['workspace-hidden']} initialOverview={overview} />
-      </FluidProvider>
-    );
-    expect(html(WORKSPACES)).toContain('Primary Client, 1 hidden');
-    expect(html(WORKSPACES)).not.toContain('workspace-hidden');
-  });
-
-  it('exposes the Connectors navigation tab inside Settings without disrupting default Automation rendering', () => {
-    const emptySnapshot: DashboardSnapshot = {
-      syncedAt: '2026-12-20T10:00:00Z',
-      hostName: 'local',
-      tailscaleUrl: 'http://127.0.0.1:8470',
-      workspaces: WORKSPACES,
-      counts: {
-        needsYou: 0,
-        urgent: 0,
-        buried: 0,
-        brokenHealth: 0,
-        healthIssues: 0,
-        pendingDrafts: 0,
-        dueTrackerMe: 0,
-        waitingOnOthers: 0,
-      },
-      cards: [],
-      workstreams: [],
-      projects: [],
-      comms: [],
-      health: [],
-      subscriptions: [],
-      trackers: [],
-      rules: [],
-      recentAudit: [],
-      pushStatus: {
-        enabled: false,
-        subscriptionCount: 0,
-        vapidPublicKey: null,
-        quietHoursPkt: { start: 22, end: 7 },
-      },
-      voiceStatus: { available: false, model: 'small' },
-    };
-
-    const html = renderToStaticMarkup(
-      <FluidProvider>
-        <AutomationSettingsView snapshot={emptySnapshot} onSnapshot={() => {}} />
-      </FluidProvider>
-    );
-    expect(html).toContain('data-settings-tab="general"');
-    expect(html).toContain('data-settings-tab="connectors"');
-    expect(html).toContain('Connectors');
-    expect(html).toContain('Automation &amp; Rules');
-  });
-
-  it('handles Tier B Connect (local demo flow), live probe, Disconnect, and Add Remote MCP modal', async () => {
-    await mountView(SAMPLE_OVERVIEW);
-
-    // Connect Linear via local demo OAuth flow
-    http
-      .mockResolvedValueOnce(
-        Response.json({
-          ok: true,
-          connectorId: 'linear',
-          authorizationUrl: 'http://127.0.0.1:8470/api/connectors/linear/oauth/callback?code=demo&state=s1',
-          state: 's1',
-          codeChallengeMethod: 'S256',
-          redirectUri: 'http://127.0.0.1:8470/api/connectors/linear/oauth/callback',
-          scopes: ['read'],
-          expiresAt: '2026-12-20T11:00:00Z',
-          oauthConfigured: false,
-          demoMode: true,
-          warning: 'DUSK_OAUTH_LINEAR_CLIENT_ID is not configured on this host.',
-        })
-      )
-      .mockResolvedValueOnce(Response.json({ ok: true, connectorId: 'linear', status: 'connected' }))
-      .mockResolvedValueOnce(Response.json(SAMPLE_OVERVIEW));
-
-    const connectLinear = findPropNode('data-connect-connector', 'linear', capturedView);
-    expect(connectLinear).toBeDefined();
-    await act(async () => {
-      connectLinear?.onClick?.();
-    });
-
-    expect(http).toHaveBeenCalledWith(
-      '/api/connectors/linear/oauth/start',
-      expect.objectContaining({ method: 'POST' })
-    );
-    const afterConnectHtml = renderToStaticMarkup(<FluidProvider>{capturedView}</FluidProvider>);
-    expect(afterConnectHtml).toContain('data-oauth-notice');
-    expect(afterConnectHtml).toContain('DUSK_OAUTH_LINEAR_CLIENT_ID');
-
-    // Run live probe on GitHub
-    http
-      .mockResolvedValueOnce(
-        Response.json({
-          ok: true,
-          probe: {
-            connectorId: 'github',
-            ok: true,
-            status: 'connected',
-            latencyMs: 24,
-            checkedAt: '2026-12-20T10:05:00Z',
-            summary: 'GitHub API /user healthy (24ms).',
-            needsReconnect: false,
-            alertCard: null,
-          },
-        })
-      )
-      .mockResolvedValueOnce(Response.json(SAMPLE_OVERVIEW));
-
-    const probeGithub = findPropNode('data-probe-connector', 'github', capturedView);
-    expect(probeGithub).toBeDefined();
-    await act(async () => {
-      probeGithub?.onClick?.();
-    });
-    expect(http).toHaveBeenCalledWith(
-      '/api/connectors/github/probe',
-      expect.objectContaining({ method: 'POST' })
-    );
-
-    // Open Add Remote MCP modal
-    const openRemote = findPropNode('data-open-add-remote-mcp', true, capturedView);
-    await act(async () => {
-      openRemote?.onClick?.();
-    });
-    const remoteModalHtml = renderToStaticMarkup(<FluidProvider>{capturedView}</FluidProvider>);
-    expect(remoteModalHtml).toContain('data-add-remote-mcp-modal');
-    expect(remoteModalHtml).toContain('Add Remote OAuth MCP');
+  it('leaves out a tool Dusk does not read when no account of it is stored', async () => {
+    const getOverview = async () => overviewOf({ connectors: [...ACCOUNTS, gmail({ status: 'disconnected', accountLabel: null })] });
+    expect((await open({ accounts: { getOverview } })).screen.markup()).not.toContain('Gmail');
   });
 });

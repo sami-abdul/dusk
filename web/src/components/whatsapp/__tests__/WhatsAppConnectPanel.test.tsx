@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FullDiskAccessHelp, WhatsAppChat, WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { ROWS_AT_ONCE } from '../ChatPicker';
-import { WhatsAppConnectPanel } from '../WhatsAppConnectPanel';
+import { useWhatsApp, type WhatsAppView } from '../useWhatsApp';
+import { WhatsAppPanel } from '../WhatsAppConnectPanel';
 
 const base: WhatsAppStatusResponse = {
   state: 'not_connected', connected: false, connectedAt: null, selection: { allChats: false, chatIds: [] },
@@ -15,10 +16,11 @@ const terminal: FullDiskAccessHelp = {
 const chat = (id: string, name: string, patch: Partial<WhatsAppChat> = {}): WhatsAppChat =>
   ({ id, name, alias: null, kind: 'person', lastMessageAt: null, archived: false, ...patch });
 
+const Panel = ({ initial, here }: { initial: WhatsAppView; here: boolean }) => <WhatsAppPanel wa={useWhatsApp({ initial })} here={here} />;
 const render = (status: Partial<WhatsAppStatusResponse>, chats: WhatsAppChat[] | null = null, here = true) =>
   renderToStaticMarkup(
     <FluidProvider>
-      <WhatsAppConnectPanel initial={{ status: { ...base, ...status }, chats }} here={here} />
+      <Panel initial={{ status: { ...base, ...status }, chats }} here={here} />
     </FluidProvider>
   );
 const button = (html: string, attr: string) => new RegExp(`<button[^>]*${attr}[^>]*>`).exec(html)?.[0] ?? null;
@@ -31,7 +33,7 @@ const places = (html: string) => [...html.matchAll(/data-whatsapp-step="(\w+)" d
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe('WhatsAppConnectPanel', () => {
+describe('WhatsAppPanel', () => {
   it('has nothing to press on a computer that is no Mac', () => {
     const html = render({ state: 'not_mac' });
     expect(html).toContain('Run Dusk on the Mac where you use WhatsApp, and connect it there.');

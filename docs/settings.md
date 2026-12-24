@@ -47,7 +47,7 @@ In **Workstreams** you can give a project another context from the menu on its r
 
 ## Workstreams
 
-Connect Linear and Plane in **Settings** under **Connectors**, and the screen shows their issues. A key in one of the two key files does the same, and is used first.
+Connect Linear and Plane in **Settings** under **Connectors**, and the screen shows their issues. Until you connect one there, Dusk uses the key in its key file.
 
 A GitHub account that you connect there adds the open pull requests that wait on you. Those are the reviews asked of you or your team, and your own once they have changes requested, failing checks or a merge conflict, or are approved or ready to merge. Of each kind Dusk looks at the 50 that changed last. One that names a listed issue goes under that issue. The others go to the project their repository belongs to, or get a row for the repository. The pull requests of the repositories you name below come in through the sign-in of the `gh` command.
 

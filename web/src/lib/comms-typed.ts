@@ -1,4 +1,6 @@
-import { clearScopedDraft, readScopedDraft, scopedDraftKey, sha256Hex, typedSlotOf, writeScopedDraft } from './draft-store';
+import {
+  clearScopedDraft, collectScopedDraftKeys, readScopedDraft, scopedDraftKey, sha256Hex, typedSlotOf, writeScopedDraft,
+} from './draft-store';
 import type { CommsItem } from './types';
 
 /**
@@ -10,8 +12,21 @@ type Draft = Pick<CommsItem, 'id' | 'workspace' | 'threadId' | 'contact' | 'chan
 
 const draftKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => scopedDraftKey(item.workspace, 'comms-draft', item.id);
 const noteKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => scopedDraftKey(item.workspace, 'comms-revision', item.id);
-export const replyKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => scopedDraftKey(item.workspace, 'comms-reply', item.id);
-const openedKey = (item: Pick<CommsItem, 'id' | 'workspace'>) => scopedDraftKey(item.workspace, 'comms-reply-opened', item.id);
+
+// A message keeps its ID when its account goes to another workspace, so a reply to it is kept under the ID alone.
+export const replyKey = ({ id }: Pick<CommsItem, 'id'>) => scopedDraftKey('global', 'comms-reply', id);
+const openedKey = ({ id }: Pick<CommsItem, 'id'>) => scopedDraftKey('global', 'comms-reply-opened', id);
+
+// An earlier version kept it under the workspace too, and the message may be in another one by now. So
+// everything it left comes along once, when the page opens, and is never looked for there again.
+for (const key of collectScopedDraftKeys()) {
+  const [, kind, id] = /::(comms-reply(?:-opened)?)::(.+)$/s.exec(key) ?? [];
+  const to = kind && scopedDraftKey('global', kind, id);
+  if (!to || to === key) continue;
+  const left = readScopedDraft(key, '');
+  clearScopedDraft(key);
+  if (left) writeScopedDraft(to, left.value, '');
+}
 
 export const draftTextKey = draftKey;
 export const revisionNoteKey = noteKey;

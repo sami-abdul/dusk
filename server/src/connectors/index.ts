@@ -13,11 +13,6 @@ import {
 import { getConnectorCatalogEntry } from './catalog.js';
 import { OutboundSendGuard, type LinkedAccountState } from './send-guard.js';
 import { ConnectorStore } from './store.js';
-import {
-  createPairedT3McpProvider,
-  T3McpReuseService,
-  type T3McpProvider,
-} from './t3-mcp-reuse.js';
 import { EncryptedTokenStore } from './token-store.js';
 import type { ConnectorRouteDeps } from './routes.js';
 import type { ConnectorConnectionStatus } from './types.js';
@@ -29,7 +24,6 @@ export * from './store.js';
 export * from './oauth-pkce.js';
 export * from './send-guard.js';
 export * from './health-monitor.js';
-export * from './t3-mcp-reuse.js';
 export * from './mcp-import.js';
 export * from './routes.js';
 export * from './url-secrets.js';
@@ -52,14 +46,18 @@ export interface CreateConnectorRuntimeOptions {
   onDisconnected?: (connectorId: string) => void;
   /** Called after the person connects an account, so what waits there is read at once. */
   onConnected?: (connectorId: string) => void;
+  /** Called after the person chose which workspace an account's items go to. */
+  onRouted?: (connectorId: string) => void;
+  /** Called after the person had an account checked and its service answered. */
+  onChecked?: (connectorId: string) => void;
+  /** The workspace that takes what no other one claims, for the page that says where messages go. */
+  defaultWorkspaceId?: () => string;
   db: DatabaseSync;
   /** Directory inside Dusk's own user data dir for encrypted vault & key (`null` for in-memory). */
   vaultDir: string | null;
   allowedOrigins: ReadonlySet<string>;
   defaultOrigin: string;
   masterKey?: Buffer;
-  t3McpProvider?: T3McpProvider;
-  t3ApiBaseUrl?: string | null;
   oauthTransport?: OAuthHttpTransport;
   probeTransport?: HealthProbeTransport;
   env?: NodeJS.ProcessEnv;
@@ -72,7 +70,6 @@ export interface CreateConnectorRuntimeOptions {
  * Wires all Phase 4 consent-first Connector services with ZERO silent disk sweeps on boot.
  */
 export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): ConnectorRouteDeps {
-  const env = opts.env ?? process.env;
   const now = opts.now ?? (() => Date.now());
   const connectorStore = new ConnectorStore(opts.db);
   const tokenStore = new EncryptedTokenStore({
@@ -104,19 +101,17 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
       opts.onDisconnected?.(connectorId);
     },
   });
-  // The paired T3's MCP list is read from the bridge address set for this service, if any. Without
-  // one the bridge reports itself unavailable; nothing on disk is searched for it.
-  const bridgeUrl = opts.t3ApiBaseUrl ?? env.T3_MCP_BRIDGE_URL?.trim() ?? env.DUSK_T3_MCP_LIST_URL?.trim() ?? null;
-  const bridgeToken = env.T3_MCP_BRIDGE_TOKEN?.trim();
-  const t3Provider =
-    opts.t3McpProvider ??
-    createPairedT3McpProvider({
-      t3ApiBaseUrl: bridgeUrl || null,
-      authHeader: bridgeToken ? `Bearer ${bridgeToken}` : null,
-    });
-  const t3McpReuse = new T3McpReuseService(connectorStore, t3Provider);
 
-  /** An account that has not expired and that the provider still accepts. A local demo connection never counts. */
+  // Older versions stored a made-up account for a tool this computer could not sign in to. Nothing was
+  // ever read with one, so the tool is not connected. Its cards and a key in its settings file stay.
+  // The key store leaves its stand-in out by itself: Dusk also starts when that store cannot be opened.
+  for (const { id, authMode } of connectorStore.listConnectors()) {
+    if (String(authMode) !== 'local_demo') continue;
+    connectorStore.forgetAccount(id);
+    healthMonitor.clearRecoveryAlert(id, false);
+  }
+
+  /** An account that has not expired and that the provider still accepts. */
   const linkedAccount = (connectorId: string, commsId?: string): LinkedAccountState => {
     const name = getConnectorCatalogEntry(connectorId)?.name ?? connectorId;
     const generation = connectorStore.getGeneration(connectorId);
@@ -136,13 +131,6 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
       }
     } else if (meta.authMode === 'api_key') {
       return { linked: false, account: null, generation, reason: `${name} is connected with a key, which ${BRAND.name} uses only to read. Connect it with sign-in to send.` };
-    } else if (meta.authMode !== 'oauth_pkce') {
-      return {
-        linked: false,
-        account: null,
-        generation,
-        reason: `${name} is connected in local demo mode, which has no real account to send through.`,
-      };
     }
     if (meta.isExpired) {
       return { linked: false, account: null, generation, reason: `${name}'s session expired. Sign in again first.` };
@@ -172,10 +160,12 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     connectorStore,
     tokenStore,
     oauthManager,
-    t3McpReuse,
     healthMonitor,
     sendGuard,
     onConnected: opts.onConnected,
+    onRouted: opts.onRouted,
+    onChecked: opts.onChecked,
+    defaultWorkspaceId: opts.defaultWorkspaceId,
     defaultOrigin: opts.defaultOrigin,
   };
 }
