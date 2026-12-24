@@ -1,5 +1,5 @@
 import type { MaintenanceModelCandidate, MaintenanceModelConfig, TidyingModel, TidyingPlans } from '@dusk/shared/types';
-import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
+import { planWindows, type T3ProviderLimits } from '../t3-host/provider-limits.js';
 import type { SubscriptionStatus } from '../types.js';
 import { formatOptionValueLabel, type ProviderCatalogEntry } from './provider-catalog.js';
 
@@ -260,6 +260,8 @@ export class MaintenancePlanner {
   private t3Cache: { at: number; profile: string | null; value: readonly T3ProviderLimits[] } | null = null;
   /** The plans of T3's settings that its answer did not name when it was last asked about them. */
   private askedAbout = '';
+  /** The read for `rooms` that is under way, which another list opened meanwhile waits for too. */
+  private roomsRead: ReturnType<MaintenancePlanner['t3']> | null = null;
 
   constructor(private readonly deps: PlannerDeps) {}
 
@@ -367,14 +369,20 @@ export class MaintenancePlanner {
   }
 
   /**
-   * The room in every plan T3 names, by the plan's ID, those tidying cannot run on too. For a list that
-   * has no place to say that a number may be old, so only T3's own answer counts, from now or the last
-   * minute: not what it said before, and not the kit's readings. Without that answer it is empty.
+   * The room in every plan T3 names, by the plan's ID, those tidying cannot run on too. It is for a
+   * list that has no place to say that a number may be old. So only what T3 answers now or did within
+   * the last minute counts, not what it said before, nor the kit's readings. Without it there is none.
    */
   async rooms(): Promise<Record<string, MaintenanceModelCandidate['quota']>> {
     if (this.deps.profileProblem?.()) return {};
-    const { answer } = await this.t3(false);
-    return Object.fromEntries((answer ?? []).map((said) => [said.instanceId, quotaFor({ enabled: true, status: 'unknown' }, said, true, undefined)]));
+    this.roomsRead ??= this.t3(false).finally(() => { this.roomsRead = null; });
+    const { answer } = await this.roomsRead;
+    const now = (this.deps.now ?? Date.now)();
+    return Object.fromEntries((answer ?? []).map((said) => {
+      const { windows, someLess } = planWindows(said, now);
+      const quota = quotaFor({ enabled: true, status: 'unknown' }, { ...said, limits: said.limits && { ...said.limits, windows } }, true, undefined);
+      return [said.instanceId, { ...quota, someLess }];
+    }));
   }
 }
 

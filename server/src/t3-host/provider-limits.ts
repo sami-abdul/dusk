@@ -7,10 +7,14 @@ import { z } from 'zod';
  * fingerprint leaves this file.
  */
 export interface T3UsageWindow {
+  /** T3's own name for it, such as `five_hour`. */
+  id?: string;
   kind: 'session' | 'weekly' | 'monthly' | 'other';
   label: string;
   usedPercent: number;
   resetsAt: string | null;
+  /** It limits some of the plan's models, not all of them. */
+  someModels?: true;
 }
 
 /** A model T3 offers on a provider, with the choices a person has for it, such as the effort. */
@@ -46,8 +50,13 @@ export interface T3ProviderLimits {
 }
 
 const WINDOW_KINDS = ['session', 'weekly', 'monthly', 'other'] as const;
+/** The windows T3 has for some models without naming those: Claude's week for one model, and the two kinds of Cursor and Antigravity. */
+const FOR_SOME_MODELS = /^(seven_day_|autoPercentUsed$|apiPercentUsed$|gemini-|3p-)/;
 
 const usageWindow = z.object({
+  id: z.string().max(200).optional(),
+  modelIds: z.array(z.unknown()).optional(),
+  providerIds: z.array(z.unknown()).optional(),
   kind: z.string().max(40).optional(),
   label: z.string().max(200).optional(),
   usedPercent: z.number().finite(),
@@ -106,12 +115,15 @@ export function parseProviderLimits(raw: unknown): T3ProviderLimits[] {
     const windows = (usageLimits?.windows ?? []).flatMap((w): T3UsageWindow[] => {
       const win = usageWindow.safeParse(w);
       if (!win.success) return [];
+      const { id, modelIds, providerIds } = win.data;
       const kind = WINDOW_KINDS.find((k) => k === win.data.kind) ?? 'other';
       return [{
+        ...(id === undefined ? {} : { id }),
         kind,
         label: win.data.label ?? kind,
         usedPercent: Math.max(0, Math.min(100, win.data.usedPercent)),
         resetsAt: win.data.resetsAt ?? null,
+        ...(modelIds || providerIds || FOR_SOME_MODELS.test(id ?? '') ? { someModels: true as const } : {}),
       }];
     });
     const reason = usageLimits?.unavailable?.reason;
@@ -133,4 +145,45 @@ export function parseProviderLimits(raw: unknown): T3ProviderLimits[] {
         : null,
     }];
   });
+}
+
+/**
+ * The windows that limit a plan as a whole, by the rule T3 has for calling one full. Cursor and
+ * Antigravity count two kinds of models apart, so such a plan has a group of windows for each kind,
+ * and it is full when both are.
+ */
+function planGroups(driver: string, windows: readonly T3UsageWindow[]): T3UsageWindow[][] {
+  const named = (id: RegExp) => windows.filter((w) => id.test(w.id ?? ''));
+  const whole = windows.filter((w) => !w.someModels);
+  if (driver === 'cursor') {
+    const kinds = [named(/^autoPercentUsed$/), named(/^apiPercentUsed$/)];
+    return kinds.every((kind) => kind.length) ? kinds : [whole];
+  }
+  if (driver === 'antigravity') {
+    const kinds = [named(/^gemini-/), named(/^3p-/)].filter((kind) => kind.length);
+    return kinds.length ? kinds.map((kind) => [...kind, ...whole]) : [whole];
+  }
+  // A limit on spending beside the plan stops nobody while the plan has windows of its own.
+  const beside = driver === 'codex' && named(/^(primary|secondary)$/).length ? 'individual'
+    : driver === 'claudeAgent' && named(/^(five_hour|seven_day)$/).length ? 'monthly_spend' : null;
+  return [whole.filter((w) => w.id !== beside)];
+}
+
+/**
+ * The windows that say how much of a plan is left at `now`, and whether some of its models have less.
+ * With two kinds of models these are the windows of the kind with more room, or of the one that has
+ * room again first. A window that has reset since T3 read it says nothing.
+ */
+export function planWindows({ driver, limits }: Pick<T3ProviderLimits, 'driver' | 'limits'>, now: number): { windows: T3UsageWindow[]; someLess: boolean } {
+  const holds = (w: T3UsageWindow) => !(Date.parse(w.resetsAt ?? '') <= now);
+  const used = (group: readonly T3UsageWindow[]) => Math.max(0, ...group.map((w) => w.usedPercent));
+  const again = (group: readonly T3UsageWindow[]) => Math.max(...group.filter((w) => w.usedPercent >= 100).map((w) => Date.parse(w.resetsAt ?? '')));
+  const all = limits?.windows ?? [];
+  const [windows] = planGroups(driver, all)
+    .map((group) => group.filter(holds))
+    .sort((a, b) => used(a) - used(b) || again(a) - again(b) || 0);
+  return {
+    windows,
+    someLess: windows.length > 0 && all.some((w) => w.someModels && holds(w) && Math.round(w.usedPercent) > Math.round(used(windows))),
+  };
 }

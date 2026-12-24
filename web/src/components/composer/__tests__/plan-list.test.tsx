@@ -37,8 +37,7 @@ describe('the list of plans', () => {
     expect(row('cursor').logo).toBe('cursor');
   });
 
-  it('says in words what keeps a plan from serving, and nothing when that is not known', () => {
-    expect(row('codex').text).toBe('Codex Out of room');
+  it('says that a plan is signed out, and nothing of one that nobody checked', () => {
     expect(row('cursor').text).toBe('Cursor Signed out');
     expect(row('mystery').text).toBe('NA Northwind Agent');
   });
@@ -89,9 +88,22 @@ describe('the room left in each plan', () => {
     expect(html).toMatch(/Studio Claude<\/span><span class="[^"]*rounded-full[^"]*">Out of room<\/span>/);
   });
 
-  it('goes by the numbers when the catalog still says a plan is full', async () => {
-    say({ codex: { headroomPct: 40 } });
-    expect(row('codex', await list()).text).toBe('Codex 40% left');
+  it('says when some of the models of a plan have less', async () => {
+    say({ claude_work: { headroomPct: 70, someLess: true }, mystery: { headroomPct: 0, someLess: true } });
+    const html = await list();
+    expect(row('claude_work', html).text).toBe('Studio Claude Up to 70% left');
+    expect(row('claude_work', html).html).toContain('title="Studio Claude: Up to 70% left. Some of its models have less"');
+    expect(row('mystery', html).text).toBe('NA Northwind Agent Less than 1% left');
+  });
+
+  it('waits for T3 where the last check found a plan full, and goes by its numbers', async () => {
+    let late!: () => void;
+    http.mockReturnValueOnce(new Promise((resolve) => { late = () => resolve(answer({ codex: { headroomPct: 40 } })); }));
+    const { markup } = await mount(() => ModelEffortPicker({ entries: plans, providerId: 'codex', model: 'codex-model', onSelect: () => undefined, mode: 'inline' }));
+    expect(row('codex', markup()).text).toBe('Codex');
+    expect(markup()).not.toContain('Out of room');
+    await call(late);
+    expect(row('codex', markup()).text).toBe('Codex 40% left');
   });
 
   it('gives a long reason in fewer words, and in full in the title', async () => {
@@ -109,10 +121,9 @@ describe('the room left in each plan', () => {
     expect(row('mystery', html).text).toBe('NA Northwind Agent Signed out in T3');
   });
 
-  it('says nothing where T3 does not know it, or where it could not be read', async () => {
-    say({ claude_work: { headroomPct: null, note: 'No usage reading yet' } });
-    expect(row('claude_work', await list()).text).toBe('Studio Claude');
+  it('goes by the last check where T3 does not know it, or where it could not be read', async () => {
     const unread = [
+      () => say({ claude_work: { headroomPct: null, note: 'No usage reading yet' }, codex: { headroomPct: null, note: 'T3 has no usage for it' } }),
       () => http.mockRejectedValueOnce(new TypeError('Failed to fetch')),
       () => http.mockResolvedValueOnce(Response.json({ rooms: { claude_work: { headroomPct: 'much' } } })),
       () => http.mockResolvedValueOnce(Response.json({ error: 'Not Found' }, { status: 404 })),
@@ -129,7 +140,7 @@ describe('the room left in each plan', () => {
     const { view } = await mount(() => {
       const [isOpen, setOpen] = useState(false);
       open = setOpen;
-      return usePlanRooms(isOpen).codex?.text ?? null;
+      return usePlanRooms(isOpen)?.codex?.text ?? null;
     });
     expect(http).not.toHaveBeenCalled();
     say({ codex: { headroomPct: 40 } });

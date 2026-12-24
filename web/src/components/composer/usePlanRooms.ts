@@ -6,13 +6,13 @@ import { pr11Api, type PlanQuota } from '@/lib/pr11-api';
 export interface PlanRoomWords {
   text: string;
   tone: 'ok' | 'low' | 'none';
-  /** The one line under its name. For a full plan it says when there is room again, as far as somebody said. */
+  /** The one line under its name. For a full plan it says when there is room again, as far as T3 says. */
   line: string;
   /** All of it, with the day and the time. */
   full: string;
 }
 
-/** The words by the ID of the plan. */
+/** The words by the ID of the plan, for the plans whose room T3 knows. */
 export type PlanRooms = Readonly<Record<string, PlanRoomWords>>;
 
 const NOTHING_KNOWN: PlanRooms = {};
@@ -29,8 +29,11 @@ function whenAgain(iso: string): string {
 /** The words of the tidying cards, for each plan. One whose room T3 does not know has none. */
 export function planRooms(quotas: Readonly<Record<string, PlanQuota>>): PlanRooms {
   return Object.fromEntries(Object.entries(quotas).flatMap(([id, quota]) => {
-    const { text: full, tone } = planRoom({ quota });
+    const { text: said, tone, pct } = planRoom({ quota });
     if (tone === 'unknown') return [];
+    // T3 counts some models apart, such as Claude's week for one of them, and those have less.
+    const upTo = quota.someLess && pct;
+    const full = upTo ? `Up to ${said}` : said;
     const text = SHORTER[full] ?? full;
     // A plan that is signed out does not run again when its room is back.
     const again = quota.note ? null : roomAgain({ quota });
@@ -38,18 +41,18 @@ export function planRooms(quotas: Readonly<Record<string, PlanQuota>>): PlanRoom
       text,
       tone,
       line: again ? `Room again ${whenAgain(quota.resetsAt!)}` : text,
-      full: again ? `${full}. ${again}` : full,
+      full: again ? `${full}. ${again}` : upTo ? `${full}. Some of its models have less` : full,
     }]];
   }));
 }
 
 /**
  * The room left in the plans of this computer. It is read each time the list opens, because agents use
- * it up as they work. Until the answer is here, and when it cannot be read, the plans stand without
- * these words, not with old ones.
+ * it up as they work. Null until the answer is here, not the words from before, and empty when it
+ * cannot be read.
  */
-export function usePlanRooms(open: boolean): PlanRooms {
-  const [rooms, setRooms] = useState(NOTHING_KNOWN);
+export function usePlanRooms(open: boolean): PlanRooms | null {
+  const [rooms, setRooms] = useState<PlanRooms | null>(null);
   useEffect(() => {
     if (!open) return;
     let here = true;
@@ -58,7 +61,7 @@ export function usePlanRooms(open: boolean): PlanRooms {
     });
     return () => {
       here = false;
-      setRooms(NOTHING_KNOWN);
+      setRooms(null);
     };
   }, [open]);
   return rooms;

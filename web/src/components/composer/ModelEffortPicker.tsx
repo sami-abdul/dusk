@@ -384,15 +384,17 @@ export function buildFallbackProviderCatalog(
   return entries;
 }
 
-const CANNOT_SERVE: Partial<Record<ProviderCatalogStatus, string>> = { limited: 'Out of room', signed_out: 'Signed out' };
+const cannotServe = (text: string): PlanRoomWords => ({ text, tone: 'none', line: text, full: text });
 
 /**
  * What the list says under a plan: how much is left, or what keeps it from serving. A plan nobody
- * checked says nothing. That it is signed out goes first, because the line above the reply box says so.
+ * checked says nothing. That the last check found it signed out goes first, because the line above the
+ * reply box says so too. That it found the plan full counts only where T3 does not know the room, so
+ * it waits for T3's answer.
  */
-function planWords({ providerId, status }: ProviderCatalogEntry, rooms: PlanRooms): PlanRoomWords | null {
-  const text = CANNOT_SERVE[status];
-  return (status !== 'signed_out' && rooms[providerId]) || (text ? { text, tone: 'none', line: text, full: text } : null);
+function planWords({ providerId, status }: ProviderCatalogEntry, rooms: PlanRooms | null): PlanRoomWords | null {
+  if (status === 'signed_out') return cannotServe('Signed out');
+  return rooms && (rooms[providerId] ?? (status === 'limited' ? cannotServe('Out of room') : null));
 }
 
 /**

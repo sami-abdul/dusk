@@ -309,8 +309,9 @@ describe('a first setup with a T3 that nobody changed', () => {
   });
 
   it('gives the list where a person picks a plan the room in each, whatever program it runs', async () => {
-    const antigravity = { ...codex, instanceId: 'antigravity', driver: 'antigravity', displayName: 'Antigravity' };
-    const { app } = await setup(t3Says(codex, antigravity, { ...claude, ...notFound }), true);
+    const usageLimits = { windows: [{ ...codex.usageLimits.windows[1], resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] };
+    const antigravity = { ...codex, instanceId: 'antigravity', driver: 'antigravity', displayName: 'Antigravity', usageLimits };
+    const { app } = await setup(t3Says({ ...codex, usageLimits }, antigravity, { ...claude, ...notFound }), true);
     try {
       const res = await app.inject({ method: 'GET', url: '/api/providers/room' });
       expect(res.headers['cache-control']).toBe('private, no-store');

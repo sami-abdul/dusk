@@ -9,7 +9,7 @@ import { OnboardingStore } from '../onboarding/store.js';
 import { AutomationService, NONE_NOTE, PICK_CARD_ID, PLAN_CARD_ID, WAITING_NOTE } from '../services/automation.js';
 import { listTidyingPlans, MaintenancePlanner } from '../services/maintenance-plans.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
-import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
+import { parseProviderLimits, type T3ProviderLimits } from '../t3-host/provider-limits.js';
 import type { RuntimeConfig, SubscriptionStatus } from '../types.js';
 
 let directory: string;
@@ -352,6 +352,48 @@ describe('the room in every plan', () => {
       cursor: { healthy: false, note: 'Signed out in T3' },
       opencode: { headroomPct: null, exhausted: false, healthy: true, source: null },
     });
+  });
+
+  /** One plan at 10:00 with the windows T3 gives it: their names, how much is used, and when they reset. */
+  const plan = async (driver: string, windows: Record<string, [number, string?] | [number, string | undefined, object]>) => {
+    const answer = parseProviderLimits({ providers: [{ instanceId: 'plan', driver, enabled: true, installed: true, status: 'ready', auth: { status: 'authenticated' }, usageLimits: {
+      windows: Object.entries(windows).map(([id, [usedPercent, at, more]]) => ({ id, kind: 'other', label: id, usedPercent, ...(at ? { resetsAt: `2026-08-01T${at}:00.000Z` } : {}), ...more })),
+    } }] });
+    const { headroomPct, someLess, resetsAt } = (await rooms(async () => answer, { now: () => Date.parse('2026-08-01T10:00:00.000Z') }).rooms()).plan;
+    return [headroomPct, someLess, resetsAt?.slice(11, 16) ?? null];
+  };
+  const models = { modelIds: ['one/model'] };
+
+  it.each<[string, string, Parameters<typeof plan>[1], [number | null, boolean, string | null]]>([
+    ['goes by the fullest window', 'claudeAgent', { five_hour: [20], seven_day: [30] }, [70, false, null]],
+    ['leaves out the week for one model, and says that some have less', 'claudeAgent', { five_hour: [20], seven_day: [30], seven_day_opus: [100, '18:00'] }, [70, true, null]],
+    ['says nothing of a model that has as much or more', 'claudeAgent', { seven_day: [30], seven_day_opus: [30.2], seven_day_haiku: [5] }, [70, false, null]],
+    ['leaves out a used-up limit for spending beside the plan', 'claudeAgent', { five_hour: [20], monthly_spend: [100] }, [80, false, null]],
+    ['goes by that limit where the plan has nothing else', 'claudeAgent', { monthly_spend: [100] }, [0, false, null]],
+    ['leaves out what one person of a workspace may spend', 'codex', { primary: [10], secondary: [25], individual: [100] }, [75, false, null]],
+    ['has the room of the kind of models with more of it', 'cursor', { totalPercentUsed: [60], autoPercentUsed: [5], apiPercentUsed: [100] }, [95, true, null]],
+    ['goes by the whole where Cursor counts one kind', 'cursor', { totalPercentUsed: [60], autoPercentUsed: [60] }, [40, false, null]],
+    ['has the room of the family of models with more of it', 'antigravity', { 'gemini-5h': [10], 'gemini-weekly': [40], '3p-5h': [100, '14:00'] }, [60, true, null]],
+    ['is full once both families are, until the first has room', 'antigravity', { 'gemini-5h': [100, '12:00'], 'gemini-weekly': [100, '16:00'], '3p-5h': [100, '14:00'] }, [0, false, '14:00']],
+    ['leaves out a budget for chosen models', 'opencode', { go_weekly: [20], budget_a: [100, undefined, models], budget_b: [90, undefined, { providerIds: ['one'] }] }, [80, true, null]],
+    ['is not known where only such budgets are', 'opencode', { budget_a: [100, undefined, models] }, [null, false, null]],
+    ['leaves out a window that has reset since T3 read it', 'codex', { primary: [100, '09:59'], secondary: [35, '18:00'] }, [65, false, null]],
+    ['is not known once every window has', 'claudeAgent', { five_hour: [100, '09:00'], seven_day: [80, '10:00'], monthly_spend: [100] }, [null, false, null]],
+  ])('%s, on %s', async (_, driver, windows, room) => {
+    expect(await plan(driver, windows)).toEqual(room);
+  });
+
+  it('asks T3 once for lists that open while it is slow to answer', async () => {
+    const waiting: ((answer: T3ProviderLimits[] | null) => void)[] = [];
+    const planner = rooms(() => new Promise((resolve) => { waiting.push(resolve); }));
+    const both = Promise.all([planner.rooms(), planner.rooms()]);
+    expect(waiting).toHaveLength(1);
+    waiting[0](null);
+    expect(await both).toEqual([{}, {}]);
+    const next = planner.rooms();
+    expect(waiting).toHaveLength(2);
+    waiting[1]([limits('claude-main', 30)]);
+    expect(await next).toHaveProperty('claude-main');
   });
 
   it('is an answer of the last minute, and nothing once T3 is silent, though tidying still lists the plans', async () => {
