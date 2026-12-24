@@ -322,7 +322,6 @@ describe('A card of a paired machine', () => {
     cleanup.push(() => setPersonTimeZone(null));
     await d.sync.syncNow();
     await have(d, 'Here', 'There');
-    await vi.waitFor(() => expect(d.alerts).toHaveLength(2));
     for (const [zone, due] of [['Europe/Berlin', '2027-06-01T16:00:00.000Z'], ['America/New_York', '2027-06-01T22:00:00.000Z']]) {
       setPersonTimeZone(zone);
       await check(d);
@@ -330,7 +329,8 @@ describe('A card of a paired machine', () => {
       expect([Here.dueAt, There.dueAt], zone).toEqual([due, due]);
       expect([Here.items[0].deadlineAt, There.items[0].deadlineAt], zone).toEqual([due, due]);
     }
-    expect(d.alerts).toHaveLength(2);
+    // Both are for the first of June, wherever the person is, and alert on that day.
+    expect(d.alerts).toEqual([]);
   });
 });
 
