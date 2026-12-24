@@ -168,9 +168,9 @@ describe('the tidying step', () => {
     // A new read hides the old list, so nobody picks from a list about to change.
     expect(tidyingOffer({ status: 'loading', result: scanResult() })).toEqual({ kind: 'reading' });
     expect(tidyingOffer(ready())).toEqual({ kind: 'plans', plans: scanResult().maintenance });
-    expect(tidyingOffer(noPlans())).toEqual({ kind: 'none' });
-    expect(tidyingOffer(noPlans(['T3 did not send its list of plans.']))).toEqual({ kind: 'unread', why: 'T3 did not send its list of plans.' });
-    expect(tidyingOffer(failed)).toEqual({ kind: 'unread', why: null });
+    expect(tidyingOffer(noPlans())).toEqual({ kind: 'none', leftOut: [] });
+    expect(tidyingOffer(noPlans(['T3 did not send its list of plans.']))).toEqual({ kind: 'unread', why: 'T3 did not send its list of plans.', leftOut: [] });
+    expect(tidyingOffer(failed)).toEqual({ kind: 'unread', why: null, leftOut: [] });
   });
 
   it('keeps the plans read before when a later read fails, says so, and never says then that there are none', () => {
@@ -180,7 +180,7 @@ describe('the tidying step', () => {
     // One reason to doubt the list is enough.
     expect(tidyingOffer(after(ready({ maintenance: { ...maintenance, notes: ['T3 did not answer, so this list may be out of date.'] } }))))
       .toMatchObject({ plans: { notes: [LIST_NOT_READ_AGAIN] } });
-    expect(tidyingOffer(after(noPlans()))).toEqual({ kind: 'unread', why: null });
+    expect(tidyingOffer(after(noPlans()))).toEqual({ kind: 'unread', why: null, leftOut: [] });
     // The card picked before is agreed to as before, and a plan the older list lacks stays agreed to.
     const prefs = defaultOnboardingPreferences();
     expect(tidyingAnswer({ scan: after(ready()), pick: codexPick, prefs })).toMatchObject({ kind: 'agree', consent: { plan: codexPick } });

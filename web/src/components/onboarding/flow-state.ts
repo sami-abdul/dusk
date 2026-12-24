@@ -1,4 +1,4 @@
-import { agreedPlan, planOffer, planOnScreen, type PlanOffer } from '../tidying/plans';
+import { agreedPlan, leftOutRow, planOffer, planOnScreen, type PlanOffer } from '../tidying/plans';
 import {
   mergePreferences,
   onboardingStepNumber,
@@ -127,7 +127,8 @@ export type TidyingAnswer =
 export function tidyingAnswer(state: Pick<FlowState, 'scan' | 'pick' | 'prefs'>): TidyingAnswer {
   const offer = tidyingOffer(state.scan);
   if (offer.kind === 'reading') return null;
-  const agreed = agreedPlan(state.prefs);
+  const before = agreedPlan(state.prefs);
+  const agreed = leftOutRow(offer, before?.providerInstanceId) ? null : before;
   if (offer.kind === 'plans') {
     const on = planOnScreen(offer.plans, state.pick);
     if (on) return { kind: 'agree', key: JSON.stringify(on.consent), ...on };
