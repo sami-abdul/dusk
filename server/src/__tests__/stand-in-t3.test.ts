@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { date, row, standInT3 } from './stand-in-t3.js';
+import { ask, date, row, standInT3 } from './stand-in-t3.js';
 import { SHELL, WATCH, contract, type T3UnderTest } from './t3-contract.js';
 
 /*
@@ -19,15 +19,15 @@ async function underTest(): Promise<T3UnderTest> {
   return {
     origin: t3.origin, linked: studio.id, threads: { open: row.id, archived: 'in-the-archive', deleted: 'thrown-away' },
     code: async (scopes) => t3.makeCode([...scopes]),
-    // Nothing else runs in here, so its agent need not take as long.
-    script: async (threadId, steps) => t3.script(threadId, steps.map((step) => ('wait' in step ? { wait: step.wait / 3 } : step))),
+    script: async (threadId, steps) => t3.script(threadId, steps),
     answer: async (threadId, text) => t3.answer(threadId, text),
     readRepositories: async () => { t3.readRepositories(); },
   };
 }
 
 describe('The stand-in answers as T3 does', () => {
-  for (const { name, check } of contract) it(name, async () => check(await underTest()));
+  // Some checks let an agent work for seconds, as long as a real T3 on a busy computer needs.
+  for (const { name, check } of contract) it(name, async () => check(await underTest()), 20_000);
 });
 
 describe('The stand-in sends nothing that T3 never sends', () => {
@@ -42,6 +42,14 @@ describe('The stand-in sends nothing that T3 never sends', () => {
     const t3 = await standInT3('laptop', cleanup);
     expect(() => t3.update(stream, value)).toThrow();
     expect(() => t3.update(stream, value)).not.toThrow('Nobody follows');
+  });
+
+  it('messages in another order than before, also after a read that held fewer', async () => {
+    const t3 = await standInT3('laptop', cleanup);
+    const later = { ...ask, id: 'later', updatedAt: '2026-01-01T00:01:00.000Z' };
+    t3.state.messages = [ask, later];
+    t3.state.messages = [later];
+    expect(() => { t3.state.messages = [later, ask]; }).toThrow('the other way round');
   });
 
   it('nothing at all to nobody', async () => {

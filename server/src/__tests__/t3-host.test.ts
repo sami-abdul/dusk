@@ -1279,6 +1279,25 @@ describe('Paired-machine asks are stored and reconciled', () => {
       expect(host.state.sent).toHaveLength(1);
     });
 
+    it('shows the run of a message that waited, when that fails after the report of the run before', async () => {
+      const { host, call, reply } = await selfPaired();
+      host.state.messages = [ask, long];
+      await list(host, failedRow);
+      expect(await cards(call)).toEqual([askCardId('failed-report')]);
+      // A person wrote it while run 1 worked. T3 lists it after that run, with the time it was written, and
+      // starts run 2 with it.
+      const second = { latestRunId: 'run-2', latestRunStartedAt: at(3), latestUserAuthoredMessageAt: at(2.5) };
+      host.state.messages = [ask, long, said('next', 'user', 'Then fix the tests.', 2.5)];
+      host.state.runs = [{ id: 'run-1', status: 'failed', startedAt: at(2), completedAt: at(3) },
+        { id: 'run-2', userMessageId: 'next', status: 'running', startedAt: at(3) }];
+      host.update('orchestration.subscribeShell', shell({ ...second, status: 'running', activeRunId: 'run-2', updatedAt: at(3.1) }));
+      await vi.waitFor(async () => expect(await cards(call)).toEqual([]));
+      await list(host, { ...failedRow, ...second, updatedAt: at(5) });
+      expect(await cards(call)).toEqual([askCardId('failed:run-2')]);
+      expect((await reply(askCardId('failed:run-2'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    });
+
     for (const [timing, minute] of TIMINGS) {
       it(`keeps a run closed after an answer ${timing} its report, through a late read and a restart, and shows the next run that fails`, async () => {
         const { host, boot, cardOf } = await restartable();

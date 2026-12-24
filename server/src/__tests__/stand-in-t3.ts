@@ -33,8 +33,8 @@ export const catalog = { instanceId: 'provider', driver: 'test', enabled: true, 
   checkedAt: date, models: [{ slug: 'model-1', name: 'First', isCustom: false }] };
 
 type Fields = Record<string, any>;
-/** A thread as this T3 holds it: what a test said of its row, and what was said and done in it. */
-interface Held { told: Fields; messages: Fields[]; runs: Fields[]; requests: Fields[]; place: 'list' | 'archived' | 'deleted' }
+/** A thread as this T3 holds it: what a test said of its row, what was said and done in it, and which message it listed ahead of which. */
+interface Held { told: Fields; messages: Fields[]; runs: Fields[]; requests: Fields[]; place: 'list' | 'archived' | 'deleted'; ahead: Set<string> }
 
 const project = { id: 'project-1', title: 'website', workspaceRoot: '/work/website', createdAt: date, updatedAt: date };
 const isLive = (status: string) => (LIVE_STATES as readonly string[]).includes(status);
@@ -94,6 +94,13 @@ function putMessage(held: Held, message: Fields) {
   const all = put(held.messages, message);
   held.messages = [...all.filter((one) => !waits(one)), ...all.filter(waits)];
 }
+/** T3 never changes the order of messages it has listed, also when a read in between held fewer of them. */
+function inOrder({ ahead }: Held, messages: Fields[]) {
+  messages.forEach(({ id: later }, i) => messages.slice(0, i).forEach(({ id: one }) => {
+    if (ahead.has(`${later} ${one}`)) throw new Error(`T3 listed ${later} ahead of ${one}, and never lists them the other way round after that`);
+    ahead.add(`${one} ${later}`);
+  }));
+}
 /** A stream goes this many messages ahead of what the client acknowledged. T3 holds back the others. */
 const AHEAD = 8;
 
@@ -142,7 +149,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
   const threads = new Map<string, Held>();
   /** T3's number of the last thing that happened. */
   let sequence = 1;
-  const isNew = (threadId: string): Held => ({ told: { ...row, id: threadId }, messages: [], runs: [], requests: [], place: 'list' });
+  const isNew = (threadId: string): Held => ({ told: { ...row, id: threadId }, messages: [], runs: [], requests: [], place: 'list', ahead: new Set() });
   hold(row);
   const main = threads.get(row.id)!;
   let links: Link[] = [];
@@ -153,11 +160,9 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
 
   const state = { reads: 0, reject: false, sockets: 0, acks: 0,
     pings: 0, answerHeartbeat: true, sent: [] as Record<string, unknown>[],
-    /** The messages of the first thread, and its turns. T3 never changes the order of messages it has listed. */
+    /** The messages of the first thread, and its turns. */
     set messages(messages: Fields[]) {
-      const [now, before] = [[messages, main.messages], [main.messages, messages]].map(([these, others]) => (
-        these.filter((one) => others.some(({ id }) => id === one.id)).map((one) => one.id).join(', ')));
-      if (now !== before) throw new Error(`T3 listed these messages as ${before}, and never lists them as ${now} after that`);
+      inOrder(main, main.messages);
       main.messages = messages;
       read(row.id);
     },
@@ -353,6 +358,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
   function read(threadId: string, fields = ['messages', 'runs', 'runtimeRequests']): Fields {
     const held = threads.get(threadId)!;
     const { messages, requests } = held;
+    inOrder(held, messages);
     const row = rowOf(held);
     const own = Object.fromEntries(Object.entries(row).filter(([field]) => !LIST_ONLY.includes(field)));
     const asked = (field: string, list: Fields[]) => (fields.includes(field) ? { [field]: list } : {});
@@ -367,13 +373,16 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
   /** What a test wants T3 to send, with everything else T3 says there. T3 then holds it too. */
   function complete(tag: string, value: Fields): Fields {
     if (tag === SHELL) {
-      if (value.kind === 'thread.removed') threads.delete(value.threadId);
+      // It is kept, so a thread that comes back is still the one a test speaks of.
+      const gone = value.kind === 'thread.removed' ? threads.get(value.threadId) : undefined;
+      if (gone) gone.place = 'deleted';
       return { sequence: ++sequence, location: 'active', ...value, ...(value.thread ? { thread: hold(value.thread) } : {}) };
     }
     if (tag !== WATCH) return value;
     const threadId = value.threadId ?? row.id;
     if (value.kind === 'snapshot') {
       const { messages = [], runs = [], runtimeRequests = [] } = value.projection;
+      inOrder(threads.get(threadId)!, messages);
       const turns = turnsOf({ ...threads.get(threadId)!, messages, ...(runs.length && { runs }) });
       return { ...value, snapshotSequence: ++sequence, historyCursor: null, hasMoreHistory: false, latestLocalTurnOrdinal: null, projection: {
         ...read(threadId, []), messages: messages.map((one: Fields) => written(threadId, one, turns)),
@@ -530,7 +539,9 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       return refuse('426 Upgrade Required', { code: 'orchestration_protocol_incompatible', orchestrationProtocolVersion: 2 });
     }
     const ticket = tickets.get(url.searchParams.get('wsTicket')!);
-    if (!ticket || ticket.until < Date.now() || state.reject) return refuse('401 Unauthorized', invalid('invalid_credential'));
+    // A ticket from before its session ended opens nothing.
+    const opens = ticket && ticket.until > Date.now() && !state.reject && sessionOf(ticket.asking.token);
+    if (!opens) return refuse('401 Unauthorized', invalid('invalid_credential'));
     ws.handleUpgrade(req, raw, head, (client) => connected(client, ticket.asking));
   });
 
