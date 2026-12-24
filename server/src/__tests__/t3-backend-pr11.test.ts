@@ -685,11 +685,11 @@ describe('runtime requests', () => {
   }, 15000);
 
   it('keeps recovered links and codes out of storage, push candidates and archived snapshots', async () => {
-    request('login', 'secret_request', 'waiting', { label: 'Log in', reason: 'Use ABCD-EFGH', url: masked });
+    request('login', 'secret_request', 'waiting', { label: 'Log in', reason: `Use ABCD-EFGH at ${masked}.`, url: masked });
     show('Go to ' + publicUrl);
     const { store, sync } = await api();
     const first = await sync.syncNow(false);
-    expect(signInOf(first.cards[0])?.words).toMatchObject({ url: publicUrl, code: 'ABCD-EFGH' });
+    expect(signInOf(first.cards[0])?.words).toMatchObject({ reason: `Use ABCD-EFGH at ${publicUrl}.`, url: publicUrl, code: 'ABCD-EFGH', isWhole: true });
     const saved = JSON.stringify(store.listCards());
     expect(saved).not.toContain(publicUrl);
     expect(saved).not.toContain('ABCD-EFGH');

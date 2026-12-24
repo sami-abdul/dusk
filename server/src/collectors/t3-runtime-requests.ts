@@ -170,10 +170,12 @@ export function activeRuntimeRequestIds(cards: readonly RuntimeCard[]): Set<stri
   return new Set(cards.map((card) => card.metadata.t3RuntimeRequest.turnItemId));
 }
 
+/** Gives a sign-in its link again, also where its reason names the link. */
 async function restoreRequestLinks(config: RuntimeConfig, rows: RuntimeRow[]): Promise<void> {
   const grouped = new Map<string, RuntimeRow[]>();
+  const textsOf = ({ url, reason }: RuntimeRow) => [safeRequestUrl(url) ?? '', reason ?? ''];
   for (const row of rows) {
-    if (row.type !== 'secret_request' || !safeRequestUrl(row.url)?.includes('[masked:')) continue;
+    if (row.type !== 'secret_request' || !textsOf(row).some((one) => one.includes('[masked:'))) continue;
     const group = grouped.get(row.thread_id) ?? [];
     group.push(row);
     grouped.set(row.thread_id, group);
@@ -182,10 +184,11 @@ async function restoreRequestLinks(config: RuntimeConfig, rows: RuntimeRow[]): P
   // Bound simultaneous CLI processes, even if many accounts need a fresh sign-in at once.
   for (let i = 0; i < groups.length; i += 3) {
     await Promise.all(groups.slice(i, i + 3).map(async ([threadId, group]) => {
-      const urls = await restoreThreadLinks(
-        config, threadId, group.map((row) => row.url!), group.map((row) => row.run_id)
-      );
-      group.forEach((row, index) => { row.url = urls[index]; });
+      const texts = await restoreThreadLinks(config, threadId, group.flatMap(textsOf), group.flatMap((row) => [row.run_id, row.run_id]));
+      group.forEach((row, index) => {
+        row.url = texts[2 * index] || row.url;
+        row.reason = texts[2 * index + 1];
+      });
     }));
   }
 }
