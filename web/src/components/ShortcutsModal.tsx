@@ -10,6 +10,7 @@ import { asksInT3 } from '@/components/inbox/T3Question';
 import { SectionLabel } from '@/components/SectionLabel';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { cardFace } from '@/lib/card-kinds';
+import { askedOn } from '@/lib/card-request';
 import { keysHere } from '@/lib/keys';
 import { spring } from '@/lib/springs';
 import type { InboxCard } from '@/lib/types';
@@ -103,10 +104,11 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   },
 ];
 
-function offersOf(card: InboxCard): Offer[] {
-  if (card.status !== 'open') return [];
-  if (isHostAlert(card)) return onlyClosesByItself(card) ? [] : ['done'];
-  if (!cardFace(card).agent || answeredElsewhere(card, hasDraft(card))) return ['done', 'rank'];
+function offersOf(shown: InboxCard): Offer[] {
+  if (shown.status !== 'open') return [];
+  if (isHostAlert(shown)) return onlyClosesByItself(shown) ? [] : ['done'];
+  const card = askedOn(shown);
+  if (!cardFace(card).box || answeredElsewhere(card, hasDraft(card))) return ['done', 'rank'];
   // A question of T3 itself is answered in its form, a sign-in in T3, and there is no reply box.
   if (asksInT3(card) && !parseT3Approval(card.metadata)) return ['done', 'rank'];
   return ['done', 'rank', 'reply', 'compose', ...(listsDecisions(card) ? ['decide' as const] : [])];

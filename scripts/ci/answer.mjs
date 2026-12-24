@@ -91,16 +91,69 @@ export function onEach(machines, parts) {
 }
 
 /**
+ * Which artifact groups actually ran in this attempt (or were cancelled), judged from the run attempt's
+ * jobs list and `run_started_at`. Reused jobs from an earlier attempt keep their earlier `started_at`.
+ * A job missing from the list is treated as having run in this attempt so stale results are never trusted.
+ */
+export function ranInAttempt(jobs, runStartedAt, groups) {
+  const startedMs = Date.parse(runStartedAt);
+  const byName = new Map(jobs.map((job) => [job.name, job]));
+  const ran = new Set();
+  const cancelled = [];
+  for (const [jobName, group] of Object.entries(groups)) {
+    const job = byName.get(jobName);
+    const jobStartMs = job?.started_at ? Date.parse(job.started_at) : NaN;
+    const isCancelled = job?.conclusion === 'cancelled';
+    if (!job || !Number.isFinite(startedMs) || !Number.isFinite(jobStartMs) || jobStartMs >= startedMs || isCancelled) {
+      ran.add(group);
+    }
+    if (isCancelled) cancelled.push(jobName);
+  }
+  return { ran, cancelled };
+}
+
+/**
+ * Picks the JSON result files from the newest attempt of each uploaded artifact folder.
+ * Artifact folders follow `<prefix>-<attempt>-<group>` (or `<prefix>-<attempt>`), such as `result-2-rest`.
+ * A newer attempt folder for a group replaces all older ones for that group, even when the newer attempt
+ * wrote fewer or no JSON files. Groups listed in `ran` must come from `attempt`, so a re-run job that
+ * crashed or lost its runner before uploading can never inherit passing results from an earlier attempt.
+ * Flat JSON files outside an attempt folder are always kept.
+ */
+export function newestResults(entries, { attempt = 0, ran = new Set() } = {}) {
+  const latest = new Map();
+  const parsed = entries.map((raw) => {
+    const entry = String(raw).replaceAll('\\', '/');
+    const slash = entry.indexOf('/');
+    const top = slash === -1 ? entry : entry.slice(0, slash);
+    const match = slash === -1 && entry.endsWith('.json') ? null : top.match(/^([a-z]+)-(\d+)(?:-(.+))?$/);
+    if (!match) return { entry, key: null, group: '', attempt: 0 };
+    const group = match[3] ?? '';
+    const key = `${match[1]}:${group}`;
+    const num = Number(match[2]);
+    if (num > (latest.get(key) ?? 0)) latest.set(key, num);
+    return { entry, key, group, attempt: num };
+  });
+  return parsed
+    .filter(({ entry, key, group, attempt: num }) =>
+      entry.endsWith('.json') &&
+      (key === null || (num === latest.get(key) && (!ran.has(group) || num >= attempt)))
+    )
+    .map(({ entry }) => entry);
+}
+
+/**
  * The answer for one commit, from the results of run-part.mjs. It is a pass only when every part in
  * `needs` is there, every part passed and every test file ran. Anything missing is a failure. A package
  * may come in shares, such as `server:1/2` for `server`.
  */
-export function decide(results, needs) {
+export function decide(results, needs, { cancelled = [] } = {}) {
   const failed = results.flatMap((result) => result.failed ?? []);
   const secondTry = results.flatMap((result) => result.secondTry ?? []);
   const details = results.flatMap((result) => (result.details ?? []).map((text) => `${result.part}: ${text}`));
   const tests = results.reduce((sum, result) => sum + (result.tests ?? 0), 0);
   const trouble = [];
+  for (const name of cancelled) trouble.push(`${name}: cancelled`);
   for (const { part, ok, trouble: text, failed: tests } of results) {
     if (text) trouble.push(`${part}: ${plain(text)}`);
     else if (!ok && !tests?.length) trouble.push(`${part}: failed without a reason`);

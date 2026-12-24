@@ -287,6 +287,21 @@ describe('when-needed schedule rules', () => {
     }
   });
 
+  it('places the card of a tool where its agent needs the person, when that comes first', () => {
+    const now = Date.parse('2026-12-24T09:00:00.000Z');
+    const at = (patch: Partial<InboxCard>, ask?: Partial<InboxCard>) => {
+      const { heading, countsToday } = whenCardNeeded(card({
+        items: [], threadId: 't1', request: { words: 'Read it', state: ask ? 'asks' : 'working', ask: ask && card({ threadId: 't1', ...ask }) } as InboxCard['request'], ...patch,
+      }), now, 'UTC');
+      return [heading.label, countsToday];
+    };
+    const later = { items: [item({ deadlineAt: '2026-12-29T10:00:00.000Z' })] };
+    expect(at({ kind: 'linked_item' })).toEqual(['No date', false]);
+    expect(at({ kind: 'linked_item' }, {})).toEqual(['Today', true]);
+    expect(at({ kind: 'linked_item' }, later)).toEqual(['Tue 29 Dec', false]);
+    expect(at({ kind: 'tracker_triage', dueAt: '2026-12-23T12:00:00.000Z' }, later)).toEqual(['Overdue', true]);
+  });
+
   it('places a multi-item card under its earliest unanswered item and moves it when that item is answered', () => {
     const now = Date.parse('2026-12-24T09:00:00.000Z');
     const multi = card({

@@ -185,7 +185,7 @@ export function OutgoingRows({ card, shown, onSent, onEdit }: OutgoingRowsProps)
   const ask = useMemo(() => (open && stuck ? askOf(card) : null), [open, stuck, card]);
 
   const rowOf = (message: Outgoing) => {
-    const { id, at, text, stopped, later, ask: answers } = message;
+    const { id, at, text, stopped, needsEdit, later, ask: answers } = message;
     // One that is held back itself keeps nobody waiting who answers another ask.
     const before = mine.findLast((one) => one.at < at && (one.ask === answers || !isHeld(one, mine)));
     const delivery = deliveryOf(message, before, now, online);
@@ -197,7 +197,7 @@ export function OutgoingRows({ card, shown, onSent, onEdit }: OutgoingRowsProps)
         {delivery.state !== 'sending' && (
           <>
             {/* About a draft that something came after, the card itself asks first. */}
-            {stopped && !later && answers === ask && (
+            {stopped && !needsEdit && !later && answers === ask && (
               <Button type="button" size="compact" variant="secondary" leadingIcon={RotateCw} data-retry-message={id} onClick={() => sendAgain(id)}>
                 Send again
               </Button>
