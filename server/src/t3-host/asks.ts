@@ -7,8 +7,9 @@ import type { Message } from './types.js';
 /**
  * The asks of paired machines, kept in the inbox database so they outlive a reconnect, a restart and
  * a hidden context. An ask closes only on evidence that it was dealt with: a person wrote in the
- * thread after it, a later closing block replaced it, T3 finished the request, the run recovered, or
- * the thread left T3's list. An agent's progress message is not evidence, so it never closes one.
+ * thread after it, a later closing block replaced it, a person went back to before its run, T3 finished
+ * the request, the run recovered, or the thread left T3's list. An agent's progress message is not
+ * evidence, nor is a read that leaves the ask out, so neither closes one.
  * Leaving the list says nothing of the ask itself, so such an ask opens again with its thread.
  */
 

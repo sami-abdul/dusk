@@ -950,11 +950,12 @@ export class Rig {
     const client = await this.client(machine);
     for (const until = Date.now() + seconds * 1000; Date.now() < until; await sleep(200)) {
       const { runs, checkpoints } = await client.call('orchestration.getThreadProjection', { threadId, fields: ['runs', 'checkpoints'] });
-      const standing = [null, ...runs.filter((one) => one.status !== 'rolled_back').map((one) => one.id)];
-      const [before, last] = [standing.at(-1 - turns), standing.at(-1)];
+      const standing = runs.filter((one) => one.status !== 'rolled_back').map((one) => one.id);
+      if (turns > standing.length) throw new RigError(`Turns to go back over in that thread: ${standing.length}. You asked for ${turns}.`);
+      const [before = null, last] = [standing.at(-1 - turns), standing.at(-1)];
       const point = checkpoints.findLast((one) => one.runId === before);
       // T3 keeps the files as they are after each turn, a moment after its end, and goes back only from there.
-      if (!last || !point || !checkpoints.some((one) => one.runId === last)) continue;
+      if (!point || !checkpoints.some((one) => one.runId === last)) continue;
       await client.command({ type: 'checkpoint.rollback', threadId, scopeId: point.scopeId, checkpointId: point.id, restoreFiles: false });
       return;
     }

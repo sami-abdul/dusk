@@ -527,7 +527,7 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
     if (!steps) return;
     scripts.delete(held.told.id);
     const messages: string[] = [];
-    /** What the agent said is whole once it says something else or the turn is over. T3 sends the one before that again. */
+    /** What the agent said is whole once it goes on, with other words or a tool, or the turn is over. T3 sends the one before that again. */
     const whole = (message: string | undefined) => {
       if (message) happened(held, 'message.updated', { id: message, streaming: false, updatedAt: next(held) });
     };
@@ -536,8 +536,9 @@ export async function standInT3(id: string, cleanup: (() => void | Promise<void>
       if ('wait' in step) await new Promise((resolve) => setTimeout(resolve, (step as { wait: number }).wait));
       else if ('fail' in step) status = 'failed';
       else if ('command' in step) {
-        const before = held.messages.findLast((one) => turnOf(one, held.runs) === id)!.id;
-        held.tools.set(before, (held.tools.get(before) ?? 0) + 1);
+        const before = held.messages.findLast((one) => turnOf(one, held.runs) === id)!;
+        if (before.streaming) whole(before.id);
+        held.tools.set(before.id, (held.tools.get(before.id) ?? 0) + 1);
       }
       else if ('say' in step) {
         const [before, at] = [messages.at(-1), next(held)];

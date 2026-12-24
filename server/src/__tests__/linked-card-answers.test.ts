@@ -640,6 +640,20 @@ describe('An answer to an ask that a long run followed', () => {
     expect(t3.answers()).toEqual(['A note from another thread.', expect.stringMatching(/Pick a colour[\s\S]*Use blue$/)]);
   });
 
+  it('goes out while the agent still works on', async () => {
+    const { t3, inbox } = await far((one) => {
+      one.state.works = true;
+      one.otherAgent('The header is on the phone page too.');
+      one.state.busy = true;
+      // T3 finishes this word when the first tool begins, so a read has it as said.
+      one.agent('I look at that page meanwhile.');
+      one.usesTools();
+    });
+    expect(await inbox.linked()).toEqual(['Pick a colour']);
+    expect(await answer(t3, inbox, 'Use blue')).toMatchObject({ status: 200, ok: true });
+    expect(t3.answers().at(-1)).toMatch(/Pick a colour[\s\S]*Use blue$/);
+  });
+
   it('goes out when only another agent wrote to the thread since', async () => {
     const { t3, inbox } = await far((one) => { one.otherAgent('A note from another thread.'); one.goesOn(); });
     expect(await inbox.linked()).toEqual(['Pick a colour']);
