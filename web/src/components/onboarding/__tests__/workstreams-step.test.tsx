@@ -262,6 +262,9 @@ describe('what the workstreams step shows', () => {
     expect([...new Set(views)]).toEqual(['loading', 'finding', 'unfound']);
     expect(words(screen)[0]).toBe('Your workstreams could not be found');
     expect(refused(screen)).toBe(`${BRAND.name} could not look for your work. It did not answer.`);
+    // The next answer says the same. One look in a visit goes out by itself, and no more after it.
+    await news();
+    expect([changes(), view(screen)]).toEqual([['POST find'], 'unfound']);
     await screen.unmount();
     // The list of that visit is still there, and now the server does not answer at all
     views = [];
