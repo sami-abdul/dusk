@@ -8,7 +8,7 @@
   position: relative;
   z-index: 1;
   display: grid;
-  grid-template: "mark who say on end" auto / 16px minmax(118px, 204px) minmax(0, 1fr) auto minmax(34px, auto);
+  grid-template: "mark who far say on end" auto / 16px minmax(118px, 176px) 116px minmax(0, 1fr) auto minmax(34px, auto);
   column-gap: 12px;
   align-items: start;
   padding: 8px 8px 8px 12px;
@@ -55,6 +55,18 @@
 .work-name-field { position: relative; z-index: 1; width: calc(100% + 7px); height: 22px; margin: -1px 0 -1px -7px; padding: 0 6px; font-size: 13.5px; line-height: 20px; font-variation-settings: "wght" 530; }
 .work-word { display: block; overflow: hidden; color: var(--ink-tertiary); font-size: 12px; line-height: 17px; text-overflow: ellipsis; white-space: nowrap; }
 [data-standing="needs_you"] > .work-row .work-standing { color: var(--brand-ink); font-variation-settings: "wght" 570; }
+
+/* How far it is. What is done is solid and what waits for a review is striped, so it reads without its colour too */
+.work-far { grid-area: far; min-width: 0; padding-right: 4px; }
+.work-bar { display: flex; gap: 1.5px; width: 100%; height: 6px; overflow: hidden; border-radius: 99px; background: var(--hairline-strong); }
+.work-bar > span { flex: none; min-width: 4px; height: 100%; }
+.work-bar > [data-part="done"] { background: var(--ok); }
+.work-bar > [data-part="review"] { background: repeating-linear-gradient(-45deg, var(--ok) 0 2px, transparent 2px 4.5px); }
+.work-bar > [data-part="moving"] { background: var(--ok-edge); }
+.work-far > .work-bar { margin-block: 7px; }
+.work-far-words { display: block; overflow: hidden; color: var(--ink-tertiary); font-size: 12px; line-height: 17px; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.work-far-words[data-work-no-bar] { line-height: 20px; }
+.work-far-more { display: none; }
 
 .work-say { grid-area: say; min-width: 0; }
 .work-status, .work-next { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -144,6 +156,78 @@
 .work-item-state[data-tone="soon"] { color: var(--u-high-ink); }
 .work-item-face { position: relative; flex: none; width: 20px; height: 20px; }
 
+/* What is being built, in the panel: one line for each, and under it who builds it and what holds it back */
+.work-build-line, .work-module-line {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template: "mark name out" auto ". says says" auto / 18px minmax(0, 1fr) auto;
+  column-gap: 6px;
+  align-content: center;
+  padding: 6px 8px 6px 6px;
+  border-radius: 8px;
+}
+.work-build-mark { grid-area: mark; display: grid; place-items: center; width: 18px; height: 18px; }
+.work-build-name {
+  grid-area: name;
+  display: -webkit-box;
+  max-width: 100%;
+  /* The whole line is what a finger hits */
+  min-height: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 18px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  cursor: pointer;
+  outline: none;
+}
+.work-build-name::after { content: ""; position: absolute; inset: 0; border-radius: 8px; }
+.work-build-name:focus-visible::after { outline: 2px solid var(--brand); outline-offset: -2px; }
+[data-work-open] > :is(.work-build-line, .work-module-line) .work-build-name { font-variation-settings: "wght" 560; }
+.work-build-says { grid-area: says; color: var(--ink-tertiary); font-size: 11.5px; line-height: 16px; }
+.work-build-says[data-bad] { color: var(--u-urgent-ink); }
+.work-build-out { position: relative; z-index: 2; grid-area: out; display: inline-flex; align-items: center; gap: 2px; height: 18px; min-height: 0; border-radius: 5px; color: var(--ink-tertiary); font-family: var(--font-mono); font-size: 11px; cursor: pointer; outline: none; }
+span.work-build-out { pointer-events: none; }
+.work-build-out::after { content: ""; position: absolute; inset: -5px -6px; }
+.work-build-out > svg { width: 13px; height: 13px; color: var(--ink-muted); }
+.work-build-out:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+@media (hover: hover) { .work-build-out:hover { color: var(--ink); } }
+
+.work-build > .work-more > div > div { padding: 0 8px 10px 30px; }
+.work-fact { position: relative; display: flex; gap: 7px; margin-inline: -4px; padding: 3px 4px; border-radius: 6px; color: var(--ink-secondary); font-size: 12px; line-height: 17px; outline: none; }
+.work-fact b { color: var(--ink); font-variation-settings: "wght" 530; font-weight: 400; }
+.work-fact-mark { display: grid; flex: none; place-items: center; width: 15px; height: 17px; color: var(--ink-tertiary); }
+.work-fact > span { overflow-wrap: anywhere; }
+.work-fact [data-tone="bad"] { color: var(--u-urgent-ink); }
+.work-fact-at { float: right; margin-left: 8px; color: var(--ink-tertiary); font-size: 11.5px; }
+.work-fact-more { display: block; color: var(--ink-tertiary); font-size: 11.5px; line-height: 16px; }
+.work-fact-out { flex: none; width: 13px; height: 17px; color: var(--ink-muted); }
+.work-fact:focus-visible { outline: 2px solid var(--brand); }
+@media (hover: hover) { a.work-fact:hover { background: var(--hover); color: var(--ink); } }
+
+/* What was written about it */
+.work-messages { margin-top: 5px; padding-top: 7px; border-top: 1px solid var(--hairline); }
+.work-messages li { display: flex; gap: 7px; padding-block: 3px; }
+.work-messages p { min-width: 0; flex: 1; font-size: 12px; line-height: 17px; }
+.work-messages span { color: var(--ink); }
+.work-messages time { float: right; color: var(--ink-tertiary); font-size: 11.5px; }
+.work-messages q { display: block; color: var(--ink-secondary); overflow-wrap: anywhere; quotes: none; }
+
+/* A module: how far it is in its line, and unfolded what is built in it */
+.work-module-chevron { grid-area: mark; width: 18px; height: 18px; padding: 1.5px; color: var(--ink-tertiary); transition: rotate 0.16s; }
+[data-work-open] > .work-module-line .work-module-chevron { rotate: 90deg; }
+.work-module-far { grid-area: out; display: flex; align-items: center; justify-content: flex-end; gap: 8px; height: 18px; color: var(--ink-tertiary); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.work-module-far > .work-bar { width: 68px; }
+.work-module-far > span:last-child { min-width: 36px; text-align: right; }
+.work-module > .work-more > div > div { padding: 0 0 6px 16px; }
+.work-merged > .work-more > div > div { padding: 0; }
+
+.work-live { transform-box: fill-box; transform-origin: center; animation: ci-breathe 2.1s ease-in-out infinite; }
+
 /* One line that stands for several: the quiet ones, or what belongs to no workstream */
 .work-fold {
   position: relative;
@@ -169,7 +253,12 @@
 
 /* A narrow list: the words of a row stand under its name */
 @container work-list (max-width: 599.9px) {
-  .work-row { grid-template: "mark who on end" auto ". say say say" auto / 16px minmax(0, 1fr) auto auto; gap: 1px 10px; padding: 10px; }
+  .work-row { grid-template: "mark who on end" auto ". say say say" auto ". far far far" auto / 16px minmax(0, 1fr) auto auto; gap: 1px 10px; padding: 10px; }
+  .work-far { display: flex; align-items: center; gap: 10px; }
+  .work-far:empty { display: none; }
+  .work-far > .work-bar { flex: none; width: 96px; margin-block: 0; }
+  .work-far-words, .work-far-words[data-work-no-bar] { font-size: 12.5px; line-height: 20px; }
+  .work-far-more { display: inline; }
   .work-name { font-size: 14.5px; }
   .work-standing-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .work-status { display: -webkit-box; color: var(--ink-secondary); font-size: 13.5px; line-height: 19px; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
@@ -196,6 +285,9 @@
 
 /* Where a finger works it, each line is at least 44px high */
 @media (max-width: 767px), (pointer: coarse) {
+  .work-build-line, .work-module-line { min-height: 44px; }
+  .work-build-out::after { inset: -13px -10px; }
+  a.work-fact { min-height: 44px; align-items: center; }
   .work-fold { height: 44px; font-size: 13px; }
   .work-item { min-height: 44px; }
   .work-group { height: 44px; padding-right: 0; }
@@ -210,5 +302,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .work-more, .work-mark > *, .work-fold > svg { transition: none; }
+  .work-more, .work-mark > *, .work-fold > svg, .work-module-chevron { transition: none; }
+  .work-live { animation: none; }
 }

@@ -1,17 +1,16 @@
 import { BRAND, WORK_NAME_MAX } from '@dusk/shared';
-import { memo, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { memo, useRef, type ReactNode, type RefObject } from 'react';
 import { ChevronRight, Ellipsis, Pin } from 'lucide-react';
 import { useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useHold, type Point } from '@/hooks/useHold';
 import { fullMoment, shortAge } from '@/lib/comms-words';
 import type { WorkHit } from '@/lib/workstreams-list';
 import { STANDING_WORDS, namesInShort, statusLine } from '@/lib/workstreams-words';
+import { Fold } from './Fold';
 import { NameField } from './NameField';
+import { RowProgress } from './WorkBar';
 import { StandingMark, WorkFace } from './WorkMarks';
 import type { Chosen } from './useWorkDetails';
-
-/** As long as a row takes to fold. What it holds stays drawn until then. */
-export const FOLD_MS = 260;
 
 /** Stands in the field of a name that the person emptied. */
 export const FOUND_NAME = `The name that ${BRAND.name} finds`;
@@ -78,20 +77,6 @@ export const WorkRow = memo(function WorkRow({
   const hold = useHold((at) => onMenu(one, at));
   const ref = useRef<HTMLDivElement>(null);
   useRegisterFluidHoverItem(registerItem, index, ref);
-  // Kept while it folds, so that the lines leave with the motion and not before it
-  const inside = useRef<ReactNode>(null);
-  const [folding, setFolding] = useState(false);
-  if (open) inside.current = children;
-  const was = useRef(open);
-  useEffect(() => {
-    if (was.current === open) return;
-    was.current = open;
-    setFolding(!open);
-    if (open) return;
-    const timer = setTimeout(() => setFolding(false), FOLD_MS);
-    return () => clearTimeout(timer);
-  }, [open]);
-  const drawn = open || folding || was.current;
 
   const status = statusLine(row, nowMs);
   const { waitsOn } = row;
@@ -129,6 +114,7 @@ export const WorkRow = memo(function WorkRow({
             {groupName}
           </span>
         </div>
+        <RowProgress row={row} />
         <div className="work-say">
           <p className="work-status" title={status}>{status}</p>
           {found ? (
@@ -150,7 +136,7 @@ export const WorkRow = memo(function WorkRow({
           <DotsButton name={row.name} held={held} onPress={(button) => onMenu(one, button)} />
         </div>
       </div>
-      <div className="work-more" inert={!open}><div>{drawn && <div>{inside.current}</div>}</div></div>
+      <Fold open={open}>{children}</Fold>
     </article>
   );
 });

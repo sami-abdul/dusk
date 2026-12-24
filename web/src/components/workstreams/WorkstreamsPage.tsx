@@ -29,7 +29,9 @@ import { WorkList } from './WorkList';
 import { WorkMenu, type OpenMenu, type WorkAct } from './WorkMenu';
 import { WorkNotes } from './WorkNotes';
 import { PanelTitle, WorkPanel } from './WorkPanel';
-import { FOLD_MS, FOUND_NAME } from './WorkRow';
+import { FOLD_MS } from './Fold';
+import { useWorkMessages } from './WorkMessages';
+import { FOUND_NAME } from './WorkRow';
 import { WORK_TAB_PREFIX, WorkTitleBar } from './WorkTitleBar';
 import type { Commit, FoundWork } from './useFoundWork';
 import { useWorkBack } from './useWorkBack';
@@ -177,6 +179,7 @@ export function WorkstreamsPage({
     if (current && at && !same(at, current)) focusLine(listRef.current, current);
   }, [current]);
   const panelRow = row ?? shown.rows.find(({ id }) => id === first);
+  const messages = useWorkMessages(panelRow?.id);
 
   /** The group that would fold the open one away, once that is quiet or a search ends. */
   const foldedIn = open === null || phone ? undefined : sections.find((one) => one.quiet.some((hit) => hit.row.id === open))?.id;
@@ -656,6 +659,7 @@ export function WorkstreamsPage({
       failed={details.failed({ kind: 'work', id: panelRow.id })}
       onRetry={() => ask({ kind: 'work', id: panelRow.id })}
       nowMs={nowMs}
+      messages={messages}
       onOpenCard={onOpenCard}
       onPlaceMenu={(button, place) => openMenu({ kind: 'work', id: panelRow.id }, button, { from: 'panel', place, page: place ? 'place' : 'add', end: place !== undefined })}
       heldPlace={menu?.from === 'panel' ? menu.place : null}

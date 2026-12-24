@@ -3,6 +3,7 @@
  * shape that the finding answers with, and a stand-in for it that keeps what a person changes. Every
  * name is invented.
  */
+import { addBuilds } from './found-builds.mjs';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -59,6 +60,7 @@ export function foundWork(nowMs = Date.now()) {
   const photos = pull('northwind/shop-web', 206, 'Faster product photos', 'review_by_you');
   const cards = pull('northwind/shop-web', 209, 'Gift cards', 'Theo Marchetti');
   const taxes = pull('lumen/billing', 77, 'Tax numbers on invoices', 'review_by_you');
+  const teamPhotos = pull('harbor-studio/website', 61, 'Photos on the team page', 'Elif Aksoy');
 
   const workstreams = [
     stream('shop', 'northwind', 'Online shop', 'The shop where people order coffee and change their deliveries.', 'needs_you',
@@ -108,12 +110,18 @@ export function foundWork(nowMs = Date.now()) {
 
     stream('relaunch', 'harbor', 'Website relaunch', 'A new website for the architects, in English and German.', 'needs_you',
       'The launch waits for your yes to 12 January.', ['Answer the question about the launch date'], HOUR, {
-        waitsOn: ['Elif'], asks: 1, waits: [waits('Elif', 'answer', 'Photos of the harbour house', 'WEB-27', ago(6 * DAY))],
+        waitsOn: ['Elif'], asks: 1,
+        waits: [waits('Elif', 'review', teamPhotos.title, '#61', ago(3 * DAY), teamPhotos.url), waits('Elif', 'answer', 'Photos of the harbour house', 'WEB-27', ago(6 * DAY))],
         places: [place('p8', 'repository', 'harbor-studio/website'), place('p9', 'plane', 'Website')],
         tasks: [
-          task('WEB-31', 'German texts for the team page', 'In progress', 'Noor Haddad', HOUR, { priority: 'high' },
+          task('WEB-31', 'German texts for the team page', 'In review', 'Noor Haddad', 25 * HOUR, { priority: 'high' },
             pull('harbor-studio/website', 58, 'German texts for the team page', 'approved')),
+          task('WEB-33', 'Photos on the team page', 'In review', 'Noor Haddad', 3 * DAY, {}, teamPhotos),
+          task('WEB-35', 'Search in both languages', 'In progress', 'Noor Haddad', 12 * MINUTE, {}, pull('harbor-studio/website', 62, 'Search in both languages', 'open')),
+          task('WEB-24', 'Old addresses lead to the new pages', 'In progress', 'Noor Haddad', 27 * HOUR, {},
+            pull('harbor-studio/website', 55, 'Old addresses lead to the new pages', 'checks_failing')),
           task('WEB-27', 'Photos of the harbour house', 'Blocked', 'Elif Aksoy', 6 * DAY),
+          task('WEB-18', 'Print view for the project pages', 'To do', null, 12 * DAY, { priority: 'low' }, pull('harbor-studio/website', 49, 'Print view for the project pages', 'draft')),
         ],
       }),
     stream('archive', 'harbor', 'Project archive', 'All buildings since 1998 in one place, with plans and photos.', 'moving',
@@ -148,8 +156,13 @@ export function foundWork(nowMs = Date.now()) {
       'The screens are done. The pictures from Mira are missing.', ['Put the pictures into the welcome screens'], 2 * DAY, {
         context: 'Welcome, sign-up and the first project. Mira draws, Jonas builds.',
         waitsOn: ['Mira'], waits: [waits('Mira', 'answer', 'Pictures for the welcome screens', 'LUM-64', ago(6 * DAY))],
-        places: [place('p15', 'repository', 'lumen/web-app')],
-        tasks: [task('LUM-64', 'Pictures for the welcome screens', 'Blocked', 'Mira Olsen', 2 * DAY)],
+        places: [place('p15', 'repository', 'lumen/web-app'), place('p22', 'linear', 'First steps')],
+        tasks: [
+          task('LUM-64', 'Pictures for the welcome screens', 'Blocked', 'Mira Olsen', 2 * DAY),
+          ...['Welcome screens in German', 'Skip the tour', 'Explain the first project', 'Fewer fields to sign up', 'Sign in with a passkey', 'Show an example project',
+            'Say what happens to the data', 'A shorter first email', 'Ask what the team is called', 'Invite a colleague', 'Tips on the empty pages'].map((title, at) =>
+            task(`LUM-${40 + at}`, title, at < 6 ? 'To do' : 'Backlog', null, (4 + at) * DAY)),
+        ],
       }),
     stream('help', 'lumen', 'Help pages', 'Answers to the questions people ask most.', 'quiet', null, null, 26 * DAY, {
       places: [place('p16', 'repository', 'lumen/help')],
@@ -176,6 +189,8 @@ export function foundWork(nowMs = Date.now()) {
         ],
       }),
   ];
+
+  addBuilds(workstreams, nowMs);
 
   const loose = {
     northwind: {

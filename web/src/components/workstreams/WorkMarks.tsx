@@ -1,16 +1,18 @@
 import type { ReactNode } from 'react';
-import { Folder, GitPullRequest, UserRound } from 'lucide-react';
+import { Folder, GitMerge, GitPullRequest, Inbox, UserRound } from 'lucide-react';
 import { PersonAvatar } from '@/components/comms/PersonAvatar';
 import { Logo } from '@/components/logos/Logo';
 import { safeHttpUrl } from '@/lib/api';
 import type { IconComponent, IconComponentProps } from '@/lib/icon-context';
-import type { FoundTask, ReviewPill, TrackerPullRequest, WorkPlace, WorkstreamStanding } from '@/lib/types';
+import type { FoundTask, ReviewPill, TrackerPullRequest, WorkBuild, WorkPlace, WorkstreamStanding } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { turnOf } from '@/lib/workstreams-builds';
 import { faceLetters, pillWords } from '@/lib/workstreams-words';
 
 /** The small signs of the page. Each stands beside the words for it, so none of them is read out. */
 
 const HALF = 'M8 4.2a3.8 3.8 0 0 1 0 7.6z';
+const CHECK = 'm5.4 8.2 1.8 1.8 3.4-3.8';
 
 function Ring({ color, dashed = false, children }: { color: string; dashed?: boolean; children?: ReactNode }) {
   return (
@@ -38,7 +40,7 @@ export function TaskMark({ stateGroup, stateColor }: Pick<FoundTask, 'stateGroup
   return (
     <Ring color={color} dashed={stateGroup === 'backlog'}>
       {stateGroup === 'started' && <path d={HALF} fill={color} stroke="none" />}
-      {stateGroup === 'completed' && <path d="m5.4 8.2 1.8 1.8 3.4-3.8" strokeLinecap="round" strokeLinejoin="round" />}
+      {stateGroup === 'completed' && <path d={CHECK} strokeLinecap="round" strokeLinejoin="round" />}
       {stateGroup === 'cancelled' && <path d="m5.9 5.9 4.2 4.2m0-4.2-4.2 4.2" strokeLinecap="round" />}
     </Ring>
   );
@@ -74,6 +76,26 @@ export const OwnFace = ({ className }: { className?: string }) => (
     <UserRound className="size-3" strokeWidth={2.2} />
   </span>
 );
+
+/**
+ * Where a build stands: the face of whoever has to do something, or else a shape of its own. `among` is set where builds
+ * of every kind stand under one heading, and the person's own needs a face too.
+ */
+export function BuildMark({ build, beside, among = false }: { build: WorkBuild; beside?: readonly string[]; among?: boolean }) {
+  const turn = turnOf(build);
+  const [hold] = build.holds;
+  if (turn === 'you') {
+    if (among) return <OwnFace className="size-[18px]" />;
+    const Icon = hold?.kind === 'ask' ? Inbox : GitPullRequest;
+    return <Icon className="size-3.5 text-[var(--ink-tertiary)]" strokeWidth={1.8} aria-hidden />;
+  }
+  if (turn === 'others') return <WorkFace name={hold.on!} beside={beside} small />;
+  if (turn === 'running') return <Ring color="var(--ok)"><circle className="work-live" cx="8" cy="8" r="3.1" fill="var(--ok)" stroke="none" /></Ring>;
+  if (turn === 'stuck') return <Ring color="var(--u-urgent-strong)"><path d="M5.2 8h5.6" strokeLinecap="round" /></Ring>;
+  if (turn === 'ready') return <GitMerge className="size-[15px] text-[var(--ok)]" strokeWidth={2} aria-hidden />;
+  if (turn === 'landed') return <Ring color="var(--ok)"><path d={CHECK} strokeLinecap="round" strokeLinejoin="round" /></Ring>;
+  return <Ring color="var(--ink-muted)" dashed />;
+}
 
 const PILL_TONE: Record<ReviewPill['kind'], string> = {
   review_by_you: 'bg-[var(--brand-soft)] text-[var(--brand-ink)]',

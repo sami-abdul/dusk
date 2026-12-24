@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react';
+import { aboutTask } from '@dusk/shared';
 import { AlarmClock, ArrowRight, CalendarClock, ChevronDown, ChevronRight, Ellipsis, GitPullRequest, Inbox, MessageSquare, Plus, RefreshCw, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/comms/controls';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
@@ -7,12 +8,15 @@ import { SideLine, SideSection } from '@/components/side-panel';
 import { useFluidHover } from '@/hooks/use-fluid-hover';
 import { safeHttpUrl } from '@/lib/api';
 import { fullMoment } from '@/lib/comms-words';
-import type { FoundWorkstream, FoundWorkstreamDetail, WorkstreamWait } from '@/lib/types';
+import type { FoundWorkstream, FoundWorkstreamDetail, WorkBuild, WorkMessage, WorkstreamWait } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { linesByTurn, modulesOf, noBarWords, progressWords, TURN_TITLES, waitLineWords, type BuildTurn, type TurnLine } from '@/lib/workstreams-builds';
 import { placeName } from '@/lib/workstreams-changes';
 import { placesInOrder } from '@/lib/workstreams-list';
-import { PLACE_TOOLS, counted, movedWords, partWords, statusLine, waitWords } from '@/lib/workstreams-words';
+import { PLACE_TOOLS, counted, movedWords, partWords, statusLine } from '@/lib/workstreams-words';
 import { NameField, type NameFieldProps } from './NameField';
+import { WorkBar } from './WorkBar';
+import { BuildLine, MergedLines, ModuleRow, WorkLine } from './WorkBuilds';
 import { FirstFew, WorkItems } from './WorkItems';
 import type { MenuPage } from './WorkMenu';
 import { PlaceMark, WorkFace } from './WorkMarks';
@@ -22,6 +26,7 @@ export const WAIT_ICON: Record<WorkstreamWait['kind'], LucideIcon> = { review: G
 /** How many places of one kind show before the rest has to be asked for. */
 const PLACES_EACH = 3;
 const FEW_WAITS = 5;
+const NONE: ReadonlySet<string> = new Set();
 /** Puts the words of a button under those of the lines above it. */
 export const MORE_IN_PANEL = '-ml-1 max-md:-ml-2 pointer-coarse:-ml-2';
 
@@ -93,6 +98,8 @@ export interface WorkPanelProps {
   failed: boolean;
   onRetry: () => void;
   nowMs: number;
+  /** What was written about its tasks and builds, the newest first. */
+  messages?: readonly WorkMessage[];
   /** Opens a question of its threads in Needs you. */
   onOpenCard?: (cardId: string) => void;
   /** Opens the menu of one repository or project, or without one the list of those to add. Left out where nothing can be changed. */
@@ -107,39 +114,73 @@ export interface WorkPanelProps {
 
 /** Everything about one workstream: where it stands, what waits on whom, what comes next and where it lives. */
 export function WorkPanel({
-  row, title, context, detail, failed, onRetry, nowMs, onOpenCard, onPlaceMenu, heldPlace = null, drags = false, page = false,
+  row, title, context, detail, failed, onRetry, nowMs, messages, onOpenCard, onPlaceMenu, heldPlace = null, drags = false, page = false,
 }: WorkPanelProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
   const [everyPlace, setEveryPlace] = useState(false);
   const { asks, askCards, next, places, standing, waitsOn } = row;
-  const waits = detail?.waits ?? [];
-  const mine = waits.filter(({ on }) => on === 'you');
-  const theirs = waits.filter(({ on }) => on !== 'you');
-  const own = mine.length + asks;
+  const lines = linesByTurn({ waits: detail?.waits ?? [], builds: detail?.builds ?? [] });
+  // An agent that asks something stands there with its build. The others are counted in one line
+  const asked = lines.you.filter(({ build }) => build?.holds.some(({ kind }) => kind === 'ask')).length;
+  const left = Math.max(0, asks - asked);
+  const own = lines.you.length + left;
+  const parts = detail ? modulesOf(detail) : [];
+  const tasks = new Map(detail?.tasks.map((task) => [task.issueKey, task]));
+  /** The builds and modules that are unfolded, by where they stand. One stays open when it goes to another heading. */
+  const [opened, setOpened] = useState<ReadonlySet<string>>(NONE);
+  const toggle = (key: string) => setOpened((was) => {
+    const now = new Set(was);
+    if (!now.delete(key)) now.add(key);
+    return now;
+  });
   const status = statusLine(row, nowMs);
   const moved = movedWords(row.movedAt, nowMs);
   const few = placesInOrder(places, PLACES_EACH);
   const reading = !detail && !failed;
   let index = 0;
   const wait = (one: WorkstreamWait, at: number) => {
-    const { title, meta, late } = waitWords(one, nowMs);
+    const Icon = WAIT_ICON[one.kind];
+    const href = safeHttpUrl(one.url);
     return (
-      <SideLine
+      <WorkLine
         key={`${one.kind}:${one.ref}:${at}`}
+        data-work-wait={one.on === 'you' ? 'you' : 'them'}
+        mark={one.on === 'you' ? <Icon className="size-3.5 text-[var(--ink-tertiary)]" strokeWidth={1.8} aria-hidden /> : <WorkFace name={one.on} beside={waitsOn} small />}
+        title={one.text}
+        says={waitLineWords(one, nowMs)}
+        saysTitle={fullMoment(one.since)}
+        bad={one.kind === 'late'}
+        out={href ? { label: one.ref ?? '', href } : null}
         index={index++}
         register={hover.registerItem}
-        icon={WAIT_ICON[one.kind]}
-        lead={one.on === 'you' ? undefined : <WorkFace name={one.on} beside={waitsOn} small />}
-        data-work-wait={one.on === 'you' ? 'you' : 'them'}
-        text={title}
-        meta={meta}
-        metaTitle={fullMoment(one.since)}
-        late={late}
-        href={safeHttpUrl(one.url)}
       />
     );
   };
+  const build = (one: WorkBuild, place = 'list') => (
+    <BuildLine
+      key={one.id}
+      build={one}
+      index={index++}
+      register={hover.registerItem}
+      open={opened.has(`${place}:${one.id}`)}
+      onToggle={() => toggle(`${place}:${one.id}`)}
+      nowMs={nowMs}
+      task={one.task ? tasks.get(one.task) : undefined}
+      messages={messages?.filter(({ about }) => about === one.id || (one.task !== null && about === aboutTask(one.task)))}
+      beside={waitsOn}
+      among={place !== 'list'}
+      onOpenCard={onOpenCard}
+    />
+  );
+  const line = (one: TurnLine, at: number) => (one.build ? build(one.build) : wait(one.wait, at));
+  const turn = (which: Exclude<BuildTurn, 'landed'>) => lines[which].length > 0 && (
+    <SideSection title={TURN_TITLES[which]} count={lines[which].length}>
+      <FirstFew of={lines[which]} few={FEW_WAITS} className={MORE_IN_PANEL}>{(shown) => shown.map(line)}</FirstFew>
+    </SideSection>
+  );
+  const noBar = row.progress ? null : noBarWords(row);
+  const quietInk = standing === 'needs_you' ? 'text-[var(--ink-secondary)]' : 'text-[var(--ink-tertiary)]';
 
   return (
     <div data-work-panel={row.id}>
@@ -153,28 +194,35 @@ export function WorkPanel({
         )}
       >
         <p>{status}</p>
+        {row.progress && row.progress.all > 0 && (
+          <div data-work-progress className="pt-2 pb-1">
+            <WorkBar progress={row.progress} className="h-2" />
+            <p className="pt-1.5 text-[12.5px] leading-[17px] tabular-nums text-[var(--ink)]">{progressWords(row.progress)}</p>
+          </div>
+        )}
+        {noBar && <p data-work-no-bar className={cn('pt-0.5 text-[12px] leading-[17px]', quietInk)}>{noBar.long}</p>}
         {moved && status !== `${moved}.` && (
-          <p title={fullMoment(row.movedAt)} className={cn('text-[11.5px] leading-[16px]', standing === 'needs_you' ? 'text-[var(--ink-secondary)]' : 'text-[var(--ink-tertiary)]')}>{moved}</p>
+          <p title={fullMoment(row.movedAt)} className={cn('text-[11.5px] leading-[16px]', quietInk)}>{moved}</p>
         )}
       </div>
 
       <div ref={listRef} {...hover.handlers} className="relative">
         <FluidHoverHighlight hover={hover} className="rounded-lg" />
         {(own > 0 || reading || standing !== 'needs_you') && (
-          <SideSection title="Waits on you" count={own} empty={own === 0 && detail ? 'Nothing waits on you.' : null}>
-            {asks > 0 && (
+          <SideSection title={TURN_TITLES.you} count={own} empty={own === 0 && detail ? 'Nothing waits on you.' : null}>
+            {left > 0 && (
               <SideLine
                 index={index++}
                 register={hover.registerItem}
                 icon={Inbox}
-                data-work-asks={String(asks)}
-                text={`${counted(asks, 'question')} in Needs you`}
-                meta={asks === 1 ? 'Answer it there' : 'Answer them there'}
+                data-work-asks={String(left)}
+                text={`${counted(left, 'question')} in Needs you`}
+                meta={left === 1 ? 'Answer it there' : 'Answer them there'}
                 end={onOpenCard && askCards[0] ? ChevronRight : undefined}
                 onPress={onOpenCard && askCards[0] ? () => onOpenCard(askCards[0]) : undefined}
               />
             )}
-            <FirstFew of={mine} few={FEW_WAITS} className={MORE_IN_PANEL}>{(shown) => shown.map(wait)}</FirstFew>
+            <FirstFew of={lines.you} few={FEW_WAITS} className={MORE_IN_PANEL}>{(shown) => shown.map(line)}</FirstFew>
             {reading && (
               <div role="status" aria-label="Reading what waits" className="space-y-2 px-2 py-1.5">
                 <SkeletonBone className="h-3 w-4/5" />
@@ -183,10 +231,37 @@ export function WorkPanel({
             )}
           </SideSection>
         )}
-        {theirs.length > 0 && (
-          <SideSection title="You wait for" count={theirs.length}>
-            <FirstFew of={theirs} few={FEW_WAITS} className={MORE_IN_PANEL}>{(shown) => shown.map(wait)}</FirstFew>
+        {turn('stuck')}
+        {turn('others')}
+        {turn('running')}
+        {turn('ready')}
+        {parts.length > 0 ? (
+          <SideSection title="Modules" count={detail?.modules.length}>
+            {parts.map((part) => (
+              <ModuleRow
+                key={part.id}
+                line={part}
+                index={index++}
+                register={hover.registerItem}
+                open={opened.has(part.id)}
+                onToggle={() => toggle(part.id)}
+                mergedOpen={opened.has(`merged:${part.id}`)}
+                onMerged={() => toggle(`merged:${part.id}`)}
+                nowMs={nowMs}
+              >
+                {(one) => build(one, part.id)}
+              </ModuleRow>
+            ))}
           </SideSection>
+        ) : (
+          <>
+            {turn('idle')}
+            {lines.landed.length > 0 && (
+              <div className="pt-2">
+                <MergedLines builds={lines.landed.map((one) => one.build!)} words="merged in the last 30 days" open={opened.has('merged')} onToggle={() => toggle('merged')} nowMs={nowMs}>{(one) => build(one)}</MergedLines>
+              </div>
+            )}
+          </>
         )}
         <SideSection title="Next step" empty={next ? null : 'No next step is written down.'}>
           {next && <SideLine index={index++} register={hover.registerItem} icon={ArrowRight} data-work-next="" text={next.text} href={safeHttpUrl(next.url)} />}
