@@ -29,3 +29,70 @@ A setup in progress SHALL open on the screen it was left on, also when a build w
 #### Scenario: A window of an earlier build saves its place
 - **WHEN** a window that an earlier build left open goes on to its fourth screen, the plan, and is then loaded again
 - **THEN** setup opens on the plan, not past it
+
+### Requirement: Setup Shows What The Person Works On
+The step after the tools SHALL show the workstreams that Dusk found, each under its group, with how many threads, pull requests and tasks it has. A number that is zero and a group with nothing in it SHALL be left out. No row SHALL stand for a machine or a single thread. Hidden groups and hidden workstreams SHALL stand folded at the end, and the person SHALL be able to show each again there.
+
+When the step opens and Dusk has not looked for workstreams yet, or new threads or projects wait for a look, Dusk SHALL look. The step SHALL say how far it is: that Dusk is reading, or that the plan is sorting, by the plan's name. While the plan sorts, the list that Dusk sorted without it SHALL be on screen, with the note that names can still change. The step SHALL follow the list by itself. A machine whose threads have not arrived and a tool that could not be read SHALL be named, since their work is missing from the list. The main button SHALL lead on at any time.
+
+#### Scenario: The plan has sorted the work
+- **WHEN** the person agreed to "Studio Max", connected their tools and goes on, and the plan has answered
+- **THEN** the step shows the group "Northwind" with "Online shop" and "Subscriptions" under it, each with its numbers, and says that Studio Max sorted them
+
+#### Scenario: The plan is still sorting
+- **WHEN** the step opens while "Studio Max" sorts the work
+- **THEN** the list sorted without a plan is there, the step says that Studio Max is sorting and that names can still change, and Continue leads on
+
+#### Scenario: The first look
+- **WHEN** the step opens and Dusk has not looked for workstreams yet
+- **THEN** Dusk starts to look, the step says so, and the list comes without a press
+
+#### Scenario: A machine is still sending
+- **WHEN** "Studio" is linked and has not sent its threads yet
+- **THEN** the step names Studio and says that its work comes in as soon as it has sent them
+
+#### Scenario: Nothing to show
+- **WHEN** Dusk has looked and there is no work in T3 or in the connected tools
+- **THEN** the step says that there is nothing yet and that workstreams appear by themselves, and Continue leads on
+
+#### Scenario: The list cannot be read
+- **WHEN** Dusk does not answer as the step opens
+- **THEN** the step says that the list could not be read, offers to try again, tries again by itself once Dusk answers, and Continue leads on
+
+### Requirement: The Person Puts The List Right In Setup
+On the step itself the person SHALL be able to rename a workstream or a group, move a workstream to another group or to a new one, merge it into another one, and hide a workstream or a group. Each change SHALL be saved at once and count on every screen. After a move, a merge or a hide the step SHALL say what happened and offer to undo it, until the next change. A change that is refused SHALL say why, and the list SHALL then show what is saved. A newer list SHALL NOT replace a name while it is typed, nor the list under an open menu: it shows once that is done. Every change SHALL work by keyboard alone and by touch, and the keyboard SHALL stay with the workstream that was changed, or with the next one when it left the list. A replay of setup SHALL show the list and SHALL NOT change it.
+
+#### Scenario: A better name
+- **WHEN** the person presses the name "Online shop", types "Web store" and presses Enter
+- **THEN** the row says "Web store", the name is saved, setup stays on the step, and the name stands at every later look
+
+#### Scenario: Two that are one
+- **WHEN** the person merges "Billing" into "Mobile app"
+- **THEN** "Billing" is gone, "Mobile app" has the numbers of both, the step says that Billing is part of Mobile app now, and Undo brings it back
+
+#### Scenario: Another window merged it away
+- **WHEN** the person renames a workstream that another window merged into another one
+- **THEN** the step says that it is no longer in the list, and shows the list as it is
+
+#### Scenario: The plan answers while a name is typed
+- **WHEN** the plan's list arrives while the person types a name
+- **THEN** the field stays as it is, and the new list shows once the name is saved or left
+
+#### Scenario: A replay
+- **WHEN** the person goes through setup as a preview
+- **THEN** the list is there without names to press or menus, and the step says that nothing changes here
+
+### Requirement: Setup Says Why No Plan Sorted The Work
+Without a plan the step SHALL say "Without a plan, Dusk can only sort by T3 project. You can add one later in Settings." and SHALL have a button that goes back to the plan's step. When a plan is picked and the person has not agreed that it sorts their work, the step SHALL say that and have the same button. When tidying is off, or the plan is out of room or did not answer, the step SHALL say so, with what helps.
+
+#### Scenario: No plan
+- **WHEN** the person went on without a plan and comes to the step
+- **THEN** the step shows the list by T3 project, says so in that sentence, and its button opens the plan's step
+
+#### Scenario: A plan from an earlier build
+- **WHEN** the person agreed to "Studio Max" in a build that did not say what sorting sends
+- **THEN** the step says that Studio Max has no yes for sorting yet, and its button opens the plan's step
+
+#### Scenario: The plan is out of room
+- **WHEN** "Studio Max" is out of room as the work is sorted
+- **THEN** the list is sorted without it, and the step says why and when it is tried again

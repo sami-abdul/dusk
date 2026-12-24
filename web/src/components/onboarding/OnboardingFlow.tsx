@@ -9,6 +9,7 @@ import { useTouchPrimary } from '@/hooks/use-touch-primary';
 import { useAgainWhenBack } from '@/lib/away';
 import { isRead } from '@/lib/machines';
 import { spring } from '@/lib/springs';
+import { agreedPlan } from '../tidying/plans';
 import type { Saver } from '../whatsapp/WhatsAppSetupRow';
 import { connectPlan, REPLAY_PLAN } from './connect-step';
 import { ConnectorsStep } from './ConnectorsStep';
@@ -34,8 +35,6 @@ import {
   withTimeZone,
   type SeenPlan,
 } from './flow-state';
-import { waitsForThreads } from './import-plan';
-import { ImportPreviewStep } from './ImportPreviewStep';
 import { onboardingApi, OnboardingConflictError, type SaveHooks } from './onboarding-api';
 import {
   browserTimeZone,
@@ -51,6 +50,7 @@ import {
   type OnboardingStateDto,
   type OnboardingStatePatch,
 } from './onboarding-types';
+import { waitsForPlans } from './plan-scan';
 import { QuietHoursMobileStep } from './QuietHoursMobileStep';
 import { completedCount } from './sample-inbox';
 import { SampleInboxStep } from './SampleInboxStep';
@@ -58,6 +58,7 @@ import { SCENIC_SKY_STYLE } from './scenic';
 import { tidyingFootInView } from './tidying-foot';
 import { TidyingStep } from './TidyingStep';
 import { describeTarget, useSampleInbox } from './useSampleInbox';
+import { WorkstreamsStep } from './WorkstreamsStep';
 import './onboarding.css';
 
 export type { OnboardingFinish } from './onboarding-types';
@@ -66,16 +67,13 @@ export type { OnboardingFinish } from './onboarding-types';
 export const SAVE_DELAY_MS = 450;
 /** How many frames the tidying step watches for its foot to settle on screen before waiting for a scroll or resize. */
 const FOOT_WATCH_FRAMES = 90;
-/** How soon setup reads T3 again while a paired machine is still sending its threads. */
+/** How soon setup reads the plans again while this computer's T3 is still connecting. */
 export const CONNECTING_RESCAN_MS = 1_000;
 /**
- * How long the import screen keeps reading T3 again for a machine still sending its threads, from
- * when it first showed the wait. A read can itself wait a few seconds on the server, so this is a
- * time, not a count of reads.
+ * How long the tidying screen keeps reading them, from when it first waited. A read can itself wait a
+ * few seconds on the server, so this is a time, not a count of reads.
  */
 export const CONNECTING_RESCAN_FOR_MS = 60_000;
-/** What the import screen says when that time is up and no thread came at all. */
-export const CONNECTING_GAVE_UP = 'Your threads have not arrived yet. Scan again in a moment.';
 
 /** What the last screen says when another window saved setup while this one finished it. */
 const CHANGED_ELSEWHERE = 'Setup was changed in another window. Check your choices here, then finish again.';
@@ -140,7 +138,7 @@ export function OnboardingFlow({
   const pending = useRef<OnboardingStatePatch | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scanSeq = useRef(0);
-  // When the import screen began waiting for a paired machine still sending its threads.
+  // When the tidying screen began waiting for this computer's T3.
   const waitingSince = useRef(0);
   // The server's setup as this window last saw it. Every write names its version, so a write based
   // on an older read is refused with 409 instead of undoing another window's choices.
@@ -339,26 +337,22 @@ export function OnboardingFlow({
         const result = await onboardingApi.scanPreview({ refresh, ...(freshPlans ? { freshPlans } : {}) });
         if (!mounted.current || id !== scanSeq.current) return;
         dispatch({ type: 'scan-done', result });
-      } catch (err) {
+      } catch {
         if (!mounted.current || id !== scanSeq.current) return;
-        dispatch({ type: 'scan-failed', error: errorMessage(err, 'The scan did not finish. Try again.'), quiet });
+        dispatch({ type: 'scan-failed', quiet });
       }
     },
     []
   );
   loadScanRef.current = loadScan;
-  /** "Scan again" and "Check again": the person wants to see what is in T3 now, plans included. */
+  /** "Check again": the person wants to see the plans that T3 has now. */
   const readAgain = useCallback(() => void loadScan(true, false, true), [loadScan]);
   useAgainWhenBack(flow.scan.status === 'error', readAgain);
-  // A paired machine is still sending its threads, or is offline and may be back. Only while the tidying
-  // or the import screen is open and waiting, setup reads again quietly, each read a second after the
-  // last answer, for one minute of waiting. The server reads T3 again for each while a machine is
-  // sending or no thread is here yet, and otherwise may answer from its last read. Then the import
-  // screen says so and offers the scan, and what was read so far stands. The plans come from this
-  // computer's T3, so the tidying screen does not wait for another machine.
-  // Leaving the two screens cancels the next read, and coming back to a scan still waiting starts a
-  // new minute.
-  const waitingScan = (flow.step === TIDYING_STEP || flow.step === WORK_STEP) && waitsForThreads(flow.scan, flow.step === TIDYING_STEP);
+  // This computer's T3 is still connecting, or is offline and may be back. Only while the tidying screen is
+  // open and waiting, setup reads again quietly, each read a second after the last answer, for one minute.
+  // Then what was read so far stands. Leaving the screen cancels the next read, and coming back to a scan
+  // still waiting starts a new minute.
+  const waitingScan = flow.step === TIDYING_STEP && waitsForPlans(flow.scan);
   useEffect(() => {
     if (!waitingScan) {
       waitingSince.current = 0;
@@ -367,7 +361,7 @@ export function OnboardingFlow({
     const now = Date.now();
     if (!waitingSince.current) waitingSince.current = now;
     if (now - waitingSince.current >= CONNECTING_RESCAN_FOR_MS) {
-      dispatch(flow.scan.result?.connecting ? { type: 'scan-failed', error: CONNECTING_GAVE_UP, threadsOnly: true } : { type: 'scan-waited' });
+      dispatch({ type: 'scan-waited' });
       return;
     }
     const timer = setTimeout(() => void loadScanRef.current(false, true), CONNECTING_RESCAN_MS);
@@ -405,40 +399,33 @@ export function OnboardingFlow({
   }, [allConnected, flow.step, go, pressEnded]);
 
   // Start reading T3 on the connect screen, so the plans are there when the next one opens. A first run
-  // whose own device is not connected waits, because a scan read now would show the sample threads.
-  // A machine that connects later, or again after it was away, reads T3 again for its threads, on
-  // whatever screen. While it still sends them, the import screen waits for them as above.
+  // whose own device is not connected waits, because its T3 has the plans. When it connects later, or
+  // again after it was away, they are read again, on whatever screen.
   const thisDevice = machines.machines?.find((m) => m.source === 'this_device');
-  const connected = machines.machines?.filter((m) => m.connection.route !== null).map((m) => m.environmentId).join('\n') ?? null;
+  const connected = machines.machines ? Boolean(thisDevice && thisDevice.connection.route !== null) : null;
   const waitsForDevice = firstRun && flow.step === 2 && !(thisDevice && isRead(thisDevice));
-  /** The connected machines T3 was last read with. At first those already connected when setup opened. */
-  const readWith = useRef<ReadonlySet<string> | null>(null);
+  /** Whether this device was connected as the plans were last read. At first whether it was as setup opened. */
+  const readWith = useRef<boolean | null>(null);
   useEffect(() => {
-    const ids = connected?.split('\n').filter(Boolean) ?? [];
-    const before = readWith.current ?? new Set(ids);
-    const more = ids.some((id) => !before.has(id));
+    const before = readWith.current ?? connected;
+    const came = connected === true && !before;
     const first = flow.scan.status === 'idle';
-    const read = flow.step >= 2 && (first ? !waitsForDevice : more);
-    if (connected !== null) readWith.current = new Set(read ? ids : ids.filter((id) => before.has(id)));
-    if (read) void loadScan(more, !first && flow.step > 2);
+    const read = flow.step >= 2 && (first ? !waitsForDevice : came);
+    if (connected !== null) readWith.current = connected && (read || before === true);
+    if (read) void loadScan(came, !first && flow.step > 2);
   }, [connected, flow.step, flow.scan.status, loadScan, waitsForDevice]);
-
-  // A read that failed on an earlier screen is tried again as the tidying screen opens. The import screen
-  // reads again whenever it opens, since connecting tools takes a while and a machine may have sent its
-  // threads by then. What was read before stands until the answer is here. A screen that waits for a
-  // machine reads again by itself, as above.
+  // A read that failed on an earlier screen is tried again as the tidying screen opens.
   useEffect(() => {
-    const { scan } = flowRef.current;
-    if (flow.step === TIDYING_STEP && scan.stale) void loadScan();
-    else if (flow.step === WORK_STEP && !waitsForThreads(scan) && (scan.status === 'ready' || scan.status === 'error')) void loadScan(false, scan.status === 'ready');
+    if (flow.step === TIDYING_STEP && flowRef.current.scan.stale) void loadScan();
   }, [flow.step, loadScan]);
 
-  // Chats picked on the tools screen count when the person goes on, also without a press on the list's
-  // own button. When they could not be saved, the screen stays and says why.
-  const toolsSaver = useRef<Saver | null>(null);
-  const leaveTools = useCallback(async (to = TOOLS_STEP + 1) => {
-    if (toolsSaver.current && !(await toolsSaver.current())) return;
-    if (flowRef.current.step === TOOLS_STEP) go(to);
+  // What the open screen still has to save: the chats picked on the tools screen, also without a press on
+  // the list's own button, or a name typed on the workstreams screen. When that does not work, the screen
+  // stays and says why.
+  const saver = useRef<Saver | null>(null);
+  const leaveSaved = useCallback(async (from: number, to = from + 1) => {
+    if (saver.current && !(await saver.current())) return;
+    if (flowRef.current.step === from) go(to);
   }, [go]);
 
   const finish = useCallback(async () => {
@@ -512,8 +499,7 @@ export function OnboardingFlow({
         event.preventDefault();
         if (step === 2) leaveConnect();
         else if (step === TIDYING_STEP) leaveTidying();
-        else if (step === TOOLS_STEP) void leaveTools();
-        else if (step < ONBOARDING_STEP_COUNT) go(step + 1);
+        else if (step < ONBOARDING_STEP_COUNT) void leaveSaved(step);
         else void finish();
       }
     };
@@ -569,9 +555,11 @@ export function OnboardingFlow({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [go, skip, finish, leaveConnect, leaveTidying, leaveTools]);
+  }, [go, skip, finish, leaveConnect, leaveSaved, leaveTidying]);
 
   const crumb = ONBOARDING_STEPS[flow.step - 1].crumb;
+  const agreed = agreedPlan(flow.prefs)?.providerInstanceId;
+  const planName = flow.scan.result?.maintenance.candidates.find((one) => one.providerInstanceId === agreed)?.displayName ?? null;
   // After the connect screen, a first run that went on without this device, or without its replies, says so on every screen.
   const here = firstRun && flow.step >= 3 ? thisDevice?.connection.state : undefined;
   const deviceNote = here === 'read_only' ? READ_ONLY_NOTE
@@ -612,20 +600,21 @@ export function OnboardingFlow({
         <ConnectorsStep
           mode={mode}
           touch={touch}
-          onContinue={() => void leaveTools()}
+          onContinue={() => void leaveSaved(TOOLS_STEP)}
           onBack={() => back(TOOLS_STEP)}
-          saver={toolsSaver}
+          saver={saver}
         />
       );
       break;
     case WORK_STEP:
       screen = (
-        <ImportPreviewStep
+        <WorkstreamsStep
           live={firstRun}
-          scan={flow.scan}
-          onRescan={readAgain}
+          planName={planName}
           touch={touch}
-          onContinue={() => next(WORK_STEP)}
+          saver={saver}
+          onPickPlan={() => void (flowRef.current.step === WORK_STEP && go(TIDYING_STEP))}
+          onContinue={() => void leaveSaved(WORK_STEP)}
           onBack={() => back(WORK_STEP)}
         />
       );
@@ -683,8 +672,8 @@ export function OnboardingFlow({
                       aria-label={`Step ${n}: ${s.crumb}`}
                       aria-current={n === flow.step ? 'step' : undefined}
                       disabled={!canOpen(flow, n) || flow.finishing}
-                      // Going on from the connect screen or the tools screen does what its main button does.
-                      onClick={() => (flow.step === 2 && n > 2 ? leaveConnect(n) : flow.step === TOOLS_STEP && n > TOOLS_STEP ? void leaveTools(n) : go(n))}
+                      // Going on from a screen does what its main button does.
+                      onClick={() => (flow.step === 2 && n > 2 ? leaveConnect(n) : n > flow.step ? void leaveSaved(flow.step, n) : go(n))}
                     >
                       <span />
                     </button>
