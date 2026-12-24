@@ -184,6 +184,10 @@ describe('screen 3: import preview', () => {
       expect(words(await markup(scanned({ totals: nothing, machines: machines('read', state) }))), state)
         .toEqual(['Nothing to import yet', 'No threads came in. The card says why.', 'Continue']);
     }
+    // One is still sending, until setup stops waiting for it.
+    const sending = scanned({ totals: nothing, machines: machines('read', 'sending') });
+    expect(words(await markup(sending))[1]).toBe('No threads are here yet. The card says which machine is still sending them.');
+    expect(words(await markup({ ...sending, waited: true }))[1]).toBe('No threads came in. The card says why.');
     const waited = scanned({ connecting: true, totals: nothing, machines: machines('sending') });
     expect(words(await markup({ ...waited, status: 'error', error: 'late', waited: true }))).toEqual(['Nothing to import yet', 'No threads were read. Nothing is changed.', 'Continue']);
   });

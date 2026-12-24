@@ -31,7 +31,9 @@ function wordsFor(scan: ScanState, live: boolean): Words {
   if (userThreads === 0) {
     return nothing(machines.every(({ state }) => state === 'read')
       ? `T3 has no open threads to import. ${BRAND.name} picks up new ones by itself.`
-      : 'No threads came in. The card says why.');
+      : !scan.waited && machines.some(({ state }) => state === 'sending')
+        ? 'No threads are here yet. The card says which machine is still sending them.'
+        : 'No threads came in. The card says why.');
   }
   const what = !buriedAsks
     ? `${BRAND.name} looks through these threads for asks that need you.`
