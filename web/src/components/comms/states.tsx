@@ -1,4 +1,4 @@
-import { BRAND } from '@dusk/shared';
+import { BRAND, toolState } from '@dusk/shared';
 import { useEffect, useState, type ReactNode } from 'react';
 import { AlertCircle, Archive, CheckCheck, MessagesSquare, PencilLine, Plug, RefreshCw, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -35,29 +35,40 @@ function State({ icon: Icon, tone, title, line, children, ...props }: {
   );
 }
 
-type HasAccount = 'asking' | 'yes' | 'no' | 'unknown';
+/** The tools that bring messages, by their IDs in the list of tools. WhatsApp answers for itself. */
+const BRINGS_MESSAGES: ReadonlySet<string> = new Set(['slack', 'missive', 'outlook-zoho']);
+const anyOf = new Intl.ListFormat('en-GB', { type: 'disjunction' });
 
-/** Whether an account that brings messages is connected. */
-function useHasAccount(ask: boolean): HasAccount {
-  const [has, setHas] = useState<HasAccount>('asking');
+interface Accounts {
+  /** Whether an account that brings messages is connected. */
+  connected: 'asking' | 'yes' | 'no' | 'unknown';
+  /** The tools that can be connected, as setup and Settings list them. */
+  offered: string[];
+}
+
+function useAccounts(ask: boolean): Accounts {
+  const [accounts, setAccounts] = useState<Accounts>({ connected: 'asking', offered: [] });
   const [round, setRound] = useState(0);
-  useAgainWhenBack(has === 'unknown', () => setRound((n) => n + 1));
+  useAgainWhenBack(accounts.connected === 'unknown', () => setRound((n) => n + 1));
   useEffect(() => {
     if (!ask) return;
     let alive = true;
-    void Promise.allSettled([connectorsApi.getOverview(), whatsappApi.status()]).then(([overview, whatsapp]) => {
+    void Promise.allSettled([connectorsApi.getSetup(), whatsappApi.status()]).then(([setup, whatsapp]) => {
       if (!alive) return;
-      const linked =
-        overview.status === 'fulfilled' &&
-        overview.value.connectors.some(({ category, status }) => category === 'client_and_team_comms' && status === 'connected');
-      if (linked || (whatsapp.status === 'fulfilled' && whatsapp.value.connected)) setHas('yes');
-      else setHas(overview.status === 'fulfilled' ? 'no' : 'unknown');
+      const known = setup.status === 'fulfilled';
+      const tools = known ? setup.value.services.filter(({ id }) => BRINGS_MESSAGES.has(id)) : [];
+      const chats = whatsapp.status === 'fulfilled' && whatsapp.value.state !== 'not_mac' ? whatsapp.value : null;
+      const linked = chats?.connected || tools.some((tool) => toolState(tool) === 'connected');
+      setAccounts({
+        connected: linked ? 'yes' : known ? 'no' : 'unknown',
+        offered: [...tools.map(({ name }) => name), ...(chats ? ['WhatsApp'] : [])],
+      });
     });
     return () => {
       alive = false;
     };
   }, [ask, round]);
-  return has;
+  return accounts;
 }
 
 export interface NobodyProps {
@@ -81,7 +92,7 @@ export interface NobodyProps {
 export function Nobody({
   tab, counts, anyone, workspaceLabel, inNeedsYou, syncing, onSync, onTab, onEveryWorkspace, onOpenConnectors, onOpenNeedsYou,
 }: NobodyProps) {
-  const hasAccount = useHasAccount(!anyone);
+  const { connected: hasAccount, offered } = useAccounts(!anyone);
   const connect = onOpenConnectors && (
     <Button type="button" variant="primary" leadingIcon={Plug} data-connect-account onClick={onOpenConnectors}>
       Connect an account
@@ -97,7 +108,7 @@ export function Nobody({
           icon={MessagesSquare}
           tone="quiet"
           title="See everyone who writes to you in one place"
-          line="Connect Slack, Missive, Outlook or WhatsApp, and their messages show up here. Nothing is sent without you."
+          line={`Connect ${anyOf.format(offered) || 'an account'}, and ${offered.length > 1 ? 'their' : 'its'} messages show up here. Nothing is sent without you.`}
         >
           {connect}
         </State>
