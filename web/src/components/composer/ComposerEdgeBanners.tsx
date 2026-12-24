@@ -125,7 +125,7 @@ export function ComposerEdgeBanners({
                       Pick another plan
                     </BannerAction>
                   )}
-                  {/* Health tells of the plans of this computer. */}
+                  {/* Of a plan elsewhere Health says no more than this line does, and of one it never saw signed in, nothing. */}
                   {onOpenHealth && !elsewhere && (
                     <BannerAction variant="secondary" onClick={onOpenHealth}>
                       Open Health
