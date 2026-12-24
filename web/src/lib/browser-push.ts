@@ -76,14 +76,24 @@ const WANTED_KEY = 'command-inbox-alerts-wanted';
 export const alertsWanted = () => marked(WANTED_KEY);
 export const rememberWanted = (wanted: boolean) => mark(WANTED_KEY, wanted);
 
+/** Whether the browser lets no worker of this page in, since it does not trust the address or keeps nothing for it. */
+export const refusesWorker = (err: unknown): boolean =>
+  err instanceof DOMException && ['SecurityError', 'NotSupportedError'].includes(err.name);
+
 /**
  * What this browser is signed up with. It is asked also when it reports that nobody allowed alerts: an
  * iPhone reports that on a page that an alert opened, though alerts are on. No answer means nothing then.
  */
 export async function signUp(): Promise<PushSubscription | null> {
   const ask = async () => {
-    const registration = await navigator.serviceWorker?.getRegistration();
-    return (await registration?.pushManager?.getSubscription()) ?? null;
+    try {
+      const registration = await navigator.serviceWorker?.getRegistration();
+      return (await registration?.pushManager?.getSubscription()) ?? null;
+    } catch (err) {
+      // Without a worker there is no sign-up either.
+      if (refusesWorker(err)) return null;
+      throw err;
+    }
   };
   if (window.Notification?.permission === 'granted') return inTime(ask(), ANSWER_LIMIT_MS);
   return inTime(ask(), NOT_ALLOWED_LIMIT_MS).catch(() => null);

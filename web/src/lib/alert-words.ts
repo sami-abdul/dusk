@@ -1,5 +1,6 @@
 import { BRAND, isPhone, type AlertRefusal, type DeviceKind } from '@dusk/shared';
 import { ApiError, failureText } from './api';
+import { refusesWorker } from './browser-push';
 import { deviceWord, thisDevice } from './this-device';
 
 /** What a person reads about alerts in this browser. Setup, Settings and a phone all have it from here. */
@@ -128,8 +129,8 @@ export function notTurnedOn(err: unknown): AlertMessage {
     // The server takes every sign-up but one whose push service is not on its list.
     if (err instanceof ApiError && err.status === 400 && err.isServerJsonError) return `${err.message} ${useAnother()}`;
     if (!(err instanceof DOMException)) return failureText(err);
-    // It did not let the page's own worker in, before any push service was asked.
-    if (['SecurityError', 'NotSupportedError'].includes(err.name)) {
+    // No push service was asked then.
+    if (refusesWorker(err)) {
       return `Your browser does not let ${BRAND.name} work in the background, which alerts need. If it warned you about this address, open ${BRAND.name} at one with a certificate that it trusts. If not, let this address keep data, in the browser's settings.`;
     }
     // With its service on, Brave fails like any other browser: too late, or without a connection.

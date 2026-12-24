@@ -5,7 +5,7 @@ The first stranger left setup sure that alerts were on. They were off.
 - The last screen shows two kinds of alerts picked, quiet hours switched on and "Only real blockers reach your phone". No button asks for this browser, and the browser never asks.
 - In Chromium the switch in Settings fails with "Push subscription endpoint must be a standard HTTPS browser push service". Above it stands that alerts "stopped coming", though none ever came. Chromium of the Linux systems, Chrome Beta and Vivaldi take their alerts from `jmt17.google.com`, which Dusk does not know.
 - Runs with real browsers showed one more fault. Google answers 410, "unsubscribed or expired", for the first seconds after a sign-up, also in plain Chrome. Dusk then forgets the browser, so an alert right after the press ends alerts for good.
-- Edge asked with a crossed-out bell beside the address and nothing else, and told the page after ten seconds that nobody had answered.
+- Edge asks with a crossed-out bell beside the address and nothing else. It tells the page within seconds that nobody answered, and takes the bell away after 18.
 - Firefox on a Mac gave no answer for three minutes when the page asked, right after Firefox had started, what it was signed up with. The page stood at "Checking this browser" with no button.
 - Until a person answers macOS, no alert of Chrome, Edge or Firefox shows on a Mac. macOS asks about each browser once, on a card in the top right corner that does not look like a question. For an app of its own, as Chrome installs one or Safari adds it to the Dock, that card is the only question.
 - Safari on a Mac knows a page by its name without the port. When another page at `127.0.0.1` has alerts already, Safari blocks Dusk there, also after "Allow".
@@ -25,7 +25,7 @@ The first stranger left setup sure that alerts were on. They were off.
 - The newest press counts. Whoever switches alerts off while the browser signs up has them off afterwards.
 - The page waits ten seconds at most for what the browser is signed up with, and three where it says that nobody allowed alerts. A sign-up may take a minute.
 - The browser's own sign-up counts more than the permission it reports. An iPhone reports none on a page that an alert opened, though alerts are on.
-- A sign-up that failed leaves nothing behind, so the page says "Off" and not that alerts stopped.
+- A sign-up that failed leaves nothing behind, so the page says "Off" and not that alerts stopped. It says "Off" also in a browser that lets no page work in the background, where it said that it could not check.
 
 ## Capabilities
 

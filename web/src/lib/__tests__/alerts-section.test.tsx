@@ -552,10 +552,10 @@ describe('alerts in this browser', () => {
     expect(said).not.toContain('Registration failed');
   });
 
-  it('says what to do in a browser that keeps nothing at all, not even that the person pressed', async () => {
+  it('is off, and says what to do, in a browser that keeps nothing at all, not even that the person pressed', async () => {
     const no = () => { throw new DOMException('The operation is insecure.', 'SecurityError'); };
     vi.stubGlobal('localStorage', { getItem: no, setItem: no, removeItem: no });
-    subscribe.mockRejectedValueOnce(new DOMException('The user denied permission to use Service Worker.', 'NotSupportedError'));
+    Object.assign(navigator.serviceWorker, { getRegistration: async () => no(), register: async () => no() });
     expect(await failedPress()).toContain("let this address keep data, in the browser's settings");
   });
 

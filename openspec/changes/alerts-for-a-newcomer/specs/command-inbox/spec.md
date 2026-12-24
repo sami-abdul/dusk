@@ -25,7 +25,7 @@ In setup, in Settings and on a phone, one press SHALL lead to the browser's own 
 - **THEN** alerts stay off, and the page says to turn them on again and choose Allow
 
 #### Scenario: A browser that asks quietly
-- **WHEN** Edge or Chrome asks with a crossed-out bell beside the address alone, and tells the page after some seconds that nobody answered
+- **WHEN** Edge or Chrome asks with a crossed-out bell beside the address alone, tells the page within seconds that nobody answered, and takes the bell away after 18 seconds
 - **THEN** the page names that bell
 - **AND** when the person allows notifications there later, alerts turn on and the test alert comes with no further press
 - **AND** a person who comes back when the bell is gone reads that they turn alerts on again, which brings it back
@@ -121,7 +121,7 @@ Where alerts cannot work, the page SHALL say why in plain words and what to do, 
 
 #### Scenario: The browser does not let Dusk work in the background
 - **WHEN** the browser refuses that because it does not trust the certificate of the address, or keeps no data for it
-- **THEN** the page says so and what to do about each, and does not send the person to their internet connection
+- **THEN** the page says that alerts are off, why, and what to do about each, and does not send the person to their internet connection
 
 #### Scenario: The browser does not say what it is signed up with
 - **WHEN** the browser gives no answer to that question
