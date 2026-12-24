@@ -1,0 +1,218 @@
+import type { ComponentProps } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NOW, ago, answer, detailOf, group, pill, place, pull, row, task, waitsOn } from '@/lib/__tests__/work-builders';
+import type { WorkstreamsAnswer } from '@/lib/types';
+import { LoosePanel } from '../LoosePanel';
+import { WorkItems } from '../WorkItems';
+import { WorkPanel } from '../WorkPanel';
+import { WorkstreamsPage, forgetWorkPageForTest } from '../WorkstreamsPage';
+
+const nothing = () => {};
+const text = (html: string) => html.replace(/<style.*?<\/style>/gs, '').replace(/<[^>]+>/g, '|').replaceAll('&amp;', '&').replaceAll(/[| ]*\|[| ]*/g, '|');
+
+function page(of: WorkstreamsAnswer, more: Partial<ComponentProps<typeof WorkstreamsPage>> = {}) {
+  const work = { answer: of, round: 1, failed: false, reading: false, checking: false, asking: false, again: nothing, checkNow: nothing, sort: nothing };
+  return renderToStaticMarkup(<WorkstreamsPage work={work} commit={{ current: null }} workspaceFilter="all" nowMs={NOW} {...more} />);
+}
+const rowOf = (html: string, id: string) => text(html.slice(html.indexOf(`data-work-row="${id}"`)).split('</article>')[0]);
+const panelOf = (props: Partial<ComponentProps<typeof WorkPanel>> & Pick<ComponentProps<typeof WorkPanel>, 'row'>) =>
+  renderToStaticMarkup(<WorkPanel groupName="Northwind" detail={detailOf(props.row)} failed={false} onRetry={nothing} nowMs={NOW} {...props} />);
+
+const groups = [group('north', 'Northwind', { loose: { tasks: 120, pullRequests: 125 } }), group('harbor', 'Harbor Studio'), group('old', 'Old projects', { hidden: true })];
+const shop = row('shop', 'north', {
+  name: 'Online shop', standing: 'needs_you', status: 'Two reviews wait for you.', next: { text: 'Review the checkout', url: 'https://example.com/pull/214' },
+  waitsOn: ['Theo', 'Tamara'], asks: 2, askCards: ['card-1', 'card-2'], movedAt: ago(3),
+});
+const some = answer(groups, [
+  shop, row('stores', 'north', { name: 'Store finder', standing: 'quiet' }), row('prices', 'north', { name: 'Price list', standing: 'quiet' }),
+  row('security', 'harbor', { name: 'Security', pinned: true }),
+  row('talk', 'harbor', { name: 'Talk in Lisbon', places: [], status: null, counts: { threads: 4, tasks: 0, pullRequests: 0 }, movedAt: ago(3) }),
+]);
+
+beforeEach(forgetWorkPageForTest);
+
+describe('the list', () => {
+  it('says how a workstream stands, what comes next, and both people it waits on in full', () => {
+    const html = rowOf(page(some), 'shop');
+    expect(html).toContain('|Online shop|');
+    expect(html).toContain('|Needs you|');
+    expect(html).toContain('|Two reviews wait for you.|Next|Review the checkout|');
+    // Theo and Tamara start with the same letter
+    expect(html).toContain('|Th|Ta|Waits on Theo and Tamara|');
+    expect(html).toContain('|3h|');
+  });
+
+  it('folds the quiet ones behind one line, and holds many loose things in another', () => {
+    const html = text(page(some));
+    expect(html).toContain('|2 quiet|');
+    expect(html).toContain('Store finder, Price list');
+    expect(html).not.toContain('|Store finder|');
+    expect(html).toContain('|120 tasks and 125 pull requests|');
+  });
+
+  it('puts the group beside a pinned one, which stands outside its own', () => {
+    const html = page(some);
+    expect(rowOf(html, 'security')).toContain('|Moving|·|Harbor Studio|');
+    expect(rowOf(html, 'talk')).not.toContain('Harbor Studio');
+  });
+
+  it('says when one without a place, a task or a pull request last moved', () => {
+    expect(rowOf(page(some), 'talk')).toContain('|Last moved 3 hours ago.|');
+  });
+
+  it('shows the panel of the first one that needs the person, and unfolds nothing', () => {
+    const html = page(some);
+    expect(html).toContain('data-work-panel="shop"');
+    expect(html).not.toContain('data-work-open');
+    expect(html.match(/data-work-chosen=""/g)).toHaveLength(1);
+  });
+
+  it('keeps to the group that the app is set to, and says which groups are hidden', () => {
+    expect(text(page(some))).toContain('|The group Old projects is hidden.|');
+    const one = page(some, { workspaceFilter: 'harbor' });
+    expect(one).not.toContain('Online shop');
+    expect(one).not.toContain('is hidden');
+    const other = answer([...groups, group('empty', 'Fern & Field')], some.workstreams);
+    expect(text(page(other, { workspaceFilter: 'empty', onWorkspaceFilter: nothing }))).toContain('|No work in Fern & Field yet|There is work in your other groups.|See every group|');
+  });
+
+  it('says that a group is hidden only when it is', () => {
+    const gone = [row('past', 'old')];
+    expect(text(page(answer([groups[2]], gone)))).toContain('|Every group is hidden|');
+    expect(text(page(answer([groups[1], groups[2]], gone)))).toContain('|All of your work is hidden|');
+  });
+});
+
+it('has no foot while the only thing in it is being sorted', () => {
+  const visible = answer([groups[1]], [some.workstreams[3]], { unsorted: 3 });
+  expect(page(visible)).toContain('data-work-unsorted="3"');
+  expect(page({ ...visible, finding: { ...visible.finding, state: 'asking' } })).not.toContain('data-work-foot');
+});
+
+describe('what stands above and in place of the list', () => {
+  const told = (finding: Partial<WorkstreamsAnswer['finding']>, tools: Partial<WorkstreamsAnswer['tools']> = {}, list = some) =>
+    text(page({ ...list, finding: { ...list.finding, ...finding }, tools: { ...list.tools, ...tools } }, { onOpenPlan: nothing, onOpenConnectors: nothing }));
+
+  it('says that the work is being sorted, and keeps the list meanwhile', () => {
+    expect(told({ state: 'asking' })).toContain('|Studio Max is sorting your work. Go on, the list changes when it is done.|');
+    expect(told({ state: 'asking' })).toContain('|Online shop|');
+    expect(told({ state: 'done' })).not.toContain('sorting');
+  });
+
+  it('shows the way out when no plan sorted it', () => {
+    expect(told({ state: 'failed', reason: 'no_answer', note: 'Studio Max did not answer.' })).toContain('|Studio Max did not answer. This is the list from before.|Try again|');
+    expect(told({ by: 'rules', reason: 'no_plan', note: 'No plan is chosen, so this is sorted by repository.' })).toContain('|No plan is chosen, so this is sorted by repository.|Choose a plan|');
+    expect(told({ by: 'rules', reason: 'off', note: 'Tidying is off.' })).toContain('|Tidying is off.|Open Settings|');
+  });
+
+  it('names the machines and tools whose work is missing or old', () => {
+    expect(told({ missing: ['Studio Mac', 'Office'] })).toContain('|The threads of Studio Mac and Office have not arrived yet. That work is missing here.|');
+    const html = told({}, { unavailable: ['linear', 'github'], signedOut: ['linear'], unreadable: { plane: 2 } });
+    expect(html).toContain('|Linear waits for a new sign-in. What it shows here may be old.|Sign in|');
+    expect(html).toContain('|GitHub could not be read just now. What it shows here may be old.|');
+    expect(html).toContain('|2 open tasks from Plane could not be read. Open Plane to see them.|');
+  });
+
+  it('shows the first look, and what to do when it found nothing', () => {
+    const none = answer([], []);
+    const first = page({ ...none, finding: { ...none.finding, state: 'reading', by: null } });
+    expect(first).toContain('data-work-first');
+    expect(text(first)).toContain('|Looking through your threads, repositories and projects.|');
+    expect(first).not.toContain('role="tab"');
+    const empty = told({}, { configured: [] }, none);
+    expect(empty).toContain('|No workstreams yet|Start a thread in T3, or connect GitHub, Linear or Plane, and your work comes up here.|');
+    expect(empty).toContain('|Connect a tool|');
+    expect(told({}, {}, none)).not.toContain('Connect a tool');
+  });
+});
+
+describe('the panel', () => {
+  const waits = [
+    { on: 'you', kind: 'review', text: 'Checkout in one step', ref: '#214', since: ago(2), url: 'https://example.com/pull/214' },
+    { on: 'Theo', kind: 'review', text: 'Checkout in one step', ref: '#214', since: ago(2), url: 'https://example.com/pull/214' },
+    { on: 'you', kind: 'late', text: 'Return policy page', ref: 'NW-131', since: '2026-12-22', url: null },
+  ] as const;
+
+  it('puts the own review first and keeps the other person behind it', () => {
+    const html = text(panelOf({ row: shop, detail: detailOf(shop, { waits: [...waits] }), onOpenCard: nothing }));
+    expect(html).toContain('|Waits on you|4|2 questions in Needs you|Answer them there|Review: Checkout in one step|#214 · last moved 2 hours ago|Return policy page|NW-131 · was due on Tuesday|');
+    expect(html).toContain('|You wait for|1|Th|Theo reviews: Checkout in one step|');
+    expect(html).toContain('|Next step|Review the checkout|');
+  });
+
+  it('never says that nothing waits before it has read it', () => {
+    const quiet = row('stores', 'north', { standing: 'quiet' });
+    expect(text(panelOf({ row: quiet, detail: undefined }))).not.toContain('Nothing waits on you.');
+    expect(text(panelOf({ row: quiet }))).toContain('|Nothing waits on you.|');
+    expect(text(panelOf({ row: quiet, detail: undefined, failed: true }))).toContain('|What waits in it could not be read.|Try again|');
+  });
+
+  it('says on a phone too that what it shows is from before', () => {
+    expect(text(panelOf({ row: shop, failed: true, page: true }))).toContain('|This is from before. It could not be read again.|Try again|');
+    expect(text(panelOf({ row: shop, detail: undefined, failed: true, page: true })).match(/Try again/g)).toHaveLength(1);
+  });
+
+  it('shows no place where there is none, and says the last move once', () => {
+    const html = text(panelOf({ row: some.workstreams[4] }));
+    expect(html).not.toContain('Where it lives');
+    expect(html.match(/Last moved/g)).toHaveLength(1);
+  });
+
+  it('shows the first few places of each kind, all on demand, and never claims a whole project for a part of it', () => {
+    const many = Array.from({ length: 15 }, (_, at) => place(`l${at}`, `Project ${at}`, { kind: 'linear', part: { by: 'start', text: 'Shop' }, shared: true }));
+    const html = panelOf({ row: { ...shop, places: [...many, place('r', 'northwind/shop-web')] } });
+    expect(html.match(/data-work-place=/g)).toHaveLength(4);
+    expect(html.indexOf('northwind/shop-web')).toBeLessThan(html.indexOf('Project 0'));
+    expect(text(html)).toContain('|Show all 16|');
+    expect(text(html)).toContain('|Project 0|Tasks that start with “Shop:”|');
+  });
+
+  it('opens no link that is not one to a web page', () => {
+    const html = panelOf({ row: { ...shop, next: { text: 'Go', url: 'javascript:alert(1)' }, places: [place('r', 'x', { url: 'file:///etc' })] } });
+    expect(html).not.toMatch(/href="(javascript|file)/);
+  });
+});
+
+describe('the tasks of an open row', () => {
+  const items = (props: Partial<ComponentProps<typeof WorkItems>>) =>
+    renderToStaticMarkup(<WorkItems inside={undefined} counts={{ threads: 1, tasks: 9, pullRequests: 0 }} failed={false} onRetry={nothing} nowMs={NOW} {...props} />);
+  const tasks = [
+    task('NW-1', 'Gift cards', { stateGroup: 'started', stateName: 'In review', assigneeName: 'Priya Raman', pullRequests: [pull(209, 'Gift cards', [waitsOn('Theo'), pill('review_by_you')])] }),
+    task('NW-2', 'Return policy', { mine: true, dueDate: '2026-12-22' }),
+    task('NW-3', 'Old one', { stateGroup: 'completed', stateName: 'Done' }),
+  ];
+
+  it('shows a task with its state, its people and its pull request, the own review first', () => {
+    const html = text(items({ inside: { tasks, pullRequests: [tasks[0].pullRequests[0], pull(88, 'Newer library')] } }));
+    expect(html).toContain('|NW-1|Gift cards|Review by you|#209|Waits on Theo|#209|In review|PR|Priya Raman|');
+    expect(html).toContain('|NW-2|Return policy|Late since Tuesday|You|');
+    expect(html).toContain('|Pull requests without a task|1|#88|Newer library|Open|');
+    expect(html).toContain('|1 done|');
+    expect(html).not.toContain('|NW-3|');
+  });
+
+  it('shows the first few of many, as many bones as lines, and says when it could not be read', () => {
+    const many = Array.from({ length: 700 }, (_, at) => task(`NW-${at}`, `Task ${at}`));
+    const html = items({ inside: { tasks: many, pullRequests: [] } });
+    expect(html.match(/data-work-task=/g)).toHaveLength(6);
+    expect(text(html)).toContain('|Show all 700|');
+    expect(items({}).match(/data-skeleton-bone/g)).toHaveLength(18);
+    expect(text(items({ failed: true }))).toContain('|The tasks could not be read.|Try again|');
+  });
+});
+
+it('shows what belongs to no workstream in steps, in the order of the server, with a search', () => {
+  const of = group('north', 'Northwind', { loose: { tasks: 120, pullRequests: 125 } });
+  const detail = {
+    ...of, waits: [{ on: 'you', kind: 'review' as const, text: 'Build tools', ref: '#7', since: null, url: null }],
+    tasks: Array.from({ length: 120 }, (_, at) => task(`NW-${at}`, `Task ${at}`)), pullRequests: Array.from({ length: 125 }, (_, at) => pull(at + 1, `Change ${at}`)),
+  };
+  const html = renderToStaticMarkup(<LoosePanel group={of} detail={detail} failed={false} onRetry={vi.fn()} nowMs={NOW} />);
+  expect(html.match(/data-loose-task=/g)).toHaveLength(40);
+  expect(html.indexOf('Task 0<')).toBeLessThan(html.indexOf('Task 1<'));
+  expect(text(html)).toContain('|Show 80 more|');
+  expect(text(html)).toMatch(/Tasks 120.*Pull requests 125/);
+  expect(text(html)).toContain('|Waits on you|1|Review: Build tools|');
+  expect(html).toContain('Search what belongs to no workstream in Northwind');
+});
