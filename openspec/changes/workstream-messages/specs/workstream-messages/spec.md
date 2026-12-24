@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: What Is Certain
-A message SHALL stand under a task or a build for certain only when one of these is so. It names the key of the task as the tracker writes it, or in small letters with a number of three digits or more. It has the address of the task or of the pull request in it. It names the number of the pull request together with its repository. The subject of its mail does one of these. A thread of the workstream wrote it: it is the draft of that thread which the person marked as sent, or a message of the person's with the words of that draft. It is a reminder that Dusk wrote and the person sent. It is the answer that the person wrote in Dusk to a message that is certain. Each message SHALL say which of these it is. What a mail quotes, and what a machine or a program sent, SHALL NOT count.
+A message SHALL stand under a task or a build for certain only when one of these is so. It names the key of the task as the tracker writes it, or in small letters with a number of three digits or more. It has the address of the task or of the pull request in it. It names the number of the pull request together with its repository. The subject of its mail does one of these. A thread of the workstream wrote it: it is the draft of that thread which the person marked as sent, or a message of the person's that begins as that draft does, with six in ten of its letters and at least forty, and was sent in the fourteen days after it. It is a reminder that Dusk wrote and the person sent. It is the answer that the person wrote in Dusk to a message that is certain. Each message SHALL say which of these it is. What a mail quotes, and what a machine or a program sent, SHALL NOT count.
 
 #### Scenario: A key in a chat
 - **WHEN** Theo writes "NW-131 is ready for you" on Slack
@@ -31,7 +31,7 @@ A key or a repository's short name SHALL count for the task or the pull request 
 - **THEN** it stands under no ENG-12
 
 ### Requirement: What Is Proposed
-A message SHALL be proposed for a task or a build only when that waits on somebody, the message is from them or to them and came since then, it stands in the same group or in none, and it speaks of the matter: it shares two telling words with the title, or it says the number, or it speaks of a review while one review waits on that person. A message SHALL be proposed for one matter at most, the one that fits best, and for none when two fit equally well, unless one is the pull request of the other. It SHALL say why it is proposed.
+A message SHALL be proposed for a task or a build only when that waits on somebody, the message is from them or to them and came since then, no border of a group that is kept apart lies between the two, and it speaks of the matter: it shares two telling words with the title, or it says the number, or it speaks of a review while one review waits on that person. A message SHALL be proposed for one matter at most, the one that fits best, and for none when two fit equally well, unless one is the pull request of the other. It SHALL say why it is proposed. As soon as it is certain that a message is about something, nothing SHALL be proposed for it any more.
 
 #### Scenario: Theo speaks of what waits on him
 - **WHEN** the review of "Return policy page" waits on Theo since Monday, and on Tuesday he writes "I look at the return policy tomorrow"
@@ -59,8 +59,23 @@ What stands in the log SHALL stay when the task is done, the pull request has la
 - **WHEN** the person takes a WhatsApp chat out of what Dusk may read
 - **THEN** no line of it is left in the log
 
+### Requirement: The Part Messages
+The panel of a workstream SHALL have a part "Messages" as soon as something was said about what is in it. The panel SHALL NOT begin with it by itself. There SHALL be one heading for a task together with the pull requests for it, and one for each pull request, thread or workstream that stands alone. A message that names a task and a pull request for it SHALL stand under that heading once. Under a heading the messages SHALL stand in the order in which they were written, the last three first of all and the ones before them behind one press, and after them whom the matter waits on. Each message SHALL say who wrote it, on which channel, when, and what. A press on it SHALL open its conversation in Comms. A proposed one SHALL ask whether it is about this, with the reason beside the question. One that the person says no to SHALL leave at once, with a notice that takes it back, and one that the server did not take SHALL come back with the reason.
+
+#### Scenario: A task with its pull request
+- **WHEN** Theo writes "NW-138 is nearly there" on Slack, and a day later mails about pull request 209, which is for NW-138
+- **THEN** both stand under the heading of NW-138, the mail below the message
+
+#### Scenario: Nothing was said
+- **WHEN** nobody said anything about what is in a workstream
+- **THEN** its panel has no part "Messages"
+
+#### Scenario: The person says no
+- **WHEN** the person presses No beside a message and then Undo
+- **THEN** the message asks again whether it is about this
+
 ### Requirement: A Reminder Is A Draft
-For somebody that a task or a build waits on, Dusk SHALL write the draft of a reminder with who, what, since when and the link. The draft SHALL stand in the conversation where the person last wrote to them, and by itself when there is none. It SHALL go the way of every other draft: Dusk SHALL send nothing. Asking again SHALL open the same draft as long as it was not sent or put away.
+For somebody that a task or a build waits on, Dusk SHALL write the draft of a reminder with who, what, since when and the link. The draft SHALL stand in the conversation where the person last wrote to them, and by itself when there is none. It SHALL go the way of every other draft: Dusk SHALL send nothing. Asking again SHALL open the same draft as long as it was not sent or put away. The button for it SHALL stand wherever the panel says that a task or a pull request waits on somebody else.
 
 #### Scenario: Reminding Theo
 - **WHEN** the review of pull request 214 waits on Theo, the person last wrote to him on Slack, and they press "Write a reminder"

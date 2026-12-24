@@ -17,8 +17,9 @@
 
 ## 4. The page
 
-- [ ] 4.1 The messages of one task or build, newest first, three and then all
-- [ ] 4.2 The two answers, the reason and the reminder, on a phone too
+- [ ] 4.1 The part "Messages" of the panel: one heading for each task with its pull requests, the last three messages and then all
+- [ ] 4.2 Yes, no and Undo, the reason, and the way to Comms, on a phone too
+- [ ] 4.3 "Write a reminder" there, under "You wait for" and beside a pull request
 
 ## 5. Before it is done
 
