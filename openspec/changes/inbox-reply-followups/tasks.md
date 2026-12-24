@@ -23,6 +23,7 @@
 - [x] 2.15 Own words that name their ask go out for an ask that T3 no longer returns
 - [x] 2.16 A refused choice comes back with the number of its question after a reload too
 - [x] 2.17 An ask counts from when the agent finished it, so one answered in the middle of its run closes, and one that still waits stays
+- [x] 2.18 Own words go out, with a quote, also while the agent only uses tools in a later run
 
 ## 3. One place, in the browser
 

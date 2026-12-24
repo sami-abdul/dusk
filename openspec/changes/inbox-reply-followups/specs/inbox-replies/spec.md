@@ -103,6 +103,10 @@ A card of a linked machine SHALL have the same reply box, messages and lines as 
 - **WHEN** the agent wrote so much after an ask that T3 no longer returns the message with it, and nobody answered
 - **THEN** the card stays and takes an answer in the person's own words, and that answer goes out once, with a quote of the ask unless the words name the ask themselves
 
+#### Scenario: The agent works for somebody else and says nothing
+- **WHEN** an ask still waits, another agent sent the message that began the next run, and in that run the agent has only used tools, so many that T3 no longer returns the ask
+- **THEN** an answer in the person's own words goes out once, with a quote of the ask
+
 #### Scenario: An approval of an ask that T3 no longer returns
 - **WHEN** the agent wrote so much after an ask that T3 no longer returns the message with it, and a person approves it or takes its default
 - **THEN** nothing is sent, and the card says to look in T3 or to answer in own words
@@ -144,7 +148,7 @@ A card of a linked machine SHALL have the same reply box, messages and lines as 
 - **THEN** nothing is sent, and the card says that replies are not allowed there and where to allow them
 
 ### Requirement: An Ask Counts From When The Agent Finished It
-An agent can ask for something and go on in the same run. An ask of a linked machine SHALL count from when the agent finished writing it, whatever time T3 gives it as the run ends: from when the agent began its next message at the latest. What a person sends after that SHALL answer the ask. What they sent before that, what another agent sends, and what Dusk sent without closing the ask SHALL NOT. When T3 no longer returns an ask, a message that was sent before it and waited for its run to end SHALL NOT show that it was removed.
+An agent can ask for something and go on in the same run. An ask of a linked machine SHALL count from when the agent finished writing it, whatever time T3 gives it as the run ends: from when the agent began its next message at the latest. What a person sends after that SHALL answer the ask. What they sent before that, what another agent sends, and what Dusk sent without closing the ask SHALL NOT. A message that was sent before the ask and waits for its run to end SHALL NOT close the ask either, also when T3 no longer returns the ask itself.
 
 #### Scenario: Asked and answered before Dusk was connected
 - **WHEN** a person answered an ask in T3 while the agent went on, its run has ended since, and Dusk sees the thread for the first time
@@ -158,9 +162,9 @@ An agent can ask for something and go on in the same run. An ask of a linked mac
 - **WHEN** a person answers a card whose ask was answered in T3 in the middle of its run, and Dusk has not heard of it yet
 - **THEN** nothing is sent, and the card says that it was answered there
 
-#### Scenario: A message that waited for the run
-- **WHEN** T3 no longer returns an open ask, and still returns a message that was sent before it and waited for its run to end
-- **THEN** the card stays open
+#### Scenario: A message that waits for the run
+- **WHEN** a run goes on so long after its ask that T3 no longer returns the ask, and T3 still returns messages that were sent before it and wait for that run to end
+- **THEN** the card stays open, and an answer goes out once
 
 #### Scenario: A card from before the update
 - **WHEN** an earlier version kept such a card open although a person had answered in the middle of the run
