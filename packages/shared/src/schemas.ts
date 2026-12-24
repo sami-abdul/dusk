@@ -417,6 +417,7 @@ export const dashboardSnapshotSchema = z.object({
   t3: t3HealthSchema.optional(),
   tidyingFault: tidyingFaultSchema.optional(),
   subscriptions: z.array(subscriptionStatusSchema),
+  environmentProviders: z.array(z.object({ environmentId: z.string() })).optional(),
   trackers: z.array(trackerItemSchema),
   rules: z.array(preferenceRuleSchema),
   recentAudit: z.array(auditEntrySchema),

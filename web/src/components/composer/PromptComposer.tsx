@@ -32,6 +32,7 @@ import {
   notifyNothingSent,
 } from '@/lib/shortcut-guard';
 import { pr11Api } from '@/lib/pr11-api';
+import { useCanReach } from '@/lib/reach';
 import type { ModelEffortSelection, ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, InboxCard, Workstream } from '@/lib/types';
@@ -380,7 +381,13 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
   );
   /** The machine in whose T3 the thread is set, to one of the plans there. Undefined for one that is set on this computer. */
   const machine = workstream && source && source.threadId !== card.threadId ? source.environmentId : undefined;
-  const onMachine = useMachinePlans(true, machine);
+  const reachable = useCanReach();
+  /** What T3 there says of its plans, such as that one is signed out. It says nothing before it is connected. */
+  const newsThere = useMemo(
+    () => JSON.stringify([reachable, snapshot.environmentProviders?.filter(({ environmentId }) => environmentId === machine)]),
+    [reachable, snapshot.environmentProviders, machine]
+  );
+  const onMachine = useMachinePlans(true, machine, newsThere);
   const roomsThere = usePlanRooms(pickerOpen && Boolean(machine), machine);
 
   const catalogEntries = useMemo(() => {

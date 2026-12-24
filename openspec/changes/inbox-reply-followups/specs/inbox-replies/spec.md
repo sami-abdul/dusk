@@ -147,6 +147,10 @@ A card of a linked machine SHALL have the same reply box, decisions, messages an
 - **WHEN** a person sets another effort for a thread that runs in the fast mode, and presses Undo in the notice
 - **THEN** the thread keeps the fast mode both times, and runs on all that was set before, also when nobody had set an effort or T3 no longer lists the model
 
+#### Scenario: A sign-in on the other computer
+- **WHEN** a linked card says that its plan is signed out on that computer, and somebody signs in there while the card is open
+- **THEN** the line goes by itself, and it comes back the same way
+
 #### Scenario: A lane for a linked thread
 - **WHEN** a page asks to change the lane of a linked thread
 - **THEN** nothing changes, and the answer says that it is set in T3, on the computer that runs the thread

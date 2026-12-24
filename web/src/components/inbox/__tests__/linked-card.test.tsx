@@ -642,9 +642,11 @@ describe('an answer to the card of a paired machine', () => {
     expect(page.markup()).not.toContain('data-prompt-composer');
   });
 
+  /** A plan of its machine, as the server lists it. */
+  const plan = (providerId: string, label: string, more: object = {}) => ({ providerId, provider: 'codex', label, status: 'ok',
+    models: [{ id: 'gpt-5.6', options: [{ id: 'reasoningEffort', label: 'Effort', choices: [{ value: 'low', label: 'Low' }, { value: 'high', label: 'High' }] }] }], ...more });
+
   it('names the plan its thread runs on, and sets another in the T3 of its machine', async () => {
-    const plan = (providerId: string, label: string, more: object = {}) => ({ providerId, provider: 'codex', label, status: 'ok',
-      models: [{ id: 'gpt-5.6', options: [{ id: 'reasoningEffort', label: 'Effort', choices: [{ value: 'low', label: 'Low' }, { value: 'high', label: 'High' }] }] }], ...more });
     const talk = read;
     const asked: string[] = [];
     read = (url) => {
@@ -687,6 +689,46 @@ describe('an answer to the card of a paired machine', () => {
       to: '/api/threads/@studio/colours/configure', body: expect.objectContaining({ provider, model: 'gpt-5.6', options: { reasoningEffort } }),
     })));
     expect(shown).toHaveBeenCalledTimes(2);
+  });
+
+  it('has the plan as it stands on its machine, also when that says something new of it', async () => {
+    const talk = read;
+    let asked = 0;
+    let providers: object[] = [];
+    read = (url) => {
+      if (!url.startsWith('/api/providers/')) return talk(url);
+      asked += 1;
+      return json({ providers });
+    };
+    const card = plain();
+    now = card;
+    const workstreams = [{ threadId: '@studio/colours', activeProvider: 'shop', activeModel: 'gpt-5.6' }];
+    const extra = { snapshot: { ...snapshotOf([card]), workstreams, environmentProviders: [] } as unknown as DashboardSnapshot };
+    const page = await open(card, extra);
+    const { render } = PromptComposer as unknown as { render(props: PromptComposerProps, ref: null): ReactNode };
+    let draw = (_: number) => {};
+    const composer = await mount(() => {
+      [, draw] = useState(0);
+      return render(box(page), null);
+    });
+    await settle();
+    /** The next news of every machine, and what the box says of the plan then. */
+    const hear = async (environmentProviders: object[]) => {
+      extra.snapshot = { ...extra.snapshot, environmentProviders } as unknown as DashboardSnapshot;
+      await page.show(card);
+      await act(async () => draw(Math.random()));
+      await settle();
+      return [asked, /aria-label="Shop · gpt-5.6"/.test(composer.markup()), words(composer.markup()).includes('Shop is signed out on Studio')];
+    };
+    const [there, elsewhere] = ['studio', 'attic'].map((environmentId) => (status: string) => ({ environmentId, instanceId: 'shop', auth: { status } }));
+    // Dusk has just started and is not connected to that machine yet, so nobody knows its plans.
+    expect(await hear([])).toEqual([1, false, false]);
+    providers = [plan('shop', 'Shop', { status: 'signed_out' })];
+    expect(await hear([there('unauthenticated'), elsewhere('authenticated')])).toEqual([2, true, true]);
+    // Somebody signs in to it there. News of another machine is none.
+    providers = [plan('shop', 'Shop')];
+    expect(await hear([there('unauthenticated'), elsewhere('unauthenticated')])).toEqual([2, true, true]);
+    expect(await hear([there('authenticated'), elsewhere('unauthenticated')])).toEqual([3, true, false]);
   });
 
   it('can be long, and takes no file to another computer', async () => {

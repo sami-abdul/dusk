@@ -166,13 +166,15 @@ const TRY_CONNECT_AGAIN_MS = 60_000;
 const CONNECT_STATE_MS = 5 * 60_000;
 /** A connection lost this long ago waits long between its tries, so a route that answers starts it anew. */
 const LOST_MS = 10_000;
+/** How much of what a thread ran on is kept for Undo. Its notice is on the page for a few seconds alone. */
+const CHANGES_KEPT = 10;
 
 export class T3HostAdapter {
   readonly manager: RouteManager;
   /** The projects and threads of this machine, an agent's too. They stay while it is away. */
   readonly work = new WorkList();
-  /** The last change from here to what each thread runs on, for a person who takes it back. */
-  private readonly setHere = new Map<string, { from: ModelSelection; to: ModelSelection }>();
+  /** What each thread ran on before a person changed it from here, oldest first, and what it was set to last. */
+  private readonly setHere = new Map<string, ModelSelection[]>();
   /** Since when T3 has refused the pairing without a pause, as far as this run of the server saw, and when it last did. */
   private refusing: { since: number; last: number } | null = null;
   private client?: RpcClient;
@@ -917,7 +919,7 @@ export class T3HostAdapter {
   /**
    * Sets what one of its threads runs on from the next turn, and returns that as T3 has it now. `offers` says whether
    * the plans T3 names have the picked one. T3 leaves older models out of those, so what the thread ran on before the
-   * last change from here goes without it, and comes back with all that was set of it.
+   * last changes from here goes without it, and comes back with all that was set of it.
    */
   async setModel(id: string, picked: PickedPlan, offers: (plans: readonly T3ProviderLimits[]) => boolean): Promise<ModelSelection> {
     const { name } = this.host;
@@ -928,8 +930,10 @@ export class T3HostAdapter {
     const { sentLimits: plans } = this;
     if (!plans) throw offline();
     const now: ModelSelection = { instanceId: row.providerInstanceId, ...row.modelSelection };
-    const last = this.setHere.get(id);
-    const back = last && isDeepStrictEqual(last.to, now) && isPicked(picked, last.from) ? last.from : null;
+    const known = this.setHere.get(id);
+    // Whoever sets it in T3 begins anew.
+    const before = known && isDeepStrictEqual(known.at(-1), now) ? known : [now];
+    const back = before.slice(0, -1).findLast((one) => isPicked(picked, one));
     if (!back && !offers(plans)) throw planGone(name);
     const next = back ?? pickedPlan(picked, now.model === picked.model ? now.options : undefined);
     try {
@@ -941,7 +945,7 @@ export class T3HostAdapter {
         ? new HostError('The agent is at work in this thread. Change the plan or the model when it is done.', 409)
         : new HostError(`T3 on ${name} did not take that. Set it there.`, 502);
     }
-    this.setHere.set(id, { from: now, to: next });
+    this.setHere.set(id, [...before, next].slice(-CHANGES_KEPT));
     return next;
   }
 

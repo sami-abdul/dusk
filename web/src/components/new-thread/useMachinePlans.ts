@@ -7,9 +7,10 @@ let last: Readonly<Record<string, ProviderCatalogEntry[]>> = {};
 
 /**
  * The plans on a machine, read each time a window or a card of it opens and whenever `read` is called, because
- * somebody may sign in there meanwhile. Null until they are known, and empty when they cannot be read.
+ * somebody may sign in there meanwhile. A card that stays open has them read again when its `news` of them is another
+ * one. Null until they are known, and empty when they cannot be read.
  */
-export function useMachinePlans(open: boolean, environmentId: string | undefined): { plans: ProviderCatalogEntry[] | null; read: () => void } {
+export function useMachinePlans(open: boolean, environmentId: string | undefined, news = ''): { plans: ProviderCatalogEntry[] | null; read: () => void } {
   const [known, setKnown] = useState(last);
   const read = useCallback(() => {
     if (!environmentId) return;
@@ -21,6 +22,6 @@ export function useMachinePlans(open: boolean, environmentId: string | undefined
   }, [environmentId]);
   useEffect(() => {
     if (open) read();
-  }, [open, read]);
+  }, [open, read, news]);
   return { plans: environmentId ? known[environmentId] ?? null : null, read };
 }

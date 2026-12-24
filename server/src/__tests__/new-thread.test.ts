@@ -800,6 +800,21 @@ describe('What a thread on another machine runs on', () => {
     expect(shown()).toEqual(['work', 'big', undefined]);
   });
 
+  it('goes back behind several changes, when somebody presses Undo in an older notice', async () => {
+    const fast = { id: 'fastMode', value: true };
+    const { studio, runOn, shown, sent } = await studioWith({ providerInstanceId: 'work', modelSelection: { model: 'last-year', options: [fast] } });
+    await runOn('work', 'big', { options: { effort: 'low' } });
+    await runOn('work', 'big', { options: { effort: 'high' } });
+    expect((await runOn('work', 'last-year')).status).toBe(200);
+    expect(sent().at(-1)).toEqual(['same-thread', { instanceId: 'work', model: 'last-year', options: [fast] }]);
+    // Somebody sets an effort in T3, and then one is set from here. No notice goes back to no effort, but the page may ask for it.
+    studio.update(SHELL, { kind: 'thread.updated', thread: { ...studio.state.shell, modelSelection: { model: 'big', options: [{ id: 'effort', value: 'low' }, fast] } } });
+    await vi.waitFor(() => expect(shown()[1]).toBe('big'), PATIENT);
+    await runOn('work', 'big', { options: { effort: 'high' } });
+    await runOn('work', 'big');
+    expect(sent().at(-1)).toEqual(['same-thread', { instanceId: 'work', model: 'big', options: [fast] }]);
+  });
+
   it('changes its plan only once the agent is done, and says so', async () => {
     const { studio, runOn, shown, sent } = await studioWith({ providerInstanceId: 'work', modelSelection: { model: 'big' }, status: 'running', latestRunId: 'run-9', activeRunId: 'run-9' });
     expect(await runOn('provider', 'model-1')).toEqual({ status: 409, error: 'The agent is at work in this thread. Change the plan or the model when it is done.' });

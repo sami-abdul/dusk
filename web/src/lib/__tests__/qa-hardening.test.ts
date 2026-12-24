@@ -230,6 +230,9 @@ describe('PR #11 QA hardening helpers', () => {
       models: [{ id: 'big', options: [{ id: 'effort', label: 'Effort', choices: [{ value: 'high', label: 'High' }] }] }] };
     const runsOn = { activeProvider: 'claude_work', activeModel: 'big', activeOptions: { contextWindow: '1m' } };
     expect(resolveWorkstreamEffort(runsOn, [plan])).toEqual({ effort: null, effortOptionId: 'effort' });
+    // Nor is it when T3 no longer lists the model. An effort that another agent has its own name for is one.
+    expect(resolveWorkstreamEffort({ ...runsOn, activeModel: 'last-year' }, [plan])).toMatchObject({ effort: null });
+    expect(resolveWorkstreamEffort({ ...runsOn, activeModel: 'last-year', activeOptions: { contextWindow: '1m', variant: 'high' } }, [plan])).toEqual({ effort: 'high', effortOptionId: 'variant' });
   });
 
   it('preserves stored ask when known askMessageId is off-page and keeps closing-block-only asks non-empty', () => {

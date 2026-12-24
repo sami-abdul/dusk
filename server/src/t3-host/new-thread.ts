@@ -1,5 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { T3Project } from '@dusk/shared/types';
 import { readT3Options } from '../actions/t3-dispatch.js';
+import { isEffort } from '../services/provider-catalog.js';
 import { planWindows, type T3ProviderLimits } from './provider-limits.js';
 import type { StartIds } from './reply-ids.js';
 import type { ModelSelection, NewThreadChoices, NewThreadSettings, Project, ShellThread } from './types.js';
@@ -153,18 +155,21 @@ export function launchOf(asked: NewThread, plan: ModelSelection, ids: StartIds, 
 
 const choicesIn = (options: unknown): { id: string; value?: unknown }[] => (Array.isArray(options) ? options.filter((one) => typeof one?.id === 'string') : []);
 
-/** Whether this is the plan and the model a person picked, with all they said of it. */
+/** Whether the page shows this choice of a plan: the effort, and whatever a person picked. */
+const isShown = (id: string, options: object) => isEffort(id) || Object.hasOwn(options, id);
+
+/** Whether this is the plan and the model a person picked, and all the page shows of it is what they picked. */
 export const isPicked = ({ provider, model, options = {} }: PickedPlan, plan: ModelSelection): boolean =>
   plan.instanceId === provider && plan.model === model
-  && Object.entries(options).every(([id, value]) => choicesIn(plan.options).some((one) => one.id === id && one.value === value));
+  && isDeepStrictEqual(Object.fromEntries(choicesIn(plan.options).flatMap(({ id, value }) => (isShown(id, options) ? [[id, value]] : []))), options);
 
 /**
  * The plan a person picked, as T3 names it. T3 puts it in place of all that was set, so `before` is what a thread had on
- * this model: what no page shows of it, such as the fast mode, stays.
+ * this model: what no page shows of it, such as the fast mode, stays. An effort goes when they picked none.
  */
 export const pickedPlan = ({ provider, model, options = {} }: PickedPlan, before?: unknown): ModelSelection => ({
   instanceId: provider, model, options: [
-    ...choicesIn(before).filter(({ id }) => !Object.hasOwn(options, id)),
+    ...choicesIn(before).filter(({ id }) => !isShown(id, options)),
     ...Object.entries(options).map(([id, value]) => ({ id, value })),
   ],
 });

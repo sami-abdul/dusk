@@ -120,9 +120,9 @@ export function resolveWorkstreamEffort(
         return { effort: val.trim(), effortOptionId: key };
       }
     }
-    // Where the plan names its effort, another choice, such as the size of the context, is none.
+    // Another choice of the plan, such as the size of the context, is no effort.
     for (const [key, val] of catalogOpt ? [] : Object.entries(opts)) {
-      if (typeof val === 'string' && val.trim()) {
+      if (typeof val === 'string' && EFFORT_LABEL_MAP[val.trim().toLowerCase()]) {
         return { effort: val.trim(), effortOptionId: key };
       }
     }

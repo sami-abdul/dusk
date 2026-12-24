@@ -471,6 +471,8 @@ export interface DashboardSnapshot {
   /** Set while the plan picked for tidying cannot run. */
   tidyingFault?: TidyingFault;
   subscriptions: SubscriptionStatus[];
+  /** What the T3 of each linked machine says of its plans. It changes when somebody signs in there. */
+  environmentProviders?: { environmentId: string }[];
   trackers: TrackerItem[];
   rules: PreferenceRule[];
   recentAudit: AuditEntry[];

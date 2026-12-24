@@ -798,6 +798,8 @@ export function resolveProviderHomePath(config: Config, providerInstanceId: stri
 }
 
 const KNOWN_EFFORT_KEYS = new Set(['effort', 'reasoningEffort', 'thought_level']);
+/** Whether a choice of a model is its effort. */
+export const isEffort = (id: string): boolean => KNOWN_EFFORT_KEYS.has(id);
 const KNOWN_EFFORT_VALUES = new Set([
   'auto',
   'low',

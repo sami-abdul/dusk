@@ -1318,7 +1318,7 @@ export class EnvironmentAggregator {
     // The history reader lists the projects of this computer alone, and a thread starts in those through the `t3` command.
     const projects = [...(active && !local?.startsThreads ? base.projects : []),
       ...filterItemsByVisibleWorkspaces(this.projects(), hiddenWorkspaceIds)];
-    // The machines' lists ride along for the browser. They are not part of the stored snapshot type.
+    // The machines' lists ride along for the browser. The stored snapshot has none of them.
     const result = {
       ...base, counts, contextVisibility, cards: [...cards, ...added], workstreams: [...workstreams, ...streams],
       activeRunsByThread, projects,
