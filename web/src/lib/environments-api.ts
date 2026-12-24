@@ -19,13 +19,18 @@ export function saidByServer(err: unknown): string {
   return err instanceof ApiError && err.isServerJsonError ? err.message : `${BRAND.name} did not answer. Try again.`;
 }
 
+const T3_WEB = 'https://app.t3.codes';
+
 export function openThread(link: string, source: unknown) {
   if ((source as Partial<Source>).linkOut !== 'web') return link;
   const parts = /^t3-thread:\/\/v2\/([^/]+)\/(.+)$/.exec(link);
   if (!parts) return link;
   const encode = (id: string) => encodeURIComponent(id).replaceAll('.', '%2E');
-  return 'https://app.t3.codes/threads/' + encode(parts[1]) + '/' + encode(parts[2]);
+  return T3_WEB + '/threads/' + encode(parts[1]) + '/' + encode(parts[2]);
 }
+
+/** T3's own page on the web for the plans of a machine, where a person signs in to one. */
+export const plansPage = (environmentId: string) => `${T3_WEB}/settings/providers?environmentId=${encodeURIComponent(environmentId)}`;
 
 /** The ID of the ask a card shows, for a reply to it. A card keeps its own ID when another ask takes it over. */
 export const askKey = (source: Source) => `@${source.environmentId}/${source.threadId}/${source.askId}`;
