@@ -18,6 +18,8 @@ export interface PersonsWords {
   t3At?: string;
   /** What the agent had asked last by then, when it has asked again since. The numbers in these words are the ones of that ask. */
   to?: OpenAsk;
+  /** What the agent had asked last by then, when that is a later ask than the one at hand. The numbers are the ones of that. */
+  after?: OpenAsk;
 }
 
 /** The ask as `closingCard` files it, in both readers of T3. */

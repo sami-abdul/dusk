@@ -504,6 +504,26 @@ describe('A card of a linked computer', () => {
     await inbox.shows(TASKS[0]);
   });
 
+  it.each(['Undo of its moves', 'an answer to one of its items'])('keeps it next to a newer ask after %s', async (what) => {
+    const { t3, inbox, reads, defersAndTypes, now, days, undoMove, press, answered } = await studio(numbered(TASKS), 3);
+    await inbox.shows(TASKS[0]);
+    await defersAndTypes(MOVED.join('\n'));
+    reads.says({}, { moved: TO_TUESDAY });
+    await soon(() => expect(days()).toEqual([TUESDAY, TUESDAY, LAST]));
+    t3.agent(numbered(['Pick a colour', 'Pick a day']));
+    await vi.waitFor(async () => expect((await inbox.linked()).sort()).toEqual([TASKS[0], 'Pick a colour'].sort()), { timeout: 5000 });
+    if (what === 'Undo of its moves') for (const index of [0, 1, 2]) expect(await undoMove(index)).toMatchObject({ status: 200 });
+    else expect(await press(0, 'override')).toMatchObject({ status: 200, allResolved: false });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    t3.agent('One moment.');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect([now().status, answered().map(([number]) => number)]).toEqual(['open', what === 'Undo of its moves' ? [] : [1]]);
+    expect(await inbox.linked()).toHaveLength(2);
+    // What is still open in it is asked once more, so the newer ask takes its place.
+    t3.agent(numbered(['Pick a size', ...TASKS]));
+    await vi.waitFor(() => expect(now().status).toBe('done'), { timeout: 5000 });
+  });
+
   it('opens it again, on the link too, for a question back after the words that closed it', async () => {
     const { t3, inbox, reads, reply, now, answered } = await studio();
     await reply('all of it, I am signed in too', { markDone: false });
