@@ -1,0 +1,180 @@
+/**
+ * Finds the words that a plan points at in a message, and cuts them out of the message itself.
+ *
+ * A plan copies nearly right: another kind of quotation mark, a line break that became a blank, a bold mark left out. So
+ * the search looks past such things, and what is cut always comes from the message, never from the plan.
+ */
+
+/** A place in a message: from the first letter to behind the last one. */
+export interface Span { start: number; end: number }
+
+/** Marks that nobody sees and that hide or turn what stands beside them. */
+const UNSEEN = /[\u00ad\u200b\u200e\u200f\u202a-\u202e\u2060-\u2069\ufeff]/;
+const ALL_UNSEEN = new RegExp(UNSEEN.source, 'g');
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
+
+export const hidesSomething = (text: string): boolean => UNSEEN.test(text);
+export const withoutUnseen = (text: string): string => text.replace(ALL_UNSEEN, '').replace(CONTROL, ' ');
+
+/** What stays of an address when the end of the sentence is taken off it. */
+const LINK = /\bhttps?:\/\/\S*[^\s.,;:!?)\]}'"*_>`]/gi;
+const KEY = /\b[\w-]{32,}\b/g;
+const CUT_MARK = '\n[...]\n';
+
+/**
+ * A message as it goes to the plan, with the way back from each of its letters to the message: keys stay here, a link goes
+ * as its number, and of a long message its start and its end go.
+ */
+export class SentText {
+  text = '';
+  private readonly from: number[] = [];
+  private readonly to: number[] = [];
+
+  constructor(readonly original: string, links: string[], limit: number) {
+    const keep = original.length <= limit ? [[0, original.length]]
+      : [[0, Math.ceil(limit * 0.6)], [original.length - Math.floor(limit * 0.4), original.length]];
+    keep.forEach(([start, end], index) => {
+      if (index > 0) this.mark(CUT_MARK, keep[index - 1][1], start);
+      this.part(start, end, links);
+    });
+  }
+
+  private part(start: number, end: number, links: string[]) {
+    const text = this.original.slice(start, end);
+    const marks = [
+      ...[...text.matchAll(LINK)].map((found) => ({ at: found.index, length: found[0].length, link: found[0] })),
+      ...[...text.matchAll(KEY)].map((found) => ({ at: found.index, length: found[0].length, link: null })),
+    ].sort((a, b) => a.at - b.at || Number(a.link === null) - Number(b.link === null));
+    let done = 0;
+    for (const { at, length, link } of marks) {
+      // A long run of letters inside an address goes with the address.
+      if (at < done) continue;
+      this.letters(start + done, start + at);
+      let words = '[redacted]';
+      if (link !== null) {
+        if (!links.includes(link)) links.push(link);
+        words = `[link ${links.indexOf(link) + 1}]`;
+      }
+      this.mark(words, start + at, start + at + length);
+      done = at + length;
+    }
+    this.letters(start + done, end);
+  }
+
+  private letters(start: number, end: number) {
+    for (let at = start; at < end; at += 1) {
+      this.text += this.original[at];
+      this.from.push(at);
+      this.to.push(at + 1);
+    }
+  }
+
+  private mark(words: string, start: number, end: number) {
+    for (const letter of words) {
+      this.text += letter;
+      this.from.push(start);
+      this.to.push(end);
+    }
+  }
+
+  /** Every place where these words stand in the message. */
+  find(words: string): Span[] {
+    const wanted = loose(readMarks(words)).text;
+    if (!wanted) return [];
+    const { text, at } = (this.searched ??= loose(this.text));
+    const found: Span[] = [];
+    for (let index = text.indexOf(wanted); index >= 0 && found.length < 20; index = text.indexOf(wanted, index + 1)) {
+      found.push({ start: this.from[at[index]], end: this.to[at[index + wanted.length - 1]] });
+    }
+    return found;
+  }
+
+  private searched?: { text: string; at: number[] };
+}
+
+/** `$` and `@` go out as `\u0024` and `\u0040`, and a plan sometimes copies them that way. */
+const readMarks = (words: string) => words.replace(/\\u00(24|40)/gi, (_, code: string) => (code === '24' ? '$' : '@'));
+
+const SAME: Record<string, string> = {
+  '\u2018': "'", '\u2019': "'", '\u201a': "'", '\u201b': "'", '\u201c': '"', '\u201d': '"', '\u201e': '"', '\u201f': '"',
+  '\u00ab': '"', '\u00bb': '"', '\u2010': '-', '\u2011': '-', '\u2012': '-', '\u2013': '-', '\u2014': '-', '\u2212': '-',
+};
+
+/** The words of a text without what a copy often changes, and where each letter of them stood. */
+export function loose(text: string): { text: string; at: number[] } {
+  let words = '';
+  const at: number[] = [];
+  const add = (letters: string, index: number) => {
+    for (const letter of letters) {
+      words += letter;
+      at.push(index);
+    }
+  };
+  let startOfLine = true;
+  for (let index = 0; index < text.length; index += 1) {
+    const letter = text[index];
+    if (letter === '\n' || letter === '\r') startOfLine = true;
+    if (/\s/.test(letter)) {
+      if (words && !words.endsWith(' ')) add(' ', index);
+      continue;
+    }
+    // Marks of a quotation or a heading at the start of a line, and those of bold, slanted and code anywhere.
+    if ((startOfLine && (letter === '>' || letter === '#')) || letter === '*' || letter === '_' || letter === '`' || UNSEEN.test(letter)) continue;
+    startOfLine = false;
+    add(letter === '\u2026' ? '...' : (SAME[letter] ?? letter.toLowerCase()), index);
+  }
+  if (words.endsWith(' ')) {
+    words = words.slice(0, -1);
+    at.pop();
+  }
+  return { text: words, at };
+}
+
+/** The parts of a message that are not the agent's own words: what it quotes line by line, and blocks of code. */
+export function citedParts(text: string): Span[] {
+  const parts: Span[] = [];
+  let fence: string | null = null;
+  let at = 0;
+  for (const line of text.split('\n')) {
+    const mark = /^\s*(`{3,}(?!.*`)|~{3,})/.exec(line)?.[1] ?? null;
+    if (fence !== null || mark || /^\s*>/.test(line)) parts.push({ start: at, end: at + line.length + 1 });
+    if (fence !== null) {
+      if (mark?.startsWith(fence) && line.trim() === mark) fence = null;
+    } else if (mark) fence = mark;
+    at += line.length + 1;
+  }
+  return parts;
+}
+
+export const touches = (one: Span, other: Span): boolean => one.start < other.end && other.start < one.end;
+
+const letterAt = (text: string, index: number) => /[\p{L}\p{N}]/u.test(text[index] ?? '');
+/** Whether these words begin and end with whole words. */
+export const isWhole = (text: string, { start, end }: Span): boolean =>
+  !(letterAt(text, start - 1) && letterAt(text, start)) && !(letterAt(text, end - 1) && letterAt(text, end));
+
+/** Words of a message on one line, without the marks of its format and the quotation marks around them. */
+export function plainWords(text: string): string {
+  let words = withoutUnseen(text).replace(/(^|\n)[ \t]*(?:>[ \t]?)+/g, '$1').replace(/(^|\n)[ \t]*#{1,6}[ \t]+/g, '$1')
+    .replace(/[*`]+|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu, '').replace(/\s+/g, ' ').trim();
+  const around = /^(["'\u2018-\u201f\u00ab])(.+)(["'\u2018-\u201f\u00bb])[.,;:]?$/.exec(words);
+  if (around && !/["\u201c-\u201f\u00ab\u00bb]/.test(around[2])) words = around[2].trim();
+  return words;
+}
+
+/** A longer text as it stands, for somebody to copy: without the marks of a quotation or a block of code around all of it. */
+export function wholeText(text: string): string {
+  let lines = withoutTurns(text).replace(/\r\n?/g, '\n').split('\n').filter((line) => !/^\s*(?:`{3,}|~{3,})\w*\s*$/.test(line));
+  // The first line can start behind its mark.
+  const quoted = lines.slice(1).filter((line) => line.trim());
+  if (quoted.length ? quoted.every((line) => /^\s*>/.test(line)) : /^\s*>/.test(lines[0] ?? '')) lines = lines.map((line) => line.replace(/^\s*>[ \t]?/, ''));
+  return lines.map((line) => line.trimEnd()).join('\n').trim();
+}
+const withoutTurns = (text: string) => text.replace(/[\u00ad\u200b\u202a-\u202e\u2060-\u2069\ufeff]/g, '');
+
+/** Cuts at the end of a word. */
+export function short(text: string, most: number): string {
+  if (text.length <= most) return text;
+  return `${text.slice(0, most - 3).replace(/\s+\S*$/, '')}...`;
+}
