@@ -20,6 +20,7 @@
 
 - [x] 3.1 One command that starts the check, waits, and prints what broke
 - [x] 3.2 A list of what only a person with a Mac can try
+- [x] 3.3 What a run gets from outside is tried again, so that a red answer means a fault
 
 ## 4. A computer without the optional tools
 

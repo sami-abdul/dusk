@@ -39,7 +39,8 @@ export interface OptimisticChatRowsProps {
   /** Optional fixed clock for deterministic SSR/unit tests. */
   nowMs?: number;
   onRetry: (id: string) => void;
-  onEdit: (id: string) => void;
+  /** Puts the words of a message back into the box. Without it there is no Edit. */
+  onEdit?: (id: string) => void;
   onCancelEdit?: () => void;
   onCancelQueued: (id: string) => void;
 }
@@ -201,7 +202,7 @@ export function OptimisticChatRows({
                             Cancel edit
                           </button>
                         )
-                      ) : (
+                      ) : onEdit && (
                         <button
                           type="button"
                           data-edit-queued={item.id}
@@ -290,7 +291,7 @@ export function OptimisticChatRows({
                             Cancel edit
                           </Button>
                         )
-                      ) : (
+                      ) : onEdit && (
                         <Button
                           type="button"
                           size="compact"

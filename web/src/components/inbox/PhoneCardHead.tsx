@@ -11,8 +11,10 @@ import { PRIORITIES, PRIORITY_LABELS, SNOOZE_CHOICES } from './card-actions';
 
 export interface PhoneCardHeadProps {
   title: string;
-  /** Kind and workspace in one small line. The time stands at the question itself. */
+  /** Kind, workspace and machine in one small line. The time stands at the question itself. */
   meta: string;
+  /** The machine cannot be reached now. */
+  stale?: boolean;
   /** What the card asks, in full in the sheet. */
   headline: string;
   level: UrgencyLevel;
@@ -73,7 +75,7 @@ export function ThreadRows({ link, inBrowser, onPick }: { link: ThreadLink | nul
 
 /** The head of a card on a phone: the way back, what it is, Done, and everything else behind More. */
 export function PhoneCardHead({
-  title, meta, headline, level, open, priority, busy, finishing, threadLink, threadInBrowser = null, thread, more, onMore, moreRef, onBack, onDone, onSnooze, onPriority, onHide,
+  title, meta, stale = false, headline, level, open, priority, busy, finishing, threadLink, threadInBrowser = null, thread, more, onMore, moreRef, onBack, onDone, onSnooze, onPriority, onHide,
 }: PhoneCardHeadProps) {
   /** Closes the sheet first, so what the action brings up is not under it. */
   const pick = (act: () => void) => () => {
@@ -102,6 +104,7 @@ export function PhoneCardHead({
         <p data-card-context className="flex min-w-0 items-center gap-1.5 text-[12px] leading-[16px] text-[var(--ink-tertiary)]">
           {open && <SignalMeter level={level} className="h-3" />}
           <span className="truncate">{meta}</span>
+          {stale && <strong className="shrink-0 text-[var(--u-high-ink)]">Out of date</strong>}
         </p>
       </div>
       {open && onDone && (

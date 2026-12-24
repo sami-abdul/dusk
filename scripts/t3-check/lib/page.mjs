@@ -2,8 +2,8 @@
 import path from 'node:path';
 import { CdpClient, openBrowser, sleep } from '../../lib/synthetic-app.mjs';
 
-/** The field for an answer: the composer, or the plain one that a card of a linked machine may have. */
-const FIELD = '[data-prompt-composer] textarea, article label textarea';
+/** The field for an answer: the composer, or the plain one that a card of a linked machine has. */
+const FIELD = '[data-prompt-composer] textarea, [data-linked-reply] textarea';
 const find = (selector) => `document.querySelector(${JSON.stringify(selector)})`;
 /** The link with this name, as a person or a screen reader finds it. */
 const named = (name) => `[...document.querySelectorAll('a')].find((one) => (one.ariaLabel ?? one.textContent).trim() === ${JSON.stringify(name)} && one.getClientRects().length)`;
