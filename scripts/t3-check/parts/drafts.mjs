@@ -30,9 +30,21 @@ const DRAFTS = {
 };
 const draft = (who, body) => `**Draft for ${who}, WhatsApp**\n\n${body}`;
 
+/** The people that one very long message has a draft for each. */
+const LONG = { laptop: ['Ada Brook', 'Finn Harlow', 'Ida Moss'], studio: ['Nils Varga', 'Ruth Calder', 'Owen Pike'] };
+/** Three of these are more than Dusk keeps of one message. */
+const wholeList = (who) => `Hi ${who.split(' ')[0]}, here is the whole list.\n\n${Array.from({ length: 300 }, (_, i) => `${i + 1}. Chapter ${i + 1}, read for ${who}`).join('\n')}`;
+/** A look at a thread brings its newest 75 steps, so a message before all of these is not among them. */
+const WORK = Array.from({ length: 80 }, (_, i) => ({ command: `node check.mjs ${i + 1}`, output: 'fine' }));
+/** The person of a draft that is taken back. */
+const BACK = { laptop: 'Emil Strand', studio: 'Vera Lund' };
+const short = (text) => (text.length > 400 ? `${text.slice(0, 200)} ... ${text.slice(-200)} (${text.length} characters)` : text);
+
 export async function run({ report, rig, scene, out }) {
   if (!(await begin({ report, scene }))) return;
   const page = await Page.open(rig.duskUrl, out);
+  /** What waits for somebody until the end, by person. */
+  const standing = new Map();
 
   /** The drafts for somebody that wait in Comms. */
   const waiting = async (who) => (await rig.dusk('/api/snapshot')).comms
@@ -46,13 +58,13 @@ export async function run({ report, rig, scene, out }) {
       if (JSON.stringify(now) === JSON.stringify(bodies)) return seconds(from);
       await sleep(500);
     } while (seconds(from) < within);
-    throw new Error(`After ${within} s ${now.length} drafts for ${who} wait and not ${bodies.length}: ${JSON.stringify(now)}`);
+    throw new Error(`After ${within} s ${now.length} drafts for ${who} wait and not ${bodies.length}: ${JSON.stringify(now.map(short))}`);
   };
   /** Dusk's answer to a request the page made once already. */
   const again = ({ path, method, body }) => rig.dusk(path, { method, body }).then(() => 'taken', (error) => error.status ?? error.message);
   /** Says that a draft was sent, as the page does it. */
-  const confirm = async (who, more = {}) => {
-    const [one] = await waiting(who);
+  const confirm = async (who, more = {}, drafts = waiting(who)) => {
+    const [one] = await drafts;
     check(one, `No draft for ${who} waits.`);
     return rig.dusk(`/api/comms/${one.id}/confirm`, { method: 'POST', body: {
       action: 'approved_sent', clientRequestId: randomUUID(), expectedBodyHash: createHash('sha256').update(one.fullText).digest('hex'),
@@ -110,6 +122,7 @@ export async function run({ report, rig, scene, out }) {
         const found = await scene.arrivals(`Revise the draft for ${who}: ${change}`);
         check(found.length === 1 && found[0] === id, `${found.length} threads got the change, ${found.filter((one) => one === id).length} times the right one.`);
         await scene.shows(name, 'thread');
+        standing.set(who, better);
       }, { needs: shown(machine, tells) });
 
       await report.point(`What a person writes in T3 after a draft on ${WHERE[machine]} is asked about first`, async () => {
@@ -130,6 +143,29 @@ export async function run({ report, rig, scene, out }) {
         await told(later, 1);
         return 'Said yes to, it went out once';
       }, { needs: shown(machine, tells) });
+
+      await report.point(`The drafts of a very long message on ${WHERE[machine]} each have their own words, and stay when the agent works on`, async () => {
+        const name = `Send the list to ${LONG[machine].join(', ')}`;
+        await scene.add(machine, name, [{ say: LONG[machine].map((who) => draft(who, wholeList(who))).join('\n\n') }, ...WORK, { say: 'All three can go out.' }]);
+        for (const who of LONG[machine]) await waits(who, [wholeList(who)]);
+        await scene.shows(name, 'thread');
+        for (const who of LONG[machine]) standing.set(who, wholeList(who));
+      });
+
+      await report.point(`A draft on ${WHERE[machine]} leaves when a person goes back in T3 to before it, and cannot be marked as sent`, async () => {
+        const who = BACK[machine];
+        const name = `Write to ${who}`;
+        const id = await scene.add(machine, name, [{ say: 'I have two ideas for it.' }]);
+        await rig.message(machine, id, 'Take the first one.', { steps: [{ say: draft(who, 'Hi, do you have a minute today?') }] });
+        await waits(who, ['Hi, do you have a minute today?']);
+        const drafts = await waiting(who);
+        await rig.goBack(machine, id);
+        const took = await waits(who, []);
+        const { status } = await confirm(who, {}, drafts);
+        check(status >= 400 && status < 500, `${APP} answered ${status}.`);
+        await told({ who, name }, 0);
+        return `gone after ${took.toFixed(1)} s, then refused with ${status}`;
+      });
     }
 
     const [, tells] = DRAFTS.studio;
@@ -164,12 +200,14 @@ export async function run({ report, rig, scene, out }) {
     }, { needs: shown('studio', tells) });
 
     await report.point(`Restarted, ${APP} has each draft once`, async () => {
+      for (const [who, body] of standing) await waits(who, [body], 0);
       await scene.stop('dusk');
       await scene.start('dusk');
       await scene.bothConnected();
-      for (const machine of BOTH) await waits(DRAFTS[machine][1].who, [`${DRAFTS[machine][1].body} Today is Tuesday.`]);
+      for (const [who, body] of standing) await waits(who, [body]);
       await sleep(5000);
-      for (const machine of BOTH) await waits(DRAFTS[machine][1].who, [`${DRAFTS[machine][1].body} Today is Tuesday.`], 0);
+      for (const [who, body] of standing) await waits(who, [body], 0);
+      return `${standing.size} drafts`;
     }, { needs: BOTH.map((machine) => shown(machine, DRAFTS[machine][1])) });
 
     if (rig.info.reader) {
