@@ -2,8 +2,9 @@ import { computeQuestionsHash, normalizeRuntimeQuestions, type RuntimeQuestion }
 import { isValidThreadId } from '../actions/t3-dispatch.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
+import { withoutLongRuns } from '../long-texts.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
-import { buildSqlExclusionClauses, cardDeadline, itemDeadline, runT3Sql, SETTLED_THREAD_SQL, withT3KeptReads } from './t3.js';
+import { buildSqlExclusionClauses, cardDeadline, itemDeadline, listedThreadSql, runT3Sql, SETTLED_THREAD_SQL, withT3KeptReads } from './t3.js';
 import { eligibleThread, restoreThreadLinks, safeRequestUrl } from './t3-sign-in-links.js';
 
 export { unmaskThreadLinksViaCli } from './t3-sign-in-links.js';
@@ -53,12 +54,13 @@ export interface RuntimeCollection {
   error: string | null;
 }
 
-const PAGE_SIZE = 200;
+/** With this many rows of its own it fits in one start of the reader with the other reads of a pass. */
+const PAGE_SIZE = 150;
 const REQUEST_TYPES = "('secret_request', 'user_input_request', 'approval_request')";
 const ACTIVE_STATES = "('waiting', 'pending', 'in_progress')";
 
 function text(value: unknown, limit = 4000): string {
-  return typeof value === 'string' ? value.trim().slice(0, limit) : '';
+  return typeof value === 'string' ? withoutLongRuns(value.trim().slice(0, limit)) : '';
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -118,7 +120,7 @@ function redactSecretLabel(input: string, deviceCode?: string | null, url?: stri
     out = out.replace(new RegExp(escaped, 'gi'), '[code redacted]');
   }
   return out
-    .replace(/(?:(?:device|user|verification)?\s*(?:code|enter|use|pair|pin)\s*[:=]?\s*)\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/gi, (m, code) =>
+    .replace(/(?:(?:device|user|verification)\s*|(?<!\s)\s*)(?:code|enter|use|pair|pin)\s*(?:[:=]\s*)?\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/gi, (m, code) =>
       DEVICE_CODE_STOP_WORDS.has(String(code).toUpperCase()) ? m : '[code redacted]'
     )
     .replace(/\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/g, (code) =>
@@ -169,7 +171,7 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
     title: `${threadTitle}: ${summary}`, summary, body,
     recommendedDefault: null,
     ...cardDeadline(request.type === 'approval_request'
-      ? [itemDeadline(request.prompt || request.reason, null, row.created_at)] : items),
+      ? [itemDeadline(text(request.prompt || request.reason), null, row.created_at)] : items),
     askMessageId: null, reversibleDefault: false, items, threadId, threadTitle,
     threadLink: `t3-thread://v2/${config.t3EnvironmentId}/${threadId}`,
     sourceRef: `t3:${threadId}:request:${turnItemId}`, sender: threadTitle, channel: 'T3 Thread',
@@ -230,9 +232,7 @@ export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<R
         AND json_extract(t.payload_json, '$.createdBy') = 'user'
         AND json_extract(t.payload_json, '$.parentThreadId') IS NULL
         AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
-        AND t.thread_id NOT LIKE 'thread:project:%'
-        AND t.thread_id NOT LIKE 'thread:delegated-task:%'
-        AND t.thread_id NOT LIKE 'thread:subagent:%'
+        AND ${listedThreadSql('t.thread_id')}
         ${exclusions}
         AND i.type IN ${REQUEST_TYPES}
         AND i.status IN ${ACTIVE_STATES}

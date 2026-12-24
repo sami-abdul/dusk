@@ -1542,9 +1542,12 @@ const PLANS = [
 
 /** Lets the made-up T3 answer with those plans, as once this device is connected. */
 export function connectPlans(synthetic) {
+  // A plan is offered only when its program is there. This one is never asked anything, and answers nothing.
+  const binaryPath = path.join(synthetic.tmpRoot, 'bin', 'agent');
+  writeExecutable(binaryPath, 'process.exit(1);\n');
   fs.writeFileSync(path.join(synthetic.tmpRoot, 't3', 'userdata', 'settings.json'), JSON.stringify({
     providerInstances: Object.fromEntries(PLANS.map(({ instanceId, driver, displayName }) =>
-      [instanceId, { driver, displayName, config: { homePath: `~/.${instanceId}` } }])),
+      [instanceId, { driver, displayName, config: { homePath: `~/.${instanceId}`, binaryPath } }])),
   }));
   const levels = ['low', 'medium', 'high'].map((id) => ({ id, label: id[0].toUpperCase() + id.slice(1) }));
   synthetic.environments.localProviderLimits = async () => PLANS.map(({ instanceId, driver, displayName, used, model: [id, label] }) => ({
