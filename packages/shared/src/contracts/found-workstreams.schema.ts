@@ -9,7 +9,7 @@ import {
   type WorkGroupMake, type WorkHold,
   type WorkMessage, type WorkMessageChange, type WorkMessagesAnswer, type WorkModule, type WorkPlace, type WorkPlaceMove, type WorkProgress,
   type WorkReminderMade, type WorkReminderMake, type WorkReview, type WorkstreamChange, type WorkstreamDismiss, type WorkstreamMerge,
-  type WorkstreamsAnswer, type WorkstreamsChanged, type WorkstreamsFoundEvent, type WorkstreamsUndo, type WorkstreamWait,
+  type WorkstreamsAnswer, type WorkstreamsChanged, type WorkstreamsFoundEvent, type WorkstreamNeed, type WorkstreamsUndo, type WorkstreamWait,
 } from './found-workstreams.js';
 import { trackerIssueSchema, trackerPullRequestSchema, trackerReadingSchema } from './workstreams.schema.js';
 
@@ -23,12 +23,24 @@ const threadLink = z.string().startsWith('t3-thread://v2/');
 /** What a message or a reminder is about, as `WorkMessage.about` names it. A bare key could be a task of two accounts. */
 const aboutId = longId.regex(/^(?:workstream$|(?:task|thread):[^\s]|pull:https?:\/\/[^\s])/, 'Say which task or build this is about by its ID.');
 
+export const workstreamNeedSchema = z.object({
+  what: z.string(),
+  now: z.boolean(),
+  day: z.string().nullable(),
+  at: z.string().nullable(),
+  is: z.enum(['by', 'from']),
+  card: z.string().nullable(),
+  about: z.string().nullable(),
+  url: z.string().nullable(),
+}) satisfies z.ZodType<WorkstreamNeed>;
+
 export const workGroupSchema = z.object({
   id: z.string(),
   name: z.string(),
   hidden: z.boolean(),
   context: z.string().nullable(),
   loose: z.object({ tasks: count, pullRequests: count }),
+  nextNeeded: workstreamNeedSchema.nullable(),
 }) satisfies z.ZodType<WorkGroup>;
 
 export const workPlaceSchema = z.object({
@@ -75,6 +87,8 @@ export const foundWorkstreamSchema = z.object({
   pinned: z.boolean(),
   backSince: z.string().nullable(),
   standing: z.enum(WORKSTREAM_STANDINGS),
+  apart: z.enum(WORKSTREAM_STANDINGS),
+  nextNeeded: workstreamNeedSchema.nullable(),
   status: z.string().nullable(),
   next: z.object({ text: z.string(), url: z.string().nullable() }).nullable(),
   waitsOn: z.array(z.string()),

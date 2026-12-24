@@ -43,7 +43,9 @@ export function foundWork(nowMs = Date.now()) {
     assigneeName, labels: [], updatedAt: ago(moved), dueDate: due, pullRequests, mine, ...UNTOLD.task,
   });
   const place = (id, kind, name, part = null, shared = Boolean(part)) => ({ id, kind, name, url: `${HOST}/${name.replaceAll(' ', '-')}`, part, shared });
-  const waits = (on, kind, text, ref, since, url) => ({ on, kind, text, ref, since, url: url ?? `${HOST}/${ref}`, about: null });
+  const waits = (on, kind, text, ref, since, url) => ({ on, kind, text, ref, since, url: url ?? `${HOST}/${ref}`, about: kind === 'review' ? `pull:${url}` : `task:${ref.toLowerCase()}` });
+  /** What the person is needed for next, on the day that is so many from today, or on none. */
+  const needed = (what, offset, more = {}) => ({ what, now: false, day: offset === null ? null : day(offset), at: null, is: 'by', card: null, about: null, url: null, ...more });
   /** Something that an agent finished. `report` is what it wrote at the end. */
   const piece = (id, thread, what, look, url, moved, report) => ({
     id, threadId: `thread-${id}`, thread, link: `t3-thread://v2/local/thread-${id}`, machine: 'Studio', what, look, url, at: ago(moved), by: 'plan', report,
@@ -52,7 +54,7 @@ export function foundWork(nowMs = Date.now()) {
     const { tasks = [], pullRequests = [], ...more } = rest;
     const under = tasks.flatMap((one) => one.pullRequests.map((its) => ({ ...its, movedAt: one.updatedAt })));
     return {
-      id, groupId, name, namedBy: 'plan', about, context: null, backSince: null, pinned: false, standing, status,
+      id, groupId, name, namedBy: 'plan', about, context: null, backSince: null, pinned: false, standing, apart: standing === 'needs_you' ? 'moving' : standing, nextNeeded: null, status,
       next: next && { text: next[0], url: next[1] ?? null }, waitsOn: [], asks: 0, askCards: [], places: [], movedAt: ago(moved), waits: [],
       counts: { threads: 2, tasks: tasks.length, pullRequests: under.length + pullRequests.length }, ...UNTOLD.row, ...UNTOLD.detail,
       ...more, tasks, pullRequests: [...under, ...pullRequests.map((one) => ({ movedAt: ago(moved), ...one }))],
@@ -67,7 +69,7 @@ export function foundWork(nowMs = Date.now()) {
   const workstreams = [
     stream('shop', 'northwind', 'Online shop', 'The shop where people order coffee and change their deliveries.', 'needs_you',
       'Two reviews wait for you, and one task is late.', ['Review the checkout in one step', checkout.url], 12 * MINUTE, {
-        asks: 1,
+        asks: 1, nextNeeded: needed('Return policy page', -2, { about: 'task:nw-131' }),
         context: 'The new shop, live since October. Everything about the checkout, the order emails and the product photos belongs here.\n\nPriya and Kofi build it, Theo reviews. The app for the baristas is a project of its own.',
         waits: [
           waits('you', 'review', checkout.title, '#214', ago(2 * HOUR), checkout.url),
@@ -117,7 +119,7 @@ export function foundWork(nowMs = Date.now()) {
 
     stream('relaunch', 'harbor', 'Website relaunch', 'A new website for the architects, in English and German.', 'needs_you',
       'The launch waits for your yes to 12 January.', ['Answer the question about the launch date'], HOUR, {
-        asks: 1, waits: [waits('Elif', 'answer', 'Photos of the harbour house', 'WEB-27', ago(6 * DAY))],
+        asks: 1, apart: 'done', nextNeeded: needed('Is 12 January right for the launch?', null, { now: true }), waits: [waits('Elif', 'answer', 'Photos of the harbour house', 'WEB-27', ago(6 * DAY))],
         finished: [piece('team', 'The team page in German', 'The team page is there in German', 'Read the four short texts, above all the names of the jobs.',
           `${HOST}/harbor-studio/website/pull/58`, HOUR, 'All four texts are in German now, in the tone of the English ones.')],
         places: [place('p8', 'repository', 'harbor-studio/website'), place('p9', 'plane', 'Website')],
@@ -129,6 +131,7 @@ export function foundWork(nowMs = Date.now()) {
       }),
     stream('archive', 'harbor', 'Project archive', 'All buildings since 1998 in one place, with plans and photos.', 'moving',
       '180 of 240 projects are moved over.', ['Check the photos from 2019'], 5 * HOUR, {
+        nextNeeded: needed('Choose the photos for the first page', 4),
         waits: [waits('Noor', 'review', 'Read old plan files', '#12', ago(5 * HOUR), `${HOST}/harbor-studio/archive/pull/12`)],
         places: [place('p10', 'repository', 'harbor-studio/archive')],
         tasks: [task('WEB-19', 'Move the projects from 2019', 'In progress', 'Noor Haddad', 5 * HOUR)],
@@ -146,8 +149,9 @@ export function foundWork(nowMs = Date.now()) {
           task('LUM-91', 'Photos turn sideways', 'To do', 'Jonas Weber', DAY, { priority: 'high' }),
         ],
       }),
-    stream('billing', 'lumen', 'Billing', 'Plans, payments and invoices.', 'needs_you',
-      'One review waits for you. Tests fail on the invoice export.', ['Review the tax numbers on invoices', taxes.url], 3 * HOUR, {
+    stream('billing', 'lumen', 'Billing', 'Plans, payments and invoices.', 'moving',
+      'Tests fail on the invoice export.', ['Repair the export'], 3 * HOUR, {
+        nextNeeded: needed(`Review “${taxes.title}”`, null, { about: `pull:${taxes.url}`, url: taxes.url }),
         waits: [waits('you', 'review', taxes.title, '#77', ago(3 * HOUR), taxes.url)], places: [place('p14', 'repository', 'lumen/billing')],
         tasks: [
           task('LUM-73', 'Tax numbers on invoices', 'In review', 'Mira Olsen', 3 * HOUR, { priority: 'high' }, taxes),
@@ -180,6 +184,7 @@ export function foundWork(nowMs = Date.now()) {
 
     stream('talk', 'personal', 'Talk in Lisbon', 'Forty minutes about small teams, on 16 January.', 'needs_you',
       'The slides are due today, and five are missing.', ['Write the last five slides'], DAY, {
+        nextNeeded: needed('Last five slides', 0, { about: 'task:me-12' }),
         waits: [waits('you', 'due', 'Last five slides', 'ME-12', day(0))], places: [place('p21', 'plane', 'Talks')],
         tasks: [
           task('ME-12', 'Last five slides', 'In progress', 'Alex Kim', DAY, { mine: true, due: day(0), priority: 'high' }),
@@ -194,7 +199,7 @@ export function foundWork(nowMs = Date.now()) {
       pullRequests: [{ ...pull('northwind/tools', 41, 'Newer version of the build tools', 'approved'), movedAt: null }],
     },
   };
-  const group = (id, name, more = {}) => ({ id, name, hidden: false, context: null, ...more });
+  const group = (id, name, more = {}) => ({ id, name, hidden: false, context: null, nextNeeded: null, ...more });
   const gone = (id, name, groupId, why, days, of = null) => ({ id, name, groupId, why, of, at: ago(days * DAY) });
   return {
     groups: [
@@ -224,7 +229,7 @@ class Refused extends Error {
 const RANK = ['needs_you', 'done', 'moving', 'waiting', 'quiet'];
 /** A workstream that holds nothing yet. */
 const bare = () => ({
-  namedBy: 'plan', about: null, context: null, backSince: null, pinned: false, standing: 'quiet', status: 'Nothing is open.', next: null, waitsOn: [],
+  namedBy: 'plan', about: null, context: null, backSince: null, pinned: false, standing: 'quiet', apart: 'quiet', nextNeeded: null, status: 'Nothing is open.', next: null, waitsOn: [],
   asks: 0, askCards: [], counts: { threads: 0, tasks: 0, pullRequests: 0 }, places: [], waits: [], tasks: [], pullRequests: [], ...UNTOLD.row, ...UNTOLD.detail,
 });
 const shortNote = ({ waits, tasks, pullRequests, modules, builds, older, finishedBefore, finished, ...row }) => ({ ...row, finished: finished.map(unread) });
@@ -251,7 +256,7 @@ export function standInForFinding(Finding, work = foundWork()) {
     if (there?.hidden) refuse('A hidden group has this name. Show it again first.', 409);
     if (there) return there.id;
     const id = `group-${++made}`;
-    now.groups.push({ id, name, hidden: false, context: null });
+    now.groups.push({ id, name, hidden: false, context: null, nextNeeded: null });
     return id;
   };
   /** What the person says about one, unless another window changed it since they began to write. */
@@ -283,6 +288,10 @@ export function standInForFinding(Finding, work = foundWork()) {
     to.asks += from.asks;
     to.pinned ||= from.pinned;
     for (const key of ['threads', 'tasks', 'pullRequests']) to.counts[key] += from.counts[key];
+    if (RANK.indexOf(from.apart) < RANK.indexOf(to.apart)) to.apart = from.apart;
+    // One that waits already stands before a day, and a day before none
+    const first = ({ nextNeeded: need }) => (!need ? '3' : need.now ? '0' : need.day ?? '3');
+    if (first(from) < first(to)) to.nextNeeded = from.nextNeeded;
     if (RANK.indexOf(from.standing) < RANK.indexOf(to.standing)) for (const key of ['standing', 'status', 'next']) to[key] = from[key];
     to.waitsOn = to.standing === 'waiting' ? [...new Set([...to.waitsOn, ...from.waitsOn])] : [];
   };
@@ -352,7 +361,10 @@ export function standInForFinding(Finding, work = foundWork()) {
         const own = one(row.id);
         own.finishedBefore.unshift(unread(own.finished.find((entry) => entry.id === id)));
         own.finished = own.finished.filter((entry) => entry.id !== id);
-        if (own.standing === 'done' && own.finished.length === 0) own.standing = own.tasks.some(({ stateGroup }) => stateGroup === 'started') ? 'moving' : 'quiet';
+        if (own.apart === 'done' && own.finished.length === 0) {
+          own.apart = own.tasks.some(({ stateGroup }) => stateGroup === 'started') ? 'moving' : 'quiet';
+          if (own.standing === 'done') own.standing = own.apart;
+        }
       });
     },
     restore(id) {

@@ -8,10 +8,12 @@ import { useHold } from '@/hooks/useHold';
 import { whenCut } from '@/lib/cut-text';
 import { isNewGroup } from '@/lib/workstreams-changes';
 import type { WorkHit, WorkSection } from '@/lib/workstreams-list';
+import { needWords, whatOf } from '@/lib/workstreams-need';
+import type { WorkstreamNeed } from '@/lib/types';
 import { finishedCardId } from '@/lib/finished-card';
 import { looseLine } from '@/lib/workstreams-words';
 import { NameField } from './NameField';
-import { DotsButton, WorkRow, type LineActs } from './WorkRow';
+import { DotsButton, NeedCell, WorkRow, type LineActs } from './WorkRow';
 import type { LeftWords } from './useWordsBack';
 import type { Chosen } from './useWorkDetails';
 
@@ -30,6 +32,14 @@ function FoldLine({ index, register, icon: Icon = ChevronRight, onPress, childre
     </button>
   );
 }
+
+/** A line of a group, and when it needs the person for something that is in none of its workstreams, at the place where a row says it. */
+const WithNeed = ({ need, nowMs, onNeed, children }: { need: WorkstreamNeed | null; nowMs: number; onNeed: () => void; children: ReactNode }) => (need ? (
+  <div className="work-fold-need">
+    {children}
+    <NeedCell need={needWords(need, nowMs)} onPress={onNeed} />
+  </div>
+) : children);
 
 /** The name of a group. A press shows what the group is about, and the menu changes it. */
 function GroupLine({ index, register, id, name, count, chosen, held, naming, onOpen, onMenu, onNamed, typedName }: LineActs & {
@@ -88,6 +98,7 @@ export interface WorkListProps extends LineActs {
   onOpen: (id: string) => void;
   onFold: (id: string) => void;
   onPulls: (id: string) => void;
+  onNeed: (one: Chosen) => void;
   /** `about` leads to what the group is about and what belongs to no workstream, with the words that a search found there. */
   onOpenGroup: (groupId: string, about?: { words?: string }) => void;
   onNear: (id: string) => void;
@@ -98,9 +109,9 @@ export interface WorkListProps extends LineActs {
 
 const NONE_LEFT: readonly Pick<LeftWords, 'of' | 'sent'>[] = [];
 
-/** The groups with their workstreams. The quiet ones of a group stand behind one line. */
+/** The groups with their workstreams, or the days on which some of them need the person. The quiet ones of a group stand behind one line. */
 export function WorkList({
-  sections, groupName, chosen, held, naming, drags, open, pulls, phone, unfolded, unsent = NONE_LEFT, moving, nowMs, hoverRef, onOpen, onFold, onPulls, onOpenGroup, onNear, onUnfold, onMenu, onNamed, typedName, children,
+  sections, groupName, chosen, held, naming, drags, open, pulls, phone, unfolded, unsent = NONE_LEFT, moving, nowMs, hoverRef, onOpen, onFold, onPulls, onNeed, onOpenGroup, onNear, onUnfold, onMenu, onNamed, typedName, children,
 }: WorkListProps) {
   const hover = useFluidHover(hoverRef, { axis: 'y' });
   /** The line of a group that was pressed. Its name and what belongs to no workstream open the same panel, and one of them is marked. */
@@ -117,7 +128,7 @@ export function WorkList({
     return told ?? (left.length === 0 ? null : left.some(({ sent }) => sent === 'maybe') ? 'unconfirmed' : 'failed');
   };
   let index = 0;
-  const row = (hit: WorkHit, pinned = false) => (
+  const row = (hit: WorkHit, apart = false) => (
     <WorkRow
       key={hit.row.id}
       hit={hit}
@@ -125,7 +136,7 @@ export function WorkList({
       chosen={is(chosen, 'work', hit.row.id)}
       open={phone ? null : open === hit.row.id}
       pulls={pulls && is(chosen, 'work', hit.row.id)}
-      groupName={pinned ? groupName(hit.row.groupId) : null}
+      groupName={apart ? groupName(hit.row.groupId) : null}
       held={is(held, 'work', hit.row.id)}
       naming={is(naming, 'work', hit.row.id)}
       drags={drags}
@@ -135,6 +146,7 @@ export function WorkList({
       onOpen={onOpen}
       onFold={onFold}
       onPulls={onPulls}
+      onNeed={onNeed}
       onNear={onNear}
       onMenu={onMenu}
       onNamed={onNamed}
@@ -146,13 +158,13 @@ export function WorkList({
   return (
     <div ref={hoverRef} {...hover.handlers} data-work-folds={phone ? undefined : ''} className="relative">
       <FluidHoverHighlight hover={hover} hidden={moving} className="rounded-[11px]" />
-      {sections.map(({ id, name, pinned, count, rows, quiet, loose, looseFound, found }) => {
+      {sections.map(({ id, name, kind, standing, count, rows, quiet, loose, looseFound, found, groups, nextNeeded }) => {
         const shown = unfolded.has(id);
         return (
           <section key={id} data-work-group={id} aria-label={name} className="pt-3.5 max-md:pt-3">
             {/* A new group has no ID until the server answers, so nothing can be done with it yet */}
-            {pinned || isNewGroup(id) ? (
-              <div className="work-group">
+            {kind !== 'group' || isNewGroup(id) ? (
+              <div className="work-group" data-work-day={standing ?? undefined}>
                 <h2 className="work-group-name">{name}</h2>
                 <span className="work-group-count">{count}</span>
               </div>
@@ -164,7 +176,15 @@ export function WorkList({
                 <b>Context</b>&ensp;{found}
               </FoldLine>
             )}
-            {rows.map((hit) => row(hit, pinned))}
+            {/* A row that stands outside its group says which one that is */}
+            {rows.map((hit) => row(hit, kind !== 'group'))}
+            {groups.map((group) => (
+              <WithNeed key={group.id} need={group.nextNeeded} nowMs={nowMs} onNeed={() => onNeed({ kind: 'group', id: group.id })}>
+                <FoldLine index={index++} register={hover.registerItem} icon={CircleDashed as typeof ChevronRight} data-work-group-need={group.id} data-work-chosen={is(chosen, 'group', group.id) ? '' : undefined} onPress={() => onNeed({ kind: 'group', id: group.id })}>
+                  <b>{group.name}</b>&ensp;{group.nextNeeded && whatOf(group.nextNeeded)}
+                </FoldLine>
+              </WithNeed>
+            ))}
             {quiet.length > 0 && (
               <Fragment>
                 <FoldLine index={index++} register={hover.registerItem} aria-expanded={shown} data-work-quiet={id} onPress={() => onUnfold(id)}>
@@ -175,16 +195,18 @@ export function WorkList({
               </Fragment>
             )}
             {loose && (
-              <FoldLine
-                index={index++}
-                register={hover.registerItem}
-                icon={CircleDashed as typeof ChevronRight}
-                data-work-loose={id}
-                data-work-chosen={is(chosen, 'group', id) && pressed === 'loose' ? '' : undefined}
-                onPress={() => openGroup('loose', { words: looseFound?.words })(id)}
-              >
-                <b>{looseLine(loose)}</b>&ensp;without a workstream{looseFound && <>&ensp;·&ensp;{looseFound.first.ref} {looseFound.first.text}</>}
-              </FoldLine>
+              <WithNeed need={nextNeeded} nowMs={nowMs} onNeed={() => onNeed({ kind: 'group', id })}>
+                <FoldLine
+                  index={index++}
+                  register={hover.registerItem}
+                  icon={CircleDashed as typeof ChevronRight}
+                  data-work-loose={id}
+                  data-work-chosen={is(chosen, 'group', id) && pressed === 'loose' ? '' : undefined}
+                  onPress={() => openGroup('loose', { words: looseFound?.words })(id)}
+                >
+                  <b>{looseLine(loose)}</b>&ensp;without a workstream{looseFound && <>&ensp;·&ensp;{looseFound.first.ref} {looseFound.first.text}</>}
+                </FoldLine>
+              </WithNeed>
             )}
           </section>
         );

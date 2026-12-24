@@ -1,9 +1,10 @@
 import { BRAND, WORK_NAME_MAX, WORKSTREAM_STANDINGS } from '@dusk/shared';
+import { compareWhenPoints } from '@dusk/shared/when-needed';
 import { capital } from './comms-words';
 import { quoted } from './finished-card';
 import { changeWorkGroup, changeWorkstream, dismissWorkstream, mergeWorkstream, movePlace, restoreWorkstream, seenFinished } from './found-workstreams-api';
 import type {
-  DismissedWorkstream, FinishedWork, FoundWorkstream, WorkGroup, WorkPlace, WorkstreamDismiss, WorkstreamsAnswer, WorkstreamsChanged,
+  DismissedWorkstream, FinishedWork, FoundWorkstream, WorkGroup, WorkPlace, WorkstreamDismiss, WorkstreamsAnswer, WorkstreamsChanged, WorkstreamStanding,
 } from './types';
 import { AGENT_HAS_IT, GOES_ON } from './workstreams-words';
 
@@ -30,18 +31,20 @@ export const withGroup = (id: string, change: Partial<WorkGroup>): WorkEdit => (
 export const intoNewGroup = (id: string, name: string): WorkEdit => (answer) => {
   const there = answer.groups.find((group) => !group.hidden && group.name === name)?.id;
   const own = there ?? (answer.groups.some((group) => group.id === NEW_GROUP) ? `${NEW_GROUP}:${name}` : NEW_GROUP);
-  const group: WorkGroup = { id: own, name, hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 } };
+  const group: WorkGroup = { id: own, name, hidden: false, context: null, loose: { tasks: 0, pullRequests: 0 }, nextNeeded: null };
   return withRow(id, { groupId: own })(there ? answer : { ...answer, groups: [...answer.groups, group] });
 };
 
-const rank = ({ standing }: FoundWorkstream) => WORKSTREAM_STANDINGS.indexOf(standing);
+const rank = (standing: WorkstreamStanding) => WORKSTREAM_STANDINGS.indexOf(standing);
 const later = (a: string | null, b: string | null) => (a === null || (b !== null && b > a) ? b : a);
 
 /** One workstream with everything of the other. The more pressing of the two says where it stands. */
 function joined(row: FoundWorkstream, gone: FoundWorkstream): FoundWorkstream {
-  const { standing, status, next } = rank(gone) < rank(row) ? gone : row;
+  const { standing, status, next } = rank(gone.standing) < rank(row.standing) ? gone : row;
   return {
     ...row, standing, status, next,
+    apart: rank(gone.apart) < rank(row.apart) ? gone.apart : row.apart,
+    nextNeeded: gone.nextNeeded && (!row.nextNeeded || compareWhenPoints(gone.nextNeeded, row.nextNeeded) < 0) ? gone.nextNeeded : row.nextNeeded,
     pinned: row.pinned || gone.pinned,
     waitsOn: standing === 'waiting' ? [...new Set([...row.waitsOn, ...gone.waitsOn])] : [],
     asks: row.asks + gone.asks,
@@ -98,7 +101,8 @@ const withoutPieces = (gone: (id: string) => boolean, then: Pick<FoundWorkstream
     workstreams: answer.workstreams.map((row) => {
       const finished = row.finished.filter(({ id }) => !gone(id));
       if (finished.length === row.finished.length) return row;
-      return { ...row, finished, ...(row.standing === 'done' && finished.length === 0 && then) };
+      if (finished.length > 0 || row.apart !== 'done') return { ...row, finished };
+      return { ...row, finished, apart: then.standing, ...(row.standing === 'done' && then) };
     }),
   };
 };

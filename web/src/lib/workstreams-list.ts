@@ -1,7 +1,9 @@
 import { WORKSTREAM_STANDINGS } from '@dusk/shared';
+import { compareCardWhen, whenBucketRank, type CardWhen, type WhenHeading } from '@dusk/shared/when-needed';
+import { whenOf } from './workstreams-need';
 import type {
   FinishedWork, FoundPullRequest, FoundTask, FoundWorkstream, FoundWorkstreamDetail, ReviewPill, TrackerPullRequest, WorkGroup, WorkPlace,
-  WorkstreamsAnswer, WorkstreamStanding, WorkstreamWait,
+  WorkstreamNeed, WorkstreamsAnswer, WorkstreamStanding, WorkstreamWait,
 } from './types';
 
 /** Which workstreams the page shows, and in which order. No screen, no words. */
@@ -21,23 +23,35 @@ export interface WorkHit {
   found: WorkFound | null;
 }
 
-/** One part of the list: the pinned ones, or a group. */
+/** One with its place: how pressing it is, and the day on which it needs the person. */
+export interface PlacedHit extends WorkHit {
+  level: number;
+  day: WhenHeading;
+}
+
+/** One part of the list: a group, the pinned ones, or a day on which the person is needed. */
 export interface WorkSection {
-  /** The group's ID, or `pinned`. */
+  /** The ID of the group or of the day, or `pinned`. */
   id: string;
   name: string;
-  pinned: boolean;
+  kind: 'group' | 'pinned' | 'day';
+  /** How a day stands. */
+  standing: WhenHeading['standing'] | null;
   /** How many stand in it, the quiet ones too. */
   count: number;
-  rows: WorkHit[];
+  rows: PlacedHit[];
   /** Those that one line stands for until it is pressed. */
-  quiet: WorkHit[];
+  quiet: PlacedHit[];
   /** What belongs to the group and to none of its workstreams. In a search, how much of that has the words. */
   loose: WorkGroup['loose'] | null;
   /** The newest of those that a search found, and the words that it found them by. */
   looseFound: { first: WorkFound; words: string } | null;
   /** The words of a search, where the person wrote them about the group. */
   found: string | null;
+  /** What the group needs the person for in what belongs to none of its workstreams. */
+  nextNeeded: WorkstreamNeed | null;
+  /** On a day: the groups that need the person then for something like that. */
+  groups: WorkGroup[];
 }
 
 export const PINNED = 'pinned';
@@ -46,22 +60,32 @@ export const PINNED = 'pinned';
 export const doneIn = ({ standing, finished }: Pick<FoundWorkstream, 'standing' | 'finished'>): FinishedWork | null => (standing === 'done' ? finished[0] ?? null : null);
 
 const rank = (standing: WorkstreamStanding) => WORKSTREAM_STANDINGS.indexOf(standing);
-/** The one that needs the person first. The server's order stands among equals. */
-const byStanding = (a: WorkHit, b: WorkHit) => rank(a.row.standing) - rank(b.row.standing);
+/** How soon the person has to look at one. What is finished comes right after what needs them today, and before a later day. */
+const LEVELS = ['overdue', 'today', 'done', 'later', 'no_date', 'moving', 'waiting', 'quiet'] as const;
+const QUIET = LEVELS.indexOf('quiet');
+function levelOf({ standing, apart, nextNeeded }: FoundWorkstream, { heading, countsToday }: CardWhen): number {
+  const own = nextNeeded ? apart : standing;
+  return LEVELS.indexOf(countsToday ? heading.standing : own === 'done' ? 'done' : nextNeeded ? heading.standing : own === 'needs_you' ? 'today' : own);
+}
+/** How pressing a whole group is. A day to come does not move it. */
+const pressingAt = (level: number): WorkstreamStanding => {
+  const is = LEVELS[level];
+  return is === 'overdue' || is === 'today' ? 'needs_you' : is === 'later' || is === 'no_date' ? 'moving' : is;
+};
 
 /** Where everything stood when the list was last put in order. */
 export interface WorkOrder {
   /** The place of each group. */
   groups: Map<string, number>;
-  /** The place of each row, how it stood when it got that place, and whether it was among the quiet ones. */
-  rows: Map<string, { at: number; standing: WorkstreamStanding; folded: boolean }>;
+  /** The place of each row, how pressing it was when it got that place, on which day, and whether it was among the quiet ones. */
+  rows: Map<string, { at: number; folded: boolean } & Pick<PlacedHit, 'level' | 'day'>>;
 }
 
 export function orderOf(sections: readonly WorkSection[]): WorkOrder {
-  const rows = sections.flatMap(({ rows: shown, quiet }) => [...shown.map(({ row }) => ({ row, folded: false })), ...quiet.map(({ row }) => ({ row, folded: true }))]);
+  const rows = sections.flatMap(({ rows: shown, quiet }) => [...shown.map((hit) => ({ hit, folded: false })), ...quiet.map((hit) => ({ hit, folded: true }))]);
   return {
     groups: new Map(sections.map(({ id }, at) => [id, at])),
-    rows: new Map(rows.map(({ row: { id, standing }, folded }, at) => [id, { at, standing, folded }])),
+    rows: new Map(rows.map(({ hit: { row, level, day }, folded }, at) => [row.id, { at, level, day, folded }])),
   };
 }
 /**
@@ -73,10 +97,10 @@ export function takeIn(order: WorkOrder, sections: readonly WorkSection[]): void
   let nextRow = Math.max(-1, ...[...order.rows.values()].map(({ at }) => at)) + 1;
   for (const { id, rows, quiet } of sections) {
     if (!order.groups.has(id)) order.groups.set(id, nextGroup++);
-    for (const { row } of [...rows, ...quiet]) {
+    for (const { row, level, day } of [...rows, ...quiet]) {
       const place = order.rows.get(row.id);
-      if (place && !(place.folded && row.standing !== 'quiet')) continue;
-      order.rows.set(row.id, { at: nextRow++, standing: row.standing, folded: quiet.some((hit) => hit.row.id === row.id) });
+      if (place && !(place.folded && level !== QUIET)) continue;
+      order.rows.set(row.id, { at: nextRow++, level, day, folded: quiet.some((hit) => hit.row.id === row.id) });
     }
   }
 }
@@ -95,10 +119,21 @@ export function shownWork({ groups: all, workstreams }: Pick<WorkstreamsAnswer, 
   return { groups, rows: workstreams.filter((row) => ids.has(row.groupId)) };
 }
 
-const inTab = (row: FoundWorkstream, tab: WorkTab) => tab === 'all' || row.standing === tab;
+/** Whether it stands behind the line of the quiet ones, as long as anything else is listed. */
+export const rests = ({ standing, nextNeeded }: Pick<FoundWorkstream, 'standing' | 'nextNeeded'>): boolean => standing === 'quiet' && nextNeeded === null;
 
-export const countWork = (rows: readonly FoundWorkstream[]): Record<WorkTab, number> =>
-  Object.fromEntries(WORK_TABS.map((tab) => [tab, rows.filter((row) => inTab(row, tab)).length])) as Record<WorkTab, number>;
+/** Under "Needs you" stands what needs the person on any day. */
+export const inTab = (row: FoundWorkstream, tab: WorkTab): boolean =>
+  tab === 'all' || row.standing === tab || (tab === 'needs_you' && row.nextNeeded !== null);
+
+/** The numbers of the tabs. The one of "Needs you" is what needs them today, as everywhere else. */
+export function countWork({ groups, rows }: ShownWork, nowMs: number): Record<WorkTab, number> {
+  const its = (tab: WorkTab) => rows.filter((row) => tab === 'all' || row.standing === tab).length;
+  return {
+    all: its('all'), needs_you: its('needs_you') + groups.filter(({ nextNeeded }) => whenOf(nextNeeded, nowMs).countsToday).length,
+    done: its('done'), moving: its('moving'), waiting: its('waiting'),
+  };
+}
 
 /** Letters without their accents, so "cafe" finds "Cafés". */
 const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -154,7 +189,7 @@ function hitFor(row: FoundWorkstream, groupName: string, words: readonly string[
   const wait = doing() ?? doing(row.name, groupName, ...row.waitsOn);
   if (wait) return { row, found: waitFound(wait) };
   const done = doneIn(row);
-  const seen = [row.name, groupName, done ? done.what : row.status, done?.look ?? row.next?.text, ...row.waitsOn];
+  const seen = [row.name, groupName, done ? done.what : row.status, done?.look ?? row.next?.text, row.nextNeeded?.what, ...row.waitsOn];
   if (holds(words, seen)) return { row, found: null };
   const texts = ({ what, look, thread }: FinishedWork) => [what, look, thread];
   const behind = [row.context, row.about, ...row.places.map(({ name }) => name), ...row.finished.flatMap(texts)];
@@ -190,6 +225,8 @@ function looseWith(words: readonly string[], groupName: string, inside: WorkInsi
 export interface ListedWork {
   tab: WorkTab;
   query: string;
+  /** What day it is, on the clock of the person. */
+  nowMs: number;
   /** The tasks and pull requests of a workstream, as far as they are read. */
   inside?: (id: string) => WorkInside | undefined;
   /** Those of a group that belong to none of its workstreams, the newest first. */
@@ -199,56 +236,74 @@ export interface ListedWork {
 }
 
 /** The parts of the page in their order. */
-export function listWork({ groups, rows }: ShownWork, { tab, query, inside, without, order = null }: ListedWork): WorkSection[] {
+export function listWork({ groups, rows }: ShownWork, { tab, query, nowMs, inside, without, order = null }: ListedWork): WorkSection[] {
   const words = searchWords(query);
   const names = new Map(groups.map(({ id, name }) => [id, name]));
-  /** The place a row keeps. Behind the line of the quiet ones it has none to keep, once it is not quiet any more. */
-  const placeOf = (row: FoundWorkstream) => {
-    const place = order?.rows.get(row.id);
-    return place?.folded && row.standing !== 'quiet' ? undefined : place;
-  };
-  const standingOf = (row: FoundWorkstream) => placeOf(row)?.standing ?? row.standing;
-  const inOrder = ({ row: a }: WorkHit, { row: b }: WorkHit) =>
-    rank(standingOf(a)) - rank(standingOf(b)) || (placeOf(a)?.at ?? LAST) - (placeOf(b)?.at ?? LAST);
-  const hits = rows
-    .filter((row) => inTab(row, tab) || placeOf(row) !== undefined)
-    .flatMap((row) => hitFor(row, names.get(row.groupId) ?? '', words, words.length > 0 ? inside?.(row.id) : undefined) ?? []);
   // Somebody who looks for something sees it at once. So does somebody whose whole work rests.
   const whole = tab === 'all' && words.length === 0;
-  const folds = whole && hits.some(({ row }) => row.standing !== 'quiet');
+  const found = rows.flatMap((row) => {
+    const when = whenOf(row.nextNeeded, nowMs);
+    const now = levelOf(row, when);
+    const place = order?.rows.get(row.id);
+    // Behind the line of the quiet ones a row has no place to keep, once it is not quiet any more
+    const kept = place?.folded && now !== QUIET ? undefined : place;
+    if (!inTab(row, tab) && !kept) return [];
+    const hit = hitFor(row, names.get(row.groupId) ?? '', words, words.length > 0 ? inside?.(row.id) : undefined);
+    return hit ? [{ hit: { ...hit, level: kept?.level ?? now, day: kept?.day ?? when.heading }, when, now, at: kept?.at ?? LAST, folded: kept?.folded }] : [];
+  });
+  type Found = (typeof found)[number];
+  const folds = whole && found.some(({ now }) => now !== QUIET);
+  const inOrder = (a: Found, b: Found) => a.hit.level - b.hit.level || a.at - b.at || compareCardWhen(a.when, b.when);
+  const none = { quiet: [], loose: null, looseFound: null, found: null, nextNeeded: null, groups: [] };
+
+  if (tab === 'needs_you') {
+    const days = new Map<string, Pick<WorkSection, 'rows' | 'groups'> & { day: WhenHeading }>();
+    const on = (day: WhenHeading) => {
+      if (!days.has(day.id)) days.set(day.id, { day, rows: [], groups: [] });
+      return days.get(day.id)!;
+    };
+    for (const { hit } of [...found].sort((a, b) => a.at - b.at || compareCardWhen(a.when, b.when))) on(hit.day).rows.push(hit);
+    for (const group of groups) {
+      if (group.nextNeeded && holds(words, [group.name, group.nextNeeded.what])) on(whenOf(group.nextNeeded, nowMs).heading).groups.push(group);
+    }
+    return [...days.values()]
+      .sort((a, b) => whenBucketRank(a.day.kind) - whenBucketRank(b.day.kind) || a.day.id.localeCompare(b.day.id))
+      .map(({ day, ...its }) => ({ ...none, ...its, id: day.id, name: day.label, kind: 'day', standing: day.standing, count: its.rows.length + its.groups.length }));
+  }
 
   const sections = groups.flatMap((group): WorkSection[] => {
-    const own = hits.filter(({ row }) => row.groupId === group.id && !row.pinned).sort(inOrder);
+    const own = found.filter(({ hit: { row } }) => row.groupId === group.id && !row.pinned).sort(inOrder);
     const searched = tab === 'all' && words.length > 0;
     // What was read of it can be from before the last of it went to a workstream
     const some = group.loose.tasks + group.loose.pullRequests > 0;
     const { loose, looseFound } = searched && some ? looseWith(words, group.name, without?.(group.id)) : { loose: whole && some ? group.loose : null, looseFound: null };
-    const found = searched && group.context && holds(words, [group.context]) ? partWith(words, group.context) : null;
-    if (own.length === 0 && !loose && !found) return [];
-    const quiet = own.filter(({ row }) => placeOf(row)?.folded ?? (folds && row.standing === 'quiet'));
+    const context = searched && group.context && holds(words, [group.context]) ? partWith(words, group.context) : null;
+    if (own.length === 0 && !loose && !context) return [];
+    const isQuiet = ({ folded, now }: Found) => folded ?? (folds && now === QUIET);
     return [{
-      id: group.id, name: group.name, pinned: false, count: own.length, rows: own.filter((hit) => !quiet.includes(hit)), quiet, loose, looseFound, found,
+      id: group.id, name: group.name, kind: 'group', standing: null, count: own.length, loose, looseFound, found: context, nextNeeded: loose && group.nextNeeded, groups: [],
+      rows: own.filter((one) => !isQuiet(one)).map(({ hit }) => hit), quiet: own.filter(isQuiet).map(({ hit }) => hit),
     }];
   });
+  const now = new Map(found.map((one) => [one.hit.row.id, one.now]));
   const best = ({ rows: shown, quiet }: WorkSection) =>
-    Math.min(WORKSTREAM_STANDINGS.length, ...[...shown, ...quiet].map(({ row }) => rank(row.standing)));
+    Math.min(WORKSTREAM_STANDINGS.length, ...[...shown, ...quiet].map(({ row }) => rank(pressingAt(now.get(row.id) ?? QUIET))));
   const groupAt = ({ id }: WorkSection) => order?.groups.get(id) ?? LAST;
   sections.sort((a, b) => groupAt(a) - groupAt(b) || best(a) - best(b));
 
-  const pinned = hits.filter(({ row }) => row.pinned).sort(inOrder);
-  return pinned.length === 0 ? sections : [
-    { id: PINNED, name: 'Pinned', pinned: true, count: pinned.length, rows: pinned, quiet: [], loose: null, looseFound: null, found: null }, ...sections,
-  ];
+  const pinned = found.filter(({ hit }) => hit.row.pinned).sort(inOrder).map(({ hit }) => hit);
+  return pinned.length === 0 ? sections : [{ ...none, id: PINNED, name: 'Pinned', kind: 'pinned', standing: null, count: pinned.length, rows: pinned }, ...sections];
 }
 
 /** The rows as they stand on the page, with the folded ones where their fold is open. */
 export const rowsInOrder = (sections: readonly WorkSection[], unfolded: ReadonlySet<string>): FoundWorkstream[] =>
   sections.flatMap(({ id, rows, quiet }) => [...rows, ...(unfolded.has(id) ? quiet : [])].map(({ row }) => row));
 
-/** The one to show when nobody chose: the first that needs the person, or else the most pressing one. */
-export function firstToShow(sections: readonly WorkSection[]): string | null {
-  const hits = sections.flatMap(({ rows, quiet }) => [...rows, ...quiet]);
-  return [...hits].sort(byStanding)[0]?.row.id ?? null;
+/** The one to show when nobody chose: the one that needs the person first, or else the most pressing one. */
+export function firstToShow(sections: readonly WorkSection[], nowMs: number): string | null {
+  const hits = sections.flatMap(({ rows, quiet }) => [...rows, ...quiet]).map(({ row, level }) => ({ id: row.id, level, when: whenOf(row.nextNeeded, nowMs) }));
+  if (sections[0]?.kind !== 'day') hits.sort((a, b) => a.level - b.level || compareCardWhen(a.when, b.when));
+  return hits[0]?.id ?? null;
 }
 
 // ---- What a person picks one from ----
@@ -371,14 +426,21 @@ export function contentsOf({ tasks, pullRequests }: WorkInside, today: string, o
 export const PANEL_PARTS = ['needs', 'done', 'pulls', 'about'] as const;
 export type PanelPart = (typeof PANEL_PARTS)[number];
 
-/** How many things there need the person: questions, reviews, and late or due tasks. */
-export const needsIn = ({ asks }: Pick<FoundWorkstream, 'asks'>, detail: Pick<FoundWorkstreamDetail, 'waits'> | undefined) =>
-  asks + (detail?.waits ?? []).filter(({ on }) => on === 'you').length;
+type Waiting = Pick<FoundWorkstreamDetail, 'waits'>;
+const waitsForThem = (detail: Waiting | undefined) => (detail?.waits ?? []).filter(({ on }) => on === 'you');
+
+/** What needs the person next and stands in no question, review or task there, such as a day that an agent named. */
+export const needAlone = ({ nextNeeded: need }: Pick<FoundWorkstream, 'nextNeeded'>, detail: Waiting | undefined): WorkstreamNeed | null =>
+  (need && !need.card && !(need.about && (!detail || waitsForThem(detail).some(({ about }) => about === need.about))) ? need : null);
+
+type Needing = Pick<FoundWorkstream, 'asks' | 'nextNeeded'>;
+/** How many things there need the person: questions, reviews, late or due tasks, and what an agent needs them for on a day to come. */
+export const needsIn = (row: Needing, detail: Waiting | undefined) => row.asks + waitsForThem(detail).length + (needAlone(row, detail) ? 1 : 0);
 
 /** The parts that have something in them. Until it is read, the row knows whether something needs the person. */
-export function partsOf(row: Pick<FoundWorkstream, 'asks' | 'standing' | 'counts' | 'finished'>, detail: Pick<FoundWorkstreamDetail, 'waits'> | undefined): PanelPart[] {
+export function partsOf(row: Needing & Pick<FoundWorkstream, 'standing' | 'counts' | 'finished'>, detail: Waiting | undefined): PanelPart[] {
   const has: Record<PanelPart, boolean> = {
-    needs: needsIn(row, detail) > 0 || (!detail && row.standing === 'needs_you'), done: row.finished.length > 0, pulls: row.counts.pullRequests > 0, about: true,
+    needs: needsIn(row, detail) > 0 || (!detail && (row.standing === 'needs_you' || row.nextNeeded !== null)), done: row.finished.length > 0, pulls: row.counts.pullRequests > 0, about: true,
   };
   return PANEL_PARTS.filter((part) => has[part]);
 }

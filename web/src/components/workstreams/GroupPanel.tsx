@@ -195,7 +195,7 @@ function AboutGroup({ group, context, detail, failed, onRetry, nowMs, sought = n
   );
 }
 
-export interface GroupPanelProps extends AboutGroupProps, Pick<NeedsPartProps, 'nameOf' | 'onLeave'> {
+export interface GroupPanelProps extends AboutGroupProps, Pick<NeedsPartProps, 'nameOf' | 'onLeave' | 'needed'> {
   /** Its name, where the page has no title of its own for it. */
   title?: ReactNode;
   /** The part that was asked for. Without one it begins with what needs the person. */
@@ -211,9 +211,9 @@ export interface GroupPanelProps extends AboutGroupProps, Pick<NeedsPartProps, '
 const NO_CARDS: readonly InboxCard[] = [];
 
 /** Everything about one group: what needs the person in any of its workstreams, and what it is about. */
-export function GroupPanel({ title, part = null, onPart, cards = NO_CARDS, asks = null, more = false, nameOf, onLeave, ...about }: GroupPanelProps) {
+export function GroupPanel({ title, part = null, onPart, cards = NO_CARDS, needed: askedFor, asks = null, more = false, nameOf, onLeave, ...about }: GroupPanelProps) {
   const { group, detail, failed, onRetry, nowMs } = about;
-  const needs = needsIn({ asks: cards.length }, detail);
+  const needs = needsIn({ asks: cards.length, nextNeeded: group.nextNeeded }, detail);
   const needed = useNeeded(needs);
   const parts: PanelPart[] = needs > 0 ? ['needs', 'about'] : ['about'];
   const shown = partShown(parts, part);
@@ -221,7 +221,7 @@ export function GroupPanel({ title, part = null, onPart, cards = NO_CARDS, asks 
     <PanelParts of={group} title={title} parts={parts} counts={{ needs }} shown={shown} onPart={onPart} fills={shown === 'needs' && cards.length > 0}>
       {needed && needs === 0 && part !== 'about' && <NoneLeft rows={more} />}
       {shown === 'needs'
-        ? <NeedsPart of={`group:${group.id}`} cards={cards} asks={asks} nameOf={nameOf} onLeave={onLeave} detail={detail} failed={failed} onRetry={onRetry} nowMs={nowMs} />
+        ? <NeedsPart of={`group:${group.id}`} cards={cards} asks={asks} nameOf={nameOf} onLeave={onLeave} detail={detail} next={group.nextNeeded} needed={askedFor} failed={failed} onRetry={onRetry} nowMs={nowMs} />
         : <AboutGroup {...about} />}
     </PanelParts>
   );

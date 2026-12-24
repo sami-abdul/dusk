@@ -12,7 +12,7 @@ type Detail = Pick<FoundWorkstreamDetail, 'waits' | 'tasks' | 'pullRequests'>;
 const HOUR = 3_600_000;
 const NOTHING: Share = { threads: [], tasks: [], pulls: [] };
 /** A row that an earlier version put away has none of them. */
-const UNTOLD = { finished: [], progress: null, stages: NO_BUILDS } satisfies Partial<FoundWorkstream>;
+const UNTOLD = { apart: 'moving', nextNeeded: null, finished: [], progress: null, stages: NO_BUILDS } satisfies Partial<FoundWorkstream>;
 
 /** The threads of a workstream, each as `<environmentId>:<threadId>`. */
 export const refsOf = ({ one, share }: Listed): string[] => [...new Set([...one.threads, ...share?.threads.map(({ ref }) => ref) ?? []])];

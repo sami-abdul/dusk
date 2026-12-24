@@ -18,7 +18,7 @@ import { cardKeysClaimed, claimCardKeys, isTypingTarget } from '@/lib/key-scope'
 import { useArrived } from '@/lib/outgoing';
 import { spring } from '@/lib/springs';
 import type {
-  ContextVisibilityEntry, DismissedWorkstream, FinishedWork, FoundWorkstream, WorkGroup, WorkPlace, WorkstreamsAnswer,
+  ContextVisibilityEntry, DismissedWorkstream, FinishedWork, FoundWorkstream, WorkGroup, WorkPlace, WorkstreamNeed, WorkstreamsAnswer,
 } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { typedContext } from '@/lib/work-context-typed';
@@ -27,8 +27,9 @@ import {
   answered, describeWork, dismissWork, hideGroup, looksGood, mergeWork, movePlaceInto, moveWork, moveWorkToNewGroup, pinWork, placeAlone, renameWork, restoreWork, type WorkChange,
 } from '@/lib/workstreams-changes';
 import {
-  WORK_TABS, contentsOf, countWork, firstToShow, listWork, orderOf, partShown, partsOf, rowsInOrder, shownWork, takeIn, type PanelPart, type WorkTab,
+  WORK_TABS, contentsOf, countWork, firstToShow, inTab, listWork, orderOf, partShown, partsOf, rests, rowsInOrder, shownWork, takeIn, type PanelPart, type WorkTab,
 } from '@/lib/workstreams-list';
+import { nextLineOf, onTheirClock } from '@/lib/workstreams-need';
 import { counted, lookingWords, todayKey } from '@/lib/workstreams-words';
 import { DismissedList, HiddenGroups } from './AwayList';
 import { waitingIn, waitingOf } from './asks';
@@ -41,13 +42,14 @@ import { WorkItems } from './WorkItems';
 import { WorkList } from './WorkList';
 import { WorkMenu, type OpenMenu, type WorkAct } from './WorkMenu';
 import { WorkNotes } from './WorkNotes';
+import { NextUp } from './NextUp';
 import { PanelTitle, WorkPanel } from './WorkPanel';
 import { FOLD_MS } from './Fold';
 import { FOUND_NAME } from './WorkRow';
 import { WORK_TAB_PREFIX, WorkTitleBar } from './WorkTitleBar';
 import type { Commit, FoundWork } from './useFoundWork';
 import { useFilterBack } from './useFilterBack';
-import { useSteadyOrder } from './useSteadyOrder';
+import { useListClock, useReturns, useSteadyOrder } from './useSteadyOrder';
 import { useWordsBack, type LeftWords } from './useWordsBack';
 import { useWorkBack } from './useWorkBack';
 import { useWorkChanges } from './useWorkChanges';
@@ -139,12 +141,17 @@ export function WorkstreamsPage({
   const { round } = work;
   const changes = useWorkChanges(work, commit);
   const arrivals = useArrived();
-  /** What the person wrote to is with its agent as soon as T3 has the words, before the server's list says so. */
-  const answer = useMemo(() => answered(new Set(arrivals.flatMap(({ piece }) => piece ?? [])))(changes.answer), [changes.answer, arrivals]);
   const layout = useCommsLayout();
   const phone = layout === 'phone';
   const wide = layout === 'wide';
   const listRef = useRef<HTMLDivElement>(null);
+  const returns = useReturns(nowMs);
+  const listMs = useListClock(nowMs, returns, listRef);
+  /** What the person wrote to is with its agent as soon as T3 has the words, before the server's list says so. */
+  const answer = useMemo(() => {
+    const told = answered(new Set(arrivals.flatMap(({ piece }) => piece ?? [])))(changes.answer);
+    return { ...told, workstreams: told.workstreams.map((one) => onTheirClock(one, listMs)) };
+  }, [changes.answer, arrivals, listMs]);
   const hoverRef = useRef<HTMLDivElement>(null);
   const sideRef = useRef<HTMLElement>(null);
   const searchRef = useRef<{ focus: () => void }>(null);
@@ -155,12 +162,15 @@ export function WorkstreamsPage({
   const [query, setQuery] = useState('');
   const [chosen, setChosen] = useState(left.chosen);
   const [asked, setAsked] = useState(left.part);
+  /** What the person pressed "Needs you" for, until the panel has opened it. */
+  const [needed, setNeeded] = useState<Pick<WorkstreamNeed, 'card' | 'about'> | null>(null);
   /** The one whose tasks show under its row. */
   const [open, setOpen] = useState(left.open);
   /** Every way to another one goes through here, so that none of them hides what was typed and is not saved. */
   const choose = useCallback((one: Chosen | null, part = beginsWith(one)) => {
     setChosen(one);
     setAsked(part);
+    setNeeded(null);
   }, []);
   const [quiet, setQuiet] = useState(left.quiet);
   /** The panel where it is not a column: over the page, or a page of its own on a phone. */
@@ -183,7 +193,7 @@ export function WorkstreamsPage({
   const groupId = workspaceFilter === 'all' ? null : workspaceFilter;
   const filterBack = useFilterBack(workspaceFilter, contexts, onWorkspaceFilter);
   const shown = useMemo(() => shownWork(answer, groupId), [answer, groupId]);
-  const counts = useMemo(() => countWork(shown.rows), [shown]);
+  const counts = useMemo(() => countWork(shown, listMs), [shown, listMs]);
   const searched = words.trim() !== '';
   const inside = searched ? details.work : undefined;
   const today = todayKey(nowMs);
@@ -198,11 +208,11 @@ export function WorkstreamsPage({
   ], [shown]);
   const unread = searched ? details.missing(every) : 0;
   const { order, letGo: goHome } = useSteadyOrder(
-    () => orderOf(listWork(shown, { tab, query: words, inside, without })),
+    () => orderOf(listWork(shown, { tab, query: words, nowMs: listMs, inside, without })),
     // While a search is still read, what it finds comes in by the way
-    { of: `${tab} ${groupId} ${words}`, open: (wide || side || looked !== null) && unread === 0, nowMs },
+    { of: `${tab} ${groupId} ${words}`, open: (wide || side || looked !== null) && unread === 0, returns },
   );
-  const sections = useMemo(() => listWork(shown, { tab, query: words, inside, without, order }), [shown, tab, words, inside, without, order]);
+  const sections = useMemo(() => listWork(shown, { tab, query: words, nowMs: listMs, inside, without, order }), [shown, tab, words, listMs, inside, without, order]);
   // What came in since keeps the place that it got, also once it is answered
   useEffect(() => {
     if (order) takeIn(order, sections);
@@ -217,7 +227,7 @@ export function WorkstreamsPage({
 
   const row = chosen?.kind === 'work' ? shown.rows.find(({ id }) => id === chosen.id) : undefined;
   const group = chosen?.kind === 'group' ? shown.groups.find(({ id }) => id === chosen.id) : undefined;
-  const first = row || group || phone ? null : firstToShow(sections);
+  const first = row || group || phone ? null : firstToShow(sections, listMs);
   const current = useMemo<Chosen | null>(() => (row || group ? chosen : first ? { kind: 'work', id: first } : null), [row, group, chosen, first]);
   // The one that is shown stays shown, also when the next answer puts another one first
   useEffect(() => {
@@ -428,7 +438,7 @@ export function WorkstreamsPage({
   const showTab = (next: WorkTab) => {
     setTab(next);
     if (listRef.current) listRef.current.scrollTop = 0;
-    const stays = next === 'all' || row?.standing === next;
+    const stays = next === 'all' || (row && inTab(row, next));
     if (!stays && !phone) {
       choose(null);
       setOpen(null);
@@ -437,7 +447,8 @@ export function WorkstreamsPage({
 
   /** One that was picked in another place still has to come into view. */
   const [arriving, setArriving] = useState(false);
-  useWorkJump(work, { jump, onJumped }, ({ id, groupId: its, standing }) => {
+  useWorkJump(work, { jump, onJumped }, (one) => {
+    const { id, groupId: its } = one;
     // Whatever would leave it out
     if (groupId !== null && its !== groupId) onWorkspaceFilter?.('all');
     setQuery('');
@@ -446,7 +457,7 @@ export function WorkstreamsPage({
     if (!wide) showSide();
     if (phone) return;
     // Among the quiet ones it would stay behind their line
-    if (standing === 'quiet') setQuiet((now) => (now.has(its) ? now : new Set(now).add(its)));
+    if (rests(one)) setQuiet((now) => (now.has(its) ? now : new Set(now).add(its)));
     setArriving(true);
   });
   useEffect(() => {
@@ -624,7 +635,7 @@ export function WorkstreamsPage({
       arrived: ({ workstreams }) => {
         const back = workstreams.find(({ id }) => id === one.id);
         // Among the quiet ones it would come back behind their line
-        if (back?.standing === 'quiet') setQuiet((now) => new Set(now).add(back.groupId));
+        if (back && rests(back)) setQuiet((now) => new Set(now).add(back.groupId));
         if (back && !phone) choose({ kind: 'work', id: one.id });
       },
     });
@@ -676,7 +687,7 @@ export function WorkstreamsPage({
       arrived: (changed) => {
         change.arrived?.(changed);
         // Among the quiet ones it would stand behind their line
-        if (there && changed.workstreams.some(({ id, standing }) => id === changed.made && standing === 'quiet')) setQuiet((now) => new Set(now).add(into.id));
+        if (there && changed.workstreams.some((one) => one.id === changed.made && rests(one))) setQuiet((now) => new Set(now).add(into.id));
       },
       undone: () => {
         if (there) undone?.();
@@ -715,6 +726,13 @@ export function WorkstreamsPage({
       if (into) bring(what.place, into);
     } else if (what.do === 'alone') apart(own, what.place);
   };
+  /** Opens what the person is needed for there next, or what is finished and waits for their look. */
+  const openNeed = (one: Chosen) => {
+    const need = (one.kind === 'work' ? workOf(one.id) : groupOf(one.id))?.nextNeeded ?? null;
+    choose(one, { of: one.id, part: need ? 'needs' : 'done' });
+    setNeeded(need);
+    if (!wide) showSide();
+  };
   /** Goes into the question that is open there, or to the words about what is finished. False when neither waits. */
   const answerIn = (one: Chosen, own: FoundWorkstream | undefined): boolean => {
     if (!held) return false;
@@ -747,10 +765,11 @@ export function WorkstreamsPage({
     return true;
   };
   // The lines of the list are drawn only when their own work changed, so what they call stays the same
-  const lineActs = useRef({ openMenu, rename });
-  lineActs.current = { openMenu, rename };
+  const lineActs = useRef({ openMenu, rename, openNeed });
+  lineActs.current = { openMenu, rename, openNeed };
   const onMenu = useCallback((one: Chosen, at: HTMLElement | Point) => lineActs.current.openMenu(one, at), []);
   const onNamed = useCallback((one: Chosen, name: string | null, byKey: boolean) => lineActs.current.rename(one, name, byKey), []);
+  const onNeed = useCallback((one: Chosen) => lineActs.current.openNeed(one), []);
   useWorkKeys({
     step,
     search: () => searchRef.current?.focus(),
@@ -789,6 +808,8 @@ export function WorkstreamsPage({
   useWorkBack(everyRow, nowMs);
 
   // ---- The parts ----
+  /** The card of what was pressed is open, so another one can be. */
+  const hasOpened = useCallback(() => setNeeded((now) => now && { ...now, card: null }), []);
   const retry = () => current && ask(current);
   const panelName = current?.kind === 'group' ? `About ${group?.name ?? ''}` : panelRow ? `About ${panelRow.name}` : 'About';
   const titleFor = (one: Chosen, name: string, under: string) => (
@@ -809,7 +830,12 @@ export function WorkstreamsPage({
   const contextFor = (one: Chosen, { name, context }: WorkGroup | FoundWorkstream, about?: string | null) => (
     <ContextField {...one} name={name} value={context} about={about} asked={same(writing, one)} onAsked={() => setWriting(null)} onSave={(text, was) => changes.make(describeWork(one.kind, one.id, text, was))} />
   );
-  const questions = { cards: waiting, asks: asks && { ...asks, keysEnabled: asks.keysEnabled && (wide || sideShown) }, onLeave: backToLine };
+  const questions = {
+    cards: waiting,
+    needed: needed?.about,
+    asks: asks && { ...asks, ...(needed?.card && { wanted: needed.card, onWanted: hasOpened }), keysEnabled: asks.keysEnabled && (wide || sideShown) },
+    onLeave: backToLine,
+  };
   /** They wait where their box was, and the row leads there. Without either of them they stand over the list. */
   const inPanel = wide || side ? panelRow?.id : undefined;
   const notesOf = (words: readonly LeftWords[]) => (words.length > 0 ? words.map((one) => <LeftWordsNote key={one.cardId} left={one} onDrop={dropUnsent} />) : null);
@@ -907,6 +933,8 @@ export function WorkstreamsPage({
   const notes = (
     <WorkNotes answer={answer} failed={work.failed} listed={!nothing} onReadAgain={work.again} onSort={work.sort} onOpenPlan={onOpenPlan} onOpenConnectors={onOpenConnectors} />
   );
+  /** It stays in sight while the list scrolls. A phone has no room for that. */
+  const nextUp = !nothing && <NextUp next={nextLineOf(shown, nowMs)} onPress={openNeed} />;
   const unsorted = looking || nothing ? 0 : answer.unsorted;
   // Once nothing is listed the field of the search is gone, so what was typed in it holds nothing back
   const foot = (tab === 'all' || allAway) && (nothing || !searched) && (unsorted > 0 || gone.length > 0 || hiddenGroups.length > 0) && (
@@ -950,6 +978,8 @@ export function WorkstreamsPage({
         panel={phone || wide || !current ? null : { label: panelName, open: sideShown, onPress: () => (sideShown ? closeSide() : showSide()) }}
       />
       <div className="relative flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">
+        {!phone && nextUp}
         <div
           ref={listRef}
           inert={covered}
@@ -961,8 +991,9 @@ export function WorkstreamsPage({
             giveBackRoom(list);
             left = { ...left, scroll: list.scrollTop };
           }}
-          className="work-list relative flex min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pt-1.5 pb-10 max-md:px-1.5"
+          className="work-list relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-2.5 pt-1.5 pb-10 max-md:px-1.5"
         >
+          {phone && nextUp}
           {notes}
           {unsentElsewhere && <div className="mx-0.5 mt-1.5 grid gap-1.5">{unsentElsewhere}</div>}
           {nothing ? looking ? (
@@ -1006,6 +1037,7 @@ export function WorkstreamsPage({
               onOpen={openWork}
               onFold={foldWork}
               onPulls={openPulls}
+              onNeed={onNeed}
               onOpenGroup={openGroup}
               onNear={near}
               onUnfold={unfold}
@@ -1032,6 +1064,7 @@ export function WorkstreamsPage({
             </p>
           )}
           {foot}
+        </div>
         </div>
         {WORK_TABS.map((key, index) => key !== tab && <div key={key} id={`${WORK_TAB_PREFIX}-panel-${index}`} role="tabpanel" aria-labelledby={`${WORK_TAB_PREFIX}-tab-${index}`} hidden />)}
         {wide && !nothing && (

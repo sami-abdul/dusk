@@ -1,3 +1,4 @@
+import type { Needed } from './needed.js';
 import type { TrackerIssue, TrackerPullRequest, TrackerReading } from './workstreams.js';
 
 /**
@@ -18,6 +19,8 @@ export interface WorkGroup {
    * an issue in a repository that several of them share. It stands under the group, never under a guess.
    */
   loose: { tasks: number; pullRequests: number };
+  /** What the person is needed for next in what belongs to none of its workstreams. Null when that is nothing. */
+  nextNeeded: WorkstreamNeed | null;
 }
 
 /**
@@ -79,6 +82,26 @@ export interface WorkstreamWait {
   url: string | null;
   /** The task or the build that waits, as `WorkMessage.about` names it. Null when nobody knows. */
   about: string | null;
+}
+
+/** What a workstream needs the person for next, and when. */
+export interface WorkstreamNeed {
+  /** In one short line, such as "File the grant". */
+  what: string;
+  /** An agent has stopped or a run has failed, so it waits already, whatever its day is. */
+  now: boolean;
+  /** The day, such as "2026-12-29". Null when nobody named one. */
+  day: string | null;
+  /** The moment. Null when only the day is known, and then no page shows a time. */
+  at: string | null;
+  /** Whether they are needed by then, or from then on. */
+  is: Needed['is'];
+  /** The card that asks for it. */
+  card: string | null;
+  /** The task or the pull request that it is about, as `WorkstreamWait.about` names it. */
+  about: string | null;
+  /** Where it opens when neither of the two is there: its tool, or the conversation in T3. */
+  url: string | null;
 }
 
 /**
@@ -156,6 +179,10 @@ export interface FoundWorkstream {
    */
   backSince: string | null;
   standing: WorkstreamStanding;
+  /** How it stands apart from what needs the person. Only a page knows whether that is today on their clock. */
+  apart: WorkstreamStanding;
+  /** Null when nothing there needs the person, on no day. */
+  nextNeeded: WorkstreamNeed | null;
   /** Where it stands, in one line. Null when there is nothing to say. */
   status: string | null;
   /** Null when no task, pull request or ask names a next step. */
