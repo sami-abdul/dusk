@@ -787,7 +787,80 @@ describe('an item that the person moves to another day', { timeout: 60_000 }, ()
     await olderSends('1. It is called.', { from: cardOf(TASKS[0]), waits: false });
     await opens();
     expect(shown()).toContainEqual({ open: [LABEL, BAND], settled: {} });
-    expect(daysOfTasks()).toHaveLength(1);
+    expect(shown()).toContainEqual({ open: TASKS.slice(1), settled: { [TASKS[0]]: 'It is called.' } });
+  });
+
+  it.each([true, false])('gets the answer that the inbox on another computer sent for it, and a newer ask does not, where a plan can read: %s', async (reads) => {
+    await start(TASKS, { reads });
+    const { run } = await sends('Look at the lights too.', { by: 'agent' });
+    const waiting = await sends(MOVED.join('\n'), { waits: true });
+    await sync();
+    await agent.asks(run, TASKS);
+    await queue.begins(waiting);
+    // The newer one has an item of the older one too.
+    await agent.asks(waiting.run, [HALL, MENU, TASKS[0]]);
+    await sync();
+    expect(shown().map((card) => card.open).sort()).toEqual([[HALL, MENU, TASKS[0]], TASKS].sort());
+    // Each inbox puts the same line above the words. Which card they were sent from, only the other one knows.
+    await sends(`[Re: ${TASKS[0]}]\n\n1. Done.\n2. Done.`);
+    await sync();
+    expect(shown()).toContainEqual({ open: [HALL, MENU], settled: { [TASKS[0]]: 'Done.' } });
+    expect(shown()).toContainEqual({ open: [TASKS[2]], settled: { [TASKS[0]]: 'Done.', [TASKS[1]]: 'Done.' } });
+    await sends(`[Re: ${HALL}]\n\n1. Yes, cancel it.\n2. Fish.`);
+    await sync();
+    expect(shown()).toEqual([{ open: [TASKS[2]], settled: { [TASKS[0]]: 'Done.', [TASKS[1]]: 'Done.' } }]);
+  });
+
+  it.each([true, false])('stays when this was off while the agent asked something in plain words and had its answer by number, where a plan can read: %s', async (reads) => {
+    const { waiting } = await meanwhile(() => answers(MOVED.join('\n')));
+    await server.app.close();
+    await queue.begins(waiting);
+    await agent.ends(waiting.run, 'It is all on the list. Two things before I go on:\n\n1. Shall I cancel the hall?\n2. Which menu do you want, fish or meat?');
+    await agent.done((await sends('1. Yes, cancel it.\n2. Fish.')).run);
+    await opens({ reads });
+    expect(days()).toEqual(ALL);
+    expect(shown()).toEqual([{ open: TASKS, settled: {} }]);
+  });
+
+  it.each<[string, string, string | null]>([['asks whether that is fine', 'Move all three to Tuesday, ok?', TUESDAY], ['is given no day by the plan', 'Move all three to Tuesday.', ''],
+    ['is given a day by the plan that is too far away', 'Move all three to Tuesday.', dayIn(500)], ['is not understood by the plan', 'Move all three to Tuesday.', null]])(
+    'stays without a new day when the person %s', async (_what, words, day) => {
+      moves = day === null ? {} : Object.fromEntries(TASKS.map((ask) => [ask, { words: 'Move all three to Tuesday', day }]));
+      const { waiting } = await meanwhile(() => sends(words, { waits: true }));
+      expect(read.map((question) => question.words)).toEqual([words]);
+      await goesOn(waiting);
+      expect(daysOfTasks()).toEqual([NONE]);
+      expect(shown().map((card) => card.open).sort()).toEqual([[HALL], TASKS].sort());
+    });
+
+  it('stays when no plan can read what the person types about something else, and when the agent takes back its last question', async () => {
+    await start(TASKS, { reads: false });
+    const { run } = await sends('Look at the lights too.', { by: 'agent' });
+    const waiting = await sends('Move all three to Tuesday next week.', { waits: true });
+    await agent.done(run);
+    await goesOn(waiting);
+    const says = async (words: string, text: string) => {
+      await agent.ends((await sends(words)).run, text);
+      await sync();
+      expect(daysOfTasks()).toEqual([NONE]);
+      expect(shown()).toContainEqual({ open: TASKS, settled: {} });
+    };
+    await says('Yes, cancel it, and go ahead with the lights.', 'I am on it.\n\nRUNNING\nNeeds operator: none\nDefault: none');
+    await says('Yes, go ahead.', 'The previous question is no longer needed.\n\nDONE\nNeeds operator: none\nDefault: none');
+  });
+
+  it('stays when the agent asks one of the items again alone, and gives way once it asks for all of them', async () => {
+    const venue = 'Which venue? Reply "use the mill" or "use the barn"';
+    const items = [venue, ...TASKS.slice(1)];
+    const { waiting } = await meanwhile(() => answers(MOVED.join('\n')), items);
+    await queue.begins(waiting);
+    await agent.asks(waiting.run, ['It is Tuesday. Reply "use the mill" or "use the barn".']);
+    await sync();
+    expect(shown().map((card) => card.open)).toContainEqual(items);
+    expect(open()).toHaveLength(2);
+    await agent.asks((await sends('Go on.', { by: 'agent' })).run, [...items, HALL]);
+    await sync();
+    expect(shown().filter((card) => card.open.includes(venue))).toEqual([{ open: [...items, HALL], settled: {} }]);
   });
 
   it('is open again without that day when the words never reach the agent, and an answer to it closes the card', async () => {

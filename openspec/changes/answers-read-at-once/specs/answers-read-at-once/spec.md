@@ -108,6 +108,18 @@ An answer that waited for a connection SHALL NOT reach the agent after something
 - **WHEN** a phone without a connection keeps "yes, send it" for twenty minutes, and the person has written "wait until tomorrow" on their computer since
 - **THEN** the older answer is not sent, and the phone shows the newer words and asks the person to look again
 
+### Requirement: Words for One of Several Asks
+An answer from a card SHALL count for the ask of that card. Words in T3 SHALL count for the ask that the line above them names, as every Dusk writes it, and without such a line for what the agent had asked last by then, in closing lines or in plain words. Numbers in the words SHALL be the numbers of that ask. In any other ask the words SHALL settle only an item that is the same there.
+
+#### Scenario: Dusk on another computer
+- **GIVEN** an ask that waits for the day it was moved to, and a newer ask of the same agent
+- **WHEN** the person answers items 1 and 2 of the older one in Dusk on another computer
+- **THEN** items 1 and 2 of the older ask are settled, and the newer ask stays as it is
+
+#### Scenario: A question in plain words
+- **WHEN** the agent asks two things in plain words after an ask, and the person answers them with "1. Yes" and "2. Fish" in T3
+- **THEN** the lines settle nothing in the ask before it
+
 ### Requirement: An Item Moved to Another Day
 When the person's words put an item off to a day that they name or that follows from their words, the item SHALL stay open under that day, with a time only when they named one. Its card SHALL stand in the list where that day puts it, and SHALL NOT look pressing because of what the item was before. An item that earlier words had settled SHALL open again under the day. The item SHALL say "Moved to" and the day, show the words and offer Undo, which gives it its old day back. It SHALL keep its buttons and count as open, and a press on all defaults SHALL leave it out.
 

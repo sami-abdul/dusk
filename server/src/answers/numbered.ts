@@ -1,13 +1,12 @@
 import { proposedDefaultAction } from '@dusk/shared/decision-policy';
-import { namesDay, parseDeadlineToIso } from '../collectors/deadlines.js';
+import { movesAway, namesDay, NUMBERED_LINE } from '@dusk/shared/moves';
+import { parseDeadlineToIso } from '../collectors/deadlines.js';
 import { isExplicitAuthCompletion, isGeneralFollowUp } from '../collectors/t3.js';
 import { personClock, personToday } from '../person-time.js';
 import { DEFERS, extractDecisionProgress, hashDecisionItem, heldUntil, isDecisionItemSensitive, isHold, type DecisionRequestPayload } from '../services/decisions.js';
 import type { InboxCard } from '../types.js';
 import { itemsOf, laterDay, ownWords, safeWords, saysAll, type AskItem } from './question.js';
 
-/** The number of an item, and what the person says of it: "2. no", "2) no", "2: no" or "2 - no". */
-const LINE = /^(\d{1,3})(?:[.):]| [-\u2013\u2014](?= ))(?:\s+|(?=[a-z]))(\S.*)$/i;
 /** Another number begins further on in the line, as in "1. yes 2. no". The day in "Move to Dec 31." does not. */
 const ANOTHER = /(?:^|\s)\d{1,3}[.):](?=\s+\S|[a-z])/i;
 /** More than this in one line is no plain answer. */
@@ -32,16 +31,8 @@ const ASKS_LEAVE = /\b(?:may|shall|should|can|could) (?:i|we)\b.*\?/i;
 const ASKS_THEM = /\b(?:can|could|would|will) you\b|\bplease\b/i;
 /** Says what shall become of something that only the person can do. */
 const ORDERS = /^(?:please )?(?:cancel|drop|forget|leave|remove|do not|don'?t|stop|use|take)\b/i;
-const MOVES = /^(?:please )?(?:move|shift|push|reschedule)\b/i;
-/** The same with a day alone behind it. */
+/** Moves something to a day, and says nothing else. */
 const MOVES_TO = /^(?:please )?(?:move|shift|push|reschedule)(?: (?:it|this|that|these|them|both|all))? (?:to|until|till) (\S.{2,30}?)[\s.!]*$/i;
-
-/**
- * Whether somebody writes that a thing shall move to another day, also in a line with its number. The word rules never take such a
- * message for the answer.
- */
-export const movesAway = (text: string): boolean =>
-  [text.trim(), ...text.split(/\r?\n/).map((line) => line.trim().replace(LINE, '$2'))].some((words) => MOVES.test(words) && namesDay(words));
 
 export interface NumberedAnswers {
   /** By the index of the item, the words that answer it. */
@@ -63,7 +54,7 @@ export interface NumberedAnswers {
 function linesOf(text: string): Map<number, string> | null {
   const lines = new Map<number, string>();
   for (const line of text.split(/\r?\n/).map((one) => one.trim()).filter(Boolean)) {
-    const [, number, words] = LINE.exec(line) ?? [];
+    const [, number, words] = NUMBERED_LINE.exec(line) ?? [];
     if (!number || !isHold(lines.get(Number(number)) ?? DEFERS)) return null;
     lines.set(Number(number), words);
   }
@@ -110,20 +101,28 @@ function exactDay(words: string, writtenAt: string): { day: string; time: string
 }
 
 /**
- * Buttons that go out together with a text in which the person answered items by their numbers. Such a line is an answer like
- * one that they typed on the item itself, and it counts more than a button for the same item, also when it asks something or
- * puts the item off. The text goes out as it is.
+ * Buttons that go out together with a text. A line in it with the number of an item is an answer like one that the person typed on
+ * the item itself, and it counts more than a button for the same item, also when it asks something or puts the item off. Any other
+ * words are read for the items that the buttons leave open. What the person typed on an item to move it to another day is no
+ * answer to it. The text goes out as it is.
  */
-export function withTypedAnswers<Payload extends DecisionRequestPayload>(card: InboxCard, payload: Payload): Payload & Pick<DecisionRequestPayload, 'typed' | 'toRead'> {
-  const said = payload.note && card.items.length ? numberedAnswers(card, payload.note) : null;
-  if (!said) return payload;
+export function withTypedAnswers<Payload extends DecisionRequestPayload>(card: InboxCard, payload: Payload): Payload & Pick<DecisionRequestPayload, 'typed' | 'moved' | 'toRead'> {
+  const note = (payload.note ?? '').trim();
+  const said = note && card.items.length ? numberedAnswers(card, note) : null;
   const changed = new Set(Array.isArray(card.metadata.changedItemIndices) ? card.metadata.changedItemIndices as unknown[] : []);
-  const typed = [...said.settled].filter(([index]) => !changed.has(index));
-  const { revisions } = extractDecisionProgress(card);
+  const typed = [...said?.settled ?? []].filter(([index]) => !changed.has(index));
+  const { items: answered, revisions } = extractDecisionProgress(card);
   const indices = typed.map(([index]) => index);
+  const pressed = payload.decisions.filter(({ index }) => !indices.includes(index) && !said?.leftOpen.includes(index));
+  const moved = pressed.filter(({ choice, overrideText }) => choice === 'override' && movesAway(overrideText ?? '')).map(({ index }) => index);
+  // One that the person puts on Hold without a day, or wants to do first, can get its day from words that move something.
+  const waits = movesAway(note) ? pressed.filter(({ choice, until, awaitOperator }) => (choice === 'hold' && !until) || awaitOperator).map(({ index }) => index) : [];
+  const isOver = new Set([...indices, ...pressed.map(({ index }) => index).filter((index) => !moved.includes(index) && !waits.includes(index))]);
+  const open = card.items.map((_, index) => index).filter((index) => !isOver.has(index));
+  const isRead = moved.length > 0 || (said ? !said.isWhole : note !== '' && open.some((index) => !answered[index]));
   return {
-    ...payload, typed: indices, toRead: !said.isWhole,
-    decisions: [...payload.decisions.filter(({ index }) => !indices.includes(index) && !said.leftOpen.includes(index)), ...typed.map(([index, overrideText]) => ({
+    ...payload, typed: indices, moved, toRead: isRead ? open : [],
+    decisions: [...pressed, ...typed.map(([index, overrideText]) => ({
       index, choice: 'override' as const, overrideText, expectedItemHash: hashDecisionItem(card.items[index]), expectedPriorAnsweredAt: revisions[index] ?? null,
     }))],
   };
