@@ -4157,8 +4157,10 @@ export interface ThreadAskEvalResult {
   timelineLatestMsByDedupKey: ReadonlyMap<string, number>;
   hadMultiAskCycle: boolean;
   latestDoneAt: string | null;
-  /** Drafts the operator answered before a DONE that closed them, also one that says nothing about others. */
+  /** Drafts the operator answered and the agent then closed with a DONE. */
   finishedDraftIds: ReadonlySet<string>;
+  /** Whether a DONE answered a note about a draft. */
+  hadDoneToNote: boolean;
   lastHumanIdx: number;
   lastAuthConfirmIdx: number;
   latestHumanReplyAt: string | null;
@@ -4232,7 +4234,7 @@ export interface DispatchedReplyRecord {
   createdAtMs: number;
   /** For a note about a draft, that it was sent or what should change: the draft. */
   draftId?: string | null;
-  /** For a reply that closed the Inbox card of a draft, in whatever words: the draft. */
+  /** For a reply that closed the Inbox card of a draft, in whatever words: that draft. */
   answeredDraftId?: string | null;
 }
 
@@ -5165,10 +5167,11 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
   let pendingInventoryQuestionIdx = -1;
   let latestDoneAt: string | null = null;
   const notedDraftIds = new Set<string>();
-  /** Drafts whose Inbox card closed with the operator's reply. */
+  /** Drafts whose Inbox card closed with a reply in other words. */
   const answeredDraftIds = new Set<string>();
   const finishedDraftIds = new Set<string>();
   let answersDraftNote = false;
+  let hadDoneToNote = false;
   const holdsUnansweredDraft = (ask: EvaluatedThreadAsk): boolean =>
     extractDraftBlocks(ask.bodyText).map((d) => draftIdFor(threadId, ask.messageId, d))
       .some((id) => !notedDraftIds.has(id) && !answeredDraftIds.has(id));
@@ -5526,8 +5529,10 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
       if (!scopedReply) {
         // A DONE that answers a note about one draft says nothing about a draft the operator has not
         // answered yet: that one still waits, with its ask.
-        if (answersDraftNote) for (const id of notedDraftIds) finishedDraftIds.add(id);
-        else latestDoneAt = msg.created_at;
+        if (answersDraftNote) {
+          for (const id of notedDraftIds) finishedDraftIds.add(id);
+          hadDoneToNote = true;
+        } else latestDoneAt = msg.created_at;
         for (const ask of [...openAsks]) {
           if (canResolveDone(ask, i, msgMs) && !(answersDraftNote && holdsUnansweredDraft(ask))) {
             resolveAsk(ask, msg.created_at);
@@ -5765,6 +5770,7 @@ function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<voi
     hadMultiAskCycle,
     latestDoneAt,
     finishedDraftIds,
+    hadDoneToNote,
     lastHumanIdx,
     lastAuthConfirmIdx,
     latestHumanReplyAt,
@@ -7580,7 +7586,7 @@ async function readT3History(
     // Only flag a truncated message window when older messages were cut off WITHOUT a closing DONE
     // boundary inside the scanned window, so finished long threads do not cause false warnings.
     for (const id of evalResult.finishedDraftIds) finishedDraftIds.add(id);
-    if (hasOlderUnscanned && !latestDoneAtByThread.has(th.thread_id) && evalResult.finishedDraftIds.size === 0) {
+    if (hasOlderUnscanned && !latestDoneAtByThread.has(th.thread_id) && !evalResult.hadDoneToNote) {
       coverage.messageWindowsTruncated++;
     }
 
@@ -7655,9 +7661,9 @@ async function readT3History(
         }
       }
     }
-    // Finished ones too: without them an older version would count as the newest. The store closes them.
+    // A finished draft leaves only now, so that no older version of it counts as the newest.
     for (const draftItem of latestDraftByKey.values()) {
-      draftComms.push(draftItem);
+      if (!evalResult.finishedDraftIds.has(draftItem.id)) draftComms.push(draftItem);
     }
 
     const blockedOnMeSummary: string[] = [];

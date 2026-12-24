@@ -1094,6 +1094,20 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
       expect([state(older.id), state(newer.id)]).toEqual(['archived', 'approved']);
     });
 
+  it('leaves an older draft with another ask that waits, also when its message is not read any more', async () => {
+    say('m-1', 'assistant', DANA);
+    say('m-2', 'assistant', draftText('Dana Reyes', 'WhatsApp', 'Hi Dana, can you bring the keys?', 'Send the second message'));
+    await start();
+    const [keys, venue] = ['m-2', 'm-1'].map((id) => drafts().find((d) => d.sourceMessageId === shaped(id))!.id);
+    expect((await confirm(keys)).statusCode).toBe(200);
+    await sayNow('m-done', DONE);
+    await sync();
+    projection.prepare('DELETE FROM orchestration_v2_projection_messages WHERE message_id = ?').run(shaped('m-1'));
+    touch();
+    await sync();
+    expect([state(venue), state(keys)]).toEqual(['pending_review', 'approved']);
+  });
+
   it('finishes a draft that was answered in other words on its card, once a version with another ask is confirmed', async () => {
     say('m-1', 'assistant', DANA);
     const [first] = await start();
@@ -1106,6 +1120,41 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
     await sayNow('m-done', DONE);
     await sync();
     expect(drafts()).toEqual([]);
+  });
+
+  it.each<[string, (card: string) => void]>([
+    ['its card shows a draft for someone else', (card) => expect(cardOf(draftBy('Slack').id).id).toBe(card)],
+    ['that was weeks ago and its card is gone', (card) => {
+      server.store.db.prepare('UPDATE dispatched_replies SET created_at = ?').run(new Date(Date.now() - 40 * 86_400_000).toISOString());
+      server.store.db.prepare('DELETE FROM cards WHERE id = ?').run(card);
+    }],
+  ])('finishes it too when %s by then', async (_what, later) => {
+    const ask = 'Send the draft';
+    say('m-1', 'assistant', draftText('Dana Reyes', 'WhatsApp', 'Hi Dana, the venue is booked for Friday.', ask));
+    const [first] = await start();
+    const card = cardOf(first.id).id;
+    expect((await onCard(first.id, { message: 'No need, we spoke on the phone.' })).statusCode).toBe(200);
+    await sayNow('m-2', draftText('Lee Park', 'Slack', 'Hi Lee, can you bring the keys?', ask));
+    await sync();
+    later(card);
+    const second = draftBy('Slack').id;
+    expect((await confirm(second)).statusCode).toBe(200);
+    await sayNow('m-done', DONE);
+    await sync();
+    expect([state(first.id), state(second)]).toEqual(['archived', 'approved']);
+  });
+
+  it('keeps a draft whose card was opened again by hand after the answer', async () => {
+    say('m-wa', 'assistant', DANA);
+    say('m-em', 'assistant', MAIL);
+    await start();
+    const [wa, em] = [draftBy('WhatsApp').id, draftBy('Email').id];
+    expect((await onCard(wa, { message: 'Leave this one, I will call.' })).statusCode).toBe(200);
+    expect((await post(`/api/cards/${encodeURIComponent(cardOf(wa).id)}/status`, { status: 'open' })).statusCode).toBe(200);
+    expect((await confirm(em)).statusCode).toBe(200);
+    await sayNow('m-done', DONE);
+    await sync();
+    expect(state(wa)).toBe('pending_review');
   });
 
   it('finishes the drafts that were answered in other words on their cards while another waits', async () => {
@@ -1137,6 +1186,19 @@ describe('a DONE that answers a note', { timeout: 60_000 }, () => {
     await sayNow('m-done', DONE);
     await sync();
     expect([state(wa), state(em), cardOf(em).status]).toEqual(['approved', 'pending_review', 'open']);
+  });
+
+  it('leaves a draft whose card was about a failure that the same message reports', async () => {
+    say('m-wa', 'assistant', `${DANA.split('\n\nNEEDS YOU')[0]}\n\nFAILED\nNeeds operator: Start the import again\nDefault: Leave it`);
+    say('m-em', 'assistant', MAIL);
+    await start();
+    const [wa, em] = [draftBy('WhatsApp').id, draftBy('Email').id];
+    expect(cardOf(wa).kind).toBe('failed_run');
+    expect((await onCard(wa, { message: 'Start it now.' })).statusCode).toBe(200);
+    expect((await confirm(em)).statusCode).toBe(200);
+    await sayNow('m-done', DONE);
+    await sync();
+    expect([state(wa), state(em)]).toEqual(['pending_review', 'approved']);
   });
 
   it('still closes everything when it answers any other message', async () => {
