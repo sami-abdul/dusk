@@ -504,10 +504,25 @@ export class AccountReads {
     this.reroute(id);
     // Cards an earlier version kept under ids without the site become these items' cards first.
     store.adoptLegacyLinkedCards(linked.legacyFingerprints);
+    const waiting = store.listWaitingLinkedComms(id);
+    const scanned = linked.scanned?.get(id);
+    // As with a tracker's rows, a list that nobody can settle holds the cards missing from it for a
+    // while, or the card of something that is done would stay for good.
+    let settled = linked.settledConnectorIds;
+    if (settled.has(id)) delete clocks.incomplete;
+    else if (linked.unsureConnectorIds.has(id)) {
+      const nowMs = Date.parse(nowIso);
+      clocks.incomplete = tick(clocks.incomplete, clockAccount(generation), nowMs);
+      if (lasts(clocks.incomplete, nowMs)) settled = new Set([id]);
+    }
+    // A list that comes in parts cannot say what waits beyond this one, and nothing of an earlier
+    // connection is asked for again. So what it did not reach is missing, as after a disconnect.
+    else if (scanned && waiting.some((item) => item.linkedReply?.generation !== generation)) settled = new Set([id]);
+    // Before the rows of its messages are settled, which closes a card as one that was answered.
+    store.resolveStaleLinkedItems(linked.seenFingerprints, settled, linked.readFrom);
     const comms = linked.comms ?? [];
     const listed = new Set(comms.map((item) => item.id));
-    const scanned = linked.scanned?.get(id);
-    for (const item of store.listWaitingLinkedComms(id)) {
+    for (const item of waiting) {
       if (listed.has(item.id)) continue;
       if (!linked.settledConnectorIds.has(id) && !scanned?.includes(item.conversationKey ?? '') && !scanned?.includes(item.id)) continue;
       const card = store.getCardByFingerprint(item.id);
@@ -520,16 +535,6 @@ export class AccountReads {
     // An archived message, or a reply sent during this read, stays closed on the next one.
     this.fileCards(linked.cards.filter((card) => typeof card.metadata.commsId !== 'string' ||
       store.getCommsById(card.metadata.commsId)?.state === 'needs_reply'));
-    // As with a tracker's rows, a list that nobody can settle holds the cards missing from it for a
-    // while, or the card of something that is done would stay for good.
-    let settled = linked.settledConnectorIds;
-    if (settled.has(id)) delete clocks.incomplete;
-    else if (linked.unsureConnectorIds.has(id)) {
-      const nowMs = Date.parse(nowIso);
-      clocks.incomplete = tick(clocks.incomplete, clockAccount(generation), nowMs);
-      if (lasts(clocks.incomplete, nowMs)) settled = new Set([id]);
-    }
-    store.resolveStaleLinkedItems(linked.seenFingerprints, settled, linked.settledScopes);
   }
 
   /**

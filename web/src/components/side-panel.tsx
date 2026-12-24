@@ -34,6 +34,7 @@ export interface SideLineProps {
   metaTitle?: string;
   late?: boolean;
   onPress?: () => void;
+  /** A page opens in a tab of its own. The address of an app needs none. */
   href?: string | null;
   /** The mark at the end. A line that opens another window has one of its own. */
   end?: LucideIcon;
@@ -60,7 +61,8 @@ export function SideLine({
     </span>
   );
   if (href) {
-    return <a ref={(el) => { ref.current = el; }} href={href} target="_blank" rel="noopener noreferrer" className={className} {...data}>{body}</a>;
+    const tab = /^https?:/i.test(href) && { target: '_blank', rel: 'noopener noreferrer' };
+    return <a ref={(el) => { ref.current = el; }} href={href} {...tab} className={className} {...data}>{body}</a>;
   }
   if (onPress) {
     return <button ref={(el) => { ref.current = el; }} type="button" onClick={onPress} className={className} {...data}>{body}</button>;
